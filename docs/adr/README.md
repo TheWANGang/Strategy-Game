@@ -4,29 +4,45 @@ Significant decisions are recorded here before they are implemented, so that
 everyone builds against the same assumptions. The process is in
 [ADR 0001](process/0001-record-decisions.md).
 
+Records are grouped into categories that follow how the work is divided. Each
+category's `README.md` says what belongs in it and lists its open questions.
+
+## Categories
+
+| Category | What it decides | Main crates |
+|----------|-----------------|-------------|
+| [process](process/README.md) | How we work and make decisions | none |
+| [architecture](architecture/README.md) | How the program is divided, and the rules between parts | all |
+| [game-design](game-design/README.md) | The game itself, as players experience it: rules, map, turns, winning | none directly; `sim` implements it |
+| [sim](sim/README.md) | How the rules are implemented: determinism, state, randomness | `sim` |
+| [protocol](protocol/README.md) | Messages between peers, encoding, versioning | `protocol` |
+| [net](net/README.md) | How peers connect and move bytes | `net` |
+| [multiplayer](multiplayer/README.md) | Who is in charge of a game, joining, and what happens when things go wrong | `lobby`, `host`, `client` |
+| [presentation](presentation/README.md) | How the game looks and is played, in the browser and natively | `web`, `native` |
+
+**game-design** and **sim** are deliberately separate. Game design is about what
+the game *is* and can be discussed without any code. `sim` is about how those rules
+are built. A rule change goes in game-design; a change in how rules are represented
+or computed goes in sim.
+
 ## Records
 
-| ADR | Title | Status | Affects |
-|-----|-------|--------|---------|
-| [0001](process/0001-record-decisions.md) | Record decisions before building on them | Proposed | everything |
-| [0002](multiplayer/0002-authority-voted-host.md) | Authority: a voted host | Proposed | `lobby`, `host`, `client` |
-| [0003](net/0003-transport-webrtc-star.md) | Transport: WebRTC in a star around the host | Proposed | `net` |
-| [0004](sim/0004-deterministic-sim.md) | The simulation is deterministic and pure | Proposed | `sim` |
-| [0005](architecture/0005-crate-boundaries.md) | Crate boundaries and dependency rules | Proposed | everything |
-| [0006](multiplayer/0006-host-disconnect.md) | When the host disconnects | Proposed | `host`, `client`, `lobby`, `protocol` |
+| ADR | Category | Title | Status | Affects |
+|-----|----------|-------|--------|---------|
+| [0001](process/0001-record-decisions.md) | process | Record decisions before building on them | Proposed | everything |
+| [0002](multiplayer/0002-authority-voted-host.md) | multiplayer | Authority: a voted host | Proposed | `lobby`, `host`, `client` |
+| [0003](net/0003-transport-webrtc-star.md) | net | Transport: WebRTC in a star around the host | Proposed | `net` |
+| [0004](sim/0004-deterministic-sim.md) | sim | The simulation is deterministic and pure | Proposed | `sim` |
+| [0005](architecture/0005-crate-boundaries.md) | architecture | Crate boundaries and dependency rules | Proposed | everything |
+| [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Proposed | `host`, `client`, `lobby`, `protocol` |
 
-## Open questions without a record yet
+## Writing a new record
 
-Each of these blocks work on the crates listed. Write an ADR before building
-something that depends on the answer.
-
-| Question | Blocks |
-|----------|--------|
-| Live sessions only, or games that run over days? | `host`, `client`, `lobby` |
-| Does the host play, or can a non-playing friend host? | `lobby`, `host` |
-| Simultaneous orders or alternating turns? | `sim`, `host`, `protocol` |
-| Wire encoding (for example postcard, bincode) and how messages are versioned | `protocol` |
-| Where signaling, STUN and TURN run, and who pays for them | `net` |
-| Where save games and replays are kept | `host` |
-| Presentation technology (for example Bevy, macroquad, a DOM framework) | `web`, `native` |
-| The game rules themselves | `sim` |
+1. Pick the category it belongs to. If it spans several, choose the one whose
+   owners must agree to it, and link it from the others' `README.md`.
+2. Copy [template.md](template.md) into that category's folder.
+3. Number it one higher than the highest number in **any** category. Numbers are
+   global, so "ADR 0007" is unambiguous. If two people pick the same number at once,
+   the second to merge renumbers.
+4. Add it to the table above, and remove any open question it answers from its
+   category's `README.md`.
