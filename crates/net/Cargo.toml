@@ -1,0 +1,12 @@
+[package]
+name = "net"
+description = "Transport abstraction: reliable, ordered, per-peer message channels."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

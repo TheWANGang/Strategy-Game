@@ -1,0 +1,12 @@
+[package]
+name = "sim"
+description = "Pure, deterministic game rules: no IO, no clock, no floats, no unordered iteration."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

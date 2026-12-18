@@ -1,0 +1,8 @@
+# Determinism guard rails for the simulation crate only.
+# Iteration order of hashed collections can differ between runs and platforms.
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "iteration order is not deterministic; use BTreeMap or a Vec keyed by ID" },
+  { path = "std::collections::HashSet", reason = "iteration order is not deterministic; use BTreeSet" },
+  { path = "std::time::Instant", reason = "the sim must not read the clock" },
+  { path = "std::time::SystemTime", reason = "the sim must not read the clock" },
+]
