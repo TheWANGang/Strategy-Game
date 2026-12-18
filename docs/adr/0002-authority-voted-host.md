@@ -1,25 +1,41 @@
-# ADR 0001: Authority model and transport
+# ADR 0002: Authority: a voted host
 
 Status: **Proposed**
+
+See also [ADR 0003](0003-transport-webrtc-star.md) for how peers connect.
 
 ## Context
 
 - Turn-based strategy with **hidden information**. A peer that holds the full
   state can see everything, so the full state must live in exactly one place.
-- Runs in the browser and natively.
 - Played among friends; no dedicated game server is wanted.
 
-## Decision (proposed)
+## Decision
 
 - **Authority:** one client acts as the authoritative host. Players choose it by
   vote in the lobby, and the choice is visible to everyone. The host holds the full
   state and RNG seed, validates commands, and sends each player only its own view.
   We accept that the host *could* cheat; that's the trust the vote expresses.
 - **Topology:** a star around the host, not a mesh. Non-host peers only talk to the host.
-- **Transport:** WebRTC data channels (reliable, ordered), behind the `net` crate's
-  trait so a WebSocket relay can be substituted without touching `session` or `sim`.
-- **Signaling:** a small rendezvous service is still required to set up WebRTC
-  connections, plus STUN, and TURN for peers behind restrictive NATs.
+
+## Consequences
+
+- Non-host players cannot see hidden information: they never receive it.
+- The host can see everything and could cheat. The vote makes that trust explicit.
+- Only the host holds the full state, so losing the host stops the game unless state
+  can be handed over (open question 2).
+- `host` and `client` are separate roles; every build contains both, so any player
+  can be chosen.
+
+## Alternatives considered
+
+- **Dedicated server:** removes the trust problem and the host-loss problem, but
+  someone has to run and pay for a server.
+- **Lockstep between peers, every peer running the full sim:** simple, but every peer
+  holds the hidden information, which defeats it.
+- **Cryptographic protocols that avoid a trusted party (commitment schemes, mental
+  poker):** possible for some kinds of hidden information, but complex, and they
+  constrain the game rules.
 
 ## Open questions
 

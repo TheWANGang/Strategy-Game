@@ -12,7 +12,26 @@ publish = false
 sim = { path = "crates/sim" }
 protocol = { path = "crates/protocol" }
 net = { path = "crates/net" }
-session = { path = "crates/session" }
+lobby = { path = "crates/lobby" }
+host = { path = "crates/host" }
+client = { path = "crates/client" }
+
+# Allowed dependency graph between workspace crates. Enforced in CI by
+# scripts/check-architecture.sh; see ARCHITECTURE.md. Changing it is a
+# boundary change and needs review (see CONTRIBUTING.md).
+#
+# `deps` lists the workspace crates each crate may depend on. Every workspace
+# crate must appear here. `external` (sim only) lists the third-party crates it
+# may use; crates without `external` are unrestricted.
+[workspace.metadata.architecture]
+sim = { deps = [], external = [] }
+protocol = { deps = ["sim"] }
+net = { deps = [] }
+lobby = { deps = ["protocol", "net"] }
+host = { deps = ["sim", "protocol", "net"] }
+client = { deps = ["sim", "protocol", "net"] }
+web = { deps = ["sim", "net", "lobby", "host", "client"] }
+native = { deps = ["sim", "net", "lobby", "host", "client"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

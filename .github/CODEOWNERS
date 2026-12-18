@@ -1,0 +1,16 @@
+# Who must review changes to each part. Uncomment and fill in GitHub usernames
+# once the repository is on GitHub and owners are agreed.
+#
+# /crates/sim/        username
+# /crates/protocol/   username
+# /crates/net/        username
+# /crates/lobby/      username
+# /crates/host/       username
+# /crates/client/     username
+# /apps/web/          username
+# /apps/native/       username
+#
+# Boundary files: changes here affect everyone.
+# /Cargo.toml         username username
+# /ARCHITECTURE.md    username username
+# /docs/adr/          username username

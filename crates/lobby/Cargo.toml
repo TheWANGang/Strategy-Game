@@ -1,0 +1,12 @@
+[package]
+name = "lobby"
+description = "Peer discovery, the host vote, and handing connections to the host or client role."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

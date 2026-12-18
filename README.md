@@ -5,18 +5,15 @@ the browser and natively.
 
 The working title is a placeholder.
 
-## Layout
+## Where to start
 
-| Path             | Role |
-|------------------|------|
-| `crates/sim`     | Pure, deterministic rules. No IO, no clock, no floats, no hashed-collection iteration (enforced by lints; see `crates/sim/clippy.toml`). |
-| `crates/protocol`| Wire messages between peers, with versioning. |
-| `crates/net`     | Transport abstraction: reliable, ordered message channels per peer. |
-| `crates/session` | Lobby, host election, and the authority and client roles. Every client contains both roles, so any player can be chosen as host. |
-| `apps/web`       | Browser (wasm) presentation layer. |
-| `apps/native`    | Native presentation layer. |
+- [ARCHITECTURE.md](ARCHITECTURE.md): how the program is divided, and the rules
+  between the parts.
+- Each crate's `README.md`: what that crate is responsible for.
+- [docs/adr](docs/adr): decisions made and still open.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to make changes.
 
-Design decisions live in [`docs/adr`](docs/adr).
+Most core decisions are still open, so the crates are mostly empty on purpose.
 
 ## Development
 
@@ -27,4 +24,5 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --target wasm32-unknown-unknown --exclude native -- -D warnings
 cargo test --workspace
+./scripts/check-architecture.sh
 ```

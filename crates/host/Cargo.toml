@@ -1,0 +1,12 @@
+[package]
+name = "host"
+description = "The authority role: holds the full state, validates commands, sends each player its own view."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
