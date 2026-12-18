@@ -11,7 +11,7 @@ this folder, with the records kept as the history of why.
 
 ## Records
 
-None yet.
+- [0007: Design pillars: power through logistics](0007-design-pillars.md)
 
 ## Open questions
 
@@ -20,9 +20,11 @@ None yet.
 | Setting and theme | presentation |
 | How many players per game, and is there a solo or AI opponent? | multiplayer (see [ADR 0006](../multiplayer/0006-host-disconnect.md), question 4) |
 | Are games played in one live session, or over days with players taking turns when they can? | multiplayer, net |
-| Do players move in turn order, or all submit orders at once and resolve them together? | sim, protocol, multiplayer |
-| The map: grid, hexes, regions, or something else? Fixed or generated? | sim, presentation |
-| What is hidden from whom (fog of war, hidden hands, secret orders)? | sim, multiplayer |
+| Fixed maps, or generated for each game? (The map's shape is proposed in [ADR 0007](0007-design-pillars.md).) | sim, presentation |
+| Detailed rules for seeing and scouting (the principle is proposed in ADR 0007) | sim, multiplayer |
 | How a player wins, and how long a game should take | sim |
-| The core systems: units, economy, combat, and so on | sim |
+| Are land forces a full part of the game, or mostly naval? | sim |
+| Diplomacy: formal agreements in the rules, or left to players? | sim, protocol |
+| What happens when a player hasn't submitted orders for a turn? | multiplayer |
+| The core systems: which goods, ship types, combat, and so on | sim |
 | How much luck is involved, and where | sim |

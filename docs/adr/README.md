@@ -35,6 +35,7 @@ or computed goes in sim.
 | [0004](sim/0004-deterministic-sim.md) | sim | The simulation is deterministic and pure | Proposed | `sim` |
 | [0005](architecture/0005-crate-boundaries.md) | architecture | Crate boundaries and dependency rules | Proposed | everything |
 | [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Proposed | `host`, `client`, `lobby`, `protocol` |
+| [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, `host`, apps |
 
 ## Writing a new record
 
