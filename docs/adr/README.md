@@ -36,6 +36,7 @@ or computed goes in sim.
 | [0005](architecture/0005-crate-boundaries.md) | architecture | Crate boundaries and dependency rules | Proposed | everything |
 | [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Proposed | `host`, `client`, `lobby`, `protocol` |
 | [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, `host`, apps |
+| [0008](game-design/0008-generated-geography.md) | game-design | Generated, realistic geography | Proposed | `sim`, `host`, apps; possibly a new crate |
 
 ## Writing a new record
 

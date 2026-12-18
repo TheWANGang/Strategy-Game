@@ -69,11 +69,22 @@ well-protected network should be able to beat a larger one with long, exposed li
   part of the game, and players plan at the same time instead of waiting.
 - Resolution should be quick to follow, and show clearly what happened and why.
 
+### Pillar 8: Geography is generated, realistic, and decides the network
+
+- Each game has a new, randomly generated world that looks and behaves like a real
+  place. Seas, islands, mountains, rivers, forests and climate arise from simplified
+  natural processes, rather than being placed.
+- Geography is central to play. Places appear where geography favours them, and every
+  route's length, capacity, risk and seasons come from the terrain it crosses.
+- The character of generated worlds can be tuned, so games can be built around
+  different ideas: an archipelago, continents, an inland sea.
+- Details are in [ADR 0008](0008-generated-geography.md).
+
 ## Consequences
 
 - **game-design:** answers "turn order or simultaneous orders?" (simultaneous), and
   "what is the map?" (a network of places and routes; whether it's fixed or generated
-  is still open). Later rules records should state which pillars they serve.
+  is generated, see pillar 8). Later rules records should state which pillars they serve.
 - **sim:** state is a graph of places and routes holding integer quantities, with
   goods and forces in transit as part of the state. Simultaneous resolution needs a
   deterministic order for everything that happens "at the same time", for example
@@ -101,8 +112,9 @@ well-protected network should be able to beat a larger one with long, exposed li
 
 ## Open questions
 
-1. **Setting:** age of sail, industrial era, an invented world, or space (planets as
-   places, ships between them)? The pillars work for all of these.
+1. **Setting:** age of sail, industrial era, or an invented world? Realistic,
+   generated geography (pillar 8) favours a historical or historical-style world over
+   space.
 2. **Land forces:** a full part of the game, or mostly naval with land only for
    holding places?
 3. **Players and length:** how many nations, and one evening or a campaign over weeks?
@@ -110,5 +122,4 @@ well-protected network should be able to beat a larger one with long, exposed li
    rules, or left to players talking to each other?
 5. **Winning:** holding key places, economic dominance over several turns, or
    something else? It should avoid requiring every rival to be wiped out.
-6. **Fixed or generated maps?**
-7. **Waiting for orders:** what happens when one player hasn't submitted?
+6. **Waiting for orders:** what happens when one player hasn't submitted?
