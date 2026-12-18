@@ -19,5 +19,5 @@ copied between them.
 
 ## Interface
 
-Not defined yet. Waiting on the presentation technology decision (see the
-[decision index](../../docs/adr/README.md)).
+Not defined yet. Waiting on the presentation technology decision (see
+[presentation decisions](../../docs/adr/presentation/README.md)).

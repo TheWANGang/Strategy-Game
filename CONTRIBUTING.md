@@ -4,7 +4,8 @@
 
 1. Find the crate the work belongs to in [ARCHITECTURE.md](ARCHITECTURE.md) and read
    its `README.md`.
-2. Check the [decision index](docs/adr/README.md). If the work depends on an open
+2. Check the decision category for that crate (listed in the
+   [decision index](docs/adr/README.md)). If the work depends on an open
    question, settle it first with an ADR. Exploratory code on a branch is fine, but
    it isn't merged until the decision is accepted.
 

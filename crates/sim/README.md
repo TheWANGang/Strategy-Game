@@ -1,6 +1,10 @@
 # sim
 
-The game rules. Everything else exists to feed commands into `sim` and show its results.
+The implementation of the game rules. Everything else exists to feed commands into `sim`
+and show its results.
+
+What the rules are is decided in [game-design](../../docs/adr/game-design/README.md);
+how they are implemented is decided in [sim](../../docs/adr/sim/README.md).
 
 ## Responsibilities
 
@@ -28,8 +32,9 @@ Nothing.
 
 ## Interface
 
-Not defined yet. Waiting on [ADR 0004](../../docs/adr/sim/0004-deterministic-sim.md) and the
-game rules.
+Not defined yet. Waiting on [ADR 0004](../../docs/adr/sim/0004-deterministic-sim.md), the open questions in
+[sim](../../docs/adr/sim/README.md), and the rules in
+[game-design](../../docs/adr/game-design/README.md).
 
 ## Testing
 

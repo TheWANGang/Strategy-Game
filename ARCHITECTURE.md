@@ -35,6 +35,21 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 
 Each crate has a `README.md` stating its contract in more detail.
 
+## Where decisions live
+
+Decisions are grouped in [docs/adr](docs/adr/README.md) by the same divisions as
+the code, plus a few that sit outside it:
+
+| Category | Crates |
+|----------|--------|
+| game-design | none: what the game is, which `sim` implements |
+| sim | `sim` |
+| protocol | `protocol` |
+| net | `net` |
+| multiplayer | `lobby`, `host`, `client` |
+| presentation | `web`, `native` |
+| architecture, process | everything |
+
 ## Rules that keep the parts independent
 
 1. **`sim` is pure.** No IO, clock, threads, floats, or iteration over hashed

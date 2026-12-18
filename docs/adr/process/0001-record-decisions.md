@@ -12,7 +12,9 @@ against different assumptions and find out late.
 ## Decision
 
 - Decisions that affect more than one crate, or are expensive to reverse, are written
-  as an ADR in `docs/adr`, using `template.md`, numbered in order.
+  as an ADR in the folder for its category under `docs/adr`, using `template.md`.
+  Numbers are global across categories. The categories and how to number a new
+  record are described in `docs/adr/README.md`.
 - An ADR starts as **Proposed** and is discussed in its pull request. It becomes
   **Accepted** when the group agrees, and only then is work built on it merged.
 - Accepted ADRs are not edited to change their meaning. A new ADR supersedes them,
