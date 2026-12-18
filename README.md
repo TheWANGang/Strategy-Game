@@ -1,9 +1,7 @@
-# game
+# Strategy-Game
 
 A turn-based strategy game with hidden information, written in Rust, playable in
 the browser and natively.
-
-The working title is a placeholder.
 
 ## Where to start
 
