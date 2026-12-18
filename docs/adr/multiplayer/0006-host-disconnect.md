@@ -3,7 +3,7 @@
 Status: **Proposed**
 
 Builds on [ADR 0002](0002-authority-voted-host.md) (a voted host holds the full state)
-and [ADR 0003](0003-transport-webrtc-star.md) (players connect only to the host).
+and [ADR 0003](../net/0003-transport-webrtc-star.md) (players connect only to the host).
 
 ## Context
 

@@ -21,7 +21,7 @@ Deciding what to send or when (`lobby`, `host`, `client`), or how bytes travel (
 
 Not defined yet. Waiting on the encoding and versioning decisions (see the
 [decision index](../../docs/adr/README.md)), and on
-[ADR 0006](../../docs/adr/0006-host-disconnect.md) for host terms, command IDs and handover.
+[ADR 0006](../../docs/adr/multiplayer/0006-host-disconnect.md) for host terms, command IDs and handover.
 
 ## Testing
 

@@ -3,7 +3,7 @@
 This document describes how the program is divided, and the rules that let people
 work on different parts at the same time without breaking each other.
 
-Status: the crate boundaries are **proposed** in [ADR 0005](docs/adr/0005-crate-boundaries.md).
+Status: the crate boundaries are **proposed** in [ADR 0005](docs/adr/architecture/0005-crate-boundaries.md).
 Most of what crosses those boundaries is not decided yet; see the
 [decision index](docs/adr/README.md).
 

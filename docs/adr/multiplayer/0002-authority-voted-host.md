@@ -2,7 +2,7 @@
 
 Status: **Proposed**
 
-See also [ADR 0003](0003-transport-webrtc-star.md) for how peers connect.
+See also [ADR 0003](../net/0003-transport-webrtc-star.md) for how peers connect.
 
 ## Context
 

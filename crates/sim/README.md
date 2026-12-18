@@ -28,7 +28,7 @@ Nothing.
 
 ## Interface
 
-Not defined yet. Waiting on [ADR 0004](../../docs/adr/0004-deterministic-sim.md) and the
+Not defined yet. Waiting on [ADR 0004](../../docs/adr/sim/0004-deterministic-sim.md) and the
 game rules.
 
 ## Testing

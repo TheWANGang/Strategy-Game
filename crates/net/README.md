@@ -20,7 +20,7 @@ Nothing in the workspace.
 
 ## Interface
 
-Not defined yet. Waiting on [ADR 0003](../../docs/adr/0003-transport-webrtc-star.md).
+Not defined yet. Waiting on [ADR 0003](../../docs/adr/net/0003-transport-webrtc-star.md).
 
 ## Testing
 

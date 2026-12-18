@@ -4,7 +4,7 @@ Status: **Proposed**
 
 ## Context
 
-- The host is a player's client ([ADR 0002](0002-authority-voted-host.md)), so
+- The host is a player's client ([ADR 0002](../multiplayer/0002-authority-voted-host.md)), so
   players must connect to each other, not to a central game server.
 - Must work in the browser, which allows only a few transports: WebSockets and
   WebTransport (both client-to-server), and WebRTC (peer to peer).

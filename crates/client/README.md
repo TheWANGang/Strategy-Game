@@ -20,8 +20,8 @@ Rendering or input handling (apps), or deciding the outcome of commands (`host`)
 
 ## Interface
 
-Not defined yet. Waiting on [ADR 0002](../../docs/adr/0002-authority-voted-host.md) and
-[ADR 0006](../../docs/adr/0006-host-disconnect.md).
+Not defined yet. Waiting on [ADR 0002](../../docs/adr/multiplayer/0002-authority-voted-host.md) and
+[ADR 0006](../../docs/adr/multiplayer/0006-host-disconnect.md).
 
 ## Testing
 
