@@ -19,8 +19,9 @@ Anything after the game starts. The app passes the lobby's result to `host` or
 
 ## Interface
 
-Not defined yet. Waiting on [ADR 0002](../../docs/adr/0002-authority-voted-host.md)
-(including how votes are counted and what happens when the host leaves).
+Not defined yet. Waiting on [ADR 0002](../../docs/adr/0002-authority-voted-host.md) (including how votes
+are counted) and [ADR 0006](../../docs/adr/0006-host-disconnect.md) (voting a new
+host during a game).
 
 ## Testing
 

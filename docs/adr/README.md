@@ -13,6 +13,7 @@ everyone builds against the same assumptions. The process is in
 | [0003](0003-transport-webrtc-star.md) | Transport: WebRTC in a star around the host | Proposed | `net` |
 | [0004](0004-deterministic-sim.md) | The simulation is deterministic and pure | Proposed | `sim` |
 | [0005](0005-crate-boundaries.md) | Crate boundaries and dependency rules | Proposed | everything |
+| [0006](0006-host-disconnect.md) | When the host disconnects | Proposed | `host`, `client`, `lobby`, `protocol` |
 
 ## Open questions without a record yet
 
@@ -22,7 +23,6 @@ something that depends on the answer.
 | Question | Blocks |
 |----------|--------|
 | Live sessions only, or games that run over days? | `host`, `client`, `lobby` |
-| What happens when the host disconnects: pause, or migrate to another player? | `host`, `lobby` |
 | Does the host play, or can a non-playing friend host? | `lobby`, `host` |
 | Simultaneous orders or alternating turns? | `sim`, `host`, `protocol` |
 | Wire encoding (for example postcard, bincode) and how messages are versioned | `protocol` |

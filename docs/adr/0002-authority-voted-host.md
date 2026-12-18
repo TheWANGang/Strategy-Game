@@ -42,6 +42,7 @@ See also [ADR 0003](0003-transport-webrtc-star.md) for how peers connect.
 1. Live sessions only, or asynchronous play over days? Asynchronous play needs the
    host online for anyone to act, unless state can be handed over.
 2. Host loss: pause until the host returns, or migrate? Migration means someone
-   else must already hold the full state.
+   else must already hold the full state. Proposed answer in
+   [ADR 0006](0006-host-disconnect.md).
 3. Does the host also play, or can a non-playing friend host?
 4. Where do save games live? (On the host, presumably.)
