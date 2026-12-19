@@ -137,6 +137,7 @@ struct Target {
     normal_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     hdr_view: wgpu::TextureView,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Read back for snapshots.
     out_tex: wgpu::Texture,
     out_view: wgpu::TextureView,
     light_bind: wgpu::BindGroup,

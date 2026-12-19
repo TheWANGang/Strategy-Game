@@ -5,6 +5,8 @@ use eframe::egui_wgpu::wgpu;
 use glam::Vec3;
 
 use crate::camera::{Camera, auto_pitch, pick};
+use crate::close::{CloseCamera, CloseScene, Weather};
+use crate::close::render::CloseRenderer;
 use crate::lab;
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
@@ -78,6 +80,12 @@ pub struct ViewerApp {
     frame_time: f32,
     /// Scale lab: how people, buildings and relief are drawn.
     scales: lab::Scales,
+    /// The close view (ADR 0028), while it is open.
+    close: Option<CloseScene>,
+    close_cam: Option<CloseCamera>,
+    weather: Weather,
+    close_renderer: CloseRenderer,
+    close_texture: Option<egui::TextureId>,
 }
 
 /// Signaling server used unless the page URL gives `?signal=`.
@@ -127,6 +135,7 @@ impl ViewerApp {
             .as_ref()
             .expect("the viewer needs the wgpu renderer (WebGPU in the browser)");
         let stylized = Stylized::new(&rs.device);
+        let close_renderer = CloseRenderer::new(&rs.device);
         let mut request = GenRequest {
             preset: 1,
             seed: 42,
@@ -178,6 +187,11 @@ impl ViewerApp {
             grow_key: false,
             frame_time: 0.0,
             scales: lab::Scales::default(),
+            close: None,
+            close_cam: None,
+            weather: Weather::default(),
+            close_renderer,
+            close_texture: None,
         }
     }
 
@@ -189,6 +203,9 @@ impl ViewerApp {
             self.yaw_target = self.camera.yaw_deg;
         }
         self.stylized.set_world();
+        self.close = None;
+        self.close_cam = None;
+        self.close_renderer.reset();
         self.parcels = Some(regions::ParcelMap::new(w));
         self.region_ribbons = None;
         self.parcel_ribbons = None;
@@ -551,8 +568,196 @@ impl ViewerApp {
                             self.yaw_target = 0.0;
                         }
                     });
+                    if ui
+                        .button("🏡 Close view (hamlet)")
+                        .on_hover_text("The settlement up close, in art pixels (ADR 0028)")
+                        .clicked()
+                    {
+                        let scene = CloseScene::new(w);
+                        self.close_cam = Some(scene.home_camera());
+                        self.close = Some(scene);
+                    }
                 }
             });
+    }
+
+    /// The close view's panel: back, flood, weather.
+    fn close_controls(&mut self, ctx: &egui::Context) {
+        egui::Window::new("Close view")
+            .default_pos([12.0, 12.0])
+            .default_width(240.0)
+            .resizable(false)
+            .collapsible(true)
+            .frame(egui::Frame::window(&ctx.global_style()).fill(egui::Color32::from_black_alpha(205)))
+            .show(ctx, |ui| {
+                if ui.button("← Back to the map").clicked() {
+                    self.close = None;
+                    self.close_cam = None;
+                    return;
+                }
+                let Some(scene) = &mut self.close else { return };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} houses · {} people · drag to pan, right-drag or Q/E to turn, scroll to zoom",
+                        scene.hamlet.houses.len(),
+                        scene.people.len()
+                    ))
+                    .weak(),
+                );
+                ui.separator();
+                ui.label(egui::RichText::new("Water").strong());
+                ui.horizontal(|ui| {
+                    if scene.flood.source.is_some() {
+                        if ui.button("Stop the flood").clicked() {
+                            scene.stop_flood();
+                        }
+                    } else if ui.button("🌊 Flash flood").clicked() {
+                        scene.start_flood(250.0);
+                    }
+                    if ui.button("Drain").clicked() {
+                        scene.flood.clear();
+                    }
+                });
+                let mut rain = scene.flood.rain_mm_h;
+                ui.add(egui::Slider::new(&mut rain, 0.0..=60.0).text("rain mm/h"));
+                if rain != scene.flood.rain_mm_h {
+                    scene.flood.rain_mm_h = rain;
+                    scene.flood.active = true;
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Sky").strong());
+                let w = &mut self.weather;
+                ui.add(egui::Slider::new(&mut w.sun_height, -5.0..=80.0).text("sun height °"));
+                ui.add(egui::Slider::new(&mut w.sun_bearing, 0.0..=360.0).text("sun bearing °"));
+                ui.add(egui::Slider::new(&mut w.clouds, 0.0..=1.0).text("clouds"));
+                ui.add(egui::Slider::new(&mut w.wind_speed, 0.0..=12.0).text("wind m/s"));
+                ui.add(egui::Slider::new(&mut w.wind_bearing, 0.0..=360.0).text("wind from °"));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut w.shadows, "Shadows");
+                    ui.checkbox(&mut w.outlines, "Outlines");
+                });
+            });
+    }
+
+    /// Draw the close view and handle its camera.
+    fn close_view(&mut self, ui: &mut egui::Ui, rs: &eframe::egui_wgpu::RenderState) {
+        let (Some(scene), Some(cam)) = (&mut self.close, &mut self.close_cam) else {
+            return;
+        };
+        let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
+        scene.step(dt, &self.weather);
+        let ppp = ui.ctx().pixels_per_point();
+        let avail = ui.available_rect_before_wrap();
+        let response = ui.interact(avail, ui.scope_id().with("close"), egui::Sense::click_and_drag());
+        let h_px = avail.height() * ppp;
+        if response.dragged_by(egui::PointerButton::Primary) {
+            let d = response.drag_delta() * ppp;
+            cam.pan_pixels(d.x, d.y, h_px);
+        }
+        if response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Middle)
+        {
+            cam.yaw_deg -= response.drag_delta().x * 0.4;
+        }
+        let (scroll, pinch, touching) = ui.input(|i| {
+            (i.smooth_scroll_delta.y, i.zoom_delta(), i.multi_touch().is_some())
+        });
+        if response.hovered() && scroll != 0.0 {
+            cam.half_m *= (-scroll * 0.0015).exp();
+        }
+        if pinch != 1.0 && (touching || response.hovered()) {
+            cam.half_m /= pinch;
+        }
+        cam.half_m = cam.half_m.clamp(CloseCamera::MIN_HALF_M, CloseCamera::MAX_HALF_M);
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let step = cam.half_m * 1.2 * dt;
+            ui.input(|i| {
+                if i.key_down(egui::Key::Q) {
+                    cam.yaw_deg -= 90.0 * dt;
+                }
+                if i.key_down(egui::Key::E) {
+                    cam.yaw_deg += 90.0 * dt;
+                }
+                let mut d = egui::Vec2::ZERO;
+                if i.key_down(egui::Key::A) || i.key_down(egui::Key::ArrowLeft) {
+                    d.x += 1.0;
+                }
+                if i.key_down(egui::Key::D) || i.key_down(egui::Key::ArrowRight) {
+                    d.x -= 1.0;
+                }
+                if i.key_down(egui::Key::W) || i.key_down(egui::Key::ArrowUp) {
+                    d.y += 1.0;
+                }
+                if i.key_down(egui::Key::S) || i.key_down(egui::Key::ArrowDown) {
+                    d.y -= 1.0;
+                }
+                if d != egui::Vec2::ZERO {
+                    let px = h_px / (2.0 * cam.half_m) * step;
+                    cam.pan_pixels(d.x * px, d.y * px, h_px);
+                }
+            });
+        }
+        // Keep the camera over the chunk, standing on the ground.
+        let size = scene.chunk.size as f32 * scene.chunk.texel_m;
+        cam.target.x = cam.target.x.clamp(0.0, size);
+        cam.target.z = cam.target.z.clamp(0.0, size);
+        let ground = scene.ground(cam.target.x, cam.target.z);
+        cam.target.y += (ground - cam.target.y) * (dt * 6.0).min(1.0);
+
+        let screen = [(avail.width() * ppp).max(1.0) as u32, h_px.max(1.0) as u32];
+        let shown = self
+            .close_renderer
+            .render(&rs.device, &rs.queue, scene, cam, &self.weather, screen, dt);
+        if let Some(view) = self.close_renderer.view() {
+            let sampler = wgpu::SamplerDescriptor {
+                label: Some("nearest"),
+                mag_filter: wgpu::FilterMode::Nearest,
+                min_filter: wgpu::FilterMode::Nearest,
+                ..Default::default()
+            };
+            let mut egui_renderer = rs.renderer.write();
+            match self.close_texture {
+                Some(id) if shown.recreated => egui_renderer
+                    .update_egui_texture_from_wgpu_texture_with_sampler_options(
+                        &rs.device, view, sampler, id,
+                    ),
+                Some(_) => {}
+                None => {
+                    self.close_texture = Some(
+                        egui_renderer
+                            .register_native_texture_with_sampler_options(&rs.device, view, sampler),
+                    );
+                }
+            }
+        }
+        if let Some(id) = self.close_texture {
+            let s = shown.scale as f32;
+            let min = avail.min + egui::vec2(shown.offset_px[0], shown.offset_px[1]) / ppp;
+            let rect = egui::Rect::from_min_size(
+                min,
+                egui::vec2(shown.size[0] as f32 * s, shown.size[1] as f32 * s) / ppp,
+            );
+            ui.painter_at(avail).image(
+                id,
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+        egui::Area::new(ui.scope_id().with("close status"))
+            .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -10.0])
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                let fps = if self.frame_time > 0.0 { 1.0 / self.frame_time } else { 0.0 };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "art pixel {:.2} m ×{} · {:.0} fps",
+                        shown.art_m, shown.scale, fps
+                    ))
+                    .color(egui::Color32::from_gray(220)),
+                );
+            });
+        ui.ctx().request_repaint();
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
@@ -1047,6 +1252,11 @@ impl eframe::App for ViewerApp {
                 });
             });
 
+        if self.close.is_some() {
+            self.close_controls(&ctx);
+            egui::CentralPanel::no_frame().show(ui, |ui| self.close_view(ui, &rs));
+            return;
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let ppp = ui.ctx().pixels_per_point();
             let avail = ui.available_rect_before_wrap();

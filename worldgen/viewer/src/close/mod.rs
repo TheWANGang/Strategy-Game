@@ -309,6 +309,7 @@ pub struct CloseScene {
     pub chunk: DetailChunk,
     pub hamlet: Hamlet,
     /// Metres from the world origin to the chunk's corner.
+    #[allow(dead_code)] // For placing the sim's things in the view, next.
     pub origin_m: [f32; 2],
     pub people: Vec<Person>,
     pub particles: Vec<Particle>,
@@ -352,7 +353,6 @@ impl CloseScene {
         let hamlet = hamlet::grow(&mut chunk, centre, 7, cold, seed as u32 ^ 0x5eed);
         // Work in metres from the chunk's corner.
         let origin_m = chunk.origin_m;
-        let mut chunk = chunk;
         chunk.origin_m = [0.0, 0.0];
         for p in &mut chunk.plants {
             p.x -= origin_m[0];

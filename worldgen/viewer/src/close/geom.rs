@@ -543,7 +543,7 @@ pub fn plants(b: &mut Builder, ch: &DetailChunk) {
     for p in &ch.plants {
         let y = ch.ground_at(p.x, p.z);
         let s = p.seed;
-        let phase = hash01(s, 1, 50) * 6.28;
+        let phase = hash01(s, 1, 50) * std::f32::consts::TAU;
         match p.kind {
             PlantKind::Broadleaf => {
                 let h = p.size;
@@ -558,7 +558,7 @@ pub fn plants(b: &mut Builder, ch: &DetailChunk) {
                 let r = h * 0.32;
                 b.blob(Vec3::new(p.x, y + trunk_h + r * 0.75, p.z), Vec3::new(r, r * 0.8, r), s, 4, 7);
                 // A second clump off to one side.
-                let a = hash01(s, 4, 50) * 6.28;
+                let a = hash01(s, 4, 50) * std::f32::consts::TAU;
                 let r2 = r * 0.62;
                 b.blob(
                     Vec3::new(p.x + a.cos() * r * 0.6, y + trunk_h + r * 0.45, p.z + a.sin() * r * 0.6),
