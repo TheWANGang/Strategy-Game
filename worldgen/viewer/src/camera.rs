@@ -25,7 +25,8 @@ impl Camera {
         }
     }
 
-    fn eye_dir(&self) -> Vec3 {
+    /// Unit vector from the target towards the camera.
+    pub fn eye_dir(&self) -> Vec3 {
         let yaw = self.yaw_deg.to_radians();
         let pitch = self.pitch_deg.to_radians();
         Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos())
@@ -71,6 +72,13 @@ impl Camera {
         let b = b.truncate() / b.w;
         (a, (b - a).normalize())
     }
+}
+
+/// Camera tilt for a zoom level: low and scenic close up, steeper (more map-like) far out.
+pub fn auto_pitch(zoom: f32) -> f32 {
+    let t = ((zoom.max(1.0).ln() - 6f32.ln()) / (150f32.ln() - 6f32.ln())).clamp(0.0, 1.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    32.0 + (60.0 - 32.0) * t
 }
 
 /// March a ray through a height field; `height(x, z)` returns the surface height of the cell

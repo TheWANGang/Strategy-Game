@@ -4,8 +4,9 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use glam::Vec3;
 
-use crate::camera::{Camera, pick};
+use crate::camera::{Camera, auto_pitch, pick};
 use crate::renderer::{FrameParams, Look, OverlayOptions, Renderer, surface_smooth, surface_units};
+use crate::stylized::Stylized;
 use crate::world::{self, World};
 
 const MODES: [&str; 8] = [
@@ -27,9 +28,23 @@ struct GenRequest {
     players: u32,
 }
 
+/// Which rendering engine draws the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Engine {
+    /// Mesh, light bands, shadows and leaf-card trees (the style test).
+    Stylized,
+    /// The earlier per-pixel height-field tracer; also draws layers and the overlay.
+    Traced,
+}
+
 pub struct ViewerApp {
     renderer: Renderer,
+    stylized: Stylized,
+    engine: Engine,
+    auto_tilt: bool,
+    auto_pixel: bool,
     texture: Option<egui::TextureId>,
+    texture_from: Option<bool>,
     world: Option<World>,
     camera: Camera,
     yaw_target: f32,
@@ -54,6 +69,7 @@ impl ViewerApp {
             .as_ref()
             .expect("the viewer needs the wgpu renderer (WebGPU in the browser)");
         let renderer = Renderer::new(&rs.device);
+        let stylized = Stylized::new(&rs.device);
         let mut request = GenRequest {
             preset: 1,
             seed: 42,
@@ -70,7 +86,12 @@ impl ViewerApp {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         Self {
             renderer,
+            stylized,
+            engine: Engine::Stylized,
+            auto_tilt: true,
+            auto_pixel: true,
             texture: None,
+            texture_from: None,
             world: None,
             camera: Camera::fit(512, 512),
             yaw_target: 0.0,
@@ -112,6 +133,7 @@ impl ViewerApp {
                     self.yaw_target = self.camera.yaw_deg;
                 }
                 self.renderer.set_world(&rs.device, &rs.queue, &w);
+                self.stylized.set_world();
                 self.status = format!(
                     "{preset} · seed {} · {}×{} · generated in {ms} ms",
                     req.seed, w.terrain.width, w.terrain.height
@@ -182,6 +204,18 @@ impl ViewerApp {
         });
 
         egui::CollapsingHeader::new("View").default_open(true).show(ui, |ui| {
+            egui::ComboBox::from_label("Engine")
+                .selected_text(match self.engine {
+                    Engine::Stylized => "Stylised (style test)",
+                    Engine::Traced => "Traced (previous)",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.engine, Engine::Stylized, "Stylised (style test)");
+                    ui.selectable_value(&mut self.engine, Engine::Traced, "Traced (previous)");
+                });
+            if self.engine == Engine::Stylized && (self.mode != 0 || self.show_overlay) {
+                ui.label(egui::RichText::new("Layers and the overlay are drawn by the traced engine.").weak());
+            }
             egui::ComboBox::from_label("Layer")
                 .selected_text(MODES[self.mode])
                 .show_ui(ui, |ui| {
@@ -224,8 +258,14 @@ impl ViewerApp {
             ui.add(egui::Slider::new(&mut self.look.outline, 0.0..=1.0).text("Outlines"));
             ui.add(egui::Slider::new(&mut self.look.haze, 0.0..=1.0).text("Haze"));
             ui.collapsing("Debug", |ui| {
-                ui.add(egui::Slider::new(&mut self.camera.pitch_deg, 15.0..=89.0).text("Camera tilt°"))
-                    .on_hover_text("Fixed at 45° for the sprite look");
+                ui.checkbox(&mut self.auto_tilt, "Tilt follows zoom")
+                    .on_hover_text("Low and scenic close up, steeper and more map-like far out");
+                ui.add_enabled(
+                    !self.auto_tilt,
+                    egui::Slider::new(&mut self.camera.pitch_deg, 15.0..=89.0).text("Camera tilt°"),
+                );
+                ui.checkbox(&mut self.auto_pixel, "Automatic pixel size");
+                ui.add_enabled(!self.auto_pixel, egui::Slider::new(&mut self.pixel_scale, 1..=8).text("Pixel size"));
             });
             ui.add(egui::Slider::new(&mut self.look.sun_azimuth_deg, 0.0..=360.0).text("Sun azimuth"));
             ui.add(egui::Slider::new(&mut self.look.sun_elevation_deg, 5.0..=90.0).text("Sun height"));
@@ -414,6 +454,9 @@ impl ViewerApp {
         } else {
             self.camera.yaw_deg = self.yaw_target;
         }
+        if self.auto_tilt {
+            self.camera.pitch_deg = if self.engine == Engine::Stylized { auto_pitch(self.camera.zoom) } else { 45.0 };
+        }
         // Keep the view on the world.
         let wf = width as f32;
         if self.world.as_ref().is_some_and(|w| w.terrain.wrap_x) {
@@ -504,6 +547,10 @@ impl eframe::App for ViewerApp {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let ppp = ui.ctx().pixels_per_point();
             let avail = ui.available_rect_before_wrap();
+            if self.auto_pixel {
+                // About 330 rendered pixels top to bottom, whatever the screen.
+                self.pixel_scale = ((avail.height() * ppp) / 330.0).round().max(1.0) as u32;
+            }
             let scale = self.pixel_scale.max(1) as f32;
             let tw = ((avail.width() * ppp) / scale).floor().max(1.0);
             let th = ((avail.height() * ppp) / scale).floor().max(1.0);
@@ -538,10 +585,19 @@ impl eframe::App for ViewerApp {
                 show_overlay: self.show_overlay,
                 max_height: self.max_surface,
             };
-            let recreated =
-                self.renderer
-                    .render(&rs.device, &rs.queue, w, [tw as u32, th as u32], &params);
-            if let Some(view) = self.renderer.color_view() {
+            let use_stylized = self.engine == Engine::Stylized && self.mode == 0 && !self.show_overlay;
+            let size = [tw as u32, th as u32];
+            let mut recreated = if use_stylized {
+                self.stylized.render(&rs.device, &rs.queue, w, size, &params)
+            } else {
+                self.renderer.render(&rs.device, &rs.queue, w, size, &params)
+            };
+            if self.texture_from != Some(use_stylized) {
+                recreated = true;
+                self.texture_from = Some(use_stylized);
+            }
+            let view = if use_stylized { self.stylized.color_view() } else { self.renderer.color_view() };
+            if let Some(view) = view {
                 let sampler = wgpu::SamplerDescriptor {
                     label: Some("nearest"),
                     mag_filter: wgpu::FilterMode::Nearest,
@@ -597,8 +653,8 @@ fn home_camera(w: &World) -> Camera {
     if let Some(s) = w.manifest.starts.first() {
         cam.target = Vec3::new(s.x as f32 + 0.5, 0.0, s.y as f32 + 0.5);
     }
-    cam.zoom = 22.0;
+    cam.zoom = 9.0;
     cam.yaw_deg = 45.0;
-    cam.pitch_deg = 45.0;
+    cam.pitch_deg = auto_pitch(cam.zoom);
     cam
 }

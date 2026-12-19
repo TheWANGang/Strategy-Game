@@ -3,7 +3,8 @@
 
 use eframe::egui_wgpu::wgpu;
 
-use crate::camera::Camera;
+use crate::camera::{Camera, auto_pitch};
+use crate::stylized::Stylized;
 use crate::renderer::{FrameParams, Look, OverlayOptions, Renderer, surface_units};
 use crate::world;
 
@@ -44,7 +45,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let mut renderer = Renderer::new(&device);
     renderer.set_world(&device, &queue, &world);
-    let look = Look::default();
+    let mut look = Look::default();
+    if std::env::var_os("SNAPSHOT_NO_SHADOWS").is_some() {
+        look.shadows = false;
+    }
+    if let Some(r) = std::env::var("SNAPSHOT_ROUGHNESS").ok().and_then(|v| v.parse().ok()) {
+        look.roughness = r;
+    }
     let t = &world.terrain;
     let max_height = (0..t.width * t.height)
         .map(|i| surface_units(&world, &look, i))
@@ -68,6 +75,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     camera.yaw_deg = yaw;
     camera.zoom = zoom;
+    let traced = args.get(10).map(String::as_str) == Some("traced");
+    if !traced {
+        camera.pitch_deg = auto_pitch(zoom);
+    }
     let camera = camera.snapped(h as f32);
     let overlay = OverlayOptions::default();
     let params = FrameParams {
@@ -80,8 +91,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         show_overlay: false,
         max_height,
     };
-    renderer.render(&device, &queue, &world, [w, h], &params);
-    let (w, h, rgba) = renderer.read_color(&device, &queue).ok_or("readback failed")?;
+    let (w, h, rgba) = if traced {
+        renderer.render(&device, &queue, &world, [w, h], &params);
+        renderer.read_color(&device, &queue).ok_or("readback failed")?
+    } else {
+        let mut stylized = Stylized::new(&device);
+        let start = std::time::Instant::now();
+        stylized.render(&device, &queue, &world, [w, h], &params);
+        println!("stylised first frame (mesh build) in {} ms", start.elapsed().as_millis());
+        stylized.read_color(&device, &queue).ok_or("readback failed")?
+    };
     let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
     for px in rgba.chunks_exact(4) {
         ppm.extend_from_slice(&px[..3]);
