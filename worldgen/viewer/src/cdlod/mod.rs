@@ -76,6 +76,8 @@ pub struct CdlodRenderer {
     render_bgl: wgpu::BindGroupLayout,
     terrain_pipeline: wgpu::RenderPipeline,
     terrain_shadow_pipeline: wgpu::RenderPipeline,
+    voxel_pipeline: wgpu::RenderPipeline,
+    voxel_shadow_pipeline: wgpu::RenderPipeline,
     tree_pipeline: wgpu::RenderPipeline,
     tree_shadow_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
@@ -391,6 +393,56 @@ impl CdlodRenderer {
             cache: None,
         });
 
+        let voxel_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod voxel"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("voxel.wgsl").into()),
+        });
+        let voxel_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod voxel pipeline"),
+            layout: Some(&render_layout),
+            vertex: wgpu::VertexState {
+                module: &voxel_shader,
+                entry_point: Some("vs_voxel"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &voxel_shader,
+                entry_point: Some("fs_voxel"),
+                targets: &[gbuf_target(), gbuf_target()],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let voxel_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod voxel shadow pipeline"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &voxel_shader,
+                entry_point: Some("vs_voxel_shadow"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             scale,
             synth_pipeline,
@@ -399,6 +451,8 @@ impl CdlodRenderer {
             render_bgl,
             terrain_pipeline,
             terrain_shadow_pipeline,
+            voxel_pipeline,
+            voxel_shadow_pipeline,
             tree_pipeline,
             tree_shadow_pipeline,
             post_pipeline,
@@ -501,6 +555,37 @@ impl CdlodRenderer {
         out_w: u32,
         out_h: u32,
     ) -> Result<Vec<u8>, String> {
+        self.render_snapshot_inner(device, queue, target_world, half_width_m, yaw_deg, pitch_deg, out_w, out_h, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_voxel_snapshot(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_world: DVec3,
+        half_width_m: f32,
+        yaw_deg: f32,
+        pitch_deg: f32,
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<Vec<u8>, String> {
+        self.render_snapshot_inner(device, queue, target_world, half_width_m, yaw_deg, pitch_deg, out_w, out_h, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_snapshot_inner(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_world: DVec3,
+        half_width_m: f32,
+        yaw_deg: f32,
+        pitch_deg: f32,
+        out_w: u32,
+        out_h: u32,
+        use_voxel: bool,
+    ) -> Result<Vec<u8>, String> {
         let (ww_m, wh_m) = self.scale.world_size_m(self.world_w_cells, self.world_h_cells);
         let origin = FloatingOrigin::snapped(target_world, 16.0);
         let aspect = out_w as f32 / out_h.max(1) as f32;
@@ -591,14 +676,32 @@ impl CdlodRenderer {
             usage: wgpu::BufferUsages::VERTEX,
         });
 
+        let voxel_side: u32 = 160;
+        let col_m = (half_width_m * 2.4 / voxel_side as f32).clamp(2.5, 16.0);
+        let vert_step_m = (col_m * 0.55).clamp(1.8, 8.0);
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             sun_view_proj: sun_vp.to_cols_array_2d(),
-            origin: [origin.origin_m.x as f32, 0.0, origin.origin_m.z as f32, self.scale.node_grid_res as f32],
+            origin: [
+                origin.origin_m.x as f32,
+                0.0,
+                origin.origin_m.z as f32,
+                if use_voxel { col_m } else { self.scale.node_grid_res as f32 },
+            ],
             tile_rect,
-            focus: [focus_local.x, focus_local.y, focus_local.z, 0.0],
+            focus: [
+                focus_local.x,
+                focus_local.y,
+                focus_local.z,
+                if use_voxel { vert_step_m } else { 0.0 },
+            ],
             sun: [sun.x, sun.y, sun.z, half_width_m],
-            eye: [eye_dir.x, eye_dir.y, eye_dir.z, self.scale.relief_scale],
+            eye: [
+                eye_dir.x,
+                eye_dir.y,
+                eye_dir.z,
+                if use_voxel { voxel_side as f32 } else { self.scale.relief_scale },
+            ],
             world: [TILE_RES as f32, ww_m as f32, wh_m as f32, self.sea_level_m],
             cam_right: [cam_right.x, cam_right.y, cam_right.z, 1.0],
             cam_up: [cam_up.x, cam_up.y, cam_up.z, 1.0 / SHADOW_RES as f32],
@@ -643,12 +746,17 @@ impl CdlodRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            spass.set_pipeline(&self.terrain_shadow_pipeline);
             spass.set_bind_group(0, &shadow_bg, &[]);
-            spass.set_vertex_buffer(0, self.grid_vb.slice(..));
-            spass.set_vertex_buffer(1, inst_buf.slice(..));
-            spass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
-            spass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
+            if use_voxel {
+                spass.set_pipeline(&self.voxel_shadow_pipeline);
+                spass.draw(0..30, 0..(voxel_side * voxel_side));
+            } else {
+                spass.set_pipeline(&self.terrain_shadow_pipeline);
+                spass.set_vertex_buffer(0, self.grid_vb.slice(..));
+                spass.set_vertex_buffer(1, inst_buf.slice(..));
+                spass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
+                spass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
+            }
             if tree_count > 0 {
                 spass.set_pipeline(&self.tree_shadow_pipeline);
                 spass.set_vertex_buffer(0, tree_buf.slice(..));
@@ -733,12 +841,17 @@ impl CdlodRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rpass.set_pipeline(&self.terrain_pipeline);
             rpass.set_bind_group(0, &render_bg, &[]);
-            rpass.set_vertex_buffer(0, self.grid_vb.slice(..));
-            rpass.set_vertex_buffer(1, inst_buf.slice(..));
-            rpass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
-            rpass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
+            if use_voxel {
+                rpass.set_pipeline(&self.voxel_pipeline);
+                rpass.draw(0..30, 0..(voxel_side * voxel_side));
+            } else {
+                rpass.set_pipeline(&self.terrain_pipeline);
+                rpass.set_vertex_buffer(0, self.grid_vb.slice(..));
+                rpass.set_vertex_buffer(1, inst_buf.slice(..));
+                rpass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
+                rpass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
+            }
             if tree_count > 0 {
                 rpass.set_pipeline(&self.tree_pipeline);
                 rpass.set_vertex_buffer(0, tree_buf.slice(..));
@@ -1057,6 +1170,16 @@ fn sampler_entry(
 /// Headless snapshot CLI:
 /// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw]`
 pub fn run_snapshot(args: &[String]) -> Result<(), String> {
+    run_snapshot_mode(args, false)
+}
+
+/// Headless stepped-column voxel close-tier snapshot CLI:
+/// `worldgen-viewer --voxel out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw]`
+pub fn run_voxel_snapshot(args: &[String]) -> Result<(), String> {
+    run_snapshot_mode(args, true)
+}
+
+fn run_snapshot_mode(args: &[String], use_voxel: bool) -> Result<(), String> {
     let out = args.first().cloned().unwrap_or_else(|| "cdlod.ppm".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(42);
@@ -1099,8 +1222,12 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     let mut renderer = CdlodRenderer::new(&device, scale);
     renderer.load_world(&device, &queue, &world);
     let pitch = 36.0_f32;
-    let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
-    println!("cdlod render {} ms (rivers: {})", t1.elapsed().as_millis(), renderer.river_count);
+    let rgba = if use_voxel {
+        renderer.render_voxel_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?
+    } else {
+        renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?
+    };
+    println!("{} render {} ms (rivers: {})", if use_voxel { "voxel" } else { "cdlod" }, t1.elapsed().as_millis(), renderer.river_count);
 
     let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
     for px in rgba.chunks_exact(4) {

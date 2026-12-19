@@ -59,6 +59,13 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    if args.get(1).map(String::as_str) == Some("--voxel") {
+        if let Err(e) = cdlod::run_voxel_snapshot(&args[2..]) {
+            eprintln!("voxel snapshot failed: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let initial = args.get(1).map(|preset| {
         let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(42);
         (preset.clone(), seed, 0)
