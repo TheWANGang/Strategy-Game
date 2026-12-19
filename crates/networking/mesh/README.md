@@ -58,7 +58,8 @@ mesh.leave().await?;
 - [`Mesh::leave`](src/mesh.rs) closes signaling and every session.
 
 Native targets can use [`StdClock`](src/clock.rs). Browser builds supply a
-clock that uses the host timer. Tests inject a fake clock.
+clock that uses the host timer. Tests inject a fake clock. The clock must be
+`Clone` so the mesh can keep a timer future alive between polls.
 
 The smaller peer id is the offerer. While signaling is open and the remote
 peer is on the latest roster, handshake ICE uses `Signal`. After signaling

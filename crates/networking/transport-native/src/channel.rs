@@ -57,7 +57,7 @@ impl NativeChannel {
                     }
                     DataChannelEvent::OnMessage(message) => {
                         if !message.is_string {
-                            let _ = tx.send(Some(message.data.to_vec()));
+                            let _ = tx.send(Some(Vec::from(message.data)));
                         }
                     }
                     DataChannelEvent::OnClose | DataChannelEvent::OnError => {

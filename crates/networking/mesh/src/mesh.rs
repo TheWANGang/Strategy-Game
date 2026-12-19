@@ -11,11 +11,10 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use prost::Message;
 use protocol::v1::{
-    AppPayload, Envelope, Hello, IceRelay, Join, Leave, MsgRelay, PeerAnnounce, PeerGone, envelope,
-    ice_relay,
+    Envelope, Hello, IceRelay, Join, Leave, MsgRelay, PeerAnnounce, PeerGone, envelope, ice_relay,
 };
 use protocol::{
-    GOSSIP_INTERVAL_MS, HELLO_TIMEOUT_MS, ICE_RETRY_MS, ICE_TIMEOUT_MS, MSG_RELAY_TTL,
+    GOSSIP_INTERVAL_MS, HELLO_TIMEOUT_MS, ICE_RETRY_MS, ICE_TIMEOUT_MS, MAX_PEERS, MSG_RELAY_TTL,
     PEER_ID_BYTES, PROTOCOL_VERSION,
 };
 use transport::{
@@ -31,8 +30,10 @@ use crate::handshake::{ChannelPort, HandshakeHandle};
 use crate::id::PeerId;
 use crate::seen::SeenCache;
 use crate::wire::{
-    decode_mesh, decode_signaling, encode_mesh, encode_signaling, envelope, handshake_to_ice_relay,
-    handshake_to_signal, ice_fingerprint, ice_relay_to_handshake, signal_to_handshake,
+    MsgRelayFrame, decode_mesh, decode_signaling, encode_app_envelope_into, encode_app_mesh_into,
+    encode_mesh_into, encode_msg_relay_mesh_into, encode_signaling_into, envelope,
+    handshake_to_ice_relay, handshake_to_signal, hash_ice_relay, hash_msg_relay,
+    ice_relay_to_handshake, signal_to_handshake,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -111,7 +112,8 @@ enum Wake<T: Transport> {
 /// [`Self::join`] connects to signaling and waits for `JoinOk`. After that,
 /// drive the client by calling [`Self::next_event`] in a loop. [`Self::send`]
 /// may be called between events. The mesh itself is a single-task state
-/// machine and does not spawn work, so it runs on native and wasm.
+/// machine and does not spawn work, so it runs on native and wasm. The clock
+/// must be [`Clone`] so timeout waits can be stored between polls.
 ///
 /// Handshake messages use signaling while the WebSocket is open and the peer
 /// is on the latest roster. Otherwise they use `IceRelay` along the gossip
@@ -136,6 +138,10 @@ pub struct Mesh<T: Transport, C: Clock> {
     seen: SeenCache,
     events: VecDeque<Event>,
     next_gossip: u64,
+    timer: Option<BoxFut<()>>,
+    timer_deadline: Option<u64>,
+    send_buf: Vec<u8>,
+    inner_buf: Vec<u8>,
 }
 
 impl<T: Transport, C: Clock> std::fmt::Debug for Mesh<T, C> {
@@ -151,7 +157,7 @@ impl<T: Transport, C: Clock> std::fmt::Debug for Mesh<T, C> {
 impl<T, C> Mesh<T, C>
 where
     T: Transport,
-    C: Clock,
+    C: Clock + Clone + 'static,
     T::Signaling: 'static,
     T::Session: 'static,
     <T::Session as PeerSession>::Channel: 'static,
@@ -188,6 +194,10 @@ where
             seen: SeenCache::default(),
             events: VecDeque::new(),
             next_gossip: 0,
+            timer: None,
+            timer_deadline: None,
+            send_buf: Vec::with_capacity(1024),
+            inner_buf: Vec::with_capacity(1024),
         };
         mesh.keys
             .insert(mesh.config.peer_id, mesh.config.public_key);
@@ -292,16 +302,20 @@ where
                     room_id: self.config.room_id.clone(),
                 }),
             );
-            if let Some(signaling) = self.signaling.as_ref() {
-                let _ = signaling.send(&encode_signaling(&leave)?).await;
+            if encode_signaling_into(&leave, &mut self.send_buf).is_ok()
+                && let Some(signaling) = self.signaling.as_ref()
+            {
+                let _ = signaling.send(&self.send_buf).await;
                 let _ = signaling.close().await;
             }
         }
         self.signaling_open = false;
         self.signaling = None;
         self.signaling_recv = None;
-        let peers: Vec<PeerId> = self.links.keys().copied().collect();
-        for peer in peers {
+        self.timer = None;
+        self.timer_deadline = None;
+        let peers = snapshot_link_ids(&self.links);
+        for peer in peers.iter() {
             self.close_link(peer).await?;
         }
         self.closed = true;
@@ -328,59 +342,63 @@ where
         self.send_signaling(&join).await
     }
 
-    async fn send_signaling(&self, envelope: &Envelope) -> Result<()> {
+    async fn send_signaling(&mut self, envelope: &Envelope) -> Result<()> {
+        encode_signaling_into(envelope, &mut self.send_buf)?;
         let signaling = self.signaling.as_ref().ok_or(Error::Closed)?;
-        signaling.send(&encode_signaling(envelope)?).await?;
+        signaling.send(&self.send_buf).await?;
         Ok(())
     }
 
     async fn send_app(&mut self, hop: PeerId, dest: PeerId, payload: &[u8]) -> Result<()> {
-        let body = envelope(
+        encode_app_mesh_into(
             self.config.peer_id,
-            Some(dest),
+            dest,
             self.take_msg_id(),
-            envelope::Body::AppPayload(AppPayload {
-                payload: payload.to_vec(),
-            }),
-        );
-        self.send_mesh(hop, &body).await
+            payload,
+            &mut self.send_buf,
+        )?;
+        self.send_mesh_buf(hop).await
     }
 
     async fn send_relayed(&mut self, dest: PeerId, payload: &[u8]) -> Result<()> {
-        let inner = envelope(
+        encode_app_envelope_into(
             self.config.peer_id,
-            Some(dest),
+            dest,
             self.take_msg_id(),
-            envelope::Body::AppPayload(AppPayload {
-                payload: payload.to_vec(),
-            }),
+            payload,
+            &mut self.inner_buf,
         );
         let hop = self
             .graph
             .next_hop(self.config.peer_id, dest)
             .ok_or(Error::Unreachable(dest))?;
-        let outer = envelope(
-            self.config.peer_id,
-            Some(hop),
-            self.take_msg_id(),
-            envelope::Body::MsgRelay(MsgRelay {
-                origin: self.config.peer_id.to_vec(),
-                dest: dest.to_vec(),
+        encode_msg_relay_mesh_into(
+            &MsgRelayFrame {
+                from: self.config.peer_id,
+                to: hop,
+                msg_id: self.take_msg_id(),
+                origin: self.config.peer_id,
+                dest,
                 ttl: MSG_RELAY_TTL,
-                payload: inner.encode_to_vec(),
-            }),
-        );
-        self.send_mesh(hop, &outer).await
+                inner: &self.inner_buf,
+            },
+            &mut self.send_buf,
+        )?;
+        self.send_mesh_buf(hop).await
     }
 
-    async fn send_mesh(&self, hop: PeerId, envelope: &Envelope) -> Result<()> {
-        let frame = encode_mesh(envelope)?;
+    async fn send_mesh(&mut self, hop: PeerId, envelope: &Envelope) -> Result<()> {
+        encode_mesh_into(envelope, &mut self.send_buf)?;
+        self.send_mesh_buf(hop).await
+    }
+
+    async fn send_mesh_buf(&self, hop: PeerId) -> Result<()> {
         let channel = self
             .links
             .get(&hop)
             .and_then(|link| link.channel.as_ref())
             .ok_or(Error::Unreachable(hop))?;
-        channel.send(&frame).await?;
+        channel.send(&self.send_buf).await?;
         Ok(())
     }
 
@@ -452,55 +470,66 @@ where
                 return std::task::Poll::Ready(Wake::Signaling(message));
             }
 
-            let peers: Vec<PeerId> = self.links.keys().copied().collect();
-            for peer in peers {
-                if let Some(link) = self.links.get_mut(&peer) {
-                    if let Some(fut) = link.recv.as_mut()
-                        && let std::task::Poll::Ready(frame) = fut.as_mut().poll(cx)
-                    {
-                        return std::task::Poll::Ready(Wake::Channel { peer, frame });
-                    }
-                    if let Some(handshake) = link.handshake.as_mut()
-                        && handshake.completed.is_none()
-                        && let std::task::Poll::Ready(done) = handshake.future.as_mut().poll(cx)
-                    {
-                        handshake.completed = Some(done);
-                    }
-                    let outbound_ready = link.handshake.as_mut().and_then(|handshake| {
+            for (peer, link) in &mut self.links {
+                let peer = *peer;
+                if let Some(fut) = link.recv.as_mut()
+                    && let std::task::Poll::Ready(frame) = fut.as_mut().poll(cx)
+                {
+                    return std::task::Poll::Ready(Wake::Channel { peer, frame });
+                }
+                if let Some(handshake) = link.handshake.as_mut()
+                    && handshake.completed.is_none()
+                    && let std::task::Poll::Ready(done) = handshake.future.as_mut().poll(cx)
+                {
+                    handshake.completed = Some(done);
+                }
+                let outbound_ready =
+                    link.handshake.as_mut().and_then(|handshake| {
                         match handshake.handle.outbound.poll_next_unpin(cx) {
                             std::task::Poll::Ready(message) => Some(message),
                             std::task::Poll::Pending => None,
                         }
                     });
-                    if let Some(Some(message)) = outbound_ready {
-                        return std::task::Poll::Ready(Wake::HandshakeOut {
-                            peer,
-                            message: Some(message),
-                        });
-                    }
-                    let finished = link.handshake.as_ref().is_some_and(|handshake| {
-                        handshake.completed.is_some() && outbound_ready == Some(None)
+                if let Some(Some(message)) = outbound_ready {
+                    return std::task::Poll::Ready(Wake::HandshakeOut {
+                        peer,
+                        message: Some(message),
                     });
-                    if finished
-                        && let Some(handshake) = link.handshake.take()
-                        && let Some((session, result)) = handshake.completed
-                    {
-                        return std::task::Poll::Ready(Wake::HandshakeDone {
-                            peer,
-                            session,
-                            result,
-                        });
-                    }
+                }
+                let finished = link.handshake.as_ref().is_some_and(|handshake| {
+                    handshake.completed.is_some() && outbound_ready == Some(None)
+                });
+                if finished
+                    && let Some(handshake) = link.handshake.take()
+                    && let Some((session, result)) = handshake.completed
+                {
+                    return std::task::Poll::Ready(Wake::HandshakeDone {
+                        peer,
+                        session,
+                        result,
+                    });
                 }
             }
 
             let deadline = self.next_deadline();
             if self.clock.now_ms() >= deadline {
+                self.timer = None;
+                self.timer_deadline = None;
                 return std::task::Poll::Ready(Wake::Timer);
             }
 
-            let mut sleep = std::pin::pin!(self.clock.sleep_until(deadline));
-            if sleep.as_mut().poll(cx).is_ready() {
+            if self.timer_deadline != Some(deadline) {
+                let clock = self.clock.clone();
+                self.timer = Some(Box::pin(async move {
+                    clock.sleep_until(deadline).await;
+                }));
+                self.timer_deadline = Some(deadline);
+            }
+            if let Some(timer) = self.timer.as_mut()
+                && timer.as_mut().poll(cx).is_ready()
+            {
+                self.timer = None;
+                self.timer_deadline = None;
                 return std::task::Poll::Ready(Wake::Timer);
             }
             std::task::Poll::Pending
@@ -533,8 +562,8 @@ where
             self.next_gossip = now.saturating_add(GOSSIP_INTERVAL_MS);
         }
 
-        let peers: Vec<PeerId> = self.links.keys().copied().collect();
-        for peer in peers {
+        let peers = snapshot_link_ids(&self.links);
+        for peer in peers.iter() {
             let (ice_due, hello_due, retry_due, status) = {
                 let Some(link) = self.links.get(&peer) else {
                     continue;
@@ -891,7 +920,7 @@ where
         let Ok(dest) = PeerId::from_slice(&relay.dest) else {
             return Ok(());
         };
-        let Some(ice) = relay.ice.clone() else {
+        let Some(ice) = relay.ice.as_ref() else {
             return Ok(());
         };
         if dest == self.config.peer_id {
@@ -900,7 +929,7 @@ where
             {
                 return Ok(());
             }
-            let message = ice_relay_to_handshake(ice);
+            let message = ice_relay_to_handshake(ice.clone());
             self.remember_peer(origin).await?;
             self.deliver_handshake(origin, message).await?;
             return Ok(());
@@ -908,10 +937,10 @@ where
         if relay.ttl <= 1 {
             return Ok(());
         }
-        let mut seen_key = origin.to_vec();
-        seen_key.extend_from_slice(dest.as_bytes());
-        seen_key.extend_from_slice(&ice_fingerprint(&ice));
-        if self.seen.relay_seen(seen_key, self.clock.now_ms()) {
+        if self
+            .seen
+            .relay_seen(hash_ice_relay(origin, dest, ice), self.clock.now_ms())
+        {
             return Ok(());
         }
         let Some(hop) = self.graph.next_hop(self.config.peer_id, dest) else {
@@ -965,10 +994,10 @@ where
         {
             return Ok(());
         }
-        let mut seen_key = origin.to_vec();
-        seen_key.extend_from_slice(dest.as_bytes());
-        seen_key.extend_from_slice(&inner_msg_id_bytes(&relay.payload));
-        if self.seen.relay_seen(seen_key, self.clock.now_ms()) {
+        if self.seen.relay_seen(
+            hash_msg_relay(origin, dest, &relay.payload),
+            self.clock.now_ms(),
+        ) {
             return Ok(());
         }
         let Some(hop) = self.graph.next_hop(self.config.peer_id, dest) else {
@@ -1253,8 +1282,8 @@ where
     }
 
     async fn recompute_reachability(&mut self) -> Result<()> {
-        let peers: Vec<PeerId> = self.links.keys().copied().collect();
-        for peer in peers {
+        let peers = snapshot_link_ids(&self.links);
+        for peer in peers.iter() {
             if self.direct.contains(&peer) {
                 continue;
             }
@@ -1314,10 +1343,41 @@ fn parse_peer_info(peer_id: &[u8], public_key: &[u8]) -> Option<PeerId> {
     (peer == key).then_some(peer)
 }
 
-fn inner_msg_id_bytes(payload: &[u8]) -> Vec<u8> {
-    Envelope::decode(payload)
-        .map(|envelope| envelope.msg_id.to_be_bytes().to_vec())
-        .unwrap_or_else(|_| payload.to_vec())
+struct LinkIds {
+    ids: [PeerId; MAX_PEERS],
+    len: usize,
+    overflow: Vec<PeerId>,
+}
+
+impl LinkIds {
+    fn iter(&self) -> impl Iterator<Item = PeerId> + '_ {
+        self.ids[..self.len]
+            .iter()
+            .copied()
+            .chain(self.overflow.iter().copied())
+    }
+}
+
+fn snapshot_link_ids<T: Transport>(links: &BTreeMap<PeerId, Link<T>>) -> LinkIds {
+    let mut snapshot = LinkIds {
+        ids: [PeerId::from([0; PEER_ID_BYTES]); MAX_PEERS],
+        len: 0,
+        overflow: Vec::new(),
+    };
+    for id in links.keys().copied() {
+        if snapshot.overflow.is_empty() && snapshot.len < MAX_PEERS {
+            snapshot.ids[snapshot.len] = id;
+            snapshot.len += 1;
+        } else {
+            if snapshot.overflow.is_empty() {
+                snapshot
+                    .overflow
+                    .extend_from_slice(&snapshot.ids[..snapshot.len]);
+            }
+            snapshot.overflow.push(id);
+        }
+    }
+    snapshot
 }
 
 fn signaling_recv_fut<S: SignalingSocket + 'static>(

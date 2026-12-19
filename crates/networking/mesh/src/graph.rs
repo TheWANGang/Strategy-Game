@@ -57,9 +57,7 @@ impl Graph {
         parent.insert(from, from);
 
         while let Some(node) = queue.pop_front() {
-            let mut neighbors: Vec<PeerId> = self.neighbors(node).collect();
-            neighbors.sort_unstable();
-            for neighbor in neighbors {
+            for neighbor in self.neighbors(node) {
                 if parent.contains_key(&neighbor) {
                     continue;
                 }
@@ -78,7 +76,25 @@ impl Graph {
     }
 
     pub(crate) fn has_path(&self, from: PeerId, to: PeerId) -> bool {
-        self.next_hop(from, to).is_some()
+        if from == to {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        queue.push_back(from);
+        seen.insert(from);
+        while let Some(node) = queue.pop_front() {
+            for neighbor in self.neighbors(node) {
+                if !seen.insert(neighbor) {
+                    continue;
+                }
+                if neighbor == to {
+                    return true;
+                }
+                queue.push_back(neighbor);
+            }
+        }
+        false
     }
 }
 

@@ -6,6 +6,9 @@
 use std::future::Future;
 
 /// Clock used for ICE, Hello, gossip, and retry timers.
+///
+/// [`crate::Mesh`] clones the clock so a stored timer future can own it
+/// without borrowing the mesh.
 #[cfg_attr(not(target_arch = "wasm32"), trait_variant::make(Send))]
 pub trait Clock {
     /// Milliseconds from an arbitrary origin.

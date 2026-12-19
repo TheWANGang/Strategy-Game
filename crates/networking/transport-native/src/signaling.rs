@@ -40,7 +40,7 @@ impl SignalingSocket for NativeSignaling {
     async fn send(&self, bytes: &[u8]) -> Result<()> {
         let mut write = self.write.lock().await;
         write
-            .send(Message::Binary(bytes.to_vec().into()))
+            .send(Message::binary(bytes::Bytes::copy_from_slice(bytes)))
             .await
             .map_err(|err| Error::Backend(err.to_string()))
     }
@@ -50,7 +50,7 @@ impl SignalingSocket for NativeSignaling {
         loop {
             match read.next().await {
                 Some(Ok(Message::Binary(bytes))) => {
-                    return Ok(SignalingMessage::Binary(bytes.to_vec()));
+                    return Ok(SignalingMessage::Binary(Vec::from(bytes)));
                 }
                 Some(Ok(Message::Text(_))) => return Err(Error::TextFrame),
                 Some(Ok(Message::Close(_))) | None => return Ok(SignalingMessage::Closed),
