@@ -34,14 +34,14 @@ well-protected network should be able to beat a larger one with long, exposed li
 - Cargo ships, warships and escorts come from the same shipyards. Every ship built
   is a choice between trade and force.
 - **Routes can be blockaded.** A fleet or army holding a sea lane, pass or route
-  cuts supply through it, so keeping routes open matters ([ADR 0011](0011-logistics-model.md)).
+  cuts supply through it, so keeping routes open matters ([ADR 0022](0022-logistics-model.md)).
 - Naval power is mostly about **who can use the sea lanes**. Blockades, raiding and
   holding choke points are goals in their own right, not just a prelude to battles.
 
 ### Pillar 4: Few goods, standing orders, attention where it matters
 
 - Places produce **food and industrial capacity**, and only a few resources matter
-  in any one era, not a long list of commodities ([ADR 0011](0011-logistics-model.md)).
+  in any one era, not a long list of commodities ([ADR 0022](0022-logistics-model.md)).
 - Supply reaches places **by connection** through the network. You manage the
   network, not individual shipments.
 - The game **draws attention to problems**: a cut route, a blockaded port, a front
@@ -78,7 +78,7 @@ well-protected network should be able to beat a larger one with long, exposed li
   route's length, capacity, risk and seasons come from the terrain it crosses.
 - The character of generated worlds can be tuned, so games can be built around
   different ideas: an archipelago, continents, an inland sea.
-- Details are in [ADR 0008](0008-generated-geography.md).
+- Details are in [ADR 0019](0019-generated-geography.md).
 
 ## Consequences
 
@@ -112,16 +112,16 @@ well-protected network should be able to beat a larger one with long, exposed li
 
 ## Open questions
 
-1. **Setting:** proposed in [ADR 0009](0009-ancient-to-modern.md): history from
+1. **Setting:** proposed in [ADR 0020](0020-ancient-to-modern.md): history from
    the ancient era to the modern, on a generated world.
 2. **Land forces:** a full part of the game, or mostly naval with land only for
    holding places?
 3. **Players and length:** how many nations, and one evening or a campaign over weeks?
-   Spanning ancient to modern ([ADR 0009](0009-ancient-to-modern.md)) makes this pressing.
-   [ADR 0010](0010-length-winning-and-staying-in.md) proposes a full game in a night, with eras as chapters.
+   Spanning ancient to modern ([ADR 0020](0020-ancient-to-modern.md)) makes this pressing.
+   [ADR 0021](0021-length-winning-and-staying-in.md) proposes a full game in a night, with eras as chapters.
 4. **Diplomacy:** formal agreements (trade deals, alliances, rights of passage) in the
    rules, or left to players talking to each other?
-5. **Winning:** proposed in [ADR 0010](0010-length-winning-and-staying-in.md): there is no win condition,
+5. **Winning:** proposed in [ADR 0021](0021-length-winning-and-staying-in.md): there is no win condition,
    only a leaderboard for fun; removed players become barbarians.
-6. **Waiting for orders:** proposed in [ADR 0010](0010-length-winning-and-staying-in.md): a turn timer, and a missed turn
+6. **Waiting for orders:** proposed in [ADR 0021](0021-length-winning-and-staying-in.md): a turn timer, and a missed turn
    keeps running standing orders.

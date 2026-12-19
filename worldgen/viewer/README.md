@@ -1,7 +1,7 @@
 # World viewer
 
 Interactive 2.5D isometric viewer for evaluating generated worlds, per
-[ADR 0013](../../docs/adr/presentation/0013-rendering-generated-worlds.md). It generates
+[ADR 0024](../../docs/adr/presentation/0024-rendering-generated-worlds.md). It generates
 worlds in the browser (WebAssembly) and renders them with `wgpu` on **WebGPU**.
 
 Its own Cargo workspace, like `worldgen`, so the root workspace and CI are untouched.

@@ -106,7 +106,7 @@ experienced players often coordinate to stop anyone winning outright.
 
 ## What it means for us
 
-1. **ADR 0010 doesn't say what a vassal plays for.** AoW4's vassals can't win;
+1. **ADR 0021 doesn't say what a vassal plays for.** AoW4's vassals can't win;
    Oath's citizens can, if their side wins and they lead it. If our vassals only
    count towards their overlord, they're effectively eliminated, and become
    kingmakers. Options: vassals share in an overlord's win by rank (Pax Pamir's 5/3/1),

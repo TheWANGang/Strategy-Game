@@ -1,9 +1,9 @@
-# ADR 0009: From the ancient era to the modern
+# ADR 0020: From the ancient era to the modern
 
 Status: **Proposed**
 
 Builds on [ADR 0007](0007-design-pillars.md) (power through logistics) and
-[ADR 0008](0008-generated-geography.md) (generated, realistic geography).
+[ADR 0019](0019-generated-geography.md) (generated, realistic geography).
 
 ## Context
 
@@ -66,13 +66,13 @@ progress, not just wealth.
 ### 5. Few goods at any one time
 
 Pillar 4 of ADR 0007 still applies. Places produce food and industrial capacity
-([ADR 0011](0011-logistics-model.md)). New resources can matter in later eras (coal in the
+([ADR 0022](0022-logistics-model.md)). New resources can matter in later eras (coal in the
 industrial era, oil in the modern), but the number that matters at any one time stays
 small. Older resources can fade in importance as newer ones take over.
 
 ## Consequences
 
-- **Game length is the biggest consequence** (proposals in [ADR 0010](0010-length-winning-and-staying-in.md)). Playing from ancient to modern in one
+- **Game length is the biggest consequence** (proposals in [ADR 0021](0021-length-winning-and-staying-in.md)). Playing from ancient to modern in one
   game is long. Options include:
   - starting and ending games at any era (for example from the age of sail to the
     modern era), so a full span is one option among several;
@@ -84,7 +84,7 @@ small. Older resources can fade in importance as newer ones take over.
   losing it to a vanished host much worse. That strengthens the case for the
   encrypted backup shared among players (option C in
   [ADR 0006](../multiplayer/0006-host-disconnect.md)).
-- **World generation must serve every era.** ADR 0008's fairness check has to
+- **World generation must serve every era.** ADR 0019's fairness check has to
   consider each start's prospects across eras, not just at the beginning: a strong
   ancient start can be a weak modern one. Some imbalance between eras may be part of
   the appeal, as long as it's within the stated tolerance.

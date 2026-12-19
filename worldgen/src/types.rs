@@ -1,5 +1,5 @@
 //! Public types, presets, parameters, materials, biomes, resources, and graph schemas
-//! matching ADR 0008, ADR 0009, ADR 0011, and ADR 0012.
+//! matching ADR 0019, ADR 0020, ADR 0022, and ADR 0023.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ pub const TERRAIN_BIN_MAGIC: &[u8; 8] = b"SGWTERR1";
 /// Magic bytes at the start of `terrain_summary.bin`.
 pub const SUMMARY_BIN_MAGIC: &[u8; 8] = b"SGWSUMM1";
 
-/// Named world archetypes from ADR 0008.
+/// Named world archetypes from ADR 0019.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WorldPreset {
@@ -52,7 +52,7 @@ impl WorldPreset {
     }
 }
 
-/// Tunable world characteristics (0.0..=1.0 normalized sliders) from ADR 0008.
+/// Tunable world characteristics (0.0..=1.0 normalized sliders) from ADR 0019.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldParams {
     pub preset: WorldPreset,
@@ -281,9 +281,9 @@ pub mod resource_bits {
     pub const TIMBER: u8 = 1 << 1;
     pub const STONE: u8 = 1 << 2;
     pub const IRON: u8 = 1 << 3;
-    /// Industrial-era deposit present from turn 1 (ADR 0009).
+    /// Industrial-era deposit present from turn 1 (ADR 0020).
     pub const COAL: u8 = 1 << 4;
-    /// Modern-era deposit present from turn 1 (ADR 0009).
+    /// Modern-era deposit present from turn 1 (ADR 0020).
     pub const OIL: u8 = 1 << 5;
 }
 
@@ -438,7 +438,7 @@ pub struct StartSite {
     pub nearby_resources: ResourceSummary,
 }
 
-/// Validation checks from ADR 0008.
+/// Validation checks from ADR 0019.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ValidationReport {
     pub passed: bool,

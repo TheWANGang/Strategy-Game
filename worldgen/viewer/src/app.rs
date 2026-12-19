@@ -157,7 +157,7 @@ impl ViewerApp {
 
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.heading("World viewer");
-        ui.label(egui::RichText::new("worldgen · ADR 0013").weak());
+        ui.label(egui::RichText::new("worldgen · ADR 0024").weak());
         ui.separator();
 
         egui::CollapsingHeader::new("Generate").default_open(true).show(ui, |ui| {

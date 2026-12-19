@@ -1,14 +1,14 @@
-# ADR 0014: Deforestation and forestry
+# ADR 0025: Deforestation and forestry
 
 Status: **Proposed**
 
-Builds on [ADR 0008](0008-generated-geography.md) (generated geography),
-[ADR 0009](0009-ancient-to-modern.md) (technology changes the world) and
-[ADR 0011](0011-logistics-model.md) (places produce from the land around them).
+Builds on [ADR 0019](0019-generated-geography.md) (generated geography),
+[ADR 0020](0020-ancient-to-modern.md) (technology changes the world) and
+[ADR 0022](0022-logistics-model.md) (places produce from the land around them).
 
 ## Context
 
-Worlds start with generated forests ([ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md),
+Worlds start with generated forests ([ADR 0023](../architecture/0023-worldgen-and-sim-boundary.md),
 section 7). Historically, civilisations cleared forest for farms, fuel and building, and
 only later learned to replant. Letting players reshape the land this way makes growth
 visible and gives forests a cost when they're lost.

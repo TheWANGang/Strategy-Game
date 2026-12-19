@@ -1,4 +1,4 @@
-//! Interactive 2.5D isometric viewer for generated worlds (ADR 0013).
+//! Interactive 2.5D isometric viewer for generated worlds (ADR 0024).
 //! Runs in the browser (WebGPU) and natively, from the same code.
 
 mod app;
@@ -16,7 +16,7 @@ use eframe::egui_wgpu::{self, wgpu};
 
 fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-    // WebGPU only in the browser (ADR 0013); native backends otherwise.
+    // WebGPU only in the browser (ADR 0024); native backends otherwise.
     setup.instance_descriptor.backends = if cfg!(target_arch = "wasm32") {
         wgpu::Backends::BROWSER_WEBGPU
     } else {

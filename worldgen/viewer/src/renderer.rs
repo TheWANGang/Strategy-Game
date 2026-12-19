@@ -1,5 +1,5 @@
 //! The rendering engine: draws a world into its own low-resolution colour + depth target.
-//! It knows nothing about egui; the UI only displays the resulting texture (ADR 0013).
+//! It knows nothing about egui; the UI only displays the resulting texture (ADR 0024).
 //!
 //! Technique: a fine height field is baked on the GPU once per world (bake.wgsl), then every
 //! screen pixel is traced through it (march.wgsl). There is no terrain geometry, so the

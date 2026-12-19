@@ -1,12 +1,12 @@
-# ADR 0013: Rendering generated worlds
+# ADR 0024: Rendering generated worlds
 
 Status: **Proposed**
 
 Builds on [ADR 0007](../game-design/0007-design-pillars.md) (readable network, low bookkeeping),
-[ADR 0008](../game-design/0008-generated-geography.md) (realistic geography),
-[ADR 0009](../game-design/0009-ancient-to-modern.md) (ancient to modern),
-[ADR 0011](../game-design/0011-logistics-model.md) (visible supply, blockades, bottlenecks), and
-[ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md) (`WorldGeometry` and the `worldgen` boundary).
+[ADR 0019](../game-design/0019-generated-geography.md) (realistic geography),
+[ADR 0020](../game-design/0020-ancient-to-modern.md) (ancient to modern),
+[ADR 0022](../game-design/0022-logistics-model.md) (visible supply, blockades, bottlenecks), and
+[ADR 0023](../architecture/0023-worldgen-and-sim-boundary.md) (`WorldGeometry` and the `worldgen` boundary).
 
 Exact input schema: [`worldgen/FORMAT.md`](../../../worldgen/FORMAT.md) (on branch `explore/worldgen`).
 
@@ -96,7 +96,7 @@ Dynamic changes must never rebuild the static terrain:
    (sea lane, coastal lane, river, land road, mountain pass, candidate canal); `places`
    with distinct silhouettes per `PlaceKind`, sized by `capacity`; `starts` with their
    era scores in diagnostic mode; and the logistics overlays from
-   [ADR 0011](../game-design/0011-logistics-model.md) (supply, blockades, bottlenecks,
+   [ADR 0022](../game-design/0022-logistics-model.md) (supply, blockades, bottlenecks,
    stalled production) on top. In 2.5D, these sit on the terrain surface and must stay
    visible (see occlusion, section 1).
 4. **Local animation (later, no network cost):** shoreline waves, sea-lane glint, cloud
@@ -124,7 +124,7 @@ The viewer can switch instantly between views of the same world:
 ### 7. Canals and player-drawn previews
 
 For `candidate_canals` now, and player-drawn canals later
-([ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md)):
+([ADR 0023](../architecture/0023-worldgen-and-sim-boundary.md)):
 - Render the cut as a real channel: **water → masonry quay wall → sloped bank → towpath**.
 - Show **lock gates** where `elevation_profile_m` steps up above sea level.
 - Show an **elevation cross-section** when hovering or previewing a canal.
@@ -137,7 +137,7 @@ For `candidate_canals` now, and player-drawn canals later
   roads, ice, scars) as separate derived layers so resetting or replaying is trivial.
 - Do **not** invent gameplay-relevant facts. Vegetation, ground shape that affects building
   or movement, and the human layer come from shared data
-  ([ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md), section 7). Detail below
+  ([ADR 0023](../architecture/0023-worldgen-and-sim-boundary.md), section 7). Detail below
   cell size is decoration only, deterministic from the world seed.
 - Do **not** render hidden enemy information unless it's in the player's filtered view.
 - Do **not** let relief permanently hide straits, passes, sea lanes or alerts: the player

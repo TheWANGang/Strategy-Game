@@ -10,21 +10,21 @@ nothing here is reconstructed from memory.
 
 | Note | Topic | Bears on |
 |------|-------|----------|
-| [endgame-and-winning](endgame-and-winning.md) | The 4X endgame problem, victory conditions, mop-up | [ADR 0010](../adr/game-design/0010-length-winning-and-staying-in.md), [ADR 0009](../adr/game-design/0009-ancient-to-modern.md) |
-| [comebacks-kingmaking-elimination](comebacks-kingmaking-elimination.md) | Runaway leaders, leader-bashing, kingmaking, player elimination | [ADR 0010](../adr/game-design/0010-length-winning-and-staying-in.md) |
+| [endgame-and-winning](endgame-and-winning.md) | The 4X endgame problem, victory conditions, mop-up | [ADR 0021](../adr/game-design/0021-length-winning-and-staying-in.md), [ADR 0020](../adr/game-design/0020-ancient-to-modern.md) |
+| [comebacks-kingmaking-elimination](comebacks-kingmaking-elimination.md) | Runaway leaders, leader-bashing, kingmaking, player elimination | [ADR 0021](../adr/game-design/0021-length-winning-and-staying-in.md) |
 | [logistics-and-simultaneous-turns](logistics-and-simultaneous-turns.md) | How games model supply; simultaneous turns | [ADR 0007](../adr/game-design/0007-design-pillars.md) |
-| [world-generation](world-generation.md) | Realistic procedural maps | [ADR 0008](../adr/game-design/0008-generated-geography.md) |
-| [winning-without-elimination](winning-without-elimination.md) | How war games decide a winner without knocking players out | [ADR 0010](../adr/game-design/0010-length-winning-and-staying-in.md) |
+| [world-generation](world-generation.md) | Realistic procedural maps | [ADR 0019](../adr/game-design/0019-generated-geography.md) |
+| [winning-without-elimination](winning-without-elimination.md) | How war games decide a winner without knocking players out | [ADR 0021](../adr/game-design/0021-length-winning-and-staying-in.md) |
 | [networking-and-determinism](networking-and-determinism.md) | Lockstep, desyncs, floating point | [ADR 0002](../adr/multiplayer/0002-authority-voted-host.md), [ADR 0004](../adr/sim/0004-deterministic-sim.md) |
 
 ## What the reading changes
 
 The sources mostly support the direction of our records, but they raise these
-points, most of them against ADR 0010:
+points, most of them against ADR 0021:
 
 1. **Kingmaking is the biggest new risk.** Vassals and beaten players who can't win
    but can decide who does are the classic kingmaking setup, and the sources rank
-   kingmaking as the most disliked multiplayer problem. ADR 0010 makes it more
+   kingmaking as the most disliked multiplayer problem. ADR 0021 makes it more
    likely, not less.
 2. **A visible leader invites leader-bashing.** We treated "everyone can see who's
    winning" as a comeback mechanism. The sources treat it as a known problem

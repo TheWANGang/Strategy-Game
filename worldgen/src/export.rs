@@ -144,7 +144,7 @@ pub fn encode_terrain_bin(w: &mut impl Write, grid: &WorldGrid) -> std::io::Resu
     Ok(())
 }
 
-/// Binary layout for `terrain_summary.bin` (immutable read-only input for `sim` per ADR 0012):
+/// Binary layout for `terrain_summary.bin` (immutable read-only input for `sim` per ADR 0023):
 /// - `[0..8]`   magic `SGWSUMM1`
 /// - `[8..12]`  generator_version (`u32` LE)
 /// - `[12..16]` summary_width (`u32` LE)

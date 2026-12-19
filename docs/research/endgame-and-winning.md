@@ -56,7 +56,7 @@ to end or play out the rest.
 - **Supports** eras changing what matters (Sotala), and standing orders (Stewart).
 - **Challenges** our fixed end as the only ending. Johnson's threshold and double
   victory, and Stewart's "know when the game is over", both end decided games early.
-  ADR 0010 should consider an early end when one nation is clearly dominant, so the
+  ADR 0021 should consider an early end when one nation is clearly dominant, so the
   last era isn't a formality.
-- **Crusader Kings' vassals** are the closest existing model to ADR 0010's vassals,
+- **Crusader Kings' vassals** are the closest existing model to ADR 0021's vassals,
   and worth studying.

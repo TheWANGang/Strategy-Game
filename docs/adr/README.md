@@ -40,13 +40,6 @@ or computed goes in sim.
 | [0005](architecture/0005-crate-boundaries.md) | architecture | Crate boundaries and dependency rules | Proposed | everything |
 | [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Superseded by 0014 | `host`, `client`, `lobby`, `protocol` |
 | [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, apps |
-| [0008](game-design/0008-generated-geography.md) | game-design | Generated, realistic geography | Proposed | `sim`, `host`, apps; possibly a new crate |
-| [0009](game-design/0009-ancient-to-modern.md) | game-design | From the ancient era to the modern | Proposed | `sim`, apps |
-| [0010](game-design/0010-length-winning-and-staying-in.md) | game-design | Game length, winning, and staying in the game | Proposed | `sim`, `host`, `lobby`, apps |
-| [0011](game-design/0011-logistics-model.md) | game-design | Logistics: production, resources and supply | Proposed | `sim`, apps |
-| [0012](architecture/0012-worldgen-and-sim-boundary.md) | architecture | World generation, terrain representation, and the simulation boundary | Proposed | `worldgen` (new), `sim`, `host`, apps |
-| [0013](presentation/0013-rendering-generated-worlds.md) | presentation | Rendering generated worlds | Proposed | `web`, `native`, world viewer |
-| [0014](game-design/0014-deforestation-and-forestry.md) | game-design | Deforestation and forestry | Proposed | `sim`, `worldgen`, presentation |
 | [0008](netv2/0008-native-only.md) | netv2 | Native-only platform | Proposed | apps, CI |
 | [0009](netv2/0009-transport-webrtc-mesh.md) | netv2 | Transport: WebRTC mesh | Proposed | `net` |
 | [0010](netv2/0010-authority-verified-log.md) | netv2 | Authority: verified action log | Proposed | `lobby`, `client` |
@@ -58,6 +51,13 @@ or computed goes in sim.
 | [0016](netv2/0016-crate-boundaries.md) | netv2 | Crate boundaries for networking v2 | Proposed | everything |
 | [0017](netv2/0017-protobuf-encoding.md) | netv2 | Wire encoding: protobuf | Proposed | `protocol` |
 | [0018](netv2/0018-zk-proofs.md) | netv2 | Zero-knowledge proofs of hidden actions | Proposed | `proofs`, `sim`, `client` |
+| [0019](game-design/0019-generated-geography.md) | game-design | Generated, realistic geography | Proposed | `sim`, `host`, apps; possibly a new crate |
+| [0020](game-design/0020-ancient-to-modern.md) | game-design | From the ancient era to the modern | Proposed | `sim`, apps |
+| [0021](game-design/0021-length-winning-and-staying-in.md) | game-design | Game length, winning, and staying in the game | Proposed | `sim`, `host`, `lobby`, apps |
+| [0022](game-design/0022-logistics-model.md) | game-design | Logistics: production, resources and supply | Proposed | `sim`, apps |
+| [0023](architecture/0023-worldgen-and-sim-boundary.md) | architecture | World generation, terrain representation, and the simulation boundary | Proposed | `worldgen` (new), `sim`, `host`, apps |
+| [0024](presentation/0024-rendering-generated-worlds.md) | presentation | Rendering generated worlds | Proposed | `web`, `native`, world viewer |
+| [0025](game-design/0025-deforestation-and-forestry.md) | game-design | Deforestation and forestry | Proposed | `sim`, `worldgen`, presentation |
 | — | netv2 | [Protocol schema, checks, and examples](netv2/protocol.md) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | [Cryptography](netv2/crypto.md) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | [Lobby](netv2/lobby.md) | Proposed | `lobby` |

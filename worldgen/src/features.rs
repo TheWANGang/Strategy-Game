@@ -310,7 +310,7 @@ pub fn extract_features(grid: &mut WorldGrid, params: &WorldParams, attempt: u32
     // 7. Recognize candidate canal corridors (narrow low isthmuses).
     let candidate_canals = detect_candidate_canals(grid);
 
-    // 8. Pick starting sites & run ADR 0008 fairness/connectivity validation.
+    // 8. Pick starting sites & run ADR 0019 fairness/connectivity validation.
     let (starts, validation) = select_and_validate_starts(grid, params, &places, &routes, attempt);
 
     ExtractedWorld {

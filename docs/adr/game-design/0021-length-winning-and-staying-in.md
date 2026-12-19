@@ -1,10 +1,10 @@
-# ADR 0010: Game length, winning, and staying in the game
+# ADR 0021: Game length, winning, and staying in the game
 
 Status: **Proposed**
 
 Builds on [ADR 0007](0007-design-pillars.md) (pillars),
-[ADR 0008](0008-generated-geography.md) (generated geography) and
-[ADR 0009](0009-ancient-to-modern.md) (ancient to modern). Informed by the research
+[ADR 0019](0019-generated-geography.md) (generated geography) and
+[ADR 0020](0020-ancient-to-modern.md) (ancient to modern). Informed by the research
 notes on [winning without elimination](../../research/winning-without-elimination.md)
 and [comebacks, kingmaking and elimination](../../research/comebacks-kingmaking-elimination.md).
 
@@ -89,7 +89,7 @@ considered).
 **Havens.**
 
 - Barbarians can retreat to **havens**: remote islands, fjords, frozen coasts, the
-  edge of the steppe. World generation (ADR 0008) must provide them.
+  edge of the steppe. World generation (ADR 0019) must provide them.
 - Reaching a haven safely gives a **large recovery bonus**. The journey is risky: a
   force caught on the way can be destroyed (and later reappears, as above).
 - Havens can be taken by nations in later eras, as the world fills up.
@@ -123,7 +123,7 @@ record.
   shorter stretch, or a single era.
 - Each era is a **chapter** with a target length, for example 6 to 10 turns. With
   simultaneous planning (pillar 7) and a turn timer, a five-era game fits a night.
-- Every era starts with a **transition** in which the world changes (ADR 0009), and
+- Every era starts with a **transition** in which the world changes (ADR 0020), and
   ends at a natural place to stop. A group can play two eras one night and continue
   another.
 
@@ -142,12 +142,12 @@ record.
 Beyond the barbarians, catch-up comes from the world rather than handicaps:
 
 - **Eras reshuffle what matters.** A new era can make a different strait, coalfield
-  or oilfield decisive. World checks (ADR 0008) should make sure every nation has
+  or oilfield decisive. World checks (ADR 0019) should make sure every nation has
   something valuable in at least one later era.
 - **Raiding is cheaper than defending.** Smaller nations and barbarians can hurt a
   large nation's supply out of proportion to their size.
 - **Trailing nations catch up faster.** Technology spreads through contact
-  (ADR 0009).
+  (ADR 0020).
 
 ## Consequences
 
@@ -166,7 +166,7 @@ Beyond the barbarians, catch-up comes from the world rather than handicaps:
 - **sim:** needs barbarians as a kind of player without territory, plunder, passive
   recovery and reappearing, settling by raiding, havens, looting by nations,
   overextension, and the leaderboard.
-- **World generation (ADR 0008):** "every nation gets a moment" still applies, and
+- **World generation (ADR 0019):** "every nation gets a moment" still applies, and
   worlds must include havens for barbarians.
 - **multiplayer:** players can join and leave mid-game, and the host must keep
   absent players' nations running.

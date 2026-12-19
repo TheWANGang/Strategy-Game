@@ -1,6 +1,6 @@
 //! Experimental procedural world generator (data only — no rendering, no sim).
 //!
-//! Pipeline (per ADR 0008 and ADR 0012):
+//! Pipeline (per ADR 0019 and ADR 0023):
 //! 1. Macro preset shaping + static fake tectonics + domain-warped fBm/ridged noise.
 //! 2. Sea-level calibration + light particle hydraulic erosion.
 //! 3. Priority-Flood depression filling + basin labeling + D8 flow/river extraction.

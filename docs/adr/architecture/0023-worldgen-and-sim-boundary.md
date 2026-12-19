@@ -1,21 +1,21 @@
-# ADR 0012: World generation, terrain representation, and the simulation boundary
+# ADR 0023: World generation, terrain representation, and the simulation boundary
 
 Status: **Proposed**
 
 Builds on [ADR 0004](../sim/0004-deterministic-sim.md) (deterministic, pure `sim`),
 [ADR 0007](../game-design/0007-design-pillars.md) (network of places and routes, low bookkeeping),
-[ADR 0008](../game-design/0008-generated-geography.md) (generated, realistic geography stored once),
-[ADR 0009](../game-design/0009-ancient-to-modern.md) (ancient to modern),
-[ADR 0010](../game-design/0010-length-winning-and-staying-in.md) (open-ended play and staying in), and
-[ADR 0011](../game-design/0011-logistics-model.md) (logistics: production, resources, and supply).
+[ADR 0019](../game-design/0019-generated-geography.md) (generated, realistic geography stored once),
+[ADR 0020](../game-design/0020-ancient-to-modern.md) (ancient to modern),
+[ADR 0021](../game-design/0021-length-winning-and-staying-in.md) (open-ended play and staying in), and
+[ADR 0022](../game-design/0022-logistics-model.md) (logistics: production, resources, and supply).
 
 ## Context
 
 Three constraints pull against each other when turning generated geography into a playable game:
 
-1. **Simulation purity.** `sim` forbids floats, IO, and hashed collections ([ADR 0004](../sim/0004-deterministic-sim.md)), whereas realistic terrain generation (noise, erosion, climate, coastlines) is far simpler and faster with floating-point maths. Because the host generates the world once and stores it ([ADR 0008](../game-design/0008-generated-geography.md)), the generator does not need bit-exact cross-platform reproduction during play.
+1. **Simulation purity.** `sim` forbids floats, IO, and hashed collections ([ADR 0004](../sim/0004-deterministic-sim.md)), whereas realistic terrain generation (noise, erosion, climate, coastlines) is far simpler and faster with floating-point maths. Because the host generates the world once and stores it ([ADR 0019](../game-design/0019-generated-geography.md)), the generator does not need bit-exact cross-platform reproduction during play.
 2. **Playable clarity vs. organic growth.** [ADR 0007](../game-design/0007-design-pillars.md) makes the game a graph of major places and routes to avoid tile-by-tile micromanagement. Fixed, pre-carved provinces (like *Europa Universalis* or *Risk*), however, jump borders in big chunks and stop tiny ancient civilisations from growing organically into empty frontiers.
-3. **Player freedom vs. artifacts.** Features like canals ([ADR 0009](../game-design/0009-ancient-to-modern.md)) are much more interesting if players can choose where to dig them rather than clicking only pre-baked icons. Yet letting players edit raw pixels freely produces ugly visual and geographic artifacts (slot canyons over mountains, 1-pixel diagonal leaks, drained lakes, capital moats) and breaks the place-and-route graph.
+3. **Player freedom vs. artifacts.** Features like canals ([ADR 0020](../game-design/0020-ancient-to-modern.md)) are much more interesting if players can choose where to dig them rather than clicking only pre-baked icons. Yet letting players edit raw pixels freely produces ugly visual and geographic artifacts (slot canyons over mountains, 1-pixel diagonal leaks, drained lakes, capital moats) and breaks the place-and-route graph.
 
 At the same time, [docs/research/world-generation.md](../../research/world-generation.md) notes that building a believable world is mostly a solved pipeline (coarse shape control, light erosion, rain shadows, biomes), while the real design effort belongs in compiling a good strategy graph and tuning fairness across eras.
 
@@ -26,17 +26,17 @@ At the same time, [docs/research/world-generation.md](../../research/world-gener
 - Create a separate `worldgen` crate (to be added to `[workspace.metadata.architecture]` and `ARCHITECTURE.md` once this record is accepted).
 - `worldgen` runs only at game start (called by `host`) and in offline tuning tools. It may use floating-point maths and approved third-party noise/math crates without weakening `sim`'s lints.
 - `sim` remains pure, float-free, and free of world-generation code.
-- A standalone interactive world viewer renders generated worlds and their overlaid graphs so generation can be tuned before building the full game client. It runs in the browser (Rust, `wgpu`, WebGPU), generates worlds there, and lives in `worldgen/viewer` (see [ADR 0013](../presentation/0013-rendering-generated-worlds.md)).
+- A standalone interactive world viewer renders generated worlds and their overlaid graphs so generation can be tuned before building the full game client. It runs in the browser (Rust, `wgpu`, WebGPU), generates worlds there, and lives in `worldgen/viewer` (see [ADR 0024](../presentation/0024-rendering-generated-worlds.md)).
 
 ### 2. Staged, raster-backed generation
 
 Use a compact 2D raster grid as the geographic source of truth during generation (easier than a mesh alone for erosion, hydrology, wind/rain shadows, and painted pixel rendering), built in stages:
 
-1. **Macro constraints from the preset** (for example *Archipelago*, *Continents*, *Inland sea*, *Frontier* from [ADR 0008](../game-design/0008-generated-geography.md)), so worlds reliably match the intended style instead of rejecting most seeds.
+1. **Macro constraints from the preset** (for example *Archipelago*, *Continents*, *Inland sea*, *Frontier* from [ADR 0019](../game-design/0019-generated-geography.md)), so worlds reliably match the intended style instead of rejecting most seeds.
 2. **Static fake tectonics + domain-warped noise:** coarse Voronoi plates with assigned drift vectors raise mountain belts, trenches, and island arcs where plates meet, blended with multi-octave noise. Full multi-million-year plate drift simulation is not required.
 3. **Hydrology and light erosion:** sea level flooding, depression filling (e.g. Priority-Flood or Planchon-Darboux), light hydraulic erosion, and D8 flow accumulation so rivers carve valleys and always reach the sea or a basin.
-4. **Climate, biomes, and deposits:** latitude and elevation temperature, simple prevailing-wind rain shadows, Whittaker-style land cover, and geological resources placed from turn 1 (including late-era coal and oil per [ADR 0009](../game-design/0009-ancient-to-modern.md)).
-5. **Graph extraction and validation:** compile places, routes, straits, passes, harbours, and candidate corridors from the raster, then check viability, connectivity, contested choke points, and fairness across eras ([ADR 0008](../game-design/0008-generated-geography.md)). If a world fails, deterministically retry with a derived seed.
+4. **Climate, biomes, and deposits:** latitude and elevation temperature, simple prevailing-wind rain shadows, Whittaker-style land cover, and geological resources placed from turn 1 (including late-era coal and oil per [ADR 0020](../game-design/0020-ancient-to-modern.md)).
+5. **Graph extraction and validation:** compile places, routes, straits, passes, harbours, and candidate corridors from the raster, then check viability, connectivity, contested choke points, and fairness across eras ([ADR 0019](../game-design/0019-generated-geography.md)). If a world fails, deterministically retry with a derived seed.
 
 ### 3. Output is three paired artifacts sharing stable integer IDs
 
@@ -59,7 +59,7 @@ Every generated world compiles down to three linked structures sharing `PlaceId`
 
 - Players still interact primarily with **places and routes**, not individual tiles.
 - Every owned hub radiates **reach** across `TerrainSummary` using deterministic integer cost (tie-broken by ID per [ADR 0004](../sim/0004-deterministic-sim.md)): cheap along plains, rivers, and roads; expensive over hills, forests, and deserts; blocked by high peaks.
-- Borders therefore **paint organically pixel-by-pixel** along natural terrain. Unclaimed interiors stay genuinely empty in the ancient era and fill in as hubs grow, new outposts are founded, and roads/railways reduce terrain cost ([ADR 0009](../game-design/0009-ancient-to-modern.md)).
+- Borders therefore **paint organically pixel-by-pixel** along natural terrain. Unclaimed interiors stay genuinely empty in the ancient era and fill in as hubs grow, new outposts are founded, and roads/railways reduce terrain cost ([ADR 0020](../game-design/0020-ancient-to-modern.md)).
 - Because territory fill is **derived** from hubs, routes, and `TerrainSummary`, painted borders do not need to be transmitted over the network or saved as pixel arrays.
 
 ### 6. Player-drawn infrastructure: sketch, validate, smooth, splice
@@ -70,14 +70,14 @@ Freehand player-drawn infrastructure (especially **canals**, and later roads/rai
 2. **Smooth and validate:** snap endpoints to navigable water, rivers, or existing canals; smooth with integer corner-cutting (no floats); reject self-intersections and loops; enforce territorial control, city-core protection, valid water-to-water endpoints, and maximum excavation depth.
 3. **Artifact-free carving:** stamp channels with a guaranteed minimum width using integer rounded-capsule `distance²` (no 1-pixel diagonal leaks), flare entrances at coasts, taper a bank/quay cross-section profile, clean up tiny orphan slivers, and **auto-place bridges** where a canal crosses existing land routes.
 4. **Automatic lock gates:** across moderate hills, step the channel with lock gates instead of carving impossible vertical slot canyons — and never drain elevated inland lakes into the sea.
-5. **Splice into `SimWorld`:** mutable game state stores only the compact accepted command (`BuildCanal { waypoints, ... }`). On completion, `sim` splices a real `RouteId` into the graph (connecting to existing hubs or inserting a junction node), so network supply, resource connections, blockades, forts, and raids ([ADR 0011](../game-design/0011-logistics-model.md)) all work automatically with no special cases. Overlapping simultaneous-turn builds resolve deterministically (merge at a shared junction or reject/refund the conflicting segment).
+5. **Splice into `SimWorld`:** mutable game state stores only the compact accepted command (`BuildCanal { waypoints, ... }`). On completion, `sim` splices a real `RouteId` into the graph (connecting to existing hubs or inserting a junction node), so network supply, resource connections, blockades, forts, and raids ([ADR 0022](../game-design/0022-logistics-model.md)) all work automatically with no special cases. Overlapping simultaneous-turn builds resolve deterministically (merge at a shared junction or reject/refund the conflicting segment).
 
 ### 7. Worldgen decides facts; the renderer only decorates
 
 Anything the rules can depend on is generated (or, later, game state) at a fixed resolution and shared by every player. The renderer may add detail below that resolution only as decoration that never contradicts the rules.
 
-- **Generated facts:** elevation, water, rivers (course and flow), climate, materials, resources, and **vegetation density and kind per cell**. Forest affects reach, movement, timber and possibly concealment, so it's a `worldgen` output (in `TerrainSummary` for `sim` and in `WorldGeometry` for presentation), not something each renderer infers from materials. Forest cover then changes during play ([ADR 0014](../game-design/0014-deforestation-and-forestry.md)): `TerrainSummary` keeps the generated starting cover, and `sim` records clearing and replanting as compact game state.
-- **The human layer is game state, not terrain:** farmland, settlements and roads come from `sim` and the client's filtered view, not from `worldgen` materials. The one exception is the small amount of farmland that exists at the start where it forms naturally ([ADR 0014](../game-design/0014-deforestation-and-forestry.md)): `worldgen` marks those sites, and they become game state from turn 1. (`MaterialId::FarmlandPlain` is a misnomer to revisit: today it marks fertile plain, not farms.)
+- **Generated facts:** elevation, water, rivers (course and flow), climate, materials, resources, and **vegetation density and kind per cell**. Forest affects reach, movement, timber and possibly concealment, so it's a `worldgen` output (in `TerrainSummary` for `sim` and in `WorldGeometry` for presentation), not something each renderer infers from materials. Forest cover then changes during play ([ADR 0025](../game-design/0025-deforestation-and-forestry.md)): `TerrainSummary` keeps the generated starting cover, and `sim` records clearing and replanting as compact game state.
+- **The human layer is game state, not terrain:** farmland, settlements and roads come from `sim` and the client's filtered view, not from `worldgen` materials. The one exception is the small amount of farmland that exists at the start where it forms naturally ([ADR 0025](../game-design/0025-deforestation-and-forestry.md)): `worldgen` marks those sites, and they become game state from turn 1. (`MaterialId::FarmlandPlain` is a misnomer to revisit: today it marks fertile plain, not farms.)
 - **Ground shape below cell size is a fact, not decoration.** It decides where buildings fit and how troops move, so contours must match between players. The authoritative fine surface comes from shared data (generated once by the host and distributed with the world), possibly with a pre-computed navigation mesh or placement grid derived from it. Renderers draw that surface and may smooth between its samples, but must not add relief that changes what looks buildable or passable.
 - **Pure decoration:** individual tree positions and shapes, river meanders within the generated course, ground texture, light, shadow, water effects. It's deterministic from the world seed so everyone sees the same world, but nothing in `sim` reads it.
 
@@ -113,7 +113,7 @@ Anything the rules can depend on is generated (or, later, game state) at a fixed
 
 1. Exact resolutions for `TerrainSummary` and `WorldGeometry`, and whether world maps wrap horizontally. Worlds will need to be significantly larger than today's `512×256`.
 2. Exact algorithms and spacing/pruning rules for harbour shelter scoring, strait detection, mountain pass routing, and keeping the route graph readable.
-3. ~~Where the standalone world viewer lives~~ — answered: `worldgen/viewer`, an interactive browser viewer ([ADR 0013](../presentation/0013-rendering-generated-worlds.md)).
+3. ~~Where the standalone world viewer lives~~ — answered: `worldgen/viewer`, an interactive browser viewer ([ADR 0024](../presentation/0024-rendering-generated-worlds.md)).
 4. Whether players can found new hubs anywhere viable on `TerrainSummary`, or only at extracted candidate sites (bays, river mouths, passes, oases).
 5. Canal capacity tiers (e.g. shallow barge canal vs. ocean-ship canal, upgradable across eras) and whether neglected canals require maintenance or silt up.
 6. Whether `worldgen` generates a fine polygon mesh internally before rasterising, or stays raster-only throughout.

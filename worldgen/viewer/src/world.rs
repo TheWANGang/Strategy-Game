@@ -1,5 +1,5 @@
 //! Reads generated worlds through the exported format (`worldgen/FORMAT.md`), never through
-//! `worldgen`'s internal types, so the format stays the contract (ADR 0013).
+//! `worldgen`'s internal types, so the format stays the contract (ADR 0024).
 
 use serde::Deserialize;
 

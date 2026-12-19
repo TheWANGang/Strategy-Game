@@ -1,7 +1,7 @@
 # worldgen (experimental)
 
-Standalone procedural world generator for exploring [ADR 0008](../docs/adr/game-design/0008-generated-geography.md)
-and [ADR 0012](../docs/adr/architecture/0012-worldgen-and-sim-boundary.md) on the
+Standalone procedural world generator for exploring [ADR 0019](../docs/adr/game-design/0019-generated-geography.md)
+and [ADR 0023](../docs/adr/architecture/0023-worldgen-and-sim-boundary.md) on the
 `explore/worldgen` branch.
 
 Everything is self-contained in this directory (its own `[workspace]` in `Cargo.toml`)
@@ -11,7 +11,7 @@ so the root workspace, `sim`, and CI stay untouched while we experiment.
 binary/JSON export. **No rendering, no simulation, no networking.**
 
 See [FORMAT.md](FORMAT.md) for the exact binary/JSON schema and
-[ADR 0013](../docs/adr/presentation/0013-rendering-generated-worlds.md) for rendering guidance.
+[ADR 0024](../docs/adr/presentation/0024-rendering-generated-worlds.md) for rendering guidance.
 
 ## Pipeline
 

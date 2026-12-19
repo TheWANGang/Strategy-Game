@@ -35,7 +35,7 @@ he presents as a basis for towns, biomes, nations and watersheds.
 
 - **Erosion, or something like it, matters for realism**: rivers that run to the sea
   and valleys that make sense. Full simulation is slow; mapgen4 shows a cheaper
-  approach still gives believable rivers and rain shadows. ADR 0008's "as simple as
+  approach still gives believable rivers and rain shadows. ADR 0019's "as simple as
   it can be while still producing believable results" is the right framing; the
   choice of method is still open.
 - **Staged generation gives control.** Fix or constrain the large-scale shape first
@@ -45,5 +45,5 @@ he presents as a basis for towns, biomes, nations and watersheds.
 - **A triangle/polygon mesh fits our network** of places and routes better than a
   tile grid: regions become candidate places, edges become candidate routes, and
   rivers follow the mesh.
-- **Neither source discusses floating point or determinism**, so ADR 0008's reasoning
+- **Neither source discusses floating point or determinism**, so ADR 0019's reasoning
   on letting the generator use floats remains our own.

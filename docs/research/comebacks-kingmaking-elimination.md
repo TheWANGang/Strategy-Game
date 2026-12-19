@@ -46,7 +46,7 @@ without elimination.
 
 ## What it means for us
 
-- **Kingmaking is the main new risk in ADR 0010.** A vassal, or a beaten nation with
+- **Kingmaking is the main new risk in ADR 0021.** A vassal, or a beaten nation with
   no route to winning, can still decide who wins by choosing whom to help or rebel
   against. Among friends this can get personal. Options to consider:
   - give every nation, including vassals, a real path to winning, so they play to win
@@ -62,5 +62,5 @@ without elimination.
   forces, and must not be so strong that leading feels pointless.
 - **Vassalage might still feel like elimination.** Small World's fresh start doesn't
   fit us: our world is finite and full by the later eras, so there's nowhere to
-  start again (recorded in ADR 0010). The way back has to come from within the
+  start again (recorded in ADR 0021). The way back has to come from within the
   existing world, such as rebellion.

@@ -1,10 +1,10 @@
-# ADR 0011: Logistics: production, resources and supply
+# ADR 0022: Logistics: production, resources and supply
 
 Status: **Proposed**
 
 Builds on [ADR 0007](0007-design-pillars.md) (pillars 1 to 5),
-[ADR 0008](0008-generated-geography.md) (geography decides the network) and
-[ADR 0009](0009-ancient-to-modern.md) (technology changes the network). Informed
+[ADR 0019](0019-generated-geography.md) (geography decides the network) and
+[ADR 0020](0020-ancient-to-modern.md) (technology changes the network). Informed
 by the research notes on
 [logistics and simultaneous turns](../../research/logistics-and-simultaneous-turns.md).
 
@@ -34,7 +34,7 @@ manage a network, not shipments.
 ### 2. Resources are located, and distance shows up as build time
 
 - **Resources** (for example timber, ore, coal, oil, aluminium) are found where
-  geography puts them. Only a few matter in any one era (ADR 0009).
+  geography puts them. Only a few matter in any one era (ADR 0020).
 - Using a resource **next to its source is cheap**. Using it **far away is
   expensive**.
 - Resources don't physically travel. The cost of moving them is **folded into build
@@ -95,7 +95,7 @@ No rule says large nations are weak. Instead:
 
 - **Skimming by very small forces:** a force too small to blockade a route might
   instead take a share of what passes through. That would support barbarians and
-  raiders ([ADR 0010](0010-length-winning-and-staying-in.md)). Possibly later; not
+  raiders ([ADR 0021](0021-length-winning-and-staying-in.md)). Possibly later; not
   part of the first version.
 
 ## Consequences
@@ -116,7 +116,7 @@ No rule says large nations are weak. Instead:
   blockades and stalled production at a glance.
 - **Raids are about position.** With no goods in transit, raiders and barbarians
   hurt a nation by blockading routes and taking places, not by capturing cargo.
-  Barbarian plunder comes from raiding places (ADR 0010).
+  Barbarian plunder comes from raiding places (ADR 0021).
 
 ## Alternatives considered
 
