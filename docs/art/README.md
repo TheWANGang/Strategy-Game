@@ -56,6 +56,7 @@ Judged against the hamlet, river valley and lake-map references.
 | 03   | `snapshots/03-tree-impostors.png`, `03-tree-atlas-preview.png` | Card trees replaced by baked impostor sprites: spruce, pine, oak and elm, 8 angles, 7 sizes, snapped to the art-pixel grid, lit from baked normals through the ramps. |
 | 04   | `snapshots/04-settlement.png` | First procedural settlement: paths out from the hearth, plots along them, cottages (thatch, plaster, timber posts, door, windows, chimney) with yards and tilled gardens; trees cleared off them. Zoomed out, the layout grows about its hearth as a map symbol. |
 | 05   | `snapshots/05-town-cleanup.png`, `05-hamlet-150.png` | Town cleanup: chimney smoke as pixel puff stacks that drift and fade (smoke ramp); a planted landmark oak on the green; contact shade in a pixel band round each wall base; the first path heads for the nearest water; field strips along the outer paths; the green is trodden soil near the hearth, not a bright grass patch. |
+| 06   | `snapshots/06-middle-zoom.png` | Middle zooms (700 m to 3.5 km). Rivers take their outline from the bank SDF and lakes from a bilinear wet depth, so water edges are smooth ribbons instead of tile-sized staircases. Slopes turned from the sun darken at half rate and open ground never reaches the ramp's bottom shade, so shaded hillsides stop pooling into black holes. |
 
 ## Settlements
 
@@ -113,4 +114,8 @@ a crossfade is still to do.
 2. Steep terrain still shows mesh facets as flat posterised polygons (see
    `03-plateau-1200.png` in the project files). Cliffs need an authored treatment.
 3. Rivers: thinner and brighter, tapering at the source; drop the green fringe at map zooms.
-4. Repaint the swatches and tree atlases by hand; per-tier swatch sets for the map zooms.
+4. Middle zoom (700 m to 3.5 km), from the step 06 ladder: the ground becomes large flat
+   patches with few pixel clusters, so swatches need a coarser set for this band; hills
+   read mostly through shadow, and rock patches look like shade (grey-violet) rather than
+   stone; a straight canal-like river segment shows south-west of the plateau start.
+5. Repaint the swatches and tree atlases by hand; per-tier swatch sets for the map zooms.

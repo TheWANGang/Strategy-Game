@@ -137,6 +137,24 @@ fn vnoise(q: vec2<f32>, salt: u32) -> f32 {
     return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
+// Water depth interpolated bilinearly over the four nearest tile texels, with dry texels
+// counted as a little below the surface. Its zero crossing is a smooth shoreline at any
+// tile resolution, where the nearest-texel water channel made staircase rivers at middle zooms.
+fn wet_depth(world_xz: vec2<f32>) -> f32 {
+    let res = i32(u.world.x);
+    let max_i = res - 1;
+    let uv = clamp((world_xz - u.tile_rect.xy) / u.tile_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
+    let fcoord = uv * (u.world.x - 1.0);
+    let i0 = vec2<i32>(floor(fcoord));
+    let t = fcoord - vec2<f32>(i0);
+    var d: array<f32, 4>;
+    for (var k = 0; k < 4; k++) {
+        let c = textureLoad(tile_tex, clamp(i0 + vec2<i32>(k & 1, k >> 1), vec2<i32>(0), vec2<i32>(max_i)), 0);
+        d[k] = select(-0.6, c.g - c.r, c.g > NO_WATER * 0.5);
+    }
+    return mix(mix(d[0], d[1], t.x), mix(d[2], d[3], t.x), t.y);
+}
+
 fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
     let res = i32(u.world.x);
     let max_i = res - 1;
@@ -245,7 +263,6 @@ fn eval_micro_clumps(xz: vec2<f32>, cell_m: f32, stone_prob: f32) -> MicroSample
 fn fs_cdlod(i: VOut) -> GOut {
     let s = sample_tile(i.world_xz);
     let bed = s.r;
-    let water = s.g;
     let bank_dist = s.b;
     let eco_moist = s.a;
 
@@ -265,7 +282,11 @@ fn fs_cdlod(i: VOut) -> GOut {
     // Annual solar insolation aspect (south-west sunny slopes warmer/drier; north-east cooler/mossy).
     let insolation = dot(n.xz, normalize(vec2<f32>(-0.55, 0.83)));
 
-    let is_water = water > NO_WATER * 0.5 && water >= bed - 0.05;
+    // Rivers take their outline from the bank SDF (smooth at any tile size); lakes and sea
+    // from the interpolated wet depth.
+    let wd = wet_depth(i.world_xz);
+    let near_river = bank_dist < 40.0;
+    let is_water = select(wd > 0.0, bank_dist < 0.0, near_river && wd < 1.5);
     let art_px_m = max(u.eye.w, 0.25);
     // Smooth Imhof generalization: volumetric micro-relief is vivid up close and fades out cleanly
     // before clumps shrink below an art pixel (zero sub-pixel aliasing!).
@@ -282,7 +303,7 @@ fn fs_cdlod(i: VOut) -> GOut {
         // Flat, stepped depth bands (lake reference): shade 5 = surf, 4 = teal shelf edge,
         // 3 = light shelf, 2 = mid, 1 = deep. The band is stored in the tone channel and the
         // light pass only ever steps it one band darker in cast shadow.
-        let depth = max(water - bed, 0.0);
+        let depth = wd;
         let grad_m = length(vec2<f32>(s_e.r - s_w.r, s_n.r - s_s.r)) / (2.0 * step_m);
         // Horizontal distance to the shore in art pixels, so the surf line stays one pixel wide at any zoom.
         let shore_px = depth / max(grad_m, 1e-3) / art_px_m;
