@@ -59,6 +59,34 @@ pub fn write_world(
     Ok(())
 }
 
+/// The three exported files, encoded in memory (no file system), exactly as
+/// [`write_world`] would write them. Used to generate worlds in the browser.
+#[derive(Debug, Clone)]
+pub struct EncodedWorld {
+    pub terrain_bin: Vec<u8>,
+    pub terrain_summary_bin: Vec<u8>,
+    pub world_json: String,
+}
+
+/// Encode `terrain.bin`, `terrain_summary.bin` and `world.json` in memory.
+pub fn encode_world(grid: &WorldGrid, manifest: &WorldManifest) -> std::io::Result<EncodedWorld> {
+    let mut terrain_bin = Vec::with_capacity(32 + 48 * grid.len());
+    encode_terrain_bin(&mut terrain_bin, grid)?;
+    let mut terrain_summary_bin = Vec::new();
+    encode_summary_bin(
+        &mut terrain_summary_bin,
+        grid,
+        manifest.summary_width as usize,
+        manifest.summary_height as usize,
+    )?;
+    let world_json = serde_json::to_string_pretty(manifest).map_err(std::io::Error::other)?;
+    Ok(EncodedWorld {
+        terrain_bin,
+        terrain_summary_bin,
+        world_json,
+    })
+}
+
 /// Binary layout for `terrain.bin`:
 /// - `[0..8]`   magic `SGWTERR1`
 /// - `[8..12]`  generator_version (`u32` LE)
@@ -71,6 +99,13 @@ pub fn write_world(
 ///   each of length `width * height`, row-major (`y * width + x`).
 pub fn write_terrain_bin(path: &Path, grid: &WorldGrid) -> std::io::Result<()> {
     let mut w = BufWriter::new(File::create(path)?);
+    encode_terrain_bin(&mut w, grid)?;
+    w.flush()
+}
+
+/// Encode `terrain.bin` (layout as in [`write_terrain_bin`]) into any writer, for example
+/// a `Vec<u8>` when generating in the browser.
+pub fn encode_terrain_bin(w: &mut impl Write, grid: &WorldGrid) -> std::io::Result<()> {
     w.write_all(TERRAIN_BIN_MAGIC)?;
     w.write_all(&GENERATOR_VERSION.to_le_bytes())?;
     w.write_all(&(grid.width as u32).to_le_bytes())?;
@@ -80,14 +115,14 @@ pub fn write_terrain_bin(path: &Path, grid: &WorldGrid) -> std::io::Result<()> {
     w.write_all(&grid.sea_level_m.to_le_bytes())?;
     w.write_all(&0u32.to_le_bytes())?;
 
-    write_f32_slice(&mut w, &grid.elevation_m)?;
-    write_f32_slice(&mut w, &grid.water_level_m)?;
-    write_f32_slice(&mut w, &grid.bathymetry_m)?;
-    write_f32_slice(&mut w, &grid.slope)?;
-    write_f32_slice(&mut w, &grid.temperature_c)?;
-    write_f32_slice(&mut w, &grid.moisture)?;
-    write_f32_slice(&mut w, &grid.wind_x)?;
-    write_f32_slice(&mut w, &grid.wind_y)?;
+    write_f32_slice(w, &grid.elevation_m)?;
+    write_f32_slice(w, &grid.water_level_m)?;
+    write_f32_slice(w, &grid.bathymetry_m)?;
+    write_f32_slice(w, &grid.slope)?;
+    write_f32_slice(w, &grid.temperature_c)?;
+    write_f32_slice(w, &grid.moisture)?;
+    write_f32_slice(w, &grid.wind_x)?;
+    write_f32_slice(w, &grid.wind_y)?;
 
     for &v in &grid.flow_accum {
         w.write_all(&v.to_le_bytes())?;
@@ -106,7 +141,7 @@ pub fn write_terrain_bin(path: &Path, grid: &WorldGrid) -> std::io::Result<()> {
     w.write_all(&grid.resource_mask)?;
     w.write_all(&grid.flags)?;
     w.write_all(&grid.shade_seed)?;
-    w.flush()
+    Ok(())
 }
 
 /// Binary layout for `terrain_summary.bin` (immutable read-only input for `sim` per ADR 0012):
@@ -126,6 +161,17 @@ pub fn write_summary_bin(
     sh: usize,
 ) -> std::io::Result<()> {
     let mut w = BufWriter::new(File::create(path)?);
+    encode_summary_bin(&mut w, grid, sw, sh)?;
+    w.flush()
+}
+
+/// Encode `terrain_summary.bin` (layout as in [`write_summary_bin`]) into any writer.
+pub fn encode_summary_bin(
+    w: &mut impl Write,
+    grid: &WorldGrid,
+    sw: usize,
+    sh: usize,
+) -> std::io::Result<()> {
     w.write_all(SUMMARY_BIN_MAGIC)?;
     w.write_all(&GENERATOR_VERSION.to_le_bytes())?;
     w.write_all(&(sw as u32).to_le_bytes())?;
@@ -175,7 +221,7 @@ pub fn write_summary_bin(
     for b in basin_u16 {
         w.write_all(&b.to_le_bytes())?;
     }
-    w.flush()
+    Ok(())
 }
 
 fn write_f32_slice(w: &mut impl Write, data: &[f32]) -> std::io::Result<()> {
