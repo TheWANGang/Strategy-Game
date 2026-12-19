@@ -22,7 +22,7 @@ struct U {
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 
 fn hash3(p: vec3<i32>, salt: u32) -> f32 {
-    var h = bitcast<u32>(p.x) * 0x9E3779B1u ^ bitcast<u32>(p.y) * 0x85EBCA77u ^ bitcast<u32>(p.z) * 0xC2B2AE3Du ^ salt * 0x27D4EB2Fu;
+    var h = (bitcast<u32>(p.x) * 0x9E3779B1u) ^ (bitcast<u32>(p.y) * 0x85EBCA77u) ^ (bitcast<u32>(p.z) * 0xC2B2AE3Du) ^ (salt * 0x27D4EB2Fu);
     h ^= h >> 15u;
     h *= 0x2C1B3C6Du;
     h ^= h >> 12u;
