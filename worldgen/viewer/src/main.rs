@@ -2,6 +2,7 @@
 //! Runs in the browser (WebGPU) and natively, from the same code.
 
 mod app;
+mod cdlod;
 mod close;
 mod net;
 mod regions;
@@ -47,6 +48,13 @@ fn main() -> eframe::Result {
     if args.get(1).map(String::as_str) == Some("--close") {
         if let Err(e) = close::snapshot::run(&args[2..]) {
             eprintln!("close snapshot failed: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if args.get(1).map(String::as_str) == Some("--cdlod") {
+        if let Err(e) = cdlod::run_snapshot(&args[2..]) {
+            eprintln!("cdlod snapshot failed: {e}");
             std::process::exit(1);
         }
         return Ok(());

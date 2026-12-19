@@ -1,0 +1,234 @@
+// Unified CDLOD vertex morphing + single-pass hue-shifted art-pixel terrain/water shader (ADR 0029).
+// Samples ONE cached compute terrain tile texture: bed_height, water_surface, signed_bank_dist, moisture.
+
+const NO_WATER: f32 = -1.0e5;
+
+struct Frame {
+    view_proj: mat4x4<f32>,
+    // xyz: canonical origin_m (f32 approx for pattern cell IDs), w: grid_res
+    origin: vec4<f32>,
+    // xy: tile canonical min corner (m), zw: tile span (m)
+    tile_rect: vec4<f32>,
+    // xyz: camera target (local f32), w: time (s)
+    focus: vec4<f32>,
+    // xyz: normalised sun direction, w: half_width_m
+    sun: vec4<f32>,
+    // xyz: eye direction (target -> camera), w: relief_scale
+    eye: vec4<f32>,
+    // x: tile_res (texels), y: world_w_m, z: world_h_m, w: sea_level_m
+    world: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> u: Frame;
+@group(0) @binding(1) var tile_tex: texture_2d<f32>;
+@group(0) @binding(2) var tile_samp: sampler;
+
+struct VertIn {
+    @location(0) grid_uv: vec2<f32>, // 0..1 inside static grid mesh
+}
+
+struct NodeIn {
+    @location(1) origin_local_xz: vec2<f32>,
+    @location(2) size_m: f32,
+    @location(3) lod: f32,
+    @location(4) morph_start_m: f32,
+    @location(5) morph_end_m: f32,
+}
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) local_pos: vec3<f32>,
+    @location(1) world_xz: vec2<f32>,
+    @location(2) tile_uv: vec2<f32>,
+}
+
+fn hash2(c: vec2<i32>, salt: u32) -> f32 {
+    var h = (bitcast<u32>(c.x) * 0x9E3779B1u) ^ (bitcast<u32>(c.y) * 0x85EBCA77u) ^ (salt * 0x27D4EB2Fu);
+    h ^= h >> 15u;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12u;
+    return f32(h >> 8u) / 16777216.0;
+}
+
+fn vnoise(q: vec2<f32>, salt: u32) -> f32 {
+    let i = vec2<i32>(floor(q));
+    let f = fract(q);
+    let s = f * f * (3.0 - 2.0 * f);
+    let a = hash2(i, salt);
+    let b = hash2(i + vec2<i32>(1, 0), salt);
+    let c = hash2(i + vec2<i32>(0, 1), salt);
+    let d = hash2(i + vec2<i32>(1, 1), salt);
+    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+// Single hue-shifted 4-band pixel-art ramp (shadows lean blue-violet, sunlit leans warm cream).
+fn band_light(albedo: vec3<f32>, light: f32) -> vec3<f32> {
+    if light < 0.22 {
+        return albedo * vec3<f32>(0.34, 0.37, 0.56) + vec3<f32>(0.02, 0.025, 0.07);
+    }
+    if light < 0.48 {
+        return albedo * vec3<f32>(0.62, 0.66, 0.84) + vec3<f32>(0.015, 0.02, 0.05);
+    }
+    if light < 0.80 {
+        return albedo;
+    }
+    return albedo * vec3<f32>(1.08, 1.04, 0.94) + vec3<f32>(0.05, 0.04, 0.015);
+}
+
+fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
+    let uv = clamp((world_xz - u.tile_rect.xy) / u.tile_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
+    return textureSampleLevel(tile_tex, tile_samp, uv, 0.0);
+}
+
+@vertex
+fn vs_cdlod(v: VertIn, n: NodeIn) -> VOut {
+    let res = u.origin.w;
+    var local_xz = n.origin_local_xz + v.grid_uv * n.size_m;
+
+    // CDLOD morphing: collapse odd vertices smoothly onto even neighbours over [morph_start, morph_end].
+    let d = length(local_xz - u.focus.xz);
+    let morph_k = clamp((d - n.morph_start_m) / max(n.morph_end_m - n.morph_start_m, 1.0), 0.0, 1.0);
+    let frac_part = fract(v.grid_uv * res * 0.5) * 2.0 / res;
+    local_xz -= frac_part * n.size_m * morph_k;
+
+    let world_xz = clamp(local_xz + u.origin.xz, vec2<f32>(0.0), u.world.yz);
+    let clamped_local = world_xz - u.origin.xz;
+    let s = sample_tile(world_xz);
+
+    // Draw the higher of terrain bed or water surface as one seamless surface.
+    let y = select(s.r, max(s.r, s.g), s.g > NO_WATER * 0.5);
+    var o: VOut;
+    o.local_pos = vec3<f32>(clamped_local.x, y, clamped_local.y);
+    o.world_xz = world_xz;
+    o.tile_uv = clamp((world_xz - u.tile_rect.xy) / u.tile_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
+    o.clip = u.view_proj * vec4<f32>(o.local_pos, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_cdlod(i: VOut) -> @location(0) vec4<f32> {
+    let s = textureSample(tile_tex, tile_samp, i.tile_uv);
+    let bed = s.r;
+    let water = s.g;
+    let bank_dist = s.b;
+    let moist = s.a;
+
+    // Finite-difference normal from the exact same cached tile texture.
+    let step_m = u.tile_rect.z / max(u.world.x, 1.0);
+    let sx = sample_tile(i.world_xz + vec2<f32>(step_m, 0.0));
+    let sz = sample_tile(i.world_xz + vec2<f32>(0.0, step_m));
+    let nx_h = bed - sx.r;
+    let nz_h = bed - sz.r;
+    let n = normalize(vec3<f32>(nx_h, max(step_m, 0.5), nz_h));
+    let slope = 1.0 - n.y;
+
+    let sun_dot = max(dot(n, u.sun.xyz), 0.0);
+    let is_water = water > NO_WATER * 0.5 && water >= bed - 0.05;
+
+    // Calm macro value patches anchored in canonical world space (zero shimmer).
+    let clump = vnoise(i.world_xz / 260.0, 3u) * 0.65 + vnoise(i.world_xz / 95.0, 5u) * 0.35 - 0.5;
+    let broad = vnoise(i.world_xz / 900.0, 9u) - 0.5;
+
+    var col: vec3<f32>;
+    if is_water {
+        let depth = max(water - bed, 0.0);
+        let t = u.focus.w;
+        // Coherent animated swells (no isolated single-pixel static).
+        let swell = vnoise(i.world_xz / 180.0 + vec2<f32>(t * 0.04, t * 0.025), 7u) * 0.6
+            + vnoise(i.world_xz / 70.0 - vec2<f32>(t * 0.03, t * 0.05), 8u) * 0.4;
+        let d_band = depth + (swell - 0.5) * 14.0;
+
+        let foam = vec3<f32>(0.89, 0.94, 0.95);
+        let shallow = vec3<f32>(0.34, 0.70, 0.72);
+        let mid = vec3<f32>(0.16, 0.43, 0.65);
+        let deep = vec3<f32>(0.09, 0.21, 0.45);
+
+        let is_river = bank_dist < 10.0;
+        if is_river {
+            // Rivers: darker bank rim -> shallow teal -> deep flow centre + soft crest glint.
+            col = mix(mid, shallow, smoothstep(-18.0, 2.0, bank_dist));
+            if bank_dist > -3.5 {
+                col = mix(col, vec3<f32>(0.28, 0.34, 0.24), 0.55);
+            } else if swell > 0.66 {
+                col = mix(col, vec3<f32>(0.62, 0.86, 0.88), 0.40);
+            }
+        } else if d_band < 2.2 {
+            col = foam;
+        } else if d_band < 28.0 {
+            col = shallow;
+        } else if d_band < 140.0 {
+            col = mid;
+        } else {
+            col = deep;
+        }
+        if !is_river && swell > 0.72 && d_band > 12.0 {
+            col = mix(col, vec3<f32>(0.50, 0.78, 0.82), 0.32);
+        }
+        // Gentle cool tint on shadowed water.
+        let w_lit = 0.55 + 0.45 * max(dot(vec3<f32>(0.0, 1.0, 0.0), u.sun.xyz), 0.0);
+        col *= mix(vec3<f32>(0.65, 0.70, 0.86), vec3<f32>(1.0), w_lit);
+    } else {
+        // Structured biome + elevation + moisture materiality.
+        let desert = vec3<f32>(0.78, 0.68, 0.45);
+        let steppe = vec3<f32>(0.62, 0.60, 0.38);
+        let meadow = vec3<f32>(0.45, 0.61, 0.30);
+        let forest = vec3<f32>(0.26, 0.44, 0.23);
+        let rock_dark = vec3<f32>(0.41, 0.36, 0.33);
+        let rock_warm = vec3<f32>(0.60, 0.52, 0.44);
+        let snow = vec3<f32>(0.91, 0.94, 0.97);
+        let sand = vec3<f32>(0.80, 0.73, 0.55);
+
+        var albedo = mix(desert, steppe, smoothstep(0.18, 0.36, moist));
+        albedo = mix(albedo, meadow, smoothstep(0.34, 0.58, moist));
+        albedo = mix(albedo, forest, smoothstep(0.56, 0.82, moist));
+
+        // Coastal beach / dry sandy shore near sea level.
+        if bed < 22.0 && moist < 0.72 {
+            albedo = mix(sand, albedo, smoothstep(3.0, 22.0, bed));
+        }
+
+        // Riparian green strip + darkened wet mud rim hugging SDF river banks.
+        if bank_dist < 140.0 {
+            let rip = 1.0 - smoothstep(4.0, 140.0, bank_dist);
+            albedo = mix(albedo, vec3<f32>(0.34, 0.54, 0.25), rip * 0.65);
+            if bank_dist < 14.0 {
+                let wet_rim = 1.0 - smoothstep(0.0, 14.0, bank_dist);
+                albedo = mix(albedo, vec3<f32>(0.30, 0.27, 0.21), wet_rim * 0.58);
+            }
+        }
+
+        // Stratified rock cliffs where slope exceeds threshold (warm ochre & slate contours).
+        let rock_edge = 0.22 + 0.10 * vnoise(i.world_xz / 320.0, 85u);
+        if slope > rock_edge {
+            let strata_n = sin(bed * 0.035 + vnoise(i.world_xz / 420.0, 86u) * 3.0) * 0.5 + 0.5;
+            let strata = mix(rock_dark, rock_warm, select(0.2, 0.85, strata_n > 0.5));
+            let k = smoothstep(rock_edge, rock_edge + 0.14, slope);
+            albedo = mix(albedo, strata, k);
+        }
+
+        // Alpine snow with organic scree skirt (never a harsh flat line).
+        let snow_line = 2150.0 + clump * 380.0 + broad * 260.0;
+        if bed > snow_line - 220.0 && n.y > 0.45 {
+            let s_k = smoothstep(snow_line - 220.0, snow_line + 140.0, bed);
+            albedo = mix(albedo, snow, s_k);
+        }
+
+        // Subtle calm patch variation (no random per-pixel confetti).
+        albedo *= (1.0 + broad * 0.12) * (1.0 + clump * 0.14);
+
+        // Single hue-shifted lighting quantization pass.
+        let light = sun_dot * 0.88 + 0.14 + n.y * 0.10 + clump * 0.10;
+        col = band_light(albedo, light);
+    }
+
+    // Aerial perspective haze.
+    let haze_col = vec3<f32>(0.73, 0.82, 0.90);
+    let along = dot(i.local_pos - u.focus.xyz, u.eye.xyz);
+    let far = clamp(-along / (u.sun.w * 2.6 + 1.0), 0.0, 1.0);
+    col = mix(col, haze_col, far * 0.42);
+
+    // Subtle vignette.
+    let lum = dot(col, vec3<f32>(0.3, 0.59, 0.11));
+    col = mix(vec3<f32>(lum), col, 1.06);
+    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
