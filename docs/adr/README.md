@@ -4,6 +4,9 @@ Significant decisions are recorded here before they are implemented, so that
 everyone builds against the same assumptions. The process is in
 [ADR 0001](process/0001-record-decisions.md).
 
+Before writing or accepting a record, check [docs/research](../research/README.md)
+for notes on what others have written about the same problem.
+
 Records are grouped into categories that follow how the work is divided. Each
 category's `README.md` says what belongs in it and lists its open questions.
 

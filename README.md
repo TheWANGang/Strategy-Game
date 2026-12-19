@@ -9,6 +9,8 @@ the browser and natively.
   between the parts.
 - Each crate's `README.md`: what that crate is responsible for.
 - [docs/adr](docs/adr): decisions made and still open.
+- [docs/research](docs/research/README.md): notes on existing essays and talks,
+  read before settling decisions.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to make changes.
 
 Most core decisions are still open, so the crates are mostly empty on purpose.
