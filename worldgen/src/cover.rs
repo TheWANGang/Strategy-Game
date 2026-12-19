@@ -5,8 +5,11 @@
 //! second species and their mix) and a stand age. They come from climate and site, not from
 //! a per-pixel guess:
 //!
-//! - **Site.** Topographic wetness (Beven and Kirkby's index), soil depth (hollows collect
-//!   soil, ridges shed it), slope, sun aspect, distance to rivers and the treeline.
+//! - **Site.** Read from the landscape pass: potential natural habitat, soil depth, base
+//!   status and drainage, flooding, heat load and frost pockets. Cover never re-derives them.
+//! - **Habitat prior.** The habitat says what the site can carry (closed wood, scrub, heath,
+//!   bog, bare rock) and which species belong there; the rest of this pass decides how much of
+//!   that is standing now and which trees make up each stand.
 //! - **Potential canopy.** Trees grow wherever water and warmth allow (ADR 0025: the world
 //!   starts mostly forested). Open ground is the exception: too dry, too cold, too steep,
 //!   waterlogged, or a natural floodplain meadow.
@@ -18,9 +21,10 @@
 //!
 //! The renderer only decorates on top: each tree's exact position and shape.
 
-use crate::grid::{D8_DIST, D8_DX, D8_DY, WorldGrid};
+use crate::grid::WorldGrid;
+use crate::landscape::Habitat;
 use crate::noise::{GradientNoise, Rng};
-use crate::types::{WorldParams, cell_flags};
+use crate::types::WorldParams;
 
 /// What covers a cell. Stored as `u8` in `terrain.bin`.
 #[repr(u8)]
@@ -363,48 +367,65 @@ fn window(x: f32, lo: f32, hi: f32, soft: f32) -> f32 {
     smoothstep(lo - soft, lo + soft, x) * (1.0 - smoothstep(hi - soft, hi + soft, x))
 }
 
-/// Distance in cells from every cell to the nearest river or open water (chamfer, D8).
-fn water_distance(grid: &WorldGrid) -> Vec<f32> {
-    let n = grid.len();
-    let d0: Vec<f32> = (0..n)
-        .map(|i| {
-            let water = !grid.is_land(i)
-                || grid.bathymetry_m[i] > 0.0
-                || grid.flags[i] & cell_flags::IS_RIVER != 0;
-            if water { 0.0 } else { f32::INFINITY }
-        })
-        .collect();
-    let mut d = d0;
-    let (w, h) = (grid.width, grid.height);
-    // Two passes of a chamfer transform: forward then backward.
-    for pass in 0..2 {
-        let rows: Box<dyn Iterator<Item = usize>> = if pass == 0 {
-            Box::new(0..h)
-        } else {
-            Box::new((0..h).rev())
-        };
-        for y in rows {
-            let cols: Box<dyn Iterator<Item = usize>> = if pass == 0 {
-                Box::new(0..w)
-            } else {
-                Box::new((0..w).rev())
-            };
-            for x in cols {
-                let i = y * w + x;
-                let mut best = d[i];
-                for k in 0..8 {
-                    if let Some((nx, ny)) = grid.step(x, y, D8_DX[k], D8_DY[k]) {
-                        best = best.min(d[ny * w + nx] + D8_DIST[k]);
-                    }
-                }
-                d[i] = best;
-            }
-        }
-    }
-    d
+/// What a habitat can carry: the most canopy it holds, the cover class when it is not
+/// wooded, and the species that belong in it.
+struct Prior {
+    /// Ceiling on canopy (0..1).
+    canopy_max: f32,
+    /// Cover class where canopy stays below woodland.
+    open: CoverClass,
+    /// Species typical of the habitat; they get a strong lift in the stand choice.
+    typical: &'static [Species],
 }
 
-/// Decide the land cover for every cell. Call after climate and hydrology.
+fn prior(h: Habitat) -> Prior {
+    use CoverClass as C;
+    use Habitat as H;
+    use Species as S;
+    let p = |canopy_max: f32, open: CoverClass, typical: &'static [Species]| Prior {
+        canopy_max,
+        open,
+        typical,
+    };
+    match h {
+        H::DeepSea | H::ShallowSea | H::Lake | H::Tarn | H::SeaIce => p(0.0, C::Water, &[]),
+        H::River => p(0.3, C::Wetland, &[S::Willow, S::Alder]),
+        H::SeaCliff | H::RockyShore | H::Beach => p(0.0, C::Bare, &[]),
+        H::Dunes => p(0.3, C::Scrub, &[S::ScotsPine, S::Umbrella, S::Birch]),
+        H::SaltMarsh | H::Reedbed | H::Fen => p(0.12, C::Wetland, &[S::Willow, S::Alder]),
+        H::Bog => p(0.15, C::Wetland, &[S::Birch, S::ScotsPine]),
+        H::Mangrove => p(0.9, C::Wetland, &[S::TropicalBroadleaf, S::Palm]),
+        H::SwampWoodland => p(1.0, C::Wetland, &[S::Alder, S::Willow, S::Birch]),
+        H::RiparianWoodland => p(1.0, C::Meadow, &[S::Willow, S::Alder, S::Aspen, S::Oak]),
+        H::MixedBroadleaf => p(1.0, C::Meadow, &[S::Oak, S::Lime, S::Beech, S::Birch]),
+        H::BeechWood => p(1.0, C::Meadow, &[S::Beech, S::Fir, S::Oak]),
+        H::OakBirchWood => p(1.0, C::Meadow, &[S::Oak, S::Birch, S::Aspen]),
+        H::PineWood => p(1.0, C::Heath, &[S::ScotsPine, S::Birch]),
+        H::TemperateRainforest => p(1.0, C::Meadow, &[S::Spruce, S::Fir, S::Oak]),
+        H::MontaneConifer => p(1.0, C::Meadow, &[S::Spruce, S::Fir, S::Larch]),
+        H::SubalpineScrub => p(0.4, C::Scrub, &[S::MountainPine, S::Larch, S::Birch]),
+        H::Taiga => p(
+            1.0,
+            C::Heath,
+            &[S::Spruce, S::Larch, S::Birch, S::ScotsPine],
+        ),
+        H::Sclerophyll => p(1.0, C::Scrub, &[S::HolmOak, S::Umbrella]),
+        H::Maquis => p(0.45, C::Scrub, &[S::HolmOak, S::Umbrella]),
+        H::Garrigue => p(0.15, C::Heath, &[S::HolmOak, S::Umbrella]),
+        H::DryWoodland => p(0.5, C::Meadow, &[S::Umbrella, S::HolmOak, S::Oak]),
+        H::SubtropicalForest => p(1.0, C::Meadow, &[S::TropicalBroadleaf, S::Palm]),
+        H::CalcareousGrassland | H::AcidGrassland => p(0.15, C::Meadow, &[S::Oak, S::Birch]),
+        H::Heathland | H::Moorland => p(0.12, C::Heath, &[S::Birch, S::ScotsPine]),
+        H::Steppe => p(0.06, C::Meadow, &[S::Oak, S::Birch]),
+        H::AlpineMeadow => p(0.0, C::Meadow, &[]),
+        H::AlpineHeath | H::Tundra => p(0.05, C::Heath, &[S::Birch, S::MountainPine]),
+        H::SemiDesert | H::SaltFlat | H::Badlands => p(0.03, C::Bare, &[S::Umbrella]),
+        H::FellField | H::Scree | H::Cliff | H::LimestonePavement => p(0.04, C::Bare, &[]),
+        H::Glacier => p(0.0, C::Ice, &[]),
+    }
+}
+
+/// Decide the land cover for every cell. Call after the landscape pass.
 pub fn run_land_cover(grid: &WorldGrid, params: &WorldParams, seed: u64) -> LandCover {
     let (w, h) = (grid.width, grid.height);
     let n = grid.len();
@@ -420,14 +441,9 @@ pub fn run_land_cover(grid: &WorldGrid, params: &WorldParams, seed: u64) -> Land
     // Stand-scale noise: patches of roughly 300 to 800 m. Frequencies are per map height.
     let stand_freq = h as f32 * cell_m / 650.0;
     let disturb_freq = h as f32 * cell_m / 900.0;
-    let dist_water = water_distance(grid);
 
     for y in 0..h {
         let v = (y as f32 + 0.5) / h as f32;
-        let lat = (params.latitude_centre + (v - 0.5) * 2.0 * params.climate_span.clamp(0.02, 1.0))
-            .clamp(-1.0, 1.0);
-        // Rows run toward +lat as y grows, so the equator lies toward −y when lat > 0.
-        let equator_dy = if lat >= 0.0 { -1.0 } else { 1.0 };
         for x in 0..w {
             let i = y * w + x;
             let u = (x as f32 + 0.5) / w as f32;
@@ -436,61 +452,55 @@ pub fn run_land_cover(grid: &WorldGrid, params: &WorldParams, seed: u64) -> Land
                 out.cover[i] = CoverClass::Water as u8;
                 continue;
             }
-            let e = grid.elevation_m[i];
-            let nb = |dx: i32, dy: i32| {
-                grid.step(x, y, dx, dy)
-                    .map_or(e, |(nx, ny)| grid.elevation_m[ny * w + nx])
-            };
-            let (ee, ew, es, en) = (nb(1, 0), nb(-1, 0), nb(0, 1), nb(0, -1));
-            let gx = (ee - ew) / (2.0 * cell_m);
-            let gy = (es - en) / (2.0 * cell_m);
-            let tan_b = (gx * gx + gy * gy).sqrt();
+            let habitat = Habitat::from_u8(grid.habitat[i]);
+            let mut pr = prior(habitat);
+            // Rock habitats are bare only where the rock shows: a cliff top or shore with
+            // soil on it carries turf or heather and the odd wind-cut tree.
+            if pr.open == CoverClass::Bare && grid.soil_depth[i] >= 3 {
+                pr.open = if grid.soil_base[i] < 90 {
+                    CoverClass::Heath
+                } else {
+                    CoverClass::Meadow
+                };
+                pr.canopy_max = pr.canopy_max.max(0.15);
+            }
+            let tan_b = grid.slope[i] / cell_m;
 
-            // Site.
-            let specific_a = grid.flow_accum[i].max(1) as f32 * cell_m;
-            let twi = ((specific_a / (tan_b + 0.01)).ln() - 6.2) / 5.4;
-            let twi = twi.clamp(0.0, 1.0);
-            let concav = ((ew + ee + en + es - 4.0 * e) / 85.0).clamp(-0.35, 0.35);
-            let soil = (0.5 + concav * 1.2 - tan_b * 0.8).clamp(0.0, 1.0);
-            let riparian = (1.0 - dist_water[i] / 2.5).clamp(0.0, 1.0)
-                * smoothstep(3.0, 40.0, grid.flow_accum[i] as f32).max(0.4);
-            let wet = (twi * 0.65 + riparian * 0.45).clamp(0.0, 1.0);
-            // Facing the equator is warmer and drier; facing the pole, cooler and damper.
-            let downslope = if tan_b > 1e-4 {
-                (-gy / tan_b) * equator_dy
-            } else {
-                0.0
-            };
-            let sun = downslope * (tan_b * 2.5).min(1.0);
-            let temp = grid.temperature_c[i] + sun * 1.5;
-            let moist = (grid.moisture[i] - sun * 0.05 + wet * 0.12).clamp(0.0, 1.0);
+            // Site, from the landscape pass.
+            let wet = (grid.drainage[i].min(4) as f32 / 4.0 * 0.8
+                + grid.flood[i].min(2) as f32 * 0.15)
+                .clamp(0.0, 1.0);
+            let depth = smoothstep(0.0, 9.0, grid.soil_depth[i] as f32);
+            let base = grid.soil_base[i] as f32 / 255.0;
+            let soil = (depth * 0.65 + base * 0.35).clamp(0.0, 1.0);
+            // Sun-facing slopes run warmer, frost pockets colder.
+            let sun = (grid.heat_load[i] as f32 - 128.0) / 128.0;
+            let frost = grid.cold_pool[i] as f32 / 255.0;
+            let temp = grid.temperature_c[i] + sun * 1.5 - frost * 1.5;
+            let moist = (grid.moisture[i] - sun * 0.05 + wet * 0.1).clamp(0.0, 1.0);
 
             // Disturbance history: low = recently burnt, blown down or flooded.
             let dn = disturb.fbm_map(u, v, disturb_freq, aspect, 3, 2.0, 0.5, grid.wrap_x);
-            // Dry, warm ground burns more often; damp hollows less.
-            let age = (0.55 + dn * 0.9 - (0.5 - moist).max(0.0) * 0.5 + wet * 0.1).clamp(0.0, 1.0);
+            // Dry, warm ground burns more often; damp hollows less; floods reset stands.
+            let age = (0.55 + dn * 0.9 - (0.5 - moist).max(0.0) * 0.5 + wet * 0.1
+                - (grid.flood[i] >= 2) as u8 as f32 * 0.2)
+                .clamp(0.0, 1.0);
 
-            // Potential canopy from the water balance: warmer ground needs more water.
+            // Potential canopy: the habitat's ceiling, thinned by the water balance on its
+            // dry edge and by thin soil.
             let need = 0.24 + temp.max(0.0) * 0.011;
-            let mut canopy = smoothstep(need - 0.08, need + 0.14, moist);
-            // Treeline: krummholz then nothing.
-            canopy *= smoothstep(-0.5, 3.0, temp);
-            // Cliffs and scree hold few trees.
-            canopy *= 1.0 - smoothstep(0.45, 1.0, tan_b);
-            // Waterlogged flats are wetland, not forest.
-            let waterlogged = twi > 0.86 && tan_b < 0.02 && moist > 0.55;
-            // Natural openings: glades in old forest, meadows on floodplains.
+            let mut canopy = pr.canopy_max * smoothstep(need - 0.12, need + 0.1, moist);
+            canopy *= 0.35 + 0.65 * smoothstep(0.0, 0.35, depth);
+            // Natural openings: glades in old forest.
             let on = opening.fbm_map(u, v, stand_freq * 1.6, aspect, 2, 2.0, 0.5, grid.wrap_x);
-            let floodplain =
-                grid.flow_accum[i] > 25 && dist_water[i] < 3.0 && tan_b < 0.04 && temp > 4.0;
             if on > 0.42 {
                 canopy *= 1.0 - smoothstep(0.42, 0.55, on);
             }
             // Young stands have lower, sparser canopy.
             canopy *= 0.45 + 0.55 * smoothstep(0.0, 0.35, age);
-            let exposed = concav < -0.12 && tan_b > 0.08;
 
-            // Stand: best-fitting species, nudged by coherent per-species patches.
+            // Stand: best-fitting species, lifted where the habitat names it and nudged by
+            // coherent per-species patches.
             let mut best = (0.0_f32, Species::None);
             let mut second = (0.0_f32, Species::None);
             for (k, nc) in NICHES.iter().enumerate() {
@@ -499,15 +509,20 @@ pub fn run_land_cover(grid: &WorldGrid, params: &WorldParams, seed: u64) -> Land
                     continue;
                 }
                 let mut s = (-0.5 * t * t).exp();
-                s *= window(moist, nc.m_min, nc.m_max, 0.06);
+                s *= window(moist, nc.m_min, nc.m_max, 0.08);
                 s *= (1.0 + nc.wet * (wet - 0.4) * 1.8).clamp(0.05, 2.0);
                 s *= (1.0 + nc.soil * (soil - 0.5) * 1.4).clamp(0.05, 2.0);
                 s *= (1.0 - (age - nc.stage).abs() * 0.9).max(0.1);
                 s *= 1.0 - smoothstep(nc.steep * 0.8, nc.steep * 1.3 + 0.05, tan_b);
                 if nc.wet > 0.8 {
                     // Willow and alder need their feet wet: river banks and wet hollows only.
-                    s *= smoothstep(0.55, 0.85, wet);
+                    s *= smoothstep(0.45, 0.75, wet);
                 }
+                s *= if pr.typical.contains(&nc.species) {
+                    3.0
+                } else {
+                    0.3
+                };
                 let patch =
                     species_fields[k].fbm_map(u, v, stand_freq, aspect, 2, 2.0, 0.5, grid.wrap_x);
                 s *= (1.0 + patch * 1.1).max(0.05);
@@ -523,31 +538,28 @@ pub fn run_land_cover(grid: &WorldGrid, params: &WorldParams, seed: u64) -> Land
                 canopy = 0.0;
             }
 
-            let elev_ice = e > 2550.0 || temp < -4.0;
-            let bare = tan_b > 1.1 || (moist < 0.14 && temp > 8.0);
-            let cover = if elev_ice {
-                canopy = 0.0;
-                CoverClass::Ice
-            } else if bare {
-                canopy = canopy.min(0.05);
-                CoverClass::Bare
-            } else if waterlogged {
-                canopy = canopy.min(0.18);
-                CoverClass::Wetland
-            } else if floodplain && on > -0.08 {
-                canopy = canopy.min(0.1);
-                CoverClass::OpenFertile
-            } else if canopy >= 0.6 {
-                CoverClass::ClosedForest
-            } else if canopy >= 0.25 {
-                CoverClass::OpenWoodland
-            } else if canopy >= 0.08 || age < 0.2 {
-                CoverClass::Scrub
-            } else if exposed && moist > 0.3 && temp < 13.0 {
-                CoverClass::Heath
-            } else {
-                CoverClass::Meadow
+            // Open, deep, well-drained, not-too-acid ground on a flat: where farming can start
+            // (ADR 0025). Floodplain meadows count.
+            let fertile = tan_b < 0.06
+                && grid.soil_depth[i] >= 6
+                && grid.drainage[i] <= 2
+                && grid.soil_base[i] >= 90
+                && temp > 4.0;
+            let cover = match pr.open {
+                CoverClass::Water | CoverClass::Ice | CoverClass::Bare | CoverClass::Wetland
+                    if canopy < 0.6 =>
+                {
+                    pr.open
+                }
+                _ if canopy >= 0.6 => CoverClass::ClosedForest,
+                _ if canopy >= 0.25 => CoverClass::OpenWoodland,
+                _ if canopy >= 0.08 || age < 0.2 => CoverClass::Scrub,
+                CoverClass::Meadow if fertile => CoverClass::OpenFertile,
+                open => open,
             };
+            if cover == CoverClass::Ice {
+                canopy = 0.0;
+            }
 
             let has_trees = canopy > 0.02 && best.0 > 0.02;
             out.cover[i] = cover as u8;
@@ -558,10 +570,44 @@ pub fn run_land_cover(grid: &WorldGrid, params: &WorldParams, seed: u64) -> Land
                 out.species_b[i] = second.1 as u8;
                 let share = best.0 / (best.0 + second.0).max(1e-6);
                 out.species_mix[i] = (share.clamp(0.5, 1.0) * 255.0).round() as u8;
+            } else {
+                out.canopy[i] = 0;
             }
         }
     }
+    smooth_stands(grid, &mut out);
     out
+}
+
+/// A stand spans several hectares, so a cell whose neighbours are mostly led by its own
+/// second species lets that species lead. It never brings in a species the site rejected.
+fn smooth_stands(grid: &WorldGrid, lc: &mut LandCover) {
+    let (w, h) = (grid.width, grid.height);
+    let prev = lc.species_a.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let (a, b) = (prev[i], lc.species_b[i]);
+            if a == 0 || b == 0 {
+                continue;
+            }
+            let (mut na, mut nb) = (0, 0);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if let Some((nx, ny)) = grid.step(x, y, dx, dy) {
+                        let s = prev[ny * w + nx];
+                        na += usize::from(s == a);
+                        nb += usize::from(s == b);
+                    }
+                }
+            }
+            if nb >= 4 && nb > na {
+                lc.species_a[i] = b;
+                lc.species_b[i] = a;
+                lc.species_mix[i] = 128;
+            }
+        }
+    }
 }
 
 /// Whether a cell is forest for the rules (movement, timber, reach).
@@ -649,9 +695,7 @@ mod tests {
         }
         assert!(pairs > 100);
         assert!(
-            // Eased from 60% while cover reads its own per-cell slope and aspect over the
-            // drainage-carved terrain; restored once it takes `habitat` as its prior.
-            same * 100 > pairs * 55,
+            same * 100 > pairs * 60,
             "neighbours agree on species only {same}/{pairs}"
         );
     }
