@@ -190,16 +190,45 @@ fn fs_voxel(i: VOut) -> GOut {
     var albedo: vec3<f32>;
     var kind = 1.0;
 
+    // Shared real-world surface palette so gentle terrace sides match their top material (2/2.5D calm).
+    let desert = vec3<f32>(0.68, 0.59, 0.44);
+    let steppe = vec3<f32>(0.60, 0.55, 0.40);
+    let meadow = vec3<f32>(0.47, 0.57, 0.32);
+    let forest = vec3<f32>(0.30, 0.42, 0.24);
+    let sand = vec3<f32>(0.76, 0.69, 0.53);
+    let mud = vec3<f32>(0.29, 0.24, 0.19);
+    let snow = vec3<f32>(0.90, 0.93, 0.96);
+
+    var land_base = desert;
+    if i.moist > 0.26 { land_base = steppe; }
+    if i.moist > 0.42 { land_base = meadow; }
+    if i.moist > 0.64 { land_base = forest; }
+    let is_sand = i.bed_raw < 20.0 && i.moist < 0.72;
+    if is_sand {
+        land_base = sand;
+    }
+    if i.bank_dist < 16.0 {
+        land_base = mud;
+    } else if i.bank_dist < 85.0 {
+        land_base = mix(land_base, vec3<f32>(0.34, 0.48, 0.24), 0.60);
+    }
+    if i.bed_raw > 2000.0 {
+        land_base = snow;
+    }
+
     if is_water && is_top {
-        // Real discrete water column surface tinted by true hydrological depth.
+        // Real discrete water column surface tinted by true hydrological depth + quiet horizontal sheen.
         let depth = max(i.water_y - i.bed_raw, 0.0);
         let foam = vec3<f32>(0.80, 0.89, 0.92);
-        let shallow = vec3<f32>(0.26, 0.56, 0.68);
-        let mid = vec3<f32>(0.15, 0.38, 0.59);
-        let deep = vec3<f32>(0.09, 0.22, 0.43);
+        let shallow = vec3<f32>(0.27, 0.57, 0.69);
+        let mid = vec3<f32>(0.16, 0.39, 0.60);
+        let deep = vec3<f32>(0.10, 0.23, 0.44);
         let is_river = i.bank_dist < 8.0;
         if is_river {
-            albedo = mix(mid, shallow, select(0.25, 0.65, i.bank_dist > -4.0));
+            albedo = mix(mid, shallow, select(0.28, 0.62, i.bank_dist > -4.0));
+            if jitter2 > 0.90 {
+                albedo = mix(albedo, vec3<f32>(0.58, 0.79, 0.86), 0.38); // calm current glint
+            }
         } else if depth < 2.2 {
             albedo = foam;
         } else if depth < 24.0 {
@@ -209,66 +238,49 @@ fn fs_voxel(i: VOut) -> GOut {
         } else {
             albedo = deep;
         }
-        albedo *= 1.0 + jitter * 0.45;
+        albedo *= 1.0 + jitter * 0.35;
         kind = 0.33;
     } else if is_top {
-        // Physical surface biome covers (grass, steppe, forest duff, beach sand, wet bank mud, snow).
-        let desert = vec3<f32>(0.68, 0.59, 0.44);
-        let steppe = vec3<f32>(0.60, 0.55, 0.40);
-        let meadow = vec3<f32>(0.46, 0.56, 0.31);
-        let forest = vec3<f32>(0.29, 0.41, 0.23);
-        let sand = vec3<f32>(0.75, 0.68, 0.52);
-        let mud = vec3<f32>(0.28, 0.24, 0.19);
-        let snow = vec3<f32>(0.90, 0.93, 0.96);
-
-        albedo = desert;
-        if i.moist > 0.26 { albedo = steppe; }
-        if i.moist > 0.42 { albedo = meadow; }
-        if i.moist > 0.64 { albedo = forest; }
-
-        if i.bed_raw < 20.0 && i.moist < 0.72 {
-            albedo = sand;
-        }
-        if i.bank_dist < 18.0 {
-            albedo = mud;
-        } else if i.bank_dist < 85.0 {
-            albedo = mix(albedo, vec3<f32>(0.33, 0.47, 0.23), 0.65);
-        }
-        if i.bed_raw > 2000.0 {
-            albedo = snow;
-        }
-        // Real natural tile-to-tile soil/grass variation (quiet, grounded, no noise confetti).
-        albedo *= 1.0 + jitter;
-        if jitter2 > 0.88 && i.moist > 0.40 && i.bank_dist > 18.0 {
-            albedo *= vec3<f32>(0.86, 0.94, 0.80); // subtle grass clump cell
+        albedo = land_base * (1.0 + jitter * 0.9);
+        // Real-world grounded micro-soul: grass tuft clusters, rare wildflower notes, beach pebbles.
+        if is_sand && i.bed_raw < 10.0 && jitter2 > 0.88 {
+            albedo *= vec3<f32>(0.88, 0.85, 0.79); // damp coastal pebble
+        } else if !is_sand && i.moist > 0.42 && i.bank_dist > 18.0 && i.bed_raw < 1200.0 {
+            if jitter2 > 0.84 {
+                albedo *= vec3<f32>(0.87, 0.95, 0.80); // darker grass clump
+            } else if jitter2 < 0.025 {
+                albedo = mix(albedo, vec3<f32>(0.88, 0.84, 0.60), 0.55); // quiet sunlit wildflower note
+            }
         }
     } else {
-        // Real geological cross-section on exposed vertical column sides!
-        // Topsoil rim -> dark damp earth/clay subsoil -> alternating sedimentary rock strata.
+        // 2/2.5D restraint: match gentle slope sides to their surface material (no Lego contour rings!).
+        // Only expose dark earth on real carved riverbanks and stratified rock on real vertical cliffs.
         let strata_band = i32(floor(i.local_pos.y / max(step_y, 1.0)));
         let strata_tone = hash2(vec2<i32>(strata_band, 7), 91u);
-        let rock_slate = vec3<f32>(0.36, 0.35, 0.36);
-        let rock_ochre = vec3<f32>(0.54, 0.47, 0.38);
-        let subsoil = vec3<f32>(0.37, 0.29, 0.21);
-        let wet_bank = vec3<f32>(0.21, 0.18, 0.15);
-        let turf_edge = vec3<f32>(0.34, 0.43, 0.23);
+        let rock_slate = vec3<f32>(0.37, 0.36, 0.37);
+        let rock_ochre = vec3<f32>(0.55, 0.48, 0.39);
+        let wet_bank = vec3<f32>(0.22, 0.19, 0.15);
 
         if is_water {
-            albedo = vec3<f32>(0.13, 0.33, 0.52);
+            albedo = vec3<f32>(0.14, 0.34, 0.53);
             kind = 0.33;
-        } else if depth_from_top < step_y * 0.75 && i.bed_raw >= 20.0 && i.bank_dist >= 18.0 {
-            albedo = turf_edge;
-        } else if i.bank_dist < 24.0 || depth_from_top < step_y * 2.2 {
-            albedo = select(subsoil, wet_bank, i.bank_dist < 24.0);
+        } else if i.bank_dist < 18.0 && depth_from_top < step_y * 2.5 {
+            albedo = wet_bank; // carved damp mud riverbank
+        } else if depth_from_top > step_y * 3.0 {
+            albedo = mix(rock_slate, rock_ochre, smoothstep(0.25, 0.75, strata_tone)); // real cliff face
+        } else if is_sand {
+            albedo = sand * 0.91; // soft warm damp sand step
         } else {
-            albedo = mix(rock_slate, rock_ochre, smoothstep(0.25, 0.75, strata_tone));
+            albedo = land_base * 0.88; // soft olive/moss slope step
         }
-        albedo *= 0.94 + jitter * 0.5;
+        albedo *= 0.97 + jitter * 0.3;
     }
 
     let sun_dot = max(dot(i.normal, u.sun.xyz), 0.0);
     let sh = sunlit(i.local_pos, i.normal);
-    var col = shade_light(albedo, sun_dot, sh, i.normal.y);
+    // Keep gentle slope side-faces luminous in 2/2.5D instead of collapsing into dark contour ink.
+    let up_fill = select(i.normal.y, 0.72, !is_top && i.bank_dist >= 18.0 && depth_from_top <= step_y * 3.0);
+    var col = shade_light(albedo, sun_dot, sh, up_fill);
 
     // Subtle distance haze keeps horizons calm.
     let haze_col = vec3<f32>(0.58, 0.70, 0.83);

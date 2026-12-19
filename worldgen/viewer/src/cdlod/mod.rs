@@ -78,6 +78,7 @@ pub struct CdlodRenderer {
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     voxel_pipeline: wgpu::RenderPipeline,
     voxel_shadow_pipeline: wgpu::RenderPipeline,
+    prop_pipeline: wgpu::RenderPipeline,
     tree_pipeline: wgpu::RenderPipeline,
     tree_shadow_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
@@ -443,6 +444,36 @@ impl CdlodRenderer {
             cache: None,
         });
 
+        let prop_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod props"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("props.wgsl").into()),
+        });
+        let prop_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod prop pipeline"),
+            layout: Some(&render_layout),
+            vertex: wgpu::VertexState {
+                module: &prop_shader,
+                entry_point: Some("vs_prop"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &prop_shader,
+                entry_point: Some("fs_prop"),
+                targets: &[gbuf_target(), gbuf_target()],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             scale,
             synth_pipeline,
@@ -453,6 +484,7 @@ impl CdlodRenderer {
             terrain_shadow_pipeline,
             voxel_pipeline,
             voxel_shadow_pipeline,
+            prop_pipeline,
             tree_pipeline,
             tree_shadow_pipeline,
             post_pipeline,
@@ -678,7 +710,7 @@ impl CdlodRenderer {
 
         let voxel_side: u32 = 160;
         let col_m = (half_width_m * 2.4 / voxel_side as f32).clamp(2.5, 16.0);
-        let vert_step_m = (col_m * 0.55).clamp(1.8, 8.0);
+        let vert_step_m = (col_m * 0.28).clamp(0.9, 4.0);
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             sun_view_proj: sun_vp.to_cols_array_2d(),
@@ -856,6 +888,10 @@ impl CdlodRenderer {
                 rpass.set_pipeline(&self.tree_pipeline);
                 rpass.set_vertex_buffer(0, tree_buf.slice(..));
                 rpass.draw(0..TREE_CARDS * 6, 0..tree_count);
+            }
+            if half_width_m <= 2_400.0 {
+                rpass.set_pipeline(&self.prop_pipeline);
+                rpass.draw(0..6, 0..(128 * 128));
             }
         }
 
