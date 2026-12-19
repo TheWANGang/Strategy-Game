@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Incremented whenever the generation algorithm or output schema changes materially.
-pub const GENERATOR_VERSION: u32 = 2;
+pub const GENERATOR_VERSION: u32 = 3;
 
 /// Magic bytes at the start of `terrain.bin`.
 pub const TERRAIN_BIN_MAGIC: &[u8; 8] = b"SGWTERR1";
@@ -101,6 +101,152 @@ pub struct WorldParams {
     /// span around a temperate centre.
     #[serde(default)]
     pub latitude_centre: f32,
+    /// Regional climate the map sits in (see `ClimateRegime`).
+    #[serde(default)]
+    pub climate: ClimateRegime,
+}
+
+/// The regional climate a map sits in. A 50 km map lies inside one climate, so the
+/// regime sets the baseline (warmth, seasons, rainfall, wind, ice-age legacy) and local
+/// variety comes from the land itself: height, aspect, shelter, rock, soil and water.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClimateRegime {
+    /// Mild, wet, windy; westerly rain. Atlantic Europe. Oak, ash, beech, moor and bog.
+    #[default]
+    Oceanic,
+    /// Cool and very wet; glaciated fjords and rainforest. Pacific north-west, Norway.
+    Fjordland,
+    /// Warm summers, cold winters, moderate rain. Central Europe, Great Lakes.
+    Continental,
+    /// Long cold winters, short summers, glacial lakes. Taiga.
+    Boreal,
+    /// Mild wet winters, hot dry summers. Maquis, holm oak, pine, terraces.
+    Mediterranean,
+    /// Dry grassland and scrub with cold winters. Steppe, prairie edge.
+    SemiArid,
+    /// Hot, humid, rainy summers. Evergreen broadleaf, swamps.
+    Subtropical,
+    /// Cold, treeless lowlands, permafrost bogs and ice.
+    Subarctic,
+}
+
+/// Baseline numbers for a `ClimateRegime`.
+#[derive(Debug, Clone, Copy)]
+pub struct RegimeSpec {
+    /// Mean annual temperature at sea level (°C).
+    pub mean_c: f32,
+    /// Warmest month minus coldest month (°C) on the coast.
+    pub range_c: f32,
+    /// Annual precipitation at sea level on open ground (mm).
+    pub precip_mm: f32,
+    /// 0 = rain all year, 1 = summers bone dry.
+    pub summer_drought: f32,
+    /// How strongly ice-age glaciers shaped the land (0..1): troughs, tarns, till.
+    pub glacial_legacy: f32,
+    /// Direction the prevailing wind blows *towards* (unit vector, y = south).
+    pub wind: (f32, f32),
+}
+
+impl ClimateRegime {
+    pub const ALL: [Self; 8] = [
+        Self::Oceanic,
+        Self::Fjordland,
+        Self::Continental,
+        Self::Boreal,
+        Self::Mediterranean,
+        Self::SemiArid,
+        Self::Subtropical,
+        Self::Subarctic,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Oceanic => "oceanic",
+            Self::Fjordland => "fjordland",
+            Self::Continental => "continental",
+            Self::Boreal => "boreal",
+            Self::Mediterranean => "mediterranean",
+            Self::SemiArid => "semi-arid",
+            Self::Subtropical => "subtropical",
+            Self::Subarctic => "subarctic",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.to_ascii_lowercase().replace('_', "-");
+        Self::ALL.into_iter().find(|r| r.as_str() == s)
+    }
+
+    pub fn spec(self) -> RegimeSpec {
+        let w = (1.0, 0.12); // westerly, a little south of east
+        match self {
+            Self::Oceanic => RegimeSpec {
+                mean_c: 10.5,
+                range_c: 10.0,
+                precip_mm: 1100.0,
+                summer_drought: 0.1,
+                glacial_legacy: 0.4,
+                wind: w,
+            },
+            Self::Fjordland => RegimeSpec {
+                mean_c: 8.0,
+                range_c: 10.0,
+                precip_mm: 2200.0,
+                summer_drought: 0.0,
+                glacial_legacy: 1.0,
+                wind: w,
+            },
+            Self::Continental => RegimeSpec {
+                mean_c: 8.5,
+                range_c: 22.0,
+                precip_mm: 700.0,
+                summer_drought: 0.0,
+                glacial_legacy: 0.3,
+                wind: w,
+            },
+            Self::Boreal => RegimeSpec {
+                mean_c: 2.0,
+                range_c: 30.0,
+                precip_mm: 550.0,
+                summer_drought: 0.0,
+                glacial_legacy: 1.0,
+                wind: w,
+            },
+            Self::Mediterranean => RegimeSpec {
+                mean_c: 15.5,
+                range_c: 15.0,
+                precip_mm: 650.0,
+                summer_drought: 0.85,
+                glacial_legacy: 0.0,
+                wind: w,
+            },
+            Self::SemiArid => RegimeSpec {
+                mean_c: 11.0,
+                range_c: 26.0,
+                precip_mm: 380.0,
+                summer_drought: 0.4,
+                glacial_legacy: 0.0,
+                wind: w,
+            },
+            Self::Subtropical => RegimeSpec {
+                mean_c: 18.5,
+                range_c: 12.0,
+                precip_mm: 1500.0,
+                summer_drought: 0.0,
+                glacial_legacy: 0.0,
+                wind: (0.3, -1.0),
+            },
+            Self::Subarctic => RegimeSpec {
+                mean_c: -3.0,
+                range_c: 22.0,
+                precip_mm: 420.0,
+                summer_drought: 0.0,
+                glacial_legacy: 1.0,
+                wind: w,
+            },
+        }
+    }
 }
 
 /// Scale for the first stage of play (ADR 0026, 0027): a band of people working a
@@ -147,6 +293,7 @@ impl WorldParams {
                 relief: band::RELIEF,
                 latitude_centre: band::LATITUDE_CENTRE,
                 climate_span: band::CLIMATE_SPAN,
+                climate: ClimateRegime::default(),
             },
             WorldPreset::Continents => Self {
                 preset,
@@ -170,6 +317,7 @@ impl WorldParams {
                 relief: band::RELIEF,
                 latitude_centre: band::LATITUDE_CENTRE,
                 climate_span: band::CLIMATE_SPAN,
+                climate: ClimateRegime::default(),
             },
             WorldPreset::InlandSea => Self {
                 preset,
@@ -193,6 +341,7 @@ impl WorldParams {
                 relief: band::RELIEF,
                 latitude_centre: band::LATITUDE_CENTRE,
                 climate_span: band::CLIMATE_SPAN,
+                climate: ClimateRegime::default(),
             },
             WorldPreset::Frontier => Self {
                 preset,
@@ -216,6 +365,7 @@ impl WorldParams {
                 relief: band::RELIEF,
                 latitude_centre: band::LATITUDE_CENTRE,
                 climate_span: band::CLIMATE_SPAN,
+                climate: ClimateRegime::default(),
             },
         }
     }

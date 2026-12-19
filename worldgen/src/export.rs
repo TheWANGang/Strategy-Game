@@ -42,6 +42,21 @@ pub fn terrain_bin_fields() -> Vec<String> {
         "species_b:u8".into(),
         "species_mix:u8".into(),
         "stand_age:u8".into(),
+        "precip_mm:f32".into(),
+        "warm_month_c:f32".into(),
+        "cold_month_c:f32".into(),
+        "rock:u8".into(),
+        "deposit:u8".into(),
+        "soil_texture:u8".into(),
+        "soil_base:u8".into(),
+        "soil_depth:u8".into(),
+        "drainage:u8".into(),
+        "flood:u8".into(),
+        "landform:u8".into(),
+        "habitat:u8".into(),
+        "heat_load:u8".into(),
+        "exposure:u8".into(),
+        "cold_pool:u8".into(),
     ]
 }
 
@@ -159,6 +174,26 @@ pub fn encode_terrain_bin(w: &mut impl Write, grid: &WorldGrid) -> std::io::Resu
         &lc.species_b,
         &lc.species_mix,
         &lc.stand_age,
+    ] {
+        w.write_all(layer)?;
+    }
+    // Version 3: landscape layers (geology, soils, topoclimate, habitats).
+    write_f32_slice(w, &grid.precip_mm)?;
+    write_f32_slice(w, &grid.warm_month_c)?;
+    write_f32_slice(w, &grid.cold_month_c)?;
+    for layer in [
+        &grid.rock,
+        &grid.deposit,
+        &grid.soil_texture,
+        &grid.soil_base,
+        &grid.soil_depth,
+        &grid.drainage,
+        &grid.flood,
+        &grid.landform,
+        &grid.habitat,
+        &grid.heat_load,
+        &grid.exposure,
+        &grid.cold_pool,
     ] {
         w.write_all(layer)?;
     }

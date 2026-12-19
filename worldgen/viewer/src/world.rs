@@ -90,6 +90,23 @@ pub struct Terrain {
     pub species_b: Vec<u8>,
     pub species_mix: Vec<u8>,
     pub stand_age: Vec<u8>,
+    /// Landscape (worldgen `geology.rs`, `climate.rs`, `landscape.rs`): the site under
+    /// the cover. See `worldgen/FORMAT.md` for the enums.
+    pub precip_mm: Vec<f32>,
+    pub warm_month_c: Vec<f32>,
+    pub cold_month_c: Vec<f32>,
+    pub rock: Vec<u8>,
+    pub deposit: Vec<u8>,
+    pub soil_texture: Vec<u8>,
+    pub soil_base: Vec<u8>,
+    pub soil_depth: Vec<u8>,
+    pub drainage: Vec<u8>,
+    pub flood: Vec<u8>,
+    pub landform: Vec<u8>,
+    pub habitat: Vec<u8>,
+    pub heat_load: Vec<u8>,
+    pub exposure: Vec<u8>,
+    pub cold_pool: Vec<u8>,
 }
 
 impl Terrain {
@@ -188,7 +205,7 @@ pub fn parse_terrain_bin(bytes: &[u8]) -> Result<Terrain, FormatError> {
         ));
     }
     let version = r.u32()?;
-    if version != 2 {
+    if version != 3 {
         return Err(FormatError(format!(
             "terrain.bin: unsupported generator_version {version}"
         )));
@@ -201,7 +218,7 @@ pub fn parse_terrain_bin(bytes: &[u8]) -> Result<Terrain, FormatError> {
     let n = width
         .checked_mul(height)
         .ok_or_else(|| FormatError("terrain.bin: size overflow".into()))?;
-    let expected = 32 + 58 * n;
+    let expected = 32 + 82 * n;
     if bytes.len() != expected {
         return Err(FormatError(format!(
             "terrain.bin: expected {expected} bytes for {width}x{height}, got {}",
@@ -237,6 +254,21 @@ pub fn parse_terrain_bin(bytes: &[u8]) -> Result<Terrain, FormatError> {
         species_b: r.u8s(n)?,
         species_mix: r.u8s(n)?,
         stand_age: r.u8s(n)?,
+        precip_mm: r.f32s(n)?,
+        warm_month_c: r.f32s(n)?,
+        cold_month_c: r.f32s(n)?,
+        rock: r.u8s(n)?,
+        deposit: r.u8s(n)?,
+        soil_texture: r.u8s(n)?,
+        soil_base: r.u8s(n)?,
+        soil_depth: r.u8s(n)?,
+        drainage: r.u8s(n)?,
+        flood: r.u8s(n)?,
+        landform: r.u8s(n)?,
+        habitat: r.u8s(n)?,
+        heat_load: r.u8s(n)?,
+        exposure: r.u8s(n)?,
+        cold_pool: r.u8s(n)?,
     })
 }
 

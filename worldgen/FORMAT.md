@@ -22,7 +22,7 @@ true, column `width - 1` connects seamlessly to column `0`.
 | Offset | Type | Field | Notes |
 |--------|------|-------|-------|
 | `0..8` | `[u8; 8]` | `magic` | ASCII `SGWTERR1` |
-| `8..12` | `u32` LE | `generator_version` | `2` |
+| `8..12` | `u32` LE | `generator_version` | `3` |
 | `12..16` | `u32` LE | `width` | Pixels |
 | `16..20` | `u32` LE | `height` | Pixels |
 | `20..24` | `u32` LE | `flags` | Bit `0`: `wrap_x` |
@@ -31,7 +31,7 @@ true, column `width - 1` connects seamlessly to column `0`.
 
 ### Planar arrays (from offset `32`, each length `width * height`)
 
-Total body size is **`58 * width * height` bytes** (`7,602,208` bytes total at `512 × 256`):
+Total body size is **`82 * width * height` bytes** (`10,747,936` bytes total at `512 × 256`):
 
 | Order | Name | Element | Notes |
 |-------|------|---------|-------|
@@ -59,6 +59,21 @@ Total body size is **`58 * width * height` bytes** (`7,602,208` bytes total at `
 | 22 | `species_b` | `u8` | Second tree species |
 | 23 | `species_mix` | `u8` | Share of the dominant species, `128..=255` (`255` = pure stand) |
 | 24 | `stand_age` | `u8` | `0` = just disturbed (fire, windthrow, flood), `255` = old growth |
+| 25 | `precip_mm` | `f32` | Annual precipitation (mm), with orographic rain and rain shadow |
+| 26 | `warm_month_c` | `f32` | Warmest-month mean (°C), including aspect (sun-facing slopes warmer) |
+| 27 | `cold_month_c` | `f32` | Coldest-month mean (°C), including frost pockets and exposure |
+| 28 | `rock` | `u8` | Bedrock at the surface (`Rock` below) |
+| 29 | `deposit` | `u8` | Surface deposit over the rock (`Deposit` below) |
+| 30 | `soil_texture` | `u8` | `Texture` below |
+| 31 | `soil_base` | `u8` | Base status: `0` strongly acid .. `255` lime-rich |
+| 32 | `soil_depth` | `u8` | Soil depth in decimetres (`0` = bare rock) |
+| 33 | `drainage` | `u8` | `0` excessive, `1` free, `2` moderate, `3` poor, `4` waterlogged |
+| 34 | `flood` | `u8` | `0` never, `1` occasional, `2` frequent, `3` tidal |
+| 35 | `landform` | `u8` | Landform element (`Landform` below) |
+| 36 | `habitat` | `u8` | Potential natural habitat (`Habitat` below) |
+| 37 | `heat_load` | `u8` | Sun exposure from aspect: `0` shaded, `128` flat, `255` sun-facing |
+| 38 | `exposure` | `u8` | Wind exposure: `0` sheltered hollow .. `255` bare summit |
+| 39 | `cold_pool` | `u8` | Cold-air pooling (frost pocket strength) `0..=255` |
 
 ### `MaterialId` (`u8`)
 
@@ -105,6 +120,50 @@ What grows on each cell is decided once, in worldgen, so the sim and every rende
 A cell is **forest for the rules** when `canopy >= 128`: it is `Forest` in
 `terrain_summary.bin` and carries the `TIMBER` resource bit.
 
+### Landscape (`geology.rs`, `landforms.rs`, `climate.rs`, `landscape.rs`)
+
+The world's regional climate is `params.climate` in `world.json` (`ClimateRegime`:
+`oceanic` (default), `fjordland`, `continental`, `boreal`, `mediterranean`, `semi-arid`,
+`subtropical`, `subarctic`). Within it, variety comes from the site. `habitat` is the
+**potential natural** habitat: what the site carries left alone. `cover` (above) is what
+actually stands there after disturbance and age.
+
+`Rock`: `0=Granite`, `1=Schist`, `2=Basalt`, `3=Sandstone`, `4=Limestone`, `5=Chalk`,
+`6=Shale`.
+
+`Deposit`: `0=Bedrock` (soil formed in place), `1=Peat`, `2=Alluvium`, `3=Colluvium`,
+`4=Scree`, `5=Till`, `6=BeachSand`, `7=DuneSand`, `8=Mud` (estuarine), `9=Loess`.
+
+`Texture`: `0=Sand`, `1=Loam`, `2=Clay`, `3=Silt`, `4=Peat`, `5=Stony`.
+
+`Landform`: `0=Water`, `1=Plain`, `2=Floodplain`, `3=ValleyFloor`, `4=Footslope`,
+`5=Slope`, `6=Shoulder`, `7=Ridge`, `8=Summit`, `9=Plateau`, `10=Scarp`, `11=Gorge`,
+`12=Hollow`, `13=Shore`, `14=SeaCliff`.
+
+`Habitat`:
+
+| Value | Name | Value | Name | Value | Name |
+|-------|------|-------|------|-------|------|
+| `0` | `DeepSea` | `16` | `MixedBroadleaf` | `32` | `Moorland` |
+| `1` | `ShallowSea` | `17` | `BeechWood` | `33` | `Steppe` |
+| `2` | `Lake` | `18` | `OakBirchWood` | `34` | `SemiDesert` |
+| `3` | `Tarn` | `19` | `PineWood` | `35` | `SaltFlat` |
+| `4` | `River` | `20` | `TemperateRainforest` | `36` | `Badlands` |
+| `5` | `SeaCliff` | `21` | `MontaneConifer` | `37` | `AlpineMeadow` |
+| `6` | `RockyShore` | `22` | `SubalpineScrub` | `38` | `AlpineHeath` |
+| `7` | `Beach` | `23` | `Taiga` | `39` | `FellField` |
+| `8` | `Dunes` | `24` | `Sclerophyll` | `40` | `Scree` |
+| `9` | `SaltMarsh` | `25` | `Maquis` | `41` | `Cliff` |
+| `10` | `Mangrove` | `26` | `Garrigue` | `42` | `LimestonePavement` |
+| `11` | `Reedbed` | `27` | `DryWoodland` | `43` | `Glacier` |
+| `12` | `Fen` | `28` | `SubtropicalForest` | `44` | `Tundra` |
+| `13` | `Bog` | `29` | `CalcareousGrassland` | `45` | `SeaIce` |
+| `14` | `SwampWoodland` | `30` | `AcidGrassland` | | |
+| `15` | `RiparianWoodland` | `31` | `Heathland` | | |
+
+`material_id` and `biome_id` are now derived from `habitat`, so older consumers keep
+working.
+
 ### `flags` bits (`u8`)
 - `1 << 0` `IS_LAND`
 - `1 << 1` `IS_COAST`
@@ -124,7 +183,7 @@ A cell is **forest for the rules** when `canopy >= 128`: it is `Forest` in
 | Offset | Type | Field | Notes |
 |--------|------|-------|-------|
 | `0..8` | `[u8; 8]` | `magic` | ASCII `SGWSUMM1` |
-| `8..12` | `u32` LE | `generator_version` | `2` |
+| `8..12` | `u32` LE | `generator_version` | `3` |
 | `12..16` | `u32` LE | `summary_width` | Pixels |
 | `16..20` | `u32` LE | `summary_height` | Pixels |
 | `20..24` | `u32` LE | `flags` | Bit `0`: `wrap_x` |

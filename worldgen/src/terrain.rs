@@ -3,7 +3,9 @@
 
 use std::f32::consts::TAU;
 
+use crate::geology::Geology;
 use crate::grid::WorldGrid;
+use crate::landforms;
 use crate::noise::{GradientNoise, Rng};
 use crate::types::{PlateInfo, WorldParams, WorldPreset};
 
@@ -325,8 +327,23 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     grid.sea_level_m = 0.0;
     grid.plates = plates;
 
-    // 2. Light particle hydraulic erosion pass for realistic carved valleys and fans.
-    hydraulic_erosion(grid, params.erosion_droplets, rng.derive_seed(99));
+    // 2. Geology and landform evolution: rivers carve the land into drainage networks,
+    //    and rock hardness shapes scarps, plateaus and vales (see `landforms.rs`).
+    let peak_m = (3600.0 + params.ruggedness * 1800.0) * params.relief * 0.8;
+    let geology = Geology::new(grid, rng.derive_seed(98), peak_m, params.metres_per_cell);
+    landforms::evolve(
+        grid,
+        &geology,
+        peak_m,
+        params.metres_per_cell,
+        params.climate.spec().glacial_legacy,
+        rng.derive_seed(97),
+    );
+    for i in 0..grid.len() {
+        grid.rock[i] = geology.rock_at(i, grid.elevation_m[i]) as u8;
+    }
+    // A light droplet pass adds gullies and small fans on top.
+    hydraulic_erosion(grid, params.erosion_droplets / 4, rng.derive_seed(99));
 
     // Re-nudge sea level by tiny median shift so erosion doesn't drift land fraction much.
     let mut e_sorted = grid.elevation_m.clone();

@@ -42,6 +42,36 @@ pub struct WorldGrid {
     pub parcel_id: Vec<u32>,
     /// What grows on each cell (see `cover.rs`).
     pub land_cover: crate::cover::LandCover,
+    /// Bedrock at the surface (`geology::Rock`).
+    pub rock: Vec<u8>,
+    /// Annual precipitation (mm).
+    pub precip_mm: Vec<f32>,
+    /// Mean temperature of the warmest month (°C), with aspect.
+    pub warm_month_c: Vec<f32>,
+    /// Mean temperature of the coldest month (°C), with frost pockets and exposure.
+    pub cold_month_c: Vec<f32>,
+    /// Sun exposure from aspect and slope: 0 shaded, 128 flat, 255 sun-facing.
+    pub heat_load: Vec<u8>,
+    /// Wind exposure: 0 sheltered hollow, 255 bare summit.
+    pub exposure: Vec<u8>,
+    /// Cold-air pooling (frost pocket strength), 0..255.
+    pub cold_pool: Vec<u8>,
+    /// Surficial deposit over bedrock (`landscape::Deposit`).
+    pub deposit: Vec<u8>,
+    /// Soil texture (`geology::Texture`).
+    pub soil_texture: Vec<u8>,
+    /// Soil base status: 0 strongly acid .. 255 lime-rich.
+    pub soil_base: Vec<u8>,
+    /// Soil depth in decimetres (0 = bare rock).
+    pub soil_depth: Vec<u8>,
+    /// Soil drainage: 0 excessive, 1 free, 2 moderate, 3 poor, 4 waterlogged.
+    pub drainage: Vec<u8>,
+    /// Flooding: 0 never, 1 occasional, 2 frequent, 3 tidal.
+    pub flood: Vec<u8>,
+    /// Landform element (`landscape::Landform`).
+    pub landform: Vec<u8>,
+    /// Potential natural habitat (`landscape::Habitat`).
+    pub habitat: Vec<u8>,
 
     pub plates: Vec<PlateInfo>,
     pub basins: Vec<BasinInfo>,
@@ -92,6 +122,21 @@ impl WorldGrid {
             shade_seed: vec![0; len],
             parcel_id: vec![0; len],
             land_cover: crate::cover::LandCover::new(len),
+            rock: vec![0; len],
+            precip_mm: vec![0.0; len],
+            warm_month_c: vec![0.0; len],
+            cold_month_c: vec![0.0; len],
+            heat_load: vec![128; len],
+            exposure: vec![0; len],
+            cold_pool: vec![0; len],
+            deposit: vec![0; len],
+            soil_texture: vec![0; len],
+            soil_base: vec![0; len],
+            soil_depth: vec![0; len],
+            drainage: vec![0; len],
+            flood: vec![0; len],
+            landform: vec![0; len],
+            habitat: vec![0; len],
             plates: Vec::new(),
             basins: Vec::new(),
         }
