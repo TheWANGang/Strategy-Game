@@ -131,6 +131,9 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     let c = card_corner(vi % 6u);
     let local_xz = inst.local_xz_size.xy;
     let world_xz = local_xz + u.origin.xz;
+    // Planted trees (settlement landmarks, marked by a reserved seed) skip the clearing and
+    // growth rules.
+    let planted = inst.seed == 0xFFFFFF51u;
 
     let tile_max = u.tile_rect.xy + u.tile_rect.zw;
     if any(world_xz < u.tile_rect.xy) || any(world_xz > tile_max) {
@@ -139,13 +142,13 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     }
 
     // Keep small sunny clearing right around an active settlement hearth campfire.
-    if u.hearth.w > 0.5 && length(local_xz - u.hearth.xz) < 28.0 {
+    if !planted && u.hearth.w > 0.5 && length(local_xz - u.hearth.xz) < 28.0 {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
 
     // Clearings: no trees on settlement paths and plots, or right beside them.
-    for (var k = 0u; k < deco.counts.y; k++) {
+    for (var k = 0u; k < select(deco.counts.y, 0u, planted); k++) {
         let q = plot_local(local_xz, k);
         let half = deco.plots[k * 2u + 1u].xy + vec2<f32>(6.0);
         if abs(q.x) < half.x && abs(q.y) < half.y {
@@ -153,7 +156,7 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
             return o;
         }
     }
-    for (var k = 0u; k < deco.counts.x; k++) {
+    for (var k = 0u; k < select(deco.counts.x, 0u, planted); k++) {
         let sg = deco.segs[k];
         if seg_dist(local_xz, sg.xy, sg.zw) < 9.0 {
             o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
@@ -184,7 +187,7 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     // Trees avoid open water, active river channels, steep cliffs, alpine snow, and bare convex crags.
     let eff_moist = clamp(eco_moist + concav * 0.16 - insolation * 0.06, 0.0, 1.0);
     let can_grow = eff_moist > 0.42 || (rip > 0.35 && eff_moist > 0.24);
-    if is_water || bank_dist < 22.0 || bed < 19.0 || bed > 1680.0 || slope > 0.24 || !can_grow {
+    if !planted && (is_water || bank_dist < 22.0 || bed < 19.0 || bed > 1680.0 || slope > 0.24 || !can_grow) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
@@ -202,7 +205,7 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     let seed = inst.seed;
     let r_dens = rnd(seed, 9u, 11u);
     let density_prob = clamp((eff_moist - 0.37) * 1.9 + rip * 0.50 + concav * 0.28 + (gn - 0.42) * 0.90, 0.0, 0.95);
-    if r_dens > density_prob {
+    if !planted && r_dens > density_prob {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
@@ -216,8 +219,11 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     // Species: cool shaded aspects and uplands favour conifers; warm sheltered hollows favour
     // broadleaves.
     let conifer_score = (bed - 520.0) / 500.0 - insolation * 0.35 - concav * 0.25 + (0.35 - r_hue);
-    let species = select(select(2u, 3u, r_sp > 0.6), select(0u, 1u, r_sp > 0.7), conifer_score > 0.0);
-    let autumn = conifer_score <= 0.0 && r_hue > 0.94;
+    var species = select(select(2u, 3u, r_sp > 0.6), select(0u, 1u, r_sp > 0.7), conifer_score > 0.0);
+    if planted {
+        species = 2u; // the big round oak on the green
+    }
+    let autumn = !planted && conifer_score <= 0.0 && r_hue > 0.94;
 
     // Size tier: the baked height nearest (in ratio) to the tree's height in art pixels.
     let want_px = size * 1.1 / max(u.eye.w, 0.01);

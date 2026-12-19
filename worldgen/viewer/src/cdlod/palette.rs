@@ -31,6 +31,7 @@ pub const MATERIALS: &[&str] = &[
     "thatch",
     "plaster",
     "ember",
+    "smoke",
 ];
 
 pub const MATERIALS_GPL: &str = include_str!("../../assets/palettes/materials.gpl");

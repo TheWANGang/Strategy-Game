@@ -25,6 +25,8 @@ const MAT_WATER: u32 = 15u;
 const PLOT_YARD: f32 = 1.0;
 const PLOT_GARDEN: f32 = 2.0;
 const PLOT_GREEN: f32 = 3.0;
+const PLOT_FOOTPRINT: f32 = 4.0;
+const PLOT_FIELD: f32 = 5.0;
 
 // G-buffer albedo encodes a material, not a colour:
 //   r = id / 255, g = tone (shade steps, 0.5 = none, 0.125 per step), b = emissive, a = contact shade.
@@ -426,6 +428,21 @@ fn fs_cdlod(i: VOut) -> GOut {
         let half = deco.plots[k * 2u + 1u].xy;
         let kind = deco.plots[k * 2u].w;
         let out_d = max(abs(q.x) - half.x, abs(q.y) - half.y);
+        if kind == PLOT_FOOTPRINT {
+            // Contact shade: a crisp one-to-two pixel dark band hugging the walls.
+            if out_d > 0.0 && out_d < max(art_px_m * 1.5, 1.2) {
+                micro_pocket_ao = 0.3;
+            }
+            continue;
+        }
+        if kind == PLOT_FIELD && out_d + fray < 0.0 {
+            // Field strips: long furrows, alternating crop and soil, one crop per field.
+            let row = i32(floor((q.y + half.y) / max(2.4, art_px_m * 1.5)));
+            let crop = select(MAT_GRASS, MAT_STEPPE, hash2(vec2<i32>(i32(deco.plots[k * 2u].x), i32(deco.plots[k * 2u].y)), 91u) > 0.5);
+            mat = select(MAT_SOIL, crop, row % 3 != 0);
+            deco_tone = select(-0.4, 0.4, row % 3 == 1);
+            continue;
+        }
         if out_d + fray < 0.0 {
             if kind == PLOT_GARDEN {
                 // Tilled rows across the plot, crops on every other row, a worn rim.
@@ -435,7 +452,6 @@ fn fs_cdlod(i: VOut) -> GOut {
             } else if kind == PLOT_YARD {
                 mat = select(MAT_GRASS, MAT_SOIL, cell_seed < 0.55 || out_d < -half.y * 0.4);
             } else if kind == PLOT_GREEN {
-                mat = MAT_GRASS;
                 if length(q) < 4.0 * deco.plots[k * 2u + 1u].z + fray {
                     mat = MAT_SOIL; // trodden ground round the hearth
                 }

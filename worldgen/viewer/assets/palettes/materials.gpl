@@ -112,3 +112,9 @@ Columns: 6
 240 160  48	ember 3
 248 200  88	ember 4
 255 240 176	ember 5
+ 90  95 120	smoke 0
+125 130 150	smoke 1
+163 168 182	smoke 2
+198 200 204	smoke 3
+226 224 216	smoke 4
+246 242 230	smoke 5

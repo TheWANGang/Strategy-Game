@@ -135,7 +135,8 @@ mod tests {
         let local = fo.to_local(far);
         assert!(local.x.abs() <= 16.0);
         assert!(local.z.abs() <= 16.0);
-        let reconstructed = fo.origin_m + DVec3::new(local.x as f64, local.y as f64, local.z as f64);
+        let reconstructed =
+            fo.origin_m + DVec3::new(local.x as f64, local.y as f64, local.z as f64);
         assert!((reconstructed - far).length() < 1e-4);
     }
 }

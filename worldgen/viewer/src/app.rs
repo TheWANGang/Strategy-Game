@@ -3,8 +3,8 @@
 use eframe::egui;
 use eframe::egui_wgpu::wgpu;
 
-use crate::cdlod::config::ScaleConfig;
 use crate::cdlod::CdlodRenderer;
+use crate::cdlod::config::ScaleConfig;
 use crate::close::render::{self, CloseRenderer};
 use crate::close::{CloseCamera, CloseScene, PIXEL_PX, Weather};
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
@@ -776,11 +776,10 @@ impl ViewerApp {
                         ),
                     Some(_) => {}
                     None => {
-                        self.cdlod_texture = Some(
-                            egui_renderer.register_native_texture_with_sampler_options(
+                        self.cdlod_texture =
+                            Some(egui_renderer.register_native_texture_with_sampler_options(
                                 &rs.device, view, sampler,
-                            ),
-                        );
+                            ));
                     }
                 }
                 drop(egui_renderer);

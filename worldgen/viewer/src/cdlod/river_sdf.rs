@@ -34,7 +34,11 @@ pub struct RiverSegment {
 
 /// Extract river segments sorted by discharge (largest first) and capped cleanly so the
 /// storage buffer stays tiny (< 2 MB, far below WebGPU's 128 MB guaranteed minimum).
-pub fn extract_river_segments(world: &World, scale: &ScaleConfig, max_segments: usize) -> Vec<RiverSegment> {
+pub fn extract_river_segments(
+    world: &World,
+    scale: &ScaleConfig,
+    max_segments: usize,
+) -> Vec<RiverSegment> {
     let t = &world.terrain;
     let w = t.width;
     let h = t.height;
@@ -95,7 +99,12 @@ pub fn extract_river_segments(world: &World, scale: &ScaleConfig, max_segments: 
             // Geomorphological ford rule: straight reach + gentle grade (< 8 m per 100 m cell) + non-estuary width.
             let straight = t.flow_dir[ni] as usize == d;
             let gentle_grade = (e0 - e1).abs() < 8.5;
-            let ford_candidate = has_upstream_river && straight && gentle_grade && k > 0.10 && k < 0.72 && ((x ^ (y * 7)) & 1 == 0);
+            let ford_candidate = has_upstream_river
+                && straight
+                && gentle_grade
+                && k > 0.10
+                && k < 0.72
+                && ((x ^ (y * 7)) & 1 == 0);
             let meta = taper_p0 + if ford_candidate { 2.0 } else { 0.0 };
 
             segs.push((

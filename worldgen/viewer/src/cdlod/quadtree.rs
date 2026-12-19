@@ -46,7 +46,10 @@ impl NodeBox {
     }
 
     fn overlaps_rect(&self, min_x: f64, min_z: f64, max_x: f64, max_z: f64) -> bool {
-        self.x0 <= max_x && self.x0 + self.size >= min_x && self.z0 <= max_z && self.z0 + self.size >= min_z
+        self.x0 <= max_x
+            && self.x0 + self.size >= min_x
+            && self.z0 <= max_z
+            && self.z0 + self.size >= min_z
     }
 }
 
@@ -157,11 +160,20 @@ mod tests {
         let nodes = select_nodes(&scale, &origin, focus, 51_200.0, 51_200.0, 25_600.0);
 
         assert!(!nodes.is_empty());
-        assert!(nodes.iter().any(|n| n.lod == 0.0), "expected finest LOD 0 near focus");
-        assert!(nodes.iter().any(|n| n.lod >= 3.0), "expected coarser LODs far away");
+        assert!(
+            nodes.iter().any(|n| n.lod == 0.0),
+            "expected finest LOD 0 near focus"
+        );
+        assert!(
+            nodes.iter().any(|n| n.lod >= 3.0),
+            "expected coarser LODs far away"
+        );
 
         // Total area of selected nodes within world bounds must be non-zero and bounded.
-        let area: f64 = nodes.iter().map(|n| (n.size_m as f64) * (n.size_m as f64)).sum();
+        let area: f64 = nodes
+            .iter()
+            .map(|n| (n.size_m as f64) * (n.size_m as f64))
+            .sum();
         assert!(area >= 51_200.0 * 51_200.0 * 0.99);
         assert!(area <= 51_200.0 * 51_200.0 * 1.01);
     }

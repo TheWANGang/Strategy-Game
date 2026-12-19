@@ -55,6 +55,7 @@ Judged against the hamlet, river valley and lake-map references.
 | 02   | `snapshots/02-ground-swatches.png`, `02-swatch-set.png` | Ground swatches give the pixel clusters (tufts, pebbles, ripples, cracks). Material borders interleave in 3×2 pixel blocks. Micro-relief no longer tilts normals per clump. |
 | 03   | `snapshots/03-tree-impostors.png`, `03-tree-atlas-preview.png` | Card trees replaced by baked impostor sprites: spruce, pine, oak and elm, 8 angles, 7 sizes, snapped to the art-pixel grid, lit from baked normals through the ramps. |
 | 04   | `snapshots/04-settlement.png` | First procedural settlement: paths out from the hearth, plots along them, cottages (thatch, plaster, timber posts, door, windows, chimney) with yards and tilled gardens; trees cleared off them. Zoomed out, the layout grows about its hearth as a map symbol. |
+| 05   | `snapshots/05-town-cleanup.png`, `05-hamlet-150.png` | Town cleanup: chimney smoke as pixel puff stacks that drift and fade (smoke ramp); a planted landmark oak on the green; contact shade in a pixel band round each wall base; the first path heads for the nearest water; field strips along the outer paths; the green is trodden soil near the hearth, not a bright grass patch. |
 
 ## Settlements
 
@@ -72,9 +73,10 @@ is too small to carry it. Paths, yards, gardens and the green are painted by the
 shader from a small storage buffer.
 
 Is it beautiful? Up close it reads as a hamlet: warm thatch with dark courses, a bright
-gable against a shaded side, worn yards, tilled rows. Missing against the hamlet
-reference: chimney smoke, people, the round tree on the green, contact shade at wall
-bases, and paths that reach somewhere (water, fields, the next village).
+gable against a shaded side, worn yards, tilled rows. Step 05 added smoke, the
+oak on the green, contact shade at wall bases and paths to water and fields. Still missing
+against the hamlet reference: people, fences, paths to the next village. Smoke at 300 m
+reads as long white streamers at some yaws and should shorten with zoom.
 
 ## Tree impostors
 
@@ -112,5 +114,3 @@ a crossfade is still to do.
    `03-plateau-1200.png` in the project files). Cliffs need an authored treatment.
 3. Rivers: thinner and brighter, tapering at the source; drop the green fringe at map zooms.
 4. Repaint the swatches and tree atlases by hand; per-tier swatch sets for the map zooms.
-3. Rivers: thinner, brighter, tapering to 1–2 pixels at the source; drop the green
-   fringe at map zooms.

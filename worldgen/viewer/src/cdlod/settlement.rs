@@ -36,6 +36,10 @@ pub enum PlotKind {
     Yard = 1,
     Garden = 2,
     Green = 3,
+    /// A house's exact footprint, for contact shade on the ground around its walls.
+    Footprint = 4,
+    /// A field strip out along a path.
+    Field = 5,
 }
 
 /// An oriented rectangle painted onto the ground.
@@ -53,6 +57,8 @@ pub struct Settlement {
     pub paths: Vec<Vec<DVec2>>,
     pub houses: Vec<House>,
     pub plots: Vec<Plot>,
+    /// The big tree on the green.
+    pub landmark_tree: Option<DVec2>,
 }
 
 impl Settlement {
@@ -105,21 +111,40 @@ pub fn layout(
     max_houses: usize,
 ) -> Settlement {
     let s = HOUSE_SCALE;
+    let tau = std::f64::consts::TAU;
     let mut paths: Vec<Vec<DVec2>> = Vec::new();
     let n_paths = 3 + (seed % 2) as usize;
-    let base = hash01(seed, 0, 1) as f64 * std::f64::consts::TAU;
+    // The first path goes to water: the nearest river or shore within ~800 m.
+    let water = nearest_water(world, cell_m, hearth, 8);
+    let base = match water {
+        Some(w) => (w - hearth).y.atan2((w - hearth).x),
+        None => hash01(seed, 0, 1) as f64 * tau,
+    };
     for k in 0..n_paths {
-        let mut heading = base
-            + k as f64 / n_paths as f64 * std::f64::consts::TAU
-            + (hash01(seed, k as u32, 2) as f64 - 0.5) * 0.7;
-        let len = (90.0 + hash01(seed, k as u32, 3) as f64 * 70.0) * s;
+        let to_water = if k == 0 { water } else { None };
+        let mut heading = if to_water.is_some() {
+            base
+        } else {
+            base + k as f64 / n_paths as f64 * tau + (hash01(seed, k as u32, 2) as f64 - 0.5) * 0.7
+        };
         let step = 6.0 * s;
+        let mut len = (90.0 + hash01(seed, k as u32, 3) as f64 * 70.0) * s;
+        if let Some(w) = to_water {
+            len = len.max(w.distance(hearth) + step);
+        }
         let mut p = hearth + DVec2::new(heading.cos(), heading.sin()) * 8.0 * s;
         let mut path = vec![p];
         let mut walked = 0.0;
         let mut j = 0u32;
         while walked < len {
             heading += (hash01(seed ^ 0xa5a5, k as u32 * 97 + j, 4) as f64 - 0.5) * 0.45;
+            if let Some(w) = to_water {
+                // Steer back toward the water so the path arrives somewhere.
+                let want = (w - p).y.atan2((w - p).x);
+                let d =
+                    (want - heading + std::f64::consts::PI).rem_euclid(tau) - std::f64::consts::PI;
+                heading += d * 0.35;
+            }
             let next = p + DVec2::new(heading.cos(), heading.sin()) * step;
             if !walkable(world, cell_m, next) {
                 break;
@@ -186,6 +211,12 @@ pub fn layout(
             seed: seed ^ h.wrapping_mul(0x9E37_79B9),
         });
         plots.push(Plot {
+            pos,
+            yaw,
+            half: [length * 0.5, width * 0.5],
+            kind: PlotKind::Footprint,
+        });
+        plots.push(Plot {
             pos: pos - normal * 0.6 * s,
             yaw,
             half: [
@@ -206,12 +237,69 @@ pub fn layout(
         }
     }
 
+    // Fields: strips along the outer half of the paths that don't lead to water.
+    for (k, path) in paths.iter().enumerate() {
+        if k == 0 && water.is_some() {
+            continue;
+        }
+        for (i, w) in path.windows(2).enumerate().skip(path.len() / 2) {
+            if i % 3 != 0 {
+                continue;
+            }
+            let dir = (w[1] - w[0]).normalize();
+            let heading = dir.y.atan2(dir.x);
+            for (n, side) in [-1.0, 1.0].into_iter().enumerate() {
+                let normal = DVec2::new(-dir.y, dir.x) * side;
+                let pos = w[0] + normal * 9.0 * s;
+                let roll = hash01(seed, (k * 64 + i) as u32, 10 + n as u32);
+                if roll > 0.3 && buildable(world, cell_m, pos) && clear(&houses, pos, 10.0 * s) {
+                    plots.push(Plot {
+                        pos,
+                        yaw: heading as f32,
+                        half: [(8.0 * s) as f32, (5.0 * s) as f32],
+                        kind: PlotKind::Field,
+                    });
+                }
+            }
+        }
+    }
+
+    // The big tree: on the edge of the green, away from the path to water.
+    let a = base + std::f64::consts::PI + (hash01(seed, 3, 12) as f64 - 0.5) * 1.2;
+    let tree = hearth + DVec2::new(a.cos(), a.sin()) * 12.0 * s;
+    let landmark_tree =
+        (buildable(world, cell_m, tree) && clear(&houses, tree, 8.0 * s)).then_some(tree);
+
     Settlement {
         hearth,
         paths,
         houses,
         plots,
+        landmark_tree,
     }
+}
+
+/// The nearest river or shore cell centre within `max_cells` of `p`.
+fn nearest_water(world: &World, cell_m: f64, p: DVec2, max_cells: i64) -> Option<DVec2> {
+    let t = &world.terrain;
+    let (cx, cy) = ((p.x / cell_m).floor() as i64, (p.y / cell_m).floor() as i64);
+    let mut best: Option<(f64, DVec2)> = None;
+    for dy in -max_cells..=max_cells {
+        for dx in -max_cells..=max_cells {
+            let Some(i) = t.index(cx + dx, cy + dy) else {
+                continue;
+            };
+            if t.is_land(i) && (t.flags[i] & flags::IS_RIVER) == 0 {
+                continue;
+            }
+            let c = DVec2::new((cx + dx) as f64 + 0.5, (cy + dy) as f64 + 0.5) * cell_m;
+            let d = c.distance(p);
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, c));
+            }
+        }
+    }
+    best.map(|b| b.1)
 }
 
 /// One vertex of the unit house mesh (see `houses.wgsl`).
