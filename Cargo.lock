@@ -296,6 +296,9 @@ dependencies = [
 [[package]]
 name = "client"
 version = "0.1.0"
+dependencies = [
+ "sim",
+]
 
 [[package]]
 name = "concurrent-queue"
