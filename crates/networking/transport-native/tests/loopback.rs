@@ -72,12 +72,12 @@ async fn loopback_offer_answer_exchanges_bytes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn signaling_exchanges_binary_frames() {
+    use futures_util::{SinkExt, StreamExt};
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept");
         let mut socket = accept_async(stream).await.expect("websocket");
-        use futures_util::{SinkExt, StreamExt};
         while let Some(Ok(message)) = socket.next().await {
             if message.is_binary() {
                 socket.send(message).await.expect("echo");

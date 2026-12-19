@@ -143,6 +143,7 @@ fn put_key(field: u32, wire: u8, buf: &mut Vec<u8>) {
     put_varint(u64::from((field << 3) | u32::from(wire)), buf);
 }
 
+#[allow(clippy::cast_possible_truncation)] // only the low 7 bits are kept
 fn put_varint(mut value: u64, buf: &mut Vec<u8>) {
     while value >= 0x80 {
         buf.push((value as u8) | 0x80);

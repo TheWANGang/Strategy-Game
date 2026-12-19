@@ -77,7 +77,7 @@ impl WebChannel {
 
         let message_tx = tx.clone();
         let on_message = Closure::wrap(Box::new(move |event: MessageEvent| {
-            if let Ok(bytes) = bytes_from_js(event.data()) {
+            if let Ok(bytes) = bytes_from_js(&event.data()) {
                 let _ = message_tx.unbounded_send(Some(bytes));
             }
         }) as Box<dyn FnMut(_)>);

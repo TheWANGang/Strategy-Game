@@ -82,7 +82,7 @@ impl WebSignaling {
                 let _ = message_tx.unbounded_send(Err(Error::TextFrame));
                 return;
             }
-            match bytes_from_js(data) {
+            match bytes_from_js(&data) {
                 Ok(bytes) => {
                     let _ = message_tx.unbounded_send(Ok(SignalingMessage::Binary(bytes)));
                 }
