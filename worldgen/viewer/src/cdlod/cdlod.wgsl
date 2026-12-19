@@ -5,6 +5,7 @@ const NO_WATER: f32 = -1.0e5;
 
 struct Frame {
     view_proj: mat4x4<f32>,
+    sun_view_proj: mat4x4<f32>,
     // xyz: canonical origin_m (f32 approx for pattern cell IDs), w: grid_res
     origin: vec4<f32>,
     // xy: tile canonical min corner (m), zw: tile span (m)
@@ -17,11 +18,15 @@ struct Frame {
     eye: vec4<f32>,
     // x: tile_res (texels), y: world_w_m, z: world_h_m, w: sea_level_m
     world: vec4<f32>,
+    cam_right: vec4<f32>,
+    cam_up: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u: Frame;
 @group(0) @binding(1) var tile_tex: texture_2d<f32>;
 @group(0) @binding(2) var tile_samp: sampler;
+@group(0) @binding(3) var shadow_map: texture_depth_2d;
+@group(0) @binding(4) var shadow_samp: sampler_comparison;
 
 struct VertIn {
     @location(0) grid_uv: vec2<f32>, // 0..1 inside static grid mesh
@@ -97,6 +102,36 @@ fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
     // Keep water level sharp across dry banks (never blend NO_WATER into wet level).
     let nearest = select(select(a.g, b.g, t.x > 0.5), select(c.g, d.g, t.x > 0.5), t.y > 0.5);
     return vec4<f32>(elev, nearest, bdist, moist);
+}
+
+@vertex
+fn vs_cdlod_shadow(v: VertIn, n: NodeIn) -> @builtin(position) vec4<f32> {
+    let res = u.origin.w;
+    var local_xz = n.origin_local_xz + v.grid_uv * n.size_m;
+    let d = length(local_xz - u.focus.xz);
+    let morph_k = clamp((d - n.morph_start_m) / max(n.morph_end_m - n.morph_start_m, 1.0), 0.0, 1.0);
+    let frac_part = fract(v.grid_uv * res * 0.5) * 2.0 / res;
+    local_xz -= frac_part * n.size_m * morph_k;
+    let world_xz = clamp(local_xz + u.origin.xz, vec2<f32>(0.0), u.world.yz);
+    let clamped_local = world_xz - u.origin.xz;
+    let s = sample_tile(world_xz);
+    let y = select(s.r, max(s.r, s.g), s.g > NO_WATER * 0.5);
+    return u.sun_view_proj * vec4<f32>(clamped_local.x, y, clamped_local.y, 1.0);
+}
+
+fn sunlit(local_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    let s = u.sun_view_proj * vec4<f32>(local_pos + n * 4.0, 1.0);
+    let uv = vec2<f32>(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || s.z > 1.0 {
+        return 1.0;
+    }
+    let t = u.cam_up.w * 0.6;
+    let z = s.z - 0.0022;
+    // Crisp 4-tap PCF matching banded cel-art shading.
+    return (textureSampleCompareLevel(shadow_map, shadow_samp, uv + vec2<f32>(-t, -t), z)
+        + textureSampleCompareLevel(shadow_map, shadow_samp, uv + vec2<f32>(t, -t), z)
+        + textureSampleCompareLevel(shadow_map, shadow_samp, uv + vec2<f32>(-t, t), z)
+        + textureSampleCompareLevel(shadow_map, shadow_samp, uv + vec2<f32>(t, t), z)) * 0.25;
 }
 
 @vertex
@@ -240,8 +275,9 @@ fn fs_cdlod(i: VOut) -> GOut {
         // Subtle calm patch variation (no random per-pixel confetti).
         albedo *= (1.0 + broad * 0.12) * (1.0 + clump * 0.14);
 
-        // Single hue-shifted lighting quantization pass.
-        let light = sun_dot * 0.88 + 0.14 + n.y * 0.10 + clump * 0.10;
+        // Single hue-shifted lighting quantization pass with crisp 4-tap cast sun shadows.
+        let sh = sunlit(i.local_pos, n);
+        let light = sun_dot * sh * 0.90 + 0.14 + n.y * 0.10 + clump * 0.10;
         col = band_light(albedo, light);
     }
 
