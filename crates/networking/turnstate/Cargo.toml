@@ -1,0 +1,12 @@
+[package]
+name = "turnstate"
+description = "Pure game-turn log and referee state machine for networking."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

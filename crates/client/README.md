@@ -21,6 +21,9 @@ lifecycle core; the client crate is still a runtime skeleton.
   can obtain the required full state.
 - Driving the single mesh event loop and executing leadership persistence and
   send effects without transferring mesh ownership to the election library.
+- Driving the pure [`turnstate`](../networking/turnstate) reducer and executing
+  its turn-closing, AI-log, signing, and gossip effects through the existing
+  runtime adapters.
 - Joining an existing game under its current referee.
 - Exposing the local view and events in a form the presentation can draw from.
 
@@ -39,6 +42,9 @@ The leadership reducer API is documented in
 [`crates/networking/leadership`](../networking/leadership/README.md). It
 requires the client to provide a fixed roster, signer/verifier, and durable
 storage adapter, then execute `SendTo` effects through its existing mesh.
+The turn protocol reducer API is documented in
+[`crates/networking/turnstate`](../networking/turnstate/README.md); the client
+still owns action validation, simulation, signing, clocks, and mesh delivery.
 Signed turn results, AI behavior, and successor state recovery remain
 unimplemented; see the [referee and turn protocol
 specification](../../docs/adr/netv2/referee-turn-protocol.md).

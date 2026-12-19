@@ -10,6 +10,12 @@ The game-level messages travel as opaque application payloads over the
 [peer mesh](../../net/README.md); this document does not define message
 encodings, APIs, or cryptographic algorithms.
 
+The pure lifecycle reducer is implemented in
+[`crates/networking/turnstate`](../../../crates/networking/turnstate/README.md).
+That crate owns a network-specific action vocabulary, separate from the
+simulation's executable action type, and leaves mesh delivery and game-rule
+validation to the client.
+
 ## 1. Scope and vocabulary
 
 The current referee and game participants are determined by the wider game
