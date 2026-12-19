@@ -1,7 +1,7 @@
 # Presentation decisions
 
-How the game is drawn and controlled in the `native` app. Browser presentation is
-out of scope while [ADR 0008](../netv2/0008-native-only.md) stands.
+How the game is drawn and controlled in the `native` and `web` apps. The mesh transport
+works on both (`transport-native`, `transport-web`), so the game targets both.
 
 ## Records
 

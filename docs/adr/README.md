@@ -22,7 +22,7 @@ category's `README.md` says what belongs in it and lists its open questions.
 | [net](net/README.md) | Superseded by [netv2](netv2/README.md) | `net` |
 | [netv2](netv2/README.md) | Peer mesh, verified log, hidden-state proofs, turns, joiners | `net`, `protocol`, `lobby`, `client`, `proofs` |
 | [multiplayer](multiplayer/README.md) | Superseded by [netv2](netv2/README.md) | `lobby`, `host`, `client` |
-| [presentation](presentation/README.md) | How the game is drawn and controlled | `native` |
+| [presentation](presentation/README.md) | How the game is drawn and controlled | `native`, `web` |
 
 **game-design** and **sim** are deliberately separate. Game design is about what
 the game *is* and can be discussed without any code. `sim` is about how those rules
@@ -40,7 +40,7 @@ or computed goes in sim.
 | [0005](architecture/0005-crate-boundaries.md) | architecture | Crate boundaries and dependency rules | Proposed | everything |
 | [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Superseded by 0014 | `host`, `client`, `lobby`, `protocol` |
 | [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, apps |
-| [0008](netv2/0008-native-only.md) | netv2 | Native-only platform | Proposed | apps, CI |
+| 0008 | netv2 | Native-only platform | Withdrawn: the mesh transport runs natively (`transport-native`) and in the browser (`transport-web`) | apps, CI |
 | [0009](netv2/0009-transport-webrtc-mesh.md) | netv2 | Transport: WebRTC mesh | Proposed | `net` |
 | [0010](netv2/0010-authority-verified-log.md) | netv2 | Authority: verified action log | Proposed | `lobby`, `client` |
 | [0011](netv2/0011-zero-trust-messages.md) | netv2 | Zero-trust proof-carrying messages | Proposed | `protocol` |
