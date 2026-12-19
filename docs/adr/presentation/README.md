@@ -7,6 +7,7 @@ works on both (`transport-native`, `transport-web`), so the game targets both.
 
 - [0024: Rendering generated worlds](0024-rendering-generated-worlds.md)
 - [0028: World representation and rendering](0028-world-representation-and-rendering.md)
+- [0029: CDLOD, floating origin, and unified SDF terrain pipeline](0029-cdlod-floating-origin-renderer.md)
 
 [ADR 0023](../architecture/0023-worldgen-and-sim-boundary.md) and ADR 0024 (both proposed)
 propose a 2.5D isometric, *Noita*-style pixel view with rotation, rendered with `wgpu`
