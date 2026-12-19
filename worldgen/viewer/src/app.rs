@@ -1,0 +1,557 @@
+//! The viewer application: egui tooling around the rendering engine.
+
+use eframe::egui;
+use eframe::egui_wgpu::{self, wgpu};
+use glam::Vec3;
+
+use crate::camera::{Camera, pick};
+use crate::renderer::{FrameParams, Look, OverlayOptions, Renderer, surface_units};
+use crate::world::{self, World};
+
+const MODES: [&str; 8] = [
+    "Composite",
+    "Elevation & bathymetry",
+    "Tectonic plates",
+    "Temperature",
+    "Moisture & rain shadows",
+    "Basins & drainage",
+    "Resources",
+    "Biomes",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+struct GenRequest {
+    preset: usize,
+    seed: u64,
+    size: usize,
+    players: u32,
+}
+
+pub struct ViewerApp {
+    renderer: Renderer,
+    texture: Option<egui::TextureId>,
+    world: Option<World>,
+    camera: Camera,
+    yaw_target: f32,
+    look: Look,
+    mode: usize,
+    overlay: OverlayOptions,
+    pixel_scale: u32,
+    animate: bool,
+    request: GenRequest,
+    pending: Option<(GenRequest, u8)>,
+    status: String,
+    hover: Option<(i64, i64)>,
+    max_surface: f32,
+}
+
+impl ViewerApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<(String, u64, usize)>) -> Self {
+        let rs = cc
+            .wgpu_render_state
+            .as_ref()
+            .expect("the viewer needs the wgpu renderer (WebGPU in the browser)");
+        let renderer = Renderer::new(&rs.device);
+        let mut request = GenRequest {
+            preset: 1,
+            seed: 42,
+            size: 0,
+            players: 6,
+        };
+        if let Some((preset, seed, size)) = initial {
+            if let Some(i) = world::PRESETS.iter().position(|p| *p == preset) {
+                request.preset = i;
+            }
+            request.seed = seed;
+            request.size = size.min(world::SIZES.len() - 1);
+        }
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        Self {
+            renderer,
+            texture: None,
+            world: None,
+            camera: Camera::fit(512, 256),
+            yaw_target: 0.0,
+            look: Look::default(),
+            mode: 0,
+            overlay: OverlayOptions::default(),
+            pixel_scale: 3,
+            animate: true,
+            pending: Some((request.clone(), 2)),
+            request,
+            status: String::new(),
+            hover: None,
+            max_surface: 20.0,
+        }
+    }
+
+    fn run_pending(&mut self, rs: &egui_wgpu::RenderState) {
+        let Some((req, frames)) = self.pending.take() else {
+            return;
+        };
+        if frames > 0 {
+            // Let a frame with the "generating" notice reach the screen first.
+            self.pending = Some((req, frames - 1));
+            return;
+        }
+        let start = web_time::Instant::now();
+        let preset = world::PRESETS[req.preset];
+        match world::generate(preset, req.seed, req.players, world::SIZES[req.size]) {
+            Ok(w) => {
+                let ms = start.elapsed().as_millis();
+                let keep_camera = self
+                    .world
+                    .as_ref()
+                    .is_some_and(|old| old.terrain.width == w.terrain.width);
+                if !keep_camera {
+                    self.camera = Camera::fit(w.terrain.width, w.terrain.height);
+                    self.camera.yaw_deg = self.yaw_target;
+                }
+                self.renderer.set_world(&rs.device, &rs.queue, &w);
+                self.status = format!(
+                    "{preset} · seed {} · {}×{} · generated in {ms} ms",
+                    req.seed, w.terrain.width, w.terrain.height
+                );
+                self.world = Some(w);
+                self.update_max_surface();
+            }
+            Err(e) => self.status = format!("Error: {e}"),
+        }
+    }
+
+    fn update_max_surface(&mut self) {
+        if let Some(w) = &self.world {
+            let n = w.terrain.width * w.terrain.height;
+            self.max_surface = (0..n)
+                .map(|i| surface_units(w, &self.look, i))
+                .fold(0.0_f32, f32::max)
+                + 0.5;
+        }
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.heading("World viewer");
+        ui.label(egui::RichText::new("worldgen · ADR 0013").weak());
+        ui.separator();
+
+        egui::CollapsingHeader::new("Generate").default_open(true).show(ui, |ui| {
+            egui::ComboBox::from_label("Preset")
+                .selected_text(world::PRESETS[self.request.preset])
+                .show_ui(ui, |ui| {
+                    for (i, p) in world::PRESETS.iter().enumerate() {
+                        ui.selectable_value(&mut self.request.preset, i, *p);
+                    }
+                });
+            let (w, h) = world::SIZES[self.request.size];
+            egui::ComboBox::from_label("Size")
+                .selected_text(format!("{w} × {h}"))
+                .show_ui(ui, |ui| {
+                    for (i, (w, h)) in world::SIZES.iter().enumerate() {
+                        ui.selectable_value(&mut self.request.size, i, format!("{w} × {h}"));
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.label("Seed");
+                ui.add(egui::DragValue::new(&mut self.request.seed).speed(1));
+                if ui.button("🎲").on_hover_text("Random seed").clicked() {
+                    self.request.seed = (web_time::SystemTime::now()
+                        .duration_since(web_time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos() as u64)
+                        .unwrap_or(1)
+                        % 1_000_000) as u64;
+                }
+            });
+            ui.add(egui::Slider::new(&mut self.request.players, 2..=12).text("Players"));
+            ui.horizontal(|ui| {
+                let busy = self.pending.is_some();
+                if ui.add_enabled(!busy, egui::Button::new("Generate")).clicked() {
+                    self.pending = Some((self.request.clone(), 2));
+                }
+                if ui.add_enabled(!busy, egui::Button::new("Next seed")).clicked() {
+                    self.request.seed += 1;
+                    self.pending = Some((self.request.clone(), 2));
+                }
+            });
+            if self.request.size >= 2 {
+                ui.label(egui::RichText::new("Large worlds can take a while to generate.").weak());
+            }
+        });
+
+        egui::CollapsingHeader::new("View").default_open(true).show(ui, |ui| {
+            egui::ComboBox::from_label("Layer")
+                .selected_text(MODES[self.mode])
+                .show_ui(ui, |ui| {
+                    for (i, m) in MODES.iter().enumerate() {
+                        ui.selectable_value(&mut self.mode, i, *m);
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui.button("⟲ 45°").clicked() {
+                    self.yaw_target = ((self.yaw_target / 45.0).round() - 1.0) * 45.0;
+                }
+                if ui.button("⟳ 45°").clicked() {
+                    self.yaw_target = ((self.yaw_target / 45.0).round() + 1.0) * 45.0;
+                }
+                if ui.button("Reset").clicked() {
+                    if let Some(w) = &self.world {
+                        self.camera = Camera::fit(w.terrain.width, w.terrain.height);
+                    }
+                    self.yaw_target = 0.0;
+                }
+            });
+            ui.add(egui::Slider::new(&mut self.camera.pitch_deg, 15.0..=89.0).text("Pitch°"));
+            ui.add(egui::Slider::new(&mut self.pixel_scale, 1..=6).text("Pixel size"));
+            let mut exaggeration = self.look.units_per_metre * 450.0;
+            if ui
+                .add(egui::Slider::new(&mut exaggeration, 0.0..=4.0).text("Relief"))
+                .changed()
+            {
+                self.look.units_per_metre = exaggeration / 450.0;
+            }
+            let mut terraces = self.look.terrace_step > 0.0;
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut terraces, "Terraces");
+                if terraces {
+                    let mut step = if self.look.terrace_step > 0.0 { self.look.terrace_step } else { 0.5 };
+                    ui.add(egui::DragValue::new(&mut step).range(0.1..=4.0).speed(0.05));
+                    self.look.terrace_step = step;
+                } else {
+                    self.look.terrace_step = 0.0;
+                }
+            });
+            ui.add(egui::Slider::new(&mut self.look.grain, 0.0..=8.0).step_by(1.0).text("Grain"));
+            ui.add(egui::Slider::new(&mut self.look.sun_azimuth_deg, 0.0..=360.0).text("Sun azimuth"));
+            ui.add(egui::Slider::new(&mut self.look.sun_elevation_deg, 5.0..=90.0).text("Sun height"));
+            ui.checkbox(&mut self.animate, "Animate water");
+        });
+
+        egui::CollapsingHeader::new("Strategic overlay").default_open(false).show(ui, |ui| {
+            ui.checkbox(&mut self.overlay.xray, "Show through terrain")
+                .on_hover_text("Draw routes and places faintly where terrain hides them");
+            ui.label("Routes");
+            for (i, k) in world::RouteKind::ALL.iter().enumerate() {
+                colour_checkbox(ui, &mut self.overlay.routes[i], k.label(), k.color());
+            }
+            colour_checkbox(ui, &mut self.overlay.canals, "Candidate canals (detail)", [255, 80, 255]);
+            ui.label("Places");
+            for (i, k) in world::PlaceKind::ALL.iter().enumerate() {
+                colour_checkbox(ui, &mut self.overlay.places[i], k.label(), k.color());
+            }
+            colour_checkbox(ui, &mut self.overlay.starts, "Start sites", [255, 255, 255]);
+        });
+
+        if let Some(w) = &self.world {
+            let m = &w.manifest;
+            egui::CollapsingHeader::new("World report").default_open(false).show(ui, |ui| {
+                let v = &m.validation;
+                ui.label(format!(
+                    "Validation: {} (attempt {})",
+                    if v.passed { "passed" } else { "FAILED" },
+                    v.attempt
+                ));
+                ui.label(format!("Land fraction: {:.1}%", v.land_fraction_actual * 100.0));
+                ui.label(format!("Fairness spread: {:.3}", v.fairness_spread));
+                for warn in &v.warnings {
+                    ui.colored_label(egui::Color32::YELLOW, warn);
+                }
+                let s = &m.stats;
+                ui.label(format!(
+                    "Elevation {:.0} m to {:.0} m",
+                    s.elevation_min_m, s.elevation_max_m
+                ));
+                ui.label(format!(
+                    "{} lakes · {} harbours · {} straits · {} passes",
+                    s.lake_count, s.harbour_count, s.strait_count, s.pass_count
+                ));
+                ui.label(format!(
+                    "{} routes · {} candidate canals",
+                    s.route_count, s.canal_candidate_count
+                ));
+                ui.label(format!(
+                    "Rivers reaching the sea: {:.0}%",
+                    s.river_drains_to_ocean_pct
+                ));
+                ui.separator();
+                ui.label("Starts (early / industrial / modern):");
+                for st in &m.starts {
+                    ui.label(format!(
+                        "  #{}  {:.2} / {:.2} / {:.2}",
+                        st.player_slot, st.early_score, st.industrial_score, st.modern_score
+                    ));
+                }
+            });
+        }
+
+        ui.separator();
+        ui.label(egui::RichText::new(
+            "Drag: pan · Right-drag: rotate & tilt · Scroll: zoom\nQ/E: rotate 45° · WASD: pan · R: reset",
+        ).weak().small());
+    }
+
+    fn hover_info(&self, ui: &mut egui::Ui) {
+        let (Some(w), Some((x, y))) = (&self.world, self.hover) else {
+            return;
+        };
+        let t = &w.terrain;
+        let Some(i) = t.index(x, y) else { return };
+        let land = t.is_land(i);
+        let mat = world::MATERIAL_NAMES.get(t.material_id[i] as usize).copied().unwrap_or("?");
+        let biome = world::BIOME_NAMES.get(t.biome_id[i] as usize).copied().unwrap_or("?");
+        ui.label(egui::RichText::new(format!("({}, {})  {mat}", i % t.width, y)).strong());
+        if land {
+            ui.label(format!("Elevation {:.0} m · slope {:.0}", t.elevation_m[i], t.slope[i]));
+        } else {
+            ui.label(format!("Depth {:.0} m", t.bathymetry_m[i]));
+        }
+        ui.label(format!(
+            "{biome} · {:.1} °C · moisture {:.2}",
+            t.temperature_c[i], t.moisture[i]
+        ));
+        let names = [
+            "land", "coast", "river", "estuary", "harbour site", "strait", "pass", "seasonal ice",
+        ];
+        let f: Vec<&str> = (0..8)
+            .filter(|b| t.flags[i] & (1 << b) != 0)
+            .map(|b| names[b])
+            .collect();
+        if !f.is_empty() {
+            ui.label(f.join(" · "));
+        }
+        let r: Vec<&str> = (0..6)
+            .filter(|b| t.resource_mask[i] & (1 << b) != 0)
+            .map(|b| world::RESOURCE_NAMES[b])
+            .collect();
+        if !r.is_empty() {
+            ui.label(format!("Resources: {}", r.join(", ")));
+        }
+        ui.label(
+            egui::RichText::new(format!(
+                "plate {} · basin {} · flow {}",
+                t.plate_id[i], t.basin_id[i], t.flow_accum[i]
+            ))
+            .weak(),
+        );
+    }
+
+    fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response, view_h_px: f32, ppp: f32) {
+        let (width, height) = self
+            .world
+            .as_ref()
+            .map(|w| (w.terrain.width, w.terrain.height))
+            .unwrap_or((512, 256));
+        if response.dragged_by(egui::PointerButton::Primary) {
+            let d = response.drag_delta() * ppp;
+            self.camera.pan_pixels(d.x, d.y, view_h_px);
+        }
+        if response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Middle)
+        {
+            let d = response.drag_delta();
+            self.yaw_target -= d.x * 0.4;
+            self.camera.yaw_deg = self.yaw_target;
+            self.camera.pitch_deg = (self.camera.pitch_deg + d.y * 0.25).clamp(15.0, 89.0);
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                self.camera.zoom = (self.camera.zoom * (-scroll * 0.0015).exp())
+                    .clamp(4.0, height as f32 * 1.2);
+            }
+        }
+        let wants_kb = ui.ctx().egui_wants_keyboard_input();
+        if !wants_kb {
+            let dt = ui.input(|i| i.stable_dt).min(0.1);
+            let speed = 900.0 * dt;
+            ui.input(|i| {
+                if i.key_pressed(egui::Key::Q) {
+                    self.yaw_target = ((self.yaw_target / 45.0).round() - 1.0) * 45.0;
+                }
+                if i.key_pressed(egui::Key::E) {
+                    self.yaw_target = ((self.yaw_target / 45.0).round() + 1.0) * 45.0;
+                }
+                let mut d = egui::Vec2::ZERO;
+                if i.key_down(egui::Key::A) || i.key_down(egui::Key::ArrowLeft) {
+                    d.x += speed;
+                }
+                if i.key_down(egui::Key::D) || i.key_down(egui::Key::ArrowRight) {
+                    d.x -= speed;
+                }
+                if i.key_down(egui::Key::W) || i.key_down(egui::Key::ArrowUp) {
+                    d.y += speed;
+                }
+                if i.key_down(egui::Key::S) || i.key_down(egui::Key::ArrowDown) {
+                    d.y -= speed;
+                }
+                if d != egui::Vec2::ZERO {
+                    self.camera.pan_pixels(d.x, d.y, view_h_px);
+                }
+                if i.key_pressed(egui::Key::R) {
+                    self.camera = Camera::fit(width, height);
+                    self.yaw_target = 0.0;
+                }
+            });
+        }
+        // Ease rotation towards its target.
+        let diff = self.yaw_target - self.camera.yaw_deg;
+        if diff.abs() > 0.05 {
+            self.camera.yaw_deg += diff * 0.25;
+            ui.ctx().request_repaint();
+        } else {
+            self.camera.yaw_deg = self.yaw_target;
+        }
+        // Keep the view on the world.
+        let wf = width as f32;
+        if self.world.as_ref().is_some_and(|w| w.terrain.wrap_x) {
+            self.camera.target.x = self.camera.target.x.rem_euclid(wf);
+        } else {
+            self.camera.target.x = self.camera.target.x.clamp(0.0, wf);
+        }
+        self.camera.target.z = self.camera.target.z.clamp(0.0, height as f32);
+    }
+
+    fn update_hover(&mut self, response: &egui::Response, rect: egui::Rect) {
+        self.hover = None;
+        let (Some(w), Some(pos)) = (&self.world, response.hover_pos()) else {
+            return;
+        };
+        let aspect = rect.width() / rect.height();
+        let ndc = [
+            (pos.x - rect.min.x) / rect.width() * 2.0 - 1.0,
+            1.0 - (pos.y - rect.min.y) / rect.height() * 2.0,
+        ];
+        let (origin, dir) = self.camera.ray(aspect, ndc);
+        let t = &w.terrain;
+        let look = self.look;
+        self.hover = pick(origin, dir, self.max_surface, -0.5, |x, z| {
+            t.index(x, z).map(|i| surface_units(w, &look, i))
+        });
+        let _ = Vec3::ZERO;
+    }
+}
+
+fn colour_checkbox(ui: &mut egui::Ui, value: &mut bool, label: &str, c: [u8; 3]) {
+    ui.horizontal(|ui| {
+        ui.checkbox(value, "");
+        ui.colored_label(egui::Color32::from_rgb(c[0], c[1], c[2]), "■");
+        ui.label(label);
+    });
+}
+
+impl eframe::App for ViewerApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let Some(rs) = frame.wgpu_render_state().cloned() else {
+            return;
+        };
+        self.run_pending(&rs);
+        if self.pending.is_some() {
+            ui.ctx().request_repaint();
+        }
+
+        let look_before = self.look;
+        egui::Panel::left("controls")
+            .default_size(270.0)
+            .resizable(true)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(4.0);
+                    self.controls(ui);
+                });
+            });
+        if self.look != look_before {
+            self.update_max_surface();
+        }
+        egui::Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(&self.status);
+                if self.pending.is_some() {
+                    ui.spinner();
+                    ui.label("Generating…");
+                }
+            });
+        });
+
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            let ppp = ui.ctx().pixels_per_point();
+            let avail = ui.available_rect_before_wrap();
+            let scale = self.pixel_scale.max(1) as f32;
+            let tw = ((avail.width() * ppp) / scale).floor().max(1.0);
+            let th = ((avail.height() * ppp) / scale).floor().max(1.0);
+            // Integer upscale: the image covers exactly target × pixel size physical pixels.
+            let rect = egui::Rect::from_min_size(
+                avail.min,
+                egui::vec2(tw * scale / ppp, th * scale / ppp),
+            );
+            let response = ui.interact(rect, ui.scope_id().with("world"), egui::Sense::click_and_drag());
+            self.handle_input(ui, &response, th * scale, ppp);
+            self.update_hover(&response, rect);
+
+            let Some(w) = &self.world else {
+                ui.painter().text(
+                    avail.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Generating world…",
+                    egui::FontId::proportional(20.0),
+                    egui::Color32::GRAY,
+                );
+                return;
+            };
+            let time = ui.input(|i| i.time) as f32;
+            let params = FrameParams {
+                camera: &self.camera,
+                look: &self.look,
+                mode: self.mode as u32,
+                time,
+                hover: self.hover,
+                overlay: &self.overlay,
+            };
+            let recreated =
+                self.renderer
+                    .render(&rs.device, &rs.queue, w, [tw as u32, th as u32], &params);
+            if let Some(view) = self.renderer.color_view() {
+                let sampler = wgpu::SamplerDescriptor {
+                    label: Some("nearest"),
+                    mag_filter: wgpu::FilterMode::Nearest,
+                    min_filter: wgpu::FilterMode::Nearest,
+                    ..Default::default()
+                };
+                let mut egui_renderer = rs.renderer.write();
+                match self.texture {
+                    Some(id) if recreated => egui_renderer
+                        .update_egui_texture_from_wgpu_texture_with_sampler_options(
+                            &rs.device, view, sampler, id,
+                        ),
+                    Some(_) => {}
+                    None => {
+                        self.texture = Some(egui_renderer.register_native_texture_with_sampler_options(
+                            &rs.device, view, sampler,
+                        ));
+                    }
+                }
+            }
+            if let Some(id) = self.texture {
+                ui.painter().image(
+                    id,
+                    rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
+            if self.hover.is_some() {
+                egui::Area::new(ui.scope_id().with("hover"))
+                    .fixed_pos(rect.right_top() + egui::vec2(-12.0, 12.0))
+                    .pivot(egui::Align2::RIGHT_TOP)
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_max_width(280.0);
+                            self.hover_info(ui);
+                        });
+                    });
+            }
+        });
+
+        if self.animate && self.mode == 0 {
+            ui.ctx().request_repaint();
+        }
+    }
+}
