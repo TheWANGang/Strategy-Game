@@ -192,40 +192,45 @@ fn fs_cdlod(i: VOut) -> GOut {
     if is_water {
         let depth = max(water - bed, 0.0);
         let t = u.focus.w;
-        // Coherent animated swells (no isolated single-pixel static).
+        // Coherent animated swells + world-anchored wavelet shimmer (no single-pixel static).
         let swell = vnoise(i.world_xz / 180.0 + vec2<f32>(t * 0.04, t * 0.025), 7u) * 0.6
             + vnoise(i.world_xz / 70.0 - vec2<f32>(t * 0.03, t * 0.05), 8u) * 0.4;
+        let wavelet = vnoise(i.world_xz / 26.0 + vec2<f32>(t * 0.06, -t * 0.03), 19u);
         let d_band = depth + (swell - 0.5) * 14.0;
 
-        let foam = vec3<f32>(0.89, 0.94, 0.95);
-        let shallow = vec3<f32>(0.34, 0.70, 0.72);
-        let mid = vec3<f32>(0.16, 0.43, 0.65);
-        let deep = vec3<f32>(0.09, 0.21, 0.45);
+        let foam = vec3<f32>(0.91, 0.96, 0.97);
+        let shallow = vec3<f32>(0.34, 0.72, 0.73);
+        let mid = vec3<f32>(0.16, 0.43, 0.66);
+        let deep = vec3<f32>(0.08, 0.19, 0.42);
 
         let is_river = bank_dist < 10.0;
         if is_river {
             // Rivers: darker bank rim -> shallow teal -> deep flow centre + soft crest glint.
-            col = mix(mid, shallow, smoothstep(-18.0, 2.0, bank_dist));
-            if bank_dist > -3.5 {
-                col = mix(col, vec3<f32>(0.28, 0.34, 0.24), 0.55);
-            } else if swell > 0.66 {
-                col = mix(col, vec3<f32>(0.62, 0.86, 0.88), 0.40);
+            col = mix(mid, shallow, smoothstep(-22.0, 2.0, bank_dist));
+            if bank_dist > -4.0 {
+                col = mix(col, vec3<f32>(0.24, 0.30, 0.22), 0.62);
+            } else if wavelet > 0.66 && swell > 0.48 {
+                col = mix(col, vec3<f32>(0.68, 0.89, 0.90), 0.45);
             }
-        } else if d_band < 2.2 {
+        } else if d_band < 2.4 {
             col = foam;
-        } else if d_band < 28.0 {
+        } else if d_band < 5.6 && wavelet > 0.62 {
+            // Secondary lacy surf ripple just off the beach.
+            col = mix(shallow, foam, 0.65);
+        } else if d_band < 30.0 {
             col = shallow;
-        } else if d_band < 140.0 {
+        } else if d_band < 145.0 {
             col = mid;
         } else {
             col = deep;
         }
-        if !is_river && swell > 0.72 && d_band > 12.0 {
-            col = mix(col, vec3<f32>(0.50, 0.78, 0.82), 0.32);
+        if !is_river && swell > 0.68 && wavelet > 0.55 && d_band > 12.0 {
+            col = mix(col, vec3<f32>(0.54, 0.80, 0.85), 0.34);
         }
-        // Gentle cool tint on shadowed water.
-        let w_lit = 0.55 + 0.45 * max(dot(vec3<f32>(0.0, 1.0, 0.0), u.sun.xyz), 0.0);
-        col *= mix(vec3<f32>(0.65, 0.70, 0.86), vec3<f32>(1.0), w_lit);
+        // Soft cloud shadows also darken water so sea & land live in one sky.
+        let cloud_w = smoothstep(0.56, 0.82, vnoise(i.world_xz / 2800.0 + vec2<f32>(0.3, -0.2), 61u));
+        let w_lit = (0.62 + 0.38 * max(dot(vec3<f32>(0.0, 1.0, 0.0), u.sun.xyz), 0.0)) * (1.0 - cloud_w * 0.38);
+        col *= mix(vec3<f32>(0.64, 0.69, 0.86), vec3<f32>(1.0), w_lit);
     } else {
         // Structured biome + elevation + moisture materiality.
         let desert = vec3<f32>(0.78, 0.68, 0.45);
@@ -241,44 +246,72 @@ fn fs_cdlod(i: VOut) -> GOut {
         albedo = mix(albedo, meadow, smoothstep(0.34, 0.58, moist));
         albedo = mix(albedo, forest, smoothstep(0.56, 0.82, moist));
 
-        // Coastal beach / dry sandy shore near sea level.
-        if bed < 22.0 && moist < 0.72 {
-            albedo = mix(sand, albedo, smoothstep(3.0, 22.0, bed));
+        // Coastal beach / dry sandy shore with damp waterline + pebble flecks.
+        if bed < 26.0 && moist < 0.74 {
+            let shore_k = smoothstep(3.0, 26.0, bed);
+            let peb = vnoise(i.world_xz / 22.0, 31u);
+            let beach = mix(sand, vec3<f32>(0.68, 0.60, 0.46), select(0.0, 0.35, peb > 0.74 && bed < 12.0));
+            albedo = mix(beach, albedo, shore_k);
         }
 
-        // Riparian green strip + darkened wet mud rim hugging SDF river banks.
-        if bank_dist < 140.0 {
-            let rip = 1.0 - smoothstep(4.0, 140.0, bank_dist);
-            albedo = mix(albedo, vec3<f32>(0.34, 0.54, 0.25), rip * 0.65);
-            if bank_dist < 14.0 {
-                let wet_rim = 1.0 - smoothstep(0.0, 14.0, bank_dist);
-                albedo = mix(albedo, vec3<f32>(0.30, 0.27, 0.21), wet_rim * 0.58);
+        // Structured grass tuft clusters & subtle wildflower patches in lush meadows (no confetti).
+        let tuft = vnoise(i.world_xz / 34.0, 37u);
+        let patch_m = vnoise(i.world_xz / 150.0, 41u);
+        if moist > 0.38 && bed < 900.0 && slope < 0.22 {
+            if tuft > 0.68 && patch_m > 0.45 {
+                albedo *= vec3<f32>(0.88, 0.96, 0.84); // deeper grassy tuft clump
+            } else if tuft < 0.24 && patch_m > 0.62 {
+                albedo = mix(albedo, vec3<f32>(0.84, 0.78, 0.52), 0.22); // warm dry-gold meadow fleck
             }
         }
 
-        // Stratified rock cliffs where slope exceeds threshold (warm ochre & slate contours).
-        let rock_edge = 0.22 + 0.10 * vnoise(i.world_xz / 320.0, 85u);
+        // Riparian green strip + darkened wet mud rim + sedge tufts hugging SDF river banks.
+        if bank_dist < 145.0 {
+            let rip = 1.0 - smoothstep(4.0, 145.0, bank_dist);
+            albedo = mix(albedo, vec3<f32>(0.32, 0.52, 0.23), rip * 0.68);
+            if bank_dist < 18.0 {
+                let wet_rim = 1.0 - smoothstep(0.0, 18.0, bank_dist);
+                albedo = mix(albedo, vec3<f32>(0.26, 0.24, 0.19), wet_rim * 0.64);
+            }
+        }
+
+        // Stratified rock cliffs with horizontal fracture ledges (warm ochre & cool slate).
+        let rock_edge = 0.21 + 0.09 * vnoise(i.world_xz / 320.0, 85u);
         if slope > rock_edge {
-            let strata_n = sin(bed * 0.035 + vnoise(i.world_xz / 420.0, 86u) * 3.0) * 0.5 + 0.5;
-            let strata = mix(rock_dark, rock_warm, select(0.2, 0.85, strata_n > 0.5));
-            let k = smoothstep(rock_edge, rock_edge + 0.14, slope);
+            let strata_n = sin(bed * 0.042 + vnoise(i.world_xz / 380.0, 86u) * 3.4) * 0.5 + 0.5;
+            let fracture = vnoise(vec2<f32>(i.world_xz.x / 110.0, bed / 45.0), 89u);
+            var strata = mix(rock_dark, rock_warm, select(0.18, 0.86, strata_n > 0.5));
+            if fracture > 0.72 {
+                strata *= vec3<f32>(0.76, 0.78, 0.86); // cool crevice shadow line
+            }
+            let k = smoothstep(rock_edge, rock_edge + 0.13, slope);
             albedo = mix(albedo, strata, k);
         }
 
         // Alpine snow with organic scree skirt (never a harsh flat line).
-        let snow_line = 2150.0 + clump * 380.0 + broad * 260.0;
-        if bed > snow_line - 220.0 && n.y > 0.45 {
-            let s_k = smoothstep(snow_line - 220.0, snow_line + 140.0, bed);
+        let snow_line = 2120.0 + clump * 380.0 + broad * 260.0;
+        if bed > snow_line - 240.0 && n.y > 0.44 {
+            let s_k = smoothstep(snow_line - 240.0, snow_line + 140.0, bed);
             albedo = mix(albedo, snow, s_k);
         }
 
-        // Subtle calm patch variation (no random per-pixel confetti).
-        albedo *= (1.0 + broad * 0.12) * (1.0 + clump * 0.14);
+        // Subtle calm macro patch variation (no random per-pixel confetti).
+        albedo *= (1.0 + broad * 0.13) * (1.0 + clump * 0.14);
+
+        // Drifting cloud shadows break up large plains for real atmospheric drama.
+        let cloud_n = vnoise(i.world_xz / 2800.0 + vec2<f32>(0.3, -0.2), 61u) * 0.7
+            + vnoise(i.world_xz / 1100.0 - vec2<f32>(0.5, 0.4), 63u) * 0.3;
+        let cloud_shadow = 1.0 - smoothstep(0.56, 0.78, cloud_n) * 0.55;
 
         // Single hue-shifted lighting quantization pass with crisp 4-tap cast sun shadows.
-        let sh = sunlit(i.local_pos, n);
+        let sh = sunlit(i.local_pos, n) * cloud_shadow;
         let light = sun_dot * sh * 0.90 + 0.14 + n.y * 0.10 + clump * 0.10;
         col = band_light(albedo, light);
+
+        // Subtle valley mist pooling softly in low river basins (keeps peaks crisp).
+        let valley_mist = (1.0 - smoothstep(0.0, 260.0, max(bed, 0.0)))
+            * smoothstep(0.35, 0.85, vnoise(i.world_xz / 1400.0, 71u)) * 0.16;
+        col = mix(col, vec3<f32>(0.76, 0.84, 0.91), valley_mist);
     }
 
     // Aerial perspective haze.

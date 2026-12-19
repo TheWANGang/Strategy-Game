@@ -114,9 +114,9 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
 
     // Auto-cull from water, river channels/wet rims, dry desert, and alpine snowline.
     let is_water = water > NO_WATER * 0.5 && water >= bed - 0.5;
-    let rip = 1.0 - smoothstep(10.0, 125.0, bank_dist);
-    let can_grow = moist > 0.44 || (rip > 0.35 && moist > 0.25);
-    if is_water || bank_dist < 16.0 || bed < 18.0 || bed > 1680.0 || !can_grow {
+    let rip = 1.0 - smoothstep(12.0, 130.0, bank_dist);
+    let can_grow = moist > 0.43 || (rip > 0.35 && moist > 0.24);
+    if is_water || bank_dist < 28.0 || bed < 22.0 || bed > 1680.0 || !can_grow {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
@@ -126,14 +126,24 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     let sx = sample_tile(world_xz + vec2<f32>(step_m, 0.0));
     let sz = sample_tile(world_xz + vec2<f32>(0.0, step_m));
     let n_land = normalize(vec3<f32>(bed - sx.r, max(step_m, 0.5), bed - sz.r));
-    if 1.0 - n_land.y > 0.28 {
+    if 1.0 - n_land.y > 0.26 {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
 
+    // Natural grove clustering (dense woods + sunny open clearings instead of uniform polka dots).
+    let g_cell = vec2<i32>(floor(world_xz / 520.0));
+    let g_f = fract(world_xz / 520.0);
+    let gs = g_f * g_f * (3.0 - 2.0 * g_f);
+    let gn = mix(
+        mix(rnd(bitcast<u32>(g_cell.x), bitcast<u32>(g_cell.y), 71u), rnd(bitcast<u32>(g_cell.x + 1), bitcast<u32>(g_cell.y), 71u), gs.x),
+        mix(rnd(bitcast<u32>(g_cell.x), bitcast<u32>(g_cell.y + 1), 71u), rnd(bitcast<u32>(g_cell.x + 1), bitcast<u32>(g_cell.y + 1), 71u), gs.x),
+        gs.y,
+    );
+
     let seed = inst.seed;
     let r_dens = rnd(seed, 9u, 11u);
-    let density_prob = clamp((moist - 0.40) * 2.1 + rip * 0.55, 0.0, 0.92);
+    let density_prob = clamp((moist - 0.38) * 1.9 + rip * 0.55 + (gn - 0.42) * 0.95, 0.0, 0.95);
     if r_dens > density_prob {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
@@ -144,24 +154,40 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     let r1 = rnd(seed, card, 2u);
     let r2 = rnd(seed, card, 3u);
     let r_hue = rnd(seed, 42u, 7u);
+    let is_conifer = bed > 680.0 || r_hue < 0.28;
 
-    // Rich forest palette with rare warm golden/autumn accent trees.
-    var col = mix(vec3<f32>(0.21, 0.42, 0.19), vec3<f32>(0.34, 0.55, 0.23), r_hue);
-    if r_hue > 0.93 {
-        col = vec3<f32>(0.68, 0.50, 0.22); // autumn gold accent
-    } else if r_hue < 0.14 {
-        col = vec3<f32>(0.18, 0.34, 0.22); // darker conifer/pine green
+    // Rich forest palette: cool alpine conifers, warm valley broadleaves, autumn gold accents.
+    var col = mix(vec3<f32>(0.22, 0.43, 0.19), vec3<f32>(0.36, 0.57, 0.23), r_hue);
+    if is_conifer {
+        col = mix(vec3<f32>(0.15, 0.31, 0.20), vec3<f32>(0.23, 0.41, 0.24), r_hue);
+    } else if r_hue > 0.92 {
+        col = vec3<f32>(0.72, 0.52, 0.20); // autumn gold accent
     }
 
-    // Rounded clustered crown cards.
-    let z = r0 * 2.0 - 1.0;
-    let ang = r1 * 6.2831853;
-    let ring = sqrt(max(1.0 - z * z, 0.0));
-    let dir = vec3<f32>(ring * cos(ang), z, ring * sin(ang));
-    let rr = mix(0.35, 1.0, sqrt(r2));
-    let centre = vec3<f32>(local_xz.x, bed + size * 0.52, local_xz.y)
-        + dir * rr * vec3<f32>(0.42, 0.36, 0.42) * size;
-    let half = size * 0.28 * (1.2 - 0.35 * rr);
+    // Two distinct silhouettes: tall pointed conifers on uplands vs. rounded broadleaf crowns.
+    var centre: vec3<f32>;
+    var dir: vec3<f32>;
+    var half: f32;
+    var rr: f32;
+    if is_conifer {
+        let h_tier = r0;
+        let ang = r1 * 6.2831853;
+        rr = mix(0.32, 1.0, r2);
+        let cone_r = (1.0 - h_tier) * 0.36 * size + size * 0.04;
+        dir = vec3<f32>(cos(ang), 0.35, sin(ang));
+        centre = vec3<f32>(local_xz.x, bed + (0.18 + 0.96 * h_tier) * size, local_xz.y)
+            + vec3<f32>(cos(ang), 0.0, sin(ang)) * cone_r * rr;
+        half = size * (0.16 + 0.16 * (1.0 - h_tier));
+    } else {
+        let z = r0 * 2.0 - 1.0;
+        let ang = r1 * 6.2831853;
+        let ring = sqrt(max(1.0 - z * z, 0.0));
+        dir = vec3<f32>(ring * cos(ang), z, ring * sin(ang));
+        rr = mix(0.35, 1.0, sqrt(r2));
+        centre = vec3<f32>(local_xz.x, bed + size * 0.52, local_xz.y)
+            + dir * rr * vec3<f32>(0.44, 0.36, 0.44) * size;
+        half = size * 0.29 * (1.2 - 0.35 * rr);
+    }
     let pos = centre + (u.cam_right.xyz * c.x + u.cam_up.xyz * c.y) * half;
 
     o.uv = c;
