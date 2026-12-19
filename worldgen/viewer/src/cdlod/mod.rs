@@ -2336,6 +2336,76 @@ fn run_snapshot_mode(args: &[String], use_voxel: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+/// Headless camera sweep for the look audit (`scripts/look_audit.py`), one world, many frames:
+/// `worldgen-viewer --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
+/// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz`: a frame centred
+/// `dx, dz` metres from the focus site. Frames are written as `out_dir/name.ppm`, in order, so
+/// a sweep exercises the same renderer state changes a player's camera does.
+pub fn run_sweep(args: &[String]) -> Result<(), String> {
+    let shots_path = args.first().ok_or("missing shots file")?;
+    let out_dir = args.get(1).ok_or("missing out dir")?;
+    let preset = args.get(2).cloned().unwrap_or_else(|| "continents".into());
+    let seed: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(42);
+    let w: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(1280);
+    let h: u32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(720);
+    let focus_tag = args.get(6).map(String::as_str).unwrap_or("start");
+    let shots = std::fs::read_to_string(shots_path).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+
+    let world = world::generate(&preset, seed, 6, 1, &world::Shape::default())
+        .map_err(|e| e.to_string())?;
+    let scale = ScaleConfig::default();
+    let focus = pick_focus_site(&world, &scale, focus_tag);
+    println!("focus {:.0} {:.0}", focus.x, focus.z);
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no adapter: {e}"))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("cdlod sweep"),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no device: {e}"))?;
+    let mut renderer = CdlodRenderer::new(&device, scale);
+    renderer.load_world(&device, &queue, &world);
+
+    for line in shots
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let num = |i: usize| f.get(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+        let name = f.first().ok_or("empty shot")?;
+        let target = DVec3::new(focus.x + num(4), 0.0, focus.z + num(5));
+        let rgba = renderer.render_snapshot(
+            &device,
+            &queue,
+            target,
+            num(1) as f32,
+            num(2) as f32,
+            num(3) as f32,
+            w,
+            h,
+        )?;
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for px in rgba.chunks_exact(4) {
+            ppm.extend_from_slice(&px[..3]);
+        }
+        std::fs::write(format!("{out_dir}/{name}.ppm"), ppm).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

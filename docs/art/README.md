@@ -65,6 +65,14 @@ Judged against the hamlet, river valley and lake-map references.
 | 12   | `snapshots/12-grown-trees.png` (top before, bottom after) | Tree sprites are grown per species (space colonization broadleaves, whorled conifers) instead of sphere lumps and cones: ten species rows, clumped crowns with two-scale normals, long-boled pines, pale birch bark. The ground-drawn canopy beyond sprite reach drops a shade to match the sprites, so forest reads as one deep-green mass at 4.5 km without a seam. |
 | 13   | `snapshots/13-no-tree-square.png` (1.5, 2.5, 7 km; top before, bottom after) | Removed the square where tree sprites stopped and the ground-drawn canopy began. Sprites and ground canopy now hand over by zoom, never by place: sprites cover a square well past every visible corner (4.4 view half-widths, up to 160 cells) and thin out per tree as that square's edge nears the view; the ground draws the crowns in their place. Past about 2.6 km half-width the trees are all ground canopy and no sprites are scattered. |
 
+## Look audit
+
+`worldgen/viewer/tools/look_audit/` renders a camera sweep (zoom, pan, turn, tilt) through
+`worldgen-viewer --cdlod-sweep` and scores it on nine checks a player would notice: screen-locked
+seams while panning, jumps while zooming, grain changes, things moving with zoom, size
+agreement, view angle and void, saturation against the references, palette crispness, and
+turns. Re-run it after a visual change and compare with the last numbers.
+
 ## Settlements
 
 `cdlod/settlement.rs` lays out a settlement at each start hearth, deterministically from the

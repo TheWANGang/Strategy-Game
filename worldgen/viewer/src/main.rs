@@ -59,6 +59,13 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    if args.get(1).map(String::as_str) == Some("--cdlod-sweep") {
+        if let Err(e) = cdlod::run_sweep(&args[2..]) {
+            eprintln!("cdlod sweep failed: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("--voxel") {
         if let Err(e) = cdlod::run_voxel_snapshot(&args[2..]) {
             eprintln!("voxel snapshot failed: {e}");
