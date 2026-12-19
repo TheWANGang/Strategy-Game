@@ -16,4 +16,4 @@ guidance on rendering the experimental `worldgen/` output format.
 | Question | Also affects |
 |----------|--------------|
 | Should world generation be its own crate, outside `sim` and its determinism rules? Proposed in [ADR 0012](0012-worldgen-and-sim-boundary.md). | sim, host |
-| Should there be a world viewer tool for tuning generation, and where does it live? Proposed in [ADR 0012](0012-worldgen-and-sim-boundary.md); exact location remains open. | presentation |
+| Should there be a world viewer tool for tuning generation, and where does it live? Proposed in [ADR 0012](0012-worldgen-and-sim-boundary.md): `worldgen/viewer`, in the browser. | presentation |

@@ -1,4 +1,4 @@
-# ADR 0013: Rendering generated worlds (guidance)
+# ADR 0013: Rendering generated worlds
 
 Status: **Proposed**
 
@@ -12,161 +12,172 @@ Exact input schema: [`worldgen/FORMAT.md`](../../../worldgen/FORMAT.md) (on bran
 
 ## Context
 
-The experimental generator in `worldgen/` produces **data only** — no window, no images, no UI.
-A later pass will build the first renderer (starting with static/contact-sheet inspection,
-then interactive zoomable map rendering for `web` and `native`).
+The experimental generator in `worldgen/` produces **data only**: no window, no images, no UI.
+The first renderer is an interactive **world viewer** for evaluating and tuning generation.
+Its rendering engine is meant to grow into the game's renderer.
 
-This record captures concrete guidance so the rendering pass works directly against the
-exported data format, hits the *Noita*-style painted 2D look without cluttering strategic
-clarity, and avoids coupling rendering to `worldgen` or `sim` internals.
+This record sets the view, the technology, and concrete guidance so the renderer works
+against the exported data format and doesn't couple to `worldgen` or `sim` internals.
 
 ## Decision
 
-### 1. Consume the three exported files as read-only inputs
+### 1. A 2.5D isometric, pixel-styled view with rotation
 
-Every world directory provides:
-- **`terrain.bin`** (`SGWTERR1`): flat little-endian planar raster (default `512 × 256`,
+- The world is drawn as a **2.5D isometric** diorama: an orthographic camera at a fixed
+  downward angle, with **rotation** around the vertical axis, zoom and pan.
+- The look is ***Noita*-style pixels**, in the spirit of *Wild 'n Chill*-style isometric
+  worlds: terrain built from blocky columns of material, rendered at a reduced internal
+  resolution and scaled up with crisp, unsmoothed pixels.
+- Relief is real, so valleys, ridges, passes and rain shadows read at a glance. Height
+  exaggeration is adjustable.
+- **Occlusion:** high ground can hide straits, passes and routes. Rotation is the first
+  answer. A **transparency solution** (for example fading or cutting away terrain that
+  hides the cursor, selected routes or important places) is to be considered later.
+
+### 2. Technology
+
+- **Rendering:** [`wgpu`](https://crates.io/crates/wgpu), targeting **WebGPU only** in the
+  browser for now (no WebGL fallback), and Vulkan, Metal or DirectX natively from the same code.
+- **Language:** Rust wherever it performs well, including in the browser via WebAssembly.
+  Shaders in WGSL.
+- **GPU-driven:** world data is uploaded to the GPU once when a world loads. Geometry is
+  built in the vertex shader from that data, and switching views changes a uniform, not
+  buffers. The CPU does almost nothing per frame. This is what makes browser rendering
+  perform close to native.
+- **Debug and tool UI:** `egui` (via `eframe`), which runs in the browser and natively.
+  It suits tooling; whether it suits the game's own interface long-term is open. The
+  rendering engine is kept independent of `egui`: it draws into its own render target,
+  which the UI then displays, so the UI can be replaced without touching the renderer.
+- **Generation in the browser:** the viewer runs `worldgen` itself, compiled to
+  WebAssembly. To keep [`worldgen/FORMAT.md`](../../../worldgen/FORMAT.md) the real contract,
+  the viewer reads generated worlds through the exported format (in memory), never
+  through `worldgen`'s internal types.
+- **Location:** `worldgen/viewer`, a separate crate with its own Cargo workspace, like
+  `worldgen`, so the root workspace and CI stay untouched while experimenting.
+
+### 3. Consume the exported files as read-only inputs
+
+Every world provides:
+- **`terrain.bin`** (`SGWTERR1`): flat little-endian planar raster (currently `512 × 256`,
   `y = 0` north, row-major `y * width + x`) with `elevation_m`, `water_level_m`,
   `bathymetry_m`, `slope`, `temperature_c`, `moisture`, `wind_x`/`wind_y`, `flow_accum`,
   `flow_dir`, `basin_id`, `plate_id`, `material_id`, `biome_id`, `resource_mask`, `flags`,
   and `shade_seed`.
-- **`terrain_summary.bin`** (`SGWSUMM1`): half-resolution integer summary grid (default
-  `256 × 128`, ~128 KB) — useful for debugging what `sim` sees versus what players see.
+- **`terrain_summary.bin`** (`SGWSUMM1`): half-resolution integer summary grid, useful for
+  debugging what `sim` sees versus what players see.
 - **`world.json`**: metadata, `places`, `routes` (with exact pixel polylines `path`),
   `candidate_canals` (with `path` and `elevation_profile_m`), `plates`, `basins`, `starts`,
   `validation`, and `stats`.
 
-When `wrap_x` is true, treat column `width - 1` as adjacent to column `0` when shading,
-drawing coastlines, panning the camera, and splitting polylines that cross the seam.
+Worlds will become significantly larger than `512 × 256`, so the renderer must scale:
+per-cell data in GPU buffers, no per-cell CPU work per frame, and room for level of detail.
 
-### 2. Use a four-layer rendering stack (never bake everything into one pass)
+When `wrap_x` is true, column `width - 1` is adjacent to column `0` for shading,
+coastlines, neighbours, panning, and polylines that cross the seam.
 
-Keep layers separate so dynamic changes never rebuild the static terrain texture:
+### 4. Keep layers separate (never bake everything into one pass)
 
-1. **Static base terrain texture (baked once on load):**
-   - Base painterly colour from `material_id` (`0..=21`).
-   - Deterministic per-pixel value/grain variation using `shade_seed` (`0..=255`) — never
-     random per frame, so panning/zooming never shimmers.
-   - Subtle NW directional hillshade computed from `elevation_m` and `slope` (stronger on
-     hills/mountains, very soft on plains) so valleys, ridges, and mountain passes read
-     immediately without 3D occlusion.
-   - Bathymetry gradient from `bathymetry_m` (bright turquoise shelves → rich mid-ocean →
-     deep indigo abyssal basins), with a crisp dark-ink coastline on `IS_COAST` edges and
-     soft pale foam pixels on the shallow side.
-   - Gentle biome blending: nudge grass/steppe/forest/desert shades slightly using
-     continuous `moisture` and `temperature_c` so transitions look painted, not hard-stepped.
-   - Rivers drawn thicker with `ln(flow_accum)` (thin highland streams → wide navigable
-     lowland rivers → flared deltas using `IS_ESTUARY`), blended smoothly against
-     `Alluvium` banks.
-2. **Dynamic world-state overlay texture (re-uploaded when game state changes):**
-   - **Nation borders & territory tint** (derived fill over `terrain_summary` / terrain cost):
-     semi-transparent fill + crisp darker outer ink border so terrain texture still breathes
-     underneath.
-   - **Seasonal sea ice** driven by the `SEASONAL_ICE` flag bit and current season.
-   - **Scars & infrastructure stamps:** cleared farmland, dirt roads → stone roads → rails,
-     **carved canals** (with quay walls, sloped cut banks, lock-gate bars, and auto-bridges
-     where crossing land routes), scorched battlegrounds.
-   - **Fog of war** (if enabled by later game-design ADRs): muted parchment/ink tint over
-     unexplored pixels rather than flat black.
-3. **Crisp vector / icon strategic layer (resolution-independent):**
-   - `routes` drawn along their exact `path` polylines with distinct styles per `RouteKind`:
-     - `SeaLane`: subtle dashed line
-     - `CoastalLane`: tighter dotted coastal curve
-     - `River`: gentle chevron/highlight hugging the waterway
-     - `LandRoad`: thin warm-earth/slate line
-     - `MountainPass`: notched/ticked pass marker line
-     - `CandidateCanal`: high-contrast cyan dashed cut (diagnostic/preview mode)
-   - `places` with distinct minimal silhouettes per `PlaceKind` (`Harbour`, `RiverMouth`,
-     `InlandHub`, `Strait`, `Pass`, `SeaZone`), scaling radius slightly with `capacity`.
-   - `starts` highlighted clearly in diagnostic mode, with tooltip/label metrics for
-     `early_score`, `industrial_score`, and `modern_score`.
-   - Logistics overlays per [ADR 0011](../game-design/0011-logistics-model.md): supply lines,
-     blockaded routes, bottlenecks, and stalled production alerts must sit cleanly on top.
-4. **Local client-side animation layer (optional later, zero network cost):**
-   - Animated shoreline waves and sea-lane glint.
-   - Drifting cloud shadows and port/battle smoke aligned directly to exported
-     `wind_x` / `wind_y`.
-   - Water inflow particles when a carved canal opens.
+Dynamic changes must never rebuild the static terrain:
 
-### 3. Semantic zoom: rich pixels up close, clean atlas from afar
+1. **Static terrain (built once on load):**
+   - Columns of terrain from `elevation_m`, optionally stepped into terraces for the
+     pixel look; water surfaces at `water_level_m`.
+   - Base colour from `material_id` (`0..=21`), with deterministic per-pixel variation
+     from `shade_seed` (`0..=255`), never random per frame, so nothing shimmers.
+   - Lighting from a directional sun on the 2.5D geometry: lit tops, darker sides.
+   - Water coloured by `bathymetry_m` (bright turquoise shelves, rich mid-ocean, deep
+     indigo abyss), with crisp coastlines and pale foam on the shallow side.
+   - Gentle biome blending using `moisture` and `temperature_c`.
+   - Rivers wider with `ln(flow_accum)`, flaring into deltas at `IS_ESTUARY`.
+2. **Dynamic world state (updated when game state changes):** nation borders and
+   territory tint, seasonal sea ice (`SEASONAL_ICE`), infrastructure and scars (roads,
+   rails, carved canals, battlegrounds), and fog of war if later records call for it.
+3. **Strategic layer:** `routes` along their exact `path` polylines, styled per `RouteKind`
+   (sea lane, coastal lane, river, land road, mountain pass, candidate canal); `places`
+   with distinct silhouettes per `PlaceKind`, sized by `capacity`; `starts` with their
+   era scores in diagnostic mode; and the logistics overlays from
+   [ADR 0011](../game-design/0011-logistics-model.md) (supply, blockades, bottlenecks,
+   stalled production) on top. In 2.5D, these sit on the terrain surface and must stay
+   visible (see occlusion, section 1).
+4. **Local animation (later, no network cost):** shoreline waves, sea-lane glint, cloud
+   shadows and smoke following `wind_x`/`wind_y`, water flowing into newly opened canals.
 
-*Noita*-style pixel density can look noisy when zoomed out. Blend styling continuously with
-zoom level:
-- **Zoomed in:** full crisp pixel-material texture (nearest-neighbor or sharp pixel scaling),
-  `shade_seed` grain, fine rivers, lock gates, tiny harbour piers, subtle resource flecks.
-- **Zoomed out:** lightly smooth/desaturate terrain contrast, thicken ink coastlines and
-  border outlines, boost route/choke-point/alert icon contrast, and suppress noisy fine
-  resource dots so the logistics network reads at a glance ([ADR 0007](../game-design/0007-design-pillars.md), pillar 4).
+### 5. Semantic zoom
 
-### 4. Build diagnostic layers first to tune `worldgen`
+- **Zoomed in:** full pixel detail, `shade_seed` grain, fine rivers, lock gates, piers,
+  resource flecks.
+- **Zoomed out:** calmer terrain contrast, thicker coastlines and borders, stronger route,
+  choke-point and alert markers, and fewer fine details, so the logistics network reads at
+  a glance ([ADR 0007](../game-design/0007-design-pillars.md), pillar 4).
 
-Before building full game art or UI, the first renderer should support exporting or toggling
-these diagnostic views over the exact same files (contact sheets of all 4 presets are ideal):
-1. **Painterly composite** (base terrain + hillshade + rivers + coasts).
-2. **Elevation & bathymetry** (grayscale/hypsometric ramp + `slope` check).
-3. **Tectonic plates** (`plate_id` colours + velocity arrows from `plates` in `world.json`).
-4. **Climate & rain shadows** (`temperature_c`, `moisture`, and `wind_x`/`wind_y` arrows).
-5. **Basins & drainage** (`basin_id` colours + ocean vs. inland sea vs. lakes + rivers).
-6. **Resources by era** (Ancient food/timber/stone/iron vs. Industrial `COAL` vs. Modern `OIL`, including offshore coastal shelf oil).
-7. **Strategic graph overlay** (places, routes by kind, `candidate_canals` with elevation cross-sections, `starts`).
+### 6. Diagnostic views first, to tune `worldgen`
 
-### 5. Handling the `wrap_x` seam cleanly
+The viewer can switch instantly between views of the same world:
+1. **Composite** (the normal view).
+2. **Elevation and bathymetry**, with slope.
+3. **Tectonic plates** (`plate_id`, with velocity arrows from `plates`).
+4. **Climate and rain shadows** (`temperature_c`, `moisture`, wind).
+5. **Basins and drainage** (`basin_id`, rivers).
+6. **Resources by era** (food, timber, stone, iron; industrial `COAL`; modern `OIL`, including offshore).
+7. **Strategic graph** (places, routes by kind, candidate canals with elevation profiles, starts).
 
-When `wrap_x` is true:
-- Compute hillshade, coastline edge detection, and blur kernels modulo `width` along X.
-- Split any `Route.path` or `CandidateCanal.path` segment where `|x1 - x0| > width / 2` so
-  a single line never streaks horizontally across the whole screen.
-- For interactive cameras, allow seamless horizontal scrolling by drawing wrapped copies or
-  wrapping UV coordinates in the shader.
+### 7. Canals and player-drawn previews
 
-### 6. Canals & player-drawn previews
+For `candidate_canals` now, and player-drawn canals later
+([ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md)):
+- Render the cut as a real channel: **water → masonry quay wall → sloped bank → towpath**.
+- Show **lock gates** where `elevation_profile_m` steps up above sea level.
+- Show an **elevation cross-section** when hovering or previewing a canal.
 
-For `candidate_canals` (now) and freehand player-drawn canals ([ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md), later):
-- Render the cut cross-section intentionally: **water channel → masonry quay wall → sloped cut
-  bank → towpath**, never flat blue rectangles punched into terrain.
-- Show **lock gates** as crisp transverse bars where `elevation_profile_m` crosses steps
-  above sea level.
-- Display a compact **elevation cross-section strip** when hovering/previewing a canal so
-  players immediately understand why low routes are cheap and hill crossings need locks.
-
-### 7. Guardrails: what the renderer must not do
+### 8. Guardrails: what the renderer must not do
 
 - Do **not** run simulation rules, pathfinding authority, or fairness calculations in the
-  renderer. Render what `world.json`/`client` supplies.
-- Do **not** mutate `terrain.bin` in place as the authoritative game state; apply visual
-  edits (canals, roads, ice, scars) as a separate overlay/derived buffer so resetting or
-  replaying events is trivial.
-- Do **not** render hidden enemy information (enemy smoke, unspotted fleets, secret canal
-  construction) unless present in the player's filtered view.
-- Do **not** re-introduce tall 3D geometry that hides straits, passes, or sea lanes.
+  renderer. Render what `world.json` or `client` supplies.
+- Do **not** mutate terrain data as authoritative game state; apply visual edits (canals,
+  roads, ice, scars) as separate derived layers so resetting or replaying is trivial.
+- Do **not** render hidden enemy information unless it's in the player's filtered view.
+- Do **not** let relief permanently hide straits, passes, sea lanes or alerts: the player
+  must always have a way to see them (rotation now, transparency later).
 
 ## Consequences
 
-- **Fast start for the rendering pass:** the next agent can load `terrain.bin` and
-  `world.json` immediately using `worldgen/FORMAT.md` without touching `worldgen/`.
-- **Cheap multi-era scaling:** keeping base terrain separate from dynamic overlays means
-  seasonal ice, growing cities, carved canals, and nation borders all update via small 2D
-  texture writes — fast in both WASM and native.
-- **Better feedback loop on `worldgen`:** diagnostic contact sheets will quickly reveal
-  any ugly coastlines, misplaced straits, noisy passes, or lopsided resource clusters so we
-  can tune `worldgen/` before locking in ADR 0012.
+- **One engine, web and native:** `wgpu` gives the same rendering code in the browser and on
+  the desktop, and world generation runs in the browser too.
+- **Fast iteration on worlds:** diagnostic views of every data layer are shader switches,
+  so problems in generation show up immediately.
+- **Browser support:** WebGPU only means older browsers, and some Linux and Android setups,
+  can't run the viewer yet.
+- **Separate layers keep updates cheap:** borders, ice, canals and growing cities update
+  without touching the static terrain.
+- **Occlusion is a real cost of 2.5D**, to be managed with rotation now and transparency later.
 
 ## Alternatives considered
 
-- **Render directly inside `worldgen/`:** couples tuning art/palettes to terrain math and
-  pulls windowing/image libraries into the generator.
-- **Bake a single static PNG during generation:** quick for previews, but cannot support
-  dynamic borders, seasonal ice, semantic zoom, canal carving, or fog of war.
-- **3D voxel/heightfield mesh renderer:** adds chunk meshing complexity in WASM and risks
-  occluding choke points behind tall peaks.
+- **Flat top-down 2D painted map** (an earlier version of this record): never occludes
+  anything, but relief is harder to read and the world has less charm.
+- **Free perspective 3D camera:** most flexible, but occlusion and camera handling get much
+  harder, and readability suffers.
+- **WebGL2 fallback:** reaches more browsers, but restricts GPU features (storage buffers in
+  vertex shaders, compute) and adds a second path to test.
+- **TypeScript with raw WebGPU:** equally fast on the GPU, but a second language, and no
+  shared code with `worldgen` or a native build without extra work.
+- **JavaScript engines with scene graphs (for example three.js):** CPU-side overhead per
+  object and frame, which is what makes browser rendering slow.
+- **Bevy:** a full engine with large WebAssembly downloads and slow builds; more than a
+  viewer needs.
+- **Render directly inside `worldgen/`:** couples art to terrain maths and pulls windowing
+  libraries into the generator.
+- **Bake a single static image during generation:** quick, but no rotation, dynamic layers,
+  semantic zoom or diagnostic switching.
 
 ## Open questions
 
-1. Rendering technology for interactive preview and final `web`/`native` apps (e.g. `wgpu`,
-   `macroquad`, `egui`, or Bevy — tracked in [presentation/README.md](README.md)).
-2. Exact colour palette / gouache-vs-ink-atlas art direction, once diagnostic composites are
-   viewed side by side.
-3. Whether `worldgen` should stay at `512 × 256` or generate a higher-resolution painterly
-   map (`1024 × 512`) while keeping `terrain_summary.bin` at `256 × 128`.
-4. Whether to render **subtle relief shadows** on mountains (cast shadows from NW sun) or
-   keep strictly local slope hillshading for maximum route readability.
+1. Whether `egui` suits the game's interface long-term, or only tooling.
+2. The transparency solution for occluded strategic elements.
+3. World size: how much larger than `512 × 256`, and the level-of-detail approach that
+   scale needs.
+4. Exact colour palette and art direction, once worlds can be viewed side by side.
+5. Continuous rotation, or snapping to fixed angles (for example every 45° or 90°) to keep
+   pixels crisp.
+6. Cast shadows from the sun, or only lighting on each face.
+7. Generating in a background Web Worker so the interface stays responsive during generation.
