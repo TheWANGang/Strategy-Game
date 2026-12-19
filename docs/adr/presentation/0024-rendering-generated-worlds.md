@@ -1,6 +1,8 @@
 # ADR 0024: Rendering generated worlds
 
-Status: **Proposed**
+Status: **Proposed**. The rendering parts are being superseded by
+[ADR 0028](0028-world-representation-and-rendering.md): one art-pixel renderer for every
+zoom replaces the blocky-column view described here.
 
 Builds on [ADR 0007](../game-design/0007-design-pillars.md) (readable network, low bookkeeping),
 [ADR 0019](../game-design/0019-generated-geography.md) (realistic geography),

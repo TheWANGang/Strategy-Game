@@ -108,6 +108,12 @@ each presentation layer:
   each drawn tree stands for a group of trees.
 - **Units:** a unit is drawn as a few figures, more for bigger units, with its
   headcount shown. Figures are drawn larger than true scale so they can be seen.
+- **Terrain detail is drawn, not simulated.** Shrinking the cell made worlds look more
+  varied only because the same generated relief was drawn steeper, and it shrank every
+  game distance with it. A finer grid is also too slow to generate (a 1024² world takes
+  over a minute). So the cell stays 100 m, and the variety comes from the renderer's
+  world field ([ADR 0028](../presentation/0028-world-representation-and-rendering.md)),
+  which adds relief within and between cells without changing any distance.
 
 ## Consequences
 
