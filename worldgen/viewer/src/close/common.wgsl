@@ -116,5 +116,5 @@ fn bayer(px: vec2<u32>) -> f32 {
 // Snap a value in [0, 1] to `n` steps, dithering only near the step edges (pixel-art
 // banding rather than smooth gradients). `d` is the pixel's ordered-dither value in ±0.5.
 fn steps(v: f32, n: f32, d: f32) -> f32 {
-    return clamp(floor(clamp(v, 0.0, 1.0) * n + d * 0.4 + 0.5) / n, 0.0, 1.0);
+    return clamp(floor(clamp(v, 0.0, 1.0) * n + 0.5) / n, 0.0, 1.0);
 }

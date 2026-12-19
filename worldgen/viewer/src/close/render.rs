@@ -53,6 +53,8 @@ pub struct Shown {
     pub offset_px: [f32; 2],
     pub size: [u32; 2],
     pub art_m: f32,
+    /// Screen pixels per art pixel.
+    pub art_scale: f32,
     pub recreated: bool,
 }
 
@@ -149,11 +151,20 @@ struct Target {
     normal_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     hdr_view: wgpu::TextureView,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Read back for snapshots.
-    out_tex: wgpu::Texture,
     out_view: wgpu::TextureView,
     light_bind: wgpu::BindGroup,
     post_bind: wgpu::BindGroup,
+}
+
+/// The picture at screen size, scaled up from the art pixels.
+struct Screen {
+    size: [u32; 2],
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Read back for snapshots.
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// The bind group reads this generation of the art picture.
+    bind: wgpu::BindGroup,
+    art_generation: u64,
 }
 
 /// Growable vertex buffer rewritten each frame.
@@ -230,6 +241,11 @@ pub struct CloseRenderer {
     objects_shadow: wgpu::RenderPipeline,
     light: wgpu::RenderPipeline,
     post: wgpu::RenderPipeline,
+    present_layout: wgpu::BindGroupLayout,
+    present: wgpu::RenderPipeline,
+    present_uniforms: wgpu::Buffer,
+    present_sampler: wgpu::Sampler,
+    screen: Option<Screen>,
     uniforms: wgpu::Buffer,
     shadow_uniforms: wgpu::Buffer,
     post_uniforms: wgpu::Buffer,
@@ -237,6 +253,8 @@ pub struct CloseRenderer {
     dummy_shadow_view: wgpu::TextureView,
     shadow_sampler: wgpu::Sampler,
     target: Option<Target>,
+    /// Counts new art pictures, so the screen pass knows to rebind.
+    art_generation: u64,
     scene: Option<SceneGpu>,
     people: Dynamic,
     flood: Dynamic,
@@ -491,6 +509,22 @@ impl CloseRenderer {
         };
         let light = fullscreen("close light", &light_pl, &light_shader, "vs_full", "fs_light", HDR_FORMAT);
         let post = fullscreen("close post", &post_pl, &post_shader, "vs_post", "fs_post", COLOR_FORMAT);
+        let present_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("close present layout"),
+            entries: &[
+                tex_entry(0, wgpu::TextureSampleType::Float { filterable: true }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                uniform_entry(2),
+            ],
+        });
+        let present_pl = pipeline_layout(&present_layout);
+        let present_shader = module("close present", include_str!("close_present.wgsl"));
+        let present = fullscreen("close present", &present_pl, &present_shader, "vs_present", "fs_present", COLOR_FORMAT);
 
         let buffer = |label, size: usize| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -503,6 +537,13 @@ impl CloseRenderer {
         let uniforms = buffer("close uniforms", size_of::<Uniforms>());
         let shadow_uniforms = buffer("close shadow uniforms", size_of::<Uniforms>());
         let post_uniforms = buffer("close post uniforms", 100 * 16);
+        let present_uniforms = buffer("close present uniforms", 16);
+        let present_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("close present sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let depth_tex = |label, size| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -543,6 +584,12 @@ impl CloseRenderer {
             objects_shadow,
             light,
             post,
+            present_layout,
+            present,
+            present_uniforms,
+            present_sampler,
+            screen: None,
+            art_generation: 0,
             uniforms,
             shadow_uniforms,
             post_uniforms,
@@ -664,7 +711,7 @@ impl CloseRenderer {
         let normal_view = view(tex("close normal", GBUF_FORMAT, ra));
         let depth_view = view(tex("close depth", DEPTH_FORMAT, ra));
         let hdr_view = view(tex("close hdr", HDR_FORMAT, ra));
-        let out_tex = tex("close out", COLOR_FORMAT, ra | wgpu::TextureUsages::COPY_SRC);
+        let out_tex = tex("close out", COLOR_FORMAT, ra);
         let out_view = out_tex.create_view(&Default::default());
         let light_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("close light bind"),
@@ -702,23 +749,78 @@ impl CloseRenderer {
             normal_view,
             depth_view,
             hdr_view,
-            out_tex,
             out_view,
             light_bind,
             post_bind,
         });
+        self.art_generation += 1;
         true
+    }
+
+    /// Make sure the screen-size picture exists and reads the current art picture; true
+    /// when its texture is new.
+    fn ensure_screen(&mut self, device: &wgpu::Device, size: [u32; 2]) -> bool {
+        let fresh = !self.screen.as_ref().is_some_and(|s| s.size == size);
+        if !fresh && self.screen.as_ref().is_some_and(|s| s.art_generation == self.art_generation) {
+            return false;
+        }
+        let Some(t) = &self.target else { return false };
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("close present bind"),
+            layout: &self.present_layout,
+            entries: &[
+                view_entry(0, &t.out_view),
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.present_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.present_uniforms.as_entire_binding(),
+                },
+            ],
+        });
+        if fresh {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("close screen"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: COLOR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&Default::default());
+            self.screen = Some(Screen {
+                size,
+                tex,
+                view,
+                bind,
+                art_generation: self.art_generation,
+            });
+        } else if let Some(s) = &mut self.screen {
+            s.bind = bind;
+            s.art_generation = self.art_generation;
+        }
+        fresh
     }
 
     /// The finished picture, for display.
     pub fn view(&self) -> Option<&wgpu::TextureView> {
-        self.target.as_ref().map(|t| &t.out_view)
+        self.screen.as_ref().map(|s| &s.view)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<(u32, u32, Vec<u8>)> {
-        let t = self.target.as_ref()?;
-        crate::renderer::read_texture(device, queue, &t.out_tex, t.size)
+        let s = self.screen.as_ref()?;
+        crate::renderer::read_texture(device, queue, &s.tex, s.size)
     }
 
     /// Draw a frame for a screen of `screen` physical pixels.
@@ -735,12 +837,21 @@ impl CloseRenderer {
     ) -> Shown {
         self.ensure_scene(device, queue, scene);
         let f = framing(cam, screen, weather.pixel_px);
-        let recreated = self.ensure_target(device, f.size);
+        self.ensure_target(device, f.size);
+        let screen = [screen[0].max(1), screen[1].max(1)];
+        let recreated = self.ensure_screen(device, screen);
+        queue.write_buffer(
+            &self.present_uniforms,
+            0,
+            bytemuck::cast_slice(&[f.offset_px[0], f.offset_px[1], f.scale, 0.0]),
+        );
+        // The screen pass places the art picture itself: shown one to one.
         let shown = Shown {
-            scale: f.scale,
-            offset_px: f.offset_px,
-            size: f.size,
+            scale: 1.0,
+            offset_px: [0.0, 0.0],
+            size: screen,
             art_m: f.art_m,
+            art_scale: f.scale,
             recreated,
         };
 
@@ -987,6 +1098,20 @@ impl CloseRenderer {
             });
             pass.set_pipeline(&self.post);
             pass.set_bind_group(0, &t.post_bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        // 6. Up to the screen.
+        if let Some(sc) = &self.screen {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("close present pass"),
+                color_attachments: &[colour(&sc.view, clear)],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.present);
+            pass.set_bind_group(0, &sc.bind, &[]);
             pass.draw(0..3, 0..1);
         }
         queue.submit([enc.finish()]);

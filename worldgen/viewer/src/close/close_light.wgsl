@@ -59,7 +59,8 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // nooks in two, dithered only where bands meet.
     let dither = bayer(vec2<u32>(px)) - 0.5;
     let ao = 0.55 + 0.45 * steps((occlusion(px, size, p, n) - 0.25) / 0.75, 2.0, dither);
-    let sun = steps(sun_amount(n, p), 3.0, dither);
+    // Below 0.5, albedo alpha is shade from nearby relief (grass clumps).
+    let sun = steps(sun_amount(n, p) * (1.0 - a.a), 3.0, dither);
     var c = a.rgb * (u.sun_colour.rgb * sun + ambient_light(n, p, ao));
     // Wet ground and leaves shine a little.
     let wet = nn.w;

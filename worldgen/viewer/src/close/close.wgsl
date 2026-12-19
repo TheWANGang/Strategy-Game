@@ -17,14 +17,10 @@ fn set_dither(frag: vec2<f32>) {
     g_dither = bayer(vec2<u32>(frag)) - 0.5;
 }
 
-// Pixel-scale noise in clusters of one to a few pixels at any zoom. The pattern belongs
-// to the world at the current detail level (a power of two near the pixel size), and
-// blends towards the next level up as pixels grow, so zooming doesn't pop.
+// Small-scale variation in coherent patches anchored to the world: a few art pixels
+// across at the closest zoom, never single-pixel speckle.
 fn grain(q: vec2<f32>, salt: u32) -> f32 {
-    let l = u.wind.w;
-    let a = hash2(vec2<i32>(floor(q / l)), salt) * 0.55 + vnoise(q / (l * 3.0), salt + 7u) * 0.45;
-    let b = hash2(vec2<i32>(floor(q / (l * 2.0))), salt) * 0.55 + vnoise(q / (l * 6.0), salt + 7u) * 0.45;
-    return mix(a, b, u.eye.w);
+    return vnoise(q / 0.45, salt) * 0.55 + vnoise(q / 1.6, salt + 7u) * 0.45;
 }
 
 // The art pixel a world position falls in.
@@ -79,7 +75,7 @@ fn is_green(m: u32) -> bool {
 
 // How one material gives way to another at this art pixel: a threshold in [0, 1].
 fn pair_pattern(a: u32, b: u32, q: vec2<f32>, cell: vec2<i32>) -> f32 {
-    let white = grain(q, 3u);
+    let white = vnoise(q / 0.6, 3u);
     if a == GRAVEL || b == GRAVEL || a == ROCK || b == ROCK {
         return white;
     }
@@ -190,25 +186,235 @@ fn texel(q: vec2<f32>) -> vec4<u32> {
     return textureLoad(mats, t, 0);
 }
 
-@fragment
-fn fs_terrain(i: TOut) -> GOut {
-    set_dither(i.clip.xy);
-    let cell = art_cell(i.world).xz;
-    let q = i.world.xz;
-    // Each pixel reads the field a little off its own place, so edges between materials
-    // break up into organic shapes: a smooth warp, plus a little per-pixel scatter.
+// ---- the ground's relief: clumps of grass -------------------------------------------------
+//
+// Grass is a field of low rounded clumps in the world: large clumps a metre or two across,
+// small tufts among and on top of them, earth showing in the gaps. It is not geometry:
+// each ground pixel walks its view ray back through the field to find the clump it
+// actually sees, so clumps stand up, overlap the ones behind them and cast short shadows,
+// all anchored to the world.
+
+fn mat_at(q: vec2<f32>) -> vec4<u32> {
+    // Each place reads the field a little off itself, so edges between materials are
+    // organic shapes; the second material shows through in coherent blobs.
     let warp = vec2<f32>(vnoise(q / 0.8, 1u), vnoise(q / 0.8, 2u)) - 0.5;
-    let scatter = vec2<f32>(grain(q, 1u), grain(q, 2u)) - 0.5;
-    let t = texel(q + warp * 1.1 + scatter * min(u.wind.w * 4.0, 0.9));
+    let t = texel(q + warp * 1.1);
     var m = t.x;
-    if f32(t.z) / 255.0 < pair_pattern(t.x, t.y, q, cell) {
+    if f32(t.z) / 255.0 < pair_pattern(t.x, t.y, q, vec2<i32>(0)) {
         m = t.y;
     }
-    let s = surface(m, q, cell, i.world);
+    return vec4<u32>(m, t.y, t.z, t.w);
+}
+
+// How much grass grows here: 0 for bare ground, more for lush materials.
+fn lushness(m: u32) -> f32 {
+    switch m {
+        case 0u: { return 1.0; }
+        case 1u: { return 1.0; }
+        case 7u: { return 0.8; }
+        case 12u: { return 0.65; }
+        case 13u: { return 0.9; }
+        default: { return 0.0; }
+    }
+}
+
+struct Lump {
+    h: f32,   // height (m)
+    tone: f32, // the clump's own shade, 0 to 1
+}
+
+// The tallest of the rounded lumps around `q`, on a jittered lattice of `cell` metres.
+// Each lump is a bulging dome with a leafy, scalloped rim; `cover` is the share of
+// lattice cells that have one.
+fn lumps(q: vec2<f32>, cell: f32, radius: vec2<f32>, height: vec2<f32>, cover: f32, salt: u32) -> Lump {
+    let c = vec2<i32>(floor(q / cell));
+    var best: Lump;
+    best.h = 0.0;
+    best.tone = 0.5;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let id = c + vec2<i32>(i, j);
+            if hash2(id, salt) > cover {
+                continue;
+            }
+            let centre = (vec2<f32>(id) + 0.2 + 0.6 * vec2<f32>(hash2(id, salt + 1u), hash2(id, salt + 2u))) * cell;
+            let d = q - centre;
+            let a = atan2(d.y, d.x);
+            let k = hash2(id, salt + 3u);
+            let rim = 1.0 + 0.1 * sin(a * 5.0 + k * 40.0) + 0.06 * sin(a * 9.0 + k * 17.0);
+            let r = cell * mix(radius.x, radius.y, hash2(id, salt + 4u)) * rim;
+            let t = length(d) / r;
+            if t < 1.0 {
+                // Broad, nearly flat tops with a rounded fall at the rim: terraces of turf.
+                let t2 = t * t;
+                let h = mix(height.x, height.y, k) * sqrt(1.0 - t2 * t2);
+                if h > best.h {
+                    best.h = h;
+                    best.tone = hash2(id, salt + 5u);
+                }
+            }
+        }
+    }
+    return best;
+}
+
+struct Relief {
+    h: f32,
+    tone: f32,
+    tuft: f32,
+}
+
+// Relief scale: full at close zooms, fading out once an art pixel is too big to show it.
+// Clumps fade later than the tufts, which are a third their size.
+fn relief_scale() -> f32 {
+    return 1.0 - smoothstep(0.35, 0.8, u.light.z);
+}
+
+fn tuft_scale() -> f32 {
+    return 1.0 - smoothstep(0.13, 0.3, u.light.z);
+}
+
+fn relief(q: vec2<f32>) -> Relief {
+    var r: Relief;
+    let lush = lushness(mat_at(q).x);
+    if lush <= 0.0 {
+        r.h = 0.0;
+        r.tone = 0.5;
+        r.tuft = 0.0;
+        return r;
+    }
+    // Patches where the grass is thin and earth shows, a few metres across.
+    let thin = vnoise(q / 7.0, 80u) * 0.7 + vnoise(q / 2.5, 81u) * 0.3;
+    let cover = clamp(lush * (0.55 + 0.8 * thin), 0.0, 0.98);
+    let big = lumps(q, 2.8, vec2<f32>(0.55, 0.85), vec2<f32>(0.16, 0.3), cover, 70u);
+    var small = lumps(q, 0.9, vec2<f32>(0.45, 0.75), vec2<f32>(0.06, 0.12), cover * 0.7, 74u);
+    small.h *= tuft_scale();
+    // Tufts stand among the clumps and roughen their tops.
+    if big.h > 0.0 {
+        r.h = big.h + small.h * 0.45;
+        r.tone = big.tone;
+    } else {
+        r.h = small.h;
+        r.tone = small.tone;
+    }
+    r.tuft = small.h;
+    r.h *= relief_scale();
+    return r;
+}
+
+struct TGOut {
+    @location(0) albedo: vec4<f32>, // rgb: linear albedo, a: glow, or below 0.5 shade
+    @location(1) normal: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+@fragment
+fn fs_terrain(i: TOut) -> TGOut {
+    set_dither(i.clip.xy);
+    let q0 = i.world.xz;
+    // Walk the view ray back from the ground towards the eye: at a horizontal distance s
+    // it is s * tan(pitch) above the ground. The first lump that reaches the ray, coming
+    // from the eye's side, is what this pixel shows.
+    let flat = length(u.eye.xz);
+    let towards = u.eye.xz / max(flat, 1e-4);
+    let rise = u.eye.y / max(flat, 1e-4);
+    let top = 0.5 * relief_scale();
+    var s = 0.0;
+    var rel = relief(q0);
+    if top > 0.0 {
+        let far = top / rise;
+        let n = 10;
+        var hit = -1.0;
+        for (var k = 0; k <= n; k++) {
+            let sk = far * (1.0 - f32(k) / f32(n));
+            if relief(q0 + towards * sk).h >= sk * rise {
+                hit = sk;
+                break;
+            }
+        }
+        if hit > 0.0 {
+            // Refine between the hit and the step before it.
+            var lo = hit;
+            var hi = min(hit + far / f32(n), far);
+            for (var b = 0; b < 4; b++) {
+                let mid = (lo + hi) * 0.5;
+                if relief(q0 + towards * mid).h >= mid * rise {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            s = lo;
+            rel = relief(q0 + towards * s);
+        }
+    }
+    let q = q0 + towards * s;
+    let lift = rel.h;
+    let p = vec3<f32>(q.x, i.world.y + lift, q.y);
+
+    // The lump's shape lights it: a normal from its slope.
+    let e = 0.05;
+    let gx = relief(q + vec2<f32>(e, 0.0)).h - relief(q - vec2<f32>(e, 0.0)).h;
+    let gz = relief(q + vec2<f32>(0.0, e)).h - relief(q - vec2<f32>(0.0, e)).h;
+    let slope = vec2<f32>(gx, gz) / (2.0 * e);
+    var n = normalize(normalize(i.normal) + vec3<f32>(-slope.x, 0.0, -slope.y));
+
+    // Short shadows from neighbouring lumps, towards the sun.
+    var shade = 0.0;
+    let sflat = length(u.sun.xz);
+    if lift >= 0.0 && sflat > 0.01 && top > 0.0 {
+        let sdir = u.sun.xz / sflat;
+        let srise = u.sun.y / sflat;
+        for (var k = 1; k <= 4; k++) {
+            let t = f32(k) * 0.14;
+            if relief(q + sdir * t).h > lift + t * srise + 0.01 {
+                shade = 0.42;
+                break;
+            }
+        }
+    }
+
+    let t = mat_at(q);
+    let m = t.x;
     let wet = f32(t.w) / 255.0;
-    var o: GOut;
-    o.albedo = vec4<f32>(s.albedo * (1.0 - wet * 0.45), 0.0);
-    o.normal = vec4<f32>(tilted(normalize(i.normal), s.tilt * (1.0 - wet * 0.6)), wet);
+    var albedo: vec3<f32>;
+    let lush = lushness(m);
+    let near = relief_scale();
+    if lush > 0.0 && near < 1.0 {
+        // Too far for clumps to show: broad patches of shade, a few metres across.
+        let broad = vnoise(q / 9.0, 83u) * 0.65 + vnoise(q / 3.5, 84u) * 0.35;
+        albedo = shade_of(m, 0.35 + (broad - 0.5) * 0.7);
+    }
+    if lush > 0.0 && near < 0.02 {
+        // (the broad patches alone)
+    } else if lush > 0.0 && lift > 0.005 {
+        // Grass: each clump its own shade, lighter on top, darker low down.
+        let up = clamp(lift / (0.42 * relief_scale() + 1e-3), 0.0, 1.0);
+        albedo = mix(albedo, shade_of(m, 0.4 + up * 0.45 + (rel.tone - 0.5) * 0.25), select(1.0, near, near < 1.0));
+        if m == MEADOW && rel.tuft > 0.09 {
+            let bloom = hash2(vec2<i32>(floor(q / 0.2)), 11u);
+            if bloom < 0.05 {
+                albedo = select(lin(0xd88ea0u), lin(0xf0dc90u), bloom < 0.025);
+            } else if bloom < 0.07 {
+                albedo = lin(0xe8e4dau);
+            }
+        }
+    } else if lush > 0.0 {
+        // Between the clumps: low, shaded grass, and bare earth only where the grass is
+        // thin.
+        let thin = vnoise(q / 7.0, 80u) * 0.7 + vnoise(q / 2.5, 81u) * 0.3;
+        let earth = mix(lin(0x5a4632u), lin(0x6e5a3eu), vnoise(q / 0.7, 82u)) * 0.9;
+        albedo = mix(albedo, select(shade_of(m, 0.1) * 0.85, earth, thin * lush < 0.2), select(1.0, near, near < 1.0));
+    } else {
+        let srf = surface(m, q, vec2<i32>(0), p);
+        albedo = srf.albedo;
+        n = tilted(n, srf.tilt * 0.4);
+    }
+    var o: TGOut;
+    o.albedo = vec4<f32>(albedo * (1.0 - wet * 0.45), shade);
+    o.normal = vec4<f32>(n, wet);
+    let clip = u.view_proj * vec4<f32>(p, 1.0);
+    o.depth = clip.z / clip.w;
     return o;
 }
 

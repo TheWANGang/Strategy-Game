@@ -134,7 +134,7 @@ impl Default for Weather {
             outlines: true,
             pixel_px: 3,
             shadows: true,
-            mist: 0.4,
+            mist: 0.15,
             palette: 0.0,
         }
     }

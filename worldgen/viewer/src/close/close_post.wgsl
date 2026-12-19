@@ -127,7 +127,7 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let amount = post[6].z * post[6].y * exp(-clamp(above, -0.6, 6.0)) * post[8].w * smoothstep(0.3, 0.8, bank) * 2.0;
         var mist = 1.0 - exp(-amount);
         // In bands, dithered where they meet: pixel-art mist rather than a gradient.
-        mist = clamp(floor(clamp(mist, 0.0, 0.6) * 5.0 + (dither - 0.5) * 0.2 + 0.5) / 5.0, 0.0, 0.6);
+        mist = clamp(floor(clamp(mist, 0.0, 0.6) * 5.0 + 0.5) / 5.0, 0.0, 0.6);
         c = mix(c, scatter, mist);
     }
 

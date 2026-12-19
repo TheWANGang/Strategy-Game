@@ -768,7 +768,7 @@ impl ViewerApp {
                 ui.label(
                     egui::RichText::new(format!(
                         "art pixel {:.2} m ×{:.0} · {:.0} fps",
-                        shown.art_m, shown.scale, fps
+                        shown.art_m, shown.art_scale, fps
                     ))
                     .color(egui::Color32::from_gray(220)),
                 );

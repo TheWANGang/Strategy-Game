@@ -128,7 +128,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::fs::write(&out, ppm).map_err(|e| e.to_string())?;
     println!(
         "wrote {out} ({w}x{h}; {tw}x{th} art pixels of {:.2} m, x{})",
-        shown.art_m, shown.scale
+        shown.art_m, shown.art_scale
     );
     Ok(())
 }
