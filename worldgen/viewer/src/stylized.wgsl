@@ -43,13 +43,6 @@ fn vnoise(p: vec2<f32>, s: u32) -> f32 {
     let d = rnd(ix + 1u, iy + 1u, s);
     return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
 }
-fn bayer(p: vec2<f32>) -> f32 {
-    var m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
-    let x = u32(p.x) & 3u;
-    let y = u32(p.y) & 3u;
-    return (m[y * 4u + x] + 0.5) / 16.0;
-}
-
 // ---- light -------------------------------------------------------------------------------
 
 // Four light bands. Shadows shift towards blue-violet, light towards warm yellow:
@@ -134,8 +127,8 @@ fn fs_terrain(i: TerrainOut) -> GOut {
     // as painted texture rather than noise.
     let clump = vnoise(p.xz * 5.0, 3u) * 0.65 + vnoise(p.xz * 13.0, 5u) * 0.35 - 0.5;
     var albedo = i.albedo * (1.0 + (vnoise(p.xz * 1.1, 9u) - 0.5) * 0.16);
-    // Colour blends between materials step in dithered pixels instead of airbrushing.
-    albedo = floor(albedo * 14.0 + bayer(i.clip.xy + vec2<f32>(2.0, 1.0))) / 14.0;
+    // Colour blends between materials step in irregular clusters instead of airbrushing.
+    albedo = floor(albedo * 14.0 + vnoise(p.xz * 6.0, 15u)) / 14.0;
 
     // Farmland: a patchwork of small fields in a few crop colours, with darker hedgerows.
     if i.extra.z > 0.5 {
@@ -180,7 +173,7 @@ fn fs_terrain(i: TerrainOut) -> GOut {
     let sun = sunlit(p + n * 0.03, 0.0004);
     let lambert = max(dot(n, u.sun.xyz), 0.0);
     var light = lambert * sun * 0.85 + 0.15 + n.y * 0.1 + light_bonus;
-    light += clump_light + (bayer(i.clip.xy) - 0.5) * 0.07;
+    light += clump_light;
     var o: GOut;
     o.colour = vec4<f32>(ramp(albedo, light), 1.0);
     o.normal = vec4<f32>(n * 0.5 + 0.5, 1.0);
@@ -224,7 +217,7 @@ fn fs_water(i: WaterOut) -> GOut {
     let t = u.cam_up.w;
     let wave = vnoise(p.xz * 3.0 + vec2<f32>(t * 0.3, t * 0.2), 7u) * 0.6
         + vnoise(p.xz * 7.0 - vec2<f32>(t * 0.25, t * 0.4), 8u) * 0.4;
-    let d = depth + (wave - 0.5) * 0.06 + (bayer(i.clip.xy) - 0.5) * 0.04;
+    let d = depth + (wave - 0.5) * 0.08;
     let foam = vec3<f32>(0.88, 0.94, 0.95);
     let shallow = vec3<f32>(0.36, 0.72, 0.72);
     let mid = vec3<f32>(0.17, 0.45, 0.66);
@@ -362,8 +355,7 @@ fn fs_tree(i: TreeOut) -> GOut {
     var o: GOut;
     if i.misc.x > 0.5 {
         let n = normalize(i.normal + u.eye.xyz * 0.8);
-        let light = max(dot(n, u.sun.xyz), 0.0) * sunlit(i.centre, 0.0004) * 0.8 + 0.15
-            + (bayer(i.clip.xy) - 0.5) * 0.07;
+        let light = max(dot(n, u.sun.xyz), 0.0) * sunlit(i.centre, 0.0004) * 0.8 + 0.15;
         o.colour = vec4<f32>(ramp(i.albedo, light), 1.0);
         o.normal = vec4<f32>(n * 0.5 + 0.5, 0.66);
         return o;
@@ -383,7 +375,8 @@ fn fs_tree(i: TreeOut) -> GOut {
     let sun = sunlit(i.centre + u.sun.xyz * 0.12, 0.0004);
     let lambert = max(dot(n, u.sun.xyz), 0.0);
     var light = lambert * sun * 0.8 + 0.1 + (i.misc.z - 0.5) * 0.3 + n.y * 0.06;
-    light += (bayer(i.clip.xy) - 0.5) * 0.08;
+    // A small, fixed nudge per clump (not per pixel) varies band edges between clumps.
+    light += (fract(i.misc.w * 7.31) - 0.5) * 0.08;
     o.colour = vec4<f32>(ramp(albedo, light), 1.0);
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.66);
     return o;

@@ -28,13 +28,6 @@ fn vs_post(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
 }
 
-fn bayer(p: vec2<f32>) -> f32 {
-    var m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
-    let x = u32(p.x) & 3u;
-    let y = u32(p.y) & 3u;
-    return (m[y * 4u + x] + 0.5) / 16.0;
-}
-
 fn depth_at(p: vec2<i32>, dims: vec2<i32>) -> f32 {
     return textureLoad(gdepth, clamp(p, vec2<i32>(0), dims - 1), 0);
 }
@@ -46,8 +39,6 @@ fn finish(c: vec3<f32>, ndc: vec2<f32>, fc: vec2<f32>) -> vec4<f32> {
     // Gentle vignette pulls the eye to the middle of the view.
     let v = smoothstep(0.6, 1.25, length(ndc * vec2<f32>(0.85, 1.0)));
     col = col * (1.0 - 0.2 * v) + vec3<f32>(-0.01, -0.005, 0.02) * v;
-    // A little ordered dither before 8-bit output keeps gradients from banding.
-    col = col + (bayer(fc) - 0.5) / 64.0;
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
@@ -92,13 +83,12 @@ fn fs_post(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // Atmospheric perspective: ground further from the camera than the point looked at
-    // fades towards the sky colour, in dithered steps.
+    // fades towards the sky colour.
     let w4 = u.inv_view_proj * vec4<f32>(ndc, d, 1.0);
     let world = w4.xyz / w4.w;
     let along = dot(world - u.focus.xyz, u.eye.xyz);
     let far = clamp(-along / (u.eye.w * 2.5), 0.0, 1.0);
-    var hz = u.focus.w * far;
-    hz = floor(hz * 8.0 + bayer(fc.xy)) / 8.0;
+    let hz = u.focus.w * far;
     col = mix(col, haze_col, clamp(hz, 0.0, 0.85));
     return finish(col, ndc, fc.xy);
 }
