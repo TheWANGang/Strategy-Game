@@ -11,7 +11,7 @@ Most of what crosses those boundaries is not decided yet; see the
 ## Crates and dependency direction
 
 ```
-layer 4   apps         web               native            signaling
+layer 4   apps         web               native            signaling       networking-demo
 layer 3   roles        lobby             host  leadership  turnstate  client
 layer 2   mesh         mesh
 layer 1   backends     transport-native  transport-web
@@ -42,6 +42,7 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `web` | `sim`, `protocol`, `mesh`, `transport`, `transport-web`, `lobby`, `host`, `client` | Browser presentation, input, and wiring. |
 | `native` | `sim`, `protocol`, `mesh`, `transport`, `transport-native`, `lobby`, `host`, `client` | Native presentation, input, and wiring. |
 | `signaling` | `protocol` | In-memory WebSocket signaling server: advertise, list peers, and unicast dial handshake. |
+| `networking-demo` | `mesh`, `transport-web`, `leadership`, `turnstate` | Browser-only integration example for the networking stack; not a production client. |
 
 Each crate has a `README.md` stating its contract in more detail.
 

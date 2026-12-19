@@ -1,4 +1,5 @@
 /target
 /dist
+/examples/networking/pkg
 **/*.rs.bk
 .DS_Store

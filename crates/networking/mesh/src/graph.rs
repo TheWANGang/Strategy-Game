@@ -12,6 +12,19 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    /// Return each known undirected edge once, in stable order.
+    pub(crate) fn edges(&self) -> Vec<(PeerId, PeerId)> {
+        let mut edges = Vec::new();
+        for (&peer, neighbors) in &self.edges {
+            for &neighbor in neighbors {
+                if peer < neighbor {
+                    edges.push((peer, neighbor));
+                }
+            }
+        }
+        edges
+    }
+
     /// Replace `subject`'s neighbor set and keep the reverse edges consistent.
     pub(crate) fn set_neighbors(
         &mut self,
@@ -52,8 +65,15 @@ impl Graph {
     ///
     /// Equal-length paths prefer the lexicographically smaller next hop.
     pub(crate) fn next_hop(&self, from: PeerId, to: PeerId) -> Option<PeerId> {
+        self.path(from, to)?.get(1).copied()
+    }
+
+    /// Full shortest path from `from` to `to`, including both endpoints.
+    ///
+    /// Equal-length paths prefer the lexicographically smaller next hop.
+    pub(crate) fn path(&self, from: PeerId, to: PeerId) -> Option<Vec<PeerId>> {
         if from == to {
-            return None;
+            return Some(vec![from]);
         }
         let mut parent: BTreeMap<PeerId, PeerId> = BTreeMap::new();
         let mut queue = VecDeque::new();
@@ -67,11 +87,14 @@ impl Graph {
                 }
                 parent.insert(neighbor, node);
                 if neighbor == to {
-                    let mut hop = to;
-                    while parent[&hop] != from {
-                        hop = parent[&hop];
+                    let mut path = vec![to];
+                    let mut current = to;
+                    while current != from {
+                        current = *parent.get(&current)?;
+                        path.push(current);
                     }
-                    return Some(hop);
+                    path.reverse();
+                    return Some(path);
                 }
                 queue.push_back(neighbor);
             }
@@ -123,5 +146,32 @@ mod tests {
         graph.set_neighbors(b, [me, dest]);
         graph.set_neighbors(dest, [a, b]);
         assert_eq!(graph.next_hop(me, dest), Some(a));
+    }
+
+    #[test]
+    fn returns_known_edges_once_in_stable_order() {
+        let mut graph = Graph::default();
+        let a = id(1);
+        let b = id(2);
+        let c = id(3);
+        graph.set_neighbors(a, [b, c]);
+        graph.set_neighbors(b, [a, c]);
+
+        assert_eq!(graph.edges(), vec![(a, b), (a, c), (b, c)]);
+    }
+
+    #[test]
+    fn returns_the_full_shortest_route() {
+        let mut graph = Graph::default();
+        let a = id(1);
+        let b = id(2);
+        let c = id(3);
+        graph.set_neighbors(a, [b]);
+        graph.set_neighbors(b, [a, c]);
+        graph.set_neighbors(c, [b]);
+
+        assert_eq!(graph.path(a, c), Some(vec![a, b, c]));
+        assert_eq!(graph.next_hop(a, c), Some(b));
+        assert_eq!(graph.path(a, a), Some(vec![a]));
     }
 }

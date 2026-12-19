@@ -334,6 +334,24 @@ where
         self.links.iter().map(|(id, link)| (*id, link.status))
     }
 
+    /// Known undirected mesh edges from this peer's direct links and gossip.
+    ///
+    /// This is a local topology view and may lag other peers. Each edge is
+    /// returned once in stable peer-id order.
+    #[must_use]
+    pub fn topology_edges(&self) -> Vec<(PeerId, PeerId)> {
+        self.graph.edges()
+    }
+
+    /// Shortest route from the local peer to `destination`, including both
+    /// endpoints, using this peer's current gossip-derived topology.
+    ///
+    /// This route is local knowledge and may change as links and gossip change.
+    #[must_use]
+    pub fn route_to(&self, destination: PeerId) -> Option<Vec<PeerId>> {
+        self.graph.path(self.config.peer_id, destination)
+    }
+
     /// Wait for the next event for the layer above.
     ///
     /// This also drives signaling, handshakes, channel I/O, gossip, and

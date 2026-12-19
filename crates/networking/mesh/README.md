@@ -58,6 +58,10 @@ mesh.leave().await?;
   [`PeerStatus::Direct`] or [`PeerStatus::Relayed`].
 - [`Mesh::status`](src/mesh.rs), [`Mesh::peers`](src/mesh.rs), and
   [`Mesh::local_id`](src/mesh.rs) inspect the local view.
+- [`Mesh::topology_edges`](src/mesh.rs) returns the locally known direct-link
+  graph, including edges learned through gossip; [`Mesh::route_to`](src/mesh.rs)
+  returns a shortest currently known route for a destination. Both are local
+  snapshots and may change as links and gossip change.
 - [`Mesh::leave`](src/mesh.rs) closes signaling and every session.
 - [`Signer`](src/auth.rs) and [`Verifier`](src/auth.rs) keep private-key
   handling outside the mesh. The signer identity must match `MeshConfig.peer_id`.

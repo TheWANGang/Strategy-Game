@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Networking stack demo</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <main>
+      <header class="page-header">
+        <p class="eyebrow">Strategy Game / networking</p>
+        <h1>Peer mesh demo</h1>
+        <p class="lede">Live WebRTC links, quorum leadership, and a turn log.</p>
+      </header>
+
+      <section class="panel connection">
+        <h2>Connection</h2>
+        <div class="form-row">
+          <label>Signaling URL
+            <input id="signaling-url" value="ws://127.0.0.1:9000" autocomplete="url">
+          </label>
+          <label>Room
+            <input id="room-id" value="networking-demo" autocomplete="off">
+          </label>
+        </div>
+        <div class="button-row">
+          <button id="connect" class="primary">Connect</button>
+          <button id="disconnect" disabled>Disconnect</button>
+          <span id="connection-state" class="status">Not connected</span>
+        </div>
+        <p class="identity">This browser: <code id="local-peer">not connected</code></p>
+      </section>
+
+      <section class="panel">
+        <div class="section-heading">
+          <div>
+            <h2>Mesh topology</h2>
+            <p>Solid edges are graph-known links. Dashed overlays show this peer's relay routes.</p>
+          </div>
+          <span id="peer-count" class="badge">0 peers</span>
+        </div>
+        <div class="graph-wrap">
+          <svg id="topology" viewBox="0 0 760 320" role="img" aria-label="Peer mesh topology"></svg>
+        </div>
+        <div id="peer-list" class="peer-list"></div>
+      </section>
+
+      <section class="columns">
+        <section class="panel">
+          <h2>Leadership</h2>
+          <p id="leadership-state" class="state-value">No game started</p>
+          <p id="roster-state" class="muted">The game roster is fixed when a game starts.</p>
+          <div class="button-row">
+            <button id="start-game" disabled>Lock roster &amp; start election</button>
+            <button id="vote" disabled>Vote for candidate</button>
+          </div>
+          <p id="candidate-state" class="muted">Candidate: —</p>
+        </section>
+
+        <section class="panel">
+          <h2>Turn</h2>
+          <p id="turn-state" class="state-value">Waiting for an elected leader</p>
+          <div class="form-row">
+            <label>Action
+              <select id="action-kind">
+                <option value="move">Move unit</option>
+                <option value="create">Create unit</option>
+                <option value="construct">Construct</option>
+              </select>
+            </label>
+            <label>Unit / type
+              <input id="action-id" type="number" min="0" value="1">
+            </label>
+            <label>Location
+              <input id="action-location" type="number" min="0" value="2">
+            </label>
+          </div>
+          <div class="button-row">
+            <button id="add-action" disabled>Add action</button>
+            <button id="ready" disabled>Ready for next turn</button>
+          </div>
+          <ol id="action-list" class="action-list"></ol>
+        </section>
+      </section>
+
+      <section class="panel log-panel">
+        <div class="section-heading">
+          <h2>Networking log</h2>
+          <span id="log-count" class="badge">0 events</span>
+        </div>
+        <ol id="network-log" class="network-log"></ol>
+      </section>
+      <p id="error" class="error" role="alert"></p>
+      <footer>Demo only: game membership is fixed after start; later mesh peers are visible but not voters.</footer>
+    </main>
+    <script type="module">
+      import init from "./pkg/networking_demo.js";
+      init();
+    </script>
+  </body>
+</html>

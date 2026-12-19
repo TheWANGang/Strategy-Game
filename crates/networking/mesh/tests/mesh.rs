@@ -680,6 +680,9 @@ async fn two_peers_join_and_exchange_payload() {
     })
     .await;
 
+    assert_eq!(a.topology_edges(), vec![(peer(1), peer(2))]);
+    assert_eq!(a.route_to(peer(2)), Some(vec![peer(1), peer(2)]));
+
     a.send(peer(2), b"hello-b").await.expect("send");
     let payload = loop {
         if let Event::Payload { from, bytes } =
@@ -741,6 +744,8 @@ async fn tampered_relay_hop_signature_closes_the_peer_link() {
             && meshes[2].status(peer(1)) == Some(PeerStatus::Relayed)
     })
     .await;
+    assert_eq!(a.route_to(peer(3)), Some(vec![peer(1), peer(2), peer(3)]));
+    assert!(a.topology_edges().contains(&(peer(2), peer(3))));
 
     fabric.tamper_next_msg_relay();
     a.send(peer(3), b"tampered relay").await.expect("send");

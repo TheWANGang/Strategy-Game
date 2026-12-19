@@ -14,6 +14,7 @@ Transport spec: [docs/net](../../docs/net/README.md).
 | `turnstate` | `turnstate/` | Game-level action logs, readiness, turn closing, and certificate lifecycle reducer. |
 
 The prototype signaling server lives in [`apps/signaling`](../../apps/signaling).
+The browser integration example lives in [`examples/networking`](../../examples/networking).
 
 Apps pick `transport-native` or `transport-web` and hand the implementation to `mesh`.
 `mesh` depends on `transport`, not on a backend.
