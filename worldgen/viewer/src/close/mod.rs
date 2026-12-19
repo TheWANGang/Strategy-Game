@@ -6,6 +6,7 @@
 //! numbers small enough for exact pixels.
 
 pub mod geom;
+pub mod palette;
 pub mod render;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod snapshot;
@@ -116,19 +117,25 @@ pub struct Weather {
     /// Screen pixels per art pixel.
     pub pixel_px: u32,
     pub shadows: bool,
+    /// Ground mist, 0 to 1.
+    pub mist: f32,
+    /// How fully pixels are put into the master palette, 0 to 1.
+    pub palette: f32,
 }
 
 impl Default for Weather {
     fn default() -> Self {
         Self {
             sun_bearing: 210.0,
-            sun_height: 38.0,
+            sun_height: 24.0,
             wind_bearing: 60.0,
             wind_speed: 2.5,
             clouds: 0.35,
             outlines: true,
             pixel_px: 3,
             shadows: true,
+            mist: 0.4,
+            palette: 0.0,
         }
     }
 }
@@ -446,14 +453,15 @@ impl CloseScene {
     }
 
     fn spawn_people(&mut self) {
+        // Plant dyes, strong enough to read at a few pixels: madder, woad, weld, undyed.
         let tunics = [
-            [0.62, 0.42, 0.26],
-            [0.48, 0.52, 0.34],
-            [0.68, 0.6, 0.44],
-            [0.42, 0.36, 0.5],
-            [0.7, 0.34, 0.26],
-            [0.36, 0.44, 0.5],
-            [0.76, 0.7, 0.56],
+            [0.72, 0.26, 0.2],
+            [0.26, 0.4, 0.66],
+            [0.82, 0.66, 0.26],
+            [0.84, 0.8, 0.68],
+            [0.46, 0.3, 0.56],
+            [0.36, 0.56, 0.34],
+            [0.62, 0.4, 0.24],
         ];
         let skins = [
             [0.86, 0.68, 0.54],

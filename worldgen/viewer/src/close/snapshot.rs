@@ -54,6 +54,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if let Some(px) = std::env::var("CLOSE_PX").ok().and_then(|v| v.parse().ok()) {
         weather.pixel_px = px;
     }
+    let num = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
+    if let Some(v) = num("CLOSE_PALETTE") {
+        weather.palette = v;
+    }
+    if let Some(v) = num("CLOSE_MIST") {
+        weather.mist = v;
+    }
+    if let Some(v) = num("CLOSE_SUN") {
+        weather.sun_height = v;
+    }
+    if let Some(v) = num("CLOSE_BEARING") {
+        weather.sun_bearing = v;
+    }
     if std::env::var_os("CLOSE_FLOOD").is_some() {
         scene.start_flood(250.0);
     }

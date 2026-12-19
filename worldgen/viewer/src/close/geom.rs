@@ -194,7 +194,12 @@ impl Builder {
 
     pub fn tri(&mut self, a: Vec3, b: Vec3, c: Vec3) {
         let n = (b - a).cross(c - a).normalize_or_zero();
-        for p in [a, b, c] {
+        self.tri_n([a, b, c], [n; 3]);
+    }
+
+    /// A triangle with its own normal at each corner, for shapes lit as smooth volumes.
+    pub fn tri_n(&mut self, p: [Vec3; 3], n: [Vec3; 3]) {
+        for (p, n) in p.into_iter().zip(n) {
             let s = if self.sway_height > 0.0 {
                 ((p.y - self.sway_base) / self.sway_height).clamp(0.0, 1.0).powi(2) * self.sway[0]
             } else {
@@ -268,15 +273,54 @@ impl Builder {
     }
 
     /// A cone, base at `base`, `segs` sides.
-    pub fn cone(&mut self, base: Vec3, radius: f32, height: f32, segs: usize, turn: f32) {
+    /// A clump of foliage: a lumpy ball lit as a smooth volume, its normals leaning away
+    /// from `whole` (the centre of the crown it belongs to) so the crown reads as one mass
+    /// made of clumps.
+    pub fn clump(&mut self, centre: Vec3, radii: Vec3, seed: u32, whole: Vec3) {
+        let (rings, segs) = (4usize, 6usize);
+        let turn = hash01(seed, 5, 78) * std::f32::consts::TAU;
+        let pt = |r: usize, s: usize| {
+            let lat = std::f32::consts::PI * (r as f32 / rings as f32 - 0.5);
+            let lon = turn + std::f32::consts::TAU * s as f32 / segs as f32;
+            let lump = if r == 0 || r == rings {
+                1.0
+            } else {
+                0.8 + 0.4 * hash01(seed, (r * 31 + s % segs) as u32, 77)
+            };
+            let d = Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin());
+            let p = centre + d * radii * lump;
+            let n = (d * 0.6 + (p - whole).normalize_or_zero() * 0.4 + Vec3::Y * 0.15).normalize();
+            (p, n)
+        };
+        for r in 0..rings {
+            for s in 0..segs {
+                let (a, b, c, d) = (pt(r, s), pt(r, s + 1), pt(r + 1, s + 1), pt(r + 1, s));
+                if r != 0 {
+                    self.tri_n([a.0, d.0, c.0], [a.1, d.1, c.1]);
+                }
+                if r != rings - 1 {
+                    self.tri_n([a.0, c.0, b.0], [a.1, c.1, b.1]);
+                }
+            }
+        }
+    }
+
+    /// A cone of foliage with a ragged, drooping rim, lit as a smooth volume.
+    pub fn bough(&mut self, base: Vec3, radius: f32, height: f32, segs: usize, seed: u32) {
         let top = base + Vec3::Y * height;
+        let slope = (radius / height).atan();
+        let rim = |s: usize| {
+            let a = std::f32::consts::TAU * (s % segs) as f32 / segs as f32 + seed as f32;
+            let r = radius * (0.8 + 0.4 * hash01(seed, (s % segs) as u32, 79));
+            let p = base + Vec3::new(a.cos() * r, -0.15 * r * hash01(seed, (s % segs) as u32, 80), a.sin() * r);
+            let n = Vec3::new(a.cos() * slope.cos(), slope.sin(), a.sin() * slope.cos()).normalize();
+            (p, n)
+        };
         for s in 0..segs {
-            let a0 = turn + std::f32::consts::TAU * s as f32 / segs as f32;
-            let a1 = turn + std::f32::consts::TAU * (s + 1) as f32 / segs as f32;
-            let p0 = base + Vec3::new(a0.cos(), 0.0, a0.sin()) * radius;
-            let p1 = base + Vec3::new(a1.cos(), 0.0, a1.sin()) * radius;
-            self.tri(p0, top, p1);
-            self.tri(p1, base, p0);
+            let (p0, p1) = (rim(s), rim(s + 1));
+            let nt = ((p0.1 + p1.1) * 0.5).normalize();
+            self.tri_n([p0.0, top, p1.0], [p0.1, nt, p1.1]);
+            self.tri_n([p1.0, base, p0.0], [-Vec3::Y; 3]);
         }
     }
 }
@@ -363,33 +407,45 @@ pub fn house(b: &mut Builder, h: &House, ground: &dyn Fn(f32, f32) -> f32) {
     };
     let thick = 0.28;
     b.paint(roof_col, roof_kind);
+    // Old roofs sag between the gables and their eaves wander: a few segments along the
+    // ridge, each a little lower in the middle.
+    let segs = 4;
+    let sag = 0.2 + 0.35 * hash01(s, 15, 14);
+    let xs = |i: usize| -hl - ox + (2.0 * (hl + ox)) * i as f32 / segs as f32;
+    let dip = |i: usize| {
+        let t = i as f32 / segs as f32 * 2.0 - 1.0;
+        sag * (1.0 - t * t)
+    };
+    let ridge_at = |i: usize| ridge - dip(i);
+    let eave_at = |i: usize, side: f32| {
+        eave - dip(i) * 0.5 + (hash01(s, 20 + i as u32 + if side > 0.0 { 10 } else { 0 }, 14) - 0.5) * 0.16
+    };
+    let d = Vec3::Y * -thick;
     for side in [-1.0_f32, 1.0] {
-        let e0 = at(-hl - ox, eave, side * (hw + oz));
-        let e1 = at(hl + ox, eave, side * (hw + oz));
-        let r0 = at(-hl - ox, ridge, 0.0);
-        let r1 = at(hl + ox, ridge, 0.0);
-        if side > 0.0 {
-            b.quad(e0, e1, r1, r0);
-        } else {
-            b.quad(e1, e0, r0, r1);
-        }
-        // Underside and the thickness at the eaves, so the roof has an edge.
-        let d = Vec3::Y * -thick;
-        if side > 0.0 {
-            b.quad(e0 + d, r0 + d, r1 + d, e1 + d);
-            b.quad(e0 + d, e1 + d, e1, e0);
-        } else {
-            b.quad(e1 + d, r1 + d, r0 + d, e0 + d);
-            b.quad(e1 + d, e0 + d, e0, e1);
+        for i in 0..segs {
+            let e0 = at(xs(i), eave_at(i, side), side * (hw + oz));
+            let e1 = at(xs(i + 1), eave_at(i + 1, side), side * (hw + oz));
+            let r0 = at(xs(i), ridge_at(i), 0.0);
+            let r1 = at(xs(i + 1), ridge_at(i + 1), 0.0);
+            // Top, underside, and the thickness at the eaves, so the roof has an edge.
+            if side > 0.0 {
+                b.quad(e0, e1, r1, r0);
+                b.quad(e0 + d, r0 + d, r1 + d, e1 + d);
+                b.quad(e0 + d, e1 + d, e1, e0);
+            } else {
+                b.quad(e1, e0, r0, r1);
+                b.quad(e1 + d, r1 + d, r0 + d, e0 + d);
+                b.quad(e1 + d, e0 + d, e0, e1);
+            }
         }
     }
     // Roof ends: a thick rim of roof along the slope.
     for end in [-1.0_f32, 1.0] {
-        let x = end * (hl + ox);
-        let a = at(x, eave, -(hw + oz));
-        let c = at(x, eave, hw + oz);
-        let r = at(x, ridge, 0.0);
-        let d = Vec3::Y * -thick;
+        let i = if end > 0.0 { segs } else { 0 };
+        let x = xs(i);
+        let a = at(x, eave_at(i, -1.0), -(hw + oz));
+        let c = at(x, eave_at(i, 1.0), hw + oz);
+        let r = at(x, ridge_at(i), 0.0);
         if end > 0.0 {
             b.quad(a, r, r + d, a + d);
             b.quad(r, c, c + d, r + d);
@@ -413,7 +469,11 @@ pub fn house(b: &mut Builder, h: &House, ground: &dyn Fn(f32, f32) -> f32) {
     if h.roof == Roof::Thatch {
         // A ridge of bound straw.
         b.paint(vary(rgb(0x8c7440), s, 5, 0.1), kind::THATCH);
-        b.cuboid(at(0.0, ridge + 0.05, 0.0), Vec3::new(hl + ox, 0.16, 0.26), rot);
+        let seg = (hl + ox) / segs as f32;
+        for i in 0..segs {
+            let y = (ridge_at(i) + ridge_at(i + 1)) * 0.5;
+            b.cuboid(at((xs(i) + xs(i + 1)) * 0.5, y + 0.05, 0.0), Vec3::new(seg + 0.05, 0.16, 0.26), rot);
+        }
     }
     // Door: a dark recess and a plank door, on the path side.
     let ds = h.door_side;
@@ -547,47 +607,67 @@ pub fn plants(b: &mut Builder, ch: &DetailChunk) {
         match p.kind {
             PlantKind::Broadleaf => {
                 let h = p.size;
-                let trunk_h = h * 0.38;
+                let trunk_h = h * 0.3;
+                let r = h * 0.38;
+                let crown = Vec3::new(p.x, y + trunk_h + r * 0.7, p.z);
                 b.still();
-                b.paint(vary(rgb(0x5d4632), s, 2, 0.2), kind::BARK);
+                b.paint(vary(rgb(0x5a4436), s, 2, 0.2), kind::BARK);
                 b.swaying(0.3, phase, y, h);
-                b.cuboid(Vec3::new(p.x, y + trunk_h * 0.5, p.z), Vec3::new(h * 0.035 + 0.08, trunk_h * 0.5 + 0.1, h * 0.035 + 0.08), yaw_rot(phase));
-                let leaf = vary(rgb(0x4f7a34), s, 3, 0.3);
+                let tw = h * 0.03 + 0.08;
+                b.cuboid(Vec3::new(p.x, y + trunk_h * 0.5, p.z), Vec3::new(tw, trunk_h * 0.5 + 0.1, tw), yaw_rot(phase));
+                // Clumps of leaves around the crown, more on top, each on a branch.
+                let n = 6 + (hash01(s, 6, 50) * 4.0) as u32;
+                let mut spots = Vec::new();
+                for k in 0..n {
+                    let a = k as f32 * 2.4 + hash01(s, 10 + k, 50) * 0.9;
+                    let up = -0.25 + 0.95 * hash01(s, 30 + k, 50);
+                    let out = (1.0 - up * up).sqrt();
+                    let d = Vec3::new(a.cos() * out, up * 0.8, a.sin() * out);
+                    let at = crown + d * r * 0.62;
+                    let cr = r * (0.36 + 0.2 * hash01(s, 50 + k, 50));
+                    spots.push((at, cr));
+                }
+                b.swaying(0.6, phase, y, h);
+                for &(at, _) in spots.iter().take(4) {
+                    let from = Vec3::new(p.x, y + trunk_h * 0.9, p.z);
+                    let mid = (from + at) * 0.5;
+                    let dir = (at - from).normalize();
+                    let x = dir.cross(Vec3::Y).normalize_or_zero();
+                    let rot = Mat3::from_cols(x, dir, x.cross(dir));
+                    b.cuboid(mid, Vec3::new(tw * 0.5, (at - from).length() * 0.5, tw * 0.5), rot);
+                }
+                let leaf = vary(rgb(0x55803a), s, 3, 0.3);
                 b.paint(leaf, kind::LEAVES);
                 b.swaying(1.0, phase, y, h);
-                let r = h * 0.32;
-                b.blob(Vec3::new(p.x, y + trunk_h + r * 0.75, p.z), Vec3::new(r, r * 0.8, r), s, 4, 7);
-                // A second clump off to one side.
-                let a = hash01(s, 4, 50) * std::f32::consts::TAU;
-                let r2 = r * 0.62;
-                b.blob(
-                    Vec3::new(p.x + a.cos() * r * 0.6, y + trunk_h + r * 0.45, p.z + a.sin() * r * 0.6),
-                    Vec3::new(r2, r2 * 0.85, r2),
-                    s ^ 9,
-                    3,
-                    6,
-                );
+                b.clump(crown, Vec3::new(r * 0.62, r * 0.55, r * 0.62), s ^ 3, crown - Vec3::Y * r);
+                for (k, &(at, cr)) in spots.iter().enumerate() {
+                    b.clump(at, Vec3::new(cr, cr * 0.82, cr), s.wrapping_add(k as u32 * 7919), crown - Vec3::Y * r * 0.4);
+                }
             }
             PlantKind::Conifer => {
                 let h = p.size;
                 b.paint(vary(rgb(0x4e3a2a), s, 2, 0.2), kind::BARK);
                 b.swaying(0.2, phase, y, h);
                 b.cuboid(Vec3::new(p.x, y + h * 0.12, p.z), Vec3::new(0.12, h * 0.12, 0.12), yaw_rot(phase));
-                b.paint(vary(rgb(0x2f5a38), s, 3, 0.25), kind::LEAVES);
+                b.paint(vary(rgb(0x2f5a3c), s, 3, 0.25), kind::LEAVES);
                 b.swaying(0.8, phase, y, h);
-                let tiers = 3;
+                let tiers = 4;
                 for t in 0..tiers {
                     let f = t as f32 / tiers as f32;
-                    let base = y + h * (0.16 + f * 0.36);
-                    let r = h * (0.27 - f * 0.07);
-                    b.cone(Vec3::new(p.x, base, p.z), r, h * (0.5 - f * 0.08), 7, phase + t as f32);
+                    let base = y + h * (0.14 + f * 0.5);
+                    let r = h * (0.27 - f * 0.055);
+                    b.bough(Vec3::new(p.x, base, p.z), r, h * (0.36 - f * 0.04), 9, s.wrapping_add(t));
                 }
             }
             PlantKind::Bush => {
                 let h = p.size.max(0.6);
-                b.paint(vary(rgb(0x557a36), s, 3, 0.3), kind::LEAVES);
+                b.paint(vary(rgb(0x5a7e3a), s, 3, 0.3), kind::LEAVES);
                 b.swaying(0.5, phase, y, h);
-                b.blob(Vec3::new(p.x, y + h * 0.4, p.z), Vec3::new(h * 0.7, h * 0.55, h * 0.6), s, 3, 6);
+                let c = Vec3::new(p.x, y + h * 0.35, p.z);
+                b.clump(c, Vec3::new(h * 0.55, h * 0.45, h * 0.5), s, c - Vec3::Y * h);
+                let a = hash01(s, 4, 50) * std::f32::consts::TAU;
+                let o = Vec3::new(a.cos(), 0.0, a.sin()) * h * 0.45;
+                b.clump(c + o - Vec3::Y * h * 0.1, Vec3::new(h * 0.4, h * 0.35, h * 0.4), s ^ 5, c - Vec3::Y * h);
             }
             PlantKind::Rock => {
                 let w = p.size;

@@ -90,7 +90,7 @@ fn sun_amount(n: vec3<f32>, p: vec3<f32>) -> f32 {
 // Light from the sky above, bounced off the ground, and from the fire nearby.
 fn ambient_light(n: vec3<f32>, p: vec3<f32>, occlusion: f32) -> vec3<f32> {
     let up = n.y * 0.5 + 0.5;
-    let sky = u.sky_colour.rgb * (0.35 + 0.65 * up);
+    let sky = u.sky_colour.rgb * (0.55 + 0.75 * up);
     let bounce = vec3<f32>(0.16, 0.15, 0.09) * u.sun_colour.rgb * (1.0 - up) * 0.35;
     let to_fire = u.fire.xyz + vec3<f32>(0.0, 0.6, 0.0) - p;
     let d2 = dot(to_fire, to_fire);

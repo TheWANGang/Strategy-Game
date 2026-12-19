@@ -636,6 +636,8 @@ impl ViewerApp {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut w.shadows, "Shadows");
                     ui.checkbox(&mut w.outlines, "Outlines");
+                    ui.add(egui::Slider::new(&mut w.mist, 0.0..=1.0).text("mist"));
+                    ui.add(egui::Slider::new(&mut w.palette, 0.0..=1.0).text("palette"));
                 });
             });
     }

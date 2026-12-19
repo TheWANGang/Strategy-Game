@@ -15,6 +15,7 @@ use eframe::egui_wgpu::wgpu;
 use glam::{Mat4, Vec3};
 
 use super::geom::{self, ObjectVertex, ParticleInstance, TerrainVertex, WaterVertex};
+use super::palette::palette;
 use super::{CloseCamera, CloseScene, Weather};
 use crate::renderer::COLOR_FORMAT;
 
@@ -133,10 +134,11 @@ fn light_colours(w: &Weather) -> ([f32; 3], [f32; 3]) {
     ];
     let day = 0.25 + 0.75 * s(-6.0, 25.0, h);
     let overcast = 1.0 + w.clouds * 0.3;
+    // A low sun leaves a violet sky light in the shade; a high one, a clear blue.
     let sky = [
-        0.17 * day * overcast,
-        0.24 * day * overcast,
-        0.36 * day * overcast,
+        (0.24 - 0.07 * warm) * day * overcast,
+        (0.2 + 0.04 * warm) * day * overcast,
+        0.38 * day * overcast,
     ];
     (sun, sky)
 }
@@ -500,7 +502,7 @@ impl CloseRenderer {
         };
         let uniforms = buffer("close uniforms", size_of::<Uniforms>());
         let shadow_uniforms = buffer("close shadow uniforms", size_of::<Uniforms>());
-        let post_uniforms = buffer("close post uniforms", 32);
+        let post_uniforms = buffer("close post uniforms", 100 * 16);
         let depth_tex = |label, size| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -813,16 +815,25 @@ impl CloseRenderer {
         let outline = if weather.outlines { 0.6 } else { 0.0 };
         let step = 0.3_f32.max(f.art_m * 3.0) / (2.0 * VIEW_DEPTH_M);
         let haze = [sky_colour[0] * 2.2, sky_colour[1] * 2.2, sky_colour[2] * 2.2];
-        let post: [f32; 8] = [
-            outline,
-            step,
-            1.0 / 3000.0,
-            0.62,
-            haze[0],
-            haze[1],
-            haze[2],
-            2.0 * VIEW_DEPTH_M,
-        ];
+        let inv = f.view_proj.inverse().to_cols_array();
+        let pal = palette();
+        let pitch = cam.pitch_deg.to_radians().sin().max(0.2);
+        let mut post = vec![[0f32; 4]; 100];
+        post[0] = [outline, step, 1.0 / 3000.0, 0.62];
+        post[1] = [haze[0], haze[1], haze[2], 2.0 * VIEW_DEPTH_M];
+        for k in 0..4 {
+            post[2 + k] = [inv[k * 4], inv[k * 4 + 1], inv[k * 4 + 2], inv[k * 4 + 3]];
+        }
+        let mist_level = scene.ground(cam.target.x, cam.target.z) - 1.5;
+        post[6] = [mist_level, 2.5, 0.05 * weather.mist, scene.time];
+        post[7] = [sun.x, sun.y, sun.z, weather.palette];
+        post[8] = [sun_colour[0], sun_colour[1], sun_colour[2], 1.0 / pitch];
+        post[9] = [sky_colour[0], sky_colour[1], sky_colour[2], pal.len() as f32];
+        post[10] = [wind[0], wind[1], f.art_m, 0.0];
+        post[11] = [eye.x, eye.y, eye.z, 0.0];
+        for (k, c) in pal.iter().enumerate().take(88) {
+            post[12 + k] = *c;
+        }
         queue.write_buffer(&self.post_uniforms, 0, bytemuck::cast_slice(&post));
 
         // Moving things.

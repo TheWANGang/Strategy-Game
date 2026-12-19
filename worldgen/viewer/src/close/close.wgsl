@@ -109,7 +109,7 @@ fn surface(m: u32, q: vec2<f32>, cell: vec2<i32>, p: vec3<f32>) -> Surface {
             let big = vnoise(q / 7.0, 20u);
             s.albedo = shade_of(m, 0.2 + clump * 0.45 + big * 0.25 + h * 0.15);
             let lean = u.wind.xy * 0.03 * (0.6 + 0.4 * sin(u.wind.z * 2.1 + q.x * 0.4 + q.y * 0.3));
-            s.tilt = h2 * 0.9 + lean;
+            s.tilt = h2 * 0.35 + (vec2<f32>(clump, big) - 0.5) * 0.5 + lean;
         }
         case 1u: {
             s.albedo = shade_of(m, 0.2 + vnoise(q / 0.8, 12u) * 0.5 + h * 0.2);
@@ -119,7 +119,7 @@ fn surface(m: u32, q: vec2<f32>, cell: vec2<i32>, p: vec3<f32>) -> Surface {
             } else if bloom < 0.016 {
                 s.albedo = lin(0xe8e4dau);
             }
-            s.tilt = h2 * 0.9;
+            s.tilt = h2 * 0.4;
         }
         case 5u: {
             let stone = hash2(vec2<i32>(floor(q / 0.5)), 13u);
@@ -293,11 +293,22 @@ fn fs_object(i: OOut, @builtin(front_facing) front: bool) -> GOut {
             shade = select(1.0 + (h - 0.5) * 0.15, 0.6, grain < 0.18);
             tilt = vec2<f32>(0.0, (grain - 0.5) * 0.3);
         }
-        case 5u, 7u: { // leaves, turf: clusters catching the light
+        case 5u: { // leaves: clumps of sprigs, with a ragged edge against the sky
+            let q = p.xz + p.y * vec2<f32>(0.7, -0.4);
+            let sprig = vnoise(q / 0.32, 24u);
+            let edge = dot(n, u.eye.xyz);
+            if edge < 0.08 + 0.5 * (sprig * 0.65 + h * 0.35) - 0.2 {
+                discard;
+            }
+            shade = 0.8 + sprig * 0.35 + (h - 0.5) * 0.12;
+            tilt = (vec2<f32>(vnoise(q / 0.5, 31u), vnoise(q / 0.5, 32u)) - 0.5) * 0.7 + h2 * 0.2;
+            shine = 0.05;
+        }
+        case 7u: { // turf
             let cluster = vnoise(p.xz / 0.45 + p.y * 1.7, 24u);
             shade = 0.75 + cluster * 0.5 + (h - 0.5) * 0.2;
-            tilt = h2 * 1.4;
-            shine = 0.08;
+            tilt = h2 * 1.0;
+            shine = 0.05;
         }
         case 6u: {
             shade = 0.85 + hash3(vec3<i32>(cell.x, 0, cell.z), 25u) * 0.3;
