@@ -36,6 +36,12 @@ pub fn terrain_bin_fields() -> Vec<String> {
         "flags:u8".into(),
         "shade_seed:u8".into(),
         "parcel_id:u32".into(),
+        "cover:u8".into(),
+        "canopy:u8".into(),
+        "species_a:u8".into(),
+        "species_b:u8".into(),
+        "species_mix:u8".into(),
+        "stand_age:u8".into(),
     ]
 }
 
@@ -145,6 +151,17 @@ pub fn encode_terrain_bin(w: &mut impl Write, grid: &WorldGrid) -> std::io::Resu
     for &v in &grid.parcel_id {
         w.write_all(&v.to_le_bytes())?;
     }
+    let lc = &grid.land_cover;
+    for layer in [
+        &lc.cover,
+        &lc.canopy,
+        &lc.species_a,
+        &lc.species_b,
+        &lc.species_mix,
+        &lc.stand_age,
+    ] {
+        w.write_all(layer)?;
+    }
     Ok(())
 }
 
@@ -207,11 +224,10 @@ pub fn encode_summary_bin(
                 MaterialId::SeaIce | MaterialId::GlacierIce => TerrainClass::Ice,
                 MaterialId::Marsh => TerrainClass::Marsh,
                 MaterialId::Desert => TerrainClass::Desert,
-                MaterialId::TemperateForest
-                | MaterialId::TropicalRainforest
-                | MaterialId::BorealForest => TerrainClass::Forest,
                 MaterialId::HighlandRock => TerrainClass::Hills,
                 MaterialId::MountainPeak | MaterialId::AlpineSnow => TerrainClass::Mountains,
+                // Forest is a land-cover fact (`cover.rs`), whatever the biome material says.
+                _ if crate::cover::is_forest(grid.land_cover.canopy[i]) => TerrainClass::Forest,
                 _ => TerrainClass::Plains,
             };
             elev_u8.push(eu);

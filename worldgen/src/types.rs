@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Incremented whenever the generation algorithm or output schema changes materially.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 2;
 
 /// Magic bytes at the start of `terrain.bin`.
 pub const TERRAIN_BIN_MAGIC: &[u8; 8] = b"SGWTERR1";

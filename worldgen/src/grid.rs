@@ -40,6 +40,8 @@ pub struct WorldGrid {
     pub shade_seed: Vec<u8>,
     /// Parcel each cell belongs to (see `parcels.rs`).
     pub parcel_id: Vec<u32>,
+    /// What grows on each cell (see `cover.rs`).
+    pub land_cover: crate::cover::LandCover,
 
     pub plates: Vec<PlateInfo>,
     pub basins: Vec<BasinInfo>,
@@ -89,6 +91,7 @@ impl WorldGrid {
             flags: vec![0; len],
             shade_seed: vec![0; len],
             parcel_id: vec![0; len],
+            land_cover: crate::cover::LandCover::new(len),
             plates: Vec::new(),
             basins: Vec::new(),
         }

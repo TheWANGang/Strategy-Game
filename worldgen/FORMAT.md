@@ -1,4 +1,4 @@
-# Generated World Data Format (`v1`)
+# Generated World Data Format (`v2`)
 
 Each generated world is written to its own directory containing three files:
 
@@ -22,7 +22,7 @@ true, column `width - 1` connects seamlessly to column `0`.
 | Offset | Type | Field | Notes |
 |--------|------|-------|-------|
 | `0..8` | `[u8; 8]` | `magic` | ASCII `SGWTERR1` |
-| `8..12` | `u32` LE | `generator_version` | `1` |
+| `8..12` | `u32` LE | `generator_version` | `2` |
 | `12..16` | `u32` LE | `width` | Pixels |
 | `16..20` | `u32` LE | `height` | Pixels |
 | `20..24` | `u32` LE | `flags` | Bit `0`: `wrap_x` |
@@ -31,7 +31,7 @@ true, column `width - 1` connects seamlessly to column `0`.
 
 ### Planar arrays (from offset `32`, each length `width * height`)
 
-Total body size is **`52 * width * height` bytes** (`6,815,776` bytes total at `512 × 256`):
+Total body size is **`58 * width * height` bytes** (`7,602,208` bytes total at `512 × 256`):
 
 | Order | Name | Element | Notes |
 |-------|------|---------|-------|
@@ -53,6 +53,12 @@ Total body size is **`52 * width * height` bytes** (`6,815,776` bytes total at `
 | 16 | `flags` | `u8` | Cell flags bitmask (below) |
 | 17 | `shade_seed` | `u8` | Deterministic per-pixel hash `0..=255` for painterly jitter |
 | 18 | `parcel_id` | `u32` | Parcel the cell belongs to (see `parcels` in `world.json`) |
+| 19 | `cover` | `u8` | Land cover class (`CoverClass` below) |
+| 20 | `canopy` | `u8` | Share of the ground under tree crowns, `0..=255` |
+| 21 | `species_a` | `u8` | Dominant tree species (`Species` below), `0` = no trees |
+| 22 | `species_b` | `u8` | Second tree species |
+| 23 | `species_mix` | `u8` | Share of the dominant species, `128..=255` (`255` = pure stand) |
+| 24 | `stand_age` | `u8` | `0` = just disturbed (fire, windthrow, flood), `255` = old growth |
 
 ### `MaterialId` (`u8`)
 
@@ -83,6 +89,22 @@ Total body size is **`52 * width * height` bytes** (`6,815,776` bytes total at `
 - `1 << 4` `COAL` (industrial era, present from turn 1)
 - `1 << 5` `OIL` (modern era, present from turn 1 — also on coastal shelves)
 
+### Land cover (`cover.rs`)
+
+What grows on each cell is decided once, in worldgen, so the sim and every renderer agree
+(ADR 0023 §7, ADR 0025). The renderer only adds decoration: each tree's exact place and shape.
+
+`CoverClass`: `0=Water`, `1=ClosedForest` (canopy ≥ 60%), `2=OpenWoodland` (25–60%),
+`3=Scrub`, `4=Meadow`, `5=Heath`, `6=Wetland`, `7=Bare` (rock, scree, sand, desert),
+`8=Ice`, `9=OpenFertile` (open, well-watered floodplain where farming can start, ADR 0025).
+
+`Species`: `0=None`, `1=Spruce`, `2=Fir`, `3=ScotsPine`, `4=Larch`, `5=MountainPine`
+(krummholz), `6=Birch`, `7=Oak`, `8=Beech`, `9=Lime`, `10=Aspen`, `11=Willow`, `12=Alder`,
+`13=Umbrella` (stone pine, acacia), `14=Palm`, `15=TropicalBroadleaf`, `16=HolmOak`.
+
+A cell is **forest for the rules** when `canopy >= 128`: it is `Forest` in
+`terrain_summary.bin` and carries the `TIMBER` resource bit.
+
 ### `flags` bits (`u8`)
 - `1 << 0` `IS_LAND`
 - `1 << 1` `IS_COAST`
@@ -102,7 +124,7 @@ Total body size is **`52 * width * height` bytes** (`6,815,776` bytes total at `
 | Offset | Type | Field | Notes |
 |--------|------|-------|-------|
 | `0..8` | `[u8; 8]` | `magic` | ASCII `SGWSUMM1` |
-| `8..12` | `u32` LE | `generator_version` | `1` |
+| `8..12` | `u32` LE | `generator_version` | `2` |
 | `12..16` | `u32` LE | `summary_width` | Pixels |
 | `16..20` | `u32` LE | `summary_height` | Pixels |
 | `20..24` | `u32` LE | `flags` | Bit `0`: `wrap_x` |
@@ -111,7 +133,8 @@ Total body size is **`52 * width * height` bytes** (`6,815,776` bytes total at `
 
 1. `elevation_u8` (`u8`): `0` = water/sea level, `1..=255` = land scaled over `0..5500m`.
 2. `terrain_class` (`u8`): `0=DeepWater`, `1=CoastalWater`, `2=InlandWater`, `3=Plains`,
-   `4=Forest`, `5=Marsh`, `6=Desert`, `7=Hills`, `8=Mountains`, `9=Ice`.
+   `4=Forest`, `5=Marsh`, `6=Desert`, `7=Hills`, `8=Mountains`, `9=Ice`. `Forest` comes
+   from land cover (`canopy >= 128`), not from the biome.
 3. `basin_id` (`u16` LE): clamped water basin ID.
 
 ---

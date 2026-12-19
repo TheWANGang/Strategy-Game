@@ -83,6 +83,13 @@ pub struct Terrain {
     pub flags: Vec<u8>,
     pub shade_seed: Vec<u8>,
     pub parcel_id: Vec<u32>,
+    /// Land cover (worldgen `cover.rs`): what grows on each cell.
+    pub cover: Vec<u8>,
+    pub canopy: Vec<u8>,
+    pub species_a: Vec<u8>,
+    pub species_b: Vec<u8>,
+    pub species_mix: Vec<u8>,
+    pub stand_age: Vec<u8>,
 }
 
 impl Terrain {
@@ -181,7 +188,7 @@ pub fn parse_terrain_bin(bytes: &[u8]) -> Result<Terrain, FormatError> {
         ));
     }
     let version = r.u32()?;
-    if version != 1 {
+    if version != 2 {
         return Err(FormatError(format!(
             "terrain.bin: unsupported generator_version {version}"
         )));
@@ -194,7 +201,7 @@ pub fn parse_terrain_bin(bytes: &[u8]) -> Result<Terrain, FormatError> {
     let n = width
         .checked_mul(height)
         .ok_or_else(|| FormatError("terrain.bin: size overflow".into()))?;
-    let expected = 32 + 52 * n;
+    let expected = 32 + 58 * n;
     if bytes.len() != expected {
         return Err(FormatError(format!(
             "terrain.bin: expected {expected} bytes for {width}x{height}, got {}",
@@ -224,6 +231,12 @@ pub fn parse_terrain_bin(bytes: &[u8]) -> Result<Terrain, FormatError> {
         flags: r.u8s(n)?,
         shade_seed: r.u8s(n)?,
         parcel_id: r.u32s(n)?,
+        cover: r.u8s(n)?,
+        canopy: r.u8s(n)?,
+        species_a: r.u8s(n)?,
+        species_b: r.u8s(n)?,
+        species_mix: r.u8s(n)?,
+        stand_age: r.u8s(n)?,
     })
 }
 

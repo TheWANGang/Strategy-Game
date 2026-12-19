@@ -323,15 +323,7 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
                 {
                     mask |= resource_bits::FOOD;
                 }
-                // Timber: forests.
-                if matches!(
-                    mat,
-                    MaterialId::TemperateForest
-                        | MaterialId::BorealForest
-                        | MaterialId::TropicalRainforest
-                ) {
-                    mask |= resource_bits::TIMBER;
-                }
+                // Timber is set from the land cover (`cover::apply_timber`).
                 // Stone: uplands / moderate rock slopes.
                 if matches!(mat, MaterialId::HighlandRock | MaterialId::MountainPeak)
                     || (e > 900.0 && slope > 160.0)
