@@ -1,15 +1,18 @@
-// 2.5D isometric terrain: every cell is a column, pulled from a storage buffer in the
-// vertex shader (no vertex buffers). Each cell emits a top quad and the two side walls
-// that face the camera.
+// 2.5D isometric terrain in fine voxels. Each world cell is split into S × S sub-columns
+// ("voxels"); only the sub-columns in view are drawn. Everything is pulled from a storage
+// buffer in the vertex shader (no vertex buffers). Each sub-column emits a top quad and the
+// two side walls that face the camera.
 
 struct Globals {
     view_proj: mat4x4<f32>,
     sun: vec4<f32>,         // xyz = direction towards the sun
     dims: vec4<f32>,        // width, height, units per metre, time
-    look: vec4<f32>,        // terrace step (0 = off), land lift, pixel grain, unused
-    target_px: vec4<f32>,   // render target width, height, 0, 0
+    look: vec4<f32>,        // terrace step (0 = off), land lift, grain strength, detail noise
+    target_px: vec4<f32>,   // render target width, height, camera zoom, haze strength
     mode: vec4<u32>,        // view mode, wrap_x, wall x sign (0 = -x, 1 = +x), wall z sign
     hover: vec4<i32>,       // hovered cell x, y, enabled, unused
+    region: vec4<i32>,      // first sub-column x, z; sub-columns across, down
+    detail: vec4<u32>,      // S (sub-columns per cell edge), 0, 0, 0
 };
 
 struct Cell {
@@ -45,29 +48,22 @@ fn plate(c: Cell) -> u32 { return (c.p1 >> 16u) & 0xffffu; }
 fn width() -> i32 { return i32(g.dims.x); }
 fn height() -> i32 { return i32(g.dims.y); }
 
-// Must match `surface_units` in renderer.rs.
+fn is_lake(c: Cell) -> bool { return material(c) == MAT_LAKE || c.water > 0.5; }
+
+// Cell-level surface. Must match `surface_units` in renderer.rs.
 fn surface(c: Cell) -> f32 {
     let scale = g.dims.z;
     let lift = g.look.y;
-    let f = cflags(c);
-    if (f & IS_LAND) == 0u {
-        if material(c) == MAT_LAKE || c.water > 0.5 {
+    if (cflags(c) & IS_LAND) == 0u {
+        if is_lake(c) {
             return lift + c.water * scale - 0.15;
         }
         return 0.0;
     }
-    var h = lift + max(c.elevation, 0.0) * scale;
-    let step = g.look.x;
-    if step > 0.0 {
-        h = max(lift, floor(h / step) * step);
-    }
-    if (f & IS_RIVER) != 0u {
-        h = h - 0.12;
-    }
-    return h;
+    return lift + max(c.elevation, 0.0) * scale;
 }
 
-// Returns -1 for out of bounds (no neighbour); otherwise the wrapped index.
+// Wrapped cell index, or -1 outside the world.
 fn cell_index(x: i32, y: i32) -> i32 {
     if y < 0 || y >= height() { return -1; }
     var xx = x;
@@ -79,10 +75,105 @@ fn cell_index(x: i32, y: i32) -> i32 {
     return y * width() + xx;
 }
 
-fn surface_at(x: i32, y: i32, fallback: f32) -> f32 {
-    let i = cell_index(x, y);
-    if i < 0 { return fallback; }
+// Clamped lookup (for smooth interpolation at the edges).
+fn surface_clamped(x: i32, y: i32) -> f32 {
+    var xx = x;
+    if g.mode.y == 0u { xx = clamp(x, 0, width() - 1); }
+    let i = cell_index(xx, clamp(y, 0, height() - 1));
     return surface(cells[i]);
+}
+
+fn hash2(p: vec2<u32>) -> u32 {
+    var h = (p.x * 0x8da6b343u) ^ (p.y * 0xd8163841u);
+    h = (h ^ (h >> 13u)) * 0x85ebca6bu;
+    h = h ^ (h >> 16u);
+    return h;
+}
+
+fn hash_i(x: i32, z: i32, salt: u32) -> u32 {
+    return hash2(vec2<u32>(u32(x + 1048576) ^ salt, u32(z + 1048576) + salt * 7919u));
+}
+
+fn unit(h: u32) -> f32 { return f32(h & 0xffffu) / 65535.0; }
+
+// Bilinear surface between cell centres, at continuous cell coordinates (px, pz).
+// Returns (height, dh/dx, dh/dz). Must match `surface_smooth` in renderer.rs.
+fn smooth_surface(px: f32, pz: f32) -> vec3<f32> {
+    let fx = px - 0.5;
+    let fz = pz - 0.5;
+    let ix = i32(floor(fx));
+    let iz = i32(floor(fz));
+    let tx = fx - floor(fx);
+    let tz = fz - floor(fz);
+    let h00 = surface_clamped(ix, iz);
+    let h10 = surface_clamped(ix + 1, iz);
+    let h01 = surface_clamped(ix, iz + 1);
+    let h11 = surface_clamped(ix + 1, iz + 1);
+    let h = mix(mix(h00, h10, tx), mix(h01, h11, tx), tz);
+    let dx = mix(h10 - h00, h11 - h01, tz);
+    let dz = mix(h01 - h00, h11 - h10, tx);
+    return vec3<f32>(h, dx, dz);
+}
+
+struct Column {
+    valid: bool,
+    cell: u32,
+    h: f32,
+    grad: vec2<f32>,
+    land: bool,
+};
+
+const BASE: f32 = -3.0;
+
+// One voxel column at sub-column (sx, sz).
+fn column(sx: i32, sz: i32) -> Column {
+    var col: Column;
+    let s = i32(g.detail.x);
+    let fs = f32(s);
+    // Centre of the sub-column in cell units, jittered for choosing its cell, so that
+    // borders between materials (and coastlines) dither into pixels.
+    let cx = (f32(sx) + 0.5) / fs;
+    let cz = (f32(sz) + 0.5) / fs;
+    var jx = cx;
+    var jz = cz;
+    if s > 1 {
+        let amp = 0.55;
+        jx = cx + (unit(hash_i(sx, sz, 17u)) - 0.5) * amp + (unit(hash_i(sx >> 1u, sz >> 1u, 3u)) - 0.5) * amp;
+        jz = cz + (unit(hash_i(sx, sz, 29u)) - 0.5) * amp + (unit(hash_i(sx >> 1u, sz >> 1u, 5u)) - 0.5) * amp;
+    }
+    let ci = cell_index(i32(floor(jx)), i32(floor(jz)));
+    if ci < 0 {
+        col.valid = false;
+        col.h = BASE;
+        return col;
+    }
+    col.valid = true;
+    col.cell = u32(ci);
+    let c = cells[ci];
+    let f = cflags(c);
+    col.land = (f & IS_LAND) != 0u;
+    if !col.land {
+        col.h = surface(c);
+        col.grad = vec2<f32>(0.0);
+        return col;
+    }
+    var sm = vec3<f32>(surface(c), 0.0, 0.0);
+    if s > 1 { sm = smooth_surface(cx, cz); }
+    var h = sm.x;
+    // Fine relief: rougher on steep ground.
+    let rough = g.look.w * (0.4 + min(length(sm.yz), 2.0));
+    h = h + (unit(hash_i(sx, sz, 41u)) - 0.5) * rough * 0.25;
+    let step = g.look.x;
+    if step > 0.0 {
+        h = floor(h / step) * step;
+    }
+    h = max(h, g.look.y * 0.6);
+    if (f & IS_RIVER) != 0u {
+        h = h - 0.12;
+    }
+    col.h = h;
+    col.grad = sm.yz;
+    return col;
 }
 
 struct VOut {
@@ -92,47 +183,45 @@ struct VOut {
     @location(2) @interpolate(flat) cell: u32,
     @location(3) @interpolate(flat) face: u32, // 0 = top, 1 = wall
     @location(4) depth_below_top: f32,
+    @location(5) @interpolate(flat) vox: u32,  // per-voxel hash
 };
 
-const BASE: f32 = -3.0;
-
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> VOut {
+fn vs_main(@builtin(vertex_index) vi: u32) -> VOut {
     var out: VOut;
-    let ci = vi / 18u;
+    let idx = vi / 18u;
     let local = vi % 18u;
     let face = local / 6u; // 0 top, 1 x wall, 2 z wall
     let corner = local % 6u;
-    let cx = i32(ci % u32(width()));
-    let cy = i32(ci / u32(width()));
-    let c = cells[ci];
-    let top = surface(c);
+    let w = u32(g.region.z);
+    let sx = g.region.x + i32(idx % w);
+    let sz = g.region.y + i32(idx / w);
+    let col = column(sx, sz);
+    if !col.valid {
+        out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0); // outside the clip volume
+        return out;
+    }
+    let fs = f32(g.detail.x);
+    let vs = 1.0 / fs; // voxel size in cell units
 
-    // Quad corners (u, v) in [0,1]^2, two triangles.
     var uv = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
     );
     let q = uv[corner];
-    let x_off = (f32(inst) - select(0.0, 1.0, g.mode.y == 1u)) * f32(width());
-    let ox = f32(cx) + x_off;
-    let oz = f32(cy);
+    let ox = f32(sx) * vs;
+    let oz = f32(sz) * vs;
+    let top = col.h;
 
     var p = vec3<f32>(0.0);
     var n = vec3<f32>(0.0, 1.0, 0.0);
     var below = 0.0;
     if face == 0u {
-        p = vec3<f32>(ox + q.x, top, oz + q.y);
-        if (cflags(c) & IS_LAND) != 0u {
-            // Hillshade normal from neighbouring surfaces (central differences).
-            let hl = surface_at(cx - 1, cy, top);
-            let hr = surface_at(cx + 1, cy, top);
-            let hu = surface_at(cx, cy - 1, top);
-            let hd = surface_at(cx, cy + 1, top);
-            n = normalize(vec3<f32>(hl - hr, 2.0, hu - hd));
+        p = vec3<f32>(ox + q.x * vs, top, oz + q.y * vs);
+        if col.land {
+            n = normalize(vec3<f32>(-col.grad.x, 1.0, -col.grad.y));
         }
     } else {
-        // Wall towards the neighbour on the camera side, from the neighbour's surface up to ours.
         var dx = 0;
         var dz = 0;
         if face == 1u {
@@ -140,36 +229,62 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
         } else {
             dz = select(-1, 1, g.mode.w == 1u);
         }
-        let bottom = min(surface_at(cx + dx, cy + dz, BASE), top);
+        let nb = column(sx + dx, sz + dz);
+        let bottom = min(nb.h, top);
         let y = mix(top, bottom, q.y);
         below = top - y;
         if face == 1u {
-            let wx = select(0.0, 1.0, dx > 0);
-            p = vec3<f32>(ox + wx, y, oz + q.x);
+            let wx = select(0.0, vs, dx > 0);
+            p = vec3<f32>(ox + wx, y, oz + q.x * vs);
             n = vec3<f32>(f32(dx), 0.0, 0.0);
         } else {
-            let wz = select(0.0, 1.0, dz > 0);
-            p = vec3<f32>(ox + q.x, y, oz + wz);
+            let wz = select(0.0, vs, dz > 0);
+            p = vec3<f32>(ox + q.x * vs, y, oz + wz);
             n = vec3<f32>(0.0, 0.0, f32(dz));
         }
     }
     out.clip = g.view_proj * vec4<f32>(p, 1.0);
     out.world = p;
     out.normal = n;
-    out.cell = ci;
+    out.cell = col.cell;
     out.face = select(1u, 0u, face == 0u);
     out.depth_below_top = below;
+    out.vox = hash_i(sx, sz, 77u);
     return out;
+}
+
+// ---------- sky ----------
+
+struct SkyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_sky(@builtin(vertex_index) vi: u32) -> SkyOut {
+    var out: SkyOut;
+    let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    out.clip = vec4<f32>(p * 2.0 - 1.0, 1.0, 1.0);
+    out.uv = vec2<f32>(p.x, 1.0 - p.y);
+    return out;
+}
+
+fn haze_colour() -> vec3<f32> { return vec3<f32>(0.62, 0.72, 0.80); }
+
+fn vignette(px: vec2<f32>) -> f32 {
+    let uv = px / g.target_px.xy - 0.5;
+    return 1.0 - dot(uv, uv) * 0.55;
+}
+
+@fragment
+fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
+    let top = vec3<f32>(0.20, 0.32, 0.50);
+    let col = mix(haze_colour(), top, smoothstep(0.0, 1.0, 1.0 - in.uv.y));
+    return vec4<f32>(col * vignette(in.clip.xy), 1.0);
 }
 
 // ---------- colour ----------
 
-fn hash2(p: vec2<u32>) -> u32 {
-    var h = (p.x * 0x8da6b343u) ^ (p.y * 0xd8163841u);
-    h = (h ^ (h >> 13u)) * 0x85ebca6bu;
-    h = h ^ (h >> 16u);
-    return h;
-}
 
 fn hash_colour(v: u32) -> vec3<f32> {
     let h = hash2(vec2<u32>(v, v * 7u + 3u));
@@ -303,48 +418,49 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
 
     // Walls: a grassy lip, then soil and rock strata (only in the composite view).
     if in.face == 1u && land && g.mode.x == 0u {
-        let lip = 0.18;
+        let lip = 0.12;
         if in.depth_below_top > lip {
-            let band = floor(in.world.y * 2.0);
             let soil = rgb(122.0, 92.0, 66.0);
             let rock = rgb(98.0, 88.0, 84.0);
-            let t = smoothstep(0.5, 3.0, in.depth_below_top);
-            col = mix(soil, rock, t);
-            col = col * (0.92 + 0.08 * f32(hash2(vec2<u32>(u32(band + 1000.0), 7u)) & 1u));
+            col = mix(soil, rock, smoothstep(0.3, 2.0, in.depth_below_top));
+            let band = u32(floor(in.world.y * 6.0) + 1000.0);
+            col = col * (0.9 + 0.1 * unit(hash2(vec2<u32>(band, in.vox & 3u))));
         }
     }
 
-    // Per-pixel grain: a few sub-texels per cell, stable (no shimmer), from shade_seed + position.
-    let grain = g.look.z;
-    if grain > 0.0 {
-        let gp = vec2<u32>(vec2<i32>(floor((in.world.xz + in.world.yy * 0.5) * grain) + 100000.0));
-        let h = hash2(gp ^ vec2<u32>(shade(c) * 2654435761u, shade(c)));
-        let j = (f32(h & 0xffu) / 255.0 - 0.5) * select(0.05, 0.11, land);
-        col = col * (1.0 + j);
-    }
-    let sj = (f32(shade(c)) / 255.0 - 0.5) * 0.06;
-    col = col * (1.0 + sj);
+    // Per-voxel variation: stable, from the voxel hash and the cell's shade_seed.
+    let strength = g.look.z;
+    let v = unit(in.vox) - 0.5;
+    col = col * (1.0 + v * strength * select(0.08, 0.16, land));
+    col = col * (1.0 + (f32(shade(c)) / 255.0 - 0.5) * 0.05);
 
     // Lighting.
     let sun = normalize(g.sun.xyz);
     let lambert = max(dot(in.normal, sun), 0.0);
-    var light = 0.52 + 0.62 * lambert;
-    if !land && in.face == 0u { light = 0.9 + 0.15 * lambert; }
+    var light = 0.50 + 0.65 * lambert;
+    if !land && in.face == 0u { light = 0.92 + 0.12 * lambert; }
     col = col * light;
 
     // Water glint (subtle, animated).
     if !land && in.face == 0u && g.mode.x == 0u {
-        let gp = vec2<u32>(vec2<i32>(floor(in.world.xz * 3.0) + 100000.0));
+        let gp = vec2<u32>(vec2<i32>(floor(in.world.xz * f32(g.detail.x) * 1.5) + 100000.0));
         let h = hash2(gp + vec2<u32>(u32(g.dims.w * 1.5), 0u));
-        if (h & 0x3ffu) < 6u { col = col + vec3<f32>(0.18); }
+        if (h & 0x3ffu) < 5u { col = col + vec3<f32>(0.16); }
     }
 
-    // Hovered cell outline.
+    // Hovered cell highlight.
     if g.hover.z == 1 {
         let hx = ((g.hover.x % width()) + width()) % width();
         if i32(in.cell) == g.hover.y * width() + hx {
-            col = mix(col, vec3<f32>(1.0, 1.0, 0.6), 0.45);
+            col = mix(col, vec3<f32>(1.0, 1.0, 0.6), 0.35);
         }
     }
+
+    // Atmospheric haze with distance from the camera's focus, then a soft vignette.
+    let dist = (in.clip.z - 0.5) * 5999.0;
+    let zoom = g.target_px.z;
+    let haze = smoothstep(-zoom * 0.3, zoom * 2.5, dist) * g.target_px.w;
+    col = mix(col, haze_colour(), haze);
+    col = col * vignette(in.clip.xy);
     return vec4<f32>(col, 1.0);
 }

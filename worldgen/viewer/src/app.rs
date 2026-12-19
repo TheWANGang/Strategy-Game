@@ -5,7 +5,7 @@ use eframe::egui_wgpu::{self, wgpu};
 use glam::Vec3;
 
 use crate::camera::{Camera, pick};
-use crate::renderer::{FrameParams, Look, OverlayOptions, Renderer, surface_units};
+use crate::renderer::{FrameParams, Look, OverlayOptions, Renderer, surface_smooth, surface_units};
 use crate::world::{self, World};
 
 const MODES: [&str; 8] = [
@@ -43,6 +43,8 @@ pub struct ViewerApp {
     status: String,
     hover: Option<(i64, i64)>,
     max_surface: f32,
+    show_overlay: bool,
+    show_panel: bool,
 }
 
 impl ViewerApp {
@@ -75,13 +77,15 @@ impl ViewerApp {
             look: Look::default(),
             mode: 0,
             overlay: OverlayOptions::default(),
-            pixel_scale: 3,
+            pixel_scale: 2,
             animate: true,
             pending: Some((request.clone(), 2)),
             request,
             status: String::new(),
             hover: None,
             max_surface: 20.0,
+            show_overlay: false,
+            show_panel: true,
         }
     }
 
@@ -104,8 +108,8 @@ impl ViewerApp {
                     .as_ref()
                     .is_some_and(|old| old.terrain.width == w.terrain.width);
                 if !keep_camera {
-                    self.camera = Camera::fit(w.terrain.width, w.terrain.height);
-                    self.camera.yaw_deg = self.yaw_target;
+                    self.camera = home_camera(&w);
+                    self.yaw_target = self.camera.yaw_deg;
                 }
                 self.renderer.set_world(&rs.device, &rs.queue, &w);
                 self.status = format!(
@@ -192,11 +196,17 @@ impl ViewerApp {
                 if ui.button("⟳ 45°").clicked() {
                     self.yaw_target = ((self.yaw_target / 45.0).round() + 1.0) * 45.0;
                 }
-                if ui.button("Reset").clicked() {
+                if ui.button("Home").on_hover_text("Close view of a start site (R)").clicked() {
+                    if let Some(w) = &self.world {
+                        self.camera = home_camera(w);
+                        self.yaw_target = self.camera.yaw_deg;
+                    }
+                }
+                if ui.button("Whole world").clicked() {
                     if let Some(w) = &self.world {
                         self.camera = Camera::fit(w.terrain.width, w.terrain.height);
+                        self.yaw_target = 0.0;
                     }
-                    self.yaw_target = 0.0;
                 }
             });
             ui.add(egui::Slider::new(&mut self.camera.pitch_deg, 15.0..=89.0).text("Pitch°"));
@@ -219,13 +229,18 @@ impl ViewerApp {
                     self.look.terrace_step = 0.0;
                 }
             });
-            ui.add(egui::Slider::new(&mut self.look.grain, 0.0..=8.0).step_by(1.0).text("Grain"));
+            ui.add(egui::Slider::new(&mut self.look.detail, 1..=8).text("Voxels per cell"))
+                .on_hover_text("Lowered automatically when zoomed far out");
+            ui.add(egui::Slider::new(&mut self.look.roughness, 0.0..=2.0).text("Roughness"));
+            ui.add(egui::Slider::new(&mut self.look.grain, 0.0..=3.0).text("Colour grain"));
+            ui.add(egui::Slider::new(&mut self.look.haze, 0.0..=1.0).text("Haze"));
             ui.add(egui::Slider::new(&mut self.look.sun_azimuth_deg, 0.0..=360.0).text("Sun azimuth"));
             ui.add(egui::Slider::new(&mut self.look.sun_elevation_deg, 5.0..=90.0).text("Sun height"));
             ui.checkbox(&mut self.animate, "Animate water");
         });
 
         egui::CollapsingHeader::new("Strategic overlay").default_open(false).show(ui, |ui| {
+            ui.checkbox(&mut self.show_overlay, "Show overlay (O)");
             ui.checkbox(&mut self.overlay.xray, "Show through terrain")
                 .on_hover_text("Draw routes and places faintly where terrain hides them");
             ui.label("Routes");
@@ -284,7 +299,7 @@ impl ViewerApp {
 
         ui.separator();
         ui.label(egui::RichText::new(
-            "Drag: pan · Right-drag: rotate & tilt · Scroll: zoom\nQ/E: rotate 45° · WASD: pan · R: reset",
+            "Drag: pan · Right-drag: rotate & tilt · Scroll: zoom\nQ/E: rotate 45° · WASD: pan · R: home\nO: overlay · Tab: hide this panel",
         ).weak().small());
     }
 
@@ -355,7 +370,7 @@ impl ViewerApp {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 self.camera.zoom = (self.camera.zoom * (-scroll * 0.0015).exp())
-                    .clamp(4.0, height as f32 * 1.2);
+                    .clamp(1.5, height as f32 * 1.2);
             }
         }
         let wants_kb = ui.ctx().egui_wants_keyboard_input();
@@ -386,8 +401,16 @@ impl ViewerApp {
                     self.camera.pan_pixels(d.x, d.y, view_h_px);
                 }
                 if i.key_pressed(egui::Key::R) {
-                    self.camera = Camera::fit(width, height);
-                    self.yaw_target = 0.0;
+                    if let Some(w) = &self.world {
+                        self.camera = home_camera(w);
+                        self.yaw_target = self.camera.yaw_deg;
+                    }
+                }
+                if i.key_pressed(egui::Key::O) {
+                    self.show_overlay = !self.show_overlay;
+                }
+                if i.key_pressed(egui::Key::Tab) {
+                    self.show_panel = !self.show_panel;
                 }
             });
         }
@@ -423,7 +446,7 @@ impl ViewerApp {
         let t = &w.terrain;
         let look = self.look;
         self.hover = pick(origin, dir, self.max_surface, -0.5, |x, z| {
-            t.index(x, z).map(|i| surface_units(w, &look, i))
+            t.index(x, z).map(|_| surface_smooth(w, &look, x as f32 + 0.5, z as f32 + 0.5))
         });
         let _ = Vec3::ZERO;
     }
@@ -448,27 +471,43 @@ impl eframe::App for ViewerApp {
         }
 
         let look_before = self.look;
-        egui::Panel::left("controls")
-            .default_size(270.0)
-            .resizable(true)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add_space(4.0);
-                    self.controls(ui);
+        let ctx = ui.ctx().clone();
+        if self.show_panel {
+            egui::Window::new("World")
+                .default_pos([12.0, 12.0])
+                .default_width(260.0)
+                .resizable(false)
+                .collapsible(true)
+                .frame(egui::Frame::window(&ctx.global_style()).fill(egui::Color32::from_black_alpha(205)))
+                .show(&ctx, |ui| {
+                    egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - 80.0).show(ui, |ui| {
+                        self.controls(ui);
+                    });
                 });
-            });
+        } else {
+            egui::Area::new(ui.scope_id().with("menu button"))
+                .fixed_pos([12.0, 12.0])
+                .show(&ctx, |ui| {
+                    if ui.button("☰ World").clicked() {
+                        self.show_panel = true;
+                    }
+                });
+        }
         if self.look != look_before {
             self.update_max_surface();
         }
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(&self.status);
-                if self.pending.is_some() {
-                    ui.spinner();
-                    ui.label("Generating…");
-                }
+        egui::Area::new(ui.scope_id().with("status"))
+            .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -10.0])
+            .interactable(false)
+            .show(&ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if self.pending.is_some() {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("Generating…").strong());
+                    }
+                    ui.label(egui::RichText::new(&self.status).color(egui::Color32::from_gray(220)));
+                });
             });
-        });
 
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let ppp = ui.ctx().pixels_per_point();
@@ -503,6 +542,8 @@ impl eframe::App for ViewerApp {
                 time,
                 hover: self.hover,
                 overlay: &self.overlay,
+                show_overlay: self.show_overlay,
+                max_height: self.max_surface,
             };
             let recreated =
                 self.renderer
@@ -554,4 +595,17 @@ impl eframe::App for ViewerApp {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// A close, game-like view: looking at the first start site at an angle.
+fn home_camera(w: &World) -> Camera {
+    let t = &w.terrain;
+    let mut cam = Camera::fit(t.width, t.height);
+    if let Some(s) = w.manifest.starts.first() {
+        cam.target = Vec3::new(s.x as f32 + 0.5, 0.0, s.y as f32 + 0.5);
+    }
+    cam.zoom = 22.0;
+    cam.yaw_deg = 45.0;
+    cam.pitch_deg = 32.0;
+    cam
 }
