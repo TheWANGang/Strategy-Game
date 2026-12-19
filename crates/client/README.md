@@ -1,29 +1,35 @@
 # client
 
-The player's side of a game.
+The peer runtime for a game.
 
 ## Responsibilities
 
-- Sending the player's commands to the host and tracking whether each was accepted.
-- Keeping the player's view up to date from the host's messages.
-- Detecting desyncs by comparing state hashes.
-- Reconnecting and catching up.
-- Exposing state and events in a form the presentation can draw from.
+- Holding this seat's private witness.
+- Building proof-carrying log entries for local actions.
+- Verifying every received log entry against signatures, phase, and proofs.
+- Applying public results and driving turn phases.
+- Tracking entry receipts, commit acks, and turn seals.
+- Catching up from the public log after reconnect or join.
+- Decrypting this seat's view ciphertexts.
+- Exposing the local view and events in a form the presentation can draw from.
 
 ## Not responsible for
 
-Rendering or input handling (apps), or deciding the outcome of commands (`host`).
+Rendering or input handling (apps), proving engines (`proofs`), or moving bytes
+(`net`).
 
 ## Depends on
 
-`sim`, `protocol`, `net`.
+`sim`, `protocol`, `net`, `proofs`.
 
 ## Interface
 
-Not defined yet. Waiting on [ADR 0002](../../docs/adr/multiplayer/0002-authority-voted-host.md) and
-[ADR 0006](../../docs/adr/multiplayer/0006-host-disconnect.md).
+Not defined yet. Waiting on [ADR 0010](../../docs/adr/netv2/0010-authority-verified-log.md),
+[ADR 0014](../../docs/adr/netv2/0014-persistence-reconnect.md), and
+[ADR 0015](../../docs/adr/netv2/0015-session-turns-joiners.md), and
+[crates.md](../../docs/adr/netv2/crates.md).
 
 ## Testing
 
-Against the in-memory transport and a scripted fake host, including dropped
-connections and rejected commands.
+Against the in-memory transport and scripted peers, including dropped
+connections, failed proofs, and catch-up from genesis.

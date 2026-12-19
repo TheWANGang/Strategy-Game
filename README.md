@@ -1,7 +1,7 @@
 # Strategy-Game
 
-A turn-based strategy game with hidden information, written in Rust, playable in
-the browser and natively.
+A turn-based strategy game with hidden information, written in Rust, playable
+natively. Networking decisions live in [docs/adr/netv2](docs/adr/netv2/).
 
 ## Where to start
 

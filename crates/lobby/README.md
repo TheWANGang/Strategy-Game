@@ -1,17 +1,19 @@
 # lobby
 
-Gets a group of players from "we want to play" to "connected, with an agreed host".
+Gets a group of players from "we want to play" to "mesh connected, roster locked".
 
 ## Responsibilities
 
 - Joining a game room and discovering peers.
-- Running the host vote, visible to all players.
-- Producing the result: who the host is, and the open connections each role needs.
+- Signaling and forming the WebRTC mesh.
+- Binding each peer identity to its DTLS fingerprint and HPKE public key.
+- Locking the roster, rules hash, and map spec.
+- Producing the open connections the peer runtime needs.
 
 ## Not responsible for
 
-Anything after the game starts. The app passes the lobby's result to `host` or
-`client`; the lobby never depends on them.
+Anything after the roster locks. The app passes the lobby's result to `client`;
+the lobby never depends on `client`.
 
 ## Depends on
 
@@ -19,11 +21,11 @@ Anything after the game starts. The app passes the lobby's result to `host` or
 
 ## Interface
 
-Not defined yet. Waiting on [ADR 0002](../../docs/adr/multiplayer/0002-authority-voted-host.md) (including how votes
-are counted) and [ADR 0006](../../docs/adr/multiplayer/0006-host-disconnect.md) (voting a new
-host during a game).
+Not defined yet. Waiting on [ADR 0009](../../docs/adr/netv2/0009-transport-webrtc-mesh.md),
+[ADR 0015](../../docs/adr/netv2/0015-session-turns-joiners.md), and
+[lobby.md](../../docs/adr/netv2/lobby.md) for mesh formation and roster lock.
 
 ## Testing
 
-Against the in-memory transport: several simulated peers complete a vote, including
+Against the in-memory transport: several simulated peers lock a roster, including
 peers that leave or join midway.

@@ -1,7 +1,7 @@
 # Presentation decisions
 
-How the game is drawn and controlled, in the browser and natively, in the `web` and
-`native` apps.
+How the game is drawn and controlled in the `native` app. Browser presentation is
+out of scope while [ADR 0008](../netv2/0008-native-only.md) stands.
 
 ## Records
 

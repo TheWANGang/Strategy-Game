@@ -7,12 +7,12 @@ Moves bytes between peers. Knows nothing about the game.
 - Establishing connections between peers, including whatever signaling the transport needs.
 - Reliable, ordered message delivery per connection.
 - Reporting connects, disconnects and errors.
-- One interface that works in the browser and natively.
+- One interface for native peers.
 - An in-memory implementation, so crates above can be tested without a network.
 
 ## Not responsible for
 
-Message meaning or encoding (`protocol`), or who is host (`lobby`).
+Message meaning or encoding (`protocol`), or roster lock (`lobby`).
 
 ## Depends on
 
@@ -20,7 +20,7 @@ Nothing in the workspace.
 
 ## Interface
 
-Not defined yet. Waiting on [ADR 0003](../../docs/adr/net/0003-transport-webrtc-star.md).
+Not defined yet. Waiting on [ADR 0009](../../docs/adr/netv2/0009-transport-webrtc-mesh.md).
 
 ## Testing
 

@@ -78,9 +78,10 @@ well-protected network should be able to beat a larger one with long, exposed li
   goods and forces in transit as part of the state. Simultaneous resolution needs a
   deterministic order for everything that happens "at the same time", for example
   two fleets arriving at the same sea zone.
-- **protocol and multiplayer:** a turn's orders are submitted as one sealed set to
-  the host, who reveals nothing until the turn resolves. This fits the voted-host
-  model in [ADR 0002](../multiplayer/0002-authority-voted-host.md). Waiting for the
+- **protocol and multiplayer:** a turn's orders are submitted as one sealed set.
+  Networking v2 keeps those orders private and resolves the turn without a host;
+  see [ADR 0013](../netv2/0013-hidden-state-proofs-mpc.md) and
+  [ADR 0015](../netv2/0015-session-turns-joiners.md). Waiting for the
   last player to submit becomes a question to decide (for example a turn timer).
 - **presentation:** the network, its flows and its weak points need to be easy to
   read at a glance. That probably matters more than detailed art.

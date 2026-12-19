@@ -18,13 +18,13 @@ this folder, with the records kept as the history of why.
 | Question | Also affects |
 |----------|--------------|
 | Setting and theme | presentation |
-| How many players per game, and is there a solo or AI opponent? | multiplayer (see [ADR 0006](../multiplayer/0006-host-disconnect.md), question 4) |
-| Are games played in one live session, or over days with players taking turns when they can? | multiplayer, net |
+| How many players per game, and is there a solo or AI opponent? | netv2 |
+| Are games played in one live session, or over days with players taking turns when they can? | netv2 |
 | Fixed maps, or generated for each game? (The map's shape is proposed in [ADR 0007](0007-design-pillars.md).) | sim, presentation |
-| Detailed rules for seeing and scouting (the principle is proposed in ADR 0007) | sim, multiplayer |
+| Detailed rules for seeing and scouting (the principle is proposed in ADR 0007) | sim, netv2 |
 | How a player wins, and how long a game should take | sim |
 | Are land forces a full part of the game, or mostly naval? | sim |
 | Diplomacy: formal agreements in the rules, or left to players? | sim, protocol |
-| What happens when a player hasn't submitted orders for a turn? | multiplayer |
+| What happens when a player hasn't submitted orders for a turn? | netv2 |
 | The core systems: which goods, ship types, combat, and so on | sim |
 | How much luck is involved, and where | sim |

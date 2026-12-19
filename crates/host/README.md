@@ -1,29 +1,7 @@
 # host
 
-The authority for a game. Runs inside the voted player's client.
+Retired. Networking v2 has no authoritative host. See
+[ADR 0010](../../docs/adr/netv2/0010-authority-verified-log.md) and
+[ADR 0016](../../docs/adr/netv2/0016-crate-boundaries.md).
 
-## Responsibilities
-
-- Holding the full game state and the random seed.
-- Receiving commands, checking them with `sim`, applying them in a single order.
-- Sending each player only what they are allowed to see.
-- Bringing reconnecting players back up to date.
-- Keeping the record needed for save games and replays.
-
-## Not responsible for
-
-Choosing the host (`lobby`) or showing anything (apps).
-
-## Depends on
-
-`sim`, `protocol`, `net`.
-
-## Interface
-
-Not defined yet. Waiting on [ADR 0002](../../docs/adr/multiplayer/0002-authority-voted-host.md) and
-[ADR 0006](../../docs/adr/multiplayer/0006-host-disconnect.md).
-
-## Testing
-
-Against the in-memory transport and scripted fake clients. Must never send a player
-information outside their view.
+The peer runtime lives in `client`.

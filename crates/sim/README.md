@@ -8,19 +8,21 @@ how they are implemented is decided in [sim](../../docs/adr/sim/README.md).
 
 ## Responsibilities
 
-- The full game state, including hidden information and the random number generator state.
-- Checking whether a player's command is legal, and applying it.
-- Producing what each player is allowed to see (their view) from the full state.
-- Describing what happened when a command is applied, so the presentation can animate it.
+- Public state, each player's private state, and the random inputs the rules need.
+- Checking whether a player's orders are legal.
+- Resolving a turn from public state, private states, and committed orders.
+- Producing what each player is allowed to see (their view).
+- Canonical encodings of public and private slices, for commitments made elsewhere.
+- Describing what happened when a turn resolves, so the presentation can animate it.
 
 ## Not responsible for
 
-Networking, encoding for the wire, timing, persistence, or presentation.
+Networking, encoding for the wire, hashing, proofs, timing, persistence, or presentation.
 
 ## Rules
 
 - Deterministic: the same state and command always give the same result, on every
-  platform, including wasm. No floats, no clock, no hashed-collection iteration, no
+  native platform. No floats, no clock, no hashed-collection iteration, no
   threads. Enforced by `#![deny(...)]` in `src/lib.rs` and `clippy.toml`.
 - No IO, and no external crates unless added to the `external` allowlist in the root
   `Cargo.toml` (a boundary change).
@@ -32,7 +34,8 @@ Nothing.
 
 ## Interface
 
-Not defined yet. Waiting on [ADR 0004](../../docs/adr/sim/0004-deterministic-sim.md), the open questions in
+Not defined yet. Waiting on [ADR 0004](../../docs/adr/sim/0004-deterministic-sim.md),
+[ADR 0012](../../docs/adr/netv2/0012-public-private-state.md), the open questions in
 [sim](../../docs/adr/sim/README.md), and the rules in
 [game-design](../../docs/adr/game-design/README.md).
 

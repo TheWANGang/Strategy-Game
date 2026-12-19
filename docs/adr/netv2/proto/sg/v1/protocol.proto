@@ -1,0 +1,223 @@
+syntax = "proto3";
+
+package sg.v1;
+
+// Networking v2 wire messages. Field numbers are permanent.
+// See docs/adr/netv2/0017-protobuf-encoding.md and protocol.md.
+
+message Envelope {
+  uint32 version = 1; // 1 for this schema
+  oneof body {
+    Lobby lobby = 2;
+    SignedLogEntry log_entry = 3;
+    SignedSync sync = 4;
+  }
+}
+
+message Lobby {
+  oneof body {
+    LobbyHello hello = 1;
+    RosterOffer offer = 2;
+    RosterLock lock = 3;
+  }
+}
+
+message LobbyHello {
+  bytes identity = 1;          // 32-byte Ed25519 public key
+  bytes dtls_fingerprint = 2;
+  bytes identity_sig = 3;      // signs fingerprint
+  bytes hpke_public_key = 4;   // 32-byte X25519
+  bytes hpke_sig = 5;          // identity signs hpke_public_key
+}
+
+message RosterOffer {
+  repeated bytes identities = 1; // sorted, each 32 bytes
+  bytes rules_hash = 2;
+  bytes map_spec_hash = 3;
+  bytes proofs_hash = 4;
+}
+
+message IdentitySig {
+  bytes identity = 1;
+  bytes sig = 2;
+}
+
+message RosterLock {
+  bytes game_id = 1;
+  repeated bytes identities = 2; // sorted
+  bytes rules_hash = 3;
+  bytes map_spec_hash = 4;
+  repeated IdentitySig signatures = 5; // sorted by identity
+  bytes proofs_hash = 6;
+}
+
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  PHASE_SETUP = 1;
+  PHASE_PLAN = 2;
+  PHASE_COMMIT = 3;
+  PHASE_RESOLVE = 4;
+  PHASE_SEAL = 5;
+  PHASE_OBSERVE = 6;
+  PHASE_FINISHED = 7;
+}
+
+enum EntryKind {
+  ENTRY_KIND_UNSPECIFIED = 0;
+  ENTRY_KIND_ENTROPY_COMMIT = 1;
+  ENTRY_KIND_ENTROPY_REVEAL = 2;
+  ENTRY_KIND_START_COMMIT = 3;
+  ENTRY_KIND_ORDER_COMMIT = 4;
+  ENTRY_KIND_TURN_CONFIRM = 5;
+  ENTRY_KIND_TURN_SEAL = 6;
+  ENTRY_KIND_ROSTER_ADD = 7;
+  ENTRY_KIND_ROSTER_REPLACE = 8;
+  ENTRY_KIND_FORFEIT = 9;
+  ENTRY_KIND_GAME_END = 10;
+}
+
+message CipherBox {
+  bytes recipient = 1;
+  bytes ciphertext = 2;
+}
+
+message EntropyCommit {
+  bytes commitment = 1;
+}
+
+message EntropyReveal {
+  bytes entropy = 1; // 32 bytes
+  bytes salt = 2;    // 32 bytes
+}
+
+message StartCommit {
+  bytes private_commitment = 1;
+}
+
+message OrderCommit {
+  bytes orders_commitment = 1;
+}
+
+message TurnConfirm {
+  bytes public_state_hash = 1;
+  bytes view_commitment = 2;
+}
+
+message TurnSeal {
+  bytes public_state_hash = 1;
+  repeated bytes confirm_hashes = 2; // sorted
+}
+
+message RosterAdd {
+  bytes identity = 1;
+}
+
+message RosterReplace {
+  bytes old_identity = 1;
+  bytes new_identity = 2;
+}
+
+message Forfeit {
+  bytes accused = 1;
+  SignedLogEntry first = 2;
+  SignedLogEntry second = 3;
+}
+
+message GameEnd {
+  bytes public_state_hash = 1;
+  uint32 result_code = 2;
+}
+
+message LogEntry {
+  bytes game_id = 1;
+  uint32 turn = 2;
+  Phase phase = 3;
+  bytes author = 4;
+  uint64 seq = 5;
+  bytes prev_author_hash = 6;
+  EntryKind kind = 7;
+  oneof public {
+    EntropyCommit entropy_commit = 8;
+    EntropyReveal entropy_reveal = 9;
+    StartCommit start_commit = 10;
+    OrderCommit order_commit = 11;
+    TurnConfirm turn_confirm = 12;
+    TurnSeal turn_seal = 13;
+    RosterAdd roster_add = 14;
+    RosterReplace roster_replace = 15;
+    Forfeit forfeit = 16;
+    GameEnd game_end = 17;
+  }
+  bytes proof = 18;
+  repeated CipherBox boxes = 19; // sorted by recipient
+}
+
+message SignedLogEntry {
+  LogEntry entry = 1;
+  bytes sig = 2; // Ed25519 over domain || deterministic LogEntry bytes
+}
+
+enum SyncRole {
+  SYNC_ROLE_UNSPECIFIED = 0;
+  SYNC_ROLE_PLAYER = 1;
+  SYNC_ROLE_RECONNECT = 2;
+  SYNC_ROLE_SPECTATOR = 3;
+}
+
+message Hello {
+  bytes game_id = 1;
+  bytes identity = 2;
+  bytes log_head = 3;
+  SyncRole role = 4;
+}
+
+message Head {
+  bytes game_id = 1;
+  repeated bytes roster = 2;
+  bytes rules_hash = 3;
+  uint32 turn = 4;
+  Phase phase = 5;
+  bytes log_head = 6;
+  bytes seal_hash = 7;
+}
+
+message Want {
+  bytes game_id = 1;
+  bytes from_head = 2;
+  repeated bytes entry_hashes = 3;
+}
+
+message Entries {
+  bytes game_id = 1;
+  repeated SignedLogEntry entries = 2;
+}
+
+message Have {
+  bytes game_id = 1;
+  bytes entry_hash = 2;
+  bytes log_head = 3;
+}
+
+message Mpc {
+  bytes game_id = 1;
+  uint32 turn = 2;
+  uint32 round = 3;
+  bytes payload = 4;
+}
+
+message Sync {
+  oneof body {
+    Hello hello = 1;
+    Head head = 2;
+    Want want = 3;
+    Entries entries = 4;
+    Have have = 5;
+    Mpc mpc = 6;
+  }
+}
+
+message SignedSync {
+  Sync sync = 1;
+  bytes sender = 2;
+  bytes sig = 3;
+}

@@ -5,13 +5,17 @@ handled.
 
 ## Records
 
-None yet. [ADR 0006](../multiplayer/0006-host-disconnect.md) sets requirements
-for this category: host term numbers, command IDs, reconnecting by sequence number,
-and handover messages.
+None in this folder yet. Networking v2 sets the message model:
+
+- [0011: Zero-trust proof-carrying messages](../netv2/0011-zero-trust-messages.md)
+- [0015: Session lifecycle, turn acks, and joiners](../netv2/0015-session-turns-joiners.md)
+- [0017: Wire encoding: protobuf](../netv2/0017-protobuf-encoding.md)
+- [Protocol schema, checks, and examples](../netv2/protocol.md)
+- [proto/sg/v1/protocol.proto](../netv2/proto/sg/v1/protocol.proto)
+- [Cryptography](../netv2/crypto.md)
 
 ## Open questions
 
 | Question | Also affects |
 |----------|--------------|
-| Wire encoding (for example postcard, bincode, or a self-describing format) | sim |
-| How messages are versioned, and what happens when two players run different builds | multiplayer |
+| How a future `Envelope.version` is rolled out across a table | netv2 |

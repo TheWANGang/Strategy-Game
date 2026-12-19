@@ -2,6 +2,8 @@
 
 Status: **Proposed**
 
+Networking v2 amends the role crates in [ADR 0016](../netv2/0016-crate-boundaries.md).
+
 ## Context
 
 Several developers will work concurrently. They need to know which part of the

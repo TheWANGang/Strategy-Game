@@ -1,17 +1,16 @@
 # Multiplayer decisions
 
 Who is in charge of a game, how players get into one, and what happens when someone
-leaves or the connection fails. Covers the `lobby`, `host` and `client` crates.
+leaves or the connection fails.
+
+These records are superseded by [networking v2](../netv2/README.md). Authority,
+turns, joiners, and disconnects for new work live there.
 
 ## Records
 
-- [0002: Authority: a voted host](0002-authority-voted-host.md)
-- [0006: When the host disconnects](0006-host-disconnect.md)
+- [0002: Authority: a voted host](0002-authority-voted-host.md) (superseded by 0010)
+- [0006: When the host disconnects](0006-host-disconnect.md) (superseded by 0014)
 
 ## Open questions
 
-| Question | Also affects |
-|----------|--------------|
-| Does the host also play, or can a non-playing friend host? | game-design |
-| Where save games and replays are kept | presentation |
-| Whether games last one session or several days is a game-design question, but its answer shapes most of this category | game-design |
+Moved to [networking v2](../netv2/README.md).

@@ -4,6 +4,7 @@ This document describes how the program is divided, and the rules that let peopl
 work on different parts at the same time without breaking each other.
 
 Status: the crate boundaries are **proposed** in [ADR 0005](docs/adr/architecture/0005-crate-boundaries.md).
+Networking v2 proposes a revised role map in [ADR 0016](docs/adr/netv2/0016-crate-boundaries.md).
 Most of what crosses those boundaries is not decided yet; see the
 [decision index](docs/adr/README.md).
 
@@ -46,8 +47,9 @@ the code, plus a few that sit outside it:
 | sim | `sim` |
 | protocol | `protocol` |
 | net | `net` |
-| multiplayer | `lobby`, `host`, `client` |
-| presentation | `web`, `native` |
+| netv2 | `net`, `protocol`, `lobby`, `client`, `proofs` |
+| multiplayer | superseded by netv2 |
+| presentation | `native` |
 | architecture, process | everything |
 
 ## Rules that keep the parts independent
