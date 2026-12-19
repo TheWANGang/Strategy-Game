@@ -321,6 +321,19 @@ fn fs_cdlod(i: VOut) -> GOut {
             } else {
                 // A bright readable stream with a darker channel where it runs deep.
                 band = select(3.0, 2.0, bank_dist < -14.0);
+                // Sparse light ripple dashes running with the current (river-valley
+                // reference): cells four art pixels long along the flow, one across, drifting
+                // downstream-ish with time. Flow is along the bank SDF's level lines.
+                let gb = vec2<f32>(s_e.b - s_w.b, s_n.b - s_s.b);
+                if dot(gb, gb) > 1e-6 && art_px_m < 6.0 {
+                    let across = normalize(gb);
+                    let along = vec2<f32>(-across.y, across.x);
+                    let a = dot(i.world_xz, along) / (art_px_m * 4.0) + u.focus.w * 0.25;
+                    let c = dot(i.world_xz, across) / art_px_m;
+                    if hash2(vec2<i32>(i32(floor(a)), i32(floor(c))), 71u) < 0.035 {
+                        band += 1.0;
+                    }
+                }
             }
         } else if shore_px < 1.0 {
             band = 5.0;
