@@ -1,42 +1,95 @@
 # Builds the world viewer (worldgen/viewer) for the browser and publishes it to
 # GitHub Pages, so anyone can try generated worlds from a link.
+#
+# Several branches are published side by side so builds can be compared:
+#   explore/worldgen  -> /Strategy-Game/
+#   any other branch  -> /Strategy-Game/<branch, with / replaced by ->/
+# /Strategy-Game/builds.html lists them all.
+#
+# Deploys always run from explore/worldgen, which holds the branch list below.
+# A push to another listed branch only asks explore/worldgen to rebuild
+# everything. To add a branch, list it here on explore/worldgen and copy this
+# file onto that branch.
 name: World viewer (GitHub Pages)
 
 on:
   push:
-    branches: [explore/worldgen]
-    paths: ["worldgen/**", ".github/workflows/viewer-pages.yml"]
+    branches: [explore/worldgen, claude/net-regions]
+    paths: ["worldgen/**", "crates/**", ".github/workflows/viewer-pages.yml"]
   workflow_dispatch:
+
+env:
+  ROOT_BRANCH: explore/worldgen
+  BRANCHES: "explore/worldgen claude/net-regions"
 
 permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
+  # A push to a branch other than explore/worldgen: rebuild from there.
+  poke:
+    if: github.ref != 'refs/heads/explore/worldgen'
     runs-on: ubuntu-latest
     steps:
+      - name: Ask explore/worldgen to rebuild every branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run viewer-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$ROOT_BRANCH"
+
+  build:
+    if: github.ref == 'refs/heads/explore/worldgen'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-shared
+    steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install Rust (toolchain from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: worldgen/viewer
+          cache-directories: target-shared
       - name: Install trunk
         run: |
           curl -sSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin
           trunk --version
-      - name: Build
-        working-directory: worldgen/viewer
-        run: trunk build --release
+      - name: Build every branch
+        run: |
+          set -euo pipefail
+          site="$GITHUB_WORKSPACE/site"
+          mkdir -p "$site"
+          links=""
+          for branch in $BRANCHES; do
+            if ! git rev-parse --verify --quiet "origin/$branch" >/dev/null; then
+              echo "::warning::branch $branch not found, skipped"
+              continue
+            fi
+            if [ "$branch" = "$ROOT_BRANCH" ]; then slug=""; else slug="${branch//\//-}"; fi
+            tree="$RUNNER_TEMP/tree-${branch//\//-}"
+            git worktree add --detach "$tree" "origin/$branch"
+            (cd "$tree/worldgen/viewer" && trunk build --release)
+            mkdir -p "$site/$slug"
+            cp -r "$tree/worldgen/viewer/dist/." "$site/$slug/"
+            commit=$(git log -1 --format='%h %s' "origin/$branch" | sed 's/&/\&amp;/g; s/</\&lt;/g')
+            links="$links<li><a href=\"./$slug${slug:+/}\">$branch</a> <small>$commit</small></li>"
+          done
+          cat > "$site/builds.html" <<EOF
+          <!doctype html><meta charset="utf-8"><title>Viewer builds</title>
+          <body style="font-family:sans-serif;max-width:40em;margin:2em auto">
+          <h1>Viewer builds</h1><ul>$links</ul></body>
+          EOF
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: worldgen/viewer/dist
+          path: site
 
   deploy:
     needs: build
