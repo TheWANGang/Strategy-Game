@@ -78,8 +78,14 @@ separately: what can be drawn depends on what the world holds.
 
 ### 4. Everything is shapes, drawn in art pixels
 
-- There are **no hand-drawn sprite sheets**. Buildings, people and trees are simple 3D
+- There are **no hand-drawn sprite sheets**. Buildings and people are simple 3D
   shapes drawn into art pixels with the material palettes, outlines and highlights.
+- **Trees** are the exception (amended 2026-12-19): simple 3D tree models are **baked
+  offline into impostor sprites**, one per 45° camera step (8 angles), at art-pixel size,
+  with normal and depth channels. The renderer lights them with the material palettes and
+  they cast sun shadows, so they still turn with the camera and take the weather. Procedural
+  card trees read as blobs; trees need authored silhouettes (tiered conifers, layered
+  broadleaf crowns) to match the look.
 - **Buildings** are made from parts by rules: walls, roof (thatch, turf or shingle by
   climate and era), door, windows and chimney.
 - **People** are small jointed figures with generated movement: walking, carrying,
@@ -148,7 +154,8 @@ The look is soft, layered and calm: volumes drawn in pixels, not flat textures.
 ## Alternatives considered
 
 - **Hand-drawn sprites.** The classic look, but every building, pose and angle needs
-  drawing, and nothing could turn with the camera.
+  drawing, and nothing could turn with the camera. (Trees use baked impostors instead,
+  which keep the authored silhouette without hand-drawing every angle; see §4.)
 - **Smooth, high-resolution 3D.** Loses the pixel character and needs far more art.
 - **Noita's full pixel physics everywhere.** Beautiful, but too costly at this world size
   and impossible to keep the same between players. Floods and smoke get the same feel
