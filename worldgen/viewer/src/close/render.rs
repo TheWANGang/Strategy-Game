@@ -15,7 +15,7 @@ use eframe::egui_wgpu::wgpu;
 use glam::{Mat4, Vec3};
 
 use super::geom::{self, ObjectVertex, ParticleInstance, TerrainVertex, WaterVertex};
-use super::{ART_M, CloseCamera, CloseScene, Weather};
+use super::{CloseCamera, CloseScene, Weather};
 use crate::renderer::COLOR_FORMAT;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -68,13 +68,14 @@ pub struct Framing {
 }
 
 /// Work out the picture for a camera on a screen of `screen` physical pixels.
-pub fn framing(cam: &CloseCamera, screen: [u32; 2]) -> Framing {
+pub fn framing(cam: &CloseCamera, screen: [u32; 2], pixel_px: u32) -> Framing {
     let (w, h) = (screen[0].max(1) as f32, screen[1].max(1) as f32);
     let half = cam
         .half_m
         .clamp(CloseCamera::MIN_HALF_M, CloseCamera::MAX_HALF_M);
-    // Screen pixels per art pixel: as many as keep art pixels at least ART_M.
-    let scale = (h / (2.0 * half) * ART_M).ceil().max(1.0);
+    // Art pixels are a fixed number of screen pixels; their size in the world follows the
+    // zoom, and the detail drawn into them follows that size.
+    let scale = pixel_px.clamp(1, 8) as f32;
     let art = 2.0 * half * scale / h;
     let tw = 2.0 * (w / scale / 2.0).ceil() + 2.0;
     let th = 2.0 * (h / scale / 2.0).ceil() + 2.0;
@@ -722,7 +723,7 @@ impl CloseRenderer {
         dt: f32,
     ) -> Shown {
         self.ensure_scene(device, queue, scene);
-        let f = framing(cam, screen);
+        let f = framing(cam, screen, weather.pixel_px);
         let recreated = self.ensure_target(device, f.size);
         let shown = Shown {
             scale: f.scale,
@@ -763,7 +764,11 @@ impl CloseRenderer {
             -lt.z + depth_m * 0.5,
         );
         let sun_vp = lproj * lview;
-        let lattice = ART_M * 2f32.powf((f.art_m / ART_M).log2().floor().max(0.0));
+        // Detail level: the power of two at or below the pixel size, and how far towards
+        // the next level up this zoom is (patterns cross-fade between the two).
+        let level = f.art_m.log2();
+        let lattice = 2f32.powf(level.floor());
+        let level_blend = level - level.floor();
         let wind = weather.wind_at(scene.time);
         let (sun_colour, sky_colour) = light_colours(weather);
         let t = scene.time;
@@ -786,7 +791,7 @@ impl CloseRenderer {
                 0.12 / depth_m,
             ],
             fire: [fx, scene.ground(fx, fz), fz, flicker],
-            eye: [eye.x, eye.y, eye.z, 0.0],
+            eye: [eye.x, eye.y, eye.z, level_blend],
             cam_right: [f.right.x, f.right.y, f.right.z, 0.0],
             cam_up: [f.up.x, f.up.y, f.up.z, 0.0],
         };
@@ -797,7 +802,7 @@ impl CloseRenderer {
         };
         queue.write_buffer(&self.shadow_uniforms, 0, bytemuck::bytes_of(&su));
         let outline = if weather.outlines { 0.6 } else { 0.0 };
-        let step = 0.5_f32.max(f.art_m * 3.0) / (2.0 * VIEW_DEPTH_M);
+        let step = 0.3_f32.max(f.art_m * 3.0) / (2.0 * VIEW_DEPTH_M);
         let haze = [sky_colour[0] * 2.2, sky_colour[1] * 2.2, sky_colour[2] * 2.2];
         let post: [f32; 8] = [
             outline,

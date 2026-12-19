@@ -10,6 +10,23 @@ struct GOut {
     @location(1) normal: vec4<f32>, // xyz: normal, w: wetness (shine)
 }
 
+// This pixel's ordered-dither value, set at the start of each fragment shader.
+var<private> g_dither: f32;
+
+fn set_dither(frag: vec2<f32>) {
+    g_dither = bayer(vec2<u32>(frag)) - 0.5;
+}
+
+// Pixel-scale noise in clusters of one to a few pixels at any zoom. The pattern belongs
+// to the world at the current detail level (a power of two near the pixel size), and
+// blends towards the next level up as pixels grow, so zooming doesn't pop.
+fn grain(q: vec2<f32>, salt: u32) -> f32 {
+    let l = u.wind.w;
+    let a = hash2(vec2<i32>(floor(q / l)), salt) * 0.55 + vnoise(q / (l * 3.0), salt + 7u) * 0.45;
+    let b = hash2(vec2<i32>(floor(q / (l * 2.0))), salt) * 0.55 + vnoise(q / (l * 6.0), salt + 7u) * 0.45;
+    return mix(a, b, u.eye.w);
+}
+
 // The art pixel a world position falls in.
 fn art_cell(p: vec3<f32>) -> vec3<i32> {
     return vec3<i32>(floor(p / u.wind.w));
@@ -48,7 +65,8 @@ fn ramp(m: u32) -> array<u32, 3> {
 
 fn shade_of(m: u32, v: f32) -> vec3<f32> {
     let r = ramp(m);
-    let t = clamp(v, 0.0, 1.0) * 2.0;
+    // A few tones per material, not a gradient.
+    let t = steps(v, 4.0, g_dither) * 2.0;
     if t < 1.0 {
         return mix(lin(r[0]), lin(r[1]), t);
     }
@@ -61,7 +79,7 @@ fn is_green(m: u32) -> bool {
 
 // How one material gives way to another at this art pixel: a threshold in [0, 1].
 fn pair_pattern(a: u32, b: u32, q: vec2<f32>, cell: vec2<i32>) -> f32 {
-    let white = hash2(cell, 3u);
+    let white = grain(q, 3u);
     if a == GRAVEL || b == GRAVEL || a == ROCK || b == ROCK {
         return white;
     }
@@ -81,8 +99,8 @@ struct Surface {
 }
 
 fn surface(m: u32, q: vec2<f32>, cell: vec2<i32>, p: vec3<f32>) -> Surface {
-    let h = hash2(cell, 9u);
-    let h2 = vec2<f32>(hash2(cell, 18u), hash2(cell, 19u)) - 0.5;
+    let h = grain(q, 9u);
+    let h2 = vec2<f32>(grain(q, 18u), grain(q, 19u)) - 0.5;
     var s: Surface;
     switch m {
         case 0u, 12u, 13u, 7u: {
@@ -95,9 +113,10 @@ fn surface(m: u32, q: vec2<f32>, cell: vec2<i32>, p: vec3<f32>) -> Surface {
         }
         case 1u: {
             s.albedo = shade_of(m, 0.2 + vnoise(q / 0.8, 12u) * 0.5 + h * 0.2);
-            if h < 0.02 {
-                s.albedo = select(lin(0xd88ea0u), lin(0xf0dc90u), hash2(cell, 11u) < 0.5);
-            } else if h < 0.03 {
+            let bloom = hash2(vec2<i32>(floor(q / 0.12)), 11u);
+            if bloom < 0.012 {
+                s.albedo = select(lin(0xd88ea0u), lin(0xf0dc90u), bloom < 0.006);
+            } else if bloom < 0.016 {
                 s.albedo = lin(0xe8e4dau);
             }
             s.tilt = h2 * 0.9;
@@ -173,12 +192,14 @@ fn texel(q: vec2<f32>) -> vec4<u32> {
 
 @fragment
 fn fs_terrain(i: TOut) -> GOut {
+    set_dither(i.clip.xy);
     let cell = art_cell(i.world).xz;
-    let q = (vec2<f32>(cell) + 0.5) * u.wind.w;
+    let q = i.world.xz;
     // Each pixel reads the field a little off its own place, so edges between materials
-    // break up into organic shapes.
-    let jitter = vec2<f32>(hash2(cell, 1u), hash2(cell, 2u)) - 0.5;
-    let t = texel(q + jitter * 0.9);
+    // break up into organic shapes: a smooth warp, plus a little per-pixel scatter.
+    let warp = vec2<f32>(vnoise(q / 0.8, 1u), vnoise(q / 0.8, 2u)) - 0.5;
+    let scatter = vec2<f32>(grain(q, 1u), grain(q, 2u)) - 0.5;
+    let t = texel(q + warp * 1.1 + scatter * min(u.wind.w * 4.0, 0.9));
     var m = t.x;
     if f32(t.z) / 255.0 < pair_pattern(t.x, t.y, q, cell) {
         m = t.y;
@@ -232,6 +253,7 @@ fn vs_object_shadow(v: OIn) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn fs_object(i: OOut, @builtin(front_facing) front: bool) -> GOut {
+    set_dither(i.clip.xy);
     let kind = u32(round(i.colour.a * 255.0));
     let base = to_lin(i.colour.rgb);
     let cell = art_cell(i.world);
@@ -248,7 +270,10 @@ fn fs_object(i: OOut, @builtin(front_facing) front: bool) -> GOut {
     switch kind {
         case 1u: { // thatch: straw in courses down the roof
             let course = fract(p.y / 0.3 + hash3(vec3<i32>(cell.x, 0, cell.z), 22u) * 0.35);
-            shade = 0.75 + course * 0.4 + (h - 0.5) * 0.18;
+            // Straws: thin streaks down the slope, finer as you look closer.
+            let l = u.wind.w;
+            let straw = hash2(vec2<i32>(i32(floor((p.x + p.z) / l)), i32(floor(p.y / (l * 6.0)))), 30u);
+            shade = 0.72 + course * 0.35 + (straw - 0.5) * 0.3;
             tilt = vec2<f32>(0.0, (course - 0.5) * 0.5) + h2 * 0.25;
         }
         case 2u: {
@@ -288,7 +313,9 @@ fn fs_object(i: OOut, @builtin(front_facing) front: bool) -> GOut {
         default: {}
     }
     var o: GOut;
-    o.albedo = vec4<f32>(base * shade, 0.0);
+    // Tones in steps, as a pixel artist would pick them.
+    let stepped = 0.6 + steps((shade - 0.6) / 0.8, 5.0, g_dither) * 0.8;
+    o.albedo = vec4<f32>(base * stepped, 0.0);
     o.normal = vec4<f32>(tilted(n, tilt), shine);
     return o;
 }
@@ -392,7 +419,8 @@ fn fs_particle(i: POut) -> @location(0) vec4<f32> {
     }
     // A soft puff with a lumpy edge, lit on its sunward side.
     let lump = vnoise(i.corner * 2.0 + i.world.xz * 3.0, 42u);
-    let density = clamp(i.colour.a * (1.0 - r * r) * (0.7 + lump * 0.6), 0.0, 1.0);
+    let d = bayer(vec2<u32>(i.clip.xy)) - 0.5;
+    let density = steps(i.colour.a * (1.0 - r * r) * (0.7 + lump * 0.6), 4.0, d) * 0.85;
     let n = normalize(u.cam_right.xyz * i.corner.x + u.cam_up.xyz * i.corner.y + u.eye.xyz * 0.7);
     let sun = u.sun_colour.rgb * (0.45 + 0.55 * max(dot(n, u.sun.xyz), 0.0)) * sunlit(i.world);
     let light = sun * 0.55 + u.sky_colour.rgb * 0.9;

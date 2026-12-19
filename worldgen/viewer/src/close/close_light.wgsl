@@ -55,8 +55,12 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // Glowing embers.
         return vec4<f32>(a.rgb * (2.5 + u.fire.w * 0.6), 1.0);
     }
-    let ao = occlusion(px, size, p, n);
-    var c = a.rgb * irradiance(n, p, ao);
+    // Light in bands, as pixel art is shaded: the sun in three steps, the shade of
+    // nooks in two, dithered only where bands meet.
+    let dither = bayer(vec2<u32>(px)) - 0.5;
+    let ao = 0.55 + 0.45 * steps((occlusion(px, size, p, n) - 0.25) / 0.75, 2.0, dither);
+    let sun = steps(sun_amount(n, p), 3.0, dither);
+    var c = a.rgb * (u.sun_colour.rgb * sun + ambient_light(n, p, ao));
     // Wet ground and leaves shine a little.
     let wet = nn.w;
     if wet > 0.01 {

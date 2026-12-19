@@ -82,17 +82,24 @@ fn cloud(p: vec2<f32>) -> f32 {
     return smoothstep(0.62 - u.light.x * 0.3, 0.8 - u.light.x * 0.3, n);
 }
 
-// Light arriving at a surface: sun (shadowed, clouded), sky from above, bounce from the
-// ground, and the fire nearby. `occlusion` darkens only the sky and bounce.
-fn irradiance(n: vec3<f32>, p: vec3<f32>, occlusion: f32) -> vec3<f32> {
-    let sun = u.sun_colour.rgb * max(dot(n, u.sun.xyz), 0.0) * sunlit(p + n * 0.1) * (1.0 - cloud(p.xz) * 0.6);
+// How much direct sun reaches a surface, 0 to 1: facing, shadowed, under cloud.
+fn sun_amount(n: vec3<f32>, p: vec3<f32>) -> f32 {
+    return max(dot(n, u.sun.xyz), 0.0) * sunlit(p + n * 0.1) * (1.0 - cloud(p.xz) * 0.6);
+}
+
+// Light from the sky above, bounced off the ground, and from the fire nearby.
+fn ambient_light(n: vec3<f32>, p: vec3<f32>, occlusion: f32) -> vec3<f32> {
     let up = n.y * 0.5 + 0.5;
     let sky = u.sky_colour.rgb * (0.35 + 0.65 * up);
     let bounce = vec3<f32>(0.16, 0.15, 0.09) * u.sun_colour.rgb * (1.0 - up) * 0.35;
     let to_fire = u.fire.xyz + vec3<f32>(0.0, 0.6, 0.0) - p;
     let d2 = dot(to_fire, to_fire);
     let fire = vec3<f32>(1.0, 0.45, 0.16) * u.fire.w * max(dot(n, normalize(to_fire)), 0.0) / (1.0 + d2 * 0.35);
-    return sun + (sky + bounce) * occlusion + fire;
+    return (sky + bounce) * occlusion + fire;
+}
+
+fn irradiance(n: vec3<f32>, p: vec3<f32>, occlusion: f32) -> vec3<f32> {
+    return u.sun_colour.rgb * sun_amount(n, p) + ambient_light(n, p, occlusion);
 }
 
 fn specular(n: vec3<f32>, p: vec3<f32>, power: f32) -> vec3<f32> {
@@ -104,4 +111,10 @@ fn specular(n: vec3<f32>, p: vec3<f32>, power: f32) -> vec3<f32> {
 fn bayer(px: vec2<u32>) -> f32 {
     var m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
     return (m[(px.y % 4u) * 4u + (px.x % 4u)] + 0.5) / 16.0;
+}
+
+// Snap a value in [0, 1] to `n` steps, dithering only near the step edges (pixel-art
+// banding rather than smooth gradients). `d` is the pixel's ordered-dither value in ±0.5.
+fn steps(v: f32, n: f32, d: f32) -> f32 {
+    return clamp(floor(clamp(v, 0.0, 1.0) * n + d * 0.4 + 0.5) / n, 0.0, 1.0);
 }

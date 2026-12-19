@@ -50,7 +50,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             wet[wet.len() / 2] % n, wet[wet.len() / 2] / n, scene.hamlet.fire
         );
     }
-    let weather = Weather::default();
+    let mut weather = Weather::default();
+    if let Some(px) = std::env::var("CLOSE_PX").ok().and_then(|v| v.parse().ok()) {
+        weather.pixel_px = px;
+    }
     if std::env::var_os("CLOSE_FLOOD").is_some() {
         scene.start_flood(250.0);
     }

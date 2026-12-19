@@ -39,7 +39,8 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             nearer = max(nearer, d - textureLoad(depth, q, 0));
         }
         if nearer > post[0].y {
-            c *= 1.0 - post[0].x * 0.45;
+            // A coloured line: darker, cooler and a little purple, not black.
+            c *= mix(vec3<f32>(1.0), vec3<f32>(0.42, 0.38, 0.52), post[0].x);
         }
     }
     var o = aces(c * post[0].w);

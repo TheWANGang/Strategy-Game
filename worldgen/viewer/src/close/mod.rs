@@ -17,8 +17,6 @@ use crate::world::World;
 
 /// Side of the chunk, metres (one texel per metre).
 pub const CHUNK_M: usize = 640;
-/// Size of one art pixel at the closest zoom, metres.
-pub const ART_M: f32 = 0.25;
 /// People are drawn a little larger than life so they read at this pixel size.
 pub const FIGURE_SCALE: f32 = 1.4;
 /// Flood simulation cell, metres.
@@ -35,7 +33,7 @@ pub struct CloseCamera {
 }
 
 impl CloseCamera {
-    pub const MIN_HALF_M: f32 = 5.0;
+    pub const MIN_HALF_M: f32 = 2.5;
     pub const MAX_HALF_M: f32 = 300.0;
 
     /// From the target towards the eye.
@@ -67,6 +65,8 @@ pub struct Weather {
     /// 0 = clear sky, 1 = mostly cloud.
     pub clouds: f32,
     pub outlines: bool,
+    /// Screen pixels per art pixel.
+    pub pixel_px: u32,
     pub shadows: bool,
 }
 
@@ -78,7 +78,8 @@ impl Default for Weather {
             wind_bearing: 60.0,
             wind_speed: 2.5,
             clouds: 0.35,
-            outlines: false,
+            outlines: true,
+            pixel_px: 3,
             shadows: true,
         }
     }
