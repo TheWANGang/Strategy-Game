@@ -3,4 +3,4 @@
 
 pub mod region;
 
-pub use region::{Action, ActionError, Cell, Colour, GameState, Region, RegionId};
+pub use region::{Action, ActionError, Cell, Colour, Dir, GameState, Region, RegionId};
