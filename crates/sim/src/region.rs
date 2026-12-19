@@ -64,6 +64,10 @@ impl Parcels {
     }
 }
 
+/// A player (a seat at the table). Who sits where is decided outside the sim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PlayerId(pub u8);
+
 /// Stable identity of a region. Ids are never reused within a game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RegionId(pub u32);
@@ -77,6 +81,8 @@ pub struct Colour(pub [u8; 3]);
 pub struct Region {
     pub label: String,
     pub colour: Colour,
+    /// The player who may change this region.
+    pub player: PlayerId,
 }
 
 /// What a player intends, in game terms. Each presentation layer owns its own input: how a
@@ -120,6 +126,8 @@ pub enum ActionError {
     Water(ParcelId),
     /// The region's last parcel cannot be given up.
     LastParcel(ParcelId),
+    /// The acting player does not control the region.
+    NotYours(RegionId),
 }
 
 impl fmt::Display for ActionError {
@@ -134,6 +142,7 @@ impl fmt::Display for ActionError {
             Self::Taken(p) => write!(f, "parcel {} already has an owner", p.0),
             Self::Water(p) => write!(f, "parcel {} is water", p.0),
             Self::LastParcel(p) => write!(f, "parcel {} is the region's last", p.0),
+            Self::NotYours(r) => write!(f, "region {} belongs to another player", r.0),
         }
     }
 }
@@ -166,7 +175,8 @@ impl GameState {
         &self.parcels
     }
 
-    /// Create a region that starts with the single parcel `seed`. A region is never empty.
+    /// Create a region for `player` that starts with the single parcel `seed`. A region is
+    /// never empty.
     ///
     /// # Errors
     /// Refused unless `seed` is unowned land.
@@ -175,6 +185,7 @@ impl GameState {
         label: impl Into<String>,
         colour: Colour,
         seed: ParcelId,
+        player: PlayerId,
     ) -> Result<RegionId, ActionError> {
         let i = self.claimable(seed)?;
         let id = RegionId(self.next_id);
@@ -184,6 +195,7 @@ impl GameState {
             Region {
                 label: label.into(),
                 colour,
+                player,
             },
         );
         self.owners[i] = Some(id);
@@ -210,6 +222,21 @@ impl GameState {
     #[must_use]
     pub fn owners(&self) -> &[Option<RegionId>] {
         &self.owners
+    }
+
+    /// A hash of who owns what, for checking that two copies of the state agree. Stable
+    /// across platforms (FNV-1a over parcel owners).
+    #[must_use]
+    pub fn ownership_hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for o in &self.owners {
+            let v = o.map_or(u32::MAX, |r| r.0);
+            for b in v.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        h
     }
 
     /// The parcels `id` owns, in id order.
@@ -248,11 +275,21 @@ impl GameState {
         self.check(&action).ok().map(|_| action)
     }
 
-    /// Check an action and, if it is allowed, apply it.
+    /// Check an action by `player` and, if it is allowed, apply it.
     ///
     /// # Errors
     /// Returns why the action was refused; the state is then unchanged.
-    pub fn apply(&mut self, action: &Action) -> Result<(), ActionError> {
+    pub fn apply(&mut self, player: PlayerId, action: &Action) -> Result<(), ActionError> {
+        let region = match *action {
+            Action::Grow { region, .. } | Action::Shrink { region, .. } => region,
+        };
+        let r = self
+            .regions
+            .get(&region)
+            .ok_or(ActionError::UnknownRegion(region))?;
+        if r.player != player {
+            return Err(ActionError::NotYours(region));
+        }
         let (i, owner) = self.check(action)?;
         self.owners[i] = owner;
         Ok(())
@@ -318,6 +355,8 @@ mod tests {
 
     const RED: Colour = Colour([200, 40, 40]);
     const BLUE: Colour = Colour([40, 60, 200]);
+    const ME: PlayerId = PlayerId(0);
+    const YOU: PlayerId = PlayerId(1);
     const fn p(i: u32) -> ParcelId {
         ParcelId(i)
     }
@@ -327,7 +366,7 @@ mod tests {
         let land = vec![true, true, true, true, true, false];
         let edges = [(0, 1), (1, 2), (2, 3), (3, 4), (2, 5)].map(|(a, b)| (p(a), p(b)));
         let mut s = GameState::new(Parcels::new(land, edges));
-        let a = s.add_region("A", RED, p(2)).expect("seed");
+        let a = s.add_region("A", RED, p(2), ME).expect("seed");
         (s, a)
     }
 
@@ -336,7 +375,7 @@ mod tests {
         let (mut s, a) = state();
         assert_eq!(s.grow_into(a, p(0)), None, "two parcels away");
         let act = s.grow_into(a, p(1)).expect("neighbour");
-        assert_eq!(s.apply(&act), Ok(()));
+        assert_eq!(s.apply(ME, &act), Ok(()));
         assert_eq!(s.owner(p(1)), Some(a));
         assert!(s.grow_into(a, p(0)).is_some(), "now a neighbour");
     }
@@ -344,22 +383,27 @@ mod tests {
     #[test]
     fn grow_is_checked_against_the_state() {
         let (mut s, a) = state();
-        let b = s.add_region("B", BLUE, p(3)).expect("seed");
+        let b = s.add_region("B", BLUE, p(3), YOU).expect("seed");
         let before = s.clone();
         let grow = |from, via| Action::Grow {
             region: a,
             from,
             via,
         };
-        assert_eq!(s.apply(&grow(p(0), 0)), Err(ActionError::NotOwned(p(0))));
-        // Parcel 2's neighbours are [1, 3, 5].
-        assert_eq!(s.apply(&grow(p(2), 1)), Err(ActionError::Taken(p(3))));
-        assert_eq!(s.apply(&grow(p(2), 2)), Err(ActionError::Water(p(5))));
         assert_eq!(
-            s.apply(&grow(p(2), 3)),
+            s.apply(ME, &grow(p(0), 0)),
+            Err(ActionError::NotOwned(p(0)))
+        );
+        // Parcel 2's neighbours are [1, 3, 5].
+        assert_eq!(s.apply(ME, &grow(p(2), 1)), Err(ActionError::Taken(p(3))));
+        assert_eq!(s.apply(ME, &grow(p(2), 2)), Err(ActionError::Water(p(5))));
+        assert_eq!(
+            s.apply(ME, &grow(p(2), 3)),
             Err(ActionError::NoSuchNeighbour { from: p(2), via: 3 })
         );
         assert_eq!(s.grow_into(a, p(3)), None, "owned by B");
+        let b_grow = s.grow_into(b, p(4)).expect("B's neighbour");
+        assert_eq!(s.apply(ME, &b_grow), Err(ActionError::NotYours(b)));
         assert!(s.grow_into(b, p(4)).is_some());
         assert_eq!(s, before);
     }
@@ -368,28 +412,46 @@ mod tests {
     fn shrink_keeps_one_parcel() {
         let (mut s, a) = state();
         let grow = s.grow_into(a, p(1)).expect("neighbour");
-        s.apply(&grow).expect("grow");
+        s.apply(ME, &grow).expect("grow");
         assert_eq!(s.shrink_from(a, p(4)), None, "not owned");
         let shrink = s.shrink_from(a, p(2)).expect("owned");
-        assert_eq!(s.apply(&shrink), Ok(()));
+        assert_eq!(s.apply(ME, &shrink), Ok(()));
         assert_eq!(s.parcels_of(a).collect::<Vec<_>>(), vec![p(1)]);
         let last = Action::Shrink {
             region: a,
             parcel: p(1),
         };
-        assert_eq!(s.apply(&last), Err(ActionError::LastParcel(p(1))));
+        assert_eq!(s.apply(ME, &last), Err(ActionError::LastParcel(p(1))));
+    }
+
+    #[test]
+    fn hash_tracks_ownership() {
+        let (mut s, a) = state();
+        let h0 = s.ownership_hash();
+        let grow = s.grow_into(a, p(1)).expect("neighbour");
+        s.apply(ME, &grow).expect("grow");
+        assert_ne!(s.ownership_hash(), h0);
+        let shrink = s.shrink_from(a, p(1)).expect("owned");
+        s.apply(ME, &shrink).expect("shrink");
+        assert_eq!(s.ownership_hash(), h0);
     }
 
     #[test]
     fn seeds_must_be_free_land_and_ids_are_ordered() {
         let (mut s, a) = state();
-        assert_eq!(s.add_region("B", BLUE, p(2)), Err(ActionError::Taken(p(2))));
-        assert_eq!(s.add_region("B", BLUE, p(5)), Err(ActionError::Water(p(5))));
         assert_eq!(
-            s.add_region("B", BLUE, p(9)),
+            s.add_region("B", BLUE, p(2), YOU),
+            Err(ActionError::Taken(p(2)))
+        );
+        assert_eq!(
+            s.add_region("B", BLUE, p(5), YOU),
+            Err(ActionError::Water(p(5)))
+        );
+        assert_eq!(
+            s.add_region("B", BLUE, p(9), YOU),
             Err(ActionError::UnknownParcel(p(9)))
         );
-        let b = s.add_region("B", BLUE, p(0)).expect("seed");
+        let b = s.add_region("B", BLUE, p(0), YOU).expect("seed");
         assert_eq!(
             s.regions().map(|(id, _)| id).collect::<Vec<_>>(),
             vec![a, b]

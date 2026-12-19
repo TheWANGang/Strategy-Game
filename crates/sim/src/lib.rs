@@ -3,4 +3,6 @@
 
 pub mod region;
 
-pub use region::{Action, ActionError, Colour, GameState, ParcelId, Parcels, Region, RegionId};
+pub use region::{
+    Action, ActionError, Colour, GameState, ParcelId, Parcels, PlayerId, Region, RegionId,
+};
