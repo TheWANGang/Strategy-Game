@@ -26,26 +26,36 @@ use crate::signaling::NativeSignaling;
 pub struct NativeTransport;
 
 impl Transport for NativeTransport {
+    /// Native signaling WebSocket.
     type Signaling = NativeSignaling;
+    /// Native WebRTC peer session.
     type Session = NativeSession;
 
+    /// Open a native signaling WebSocket at `url`.
     async fn connect_signaling(&self, url: &str) -> Result<Self::Signaling> {
         NativeSignaling::connect(url).await
     }
 
+    /// Open a STUN-only native peer session.
     async fn open_session(&self, config: &RtcConfig) -> Result<Self::Session> {
         NativeSession::open(config).await
     }
 }
 
+/// Event forwarded from the native peer-connection handler.
 enum LocalEvent {
+    /// Local trickle candidate.
     Candidate(IceCandidate),
+    /// ICE gathering finished.
     GatheringComplete,
+    /// ICE connection state changed.
     IceState(IceConnectionState),
+    /// Remote peer opened a data channel.
     RemoteChannel(Arc<dyn DataChannel>),
 }
 
 impl std::fmt::Debug for LocalEvent {
+    /// Format the event without printing the remote channel handle.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Candidate(candidate) => f.debug_tuple("Candidate").field(candidate).finish(),
@@ -56,13 +66,16 @@ impl std::fmt::Debug for LocalEvent {
     }
 }
 
+/// Forwards native peer-connection callbacks onto the session event queue.
 #[derive(Debug)]
 struct SessionHandler {
+    /// Destination for ICE, gathering, and data-channel events.
     events: mpsc::UnboundedSender<LocalEvent>,
 }
 
 #[async_trait]
 impl PeerConnectionEventHandler for SessionHandler {
+    /// Queue a local candidate, or gathering-complete for an empty candidate.
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
         if let Ok(init) = event.candidate.to_json() {
             if init.candidate.is_empty() {
@@ -77,16 +90,19 @@ impl PeerConnectionEventHandler for SessionHandler {
         }
     }
 
+    /// Queue gathering-complete when the native stack finishes ICE gathering.
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
         if state == RTCIceGatheringState::Complete {
             let _ = self.events.send(LocalEvent::GatheringComplete);
         }
     }
 
+    /// Queue the mapped ICE connection state.
     async fn on_ice_connection_state_change(&self, state: RTCIceConnectionState) {
         let _ = self.events.send(LocalEvent::IceState(map_ice_state(state)));
     }
 
+    /// Queue a remote data channel for the answerer.
     async fn on_data_channel(&self, data_channel: Arc<dyn DataChannel>) {
         let _ = self.events.send(LocalEvent::RemoteChannel(data_channel));
     }
@@ -94,15 +110,22 @@ impl PeerConnectionEventHandler for SessionHandler {
 
 /// One native WebRTC session toward a single remote peer.
 pub struct NativeSession {
+    /// Native peer connection.
     pc: Arc<dyn PeerConnection>,
+    /// Last observed ICE connection state.
     ice_state: Arc<Mutex<IceConnectionState>>,
+    /// Handshake event receiver, taken when the handshake starts.
     events: Mutex<Option<mpsc::UnboundedReceiver<LocalEvent>>>,
+    /// Whether offer or answer has already started.
     started: AtomicBool,
+    /// Remote candidates received before the remote description is applied.
     pending_remote: Mutex<Vec<IceCandidate>>,
+    /// Whether the remote description has been applied.
     remote_ready: AtomicBool,
 }
 
 impl std::fmt::Debug for NativeSession {
+    /// Format handshake start state without printing the peer connection.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeSession")
             .field("started", &self.started.load(Ordering::SeqCst))
@@ -111,6 +134,7 @@ impl std::fmt::Debug for NativeSession {
 }
 
 impl NativeSession {
+    /// Create a STUN-only peer connection and attach the event handler.
     async fn open(config: &RtcConfig) -> Result<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
         let ice_servers = config
@@ -144,6 +168,7 @@ impl NativeSession {
         })
     }
 
+    /// Mark the handshake started. A second start is an invalid state.
     fn begin_handshake(&self) -> Result<()> {
         if self.started.swap(true, Ordering::SeqCst) {
             Err(Error::InvalidState("handshake already started"))
@@ -152,6 +177,7 @@ impl NativeSession {
         }
     }
 
+    /// Take the handshake event receiver. It can be taken only once.
     async fn take_events(&self) -> Result<mpsc::UnboundedReceiver<LocalEvent>> {
         self.events
             .lock()
@@ -160,6 +186,7 @@ impl NativeSession {
             .ok_or(Error::InvalidState("handshake already started"))
     }
 
+    /// Apply a remote candidate, or buffer it until the remote description exists.
     async fn apply_remote_candidate(&self, candidate: IceCandidate) -> Result<()> {
         if !self.remote_ready.load(Ordering::SeqCst) {
             self.pending_remote.lock().await.push(candidate);
@@ -168,6 +195,7 @@ impl NativeSession {
         add_ice_candidate(self.pc.as_ref(), &candidate).await
     }
 
+    /// Mark the remote description ready and apply buffered candidates.
     async fn flush_pending_candidates(&self) -> Result<()> {
         self.remote_ready.store(true, Ordering::SeqCst);
         let pending = std::mem::take(&mut *self.pending_remote.lock().await);
@@ -177,6 +205,7 @@ impl NativeSession {
         Ok(())
     }
 
+    /// Apply a remote offer or answer and flush buffered candidates.
     async fn set_remote(&self, description: &SessionDescription) -> Result<()> {
         let rtc = match description.kind() {
             transport::SdpType::Offer => RTCSessionDescription::offer(description.sdp().to_owned()),
@@ -192,6 +221,7 @@ impl NativeSession {
         self.flush_pending_candidates().await
     }
 
+    /// Forward a local ICE event onto the handshake port or session state.
     async fn handle_local_event<H: HandshakePort>(
         &self,
         handshake: &mut H,
@@ -232,6 +262,7 @@ impl NativeSession {
         Ok(())
     }
 
+    /// Apply a remote handshake message from the offerer or answerer path.
     async fn handle_remote_message(
         &self,
         message: HandshakeMessage,
@@ -254,10 +285,12 @@ impl NativeSession {
         }
     }
 
+    /// Whether the remote description is applied and `sg` is open.
     fn handshake_complete(&self, channel: Option<&NativeChannel>) -> bool {
         self.remote_ready.load(Ordering::SeqCst) && channel.is_some_and(NativeChannel::is_open)
     }
 
+    /// Drive the handshake to an open `sg` channel, then keep ICE state updated.
     async fn finish_handshake<H: HandshakePort>(
         &self,
         handshake: &mut H,
@@ -272,6 +305,7 @@ impl NativeSession {
         result
     }
 
+    /// Keep recording ICE state after the handshake loop ends.
     fn spawn_ice_pump(&self, mut events: mpsc::UnboundedReceiver<LocalEvent>) {
         let ice_state = Arc::clone(&self.ice_state);
         tokio::spawn(async move {
@@ -283,6 +317,7 @@ impl NativeSession {
         });
     }
 
+    /// Multiplex remote handshake messages, local events, and channel open.
     async fn run_handshake_from<H: HandshakePort>(
         &self,
         handshake: &mut H,
@@ -326,6 +361,7 @@ impl NativeSession {
         }
     }
 
+    /// Drain local events that arrived as the handshake completed.
     async fn flush_queued_handshake<H: HandshakePort>(
         &self,
         handshake: &mut H,
@@ -342,8 +378,10 @@ impl NativeSession {
 }
 
 impl PeerSession for NativeSession {
+    /// Native `sg` data channel.
     type Channel = NativeChannel;
 
+    /// Create the `sg` channel, send an offer, and run the handshake.
     async fn offer<H: HandshakePort>(&self, handshake: &mut H) -> Result<Self::Channel> {
         self.begin_handshake()?;
 
@@ -377,6 +415,7 @@ impl PeerSession for NativeSession {
         self.finish_handshake(handshake, Some(channel), true).await
     }
 
+    /// Wait for a remote offer, send an answer, and run the handshake.
     async fn answer<H: HandshakePort>(&self, handshake: &mut H) -> Result<Self::Channel> {
         self.begin_handshake()?;
         let mut events = self.take_events().await?;
@@ -461,6 +500,7 @@ impl PeerSession for NativeSession {
         result
     }
 
+    /// Read the SHA-256 fingerprint from the local SDP.
     async fn local_fingerprint(&self) -> Result<DtlsFingerprint> {
         let description = self
             .pc
@@ -470,6 +510,7 @@ impl PeerSession for NativeSession {
         fingerprint_from_sdp(&description.sdp)
     }
 
+    /// Read the SHA-256 fingerprint from the remote SDP.
     async fn remote_fingerprint(&self) -> Result<DtlsFingerprint> {
         let description = self
             .pc
@@ -479,10 +520,12 @@ impl PeerSession for NativeSession {
         fingerprint_from_sdp(&description.sdp)
     }
 
+    /// Last observed ICE connection state.
     async fn ice_connection_state(&self) -> IceConnectionState {
         *self.ice_state.lock().await
     }
 
+    /// Close the native peer connection and mark ICE as closed.
     async fn close(&self) -> Result<()> {
         *self.ice_state.lock().await = IceConnectionState::Closed;
         self.pc
@@ -492,6 +535,7 @@ impl PeerSession for NativeSession {
     }
 }
 
+/// Add one remote ICE candidate to the native peer connection.
 async fn add_ice_candidate(pc: &dyn PeerConnection, candidate: &IceCandidate) -> Result<()> {
     let init = RTCIceCandidateInit {
         candidate: candidate.candidate().to_owned(),
@@ -505,6 +549,7 @@ async fn add_ice_candidate(pc: &dyn PeerConnection, candidate: &IceCandidate) ->
         .map_err(|err| Error::Backend(err.to_string()))
 }
 
+/// Map a native ICE connection state onto the transport enum.
 fn map_ice_state(state: RTCIceConnectionState) -> IceConnectionState {
     match state {
         RTCIceConnectionState::Checking => IceConnectionState::Checking,

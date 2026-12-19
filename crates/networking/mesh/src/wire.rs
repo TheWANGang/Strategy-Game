@@ -12,6 +12,7 @@ use transport::{HandshakeMessage, IceCandidate, SessionDescription};
 use crate::error::{Error, Result};
 use crate::id::PeerId;
 
+/// Build a protocol-version envelope. `to` is empty for server-addressed bodies.
 pub(crate) fn envelope(
     from: PeerId,
     to: Option<PeerId>,
@@ -27,6 +28,7 @@ pub(crate) fn envelope(
     }
 }
 
+/// Protobuf-encode `envelope` into `buf`, replacing any previous contents.
 pub(crate) fn encode_envelope_into(envelope: &Envelope, buf: &mut Vec<u8>) -> Result<()> {
     buf.clear();
     envelope
@@ -35,6 +37,7 @@ pub(crate) fn encode_envelope_into(envelope: &Envelope, buf: &mut Vec<u8>) -> Re
     Ok(())
 }
 
+/// Encode a signaling envelope and reject payloads larger than the frame limit.
 pub(crate) fn encode_signaling_into(envelope: &Envelope, buf: &mut Vec<u8>) -> Result<()> {
     encode_envelope_into(envelope, buf)?;
     check_signaling_payload(buf).map_err(|_| Error::PayloadTooLarge)?;
@@ -70,12 +73,19 @@ pub(crate) fn encode_app_envelope_into(
 
 /// Fields for one `MsgRelay` hop.
 pub(crate) struct MsgRelayFrame<'a> {
+    /// Hop sender written into the outer envelope.
     pub from: PeerId,
+    /// Hop destination written into the outer envelope.
     pub to: PeerId,
+    /// Outer envelope message id.
     pub msg_id: u64,
+    /// End-to-end origin of the payload.
     pub origin: PeerId,
+    /// End-to-end destination of the payload.
     pub dest: PeerId,
+    /// Remaining relay hops.
     pub ttl: u32,
+    /// Inner `AppPayload` envelope bytes.
     pub inner: &'a [u8],
 }
 
@@ -101,6 +111,7 @@ pub(crate) fn encode_msg_relay_mesh_into(
     finish_mesh_frame(buf)
 }
 
+/// Encode `envelope` as a length-prefixed mesh frame in `buf`.
 pub(crate) fn encode_mesh_into(envelope: &Envelope, buf: &mut Vec<u8>) -> Result<()> {
     buf.clear();
     buf.extend_from_slice(&[0, 0, 0, 0]);
@@ -110,6 +121,7 @@ pub(crate) fn encode_mesh_into(envelope: &Envelope, buf: &mut Vec<u8>) -> Result
     finish_mesh_frame(buf)
 }
 
+/// Append an `AppPayload` envelope without a mesh length prefix.
 fn encode_app_envelope(from: PeerId, to: PeerId, msg_id: u64, payload: &[u8], buf: &mut Vec<u8>) {
     put_envelope_header(from, to, msg_id, buf);
     let body_len = bytes_field_len(1, payload);
@@ -118,6 +130,7 @@ fn encode_app_envelope(from: PeerId, to: PeerId, msg_id: u64, payload: &[u8], bu
     put_bytes(1, payload, buf);
 }
 
+/// Write version, from, to, and msg_id fields.
 fn put_envelope_header(from: PeerId, to: PeerId, msg_id: u64, buf: &mut Vec<u8>) {
     put_uint32(1, PROTOCOL_VERSION, buf);
     put_bytes(2, from.as_bytes(), buf);
@@ -125,6 +138,7 @@ fn put_envelope_header(from: PeerId, to: PeerId, msg_id: u64, buf: &mut Vec<u8>)
     put_uint64(4, msg_id, buf);
 }
 
+/// Fill the leading length prefix and reject empty or oversized frames.
 fn finish_mesh_frame(buf: &mut [u8]) -> Result<()> {
     let payload_len = buf.len().saturating_sub(4);
     if payload_len == 0 || buf.len() > protocol::MAX_FRAME_BYTES {
@@ -139,10 +153,12 @@ fn finish_mesh_frame(buf: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
+/// Write a protobuf field key.
 fn put_key(field: u32, wire: u8, buf: &mut Vec<u8>) {
     put_varint(u64::from((field << 3) | u32::from(wire)), buf);
 }
 
+/// Write a protobuf varint.
 fn put_varint(mut value: u64, buf: &mut Vec<u8>) {
     while value >= 0x80 {
         buf.push((value as u8) | 0x80);
@@ -151,6 +167,7 @@ fn put_varint(mut value: u64, buf: &mut Vec<u8>) {
     buf.push(value as u8);
 }
 
+/// Write a non-zero `uint32` field.
 fn put_uint32(field: u32, value: u32, buf: &mut Vec<u8>) {
     if value != 0 {
         put_key(field, 0, buf);
@@ -158,6 +175,7 @@ fn put_uint32(field: u32, value: u32, buf: &mut Vec<u8>) {
     }
 }
 
+/// Write a non-zero `uint64` field.
 fn put_uint64(field: u32, value: u64, buf: &mut Vec<u8>) {
     if value != 0 {
         put_key(field, 0, buf);
@@ -165,6 +183,7 @@ fn put_uint64(field: u32, value: u64, buf: &mut Vec<u8>) {
     }
 }
 
+/// Write a non-empty length-delimited field.
 fn put_bytes(field: u32, bytes: &[u8], buf: &mut Vec<u8>) {
     if !bytes.is_empty() {
         put_key(field, 2, buf);
@@ -173,6 +192,7 @@ fn put_bytes(field: u32, bytes: &[u8], buf: &mut Vec<u8>) {
     }
 }
 
+/// Encoded length of a protobuf varint.
 fn varint_len(mut value: u64) -> usize {
     let mut len = 1;
     while value >= 0x80 {
@@ -182,6 +202,7 @@ fn varint_len(mut value: u64) -> usize {
     len
 }
 
+/// Encoded length of a length-delimited field, or zero if `bytes` is empty.
 fn bytes_field_len(field: u32, bytes: &[u8]) -> usize {
     if bytes.is_empty() {
         0
@@ -190,6 +211,7 @@ fn bytes_field_len(field: u32, bytes: &[u8]) -> usize {
     }
 }
 
+/// Encoded length of a `uint32` field, or zero if `value` is zero.
 fn uint32_field_len(field: u32, value: u32) -> usize {
     if value == 0 {
         0
@@ -198,16 +220,19 @@ fn uint32_field_len(field: u32, value: u32) -> usize {
     }
 }
 
+/// Decode one signaling WebSocket payload into an envelope.
 pub(crate) fn decode_signaling(bytes: &[u8]) -> Result<Envelope> {
     check_signaling_payload(bytes).map_err(|_| Error::Protocol("signaling payload too large"))?;
     decode_envelope(bytes)
 }
 
+/// Decode one length-prefixed mesh frame into an envelope.
 pub(crate) fn decode_mesh(frame: &[u8]) -> Result<Envelope> {
     let bytes = decode_mesh_frame(frame).map_err(|_| Error::Protocol("invalid mesh frame"))?;
     decode_envelope(bytes)
 }
 
+/// Decode an envelope and reject the wrong version or a missing body.
 fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
     let envelope =
         Envelope::decode(bytes).map_err(|_| Error::Protocol("protobuf decode failed"))?;
@@ -250,6 +275,7 @@ pub(crate) fn handshake_error_body() -> envelope::Body {
     envelope::Body::HandshakeError(HandshakeError {})
 }
 
+/// Wrap a handshake message as an `IceRelay` body toward `dest`.
 pub(crate) fn handshake_to_ice_relay(
     origin: PeerId,
     dest: PeerId,
@@ -301,6 +327,7 @@ pub(crate) fn finish_to_handshake() -> HandshakeMessage {
     HandshakeMessage::Candidate(IceCandidate::end_of_candidates())
 }
 
+/// Convert an inbound `IceRelay` payload into a handshake message.
 pub(crate) fn ice_relay_to_handshake(ice: ice_relay::Ice) -> HandshakeMessage {
     match ice {
         ice_relay::Ice::Offer(offer) => {
@@ -315,6 +342,7 @@ pub(crate) fn ice_relay_to_handshake(ice: ice_relay::Ice) -> HandshakeMessage {
     }
 }
 
+/// Convert a transport ICE candidate into the protobuf form.
 fn candidate_to_proto(candidate: &IceCandidate) -> ProtoCandidate {
     ProtoCandidate {
         candidate: candidate.candidate().to_owned(),
@@ -324,6 +352,7 @@ fn candidate_to_proto(candidate: &IceCandidate) -> ProtoCandidate {
     }
 }
 
+/// Convert a protobuf ICE candidate into the transport form.
 fn candidate_from_proto(candidate: ProtoCandidate) -> IceCandidate {
     if candidate.end_of_candidates {
         IceCandidate::end_of_candidates()
@@ -340,6 +369,7 @@ fn candidate_from_proto(candidate: ProtoCandidate) -> IceCandidate {
     }
 }
 
+/// Hash an `IceRelay` so duplicate relays can be dropped.
 pub(crate) fn hash_ice_relay(origin: PeerId, dest: PeerId, ice: &ice_relay::Ice) -> u128 {
     let mut hash = Hash128::new();
     hash.write(origin.as_bytes());
@@ -364,6 +394,7 @@ pub(crate) fn hash_ice_relay(origin: PeerId, dest: PeerId, ice: &ice_relay::Ice)
     hash.finish()
 }
 
+/// Hash a `MsgRelay` so duplicate relays can be dropped.
 pub(crate) fn hash_msg_relay(origin: PeerId, dest: PeerId, payload: &[u8]) -> u128 {
     let mut hash = Hash128::new();
     hash.write(origin.as_bytes());
@@ -372,12 +403,16 @@ pub(crate) fn hash_msg_relay(origin: PeerId, dest: PeerId, payload: &[u8]) -> u1
     hash.finish()
 }
 
+/// 128-bit FNV-style hasher used for relay duplicate detection.
 struct Hash128 {
+    /// First 64-bit mix.
     a: u64,
+    /// Second 64-bit mix.
     b: u64,
 }
 
 impl Hash128 {
+    /// Start from the FNV-1a 64-bit offset basis on both lanes.
     fn new() -> Self {
         Self {
             a: 0xcbf2_9ce4_8422_2325,
@@ -385,6 +420,7 @@ impl Hash128 {
         }
     }
 
+    /// Mix `bytes` into both hash lanes.
     fn write(&mut self, bytes: &[u8]) {
         for byte in bytes {
             self.a ^= u64::from(*byte);
@@ -394,6 +430,7 @@ impl Hash128 {
         }
     }
 
+    /// Combine both lanes into a 128-bit key.
     fn finish(self) -> u128 {
         (u128::from(self.a) << 64) | u128::from(self.b)
     }

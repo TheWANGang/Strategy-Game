@@ -30,40 +30,60 @@ use crate::wasm::signaling::WebSignaling;
 pub struct WebTransport;
 
 impl Transport for WebTransport {
+    /// Browser signaling WebSocket.
     type Signaling = WebSignaling;
+    /// Browser WebRTC peer session.
     type Session = WebSession;
 
+    /// Open a browser signaling WebSocket at `url`.
     async fn connect_signaling(&self, url: &str) -> Result<Self::Signaling> {
         WebSignaling::connect(url).await
     }
 
+    /// Open a STUN-only browser peer session.
     async fn open_session(&self, config: &RtcConfig) -> Result<Self::Session> {
         WebSession::open(config)
     }
 }
 
+/// Event forwarded from browser peer-connection callbacks.
 enum LocalEvent {
+    /// Local trickle candidate.
     Candidate(IceCandidate),
+    /// ICE gathering finished.
     GatheringComplete,
+    /// ICE connection state changed.
     IceState(IceConnectionState),
+    /// Remote peer opened a data channel.
     RemoteChannel(web_sys::RtcDataChannel),
 }
 
 /// One browser WebRTC session toward a single remote peer.
 pub struct WebSession {
+    /// Browser peer connection.
     pc: RtcPeerConnection,
+    /// Last observed ICE connection state.
     ice_state: Rc<Cell<IceConnectionState>>,
+    /// Handshake event receiver, taken when the handshake starts.
     events: RefCell<Option<mpsc::UnboundedReceiver<LocalEvent>>>,
+    /// Whether offer or answer has already started.
     started: Cell<bool>,
+    /// Remote candidates received before the remote description is applied.
     pending_remote: RefCell<Vec<IceCandidate>>,
+    /// Whether the remote description has been applied.
     remote_ready: Cell<bool>,
+    /// ICE candidate callback kept alive for the lifetime of the session.
     _on_ice: Closure<dyn FnMut(RtcPeerConnectionIceEvent)>,
+    /// ICE state callback kept alive for the lifetime of the session.
     _on_ice_state: Closure<dyn FnMut(web_sys::Event)>,
+    /// Gathering callback kept alive for the lifetime of the session.
     _on_gather: Closure<dyn FnMut(web_sys::Event)>,
+    /// Data-channel callback kept alive for the lifetime of the session.
     _on_data: Closure<dyn FnMut(RtcDataChannelEvent)>,
 }
 
 impl std::fmt::Debug for WebSession {
+    /// Format handshake start state without printing the peer connection.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebSession")
             .field("started", &self.started.get())
@@ -72,6 +92,7 @@ impl std::fmt::Debug for WebSession {
 }
 
 impl WebSession {
+    /// Create a STUN-only peer connection and install event callbacks.
     fn open(config: &RtcConfig) -> Result<Self> {
         let servers = Array::new();
         for server in config.ice_servers() {
@@ -147,6 +168,7 @@ impl WebSession {
         })
     }
 
+    /// Mark the handshake started. A second start is an invalid state.
     fn begin_handshake(&self) -> Result<()> {
         if self.started.replace(true) {
             Err(Error::InvalidState("handshake already started"))
@@ -155,6 +177,7 @@ impl WebSession {
         }
     }
 
+    /// Take the handshake event receiver. It can be taken only once.
     fn take_events(&self) -> Result<mpsc::UnboundedReceiver<LocalEvent>> {
         self.events
             .borrow_mut()
@@ -162,6 +185,7 @@ impl WebSession {
             .ok_or(Error::InvalidState("handshake already started"))
     }
 
+    /// Apply a remote candidate, or buffer it until the remote description exists.
     async fn apply_remote_candidate(&self, candidate: IceCandidate) -> Result<()> {
         if !self.remote_ready.get() {
             self.pending_remote.borrow_mut().push(candidate);
@@ -170,6 +194,7 @@ impl WebSession {
         add_ice_candidate(&self.pc, &candidate).await
     }
 
+    /// Mark the remote description ready and apply buffered candidates.
     async fn flush_pending_candidates(&self) -> Result<()> {
         self.remote_ready.set(true);
         let pending = std::mem::take(&mut *self.pending_remote.borrow_mut());
@@ -179,6 +204,7 @@ impl WebSession {
         Ok(())
     }
 
+    /// Apply a remote offer or answer and flush buffered candidates.
     async fn set_remote(&self, description: &SessionDescription) -> Result<()> {
         let init = match description.kind() {
             SdpType::Offer => RtcSessionDescriptionInit::new(RtcSdpType::Offer),
@@ -189,6 +215,7 @@ impl WebSession {
         self.flush_pending_candidates().await
     }
 
+    /// Forward a local ICE event onto the handshake port or session state.
     async fn handle_local_event<H: HandshakePort>(
         &self,
         handshake: &mut H,
@@ -229,6 +256,7 @@ impl WebSession {
         Ok(())
     }
 
+    /// Apply a remote handshake message from the offerer or answerer path.
     async fn handle_remote_message(
         &self,
         message: HandshakeMessage,
@@ -251,10 +279,12 @@ impl WebSession {
         }
     }
 
+    /// Whether the remote description is applied and `sg` is open.
     fn handshake_complete(&self, channel: Option<&WebChannel>) -> bool {
         self.remote_ready.get() && channel.is_some_and(WebChannel::is_open)
     }
 
+    /// Drive the handshake to an open `sg` channel.
     async fn finish_handshake<H: HandshakePort>(
         &self,
         handshake: &mut H,
@@ -266,6 +296,7 @@ impl WebSession {
             .await
     }
 
+    /// Multiplex remote handshake messages, local events, and channel open.
     async fn run_handshake<H: HandshakePort>(
         &self,
         handshake: &mut H,
@@ -313,6 +344,7 @@ impl WebSession {
         }
     }
 
+    /// Read local or remote SDP text after the description is set.
     fn description_sdp(&self, local: bool) -> Result<String> {
         let description = if local {
             self.pc.local_description()
@@ -329,8 +361,10 @@ impl WebSession {
 }
 
 impl PeerSession for WebSession {
+    /// Browser `sg` data channel.
     type Channel = WebChannel;
 
+    /// Create the `sg` channel, send an offer, and run the handshake.
     async fn offer<H: HandshakePort>(&self, handshake: &mut H) -> Result<Self::Channel> {
         self.begin_handshake()?;
 
@@ -355,6 +389,7 @@ impl PeerSession for WebSession {
         self.finish_handshake(handshake, Some(channel), true).await
     }
 
+    /// Wait for a remote offer, send an answer, and run the handshake.
     async fn answer<H: HandshakePort>(&self, handshake: &mut H) -> Result<Self::Channel> {
         self.begin_handshake()?;
         let mut events = self.take_events()?;
@@ -412,18 +447,22 @@ impl PeerSession for WebSession {
             .await
     }
 
+    /// Read the SHA-256 fingerprint from the local SDP.
     async fn local_fingerprint(&self) -> Result<DtlsFingerprint> {
         fingerprint_from_sdp(&self.description_sdp(true)?)
     }
 
+    /// Read the SHA-256 fingerprint from the remote SDP.
     async fn remote_fingerprint(&self) -> Result<DtlsFingerprint> {
         fingerprint_from_sdp(&self.description_sdp(false)?)
     }
 
+    /// Current ICE connection state from the browser peer connection.
     async fn ice_connection_state(&self) -> IceConnectionState {
         map_ice_state(self.pc.ice_connection_state())
     }
 
+    /// Close the browser peer connection and mark ICE as closed.
     async fn close(&self) -> Result<()> {
         self.ice_state.set(IceConnectionState::Closed);
         self.pc.close();
@@ -431,6 +470,7 @@ impl PeerSession for WebSession {
     }
 }
 
+/// Add one remote ICE candidate, or the end-of-candidates marker.
 async fn add_ice_candidate(pc: &RtcPeerConnection, candidate: &IceCandidate) -> Result<()> {
     if candidate.is_end_of_candidates() {
         promise(pc.add_ice_candidate_with_opt_rtc_ice_candidate_init(None)).await?;
@@ -443,6 +483,7 @@ async fn add_ice_candidate(pc: &RtcPeerConnection, candidate: &IceCandidate) -> 
     Ok(())
 }
 
+/// Map a browser ICE connection state onto the transport enum.
 fn map_ice_state(state: RtcIceConnectionState) -> IceConnectionState {
     match state {
         RtcIceConnectionState::Checking => IceConnectionState::Checking,

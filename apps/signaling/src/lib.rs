@@ -4,7 +4,9 @@
 
 #![warn(missing_docs)]
 
+/// One signaling WebSocket.
 mod conn;
+/// Live room membership.
 mod room;
 
 use std::sync::Arc;

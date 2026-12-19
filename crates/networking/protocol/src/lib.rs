@@ -3,11 +3,15 @@
 //! Schema: [docs/net/proto/sg/net/v1/transport.proto](../../../../docs/net/proto/sg/net/v1/transport.proto).
 //! Framing rules: [docs/net/wire.md](../../../../docs/net/wire.md).
 
+#![warn(missing_docs)]
+
+/// Spec names and values from `docs/net`.
 pub mod constants;
+/// Signaling size checks and mesh length-prefix framing.
 pub mod frame;
 
 /// Generated `sg.net.v1` types.
-#[allow(clippy::all, missing_debug_implementations)]
+#[allow(clippy::all, missing_debug_implementations, missing_docs)]
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/sg.net.v1.rs"));
 }

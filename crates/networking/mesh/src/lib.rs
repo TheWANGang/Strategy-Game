@@ -8,15 +8,25 @@
 
 #![warn(missing_docs)]
 
+/// Time source used for mesh timeouts.
 mod clock;
+/// Advertise and mesh configuration.
 mod config;
+/// Mesh errors reported to the layer above.
 mod error;
+/// Events and per-peer status reported to the layer above.
 mod event;
+/// Local Hello-complete link graph and shortest-path routing.
 mod graph;
+/// Handshake port that moves ICE messages through in-memory queues.
 mod handshake;
+/// Peer identity.
 mod id;
+/// Running mesh client.
 mod mesh;
+/// Duplicate caches for hop `msg_id` values and relay payloads.
 mod seen;
+/// Envelope helpers and handshake conversions.
 mod wire;
 
 pub use clock::Clock;

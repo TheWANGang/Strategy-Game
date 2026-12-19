@@ -39,7 +39,9 @@ struct Member {
 /// Rooms keyed by `room_id`. Handshake state is not stored.
 #[derive(Default)]
 pub(crate) struct Rooms {
+    /// Last allocated connection id.
     next_conn: u64,
+    /// Live advertisements keyed by room id, then peer id.
     rooms: HashMap<String, HashMap<PeerKey, Member>>,
 }
 

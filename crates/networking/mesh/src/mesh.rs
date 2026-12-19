@@ -38,42 +38,67 @@ use crate::wire::{
     hash_msg_relay, ice_relay_to_handshake,
 };
 
+/// Reference-counted handle. `Arc` on native, `Rc` on wasm.
 #[cfg(not(target_arch = "wasm32"))]
 type Shared<T> = Arc<T>;
+/// Reference-counted handle. `Arc` on native, `Rc` on wasm.
 #[cfg(target_arch = "wasm32")]
 type Shared<T> = Rc<T>;
 
+/// Stored future that can be polled across [`Mesh::next_event`] calls.
 type BoxFut<T> = Pin<Box<dyn Future<Output = T>>>;
+/// Offer or answer future that yields the session and its `sg` channel.
 type HandshakeFut<S> = BoxFut<(S, transport::Result<<S as PeerSession>::Channel>)>;
 
+/// How handshake messages for one peer currently travel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HandshakePath {
+    /// Signaling `Dial` / `AcceptDial` / `Candidate` / `Finish`.
     Dial,
+    /// Mesh `IceRelay` along the gossip graph.
     IceRelay,
 }
 
+/// In-flight offer or answer toward one peer.
 struct HandshakeState<S: PeerSession> {
+    /// Mesh-side queues for local and remote handshake messages.
     handle: HandshakeHandle,
+    /// Backend offer or answer future.
     future: HandshakeFut<S>,
+    /// Path used to forward local handshake messages.
     path: HandshakePath,
+    /// Handshake result, stored until outbound messages drain.
     completed: Option<(S, transport::Result<S::Channel>)>,
 }
 
+/// Per-peer session, channel, handshake, and timers.
 struct Link<T: Transport> {
+    /// Reachability reported to the layer above.
     status: PeerStatus,
+    /// Backend session after the handshake succeeds.
     session: Option<T::Session>,
+    /// Open `sg` channel after the handshake succeeds.
     channel: Option<Shared<<T::Session as PeerSession>::Channel>>,
+    /// In-flight channel receive.
     recv: Option<BoxFut<transport::Result<Option<Vec<u8>>>>>,
+    /// Handshake still running, if any.
     handshake: Option<HandshakeState<T::Session>>,
+    /// Deadline to finish ICE and open `sg`.
     ice_deadline: Option<u64>,
+    /// Deadline to complete `Hello` after `sg` opens.
     hello_deadline: Option<u64>,
+    /// Time to retry a failed direct handshake.
     retry_at: Option<u64>,
+    /// Whether the local `Hello` has been sent.
     local_hello: bool,
+    /// Whether a valid remote `Hello` has been accepted.
     remote_hello: bool,
+    /// Handshake messages that arrived before the handshake started.
     pending_handshake: Vec<HandshakeMessage>,
 }
 
 impl<T: Transport> Link<T> {
+    /// Idle link waiting for a handshake.
     fn new() -> Self {
         Self {
             status: PeerStatus::Signaling,
@@ -91,21 +116,34 @@ impl<T: Transport> Link<T> {
     }
 }
 
+/// First I/O or timer that became ready.
 enum Wake<T: Transport> {
+    /// A signaling message, close, or error.
     Signaling(transport::Result<SignalingMessage>),
+    /// A mesh frame from `peer`.
     Channel {
+        /// Peer that delivered the frame.
         peer: PeerId,
+        /// Frame bytes, close, or error.
         frame: transport::Result<Option<Vec<u8>>>,
     },
+    /// Local handshake output, or the outbound queue closing.
     HandshakeOut {
+        /// Peer whose handshake produced the message.
         peer: PeerId,
+        /// Local handshake message, or `None` if the queue closed.
         message: Option<HandshakeMessage>,
     },
+    /// Offer or answer finished and outbound messages have drained.
     HandshakeDone {
+        /// Peer whose handshake finished.
         peer: PeerId,
+        /// Session returned by the backend.
         session: T::Session,
+        /// Open channel, or the handshake error.
         result: transport::Result<<T::Session as PeerSession>::Channel>,
     },
+    /// The next timeout is due.
     Timer,
 }
 
@@ -123,34 +161,60 @@ enum Wake<T: Transport> {
 /// gossip graph. Application bytes use Direct `sg` when Hello has completed,
 /// and `MsgRelay` when the peer is only graph-reachable.
 pub struct Mesh<T: Transport, C: Clock> {
+    /// Backend used to open signaling and peer sessions.
     transport: T,
+    /// Clock used for gossip, advertise, list, ICE, Hello, and retry timers.
     clock: C,
+    /// Room, identity, signaling URL, and STUN configuration.
     config: MeshConfig,
+    /// Open signaling socket, if any.
     signaling: Option<Shared<T::Signaling>>,
+    /// In-flight signaling receive.
     signaling_recv: Option<BoxFut<transport::Result<SignalingMessage>>>,
+    /// Whether the signaling socket is still open.
     signaling_open: bool,
+    /// Whether the first `PeerList` has arrived.
     joined: bool,
+    /// Whether the mesh has been closed.
     closed: bool,
+    /// Next envelope `msg_id` for this sender.
     next_msg_id: u64,
+    /// Live peers from the latest `PeerList`, including the local peer.
     roster: BTreeSet<PeerId>,
+    /// Known remote peers and their link state.
     links: BTreeMap<PeerId, Link<T>>,
+    /// Peers with Hello-complete direct links.
     direct: BTreeSet<PeerId>,
+    /// Undirected graph of Hello-complete links.
     graph: Graph,
+    /// Last accepted neighbor lists, keyed by announce subject.
     announces: BTreeMap<PeerId, Vec<PeerId>>,
+    /// Public keys learned from `PeerList` and `PeerAnnounce`.
     keys: BTreeMap<PeerId, PeerId>,
+    /// Duplicate cache for hop ids and relay hashes.
     seen: SeenCache,
+    /// Events waiting for [`Self::next_event`].
     events: VecDeque<Event>,
+    /// Next self-announce dump deadline.
     next_gossip: u64,
+    /// Next presence re-advertise deadline.
     next_advertise: u64,
+    /// Next peer-list poll deadline.
     next_list: u64,
+    /// Whether the server has accepted the first advertisement.
     advertised: bool,
+    /// Stored sleep until [`Self::timer_deadline`].
     timer: Option<BoxFut<()>>,
+    /// Deadline currently stored in [`Self::timer`].
     timer_deadline: Option<u64>,
+    /// Scratch buffer for outbound signaling and mesh frames.
     send_buf: Vec<u8>,
+    /// Scratch buffer for inner `AppPayload` envelopes used by `MsgRelay`.
     inner_buf: Vec<u8>,
 }
 
 impl<T: Transport, C: Clock> std::fmt::Debug for Mesh<T, C> {
+    /// Format the local peer id, join state, and direct-link count.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Mesh")
             .field("peer_id", &self.config.peer_id)
@@ -321,6 +385,7 @@ where
         Ok(())
     }
 
+    /// Allocate the next envelope message id.
     fn take_msg_id(&mut self) -> u64 {
         let id = self.next_msg_id;
         self.next_msg_id = self.next_msg_id.saturating_add(1);
@@ -364,6 +429,7 @@ where
         Ok(())
     }
 
+    /// Encode and send one signaling envelope.
     async fn send_signaling(&mut self, envelope: &Envelope) -> Result<()> {
         encode_signaling_into(envelope, &mut self.send_buf)?;
         let signaling = self.signaling.as_ref().ok_or(Error::Closed)?;
@@ -371,6 +437,7 @@ where
         Ok(())
     }
 
+    /// Send a Direct `AppPayload` frame to `hop` addressed to `dest`.
     async fn send_app(&mut self, hop: PeerId, dest: PeerId, payload: &[u8]) -> Result<()> {
         encode_app_mesh_into(
             self.config.peer_id,
@@ -382,6 +449,7 @@ where
         self.send_mesh_buf(hop).await
     }
 
+    /// Wrap application bytes in `MsgRelay` and send them toward `dest`.
     async fn send_relayed(&mut self, dest: PeerId, payload: &[u8]) -> Result<()> {
         encode_app_envelope_into(
             self.config.peer_id,
@@ -409,11 +477,13 @@ where
         self.send_mesh_buf(hop).await
     }
 
+    /// Encode `envelope` as a mesh frame and send it to `hop`.
     async fn send_mesh(&mut self, hop: PeerId, envelope: &Envelope) -> Result<()> {
         encode_mesh_into(envelope, &mut self.send_buf)?;
         self.send_mesh_buf(hop).await
     }
 
+    /// Send [`Self::send_buf`] on the open channel to `hop`.
     async fn send_mesh_buf(&self, hop: PeerId) -> Result<()> {
         let channel = self
             .links
@@ -424,6 +494,7 @@ where
         Ok(())
     }
 
+    /// Check timeouts, then wait for the next I/O or timer and apply it.
     async fn drive_once(&mut self) -> Result<()> {
         self.check_timeouts().await?;
         if !self.events.is_empty() {
@@ -464,12 +535,14 @@ where
         Ok(())
     }
 
+    /// Start the next signaling receive after a message arrives.
     fn restart_signaling_recv(&mut self) {
         if let Some(signaling) = self.signaling.as_ref() {
             self.signaling_recv = Some(signaling_recv_fut(Shared::clone(signaling)));
         }
     }
 
+    /// Start the next channel receive for `peer` if the channel is still open.
     fn restart_channel_recv(&mut self, peer: PeerId) {
         if let Some(link) = self.links.get_mut(&peer) {
             if let Some(channel) = link.channel.as_ref() {
@@ -480,10 +553,12 @@ where
         }
     }
 
+    /// Wait until signaling, a channel, a handshake, or a timer is ready.
     async fn wait_for_io(&mut self) -> Wake<T> {
         self.wait_poll().await
     }
 
+    /// Poll stored futures and the next timer until one is ready.
     async fn wait_poll(&mut self) -> Wake<T> {
         std::future::poll_fn(|cx| {
             if let Some(fut) = self.signaling_recv.as_mut()
@@ -559,6 +634,7 @@ where
         .await
     }
 
+    /// Earliest gossip, advertise, list, ICE, Hello, or retry deadline.
     fn next_deadline(&self) -> u64 {
         let mut deadline = self.next_gossip;
         if deadline == 0 {
@@ -587,6 +663,7 @@ where
         deadline
     }
 
+    /// Fire due gossip, presence, list, ICE, Hello, and retry timers.
     async fn check_timeouts(&mut self) -> Result<()> {
         let now = self.clock.now_ms();
         if self.next_gossip == 0 {
@@ -732,6 +809,7 @@ where
         Ok(())
     }
 
+    /// Decode one `sg` frame from `peer` and apply Hello, gossip, relay, or payload.
     async fn handle_channel_frame(
         &mut self,
         peer: PeerId,
@@ -811,6 +889,7 @@ where
         Ok(())
     }
 
+    /// Validate a remote `Hello` against identity and the session DTLS fingerprint.
     async fn handle_hello(&mut self, peer: PeerId, hello: Hello) -> Result<()> {
         if hello.protocol_version != PROTOCOL_VERSION
             || hello.peer_id != hello.public_key
@@ -840,6 +919,7 @@ where
         self.maybe_complete_hello(peer).await
     }
 
+    /// Mark `peer` Direct once both Hellos and the channel are present.
     async fn maybe_complete_hello(&mut self, peer: PeerId) -> Result<()> {
         let ready = self
             .links
@@ -864,6 +944,7 @@ where
         self.recompute_reachability().await
     }
 
+    /// Send self and other neighbor announces to a newly Direct peer.
     async fn announce_after_hello(&mut self, peer: PeerId) -> Result<()> {
         self.send_announce_to(peer, self.config.peer_id, self.direct_list())
             .await?;
@@ -884,6 +965,7 @@ where
         self.notify_direct_change(Some(peer)).await
     }
 
+    /// Re-announce the local neighbor list to every Direct peer except `skip`.
     async fn notify_direct_change(&mut self, skip: Option<PeerId>) -> Result<()> {
         let neighbors = self.direct_list();
         let targets: Vec<PeerId> = self
@@ -899,10 +981,12 @@ where
         Ok(())
     }
 
+    /// Periodic self-announce to every Direct peer.
     async fn dump_self_announce(&mut self) -> Result<()> {
         self.notify_direct_change(None).await
     }
 
+    /// Send one `PeerAnnounce` for `subject` to Direct peer `dest`.
     async fn send_announce_to(
         &mut self,
         dest: PeerId,
@@ -923,6 +1007,7 @@ where
         self.send_mesh(dest, &body).await
     }
 
+    /// Apply a gossip announce, update the graph, and forward if the subject changed.
     async fn handle_announce(&mut self, from: PeerId, announce: PeerAnnounce) -> Result<()> {
         let Ok(subject) = PeerId::from_slice(&announce.subject_id) else {
             return Ok(());
@@ -977,6 +1062,7 @@ where
         Ok(())
     }
 
+    /// Drop the `from`–subject edge reported by `PeerGone`.
     async fn handle_gone(&mut self, from: PeerId, gone: PeerGone) -> Result<()> {
         let Ok(subject) = PeerId::from_slice(&gone.subject_id) else {
             return Ok(());
@@ -988,6 +1074,7 @@ where
         self.recompute_reachability().await
     }
 
+    /// Deliver a destined ICE handshake, or forward the relay toward `dest`.
     async fn handle_ice_relay(&mut self, from: PeerId, relay: IceRelay) -> Result<()> {
         let Ok(origin) = PeerId::from_slice(&relay.origin) else {
             return Ok(());
@@ -1035,6 +1122,7 @@ where
         self.send_mesh(hop, &body).await
     }
 
+    /// Deliver a destined payload, or forward the relay toward `dest`.
     async fn handle_msg_relay(&mut self, from: PeerId, relay: MsgRelay) -> Result<()> {
         let Ok(origin) = PeerId::from_slice(&relay.origin) else {
             return Ok(());
@@ -1092,6 +1180,7 @@ where
         self.send_mesh(hop, &body).await
     }
 
+    /// Record `peer` and start a handshake when a path exists.
     async fn remember_peer(&mut self, peer: PeerId) -> Result<()> {
         let now = self.clock.now_ms();
         let link = self.links.entry(peer).or_insert_with(Link::new);
@@ -1113,6 +1202,10 @@ where
         }
     }
 
+    /// Start ICE when the peer is not Direct and no handshake or retry is pending.
+    ///
+    /// The smaller peer id offers. The larger id waits for an offer, but starts
+    /// answering as soon as one is queued.
     async fn maybe_start_handshake(&mut self, peer: PeerId) -> Result<()> {
         let status = self
             .links
@@ -1150,6 +1243,7 @@ where
         self.start_handshake(peer, true, path).await
     }
 
+    /// Open a session and spawn the offerer or answerer handshake future.
     async fn start_handshake(
         &mut self,
         peer: PeerId,
@@ -1192,6 +1286,7 @@ where
         Ok(())
     }
 
+    /// Queue or start handling a remote handshake message from `from`.
     async fn deliver_handshake(&mut self, from: PeerId, message: HandshakeMessage) -> Result<()> {
         if matches!(message, HandshakeMessage::Offer(_)) && self.config.peer_id < from {
             return Ok(());
@@ -1262,6 +1357,7 @@ where
         }
     }
 
+    /// Adopt a successful handshake, send local `Hello`, and wait for the remote Hello.
     async fn finish_handshake(
         &mut self,
         peer: PeerId,
@@ -1381,6 +1477,7 @@ where
         Ok(())
     }
 
+    /// Drop handshake, channel, and session state for `peer`.
     async fn close_link(&mut self, peer: PeerId) -> Result<()> {
         if let Some(link) = self.links.get_mut(&peer) {
             link.handshake = None;
@@ -1395,6 +1492,7 @@ where
         Ok(())
     }
 
+    /// Update Relayed or Unreachable status for peers that are not Direct or in handshake.
     async fn recompute_reachability(&mut self) -> Result<()> {
         let peers = snapshot_link_ids(&self.links);
         for peer in peers.iter() {
@@ -1431,6 +1529,7 @@ where
         Ok(())
     }
 
+    /// Set the local graph neighbors to the current Direct peers.
     fn rebuild_self_edges(&mut self) {
         self.graph
             .set_neighbors(self.config.peer_id, self.direct.iter().copied());
@@ -1438,10 +1537,12 @@ where
             .insert(self.config.peer_id, self.direct_list());
     }
 
+    /// Direct peer ids in sorted order.
     fn direct_list(&self) -> Vec<PeerId> {
         self.direct.iter().copied().collect()
     }
 
+    /// Close the signaling socket and drop the receive future.
     async fn close_signaling(&mut self) {
         if let Some(signaling) = self.signaling.as_ref() {
             let _ = signaling.close().await;
@@ -1451,19 +1552,25 @@ where
     }
 }
 
+/// Parse a listed peer whose id equals its public key.
 fn parse_peer_info(peer_id: &[u8], public_key: &[u8]) -> Option<PeerId> {
     let peer = PeerId::from_slice(peer_id).ok()?;
     let key = PeerId::from_slice(public_key).ok()?;
     (peer == key).then_some(peer)
 }
 
+/// Snapshot of current link ids so callers can iterate without borrowing `links`.
 struct LinkIds {
+    /// Inline ids for the common case of at most [`MAX_PEERS`] links.
     ids: [PeerId; MAX_PEERS],
+    /// Number of inline ids in [`Self::ids`].
     len: usize,
+    /// Extra ids when more than [`MAX_PEERS`] links exist.
     overflow: Vec<PeerId>,
 }
 
 impl LinkIds {
+    /// Iterate snapshot ids, preferring the inline array.
     fn iter(&self) -> impl Iterator<Item = PeerId> + '_ {
         self.ids[..self.len]
             .iter()
@@ -1472,6 +1579,7 @@ impl LinkIds {
     }
 }
 
+/// Copy current link ids into a snapshot that does not borrow `links`.
 fn snapshot_link_ids<T: Transport>(links: &BTreeMap<PeerId, Link<T>>) -> LinkIds {
     let mut snapshot = LinkIds {
         ids: [PeerId::from([0; PEER_ID_BYTES]); MAX_PEERS],
@@ -1494,12 +1602,14 @@ fn snapshot_link_ids<T: Transport>(links: &BTreeMap<PeerId, Link<T>>) -> LinkIds
     snapshot
 }
 
+/// Box a signaling receive so it can be stored and polled later.
 fn signaling_recv_fut<S: SignalingSocket + 'static>(
     signaling: Shared<S>,
 ) -> BoxFut<transport::Result<SignalingMessage>> {
     Box::pin(async move { signaling.recv().await })
 }
 
+/// Box a channel receive so it can be stored and polled later.
 fn channel_recv_fut<C: MessageChannel + 'static>(
     channel: Shared<C>,
 ) -> BoxFut<transport::Result<Option<Vec<u8>>>> {

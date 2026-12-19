@@ -31,6 +31,7 @@ pub enum Error {
 }
 
 impl fmt::Display for Error {
+    /// Format the transport error for logs and callers.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidConfig(reason) => write!(f, "invalid transport config: {reason}"),
@@ -49,4 +50,5 @@ impl fmt::Display for Error {
     }
 }
 
+/// Marker impl; [`fmt::Display`] is the public message.
 impl std::error::Error for Error {}

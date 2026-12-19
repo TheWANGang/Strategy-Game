@@ -7,10 +7,12 @@ use crate::id::PeerId;
 /// Undirected adjacency map built from local Direct links and gossip.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Graph {
+    /// Neighbors of each peer. Edges are stored in both directions.
     edges: BTreeMap<PeerId, BTreeSet<PeerId>>,
 }
 
 impl Graph {
+    /// Replace `subject`'s neighbor set and keep the reverse edges consistent.
     pub(crate) fn set_neighbors(
         &mut self,
         subject: PeerId,
@@ -31,6 +33,7 @@ impl Graph {
         self.edges.insert(subject, neighbors);
     }
 
+    /// Drop the undirected edge between `a` and `b`.
     pub(crate) fn remove_edge(&mut self, a: PeerId, b: PeerId) {
         if let Some(set) = self.edges.get_mut(&a) {
             set.remove(&b);
@@ -40,6 +43,7 @@ impl Graph {
         }
     }
 
+    /// Neighbors of `peer`, or an empty iterator if the peer is unknown.
     fn neighbors(&self, peer: PeerId) -> impl Iterator<Item = PeerId> + '_ {
         self.edges.get(&peer).into_iter().flatten().copied()
     }
@@ -75,6 +79,7 @@ impl Graph {
         None
     }
 
+    /// Whether an undirected path exists from `from` to `to`.
     pub(crate) fn has_path(&self, from: PeerId, to: PeerId) -> bool {
         if from == to {
             return false;

@@ -25,6 +25,7 @@ pub trait Clock {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct StdClock {
+    /// Origin used to compute elapsed milliseconds.
     start: std::time::Instant,
 }
 
@@ -41,6 +42,7 @@ impl StdClock {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Default for StdClock {
+    /// Same as [`StdClock::new`].
     fn default() -> Self {
         Self::new()
     }
@@ -48,10 +50,12 @@ impl Default for StdClock {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Clock for StdClock {
+    /// Elapsed milliseconds since the clock started.
     fn now_ms(&self) -> u64 {
         u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    /// Sleep with Tokio until `deadline_ms`, or return immediately if already due.
     async fn sleep_until(&self, deadline_ms: u64) {
         let now = self.now_ms();
         if deadline_ms > now {

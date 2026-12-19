@@ -31,6 +31,7 @@ pub enum Error {
 }
 
 impl std::fmt::Display for Error {
+    /// Format the mesh error for logs and callers.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidConfig(reason) => write!(f, "invalid mesh config: {reason}"),
@@ -46,9 +47,11 @@ impl std::fmt::Display for Error {
     }
 }
 
+/// Marker impl; [`std::fmt::Display`] is the public message.
 impl std::error::Error for Error {}
 
 impl From<transport::Error> for Error {
+    /// Wrap a transport backend error.
     fn from(value: transport::Error) -> Self {
         Self::Transport(value)
     }

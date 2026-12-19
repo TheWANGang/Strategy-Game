@@ -5,6 +5,7 @@ use transport::{
     RtcConfig, SignalingMessage, SignalingSocket, Transport,
 };
 
+/// Error returned by every host stub method that needs a browser.
 fn unavailable() -> transport::Error {
     transport::Error::Backend("transport-web requires wasm32".into())
 }
@@ -26,73 +27,91 @@ pub struct WebSession;
 pub struct WebChannel;
 
 impl Transport for WebTransport {
+    /// Host stub signaling socket.
     type Signaling = WebSignaling;
+    /// Host stub peer session.
     type Session = WebSession;
 
+    /// Host stub: the browser backend is unavailable.
     async fn connect_signaling(&self, _url: &str) -> Result<Self::Signaling> {
         Err(unavailable())
     }
 
+    /// Host stub: the browser backend is unavailable.
     async fn open_session(&self, _config: &RtcConfig) -> Result<Self::Session> {
         Err(unavailable())
     }
 }
 
 impl SignalingSocket for WebSignaling {
+    /// Host stub: the browser backend is unavailable.
     async fn send(&self, _bytes: &[u8]) -> Result<()> {
         Err(unavailable())
     }
 
+    /// Host stub: the browser backend is unavailable.
     async fn recv(&self) -> Result<SignalingMessage> {
         Err(unavailable())
     }
 
+    /// Host stub close succeeds without a socket.
     async fn close(&self) -> Result<()> {
         Ok(())
     }
 }
 
 impl PeerSession for WebSession {
+    /// Host stub data channel.
     type Channel = WebChannel;
 
+    /// Host stub: the browser backend is unavailable.
     async fn offer<H: HandshakePort>(&self, _handshake: &mut H) -> Result<Self::Channel> {
         Err(unavailable())
     }
 
+    /// Host stub: the browser backend is unavailable.
     async fn answer<H: HandshakePort>(&self, _handshake: &mut H) -> Result<Self::Channel> {
         Err(unavailable())
     }
 
+    /// Host stub: the browser backend is unavailable.
     async fn local_fingerprint(&self) -> Result<DtlsFingerprint> {
         Err(unavailable())
     }
 
+    /// Host stub: the browser backend is unavailable.
     async fn remote_fingerprint(&self) -> Result<DtlsFingerprint> {
         Err(unavailable())
     }
 
+    /// Host stub sessions are always closed.
     async fn ice_connection_state(&self) -> IceConnectionState {
         IceConnectionState::Closed
     }
 
+    /// Host stub close succeeds without a session.
     async fn close(&self) -> Result<()> {
         Ok(())
     }
 }
 
 impl MessageChannel for WebChannel {
+    /// Mesh data channel label.
     fn label(&self) -> &str {
         transport::DATA_CHANNEL_LABEL
     }
 
+    /// Host stub: the browser backend is unavailable.
     async fn send(&self, _bytes: &[u8]) -> Result<()> {
         Err(unavailable())
     }
 
+    /// Host stub channels are already closed.
     async fn recv(&self) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
 
+    /// Host stub close succeeds without a channel.
     async fn close(&self) -> Result<()> {
         Ok(())
     }
