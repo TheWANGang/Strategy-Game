@@ -72,10 +72,12 @@ pub struct ViewerApp {
     auto_connect: bool,
     /// G was pressed: grow the selected region into some neighbouring parcel (for testing).
     grow_key: bool,
+    /// Smoothed seconds per frame, for the FPS counter.
+    frame_time: f32,
 }
 
 /// Signaling server used unless the page URL gives `?signal=`.
-const DEFAULT_SIGNAL: &str = "ws://localhost:9000";
+const DEFAULT_SIGNAL: &str = "wss://strategy-game-signaling.benwillis03.workers.dev";
 
 /// A value from the page's query string (`?signal=…&room=…`); none natively.
 fn query_param(name: &str) -> Option<String> {
@@ -159,6 +161,7 @@ impl ViewerApp {
             notes: Vec::new(),
             auto_connect: query_param("room").is_some(),
             grow_key: false,
+            frame_time: 0.0,
         }
     }
 
@@ -217,6 +220,10 @@ impl ViewerApp {
         };
         let mut closed = false;
         for e in events {
+            match &e {
+                NetEvent::Payload(from, bytes) => log::debug!("net: {} bytes from {from:?}", bytes.len()),
+                other => log::info!("net event: {other:?}"),
+            }
             match e {
                 NetEvent::Joined(peers) => self.client.joined(&peers, &mut ctx),
                 NetEvent::Up(p) => self.client.peer_up(p, &mut ctx),
@@ -617,12 +624,17 @@ impl ViewerApp {
             self.yaw_target -= d.x * 0.4;
             self.camera.yaw_deg = self.yaw_target;
         }
+        let max_zoom = width.max(height) as f32 * 1.2;
         if response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
-                self.camera.zoom = (self.camera.zoom * (-scroll * 0.0015).exp())
-                    .clamp(1.5, width.max(height) as f32 * 1.2);
+                self.camera.zoom = (self.camera.zoom * (-scroll * 0.0015).exp()).clamp(1.5, max_zoom);
             }
+        }
+        // Pinch on touch screens (and trackpads): egui reports it as a zoom factor.
+        let (pinch, touching) = ui.input(|i| (i.zoom_delta(), i.multi_touch().is_some()));
+        if pinch != 1.0 && (touching || response.hovered()) {
+            self.camera.zoom = (self.camera.zoom / pinch).clamp(1.5, max_zoom);
         }
         let wants_kb = ui.ctx().egui_wants_keyboard_input();
         if !wants_kb {
@@ -722,6 +734,11 @@ impl eframe::App for ViewerApp {
         let Some(rs) = frame.wgpu_render_state().cloned() else {
             return;
         };
+        // Time between frames, smoothed; only meaningful while frames run back to back.
+        let dt = ui.input(|i| i.unstable_dt);
+        if dt > 0.0 && dt < 1.0 {
+            self.frame_time = if self.frame_time == 0.0 { dt } else { self.frame_time * 0.95 + dt * 0.05 };
+        }
         self.run_pending();
         self.pump_network();
         if self.net.is_some() {
@@ -767,6 +784,12 @@ impl eframe::App for ViewerApp {
                         ui.label(egui::RichText::new("Generating…").strong());
                     }
                     ui.label(egui::RichText::new(&self.status).color(egui::Color32::from_gray(220)));
+                    if self.frame_time > 0.0 {
+                        ui.label(
+                            egui::RichText::new(format!("{:.0} fps", 1.0 / self.frame_time))
+                                .color(egui::Color32::from_gray(170)),
+                        );
+                    }
                 });
             });
 
@@ -821,6 +844,7 @@ impl eframe::App for ViewerApp {
                     world_changed: false,
                     game_changed: false,
                 };
+                log::info!("net: local action {a:?}");
                 match self.client.act(a, &mut ctx) {
                     Ok(()) => self.region_ribbons = None,
                     Err(e) => self.status = format!("Refused: {e}"),

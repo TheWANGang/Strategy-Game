@@ -135,6 +135,7 @@ async fn run<T, C>(
     };
     // Messages for peers that are not reachable yet.
     let mut waiting: VecDeque<(PeerId, Vec<u8>)> = VecDeque::new();
+    let mut stalled_since: Option<u64> = None;
     loop {
         loop {
             match cmds.try_recv() {
@@ -150,9 +151,16 @@ async fn run<T, C>(
         // Send in order, stopping at the first peer that is not reachable yet.
         while let Some((to, _)) = waiting.front() {
             if !mesh.status(*to).is_some_and(|s| s.can_send()) {
+                let since = *stalled_since.get_or_insert(clock.now_ms());
+                if clock.now_ms().saturating_sub(since) > 5_000 {
+                    log::warn!("net: {} message(s) waiting for {to:?}, status {:?}", waiting.len(), mesh.status(*to));
+                    stalled_since = Some(clock.now_ms());
+                }
                 break;
             }
+            stalled_since = None;
             let (to, bytes) = waiting.pop_front().expect("front exists");
+            log::debug!("net: sending {} bytes to {to:?}", bytes.len());
             if let Err(e) = mesh.send(to, &bytes).await {
                 emit(NetEvent::Failed(format!("send failed: {e}")));
             }
@@ -162,14 +170,17 @@ async fn run<T, C>(
         let next = std::pin::pin!(mesh.next_event());
         let nap = std::pin::pin!(clock.sleep_until(deadline));
         match select(next, nap).await {
-            Either::Left((Ok(event), _)) => match event {
+            Either::Left((Ok(event), _)) => {
+                if !matches!(event, Event::Payload { .. }) { log::debug!("net: mesh {event:?}"); }
+                match event {
                 Event::Joined { peers } => emit(NetEvent::Joined(peers)),
                 Event::PeerDirect(p) | Event::PeerRelayed(p) => emit(NetEvent::Up(p)),
                 Event::PeerUnreachable(p) => emit(NetEvent::Down(p)),
                 Event::Payload { from, bytes } => emit(NetEvent::Payload(from, bytes)),
                 Event::JoinRejected(r) => emit(NetEvent::Failed(format!("rejected: {r:?}"))),
                 Event::SignalingClosed => {}
-            },
+            }
+            }
             Either::Left((Err(e), _)) => {
                 emit(NetEvent::Failed(format!("mesh stopped: {e}")));
                 emit(NetEvent::Closed);
