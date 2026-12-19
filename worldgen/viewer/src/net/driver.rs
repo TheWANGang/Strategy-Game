@@ -58,8 +58,11 @@ impl NetHandle {
 /// Public STUN servers for finding each player's address. No TURN: players behind strict
 /// NATs may not connect directly (the mesh can still relay through a third player).
 pub fn rtc_config() -> RtcConfig {
-    let stun = IceServer::stun(["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"])
-        .expect("valid STUN URLs");
+    let stun = IceServer::stun([
+        "stun:stun.l.google.com:19302",
+        "stun:stun.cloudflare.com:3478",
+    ])
+    .expect("valid STUN URLs");
     RtcConfig::new([stun]).expect("one STUN server")
 }
 
@@ -82,7 +85,11 @@ fn fill_random(bytes: &mut [u8]) {
     use std::hash::{BuildHasher, Hasher};
     for chunk in bytes.chunks_mut(8) {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
         let v = h.finish().to_le_bytes();
         chunk.copy_from_slice(&v[..chunk.len()]);
     }
@@ -105,8 +112,18 @@ where
     let me = random_peer_id();
     let (cmd_tx, cmd_rx) = unbounded();
     let (ev_tx, ev_rx) = unbounded();
-    let config = MeshConfig { signaling_url, room_id: room, peer_id: me, public_key: me, rtc: rtc_config() };
-    let handle = NetHandle { me, cmd: cmd_tx, events: ev_rx };
+    let config = MeshConfig {
+        signaling_url,
+        room_id: room,
+        peer_id: me,
+        public_key: me,
+        rtc: rtc_config(),
+    };
+    let handle = NetHandle {
+        me,
+        cmd: cmd_tx,
+        events: ev_rx,
+    };
     (handle, run(transport, clock, config, cmd_rx, ev_tx))
 }
 
@@ -153,7 +170,11 @@ async fn run<T, C>(
             if !mesh.status(*to).is_some_and(|s| s.can_send()) {
                 let since = *stalled_since.get_or_insert(clock.now_ms());
                 if clock.now_ms().saturating_sub(since) > 5_000 {
-                    log::warn!("net: {} message(s) waiting for {to:?}, status {:?}", waiting.len(), mesh.status(*to));
+                    log::warn!(
+                        "net: {} message(s) waiting for {to:?}, status {:?}",
+                        waiting.len(),
+                        mesh.status(*to)
+                    );
                     stalled_since = Some(clock.now_ms());
                 }
                 break;
@@ -171,15 +192,17 @@ async fn run<T, C>(
         let nap = std::pin::pin!(clock.sleep_until(deadline));
         match select(next, nap).await {
             Either::Left((Ok(event), _)) => {
-                if !matches!(event, Event::Payload { .. }) { log::debug!("net: mesh {event:?}"); }
+                if !matches!(event, Event::Payload { .. }) {
+                    log::debug!("net: mesh {event:?}");
+                }
                 match event {
-                Event::Joined { peers } => emit(NetEvent::Joined(peers)),
-                Event::PeerDirect(p) | Event::PeerRelayed(p) => emit(NetEvent::Up(p)),
-                Event::PeerUnreachable(p) => emit(NetEvent::Down(p)),
-                Event::Payload { from, bytes } => emit(NetEvent::Payload(from, bytes)),
-                Event::JoinRejected(r) => emit(NetEvent::Failed(format!("rejected: {r:?}"))),
-                Event::SignalingClosed => {}
-            }
+                    Event::Joined { peers } => emit(NetEvent::Joined(peers)),
+                    Event::PeerDirect(p) | Event::PeerRelayed(p) => emit(NetEvent::Up(p)),
+                    Event::PeerUnreachable(p) => emit(NetEvent::Down(p)),
+                    Event::Payload { from, bytes } => emit(NetEvent::Payload(from, bytes)),
+                    Event::JoinRejected(r) => emit(NetEvent::Failed(format!("rejected: {r:?}"))),
+                    Event::SignalingClosed => {}
+                }
             }
             Either::Left((Err(e), _)) => {
                 emit(NetEvent::Failed(format!("mesh stopped: {e}")));
@@ -197,9 +220,17 @@ pub fn start(signaling_url: String, room: String) -> NetHandle {
     let (tx, rx) = std::sync::mpsc::channel();
     // The mesh's futures are not `Send`, so build and run them on the thread itself.
     std::thread::spawn(move || {
-        let (handle, fut) = prepare(transport_native::NativeTransport, mesh::StdClock::new(), signaling_url, room);
+        let (handle, fut) = prepare(
+            transport_native::NativeTransport,
+            mesh::StdClock::new(),
+            signaling_url,
+            room,
+        );
         let _ = tx.send(handle);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
         rt.block_on(fut);
     });
     rx.recv().expect("mesh thread started")
@@ -225,7 +256,9 @@ impl Clock for WebClock {
     }
 
     fn sleep_until(&self, deadline_ms: u64) -> impl Future<Output = ()> {
-        let wait = deadline_ms.saturating_sub(self.now_ms()).min(i32::MAX as u64) as i32;
+        let wait = deadline_ms
+            .saturating_sub(self.now_ms())
+            .min(i32::MAX as u64) as i32;
         let promise = js_sys::Promise::new(&mut |resolve, _| {
             if let Some(w) = web_sys::window() {
                 let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, wait);

@@ -197,6 +197,36 @@ fn vs_terrain_shadow(v: TerrainIn) -> @builtin(position) vec4<f32> {
     return u.view_proj * vec4<f32>(v.pos, 1.0);
 }
 
+// ---- props: people, buildings, markers -----------------------------------------------------
+
+struct PropOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) albedo: vec3<f32>,
+}
+
+@vertex
+fn vs_prop(v: TerrainIn) -> PropOut {
+    var o: PropOut;
+    o.clip = u.view_proj * vec4<f32>(v.pos, 1.0);
+    o.world = v.pos;
+    o.normal = v.normal;
+    o.albedo = v.albedo.rgb;
+    return o;
+}
+
+@fragment
+fn fs_prop(i: PropOut) -> GOut {
+    let n = normalize(i.normal);
+    var o: GOut;
+    o.normal = vec4<f32>(n * 0.5 + 0.5, 0.66);
+    let sun = sunlit(i.world + n * 0.01, 0.0002);
+    let light = max(dot(n, u.sun.xyz), 0.0) * sun * 0.85 + 0.2 + n.y * 0.1;
+    o.colour = vec4<f32>(ramp(i.albedo, light), 1.0);
+    return o;
+}
+
 // ---- water -------------------------------------------------------------------------------
 
 struct WaterIn {

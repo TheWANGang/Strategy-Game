@@ -18,11 +18,24 @@ struct Player {
 
 impl Player {
     fn new(url: &str, spec: WorldSpec) -> Self {
-        let w = world::generate(&spec.preset, spec.seed, spec.players, world::SIZES[spec.size]).expect("world");
+        let w = world::generate(
+            &spec.preset,
+            spec.seed,
+            spec.players,
+            world::SIZES[spec.size],
+            &spec.shape,
+        )
+        .expect("world");
         let net = driver::start(url.to_string(), "test-room".into());
         let client = Client::new(net.me);
         let game = Some(crate::regions::dummy_game(&w).0);
-        Self { net, client, world: Some(w), spec: Some(spec), game }
+        Self {
+            net,
+            client,
+            world: Some(w),
+            spec: Some(spec),
+            game,
+        }
     }
 
     /// What the app does each frame: feed mesh events to the client, send its outbox.
@@ -76,7 +89,10 @@ impl Player {
 fn pump_until(a: &mut Player, b: &mut Player, what: &str, done: impl Fn(&Player, &Player) -> bool) {
     let start = Instant::now();
     while !done(a, b) {
-        assert!(start.elapsed() < Duration::from_secs(60), "timed out waiting for: {what}");
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "timed out waiting for: {what}"
+        );
         a.pump();
         b.pump();
         std::thread::sleep(Duration::from_millis(10));
@@ -87,18 +103,32 @@ fn pump_until(a: &mut Player, b: &mut Player, what: &str, done: impl Fn(&Player,
 fn two_clients_share_a_world_and_stay_in_sync() {
     // A signaling server on a free local port, or the one in VIEWER_TEST_SIGNAL (for
     // example the Cloudflare Worker under `wrangler dev`).
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
     let url = match std::env::var("VIEWER_TEST_SIGNAL") {
         Ok(url) => url,
         Err(_) => {
-            let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).expect("bind");
+            let listener = rt
+                .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+                .expect("bind");
             let url = format!("ws://{}", listener.local_addr().expect("addr"));
-            rt.spawn(signaling::serve(listener, signaling::ServerConfig::default()));
+            rt.spawn(signaling::serve(
+                listener,
+                signaling::ServerConfig::default(),
+            ));
             url
         }
     };
 
-    let spec = |seed| WorldSpec { preset: "continents".into(), seed, size: 0, players: 4 };
+    let spec = |seed| WorldSpec {
+        preset: "continents".into(),
+        seed,
+        size: 0,
+        players: 4,
+        shape: crate::world::Shape::default(),
+    };
     let mut a = Player::new(&url, spec(7));
     std::thread::sleep(Duration::from_millis(300)); // A is first in the room, so A hosts
     let mut b = Player::new(&url, spec(99)); // B starts on another world
@@ -111,9 +141,15 @@ fn two_clients_share_a_world_and_stay_in_sync() {
     });
     assert_eq!(a.client.role, Role::Host);
     assert_eq!(b.spec, a.spec, "B switched to the host's world");
-    assert_eq!(world_checksum(b.world.as_ref().unwrap()), world_checksum(a.world.as_ref().unwrap()));
+    assert_eq!(
+        world_checksum(b.world.as_ref().unwrap()),
+        world_checksum(a.world.as_ref().unwrap())
+    );
     assert_eq!(a.game().regions().count(), 2, "one region per player");
-    let (ra, rb) = (a.client.my_region(a.game()).unwrap(), b.client.my_region(b.game()).unwrap());
+    let (ra, rb) = (
+        a.client.my_region(a.game()).unwrap(),
+        b.client.my_region(b.game()).unwrap(),
+    );
     assert_ne!(ra, rb);
 
     // Both act; every copy ends the same.
@@ -123,7 +159,9 @@ fn two_clients_share_a_world_and_stay_in_sync() {
     b.grow();
     a.grow();
     pump_until(&mut a, &mut b, "actions committed everywhere", |a, b| {
-        [a, b].iter().all(|p| count(p, ra) == na + 2 && count(p, rb) == nb + 1)
+        [a, b]
+            .iter()
+            .all(|p| count(p, ra) == na + 2 && count(p, rb) == nb + 1)
             && matches!(b.client.sync, Sync::InSync { .. })
     });
     assert_eq!(a.game(), b.game(), "identical state");
@@ -144,4 +182,3 @@ fn two_clients_share_a_world_and_stay_in_sync() {
     a.net.leave();
     b.net.leave();
 }
-

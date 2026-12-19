@@ -3,12 +3,13 @@
 
 mod app;
 mod camera;
+mod lab;
 mod net;
 mod regions;
 mod renderer;
-mod stylized;
 #[cfg(not(target_arch = "wasm32"))]
 mod snapshot;
+mod stylized;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
 mod world;
 
@@ -104,7 +105,9 @@ fn main() {
         ..Default::default()
     };
     wasm_bindgen_futures::spawn_local(async move {
-        let document = web_sys::window().and_then(|w| w.document()).expect("no document");
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .expect("no document");
         let canvas = document
             .get_element_by_id("viewer")
             .expect("no #viewer canvas")
@@ -137,10 +140,14 @@ mod tests {
     use eframe::egui_wgpu::wgpu::naga;
 
     fn validate(src: &str) {
-        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32)
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{e:?}"));
+        let module = naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{e:?}"));
     }
 
     #[test]
@@ -152,13 +159,19 @@ mod tests {
 
     #[test]
     fn generated_world_parses_through_the_format() {
-        let w = crate::world::generate("continents", 7, 4, (512, 512)).expect("generate");
+        let w = crate::world::generate(
+            "continents",
+            7,
+            4,
+            (512, 512),
+            &crate::world::Shape::default(),
+        )
+        .expect("generate");
         assert_eq!(w.terrain.width, 512);
         assert!(!w.terrain.wrap_x);
         assert!(!w.manifest.routes.is_empty());
     }
 }
-
 
 #[cfg(test)]
 mod presets {
@@ -166,9 +179,19 @@ mod presets {
     #[ignore = "slow; run with --ignored to check every preset"]
     fn every_preset_validates_at_the_default_size() {
         for p in crate::world::PRESETS {
-            let w = crate::world::generate(p, 42, 6, crate::world::SIZES[0]).unwrap();
+            let w = crate::world::generate(
+                p,
+                42,
+                6,
+                crate::world::SIZES[0],
+                &crate::world::Shape::default(),
+            )
+            .unwrap();
             let v = &w.manifest.validation;
-            println!("{p}: passed={} attempt={} warnings={:?}", v.passed, v.attempt, v.warnings);
+            println!(
+                "{p}: passed={} attempt={} warnings={:?}",
+                v.passed, v.attempt, v.warnings
+            );
         }
     }
 }

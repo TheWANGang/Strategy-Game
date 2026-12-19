@@ -4,12 +4,15 @@
 use eframe::egui_wgpu::wgpu;
 
 use crate::camera::{Camera, auto_pitch};
-use crate::stylized::Stylized;
 use crate::renderer::{FrameParams, Look, OverlayOptions};
+use crate::stylized::Stylized;
 use crate::world;
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    let out = args.first().cloned().unwrap_or_else(|| "snapshot.ppm".into());
+    let out = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "snapshot.ppm".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(42);
     let yaw: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(45.0);
@@ -19,7 +22,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         args.get(6).and_then(|s| s.parse().ok()).unwrap_or(380u32),
     );
 
-    let world = world::generate(&preset, seed, 6, world::SIZES[0]).map_err(|e| e.to_string())?;
+    let world = world::generate(&preset, seed, 6, world::SIZES[0], &world::Shape::default())
+        .map_err(|e| e.to_string())?;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -47,7 +51,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if std::env::var_os("SNAPSHOT_NO_SHADOWS").is_some() {
         look.shadows = false;
     }
-    if let Some(r) = std::env::var("SNAPSHOT_ROUGHNESS").ok().and_then(|v| v.parse().ok()) {
+    if let Some(r) = std::env::var("SNAPSHOT_ROUGHNESS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
         look.roughness = r;
     }
     let t = &world.terrain;
@@ -55,7 +62,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if let Some(s) = world.manifest.starts.first() {
         camera.target = glam::Vec3::new(s.x as f32 + 0.5, 0.0, s.y as f32 + 0.5);
     }
-    if let (Some(x), Some(z)) = (args.get(7).and_then(|s| s.parse().ok()), args.get(8).and_then(|s| s.parse().ok())) {
+    if let (Some(x), Some(z)) = (
+        args.get(7).and_then(|s| s.parse().ok()),
+        args.get(8).and_then(|s| s.parse().ok()),
+    ) {
         if x >= 0.0 {
             camera.target = glam::Vec3::new(x, 0.0, z);
         }
@@ -65,39 +75,75 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let i = (0..t.width * t.height)
             .max_by(|&a, &b| t.elevation_m[a].total_cmp(&t.elevation_m[b]))
             .unwrap_or(0);
-        camera.target = glam::Vec3::new((i % t.width) as f32 + 0.5, 0.0, (i / t.width) as f32 + 0.5);
+        camera.target =
+            glam::Vec3::new((i % t.width) as f32 + 0.5, 0.0, (i / t.width) as f32 + 0.5);
     }
     camera.yaw_deg = yaw;
     camera.zoom = zoom;
     camera.pitch_deg = auto_pitch(zoom);
+    // SNAPSHOT_LAB=band|settlement|valley: the scale lab's people and settlement, viewed
+    // the way the viewer's buttons do.
+    let lab_view = std::env::var("SNAPSHOT_LAB").ok();
+    let scales = crate::lab::Scales::default();
+    let mut props = Vec::new();
+    let mut lab_rings = Vec::new();
+    if let Some(view) = &lab_view {
+        crate::lab::apply(&scales, &world, &mut look);
+        props = crate::lab::props(&scales, &world);
+        lab_rings = crate::lab::rings(&scales, &world);
+        let (at, half_m) = match view.as_str() {
+            "band" => (crate::lab::band_site(&world), 60.0),
+            "valley" => (crate::lab::site(&world), 5000.0),
+            _ => (crate::lab::site(&world), 120.0),
+        };
+        let y = crate::renderer::surface_smooth(&world, &look, at[0], at[1]);
+        camera.target = glam::Vec3::new(at[0], y, at[1]);
+        camera.zoom = half_m / crate::lab::metres_per_cell(&world);
+        camera.pitch_deg = auto_pitch(camera.zoom);
+        for line in crate::lab::report(&scales, &world) {
+            println!("{line}");
+        }
+    }
     let camera = camera.snapped(h as f32);
     let overlay = OverlayOptions::default();
-    let ribbons = if std::env::var_os("SNAPSHOT_REGIONS").is_some() {
+    let mut ribbons = if std::env::var_os("SNAPSHOT_REGIONS").is_some() {
         let (game, selected) = crate::regions::dummy_game(&world);
         let map = crate::regions::ParcelMap::new(&world);
         let mut r = Vec::new();
         if std::env::var_os("SNAPSHOT_PARCELS").is_some() {
             r = crate::regions::parcel_ribbons(&world, &map);
         }
-        r.extend(crate::regions::region_ribbons(&world, &map, &game, selected));
+        r.extend(crate::regions::region_ribbons(
+            &world, &map, &game, selected,
+        ));
         r
     } else {
         Vec::new()
     };
+    ribbons.extend(lab_rings);
     let params = FrameParams {
         camera: &camera,
         look: &look,
-        mode: std::env::var("SNAPSHOT_LAYER").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+        mode: std::env::var("SNAPSHOT_LAYER")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
         time: 0.0,
         overlay: &overlay,
         show_overlay: std::env::var_os("SNAPSHOT_OVERLAY").is_some(),
         ribbons: &ribbons,
+        props: &props,
     };
     let mut stylized = Stylized::new(&device);
     let start = std::time::Instant::now();
     stylized.render(&device, &queue, &world, [w, h], &params);
-    println!("first frame (mesh build) in {} ms", start.elapsed().as_millis());
-    let (w, h, rgba) = stylized.read_color(&device, &queue).ok_or("readback failed")?;
+    println!(
+        "first frame (mesh build) in {} ms",
+        start.elapsed().as_millis()
+    );
+    let (w, h, rgba) = stylized
+        .read_color(&device, &queue)
+        .ok_or("readback failed")?;
     let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
     for px in rgba.chunks_exact(4) {
         ppm.extend_from_slice(&px[..3]);

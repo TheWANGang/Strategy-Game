@@ -29,7 +29,11 @@ impl Camera {
     pub fn eye_dir(&self) -> Vec3 {
         let yaw = self.yaw_deg.to_radians();
         let pitch = self.pitch_deg.to_radians();
-        Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos())
+        Vec3::new(
+            yaw.sin() * pitch.cos(),
+            pitch.sin(),
+            yaw.cos() * pitch.cos(),
+        )
     }
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
@@ -47,7 +51,11 @@ impl Camera {
     pub fn snapped(&self, view_h_px: f32) -> Self {
         let mut c = *self;
         let ppc = view_h_px / (2.0 * self.zoom);
-        let ppc = if ppc >= 1.0 { ppc.round() } else { 1.0 / (1.0 / ppc).round() };
+        let ppc = if ppc >= 1.0 {
+            ppc.round()
+        } else {
+            1.0 / (1.0 / ppc).round()
+        };
         c.zoom = view_h_px / (2.0 * ppc);
         c
     }

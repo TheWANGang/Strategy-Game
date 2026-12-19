@@ -23,7 +23,12 @@ impl ParcelMap {
                 c.push(i as u32);
             }
         }
-        let kinds = w.manifest.parcel_edges.iter().map(|e| ((e.a, e.b), e.kind)).collect();
+        let kinds = w
+            .manifest
+            .parcel_edges
+            .iter()
+            .map(|e| ((e.a, e.b), e.kind))
+            .collect();
         Self { cells, kinds }
     }
 }
@@ -32,7 +37,10 @@ impl ParcelMap {
 pub fn base_game(w: &World) -> GameState {
     let m = &w.manifest;
     let land = m.parcels.iter().map(|p| !p.water).collect();
-    let edges = m.parcel_edges.iter().map(|e| (ParcelId(e.a), ParcelId(e.b)));
+    let edges = m
+        .parcel_edges
+        .iter()
+        .map(|e| (ParcelId(e.a), ParcelId(e.b)));
     GameState::new(Parcels::new(land, edges))
 }
 
@@ -40,7 +48,11 @@ pub fn base_game(w: &World) -> GameState {
 pub fn dummy_game(w: &World) -> (GameState, Option<RegionId>) {
     let m = &w.manifest;
     let mut game = base_game(w);
-    let Some(seed) = m.starts.first().and_then(|s| w.terrain.index(i64::from(s.x), i64::from(s.y))) else {
+    let Some(seed) = m
+        .starts
+        .first()
+        .and_then(|s| w.terrain.index(i64::from(s.x), i64::from(s.y)))
+    else {
         return (game, None);
     };
     let seed = ParcelId(w.terrain.parcel_id[seed]);
@@ -48,8 +60,12 @@ pub fn dummy_game(w: &World) -> (GameState, Option<RegionId>) {
         return (game, None);
     };
     // Take the land around it through the same actions a player would send.
-    let around: Vec<Action> =
-        game.parcels().neighbours(seed).iter().filter_map(|&n| game.grow_into(id, n)).collect();
+    let around: Vec<Action> = game
+        .parcels()
+        .neighbours(seed)
+        .iter()
+        .filter_map(|&n| game.grow_into(id, n))
+        .collect();
     for a in around {
         game.apply(PlayerId(0), &a).ok();
     }
@@ -70,13 +86,24 @@ pub struct Intent {
 
 pub fn intent(game: &GameState, selected: Option<RegionId>, p: ParcelId) -> Intent {
     match selected {
-        Some(r) => Intent { add: game.grow_into(r, p), remove: game.shrink_from(r, p) },
-        None => Intent { add: None, remove: None },
+        Some(r) => Intent {
+            add: game.grow_into(r, p),
+            remove: game.shrink_from(r, p),
+        },
+        None => Intent {
+            add: None,
+            remove: None,
+        },
     }
 }
 
 /// Smoothed outlines of a set of parcels, each point with the direction into the set.
-fn outline(w: &World, map: &ParcelMap, inside: impl Fn(u32) -> bool, parcels: &[u32]) -> Vec<Vec<[f32; 2]>> {
+fn outline(
+    w: &World,
+    map: &ParcelMap,
+    inside: impl Fn(u32) -> bool,
+    parcels: &[u32],
+) -> Vec<Vec<[f32; 2]>> {
     let t = &w.terrain;
     let in_set = |x: i64, z: i64| t.index(x, z).is_some_and(|i| inside(t.parcel_id[i]));
     // Cell sides with the set on their left (inward = (-dz, dx)), as grid corners.
@@ -115,14 +142,18 @@ fn outline(w: &World, map: &ParcelMap, inside: impl Fn(u32) -> bool, parcels: &[
             used[k] = true;
             let end = edges[k].1;
             pts.push(end);
-            match from.get(&end).and_then(|ks| ks.iter().copied().find(|&n| !used[n])) {
+            match from
+                .get(&end)
+                .and_then(|ks| ks.iter().copied().find(|&n| !used[n]))
+            {
                 Some(n) => k = n,
                 None => break,
             }
         }
         let closed = pts.first() == pts.last();
         // Midpoints of the cell sides turn 45° staircases into straight diagonals.
-        let mid = |a: [i64; 2], b: [i64; 2]| [(a[0] + b[0]) as f32 * 0.5, (a[1] + b[1]) as f32 * 0.5];
+        let mid =
+            |a: [i64; 2], b: [i64; 2]| [(a[0] + b[0]) as f32 * 0.5, (a[1] + b[1]) as f32 * 0.5];
         let mut line: Vec<[f32; 2]> = pts.windows(2).map(|w| mid(w[0], w[1])).collect();
         if closed {
             line.push(line[0]);
@@ -144,7 +175,8 @@ fn chaikin(pts: &[[f32; 2]], closed: bool) -> Vec<[f32; 2]> {
     if pts.len() < 3 {
         return pts.to_vec();
     }
-    let lerp = |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let lerp =
+        |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
     let mut out = Vec::with_capacity(pts.len() * 2);
     if !closed {
         out.push(pts[0]);
@@ -161,7 +193,13 @@ fn chaikin(pts: &[[f32; 2]], closed: bool) -> Vec<[f32; 2]> {
     out
 }
 
-fn ribbons_along(lines: &[Vec<[f32; 2]>], solid: f32, width: f32, colour: [u8; 4], out: &mut Vec<Ribbon>) {
+fn ribbons_along(
+    lines: &[Vec<[f32; 2]>],
+    solid: f32,
+    width: f32,
+    colour: [u8; 4],
+    out: &mut Vec<Ribbon>,
+) {
     // Normal of a segment, pointing into the set (the set is on the left).
     let normal = |a: [f32; 2], b: [f32; 2]| {
         let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
@@ -176,8 +214,20 @@ fn ribbons_along(lines: &[Vec<[f32; 2]>], solid: f32, width: f32, colour: [u8; 4
         let closed = line[0] == line[n - 1];
         // Average neighbouring segments' normals at each point, so strips join smoothly.
         let at = |k: usize| -> [f32; 2] {
-            let prev = if k > 0 { Some(normal(line[k - 1], line[k])) } else if closed { Some(normal(line[n - 2], line[n - 1])) } else { None };
-            let next = if k + 1 < n { Some(normal(line[k], line[k + 1])) } else if closed { Some(normal(line[0], line[1])) } else { None };
+            let prev = if k > 0 {
+                Some(normal(line[k - 1], line[k]))
+            } else if closed {
+                Some(normal(line[n - 2], line[n - 1]))
+            } else {
+                None
+            };
+            let next = if k + 1 < n {
+                Some(normal(line[k], line[k + 1]))
+            } else if closed {
+                Some(normal(line[0], line[1]))
+            } else {
+                None
+            };
             match (prev, next) {
                 (Some(a), Some(b)) => {
                     let v = [a[0] + b[0], a[1] + b[1]];
@@ -190,14 +240,26 @@ fn ribbons_along(lines: &[Vec<[f32; 2]>], solid: f32, width: f32, colour: [u8; 4
         };
         for k in 0..n - 1 {
             if line[k] != line[k + 1] {
-                out.push(Ribbon { a: line[k], b: line[k + 1], inward: [at(k), at(k + 1)], solid, width, colour });
+                out.push(Ribbon {
+                    a: line[k],
+                    b: line[k + 1],
+                    inward: [at(k), at(k + 1)],
+                    solid,
+                    width,
+                    colour,
+                });
             }
         }
     }
 }
 
 /// Region borders. Rebuild only when the game state changes.
-pub fn region_ribbons(w: &World, map: &ParcelMap, game: &GameState, selected: Option<RegionId>) -> Vec<Ribbon> {
+pub fn region_ribbons(
+    w: &World,
+    map: &ParcelMap,
+    game: &GameState,
+    selected: Option<RegionId>,
+) -> Vec<Ribbon> {
     let mut out = Vec::new();
     for (id, region) in game.regions() {
         let [r, g, b] = region.colour.0;
@@ -210,7 +272,13 @@ pub fn region_ribbons(w: &World, map: &ParcelMap, game: &GameState, selected: Op
 }
 
 /// An outline around the hovered parcel showing what a click would do.
-pub fn hover_ribbons(w: &World, map: &ParcelMap, game: &GameState, selected: Option<RegionId>, p: ParcelId) -> Vec<Ribbon> {
+pub fn hover_ribbons(
+    w: &World,
+    map: &ParcelMap,
+    game: &GameState,
+    selected: Option<RegionId>,
+    p: ParcelId,
+) -> Vec<Ribbon> {
     let i = intent(game, selected, p);
     let colour = if i.add.is_some() {
         [255, 255, 255, 240]
@@ -220,7 +288,13 @@ pub fn hover_ribbons(w: &World, map: &ParcelMap, game: &GameState, selected: Opt
         [160, 160, 170, 150]
     };
     let mut out = Vec::new();
-    ribbons_along(&outline(w, map, |q| q == p.0, &[p.0]), 0.18, 0.18, colour, &mut out);
+    ribbons_along(
+        &outline(w, map, |q| q == p.0, &[p.0]),
+        0.18,
+        0.18,
+        colour,
+        &mut out,
+    );
     out
 }
 
@@ -254,7 +328,14 @@ pub fn parcel_ribbons(w: &World, map: &ParcelMap) -> Vec<Ribbon> {
                 } else {
                     ([x as f32, z1 - 0.06], [x1, z1 - 0.06], [0.0, 1.0])
                 };
-                out.push(Ribbon { a, b, inward: [n, n], solid: 0.12, width: 0.12, colour });
+                out.push(Ribbon {
+                    a,
+                    b,
+                    inward: [n, n],
+                    solid: 0.12,
+                    width: 0.12,
+                    colour,
+                });
             }
         }
     }
