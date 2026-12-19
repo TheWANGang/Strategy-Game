@@ -118,8 +118,10 @@ well-protected network should be able to beat a larger one with long, exposed li
    holding places?
 3. **Players and length:** how many nations, and one evening or a campaign over weeks?
    Spanning ancient to modern ([ADR 0009](0009-ancient-to-modern.md)) makes this pressing.
+   [ADR 0010](0010-length-winning-and-staying-in.md) proposes a full game in a night, with eras as chapters.
 4. **Diplomacy:** formal agreements (trade deals, alliances, rights of passage) in the
    rules, or left to players talking to each other?
-5. **Winning:** holding key places, economic dominance over several turns, or
-   something else? It should avoid requiring every rival to be wiped out.
-6. **Waiting for orders:** what happens when one player hasn't submitted?
+5. **Winning:** proposed in [ADR 0010](0010-length-winning-and-staying-in.md): renown earned each era, no player
+   elimination.
+6. **Waiting for orders:** proposed in [ADR 0010](0010-length-winning-and-staying-in.md): a turn timer, and a missed turn
+   keeps running standing orders.

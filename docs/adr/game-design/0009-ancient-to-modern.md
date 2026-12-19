@@ -71,7 +71,7 @@ small. Older goods can fade in importance as newer ones take over.
 
 ## Consequences
 
-- **Game length is the biggest consequence.** Playing from ancient to modern in one
+- **Game length is the biggest consequence** (proposals in [ADR 0010](0010-length-winning-and-staying-in.md)). Playing from ancient to modern in one
   game is long. Options include:
   - starting and ending games at any era (for example from the age of sail to the
     modern era), so a full span is one option among several;

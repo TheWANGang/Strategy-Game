@@ -38,6 +38,7 @@ or computed goes in sim.
 | [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, `host`, apps |
 | [0008](game-design/0008-generated-geography.md) | game-design | Generated, realistic geography | Proposed | `sim`, `host`, apps; possibly a new crate |
 | [0009](game-design/0009-ancient-to-modern.md) | game-design | From the ancient era to the modern | Proposed | `sim`, apps |
+| [0010](game-design/0010-length-winning-and-staying-in.md) | game-design | Game length, winning, and staying in the game | Proposed | `sim`, `host`, `lobby`, apps |
 
 ## Writing a new record
 
