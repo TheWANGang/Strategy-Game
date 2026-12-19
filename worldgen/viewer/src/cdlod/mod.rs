@@ -20,6 +20,14 @@ use river_sdf::{RiverSegment, extract_river_segments};
 const NO_WATER: f32 = -1.0e5;
 const TILE_RES: u32 = 1024;
 const MAX_RIVER_SEGMENTS: usize = 16_384;
+/// Screen pixels per crisp art pixel (9x fewer fragment invocations + true pixel-art silhouettes).
+const ART_SCALE: u32 = 3;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct PostParams {
+    params: [f32; 4],
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -53,6 +61,9 @@ pub struct CdlodRenderer {
     synth_bgl: wgpu::BindGroupLayout,
     render_pipeline: wgpu::RenderPipeline,
     render_bgl: wgpu::BindGroupLayout,
+    post_pipeline: wgpu::RenderPipeline,
+    post_bgl: wgpu::BindGroupLayout,
+    post_buf: wgpu::Buffer,
     grid_vb: wgpu::Buffer,
     grid_ib: wgpu::Buffer,
     grid_index_count: u32,
@@ -188,11 +199,18 @@ impl CdlodRenderer {
             fragment: Some(wgpu::FragmentState {
                 module: &render_shader,
                 entry_point: Some("fs_cdlod"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ],
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState {
@@ -212,12 +230,66 @@ impl CdlodRenderer {
             cache: None,
         });
 
+        // Post pass: selective cool-tinted outlines + convex ridge crease highlights.
+        let post_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod post params"),
+            size: std::mem::size_of::<PostParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod post"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod_post.wgsl").into()),
+        });
+        let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod post bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(1, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Depth),
+            ],
+        });
+        let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod post layout"),
+            bind_group_layouts: &[Some(&post_bgl)],
+            immediate_size: 0,
+        });
+        let post_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod post pipeline"),
+            layout: Some(&post_layout),
+            vertex: wgpu::VertexState {
+                module: &post_shader,
+                entry_point: Some("vs_post"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &post_shader,
+                entry_point: Some("fs_post"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             scale,
             synth_pipeline,
             synth_bgl,
             render_pipeline,
             render_bgl,
+            post_pipeline,
+            post_bgl,
+            post_buf,
             grid_vb,
             grid_ib,
             grid_index_count,
@@ -411,25 +483,37 @@ impl CdlodRenderer {
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
-        let color_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cdlod color"),
-            size: wgpu::Extent3d { width: out_w, height: out_h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        let art_w = (out_w / ART_SCALE).max(64);
+        let art_h = (out_h / ART_SCALE).max(64);
+
+        let mk_col = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: art_w, height: art_h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let color_tex = mk_col("cdlod g_color");
         let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let norm_tex = mk_col("cdlod g_normal");
+        let norm_view = norm_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let post_tex = mk_col("cdlod post_out");
+        let post_view = post_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("cdlod depth"),
-            size: wgpu::Extent3d { width: out_w, height: out_h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: art_w, height: art_h, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -447,15 +531,26 @@ impl CdlodRenderer {
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod render pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.45, g: 0.64, b: 0.84, a: 1.0 }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &color_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.45, g: 0.64, b: 0.84, a: 1.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &norm_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.5, g: 1.0, b: 0.5, a: 0.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
                     depth_ops: Some(wgpu::Operations {
@@ -476,19 +571,56 @@ impl CdlodRenderer {
             rpass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
         }
 
-        // Readback buffer (aligned to 256 bytes per row).
-        let unpadded = out_w * 4;
+        // Selective edge-outline + ridge crease highlight post pass at art-pixel resolution.
+        let post_params = PostParams {
+            params: [0.68, 0.0025, 0.85, 0.0],
+        };
+        queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_params));
+        let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod post bg"),
+            layout: &self.post_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.post_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&color_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&norm_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth_view) },
+            ],
+        });
+        {
+            let mut ppass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cdlod post pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &post_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            ppass.set_pipeline(&self.post_pipeline);
+            ppass.set_bind_group(0, &post_bg, &[]);
+            ppass.draw(0..3, 0..1);
+        }
+
+        // Readback buffer (aligned to 256 bytes per row) at art-pixel resolution.
+        let unpadded = art_w * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded = unpadded.div_ceil(align) * align;
         let read_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod readback"),
-            size: (padded * out_h) as u64,
+            size: (padded * art_h) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &color_tex,
+                texture: &post_tex,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -498,10 +630,10 @@ impl CdlodRenderer {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded),
-                    rows_per_image: Some(out_h),
+                    rows_per_image: Some(art_h),
                 },
             },
-            wgpu::Extent3d { width: out_w, height: out_h, depth_or_array_layers: 1 },
+            wgpu::Extent3d { width: art_w, height: art_h, depth_or_array_layers: 1 },
         );
         queue.submit([encoder.finish()]);
 
@@ -516,10 +648,16 @@ impl CdlodRenderer {
             .map_err(|e| format!("map failed: {e}"))?;
 
         let data = slice.get_mapped_range().map_err(|e| format!("map range failed: {e}"))?;
+        // Crisp nearest-neighbour upscale from art pixels to output dimensions.
         let mut out = Vec::with_capacity((out_w * out_h * 4) as usize);
-        for row in 0..out_h as usize {
-            let start = row * padded as usize;
-            out.extend_from_slice(&data[start..start + unpadded as usize]);
+        for oy in 0..out_h {
+            let sy = ((oy * art_h) / out_h).min(art_h - 1) as usize;
+            let row_start = sy * padded as usize;
+            for ox in 0..out_w {
+                let sx = ((ox * art_w) / out_w).min(art_w - 1) as usize;
+                let k = row_start + sx * 4;
+                out.extend_from_slice(&data[k..k + 4]);
+            }
         }
         drop(data);
         read_buf.unmap();

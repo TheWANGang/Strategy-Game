@@ -124,8 +124,13 @@ fn vs_cdlod(v: VertIn, n: NodeIn) -> VOut {
     return o;
 }
 
+struct GOut {
+    @location(0) colour: vec4<f32>,
+    @location(1) normal: vec4<f32>, // xyz: encoded world normal, w: kind (1.0 land, 0.66 tree, 0.33 water)
+}
+
 @fragment
-fn fs_cdlod(i: VOut) -> @location(0) vec4<f32> {
+fn fs_cdlod(i: VOut) -> GOut {
     let s = sample_tile(i.world_xz);
     let bed = s.r;
     let water = s.g;
@@ -246,8 +251,13 @@ fn fs_cdlod(i: VOut) -> @location(0) vec4<f32> {
     let far = clamp(-along / (u.sun.w * 2.6 + 1.0), 0.0, 1.0);
     col = mix(col, haze_col, far * 0.42);
 
-    // Subtle vignette.
+    // Subtle saturation balance; vignette & selective outlines run in cdlod_post.wgsl.
     let lum = dot(col, vec3<f32>(0.3, 0.59, 0.11));
     col = mix(vec3<f32>(lum), col, 1.06);
-    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    var out: GOut;
+    out.colour = vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    let gn = select(n, vec3<f32>(0.0, 1.0, 0.0), is_water);
+    let kind = select(1.0, 0.33, is_water);
+    out.normal = vec4<f32>(gn * 0.5 + 0.5, kind);
+    return out;
 }
