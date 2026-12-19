@@ -342,8 +342,12 @@ fn fs_main(in: VOut) -> FOut {
         let n = normal_at(pos.xz);
         if g.mode.x != 0u {
             col = layer_colour(c);
-        } else if canopy > 0.004 {
-            col = crown_colour(kind, pos.xz, canopy);
+        } else if canopy > 0.3 && g.extra.w < 0.5 {
+            // Zoomed too far out for tree sprites: forests become a leafy canopy texture.
+            col = crown_colour(kind, pos.xz, 0.5);
+        } else if canopy > 0.3 {
+            // Forest floor, darker under the trees.
+            col = land_colour(select(m, 6u, m <= 5u), pos.xz, hw.x, n, c) * 0.72;
         } else {
             col = land_colour(select(m, 6u, m <= 5u), pos.xz, hw.x, n, c);
         }

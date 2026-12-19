@@ -5,7 +5,7 @@
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> cells: array<Cell>;
 @group(0) @binding(2) var<storage, read_write> heights: array<u32>;   // pack2x16float(ground, water)
-@group(0) @binding(3) var<storage, read_write> surface: array<u32>;   // material | canopy << 8 | flags << 16 | kind << 24
+@group(0) @binding(3) var<storage, read_write> surface: array<u32>;   // material | forest density << 8 | flags << 16 | tree kind << 24
 
 // Continuous field value of a cell: land heights above, seabed below the sea.
 fn field(c: Cell) -> f32 {
@@ -125,48 +125,18 @@ fn bake(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
-    // Tree crowns, on a jittered grid in unwarped space.
+    // Forest: trees themselves are sprites (drawn separately); here we only record where
+    // they grow and of what kind, for the ground colour and the far-zoom canopy texture.
+    let ct = trees_for(cn);
     var canopy = 0.0;
     var kind = 0.0;
-    let ct = trees_for(cn);
-    let density = ct.x * g.look.z;
-    if density > 0.0 && ground > water + 0.02 {
+    if ground > water + 0.02 {
+        canopy = ct.x * min(g.look.z, 1.0);
         kind = ct.y;
-        let sp = select(0.36, 0.42, kind == 2.0);
-        let gp = p / sp;
-        let gi = vec2<i32>(floor(gp));
-        var top = 0.0;
-        for (var dz = -1; dz <= 1; dz = dz + 1) {
-            for (var dx = -1; dx <= 1; dx = dx + 1) {
-                let k = gi + vec2<i32>(dx, dz);
-                let hh = hash_i(k.x, k.y, 501u);
-                if unit(hh) > density { continue; }
-                let centre = vec2<f32>(k) + vec2<f32>(unit(hash_i(k.x, k.y, 503u)), unit(hash_i(k.x, k.y, 507u))) * 0.8 + 0.1;
-                let size = 0.55 + 0.45 * unit(hash_i(k.x, k.y, 509u));
-                // Lumpy, irregular crown outline.
-                let off = gp - centre;
-                let ang = atan2(off.y, off.x);
-                let lump = 1.0 + 0.18 * sin(ang * 3.0 + f32(hh & 15u)) + 0.1 * sin(ang * 5.0 + f32((hh >> 4u) & 15u));
-                let r = 0.62 * size * lump;
-                let d = length(off) / r;
-                if d >= 1.0 { continue; }
-                var hgt = 0.0;
-                if kind == 0.0 {
-                    hgt = (1.0 - d) * 1.5 * size; // pointed conifer
-                } else if kind == 3.0 {
-                    hgt = select(0.0, 0.55 * size, d < 0.9) + (1.0 - d) * 0.1; // flat acacia crown
-                } else {
-                    hgt = sqrt(1.0 - d * d) * 0.95 * size; // rounded broadleaf
-                }
-                top = max(top, hgt);
-            }
-        }
-        canopy = top * sp * 1.1;
-        ground = ground + canopy;
     }
 
     let idx = u32(id.y) * u32(tw) + u32(id.x);
     heights[idx] = pack2x16float(vec2<f32>(ground, water));
-    let canopy8 = u32(clamp(canopy * 400.0, 0.0, 255.0));
+    let canopy8 = u32(clamp(canopy * 255.0, 0.0, 255.0));
     surface[idx] = material(cn) | (canopy8 << 8u) | (cflags(cn) << 16u) | (u32(kind) << 24u);
 }

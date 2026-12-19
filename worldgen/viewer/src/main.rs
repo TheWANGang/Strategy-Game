@@ -4,6 +4,7 @@
 mod app;
 mod camera;
 mod renderer;
+mod sprites;
 #[cfg(not(target_arch = "wasm32"))]
 mod snapshot;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
@@ -45,6 +46,17 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
 fn main() -> eframe::Result {
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--atlas") {
+        let (w, h, rgba) = sprites::tree_atlas();
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for px in rgba.chunks_exact(4) {
+            // Show transparency as magenta, the dithered shadow as dark grey.
+            let c = match px[3] { 0 => [255, 0, 255], 128 => [60, 60, 60], _ => [px[0], px[1], px[2]] };
+            ppm.extend_from_slice(&c);
+        }
+        std::fs::write(args.get(2).map(String::as_str).unwrap_or("atlas.ppm"), ppm).ok();
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("--snapshot") {
         if let Err(e) = snapshot::run(&args[2..]) {
             eprintln!("snapshot failed: {e}");

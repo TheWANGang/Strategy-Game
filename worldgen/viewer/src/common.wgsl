@@ -8,7 +8,7 @@ struct Globals {
     target_px: vec4<f32>,   // render target width, height, camera zoom, haze strength
     mode: vec4<u32>,        // view mode, wrap_x (unused: 0), texels per cell, pixel-art
     hover: vec4<i32>,       // hovered cell x, y, enabled, unused
-    extra: vec4<f32>,       // highest surface, lowest surface, shadows (0/1), unused
+    extra: vec4<f32>,       // highest surface, lowest surface, shadows (0/1), tree sprite scale (0 = hidden)
     inv_view_proj: mat4x4<f32>,
 };
 
