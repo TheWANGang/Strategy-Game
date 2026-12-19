@@ -3,6 +3,8 @@
 use eframe::egui;
 use eframe::egui_wgpu::wgpu;
 
+use crate::cdlod::config::ScaleConfig;
+use crate::cdlod::CdlodRenderer;
 use crate::close::render::{self, CloseRenderer};
 use crate::close::{CloseCamera, CloseScene, PIXEL_PX, Weather};
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
@@ -19,6 +21,13 @@ struct GenRequest {
     shape: world::Shape,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenderMode {
+    Close,
+    Hybrid,
+    Cdlod,
+}
+
 pub struct ViewerApp {
     world: Option<World>,
     request: GenRequest,
@@ -31,6 +40,10 @@ pub struct ViewerApp {
     weather: Weather,
     renderer: CloseRenderer,
     texture: Option<egui::TextureId>,
+    cdlod: CdlodRenderer,
+    cdlod_texture: Option<egui::TextureId>,
+    cdlod_loaded: bool,
+    render_mode: RenderMode,
     /// The generated cell under the pointer.
     hover: Option<(i64, i64)>,
     /// Game state, and the region the player is editing.
@@ -130,6 +143,10 @@ impl ViewerApp {
             weather: Weather::default(),
             renderer: CloseRenderer::new(&rs.device),
             texture: None,
+            cdlod: CdlodRenderer::new(&rs.device, ScaleConfig::default()),
+            cdlod_texture: None,
+            cdlod_loaded: false,
+            render_mode: RenderMode::Hybrid,
             hover: None,
             game: None,
             selected: None,
@@ -153,6 +170,8 @@ impl ViewerApp {
     fn world_replaced(&mut self, keep_camera: bool) {
         let Some(w) = &self.world else { return };
         self.renderer.reset();
+        self.cdlod.reset();
+        self.cdlod_loaded = false;
         let scene = CloseScene::new(w);
         // A new world opens on its own home, unless the old view is wanted.
         if !keep_camera || self.cam.is_none() {
@@ -508,6 +527,12 @@ impl ViewerApp {
                 });
         }
 
+        ui.horizontal(|ui| {
+            ui.label("Renderer");
+            ui.selectable_value(&mut self.render_mode, RenderMode::Hybrid, "Hybrid");
+            ui.selectable_value(&mut self.render_mode, RenderMode::Cdlod, "CDLOD");
+            ui.selectable_value(&mut self.render_mode, RenderMode::Close, "Close");
+        });
         ui.separator();
         ui.label(egui::RichText::new(
             "Drag: pan · Right-drag or Q/E: turn · Scroll: zoom\nClick: add parcel · Right-click: remove · G: grow\nWASD: pan · R: home · Tab: hide this panel",
@@ -711,6 +736,66 @@ impl ViewerApp {
         let (Some(scene), Some(cam)) = (&self.scene, &self.cam) else {
             return;
         };
+
+        if self.render_mode != RenderMode::Close {
+            if !self.cdlod_loaded {
+                if let Some(w) = &self.world {
+                    self.cdlod.load_world(&rs.device, &rs.queue, w);
+                    self.cdlod_loaded = true;
+                }
+            }
+            if self.cdlod.is_loaded() {
+                let (cww, cwh) = self.cdlod.world_size_m();
+                let nx = ((cam.target.x + ox) / ww.max(1.0)).clamp(0.0, 1.0) as f64;
+                let nz = ((cam.target.z + oz) / wh.max(1.0)).clamp(0.0, 1.0) as f64;
+                let target_world = glam::DVec3::new(nx * cww, 0.0, nz * cwh);
+                let half_w = (cam.half_m * (cww as f32 / ww.max(1.0))).clamp(200.0, 20_000.0);
+                let use_voxel = self.render_mode == RenderMode::Hybrid && half_w <= 1_400.0;
+                let (view, _art_size, recreated) = self.cdlod.render_live(
+                    &rs.device,
+                    &rs.queue,
+                    target_world,
+                    half_w,
+                    cam.yaw_deg,
+                    36.0,
+                    screen[0],
+                    screen[1],
+                    use_voxel,
+                );
+                let sampler = wgpu::SamplerDescriptor {
+                    label: Some("cdlod nearest"),
+                    mag_filter: wgpu::FilterMode::Nearest,
+                    min_filter: wgpu::FilterMode::Nearest,
+                    ..Default::default()
+                };
+                let mut egui_renderer = rs.renderer.write();
+                match self.cdlod_texture {
+                    Some(id) if recreated => egui_renderer
+                        .update_egui_texture_from_wgpu_texture_with_sampler_options(
+                            &rs.device, view, sampler, id,
+                        ),
+                    Some(_) => {}
+                    None => {
+                        self.cdlod_texture = Some(
+                            egui_renderer.register_native_texture_with_sampler_options(
+                                &rs.device, view, sampler,
+                            ),
+                        );
+                    }
+                }
+                drop(egui_renderer);
+                if let Some(id) = self.cdlod_texture {
+                    ui.painter_at(avail).image(
+                        id,
+                        avail,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                }
+                ui.ctx().request_repaint();
+                return;
+            }
+        }
 
         let shown = self
             .renderer

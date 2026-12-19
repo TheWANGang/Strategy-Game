@@ -101,6 +101,11 @@ pub struct CdlodRenderer {
     world_h_cells: usize,
     wrap_x: bool,
     sea_level_m: f32,
+    live_size: [u32; 2],
+    live_color_view: Option<wgpu::TextureView>,
+    live_norm_view: Option<wgpu::TextureView>,
+    live_depth_view: Option<wgpu::TextureView>,
+    live_post_view: Option<wgpu::TextureView>,
 }
 
 impl CdlodRenderer {
@@ -507,7 +512,26 @@ impl CdlodRenderer {
             world_h_cells: 0,
             wrap_x: false,
             sea_level_m: 0.0,
+            live_size: [0, 0],
+            live_color_view: None,
+            live_norm_view: None,
+            live_depth_view: None,
+            live_post_view: None,
         }
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.macro_view.is_some()
+    }
+
+    pub fn reset(&mut self) {
+        self.macro_view = None;
+        self.river_buf = None;
+        self.cached_tile_rect = [f32::NAN; 4];
+    }
+
+    pub fn world_size_m(&self) -> (f64, f64) {
+        self.scale.world_size_m(self.world_w_cells, self.world_h_cells)
     }
 
     /// Upload immutable macro world fields and extracted river SDF segments once per world.
@@ -572,6 +596,296 @@ impl CdlodRenderer {
         self.wrap_x = t.wrap_x;
         self.sea_level_m = t.sea_level_m;
         self.cached_tile_rect = [f32::NAN; 4];
+    }
+
+    /// Zero-readback live render for the interactive egui viewer (native & WebGPU).
+    /// Returns `(post_view, art_size, recreated)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_live(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_world: DVec3,
+        half_width_m: f32,
+        yaw_deg: f32,
+        pitch_deg: f32,
+        out_w: u32,
+        out_h: u32,
+        use_voxel: bool,
+    ) -> (&wgpu::TextureView, [u32; 2], bool) {
+        let art_scale: u32 = if half_width_m <= 2_600.0 {
+            3
+        } else if half_width_m <= 6_500.0 {
+            2
+        } else {
+            1
+        };
+        let art_w = (out_w / art_scale).max(64);
+        let art_h = (out_h / art_scale).max(64);
+        let mut recreated = false;
+        if self.live_size != [art_w, art_h] || self.live_post_view.is_none() {
+            let mk_col = |label| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: art_w, height: art_h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            };
+            self.live_color_view = Some(mk_col("cdlod live g_color").create_view(&Default::default()));
+            self.live_norm_view = Some(mk_col("cdlod live g_normal").create_view(&Default::default()));
+            self.live_post_view = Some(mk_col("cdlod live post").create_view(&Default::default()));
+            let dtex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("cdlod live depth"),
+                size: wgpu::Extent3d { width: art_w, height: art_h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            self.live_depth_view = Some(dtex.create_view(&Default::default()));
+            self.live_size = [art_w, art_h];
+            recreated = true;
+        }
+
+        let (ww_m, wh_m) = self.scale.world_size_m(self.world_w_cells, self.world_h_cells);
+        let origin = FloatingOrigin::snapped(target_world, 16.0);
+        let aspect = out_w as f32 / out_h.max(1) as f32;
+        let (view_proj, eye_dir, cam_right, cam_up) =
+            origin.ortho_view_proj(target_world, yaw_deg, pitch_deg, half_width_m, aspect);
+        let (sb, sh) = (215.0_f32.to_radians(), 36.0_f32.to_radians());
+        let sun = Vec3::new(sh.cos() * sb.sin(), sh.sin(), -sh.cos() * sb.cos()).normalize();
+        let focus_local = origin.to_local(target_world);
+        let sun_vp = build_sun_vp(focus_local, sun, half_width_m * 1.45);
+
+        let span = (half_width_m * 2.8).clamp(1_600.0, ww_m.max(wh_m) as f32);
+        let min_x = ((target_world.x as f32) - span * 0.5).clamp(0.0, (ww_m as f32 - span).max(0.0));
+        let min_z = ((target_world.z as f32) - span * 0.5).clamp(0.0, (wh_m as f32 - span).max(0.0));
+        let tile_rect = [min_x, min_z, span, span];
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("cdlod live frame"),
+        });
+
+        if self.cached_tile_rect != tile_rect {
+            if let (Some(macro_view), Some(river_buf)) = (&self.macro_view, &self.river_buf) {
+                let synth = SynthParams {
+                    tile_rect,
+                    dims: [
+                        TILE_RES as f32,
+                        self.world_w_cells as f32,
+                        self.world_h_cells as f32,
+                        self.scale.cell_m as f32,
+                    ],
+                    misc: [
+                        self.scale.relief_scale,
+                        self.river_count as f32,
+                        if self.wrap_x { 1.0 } else { 0.0 },
+                        self.sea_level_m,
+                    ],
+                };
+                queue.write_buffer(&self.synth_buf, 0, bytemuck::bytes_of(&synth));
+                let synth_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("cdlod live synth bg"),
+                    layout: &self.synth_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: self.synth_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(macro_view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: river_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.tile_view) },
+                    ],
+                });
+                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("cdlod live synth pass"),
+                    timestamp_writes: None,
+                });
+                cpass.set_pipeline(&self.synth_pipeline);
+                cpass.set_bind_group(0, &synth_bg, &[]);
+                let groups = TILE_RES.div_ceil(16);
+                cpass.dispatch_workgroups(groups, groups, 1);
+                drop(cpass);
+                self.cached_tile_rect = tile_rect;
+            }
+        }
+
+        let nodes = select_nodes(&self.scale, &origin, target_world, ww_m, wh_m, (half_width_m * 2.1) as f64);
+        let inst_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod live instances"),
+            contents: bytemuck::cast_slice(&nodes),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let trees = scatter_trees(&origin, tile_rect, half_width_m);
+        let tree_count = trees.len() as u32;
+        let dummy_tree = [TreeInst::zeroed()];
+        let tree_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod live trees"),
+            contents: bytemuck::cast_slice(if trees.is_empty() { &dummy_tree[..] } else { &trees }),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        let voxel_side: u32 = 160;
+        let col_m = (half_width_m * 2.4 / voxel_side as f32).clamp(2.5, 16.0);
+        let vert_step_m = (col_m * 0.28).clamp(0.9, 4.0);
+        let frame = FrameUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            sun_view_proj: sun_vp.to_cols_array_2d(),
+            origin: [
+                origin.origin_m.x as f32,
+                0.0,
+                origin.origin_m.z as f32,
+                if use_voxel { col_m } else { self.scale.node_grid_res as f32 },
+            ],
+            tile_rect,
+            focus: [focus_local.x, focus_local.y, focus_local.z, if use_voxel { vert_step_m } else { 0.0 }],
+            sun: [sun.x, sun.y, sun.z, half_width_m],
+            eye: [eye_dir.x, eye_dir.y, eye_dir.z, if use_voxel { voxel_side as f32 } else { self.scale.relief_scale }],
+            world: [TILE_RES as f32, ww_m as f32, wh_m as f32, self.sea_level_m],
+            cam_right: [cam_right.x, cam_right.y, cam_right.z, 1.0],
+            cam_up: [cam_up.x, cam_up.y, cam_up.z, 1.0 / SHADOW_RES as f32],
+        };
+        queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
+
+        let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod live shadow bg"),
+            layout: &self.shadow_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.tile_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.tile_samp) },
+            ],
+        });
+        let render_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod live render bg"),
+            layout: &self.render_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.tile_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.tile_samp) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.shadow_samp) },
+            ],
+        });
+        {
+            let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cdlod live shadow pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            spass.set_bind_group(0, &shadow_bg, &[]);
+            if use_voxel {
+                spass.set_pipeline(&self.voxel_shadow_pipeline);
+                spass.draw(0..30, 0..(voxel_side * voxel_side));
+            } else {
+                spass.set_pipeline(&self.terrain_shadow_pipeline);
+                spass.set_vertex_buffer(0, self.grid_vb.slice(..));
+                spass.set_vertex_buffer(1, inst_buf.slice(..));
+                spass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
+                spass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
+            }
+            if tree_count > 0 {
+                spass.set_pipeline(&self.tree_shadow_pipeline);
+                spass.set_vertex_buffer(0, tree_buf.slice(..));
+                spass.draw(0..TREE_CARDS * 6, 0..tree_count);
+            }
+        }
+
+        let color_view = self.live_color_view.as_ref().unwrap();
+        let norm_view = self.live_norm_view.as_ref().unwrap();
+        let depth_view = self.live_depth_view.as_ref().unwrap();
+        let post_view = self.live_post_view.as_ref().unwrap();
+        {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cdlod live gbuf pass"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: color_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.40, g: 0.56, b: 0.78, a: 1.0 }), store: wgpu::StoreOp::Store },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: norm_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.5, g: 1.0, b: 0.5, a: 0.0 }), store: wgpu::StoreOp::Store },
+                    }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rpass.set_bind_group(0, &render_bg, &[]);
+            if use_voxel {
+                rpass.set_pipeline(&self.voxel_pipeline);
+                rpass.draw(0..30, 0..(voxel_side * voxel_side));
+            } else {
+                rpass.set_pipeline(&self.terrain_pipeline);
+                rpass.set_vertex_buffer(0, self.grid_vb.slice(..));
+                rpass.set_vertex_buffer(1, inst_buf.slice(..));
+                rpass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
+                rpass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
+            }
+            if tree_count > 0 {
+                rpass.set_pipeline(&self.tree_pipeline);
+                rpass.set_vertex_buffer(0, tree_buf.slice(..));
+                rpass.draw(0..TREE_CARDS * 6, 0..tree_count);
+            }
+            if half_width_m <= 2_400.0 {
+                rpass.set_pipeline(&self.prop_pipeline);
+                rpass.draw(0..6, 0..(128 * 128));
+            }
+        }
+
+        let post_params = PostParams { params: [0.16, 0.0038, 0.35, 0.0] };
+        queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_params));
+        let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod live post bg"),
+            layout: &self.post_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.post_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(color_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(norm_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(depth_view) },
+            ],
+        });
+        {
+            let mut ppass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cdlod live post pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: post_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            ppass.set_pipeline(&self.post_pipeline);
+            ppass.set_bind_group(0, &post_bg, &[]);
+            ppass.draw(0..3, 0..1);
+        }
+        queue.submit([encoder.finish()]);
+        (post_view, [art_w, art_h], recreated)
     }
 
     /// Render one snapshot frame to an RGBA8 image via Vulkan/WebGPU readback.
