@@ -120,6 +120,7 @@ Total body size is **`52 * width * height` bytes** (`6,815,776` bytes total at `
 
 See [`src/types.rs`](src/types.rs) (`WorldManifest`). Key sections:
 - `params` & `chosen_seed` — exact parameters and winning retry seed.
+  Scale parameters (ADR 0026): `metres_per_cell` (ground distance per cell, default 100), `landform_scale` (hills and valleys across the map, 1.0 = original), `relief` (multiplies all heights and depths) and `latitude_centre` (latitude at the middle of the map, 0 = equator). Heights in `terrain.bin` are always real metres; horizontal distance is `metres_per_cell` per cell.
 - `places` — `{ id, kind, x, y, elevation_m, basin_id, capacity, score, resources }`.
 - `routes` — `{ id, kind, a, b, length, capacity, risk, seasonal_closure, build_cost, max_elevation_m, path: [[x, y], ...] }`.
 - `candidate_canals` — recognized low narrow isthmuses with `path`, `elevation_profile_m`, `estimated_locks`, `estimated_cost`, and `shortcut_ratio`.

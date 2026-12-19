@@ -85,6 +85,30 @@ pub struct WorldParams {
     pub erosion_droplets: u32,
     /// Maximum retry attempts when searching for a valid, fair world.
     pub max_attempts: u32,
+    /// Ground distance covered by one cell, in metres (ADR 0026).
+    #[serde(default = "default_metres_per_cell")]
+    pub metres_per_cell: f32,
+    /// How many hills and valleys fit across the map: 1.0 is the original
+    /// layout, 2.0 halves the spacing between landforms.
+    #[serde(default = "one")]
+    pub landform_scale: f32,
+    /// Multiplies every height and depth: 1.0 gives land up to about
+    /// 3,600–5,400 m and seas down to about 4,400 m.
+    #[serde(default = "one")]
+    pub relief: f32,
+    /// Latitude at the middle of the map, from 0.0 (equator) to 1.0 (pole), in
+    /// the same units as `climate_span`. A small regional map wants a narrow
+    /// span around a temperate centre.
+    #[serde(default)]
+    pub latitude_centre: f32,
+}
+
+fn default_metres_per_cell() -> f32 {
+    100.0
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl WorldParams {
@@ -108,6 +132,10 @@ impl WorldParams {
                 plate_count: 18,
                 erosion_droplets: 35_000,
                 max_attempts: 8,
+                metres_per_cell: 100.0,
+                landform_scale: 1.0,
+                relief: 1.0,
+                latitude_centre: 0.0,
             },
             WorldPreset::Continents => Self {
                 preset,
@@ -127,6 +155,10 @@ impl WorldParams {
                 plate_count: 16,
                 erosion_droplets: 55_000,
                 max_attempts: 8,
+                metres_per_cell: 100.0,
+                landform_scale: 1.0,
+                relief: 1.0,
+                latitude_centre: 0.0,
             },
             WorldPreset::InlandSea => Self {
                 preset,
@@ -146,6 +178,10 @@ impl WorldParams {
                 plate_count: 14,
                 erosion_droplets: 55_000,
                 max_attempts: 8,
+                metres_per_cell: 100.0,
+                landform_scale: 1.0,
+                relief: 1.0,
+                latitude_centre: 0.0,
             },
             WorldPreset::Frontier => Self {
                 preset,
@@ -165,6 +201,10 @@ impl WorldParams {
                 plate_count: 16,
                 erosion_droplets: 50_000,
                 max_attempts: 8,
+                metres_per_cell: 100.0,
+                landform_scale: 1.0,
+                relief: 1.0,
+                latitude_centre: 0.0,
             },
         }
     }

@@ -55,7 +55,10 @@ fn step_cost(grid: &WorldGrid, i: usize, j: usize, diagonal: bool, salt: u64) ->
 
 fn neighbours(grid: &WorldGrid, i: usize) -> impl Iterator<Item = usize> + '_ {
     let (x, y) = grid.coords(i);
-    (0..4).filter_map(move |k| grid.step(x, y, D4_DX[k], D4_DY[k]).map(|(nx, ny)| grid.idx(nx, ny)))
+    (0..4).filter_map(move |k| {
+        grid.step(x, y, D4_DX[k], D4_DY[k])
+            .map(|(nx, ny)| grid.idx(nx, ny))
+    })
 }
 
 /// Partition the grid into parcels, writing `grid.parcel_id`.
@@ -91,11 +94,12 @@ pub fn build_parcels(grid: &mut WorldGrid, seed: u64) -> (Vec<ParcelInfo>, Vec<P
     // Grow all seeds together by cheapest path; ties go to the lower cell index.
     let mut cost = vec![u32::MAX; n];
     let mut heap = BinaryHeap::new();
-    let push_seed = |i: usize, id: u32, owner: &mut Vec<u32>, cost: &mut Vec<u32>, heap: &mut BinaryHeap<_>| {
-        owner[i] = id;
-        cost[i] = 0;
-        heap.push(Reverse((0u32, i)));
-    };
+    let push_seed =
+        |i: usize, id: u32, owner: &mut Vec<u32>, cost: &mut Vec<u32>, heap: &mut BinaryHeap<_>| {
+            owner[i] = id;
+            cost[i] = 0;
+            heap.push(Reverse((0u32, i)));
+        };
     for (k, &i) in seeds.iter().enumerate() {
         if owner[i] == NONE {
             push_seed(i, k as u32, &mut owner, &mut cost, &mut heap);
@@ -110,9 +114,13 @@ pub fn build_parcels(grid: &mut WorldGrid, seed: u64) -> (Vec<ParcelInfo>, Vec<P
             }
             let (x, y) = grid.coords(i);
             for k in 0..8 {
-                let Some((nx, ny)) = grid.step(x, y, D8_DX[k], D8_DY[k]) else { continue };
+                let Some((nx, ny)) = grid.step(x, y, D8_DX[k], D8_DY[k]) else {
+                    continue;
+                };
                 let j = grid.idx(nx, ny);
-                let Some(step) = step_cost(grid, i, j, k % 2 == 1, salt) else { continue };
+                let Some(step) = step_cost(grid, i, j, k % 2 == 1, salt) else {
+                    continue;
+                };
                 let nc = c + step;
                 if nc < cost[j] {
                     cost[j] = nc;
@@ -154,7 +162,11 @@ pub fn build_parcels(grid: &mut WorldGrid, seed: u64) -> (Vec<ParcelInfo>, Vec<P
         p
     };
     for p in 0..next as u32 {
-        let min = if land(grid, seeds[p as usize]) { MIN_LAND_CELLS } else { MIN_WATER_CELLS };
+        let min = if land(grid, seeds[p as usize]) {
+            MIN_LAND_CELLS
+        } else {
+            MIN_WATER_CELLS
+        };
         let root = find(&parent, p);
         if root != p || size[p as usize] >= min {
             continue;
@@ -183,7 +195,14 @@ pub fn build_parcels(grid: &mut WorldGrid, seed: u64) -> (Vec<ParcelInfo>, Vec<P
     }
 
     let mut infos: Vec<ParcelInfo> = (0..count)
-        .map(|id| ParcelInfo { id, water: false, cells: 0, x: 0, y: 0, mean_elevation_m: 0.0 })
+        .map(|id| ParcelInfo {
+            id,
+            water: false,
+            cells: 0,
+            x: 0,
+            y: 0,
+            mean_elevation_m: 0.0,
+        })
         .collect();
     for (r, &id) in renumber.iter().enumerate() {
         if id != NONE {
@@ -216,7 +235,9 @@ pub fn build_parcels(grid: &mut WorldGrid, seed: u64) -> (Vec<ParcelInfo>, Vec<P
         let (x, y) = grid.coords(i);
         for k in 0..2 {
             // East and south neighbours only, so each cell side counts once.
-            let Some((nx, ny)) = grid.step(x, y, D4_DX[k], D4_DY[k]) else { continue };
+            let Some((nx, ny)) = grid.step(x, y, D4_DX[k], D4_DY[k]) else {
+                continue;
+            };
             let j = grid.idx(nx, ny);
             let (a, b) = (grid.parcel_id[i], grid.parcel_id[j]);
             if a == b {
@@ -239,12 +260,19 @@ pub fn build_parcels(grid: &mut WorldGrid, seed: u64) -> (Vec<ParcelInfo>, Vec<P
                 ParcelEdgeKind::Coast
             } else if e.river * 3 >= e.length {
                 ParcelEdgeKind::River
-            } else if e.height / e.length as f32 > pa.mean_elevation_m.max(pb.mean_elevation_m) + 120.0 {
+            } else if e.height / e.length as f32
+                > pa.mean_elevation_m.max(pb.mean_elevation_m) + 120.0
+            {
                 ParcelEdgeKind::Ridge
             } else {
                 ParcelEdgeKind::Open
             };
-            ParcelEdge { a, b, kind, length: e.length }
+            ParcelEdge {
+                a,
+                b,
+                kind,
+                length: e.length,
+            }
         })
         .collect();
     (infos, edges)

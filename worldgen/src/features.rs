@@ -49,7 +49,11 @@ impl Ord for CostNode {
 }
 
 /// Compile features, graph edges, candidate canals, and start fairness from a finished grid.
-pub fn extract_features(grid: &mut WorldGrid, params: &WorldParams, attempt: u32) -> ExtractedWorld {
+pub fn extract_features(
+    grid: &mut WorldGrid,
+    params: &WorldParams,
+    attempt: u32,
+) -> ExtractedWorld {
     let mut places: Vec<Place> = Vec::new();
     let mut next_id = 0u32;
 
@@ -390,7 +394,12 @@ fn harbour_shelter_score(grid: &WorldGrid, x: usize, y: usize) -> f32 {
 
 /// Detect narrow water channels pinched between two opposite shores.
 fn strait_score(grid: &WorldGrid, x: usize, y: usize) -> Option<f32> {
-    let axes = [(1.0_f32, 0.0_f32), (0.0, 1.0), (0.707, 0.707), (0.707, -0.707)];
+    let axes = [
+        (1.0_f32, 0.0_f32),
+        (0.0, 1.0),
+        (0.707, 0.707),
+        (0.707, -0.707),
+    ];
     let mut best: Option<f32> = None;
 
     for &(ax, ay) in &axes {
@@ -439,7 +448,12 @@ fn strait_score(grid: &WorldGrid, x: usize, y: usize) -> Option<f32> {
 /// Detect mountain saddle passes (higher ridges on opposite sides, lower valleys perpendicular).
 fn pass_score(grid: &WorldGrid, x: usize, y: usize) -> Option<f32> {
     let e0 = grid.elevation_m[y * grid.width + x];
-    let axes = [(1.0_f32, 0.0_f32), (0.0, 1.0), (0.707, 0.707), (0.707, -0.707)];
+    let axes = [
+        (1.0_f32, 0.0_f32),
+        (0.0, 1.0),
+        (0.707, 0.707),
+        (0.707, -0.707),
+    ];
     let mut best: Option<f32> = None;
 
     for &(ax, ay) in &axes {
@@ -581,9 +595,14 @@ fn build_routes(grid: &WorldGrid, places: &[Place]) -> Vec<Route> {
             if seen_pairs.contains(&pair) {
                 continue;
             }
-            if let Some((path, cost, max_e, river_frac)) =
-                astar_route(grid, pa.x as usize, pa.y as usize, pb.x as usize, pb.y as usize, true)
-            {
+            if let Some((path, cost, max_e, river_frac)) = astar_route(
+                grid,
+                pa.x as usize,
+                pa.y as usize,
+                pb.x as usize,
+                pb.y as usize,
+                true,
+            ) {
                 let euclid = grid
                     .dist_sq(pa.x as f32, pa.y as f32, pb.x as f32, pb.y as f32)
                     .sqrt()
@@ -593,9 +612,7 @@ fn build_routes(grid: &WorldGrid, places: &[Place]) -> Vec<Route> {
                 }
                 let kind = if river_frac > 0.45 {
                     RouteKind::River
-                } else if max_e > 1350.0
-                    || pa.kind == PlaceKind::Pass
-                    || pb.kind == PlaceKind::Pass
+                } else if max_e > 1350.0 || pa.kind == PlaceKind::Pass || pb.kind == PlaceKind::Pass
                 {
                     RouteKind::MountainPass
                 } else {
@@ -666,9 +683,7 @@ fn build_routes(grid: &WorldGrid, places: &[Place]) -> Vec<Route> {
             ) else {
                 continue;
             };
-            if let Some((path, cost, _, coastal_frac)) =
-                astar_route(grid, sx, sy, ex, ey, false)
-            {
+            if let Some((path, cost, _, coastal_frac)) = astar_route(grid, sx, sy, ex, ey, false) {
                 let euclid = grid
                     .dist_sq(sx as f32, sy as f32, ex as f32, ey as f32)
                     .sqrt()
@@ -743,7 +758,12 @@ fn astar_route(
     let start = sy * w + sx;
     let goal = ey * w + ex;
     if start == goal {
-        return Some((vec![[sx as u16, sy as u16]], 0.0, grid.elevation_m[start], 0.0));
+        return Some((
+            vec![[sx as u16, sy as u16]],
+            0.0,
+            grid.elevation_m[start],
+            0.0,
+        ));
     }
 
     let mut g_score = vec![f32::INFINITY; n];
@@ -1208,7 +1228,11 @@ fn select_and_validate_starts(
 
     let mut warnings = Vec::new();
     if !viable_starts {
-        warnings.push(format!("found only {} of {} viable starts", picked.len(), desired));
+        warnings.push(format!(
+            "found only {} of {} viable starts",
+            picked.len(),
+            desired
+        ));
     }
     if !all_starts_connected {
         warnings.push("not all starting sites are connected by extracted routes".to_string());
