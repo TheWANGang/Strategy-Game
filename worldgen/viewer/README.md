@@ -48,33 +48,23 @@ cargo test --release --manifest-path worldgen/viewer/Cargo.toml
 - `world.rs` reads `terrain.bin` and `world.json` exactly as
   [`FORMAT.md`](../FORMAT.md) describes. Even in-browser generation goes through the
   encoded format, so the format stays the contract.
-- Two rendering engines, both independent of egui; switch under View → Engine.
-- `stylized.rs` (default, the style test): the world as a smooth mesh, drawn at about
-  330 pixels tall and scaled up in whole pixels.
+- `stylized.rs`: the rendering engine, independent of egui. It draws the world as a smooth
+  mesh at about 330 pixels tall and scales it up in whole pixels.
   - `stylized.wgsl`: light falls into four bands whose colours shift hue: shadows go
     blue-violet, light goes warm. Small clumps of texture push light across band edges, so
     it reads as painted. Sun shadows come from a shadow map fitted around the view.
     - Trees are a trunk plus about 30 small camera-facing leaf cards. Each card is lit as
       part of one rounded crown and as a small clump of its own.
     - Rivers are ribbons along smoothed, slightly meandering courses.
-    - Farmland is a patchwork of fields.
+    - Diagnostic layers swap the terrain colours for flat data colours.
   - `stylized_post.wgsl`: soft outlines in a darker, cooler shade of the object's own
     colour (never black), highlights on ground creases, haze with distance, sky, a slight
     vignette.
+  - `stylized_overlay.wgsl`: routes and places, drawn once faintly through terrain and once
+    against the scene's depth.
   - When trees would be under about 7 pixels per cell, they turn into a canopy texture.
-- `renderer.rs`: the earlier engine, which also draws diagnostic layers and the overlay.
-  - `bake.wgsl` (compute, once per world): bakes a fine height field, several samples per
-    cell, from the cells. Coastlines come from a continuous field with domain warping, so
-    they don't follow the cell grid. It adds fine relief (ridged on steep ground), river
-    channels along each cell's `flow_dir`, and tree crowns of varied, irregular shapes as part
-    of the surface.
-  - `march.wgsl` (every frame): traces each screen pixel through that field. There's no
-    terrain geometry, so every pixel gets its own material texture, sun light, shadow and
-    sky light. Water shows depth, the seabed, foam and glints. Haze and a little dithering
-    finish it.
-  - `post.wgsl`: subtle outlines from depth. `overlay.wgsl`: routes and places, drawn once
-    faintly through terrain and once normally.
+- `renderer.rs`: settings and helpers shared by the engine, the UI and snapshots.
 - `snapshot.rs`: renders one frame natively, without a window, for checking the look:
   `cargo run --release -- --snapshot out.ppm continents 42 45 8` (preset, seed, rotation,
-  zoom; add `480 300 -1 0 traced` for the earlier engine). Uses any Vulkan device, including Mesa's software driver.
+  zoom; `SNAPSHOT_LAYER=3` or `SNAPSHOT_OVERLAY=1` for layers and the overlay). Uses any Vulkan device, including Mesa's software driver.
 - `app.rs`: the egui tool UI. The renderer doesn't depend on egui.

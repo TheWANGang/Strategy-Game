@@ -143,12 +143,9 @@ mod tests {
 
     #[test]
     fn shaders_validate() {
-        validate(&crate::renderer::march_source());
-        validate(&crate::renderer::bake_source());
-        validate(include_str!("overlay.wgsl"));
-        validate(include_str!("post.wgsl"));
         validate(crate::stylized::shader_source());
         validate(crate::stylized::post_source());
+        validate(crate::stylized::overlay_source());
     }
 
     #[test]

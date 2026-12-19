@@ -1,11 +1,11 @@
 //! The viewer application: egui tooling around the rendering engine.
 
 use eframe::egui;
-use eframe::egui_wgpu::{self, wgpu};
+use eframe::egui_wgpu::wgpu;
 use glam::Vec3;
 
 use crate::camera::{Camera, auto_pitch, pick};
-use crate::renderer::{FrameParams, Look, OverlayOptions, Renderer, surface_smooth, surface_units};
+use crate::renderer::{FrameParams, Look, OverlayOptions, surface_smooth, surface_units};
 use crate::stylized::Stylized;
 use crate::world::{self, World};
 
@@ -28,23 +28,11 @@ struct GenRequest {
     players: u32,
 }
 
-/// Which rendering engine draws the world.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Engine {
-    /// Mesh, light bands, shadows and leaf-card trees (the style test).
-    Stylized,
-    /// The earlier per-pixel height-field tracer; also draws layers and the overlay.
-    Traced,
-}
-
 pub struct ViewerApp {
-    renderer: Renderer,
     stylized: Stylized,
-    engine: Engine,
     auto_tilt: bool,
     auto_pixel: bool,
     texture: Option<egui::TextureId>,
-    texture_from: Option<bool>,
     world: Option<World>,
     camera: Camera,
     yaw_target: f32,
@@ -68,7 +56,6 @@ impl ViewerApp {
             .wgpu_render_state
             .as_ref()
             .expect("the viewer needs the wgpu renderer (WebGPU in the browser)");
-        let renderer = Renderer::new(&rs.device);
         let stylized = Stylized::new(&rs.device);
         let mut request = GenRequest {
             preset: 1,
@@ -85,13 +72,10 @@ impl ViewerApp {
         }
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         Self {
-            renderer,
             stylized,
-            engine: Engine::Stylized,
             auto_tilt: true,
             auto_pixel: true,
             texture: None,
-            texture_from: None,
             world: None,
             camera: Camera::fit(512, 512),
             yaw_target: 0.0,
@@ -110,7 +94,7 @@ impl ViewerApp {
         }
     }
 
-    fn run_pending(&mut self, rs: &egui_wgpu::RenderState) {
+    fn run_pending(&mut self) {
         let Some((req, frames)) = self.pending.take() else {
             return;
         };
@@ -132,7 +116,6 @@ impl ViewerApp {
                     self.camera = home_camera(&w);
                     self.yaw_target = self.camera.yaw_deg;
                 }
-                self.renderer.set_world(&rs.device, &rs.queue, &w);
                 self.stylized.set_world();
                 self.status = format!(
                     "{preset} · seed {} · {}×{} · generated in {ms} ms",
@@ -204,18 +187,6 @@ impl ViewerApp {
         });
 
         egui::CollapsingHeader::new("View").default_open(true).show(ui, |ui| {
-            egui::ComboBox::from_label("Engine")
-                .selected_text(match self.engine {
-                    Engine::Stylized => "Stylised (style test)",
-                    Engine::Traced => "Traced (previous)",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.engine, Engine::Stylized, "Stylised (style test)");
-                    ui.selectable_value(&mut self.engine, Engine::Traced, "Traced (previous)");
-                });
-            if self.engine == Engine::Stylized && (self.mode != 0 || self.show_overlay) {
-                ui.label(egui::RichText::new("Layers and the overlay are drawn by the traced engine.").weak());
-            }
             egui::ComboBox::from_label("Layer")
                 .selected_text(MODES[self.mode])
                 .show_ui(ui, |ui| {
@@ -254,7 +225,6 @@ impl ViewerApp {
             ui.add(egui::Slider::new(&mut self.look.roughness, 0.0..=2.0).text("Roughness"));
             ui.add(egui::Slider::new(&mut self.look.grain, 0.0..=3.0).text("Texture"));
             ui.checkbox(&mut self.look.shadows, "Shadows");
-            ui.checkbox(&mut self.look.pixel_art, "Dithered colour");
             ui.add(egui::Slider::new(&mut self.look.outline, 0.0..=1.0).text("Outlines"));
             ui.add(egui::Slider::new(&mut self.look.haze, 0.0..=1.0).text("Haze"));
             ui.collapsing("Debug", |ui| {
@@ -455,7 +425,7 @@ impl ViewerApp {
             self.camera.yaw_deg = self.yaw_target;
         }
         if self.auto_tilt {
-            self.camera.pitch_deg = if self.engine == Engine::Stylized { auto_pitch(self.camera.zoom) } else { 45.0 };
+            self.camera.pitch_deg = auto_pitch(self.camera.zoom);
         }
         // Keep the view on the world.
         let wf = width as f32;
@@ -500,7 +470,7 @@ impl eframe::App for ViewerApp {
         let Some(rs) = frame.wgpu_render_state().cloned() else {
             return;
         };
-        self.run_pending(&rs);
+        self.run_pending();
         if self.pending.is_some() {
             ui.ctx().request_repaint();
         }
@@ -580,24 +550,11 @@ impl eframe::App for ViewerApp {
                 look: &self.look,
                 mode: self.mode as u32,
                 time,
-                hover: self.hover,
                 overlay: &self.overlay,
                 show_overlay: self.show_overlay,
-                max_height: self.max_surface,
             };
-            let use_stylized = self.engine == Engine::Stylized && self.mode == 0 && !self.show_overlay;
-            let size = [tw as u32, th as u32];
-            let mut recreated = if use_stylized {
-                self.stylized.render(&rs.device, &rs.queue, w, size, &params)
-            } else {
-                self.renderer.render(&rs.device, &rs.queue, w, size, &params)
-            };
-            if self.texture_from != Some(use_stylized) {
-                recreated = true;
-                self.texture_from = Some(use_stylized);
-            }
-            let view = if use_stylized { self.stylized.color_view() } else { self.renderer.color_view() };
-            if let Some(view) = view {
+            let recreated = self.stylized.render(&rs.device, &rs.queue, w, [tw as u32, th as u32], &params);
+            if let Some(view) = self.stylized.color_view() {
                 let sampler = wgpu::SamplerDescriptor {
                     label: Some("nearest"),
                     mag_filter: wgpu::FilterMode::Nearest,

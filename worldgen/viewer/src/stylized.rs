@@ -8,7 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::wgpu;
 use glam::{Mat4, Vec3, Vec4};
 
-use crate::renderer::{COLOR_FORMAT, FrameParams, Look};
+use crate::renderer::{COLOR_FORMAT, FrameParams, Look, OverlayOptions, OverlayVertex};
 use crate::world::{World, flags};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -26,6 +26,9 @@ pub fn shader_source() -> &'static str {
 }
 pub fn post_source() -> &'static str {
     include_str!("stylized_post.wgsl")
+}
+pub fn overlay_source() -> &'static str {
+    include_str!("stylized_overlay.wgsl")
 }
 
 #[repr(C)]
@@ -81,7 +84,13 @@ struct Mesh {
     water_indices: Vec<u32>,
     trees: Vec<TreeInstance>,
     chunks: Vec<Chunk>,
+    height: Vec<f32>,
+    vw: usize,
+    vh: usize,
+    s: usize,
 }
+
+type DrawBuffer = Option<(wgpu::Buffer, u32)>;
 
 struct MeshGpu {
     key: [u32; 4],
@@ -91,6 +100,27 @@ struct MeshGpu {
     water_ib: Option<wgpu::Buffer>,
     trees: Option<wgpu::Buffer>,
     chunks: Vec<Chunk>,
+    height: Vec<f32>,
+    vw: usize,
+    vh: usize,
+    s: usize,
+    /// Per-vertex colours of the diagnostic layer they were built for.
+    layer: Option<(u32, wgpu::Buffer)>,
+    /// Overlay lines and markers, and the options they were built for.
+    overlay: Option<(OverlayOptions, DrawBuffer, DrawBuffer)>,
+}
+
+impl MeshGpu {
+    /// Mesh surface height at continuous cell coordinates.
+    fn height_at(&self, x: f32, z: f32) -> f32 {
+        let fx = (x * self.s as f32).clamp(0.0, (self.vw - 1) as f32);
+        let fz = (z * self.s as f32).clamp(0.0, (self.vh - 1) as f32);
+        let (i0, j0) = (fx.floor() as usize, fz.floor() as usize);
+        let (i1, j1) = ((i0 + 1).min(self.vw - 1), (j0 + 1).min(self.vh - 1));
+        let (tx, tz) = (fx - i0 as f32, fz - j0 as f32);
+        let h = |i: usize, j: usize| self.height[j * self.vw + i];
+        (h(i0, j0) * (1.0 - tx) + h(i1, j0) * tx) * (1.0 - tz) + (h(i0, j1) * (1.0 - tx) + h(i1, j1) * tx) * tz
+    }
 }
 
 struct Target {
@@ -117,6 +147,9 @@ pub struct Stylized {
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     tree_shadow_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
+    overlay_bind_group: wgpu::BindGroup,
+    /// Lines and markers, each as (x-ray, solid).
+    overlay_pipelines: [(wgpu::RenderPipeline, wgpu::RenderPipeline); 2],
     mesh: Option<MeshGpu>,
     target: Option<Target>,
 }
@@ -282,7 +315,7 @@ impl Stylized {
                         layout: &wgpu::PipelineLayout,
                         vs: &str,
                         fs: Option<&str>,
-                        buffer: &wgpu::VertexBufferLayout,
+                        buffers: &[Option<wgpu::VertexBufferLayout>],
                         shadow: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -291,7 +324,7 @@ impl Stylized {
                     module: &shader,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: &[Some(buffer.clone())],
+                    buffers,
                 },
                 primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
                 depth_stencil: Some(depth(if shadow { shadow_bias } else { Default::default() })),
@@ -306,13 +339,80 @@ impl Stylized {
                 cache: None,
             })
         };
-        let terrain_pipeline = pipeline("terrain", &main_pl, "vs_terrain", Some("fs_terrain"), &terrain_buf, false);
-        let water_pipeline = pipeline("water", &main_pl, "vs_water", Some("fs_water"), &water_buf, false);
-        let tree_pipeline = pipeline("trees", &main_pl, "vs_tree", Some("fs_tree"), &tree_buf, false);
+        let layer_attrs = wgpu::vertex_attr_array![4 => Unorm8x4];
+        let layer_buf = wgpu::VertexBufferLayout {
+            array_stride: 4,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &layer_attrs,
+        };
+        let terrain_pipeline = pipeline(
+            "terrain",
+            &main_pl,
+            "vs_terrain",
+            Some("fs_terrain"),
+            &[Some(terrain_buf.clone()), Some(layer_buf)],
+            false,
+        );
+        let water_pipeline = pipeline("water", &main_pl, "vs_water", Some("fs_water"), &[Some(water_buf)], false);
+        let tree_pipeline = pipeline("trees", &main_pl, "vs_tree", Some("fs_tree"), &[Some(tree_buf.clone())], false);
         let terrain_shadow_pipeline =
-            pipeline("terrain shadow", &shadow_pl, "vs_terrain_shadow", None, &terrain_buf, true);
+            pipeline("terrain shadow", &shadow_pl, "vs_terrain_shadow", None, &[Some(terrain_buf)], true);
         let tree_shadow_pipeline =
-            pipeline("tree shadow", &shadow_pl, "vs_tree", Some("fs_tree_shadow"), &tree_buf, true);
+            pipeline("tree shadow", &shadow_pl, "vs_tree", Some("fs_tree_shadow"), &[Some(tree_buf)], true);
+
+        let overlay_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("stylized_overlay.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(overlay_source().into()),
+        });
+        let overlay_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("overlay bind group"),
+            layout: &shadow_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() }],
+        });
+        let overlay_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4];
+        let overlay_pipeline = |topology, xray: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("overlay"),
+                layout: Some(&shadow_pl),
+                vertex: wgpu::VertexState {
+                    module: &overlay_shader,
+                    entry_point: Some(if xray { "vs_xray" } else { "vs_solid" }),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<OverlayVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &overlay_attrs,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(if xray { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::LessEqual }),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &overlay_shader,
+                    entry_point: Some("fs_overlay"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: COLOR_FORMAT,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let lines = wgpu::PrimitiveTopology::LineList;
+        let tris = wgpu::PrimitiveTopology::TriangleList;
+        let overlay_pipelines = [
+            (overlay_pipeline(lines, true), overlay_pipeline(lines, false)),
+            (overlay_pipeline(tris, true), overlay_pipeline(tris, false)),
+        ];
         let post_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("stylised post"),
             layout: Some(&post_pl),
@@ -352,6 +452,8 @@ impl Stylized {
             terrain_shadow_pipeline,
             tree_shadow_pipeline,
             post_pipeline,
+            overlay_bind_group,
+            overlay_pipelines,
             mesh: None,
             target: None,
         }
@@ -391,7 +493,51 @@ impl Stylized {
             water_ib: buffer("water indices", bytemuck::cast_slice(&mesh.water_indices), ix),
             trees: buffer("trees", bytemuck::cast_slice(&mesh.trees), v),
             chunks: mesh.chunks,
+            height: mesh.height,
+            vw: mesh.vw,
+            vh: mesh.vh,
+            s: mesh.s,
+            layer: None,
+            overlay: None,
         });
+    }
+
+    /// Per-vertex layer colours for the current diagnostic layer, and overlay geometry.
+    fn ensure_extras(&mut self, device: &wgpu::Device, world: &World, p: &FrameParams<'_>) {
+        use wgpu::util::DeviceExt;
+        let Some(mesh) = self.mesh.as_mut() else { return };
+        if mesh.layer.as_ref().map(|l| l.0) != Some(p.mode) {
+            let t = &world.terrain;
+            let mut colours = Vec::with_capacity(mesh.vw * mesh.vh * 4);
+            for j in 0..mesh.vh {
+                for i in 0..mesh.vw {
+                    let cx = (i / mesh.s).min(t.width - 1);
+                    let cz = (j / mesh.s).min(t.height - 1);
+                    let c = if p.mode == 0 { [0, 0, 0] } else { layer_colour(world, p.mode, cz * t.width + cx) };
+                    colours.extend_from_slice(&[c[0], c[1], c[2], 255]);
+                }
+            }
+            let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("layer colours"),
+                contents: &colours,
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            mesh.layer = Some((p.mode, buf));
+        }
+        if p.show_overlay && mesh.overlay.as_ref().map(|o| &o.0) != Some(p.overlay) {
+            let (lines, markers) = overlay_geometry(world, mesh, p.overlay);
+            let make = |label: &str, v: &[OverlayVertex]| -> DrawBuffer {
+                (!v.is_empty()).then(|| {
+                    let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: bytemuck::cast_slice(v),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    (b, v.len() as u32)
+                })
+            };
+            mesh.overlay = Some((p.overlay.clone(), make("route lines", &lines), make("place markers", &markers)));
+        }
     }
 
     fn ensure_target(&mut self, device: &wgpu::Device, size: [u32; 2]) -> bool {
@@ -454,6 +600,7 @@ impl Stylized {
         let size = [size[0].clamp(1, 4096), size[1].clamp(1, 4096)];
         let recreated = self.ensure_target(device, size);
         self.ensure_mesh(device, world, p.look);
+        self.ensure_extras(device, world, p);
         let (Some(mesh), Some(target)) = (self.mesh.as_ref(), self.target.as_ref()) else {
             return recreated;
         };
@@ -482,7 +629,8 @@ impl Stylized {
         let sun_up = sun_right.cross(-sun);
 
         let ppc = size[1] as f32 / (2.0 * cam.zoom);
-        let trees_shown = ppc >= TREE_MIN_PPC && mesh.trees.is_some();
+        let layer_shown = p.mode != 0;
+        let trees_shown = ppc >= TREE_MIN_PPC && mesh.trees.is_some() && !layer_shown;
         let units_per_px = 2.0 * cam.zoom / size[1] as f32;
         let frame = Frame {
             view_proj: view_proj.to_cols_array_2d(),
@@ -499,7 +647,7 @@ impl Stylized {
                 p.look.outline,
                 SHADOW_SIZE as f32,
             ],
-            size: [size[0] as f32, size[1] as f32, 0.0, 0.0],
+            size: [size[0] as f32, size[1] as f32, if layer_shown { 1.0 } else { 0.0 }, 0.0],
         };
         let mut shadow_frame = frame;
         shadow_frame.view_proj = sun_vp.to_cols_array_2d();
@@ -574,11 +722,14 @@ impl Stylized {
             pass.set_bind_group(0, &self.main_bind_group, &[]);
             pass.set_pipeline(&self.terrain_pipeline);
             pass.set_vertex_buffer(0, mesh.terrain_vb.slice(..));
+            if let Some((_, layer)) = &mesh.layer {
+                pass.set_vertex_buffer(1, layer.slice(..));
+            }
             pass.set_index_buffer(mesh.terrain_ib.slice(..), wgpu::IndexFormat::Uint32);
             for r in &in_view.terrain {
                 pass.draw_indexed(r.clone(), 0, 0..1);
             }
-            if let (Some(vb), Some(ib)) = (&mesh.water_vb, &mesh.water_ib) {
+            if let (false, Some(vb), Some(ib)) = (layer_shown, &mesh.water_vb, &mesh.water_ib) {
                 pass.set_pipeline(&self.water_pipeline);
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -611,6 +762,37 @@ impl Stylized {
             pass.set_pipeline(&self.post_pipeline);
             pass.set_bind_group(0, &target.post_bind_group, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let (true, Some((_, lines, markers))) = (p.show_overlay, &mesh.overlay) {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("overlay"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.overlay_bind_group, &[]);
+            for (buf, (xray, solid)) in [lines, markers].into_iter().zip(&self.overlay_pipelines) {
+                if let Some((b, n)) = buf {
+                    pass.set_vertex_buffer(0, b.slice(..));
+                    if p.overlay.xray {
+                        pass.set_pipeline(xray);
+                        pass.draw(0..*n, 0..1);
+                    }
+                    pass.set_pipeline(solid);
+                    pass.draw(0..*n, 0..1);
+                }
+            }
         }
         queue.submit([encoder.finish()]);
         recreated
@@ -1103,5 +1285,126 @@ fn build_mesh(world: &World, look: &Look) -> Mesh {
         }
     }
 
-    Mesh { terrain_vertices, terrain_indices, water_vertices, water_indices, trees, chunks }
+    Mesh { terrain_vertices, terrain_indices, water_vertices, water_indices, trees, chunks, height, vw, vh, s }
+}
+
+// ---- diagnostic layers and overlay ---------------------------------------------------------
+
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+fn ramp3(t: f32, a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 { mix3(a, b, t * 2.0) } else { mix3(b, c, t * 2.0 - 1.0) }
+}
+fn hash_colour(v: u32) -> [f32; 3] {
+    let h = hash(v.wrapping_mul(2654435761).wrapping_add(7));
+    [0, 8, 16].map(|k| ((h >> k) & 0xff) as f32 / 255.0 * 0.75 + 0.2)
+}
+fn hypsometric(e: f32) -> [f32; 3] {
+    if e <= 0.0 {
+        return mix3(rgb(120, 180, 230), rgb(10, 20, 70), -e / 5000.0);
+    }
+    let t = (e / 4500.0).clamp(0.0, 1.0);
+    if t < 0.35 {
+        mix3(rgb(70, 140, 70), rgb(200, 200, 110), t / 0.35)
+    } else if t < 0.7 {
+        mix3(rgb(200, 200, 110), rgb(150, 100, 70), (t - 0.35) / 0.35)
+    } else {
+        mix3(rgb(150, 100, 70), rgb(250, 250, 250), (t - 0.7) / 0.3)
+    }
+}
+
+/// Colour of a cell in a diagnostic layer (see `MODES` in app.rs).
+fn layer_colour(world: &World, mode: u32, i: usize) -> [u8; 3] {
+    let t = &world.terrain;
+    let land = t.is_land(i);
+    let sea = rgb(20, 30, 60);
+    let c = match mode {
+        1 => hypsometric(t.elevation_m[i]),
+        2 => hash_colour(u32::from(t.plate_id[i]) + 11).map(|v| if land { v } else { v * 0.6 }),
+        3 => {
+            let c = ramp3((t.temperature_c[i] + 25.0) / 60.0, rgb(60, 80, 220), rgb(240, 240, 200), rgb(220, 50, 30));
+            if land { c } else { mix3(c, sea, 0.45) }
+        }
+        4 => {
+            let c = ramp3(t.moisture[i], rgb(200, 150, 80), rgb(120, 200, 110), rgb(30, 80, 200));
+            if land { c } else { mix3(c, sea, 0.6) }
+        }
+        5 => {
+            if !land {
+                hash_colour(t.basin_id[i].wrapping_mul(13).wrapping_add(5))
+            } else {
+                let r = ((t.flow_accum[i] as f32 + 1.0).ln() / 9.0).clamp(0.0, 1.0);
+                mix3(rgb(70, 70, 70), rgb(110, 200, 255), r * r)
+            }
+        }
+        6 => {
+            let r = t.resource_mask[i];
+            let mut c = if land { rgb(70, 70, 70) } else { rgb(30, 40, 70) };
+            for (bit, col) in [(1, rgb(130, 190, 80)), (2, rgb(40, 110, 50)), (4, rgb(180, 180, 190)), (8, rgb(200, 90, 60)), (16, rgb(20, 20, 20)), (32, rgb(170, 60, 200))] {
+                if r & bit != 0 {
+                    c = col;
+                }
+            }
+            c
+        }
+        _ => hash_colour(u32::from(t.biome_id[i]) * 31 + 2),
+    };
+    c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// Route lines and place markers, resting on the mesh surface.
+fn overlay_geometry(world: &World, mesh: &MeshGpu, opts: &OverlayOptions) -> (Vec<OverlayVertex>, Vec<OverlayVertex>) {
+    let mut lines = Vec::new();
+    let mut markers = Vec::new();
+    let height_at = |x: u16, y: u16| mesh.height_at(x as f32 + 0.5, y as f32 + 0.5).max(0.0) + 0.15;
+    let colour = |c: [u8; 3], a: f32| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, a];
+    let mut add_path = |path: &[[u16; 2]], col: [f32; 4]| {
+        for pair in path.windows(2) {
+            for p in pair {
+                let pos = [p[0] as f32 + 0.5, height_at(p[0], p[1]), p[1] as f32 + 0.5];
+                lines.push(OverlayVertex { pos, offset_px: [0.0, 0.0], colour: col });
+            }
+        }
+    };
+    for r in &world.manifest.routes {
+        let k = crate::world::RouteKind::ALL.iter().position(|&k| k == r.kind).unwrap_or(0);
+        if opts.routes[k] {
+            add_path(&r.path, colour(r.kind.color(), 0.9));
+        }
+    }
+    if opts.canals {
+        for c in &world.manifest.candidate_canals {
+            add_path(&c.path, colour([255, 80, 255], 1.0));
+        }
+    }
+    let mut add_marker = |x: u16, y: u16, col: [f32; 4], size: f32, diamond: bool| {
+        let pos = [x as f32 + 0.5, height_at(x, y) + 0.2, y as f32 + 0.5];
+        let outline = [0.05, 0.05, 0.08, col[3]];
+        for (sz, c) in [(size + 1.0, outline), (size, col)] {
+            let corners: [[f32; 2]; 4] = if diamond {
+                [[0.0, -sz], [sz, 0.0], [0.0, sz], [-sz, 0.0]]
+            } else {
+                [[-sz, -sz], [sz, -sz], [sz, sz], [-sz, sz]]
+            };
+            for idx in [0, 1, 2, 0, 2, 3] {
+                markers.push(OverlayVertex { pos, offset_px: corners[idx], colour: c });
+            }
+        }
+    };
+    for p in &world.manifest.places {
+        let k = crate::world::PlaceKind::ALL.iter().position(|&k| k == p.kind).unwrap_or(0);
+        if opts.places[k] {
+            let size = 1.5 + (p.capacity as f32).sqrt().min(4.0) * 0.5;
+            add_marker(p.x, p.y, colour(p.kind.color(), 1.0), size, false);
+        }
+    }
+    if opts.starts {
+        for st in &world.manifest.starts {
+            add_marker(st.x, st.y, colour([255, 255, 255], 1.0), 4.0, true);
+        }
+    }
+    (lines, markers)
 }

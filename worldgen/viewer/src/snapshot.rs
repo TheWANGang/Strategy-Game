@@ -5,7 +5,7 @@ use eframe::egui_wgpu::wgpu;
 
 use crate::camera::{Camera, auto_pitch};
 use crate::stylized::Stylized;
-use crate::renderer::{FrameParams, Look, OverlayOptions, Renderer, surface_units};
+use crate::renderer::{FrameParams, Look, OverlayOptions};
 use crate::world;
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -43,8 +43,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }))
     .map_err(|e| format!("no device: {e}"))?;
 
-    let mut renderer = Renderer::new(&device);
-    renderer.set_world(&device, &queue, &world);
     let mut look = Look::default();
     if std::env::var_os("SNAPSHOT_NO_SHADOWS").is_some() {
         look.shadows = false;
@@ -53,10 +51,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         look.roughness = r;
     }
     let t = &world.terrain;
-    let max_height = (0..t.width * t.height)
-        .map(|i| surface_units(&world, &look, i))
-        .fold(0.0_f32, f32::max)
-        + 0.5;
     let mut camera = Camera::fit(t.width, t.height);
     if let Some(s) = world.manifest.starts.first() {
         camera.target = glam::Vec3::new(s.x as f32 + 0.5, 0.0, s.y as f32 + 0.5);
@@ -75,32 +69,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     camera.yaw_deg = yaw;
     camera.zoom = zoom;
-    let traced = args.get(10).map(String::as_str) == Some("traced");
-    if !traced {
-        camera.pitch_deg = auto_pitch(zoom);
-    }
+    camera.pitch_deg = auto_pitch(zoom);
     let camera = camera.snapped(h as f32);
     let overlay = OverlayOptions::default();
     let params = FrameParams {
         camera: &camera,
         look: &look,
-        mode: 0,
+        mode: std::env::var("SNAPSHOT_LAYER").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
         time: 0.0,
-        hover: None,
         overlay: &overlay,
-        show_overlay: false,
-        max_height,
+        show_overlay: std::env::var_os("SNAPSHOT_OVERLAY").is_some(),
     };
-    let (w, h, rgba) = if traced {
-        renderer.render(&device, &queue, &world, [w, h], &params);
-        renderer.read_color(&device, &queue).ok_or("readback failed")?
-    } else {
-        let mut stylized = Stylized::new(&device);
-        let start = std::time::Instant::now();
-        stylized.render(&device, &queue, &world, [w, h], &params);
-        println!("stylised first frame (mesh build) in {} ms", start.elapsed().as_millis());
-        stylized.read_color(&device, &queue).ok_or("readback failed")?
-    };
+    let mut stylized = Stylized::new(&device);
+    let start = std::time::Instant::now();
+    stylized.render(&device, &queue, &world, [w, h], &params);
+    println!("first frame (mesh build) in {} ms", start.elapsed().as_millis());
+    let (w, h, rgba) = stylized.read_color(&device, &queue).ok_or("readback failed")?;
     let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
     for px in rgba.chunks_exact(4) {
         ppm.extend_from_slice(&px[..3]);

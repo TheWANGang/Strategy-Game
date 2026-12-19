@@ -11,7 +11,7 @@ struct Frame {
     eye: vec4<f32>,       // direction to the camera; w: zoom
     focus: vec4<f32>,     // point looked at; w: haze strength
     params: vec4<f32>,    // x: trees shown, y: texture, z: outline, w: shadow map size
-    size: vec4<f32>,      // x, y: target size in pixels
+    size: vec4<f32>,      // x, y: target size in pixels; z: diagnostic layer shown
 }
 
 @group(0) @binding(0) var<uniform> u: Frame;
@@ -105,16 +105,18 @@ struct TerrainOut {
     @location(1) normal: vec3<f32>,
     @location(2) albedo: vec3<f32>,
     @location(3) extra: vec4<f32>,
+    @location(4) layer: vec3<f32>,
 }
 
 @vertex
-fn vs_terrain(v: TerrainIn) -> TerrainOut {
+fn vs_terrain(v: TerrainIn, @location(4) layer: vec4<f32>) -> TerrainOut {
     var o: TerrainOut;
     o.clip = u.view_proj * vec4<f32>(v.pos, 1.0);
     o.world = v.pos;
     o.normal = v.normal;
     o.albedo = v.albedo.rgb;
     o.extra = v.extra;
+    o.layer = layer.rgb;
     return o;
 }
 
@@ -122,6 +124,14 @@ fn vs_terrain(v: TerrainIn) -> TerrainOut {
 fn fs_terrain(i: TerrainOut) -> GOut {
     let n = normalize(i.normal);
     let p = i.world;
+    var o: GOut;
+    o.normal = vec4<f32>(n * 0.5 + 0.5, 1.0);
+    if u.size.z > 0.5 {
+        // Diagnostic layer: flat data colours with plain shading, for reading the data.
+        let shade = 0.6 + 0.4 * max(dot(n, u.sun.xyz), 0.0) * sunlit(p + n * 0.03, 0.0004);
+        o.colour = vec4<f32>(i.layer * shade, 1.0);
+        return o;
+    }
     let tex = texture_amount();
     // Clumps a few pixels across: they push light across band edges in blobs, which reads
     // as painted texture rather than noise.
@@ -178,9 +188,7 @@ fn fs_terrain(i: TerrainOut) -> GOut {
     // doesn't swim when panning and has no regular grid pattern.
     let dc = floor(p.xz / (u.cam_right.w * 2.0));
     light += (rnd(bitcast<u32>(i32(dc.x)), bitcast<u32>(i32(dc.y)), 51u) - 0.5) * 0.07 * tex;
-    var o: GOut;
     o.colour = vec4<f32>(ramp(albedo, light), 1.0);
-    o.normal = vec4<f32>(n * 0.5 + 0.5, 1.0);
     return o;
 }
 
