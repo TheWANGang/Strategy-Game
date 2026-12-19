@@ -72,16 +72,16 @@ fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
 }
 
 fn band_light(albedo: vec3<f32>, light: f32) -> vec3<f32> {
-    if light < 0.22 {
-        return albedo * vec3<f32>(0.34, 0.37, 0.56) + vec3<f32>(0.02, 0.025, 0.07);
+    if light < 0.24 {
+        return albedo * vec3<f32>(0.30, 0.34, 0.54) + vec3<f32>(0.015, 0.02, 0.065);
     }
-    if light < 0.48 {
-        return albedo * vec3<f32>(0.62, 0.66, 0.84) + vec3<f32>(0.015, 0.02, 0.05);
+    if light < 0.49 {
+        return albedo * vec3<f32>(0.60, 0.65, 0.84) + vec3<f32>(0.015, 0.02, 0.05);
     }
-    if light < 0.80 {
+    if light < 0.78 {
         return albedo;
     }
-    return albedo * vec3<f32>(1.08, 1.04, 0.94) + vec3<f32>(0.05, 0.04, 0.015);
+    return albedo * vec3<f32>(1.10, 1.05, 0.94) + vec3<f32>(0.055, 0.042, 0.015);
 }
 
 fn card_corner(k: u32) -> vec2<f32> {
@@ -215,13 +215,16 @@ fn vs_tree_shadow(@builtin(vertex_index) vi: u32, inst: TreeInst) -> TOut {
 
 @fragment
 fn fs_tree(i: TOut) -> GOut {
-    let r = length(i.uv);
-    let lump = 0.72 + 0.28 * sin(i.uv.x * 3.8 + i.rnd_id * 9.0) * cos(i.uv.y * 3.6 + i.rnd_id * 7.0);
+    // Snap leaf-card coordinates onto a discrete pixel-cluster grid (crisp pixel silhouettes, not soft blobs).
+    let q_cell = floor(i.uv * 4.5 + 0.5);
+    let quv = q_cell / 4.5;
+    let r = length(quv);
+    let lump = 0.70 + 0.30 * sin(quv.x * 4.2 + i.rnd_id * 9.0) * cos(quv.y * 4.0 + i.rnd_id * 7.0);
     if r > lump {
         discard;
     }
-    let local = u.cam_right.xyz * i.uv.x + u.cam_up.xyz * i.uv.y + u.eye.xyz * sqrt(max(1.0 - r * r, 0.0));
-    let n = normalize(i.normal * 0.72 + local * 0.55);
+    let local = u.cam_right.xyz * quv.x + u.cam_up.xyz * quv.y + u.eye.xyz * sqrt(max(1.0 - r * r, 0.0));
+    let n = normalize(i.normal * 0.70 + local * 0.58);
 
     // 1-tap crisp shadow lookup at clump centre for clean readable crown lighting.
     let s = u.sun_view_proj * vec4<f32>(i.world_local + u.sun.xyz * 8.0, 1.0);
@@ -231,8 +234,10 @@ fn fs_tree(i: TOut) -> GOut {
         sun_lit = textureSampleCompareLevel(shadow_map, shadow_samp, suv, s.z - 0.0025);
     }
 
+    // Stronger top-lit vs. dark-base gradient grounds each crown firmly against terrain.
+    let base_ao = clamp(quv.y * 0.22 + 0.08, -0.22, 0.16);
     let ndl = max(dot(n, u.sun.xyz), 0.0);
-    let light = ndl * sun_lit * 0.85 + 0.16 + n.y * 0.10 + (fract(i.rnd_id * 7.31) - 0.5) * 0.08;
+    let light = ndl * sun_lit * 0.88 + 0.12 + n.y * 0.12 + base_ao + (fract(i.rnd_id * 7.31) - 0.5) * 0.08;
     var out: GOut;
     out.colour = vec4<f32>(band_light(i.albedo, light), 1.0);
     out.normal = vec4<f32>(n * 0.5 + 0.5, 0.66);
@@ -241,8 +246,10 @@ fn fs_tree(i: TOut) -> GOut {
 
 @fragment
 fn fs_tree_shadow(i: TOut) {
-    let r = length(i.uv);
-    let lump = 0.72 + 0.28 * sin(i.uv.x * 3.8 + i.rnd_id * 9.0) * cos(i.uv.y * 3.6 + i.rnd_id * 7.0);
+    let q_cell = floor(i.uv * 4.5 + 0.5);
+    let quv = q_cell / 4.5;
+    let r = length(quv);
+    let lump = 0.70 + 0.30 * sin(quv.x * 4.2 + i.rnd_id * 9.0) * cos(quv.y * 4.0 + i.rnd_id * 7.0);
     if r > lump {
         discard;
     }

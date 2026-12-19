@@ -30,8 +30,8 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     if d >= 1.0 {
         let t = clamp(frag.y / max(f32(size.y), 1.0), 0.0, 1.0);
-        // Calm warm golden-hour horizon blending into crisp cool zenith sky.
-        let sky = mix(vec3<f32>(0.37, 0.56, 0.82), vec3<f32>(0.83, 0.87, 0.90), t);
+        // Calm warm golden-hour horizon matching terrain edge haze (`0.75, 0.83, 0.90`).
+        let sky = mix(vec3<f32>(0.36, 0.54, 0.80), vec3<f32>(0.76, 0.84, 0.90), pow(t, 0.85));
         return vec4<f32>(sky, 1.0);
     }
 
