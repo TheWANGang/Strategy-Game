@@ -16,6 +16,7 @@ nothing here is reconstructed from memory.
 | [world-generation](world-generation.md) | Realistic procedural maps | [ADR 0019](../adr/game-design/0019-generated-geography.md) |
 | [winning-without-elimination](winning-without-elimination.md) | How war games decide a winner without knocking players out | [ADR 0021](../adr/game-design/0021-length-winning-and-staying-in.md) |
 | [networking-and-determinism](networking-and-determinism.md) | Lockstep, desyncs, floating point | [ADR 0002](../adr/multiplayer/0002-authority-voted-host.md), [ADR 0004](../adr/sim/0004-deterministic-sim.md) |
+| [rendering-and-multiscale-worlds](rendering-and-multiscale-worlds.md) | KSA/BRUTAL, CDLOD vs. clipmaps, SDF river carving, Shadowglass/t3ssel8r, WebGPU limits | [ADR 0028](../adr/presentation/0028-world-representation-and-rendering.md), [ADR 0023](../adr/architecture/0023-worldgen-and-sim-boundary.md) |
 
 ## What the reading changes
 
