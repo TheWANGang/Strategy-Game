@@ -14,13 +14,13 @@ name: World viewer (GitHub Pages)
 
 on:
   push:
-    branches: [explore/worldgen, claude/net-regions]
+    branches: [explore/worldgen, claude/net-regions, claude/scale-lab]
     paths: ["worldgen/**", "crates/**", ".github/workflows/viewer-pages.yml"]
   workflow_dispatch:
 
 env:
   ROOT_BRANCH: explore/worldgen
-  BRANCHES: "explore/worldgen claude/net-regions"
+  BRANCHES: "explore/worldgen claude/net-regions claude/scale-lab"
 
 permissions:
   contents: read
