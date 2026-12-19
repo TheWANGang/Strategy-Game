@@ -829,13 +829,37 @@ impl CdlodRenderer {
                 out.extend_from_slice(&data[start..start + unpadded as usize]);
             }
         } else {
+            // Sharp-bilinear upscale matching close_present.wgsl: each art pixel stays solid
+            // in the middle while blending over 1 screen pixel at edges for clean silhouettes.
+            let scale_x = out_w as f32 / art_w as f32;
+            let scale_y = out_h as f32 / art_h as f32;
+            let sample_px = |x: i32, y: i32| -> [f32; 4] {
+                let cx = x.clamp(0, art_w as i32 - 1) as usize;
+                let cy = y.clamp(0, art_h as i32 - 1) as usize;
+                let k = cy * padded as usize + cx * 4;
+                [data[k] as f32, data[k + 1] as f32, data[k + 2] as f32, data[k + 3] as f32]
+            };
             for oy in 0..out_h {
-                let sy = ((oy * art_h) / out_h).min(art_h - 1) as usize;
-                let row_start = sy * padded as usize;
+                let ty = (oy as f32 + 0.5) / scale_y - 0.5;
+                let y0 = ty.floor() as i32;
+                let fy = (ty - y0 as f32) - 0.5;
+                let wy = (fy.abs() - (0.5 - 0.5 / scale_y)).max(0.0) * scale_y;
+                let dy = if fy < 0.0 { -1 } else { 1 };
                 for ox in 0..out_w {
-                    let sx = ((ox * art_w) / out_w).min(art_w - 1) as usize;
-                    let k = row_start + sx * 4;
-                    out.extend_from_slice(&data[k..k + 4]);
+                    let tx = (ox as f32 + 0.5) / scale_x - 0.5;
+                    let x0 = tx.floor() as i32;
+                    let fx = (tx - x0 as f32) - 0.5;
+                    let wx = (fx.abs() - (0.5 - 0.5 / scale_x)).max(0.0) * scale_x;
+                    let dx = if fx < 0.0 { -1 } else { 1 };
+                    let c00 = sample_px(x0, y0);
+                    let c10 = sample_px(x0 + dx, y0);
+                    let c01 = sample_px(x0, y0 + dy);
+                    let c11 = sample_px(x0 + dx, y0 + dy);
+                    for ch in 0..4 {
+                        let a = c00[ch] + (c10[ch] - c00[ch]) * wx;
+                        let b = c01[ch] + (c11[ch] - c01[ch]) * wx;
+                        out.push((a + (b - a) * wy).round().clamp(0.0, 255.0) as u8);
+                    }
                 }
             }
         }

@@ -39,6 +39,26 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let n = nk.xyz * 2.0 - 1.0;
     let kind = nk.w; // 1.0 terrain, 0.66 tree, 0.33 water
 
+    // Fast 8-tap screen-space depth AO (grounds tree bases, riverbanks, and cliff crevices).
+    var ao = 1.0;
+    if kind > 0.45 {
+        var dark = 0.0;
+        let ao_offs = array<vec2<i32>, 8>(
+            vec2<i32>(2, 0), vec2<i32>(-2, 0), vec2<i32>(0, 2), vec2<i32>(0, -2),
+            vec2<i32>(2, 2), vec2<i32>(-2, 2), vec2<i32>(2, -2), vec2<i32>(-2, -2),
+        );
+        for (var k = 0; k < 8; k++) {
+            let qd = depth_at(px + ao_offs[k], size);
+            let gap = d - qd;
+            if gap > 0.00018 && gap < 0.025 {
+                dark += clamp(gap * 110.0, 0.0, 1.0);
+            }
+        }
+        ao = clamp(1.0 - dark * 0.055, 0.62, 1.0);
+        // Cool slate-violet ambient occlusion tint (matches hue-shifted shadow language).
+        col = mix(col * vec3<f32>(0.52, 0.56, 0.72), col, ao);
+    }
+
     // Selective outline: darken background pixel just outside a nearer foreground edge.
     var nearer = 0.0;
     var front = col;
