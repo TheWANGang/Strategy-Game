@@ -56,20 +56,24 @@ length prefix; the WebSocket frame is the boundary.
 
 Allowed bodies on this channel:
 
-- Client to server: `Join`, `Leave`, `Signal`
-- Server to client: `JoinOk`, `JoinReject`, `Roster`, `Signal`
+- Client to server: `Advertise`, `ListPeers`, `Dial`, `AcceptDial`,
+  `RejectDial`, `IceCandidate`, `Finish`, `HandshakeError`
+- Server to client: `AdvertiseOk`, `AdvertiseReject`, `PeerList`, and the
+  forwarded dial-path bodies above
 
-`Signal` wraps `IceOffer`, `IceAnswer`, or `IceCandidate` and is unicast to
-`Envelope.to`.
+`Dial`, `AcceptDial`, `RejectDial`, `IceCandidate`, `Finish`, and
+`HandshakeError` are unicast to `Envelope.to`. The server keeps only a live
+map of room id to currently advertised peers. It does not store offers,
+answers, or candidates.
 
 The signaling channel must not carry `Hello`, `PeerAnnounce`, `PeerGone`,
 `IceRelay`, `MsgRelay`, or `AppPayload`. The server drops those bodies if it
 receives them.
 
-Gameplay never uses this channel. After the mesh is up, a peer may keep the
-WebSocket open so later joiners can handshake through the server. If the
-WebSocket closes, existing `sg` links stay up. See [connect.md](connect.md) and
-[ice-relay.md](ice-relay.md).
+Gameplay never uses this channel. After the mesh is up, a peer keeps
+advertising so it stays listed and later peers can dial through the server.
+If the WebSocket closes, existing `sg` links stay up. See
+[connect.md](connect.md) and [ice-relay.md](ice-relay.md).
 
 The server contract is in [connect.md](connect.md).
 
@@ -114,9 +118,10 @@ End-to-end application bytes:
 - the same `AppPayload` envelope bytes inside `MsgRelay`, when the pair is
   `Relayed`
 
-Bare `IceOffer` / `IceAnswer` / `IceCandidate` do not travel on `sg` for the
-connection that carries them. A first handshake uses `Signal` on the server or
-`IceRelay` on an already-open `sg`. An open `sg` never negotiates its own SDP.
+Bare `IceOffer` / `IceAnswer` do not travel on `sg` for the connection that
+carries them. A first handshake uses `Dial` on the server or `IceRelay` on an
+already-open `sg`. Signaling `IceCandidate` is a trickle candidate on an
+accepted dial. An open `sg` never negotiates its own SDP.
 
 ## When a connection is usable
 

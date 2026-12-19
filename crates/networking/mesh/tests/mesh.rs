@@ -11,7 +11,9 @@ use futures_util::StreamExt;
 use mesh::{Clock, Event, Mesh, MeshConfig, PeerId, PeerStatus};
 use prost::Message;
 use protocol::PROTOCOL_VERSION;
-use protocol::v1::{Envelope, JoinOk, JoinReject, JoinRejectReason, PeerInfo, Roster, envelope};
+use protocol::v1::{
+    AdvertiseOk, AdvertiseReject, AdvertiseRejectReason, Envelope, PeerInfo, PeerList, envelope,
+};
 use transport::{
     DtlsFingerprint, HandshakeMessage, HandshakePort, IceConnectionState, IceServer,
     MessageChannel, PeerSession, Result as TransportResult, RtcConfig, SessionDescription,
@@ -28,7 +30,7 @@ struct FabricInner {
     rooms: HashMap<String, Room>,
     sessions: HashMap<u64, SessionState>,
     blocked: BTreeSet<(PeerId, PeerId)>,
-    reject: Option<JoinRejectReason>,
+    reject: Option<AdvertiseRejectReason>,
     signaling_up: bool,
 }
 
@@ -97,7 +99,7 @@ impl Fabric {
             .insert(ordered(a, b));
     }
 
-    fn reject_joins(&self, reason: JoinRejectReason) {
+    fn reject_joins(&self, reason: AdvertiseRejectReason) {
         self.inner.lock().expect("fabric").reject = Some(reason);
     }
 
@@ -113,10 +115,10 @@ impl Fabric {
             .remove(&ordered(a, b));
     }
 
-    fn join(&self, peer: PeerId, room_id: &str, tx: UnboundedSender<Vec<u8>>) {
+    fn advertise(&self, peer: PeerId, room_id: &str, tx: UnboundedSender<Vec<u8>>) {
         let mut inner = self.inner.lock().expect("fabric");
         if let Some(reason) = inner.reject {
-            let reject = server_envelope(envelope::Body::JoinReject(JoinReject {
+            let reject = server_envelope(envelope::Body::AdvertiseReject(AdvertiseReject {
                 reason: reason as i32,
             }));
             let _ = tx.unbounded_send(reject);
@@ -128,28 +130,26 @@ impl Fabric {
             .or_insert_with(|| Room {
                 members: BTreeMap::new(),
             });
-        let others: Vec<PeerInfo> = room
-            .members
-            .keys()
-            .copied()
-            .map(|id| PeerInfo {
-                peer_id: id.to_vec(),
-                public_key: id.to_vec(),
-            })
-            .collect();
+        let first = !room.members.contains_key(&peer);
         room.members.insert(peer, tx.clone());
-        let join_ok = server_envelope(envelope::Body::JoinOk(JoinOk {
-            room_id: room_id.to_owned(),
-            peers: others,
-        }));
-        let _ = tx.unbounded_send(join_ok);
-        let roster_peers: Vec<PeerInfo> = inner
+        if first {
+            let ok = server_envelope(envelope::Body::AdvertiseOk(AdvertiseOk {
+                room_id: room_id.to_owned(),
+            }));
+            let _ = tx.unbounded_send(ok);
+        }
+    }
+
+    fn list_peers(&self, peer: PeerId, room_id: &str, tx: UnboundedSender<Vec<u8>>) {
+        let inner = self.inner.lock().expect("fabric");
+        let peers: Vec<PeerInfo> = inner
             .rooms
             .get(room_id)
             .map(|room| {
                 room.members
                     .keys()
                     .copied()
+                    .filter(|id| *id != peer)
                     .map(|id| PeerInfo {
                         peer_id: id.to_vec(),
                         public_key: id.to_vec(),
@@ -157,35 +157,14 @@ impl Fabric {
                     .collect()
             })
             .unwrap_or_default();
-        let roster = server_envelope(envelope::Body::Roster(Roster {
-            peers: roster_peers,
-        }));
-        if let Some(room) = inner.rooms.get(room_id) {
-            for member in room.members.values() {
-                let _ = member.unbounded_send(roster.clone());
-            }
-        }
+        let list = server_envelope(envelope::Body::PeerList(PeerList { peers }));
+        let _ = tx.unbounded_send(list);
     }
 
     fn leave(&self, peer: PeerId, room_id: &str) {
         let mut inner = self.inner.lock().expect("fabric");
         if let Some(room) = inner.rooms.get_mut(room_id) {
             room.members.remove(&peer);
-            let roster_peers: Vec<PeerInfo> = room
-                .members
-                .keys()
-                .copied()
-                .map(|id| PeerInfo {
-                    peer_id: id.to_vec(),
-                    public_key: id.to_vec(),
-                })
-                .collect();
-            let roster = server_envelope(envelope::Body::Roster(Roster {
-                peers: roster_peers,
-            }));
-            for member in room.members.values() {
-                let _ = member.unbounded_send(roster.clone());
-            }
         }
     }
 
@@ -302,15 +281,32 @@ impl SignalingSocket for FakeSignaling {
         let envelope =
             Envelope::decode(bytes).map_err(|err| transport::Error::Backend(err.to_string()))?;
         match envelope.body.clone() {
-            Some(envelope::Body::Join(join)) => {
-                let peer = PeerId::from_slice(&join.peer_id)
+            Some(envelope::Body::Advertise(advertise)) => {
+                let peer = PeerId::from_slice(&advertise.peer_id)
                     .map_err(|_| transport::Error::Backend("bad peer id".into()))?;
                 *self.peer.lock().expect("peer") = Some(peer);
-                *self.room.lock().expect("room") = Some(join.room_id.clone());
-                self.fabric.join(peer, &join.room_id, self.tx.clone());
+                *self.room.lock().expect("room") = Some(advertise.room_id.clone());
+                self.fabric
+                    .advertise(peer, &advertise.room_id, self.tx.clone());
                 Ok(())
             }
-            Some(envelope::Body::Signal(_)) => {
+            Some(envelope::Body::ListPeers(list)) => {
+                let peer = self
+                    .peer
+                    .lock()
+                    .expect("peer")
+                    .ok_or_else(|| transport::Error::Backend("not advertised".into()))?;
+                self.fabric.list_peers(peer, &list.room_id, self.tx.clone());
+                Ok(())
+            }
+            Some(
+                envelope::Body::Dial(_)
+                | envelope::Body::AcceptDial(_)
+                | envelope::Body::RejectDial(_)
+                | envelope::Body::Candidate(_)
+                | envelope::Body::Finish(_)
+                | envelope::Body::HandshakeError(_),
+            ) => {
                 if !self.fabric.inner.lock().expect("fabric").signaling_up {
                     return Ok(());
                 }
@@ -319,10 +315,6 @@ impl SignalingSocket for FakeSignaling {
                 let to = PeerId::from_slice(&envelope.to)
                     .map_err(|_| transport::Error::Backend("to".into()))?;
                 self.fabric.forward_signal(from, to, envelope);
-                Ok(())
-            }
-            Some(envelope::Body::Leave(_)) => {
-                self.leave();
                 Ok(())
             }
             _ => Ok(()),
@@ -588,6 +580,7 @@ async fn two_peers_join_and_exchange_payload() {
     let mut b = Mesh::join(fabric.transport(), clock.clone(), config(peer(2)))
         .await
         .expect("join b");
+    clock.advance(protocol::SIGNALING_LIST_MS);
 
     drive_until(&mut [&mut a, &mut b], |meshes| {
         meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
@@ -613,13 +606,13 @@ async fn two_peers_join_and_exchange_payload() {
 #[tokio::test]
 async fn join_reject_is_reported() {
     let fabric = Fabric::new();
-    fabric.reject_joins(JoinRejectReason::JoinRejectRoomFull);
+    fabric.reject_joins(AdvertiseRejectReason::AdvertiseRejectRoomFull);
     let err = Mesh::join(fabric.transport(), FakeClock::new(), config(peer(1)))
         .await
         .expect_err("reject");
     assert!(matches!(
         err,
-        mesh::Error::JoinRejected(JoinRejectReason::JoinRejectRoomFull)
+        mesh::Error::JoinRejected(AdvertiseRejectReason::AdvertiseRejectRoomFull)
     ));
 }
 
@@ -633,6 +626,7 @@ async fn third_peer_joins_existing_mesh() {
     let mut b = Mesh::join(fabric.transport(), clock.clone(), config(peer(2)))
         .await
         .expect("b");
+    clock.advance(protocol::SIGNALING_LIST_MS);
     drive_until(&mut [&mut a, &mut b], |meshes| {
         meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
     })
@@ -641,6 +635,7 @@ async fn third_peer_joins_existing_mesh() {
     let mut c = Mesh::join(fabric.transport(), clock.clone(), config(peer(3)))
         .await
         .expect("c");
+    clock.advance(protocol::SIGNALING_LIST_MS);
     drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
         meshes[2].status(peer(1)) == Some(PeerStatus::Direct)
             && meshes[2].status(peer(2)) == Some(PeerStatus::Direct)
@@ -663,6 +658,7 @@ async fn failed_direct_path_relays_payload() {
     let mut c = Mesh::join(fabric.transport(), clock.clone(), config(peer(3)))
         .await
         .expect("c");
+    clock.advance(protocol::SIGNALING_LIST_MS);
 
     drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
         meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
@@ -711,6 +707,7 @@ async fn ice_relay_retries_after_signaling_drop() {
     let mut c = Mesh::join(fabric.transport(), clock.clone(), config(peer(3)))
         .await
         .expect("c");
+    clock.advance(protocol::SIGNALING_LIST_MS);
 
     drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
         meshes[0].status(peer(2)) == Some(PeerStatus::Direct)

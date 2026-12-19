@@ -4,8 +4,8 @@ use prost::Message;
 use protocol::PROTOCOL_VERSION;
 use protocol::frame::{check_signaling_payload, decode_mesh_frame};
 use protocol::v1::{
-    Envelope, IceAnswer, IceCandidate as ProtoCandidate, IceOffer, IceRelay, Signal, envelope,
-    ice_relay, signal,
+    AcceptDial, Dial, Envelope, Finish, HandshakeError, IceAnswer, IceCandidate as ProtoCandidate,
+    IceOffer, IceRelay, envelope, ice_relay,
 };
 use transport::{HandshakeMessage, IceCandidate, SessionDescription};
 
@@ -220,20 +220,34 @@ fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
     Ok(envelope)
 }
 
-pub(crate) fn handshake_to_signal(message: &HandshakeMessage) -> Signal {
-    Signal {
-        ice: Some(match message {
-            HandshakeMessage::Offer(offer) => signal::Ice::Offer(IceOffer {
+/// Map a backend handshake message onto a signaling dial-path body.
+///
+/// An offer becomes `Dial`, an answer becomes `AcceptDial`, a trickle
+/// candidate stays `IceCandidate`, and end-of-candidates becomes `Finish`.
+pub(crate) fn handshake_to_signaling_body(message: &HandshakeMessage) -> envelope::Body {
+    match message {
+        HandshakeMessage::Offer(offer) => envelope::Body::Dial(Dial {
+            offer: Some(IceOffer {
                 sdp: offer.sdp().to_owned(),
             }),
-            HandshakeMessage::Answer(answer) => signal::Ice::Answer(IceAnswer {
+        }),
+        HandshakeMessage::Answer(answer) => envelope::Body::AcceptDial(AcceptDial {
+            answer: Some(IceAnswer {
                 sdp: answer.sdp().to_owned(),
             }),
-            HandshakeMessage::Candidate(candidate) => {
-                signal::Ice::Candidate(candidate_to_proto(candidate))
-            }
         }),
+        HandshakeMessage::Candidate(candidate) if candidate.is_end_of_candidates() => {
+            envelope::Body::Finish(Finish {})
+        }
+        HandshakeMessage::Candidate(candidate) => {
+            envelope::Body::Candidate(candidate_to_proto(candidate))
+        }
     }
+}
+
+/// Signaling body sent when a local handshake fails.
+pub(crate) fn handshake_error_body() -> envelope::Body {
+    envelope::Body::HandshakeError(HandshakeError {})
 }
 
 pub(crate) fn handshake_to_ice_relay(
@@ -259,19 +273,32 @@ pub(crate) fn handshake_to_ice_relay(
     }
 }
 
-pub(crate) fn signal_to_handshake(signal: Signal) -> Result<HandshakeMessage> {
-    match signal.ice {
-        Some(signal::Ice::Offer(offer)) => Ok(HandshakeMessage::Offer(SessionDescription::offer(
-            offer.sdp,
-        ))),
-        Some(signal::Ice::Answer(answer)) => Ok(HandshakeMessage::Answer(
-            SessionDescription::answer(answer.sdp),
-        )),
-        Some(signal::Ice::Candidate(candidate)) => {
-            Ok(HandshakeMessage::Candidate(candidate_from_proto(candidate)))
-        }
-        None => Err(Error::Protocol("signal ICE body is missing")),
-    }
+/// Convert an inbound `Dial` into a remote offer.
+pub(crate) fn dial_to_handshake(dial: Dial) -> Result<HandshakeMessage> {
+    let offer = dial.offer.ok_or(Error::Protocol("dial offer is missing"))?;
+    Ok(HandshakeMessage::Offer(SessionDescription::offer(
+        offer.sdp,
+    )))
+}
+
+/// Convert an inbound `AcceptDial` into a remote answer.
+pub(crate) fn accept_to_handshake(accept: AcceptDial) -> Result<HandshakeMessage> {
+    let answer = accept
+        .answer
+        .ok_or(Error::Protocol("accept answer is missing"))?;
+    Ok(HandshakeMessage::Answer(SessionDescription::answer(
+        answer.sdp,
+    )))
+}
+
+/// Convert an inbound signaling candidate into a handshake candidate.
+pub(crate) fn candidate_to_handshake(candidate: ProtoCandidate) -> HandshakeMessage {
+    HandshakeMessage::Candidate(candidate_from_proto(candidate))
+}
+
+/// Convert `Finish` into the end-of-candidates marker.
+pub(crate) fn finish_to_handshake() -> HandshakeMessage {
+    HandshakeMessage::Candidate(IceCandidate::end_of_candidates())
 }
 
 pub(crate) fn ice_relay_to_handshake(ice: ice_relay::Ice) -> HandshakeMessage {

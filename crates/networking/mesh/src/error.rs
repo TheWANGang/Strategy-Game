@@ -1,6 +1,6 @@
 //! Mesh errors reported to the layer above.
 
-use protocol::v1::JoinRejectReason;
+use protocol::v1::AdvertiseRejectReason;
 
 use crate::id::PeerId;
 
@@ -14,8 +14,8 @@ pub enum Error {
     InvalidConfig(&'static str),
     /// A peer id or public key was not 32 bytes.
     InvalidPeerId,
-    /// The signaling server rejected `Join`.
-    JoinRejected(JoinRejectReason),
+    /// The signaling server rejected `Advertise`.
+    JoinRejected(AdvertiseRejectReason),
     /// The destination is not `Direct` or `Relayed`.
     Unreachable(PeerId),
     /// The destination is known but still in ICE or `Hello`.

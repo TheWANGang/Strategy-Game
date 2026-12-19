@@ -13,7 +13,7 @@ and lobby rules sit above this layer and are out of scope here.
 - WebRTC peer connections in a full mesh, and how the `sg` data channel is used
 - STUN for public addresses; no TURN
 - Protobuf framing and the control messages on signaling and on the mesh
-- How a player joins through the signaling server and opens the first links
+- How a player advertises through the signaling server and opens the first links
 - How peers gossip live neighbors so the mesh can converge
 - How a connected peer forwards SDP and ICE so two other peers can handshake
 - How a connected peer forwards application bytes when two peers cannot ICE
@@ -29,7 +29,7 @@ flowchart LR
   sig[SignalingServer]
   peerA[PeerA]
   peerB[PeerB]
-  joiner -->|"Join roster SDP ICE"| sig
+  joiner -->|"Advertise ListPeers Dial"| sig
   sig -->|"unicast handshake"| peerA
   peerA ---|"sg data channel"| peerB
   peerA -->|"gossip IceRelay MsgRelay"| peerB
@@ -37,8 +37,8 @@ flowchart LR
 ```
 
 1. **Signaling overlay.** Each peer keeps a WebSocket to the signaling server.
-   The server carries join, roster, leave, and unicast SDP/ICE. It never carries
-   gameplay.
+   The server carries presence advertisements, peer lists, and unicast dial
+   handshake messages. It never carries gameplay.
 2. **Mesh overlay.** After ICE succeeds and both sides complete `Hello`, the pair
    has a reliable ordered data channel named `sg`. Direct neighbors exchange
    control messages and application payloads on that channel.
@@ -56,7 +56,7 @@ when a peer can reach some members and not others.
 | [transport.md](transport.md) | Mesh topology, STUN, channels, when a link is usable |
 | [wire.md](wire.md) | Framing, `Envelope`, decode rules, worked examples |
 | [proto/sg/net/v1/transport.proto](proto/sg/net/v1/transport.proto) | Protobuf schema |
-| [connect.md](connect.md) | Signaling server, join sequence, `Hello`, state machine |
+| [connect.md](connect.md) | Signaling server, advertise and dial, `Hello`, state machine |
 | [gossip.md](gossip.md) | Neighbor announcements and the local link graph |
 | [ice-relay.md](ice-relay.md) | Mesh-carried SDP/ICE between peers that are not yet linked |
 | [relay.md](relay.md) | Application message relay for pairs that fail ICE |
@@ -82,6 +82,9 @@ them.
 | `MSG_RELAY_TTL` | 8 | Initial TTL on `MsgRelay` |
 | `SEEN_CACHE_MS` | 60000 | Window for dropping duplicate ids |
 | `ICE_RETRY_MS` | 30000 | Interval for retrying direct ICE while a peer is only relay-reachable |
+| `SIGNALING_ADVERTISE_MS` | 30000 | Period for re-advertising presence to the signaling server |
+| `SIGNALING_LIST_MS` | 5000 | Period for polling `ListPeers`; shorter than `ICE_TIMEOUT_MS` |
+| `SIGNALING_PEER_TTL_MS` | 60000 | Time after the last advertisement before the server drops a peer |
 | Data channel label | `sg` | The only mesh data channel |
 
 Identity key: 32-byte Ed25519 public key, unless a later crypto spec replaces

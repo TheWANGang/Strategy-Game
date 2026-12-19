@@ -1,13 +1,13 @@
 //! Events and per-peer status reported to the layer above.
 
-use protocol::v1::JoinRejectReason;
+use protocol::v1::AdvertiseRejectReason;
 
 use crate::id::PeerId;
 
 /// Reachability of one remote peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerStatus {
-    /// Seen on the roster or by gossip; handshake not started.
+    /// Seen on the peer list or by gossip; handshake not started.
     Signaling,
     /// Offer or answer is in flight.
     Ice,
@@ -32,13 +32,13 @@ impl PeerStatus {
 /// Notification from the mesh to the layer above.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// `JoinOk` arrived. The listed peers are seated on the signaling roster.
+    /// The first `PeerList` arrived. The listed peers are live in the room.
     Joined {
-        /// Seated peers other than the local peer.
+        /// Live peers other than the local peer.
         peers: Vec<PeerId>,
     },
-    /// The signaling server rejected the join. The mesh is closed.
-    JoinRejected(JoinRejectReason),
+    /// The signaling server rejected the advertisement. The mesh is closed.
+    JoinRejected(AdvertiseRejectReason),
     /// The peer became [`PeerStatus::Direct`].
     PeerDirect(PeerId),
     /// The peer became [`PeerStatus::Relayed`].

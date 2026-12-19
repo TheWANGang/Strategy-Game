@@ -26,6 +26,7 @@ transport = { path = "crates/networking/transport" }
 transport-native = { path = "crates/networking/transport-native" }
 transport-web = { path = "crates/networking/transport-web" }
 mesh = { path = "crates/networking/mesh" }
+signaling = { path = "apps/signaling" }
 lobby = { path = "crates/lobby" }
 host = { path = "crates/host" }
 client = { path = "crates/client" }
@@ -52,6 +53,7 @@ host = { deps = ["sim", "protocol", "mesh"] }
 client = { deps = ["sim", "protocol", "mesh"] }
 web = { deps = ["sim", "protocol", "mesh", "transport", "transport-web", "lobby", "host", "client"] }
 native = { deps = ["sim", "protocol", "mesh", "transport", "transport-native", "lobby", "host", "client"] }
+signaling = { deps = ["protocol"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,6 +1,6 @@
 //! Transport-generic mesh client.
 //!
-//! [`Mesh`] joins a signaling room, opens `sg` links, runs `Hello`, gossips
+//! [`Mesh`] advertises into a signaling room, opens `sg` links, runs `Hello`, gossips
 //! neighbors, and relays ICE and application bytes. It is generic over
 //! [`transport::Transport`] and a [`Clock`].
 //!

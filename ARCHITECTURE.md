@@ -11,7 +11,7 @@ Most of what crosses those boundaries is not decided yet; see the
 ## Crates and dependency direction
 
 ```
-layer 4   apps         web               native
+layer 4   apps         web               native            signaling
 layer 3   roles        lobby             host               client
 layer 2   mesh         mesh
 layer 1   backends     transport-native  transport-web
@@ -33,12 +33,13 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `transport` | nothing in the workspace | Abstraction for signaling, peer-session handshake, and `sg` channels. |
 | `transport-native` | `transport` | Native shim from `webrtc` and WebSocket onto `transport`. |
 | `transport-web` | `transport` | Browser shim from `RtcPeerConnection` and `WebSocket` onto `transport`. |
-| `mesh` | `transport`, `protocol` | Join, Hello, gossip, ICE relay, and message relay. Knows nothing about the game. |
+| `mesh` | `transport`, `protocol` | Advertise, Hello, gossip, ICE relay, and message relay. Knows nothing about the game. |
 | `lobby` | `protocol`, `mesh` | Finding peers and handing out the resulting connections. |
 | `host` | `sim`, `protocol`, `mesh` | Retired. Networking v2 has no authoritative host. |
 | `client` | `sim`, `protocol`, `mesh` | The player's side: submits commands, keeps the local view up to date, handles reconnecting. |
 | `web` | `sim`, `protocol`, `mesh`, `transport`, `transport-web`, `lobby`, `host`, `client` | Browser presentation, input, and wiring. |
 | `native` | `sim`, `protocol`, `mesh`, `transport`, `transport-native`, `lobby`, `host`, `client` | Native presentation, input, and wiring. |
+| `signaling` | `protocol` | In-memory WebSocket signaling server: advertise, list peers, and unicast dial handshake. |
 
 Each crate has a `README.md` stating its contract in more detail.
 

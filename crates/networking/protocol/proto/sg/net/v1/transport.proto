@@ -8,18 +8,23 @@ message Envelope {
   // Sender peer id (32-byte public key). Empty on server-originated messages.
   bytes from = 2;
   // Unicast destination peer id. Empty when the signaling server is the
-  // destination (Join, Leave).
+  // destination (Advertise, ListPeers).
   bytes to = 3;
   // Unique per sender. Random or monotonic.
   uint64 msg_id = 4;
 
   oneof body {
-    Join join = 10;
-    JoinOk join_ok = 11;
-    JoinReject join_reject = 12;
-    Roster roster = 13;
-    Leave leave = 14;
-    Signal signal = 15;
+    Advertise advertise = 10;
+    AdvertiseOk advertise_ok = 11;
+    AdvertiseReject advertise_reject = 12;
+    ListPeers list_peers = 13;
+    PeerList peer_list = 14;
+    Dial dial = 15;
+    AcceptDial accept_dial = 16;
+    RejectDial reject_dial = 17;
+    IceCandidate candidate = 18;
+    Finish finish = 19;
+    HandshakeError handshake_error = 43;
 
     Hello hello = 20;
     PeerAnnounce peer_announce = 21;
@@ -40,46 +45,53 @@ message PeerInfo {
   bytes public_key = 2;
 }
 
-message Join {
+// Presence heartbeat. First client message after the WebSocket opens, then
+// repeated every SIGNALING_ADVERTISE_MS.
+message Advertise {
   string room_id = 1;
   bytes peer_id = 2;
   bytes public_key = 3;
 }
 
-message JoinOk {
+message AdvertiseOk {
   string room_id = 1;
-  // Current room members, excluding the joiner.
-  repeated PeerInfo peers = 2;
 }
 
-enum JoinRejectReason {
-  JOIN_REJECT_UNKNOWN = 0;
-  JOIN_REJECT_ROOM_FULL = 1;
-  JOIN_REJECT_DUPLICATE_PEER = 2;
-  JOIN_REJECT_BAD_KEY = 3;
+enum AdvertiseRejectReason {
+  ADVERTISE_REJECT_UNKNOWN = 0;
+  ADVERTISE_REJECT_ROOM_FULL = 1;
+  ADVERTISE_REJECT_DUPLICATE_PEER = 2;
+  ADVERTISE_REJECT_BAD_KEY = 3;
 }
 
-message JoinReject {
-  JoinRejectReason reason = 1;
+message AdvertiseReject {
+  AdvertiseRejectReason reason = 1;
 }
 
-message Roster {
-  // Full current signaling membership, including the recipient.
+message ListPeers {
+  string room_id = 1;
+}
+
+message PeerList {
+  // Live room members, excluding the requester.
   repeated PeerInfo peers = 1;
 }
 
-message Leave {
-  string room_id = 1;
+// Unicast offer. The dialer is the offerer.
+message Dial {
+  IceOffer offer = 1;
 }
 
-// Unicast ICE handshake through the signaling server.
-message Signal {
-  oneof ice {
-    IceOffer offer = 1;
-    IceAnswer answer = 2;
-    IceCandidate candidate = 3;
-  }
+// Callee accepts and returns the SDP answer.
+message AcceptDial {
+  IceAnswer answer = 1;
 }
+
+message RejectDial {}
+
+message Finish {}
+
+message HandshakeError {}
 
 message Hello {
   bytes peer_id = 1;

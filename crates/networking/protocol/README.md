@@ -9,7 +9,8 @@ The crate schema is a copy of that proto file.
 
 ## Responsibilities
 
-- Generated `Envelope` types and bodies.
+- Generated `Envelope` types and bodies, including signaling advertise, list,
+  and dial messages.
 - Spec constants (`PROTOCOL_VERSION`, `MAX_FRAME_BYTES`, timeouts, TTLs).
 - Signaling size checks and mesh length-prefix framing.
 

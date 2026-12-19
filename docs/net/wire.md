@@ -39,7 +39,7 @@ truncation and oversize frames before protobuf decode.
 | Field | Type | Rule |
 |-------|------|------|
 | `version` | uint32 | Must equal `PROTOCOL_VERSION` |
-| `from` | bytes | Sender peer id. Empty only on server-originated `JoinOk`, `JoinReject`, and `Roster` |
+| `from` | bytes | Sender peer id. Empty only on server-originated `AdvertiseOk`, `AdvertiseReject`, and `PeerList` |
 | `to` | bytes | Unicast destination. Empty when the signaling server is the destination |
 | `msg_id` | uint64 | Unique per sender. Zero is allowed if the sender never reuses it |
 | `body` | oneof | Exactly one body must be set |
@@ -56,29 +56,38 @@ end-to-end destination is inside the body (`dest`), which may differ from
 
 ### Signaling
 
-**`Join`** — first client message after the WebSocket opens.
+**`Advertise`** — first client message after the WebSocket opens, then every
+`SIGNALING_ADVERTISE_MS`.
 
 - `room_id`: shared room secret
 - `peer_id`, `public_key`: both 32 bytes and equal
 
-**`JoinOk`** — server reply. `peers` is the current membership excluding the
-joiner.
+**`AdvertiseOk`** — server reply to the first successful `Advertise`.
 
-**`JoinReject`** — server reply, then the server closes the WebSocket.
+**`AdvertiseReject`** — server reply, then the server closes the WebSocket.
 
-- `JOIN_REJECT_ROOM_FULL`
-- `JOIN_REJECT_DUPLICATE_PEER`
-- `JOIN_REJECT_BAD_KEY`
-- `JOIN_REJECT_UNKNOWN`
+- `ADVERTISE_REJECT_ROOM_FULL`
+- `ADVERTISE_REJECT_DUPLICATE_PEER`
+- `ADVERTISE_REJECT_BAD_KEY`
+- `ADVERTISE_REJECT_UNKNOWN`
 
-**`Roster`** — full current signaling membership, including the recipient. Sent
-after a successful join and whenever membership changes.
+**`ListPeers`** — client asks for live members of `room_id`.
 
-**`Leave`** — client asks to leave `room_id`. Closing the WebSocket has the
-same effect.
+**`PeerList`** — server reply. `peers` is the live membership excluding the
+requester. The server does not push membership changes.
 
-**`Signal`** — unicast ICE. `Envelope.to` is the remote peer. Inner `ice` is
-exactly one of `IceOffer`, `IceAnswer`, `IceCandidate`.
+**`Dial`** — unicast offer. The dialer is the offerer. `Envelope.to` is the
+remote peer.
+
+**`AcceptDial`** — callee accepts and returns the SDP answer.
+
+**`RejectDial`** — callee refuses the dial.
+
+**`IceCandidate`** — trickle candidate on an accepted dial.
+
+**`Finish`** — end of candidates for this handshake.
+
+**`HandshakeError`** — the sender aborted or failed the handshake.
 
 ### Mesh control
 
@@ -90,11 +99,12 @@ Hello-complete neighbors. See [gossip.md](gossip.md).
 **`PeerGone`** — the sender no longer has a Hello-complete link to
 `subject_id`. This is not a claim that the subject left the game.
 
-**`IceOffer` / `IceAnswer`** — SDP blob in `sdp`. Used inside `Signal` or
-`IceRelay`.
+**`IceOffer` / `IceAnswer`** — SDP blob in `sdp`. Used inside `Dial`,
+`AcceptDial`, or `IceRelay`.
 
-**`IceCandidate`** — trickle candidate. When `end_of_candidates` is true,
-`candidate` is empty and the other fields are ignored.
+**`IceCandidate`** — trickle candidate on signaling or inside `IceRelay`. On
+the mesh relay path, `end_of_candidates` true means `candidate` is empty and
+the other fields are ignored. On signaling, end of candidates is `Finish`.
 
 **`IceRelay`** — mesh-carried handshake. See [ice-relay.md](ice-relay.md).
 
@@ -122,8 +132,8 @@ delivered the frame.
    Server-originated messages with empty `from` are not deduplicated this way.
 7. Mesh body other than `Hello` before Hello succeeds: drop.
 8. `IceRelay` or `MsgRelay` whose `origin` is not 32 bytes: drop.
-9. `JoinOk`, `JoinReject`, `Roster` with non-empty `from`: drop. The client
-   accepts those bodies only on the signaling channel.
+9. `AdvertiseOk`, `AdvertiseReject`, `PeerList` with non-empty `from`: drop.
+   The client accepts those bodies only on the signaling channel.
 10. Mesh `from` after Hello that does not match the Hello peer id: close.
 
 Drop means ignore this message and keep the channel. Close is reserved for
@@ -143,7 +153,7 @@ relay path used for the same table.
 Peer ids below are written as short labels. On the wire they are 32 raw bytes.
 SDP is abbreviated.
 
-### Join
+### Advertise and list
 
 Client J opens the WebSocket and sends:
 
@@ -153,7 +163,7 @@ Envelope {
   from: J
   to: (empty)
   msg_id: 1
-  join: { room_id: "table-7", peer_id: J, public_key: J }
+  advertise: { room_id: "table-7", peer_id: J, public_key: J }
 }
 ```
 
@@ -165,11 +175,12 @@ Envelope {
   from: (empty)
   to: J
   msg_id: 1
-  join_ok: { room_id: "table-7", peers: [ { peer_id: P, public_key: P } ] }
+  advertise_ok: { room_id: "table-7" }
 }
 ```
 
-Server then broadcasts `Roster` to the room, including J and P.
+J then sends `ListPeers`. The server replies with `PeerList` of live peers
+other than J. J repeats `Advertise` every `SIGNALING_ADVERTISE_MS`.
 
 ### Hello
 

@@ -9,10 +9,11 @@ gameplay. After the handshake, bytes use Direct `sg` or
 
 When starting ICE toward peer C:
 
-1. If the signaling WebSocket is open and C is on the latest `Roster`, send
-   ICE via `Signal` through the server.
+1. If the signaling WebSocket is open and C is on the latest `PeerList`, send
+   the handshake as `Dial` / `AcceptDial` / `IceCandidate` / `Finish` through
+   the server.
 2. Otherwise, if the local graph has a path to C, send ICE via `IceRelay`.
-3. Otherwise stay `Signaling` until a roster, a gossip path, or
+3. Otherwise stay `Signaling` until a peer list, a gossip path, or
    `ICE_TIMEOUT_MS`. On timeout the attempt is `IceFailed`.
 
 Use one path per attempt. If signaling is available, do not also send the same

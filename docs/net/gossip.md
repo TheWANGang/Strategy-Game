@@ -1,20 +1,20 @@
 # Peer gossip
 
 How peers advertise live `sg` neighbors so the mesh can learn who is actually
-reachable. The signaling roster is not liveness. Connection states are in
+reachable. The signaling peer list is not liveness. Connection states are in
 [connect.md](connect.md).
 
-## Roster versus gossip
+## Peer list versus gossip
 
-The signaling server's `Roster` answers: who currently has a WebSocket in this
+The signaling server's `PeerList` answers: who currently advertises in this
 room. That peer may still fail ICE, or may have closed mesh links while
 keeping signaling open.
 
-Gossip answers: who has Hello-complete `sg` links, and with whom. A peer on
-the roster with no Direct link and no graph path is `Unreachable`.
+Gossip answers: who has Hello-complete `sg` links, and with whom. A listed
+peer with no Direct link and no graph path is `Unreachable`.
 
-A peer that has left signaling but still has Direct mesh links remains in the
-gossip graph until those links close.
+A peer whose signaling advertisement expired but still has Direct mesh links
+remains in the gossip graph until those links close.
 
 ## Local state
 

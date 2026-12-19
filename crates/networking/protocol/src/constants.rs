@@ -33,5 +33,15 @@ pub const SEEN_CACHE_MS: u64 = 60_000;
 /// Interval for retrying direct ICE while a peer is only relay-reachable.
 pub const ICE_RETRY_MS: u64 = 30_000;
 
+/// Period for re-advertising presence to the signaling server.
+pub const SIGNALING_ADVERTISE_MS: u64 = 30_000;
+
+/// Period for polling the signaling peer list. Shorter than `ICE_TIMEOUT_MS`
+/// so a seated peer learns a newcomer before the answerer's ICE timer fires.
+pub const SIGNALING_LIST_MS: u64 = 5_000;
+
+/// Time after the last advertisement before the server drops a peer.
+pub const SIGNALING_PEER_TTL_MS: u64 = 60_000;
+
 /// The only mesh data channel label.
 pub const DATA_CHANNEL_LABEL: &str = "sg";

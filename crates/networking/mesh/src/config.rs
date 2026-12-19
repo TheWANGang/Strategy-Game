@@ -1,4 +1,4 @@
-//! Join configuration.
+//! Advertise and mesh configuration.
 
 use transport::RtcConfig;
 
