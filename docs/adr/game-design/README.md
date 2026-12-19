@@ -15,6 +15,7 @@ this folder, with the records kept as the history of why.
 - [0008: Generated, realistic geography](0008-generated-geography.md)
 - [0009: From the ancient era to the modern](0009-ancient-to-modern.md)
 - [0010: Game length, winning, and staying in the game](0010-length-winning-and-staying-in.md)
+- [0011: Logistics: production, resources and supply](0011-logistics-model.md)
 
 ## Open questions
 
@@ -28,7 +29,7 @@ this folder, with the records kept as the history of why.
 | Detailed rules for seeing and scouting (the principle is proposed in ADR 0007) | sim, multiplayer |
 | Rules of war: how wars are fought, won and ended | sim, presentation |
 | Barbarians: strength, supply, regaining a foothold, recovery (see [ADR 0010](0010-length-winning-and-staying-in.md)) | sim, multiplayer |
-| Overextension: what makes large territory hard to hold | sim |
+| Logistics details: resource limits, how cut-off forces weaken, foraging, stockpiles, rights of passage (see [ADR 0011](0011-logistics-model.md)) | sim |
 | What the leaderboard shows | sim, presentation |
 | Era and turn length | multiplayer |
 | Are land forces a full part of the game, or mostly naval? | sim |

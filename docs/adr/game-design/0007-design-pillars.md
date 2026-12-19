@@ -33,17 +33,17 @@ well-protected network should be able to beat a larger one with long, exposed li
 
 - Cargo ships, warships and escorts come from the same shipyards. Every ship built
   is a choice between trade and force.
-- **Goods in transit are on the map.** A convoy at sea is real and can be
-  intercepted, so protecting it matters.
+- **Routes can be blockaded.** A fleet or army holding a sea lane, pass or route
+  cuts supply through it, so keeping routes open matters ([ADR 0011](0011-logistics-model.md)).
 - Naval power is mostly about **who can use the sea lanes**. Blockades, raiding and
   holding choke points are goals in their own right, not just a prelude to battles.
 
 ### Pillar 4: Few goods, standing orders, attention where it matters
 
-- A **small number of goods**, two or three (for example supplies, materials and
-  wealth), not a long list of commodities.
-- Players set up **standing supply routes** that keep running each turn until
-  changed. You manage a network, not individual shipments.
+- Places produce **food and industrial capacity**, and only a few resources matter
+  in any one era, not a long list of commodities ([ADR 0011](0011-logistics-model.md)).
+- Supply reaches places **by connection** through the network. You manage the
+  network, not individual shipments.
 - The game **draws attention to problems**: a cut route, a blockaded port, a front
   running short. A turn where nothing is wrong should be quick.
 
@@ -58,7 +58,7 @@ well-protected network should be able to beat a larger one with long, exposed li
 ### Pillar 6: You see what your network can see
 
 - Players see their own network, plus what their ships, ports and scouts can observe.
-- Fleets and convoys at sea are hidden unless spotted. Finding the enemy is part of play.
+- Fleets at sea are hidden unless spotted. Finding the enemy is part of play.
 
 ### Pillar 7: Everyone plans at once, then the turn resolves
 
@@ -83,10 +83,9 @@ well-protected network should be able to beat a larger one with long, exposed li
 ## Consequences
 
 - **game-design:** answers "turn order or simultaneous orders?" (simultaneous), and
-  "what is the map?" (a network of places and routes; whether it's fixed or generated
-  is generated, see pillar 8). Later rules records should state which pillars they serve.
+  "what is the map?" (a network of places and routes, generated; see pillar 8). Later rules records should state which pillars they serve.
 - **sim:** state is a graph of places and routes holding integer quantities, with
-  goods and forces in transit as part of the state. Simultaneous resolution needs a
+  forces in transit as part of the state. Simultaneous resolution needs a
   deterministic order for everything that happens "at the same time", for example
   two fleets arriving at the same sea zone.
 - **protocol and multiplayer:** a turn's orders are submitted as one sealed set to

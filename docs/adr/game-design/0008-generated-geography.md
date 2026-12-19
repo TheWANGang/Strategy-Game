@@ -47,7 +47,7 @@ A feature is only worth generating if it changes decisions.
 
 | Feature | Role in play |
 |---------|--------------|
-| Open sea | Fast routes but exposed; fleets can intercept convoys |
+| Open sea | Fast routes but exposed; enemy fleets can blockade them |
 | Coastal waters | Safer, slower routes that follow the shore |
 | Islands | Bases and supply stops that extend naval reach; easy to defend, hard to supply |
 | Straits | Natural choke points controlling access between seas |

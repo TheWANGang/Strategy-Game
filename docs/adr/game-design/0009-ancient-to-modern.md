@@ -65,9 +65,10 @@ progress, not just wealth.
 
 ### 5. Few goods at any one time
 
-Pillar 4 of ADR 0007 still applies. New goods can matter in later eras (coal in the
+Pillar 4 of ADR 0007 still applies. Places produce food and industrial capacity
+([ADR 0011](0011-logistics-model.md)). New resources can matter in later eras (coal in the
 industrial era, oil in the modern), but the number that matters at any one time stays
-small. Older goods can fade in importance as newer ones take over.
+small. Older resources can fade in importance as newer ones take over.
 
 ## Consequences
 
