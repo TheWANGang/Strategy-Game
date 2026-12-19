@@ -85,11 +85,18 @@ fn pump_until(a: &mut Player, b: &mut Player, what: &str, done: impl Fn(&Player,
 
 #[test]
 fn two_clients_share_a_world_and_stay_in_sync() {
-    // A signaling server on a free local port.
+    // A signaling server on a free local port, or the one in VIEWER_TEST_SIGNAL (for
+    // example the Cloudflare Worker under `wrangler dev`).
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
-    let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).expect("bind");
-    let url = format!("ws://{}", listener.local_addr().expect("addr"));
-    rt.spawn(signaling::serve(listener, signaling::ServerConfig::default()));
+    let url = match std::env::var("VIEWER_TEST_SIGNAL") {
+        Ok(url) => url,
+        Err(_) => {
+            let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).expect("bind");
+            let url = format!("ws://{}", listener.local_addr().expect("addr"));
+            rt.spawn(signaling::serve(listener, signaling::ServerConfig::default()));
+            url
+        }
+    };
 
     let spec = |seed| WorldSpec { preset: "continents".into(), seed, size: 0, players: 4 };
     let mut a = Player::new(&url, spec(7));

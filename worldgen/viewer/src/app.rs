@@ -5,6 +5,8 @@ use eframe::egui_wgpu::wgpu;
 use glam::Vec3;
 
 use crate::camera::{Camera, auto_pitch, pick};
+use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
+use crate::net::driver::{self, NetEvent, NetHandle};
 use crate::regions;
 use crate::renderer::{FrameParams, Ribbon, Look, OverlayOptions, surface_smooth, surface_units};
 use crate::stylized::Stylized;
@@ -58,6 +60,44 @@ pub struct ViewerApp {
     /// Every parcel border, for judging worldgen's parcels.
     show_parcels: bool,
     parcel_ribbons: Option<Vec<Ribbon>>,
+    /// What the current world was generated from (shared with other players).
+    spec: Option<WorldSpec>,
+    /// The shared table, and the mesh under it while connected.
+    client: Client,
+    net: Option<NetHandle>,
+    signal_url: String,
+    room: String,
+    notes: Vec<String>,
+}
+
+/// Signaling server used unless the page URL gives `?signal=`.
+const DEFAULT_SIGNAL: &str = "ws://localhost:9000";
+
+/// A value from the page's query string (`?signal=…&room=…`); none natively.
+fn query_param(name: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let q = web_sys::window()?.location().search().ok()?;
+        q.trim_start_matches('?').split('&').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            (k == name).then(|| js_sys::decode_uri_component(v).ok().and_then(|s| s.as_string()).unwrap_or_else(|| v.to_string()))
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var(format!("VIEWER_{}", name.to_uppercase())).ok()
+    }
+}
+
+/// A short random room name, easy to read out to a friend.
+fn random_room() -> String {
+    const WORDS: [&str; 16] = [
+        "amber", "birch", "cedar", "delta", "ember", "fjord", "grove", "heath", "inlet", "juniper", "kestrel", "lagoon",
+        "meadow", "nettle", "orchid", "pine",
+    ];
+    let id = driver::random_peer_id();
+    let b = id.as_bytes();
+    format!("{}-{}-{}", WORDS[usize::from(b[0] % 16)], WORDS[usize::from(b[1] % 16)], u16::from_le_bytes([b[2], b[3]]) % 1000)
 }
 
 impl ViewerApp {
@@ -107,7 +147,138 @@ impl ViewerApp {
             region_ribbons: None,
             show_parcels: false,
             parcel_ribbons: None,
+            spec: None,
+            client: Client::new(driver::random_peer_id()),
+            net: None,
+            signal_url: query_param("signal").unwrap_or_else(|| DEFAULT_SIGNAL.to_string()),
+            room: query_param("room").unwrap_or_else(random_room),
+            notes: Vec::new(),
         }
+    }
+
+    /// After the world was replaced: frame it, and reset what depends on it.
+    fn world_replaced(&mut self, keep_camera: bool) {
+        let Some(w) = &self.world else { return };
+        if !keep_camera {
+            self.camera = home_camera(w);
+            self.yaw_target = self.camera.yaw_deg;
+        }
+        self.stylized.set_world();
+        self.parcels = Some(regions::ParcelMap::new(w));
+        self.region_ribbons = None;
+        self.parcel_ribbons = None;
+        if let Some(spec) = &self.spec {
+            if let Some(i) = world::PRESETS.iter().position(|p| *p == spec.preset) {
+                self.request.preset = i;
+            }
+            self.request.seed = spec.seed;
+            self.request.size = spec.size;
+            self.request.players = spec.players;
+        }
+        self.update_max_surface();
+    }
+
+    fn connect(&mut self) {
+        let handle = driver::start(self.signal_url.trim().to_string(), self.room.trim().to_string());
+        self.client = Client::new(handle.me);
+        self.net = Some(handle);
+        self.notes.push(format!("Connecting to room {}…", self.room.trim()));
+    }
+
+    fn disconnect(&mut self) {
+        if let Some(net) = self.net.take() {
+            net.leave();
+        }
+        self.client.go_offline();
+        self.notes.push("Left the room; the game carries on locally".into());
+    }
+
+    /// Feed network events to the client and send what it wants to send.
+    fn pump_network(&mut self) {
+        let Some(net) = self.net.as_mut() else { return };
+        let events = net.drain();
+        let width_before = self.world.as_ref().map(|w| w.terrain.width);
+        let mut ctx = Ctx {
+            world: &mut self.world,
+            spec: &mut self.spec,
+            game: &mut self.game,
+            world_changed: false,
+            game_changed: false,
+        };
+        let mut closed = false;
+        for e in events {
+            match e {
+                NetEvent::Joined(peers) => self.client.joined(&peers, &mut ctx),
+                NetEvent::Up(p) => self.client.peer_up(p, &mut ctx),
+                NetEvent::Down(p) => self.client.peer_down(p),
+                NetEvent::Payload(from, bytes) => self.client.receive(from, &bytes, &mut ctx),
+                NetEvent::Failed(why) => self.client.notes.push(why),
+                NetEvent::Closed => closed = true,
+            }
+        }
+        let (world_changed, game_changed) = (ctx.world_changed, ctx.game_changed);
+        for (to, bytes) in self.client.outbox.drain(..) {
+            net.send(to, bytes);
+        }
+        self.notes.append(&mut self.client.notes);
+        if closed {
+            self.net = None;
+            self.client.go_offline();
+        }
+        if world_changed {
+            let keep = width_before == self.world.as_ref().map(|w| w.terrain.width);
+            self.world_replaced(keep);
+        }
+        if game_changed {
+            self.region_ribbons = None;
+        }
+        if self.client.role != Role::Offline {
+            let mine = self.game.as_ref().and_then(|g| self.client.my_region(g));
+            if mine != self.selected {
+                self.selected = mine;
+                self.region_ribbons = None;
+            }
+        }
+    }
+
+    fn multiplayer(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Multiplayer").default_open(true).show(ui, |ui| {
+            let connected = self.net.is_some();
+            ui.add_enabled_ui(!connected, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Server");
+                    ui.text_edit_singleline(&mut self.signal_url);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Room");
+                    ui.text_edit_singleline(&mut self.room);
+                });
+            });
+            ui.horizontal(|ui| {
+                if connected {
+                    if ui.button("Leave").clicked() {
+                        self.disconnect();
+                    }
+                } else if ui.button("Connect").on_hover_text("The first player in a room hosts; others get the host's world").clicked() {
+                    self.connect();
+                }
+                let role = match self.client.role {
+                    Role::Offline => "offline".to_string(),
+                    Role::Waiting => "waiting for host…".to_string(),
+                    Role::Host => format!("hosting · {} guest(s)", self.client.guests()),
+                    Role::Guest { .. } => "guest".to_string(),
+                };
+                ui.label(role);
+            });
+            match self.client.sync {
+                Sync::InSync { seq } => ui.colored_label(egui::Color32::from_rgb(120, 220, 120), format!("In sync · {seq} commits")),
+                Sync::Diverged { seq } => ui.colored_label(egui::Color32::from_rgb(255, 110, 90), format!("Out of sync at commit {seq}")),
+                Sync::Unknown => ui.label(""),
+            };
+            for n in self.notes.iter().rev().take(4) {
+                ui.label(egui::RichText::new(n).weak().small());
+            }
+        });
     }
 
     fn run_pending(&mut self) {
@@ -128,11 +299,6 @@ impl ViewerApp {
                     .world
                     .as_ref()
                     .is_some_and(|old| old.terrain.width == w.terrain.width);
-                if !keep_camera {
-                    self.camera = home_camera(&w);
-                    self.yaw_target = self.camera.yaw_deg;
-                }
-                self.stylized.set_world();
                 self.status = format!(
                     "{preset} · seed {} · {}×{} · generated in {ms} ms",
                     req.seed, w.terrain.width, w.terrain.height
@@ -140,11 +306,9 @@ impl ViewerApp {
                 let (game, region) = regions::dummy_game(&w);
                 self.game = Some(game);
                 self.selected = region;
-                self.parcels = Some(regions::ParcelMap::new(&w));
-                self.region_ribbons = None;
-                self.parcel_ribbons = None;
+                self.spec = Some(WorldSpec { preset: preset.to_string(), seed: req.seed, size: req.size, players: req.players });
                 self.world = Some(w);
-                self.update_max_surface();
+                self.world_replaced(keep_camera);
             }
             Err(e) => self.status = format!("Error: {e}"),
         }
@@ -194,7 +358,8 @@ impl ViewerApp {
             });
             ui.add(egui::Slider::new(&mut self.request.players, 2..=12).text("Players"));
             ui.horizontal(|ui| {
-                let busy = self.pending.is_some();
+                // A shared world can't change under the other players.
+                let busy = self.pending.is_some() || self.net.is_some();
                 if ui.add_enabled(!busy, egui::Button::new("Generate")).clicked() {
                     self.pending = Some((self.request.clone(), 2));
                 }
@@ -280,6 +445,8 @@ impl ViewerApp {
             colour_checkbox(ui, &mut self.overlay.starts, "Start sites", [255, 255, 255]);
         });
 
+        self.multiplayer(ui);
+
         if let Some(game) = &self.game {
             egui::CollapsingHeader::new("Regions").default_open(true).show(ui, |ui| {
                 for (id, r) in game.regions() {
@@ -288,7 +455,9 @@ impl ViewerApp {
                         ui.colored_label(egui::Color32::from_rgb(cr, cg, cb), "■");
                         let on = self.selected == Some(id);
                         let n = game.parcels_of(id).count();
-                        if ui.selectable_label(on, format!("{} ({n} parcels)", r.label)).clicked() {
+                        let mine = self.client.role == Role::Offline || r.player == self.client.me_player();
+                        let label = egui::Button::selectable(on, format!("{} ({n} parcels)", r.label));
+                        if ui.add_enabled(mine, label).clicked() {
                             self.selected = if on { None } else { Some(id) };
                             self.region_ribbons = None;
                         }
@@ -523,6 +692,10 @@ impl eframe::App for ViewerApp {
             return;
         };
         self.run_pending();
+        self.pump_network();
+        if self.net.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
         if self.pending.is_some() {
             ui.ctx().request_repaint();
         }
@@ -589,21 +762,31 @@ impl eframe::App for ViewerApp {
                 (Some(w), Some(h)) => regions::parcel_at(w, h),
                 _ => None,
             };
-            if let (Some(game), Some(p)) = (self.game.as_mut(), hover_parcel) {
-                // Clicks become sim actions; the sim decides whether they are allowed.
-                let intent = regions::intent(game, self.selected, p);
-                let action = if response.clicked() {
-                    intent.add
-                } else if response.secondary_clicked() {
-                    intent.remove
-                } else {
-                    None
-                };
-                if let Some(a) = action {
-                    match game.apply(sim::PlayerId(0), &a) {
-                        Ok(()) => self.region_ribbons = None,
-                        Err(e) => self.status = format!("Refused: {e}"),
+            // Clicks become sim actions; the sim decides whether they are allowed.
+            let action = match (&self.game, hover_parcel) {
+                (Some(game), Some(p)) => {
+                    let intent = regions::intent(game, self.selected, p);
+                    if response.clicked() {
+                        intent.add
+                    } else if response.secondary_clicked() {
+                        intent.remove
+                    } else {
+                        None
                     }
+                }
+                _ => None,
+            };
+            if let Some(a) = action {
+                let mut ctx = Ctx {
+                    world: &mut self.world,
+                    spec: &mut self.spec,
+                    game: &mut self.game,
+                    world_changed: false,
+                    game_changed: false,
+                };
+                match self.client.act(a, &mut ctx) {
+                    Ok(()) => self.region_ribbons = None,
+                    Err(e) => self.status = format!("Refused: {e}"),
                 }
             }
             let mut ribbons = Vec::new();
