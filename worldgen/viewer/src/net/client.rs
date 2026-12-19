@@ -281,6 +281,7 @@ impl Client {
     /// Host only: log an entry already applied, and send it to every guest.
     fn commit_applied(&mut self, entry: Entry, hash: u64) {
         let commit = Commit { seq: self.log.len() as u64, entry, hash };
+        log::info!("net: commit {} by host", commit.seq);
         self.log.push(commit.clone());
         let guests: Vec<PeerId> = self.seats.keys().copied().collect();
         for g in guests {
@@ -430,6 +431,7 @@ impl Client {
         ctx.game_changed = true;
         let seq = commit.seq + 1;
         let ok = applied.is_ok() && game.ownership_hash() == commit.hash;
+        log::info!("net: commit {} applied, {}", commit.seq, if ok { "in sync" } else { "DIVERGED" });
         self.log.push(commit);
         self.sync = match self.sync {
             Sync::Diverged { .. } => self.sync,

@@ -68,6 +68,10 @@ pub struct ViewerApp {
     signal_url: String,
     room: String,
     notes: Vec<String>,
+    /// Connect once the first world is ready (the page link named a room).
+    auto_connect: bool,
+    /// G was pressed: grow the selected region into some neighbouring parcel (for testing).
+    grow_key: bool,
 }
 
 /// Signaling server used unless the page URL gives `?signal=`.
@@ -153,6 +157,8 @@ impl ViewerApp {
             signal_url: query_param("signal").unwrap_or_else(|| DEFAULT_SIGNAL.to_string()),
             room: query_param("room").unwrap_or_else(random_room),
             notes: Vec::new(),
+            auto_connect: query_param("room").is_some(),
+            grow_key: false,
         }
     }
 
@@ -195,6 +201,10 @@ impl ViewerApp {
 
     /// Feed network events to the client and send what it wants to send.
     fn pump_network(&mut self) {
+        if self.auto_connect && self.world.is_some() && self.pending.is_none() {
+            self.auto_connect = false;
+            self.connect();
+        }
         let Some(net) = self.net.as_mut() else { return };
         let events = net.drain();
         let width_before = self.world.as_ref().map(|w| w.terrain.width);
@@ -219,6 +229,9 @@ impl ViewerApp {
         let (world_changed, game_changed) = (ctx.world_changed, ctx.game_changed);
         for (to, bytes) in self.client.outbox.drain(..) {
             net.send(to, bytes);
+        }
+        for n in &self.client.notes {
+            log::info!("net: {n}");
         }
         self.notes.append(&mut self.client.notes);
         if closed {
@@ -270,6 +283,21 @@ impl ViewerApp {
                 };
                 ui.label(role);
             });
+            #[cfg(target_arch = "wasm32")]
+            if connected {
+                let link = web_sys::window()
+                    .and_then(|w| w.location().href().ok())
+                    .map(|h| h.split('?').next().unwrap_or("").to_string())
+                    .map(|base| {
+                        let enc = |v: &str| js_sys::encode_uri_component(v).as_string().unwrap_or_default();
+                        format!("{base}?signal={}&room={}", enc(self.signal_url.trim()), enc(self.room.trim()))
+                    });
+                if let Some(link) = link {
+                    if ui.button("Copy invite link").on_hover_text(&link).clicked() {
+                        ui.ctx().copy_text(link);
+                    }
+                }
+            }
             match self.client.sync {
                 Sync::InSync { seq } => ui.colored_label(egui::Color32::from_rgb(120, 220, 120), format!("In sync · {seq} commits")),
                 Sync::Diverged { seq } => ui.colored_label(egui::Color32::from_rgb(255, 110, 90), format!("Out of sync at commit {seq}")),
@@ -517,7 +545,7 @@ impl ViewerApp {
 
         ui.separator();
         ui.label(egui::RichText::new(
-            "Drag: pan · Right-drag: rotate · Scroll: zoom\nClick: add cell · Right-click: remove cell\nQ/E: rotate 45° · WASD: pan · R: home\nO: overlay · Tab: hide this panel",
+            "Drag: pan · Right-drag: rotate · Scroll: zoom\nClick: add parcel · Right-click: remove · G: grow\nQ/E: rotate 45° · WASD: pan · R: home\nO: overlay · Tab: hide this panel",
         ).weak().small());
     }
 
@@ -628,6 +656,9 @@ impl ViewerApp {
                         self.camera = home_camera(w);
                         self.yaw_target = self.camera.yaw_deg;
                     }
+                }
+                if i.key_pressed(egui::Key::G) {
+                    self.grow_key = true;
                 }
                 if i.key_pressed(egui::Key::O) {
                     self.show_overlay = !self.show_overlay;
@@ -763,7 +794,13 @@ impl eframe::App for ViewerApp {
                 _ => None,
             };
             // Clicks become sim actions; the sim decides whether they are allowed.
+            let grow = std::mem::take(&mut self.grow_key);
             let action = match (&self.game, hover_parcel) {
+                (Some(game), _) if grow => self.selected.and_then(|r| {
+                    game.parcels_of(r)
+                        .flat_map(|p| game.parcels().neighbours(p).to_vec())
+                        .find_map(|n| game.grow_into(r, n))
+                }),
                 (Some(game), Some(p)) => {
                     let intent = regions::intent(game, self.selected, p);
                     if response.clicked() {

@@ -466,7 +466,7 @@ impl Stylized {
         self.mesh = None;
     }
 
-    fn ensure_mesh(&mut self, device: &wgpu::Device, world: &World, look: &Look) {
+    fn ensure_mesh(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World, look: &Look) {
         let key = mesh_key(look);
         if self.mesh.as_ref().is_some_and(|m| m.key == key) {
             return;
@@ -476,12 +476,7 @@ impl Stylized {
             if bytes.is_empty() {
                 return None;
             }
-            use wgpu::util::DeviceExt;
-            Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage,
-            }))
+            Some(upload(device, queue, label, bytes, usage))
         };
         let v = wgpu::BufferUsages::VERTEX;
         let ix = wgpu::BufferUsages::INDEX;
@@ -506,8 +501,7 @@ impl Stylized {
     }
 
     /// Per-vertex layer colours for the current diagnostic layer, and overlay geometry.
-    fn ensure_extras(&mut self, device: &wgpu::Device, world: &World, p: &FrameParams<'_>) {
-        use wgpu::util::DeviceExt;
+    fn ensure_extras(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World, p: &FrameParams<'_>) {
         let Some(mesh) = self.mesh.as_mut() else { return };
         if mesh.layer.as_ref().map(|l| l.0) != Some(p.mode) {
             let t = &world.terrain;
@@ -520,22 +514,14 @@ impl Stylized {
                     colours.extend_from_slice(&[c[0], c[1], c[2], 255]);
                 }
             }
-            let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("layer colours"),
-                contents: &colours,
-                usage: wgpu::BufferUsages::VERTEX,
-            });
+            let buf = upload(device, queue, "layer colours", &colours, wgpu::BufferUsages::VERTEX);
             mesh.layer = Some((p.mode, buf));
         }
         if p.show_overlay && mesh.overlay.as_ref().map(|o| &o.0) != Some(p.overlay) {
             let (lines, markers) = overlay_geometry(world, mesh, p.overlay);
             let make = |label: &str, v: &[OverlayVertex]| -> DrawBuffer {
                 (!v.is_empty()).then(|| {
-                    let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(label),
-                        contents: bytemuck::cast_slice(v),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    });
+                    let b = upload(device, queue, label, bytemuck::cast_slice(v), wgpu::BufferUsages::VERTEX);
                     (b, v.len() as u32)
                 })
             };
@@ -544,11 +530,7 @@ impl Stylized {
         if mesh.ribbons.0 != p.ribbons {
             let tris = ribbon_geometry(mesh, p.ribbons);
             let buf = (!tris.is_empty()).then(|| {
-                let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("outlines"),
-                    contents: bytemuck::cast_slice(&tris),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
+                let b = upload(device, queue, "outlines", bytemuck::cast_slice(&tris), wgpu::BufferUsages::VERTEX);
                 (b, tris.len() as u32)
             });
             mesh.ribbons = (p.ribbons.to_vec(), buf);
@@ -614,8 +596,8 @@ impl Stylized {
     ) -> bool {
         let size = [size[0].clamp(1, 4096), size[1].clamp(1, 4096)];
         let recreated = self.ensure_target(device, size);
-        self.ensure_mesh(device, world, p.look);
-        self.ensure_extras(device, world, p);
+        self.ensure_mesh(device, queue, world, p.look);
+        self.ensure_extras(device, queue, world, p);
         let (Some(mesh), Some(target)) = (self.mesh.as_ref(), self.target.as_ref()) else {
             return recreated;
         };
@@ -818,6 +800,26 @@ impl Stylized {
         queue.submit([encoder.finish()]);
         recreated
     }
+}
+
+/// A buffer filled through the queue. Buffers mapped at creation can fail in the browser
+/// once a page has made a few large ones (Chrome refuses the mapping), so avoid them.
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    let size = (bytes.len() as u64).div_ceil(wgpu::COPY_BUFFER_ALIGNMENT) * wgpu::COPY_BUFFER_ALIGNMENT;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size.max(wgpu::COPY_BUFFER_ALIGNMENT),
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let whole = bytes.len() - bytes.len() % 4;
+    queue.write_buffer(&buf, 0, &bytes[..whole]);
+    if whole < bytes.len() {
+        let mut tail = [0u8; 4];
+        tail[..bytes.len() - whole].copy_from_slice(&bytes[whole..]);
+        queue.write_buffer(&buf, whole as u64, &tail);
+    }
+    buf
 }
 
 /// Shift a projection so the world origin lands on a whole pixel.
