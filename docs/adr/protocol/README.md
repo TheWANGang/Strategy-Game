@@ -5,14 +5,14 @@ handled.
 
 ## Records
 
-None in this folder yet. Networking v2 sets the message model:
+No protocol-specific ADR is stored in this folder yet. The available
+networking-v2 authority decision is:
 
-- [0011: Zero-trust proof-carrying messages](../netv2/0011-zero-trust-messages.md)
-- [0015: Session lifecycle, turn acks, and joiners](../netv2/0015-session-turns-joiners.md)
-- [0017: Wire encoding: protobuf](../netv2/0017-protobuf-encoding.md)
-- [Protocol schema, checks, and examples](../netv2/protocol.md)
-- [proto/sg/v1/protocol.proto](../netv2/proto/sg/v1/protocol.proto)
-- [Cryptography](../netv2/crypto.md)
+- [0019: Leadership: quorum election and encrypted recovery](../netv2/0019-leadership-election-and-recovery.md)
+
+The root decision index references proposed message, encoding, and cryptography
+specifications, but their source documents are absent in this checkout.
+ADR 0019 defines semantic message families only; it is not a wire schema.
 
 ## Open questions
 

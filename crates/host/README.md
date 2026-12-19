@@ -1,7 +1,5 @@
 # host
 
-Retired. Networking v2 has no authoritative host. See
-[ADR 0010](../../docs/adr/netv2/0010-authority-verified-log.md) and
-[ADR 0016](../../docs/adr/netv2/0016-crate-boundaries.md).
-
-The peer runtime lives in `client`.
+Retired as a separate role crate. The proposed protocol elects one peer as the
+authoritative leader; that role runs inside the peer runtime in `client`. See
+[ADR 0019](../../docs/adr/netv2/0019-leadership-election-and-recovery.md).

@@ -35,8 +35,8 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `transport-web` | `transport` | Browser shim from `RtcPeerConnection` and `WebSocket` onto `transport`. |
 | `mesh` | `transport`, `protocol` | Advertise, Hello, gossip, ICE relay, and message relay. Knows nothing about the game. |
 | `lobby` | `protocol`, `mesh` | Finding peers and handing out the resulting connections. |
-| `host` | `sim`, `protocol`, `mesh` | Retired. Networking v2 has no authoritative host. |
-| `client` | `sim`, `protocol`, `mesh` | The player's side: submits commands, keeps the local view up to date, handles reconnecting. |
+| `host` | `sim`, `protocol`, `mesh` | Retired as a separate role. The elected authority runs within `client` (proposed in [ADR 0019](docs/adr/netv2/0019-leadership-election-and-recovery.md)). |
+| `client` | `sim`, `protocol`, `mesh` | The player's runtime: submits commands, keeps the local view up to date, reconnects, and may serve as the quorum-elected authority. |
 | `web` | `sim`, `protocol`, `mesh`, `transport`, `transport-web`, `lobby`, `host`, `client` | Browser presentation, input, and wiring. |
 | `native` | `sim`, `protocol`, `mesh`, `transport`, `transport-native`, `lobby`, `host`, `client` | Native presentation, input, and wiring. |
 | `signaling` | `protocol` | In-memory WebSocket signaling server: advertise, list peers, and unicast dial handshake. |
@@ -66,9 +66,9 @@ the code, plus a few that sit outside it:
    Anything `sim` needs from outside arrives as data.
 2. **The mesh is game-agnostic.** It moves opaque bytes. Swapping a transport
    backend must not touch anything above `mesh`.
-3. **`host` and `client` do not know about each other or about `lobby`.** They meet
-   only through `protocol`. The app connects the lobby's result to the role, so each
-   of the three can be built and tested alone.
+3. **The peer runtime does not depend on `lobby`.** The app passes the lobby's
+   locked roster and connections to `client`; the client runs follower or elected
+   leader behavior. The retired `host` crate is not a separate authority role.
 4. **Each crate can be tested on its own.** Where a crate needs a lower layer at test
    time, it uses a fake (for example an in-memory transport) rather than the real thing.
 5. **Presentation never reaches into game state directly.** It renders what `client`
