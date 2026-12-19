@@ -61,7 +61,7 @@ or computed goes in sim.
 | [0026](game-design/0026-scale-time-and-units.md) | game-design | Scale: distance, time and units | Proposed | `sim`, `worldgen`, presentation, multiplayer |
 | [0027](game-design/0027-tiers-of-play-and-timescales.md) | game-design | Tiers of play and timescales | Proposed | `sim`, presentation, `worldgen`, multiplayer |
 | [0028](presentation/0028-world-representation-and-rendering.md) | presentation | World representation and rendering | Proposed | `worldgen`, `sim`, presentation |
-| [0029](presentation/0029-cdlod-floating-origin-renderer.md) | presentation | CDLOD, floating origin, and unified SDF terrain pipeline | Proposed | `worldgen`, `web`, `native`, world viewer |
+| [0029](presentation/0029-cdlod-floating-origin-renderer.md) | presentation | Multi-scale CDLOD, 2.5D volume substrate, view-ray art-pixel surfacer, and demodulated radiance | Proposed | `worldgen`, `web`, `native`, world viewer |
 | — | netv2 | [Protocol schema, checks, and examples](netv2/protocol.md) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | [Cryptography](netv2/crypto.md) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | [Lobby](netv2/lobby.md) | Proposed | `lobby` |

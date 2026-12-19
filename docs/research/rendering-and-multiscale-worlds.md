@@ -1,98 +1,131 @@
-# Multi-scale rendering, art-pixel discipline, and WebGPU optimization
+# Multi-scale rendering, half-voxel volumetric pixel art, and physical place-making
 
-Notes synthesizing existing engines, papers, and rendering techniques relevant to building
-one seamless, high-fidelity-yet-pixelated world from close-up ground views out to continents
-on `wgpu` / WebGPU.
+Research synthesis covering the academic papers, cartographic laws, geomorphological models,
+and game-engine architectures behind a seamless, high-fidelity-yet-pixelated 2.5D strategy
+world spanning river-ford clearings (`200 m`) to whole continents (`50+ km`) on `wgpu` / WebGPU.
 
 ## Sources reviewed
 
-- **Kitten Space Agency / BRUTAL framework** (RocketWerkz / Ahwoo) — double-precision
-  canonical coordinates, camera-relative floating origin, zero-allocation GPU-first design,
-  low-level Vulkan control.
-- **Filip Strugar, CDLOD** (*Continuous Distance-Dependent Level of Detail for Rendering
-  Heightmaps*) — quadtree of one static grid mesh, distance-based vertex-shader morphing,
-  no skirts/stitching/T-junctions, native frustum culling and multi-camera support.
-- **Losasso & Hoppe (SIGGRAPH 2004) / Asirvatham & Hoppe (*GPU Gems 2*, Ch. 2), Geometry
-  Clipmaps** — nested concentric rings, toroidal incremental texture updates, geomorphing.
-- **Project Shadowglass** (Dominick John / Starhelm Studios) — conventional 3D geometry
-  rendered through a pixel-stabilized dynamic-lighting pipeline without sub-pixel crawl.
-- **t3ssel8r** (3D pixel art pipeline) — texel-locked coordinates, hue-shifted stepped
-  lighting ramps, depth+normal Sobel edge highlights, ground-coupled foliage.
-- **Teardown & Tiny Glade** — decoupled lighting/albedo (demodulation so shading can be
-  filtered without blurring textures), low-res proxy rays/sub-native lighting grids, SDF/data
-  representations where triangles fall short.
-- **Lay of the Land** (Tooley1998) — GPU compute-accelerated chunk generation and meshing
-  for high-density micro-scale terrain.
-- **Noita** — structured pixel materiality (strata, damp rims, soot, organic state) rather
-  than uniform random brightness noise.
+### I. Multi-scale terrain, floating origin, and LODs
+- **Filip Strugar (2009)**, *Continuous Distance-Dependent Level of Detail for Rendering
+  Heightmaps (CDLOD)* — quadtree of one static grid mesh, vertex-shader geomorphing, native
+  frustum culling and multi-camera support (main ortho view + sun shadow cascades), zero
+  stitching strips or T-junctions.
+- **Frank Losasso & Hugues Hoppe (SIGGRAPH 2004)**, *Geometry Clipmaps: Terrain Rendering
+  Using Nested Regular Grids* (and Asirvatham & Hoppe, *GPU Gems 2*, Ch. 2, 2005) — nested
+  concentric rings and **toroidal texture updates** so panning only synthesizes newly exposed
+  L-strips.
+- **Chris Thorne (2005)**, *Using a Floating Origin to Improve Fidelity and Performance of
+  Large, Distributed Virtual Worlds*, and **Kitten Space Agency / BRUTAL framework**
+  (RocketWerkz / Ahwoo, 2024–2025) — canonical `f64`/integer coordinates on CPU converted to
+  power-of-two snapped camera-relative `f32` GPU frames, zero-allocation GPU-first streaming.
 - **WebGPU baseline browser limits** — `maxStorageBufferBindingSize` (128 MB guaranteed min),
-  `maxComputeWorkgroupStorageSize` (16 KB min), `maxComputeInvocationsPerWorkgroup`
-  (256 min), `maxTextureDimension2D` (8192 min).
+  `maxComputeWorkgroupStorageSize` (16 KB min), `maxComputeInvocationsPerWorkgroup` (256 min),
+  `maxTextureDimension2D` (8192 min), manual fetch on `Rgba32Float` without optional
+  float-filtering extensions.
 
-## Key lessons and trade-offs
+### II. Half-voxel / half-2D-3D representation and volumetric art-pixel surfacing
+- **Alex Evans (Media Molecule, SIGGRAPH 2015)**, *Learning from Failure: a Survey of
+  Promising, Unconventional and Mostly Abandoned Renderers for 'Dreams PS4'* — demonstrates
+  why polygonized voxel cubes look stiff and blocky ("Lego contour rings") while **volumetric /
+  SDF substrates surfaced via rays or splats** produce soft, painterly organic forms from
+  simple CSG primitives.
+- **Fábio Policarpo, Manuel M. Oliveira & João L. D. Comba (I3D 2005)**, *Real-Time Relief
+  Mapping on Arbitrary Polygonal Surfaces* — short per-pixel view-ray intersection against a
+  2.5D micro-heightfield produces self-occluding overlapping silhouettes (rounded grass
+  clumps, cobbles, thatch, cliff strata) at a fraction of 3D voxel geometry cost.
+- **Tomasz Stachowiak & Anastasia Opara (Embark / *Tiny Glade*, 2023–2024)** and **Dennis
+  Gustafsson (*Teardown* / Voxagon, 2020–2022)** — curve/SDF-driven procedural structures
+  adapting automatically to terrain slope, plus **albedo demodulation** (decoupling clean
+  discrete material colour from smoothly gathered irradiance).
+- **Petri Purho, Olli Harjola & Arvi Teikari (*Noita*, GDC 2019)**, *Exploring the Tech and
+  Design of Noita* — every pixel resolves to **one discrete material identity** with physical
+  state (`wetness`, `wear`, `scorch`, `strata`), never bilinearly smeared RGB mixtures.
+- **Project Shadowglass** (Dominick John / Starhelm Studios), **t3ssel8r**, and the
+  **Sharp-Bilinear Filter** — orthographic world-locked texel evaluation paired with
+  sharp-bilinear upscaling (solid square pixel centres, 1-screen-pixel edge blend) so smooth
+  camera motion never shimmers or warps pixel widths.
 
-### 1. CDLOD beats classic Geometry Clipmaps for a multi-camera strategy game
-| Criterion | Geometry Clipmaps | CDLOD (Quadtree + Static Grid) |
-|---|---|---|
-| Multiple cameras (shadows, reflections, minimap) | Rigidly locked to one viewer camera | Works natively with any camera or cascade |
-| T-junctions & seams | Requires stitching rings / L-strips | Vertex shader morphs odd vertices to even neighbours — zero stitching |
-| Frustum culling | Coarse, wastes triangles behind camera | Tight per-node AABB quadtree culling |
-| CPU/VB churn | Rolling toroidal ring bookkeeping | One static grid mesh instanced per visible node |
+### III. Stylized lighting and 2.5D global illumination
+- **Alexander Sannikov (Grinding Gear Games / *Path of Exile 2*, 2021–2024)**, *Radiance
+  Cascades: A Novel Approach to Calculating Global Illumination* — radial interval cascades
+  yielding **completely noise-free, zero-TAA real-time 2D/2.5D GI and sky occlusion** (warm
+  hearth/campfire spill, sunlit cliff bounce, deep forest-canopy shade) in sub-millisecond
+  WebGPU passes.
+- **Amy Gooch, Bruce Gooch, Peter Shirley & Elaine Cohen (SIGGRAPH 1998)**, *A
+  Non-Photorealistic Lighting Model for Automatic Technical Illustration* — chromatic cool-to-warm
+  temperature shifting (cobalt-indigo sky shadows to warm golden-cream sunlight) so shadowed
+  landforms remain rich and readable rather than muddying toward black.
+- **Iñigo Quilez (2008–2023)**, *Analytical SDF Ambient Occlusion and Polynomial Smooth
+  Minimum (`smin`)* — 4-tap normal/height occlusion and seamless river-confluence blending.
 
-**Wisdom:** Use **CDLOD** for geometry, paired with **toroidal/LRU GPU tile caching** for
-synthesized terrain data — taking the best of both papers.
+### IV. Cartographic generalization, human scale, and physical place-making
+- **Friedrich Töpfer & W. Pillewizer (The Cartographic Journal, 1966)**, *The Principles of
+  Selection (Töpfer's Radical Law)*: $n_f = n_a \sqrt{M_a / M_f}$ — mathematical law governing
+  how many discrete map symbols (trees, boulders, cottages) survive as scale widens, preventing
+  both sub-pixel clutter and zoom swimming when evaluated against fixed world priority hashes.
+- **Eduard Imhof (1965 / 1982)**, *Cartographic Relief Presentation*, and **Bernhard Jenny &
+  Tom Patterson (2007–2021)** — coupling relief exaggeration, detail-normal attenuation, and
+  elevation mist continuously to view scale.
+- **Johann Heinrich von Thünen (1826)**, *The Isolated State*, **Eric Higgs & Claudio
+  Vita-Finzi (1972)**, *Site Catchment Analysis*, and **Waldo Tobler (1993)**, *Tobler's Hiking
+  Function* ($W = 6 e^{-3.5 |S + 0.05|}$) — walking-time isochrones warped by slope and river
+  crossings explain both gameplay reach and visual settlement zoning (gardens $\to$ strip
+  fields $\to$ coppice $\to$ wilderness).
+- **Jean Braun & Sean D. Willett (Geomorphology, 2013)**, *FastScape implicit $O(N)$ stream-power
+  erosion* ($\partial h / \partial t = U - K A^m S^n$), **Guillaume Cordonnier et al.
+  (SIGGRAPH 2016, 2017)**, **Richard Barnes et al. (2014)**, *Priority-Flood*, and **Xing Mei
+  et al. (PG 2007)**, *Virtual Pipes shallow water* — linear-time dendritic valleys, water
+  gaps, guaranteed drainage, and local active flood/canal water.
+- **Keith Beven & Michael J. Kirkby (1979)**, *Topographic Wetness Index*
+  ($\text{TWI} = \ln(A / (\tan\beta + \epsilon))$), and **Milosz Makowski et al. (SIGGRAPH
+  2019)**, *Synthetic Silviculture* — combining TWI, Laplacian concavity ($\nabla^2 h$,
+  regolith/soil depth vs. bare convex crags), and solar insolation ($\vec{n} \cdot \vec{s}$)
+  defeats "blank plateaus" using real eco-hydrology rather than arbitrary noise blotches.
+- **Eric Galin et al. (Eurographics 2010)** (*Procedural Roads*), **Arnaud Emilien et al.
+  (Eurographics 2012)** (*Villages on Arbitrary Terrains*), **Guillaume Chen et al. (SIGGRAPH
+  2008)** (*Tensor Fields*), and **Pascal Müller et al. (SIGGRAPH 2006)** (*CGA Shape
+  Grammars*) — anisotropic slope/ford-seeking paths, contour-aligned field parcels, and
+  vernacular slope-adapted building kits.
 
-### 2. Precision & scale discipline (KSA / BRUTAL)
-- Store world truth in **canonical coordinates** (`f64` or integer metres on CPU).
-- Subtract a **snapped camera-relative floating origin** every frame so the GPU only ever
-  sees small local `f32` values — eliminating jitter, shadow crawl, and shimmering noise at
-  every zoom from 0.1 m to continental scale.
-- Never let a single hard-coded "detail chunk" sit inside a separate coarse representation:
-  **every** location on the map must stream through the exact same tile/LOD hierarchy.
+---
 
-### 3. One source of truth for terrain, water, and rivers (SDF carving)
-- Separate heightfields, B-spline overlays, single detail chunks, and floating river ribbons
-  inevitably drift apart and breed edge-case hacks.
-- Represent rivers, coasts, and future canals as **segment/polyline SDFs** evaluated in a
-  **WGSL compute pass** when a terrain tile is synthesized (or dirtied by an edit):
-  - `bed_height`, `water_surface`, and `signed_bank_dist` live together in one cached tile
-    texture.
-  - Terrain vertices, trees, water depth/foam, and shoreline AO all sample that **exact
-    same texture** — zero floating ribbons, zero per-vertex 10-octave noise loops.
-  - Smooth-minimum (`smin`) blends river confluences naturally.
+## Key architectural lessons ("settling performance and desire")
 
-### 4. High-fidelity-yet-pixelated illusion (Shadowglass / t3ssel8r / Noita)
-- **Single quantization step:** hue-shifted ramps (cool violet-blue shadows, warm cream
-  highlights) belong in **one** lighting pass. Stacking texture quantization + terrain
-  quantization + band lighting + post-process palette loops produces noisy confetti and
-  wastes ALU.
-- **Structured materiality over noise:** variation encodes meaning (rock strata along
-  elevation, damp dark rims beside water, tuft clusters, moss on shaded faces).
-- **World-anchored stability:** every pattern, grain, and foam threshold uses canonical
-  integer world cell coordinates adjusted by floating origin — nothing crawls while panning.
-- **Selective edge highlights:** depth+normal edge pass adds crisp 1-px highlights on
-  convex sunlit ridges/roofs and cool-tinted silhouettes only on real depth breaks.
-- **Decoupled lighting & albedo (Teardown / Tiny Glade):** keep albedo, normal, and depth
-  clean in the G-buffer so AO, sun shadows, and local point lights compute separately and
-  cheaply.
+### 1. Why half-voxel / half-2D-3D works: volumes belong in the *substrate*, not as 3D Lego cubes
+Our prototype comparison (`cdlod10` smooth mesh vs. `voxel` stepped 3D columns) isolated both
+failure modes:
+- **Smooth triangles alone** read as empty polygonal sheets at close range.
+- **Literal rasterized 3D cubes** expose vertical block walls on every gentle beach and meadow,
+  turning a serene 2.5D pixel painting into a 3D Lego diorama.
+- **The synthesis (`CDLOD -> 2.5D Volume Substrate -> Orthographic View-Ray Surfacer`):**
+  Keep CDLOD as the crack-free macro-to-meso carrier ($50\text{ km} \to 2\text{ m}$) and treat
+  the close field ($< 600\text{ m}$) as an **intermediate 2.5D physical volume/height-material
+  grid** (for zero-boolean canal/road/plinth CSG, pool-and-riffle ford bathymetry, and local
+  occlusion). Surface that substrate **per art pixel** via short **orthographic view-ray
+  micro-relief marching** (overlapping grass clumps, sedge tussocks, cobbles, exposed crag
+  ribs, cliff strata ledges) resolving to **one discrete material identity** per pixel.
 
-### 5. GPU & WebGPU optimization checklist
-- **Cache computed terrain tiles** (`@workgroup_size(16, 16, 1)`); recompute *only* tiles
-  entering view or dirtied by an edit (cleared forest, carved canal, flood).
-- **Use 4-tap or 1-tap shadows** for banded pixel art — 16-tap PCF burns 4× bandwidth for a
-  gradient the cel bands throw away.
-- **Avoid giant monolithic storage buffers** so worlds stay inside WebGPU's 128 MB minimum
-  storage-buffer limit on laptops/mobile.
-- **Keep workgroup shared memory small** (≤ 16 KB guaranteed on WebGPU).
-- **Scale instance/scatter density in the tile, not with CPU rebuilds:** trees and shrubs
-  read the cached height/forest/river-SDF tile directly in the vertex/compute shader and
-  cull sub-pixel trunks/cards before rasterization.
+### 2. Physical place-making defeats blank plateaus without noise confetti
+- Packing **Topographic Wetness Index ($\text{TWI}$)** and **Laplacian regolith concavity
+  ($\nabla^2 h$)** directly into tile synthesis partitions every flat plateau and valley into
+  damp peaty swales, lush alluvial benches, dry heather rises, and bare stony crags.
+- Tapering river headwaters from upstream topology (`taper_p0`) and lifting gentle straight
+  reaches into **shallow gravel fords** turns uniform mathematical SDF tubes into living
+  rivers with readable ancient crossing points.
 
-## What this means for our rendering architecture
+### 3. World-fixed Töpfer generalization eliminates zoom swimming
+- Recomputing scatter grid spacing continuously from camera zoom causes trees and boulders to
+  swim across the world while zooming.
+- Anchoring candidates to a **fixed canonical world lattice** with deterministic priority rank
+  $p \in [0, 1)$ and culling/scaling by **Töpfer's Radical Law**
+  ($p < \sqrt{M_{\text{ref}} / M_{\text{view}}}$) keeps every tree rooted to its exact square
+  metre of earth while maintaining optimal cartographic density from `200 m` to `20 km`.
 
-1. **Keep `wgpu` / WebGPU** — the API is right; the single-chunk `close/` architecture was not.
-2. **Adopt a strict 3-layer split:**
-   - **World Truth** (`worldgen` / `sim`): immutable macro field + sparse runtime edits.
-   - **Tile Cache & CDLOD** (`render_world`): floating origin, compute-synthesized height/water/river-SDF LRU tiles, single static CDLOD grid mesh, deterministic GPU scatter.
-   - **Art-Pixel Pipeline** (`render_passes`): tight cached shadow map → clean G-buffer → single hue-shifted lighting pass (with contact AO & local fire/window light) → depth-based water & aerial haze → selective edge-outline post.
-3. **Model scale deliberately:** fix ground-cell size, vertical relief curve, river-width curve, and tree scale in one self-contained config struct rather than burying magic `exaggeration()` factors across shaders.
+### 4. Demodulated deferred lighting + 2D/2.5D Radiance Cascades
+- Never stack texture quantization, Bayer grids, and post palette loops.
+- Write **unlit discrete material colour + emissive weight** and **micro-relief normals +
+  silhouette class** into the art-pixel G-buffer; gather **crisp sun shadows + 2-interval
+  2.5D Radiance Cascade GI & canopy sky occlusion** in a dedicated lighting pass; quantize
+  **once** through Gooch-style hue-shifted ramps; apply **selective object-only outlines** and
+  **GPU sharp-bilinear upscaling**.

@@ -1,112 +1,119 @@
-# ADR 0029: CDLOD, floating origin, and unified SDF terrain pipeline
+# ADR 0029: Multi-scale CDLOD, 2.5D volume substrate, view-ray art-pixel surfacer, and demodulated radiance
 
 Status: **Proposed**
 
-Builds on [ADR 0023](../architecture/0023-worldgen-and-sim-boundary.md) (`worldgen` boundary),
-[ADR 0024](0024-rendering-generated-worlds.md) (rendering generated worlds), and
+Builds on [ADR 0004](../sim/0004-deterministic-sim.md) (deterministic integer `sim`),
+[ADR 0023](../architecture/0023-worldgen-and-sim-boundary.md) (`worldgen` boundary),
+[ADR 0024](0024-rendering-generated-worlds.md) (rendering generated worlds),
+[ADR 0026](../game-design/0026-scale-time-and-units.md) (scale), and
 [ADR 0028](0028-world-representation-and-rendering.md) (art pixels, volumetric pixel style,
-hue-shifted ramps). Informed by [multi-scale rendering research](../../research/rendering-and-multiscale-worlds.md).
+hue-shifted ramps). Informed by
+[multi-scale rendering and place-making research](../../research/rendering-and-multiscale-worlds.md).
 
 Refines and supersedes the **single detail-chunk terrain architecture** in ADR 0028
 sections 2 and 6.
 
 ## Context
 
-The unified `close/` renderer proved that one `wgpu` engine and art-pixel style can span
-hamlet to continent, but it sits on structural compromises that block further quality and
-performance:
+Prototyping both a continuous CDLOD heightfield renderer (`--cdlod`) and a literal stepped
+column cube renderer (`--voxel`) on top of the same GPU river-SDF tile cache revealed the exact
+architectural trade-off at the heart of a half-2D / half-3D pixel-art strategy game:
 
-1. **One hard-coded detail chunk:** only one region gets fine detail (`chunk_ground`,
-   `in_chunk_cover`). Every other valley drops back onto a smeared 100 m B-spline grid with
-   per-vertex 10-octave noise.
-2. **Competing terrain/water truths:** the coarse grid, the B-spline field, floating
-   Catmull-Rom river ribbons, the hamlet chunk, and CPU `field.rs` disagree slightly —
-   producing seams, floating ribbons, and endless edge-case patches.
-3. **No floating origin:** plain `f32` coordinates anchored to one corner degrade at larger
-   scales and invite shadow/noise crawl.
-4. **Redundant GPU work:** vertex and fragment shaders repeatedly evaluate 4×4 B-splines and
-   noise octaves instead of sampling cached GPU terrain tiles.
-5. **Tangled boundaries:** world data, appearance, and layout logic sit together.
+1. **Single-chunk `close/` doesn't scale:** hard-coding one fine detail chunk inside a coarse
+   B-spline world creates seams, competing terrain/water truths, and redundant per-frame noise
+   work.
+2. **Smooth heightfields alone look polygonal up close:** even when downsampled to art-pixel
+   resolution and filtered with sharp-bilinear upscaling, a featureless curved mesh betrays
+   mathematical spline coastlines and blank planar slopes.
+3. **Literal 3D voxel cubes break 2/2.5D serenity:** rasterizing discrete columns as 3D boxes
+   exposes vertical stair walls across gentle beaches and meadows ("Lego contour rings"),
+   fighting the painterly 2D tapestry presence of *Wild & Chill*, *Noita*, and our lookdev.
+4. **Zoom-dependent scatter grids swim:** recomputing tree/prop spacing from current camera
+   width causes forests to teleport across the ground during smooth zoom.
+5. **Climatic moisture alone leaves blank plateaus:** upland plains with uniform rainfall read
+   as monotonous flat sheets unless local drainage accumulation, concavity (soil depth), and
+   aspect break them into real micro-habitats.
 
 ## Decision
 
-### 1. Canonical coordinates and a snapped camera-relative floating origin
+### 1. Strict four-layer engine boundary
 
-- World truth lives in **canonical `f64` (or integer metre) coordinates** on CPU.
-- Every frame, compute `origin = snap(camera_target)` and subtract it before uploading
-  positions to the GPU. The GPU only ever operates on small local `f32` coordinates,
-  eliminating jitter, shadow crawl, and shimmering grain at every zoom level.
-- World-anchored pixel patterns (strata, soil grain, foam) hash **canonical integer cell IDs**
-  derived from `origin + local_pos`.
+| Layer | Module / Crate | Precision & Rules | Owns | Does *not* know about |
+|---|---|---|---|---|
+| **1. Genesis** | `worldgen` | `f32`/`f64`, runs once at world creation | Uplift, fluvial erosion, hydrology, climate, initial forest & resources, compiled `SimWorld` + `TerrainSummary` | Shaders, cameras, frame rates, art pixels |
+| **2. Law** | `crates/sim` | **Pure deterministic integers** (zero floats/IO) | Days/turns, units, Tobler walking reach, supply, forestry, settlement graphs, validated canal/road/bridge edits, flood rules | Meshes, textures, lighting, particle positions |
+| **3. Representation** | `world_repr` (`cdlod` cache) | Canonical `f64` $\to$ snapped `f32` floating origin | `ScaleConfig`, CDLOD quadtree, cached GPU compute synthesis (`tile_tex`: bed, water, tapered river/ford SDF, TWI/regolith), world-fixed Töpfer scatter | Gameplay rules, turn resolution, UI |
+| **4. Illusion** | `presentation` (WGSL passes) | Zoom-adaptive art-pixel grid + sRGB ramps | Orthographic view-ray micro-relief surfacer, demodulated G-buffer, shadow map, 2.5D Radiance Cascade GI & canopy sky occlusion, single hue-shifted ramp, selective object outlines, GPU sharp-bilinear present | Worldgen internals, simulation state mutations |
 
-### 2. Strict three-layer boundary
+### 2. Canonical coordinates and snapped camera-relative floating origin
 
-| Layer | Owns | Does *not* know about |
-|-------|------|-----------------------|
-| **1. World Truth** (`worldgen` / `sim`) | Immutable macro world (elevation, basins, rivers, climate, resources) + sparse runtime edits (cleared forest, roads, canals, floods) | Shaders, colours, camera, LOD, pixels |
-| **2. Render World** (`cdlod` / tile cache) | `ScaleConfig`, floating origin, CDLOD quadtree, WGSL compute terrain/water/river-SDF tile cache, deterministic GPU scatter | Gameplay rules, UI, village logic |
-| **3. Art-Pixel Pipeline** (`render_passes`) | Tight cached shadow map → clean G-buffer (albedo, normal, material tag, depth) → **single** hue-shifted lighting pass + contact AO → depth-based water & aerial haze → selective edge-outline post | Worldgen algorithms, simulation state |
+- World truth lives in **canonical `f64` metres** on CPU.
+- Every frame subtracts `origin = snap(camera_target, 16 m)` before uploading GPU transforms and
+  instances, eliminating `f32` jitter and shadow crawl across 50+ km worlds.
+- World-anchored patterns, micro-relief clumps, and scatter hashes evaluate **canonical integer
+  coordinates** reconstructed from `origin + local_pos`, so nothing crawls while panning.
 
-### 3. CDLOD quadtree + compute-synthesized GPU tile cache
+### 3. `CDLOD -> 2.5D Volume Substrate -> Orthographic View-Ray Surfacer`
 
-- **Geometry:** Use **Filip Strugar's CDLOD** — a **single static regular grid mesh**
-  instanced across visible quadtree nodes.
-  - Distance-based vertex-shader morphing smoothly collapses odd vertices toward even
-    neighbours near each node's outer boundary: **no T-junctions, no skirts, no stitching
-    strips, and zero dynamic vertex-buffer rebuilds**.
-  - Native per-node AABB frustum culling and seamless support for multiple cameras (shadow
-    cascades, reflections, diagnostics).
-- **Terrain data:** Synthesize terrain tiles lazily on the GPU via a **WGSL compute shader**
-  (`@workgroup_size(16, 16, 1)`), cached in an LRU atlas and recomputed **only** when a tile
-  enters view or is dirtied by a runtime edit.
+Instead of choosing between empty smooth triangles and blocky 3D cubes, we use volumes as an
+**intermediate physical substrate** surfaced via short view-ray marching:
 
-### 4. One source of truth: SDF-carved rivers, coasts, and canals
+- **Macro-to-meso carrier (`50 km -> 2 m`):** Filip Strugar's **CDLOD** instances one static
+  grid mesh across frustum-culled quadtree nodes with vertex-shader geomorphing — zero seams,
+  zero vertex-buffer churn, native multi-camera shadow support, and full horizon silhouettes.
+- **Unified GPU compute tile substrate (`tile_synth.wgsl`, `@workgroup_size(16, 16, 1)`):**
+  Lazily synthesizes and caches `(bed_height_m, water_surface_m, signed_bank_dist_m,
+  eco_twi_moisture)` in one `Rgba32Float` tile texture:
+  - **Tapered rivers & natural gravel fords:** river polyline SDFs (`sdSegment` blended with
+    polynomial `smin`) taper headwaters cleanly to hairline springs (`taper_p0`) and lift
+    gentle straight reaches into shallow wading **cobble fords** (`depth < 0.9 m`) contrasting
+    with deeper outer-bend pools.
+  - **Physical place-making (Beven & Kirkby TWI + regolith concavity):** combines upslope
+    drainage area $A$ and slope $\tan\beta$ into Topographic Wetness Index
+    $\text{TWI} = \ln(A / (\tan\beta + \epsilon))$, paired with 5-tap Laplacian concavity
+    $\nabla^2 h$ (deep alluvial/peaty soil in hollows vs. thin stony regolith and exposed crag
+    ribs on convex plateau knolls) and solar insolation.
+- **Close orthographic view-ray micro-relief surfacer (Policarpo relief march):**
+  At playable close zooms, each art pixel marches a short 6-step orthographic view ray through a
+  world-anchored 2.5D volumetric micro-heightfield (overlapping rounded grass clumps, sedge
+  tussocks, ford & beach cobbles, exposed crag bedrock ribs, stratified cliff ledges). Every
+  pixel resolves to **one discrete material identity** (spatial tuft/stone interleaving, never
+  muddy RGB blending) — delivering rich 2.5D pixel depth without polygonal sheets or Lego rings.
 
-- Export rivers (and future player-drawn canals) as compact polyline segments in a GPU
-  storage buffer.
-- During compute tile synthesis, evaluate segment signed distance fields (`sdSegment`,
-  blended at confluences with polynomial smooth-min `smin`) and write all derived fields
-  into the **same cached tile texture**:
-  - `bed_height` (metres)
-  - `water_surface` (metres, or sentinel when dry)
-  - `signed_bank_dist` (metres: negative inside channel, positive on dry land)
-  - `material_hint` / `moisture`
-- Terrain vertices, water depth/foam, wet darkened banks, riparian greening, and future
-  bridges/trees all sample **that exact same tile**.
+### 4. World-fixed scatter with Töpfer's Radical Law
 
-### 5. Explicit `ScaleConfig` (no buried magic factors)
+- Trees, boulders, reeds, shrubs, and settlement hearths anchor to **fixed canonical world
+  lattices** with deterministic per-site priority rank $p \in [0, 1)$.
+- As view scale `half_width_m` widens, symbol survival follows **Töpfer's Radical Law**
+  ($p < \sqrt{M_{\text{ref}} / M_{\text{view}}}$), easing crown scale smoothly near the
+  threshold. Every tree stays rooted to its exact world coordinate with zero zoom swimming and
+  constant GPU instance budgets.
 
-- Cell ground size, vertical relief curve, river width curve, and foliage scale live in one
-  small `ScaleConfig` struct shared by CPU quadtree bounds and GPU synthesis uniforms —
-  making scale experiments trivial without rewriting shaders or worldgen.
+### 5. Demodulated lighting, 2.5D Radiance Cascades, and GPU sharp-bilinear present
 
-### 6. Art-pixel discipline & WebGPU budget
-
-- **Single quantization step:** hue-shifted ramps (cool violet-blue shadows, warm cream
-  highlights) happen in **one** lighting pass. No double/triple-quantization and no random
-  per-pixel speckle.
-- **Structured materiality:** variation encodes geology and moisture (strata, damp rims,
-  riparian greens, scree skirts) rather than uniform noise.
-- **WebGPU limits from day 1:** keep storage buffers partitioned under the **128 MB**
-  guaranteed minimum, workgroup shared memory ≤ **16 KB**, and **4-tap** (or 1-tap) shadows
-  for banded cel shading.
+1. **Demodulated G-buffer** at zoom-adaptive art-pixel resolution (`3×` close, `2×` valley,
+   `1×` continent — cutting close fragment work by $9\times$): stores **unlit discrete material
+   albedo + emissive weight** and **micro-relief normal + silhouette class**.
+2. **Deferred lighting & 2-interval 2.5D Radiance Cascade (`cdlod_light.wgsl`):** evaluates
+   crisp sun shadows, drifting cloud shadows, and a noise-free 2-interval radial horizon/GI
+   gather (near interval for sharp contact AO & hearth spill; far interval for deep
+   forest-canopy sky occlusion, cliff bounce, and golden settlement firelight — zero TAA).
+   Quantizes **once** through Gooch-style hue-shifted material ramps (cool cobalt-indigo shade
+   to warm cream light).
+3. **Selective object-only post (`cdlod_post.wgsl`):** applies foreground-tinted silhouette
+   outlines **only** to standing objects (`trees`, `boulders`, `reeds`, `structures`), never
+   terrain contours, plus Imhof scale-coupled elevation mist and sky gradient.
+4. **GPU sharp-bilinear present (`cdlod_present.wgsl`):** upscales the art-pixel frame to full
+   viewport resolution directly on the GPU for both interactive `app.rs` and headless snapshots.
 
 ## Consequences
 
-- **Every valley in the world gets identical detail**, with constant, predictable frame cost
-  and zero single-chunk seams.
-- **Floating-ribbon river bugs disappear** because bed, bank, and water share one SDF field.
-- **Safer future iteration:** villages, bridges, units, and UI can mount cleanly onto Layer 1
-  and Layer 2 once terrain/water/forest look genuinely beautiful across every zoom.
-- **Initial migration cost:** the new `worldgen/viewer/src/cdlod/` vertical slice runs
-  alongside `close/` (via `--cdlod`) until it beats `close/` visually at every zoom, after
-  which `close/` can be retired cleanly.
-
-## Alternatives considered
-
-- **Continue patching `close/`:** leaves the single-chunk hack, dual truths, and B-spline
-  recomputation in place.
-- **Classic Losasso-Hoppe geometry clipmaps:** tightly locked to one camera, harder for
-  shadow cascades/reflections, and requires finicky toroidal shifting + L-strip stitching.
-- **Monolithic pre-baked high-res heightmap:** exceeds WebGPU mobile/laptop storage limits
-  and slows world generation.
+- **One seamless visual language from 200 m clearing to 50 km continent:** close views gain
+  self-occluding volumetric pixel clumps, rocky crags, wading cobble fords, canopy sky
+  occlusion, and warm hearth radiance; regional views generalize cleanly into a calm painted
+  relief map with zero mode-switch pop or tree swimming.
+- **Ready for gameplay mounting:** future sparse `sim` edits (canals, worn paths, cleared
+  woods, vernacular cottages, bridges) write directly into the cached 2.5D tile substrate.
+- **WebGPU budget respected:** stays well inside 128 MB storage limits, caches tiles and shadow
+  maps across stationary frames, and runs all heavy lighting/GI at `1/9`th screen pixel count
+  in close views.
