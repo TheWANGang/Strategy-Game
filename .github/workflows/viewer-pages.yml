@@ -123,5 +123,17 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: .
+      # Since 2026-12-19 the run's artifact list has lagged behind the upload, so
+      # deploy-pages found "0 artifacts" and failed. Wait until it is listed.
+      - name: Wait for the artifact to be listed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 36); do
+            n=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?name=github-pages" --jq .total_count)
+            if [ "$n" -gt 0 ]; then echo "listed after $((i * 5 - 5)) s"; exit 0; fi
+            sleep 5
+          done
+          echo "::warning::github-pages artifact still not listed after 3 minutes"
       - id: deployment
         uses: actions/deploy-pages@v5
