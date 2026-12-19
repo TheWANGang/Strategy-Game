@@ -52,8 +52,9 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
             grid.wind_x[i] = wx / wlen;
             grid.wind_y[i] = wy / wlen;
 
-            // Latitude curve + elevation lapse rate (~6.5°C per 1000m).
-            let lat_temp = 31.0 - abs_lat.powf(1.25) * 56.0;
+            // Latitude curve + elevation lapse rate (~6.8°C per 1000m).
+            // Kept temperate-friendly so polar ice caps stay scenic without freezing half the map.
+            let lat_temp = 33.0 - abs_lat.powf(1.48) * 45.0;
             let elev_m = grid.elevation_m[i].max(0.0);
             let lapse = (elev_m / 1000.0) * 6.8;
             let noise_c = temp_noise.fbm_map(u, v, 3.0, aspect, 3, 2.0, 0.5, grid.wrap_x) * 3.5;
@@ -170,12 +171,12 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
 
             if !grid.is_land(i) {
                 let depth = grid.bathymetry_m[i];
-                if temp < -1.8 {
+                if temp < -2.8 {
                     grid.biome_id[i] = BiomeId::PolarIce;
                     grid.material_id[i] = MaterialId::SeaIce;
                     grid.flags[i] |= cell_flags::SEASONAL_ICE;
                 } else {
-                    if temp < 2.5 {
+                    if temp < 1.8 {
                         grid.flags[i] |= cell_flags::SEASONAL_ICE;
                     }
                     grid.biome_id[i] = BiomeId::Ocean;
@@ -291,9 +292,9 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
 
     // 4. Causal geological resource deposits (including dormant Industrial Coal & Modern Oil).
     grid.resource_mask.fill(0);
-    let coal_thresh = 0.46 + (1.0 - params.resource_spread) * 0.16;
-    let oil_thresh = 0.48 + (1.0 - params.resource_spread) * 0.18;
-    let iron_thresh = 0.38 + (1.0 - params.resource_spread) * 0.14;
+    let coal_thresh = 0.42 + (1.0 - params.resource_spread) * 0.14;
+    let oil_thresh = 0.36 + (1.0 - params.resource_spread) * 0.16;
+    let iron_thresh = 0.30 + (1.0 - params.resource_spread) * 0.14;
 
     for y in 0..h {
         let v = (y as f32 + 0.5) / h as f32;

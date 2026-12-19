@@ -70,7 +70,7 @@ pub fn extract_features(grid: &mut WorldGrid, params: &WorldParams, attempt: u32
             let is_estuary = (grid.flags[i] & cell_flags::IS_ESTUARY) != 0;
             let shelter = harbour_shelter_score(grid, x, y);
             let flat_bonus = ((140.0 - grid.slope[i]).max(0.0) / 140.0) * 18.0;
-            let estuary_bonus = if is_estuary { 26.0 } else { 0.0 };
+            let estuary_bonus = if is_estuary { 10.0 } else { 0.0 };
             let total = shelter * 62.0 + flat_bonus + estuary_bonus;
             if total >= 34.0 {
                 harbour_candidates.push((total, i, is_estuary));
@@ -81,10 +81,15 @@ pub fn extract_features(grid: &mut WorldGrid, params: &WorldParams, attempt: u32
 
     let min_harbour_dist = (w as f32 / 24.0).max(16.0);
     let max_harbours = 28usize;
+    let max_estuaries = 14usize;
     let mut harbour_pts: Vec<(usize, usize)> = Vec::new();
+    let mut estuary_count = 0usize;
     for (score, i, is_estuary) in harbour_candidates {
         if harbour_pts.len() >= max_harbours {
             break;
+        }
+        if is_estuary && estuary_count >= max_estuaries {
+            continue;
         }
         let (x, y) = grid.coords(i);
         if too_close(grid, x, y, &harbour_pts, min_harbour_dist) {
@@ -96,6 +101,9 @@ pub fn extract_features(grid: &mut WorldGrid, params: &WorldParams, attempt: u32
         let capacity = (2 + (norm_score / 18)).min(10);
         grid.flags[i] |= cell_flags::IS_HARBOUR_SITE;
         harbour_pts.push((x, y));
+        if is_estuary {
+            estuary_count += 1;
+        }
         places.push(Place {
             id: next_id,
             kind: if is_estuary {
@@ -543,7 +551,8 @@ fn build_routes(grid: &WorldGrid, places: &[Place]) -> Vec<Route> {
         .map(|(i, _)| i)
         .collect();
 
-    // Land roads & mountain passes: link each land place to up to 3 nearest reachable neighbors.
+    // Land roads & mountain passes: link each land place to up to 2 nearest reachable neighbors
+    // so the network stays clean and strategic rather than turning into a hairball.
     for &ia in &land_indices {
         let pa = &places[ia];
         let mut neighbors: Vec<(f32, usize)> = land_indices
@@ -558,13 +567,13 @@ fn build_routes(grid: &WorldGrid, places: &[Place]) -> Vec<Route> {
                     ib,
                 )
             })
-            .filter(|&(d, _)| d < 120.0)
+            .filter(|&(d, _)| d < 105.0)
             .collect();
         neighbors.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
         let mut linked = 0usize;
         for (_, ib) in neighbors {
-            if linked >= 3 {
+            if linked >= 2 {
                 break;
             }
             let pb = &places[ib];
@@ -637,13 +646,13 @@ fn build_routes(grid: &WorldGrid, places: &[Place]) -> Vec<Route> {
                     ib,
                 )
             })
-            .filter(|&(d, _)| d < 165.0)
+            .filter(|&(d, _)| d < 145.0)
             .collect();
         neighbors.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
         let mut linked = 0usize;
         for (_, ib) in neighbors {
-            if linked >= 4 {
+            if linked >= 3 {
                 break;
             }
             let pb = &places[ib];
@@ -839,13 +848,19 @@ fn astar_route(
 fn detect_candidate_canals(grid: &WorldGrid) -> Vec<CandidateCanal> {
     let w = grid.width;
     let h = grid.height;
+    let significant_basins: HashSet<u32> = grid
+        .basins
+        .iter()
+        .filter(|b| b.is_ocean && b.cell_count >= 40)
+        .map(|b| b.id)
+        .collect();
     let mut coast_cells: Vec<(usize, usize, u32)> = Vec::new();
     for y in (6..h.saturating_sub(6)).step_by(3) {
         for x in (0..w).step_by(3) {
             let i = y * w + x;
             if (grid.flags[i] & cell_flags::IS_COAST) != 0 && grid.elevation_m[i] < 480.0 {
                 let b = adjacent_sea_basin(grid, x, y);
-                if b != 0 {
+                if b != 0 && significant_basins.contains(&b) {
                     coast_cells.push((x, y, b));
                 }
             }
