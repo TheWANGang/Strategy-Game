@@ -1,5 +1,9 @@
-// World-fixed, Töpfer-generalized GPU-instanced forest canopies & trunks (ADR 0029).
-// Outputs DEMODULATED G-buffer (`g_albedo` + `g_normal`, `surf_class = 0.92` for selective outlines).
+// World-fixed, Töpfer-generalized tree impostors (ADR 0028 §4, ADR 0029).
+// Each tree is one camera-facing quad showing a baked sprite (examples/bake_trees.rs):
+// one texel per art pixel, snapped to the art-pixel grid, picked by species, size tier and
+// the camera's 45-degree yaw step. The sprite stores material, tone and a view-space normal,
+// so the light pass shades it from the palette ramps and the sun like everything else.
+// Outputs the G-buffer (`surf_class = 0.92` for selective outlines).
 // Driven by physical silviculture from cached `tile_tex`: TWI moisture, Laplacian concavity
 // (regolith depth), slope, and solar insolation aspect.
 
@@ -33,6 +37,13 @@ struct Frame {
 @group(0) @binding(0) var<uniform> u: Frame;
 @group(0) @binding(1) var tile_tex: texture_2d<f32>;
 @group(0) @binding(2) var tile_samp: sampler;
+@group(0) @binding(4) var tree_mat: texture_2d<f32>; // r: material id, g: tone, a: coverage
+@group(0) @binding(5) var tree_nrm: texture_2d<f32>; // view-space normal * 0.5 + 0.5
+
+// Atlas layout; keep in step with examples/bake_trees.rs.
+const CELL: f32 = 32.0;
+const BASE_ROW: f32 = 30.0;
+const N_TIERS: u32 = 7u;
 
 struct TreeInst {
     @location(0) local_xz_size: vec3<f32>, // xy: local XZ from floating origin, z: generalized crown scale (m)
@@ -41,12 +52,9 @@ struct TreeInst {
 
 struct TOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) @interpolate(flat) albedo: vec3<f32>, // x: material id, y: tone
-    @location(3) @interpolate(flat) rnd_id: f32,
-    @location(4) @interpolate(flat) is_trunk: f32,
-    @location(5) inner_ao: f32,
+    @location(0) uv_px: vec2<f32>,                    // texel position inside the cell
+    @location(1) @interpolate(flat) cell: vec2<f32>,  // cell origin in the atlas (texels)
+    @location(2) @interpolate(flat) look: vec2<f32>,  // x: leaf material override (0 = baked), y: tone
 }
 
 struct GOut {
@@ -82,6 +90,11 @@ fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(elev, nearest, bdist, moist);
 }
 
+fn tier_px(t: u32) -> f32 {
+    var px = array<f32, 7>(4.0, 6.0, 8.0, 11.0, 16.0, 22.0, 30.0);
+    return px[t];
+}
+
 fn card_corner(k: u32) -> vec2<f32> {
     var c = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
@@ -92,7 +105,6 @@ fn card_corner(k: u32) -> vec2<f32> {
 
 fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     var o: TOut;
-    let card = vi / 6u;
     let c = card_corner(vi % 6u);
     let local_xz = inst.local_xz_size.xy;
     let world_xz = local_xz + u.origin.xz;
@@ -158,85 +170,57 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     // Ecological vigor scales tree height slightly (taller in sheltered TWI hollows, stunted on dry ridges).
     let vigor = clamp(0.84 + eff_moist * 0.28 + concav * 0.14, 0.72, 1.22);
     let size = inst.local_xz_size.z * vigor;
-    let r0 = rnd(seed, card, 1u);
-    let r1 = rnd(seed, card, 2u);
-    let r2 = rnd(seed, card, 3u);
     let r_hue = rnd(seed, 42u, 7u);
+    let r_sp = rnd(seed, 43u, 5u);
 
-    // Silviculture species selection: cool shaded aspects & uplands favour spruce conifers;
-    // warm sheltered TWI valley hollows & river terraces favour broadleaves.
+    // Species: cool shaded aspects and uplands favour conifers; warm sheltered hollows favour
+    // broadleaves.
     let conifer_score = (bed - 520.0) / 500.0 - insolation * 0.35 - concav * 0.25 + (0.35 - r_hue);
-    let is_conifer = conifer_score > 0.0;
+    let species = select(select(2u, 3u, r_sp > 0.6), select(0u, 1u, r_sp > 0.7), conifer_score > 0.0);
+    let autumn = conifer_score <= 0.0 && r_hue > 0.94;
 
-    // Material id (palette row + 1) and a base tone, packed in `albedo.xy`.
-    var mat = MAT_BROADLEAF;
-    if is_conifer {
-        mat = MAT_CONIFER;
-    } else if r_hue > 0.94 {
-        mat = MAT_AUTUMN; // quiet russet autumn note
-    }
-    let base_tone = (r_hue - 0.5) * 0.8;
-
-    // Card 0: grounded wooden trunk (auto-culled when sub-pixel at regional zoom).
-    if card == 0u {
-        if u.eye.w > 7.5 {
-            o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-            return o;
-        }
-        let trunk_h = size * select(0.46, 0.34, is_conifer);
-        let trunk_w = size * select(0.085, 0.070, is_conifer);
-        let base = vec3<f32>(local_xz.x, bed + trunk_h * 0.5 - size * 0.04, local_xz.y);
-        let pos = base + u.cam_right.xyz * (c.x * trunk_w) + vec3<f32>(0.0, c.y * trunk_h * 0.5, 0.0);
-        o.uv = c;
-        o.normal = normalize(u.cam_right.xyz * c.x * 0.45 + u.eye.xyz);
-        o.albedo = vec3<f32>(f32(MAT_BARK), 0.0, 0.0);
-        o.rnd_id = r0;
-        o.is_trunk = 1.0;
-        o.inner_ao = 0.22;
-        if for_shadow {
-            o.clip = u.sun_view_proj * vec4<f32>(pos, 1.0);
-        } else {
-            o.clip = u.view_proj * vec4<f32>(pos, 1.0);
-        }
+    // Size tier: the baked height nearest (in ratio) to the tree's height in art pixels.
+    let want_px = size * 1.1 / max(u.eye.w, 0.01);
+    if want_px < 1.6 {
+        o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
-
-    var centre: vec3<f32>;
-    var dir: vec3<f32>;
-    var half: f32;
-    var rr: f32;
-    if is_conifer {
-        let h_tier = r0;
-        let ang = r1 * 6.2831853;
-        rr = mix(0.32, 1.0, r2);
-        let cone_r = (1.0 - h_tier) * 0.36 * size + size * 0.04;
-        dir = vec3<f32>(cos(ang), 0.25 + h_tier * 0.35, sin(ang));
-        centre = vec3<f32>(local_xz.x, bed + (0.22 + 0.96 * h_tier) * size, local_xz.y)
-            + vec3<f32>(cos(ang), 0.0, sin(ang)) * cone_r * rr;
-        half = size * (0.17 + 0.16 * (1.0 - h_tier));
-    } else {
-        let z = r0 * 2.0 - 1.0;
-        let ang = r1 * 6.2831853;
-        let ring = sqrt(max(1.0 - z * z, 0.0));
-        dir = vec3<f32>(ring * cos(ang), z, ring * sin(ang));
-        rr = mix(0.35, 1.0, sqrt(r2));
-        centre = vec3<f32>(local_xz.x, bed + size * 0.56, local_xz.y)
-            + dir * rr * vec3<f32>(0.45, 0.37, 0.45) * size;
-        half = size * 0.30 * (1.2 - 0.35 * rr);
+    var tier = 0u;
+    for (var t = 1u; t < N_TIERS; t++) {
+        if abs(log2(tier_px(t) / want_px)) < abs(log2(tier_px(tier) / want_px)) {
+            tier = t;
+        }
     }
-    let pos = centre + (u.cam_right.xyz * c.x + u.cam_up.xyz * c.y) * half;
 
-    o.uv = c;
-    o.normal = normalize(dir * rr + vec3<f32>(0.0, 0.42, 0.0));
-    o.albedo = vec3<f32>(f32(mat), base_tone + (rr - 0.65) * 1.2, 0.0);
-    o.rnd_id = r0 + r1;
-    o.is_trunk = 0.0;
-    o.inner_ao = clamp((1.0 - rr) * 0.28 + max(-dir.y, 0.0) * 0.14, 0.0, 0.42);
+    // View angle: the camera's yaw step plus a per-tree turn, so neighbours differ.
+    let yaw = atan2(u.cam_right.z, u.cam_right.x);
+    let step = i32(round(yaw / 0.78539816));
+    let angle = u32(((step + i32(seed % 8u)) % 8 + 8) % 8);
+
+    // Quad in sprite pixels relative to the ground point: the ground point sits on a pixel
+    // edge in x and a pixel centre in y (see the bake).
+    let qx = c.x * CELL * 0.5;
+    let qy = select(-(CELL - BASE_ROW - 0.5), BASE_ROW + 0.5, c.y > 0.0);
+    o.uv_px = vec2<f32>(qx + CELL * 0.5, BASE_ROW + 0.5 - qy);
+    o.cell = vec2<f32>(f32(angle) * CELL, f32(species * N_TIERS + tier) * CELL);
+    o.look = vec2<f32>(select(0.0, f32(MAT_AUTUMN), autumn), (r_hue - 0.5) * 0.7);
+
+    let base = vec3<f32>(local_xz.x, bed, local_xz.y);
     if for_shadow {
+        let art = u.eye.w;
+        let pos = base + u.cam_right.xyz * (qx * art) + u.cam_up.xyz * (qy * art);
         o.clip = u.sun_view_proj * vec4<f32>(pos, 1.0);
-    } else {
-        o.clip = u.view_proj * vec4<f32>(pos, 1.0);
+        return o;
     }
+    // Snap the ground point to the art-pixel grid so sprite texels land on whole art pixels.
+    var bc = u.view_proj * vec4<f32>(base, 1.0);
+    let px = vec2<f32>(
+        u.eye.w * (u.view_proj * vec4<f32>(u.cam_right.xyz, 0.0)).x,
+        u.eye.w * (u.view_proj * vec4<f32>(u.cam_up.xyz, 0.0)).y,
+    );
+    let sx = round((bc.x + 1.0) / px.x) * px.x - 1.0;
+    let sy = (floor((bc.y + 1.0) / px.y) + 0.5) * px.y - 1.0;
+    o.clip = vec4<f32>(sx + qx * px.x, sy + qy * px.y, bc.z, 1.0);
     return o;
 }
 
@@ -250,43 +234,34 @@ fn vs_tree_shadow(@builtin(vertex_index) vi: u32, inst: TreeInst) -> TOut {
     return build_tree(vi, inst, true);
 }
 
+fn texel(i: TOut) -> vec2<i32> {
+    let p = clamp(floor(i.uv_px), vec2<f32>(0.0), vec2<f32>(CELL - 1.0));
+    return vec2<i32>(i.cell + p);
+}
+
 @fragment
 fn fs_tree(i: TOut) -> GOut {
-    if i.is_trunk > 0.5 {
-        var out: GOut;
-        out.albedo = gbuf(u32(i.albedo.x), i.albedo.y, i.inner_ao);
-        out.normal = vec4<f32>(normalize(i.normal) * 0.5 + 0.5, 0.92);
-        return out;
-    }
-
-    // Discretized pixel-cluster leaf silhouette.
-    let q_cell = floor(i.uv * 4.5 + 0.5);
-    let quv = q_cell / 4.5;
-    let r = length(quv);
-    let lump = 0.70 + 0.30 * sin(quv.x * 4.2 + i.rnd_id * 9.0) * cos(quv.y * 4.0 + i.rnd_id * 7.0);
-    if r > lump {
+    let t = texel(i);
+    let m = textureLoad(tree_mat, t, 0);
+    if m.a < 0.5 {
         discard;
     }
-    let local = u.cam_right.xyz * quv.x + u.cam_up.xyz * quv.y + u.eye.xyz * sqrt(max(1.0 - r * r, 0.0));
-    let n = normalize(i.normal * 0.70 + local * 0.58);
-    let under_ao = clamp(i.inner_ao + max(-quv.y, 0.0) * 0.16, 0.0, 0.44);
-
+    var id = u32(round(m.r * 255.0));
+    if i.look.x > 0.5 && id != MAT_BARK {
+        id = u32(i.look.x);
+    }
+    let tone = (m.g - 0.5) * 8.0 + select(i.look.y, 0.0, id == MAT_BARK);
+    let nv = textureLoad(tree_nrm, t, 0).xyz * 2.0 - 1.0;
+    let n = normalize(u.cam_right.xyz * nv.x + u.cam_up.xyz * nv.y + u.eye.xyz * nv.z);
     var out: GOut;
-    out.albedo = gbuf(u32(i.albedo.x), i.albedo.y, under_ao);
+    out.albedo = gbuf(id, tone, 0.0);
     out.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     return out;
 }
 
 @fragment
 fn fs_tree_shadow(i: TOut) {
-    if i.is_trunk > 0.5 {
-        return;
-    }
-    let q_cell = floor(i.uv * 4.5 + 0.5);
-    let quv = q_cell / 4.5;
-    let r = length(quv);
-    let lump = 0.70 + 0.30 * sin(quv.x * 4.2 + i.rnd_id * 9.0) * cos(quv.y * 4.0 + i.rnd_id * 7.0);
-    if r > lump {
+    if textureLoad(tree_mat, texel(i), 0).a < 0.5 {
         discard;
     }
 }

@@ -135,7 +135,10 @@ pub const SWATCH_PNGS: &[(&str, &[u8])] = &[
     ("snow", include_bytes!("../../assets/swatches/snow.png")),
     ("lush", include_bytes!("../../assets/swatches/lush.png")),
     ("marsh", include_bytes!("../../assets/swatches/marsh.png")),
-    ("heather", include_bytes!("../../assets/swatches/heather.png")),
+    (
+        "heather",
+        include_bytes!("../../assets/swatches/heather.png"),
+    ),
     ("mud", include_bytes!("../../assets/swatches/mud.png")),
 ];
 
@@ -147,7 +150,10 @@ pub fn decode_swatch(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut buf = vec![0; reader.output_buffer_size().ok_or("png too large")?];
     let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
     if info.width as usize != SWATCH || info.height as usize != SWATCH {
-        return Err(format!("swatch is {}×{}, expected {SWATCH}×{SWATCH}", info.width, info.height));
+        return Err(format!(
+            "swatch is {}×{}, expected {SWATCH}×{SWATCH}",
+            info.width, info.height
+        ));
     }
     let ch = info.color_type.samples();
     Ok(buf[..info.buffer_size()].chunks(ch).map(|p| p[0]).collect())
@@ -158,7 +164,10 @@ pub fn decode_swatch(bytes: &[u8]) -> Result<Vec<u8>, String> {
 pub fn create_swatch_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     let mut atlas = vec![128u8; SWATCH * SWATCH * MATERIALS.len()];
     for (name, bytes) in SWATCH_PNGS {
-        let row = MATERIALS.iter().position(|m| m == name).expect("swatch for unknown material");
+        let row = MATERIALS
+            .iter()
+            .position(|m| m == name)
+            .expect("swatch for unknown material");
         let px = decode_swatch(bytes).unwrap_or_else(|e| panic!("assets/swatches/{name}.png: {e}"));
         atlas[row * SWATCH * SWATCH..(row + 1) * SWATCH * SWATCH].copy_from_slice(&px);
     }
@@ -189,6 +198,62 @@ pub fn create_swatch_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu
             offset: 0,
             bytes_per_row: Some(SWATCH as u32),
             rows_per_image: Some(size.height),
+        },
+        size,
+    );
+    tex.create_view(&Default::default())
+}
+
+/// Baked tree impostor atlases (examples/bake_trees.rs): material + tone, and view normals.
+pub const TREE_MAT_PNG: &[u8] = include_bytes!("../../assets/trees/trees_mat.png");
+pub const TREE_NRM_PNG: &[u8] = include_bytes!("../../assets/trees/trees_nrm.png");
+
+/// Decodes an 8-bit RGBA PNG and uploads it as an Rgba8Unorm texture (read with `textureLoad`).
+pub fn create_rgba_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    bytes: &[u8],
+    label: &str,
+) -> wgpu::TextureView {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
+    );
+    let mut reader = dec.read_info().expect(label);
+    let mut buf = vec![0; reader.output_buffer_size().expect(label)];
+    let info = reader.next_frame(&mut buf).expect(label);
+    assert_eq!(
+        info.color_type,
+        png::ColorType::Rgba,
+        "{label}: expected RGBA"
+    );
+    let size = wgpu::Extent3d {
+        width: info.width,
+        height: info.height,
+        depth_or_array_layers: 1,
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &buf[..info.buffer_size()],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * info.width),
+            rows_per_image: Some(info.height),
         },
         size,
     );

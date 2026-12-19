@@ -24,7 +24,7 @@ const NO_WATER: f32 = -1.0e5;
 const TILE_RES: u32 = 1024;
 const SHADOW_RES: u32 = 2048;
 const MAX_RIVER_SEGMENTS: usize = 16_384;
-const TREE_CARDS: u32 = 12;
+const TREE_CARDS: u32 = 1; // one impostor quad per tree
 const TREE_BASE_SPACING_M: f64 = 34.0;
 
 #[repr(C)]
@@ -112,6 +112,7 @@ pub struct CdlodRenderer {
     macro_view: Option<wgpu::TextureView>,
     palette_view: Option<wgpu::TextureView>,
     swatch_view: Option<wgpu::TextureView>,
+    tree_views: Option<(wgpu::TextureView, wgpu::TextureView)>,
     river_buf: Option<wgpu::Buffer>,
     river_count: u32,
     world_w_cells: usize,
@@ -216,6 +217,8 @@ impl CdlodRenderer {
                 texture_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
                 sampler_entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::SamplerBindingType::NonFiltering),
                 texture_entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(4, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(5, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -616,6 +619,7 @@ impl CdlodRenderer {
             macro_view: None,
             palette_view: None,
             swatch_view: None,
+            tree_views: None,
             river_buf: None,
             river_count: 0,
             world_w_cells: 0,
@@ -657,6 +661,10 @@ impl CdlodRenderer {
         if self.palette_view.is_none() {
             self.palette_view = Some(palette::create_palette_texture(device, queue));
             self.swatch_view = Some(palette::create_swatch_texture(device, queue));
+            self.tree_views = Some((
+                palette::create_rgba_texture(device, queue, palette::TREE_MAT_PNG, "tree impostor materials"),
+                palette::create_rgba_texture(device, queue, palette::TREE_NRM_PNG, "tree impostor normals"),
+            ));
         }
         let t = &world.terrain;
         let w = t.width;
@@ -965,6 +973,14 @@ impl CdlodRenderer {
                     resource: wgpu::BindingResource::TextureView(
                         self.swatch_view.as_ref().expect("load_world uploads the swatches"),
                     ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&self.tree_views.as_ref().expect("trees").0),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&self.tree_views.as_ref().expect("trees").1),
                 },
             ],
         });
@@ -1614,18 +1630,21 @@ fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> DVec3
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Headless snapshot CLI:
 /// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau]`
 pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     run_snapshot_mode(args, false)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Headless 2.5D substrate close-tier snapshot CLI:
 /// `worldgen-viewer --voxel out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau]`
 pub fn run_voxel_snapshot(args: &[String]) -> Result<(), String> {
     run_snapshot_mode(args, true)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_snapshot_mode(args: &[String], use_voxel: bool) -> Result<(), String> {
     let out = args.first().cloned().unwrap_or_else(|| "cdlod.ppm".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());

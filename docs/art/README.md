@@ -53,6 +53,20 @@ Judged against the hamlet, river valley and lake-map references.
 |------|--------|--------|
 | 01   | `snapshots/01-palette-ramps.png` | Authored ramps; light indexes the ramp; flat water bands with a 1-px surf line; narrow strand instead of beaches; no haze, mist or vignette. |
 | 02   | `snapshots/02-ground-swatches.png`, `02-swatch-set.png` | Ground swatches give the pixel clusters (tufts, pebbles, ripples, cracks). Material borders interleave in 3×2 pixel blocks. Micro-relief no longer tilts normals per clump. |
+| 03   | `snapshots/03-tree-impostors.png`, `03-tree-atlas-preview.png` | Card trees replaced by baked impostor sprites: spruce, pine, oak and elm, 8 angles, 7 sizes, snapped to the art-pixel grid, lit from baked normals through the ramps. |
+
+## Tree impostors
+
+`worldgen/viewer/examples/bake_trees.rs` ray-casts simple tree models with the game camera
+(pitch 36°) and writes `assets/trees/trees_mat.png` (material, tone, coverage) and
+`trees_nrm.png` (view-space normals). Re-bake with:
+
+    cargo run --release --manifest-path worldgen/viewer/Cargo.toml --example bake_trees
+
+Each tree is one quad. The shader picks the size tier nearest the tree's height in art
+pixels, so one sprite texel is one art pixel, and snaps the ground point to the art-pixel
+grid. The angle column is the camera's yaw step plus a per-tree turn. The atlases are
+fine to touch up by hand in Aseprite; re-baking overwrites them.
 
 ## Ground swatches
 
@@ -71,8 +85,11 @@ a crossfade is still to do.
 
 ## Next
 
-1. Trees: baked impostor sprites (decided; ADR 0028 §4 amended), 8 angles with normal
-   and depth, lit by the ramps, with crisp cast shadows (brief 5.3).
-2. Repaint the swatches by hand, and add per-tier swatch sets for the map zooms.
+1. Tree shadows: crisper and longer, readable at valley zoom (the valley reference's
+   diagonal conifer shadows); a contact shadow under each trunk.
+2. Steep terrain still shows mesh facets as flat posterised polygons (see
+   `03-plateau-1200.png` in the project files). Cliffs need an authored treatment.
+3. Rivers: thinner and brighter, tapering at the source; drop the green fringe at map zooms.
+4. Repaint the swatches and tree atlases by hand; per-tier swatch sets for the map zooms.
 3. Rivers: thinner, brighter, tapering to 1–2 pixels at the source; drop the green
    fringe at map zooms.
