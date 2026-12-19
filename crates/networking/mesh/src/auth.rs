@@ -22,12 +22,16 @@ impl std::fmt::Display for SignatureError {
 
 impl std::error::Error for SignatureError {}
 
-/// Signs mesh application envelopes with the local peer's Ed25519 identity.
+/// Signs mesh messages with the local peer's Ed25519 identity.
 pub trait Signer {
     /// Peer ID corresponding to the private key used by [`Self::sign`].
     fn peer_id(&self) -> PeerId;
 
-    /// Sign a domain-separated canonical mesh envelope.
+    /// Sign domain-separated canonical mesh message bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SignatureError`] if the signing operation fails.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignatureError>;
 }
 
@@ -35,6 +39,10 @@ pub trait Signer {
 pub trait Verifier {
     /// Verify a signature for `signer`. Return `Ok(false)` for an invalid
     /// signature and an error only when the verification implementation fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SignatureError`] if the verification operation fails.
     fn verify(
         &self,
         signer: PeerId,

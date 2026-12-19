@@ -161,6 +161,7 @@ The transport reports to the layer above:
 - peer became `Direct`
 - peer became `Relayed`
 - peer became `Unreachable`
+- signed topology snapshot changed or became stale
 - send failed because the destination is `Unreachable`
 - local signaling join was rejected
 

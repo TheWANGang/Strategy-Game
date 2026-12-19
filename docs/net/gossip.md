@@ -1,153 +1,132 @@
 # Peer gossip
 
-How peers advertise live `sg` neighbors so the mesh can learn who is actually
-reachable. The signaling peer list is not liveness. Connection states are in
-[connect.md](connect.md).
+How peers advertise direct links and their local reachability view. The
+signaling peer list is not liveness, and topology gossip is not a globally
+authoritative map.
+
+The versioned snapshot fields are part of protocol version 1 for this
+prototype; clients are expected to upgrade together.
 
 ## Peer list versus gossip
 
-The signaling server's `PeerList` answers: who currently advertises in this
+The signaling server's `PeerList` answers who currently advertises in this
 room. That peer may still fail ICE, or may have closed mesh links while
 keeping signaling open.
 
-Gossip answers: who has Hello-complete `sg` links, and with whom. A listed
-peer with no Direct link and no graph path is `Unreachable`.
+Each `PeerAnnounce` is an origin-signed, versioned full snapshot containing:
 
-A peer whose signaling advertisement expired but still has Direct mesh links
-remains in the gossip graph until those links close.
+- the origin's Hello-complete direct neighbors
+- peers the origin can currently reach through its own topology view
+- a random 16-byte process incarnation and monotonically increasing revision
 
-## Local state
+Reachability is the origin's observation, not consensus or proof that a route
+will work. Peers may temporarily disagree during partitions or while updates
+are in flight.
+
+## Signatures and versions
+
+The origin signs the canonical protobuf body with `signature` cleared,
+preceded by the domain string
+`sg.net.v1.topology-announce.signature\0`. Forwarders preserve that body and
+signature unchanged. `PeerGone` uses the same approach with
+`sg.net.v1.topology-gone.signature\0`.
+
+For one incarnation, a receiver accepts only a strictly higher revision.
+Duplicate and out-of-order snapshots therefore cannot replace a newer snapshot.
+When a different valid incarnation is observed, the previous incarnation is
+retired; later messages from already-retired incarnations are ignored. There is
+no shared clock or authority that can order an incarnation never previously
+observed, so this remains an eventually convergent prototype protocol rather
+than consensus.
+
+Snapshots refresh every `GOSSIP_INTERVAL_MS`. A remote snapshot expires after
+three gossip intervals (`45,000 ms` with the current constants). Expired
+claims remain available to the UI as stale records but no longer contribute
+remote edges or routes. A locally Hello-verified Direct link remains active
+even if the other peer's topology snapshot expires.
+
+## Local graph
 
 Each peer keeps:
 
-- `direct`: the set of peer ids in state `Direct`
-- `graph`: an undirected adjacency map of Hello-complete links, built from
-  local `direct` plus received `PeerAnnounce.neighbors`
-- `keys`: peer id → public key
+- `direct`: locally Hello-verified links
+- the newest accepted topology snapshot for each origin, including its
+  incarnation, revision, receive time, and stale state
+- `keys`: peer id to public key
+- `graph`: an undirected local routing graph
 
-Local `direct` is authoritative for the local peer's own edges. Remote
-announces fill in edges the local peer cannot see.
+Local `direct` links are authoritative. A remote-to-remote edge is added to the
+graph only while both endpoints have fresh snapshots that list each other as
+direct neighbors. This reciprocal rule means a newer signed removal on either
+side removes an older edge claim rather than allowing a stale positive claim
+to keep the route alive.
 
-When rebuilding `graph`:
-
-- For self, neighbors are exactly `direct`.
-- For subject S, neighbors are the last accepted `PeerAnnounce.neighbors` from
-  a Direct peer, keyed by subject. An announce whose `subject_id` is the
-  sender is the usual case. An announce that repeats a third party's last
-  known neighbor list is accepted as a dump after Hello (see below).
-
-A shortest path on `graph` is the route for `IceRelay` and `MsgRelay`. If
-several paths have the same length, pick the next hop with the
-lexicographically smaller peer id so every peer routes the same way.
+Reachability reports are displayed as claims and are not themselves used as
+direct edges. Routes for `IceRelay` and `MsgRelay` are derived locally from the
+fresh direct-edge graph. Equal-length paths prefer the lexicographically
+smaller next hop.
 
 ## After Hello
 
 When Hello with P succeeds:
 
-1. Add P to `direct`.
-2. Send P a `PeerAnnounce` for self: `subject_id = me`, `subject_key = me`,
-   `neighbors = direct`.
-3. Send P a `PeerAnnounce` for every other id already in `direct`, using that
-   subject's last known neighbor list (or, if unknown, at least the fact that
-   the subject is Direct to self).
+1. Add P to local `direct`.
+2. Publish a new signed snapshot for self, including current direct neighbors
+   and reachable peers.
+3. Send P every cached, fresh, origin-signed snapshot.
 4. P does the same toward the local peer.
 
-The dump lets a joiner learn the far side of the mesh in one round, without
-waiting for the next interval.
+This dump lets a new peer learn existing topology without waiting for the next
+gossip interval.
 
-## When Direct membership changes
+## Direct membership changes
 
-When `direct` gains or loses a peer:
+When a direct link is added, immediately publish a full local snapshot.
+When a direct link to P closes:
 
-- Send every remaining Direct peer a fresh `PeerAnnounce` for self.
-- On close of P, send every remaining Direct peer `PeerGone { subject_id: P }`.
+1. Send each remaining Direct peer a signed `PeerGone` from self about P, with
+   a higher revision than the prior snapshot.
+2. Immediately follow it with a higher-revision full `PeerAnnounce`.
 
-`PeerGone` means: the **sender** no longer has a Hello-complete link to
-`subject_id`. It does not mean `subject_id` left the game. P may still be
-Direct to other peers.
+`PeerGone` means only that its origin no longer has a Hello-complete link to
+`subject_id`. It does not mean that peer left the game. A receiver applies it
+only when its incarnation and revision are newer than the stored origin
+snapshot; a delayed removal cannot override a newer snapshot.
 
-## Interval dump
+## Receiving snapshots
 
-Every `GOSSIP_INTERVAL_MS`, send each Direct peer a `PeerAnnounce` for self.
-This repairs a missed update. It is not a substitute for the immediate
-announce on change.
+Drop an announce when its origin/key do not match, its incarnation is not 16
+bytes, its revision is zero, any peer id is not 32 bytes, its origin signature
+is missing or invalid, or the version is duplicate, stale, or retired.
 
-## Receiving PeerAnnounce
+For an accepted announce:
 
-Drop the message when:
+1. Replace the origin's prior direct-neighbor and reachability lists.
+2. Learn the origin and direct neighbors for possible connection attempts.
+3. Rebuild the graph from local direct links and fresh reciprocal remote
+   claims.
+4. Recompute `Relayed` / `Unreachable` peer statuses.
+5. Forward the same signed snapshot to other Direct peers.
+6. Publish a new local snapshot if this update changed local reachability.
 
-- it arrives on a channel that is not Direct
-- `subject_key` is not 32 bytes
-- `subject_id != subject_key`
-- any neighbor entry is not 32 bytes
-- `neighbors` contains `subject_id` (a peer is not its own neighbor)
+Reachability-only ids are shown in the topology map but do not by themselves
+start a direct handshake.
 
-Otherwise:
-
-1. Record `keys[subject_id] = subject_key`.
-2. If the announced neighbor list is identical to the list already stored for
-   that subject, stop. Do not forward a duplicate.
-3. Replace that subject's neighbor list with the announced list.
-4. Update `graph`.
-5. For `subject_id`, and for every id listed in `neighbors`, if the id is not
-   self and not already Direct, move `Unknown` → `Signaling` and start a
-   handshake ([connect.md](connect.md), [ice-relay.md](ice-relay.md)).
-6. Recompute `Relayed` / `Unreachable` for every known peer that is not
-   Direct.
-7. If `subject_id` is not self, forward the same `PeerAnnounce` body to every
-   Direct peer except the neighbor that delivered it. Rewrite the outer
-   `Envelope.from` to self, `Envelope.to` to that peer, and `msg_id` to a new
-   value.
-
-A later valid announce for the same subject replaces the earlier neighbor
-list. There is no merge. Forwarding is how an edge change two hops away
-reaches the rest of the table. Identical-list suppression stops the forward
-from circling.
-
-## Receiving PeerGone
-
-On `PeerGone` from Direct neighbor N about subject S:
-
-- Remove the edge N—S from the local graph, if the sender is N.
-- Do not mark S gone.
-- If S is Direct locally, keep S Direct.
-- If S is not Direct locally and no remaining path exists, S becomes
-  `Unreachable`.
-
-If N later sends `PeerAnnounce` that again lists S as a neighbor, restore the
-edge.
-
-## Gossip stays hop-by-hop
+## Gossip transport and repair
 
 `PeerAnnounce` and `PeerGone` travel only on Direct `sg` links. They are never
-wrapped in `MsgRelay`. A peer learns a far neighbor because Direct neighbors
-announce their own lists, dump third-party lists after Hello, and forward a
-changed third-party announce to their other Direct neighbors.
+wrapped in `MsgRelay`. Forwarders rewrite the outer `Envelope` and allocate a
+new hop `msg_id`, but preserve the origin-signed body.
 
-A peer does not gossip to a `Relayed` destination. If A and C are only
-logically connected, they do not exchange gossip until a Direct link exists.
-They can still exchange `AppPayload` through `MsgRelay`.
-
-## Learning a new peer
-
-Example: A is Direct to B. C joins, completes Hello with B, and B announces
-itself with `neighbors` including C. A also receives B's dump
-`PeerAnnounce { subject: C, neighbors: [ B, ... ] }`.
-
-A then:
-
-1. Adds C to `keys` and `graph`.
-2. Sets C to `Signaling` and starts ICE toward C (signaling if available,
-   otherwise IceRelay through B).
-3. Leaves C in `Ice` until Hello succeeds or `ICE_TIMEOUT_MS` fires. The layer
-   above does not send `AppPayload` to C while the state is `Ice`.
-4. If ICE succeeds, C becomes `Direct`. If ICE fails and the graph still has a
-   path through B, C becomes `Relayed` and later sends use `MsgRelay`.
+Every `GOSSIP_INTERVAL_MS`, each peer advances its revision and refreshes its
+snapshot to all Direct peers. Receivers forward the newer snapshot onward.
+This repairs a missed update and refreshes the lease; it does not make
+reachability globally consistent.
 
 ## What gossip does not do
 
 - It does not lock a game roster.
-- It does not prove a peer is honest.
-- It does not replace Hello. An announce never creates a Direct link by
-  itself.
+- It does not prove a peer is honest or guarantee that a reported route works.
+- It does not replace Hello; an announce never creates a Direct link by itself.
 - It does not travel through the signaling server.
+- It does not alter game roster, leadership, action, or turn protocols.

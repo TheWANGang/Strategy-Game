@@ -6,6 +6,12 @@ topology is the local peer's current view; it is not a globally authoritative
 graph. Mesh peers may connect or disconnect while the game electorate remains
 fixed for the active game.
 
+Topology snapshots are origin-signed and versioned by process incarnation and
+revision. The graph distinguishes locally verified or reciprocally reported
+direct links from peer-reported reachability and local relay routes. Reports
+expire after three gossip intervals and remain visible as stale claims; this
+eventual view is not consensus.
+
 The browser stores an Ed25519 demo identity in origin-local storage so the
 peer id survives reloads. Identity slots are selected with the `identity`
 query parameter; use different slots for multiple tabs from the same browser,

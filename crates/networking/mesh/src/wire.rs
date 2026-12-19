@@ -5,7 +5,7 @@ use protocol::PROTOCOL_VERSION;
 use protocol::frame::{check_signaling_payload, decode_mesh_frame};
 use protocol::v1::{
     AcceptDial, Dial, Envelope, Finish, HandshakeError, IceAnswer, IceCandidate as ProtoCandidate,
-    IceOffer, IceRelay, envelope, ice_relay,
+    IceOffer, IceRelay, PeerAnnounce, PeerGone, envelope, ice_relay,
 };
 use transport::{HandshakeMessage, IceCandidate, SessionDescription};
 
@@ -34,6 +34,32 @@ pub(crate) fn signature_message(envelope: &Envelope) -> Vec<u8> {
     const DOMAIN: &[u8] = b"sg.net.v1.mesh-envelope.signature\0";
 
     let mut unsigned = envelope.clone();
+    unsigned.signature.clear();
+    let encoded = unsigned.encode_to_vec();
+    let mut message = Vec::with_capacity(DOMAIN.len() + encoded.len());
+    message.extend_from_slice(DOMAIN);
+    message.extend_from_slice(&encoded);
+    message
+}
+
+/// Domain-separated canonical bytes for an origin-signed topology snapshot.
+pub(crate) fn topology_announce_signature_message(announce: &PeerAnnounce) -> Vec<u8> {
+    const DOMAIN: &[u8] = b"sg.net.v1.topology-announce.signature\0";
+
+    let mut unsigned = announce.clone();
+    unsigned.signature.clear();
+    let encoded = unsigned.encode_to_vec();
+    let mut message = Vec::with_capacity(DOMAIN.len() + encoded.len());
+    message.extend_from_slice(DOMAIN);
+    message.extend_from_slice(&encoded);
+    message
+}
+
+/// Domain-separated canonical bytes for an origin-signed edge removal.
+pub(crate) fn topology_gone_signature_message(gone: &PeerGone) -> Vec<u8> {
+    const DOMAIN: &[u8] = b"sg.net.v1.topology-gone.signature\0";
+
+    let mut unsigned = gone.clone();
     unsigned.signature.clear();
     let encoded = unsigned.encode_to_vec();
     let mut message = Vec::with_capacity(DOMAIN.len() + encoded.len());
@@ -157,7 +183,7 @@ fn encode_app_envelope(
     put_bytes(1, payload, buf);
 }
 
-/// Write version, from, to, and msg_id fields.
+/// Write version, from, to, and `msg_id` fields.
 fn put_envelope_header(from: PeerId, to: PeerId, msg_id: u64, buf: &mut Vec<u8>) {
     put_uint32(1, PROTOCOL_VERSION, buf);
     put_bytes(2, from.as_bytes(), buf);
@@ -467,7 +493,7 @@ impl Hash128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::v1::{AppPayload, MsgRelay, envelope};
+    use protocol::v1::{AppPayload, MsgRelay, PeerAnnounce, PeerGone, envelope};
 
     fn peer(byte: u8) -> PeerId {
         PeerId::from([byte; 32])
@@ -556,5 +582,37 @@ mod tests {
             payload.payload.push(b'!');
         }
         assert_ne!(signature_message(&signed), unsigned_message);
+    }
+
+    #[test]
+    fn topology_signatures_omit_signature_and_cover_snapshot_versions() {
+        let mut announce = PeerAnnounce {
+            subject_id: peer(1).to_vec(),
+            subject_key: peer(1).to_vec(),
+            neighbors: vec![peer(2).to_vec()],
+            incarnation: vec![3; 16],
+            revision: 4,
+            reachable_peers: vec![peer(2).to_vec(), peer(5).to_vec()],
+            signature: Vec::new(),
+        };
+        let unsigned = topology_announce_signature_message(&announce);
+        announce.signature = vec![9; protocol::SIGNATURE_BYTES];
+        assert_eq!(topology_announce_signature_message(&announce), unsigned);
+        announce.revision += 1;
+        assert_ne!(topology_announce_signature_message(&announce), unsigned);
+
+        let mut gone = PeerGone {
+            origin_id: peer(1).to_vec(),
+            origin_key: peer(1).to_vec(),
+            subject_id: peer(2).to_vec(),
+            incarnation: vec![3; 16],
+            revision: 5,
+            signature: Vec::new(),
+        };
+        let unsigned = topology_gone_signature_message(&gone);
+        gone.signature = vec![9; protocol::SIGNATURE_BYTES];
+        assert_eq!(topology_gone_signature_message(&gone), unsigned);
+        gone.subject_id = peer(4).to_vec();
+        assert_ne!(topology_gone_signature_message(&gone), unsigned);
     }
 }

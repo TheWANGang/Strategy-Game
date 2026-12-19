@@ -38,6 +38,7 @@ loop {
         Event::Payload { from, bytes } => { /* deliver upward */ }
         Event::PeerDirect(peer) | Event::PeerRelayed(peer) => { /* reachable */ }
         Event::PeerUnreachable(peer) => { /* no path */ }
+        Event::TopologyUpdated(peer) | Event::TopologyStale(peer) => { /* refresh the map */ }
         Event::SignalingClosed => { /* stay in the mesh; ICE uses IceRelay */ }
         Event::Joined { .. } | Event::JoinRejected(_) => {}
     }
@@ -59,9 +60,11 @@ mesh.leave().await?;
 - [`Mesh::status`](src/mesh.rs), [`Mesh::peers`](src/mesh.rs), and
   [`Mesh::local_id`](src/mesh.rs) inspect the local view.
 - [`Mesh::topology_edges`](src/mesh.rs) returns the locally known direct-link
-  graph, including edges learned through gossip; [`Mesh::route_to`](src/mesh.rs)
-  returns a shortest currently known route for a destination. Both are local
-  snapshots and may change as links and gossip change.
+  graph, including mutually confirmed fresh edges learned through gossip;
+  [`Mesh::topology`](src/mesh.rs) returns signed origin snapshots with
+  reachability and freshness; [`Mesh::route_to`](src/mesh.rs) returns a
+  shortest currently known route for a destination. These are local snapshots
+  and may change as links and gossip change.
 - [`Mesh::leave`](src/mesh.rs) closes signaling and every session.
 - [`Signer`](src/auth.rs) and [`Verifier`](src/auth.rs) keep private-key
   handling outside the mesh. The signer identity must match `MeshConfig.peer_id`.
@@ -74,8 +77,9 @@ The smaller peer id is the dialer and offerer. While signaling is open and the
 remote peer is on the latest peer list, handshake ICE uses `Dial`. After
 signaling drops, handshake ICE uses `IceRelay` if the gossip graph has a path.
 Application bytes to a non-Direct peer with a graph path use `MsgRelay`.
-Direct `AppPayload` envelopes and each `MsgRelay` hop are Ed25519-signed. The
-origin signature remains in the inner envelope through relaying.
+Direct `AppPayload` envelopes and each `MsgRelay` hop are Ed25519-signed.
+Topology snapshots and removals are origin-signed; the origin signature remains
+unchanged through forwarding.
 
 ## Testing
 

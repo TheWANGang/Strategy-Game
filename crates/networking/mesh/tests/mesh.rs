@@ -214,6 +214,19 @@ impl Fabric {
         Ok(())
     }
 
+    fn close_session(&self, local: u64) -> TransportResult<()> {
+        let inner = self.fabric_pair_guard()?;
+        if let Some(remote) = inner
+            .sessions
+            .get(&local)
+            .and_then(|session| session.pair)
+            .and_then(|id| inner.sessions.get(&id))
+        {
+            let _ = remote.inbox.unbounded_send(None);
+        }
+        Ok(())
+    }
+
     fn fabric_pair_guard(&self) -> TransportResult<std::sync::MutexGuard<'_, FabricInner>> {
         self.inner
             .lock()
@@ -559,7 +572,7 @@ impl PeerSession for FakeSession {
     }
 
     async fn close(&self) -> TransportResult<()> {
-        Ok(())
+        self.fabric.close_session(self.id)
     }
 }
 
@@ -740,12 +753,33 @@ async fn tampered_relay_hop_signature_closes_the_peer_link() {
 
     clock.advance(protocol::ICE_TIMEOUT_MS + 1);
     drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(3)) == Some(PeerStatus::Direct)
+            && meshes[2].status(peer(2)) == Some(PeerStatus::Direct)
+    })
+    .await;
+    clock.advance(protocol::ICE_TIMEOUT_MS + 1);
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
         meshes[0].status(peer(3)) == Some(PeerStatus::Relayed)
             && meshes[2].status(peer(1)) == Some(PeerStatus::Relayed)
     })
     .await;
+
     assert_eq!(a.route_to(peer(3)), Some(vec![peer(1), peer(2), peer(3)]));
     assert!(a.topology_edges().contains(&(peer(2), peer(3))));
+    let c_snapshot = a
+        .topology()
+        .into_iter()
+        .find(|snapshot| snapshot.peer_id == peer(3))
+        .expect("forwarded topology snapshot");
+    assert!(!c_snapshot.stale);
+    assert_eq!(c_snapshot.neighbors, vec![peer(2)]);
+    let b_snapshot = a
+        .topology()
+        .into_iter()
+        .find(|snapshot| snapshot.peer_id == peer(2))
+        .expect("neighbor topology snapshot");
+    assert!(b_snapshot.reachable_peers.contains(&peer(3)));
 
     fabric.tamper_next_msg_relay();
     a.send(peer(3), b"tampered relay").await.expect("send");
@@ -853,6 +887,75 @@ async fn failed_direct_path_relays_payload() {
     let payload = payload.expect("relayed payload");
     assert_eq!(payload.0, peer(1));
     assert_eq!(payload.1, b"via-b");
+}
+
+#[tokio::test]
+async fn peer_gone_removes_a_versioned_remote_edge() {
+    let fabric = Fabric::new();
+    fabric.block_pair(peer(1), peer(3));
+    let clock = FakeClock::new();
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
+    let mut c = join(&fabric, clock.clone(), peer(3)).await;
+    clock.advance(protocol::SIGNALING_LIST_MS);
+
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(3)) == Some(PeerStatus::Direct)
+            && meshes[2].status(peer(2)) == Some(PeerStatus::Direct)
+    })
+    .await;
+    clock.advance(protocol::ICE_TIMEOUT_MS + 1);
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(3)) == Some(PeerStatus::Relayed)
+            && meshes[2].status(peer(1)) == Some(PeerStatus::Relayed)
+    })
+    .await;
+    assert_eq!(c.route_to(peer(1)), Some(vec![peer(3), peer(2), peer(1)]));
+
+    a.leave().await.expect("leave");
+    drive_until(&mut [&mut b, &mut c], |meshes| {
+        meshes[1].status(peer(1)) == Some(PeerStatus::Unreachable)
+            && meshes[1].route_to(peer(1)).is_none()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stale_topology_expires_from_the_routing_graph() {
+    let fabric = Fabric::new();
+    fabric.block_pair(peer(1), peer(3));
+    let clock = FakeClock::new();
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
+    let mut c = join(&fabric, clock.clone(), peer(3)).await;
+    clock.advance(protocol::SIGNALING_LIST_MS);
+
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(3)) == Some(PeerStatus::Direct)
+            && meshes[2].status(peer(2)) == Some(PeerStatus::Direct)
+    })
+    .await;
+    clock.advance(protocol::ICE_TIMEOUT_MS + 1);
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(3)) == Some(PeerStatus::Relayed)
+            && meshes[0]
+                .topology()
+                .iter()
+                .any(|snapshot| snapshot.peer_id == peer(3) && !snapshot.stale)
+    })
+    .await;
+
+    clock.advance(protocol::GOSSIP_INTERVAL_MS * 3 + 1);
+    drive_until(&mut [&mut a], |meshes| {
+        meshes[0]
+            .topology()
+            .iter()
+            .any(|snapshot| snapshot.peer_id == peer(3) && snapshot.stale)
+    })
+    .await;
+    assert!(a.route_to(peer(3)).is_none());
 }
 
 #[tokio::test]

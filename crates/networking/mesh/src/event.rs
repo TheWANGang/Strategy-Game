@@ -45,6 +45,10 @@ pub enum Event {
     PeerRelayed(PeerId),
     /// The peer became [`PeerStatus::Unreachable`].
     PeerUnreachable(PeerId),
+    /// A signed topology snapshot changed for this peer.
+    TopologyUpdated(PeerId),
+    /// A peer's topology snapshot expired and is no longer used for routing.
+    TopologyStale(PeerId),
     /// Opaque application bytes from `from`.
     Payload {
         /// Hello-bound sender, or `MsgRelay.origin` for a relayed payload.

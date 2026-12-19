@@ -69,7 +69,13 @@ the receiving hop. When forwarding, a peer updates the outer route, TTL, and
 message id, then signs that new outer envelope. The origin-signed inner
 `AppPayload` envelope remains byte-for-byte unchanged and is verified by the
 destination against `MsgRelay.origin` before delivery. Signatures do not cover
-signaling or other mesh control messages.
+signaling or other mesh control messages. `PeerAnnounce` and `PeerGone` carry
+separate origin signatures over their canonical protobuf bodies (with the
+signature field omitted), prefixed by
+`sg.net.v1.topology-announce.signature\0` and
+`sg.net.v1.topology-gone.signature\0`, respectively. These signatures do not
+include the hop-specific outer `Envelope`, so intermediaries can forward the
+origin's claim without being able to modify it.
 
 ## Bodies
 
@@ -112,11 +118,14 @@ remote peer.
 
 **`Hello`** — first body on `sg`. See [connect.md](connect.md).
 
-**`PeerAnnounce`** — subject id, subject key, and that subject's current
-Hello-complete neighbors. See [gossip.md](gossip.md).
+**`PeerAnnounce`** — origin id/key, random process incarnation, monotonic
+revision, the origin's Hello-complete direct neighbors, its currently
+reachable peers, and its origin signature. The full snapshot replaces the
+origin's previous snapshot when its version is newer. See [gossip.md](gossip.md).
 
-**`PeerGone`** — the sender no longer has a Hello-complete link to
-`subject_id`. This is not a claim that the subject left the game.
+**`PeerGone`** — a versioned, origin-signed claim that the origin no longer has
+a Hello-complete link to `subject_id`. This is not a claim that the subject
+left the game.
 
 **`IceOffer` / `IceAnswer`** — SDP blob in `sdp`. Used inside `Dial`,
 `AcceptDial`, or `IceRelay`.
@@ -157,6 +166,9 @@ delivered the frame.
 11. A mesh `AppPayload` or `MsgRelay` with a missing, wrong-sized, or invalid
     hop signature: close the delivering `sg` channel. A `MsgRelay` whose inner
     origin signature is invalid is dropped without delivering the payload.
+12. A topology claim with an invalid origin signature, malformed identity,
+    duplicate revision, stale revision, or retired incarnation: drop the
+    claim; do not close the delivering `sg` channel.
 
 Drop means ignore this message and keep the channel. Close is reserved for
 framing, version, decode, and identity mismatch on a live channel.

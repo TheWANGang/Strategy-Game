@@ -49,20 +49,39 @@ message Hello {
   string dtls_fingerprint = 4;
 }
 
-// Gossip of one peer's Hello-complete neighbors.
+// Origin-signed, versioned full topology snapshot.
 message PeerAnnounce {
-  // Peer whose neighbors are listed.
+  // Peer that signed this snapshot.
   bytes subject_id = 1;
   // Public key of the subject. Must equal `subject_id`.
   bytes subject_key = 2;
   // Peer ids the subject currently has Hello-complete sg links with.
   repeated bytes neighbors = 3;
+  // Random identifier generated for this mesh process; exactly 16 bytes.
+  bytes incarnation = 4;
+  // Monotonically increasing within this incarnation.
+  uint64 revision = 5;
+  // Peers the subject can currently reach through its local topology view.
+  repeated bytes reachable_peers = 6;
+  // Ed25519 signature over the domain-separated canonical snapshot,
+  // independent of the forwarding Envelope.
+  bytes signature = 7;
 }
 
-// The sender no longer has a Hello-complete link to `subject_id`.
+// Versioned edge-removal claim made by `origin_id`.
 message PeerGone {
-  // The sender no longer has a Hello-complete link to this peer.
-  bytes subject_id = 1;
+  // The peer whose link to `subject_id` is gone.
+  bytes origin_id = 1;
+  // Public key of the origin. Must equal `origin_id`.
+  bytes origin_key = 2;
+  // The origin no longer has a Hello-complete link to this peer.
+  bytes subject_id = 3;
+  // Random identifier generated for the origin's current mesh process.
+  bytes incarnation = 4;
+  // Monotonically increasing within this incarnation.
+  uint64 revision = 5;
+  // Ed25519 signature over the domain-separated canonical removal claim.
+  bytes signature = 6;
 }
 
 // Mesh-carried ICE handshake. origin and dest stay end-to-end.

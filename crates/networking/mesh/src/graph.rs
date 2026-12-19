@@ -25,35 +25,13 @@ impl Graph {
         edges
     }
 
-    /// Replace `subject`'s neighbor set and keep the reverse edges consistent.
-    pub(crate) fn set_neighbors(
-        &mut self,
-        subject: PeerId,
-        neighbors: impl IntoIterator<Item = PeerId>,
-    ) {
-        if let Some(previous) = self.edges.remove(&subject) {
-            for neighbor in previous {
-                if let Some(set) = self.edges.get_mut(&neighbor) {
-                    set.remove(&subject);
-                }
-            }
+    /// Add an undirected edge without replacing either endpoint's neighbors.
+    pub(crate) fn add_edge(&mut self, a: PeerId, b: PeerId) {
+        if a == b {
+            return;
         }
-        let neighbors: BTreeSet<PeerId> =
-            neighbors.into_iter().filter(|id| *id != subject).collect();
-        for neighbor in &neighbors {
-            self.edges.entry(*neighbor).or_default().insert(subject);
-        }
-        self.edges.insert(subject, neighbors);
-    }
-
-    /// Drop the undirected edge between `a` and `b`.
-    pub(crate) fn remove_edge(&mut self, a: PeerId, b: PeerId) {
-        if let Some(set) = self.edges.get_mut(&a) {
-            set.remove(&b);
-        }
-        if let Some(set) = self.edges.get_mut(&b) {
-            set.remove(&a);
-        }
+        self.edges.entry(a).or_default().insert(b);
+        self.edges.entry(b).or_default().insert(a);
     }
 
     /// Neighbors of `peer`, or an empty iterator if the peer is unknown.
@@ -141,10 +119,9 @@ mod tests {
         let a = id(2);
         let b = id(3);
         let dest = id(4);
-        graph.set_neighbors(me, [a, b]);
-        graph.set_neighbors(a, [me, dest]);
-        graph.set_neighbors(b, [me, dest]);
-        graph.set_neighbors(dest, [a, b]);
+        for (from, to) in [(me, a), (me, b), (a, dest), (b, dest)] {
+            graph.add_edge(from, to);
+        }
         assert_eq!(graph.next_hop(me, dest), Some(a));
     }
 
@@ -154,8 +131,9 @@ mod tests {
         let a = id(1);
         let b = id(2);
         let c = id(3);
-        graph.set_neighbors(a, [b, c]);
-        graph.set_neighbors(b, [a, c]);
+        graph.add_edge(a, b);
+        graph.add_edge(a, c);
+        graph.add_edge(b, c);
 
         assert_eq!(graph.edges(), vec![(a, b), (a, c), (b, c)]);
     }
@@ -166,9 +144,8 @@ mod tests {
         let a = id(1);
         let b = id(2);
         let c = id(3);
-        graph.set_neighbors(a, [b]);
-        graph.set_neighbors(b, [a, c]);
-        graph.set_neighbors(c, [b]);
+        graph.add_edge(a, b);
+        graph.add_edge(b, c);
 
         assert_eq!(graph.path(a, c), Some(vec![a, b, c]));
         assert_eq!(graph.next_hop(a, c), Some(b));

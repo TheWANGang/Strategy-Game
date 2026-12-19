@@ -2,7 +2,7 @@ use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
 
 use futures_channel::mpsc::UnboundedSender;
-use mesh::{PeerId, PeerStatus};
+use mesh::{PeerId, PeerStatus, PeerTopology};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{Document, Element, Event, HtmlButtonElement, HtmlInputElement, HtmlSelectElement};
@@ -123,6 +123,7 @@ impl Ui {
         peers: &BTreeMap<PeerId, PeerStatus>,
         edges: &[(PeerId, PeerId)],
         routes: &BTreeMap<PeerId, Vec<PeerId>>,
+        topology: &[PeerTopology],
     ) -> Result<(), wasm_bindgen::JsValue> {
         let mut nodes: Vec<PeerId> = peers.keys().copied().collect();
         for &(from, to) in edges {
@@ -132,6 +133,11 @@ impl Ui {
             if !nodes.contains(&to) {
                 nodes.push(to);
             }
+        }
+        for snapshot in topology {
+            nodes.push(snapshot.peer_id);
+            nodes.extend(snapshot.neighbors.iter().copied());
+            nodes.extend(snapshot.reachable_peers.iter().copied());
         }
         if !nodes.contains(&local_id) {
             nodes.push(local_id);
@@ -158,10 +164,10 @@ impl Ui {
 
         let svg = self.element("topology")?;
         svg.set_inner_html("");
-        self.render_edges(&svg, local_id, peers, edges, &positions)?;
+        self.render_edges(&svg, local_id, peers, edges, topology, &positions)?;
         self.render_routes(&svg, routes, &positions)?;
         self.render_nodes(&svg, local_id, &nodes, &positions)?;
-        self.render_peer_list(peers, routes)?;
+        self.render_peer_list(peers, routes, topology)?;
         set_text(
             &self.document,
             "peer-count",
@@ -176,8 +182,11 @@ impl Ui {
         local_id: PeerId,
         peers: &BTreeMap<PeerId, PeerStatus>,
         edges: &[(PeerId, PeerId)],
+        topology: &[PeerTopology],
         positions: &BTreeMap<PeerId, (f64, f64)>,
     ) -> Result<(), wasm_bindgen::JsValue> {
+        let direct_edges: std::collections::BTreeSet<(PeerId, PeerId)> =
+            edges.iter().map(|(a, b)| ordered(*a, *b)).collect();
         for &(from, to) in edges {
             let direct = if from == local_id {
                 peers.get(&to) == Some(&PeerStatus::Direct)
@@ -193,6 +202,33 @@ impl Ui {
                 to,
                 if direct { "edge-direct" } else { "edge-known" },
             )?;
+        }
+        let mut reported = std::collections::BTreeSet::new();
+        let mut stale = std::collections::BTreeSet::new();
+        for snapshot in topology {
+            let target = if snapshot.stale {
+                &mut stale
+            } else {
+                &mut reported
+            };
+            for peer in snapshot
+                .neighbors
+                .iter()
+                .chain(snapshot.reachable_peers.iter())
+            {
+                let edge = ordered(snapshot.peer_id, *peer);
+                if !direct_edges.contains(&edge) {
+                    target.insert(edge);
+                }
+            }
+        }
+        for (from, to) in reported.iter().copied() {
+            self.append_line(svg, positions, from, to, "edge-reachable")?;
+        }
+        for (from, to) in stale.iter().copied() {
+            if !reported.contains(&(from, to)) {
+                self.append_line(svg, positions, from, to, "edge-stale")?;
+            }
         }
         Ok(())
     }
@@ -255,9 +291,12 @@ impl Ui {
         &self,
         peers: &BTreeMap<PeerId, PeerStatus>,
         routes: &BTreeMap<PeerId, Vec<PeerId>>,
+        topology: &[PeerTopology],
     ) -> Result<(), wasm_bindgen::JsValue> {
         let peer_list = self.element("peer-list")?;
         peer_list.set_inner_html("");
+        let snapshots: BTreeMap<PeerId, &PeerTopology> =
+            topology.iter().map(|item| (item.peer_id, item)).collect();
         for (peer, status) in peers {
             let chip = self.document.create_element("span")?;
             let class = match status {
@@ -271,7 +310,21 @@ impl Ui {
                 || format!("{status:?}"),
                 |via| format!("Relayed via {}", short_id(via)),
             );
-            chip.set_text_content(Some(&format!("{} · {detail}", short_id(*peer))));
+            let topology_detail = snapshots.get(peer).map_or_else(String::new, |snapshot| {
+                if snapshot.stale {
+                    " · topology stale".to_owned()
+                } else {
+                    format!(
+                        " · rev {} · reports {} reachable",
+                        snapshot.revision,
+                        snapshot.reachable_peers.len()
+                    )
+                }
+            });
+            chip.set_text_content(Some(&format!(
+                "{} · {detail}{topology_detail}",
+                short_id(*peer)
+            )));
             peer_list.append_child(&chip)?;
         }
         Ok(())
@@ -447,4 +500,8 @@ fn set_button_disabled(document: &Document, id: &str, disabled: bool) {
 
 fn short_id(peer: PeerId) -> String {
     peer.to_string().chars().take(8).collect()
+}
+
+fn ordered(a: PeerId, b: PeerId) -> (PeerId, PeerId) {
+    if a < b { (a, b) } else { (b, a) }
 }

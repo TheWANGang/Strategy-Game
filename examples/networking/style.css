@@ -72,6 +72,8 @@ code { color: #c9d6e8; }
 #topology { display: block; min-width: 560px; width: 100%; min-height: 250px; }
 .edge-direct { stroke: #72d6bf; stroke-width: 3; }
 .edge-known { stroke: #718198; stroke-width: 2; }
+.edge-reachable { stroke: #a88be0; stroke-width: 2; stroke-dasharray: 2 5; }
+.edge-stale { stroke: #718198; stroke-width: 2; stroke-dasharray: 5 6; opacity: .35; }
 .edge-relay { stroke: #e8b56e; stroke-width: 4; stroke-dasharray: 7 6; }
 .edge-label { fill: #a9b8cb; font-size: 11px; }
 .node-circle { fill: #26394d; stroke: #87a7c7; stroke-width: 2; }

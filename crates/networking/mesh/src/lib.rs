@@ -39,6 +39,6 @@ pub use config::MeshConfig;
 pub use error::{Error, Result};
 pub use event::{Event, PeerStatus};
 pub use id::PeerId;
-pub use mesh::Mesh;
+pub use mesh::{Mesh, PeerTopology};
 pub use protocol;
 pub use transport;

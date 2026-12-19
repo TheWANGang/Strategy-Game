@@ -8,7 +8,7 @@ use leadership::{
     LeadershipMachine, LeadershipState, Roster,
 };
 use mesh::transport::{IceServer, RtcConfig};
-use mesh::{Event, Mesh, MeshConfig, PeerId, PeerStatus};
+use mesh::{Event, Mesh, MeshConfig, PeerId, PeerStatus, PeerTopology};
 use transport_web::WebTransport;
 use turnstate::{
     Action, ActionOrigin, CertificateBody, Effect as TurnEffect, Input as TurnInput,
@@ -567,6 +567,14 @@ impl Runtime {
             Event::PeerUnreachable(peer) => self
                 .ui
                 .log(format!("Peer is unreachable: {}.", short_peer(*peer))),
+            Event::TopologyUpdated(peer) => self.ui.log(format!(
+                "Signed topology updated for {}.",
+                short_peer(*peer)
+            )),
+            Event::TopologyStale(peer) => self.ui.log(format!(
+                "Topology report expired for {}.",
+                short_peer(*peer)
+            )),
             Event::JoinRejected(reason) => {
                 self.ui
                     .log(format!("Signaling rejected the join: {reason:?}."));
@@ -1314,9 +1322,11 @@ impl Runtime {
         let mut peers = BTreeMap::new();
         let mut edges = Vec::new();
         let mut routes = BTreeMap::new();
+        let mut topology: Vec<PeerTopology> = Vec::new();
         if let Some(mesh) = mesh {
             peers.extend(mesh.peers());
             edges = mesh.topology_edges();
+            topology = mesh.topology();
             routes.extend(
                 peers
                     .iter()
@@ -1325,13 +1335,13 @@ impl Runtime {
             );
             if let Err(error) =
                 self.ui
-                    .render_network(self.identity.peer_id(), &peers, &edges, &routes)
+                    .render_network(self.identity.peer_id(), &peers, &edges, &routes, &topology)
             {
                 self.report_error(format!("Could not render mesh topology: {error:?}"));
             }
         } else if let Err(error) =
             self.ui
-                .render_network(self.identity.peer_id(), &peers, &edges, &routes)
+                .render_network(self.identity.peer_id(), &peers, &edges, &routes, &topology)
         {
             self.report_error(format!("Could not render mesh topology: {error:?}"));
         }

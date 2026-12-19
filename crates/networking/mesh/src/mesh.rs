@@ -36,7 +36,8 @@ use crate::wire::{
     dial_to_handshake, encode_app_envelope_into, encode_app_mesh_into, encode_mesh_into,
     encode_msg_relay_mesh_into, encode_signaling_into, envelope, finish_to_handshake,
     handshake_error_body, handshake_to_ice_relay, handshake_to_signaling_body, hash_ice_relay,
-    hash_msg_relay, ice_relay_to_handshake, signature_message,
+    hash_msg_relay, ice_relay_to_handshake, signature_message, topology_announce_signature_message,
+    topology_gone_signature_message,
 };
 
 /// Reference-counted handle. `Arc` on native, `Rc` on wasm.
@@ -46,10 +47,39 @@ type Shared<T> = Arc<T>;
 #[cfg(target_arch = "wasm32")]
 type Shared<T> = Rc<T>;
 
+/// One peer's most recently accepted topology claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerTopology {
+    /// Peer that signed the snapshot.
+    pub peer_id: PeerId,
+    /// Random id for the peer's current mesh process.
+    pub incarnation: Vec<u8>,
+    /// Monotonic revision within `incarnation`.
+    pub revision: u64,
+    /// Peers the origin currently has Hello-complete direct links with.
+    pub neighbors: Vec<PeerId>,
+    /// Peers the origin currently believes it can reach.
+    pub reachable_peers: Vec<PeerId>,
+    /// Local time when this snapshot was accepted.
+    pub last_updated_ms: u64,
+    /// Whether this snapshot exceeded the topology lease.
+    pub stale: bool,
+}
+
+/// Stored topology snapshot and its origin signature.
+#[derive(Clone)]
+struct TopologyRecord {
+    snapshot: PeerTopology,
+    signature: Vec<u8>,
+}
+
 /// Stored future that can be polled across [`Mesh::next_event`] calls.
 type BoxFut<T> = Pin<Box<dyn Future<Output = T>>>;
 /// Offer or answer future that yields the session and its `sg` channel.
 type HandshakeFut<S> = BoxFut<(S, transport::Result<<S as PeerSession>::Channel>)>;
+
+/// Remote topology claims expire after three missed gossip refreshes.
+const TOPOLOGY_LEASE_MS: u64 = GOSSIP_INTERVAL_MS * 3;
 
 /// How handshake messages for one peer currently travel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,8 +223,14 @@ pub struct Mesh<T: Transport, C: Clock> {
     direct: BTreeSet<PeerId>,
     /// Undirected graph of Hello-complete links.
     graph: Graph,
-    /// Last accepted neighbor lists, keyed by announce subject.
-    announces: BTreeMap<PeerId, Vec<PeerId>>,
+    /// Newest accepted signed topology snapshot for each origin.
+    topology: BTreeMap<PeerId, TopologyRecord>,
+    /// Incarnations already superseded for each origin.
+    retired_incarnations: BTreeMap<PeerId, BTreeSet<Vec<u8>>>,
+    /// Random id for this mesh process.
+    incarnation: Vec<u8>,
+    /// Local topology revision within `incarnation`.
+    topology_revision: u64,
     /// Public keys learned from `PeerList` and `PeerAnnounce`.
     keys: BTreeMap<PeerId, PeerId>,
     /// Duplicate cache for hop ids and relay hashes.
@@ -250,7 +286,8 @@ where
     ///
     /// Returns [`Error::JoinRejected`] when the server rejects the
     /// advertisement, [`Error::InvalidConfig`] if the signer identity does not
-    /// match `config.peer_id`, or an authentication, transport, or protocol
+    /// match `config.peer_id`, [`Error::Entropy`] if a process incarnation
+    /// cannot be generated, or an authentication, transport, or protocol
     /// error if an operation fails.
     pub async fn join<S, V>(
         transport: T,
@@ -269,6 +306,8 @@ where
                 "signer peer id must equal the configured peer id",
             ));
         }
+        let mut incarnation = vec![0; 16];
+        getrandom::getrandom(&mut incarnation).map_err(|_| Error::Entropy)?;
         let signaling = Shared::new(transport.connect_signaling(&config.signaling_url).await?);
         let mut mesh = Self {
             transport,
@@ -286,7 +325,10 @@ where
             links: BTreeMap::new(),
             direct: BTreeSet::new(),
             graph: Graph::default(),
-            announces: BTreeMap::new(),
+            topology: BTreeMap::new(),
+            retired_incarnations: BTreeMap::new(),
+            incarnation,
+            topology_revision: 0,
             keys: BTreeMap::new(),
             seen: SeenCache::default(),
             events: VecDeque::new(),
@@ -301,6 +343,7 @@ where
         };
         mesh.keys
             .insert(mesh.config.peer_id, mesh.config.public_key);
+        mesh.publish_local_topology(true).await?;
         mesh.send_advertise().await?;
         loop {
             mesh.drive_once().await?;
@@ -341,6 +384,15 @@ where
     #[must_use]
     pub fn topology_edges(&self) -> Vec<(PeerId, PeerId)> {
         self.graph.edges()
+    }
+
+    /// Signed topology claims known locally, including stale claims for display.
+    #[must_use]
+    pub fn topology(&self) -> Vec<PeerTopology> {
+        self.topology
+            .values()
+            .map(|record| record.snapshot.clone())
+            .collect()
     }
 
     /// Shortest route from the local peer to `destination`, including both
@@ -453,11 +505,27 @@ where
 
     /// Verify a mesh envelope signature against `signer`.
     fn verify_envelope(&self, envelope: &Envelope, signer: PeerId) -> Result<bool> {
-        if envelope.signature.len() != SIGNATURE_BYTES {
+        self.verify_bytes(signer, &signature_message(envelope), &envelope.signature)
+    }
+
+    /// Sign a domain-separated message and validate the Ed25519 signature size.
+    fn sign_bytes(&self, message: &[u8]) -> Result<Vec<u8>> {
+        let signature = self.signer.sign(message).map_err(Error::Authentication)?;
+        if signature.len() != SIGNATURE_BYTES {
+            return Err(Error::Authentication(SignatureError::new(
+                "signer returned an invalid Ed25519 signature length",
+            )));
+        }
+        Ok(signature)
+    }
+
+    /// Verify a domain-separated message against a peer identity.
+    fn verify_bytes(&self, signer: PeerId, message: &[u8], signature: &[u8]) -> Result<bool> {
+        if signature.len() != SIGNATURE_BYTES {
             return Ok(false);
         }
         self.verifier
-            .verify(signer, &signature_message(envelope), &envelope.signature)
+            .verify(signer, message, signature)
             .map_err(Error::Authentication)
     }
 
@@ -739,7 +807,7 @@ where
         .await
     }
 
-    /// Earliest gossip, advertise, list, ICE, Hello, or retry deadline.
+    /// Earliest gossip, topology lease, advertise, list, ICE, Hello, or retry deadline.
     fn next_deadline(&self) -> u64 {
         let mut deadline = self.next_gossip;
         if deadline == 0 {
@@ -765,12 +833,27 @@ where
                 deadline = deadline.min(value);
             }
         }
+        for record in self.topology.values() {
+            if record.snapshot.peer_id != self.config.peer_id && !record.snapshot.stale {
+                deadline = deadline.min(
+                    record
+                        .snapshot
+                        .last_updated_ms
+                        .saturating_add(TOPOLOGY_LEASE_MS),
+                );
+            }
+        }
         deadline
     }
 
     /// Fire due gossip, presence, list, ICE, Hello, and retry timers.
     async fn check_timeouts(&mut self) -> Result<()> {
         let now = self.clock.now_ms();
+        if self.expire_topology(now) {
+            self.rebuild_graph();
+            self.recompute_reachability();
+            self.publish_local_topology(false).await?;
+        }
         if self.next_gossip == 0 {
             self.next_gossip = now.saturating_add(GOSSIP_INTERVAL_MS);
         } else if now >= self.next_gossip {
@@ -973,7 +1056,7 @@ where
                 self.handle_announce(peer, announce).await?;
             }
             Some(envelope::Body::PeerGone(gone)) => {
-                self.handle_gone(peer, &gone);
+                self.handle_gone(peer, &gone).await?;
             }
             Some(envelope::Body::IceRelay(relay)) => {
                 self.handle_ice_relay(peer, relay).await?;
@@ -1041,77 +1124,140 @@ where
             link.retry_at = None;
         }
         self.direct.insert(peer);
-        self.rebuild_self_edges();
+        self.rebuild_graph();
+        self.recompute_reachability();
         self.events.push_back(Event::PeerDirect(peer));
         self.announce_after_hello(peer).await?;
-        self.recompute_reachability();
         Ok(())
     }
 
-    /// Send self and other neighbor announces to a newly Direct peer.
+    /// Send the local snapshot and cached signed snapshots to a new neighbor.
     async fn announce_after_hello(&mut self, peer: PeerId) -> Result<()> {
-        self.send_announce_to(peer, self.config.peer_id, self.direct_list())
-            .await?;
-        let others: Vec<PeerId> = self
-            .direct
-            .iter()
-            .copied()
-            .filter(|id| *id != peer)
+        self.publish_local_topology(true).await?;
+        let cached: Vec<PeerAnnounce> = self
+            .topology
+            .values()
+            .filter(|record| {
+                record.snapshot.peer_id != self.config.peer_id
+                    && !record.snapshot.stale
+                    && !record.signature.is_empty()
+            })
+            .map(|record| announce_from_record(&record.snapshot, &record.signature))
             .collect();
-        for subject in others {
-            let neighbors = self
-                .announces
-                .get(&subject)
-                .cloned()
-                .unwrap_or_else(|| vec![self.config.peer_id]);
-            self.send_announce_to(peer, subject, neighbors).await?;
-        }
-        self.notify_direct_change(Some(peer)).await
-    }
-
-    /// Re-announce the local neighbor list to every Direct peer except `skip`.
-    async fn notify_direct_change(&mut self, skip: Option<PeerId>) -> Result<()> {
-        let neighbors = self.direct_list();
-        let targets: Vec<PeerId> = self
-            .direct
-            .iter()
-            .copied()
-            .filter(|id| Some(*id) != skip)
-            .collect();
-        for target in targets {
-            self.send_announce_to(target, self.config.peer_id, neighbors.clone())
-                .await?;
+        for announce in cached {
+            self.send_announce_to(peer, announce).await?;
         }
         Ok(())
     }
 
-    /// Periodic self-announce to every Direct peer.
+    /// Periodically refresh the local snapshot so remote leases remain live.
     async fn dump_self_announce(&mut self) -> Result<()> {
-        self.notify_direct_change(None).await
+        self.publish_local_topology(true).await
     }
 
-    /// Send one `PeerAnnounce` for `subject` to Direct peer `dest`.
-    async fn send_announce_to(
-        &mut self,
-        dest: PeerId,
-        subject: PeerId,
-        neighbors: Vec<PeerId>,
-    ) -> Result<()> {
-        let key = self.keys.get(&subject).copied().unwrap_or(subject);
+    /// Publish a fresh local snapshot when forced or when its claims changed.
+    async fn publish_local_topology(&mut self, force: bool) -> Result<()> {
+        let subject = self.config.peer_id;
+        let neighbors = self.direct_list();
+        let reachable_peers = self.reachable_list();
+        let changed = self.topology.get(&subject).is_none_or(|record| {
+            record.snapshot.incarnation != self.incarnation
+                || record.snapshot.neighbors != neighbors
+                || record.snapshot.reachable_peers != reachable_peers
+                || record.snapshot.stale
+        });
+        if !force && !changed {
+            return Ok(());
+        }
+        let had_snapshot = self.topology.contains_key(&subject);
+        self.topology_revision = self
+            .topology_revision
+            .checked_add(1)
+            .ok_or(Error::Protocol("topology revision exhausted"))?;
+        let mut announce = PeerAnnounce {
+            subject_id: subject.to_vec(),
+            subject_key: self.config.public_key.to_vec(),
+            neighbors: neighbors.iter().map(|id| id.to_vec()).collect(),
+            incarnation: self.incarnation.clone(),
+            revision: self.topology_revision,
+            reachable_peers: reachable_peers.iter().map(|id| id.to_vec()).collect(),
+            signature: Vec::new(),
+        };
+        announce.signature = self.sign_bytes(&topology_announce_signature_message(&announce))?;
+        let now = self.clock.now_ms();
+        self.topology.insert(
+            subject,
+            TopologyRecord {
+                snapshot: PeerTopology {
+                    peer_id: subject,
+                    incarnation: self.incarnation.clone(),
+                    revision: self.topology_revision,
+                    neighbors,
+                    reachable_peers,
+                    last_updated_ms: now,
+                    stale: false,
+                },
+                signature: announce.signature.clone(),
+            },
+        );
+        if changed && had_snapshot {
+            self.events.push_back(Event::TopologyUpdated(subject));
+        }
+        let targets: Vec<PeerId> = self.direct.iter().copied().collect();
+        for target in targets {
+            self.send_announce_to(target, announce.clone()).await?;
+        }
+        Ok(())
+    }
+
+    /// Sign a versioned removal of one local direct edge.
+    async fn publish_peer_gone(&mut self, subject: PeerId) -> Result<()> {
+        self.topology_revision = self
+            .topology_revision
+            .checked_add(1)
+            .ok_or(Error::Protocol("topology revision exhausted"))?;
+        let mut gone = PeerGone {
+            origin_id: self.config.peer_id.to_vec(),
+            origin_key: self.config.public_key.to_vec(),
+            subject_id: subject.to_vec(),
+            incarnation: self.incarnation.clone(),
+            revision: self.topology_revision,
+            signature: Vec::new(),
+        };
+        gone.signature = self.sign_bytes(&topology_gone_signature_message(&gone))?;
+        if let Some(record) = self.topology.get_mut(&self.config.peer_id) {
+            record.snapshot.revision = self.topology_revision;
+            record.snapshot.last_updated_ms = self.clock.now_ms();
+            record.snapshot.stale = false;
+            record.snapshot.neighbors.retain(|peer| *peer != subject);
+            record.snapshot.reachable_peers.clear();
+            record.signature.clear();
+        }
+        let targets: Vec<PeerId> = self.direct.iter().copied().collect();
+        for target in targets {
+            let body = envelope(
+                self.config.peer_id,
+                Some(target),
+                self.take_msg_id(),
+                envelope::Body::PeerGone(gone.clone()),
+            );
+            self.send_mesh(target, &body).await?;
+        }
+        Ok(())
+    }
+
+    /// Send one origin-signed announce body to a Direct peer.
+    async fn send_announce_to(&mut self, dest: PeerId, announce: PeerAnnounce) -> Result<()> {
         let body = envelope(
             self.config.peer_id,
             Some(dest),
             self.take_msg_id(),
-            envelope::Body::PeerAnnounce(PeerAnnounce {
-                subject_id: subject.to_vec(),
-                subject_key: key.to_vec(),
-                neighbors: neighbors.into_iter().map(PeerId::to_vec).collect(),
-            }),
+            envelope::Body::PeerAnnounce(announce),
         );
         self.send_mesh(dest, &body).await
     }
 
-    /// Apply a gossip announce, update the graph, and forward if the subject changed.
+    /// Verify, store, apply, and forward a versioned topology snapshot.
     async fn handle_announce(&mut self, from: PeerId, announce: PeerAnnounce) -> Result<()> {
         let Ok(subject) = PeerId::from_slice(&announce.subject_id) else {
             return Ok(());
@@ -1119,12 +1265,17 @@ where
         let Ok(key) = PeerId::from_slice(&announce.subject_key) else {
             return Ok(());
         };
-        if subject != key {
+        if subject == self.config.peer_id
+            || subject != key
+            || announce.incarnation.len() != 16
+            || announce.revision == 0
+            || announce.signature.len() != SIGNATURE_BYTES
+        {
             return Ok(());
         }
         let mut neighbors = Vec::new();
-        for raw in announce.neighbors {
-            let Ok(neighbor) = PeerId::from_slice(&raw) else {
+        for raw in &announce.neighbors {
+            let Ok(neighbor) = PeerId::from_slice(raw) else {
                 return Ok(());
             };
             if neighbor == subject {
@@ -1134,13 +1285,51 @@ where
         }
         neighbors.sort_unstable();
         neighbors.dedup();
-        self.keys.insert(subject, key);
-        if self.announces.get(&subject) == Some(&neighbors) {
+        let mut reachable_peers = Vec::new();
+        for raw in &announce.reachable_peers {
+            let Ok(peer) = PeerId::from_slice(raw) else {
+                return Ok(());
+            };
+            if peer == subject {
+                return Ok(());
+            }
+            reachable_peers.push(peer);
+        }
+        reachable_peers.sort_unstable();
+        reachable_peers.dedup();
+        if !self.verify_bytes(
+            subject,
+            &topology_announce_signature_message(&announce),
+            &announce.signature,
+        )? {
             return Ok(());
         }
-        self.announces.insert(subject, neighbors.clone());
-        self.graph.set_neighbors(subject, neighbors.iter().copied());
-        self.rebuild_self_edges();
+        if !self.accept_topology_version(subject, &announce.incarnation, announce.revision) {
+            return Ok(());
+        }
+        let previous = self.topology.get(&subject).map(|record| &record.snapshot);
+        let changed = previous.is_none_or(|snapshot| {
+            snapshot.incarnation != announce.incarnation
+                || snapshot.neighbors != neighbors
+                || snapshot.reachable_peers != reachable_peers
+                || snapshot.stale
+        });
+        self.keys.insert(subject, key);
+        self.topology.insert(
+            subject,
+            TopologyRecord {
+                snapshot: PeerTopology {
+                    peer_id: subject,
+                    incarnation: announce.incarnation.clone(),
+                    revision: announce.revision,
+                    neighbors: neighbors.clone(),
+                    reachable_peers: reachable_peers.clone(),
+                    last_updated_ms: self.clock.now_ms(),
+                    stale: false,
+                },
+                signature: announce.signature.clone(),
+            },
+        );
 
         let mut learned = neighbors.clone();
         learned.push(subject);
@@ -1149,33 +1338,88 @@ where
                 self.remember_peer(id).await?;
             }
         }
+        self.rebuild_graph();
         self.recompute_reachability();
 
-        if subject != self.config.peer_id {
-            let targets: Vec<PeerId> = self
-                .direct
-                .iter()
-                .copied()
-                .filter(|id| *id != from)
-                .collect();
-            for target in targets {
-                self.send_announce_to(target, subject, neighbors.clone())
-                    .await?;
-            }
+        if changed {
+            self.events.push_back(Event::TopologyUpdated(subject));
         }
+        let targets: Vec<PeerId> = self
+            .direct
+            .iter()
+            .copied()
+            .filter(|id| *id != from)
+            .collect();
+        for target in targets {
+            self.send_announce_to(target, announce.clone()).await?;
+        }
+        self.publish_local_topology(false).await?;
         Ok(())
     }
 
-    /// Drop the `from`–subject edge reported by `PeerGone`.
-    fn handle_gone(&mut self, from: PeerId, gone: &PeerGone) {
-        let Ok(subject) = PeerId::from_slice(&gone.subject_id) else {
-            return;
+    /// Verify, store, apply, and forward a versioned edge removal.
+    async fn handle_gone(&mut self, from: PeerId, gone: &PeerGone) -> Result<()> {
+        let Ok(origin) = PeerId::from_slice(&gone.origin_id) else {
+            return Ok(());
         };
-        self.graph.remove_edge(from, subject);
-        if let Some(list) = self.announces.get_mut(&from) {
-            list.retain(|id| *id != subject);
+        let Ok(key) = PeerId::from_slice(&gone.origin_key) else {
+            return Ok(());
+        };
+        let Ok(subject) = PeerId::from_slice(&gone.subject_id) else {
+            return Ok(());
+        };
+        if origin == self.config.peer_id
+            || origin != key
+            || origin == subject
+            || gone.incarnation.len() != 16
+            || gone.revision == 0
+            || gone.signature.len() != SIGNATURE_BYTES
+            || !self.verify_bytes(
+                origin,
+                &topology_gone_signature_message(gone),
+                &gone.signature,
+            )?
+        {
+            return Ok(());
         }
+        if self
+            .topology
+            .get(&origin)
+            .is_none_or(|record| record.snapshot.incarnation != gone.incarnation)
+            || !self.accept_topology_version(origin, &gone.incarnation, gone.revision)
+        {
+            return Ok(());
+        }
+        let Some(record) = self.topology.get_mut(&origin) else {
+            return Ok(());
+        };
+        record.snapshot.revision = gone.revision;
+        record.snapshot.last_updated_ms = self.clock.now_ms();
+        record.snapshot.stale = false;
+        record.snapshot.neighbors.retain(|peer| *peer != subject);
+        record.snapshot.reachable_peers.clear();
+        record.signature.clear();
+        self.keys.insert(origin, key);
+        self.rebuild_graph();
         self.recompute_reachability();
+        self.events.push_back(Event::TopologyUpdated(origin));
+        let targets: Vec<PeerId> = self
+            .direct
+            .iter()
+            .copied()
+            .filter(|id| *id != from)
+            .collect();
+        for target in targets {
+            let body = envelope(
+                self.config.peer_id,
+                Some(target),
+                self.take_msg_id(),
+                envelope::Body::PeerGone(gone.clone()),
+            );
+            self.send_mesh(target, &body).await?;
+        }
+        self.publish_local_topology(false).await?;
+        Ok(())
     }
 
     /// Deliver a destined ICE handshake, or forward the relay toward `dest`.
@@ -1571,22 +1815,14 @@ where
             link.remote_hello = false;
         }
         if was_direct {
-            let targets: Vec<PeerId> = self.direct.iter().copied().collect();
-            for target in targets {
-                let gone = envelope(
-                    self.config.peer_id,
-                    Some(target),
-                    self.take_msg_id(),
-                    envelope::Body::PeerGone(PeerGone {
-                        subject_id: peer.to_vec(),
-                    }),
-                );
-                self.send_mesh(target, &gone).await?;
-            }
-            self.notify_direct_change(None).await?;
+            self.rebuild_graph();
+            self.recompute_reachability();
+            self.publish_peer_gone(peer).await?;
+            self.publish_local_topology(true).await?;
+        } else {
+            self.rebuild_graph();
+            self.recompute_reachability();
         }
-        self.rebuild_self_edges();
-        self.recompute_reachability();
         if let Some(link) = self.links.get_mut(&peer) {
             link.retry_at = Some(self.clock.now_ms().saturating_add(ICE_RETRY_MS));
         }
@@ -1643,12 +1879,89 @@ where
         }
     }
 
-    /// Set the local graph neighbors to the current Direct peers.
-    fn rebuild_self_edges(&mut self) {
-        self.graph
-            .set_neighbors(self.config.peer_id, self.direct.iter().copied());
-        self.announces
-            .insert(self.config.peer_id, self.direct_list());
+    /// Mark remote topology records stale once their lease has elapsed.
+    fn expire_topology(&mut self, now: u64) -> bool {
+        let mut expired = Vec::new();
+        for (&peer, record) in &mut self.topology {
+            if peer != self.config.peer_id
+                && !record.snapshot.stale
+                && now
+                    >= record
+                        .snapshot
+                        .last_updated_ms
+                        .saturating_add(TOPOLOGY_LEASE_MS)
+            {
+                record.snapshot.stale = true;
+                expired.push(peer);
+            }
+        }
+        for peer in &expired {
+            self.events.push_back(Event::TopologyStale(*peer));
+        }
+        !expired.is_empty()
+    }
+
+    /// Accept a strictly newer revision or a previously unseen incarnation.
+    fn accept_topology_version(
+        &mut self,
+        origin: PeerId,
+        incarnation: &[u8],
+        revision: u64,
+    ) -> bool {
+        let current = self.topology.get(&origin).map(|record| &record.snapshot);
+        let retired = self.retired_incarnations.get(&origin);
+        if !topology_version_is_acceptable(current, retired, incarnation, revision) {
+            return false;
+        }
+        if let Some(snapshot) = current
+            && snapshot.incarnation != incarnation
+        {
+            self.retired_incarnations
+                .entry(origin)
+                .or_default()
+                .insert(snapshot.incarnation.clone());
+        }
+        true
+    }
+
+    /// Rebuild the graph from local links and mutually confirmed fresh claims.
+    fn rebuild_graph(&mut self) {
+        let mut graph = Graph::default();
+        for &peer in &self.direct {
+            graph.add_edge(self.config.peer_id, peer);
+        }
+        for (&origin, record) in &self.topology {
+            if origin == self.config.peer_id || record.snapshot.stale {
+                continue;
+            }
+            for &neighbor in &record.snapshot.neighbors {
+                let Some(other) = self.topology.get(&neighbor) else {
+                    continue;
+                };
+                if neighbor != self.config.peer_id
+                    && !other.snapshot.stale
+                    && other.snapshot.neighbors.contains(&origin)
+                {
+                    graph.add_edge(origin, neighbor);
+                }
+            }
+        }
+        self.graph = graph;
+    }
+
+    /// Peers reachable from the local node according to the current graph.
+    fn reachable_list(&self) -> Vec<PeerId> {
+        let local = self.config.peer_id;
+        let mut reachable: Vec<PeerId> = self
+            .graph
+            .edges()
+            .into_iter()
+            .flat_map(|(a, b)| [a, b])
+            .filter(|peer| *peer != local && self.graph.has_path(local, *peer))
+            .collect();
+        reachable.sort_unstable();
+        reachable.dedup();
+        reachable
     }
 
     /// Direct peer ids in sorted order.
@@ -1664,6 +1977,41 @@ where
         self.signaling_open = false;
         self.signaling_recv = None;
     }
+}
+
+/// Rebuild the signed announce body for forwarding an accepted snapshot.
+fn announce_from_record(snapshot: &PeerTopology, signature: &[u8]) -> PeerAnnounce {
+    PeerAnnounce {
+        subject_id: snapshot.peer_id.to_vec(),
+        subject_key: snapshot.peer_id.to_vec(),
+        neighbors: snapshot
+            .neighbors
+            .iter()
+            .map(|peer| peer.to_vec())
+            .collect(),
+        incarnation: snapshot.incarnation.clone(),
+        revision: snapshot.revision,
+        reachable_peers: snapshot
+            .reachable_peers
+            .iter()
+            .map(|peer| peer.to_vec())
+            .collect(),
+        signature: signature.to_vec(),
+    }
+}
+
+/// Whether a snapshot revision is newer than the accepted or retired version.
+fn topology_version_is_acceptable(
+    current: Option<&PeerTopology>,
+    retired: Option<&BTreeSet<Vec<u8>>>,
+    incarnation: &[u8],
+    revision: u64,
+) -> bool {
+    if retired.is_some_and(|versions| versions.contains(incarnation)) {
+        return false;
+    }
+    current
+        .is_none_or(|snapshot| snapshot.incarnation != incarnation || revision > snapshot.revision)
 }
 
 /// Parse a listed peer whose id equals its public key.
@@ -1728,4 +2076,60 @@ fn channel_recv_fut<C: MessageChannel + 'static>(
     channel: Shared<C>,
 ) -> BoxFut<transport::Result<Option<Vec<u8>>>> {
     Box::pin(async move { channel.recv().await })
+}
+
+#[cfg(test)]
+mod topology_version_tests {
+    use super::*;
+
+    fn snapshot(incarnation: Vec<u8>, revision: u64) -> PeerTopology {
+        PeerTopology {
+            peer_id: PeerId::from([1; PEER_ID_BYTES]),
+            incarnation,
+            revision,
+            neighbors: Vec::new(),
+            reachable_peers: Vec::new(),
+            last_updated_ms: 0,
+            stale: false,
+        }
+    }
+
+    #[test]
+    fn rejects_out_of_order_revisions_and_retired_incarnations() {
+        let current = snapshot(vec![1; 16], 4);
+        let retired = BTreeSet::new();
+        assert!(!topology_version_is_acceptable(
+            Some(&current),
+            Some(&retired),
+            &[1; 16],
+            4
+        ));
+        assert!(!topology_version_is_acceptable(
+            Some(&current),
+            Some(&retired),
+            &[1; 16],
+            3
+        ));
+        assert!(topology_version_is_acceptable(
+            Some(&current),
+            Some(&retired),
+            &[1; 16],
+            5
+        ));
+
+        let mut retired = BTreeSet::new();
+        retired.insert(vec![1; 16]);
+        assert!(!topology_version_is_acceptable(
+            Some(&snapshot(vec![2; 16], 1)),
+            Some(&retired),
+            &[1; 16],
+            100
+        ));
+        assert!(topology_version_is_acceptable(
+            Some(&current),
+            Some(&retired),
+            &[2; 16],
+            1
+        ));
+    }
 }

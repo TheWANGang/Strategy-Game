@@ -27,6 +27,8 @@ pub enum Error {
     Closed,
     /// A protocol check failed.
     Protocol(&'static str),
+    /// The operating system or browser could not provide random bytes.
+    Entropy,
     /// A caller-provided signing or verification operation failed.
     Authentication(SignatureError),
     /// The transport backend failed.
@@ -45,6 +47,7 @@ impl std::fmt::Display for Error {
             Self::PayloadTooLarge => write!(f, "payload exceeds MAX_FRAME_BYTES"),
             Self::Closed => write!(f, "mesh is closed"),
             Self::Protocol(reason) => write!(f, "mesh protocol error: {reason}"),
+            Self::Entropy => f.write_str("could not generate a mesh incarnation id"),
             Self::Authentication(err) => write!(f, "mesh authentication failed: {err}"),
             Self::Transport(err) => write!(f, "{err}"),
         }
