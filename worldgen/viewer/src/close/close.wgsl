@@ -363,15 +363,14 @@ fn fs_terrain(i: TOut) -> GOut {
         albedo *= 1.0 - 0.2 * smoothstep(0.3, 0.7, world_forest(q));
     }
     // The map's painted variation: broad patches and clumps of light, anchored to the world.
-    let clump = lnoise(wq, cell * 0.2, 3u) * 0.65 + lnoise(wq, cell * 0.077, 5u) * 0.35 - 0.5;
+    // Avoid extra per-pixel quantization here; `shade_of` + `band_light` own value stepping.
+    let clump = lnoise(wq, cell * 0.22, 3u) * 0.65 + lnoise(wq, cell * 0.09, 5u) * 0.35 - 0.5;
     let broad = lnoise(wq, cell * 0.9, 9u) - 0.5;
-    albedo *= (1.0 + broad * 0.16) * (1.0 + clump * 0.24);
-    // Blends between colours step in irregular clusters rather than airbrushed gradients.
-    var srgb = pow(max(albedo, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    albedo *= (1.0 + broad * 0.14) * (1.0 + clump * 0.18);
     if !in_chunk_cover(q) && farmland(q) {
-        srgb = patchwork(srgb, wq, cell);
+        let srgb = pow(max(albedo, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+        albedo = to_lin(patchwork(srgb, wq, cell));
     }
-    albedo = to_lin(floor(srgb * 14.0 + lnoise(wq, cell / 6.0, 15u)) / 14.0);
     var o: GOut;
     o.albedo = vec4<f32>(albedo * (1.0 - wet * 0.3), 0.0);
     o.normal = vec4<f32>(n, wet);
@@ -803,9 +802,9 @@ fn water_colour(i: WOut) -> vec4<f32> {
     col = mix(col, vec3<f32>(0.48, 0.40, 0.28), mud * 0.7);
     if sunlit(i.world) < 0.5 {
         col *= vec3<f32>(0.58, 0.64, 0.82);
-    } else if hash2(cell + vec2<i32>(i32(tm * 2.0), 0), 33u) < 0.02 * (1.0 - smoothstep(20.0, 80.0, u.light.z)) {
-        // Sparkles where the sun catches the waves: single pixels, anchored to the water.
-        col = col * 1.25 + vec3<f32>(0.1, 0.1, 0.08);
+    } else if wave > 0.72 && d > 1.2 {
+        // Coherent painted wave crests instead of isolated single-pixel static.
+        col = mix(col, vec3<f32>(0.56, 0.80, 0.84), 0.38);
     }
     // Premultiplied.
     return vec4<f32>(col * alpha, alpha);
@@ -848,14 +847,27 @@ fn fs_particle(i: POut) -> @location(0) vec4<f32> {
         // A spark: pure light, added.
         return vec4<f32>(i.colour.rgb * -i.colour.a * 1.5, 0.0);
     }
-    // A soft puff with a lumpy edge, lit on its sunward side.
-    let lump = vnoise(i.corner * 2.0 + i.world.xz * 3.0, 42u);
-    let d = bayer(vec2<u32>(i.clip.xy)) - 0.5;
-    let density = steps(i.colour.a * (1.0 - r * r) * (0.7 + lump * 0.6), 4.0, d) * 0.85;
-    let n = normalize(u.cam_right.xyz * i.corner.x + u.cam_up.xyz * i.corner.y + u.eye.xyz * 0.7);
-    let light = 0.7 + 0.3 * max(dot(n, u.sun.xyz), 0.0) * sunlit(i.world);
-    let colour = i.colour.rgb * light;
-    return vec4<f32>(colour * density, density);
+    // Crisp, palette-stepped smoke puffs: warm sunlit crest, cool shaded belly, no blurry haze.
+    let lump = vnoise(i.corner * 1.8 + i.world.xz * 2.5, 42u);
+    let edge = 0.72 + lump * 0.38;
+    if r > edge {
+        discard;
+    }
+    let density = clamp(i.colour.a * 1.35, 0.0, 0.92);
+    if density < 0.22 {
+        discard;
+    }
+    let alpha = select(0.55, 0.90, density > 0.52);
+    let n = normalize(u.cam_right.xyz * i.corner.x + u.cam_up.xyz * i.corner.y + u.eye.xyz * 0.75);
+    let ndl = max(dot(n, u.sun.xyz), 0.0) * sunlit(i.world);
+    let base = i.colour.rgb;
+    var colour = base * vec3<f32>(0.76, 0.80, 0.92); // cool underside
+    if ndl > 0.48 {
+        colour = mix(base, vec3<f32>(0.97, 0.95, 0.89), 0.55); // crisp warm sunlit top
+    } else if ndl > 0.18 {
+        colour = base * vec3<f32>(1.02, 1.01, 0.98);
+    }
+    return vec4<f32>(colour * alpha, alpha);
 }
 
 // ---- zone borders (transparent) ----------------------------------------------------------------

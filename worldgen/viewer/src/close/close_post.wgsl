@@ -35,7 +35,7 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
         if nearer > post.y {
-            c = mix(c, front * vec3<f32>(0.6, 0.62, 0.78), post.x);
+            c = mix(c, front * vec3<f32>(0.68, 0.70, 0.84), post.x * 0.78);
         }
     }
 

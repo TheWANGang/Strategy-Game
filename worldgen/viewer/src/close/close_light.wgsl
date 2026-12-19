@@ -63,12 +63,15 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let ao = occlusion(px, size, p, n);
     // Below 0.5, albedo alpha is extra shade.
     let sun = sun_amount(ns, p) * (1.0 - a.a);
-    let light = sun * 0.85 + 0.15 + ns.y * 0.1 - (1.0 - ao) * 0.45;
+    // Keep AO subtle so sunlit roofs and plaster walls stay in warm mid/highlight bands
+    // while creases, eaves, and wall bases still read cleanly grounded.
+    let light = sun * 0.88 + 0.16 + ns.y * 0.14 - (1.0 - ao) * 0.24;
     var c = band_light(to_srgb(a.rgb), light);
-    // Firelight warms what faces the fire.
-    let to_fire = u.fire.xyz + vec3<f32>(0.0, 0.6, 0.0) - p;
+    // Warm hearth firelight spilling onto nearby dirt, benches, and cottage fronts.
+    let to_fire = u.fire.xyz + vec3<f32>(0.0, 0.7, 0.0) - p;
     let d2 = dot(to_fire, to_fire);
-    c += to_srgb(a.rgb) * vec3<f32>(1.0, 0.5, 0.2) * u.fire.w * 0.25 * max(dot(n, normalize(to_fire)), 0.0) / (1.0 + d2 * 0.35);
+    let falloff = 1.0 / (1.0 + d2 * 0.18);
+    c += to_srgb(a.rgb) * vec3<f32>(1.05, 0.52, 0.20) * u.fire.w * 0.42 * max(dot(n, normalize(to_fire)), 0.0) * falloff;
     // Wet ground and leaves shine a little.
     let wet = nn.w;
     if wet > 0.01 {
