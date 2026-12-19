@@ -28,13 +28,62 @@ pub struct CloseCamera {
     pub target: glam::Vec3,
     pub yaw_deg: f32,
     pub pitch_deg: f32,
-    /// Half the view's height, metres of ground.
+    /// Half the view's height, metres of ground: what the player asks for. The picture is
+    /// drawn at the nearest zoom level (a fixed size of art pixel in metres).
     pub half_m: f32,
+    /// Where the camera is turning to: a multiple of the turn step.
+    pub yaw_goal: f32,
+    /// Art pixel size the picture is shown at right now (metres); eases towards the level's,
+    /// so a change of level is a quick zoom rather than a jump. 0 until first shown.
+    pub shown_art: f32,
 }
 
 impl CloseCamera {
-    pub const MIN_HALF_M: f32 = 2.5;
-    pub const MAX_HALF_M: f32 = 300.0;
+    /// The finest art pixel (metres): closer than this, pixels would show more detail than
+    /// the shapes have.
+    pub const FINEST_ART_M: f32 = 0.1;
+    /// Zoom levels: art pixels of FINEST_ART_M times powers of this.
+    pub const LEVEL_RATIO: f32 = std::f32::consts::SQRT_2;
+    pub const LEVELS: i32 = 12;
+    /// The camera turns in steps of this many degrees.
+    pub const TURN_STEP: f32 = 45.0;
+
+    /// Art pixel size (metres) of the zoom level nearest to what is asked for, on a screen
+    /// `h` pixels high with art pixels of `px` screen pixels.
+    pub fn level_art(&self, h: f32, px: f32) -> f32 {
+        let want = 2.0 * self.half_m * px / h.max(1.0);
+        let k = ((want / Self::FINEST_ART_M).ln() / Self::LEVEL_RATIO.ln())
+            .round()
+            .clamp(0.0, Self::LEVELS as f32);
+        Self::FINEST_ART_M * Self::LEVEL_RATIO.powf(k)
+    }
+
+    /// Keep the asked-for zoom within the levels, and ease the shown zoom and the turn.
+    pub fn settle(&mut self, dt: f32, h: f32, px: f32) {
+        let per = h.max(1.0) / (2.0 * px);
+        let top = Self::FINEST_ART_M * Self::LEVEL_RATIO.powi(Self::LEVELS);
+        self.half_m = self
+            .half_m
+            .clamp(Self::FINEST_ART_M * per * 0.84, top * per * 1.19);
+        let art = self.level_art(h, px);
+        if self.shown_art <= 0.0 {
+            self.shown_art = art;
+        }
+        let k = (dt * 14.0).min(1.0);
+        self.shown_art *= (art / self.shown_art).powf(k);
+        if (self.shown_art / art - 1.0).abs() < 0.004 {
+            self.shown_art = art;
+        }
+        self.yaw_deg += (self.yaw_goal - self.yaw_deg) * (dt * 12.0).min(1.0);
+        if (self.yaw_goal - self.yaw_deg).abs() < 0.05 {
+            self.yaw_deg = self.yaw_goal;
+        }
+    }
+
+    /// Turn the goal to the nearest step from where the camera points now.
+    pub fn snap_turn(&mut self) {
+        self.yaw_goal = (self.yaw_deg / Self::TURN_STEP).round() * Self::TURN_STEP;
+    }
 
     /// From the target towards the eye.
     pub fn eye_dir(&self) -> glam::Vec3 {
@@ -42,9 +91,8 @@ impl CloseCamera {
         glam::Vec3::new(p.cos() * y.cos(), p.sin(), p.cos() * y.sin())
     }
 
-    /// Move the target by a drag of `dx, dy` screen pixels on a screen `h` pixels high.
-    pub fn pan_pixels(&mut self, dx: f32, dy: f32, h: f32) {
-        let m = 2.0 * self.half_m / h;
+    /// Move the target by a drag of `dx, dy` screen pixels of `m` metres each.
+    pub fn pan_pixels(&mut self, dx: f32, dy: f32, m: f32) {
         let d = self.eye_dir();
         let right = glam::Vec3::Y.cross(d).normalize();
         let fwd = glam::Vec3::new(-d.x, 0.0, -d.z).normalize();
@@ -65,10 +113,8 @@ pub struct Weather {
     /// 0 = clear sky, 1 = mostly cloud.
     pub clouds: f32,
     pub outlines: bool,
-    /// Screen pixels per rendered pixel (1 = full resolution).
+    /// Screen pixels per art pixel.
     pub pixel_px: u32,
-    /// Size of the pixel marks things are painted with (1 = about 3 to 4 screen pixels).
-    pub mark_scale: f32,
     pub shadows: bool,
 }
 
@@ -81,8 +127,7 @@ impl Default for Weather {
             wind_speed: 2.5,
             clouds: 0.35,
             outlines: true,
-            pixel_px: 1,
-            mark_scale: 1.0,
+            pixel_px: 3,
             shadows: true,
         }
     }
@@ -391,6 +436,8 @@ impl CloseScene {
             yaw_deg: 45.0,
             pitch_deg: 38.0,
             half_m: 22.0,
+            yaw_goal: 45.0,
+            shown_art: 0.0,
         }
     }
 

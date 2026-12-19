@@ -54,9 +54,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if let Some(px) = std::env::var("CLOSE_PX").ok().and_then(|v| v.parse().ok()) {
         weather.pixel_px = px;
     }
-    if let Some(m) = std::env::var("CLOSE_MARK").ok().and_then(|v| v.parse().ok()) {
-        weather.mark_scale = m;
-    }
     if std::env::var_os("CLOSE_FLOOD").is_some() {
         scene.start_flood(250.0);
     }
@@ -73,6 +70,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut cam = scene.home_camera();
     cam.half_m = half;
     cam.yaw_deg = yaw;
+    cam.yaw_goal = yaw;
     if let Some((x, z)) = std::env::var("CLOSE_AT").ok().and_then(|v| {
         let (a, b) = v.split_once(',')?;
         Some((a.parse().ok()?, b.parse().ok()?))
@@ -100,7 +98,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let shown = r.render(&device, &queue, &scene, &cam, &weather, [w, h], 1.0);
     let (tw, th, rgba) = r.read(&device, &queue).ok_or("readback failed")?;
     // Scale up and shift the way the viewer does, so the file shows what a screen would.
-    let s = shown.scale as i64;
+    let s = shown.scale.round().max(1.0) as i64;
     let (ox, oy) = (shown.offset_px[0] as i64, shown.offset_px[1] as i64);
     let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
     for y in 0..i64::from(h) {

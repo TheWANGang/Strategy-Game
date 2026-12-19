@@ -632,8 +632,7 @@ impl ViewerApp {
                 ui.add(egui::Slider::new(&mut w.clouds, 0.0..=1.0).text("clouds"));
                 ui.add(egui::Slider::new(&mut w.wind_speed, 0.0..=12.0).text("wind m/s"));
                 ui.add(egui::Slider::new(&mut w.wind_bearing, 0.0..=360.0).text("wind from °"));
-                ui.add(egui::Slider::new(&mut w.mark_scale, 0.5..=3.0).text("mark size"));
-                ui.add(egui::Slider::new(&mut w.pixel_px, 1..=4).text("render scale (screen px)"));
+                ui.add(egui::Slider::new(&mut w.pixel_px, 2..=5).text("pixel size (screen px)"));
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut w.shadows, "Shadows");
                     ui.checkbox(&mut w.outlines, "Outlines");
@@ -652,14 +651,24 @@ impl ViewerApp {
         let avail = ui.available_rect_before_wrap();
         let response = ui.interact(avail, ui.scope_id().with("close"), egui::Sense::click_and_drag());
         let h_px = avail.height() * ppp;
+        let px = self.weather.pixel_px as f32;
+        // Metres per screen pixel, as the picture is shown now.
+        let m_px = |cam: &CloseCamera| {
+            if cam.shown_art > 0.0 { cam.shown_art / px } else { 2.0 * cam.half_m / h_px }
+        };
         if response.dragged_by(egui::PointerButton::Primary) {
             let d = response.drag_delta() * ppp;
-            cam.pan_pixels(d.x, d.y, h_px);
+            let m = m_px(cam);
+            cam.pan_pixels(d.x, d.y, m);
         }
+        // Turning: free while dragging, then it settles on the nearest step.
         if response.dragged_by(egui::PointerButton::Secondary)
             || response.dragged_by(egui::PointerButton::Middle)
         {
             cam.yaw_deg -= response.drag_delta().x * 0.4;
+            cam.yaw_goal = cam.yaw_deg;
+        } else if response.drag_stopped() {
+            cam.snap_turn();
         }
         let (scroll, pinch, touching) = ui.input(|i| {
             (i.smooth_scroll_delta.y, i.zoom_delta(), i.multi_touch().is_some())
@@ -670,15 +679,15 @@ impl ViewerApp {
         if pinch != 1.0 && (touching || response.hovered()) {
             cam.half_m /= pinch;
         }
-        cam.half_m = cam.half_m.clamp(CloseCamera::MIN_HALF_M, CloseCamera::MAX_HALF_M);
         if !ui.ctx().egui_wants_keyboard_input() {
-            let step = cam.half_m * 1.2 * dt;
             ui.input(|i| {
-                if i.key_down(egui::Key::Q) {
-                    cam.yaw_deg -= 90.0 * dt;
+                if i.key_pressed(egui::Key::Q) {
+                    cam.snap_turn();
+                    cam.yaw_goal -= CloseCamera::TURN_STEP;
                 }
-                if i.key_down(egui::Key::E) {
-                    cam.yaw_deg += 90.0 * dt;
+                if i.key_pressed(egui::Key::E) {
+                    cam.snap_turn();
+                    cam.yaw_goal += CloseCamera::TURN_STEP;
                 }
                 let mut d = egui::Vec2::ZERO;
                 if i.key_down(egui::Key::A) || i.key_down(egui::Key::ArrowLeft) {
@@ -694,11 +703,14 @@ impl ViewerApp {
                     d.y -= 1.0;
                 }
                 if d != egui::Vec2::ZERO {
-                    let px = h_px / (2.0 * cam.half_m) * step;
-                    cam.pan_pixels(d.x * px, d.y * px, h_px);
+                    // Half the view's height a second.
+                    let speed = h_px * 0.6 * dt;
+                    let m = m_px(cam);
+                    cam.pan_pixels(d.x * speed, d.y * speed, m);
                 }
             });
         }
+        cam.settle(dt, h_px, px);
         // Keep the camera over the chunk, standing on the ground.
         let size = scene.chunk.size as f32 * scene.chunk.texel_m;
         cam.target.x = cam.target.x.clamp(0.0, size);
@@ -733,7 +745,7 @@ impl ViewerApp {
             }
         }
         if let Some(id) = self.close_texture {
-            let s = shown.scale as f32;
+            let s = shown.scale;
             let min = avail.min + egui::vec2(shown.offset_px[0], shown.offset_px[1]) / ppp;
             let rect = egui::Rect::from_min_size(
                 min,
@@ -753,7 +765,7 @@ impl ViewerApp {
                 let fps = if self.frame_time > 0.0 { 1.0 / self.frame_time } else { 0.0 };
                 ui.label(
                     egui::RichText::new(format!(
-                        "art pixel {:.2} m ×{} · {:.0} fps",
+                        "art pixel {:.2} m ×{:.0} · {:.0} fps",
                         shown.art_m, shown.scale, fps
                     ))
                     .color(egui::Color32::from_gray(220)),

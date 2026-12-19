@@ -21,7 +21,6 @@ use crate::renderer::COLOR_FORMAT;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const GBUF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const ANCHOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const SHADOW_SIZE: u32 = 2048;
 /// Depth either side of the target the camera sees, metres.
 const VIEW_DEPTH_M: f32 = 2500.0;
@@ -49,7 +48,7 @@ struct Uniforms {
 /// where its top-left corner goes, in physical pixels from the view's top-left.
 #[derive(Debug, Clone, Copy)]
 pub struct Shown {
-    pub scale: u32,
+    pub scale: f32,
     pub offset_px: [f32; 2],
     pub size: [u32; 2],
     pub art_m: f32,
@@ -60,7 +59,7 @@ pub struct Shown {
 #[derive(Debug, Clone, Copy)]
 pub struct Framing {
     pub size: [u32; 2],
-    pub scale: u32,
+    pub scale: f32,
     pub art_m: f32,
     pub view_proj: Mat4,
     pub offset_px: [f32; 2],
@@ -71,13 +70,12 @@ pub struct Framing {
 /// Work out the picture for a camera on a screen of `screen` physical pixels.
 pub fn framing(cam: &CloseCamera, screen: [u32; 2], pixel_px: u32) -> Framing {
     let (w, h) = (screen[0].max(1) as f32, screen[1].max(1) as f32);
-    let half = cam
-        .half_m
-        .clamp(CloseCamera::MIN_HALF_M, CloseCamera::MAX_HALF_M);
-    // Art pixels are a fixed number of screen pixels; their size in the world follows the
-    // zoom, and the detail drawn into them follows that size.
-    let scale = pixel_px.clamp(1, 8) as f32;
-    let art = 2.0 * half * scale / h;
+    // One art pixel size for everything in view (constant texel density), taken from a
+    // fixed set of zoom levels; between levels the picture is briefly shown scaled.
+    let px = pixel_px.clamp(1, 8) as f32;
+    let art = cam.level_art(h, px);
+    let shown = if cam.shown_art > 0.0 { cam.shown_art } else { art };
+    let scale = px * art / shown;
     let tw = 2.0 * (w / scale / 2.0).ceil() + 2.0;
     let th = 2.0 * (h / scale / 2.0).ceil() + 2.0;
     let d = cam.eye_dir();
@@ -97,7 +95,7 @@ pub fn framing(cam: &CloseCamera, screen: [u32; 2], pixel_px: u32) -> Framing {
     let inv = view.inverse();
     Framing {
         size: [tw as u32, th as u32],
-        scale: scale as u32,
+        scale,
         art_m: art,
         view_proj: proj * view,
         offset_px: [
@@ -106,6 +104,16 @@ pub fn framing(cam: &CloseCamera, screen: [u32; 2], pixel_px: u32) -> Framing {
         ],
         right: inv.transform_vector3(Vec3::X),
         up: inv.transform_vector3(Vec3::Y),
+    }
+}
+
+impl Framing {
+    /// Move `p` across the view to the nearest art-pixel corner, so a thing that moves
+    /// steps whole pixels and keeps its own pixel pattern.
+    pub fn snap(&self, p: Vec3) -> Vec3 {
+        let (x, y) = (p.dot(self.right), p.dot(self.up));
+        let a = self.art_m;
+        p + self.right * ((x / a).round() * a - x) + self.up * ((y / a).round() * a - y)
     }
 }
 
@@ -137,7 +145,6 @@ struct Target {
     size: [u32; 2],
     albedo_view: wgpu::TextureView,
     normal_view: wgpu::TextureView,
-    anchor_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     hdr_view: wgpu::TextureView,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Read back for snapshots.
@@ -326,7 +333,6 @@ impl CloseRenderer {
                 tex_entry(3, float),
                 tex_entry(4, float),
                 tex_entry(5, wgpu::TextureSampleType::Depth),
-                tex_entry(6, float),
             ],
         );
         let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -349,7 +355,7 @@ impl CloseRenderer {
         let post_pl = pipeline_layout(&post_layout);
 
         let terrain_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
-        let object_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2, 4 => Float32x3, 5 => Float32];
+        let object_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2];
         let water_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
         let particle_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
         let v = wgpu::VertexStepMode::Vertex;
@@ -376,11 +382,6 @@ impl CloseRenderer {
             }),
             Some(wgpu::ColorTargetState {
                 format: GBUF_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            }),
-            Some(wgpu::ColorTargetState {
-                format: ANCHOR_FORMAT,
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             }),
@@ -659,7 +660,6 @@ impl CloseRenderer {
         let view = |t: wgpu::Texture| t.create_view(&Default::default());
         let albedo_view = view(tex("close albedo", GBUF_FORMAT, ra));
         let normal_view = view(tex("close normal", GBUF_FORMAT, ra));
-        let anchor_view = view(tex("close anchor", ANCHOR_FORMAT, ra));
         let depth_view = view(tex("close depth", DEPTH_FORMAT, ra));
         let hdr_view = view(tex("close hdr", HDR_FORMAT, ra));
         let out_tex = tex("close out", COLOR_FORMAT, ra | wgpu::TextureUsages::COPY_SRC);
@@ -680,7 +680,6 @@ impl CloseRenderer {
                 view_entry(3, &albedo_view),
                 view_entry(4, &normal_view),
                 view_entry(5, &depth_view),
-                view_entry(6, &anchor_view),
             ],
         });
         let post_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -699,7 +698,6 @@ impl CloseRenderer {
             size,
             albedo_view,
             normal_view,
-            anchor_view,
             depth_view,
             hdr_view,
             out_tex,
@@ -792,7 +790,7 @@ impl CloseRenderer {
             sun_vp: sun_vp.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, if weather.shadows { 1.0 } else { 0.0 }],
             sun_colour: [sun_colour[0], sun_colour[1], sun_colour[2], 0.0],
-            sky_colour: [sky_colour[0], sky_colour[1], sky_colour[2], weather.mark_scale],
+            sky_colour: [sky_colour[0], sky_colour[1], sky_colour[2], 0.0],
             wind: [wind[0], wind[1], scene.time, lattice],
             chunk: [0.0, 0.0, scene.chunk.size as f32, scene.chunk.texel_m],
             light: [
@@ -828,10 +826,10 @@ impl CloseRenderer {
         queue.write_buffer(&self.post_uniforms, 0, bytemuck::cast_slice(&post));
 
         // Moving things.
-        let people = geom::people(scene);
+        let people = geom::people(scene, |p| f.snap(p));
         self.people
             .write(device, queue, bytemuck::cast_slice(&people), people.len());
-        let parts = geom::particles(scene);
+        let parts = geom::particles(scene, |p| f.snap(p), f.art_m);
         self.sparks
             .write(device, queue, bytemuck::cast_slice(&parts), parts.len());
         let flooding = scene.flood.active || scene.flood.source.is_some();
@@ -898,11 +896,7 @@ impl CloseRenderer {
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("close geometry pass"),
-                color_attachments: &[
-                    colour(&t.albedo_view, clear),
-                    colour(&t.normal_view, clear),
-                    colour(&t.anchor_view, clear),
-                ],
+                color_attachments: &[colour(&t.albedo_view, clear), colour(&t.normal_view, clear)],
                 depth_stencil_attachment: clear_depth(&t.depth_view),
                 timestamp_writes: None,
                 occlusion_query_set: None,

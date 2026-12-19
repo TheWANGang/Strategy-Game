@@ -6,43 +6,8 @@
 @group(0) @binding(3) var mats: texture_2d<u32>;
 
 struct GOut {
-    @location(0) albedo: vec4<f32>, // rgb: linear albedo, a: mark class / 32
+    @location(0) albedo: vec4<f32>, // rgb: linear albedo, a: glow
     @location(1) normal: vec4<f32>, // xyz: normal, w: wetness (shine)
-    @location(2) anchor: vec4<f32>, // xyz: where on its element, at rest; w: element
-}
-
-// Mark classes: what kind of pixel marks a surface is painted with (close_light.wgsl).
-const MARK_PLAIN: u32 = 0u;
-const MARK_GRASS: u32 = 1u;
-const MARK_GRAIN: u32 = 2u;
-const MARK_GRAVEL: u32 = 3u;
-const MARK_ROCK: u32 = 4u;
-const MARK_SNOW: u32 = 5u;
-const MARK_TILLED: u32 = 6u;
-const MARK_THATCH: u32 = 7u;
-const MARK_DAUB: u32 = 8u;
-const MARK_STONE: u32 = 9u;
-const MARK_WOOD: u32 = 10u;
-const MARK_LEAVES: u32 = 11u;
-const MARK_BARK: u32 = 12u;
-const MARK_TURF: u32 = 13u;
-const MARK_FINE: u32 = 14u;
-const MARK_GLOW: u32 = 31u;
-
-fn mark_code(c: u32) -> f32 {
-    return f32(c) / 32.0;
-}
-
-fn ground_mark(m: u32) -> u32 {
-    switch m {
-        case 0u, 1u, 12u, 13u: { return MARK_GRASS; }
-        case 2u, 3u, 4u, 9u, 11u, 7u: { return MARK_GRAIN; }
-        case 5u: { return MARK_GRAVEL; }
-        case 6u: { return MARK_ROCK; }
-        case 8u: { return MARK_SNOW; }
-        case 10u: { return MARK_TILLED; }
-        default: { return MARK_PLAIN; }
-    }
 }
 
 // This pixel's ordered-dither value, set at the start of each fragment shader.
@@ -242,9 +207,8 @@ fn fs_terrain(i: TOut) -> GOut {
     let s = surface(m, q, cell, i.world);
     let wet = f32(t.w) / 255.0;
     var o: GOut;
-    o.albedo = vec4<f32>(s.albedo * (1.0 - wet * 0.45), mark_code(ground_mark(m)));
+    o.albedo = vec4<f32>(s.albedo * (1.0 - wet * 0.45), 0.0);
     o.normal = vec4<f32>(tilted(normalize(i.normal), s.tilt * (1.0 - wet * 0.6)), wet);
-    o.anchor = vec4<f32>(i.world, 0.0);
     return o;
 }
 
@@ -255,8 +219,6 @@ struct OIn {
     @location(1) normal: vec3<f32>,
     @location(2) colour: vec4<f32>, // rgb (sRGB), a: kind / 255
     @location(3) sway: vec2<f32>,
-    @location(4) anchor: vec3<f32>,
-    @location(5) id: f32,
 }
 
 struct OOut {
@@ -264,8 +226,6 @@ struct OOut {
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) colour: vec4<f32>,
-    @location(3) anchor: vec3<f32>,
-    @location(4) @interpolate(flat) id: f32,
 }
 
 fn swayed(v: OIn) -> vec3<f32> {
@@ -283,8 +243,6 @@ fn vs_object(v: OIn) -> OOut {
     o.world = p;
     o.normal = v.normal;
     o.colour = v.colour;
-    o.anchor = v.anchor;
-    o.id = v.id;
     return o;
 }
 
@@ -348,9 +306,8 @@ fn fs_object(i: OOut, @builtin(front_facing) front: bool) -> GOut {
         case 11u: {
             let f = hash3(cell + vec3<i32>(i32(u.wind.z * 8.0)), 26u);
             var o: GOut;
-            o.albedo = vec4<f32>(mix(lin(0xe0702au), lin(0xffc060u), f), mark_code(MARK_GLOW));
+            o.albedo = vec4<f32>(mix(lin(0xe0702au), lin(0xffc060u), f), 1.0);
             o.normal = vec4<f32>(n, 0.0);
-            o.anchor = vec4<f32>(i.anchor, i.id);
             return o;
         }
         default: {}
@@ -358,20 +315,8 @@ fn fs_object(i: OOut, @builtin(front_facing) front: bool) -> GOut {
     var o: GOut;
     // Tones in steps, as a pixel artist would pick them.
     let stepped = 0.6 + steps((shade - 0.6) / 0.8, 5.0, g_dither) * 0.8;
-    var mark = MARK_FINE;
-    switch kind {
-        case 1u: { mark = MARK_THATCH; }
-        case 2u: { mark = MARK_DAUB; }
-        case 3u: { mark = MARK_STONE; }
-        case 4u: { mark = MARK_WOOD; }
-        case 5u: { mark = MARK_LEAVES; }
-        case 6u: { mark = MARK_BARK; }
-        case 7u: { mark = MARK_TURF; }
-        default: {}
-    }
-    o.albedo = vec4<f32>(base * stepped, mark_code(mark));
+    o.albedo = vec4<f32>(base * stepped, 0.0);
     o.normal = vec4<f32>(tilted(n, tilt), shine);
-    o.anchor = vec4<f32>(i.anchor, i.id);
     return o;
 }
 
@@ -447,7 +392,6 @@ struct POut {
     @location(0) colour: vec4<f32>,
     @location(1) corner: vec2<f32>,
     @location(2) world: vec3<f32>,
-    @location(3) cells: f32,
 }
 
 @vertex
@@ -460,8 +404,6 @@ fn vs_particle(@builtin(vertex_index) k: u32, v: PIn) -> POut {
     o.colour = v.colour;
     o.corner = c2 * 2.0;
     o.world = v.pos_size.xyz;
-    // Marks of about three screen pixels across the puff.
-    o.cells = max(v.pos_size.w / (u.light.z * 3.0), 1.0);
     return o;
 }
 
@@ -477,8 +419,7 @@ fn fs_particle(i: POut) -> @location(0) vec4<f32> {
     }
     // A soft puff with a lumpy edge, lit on its sunward side.
     let lump = vnoise(i.corner * 2.0 + i.world.xz * 3.0, 42u);
-    // Dither in cells on the puff itself, so the pattern drifts with the smoke.
-    let d = hash3(vec3<i32>(vec2<i32>(floor(i.corner * i.cells * 0.5)), i32(i.world.x * 37.0 + i.world.z * 91.0)), 43u) - 0.5;
+    let d = bayer(vec2<u32>(i.clip.xy)) - 0.5;
     let density = steps(i.colour.a * (1.0 - r * r) * (0.7 + lump * 0.6), 4.0, d) * 0.85;
     let n = normalize(u.cam_right.xyz * i.corner.x + u.cam_up.xyz * i.corner.y + u.eye.xyz * 0.7);
     let sun = u.sun_colour.rgb * (0.45 + 0.55 * max(dot(n, u.sun.xyz), 0.0)) * sunlit(i.world);
