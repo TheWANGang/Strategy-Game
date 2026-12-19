@@ -6,6 +6,7 @@
 //! - `worldgen-viewer --voxel out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau]`
 
 pub mod config;
+pub mod palette;
 pub mod quadtree;
 pub mod river_sdf;
 
@@ -109,6 +110,7 @@ pub struct CdlodRenderer {
     cached_tile_rect: [f32; 4],
     cached_shadow_key: [f32; 6],
     macro_view: Option<wgpu::TextureView>,
+    palette_view: Option<wgpu::TextureView>,
     river_buf: Option<wgpu::Buffer>,
     river_count: u32,
     world_w_cells: usize,
@@ -438,6 +440,7 @@ impl CdlodRenderer {
                 texture_entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Depth),
                 texture_entry(4, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Depth),
                 sampler_entry(5, wgpu::ShaderStages::FRAGMENT, wgpu::SamplerBindingType::Comparison),
+                texture_entry(6, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -609,6 +612,7 @@ impl CdlodRenderer {
             cached_tile_rect: [f32::NAN; 4],
             cached_shadow_key: [f32::NAN; 6],
             macro_view: None,
+            palette_view: None,
             river_buf: None,
             river_count: 0,
             world_w_cells: 0,
@@ -647,6 +651,9 @@ impl CdlodRenderer {
     /// Upload immutable macro world fields (including Beven & Kirkby Topographic Wetness Index
     /// and macro regolith concavity in `.a`) and extracted river SDF segments once per world.
     pub fn load_world(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
+        if self.palette_view.is_none() {
+            self.palette_view = Some(palette::create_palette_texture(device, queue));
+        }
         let t = &world.terrain;
         let w = t.width;
         let h = t.height;
@@ -1060,6 +1067,12 @@ impl CdlodRenderer {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(g_depth_view) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.shadow_samp) },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(
+                        self.palette_view.as_ref().expect("load_world uploads the palette"),
+                    ),
+                },
             ],
         });
         {

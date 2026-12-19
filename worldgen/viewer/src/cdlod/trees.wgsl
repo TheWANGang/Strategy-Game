@@ -5,6 +5,16 @@
 
 const NO_WATER: f32 = -1.0e5;
 
+// Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
+const MAT_CONIFER: u32 = 11u;
+const MAT_BROADLEAF: u32 = 12u;
+const MAT_AUTUMN: u32 = 13u;
+const MAT_BARK: u32 = 14u;
+
+fn gbuf(id: u32, tone: f32, ao: f32) -> vec4<f32> {
+    return vec4<f32>(f32(id) / 255.0, clamp(0.5 + tone * 0.125, 0.0, 1.0), 0.0, clamp(ao, 0.0, 0.45));
+}
+
 struct Frame {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
@@ -33,7 +43,7 @@ struct TOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) albedo: vec3<f32>,
+    @location(2) @interpolate(flat) albedo: vec3<f32>, // x: material id, y: tone
     @location(3) @interpolate(flat) rnd_id: f32,
     @location(4) @interpolate(flat) is_trunk: f32,
     @location(5) inner_ao: f32,
@@ -158,12 +168,14 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     let conifer_score = (bed - 520.0) / 500.0 - insolation * 0.35 - concav * 0.25 + (0.35 - r_hue);
     let is_conifer = conifer_score > 0.0;
 
-    var col = mix(vec3<f32>(0.22, 0.42, 0.21), vec3<f32>(0.35, 0.52, 0.25), r_hue);
+    // Material id (palette row + 1) and a base tone, packed in `albedo.xy`.
+    var mat = MAT_BROADLEAF;
     if is_conifer {
-        col = mix(vec3<f32>(0.16, 0.31, 0.22), vec3<f32>(0.24, 0.40, 0.26), r_hue);
+        mat = MAT_CONIFER;
     } else if r_hue > 0.94 {
-        col = vec3<f32>(0.62, 0.47, 0.25); // quiet russet autumn note
+        mat = MAT_AUTUMN; // quiet russet autumn note
     }
+    let base_tone = (r_hue - 0.5) * 0.8;
 
     // Card 0: grounded wooden trunk (auto-culled when sub-pixel at regional zoom).
     if card == 0u {
@@ -177,7 +189,7 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
         let pos = base + u.cam_right.xyz * (c.x * trunk_w) + vec3<f32>(0.0, c.y * trunk_h * 0.5, 0.0);
         o.uv = c;
         o.normal = normalize(u.cam_right.xyz * c.x * 0.45 + u.eye.xyz);
-        o.albedo = vec3<f32>(0.25, 0.18, 0.13);
+        o.albedo = vec3<f32>(f32(MAT_BARK), 0.0, 0.0);
         o.rnd_id = r0;
         o.is_trunk = 1.0;
         o.inner_ao = 0.22;
@@ -216,7 +228,7 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
 
     o.uv = c;
     o.normal = normalize(dir * rr + vec3<f32>(0.0, 0.42, 0.0));
-    o.albedo = col * (0.90 + 0.20 * rr);
+    o.albedo = vec3<f32>(f32(mat), base_tone + (rr - 0.65) * 1.2, 0.0);
     o.rnd_id = r0 + r1;
     o.is_trunk = 0.0;
     o.inner_ao = clamp((1.0 - rr) * 0.28 + max(-dir.y, 0.0) * 0.14, 0.0, 0.42);
@@ -242,7 +254,7 @@ fn vs_tree_shadow(@builtin(vertex_index) vi: u32, inst: TreeInst) -> TOut {
 fn fs_tree(i: TOut) -> GOut {
     if i.is_trunk > 0.5 {
         var out: GOut;
-        out.albedo = vec4<f32>(i.albedo, i.inner_ao);
+        out.albedo = gbuf(u32(i.albedo.x), i.albedo.y, i.inner_ao);
         out.normal = vec4<f32>(normalize(i.normal) * 0.5 + 0.5, 0.92);
         return out;
     }
@@ -260,7 +272,7 @@ fn fs_tree(i: TOut) -> GOut {
     let under_ao = clamp(i.inner_ao + max(-quv.y, 0.0) * 0.16, 0.0, 0.44);
 
     var out: GOut;
-    out.albedo = vec4<f32>(clamp(i.albedo, vec3<f32>(0.0), vec3<f32>(1.0)), under_ao);
+    out.albedo = gbuf(u32(i.albedo.x), i.albedo.y, under_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     return out;
 }

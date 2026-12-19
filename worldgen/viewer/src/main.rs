@@ -170,6 +170,22 @@ mod tests {
     }
 
     #[test]
+    fn cdlod_shaders_validate() {
+        for src in [
+            include_str!("cdlod/cdlod.wgsl"),
+            include_str!("cdlod/cdlod_light.wgsl"),
+            include_str!("cdlod/cdlod_post.wgsl"),
+            include_str!("cdlod/cdlod_present.wgsl"),
+            include_str!("cdlod/tile_synth.wgsl"),
+            include_str!("cdlod/trees.wgsl"),
+            include_str!("cdlod/props.wgsl"),
+            include_str!("cdlod/voxel.wgsl"),
+        ] {
+            validate(src);
+        }
+    }
+
+    #[test]
     fn generated_world_parses_through_the_format() {
         let w = crate::world::generate("continents", 7, 4, 1, &crate::world::Shape::default())
             .expect("generate");

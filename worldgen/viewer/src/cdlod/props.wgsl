@@ -6,6 +6,16 @@
 
 const NO_WATER: f32 = -1.0e5;
 
+// Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
+const MAT_ROCK: u32 = 5u;
+const MAT_LUSH: u32 = 7u;
+const MAT_MARSH: u32 = 8u;
+const MAT_EMBER: u32 = 18u;
+
+fn gbuf(id: u32, tone: f32, ao: f32) -> vec4<f32> {
+    return vec4<f32>(f32(id) / 255.0, clamp(0.5 + tone * 0.125, 0.0, 1.0), 0.0, clamp(ao, 0.0, 0.45));
+}
+
 struct Frame {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
@@ -28,7 +38,7 @@ struct Frame {
 struct POut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) albedo: vec3<f32>,
+    @location(1) @interpolate(flat) albedo: vec3<f32>, // x: material id, y: tone
     @location(2) @interpolate(flat) kind: f32, // 0 = boulder/cobble, 1 = reed, 2 = shrub, 3 = hearth fire
     @location(3) @interpolate(flat) seed: f32,
 }
@@ -93,7 +103,7 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
             + u.cam_right.xyz * (c.x * scale_f)
             + vec3<f32>(0.0, c.y * scale_f * 1.35, 0.0);
         o.uv = c;
-        o.albedo = vec3<f32>(1.0, 0.68, 0.24);
+        o.albedo = vec3<f32>(f32(MAT_EMBER), 0.0, 0.0);
         o.kind = 3.0;
         o.seed = 0.5;
         o.clip = u.view_proj * vec4<f32>(pos, 1.0);
@@ -155,7 +165,7 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     var kind = -1.0;
     var w = 0.0;
     var h = 0.0;
-    var albedo = vec3<f32>(0.5);
+    var albedo = vec3<f32>(f32(MAT_ROCK), 0.0, 0.0);
     let gen_scale = pow(max(u.sun.w / 420.0, 1.0), 0.28) * fade;
     let unit_m = base_spacing * gen_scale;
 
@@ -164,22 +174,22 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         kind = 0.0;
         w = unit_m * (0.28 + r3 * 0.22);
         h = w * 0.58;
-        albedo = mix(vec3<f32>(0.39, 0.38, 0.36), vec3<f32>(0.54, 0.50, 0.43), r3);
+        albedo = vec3<f32>(f32(MAT_ROCK), r3 - 0.5, 0.0);
     } else if bank_dist > -3.5 && bank_dist < 15.0 && (!is_water || depth < 0.7) && r2 > 0.58 {
         kind = 1.0; // river sedge / reed cluster
         w = unit_m * (0.36 + r3 * 0.24);
         h = unit_m * (0.64 + r3 * 0.36);
-        albedo = mix(vec3<f32>(0.35, 0.46, 0.23), vec3<f32>(0.50, 0.53, 0.28), r3);
+        albedo = vec3<f32>(f32(MAT_MARSH), r3 - 0.2, 0.0);
     } else if !is_water && ((concav < -0.10 && r2 > 0.74) || (bed < 18.0 && r2 > 0.86) || (bank_dist < 26.0 && r2 > 0.83) || (moist < 0.38 && r2 > 0.90)) {
         kind = 0.0; // crag outcrop boulder / coastal stone / river cobble
         w = unit_m * (0.36 + r3 * 0.40);
         h = w * (0.62 + r3 * 0.35);
-        albedo = mix(vec3<f32>(0.41, 0.39, 0.38), vec3<f32>(0.59, 0.53, 0.44), r3);
+        albedo = vec3<f32>(f32(MAT_ROCK), r3 - 0.5, 0.0);
     } else if !is_water && bed >= 16.0 && bed < 1450.0 && moist > 0.40 && r2 > 0.82 {
         kind = 2.0; // meadow / glade scrub bush
         w = unit_m * (0.50 + r3 * 0.34);
         h = w * (0.64 + r3 * 0.24);
-        albedo = mix(vec3<f32>(0.28, 0.44, 0.22), vec3<f32>(0.42, 0.54, 0.27), r3);
+        albedo = vec3<f32>(f32(MAT_LUSH), r3 - 0.5, 0.0);
     }
 
     if kind < 0.0 || w < u.eye.w * 0.45 {
@@ -212,15 +222,16 @@ fn fs_prop(i: POut) -> GOut {
         if y < 0.24 {
             if x > 0.88 { discard; }
             let stone_n = normalize(vec3<f32>(i.uv.x * 0.5, 0.6, 0.5));
-            out.albedo = vec4<f32>(vec3<f32>(0.34, 0.31, 0.29), 0.15);
+            out.albedo = gbuf(MAT_ROCK, -1.0, 0.15);
             out.normal = vec4<f32>(stone_n * 0.5 + 0.5, 0.92);
             return out;
         }
         let fy = (y - 0.20) / 0.80;
         let flame_w = (1.0 - fy) * 0.62 + 0.08 * sin(fy * 9.0);
         if x > flame_w { discard; }
-        let core = mix(vec3<f32>(1.0, 0.48, 0.14), vec3<f32>(1.0, 0.88, 0.46), 1.0 - x / max(flame_w, 0.05));
-        out.albedo = vec4<f32>(core, 0.95);
+        // Emissive ember: hotter (lighter shade) toward the core.
+        let heat = 1.0 - x / max(flame_w, 0.05);
+        out.albedo = vec4<f32>(f32(MAT_EMBER) / 255.0, 0.5 + (heat * 2.0 - 1.0) * 0.25, 1.0, 0.0);
         out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.92);
         return out;
     }
@@ -240,7 +251,7 @@ fn fs_prop(i: POut) -> GOut {
 
     let n = normalize(vec3<f32>(i.uv.x * 0.45, 0.42 + y * 0.58, 0.35));
     let base_ao = (1.0 - smoothstep(0.0, 0.35, y)) * 0.20;
-    out.albedo = vec4<f32>(clamp(i.albedo, vec3<f32>(0.0), vec3<f32>(1.0)), base_ao);
+    out.albedo = gbuf(u32(i.albedo.x), i.albedo.y, base_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     return out;
 }

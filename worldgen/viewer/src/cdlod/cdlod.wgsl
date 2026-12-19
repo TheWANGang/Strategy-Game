@@ -1,6 +1,6 @@
 // Unified CDLOD carrier + Orthographic View-Ray Micro-Relief Surfacer (ADR 0029).
 // Outputs a DEMODULATED art-pixel G-buffer:
-//   g_albedo: rgb = unlit discrete material sRGB colour, a = micro-pocket self-shade (0..0.45)
+//   g_albedo: r = material id, g = tone offset, b = emissive, a = micro-pocket self-shade (see `gbuf`)
 //   g_normal: xyz = encoded world + micro-relief normal, w = surface class (0.20 water, 0.50 land, 0.76 cliff/crag)
 //
 // Close views march a 6-step orthographic view ray through an analytical world-anchored 2.5D
@@ -9,6 +9,25 @@
 // micro-relief attenuates smoothly by Imhof/Töpfer generalization into a calm painted relief map.
 
 const NO_WATER: f32 = -1.0e5;
+
+// Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
+const MAT_GRASS: u32 = 1u;
+const MAT_STEPPE: u32 = 2u;
+const MAT_SOIL: u32 = 3u;
+const MAT_SAND: u32 = 4u;
+const MAT_ROCK: u32 = 5u;
+const MAT_SNOW: u32 = 6u;
+const MAT_LUSH: u32 = 7u;
+const MAT_MARSH: u32 = 8u;
+const MAT_HEATHER: u32 = 9u;
+const MAT_MUD: u32 = 10u;
+const MAT_WATER: u32 = 15u;
+
+// G-buffer albedo encodes a material, not a colour:
+//   r = id / 255, g = tone (shade steps, 0.5 = none, 0.125 per step), b = emissive, a = contact shade.
+fn gbuf(id: u32, tone: f32, ao: f32) -> vec4<f32> {
+    return vec4<f32>(f32(id) / 255.0, clamp(0.5 + tone * 0.125, 0.0, 1.0), 0.0, clamp(ao, 0.0, 0.45));
+}
 
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -211,70 +230,43 @@ fn fs_cdlod(i: VOut) -> GOut {
 
     var out: GOut;
 
+
     if is_water {
+        // Flat, stepped depth bands (lake reference): shade 5 = surf, 4 = teal shelf edge,
+        // 3 = light shelf, 2 = mid, 1 = deep. The band is stored in the tone channel and the
+        // light pass only ever steps it one band darker in cast shadow.
         let depth = max(water - bed, 0.0);
-        let foam = vec3<f32>(0.79, 0.88, 0.91);
-        let ford_riffle = vec3<f32>(0.34, 0.56, 0.62);
-        let shallow = vec3<f32>(0.25, 0.53, 0.66);
-        let mid = vec3<f32>(0.15, 0.38, 0.58);
-        let deep = vec3<f32>(0.09, 0.22, 0.43);
-
-        let swell = vnoise(i.world_xz / 210.0, 7u) - 0.5;
-        let d_eff = depth + swell * 5.0;
+        let grad_m = length(vec2<f32>(s_e.r - s_w.r, s_n.r - s_s.r)) / (2.0 * step_m);
+        // Horizontal distance to the shore in art pixels, so the surf line stays one pixel wide at any zoom.
+        let shore_px = depth / max(grad_m, 1e-3) / art_px_m;
         let is_river = bank_dist < 8.0;
-
-        var w_col = deep;
-        var w_shade = 0.0;
-        var w_norm = vec3<f32>(0.0, 1.0, 0.0);
-
+        var band = 1.0;
         if is_river {
-            // Shallow gravel fords (< 0.95 m) reveal submerged river cobbles & white riffle crests!
             if depth < 0.95 && micro_vis > 0.05 {
                 let cob = eval_micro_clumps(i.world_xz, 3.2, 0.75);
-                if cob.is_stone && cob.h > 0.38 {
-                    let stone_c = mix(vec3<f32>(0.38, 0.37, 0.35), vec3<f32>(0.52, 0.48, 0.41), cob.cell_tone);
-                    w_col = mix(ford_riffle, stone_c, 0.58 * micro_vis);
-                    w_norm = normalize(vec3<f32>(-cob.grad.x * 0.35, 1.0, -cob.grad.y * 0.35));
-                } else {
-                    w_col = mix(ford_riffle, foam, select(0.0, 0.45 * micro_vis, cob.cell_tone > 0.74));
+                if cob.is_stone && cob.h > 0.38 && micro_vis > 0.5 {
+                    out.albedo = gbuf(MAT_ROCK, (cob.cell_tone - 0.5), 0.0);
+                    out.normal = vec4<f32>(normalize(vec3<f32>(-cob.grad.x * 0.35, 1.0, -cob.grad.y * 0.35)) * 0.5 + 0.5, 0.76);
+                    return out;
                 }
+                band = select(4.0, 5.0, cob.cell_tone > 0.86 && micro_vis > 0.5);
             } else {
-                w_col = mix(mid, shallow, smoothstep(-18.0, 2.0, bank_dist));
-                if bank_dist > -2.6 {
-                    w_col = mix(w_col, vec3<f32>(0.21, 0.28, 0.23), 0.44);
-                    w_shade = 0.14;
-                }
+                // A bright readable stream with a darker channel where it runs deep.
+                band = select(3.0, 2.0, bank_dist < -14.0);
             }
-        } else if depth < 1.8 {
-            w_col = foam;
-        } else if d_eff < 24.0 {
-            w_col = shallow;
-        } else if d_eff < 120.0 {
-            w_col = mid;
-        } else {
-            w_col = deep;
+        } else if shore_px < 1.0 {
+            band = 5.0;
+        } else if shore_px < 2.5 || depth < 4.0 {
+            band = 4.0;
+        } else if depth < 30.0 {
+            band = 3.0;
+        } else if depth < 110.0 {
+            band = 2.0;
         }
-
-        out.albedo = vec4<f32>(w_col, w_shade);
-        out.normal = vec4<f32>(w_norm * 0.5 + 0.5, 0.20);
+        out.albedo = vec4<f32>(f32(MAT_WATER) / 255.0, band / 5.0, 0.0, 0.0);
+        out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.20);
         return out;
     }
-
-    // --- Physical Discrete Material Palette (earthy, cohesive, zero neon glare) ---
-    let mat_sand       = vec3<f32>(0.76, 0.69, 0.53);
-    let mat_wet_mud    = vec3<f32>(0.28, 0.24, 0.19);
-    let mat_peat_swale = vec3<f32>(0.33, 0.43, 0.24);
-    let mat_loam_soil  = vec3<f32>(0.47, 0.39, 0.29);
-    let mat_desert     = vec3<f32>(0.69, 0.60, 0.45);
-    let mat_steppe     = vec3<f32>(0.60, 0.55, 0.40);
-    let mat_meadow_a   = vec3<f32>(0.48, 0.58, 0.33);
-    let mat_meadow_b   = vec3<f32>(0.42, 0.53, 0.29);
-    let mat_forest_duff= vec3<f32>(0.30, 0.42, 0.24);
-    let mat_heather    = vec3<f32>(0.49, 0.45, 0.35);
-    let mat_wildflower = vec3<f32>(0.84, 0.79, 0.52);
-    let mat_slate_rock = vec3<f32>(0.40, 0.39, 0.39);
-    let mat_ochre_rock = vec3<f32>(0.59, 0.51, 0.42);
-    let mat_snow       = vec3<f32>(0.91, 0.93, 0.96);
 
     // Effective site ecology from TWI moisture, regolith concavity, and solar aspect.
     let eff_moist = clamp(eco_moist + concav * 0.14 - insolation * 0.05, 0.0, 1.0);
@@ -282,30 +274,27 @@ fn fs_cdlod(i: VOut) -> GOut {
     let rock_edge = 0.20 + 0.07 * vnoise(i.world_xz / 310.0, 85u);
     let is_cliff = slope > rock_edge;
 
-    // --- Policarpo 6-Step Orthographic View-Ray Micro-Relief March (Close Playable Views) ---
-    // Keep sandy beaches calm and serene; concentrate exposed stones on real crags, cliffs, and river gravel bars.
+    // --- 6-step orthographic view-ray micro-relief march (close views) ---
     let clump_cell_m = 3.6;
-    let is_beach_zone = bed < 20.0 && eff_moist < 0.72;
+    let sea = u.world.w;
+    let is_beach_zone = bed < sea + 4.0 && eff_moist < 0.72;
     let stone_prob = clamp(
         crag_exposure * 0.42
         + select(0.0, 0.22, bank_dist < 16.0 && !is_beach_zone)
-        + select(0.0, 0.025, is_beach_zone && bed < 8.0),
+        + select(0.0, 0.025, is_beach_zone),
         0.005,
         0.65,
     );
 
-    var ray_xz = i.world_xz;
     var micro = MicroSample(0.0, vec2<f32>(0.0), hash2(vec2<i32>(floor(i.world_xz / clump_cell_m)), 47u), 0.5, false);
     var micro_amp = 0.0;
     var micro_pocket_ao = 0.0;
 
     if micro_vis > 0.01 && !is_cliff {
-        // Vegetation clumps grow lush in moist TWI swales, shorter on dry steppe, low cobbles on shores.
         micro_amp = micro_vis * mix(0.45, 1.35, smoothstep(0.22, 0.72, eff_moist));
-        if bed < 20.0 && eff_moist < 0.70 {
+        if is_beach_zone {
             micro_amp = micro_vis * 0.35;
         }
-        // Trace from top of micro-canopy (`h = 1`) down to soil (`h = 0`) along oblique eye ray.
         let ray_span_xz = (u.eye.xz / max(u.eye.y, 0.35)) * micro_amp;
         var hit_t = 0.0;
         for (var st = 0; st < 6; st++) {
@@ -314,7 +303,6 @@ fn fs_cdlod(i: VOut) -> GOut {
             let ms = eval_micro_clumps(p_xz, clump_cell_m, stone_prob);
             if ms.h >= h_test {
                 micro = ms;
-                ray_xz = p_xz;
                 hit_t = h_test;
                 break;
             }
@@ -322,86 +310,66 @@ fn fs_cdlod(i: VOut) -> GOut {
         if hit_t == 0.0 {
             micro = eval_micro_clumps(i.world_xz, clump_cell_m, stone_prob);
         }
-        // Tilt normal by volumetric dome gradient so each pixel clump catches real 3D sun & shade!
         n = normalize(vec3<f32>(
-            n.x - micro.grad.x * micro_amp * 0.52,
+            n.x - micro.grad.x * micro_amp * 0.22,
             n.y,
-            n.z - micro.grad.y * micro_amp * 0.52,
+            n.z - micro.grad.y * micro_amp * 0.22,
         ));
-        // Deepen root crevices between overlapping clumps (`micro.h` near 0).
-        micro_pocket_ao = (1.0 - smoothstep(0.08, 0.58, micro.h)) * 0.24 * micro_vis;
+        micro_pocket_ao = select(0.0, 0.26 * micro_vis, micro.h < 0.04 && micro.cell_tone < 0.3);
     }
 
-    // --- Discrete Material Resolution (Noita / ADR 0028 §3 Spatial Interleaving) ---
-    // Every pixel picks ONE clean physical material using `micro.cell_seed` at transition borders
-    // so tufts encroach onto sand/soil and stones scatter across crags without RGB mud.
+    // --- One material per pixel (ADR 0028 §3) ---
+    // `pick` jitters thresholds by world-anchored clump, so borders interleave as tufts
+    // instead of blending colours.
     let pick = (micro.cell_seed - 0.5) * 0.16 * micro_vis + macro_patch * 0.05;
-    var albedo = mat_desert;
+    var mat = MAT_STEPPE;
     var surf_class = 0.50;
 
     if is_cliff {
-        // Stratified sedimentary cliff ledges (alternating warm sandstone & cool slate beds).
+        mat = MAT_ROCK;
+        // Bedding ledges read as a crisp darker line, not as striped colours.
         let strata_y = bed + vnoise(i.world_xz / 340.0, 86u) * 38.0;
-        let ledge = fract(strata_y / 14.0);
-        let strata_band = sin(strata_y * 0.052) * 0.5 + 0.5;
-        albedo = select(mat_slate_rock, mat_ochre_rock, strata_band > 0.46);
-        if micro_vis > 0.05 && ledge < 0.16 {
-            micro_pocket_ao = 0.22 * micro_vis; // crisp horizontal bedding crevice
+        if micro_vis > 0.05 && fract(strata_y / 14.0) < 0.16 {
+            micro_pocket_ao = 0.3;
         }
         surf_class = 0.76;
     } else if micro.is_stone && micro_vis > 0.15 && micro.h > 0.18 {
-        // Discrete exposed fieldstone, crag rib, or river/beach cobble!
-        albedo = select(mat_slate_rock, mat_ochre_rock, micro.cell_tone > 0.52);
+        mat = MAT_ROCK;
         surf_class = 0.76;
-    } else if bed + pick * 35.0 < 20.0 && eff_moist < 0.72 {
-        // Sandy beach with encroaching dune grass tufts along the upper shore.
-        albedo = mat_sand;
-    } else if bank_dist + pick * 18.0 < 13.0 {
-        // Damp alluvial riverbank mud.
-        albedo = mat_wet_mud;
-    } else if micro_vis > 0.25 && micro.h < 0.07 && eff_moist < 0.54 {
-        // Loam / earth glimpsed subtly in deep gaps between drier steppe tufts.
-        albedo = mix(mat_loam_soil, mat_steppe, 0.45);
+    } else if bed + pick * 6.0 < sea + 3.0 && eff_moist < 0.72 {
+        mat = MAT_SAND; // a narrow strand only; the references go straight from land to surf
+    } else if bank_dist + pick * 10.0 < 4.0 && micro_vis > 0.2 {
+        mat = MAT_MUD; // a thin wet margin along streams, only where it can be seen
     } else {
-        // Physical biome & plateau TWI mosaic (defeats blank plateaus organically!).
         let m_pick = eff_moist + pick * 0.75;
         if crag_exposure > 0.58 && m_pick < 0.46 {
-            albedo = mat_heather; // windswept upland heath / dry knoll
-        } else if m_pick < 0.22 {
-            albedo = mat_desert;
+            mat = MAT_HEATHER;
         } else if m_pick < 0.36 {
-            albedo = mat_steppe;
+            mat = MAT_STEPPE;
         } else if m_pick < 0.62 {
-            albedo = select(mat_meadow_a, mat_meadow_b, micro.cell_tone > 0.52);
-            // Rare sunlit wildflower grace notes in lush sheltered meadows only.
-            if micro_vis > 0.45 && eff_moist > 0.48 && micro.h > 0.72 && micro.cell_tone > 0.988 && insolation > -0.05 {
-                albedo = mat_wildflower;
-            }
+            mat = MAT_GRASS;
         } else if concav > 0.10 && slope < 0.08 {
-            albedo = mat_peat_swale; // damp TWI sedge/peat hollow on plateaus & valley floors
+            mat = MAT_MARSH;
         } else {
-            albedo = mat_forest_duff;
+            mat = MAT_LUSH;
         }
-
-        if bank_dist < 88.0 {
-            let rip_in = bank_dist + (micro.cell_seed - 0.5) * 24.0;
-            if rip_in < 54.0 {
-                albedo = select(mat_peat_swale, mat_meadow_b, micro.cell_tone > 0.55);
-            }
+        if bank_dist + (micro.cell_seed - 0.5) * 12.0 < 22.0 && micro_vis > 0.2 {
+            mat = select(MAT_MARSH, MAT_LUSH, micro.cell_tone > 0.55);
         }
     }
 
-    // Alpine snowdrifts pooling first in concave hollows (`concav * 190.0`) before bare ridges.
+    // Snow pools first in hollows, before bare ridges.
     let snow_line = 2080.0 - concav * 190.0 + macro_patch * 320.0 + broad_patch * 220.0;
     if bed + pick * 180.0 > snow_line && n.y > 0.45 {
-        albedo = mat_snow;
+        mat = MAT_SNOW;
+        surf_class = 0.50;
     }
 
-    // Quiet, cohesive world-space tonal breath (never per-pixel static).
-    let clump_breath = (micro.cell_tone - 0.5) * 0.07 * micro_vis;
-    albedo *= (1.0 + broad_patch * 0.09) * (1.0 + macro_patch * 0.09 + clump_breath);
+    // Tone: a fraction of a shade step, anchored to world clumps and patches. It only moves
+    // pixels that sit near a band edge, so edges come out ragged and hand-placed.
+    let tone = (micro.cell_tone - 0.5) * 0.5 * micro_vis + macro_patch * 1.1 + broad_patch * 0.6;
 
-    out.albedo = vec4<f32>(clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(micro_pocket_ao, 0.0, 0.45));
+    out.albedo = gbuf(mat, tone, micro_pocket_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, surf_class);
     return out;
 }

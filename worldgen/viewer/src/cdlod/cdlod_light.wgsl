@@ -1,10 +1,9 @@
 // Demodulated Deferred Lighting + 2-Interval 2.5D Radiance Cascade Pass (ADR 0029).
 // Operates at zoom-adaptive art-pixel resolution (9x fewer fragments in close playable views):
 //   1. Reconstructs exact camera-local 3D position from `g_depth` via `u.inv_view_proj`.
-//   2. Evaluates crisp sun shadow + coherent drifting cloud shadow (zero overdraw shadow fetches).
-//   3. Gathers noise-free 2-interval 2.5D Radiance Cascade GI & directional sky/canopy occlusion
-//      (Interval 0: sharp contact crevice AO + near hearth spill; Interval 1: forest-canopy shade + warm cliff bounce).
-//   4. Quantizes ONCE through Gooch-style hue-shifted material ramps + Imhof scale-coupled mist.
+//   2. Turns sun, cast shadow, contact shade and sky occlusion into ONE scalar light level.
+//   3. Uses that level as an index into the material's authored ramp (palette.rs). Colours are
+//      never multiplied, lerped or hazed, so every pixel is a palette colour.
 
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -27,6 +26,10 @@ struct Frame {
 @group(0) @binding(3) var g_depth: texture_depth_2d;
 @group(0) @binding(4) var shadow_map: texture_depth_2d;
 @group(0) @binding(5) var shadow_samp: sampler_comparison;
+@group(0) @binding(6) var palette: texture_2d<f32>;
+
+// Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
+const MAT_WATER: u32 = 15u;
 
 @vertex
 fn vs_light(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
@@ -70,19 +73,8 @@ fn sunlit(local_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     return textureSampleCompareLevel(shadow_map, shadow_samp, uv, s.z - 0.0020);
 }
 
-// Single Gooch-style hue-shifted material ramp (cool cobalt-indigo shadows -> earthy mid -> warm cream sun).
-// Tight soft-knee transitions preserve crisp pixel-art value hierarchy on trees/clumps/cliffs without
-// drawing artificial posterization contour rings across gentle sunlit meadows.
-fn hue_ramp(albedo: vec3<f32>, light: f32) -> vec3<f32> {
-    let deep_shade = albedo * vec3<f32>(0.32, 0.38, 0.56) + vec3<f32>(0.014, 0.022, 0.062);
-    let cast_shade = albedo * vec3<f32>(0.54, 0.61, 0.75) + vec3<f32>(0.012, 0.020, 0.045);
-    let mid_tone   = albedo * vec3<f32>(0.97, 0.97, 0.95);
-    let sun_lit    = albedo * vec3<f32>(1.12, 1.07, 0.91) + vec3<f32>(0.030, 0.024, 0.006);
-
-    var c = mix(deep_shade, cast_shade, smoothstep(0.11, 0.19, light));
-    c = mix(c, mid_tone, smoothstep(0.32, 0.42, light));
-    c = mix(c, sun_lit, smoothstep(0.66, 0.78, light));
-    return c;
+fn shade(id: u32, idx: i32) -> vec3<f32> {
+    return textureLoad(palette, vec2<i32>(clamp(idx, 0, 5), i32(id) - 1), 0).rgb;
 }
 
 @fragment
@@ -94,40 +86,43 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
 
-    let alb_raw = textureLoad(g_albedo, px, 0);
+    let g = textureLoad(g_albedo, px, 0);
     let nk = textureLoad(g_normal, px, 0);
-    let albedo = alb_raw.rgb;
+    let id = u32(round(g.r * 255.0));
+    let tone = (g.g - 0.5) * 8.0;
     let surf_class = nk.w;
+    if id == 0u {
+        return vec4<f32>(1.0, 0.0, 1.0, 1.0); // a writer forgot its material: show it loudly
+    }
+    if g.b > 0.5 {
+        return vec4<f32>(shade(id, i32(round(3.0 + tone))), 1.0); // emissive (embers): unlit
+    }
 
-    // Glowing settlement campfire embers emit directly without shadow attenuation.
-    if alb_raw.a > 0.75 {
-        return vec4<f32>(clamp(albedo * 1.18 + vec3<f32>(0.08, 0.03, 0.0), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    let local_pos = local_at(px, size, d);
+
+    if id == MAT_WATER {
+        // Flat bands; a cast shadow steps one band darker. The surf line stays white.
+        var band = i32(round(g.g * 5.0));
+        if band < 5 && sunlit(local_pos, vec3<f32>(0.0, 1.0, 0.0)) < 0.5 {
+            band -= 1;
+        }
+        return vec4<f32>(shade(id, max(band, 0)), 1.0);
     }
 
     let n = normalize(nk.xyz * 2.0 - 1.0);
-    let local_pos = local_at(px, size, d);
-    let world_xz = local_pos.xz + u.origin.xz;
-    let micro_ao = clamp(alb_raw.a, 0.0, 0.48);
+    let contact = clamp(g.a, 0.0, 0.48);
 
-    // Coherent drifting cloud shadow shared across sea, forest, and plain.
-    let cloud_n = vnoise(world_xz / 3000.0 + vec2<f32>(0.3, -0.2), 61u) * 0.7
-        + vnoise(world_xz / 1200.0 - vec2<f32>(0.5, 0.4), 63u) * 0.3;
-    let cloud_shadow = 1.0 - smoothstep(0.60, 0.84, cloud_n) * 0.36;
-
-    // --- 2-Interval 2.5D Radiance Cascade (Noise-Free Deterministic GI & Canopy Sky Occlusion) ---
+    // Directional sky occlusion from the depth buffer (8 taps at 2 and 9 art pixels): used only
+    // to step shade down in gorges, under canopies and at contacts.
     let dirs = array<vec2<i32>, 8>(
         vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
         vec2<i32>(1, 1), vec2<i32>(-1, 1), vec2<i32>(1, -1), vec2<i32>(-1, -1),
     );
     let reach_near = max(u.eye.w * 5.0, 7.0);
-    let reach_far  = max(u.eye.w * 20.0, 34.0);
-
+    let reach_far = max(u.eye.w * 20.0, 34.0);
     var occ_near = 0.0;
-    var occ_far  = 0.0;
-    var bounce_rgb = vec3<f32>(0.0);
-
+    var occ_far = 0.0;
     for (var k = 0; k < 8; k++) {
-        // Interval 0 (Near: 2 art px) -> sharp contact crevice AO + immediate emissive spill.
         let q0 = clamp(px + dirs[k] * 2, vec2<i32>(0), size - 1);
         let d0 = textureLoad(g_depth, q0, 0);
         if d0 < 1.0 {
@@ -136,13 +131,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             if len0 > 0.15 && len0 < reach_near {
                 occ_near += max(dot(n, v0 / len0) - 0.12, 0.0) * (1.0 - len0 / reach_near);
             }
-            let a0 = textureLoad(g_albedo, q0, 0);
-            if a0.a > 0.75 {
-                bounce_rgb += a0.rgb * 0.18;
-            }
         }
-
-        // Interval 1 (Far: 9 art px) -> forest-canopy & valley-gorge sky occlusion + warm sun bounce.
         let q1 = clamp(px + dirs[k] * 9, vec2<i32>(0), size - 1);
         let d1 = textureLoad(g_depth, q1, 0);
         if d1 < 1.0 {
@@ -151,65 +140,26 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             if len1 > 0.5 && len1 < reach_far {
                 let q1_class = textureLoad(g_normal, q1, 0).w;
                 let canopy_boost = select(1.0, 1.45, q1_class > 0.85 && surf_class < 0.85);
-                let horizon = max(v1.y / len1, 0.0);
-                occ_far += horizon * (1.0 - len1 / reach_far) * canopy_boost;
-
-                let a1 = textureLoad(g_albedo, q1, 0);
-                if a1.a > 0.75 {
-                    bounce_rgb += a1.rgb * 0.12;
-                } else if q1_class > 0.40 && v1.y > 0.5 {
-                    // Subtle warm sandstone/earth bounce into adjacent shaded valleys & trunks.
-                    bounce_rgb += a1.rgb * max(dot(n, -v1 / len1), 0.0) * 0.035;
-                }
+                occ_far += max(v1.y / len1, 0.0) * (1.0 - len1 / reach_far) * canopy_boost;
             }
         }
     }
-
     let sky_vis = clamp(1.0 - (occ_near * 0.16 + occ_far * 0.14), 0.28, 1.0);
 
-    // Analytical settlement campfire / hearth radiance (warm golden-amber clearing light).
-    var hearth_light = vec3<f32>(0.0);
+    // Light as a scalar, measured in palette steps. Flat open ground sits on shade 3; each
+    // ~12 degrees of tilt toward or away from the sun moves one step. A cast shadow drops two
+    // steps, crisply. Nothing here is a colour: the ramp supplies the colour.
+    let sun_vis = sunlit(local_pos, n);
+    var level = 3.3 + (dot(n, u.sun.xyz) - u.sun.y) * 5.0 + tone;
+    if sun_vis < 0.5 {
+        level = min(level, 3.3) - 2.0;
+    }
+    level -= contact * 4.0 + (1.0 - sky_vis) * 2.2;
+
     if u.hearth.w > 0.5 && u.sun.w < 3200.0 {
         let to_fire = vec3<f32>(u.hearth.x, local_pos.y + 3.5, u.hearth.z) - local_pos;
-        let dist2 = dot(to_fire, to_fire);
-        let atten = 1.0 / (1.0 + dist2 / 420.0);
-        let facing = 0.35 + 0.65 * max(dot(n, normalize(to_fire)), 0.0);
-        hearth_light = albedo * vec3<f32>(1.18, 0.60, 0.20) * atten * facing * 0.95;
+        level += 0.9 / (1.0 + dot(to_fire, to_fire) / 420.0);
     }
 
-    var col: vec3<f32>;
-    if surf_class < 0.35 {
-        // Water: calm stepped blues darkened under overhanging riverside canopies + warm sun/hearth sheen.
-        let sun_up = max(u.sun.y, 0.0);
-        let w_lit = (0.72 + 0.28 * sun_up) * (1.0 - (1.0 - cloud_shadow) * 0.65) * mix(0.68, 1.0, sky_vis);
-        col = albedo * mix(vec3<f32>(0.64, 0.72, 0.88), vec3<f32>(1.02, 1.01, 0.98), w_lit);
-        let h_vec = normalize(u.sun.xyz + u.eye.xyz);
-        let spec = pow(max(dot(n, h_vec), 0.0), 42.0) * sunlit(local_pos, vec3<f32>(0.0, 1.0, 0.0));
-        col += vec3<f32>(0.85, 0.90, 0.94) * spec * 0.16 + hearth_light * 0.65;
-    } else {
-        let sun_vis = sunlit(local_pos, n);
-        let ndl = max(dot(n, u.sun.xyz), 0.0);
-        let direct = ndl * sun_vis * cloud_shadow * (1.0 - micro_ao * 0.85);
-        let ambient = sky_vis * (0.15 + 0.13 * max(n.y, 0.0)) * (1.0 - micro_ao * 0.65);
-        let light = direct * 0.86 + ambient;
-        col = hue_ramp(albedo, light) + albedo * bounce_rgb + hearth_light;
-    }
-
-    // --- Imhof Scale-Coupled Elevation Mist & World-Border Atmosphere ---
-    let mist_scale = smoothstep(550.0, 6500.0, u.sun.w);
-    let valley_mist = (1.0 - smoothstep(0.0, 260.0, max(local_pos.y, 0.0)))
-        * smoothstep(0.35, 0.85, vnoise(world_xz / 1500.0, 71u)) * (0.05 + 0.09 * mist_scale);
-    col = mix(col, vec3<f32>(0.72, 0.80, 0.87), valley_mist);
-
-    let haze_col = vec3<f32>(0.56, 0.69, 0.82);
-    let along = dot(local_pos - u.focus.xyz, u.eye.xyz);
-    let far = clamp(-along / (u.sun.w * 2.5 + 1.0), 0.0, 1.0);
-    let edge_d = min(
-        min(world_xz.x, u.world.y - world_xz.x),
-        min(world_xz.y, u.world.z - world_xz.y),
-    );
-    let border_fade = (1.0 - smoothstep(0.0, u.world.y * 0.045, edge_d)) * 0.42;
-    col = mix(col, haze_col, clamp(far * (0.24 + 0.16 * mist_scale) + border_fade, 0.0, 0.72));
-
-    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    return vec4<f32>(shade(id, i32(floor(level + 0.5))), 1.0);
 }

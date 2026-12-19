@@ -5,6 +5,17 @@
 
 const NO_WATER: f32 = -1.0e5;
 
+// Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
+const MAT_GRASS: u32 = 1u;
+const MAT_STEPPE: u32 = 2u;
+const MAT_SAND: u32 = 4u;
+const MAT_ROCK: u32 = 5u;
+const MAT_SNOW: u32 = 6u;
+const MAT_LUSH: u32 = 7u;
+const MAT_MARSH: u32 = 8u;
+const MAT_MUD: u32 = 10u;
+const MAT_WATER: u32 = 15u;
+
 struct Frame {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
@@ -175,58 +186,43 @@ fn fs_voxel(i: VOut) -> GOut {
     let is_water = i.water_y > NO_WATER * 0.5 && i.water_y >= i.bed_raw - 0.1;
     let depth_from_top = i.top_y - i.local_pos.y;
 
-    let desert = vec3<f32>(0.69, 0.60, 0.45);
-    let steppe = vec3<f32>(0.60, 0.55, 0.40);
-    let meadow = vec3<f32>(0.47, 0.57, 0.32);
-    let forest = vec3<f32>(0.30, 0.42, 0.24);
-    let sand   = vec3<f32>(0.76, 0.69, 0.53);
-    let mud    = vec3<f32>(0.28, 0.24, 0.19);
-    let snow   = vec3<f32>(0.91, 0.93, 0.96);
-
     let mp = i.moist + (pick - 0.5) * 0.12;
-    var land_base = desert;
-    if mp > 0.26 { land_base = steppe; }
-    if mp > 0.42 { land_base = meadow; }
-    if mp > 0.64 { land_base = forest; }
-    if i.bed_raw + (pick - 0.5) * 6.0 < 20.0 && i.moist < 0.72 { land_base = sand; }
-    if i.bank_dist < 15.0 { land_base = mud; }
-    else if i.bank_dist < 75.0 { land_base = select(vec3<f32>(0.34, 0.46, 0.24), meadow, pick > 0.55); }
-    if i.bed_raw > 2050.0 { land_base = snow; }
+    var mat = MAT_STEPPE;
+    if mp > 0.42 { mat = MAT_GRASS; }
+    if mp > 0.64 { mat = MAT_LUSH; }
+    if i.bed_raw + (pick - 0.5) * 6.0 < 3.0 && i.moist < 0.72 { mat = MAT_SAND; }
+    if i.bank_dist < 15.0 { mat = MAT_MUD; }
+    else if i.bank_dist < 75.0 { mat = select(MAT_MARSH, MAT_GRASS, pick > 0.55); }
+    if i.bed_raw > 2050.0 { mat = MAT_SNOW; }
 
-    var albedo = land_base * (1.0 + jitter);
+    var tone = jitter * 6.0;
     var surf_class = 0.50;
     var pocket_ao = 0.0;
+    var out: GOut;
 
     if is_water {
         let depth = max(i.water_y - i.bed_raw, 0.0);
-        let foam = vec3<f32>(0.79, 0.88, 0.91);
-        let shallow = vec3<f32>(0.26, 0.55, 0.67);
-        let mid = vec3<f32>(0.15, 0.38, 0.59);
-        let deep = vec3<f32>(0.09, 0.22, 0.43);
+        var band = 1.0;
         if i.bank_dist < 8.0 {
-            if depth < 0.95 && pick > 0.55 {
-                albedo = vec3<f32>(0.42, 0.44, 0.40); // ford cobble gleaming through riffle
-            } else {
-                albedo = mix(mid, shallow, select(0.28, 0.64, i.bank_dist > -4.0));
-            }
-        } else if depth < 2.0 { albedo = foam; }
-        else if depth < 24.0 { albedo = shallow; }
-        else if depth < 120.0 { albedo = mid; }
-        else { albedo = deep; }
-        surf_class = 0.20;
+            band = select(3.0, 4.0, depth < 0.95);
+        } else if depth < 2.0 { band = 5.0; }
+        else if depth < 24.0 { band = 3.0; }
+        else if depth < 120.0 { band = 2.0; }
+        out.albedo = vec4<f32>(f32(MAT_WATER) / 255.0, band / 5.0, 0.0, 0.0);
+        out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.20);
+        return out;
     } else if depth_from_top > step_y * 2.4 {
+        mat = MAT_ROCK;
         let band = i32(floor(i.local_pos.y / max(step_y, 1.0)));
-        let st = hash2(vec2<i32>(band, 7), 91u);
-        albedo = select(vec3<f32>(0.38, 0.37, 0.38), vec3<f32>(0.57, 0.49, 0.40), st > 0.48);
+        tone = (hash2(vec2<i32>(band, 7), 91u) - 0.5) * 1.5;
         surf_class = 0.76;
         pocket_ao = 0.12;
     } else if i.bank_dist < 16.0 && depth_from_top > step_y * 0.4 {
-        albedo = vec3<f32>(0.22, 0.19, 0.15);
+        mat = MAT_MUD;
         pocket_ao = 0.16;
     }
 
-    var out: GOut;
-    out.albedo = vec4<f32>(clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0)), pocket_ao);
+    out.albedo = vec4<f32>(f32(mat) / 255.0, clamp(0.5 + tone * 0.125, 0.0, 1.0), 0.0, clamp(pocket_ao, 0.0, 0.45));
     out.normal = vec4<f32>(normalize(i.normal) * 0.5 + 0.5, surf_class);
     return out;
 }

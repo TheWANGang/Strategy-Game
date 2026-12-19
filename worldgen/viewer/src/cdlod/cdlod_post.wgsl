@@ -2,7 +2,7 @@
 //   - Foreground-tinted cool silhouette outlines ONLY on standing 2.5D objects (`class > 0.84`:
 //     trees, trunks, boulders, reeds, campfire/structures) — NEVER terrain contour ink.
 //   - Crisp 1-px sunlit lip highlight on sharp rock crags/cliffs (`0.70 < class < 0.84`).
-//   - Sky gradient & subtle vignette.
+//   - Sky gradient. No vignette or colour grading: lit pixels are palette colours (palette.rs).
 
 struct PostParams {
     // x: outline strength, y: depth threshold, z: cliff lip highlight strength, w: reserved
@@ -74,14 +74,5 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
-    // Gentle chromatic poise & vignette.
-    let lum = dot(col, vec3<f32>(0.3, 0.59, 0.11));
-    col = mix(vec3<f32>(lum), col, 1.05);
-    let ndc = vec2<f32>(
-        frag.x / max(f32(size.x), 1.0) * 2.0 - 1.0,
-        1.0 - frag.y / max(f32(size.y), 1.0) * 2.0,
-    );
-    let v = smoothstep(0.64, 1.34, length(ndc * vec2<f32>(0.85, 1.0)));
-    col = col * (1.0 - 0.14 * v) + vec3<f32>(-0.008, -0.004, 0.014) * v;
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
