@@ -121,8 +121,9 @@ pub struct Weather {
 impl Default for Weather {
     fn default() -> Self {
         Self {
-            sun_bearing: 300.0,
-            sun_height: 35.0,
+            // Warm front-left 3/4 key light for the default 45° isometric camera.
+            sun_bearing: 215.0,
+            sun_height: 36.0,
             wind_bearing: 60.0,
             wind_speed: 2.5,
             outlines: true,

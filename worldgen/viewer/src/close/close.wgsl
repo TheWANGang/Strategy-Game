@@ -485,12 +485,13 @@ fn card_point(vi: u32, t: CardIn, o: ptr<function, CardOut>) -> vec4<f32> {
     var off = vec3<f32>(0.0);
     if card == 0u {
         // Trunk: upright, facing the camera around the vertical axis only.
+        // Drop sub-pixel trunks far out so they don't speckle forests with 1-px dark dots.
         let rh = normalize(vec3<f32>(right.x, 0.0, right.z) + vec3<f32>(1e-5, 0.0, 0.0));
         var height = size * 0.45;
         var width = size * 0.045;
         if kind == 0u { height = size * 0.3; width = size * 0.04; }
         if kind == 3u { height = size * 0.75; width = size * 0.035; }
-        if kind == 4u { height = 0.0; width = 0.0; }
+        if kind == 4u || u.light.z > 2.2 { height = 0.0; width = 0.0; }
         off = rh * c.x * width + vec3<f32>(0.0, (c.y * 0.5 + 0.5) * height * flat - 0.03, 0.0);
         (*o).normal = rh * c.x;
         (*o).albedo = to_lin(vec3<f32>(0.36, 0.25, 0.18));
