@@ -37,6 +37,7 @@ or computed goes in sim.
 | [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Proposed | `host`, `client`, `lobby`, `protocol` |
 | [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, `host`, apps |
 | [0008](game-design/0008-generated-geography.md) | game-design | Generated, realistic geography | Proposed | `sim`, `host`, apps; possibly a new crate |
+| [0009](game-design/0009-ancient-to-modern.md) | game-design | From the ancient era to the modern | Proposed | `sim`, apps |
 
 ## Writing a new record
 

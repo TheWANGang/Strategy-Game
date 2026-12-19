@@ -112,12 +112,12 @@ well-protected network should be able to beat a larger one with long, exposed li
 
 ## Open questions
 
-1. **Setting:** age of sail, industrial era, or an invented world? Realistic,
-   generated geography (pillar 8) favours a historical or historical-style world over
-   space.
+1. **Setting:** proposed in [ADR 0009](0009-ancient-to-modern.md): history from
+   the ancient era to the modern, on a generated world.
 2. **Land forces:** a full part of the game, or mostly naval with land only for
    holding places?
 3. **Players and length:** how many nations, and one evening or a campaign over weeks?
+   Spanning ancient to modern ([ADR 0009](0009-ancient-to-modern.md)) makes this pressing.
 4. **Diplomacy:** formal agreements (trade deals, alliances, rights of passage) in the
    rules, or left to players talking to each other?
 5. **Winning:** holding key places, economic dominance over several turns, or

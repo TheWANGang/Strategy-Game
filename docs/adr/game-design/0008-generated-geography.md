@@ -151,6 +151,11 @@ characteristics still always lead to the same chosen world.
   bad worlds, so the scoring itself needs care and testing.
 - **Settings narrow.** Plates, climate and rivers suit a planet. A historical or
   historical-style world fits best; space settings would need a different generator.
+  [ADR 0009](0009-ancient-to-modern.md) proposes history from the ancient era to the
+  modern.
+- **Generation must serve every era.** Resources and features whose value comes late
+  (coal, oil, sites for canals) must be generated from the start, and fairness
+  checks must consider all eras. See ADR 0009.
 
 ## Alternatives considered
 

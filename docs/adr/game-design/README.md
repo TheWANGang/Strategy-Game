@@ -13,14 +13,16 @@ this folder, with the records kept as the history of why.
 
 - [0007: Design pillars: power through logistics](0007-design-pillars.md)
 - [0008: Generated, realistic geography](0008-generated-geography.md)
+- [0009: From the ancient era to the modern](0009-ancient-to-modern.md)
 
 ## Open questions
 
 | Question | Also affects |
 |----------|--------------|
-| Setting and theme (generated geography favours a historical or historical-style world) | presentation |
+| Eras: how many, how they advance, and how modern "modern" is (see [ADR 0009](0009-ancient-to-modern.md)) | sim, presentation |
+| Cultures and names: invented, or drawn from real history? | presentation |
 | How many players per game, and is there a solo or AI opponent? | multiplayer (see [ADR 0006](../multiplayer/0006-host-disconnect.md), question 4) |
-| Are games played in one live session, or over days with players taking turns when they can? | multiplayer, net |
+| Are games played in one live session, or over days with players taking turns when they can? Spanning ancient to modern makes long games likely. | multiplayer, net |
 | Is unexplored geography hidden at the start? (See [ADR 0008](0008-generated-geography.md) for this and other generation questions.) | sim, multiplayer |
 | Detailed rules for seeing and scouting (the principle is proposed in ADR 0007) | sim, multiplayer |
 | How a player wins, and how long a game should take | sim |
