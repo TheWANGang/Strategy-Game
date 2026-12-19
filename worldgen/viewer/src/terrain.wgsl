@@ -13,6 +13,7 @@ struct Globals {
     hover: vec4<i32>,       // hovered cell x, y, enabled, unused
     region: vec4<i32>,      // first sub-column x, z; sub-columns across, down
     detail: vec4<u32>,      // S (sub-columns per cell edge), 0, 0, 0
+    pixel: vec4<f32>,       // pixel-art shading on (1/0), outline strength, tree scale, pixels per cell
 };
 
 struct Cell {
@@ -272,15 +273,38 @@ fn vs_sky(@builtin(vertex_index) vi: u32) -> SkyOut {
 fn haze_colour() -> vec3<f32> { return vec3<f32>(0.62, 0.72, 0.80); }
 
 fn vignette(px: vec2<f32>) -> f32 {
+    if g.pixel.x > 0.5 { return 1.0; }
     let uv = px / g.target_px.xy - 0.5;
     return 1.0 - dot(uv, uv) * 0.55;
+}
+
+// 4x4 ordered (Bayer) dither threshold in [0, 1).
+fn bayer(px: vec2<f32>) -> f32 {
+    let x = u32(px.x) & 3u;
+    let y = u32(px.y) & 3u;
+    var m = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+    return (f32(m[y * 4u + x]) + 0.5) / 16.0;
+}
+
+// Pixel-art colour: reduce to a few levels per channel with ordered dithering.
+fn posterize(col: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+    if g.pixel.x < 0.5 { return col; }
+    let levels = 14.0;
+    return floor(col * levels + bayer(px)) / levels;
+}
+
+// Lighting in flat bands (pixel art) or smooth.
+fn band(x: f32, px: vec2<f32>) -> f32 {
+    if g.pixel.x < 0.5 { return x; }
+    let steps = 3.0;
+    return floor(x * steps + bayer(px) * 0.6 + 0.2) / steps;
 }
 
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     let top = vec3<f32>(0.20, 0.32, 0.50);
     let col = mix(haze_colour(), top, smoothstep(0.0, 1.0, 1.0 - in.uv.y));
-    return vec4<f32>(col * vignette(in.clip.xy), 1.0);
+    return vec4<f32>(posterize(col * vignette(in.clip.xy), in.clip.xy), 1.0);
 }
 
 // ---------- colour ----------
@@ -436,7 +460,7 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
 
     // Lighting.
     let sun = normalize(g.sun.xyz);
-    let lambert = max(dot(in.normal, sun), 0.0);
+    let lambert = band(max(dot(in.normal, sun), 0.0), in.clip.xy);
     var light = 0.50 + 0.65 * lambert;
     if !land && in.face == 0u { light = 0.92 + 0.12 * lambert; }
     col = col * light;
@@ -459,8 +483,108 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     // Atmospheric haze with distance from the camera's focus, then a soft vignette.
     let dist = (in.clip.z - 0.5) * 5999.0;
     let zoom = g.target_px.z;
-    let haze = smoothstep(-zoom * 0.3, zoom * 2.5, dist) * g.target_px.w;
+    var haze = smoothstep(-zoom * 0.3, zoom * 2.5, dist) * g.target_px.w;
+    if g.pixel.x > 0.5 { haze = floor(haze * 4.0 + bayer(in.clip.xy)) / 4.0; }
     col = mix(col, haze_colour(), haze);
     col = col * vignette(in.clip.xy);
-    return vec4<f32>(col, 1.0);
+    return vec4<f32>(posterize(col, in.clip.xy), 1.0);
+}
+
+// ---------- tree sprites ----------
+// Upright billboards that always face the camera, drawn as tiny procedural pixel-art sprites.
+
+struct TreeIn {
+    @location(0) pos: vec3<f32>,   // base of the trunk
+    @location(1) kind: u32,        // 0 conifer, 1 broadleaf, 2 rainforest, 3 palm/savanna
+    @location(2) seed: u32,
+};
+
+struct TreeOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) kind: u32,
+    @location(2) @interpolate(flat) seed: u32,
+    @location(3) world: vec3<f32>,
+};
+
+const SPRITE_W: f32 = 9.0;
+const SPRITE_H: f32 = 13.0;
+
+@vertex
+fn vs_tree(v: TreeIn, @builtin(vertex_index) vi: u32) -> TreeOut {
+    var out: TreeOut;
+    // Hide sprites when they would be only a few pixels tall.
+    if g.pixel.w * g.pixel.z < 5.0 {
+        out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-0.5, 0.0), vec2<f32>(0.5, 0.0), vec2<f32>(0.5, 1.0),
+        vec2<f32>(-0.5, 0.0), vec2<f32>(0.5, 1.0), vec2<f32>(-0.5, 1.0),
+    );
+    let c = corners[vi];
+    // Camera right vector from the view-projection (row 0 of the view rotation).
+    let vp = g.view_proj;
+    let right = normalize(vec3<f32>(vp[0].x, vp[1].x, vp[2].x));
+    let size = g.pixel.z * (0.85 + 0.3 * unit(v.seed));
+    let w = size * SPRITE_W / SPRITE_H;
+    let p = v.pos + right * c.x * w + vec3<f32>(0.0, c.y * size, 0.0);
+    out.clip = g.view_proj * vec4<f32>(p, 1.0);
+    // Pull sprites slightly towards the camera so they sit on the ground they stand on.
+    out.clip.z = out.clip.z - 0.00004;
+    out.uv = vec2<f32>(c.x + 0.5, 1.0 - c.y);
+    out.kind = v.kind;
+    out.seed = v.seed;
+    out.world = p;
+    return out;
+}
+
+@fragment
+fn fs_tree(in: TreeOut) -> @location(0) vec4<f32> {
+    // Sprite texel coordinates: x in 0..9, y in 0..13 (0 = top).
+    let t = floor(in.uv * vec2<f32>(SPRITE_W, SPRITE_H));
+    let x = t.x - 4.0; // -4..4
+    let y = t.y;
+    var inside = false;
+    var trunk = false;
+    var shade = 0.0;
+    switch in.kind {
+        case 0u: { // conifer: stacked triangle
+            let half = floor(y * 0.42);
+            inside = y < 11.0 && abs(x) <= half;
+            trunk = y >= 11.0 && abs(x) < 1.0;
+        }
+        case 3u: { // savanna acacia: flat crown on a thin trunk
+            inside = y >= 2.0 && y <= 5.0 && abs(x) <= 4.0 - select(0.0, 1.0, y == 2.0 || y == 5.0);
+            trunk = y > 5.0 && abs(x) < 1.0;
+        }
+        default: { // broadleaf / rainforest: round crown
+            let r = select(3.6, 4.4, in.kind == 2u);
+            let cy = select(4.5, 4.0, in.kind == 2u);
+            inside = (x * x + (y - cy) * (y - cy)) <= r * r;
+            trunk = y > cy + 2.0 && abs(x) < 1.0;
+        }
+    }
+    if !inside && !trunk { discard; }
+    var base = vec3<f32>(0.0);
+    switch in.kind {
+        case 0u: { base = rgb(40.0, 92.0, 66.0); }
+        case 2u: { base = rgb(30.0, 110.0, 44.0); }
+        case 3u: { base = rgb(118.0, 132.0, 56.0); }
+        default: { base = rgb(62.0, 130.0, 58.0); }
+    }
+    base = base * (0.9 + 0.2 * unit(in.seed >> 3u));
+    if trunk && !inside { base = rgb(92.0, 64.0, 44.0); }
+    // Light from the upper left of the sprite, dark outline on its right and bottom edge.
+    let lit = select(0.82, 1.12, x < 0.0 && !trunk);
+    var col = base * lit;
+    if inside && (x >= 2.0 && (hash2(vec2<u32>(u32(t.x), u32(t.y) + in.seed)) & 3u) == 0u) {
+        col = col * 0.8;
+    }
+    let dist = (in.clip.z - 0.5) * 5999.0;
+    let zoom = g.target_px.z;
+    var haze = smoothstep(-zoom * 0.3, zoom * 2.5, dist) * g.target_px.w;
+    if g.pixel.x > 0.5 { haze = floor(haze * 4.0 + bayer(in.clip.xy)) / 4.0; }
+    col = mix(col, haze_colour(), haze);
+    return vec4<f32>(posterize(col, in.clip.xy), 1.0);
 }

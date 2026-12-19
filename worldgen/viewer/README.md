@@ -17,8 +17,8 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 
 ## Controls
 
-- Drag: pan. Right-drag: rotate and tilt. Scroll: zoom.
-- Q / E: rotate 45°. WASD or arrows: pan. R: reset.
+- Drag: pan. Right-drag: rotate (the tilt is fixed at 45°). Scroll: zoom.
+- Q / E: rotate 45°. WASD or arrows: pan. R: home view. O: overlay. Tab: panel.
 - Hover a cell for its data (elevation, climate, flags, resources).
 - Side panel: preset, seed, size; layer (composite or diagnostic views); relief, terraces,
   grain, sun; strategic overlay (routes, places, starts, shown faintly through terrain).
@@ -52,5 +52,9 @@ cargo test --release --manifest-path worldgen/viewer/Cargo.toml
   vertex shader builds every cell's column (a top and the two walls facing the camera), so
   there are no vertex buffers and almost no CPU work per frame. It renders to a
   low-resolution target that is scaled up with crisp pixels.
+- Rendered as fake sprites: 3D terrain drawn like pixel art. Zoom moves in whole-pixel
+  steps and the scene snaps to the pixel grid; voxels are never larger than about a pixel;
+  light comes in flat bands with ordered dithering; `post.wgsl` adds outlines from depth;
+  trees are billboard sprites that always face the camera.
 - `overlay.wgsl`: routes and places, drawn once faintly through terrain and once normally.
 - `app.rs`: the egui tool UI. The renderer doesn't depend on egui.

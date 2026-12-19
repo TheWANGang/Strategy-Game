@@ -28,6 +28,12 @@ pub struct Look {
     pub roughness: f32,
     /// Strength of distance haze (0 = off).
     pub haze: f32,
+    /// Pixel-art shading: banded light, reduced colours with ordered dithering.
+    pub pixel_art: bool,
+    /// Strength of depth outlines (0 = off).
+    pub outline: f32,
+    /// Height of tree sprites, in cells (0 = no trees).
+    pub tree_size: f32,
     /// Sun azimuth in degrees (0 = from the north, clockwise).
     pub sun_azimuth_deg: f32,
     /// Sun elevation in degrees.
@@ -43,7 +49,10 @@ impl Default for Look {
             grain: 1.0,
             detail: 4,
             roughness: 0.5,
-            haze: 0.45,
+            haze: 0.35,
+            pixel_art: true,
+            outline: 1.0,
+            tree_size: 0.9,
             sun_azimuth_deg: 315.0,
             sun_elevation_deg: 40.0,
         }
@@ -99,6 +108,15 @@ struct Globals {
     hover: [i32; 4],
     region: [i32; 4],
     detail: [u32; 4],
+    pixel: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct TreeInstance {
+    pos: [f32; 3],
+    kind: u32,
+    seed: u32,
 }
 
 #[repr(C)]
@@ -152,15 +170,17 @@ struct WorldGpu {
 
 struct Target {
     size: [u32; 2],
-    color: wgpu::Texture,
-    color_view: wgpu::TextureView,
+    scene_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
+    color_view: wgpu::TextureView,
+    post_bind_group: wgpu::BindGroup,
 }
 
 #[derive(Default)]
 struct OverlayGpu {
     lines: Option<(wgpu::Buffer, u32)>,
     markers: Option<(wgpu::Buffer, u32)>,
+    trees: Option<(wgpu::Buffer, u32)>,
     built_for: Option<(Look, OverlayOptions)>,
 }
 
@@ -169,6 +189,10 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     terrain_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
+    tree_pipeline: wgpu::RenderPipeline,
+    post_pipeline: wgpu::RenderPipeline,
+    post_layout: wgpu::BindGroupLayout,
+    post_params: wgpu::Buffer,
     line_solid: wgpu::RenderPipeline,
     line_xray: wgpu::RenderPipeline,
     marker_solid: wgpu::RenderPipeline,
@@ -332,6 +356,119 @@ impl Renderer {
             cache: None,
         });
 
+        let tree_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32];
+        let tree_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("trees"),
+            layout: Some(&terrain_layout),
+            vertex: wgpu::VertexState {
+                module: &terrain_shader,
+                entry_point: Some("vs_tree"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<TreeInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &tree_attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &terrain_shader,
+                entry_point: Some("fs_tree"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("post.wgsl").into()),
+        });
+        let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("post layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let post_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("post params"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post pipeline layout"),
+            bind_group_layouts: &[Some(&post_layout)],
+            immediate_size: 0,
+        });
+        let post_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("post"),
+            layout: Some(&post_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &post_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &post_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let overlay_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("overlay pipeline layout"),
             bind_group_layouts: &[Some(&overlay_layout)],
@@ -393,6 +530,10 @@ impl Renderer {
             layout,
             terrain_pipeline,
             sky_pipeline,
+            tree_pipeline,
+            post_pipeline,
+            post_layout,
+            post_params,
             line_solid,
             line_xray,
             marker_solid,
@@ -464,33 +605,45 @@ impl Renderer {
             height: size[1],
             depth_or_array_layers: 1,
         };
-        let color = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("world colour"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COLOR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
+        let tex = |label: &str, format| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let scene_view = tex("world scene", COLOR_FORMAT).create_view(&Default::default());
+        let depth_view = tex("world depth", DEPTH_FORMAT).create_view(&Default::default());
+        let color_view = tex("world colour", COLOR_FORMAT).create_view(&Default::default());
+        let post_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("post bind group"),
+            layout: &self.post_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.post_params.as_entire_binding(),
+                },
+            ],
         });
-        let depth = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("world depth"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let color_view = color.create_view(&Default::default());
-        let depth_view = depth.create_view(&Default::default());
         self.target = Some(Target {
             size,
-            color,
-            color_view,
+            scene_view,
             depth_view,
+            color_view,
+            post_bind_group,
         });
         true
     }
@@ -569,6 +722,49 @@ impl Renderer {
                 add_marker(s.x, s.y, colour([255, 255, 255], 1.0), 4.0, true);
             }
         }
+        // Tree sprites on forested ground: a few per cell, at stable random spots.
+        let mut trees: Vec<TreeInstance> = Vec::new();
+        if look.tree_size > 0.0 {
+            for i in 0..t.width * t.height {
+                if !t.is_land(i) || t.flags[i] & flags::IS_RIVER != 0 {
+                    continue;
+                }
+                let (kind, count) = match t.material_id[i] {
+                    16 => (0u32, 4u32),          // boreal forest: conifers
+                    14 => (1, 4),                // temperate forest: broadleaf
+                    15 => (2, 5),                // tropical rainforest
+                    11 => (3, 1),                // savanna: scattered acacias
+                    9 | 17 if t.moisture[i] > 0.55 => (if t.temperature_c[i] < 6.0 { 0 } else { 1 }, 1),
+                    18 if t.temperature_c[i] > -2.0 && t.moisture[i] > 0.5 => (0, 1),
+                    _ => continue,
+                };
+                let (cx, cz) = ((i % t.width) as f32, (i / t.width) as f32);
+                for k in 0..count {
+                    let h = hash(i as u32, k);
+                    if kind == 3 && h % 3 != 0 {
+                        continue;
+                    }
+                    let x = cx + ((h & 0xff) as f32 / 255.0) * 0.9 + 0.05;
+                    let z = cz + (((h >> 8) & 0xff) as f32 / 255.0) * 0.9 + 0.05;
+                    let y = surface_smooth(world, look, x, z);
+                    trees.push(TreeInstance { pos: [x, y, z], kind, seed: h >> 16 });
+                }
+            }
+        }
+        // Draw back to front is not needed (opaque, depth-tested), but keep a stable order.
+        self.overlay.trees = if trees.is_empty() {
+            None
+        } else {
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("trees"),
+                size: std::mem::size_of_val(trees.as_slice()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buf, 0, bytemuck::cast_slice(&trees));
+            Some((buf, trees.len() as u32))
+        };
+
         let make = |label: &str, v: &[OverlayVertex]| -> Option<(wgpu::Buffer, u32)> {
             if v.is_empty() {
                 return None;
@@ -603,13 +799,23 @@ impl Renderer {
         }
         let t = &world.terrain;
         let aspect = size[0] as f32 / size[1] as f32;
-        let view_proj: Mat4 = p.camera.view_proj(aspect);
+        let mut view_proj: Mat4 = p.camera.view_proj(aspect);
+        // Snap the world to the pixel grid so panning moves it in whole pixels (no shimmer).
+        let o = view_proj * glam::Vec4::new(0.0, 0.0, 0.0, 1.0);
+        let px = (o.x * 0.5 + 0.5) * size[0] as f32;
+        let py = (o.y * 0.5 + 0.5) * size[1] as f32;
+        let dx = (px.round() - px) * 2.0 / size[0] as f32;
+        let dy = (py.round() - py) * 2.0 / size[1] as f32;
+        view_proj = Mat4::from_translation(Vec3::new(dx, dy, 0.0)) * view_proj;
+        let px_per_cell = size[1] as f32 / (2.0 * p.camera.zoom);
         let az = p.look.sun_azimuth_deg.to_radians();
         let el = p.look.sun_elevation_deg.to_radians();
         // x = east, z = south, y = up. Azimuth 0 = sun in the north (-z).
         let sun = Vec3::new(az.sin() * el.cos(), el.sin(), -az.cos() * el.cos());
         let (wx, wz) = p.camera.facing_walls();
-        let (region, detail) = visible_region(p.camera, aspect, p.max_height, world, p.look.detail);
+        // Voxels no larger than about a pixel, so terrain reads as pixel texture, not cubes.
+        let max_detail = p.look.detail.min(px_per_cell.floor().max(1.0) as u32);
+        let (region, detail) = visible_region(p.camera, aspect, p.max_height, world, max_detail);
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, 0.0],
@@ -623,7 +829,18 @@ impl Renderer {
             },
             region,
             detail: [detail, 0, 0, 0],
+            pixel: [
+                if p.look.pixel_art { 1.0 } else { 0.0 },
+                p.look.outline,
+                p.look.tree_size,
+                px_per_cell,
+            ],
         };
+        // Outline threshold: bigger than the depth step between neighbouring pixels on
+        // gently sloping ground, smaller than a cliff.
+        let units_per_px = 2.0 * p.camera.zoom / size[1] as f32;
+        let threshold = (units_per_px * 2.5 + 0.12) / 5999.0;
+        queue.write_buffer(&self.post_params, 0, bytemuck::cast_slice(&[p.look.outline, threshold, 0.0, 0.0]));
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
         let Some(target) = self.target.as_ref() else {
@@ -637,7 +854,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.color_view,
+                    view: &target.scene_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -654,7 +871,7 @@ impl Renderer {
                     view: &target.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
+                        store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -671,13 +888,14 @@ impl Renderer {
                     pass.set_pipeline(&self.terrain_pipeline);
                     pass.draw(0..columns * 18, 0..1);
                 }
+                if let Some((b, n)) = &self.overlay.trees {
+                    pass.set_pipeline(&self.tree_pipeline);
+                    pass.set_vertex_buffer(0, b.slice(..));
+                    pass.draw(0..6, 0..*n);
+                }
                 let _ = wg.cell_count;
             }
-            if !p.show_overlay {
-                drop(pass);
-                queue.submit([encoder.finish()]);
-                return recreated;
-            }
+            if p.show_overlay {
             pass.set_bind_group(0, &self.overlay_bind_group, &[]);
             let layers: [(&Option<(wgpu::Buffer, u32)>, &wgpu::RenderPipeline, &wgpu::RenderPipeline); 2] = [
                 (&self.overlay.lines, &self.line_xray, &self.line_solid),
@@ -694,9 +912,30 @@ impl Renderer {
                     pass.draw(0..*n, 0..instances);
                 }
             }
+            }
+        }
+        {
+            let mut post = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("outline pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            post.set_pipeline(&self.post_pipeline);
+            post.set_bind_group(0, &target.post_bind_group, &[]);
+            post.draw(0..3, 0..1);
         }
         queue.submit([encoder.finish()]);
-        let _ = &target.color;
         recreated
     }
 }
@@ -749,4 +988,12 @@ fn visible_region(cam: &Camera, aspect: f32, max_h: f32, world: &World, max_deta
         [x0 as i32 * si, z0 as i32 * si, (x1 - x0) as i32 * si, (z1 - z0) as i32 * si],
         s,
     )
+}
+
+fn hash(i: u32, k: u32) -> u32 {
+    let mut h = i.wrapping_mul(0x9E37_79B1) ^ k.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h
 }

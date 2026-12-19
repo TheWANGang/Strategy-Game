@@ -20,7 +20,7 @@ impl Camera {
         Self {
             target: Vec3::new(width as f32 / 2.0, 0.0, height as f32 / 2.0),
             yaw_deg: 0.0,
-            pitch_deg: 35.0,
+            pitch_deg: 45.0,
             zoom: width.max(height) as f32 * 0.45,
         }
     }
@@ -39,6 +39,16 @@ impl Camera {
         let w = h * aspect;
         let proj = glam::camera::rh::proj::directx::orthographic(-w, w, -h, h, 1.0, dist * 2.0);
         proj * view
+    }
+
+    /// This camera with its zoom snapped so that one cell covers a whole number of pixels
+    /// (or one pixel covers a whole number of cells), for crisp pixel art.
+    pub fn snapped(&self, view_h_px: f32) -> Self {
+        let mut c = *self;
+        let ppc = view_h_px / (2.0 * self.zoom);
+        let ppc = if ppc >= 1.0 { ppc.round() } else { 1.0 / (1.0 / ppc).round() };
+        c.zoom = view_h_px / (2.0 * ppc);
+        c
     }
 
     /// Which side walls face the camera: (+x visible, +z visible).

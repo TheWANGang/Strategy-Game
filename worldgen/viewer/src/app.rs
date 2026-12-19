@@ -209,7 +209,9 @@ impl ViewerApp {
                     }
                 }
             });
-            ui.add(egui::Slider::new(&mut self.camera.pitch_deg, 15.0..=89.0).text("Pitch°"));
+            ui.checkbox(&mut self.look.pixel_art, "Pixel-art shading");
+            ui.add(egui::Slider::new(&mut self.look.outline, 0.0..=1.0).text("Outlines"));
+            ui.add(egui::Slider::new(&mut self.look.tree_size, 0.0..=2.0).text("Tree sprites"));
             ui.add(egui::Slider::new(&mut self.pixel_scale, 1..=6).text("Pixel size"));
             let mut exaggeration = self.look.units_per_metre * 450.0;
             if ui
@@ -234,6 +236,10 @@ impl ViewerApp {
             ui.add(egui::Slider::new(&mut self.look.roughness, 0.0..=2.0).text("Roughness"));
             ui.add(egui::Slider::new(&mut self.look.grain, 0.0..=3.0).text("Colour grain"));
             ui.add(egui::Slider::new(&mut self.look.haze, 0.0..=1.0).text("Haze"));
+            ui.collapsing("Debug", |ui| {
+                ui.add(egui::Slider::new(&mut self.camera.pitch_deg, 15.0..=89.0).text("Camera tilt°"))
+                    .on_hover_text("Fixed at 45° for the sprite look");
+            });
             ui.add(egui::Slider::new(&mut self.look.sun_azimuth_deg, 0.0..=360.0).text("Sun azimuth"));
             ui.add(egui::Slider::new(&mut self.look.sun_elevation_deg, 5.0..=90.0).text("Sun height"));
             ui.checkbox(&mut self.animate, "Animate water");
@@ -299,7 +305,7 @@ impl ViewerApp {
 
         ui.separator();
         ui.label(egui::RichText::new(
-            "Drag: pan · Right-drag: rotate & tilt · Scroll: zoom\nQ/E: rotate 45° · WASD: pan · R: home\nO: overlay · Tab: hide this panel",
+            "Drag: pan · Right-drag: rotate · Scroll: zoom\nQ/E: rotate 45° · WASD: pan · R: home\nO: overlay · Tab: hide this panel",
         ).weak().small());
     }
 
@@ -364,7 +370,6 @@ impl ViewerApp {
             let d = response.drag_delta();
             self.yaw_target -= d.x * 0.4;
             self.camera.yaw_deg = self.yaw_target;
-            self.camera.pitch_deg = (self.camera.pitch_deg + d.y * 0.25).clamp(15.0, 89.0);
         }
         if response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -432,7 +437,7 @@ impl ViewerApp {
         self.camera.target.z = self.camera.target.z.clamp(0.0, height as f32);
     }
 
-    fn update_hover(&mut self, response: &egui::Response, rect: egui::Rect) {
+    fn update_hover(&mut self, response: &egui::Response, rect: egui::Rect, camera: &Camera) {
         self.hover = None;
         let (Some(w), Some(pos)) = (&self.world, response.hover_pos()) else {
             return;
@@ -442,7 +447,7 @@ impl ViewerApp {
             (pos.x - rect.min.x) / rect.width() * 2.0 - 1.0,
             1.0 - (pos.y - rect.min.y) / rect.height() * 2.0,
         ];
-        let (origin, dir) = self.camera.ray(aspect, ndc);
+        let (origin, dir) = camera.ray(aspect, ndc);
         let t = &w.terrain;
         let look = self.look;
         self.hover = pick(origin, dir, self.max_surface, -0.5, |x, z| {
@@ -522,7 +527,8 @@ impl eframe::App for ViewerApp {
             );
             let response = ui.interact(rect, ui.scope_id().with("world"), egui::Sense::click_and_drag());
             self.handle_input(ui, &response, th * scale, ppp);
-            self.update_hover(&response, rect);
+            let frame_camera = self.camera.snapped(th);
+            self.update_hover(&response, rect, &frame_camera);
 
             let Some(w) = &self.world else {
                 ui.painter().text(
@@ -536,7 +542,7 @@ impl eframe::App for ViewerApp {
             };
             let time = ui.input(|i| i.time) as f32;
             let params = FrameParams {
-                camera: &self.camera,
+                camera: &frame_camera,
                 look: &self.look,
                 mode: self.mode as u32,
                 time,
@@ -606,6 +612,6 @@ fn home_camera(w: &World) -> Camera {
     }
     cam.zoom = 22.0;
     cam.yaw_deg = 45.0;
-    cam.pitch_deg = 32.0;
+    cam.pitch_deg = 45.0;
     cam
 }

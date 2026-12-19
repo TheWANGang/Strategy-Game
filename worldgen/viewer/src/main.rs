@@ -135,6 +135,7 @@ mod tests {
     fn shaders_validate() {
         validate(include_str!("terrain.wgsl"));
         validate(include_str!("overlay.wgsl"));
+        validate(include_str!("post.wgsl"));
     }
 
     #[test]
