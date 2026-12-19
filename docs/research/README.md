@@ -14,6 +14,7 @@ nothing here is reconstructed from memory.
 | [comebacks-kingmaking-elimination](comebacks-kingmaking-elimination.md) | Runaway leaders, leader-bashing, kingmaking, player elimination | [ADR 0010](../adr/game-design/0010-length-winning-and-staying-in.md) |
 | [logistics-and-simultaneous-turns](logistics-and-simultaneous-turns.md) | How games model supply; simultaneous turns | [ADR 0007](../adr/game-design/0007-design-pillars.md) |
 | [world-generation](world-generation.md) | Realistic procedural maps | [ADR 0008](../adr/game-design/0008-generated-geography.md) |
+| [winning-without-elimination](winning-without-elimination.md) | How war games decide a winner without knocking players out | [ADR 0010](../adr/game-design/0010-length-winning-and-staying-in.md) |
 | [networking-and-determinism](networking-and-determinism.md) | Lockstep, desyncs, floating point | [ADR 0002](../adr/multiplayer/0002-authority-voted-host.md), [ADR 0004](../adr/sim/0004-deterministic-sim.md) |
 
 ## What the reading changes
