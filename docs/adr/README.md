@@ -4,6 +4,9 @@ Significant decisions are recorded here before they are implemented, so that
 everyone builds against the same assumptions. The process is in
 [ADR 0001](process/0001-record-decisions.md).
 
+Before writing or accepting a record, check [docs/research](../research/README.md)
+for notes on what others have written about the same problem.
+
 Records are grouped into categories that follow how the work is divided. Each
 category's `README.md` says what belongs in it and lists its open questions.
 
@@ -37,6 +40,11 @@ or computed goes in sim.
 | [0005](architecture/0005-crate-boundaries.md) | architecture | Crate boundaries and dependency rules | Proposed | everything |
 | [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Superseded by 0014 | `host`, `client`, `lobby`, `protocol` |
 | [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, apps |
+| [0008](game-design/0008-generated-geography.md) | game-design | Generated, realistic geography | Proposed | `sim`, `host`, apps; possibly a new crate |
+| [0009](game-design/0009-ancient-to-modern.md) | game-design | From the ancient era to the modern | Proposed | `sim`, apps |
+| [0010](game-design/0010-length-winning-and-staying-in.md) | game-design | Game length, winning, and staying in the game | Proposed | `sim`, `host`, `lobby`, apps |
+| [0011](game-design/0011-logistics-model.md) | game-design | Logistics: production, resources and supply | Proposed | `sim`, apps |
+| [0012](architecture/0012-worldgen-and-sim-boundary.md) | architecture | World generation, terrain representation, and the simulation boundary | Proposed | `worldgen` (new), `sim`, `host`, apps |
 | [0008](netv2/0008-native-only.md) | netv2 | Native-only platform | Proposed | apps, CI |
 | [0009](netv2/0009-transport-webrtc-mesh.md) | netv2 | Transport: WebRTC mesh | Proposed | `net` |
 | [0010](netv2/0010-authority-verified-log.md) | netv2 | Authority: verified action log | Proposed | `lobby`, `client` |

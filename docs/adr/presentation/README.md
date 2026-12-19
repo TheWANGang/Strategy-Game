@@ -5,7 +5,8 @@ out of scope while [ADR 0008](../netv2/0008-native-only.md) stands.
 
 ## Records
 
-None yet.
+None yet. [ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md) (proposed)
+proposes a 2D painted pixel map (*Noita*-style) with local visual effects and semantic zoom.
 
 ## Open questions
 

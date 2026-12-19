@@ -7,7 +7,11 @@ boundaries change. See also [ARCHITECTURE.md](../../../ARCHITECTURE.md).
 
 - [0005: Crate boundaries and dependency rules](0005-crate-boundaries.md)
 - [0016: Crate boundaries for networking v2](../netv2/0016-crate-boundaries.md) (in netv2)
+- [0012: World generation, terrain representation, and the simulation boundary](0012-worldgen-and-sim-boundary.md)
 
 ## Open questions
 
-None yet.
+| Question | Also affects |
+|----------|--------------|
+| Should world generation be its own crate, outside `sim` and its determinism rules? Proposed in [ADR 0012](0012-worldgen-and-sim-boundary.md). | sim, host |
+| Should there be a world viewer tool for tuning generation, and where does it live? Proposed in [ADR 0012](0012-worldgen-and-sim-boundary.md); exact location remains open. | presentation |
