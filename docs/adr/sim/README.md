@@ -8,6 +8,9 @@ determinism, randomness, and how the implementation is tested. What the rules
 
 - [0004: The simulation is deterministic and pure](0004-deterministic-sim.md)
 
+See also [ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md) (proposed) for the
+`SimWorld` + immutable `TerrainSummary` inputs and integer-only freehand canal validation.
+
 ## Open questions
 
 | Question | Also affects |

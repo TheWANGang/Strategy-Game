@@ -6,10 +6,11 @@ boundaries change. See also [ARCHITECTURE.md](../../../ARCHITECTURE.md).
 ## Records
 
 - [0005: Crate boundaries and dependency rules](0005-crate-boundaries.md)
+- [0012: World generation, terrain representation, and the simulation boundary](0012-worldgen-and-sim-boundary.md)
 
 ## Open questions
 
 | Question | Also affects |
 |----------|--------------|
-| Should world generation be its own crate, outside `sim` and its determinism rules? [ADR 0008](../game-design/0008-generated-geography.md) suggests it, since the host stores the generated world. | sim, host |
-| Should there be a world viewer tool for tuning generation, and where does it live? | presentation |
+| Should world generation be its own crate, outside `sim` and its determinism rules? Proposed in [ADR 0012](0012-worldgen-and-sim-boundary.md). | sim, host |
+| Should there be a world viewer tool for tuning generation, and where does it live? Proposed in [ADR 0012](0012-worldgen-and-sim-boundary.md); exact location remains open. | presentation |
