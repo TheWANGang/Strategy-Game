@@ -37,6 +37,19 @@ The elected peer coordinates action logs, readiness, and turn certificates.
 The demo's action resolver accepts every submitted action; it demonstrates
 network and reducer flow, not game-rule validation or AI log generation.
 
+## GitHub Pages
+
+CI publishes this demo for each branch that changes its networking code. Branch
+slashes are replaced with hyphens in the published path:
+
+`https://thewangang.github.io/Strategy-Game/networking-demo-<branch-slug>/`
+
+For example, the `netv2` branch is published at
+[`networking-demo-netv2`](https://thewangang.github.io/Strategy-Game/networking-demo-netv2/).
+The Pages build hosts only the browser app; to connect peers, run or provide a
+signaling server reachable by all browsers and enter its WebSocket URL in the
+Connection panel.
+
 ## Checks
 
 ```sh

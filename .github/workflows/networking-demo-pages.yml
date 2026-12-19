@@ -1,0 +1,96 @@
+# Build the networking example for every branch and keep each build in its own
+# folder on gh-pages. The existing viewer-pages workflow deploys the updated
+# gh-pages tree through the GitHub Pages environment.
+name: Networking demo (GitHub Pages)
+
+on:
+  push:
+    branches-ignore: [gh-pages]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - crates/networking/**
+      - examples/networking/**
+      - .github/scripts/pages-store.sh
+      - .github/workflows/networking-demo-pages.yml
+  delete:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to publish (empty: the branch this runs on)"
+        required: false
+
+env:
+  FRONT_BRANCH: main
+  STORE: gh-pages
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    if: github.event_name != 'delete'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: networking-demo-build-${{ inputs.branch || github.ref_name }}
+      cancel-in-progress: true
+    env:
+      BRANCH: ${{ inputs.branch || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.ref }}
+      - name: Install Rust (toolchain from rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/networking
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.15.2 --locked
+      - name: Build browser package
+        run: wasm-pack build examples/networking --target web --out-dir pkg --release
+      - name: Prepare Pages site
+        run: |
+          set -euo pipefail
+          site=target/networking-demo-site
+          mkdir -p "$site/pkg"
+          cp examples/networking/index.html examples/networking/style.css "$site/"
+          cp -R examples/networking/pkg/. "$site/pkg/"
+          touch "$site/.nojekyll"
+      - name: Store branch build in gh-pages
+        run: |
+          set -euo pipefail
+          branch_slug="${BRANCH//\//-}"
+          slug="networking-demo-${branch_slug}"
+          commit=$(git log -1 --format='%h %s')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          .github/scripts/pages-store.sh update "$slug" "$BRANCH (networking demo)" "$commit" target/networking-demo-site
+
+  remove:
+    if: github.event_name == 'delete' && github.event.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove the branch's networking demo from gh-pages
+        env:
+          BRANCH: ${{ github.event.ref }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          branch_slug="${BRANCH//\//-}"
+          .github/scripts/pages-store.sh remove "networking-demo-${branch_slug}"
+
+  deploy:
+    needs: [build, remove]
+    if: >-
+      always() &&
+      (needs.build.result == 'success' || needs.remove.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask main to deploy the updated gh-pages branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run viewer-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$FRONT_BRANCH" -f deploy_only=true
