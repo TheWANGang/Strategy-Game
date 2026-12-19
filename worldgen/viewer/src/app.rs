@@ -209,32 +209,19 @@ impl ViewerApp {
                     }
                 }
             });
-            ui.checkbox(&mut self.look.pixel_art, "Pixel-art shading");
-            ui.add(egui::Slider::new(&mut self.look.outline, 0.0..=1.0).text("Outlines"));
-            ui.add(egui::Slider::new(&mut self.look.tree_size, 0.0..=2.0).text("Tree sprites"));
-            ui.add(egui::Slider::new(&mut self.pixel_scale, 1..=6).text("Pixel size"));
-            let mut exaggeration = self.look.units_per_metre * 450.0;
+            let mut exaggeration = self.look.units_per_metre * 400.0;
             if ui
                 .add(egui::Slider::new(&mut exaggeration, 0.0..=4.0).text("Relief"))
                 .changed()
             {
-                self.look.units_per_metre = exaggeration / 450.0;
+                self.look.units_per_metre = exaggeration / 400.0;
             }
-            let mut terraces = self.look.terrace_step > 0.0;
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut terraces, "Terraces");
-                if terraces {
-                    let mut step = if self.look.terrace_step > 0.0 { self.look.terrace_step } else { 0.5 };
-                    ui.add(egui::DragValue::new(&mut step).range(0.1..=4.0).speed(0.05));
-                    self.look.terrace_step = step;
-                } else {
-                    self.look.terrace_step = 0.0;
-                }
-            });
-            ui.add(egui::Slider::new(&mut self.look.detail, 1..=8).text("Voxels per cell"))
-                .on_hover_text("Lowered automatically when zoomed far out");
+            ui.add(egui::Slider::new(&mut self.look.forest, 0.0..=1.5).text("Forest"));
             ui.add(egui::Slider::new(&mut self.look.roughness, 0.0..=2.0).text("Roughness"));
-            ui.add(egui::Slider::new(&mut self.look.grain, 0.0..=3.0).text("Colour grain"));
+            ui.add(egui::Slider::new(&mut self.look.grain, 0.0..=3.0).text("Texture"));
+            ui.checkbox(&mut self.look.shadows, "Shadows");
+            ui.checkbox(&mut self.look.pixel_art, "Dithered colour");
+            ui.add(egui::Slider::new(&mut self.look.outline, 0.0..=1.0).text("Outlines"));
             ui.add(egui::Slider::new(&mut self.look.haze, 0.0..=1.0).text("Haze"));
             ui.collapsing("Debug", |ui| {
                 ui.add(egui::Slider::new(&mut self.camera.pitch_deg, 15.0..=89.0).text("Camera tilt°"))

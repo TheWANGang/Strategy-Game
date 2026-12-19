@@ -51,12 +51,6 @@ impl Camera {
         c
     }
 
-    /// Which side walls face the camera: (+x visible, +z visible).
-    pub fn facing_walls(&self) -> (bool, bool) {
-        let d = self.eye_dir();
-        (d.x > 0.0, d.z > 0.0)
-    }
-
     /// Move the view by a screen-space drag, in pixels of a view `view_h` pixels tall.
     pub fn pan_pixels(&mut self, dx: f32, dy: f32, view_h: f32) {
         let k = 2.0 * self.zoom / view_h.max(1.0);

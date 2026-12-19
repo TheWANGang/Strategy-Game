@@ -4,6 +4,8 @@
 mod app;
 mod camera;
 mod renderer;
+#[cfg(not(target_arch = "wasm32"))]
+mod snapshot;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
 mod world;
 
@@ -43,6 +45,13 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
 fn main() -> eframe::Result {
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--snapshot") {
+        if let Err(e) = snapshot::run(&args[2..]) {
+            eprintln!("snapshot failed: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let initial = args.get(1).map(|preset| {
         let seed = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(42);
         (preset.clone(), seed, 0)
@@ -126,14 +135,15 @@ mod tests {
 
     fn validate(src: &str) {
         let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32)
             .validate(&module)
             .unwrap_or_else(|e| panic!("{e:?}"));
     }
 
     #[test]
     fn shaders_validate() {
-        validate(include_str!("terrain.wgsl"));
+        validate(&crate::renderer::march_source());
+        validate(&crate::renderer::bake_source());
         validate(include_str!("overlay.wgsl"));
         validate(include_str!("post.wgsl"));
     }

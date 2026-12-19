@@ -48,13 +48,19 @@ cargo test --release --manifest-path worldgen/viewer/Cargo.toml
 - `world.rs` reads `terrain.bin` and `world.json` exactly as
   [`FORMAT.md`](../FORMAT.md) describes. Even in-browser generation goes through the
   encoded format, so the format stays the contract.
-- `renderer.rs` + `terrain.wgsl`: per-cell data is uploaded once to a storage buffer. The
-  vertex shader builds every cell's column (a top and the two walls facing the camera), so
-  there are no vertex buffers and almost no CPU work per frame. It renders to a
-  low-resolution target that is scaled up with crisp pixels.
-- Rendered as fake sprites: 3D terrain drawn like pixel art. Zoom moves in whole-pixel
-  steps and the scene snaps to the pixel grid; voxels are never larger than about a pixel;
-  light comes in flat bands with ordered dithering; `post.wgsl` adds outlines from depth;
-  trees are billboard sprites that always face the camera.
-- `overlay.wgsl`: routes and places, drawn once faintly through terrain and once normally.
+- `renderer.rs`: the rendering engine, independent of egui.
+  - `bake.wgsl` (compute, once per world): bakes a fine height field, several samples per
+    cell, from the cells. Coastlines come from a continuous field with domain warping, so
+    they don't follow the cell grid. It adds fine relief (ridged on steep ground), river
+    channels along each cell's `flow_dir`, and tree crowns of varied, irregular shapes as part
+    of the surface.
+  - `march.wgsl` (every frame): traces each screen pixel through that field. There's no
+    terrain geometry, so every pixel gets its own material texture, sun light, shadow and
+    sky light. Water shows depth, the seabed, foam and glints. Haze and a little dithering
+    finish it.
+  - `post.wgsl`: subtle outlines from depth. `overlay.wgsl`: routes and places, drawn once
+    faintly through terrain and once normally.
+- `snapshot.rs`: renders one frame natively, without a window, for checking the look:
+  `cargo run --release -- --snapshot out.ppm continents 42 45 22` (preset, seed, rotation,
+  zoom). Uses any Vulkan device, including Mesa's software driver.
 - `app.rs`: the egui tool UI. The renderer doesn't depend on egui.
