@@ -1,0 +1,13 @@
+[package]
+name = "transport-native"
+description = "Native WebRTC and WebSocket implementations of the transport traits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+transport.workspace = true

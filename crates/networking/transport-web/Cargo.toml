@@ -1,0 +1,13 @@
+[package]
+name = "transport-web"
+description = "Browser WebRTC and WebSocket bindings for the transport traits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+transport.workspace = true

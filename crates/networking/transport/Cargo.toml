@@ -1,0 +1,12 @@
+[package]
+name = "transport"
+description = "Transport abstraction: WebRTC peer connections and the signaling WebSocket."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

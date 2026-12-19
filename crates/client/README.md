@@ -20,7 +20,7 @@ Rendering or input handling (apps), proving engines (`proofs`), or moving bytes
 
 ## Depends on
 
-`sim`, `protocol`, `net`, `proofs`.
+`sim`, `protocol`, `mesh`, `proofs`.
 
 ## Interface
 

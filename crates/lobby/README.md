@@ -17,7 +17,7 @@ the lobby never depends on `client`.
 
 ## Depends on
 
-`protocol`, `net`.
+`protocol`, `mesh`.
 
 ## Interface
 

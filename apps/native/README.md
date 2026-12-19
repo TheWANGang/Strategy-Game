@@ -14,7 +14,7 @@ Game rules or network logic.
 
 ## Depends on
 
-`sim`, `net`, `lobby`, `client`.
+`sim`, `protocol`, `mesh`, `transport`, `transport-native`, `lobby`, `client`.
 
 ## Interface
 

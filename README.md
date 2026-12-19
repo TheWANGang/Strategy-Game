@@ -1,7 +1,7 @@
 # Strategy-Game
 
 A turn-based strategy game with hidden information, written in Rust, playable
-natively. Networking decisions live in [docs/adr/netv2](docs/adr/netv2/).
+natively. Mesh transport is specified in [docs/net](docs/net/README.md).
 
 ## Where to start
 

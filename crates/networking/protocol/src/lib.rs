@@ -1,0 +1,39 @@
+//! Protobuf signaling and mesh messages (`sg.net.v1`).
+//!
+//! Schema: [docs/net/proto/sg/net/v1/transport.proto](../../../../docs/net/proto/sg/net/v1/transport.proto).
+//! Framing rules: [docs/net/wire.md](../../../../docs/net/wire.md).
+
+pub mod constants;
+pub mod frame;
+
+/// Generated `sg.net.v1` types.
+#[allow(clippy::all, missing_debug_implementations)]
+pub mod v1 {
+    include!(concat!(env!("OUT_DIR"), "/sg.net.v1.rs"));
+}
+
+pub use constants::*;
+
+#[cfg(test)]
+mod tests {
+    use super::v1::{AppPayload, Envelope, envelope};
+    use super::{PEER_ID_BYTES, PROTOCOL_VERSION};
+    use prost::Message;
+
+    #[test]
+    fn envelope_roundtrip() {
+        let envelope = Envelope {
+            version: PROTOCOL_VERSION,
+            from: vec![7; PEER_ID_BYTES],
+            to: vec![9; PEER_ID_BYTES],
+            msg_id: 1,
+            body: Some(envelope::Body::AppPayload(AppPayload {
+                payload: b"hello".to_vec(),
+            })),
+        };
+
+        let bytes = envelope.encode_to_vec();
+        let decoded = Envelope::decode(bytes.as_slice()).expect("decode envelope");
+        assert_eq!(decoded, envelope);
+    }
+}
