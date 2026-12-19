@@ -44,6 +44,9 @@ canals, railways, coaling stations, airfields. Geography decides where it's poss
 and how costly (a railway through a pass, a canal across a narrow isthmus), so
 geography stays central even as technology advances.
 
+**Rivers start as barriers.** In ancient times, crossing even a stream is slow: units
+wade. Bridges are one of the first major advances, and each bridge opens a crossing.
+
 Infrastructure persists across eras. An old road network or a well-placed port keeps
 its value, so earlier decisions carry forward.
 
