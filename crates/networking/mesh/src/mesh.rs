@@ -161,6 +161,7 @@ enum Wake<T: Transport> {
 /// peer is on the latest peer list. Otherwise they use `IceRelay` along the
 /// gossip graph. Application bytes use Direct `sg` when Hello has completed,
 /// and `MsgRelay` when the peer is only graph-reachable.
+#[allow(clippy::struct_excessive_bools)] // independent lifecycle flags
 pub struct Mesh<T: Transport, C: Clock> {
     /// Backend used to open signaling and peer sessions.
     transport: T,
@@ -806,12 +807,9 @@ where
     /// non-empty `from` are dropped. `RejectDial` and `HandshakeError` fail
     /// the local handshake toward the sender without echoing an error.
     async fn handle_signaling_bytes(&mut self, bytes: &[u8]) -> Result<()> {
-        let envelope = match decode_signaling(bytes) {
-            Ok(envelope) => envelope,
-            Err(_) => {
-                self.close_signaling().await;
-                return Ok(());
-            }
+        let Ok(envelope) = decode_signaling(bytes) else {
+            self.close_signaling().await;
+            return Ok(());
         };
         let Some(body) = envelope.body.clone() else {
             self.close_signaling().await;
@@ -856,34 +854,34 @@ where
                 }
             }
             envelope::Body::Dial(dial) => {
-                let Some(from) = self.signaling_from(&envelope)? else {
+                let Some(from) = self.signaling_from(&envelope) else {
                     return Ok(());
                 };
                 let message = dial_to_handshake(dial)?;
                 self.deliver_handshake(from, message).await?;
             }
             envelope::Body::AcceptDial(accept) => {
-                let Some(from) = self.signaling_from(&envelope)? else {
+                let Some(from) = self.signaling_from(&envelope) else {
                     return Ok(());
                 };
                 let message = accept_to_handshake(accept)?;
                 self.deliver_handshake(from, message).await?;
             }
             envelope::Body::Candidate(candidate) => {
-                let Some(from) = self.signaling_from(&envelope)? else {
+                let Some(from) = self.signaling_from(&envelope) else {
                     return Ok(());
                 };
                 self.deliver_handshake(from, candidate_to_handshake(candidate))
                     .await?;
             }
             envelope::Body::Finish(_) => {
-                let Some(from) = self.signaling_from(&envelope)? else {
+                let Some(from) = self.signaling_from(&envelope) else {
                     return Ok(());
                 };
                 self.deliver_handshake(from, finish_to_handshake()).await?;
             }
             envelope::Body::RejectDial(_) | envelope::Body::HandshakeError(_) => {
-                let Some(from) = self.signaling_from(&envelope)? else {
+                let Some(from) = self.signaling_from(&envelope) else {
                     return Ok(());
                 };
                 if self.links.contains_key(&from) {
@@ -901,26 +899,17 @@ where
         peer: PeerId,
         frame: transport::Result<Option<Vec<u8>>>,
     ) -> Result<()> {
-        let bytes = match frame {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) | Err(_) => {
-                self.fail_peer(peer, true).await?;
-                return Ok(());
-            }
+        let Ok(Some(bytes)) = frame else {
+            self.fail_peer(peer, true).await?;
+            return Ok(());
         };
-        let envelope = match decode_mesh(&bytes) {
-            Ok(envelope) => envelope,
-            Err(_) => {
-                self.fail_peer(peer, true).await?;
-                return Ok(());
-            }
+        let Ok(envelope) = decode_mesh(&bytes) else {
+            self.fail_peer(peer, true).await?;
+            return Ok(());
         };
-        let from = match PeerId::from_slice(&envelope.from) {
-            Ok(from) => from,
-            Err(_) => {
-                self.fail_peer(peer, true).await?;
-                return Ok(());
-            }
+        let Ok(from) = PeerId::from_slice(&envelope.from) else {
+            self.fail_peer(peer, true).await?;
+            return Ok(());
         };
         if from != peer {
             self.fail_peer(peer, true).await?;
@@ -941,8 +930,7 @@ where
         let status = self
             .links
             .get(&peer)
-            .map(|link| link.status)
-            .unwrap_or(PeerStatus::Unreachable);
+            .map_or(PeerStatus::Unreachable, |link| link.status);
         if status != PeerStatus::Direct {
             if let Some(envelope::Body::Hello(hello)) = envelope.body {
                 self.handle_hello(peer, hello).await?;
@@ -952,7 +940,7 @@ where
 
         let requires_signature = matches!(
             envelope.body.as_ref(),
-            Some(envelope::Body::AppPayload(_)) | Some(envelope::Body::MsgRelay(_))
+            Some(envelope::Body::AppPayload(_) | envelope::Body::MsgRelay(_))
         );
         if requires_signature
             && (envelope.to.as_slice() != self.config.peer_id.as_bytes()
@@ -963,12 +951,11 @@ where
         }
 
         match envelope.body {
-            Some(envelope::Body::Hello(_)) => {}
             Some(envelope::Body::PeerAnnounce(announce)) => {
                 self.handle_announce(peer, announce).await?;
             }
             Some(envelope::Body::PeerGone(gone)) => {
-                self.handle_gone(peer, gone).await?;
+                self.handle_gone(peer, &gone);
             }
             Some(envelope::Body::IceRelay(relay)) => {
                 self.handle_ice_relay(peer, relay).await?;
@@ -1039,7 +1026,8 @@ where
         self.rebuild_self_edges();
         self.events.push_back(Event::PeerDirect(peer));
         self.announce_after_hello(peer).await?;
-        self.recompute_reachability().await
+        self.recompute_reachability();
+        Ok(())
     }
 
     /// Send self and other neighbor announces to a newly Direct peer.
@@ -1143,7 +1131,7 @@ where
                 self.remember_peer(id).await?;
             }
         }
-        self.recompute_reachability().await?;
+        self.recompute_reachability();
 
         if subject != self.config.peer_id {
             let targets: Vec<PeerId> = self
@@ -1161,15 +1149,15 @@ where
     }
 
     /// Drop the `from`–subject edge reported by `PeerGone`.
-    async fn handle_gone(&mut self, from: PeerId, gone: PeerGone) -> Result<()> {
+    fn handle_gone(&mut self, from: PeerId, gone: &PeerGone) {
         let Ok(subject) = PeerId::from_slice(&gone.subject_id) else {
-            return Ok(());
+            return;
         };
         self.graph.remove_edge(from, subject);
         if let Some(list) = self.announces.get_mut(&from) {
             list.retain(|id| *id != subject);
         }
-        self.recompute_reachability().await
+        self.recompute_reachability();
     }
 
     /// Deliver a destined ICE handshake, or forward the relay toward `dest`.
@@ -1229,9 +1217,8 @@ where
             return Ok(());
         };
         if dest == self.config.peer_id {
-            let inner = match Envelope::decode(relay.payload.as_slice()) {
-                Ok(inner) => inner,
-                Err(_) => return Ok(()),
+            let Ok(inner) = Envelope::decode(relay.payload.as_slice()) else {
+                return Ok(());
             };
             if inner.version != PROTOCOL_VERSION
                 || inner.from.as_slice() != origin.as_bytes()
@@ -1315,8 +1302,7 @@ where
         let status = self
             .links
             .get(&peer)
-            .map(|link| link.status)
-            .unwrap_or(PeerStatus::Signaling);
+            .map_or(PeerStatus::Signaling, |link| link.status);
         if !matches!(
             status,
             PeerStatus::Signaling | PeerStatus::Unreachable | PeerStatus::Relayed
@@ -1396,6 +1382,17 @@ where
         if matches!(message, HandshakeMessage::Offer(_)) && self.config.peer_id < from {
             return Ok(());
         }
+        // Trailing candidates or a finish that arrive after the channel is up
+        // belong to the handshake that already completed. Starting a new
+        // handshake for them would reset a live link.
+        if !matches!(message, HandshakeMessage::Offer(_))
+            && self
+                .links
+                .get(&from)
+                .is_some_and(|link| link.handshake.is_none() && link.channel.is_some())
+        {
+            return Ok(());
+        }
         self.links.entry(from).or_insert_with(Link::new);
         let started = self
             .links
@@ -1469,13 +1466,10 @@ where
         session: T::Session,
         result: transport::Result<<T::Session as PeerSession>::Channel>,
     ) -> Result<()> {
-        let channel = match result {
-            Ok(channel) => channel,
-            Err(_) => {
-                let _ = session.close().await;
-                self.fail_peer(peer, true).await?;
-                return Ok(());
-            }
+        let Ok(channel) = result else {
+            let _ = session.close().await;
+            self.fail_peer(peer, true).await?;
+            return Ok(());
         };
         if !session.ice_connection_state().await.is_connected() {
             let _ = channel.close().await;
@@ -1513,17 +1507,16 @@ where
     }
 
     /// Sender of a dial-path envelope addressed to this peer, if the ids parse.
-    fn signaling_from(&self, envelope: &Envelope) -> Result<Option<PeerId>> {
-        let from = match PeerId::from_slice(&envelope.from) {
-            Ok(from) => from,
-            Err(_) => return Ok(None),
+    fn signaling_from(&self, envelope: &Envelope) -> Option<PeerId> {
+        let Ok(from) = PeerId::from_slice(&envelope.from) else {
+            return None;
         };
         if let Ok(to) = PeerId::from_slice(&envelope.to)
             && to != self.config.peer_id
         {
-            return Ok(None);
+            return None;
         }
-        Ok(Some(from))
+        Some(from)
     }
 
     /// Mark `peer` failed and close its session.
@@ -1575,7 +1568,7 @@ where
             self.notify_direct_change(None).await?;
         }
         self.rebuild_self_edges();
-        self.recompute_reachability().await?;
+        self.recompute_reachability();
         if let Some(link) = self.links.get_mut(&peer) {
             link.retry_at = Some(self.clock.now_ms().saturating_add(ICE_RETRY_MS));
         }
@@ -1598,7 +1591,7 @@ where
     }
 
     /// Update Relayed or Unreachable status for peers that are not Direct or in handshake.
-    async fn recompute_reachability(&mut self) -> Result<()> {
+    fn recompute_reachability(&mut self) {
         let peers = snapshot_link_ids(&self.links);
         for peer in peers.iter() {
             if self.direct.contains(&peer) {
@@ -1607,8 +1600,7 @@ where
             let status = self
                 .links
                 .get(&peer)
-                .map(|link| link.status)
-                .unwrap_or(PeerStatus::Unreachable);
+                .map_or(PeerStatus::Unreachable, |link| link.status);
             if matches!(
                 status,
                 PeerStatus::Ice | PeerStatus::HelloWait | PeerStatus::Signaling
@@ -1631,7 +1623,6 @@ where
                 });
             }
         }
-        Ok(())
     }
 
     /// Set the local graph neighbors to the current Direct peers.

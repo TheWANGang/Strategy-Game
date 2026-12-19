@@ -33,17 +33,17 @@ well-protected network should be able to beat a larger one with long, exposed li
 
 - Cargo ships, warships and escorts come from the same shipyards. Every ship built
   is a choice between trade and force.
-- **Goods in transit are on the map.** A convoy at sea is real and can be
-  intercepted, so protecting it matters.
+- **Routes can be blockaded.** A fleet or army holding a sea lane, pass or route
+  cuts supply through it, so keeping routes open matters ([ADR 0022](0022-logistics-model.md)).
 - Naval power is mostly about **who can use the sea lanes**. Blockades, raiding and
   holding choke points are goals in their own right, not just a prelude to battles.
 
 ### Pillar 4: Few goods, standing orders, attention where it matters
 
-- A **small number of goods**, two or three (for example supplies, materials and
-  wealth), not a long list of commodities.
-- Players set up **standing supply routes** that keep running each turn until
-  changed. You manage a network, not individual shipments.
+- Places produce **food and industrial capacity**, and only a few resources matter
+  in any one era, not a long list of commodities ([ADR 0022](0022-logistics-model.md)).
+- Supply reaches places **by connection** through the network. You manage the
+  network, not individual shipments.
 - The game **draws attention to problems**: a cut route, a blockaded port, a front
   running short. A turn where nothing is wrong should be quick.
 
@@ -58,7 +58,7 @@ well-protected network should be able to beat a larger one with long, exposed li
 ### Pillar 6: You see what your network can see
 
 - Players see their own network, plus what their ships, ports and scouts can observe.
-- Fleets and convoys at sea are hidden unless spotted. Finding the enemy is part of play.
+- Fleets at sea are hidden unless spotted. Finding the enemy is part of play.
 
 ### Pillar 7: Everyone plans at once, then the turn resolves
 
@@ -69,13 +69,23 @@ well-protected network should be able to beat a larger one with long, exposed li
   part of the game, and players plan at the same time instead of waiting.
 - Resolution should be quick to follow, and show clearly what happened and why.
 
+### Pillar 8: Geography is generated, realistic, and decides the network
+
+- Each game has a new, randomly generated world that looks and behaves like a real
+  place. Seas, islands, mountains, rivers, forests and climate arise from simplified
+  natural processes, rather than being placed.
+- Geography is central to play. Places appear where geography favours them, and every
+  route's length, capacity, risk and seasons come from the terrain it crosses.
+- The character of generated worlds can be tuned, so games can be built around
+  different ideas: an archipelago, continents, an inland sea.
+- Details are in [ADR 0019](0019-generated-geography.md).
+
 ## Consequences
 
 - **game-design:** answers "turn order or simultaneous orders?" (simultaneous), and
-  "what is the map?" (a network of places and routes; whether it's fixed or generated
-  is still open). Later rules records should state which pillars they serve.
+  "what is the map?" (a network of places and routes, generated; see pillar 8). Later rules records should state which pillars they serve.
 - **sim:** state is a graph of places and routes holding integer quantities, with
-  goods and forces in transit as part of the state. Simultaneous resolution needs a
+  forces in transit as part of the state. Simultaneous resolution needs a
   deterministic order for everything that happens "at the same time", for example
   two fleets arriving at the same sea zone.
 - **protocol and multiplayer:** a turn's orders are submitted as one sealed set.
@@ -102,14 +112,16 @@ well-protected network should be able to beat a larger one with long, exposed li
 
 ## Open questions
 
-1. **Setting:** age of sail, industrial era, an invented world, or space (planets as
-   places, ships between them)? The pillars work for all of these.
+1. **Setting:** proposed in [ADR 0020](0020-ancient-to-modern.md): history from
+   the ancient era to the modern, on a generated world.
 2. **Land forces:** a full part of the game, or mostly naval with land only for
    holding places?
 3. **Players and length:** how many nations, and one evening or a campaign over weeks?
+   Spanning ancient to modern ([ADR 0020](0020-ancient-to-modern.md)) makes this pressing.
+   [ADR 0021](0021-length-winning-and-staying-in.md) proposes a full game in a night, with eras as chapters.
 4. **Diplomacy:** formal agreements (trade deals, alliances, rights of passage) in the
    rules, or left to players talking to each other?
-5. **Winning:** holding key places, economic dominance over several turns, or
-   something else? It should avoid requiring every rival to be wiped out.
-6. **Fixed or generated maps?**
-7. **Waiting for orders:** what happens when one player hasn't submitted?
+5. **Winning:** proposed in [ADR 0021](0021-length-winning-and-staying-in.md): there is no win condition,
+   only a leaderboard for fun; removed players become barbarians.
+6. **Waiting for orders:** proposed in [ADR 0021](0021-length-winning-and-staying-in.md): a turn timer, and a missed turn
+   keeps running standing orders.

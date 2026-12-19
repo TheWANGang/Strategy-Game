@@ -1,4 +1,4 @@
-# ADR 0020: Game referee and quorum-voted leadership
+# ADR 0030: Game referee and quorum-voted leadership
 
 Status: **Proposed**
 

@@ -4,6 +4,9 @@ Significant decisions are recorded here before they are implemented, so that
 everyone builds against the same assumptions. The process is in
 [ADR 0001](process/0001-record-decisions.md).
 
+Before writing or accepting a record, check [docs/research](../research/README.md)
+for notes on what others have written about the same problem.
+
 Records are grouped into categories that follow how the work is divided. Each
 category's `README.md` says what belongs in it and lists its open questions.
 
@@ -19,7 +22,7 @@ category's `README.md` says what belongs in it and lists its open questions.
 | [net](net/README.md) | Superseded by [netv2](netv2/README.md) | `net` |
 | [netv2](netv2/README.md) | Peer mesh, referee authority, turn flow, state synchronization, joiners | `net`, `protocol`, `lobby`, `client`, `proofs` |
 | [multiplayer](multiplayer/README.md) | Superseded by [netv2](netv2/README.md) | `lobby`, `host`, `client` |
-| [presentation](presentation/README.md) | How the game is drawn and controlled | `native` |
+| [presentation](presentation/README.md) | How the game is drawn and controlled | `native`, `web` |
 
 **game-design** and **sim** are deliberately separate. Game design is about what
 the game *is* and can be discussed without any code. `sim` is about how those rules
@@ -37,9 +40,9 @@ or computed goes in sim.
 | [0005](architecture/0005-crate-boundaries.md) | architecture | Crate boundaries and dependency rules | Proposed | everything |
 | [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Superseded by 0014 | `host`, `client`, `lobby`, `protocol` |
 | [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, apps |
-| 0008 | netv2 | Native-only platform (source absent in this checkout) | Proposed | apps, CI |
+| 0008 | netv2 | Native-only platform | Withdrawn: the mesh transport runs natively (`transport-native`) and in the browser (`transport-web`) | apps, CI |
 | 0009 | netv2 | Transport: WebRTC mesh (source absent in this checkout) | Proposed | `net` |
-| 0010 | netv2 | Authority: verified action log (source absent in this checkout) | Superseded by 0020 | `lobby`, `client` |
+| 0010 | netv2 | Authority: verified action log (source absent in this checkout) | Superseded by 0030 | `lobby`, `client` |
 | 0011 | netv2 | Zero-trust proof-carrying messages (source absent in this checkout) | Proposed | `protocol` |
 | 0012 | netv2 | Public and private simulation state (source absent in this checkout) | Proposed | `sim` |
 | 0013 | netv2 | Hidden state: commitments, proofs, and MPC resolve (source absent in this checkout) | Proposed | `proofs`, `sim`, `client` |
@@ -48,7 +51,18 @@ or computed goes in sim.
 | 0016 | netv2 | Crate boundaries for networking v2 (source absent in this checkout) | Proposed | everything |
 | 0017 | netv2 | Wire encoding: protobuf (source absent in this checkout) | Proposed | `protocol` |
 | 0018 | netv2 | Zero-knowledge proofs of hidden actions (source absent in this checkout) | Proposed | `proofs`, `sim`, `client` |
-| [0020](netv2/0020-game-referee-and-leadership-voting.md) | netv2 | Game referee and quorum-voted leadership | Proposed | `lobby`, `client`, `protocol`, architecture |
+| [0019](game-design/0019-generated-geography.md) | game-design | Generated, realistic geography | Proposed | `sim`, `host`, apps; possibly a new crate |
+| [0020](game-design/0020-ancient-to-modern.md) | game-design | From the ancient era to the modern | Proposed | `sim`, apps |
+| [0021](game-design/0021-length-winning-and-staying-in.md) | game-design | Game length, winning, and staying in the game | Proposed | `sim`, `host`, `lobby`, apps |
+| [0022](game-design/0022-logistics-model.md) | game-design | Logistics: production, resources and supply | Proposed | `sim`, apps |
+| [0023](architecture/0023-worldgen-and-sim-boundary.md) | architecture | World generation, terrain representation, and the simulation boundary | Proposed | `worldgen` (new), `sim`, `host`, apps |
+| [0024](presentation/0024-rendering-generated-worlds.md) | presentation | Rendering generated worlds | Proposed | `web`, `native`, world viewer |
+| [0025](game-design/0025-deforestation-and-forestry.md) | game-design | Deforestation and forestry | Proposed | `sim`, `worldgen`, presentation |
+| [0026](game-design/0026-scale-time-and-units.md) | game-design | Scale: distance, time and units | Proposed | `sim`, `worldgen`, presentation, multiplayer |
+| [0027](game-design/0027-tiers-of-play-and-timescales.md) | game-design | Tiers of play and timescales | Proposed | `sim`, presentation, `worldgen`, multiplayer |
+| [0028](presentation/0028-world-representation-and-rendering.md) | presentation | World representation and rendering | Proposed | `worldgen`, `sim`, presentation |
+| [0029](presentation/0029-cdlod-floating-origin-renderer.md) | presentation | Multi-scale CDLOD, 2.5D volume substrate, view-ray art-pixel surfacer, and demodulated radiance | Proposed | `worldgen`, `web`, `native`, world viewer |
+| [0030](netv2/0030-game-referee-and-leadership-voting.md) | netv2 | Game referee and quorum-voted leadership | Proposed | `lobby`, `client`, `protocol`, architecture |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |
@@ -58,7 +72,7 @@ or computed goes in sim.
 ## Companion specifications
 
 - [Referee and turn protocol](netv2/referee-turn-protocol.md) (proposed
-  semantic design accompanying ADR 0020; not a wire schema)
+  semantic design accompanying ADR 0030; not a wire schema)
 
 ## Writing a new record
 

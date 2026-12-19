@@ -30,6 +30,11 @@ impl std::error::Error for FrameError {}
 
 /// Prefix a protobuf `Envelope` with a big-endian `u32` length for the `sg`
 /// data channel.
+///
+/// # Errors
+///
+/// [`FrameError::InvalidMeshFrame`] for an empty envelope,
+/// [`FrameError::TooLarge`] when the frame would exceed `MAX_FRAME_BYTES`.
 pub fn encode_mesh_frame(envelope: &[u8]) -> Result<Vec<u8>, FrameError> {
     let total = 4usize
         .checked_add(envelope.len())
@@ -50,6 +55,11 @@ pub fn encode_mesh_frame(envelope: &[u8]) -> Result<Vec<u8>, FrameError> {
 }
 
 /// Decode one `sg` data-channel message into the protobuf `Envelope` bytes.
+///
+/// # Errors
+///
+/// [`FrameError::TooLarge`] past `MAX_FRAME_BYTES`, otherwise
+/// [`FrameError::InvalidMeshFrame`] when the length prefix does not match.
 pub fn decode_mesh_frame(frame: &[u8]) -> Result<&[u8], FrameError> {
     if frame.len() > MAX_FRAME_BYTES || frame.len() < 4 {
         return Err(if frame.len() > MAX_FRAME_BYTES {
@@ -68,6 +78,10 @@ pub fn decode_mesh_frame(frame: &[u8]) -> Result<&[u8], FrameError> {
 }
 
 /// Check that a signaling WebSocket payload is a legal `Envelope` size.
+///
+/// # Errors
+///
+/// [`FrameError::TooLarge`] past `MAX_FRAME_BYTES`.
 pub fn check_signaling_payload(bytes: &[u8]) -> Result<(), FrameError> {
     if bytes.len() > MAX_FRAME_BYTES {
         Err(FrameError::TooLarge)

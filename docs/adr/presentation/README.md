@@ -1,15 +1,22 @@
 # Presentation decisions
 
-How the game is drawn and controlled in the `native` app. Browser presentation is
-out of scope while [ADR 0008](../netv2/0008-native-only.md) stands.
+How the game is drawn and controlled in the `native` and `web` apps. The mesh transport
+works on both (`transport-native`, `transport-web`), so the game targets both.
 
 ## Records
 
-None yet.
+- [0024: Rendering generated worlds](0024-rendering-generated-worlds.md)
+- [0028: World representation and rendering](0028-world-representation-and-rendering.md)
+- [0029: Multi-scale CDLOD, 2.5D volume substrate, view-ray art-pixel surfacer, and demodulated radiance](0029-cdlod-floating-origin-renderer.md)
+
+[ADR 0023](../architecture/0023-worldgen-and-sim-boundary.md) and ADR 0024 (both proposed)
+propose a 2.5D isometric, *Noita*-style pixel view with rotation, rendered with `wgpu`
+(WebGPU in the browser), with `egui` for tooling.
 
 ## Open questions
 
 | Question | Also affects |
 |----------|--------------|
-| Technology: a game engine (for example Bevy), a lightweight library (for example macroquad), or a web UI framework | architecture (how much is shared between web and native) |
+| Whether `egui` suits the game's interface long-term, or only tooling (rendering is `wgpu`, see ADR 0024) | architecture |
+| How to keep relief from hiding strategic elements (transparency) | game-design |
 | Art style and how much art we can realistically produce | game-design |

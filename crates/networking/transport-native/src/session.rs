@@ -38,7 +38,7 @@ impl Transport for NativeTransport {
 
     /// Open a STUN-only native peer session.
     async fn open_session(&self, config: &RtcConfig) -> Result<Self::Session> {
-        NativeSession::open(config).await
+        Box::pin(NativeSession::open(config)).await
     }
 }
 
@@ -146,17 +146,19 @@ impl NativeSession {
             })
             .collect();
 
-        let pc = PeerConnectionBuilder::new()
-            .with_configuration(
-                RTCConfigurationBuilder::default()
-                    .with_ice_servers(ice_servers)
-                    .build(),
-            )
-            .with_handler(Arc::new(SessionHandler { events: tx }))
-            .with_udp_addrs(vec!["0.0.0.0:0".to_owned()])
-            .build()
-            .await
-            .map_err(|err| Error::Backend(err.to_string()))?;
+        let pc = Box::pin(
+            PeerConnectionBuilder::new()
+                .with_configuration(
+                    RTCConfigurationBuilder::default()
+                        .with_ice_servers(ice_servers)
+                        .build(),
+                )
+                .with_handler(Arc::new(SessionHandler { events: tx }))
+                .with_udp_addrs(vec!["0.0.0.0:0".to_owned()])
+                .build(),
+        )
+        .await
+        .map_err(|err| Error::Backend(err.to_string()))?;
 
         Ok(Self {
             pc: Arc::new(pc),

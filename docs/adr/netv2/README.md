@@ -7,7 +7,7 @@ payloads.
 
 ## Records in this checkout
 
-- [0020: Game referee and quorum-voted leadership](0020-game-referee-and-leadership-voting.md)
+- [0030: Game referee and quorum-voted leadership](0030-game-referee-and-leadership-voting.md)
 
 ## Companion specifications
 

@@ -3,7 +3,7 @@
 Gets a group of players from "we want to play" to "mesh connected".
 
 The referee and turn protocol above the lobby is proposed in
-[ADR 0020](../../docs/adr/netv2/0020-game-referee-and-leadership-voting.md);
+[ADR 0030](../../docs/adr/netv2/0030-game-referee-and-leadership-voting.md);
 it is not implemented yet.
 
 ## Responsibilities

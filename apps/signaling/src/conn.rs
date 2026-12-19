@@ -51,8 +51,7 @@ pub(crate) async fn serve_connection(
                         break;
                     }
                 }
-                WsMessage::Text(_) => break,
-                WsMessage::Close(_) => break,
+                WsMessage::Text(_) | WsMessage::Close(_) => break,
                 WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Frame(_) => {}
             }
         }
@@ -70,6 +69,7 @@ pub(crate) async fn serve_connection(
 ///
 /// Returns `false` when the socket should close. After a TTL expiry the same
 /// connection may `Advertise` again and be re-admitted.
+#[allow(clippy::too_many_lines)] // one match over the signaling bodies
 async fn handle_binary(
     rooms: &Arc<Mutex<Rooms>>,
     conn_id: u64,

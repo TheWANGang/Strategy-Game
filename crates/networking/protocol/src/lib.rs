@@ -11,7 +11,12 @@ pub mod constants;
 pub mod frame;
 
 /// Generated `sg.net.v1` types.
-#[allow(clippy::all, missing_debug_implementations, missing_docs)]
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    missing_debug_implementations,
+    missing_docs
+)]
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/sg.net.v1.rs"));
 }

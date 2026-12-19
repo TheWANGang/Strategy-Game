@@ -36,7 +36,7 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `mesh` | `transport`, `protocol` | Advertise, Hello, gossip, ICE relay, and message relay. Knows nothing about the game. |
 | `leadership` | `mesh` | Fixed-roster quorum votes, signed election certificates, and referee pause/rejoin/activation state. Does not own the mesh loop or game state. |
 | `lobby` | `protocol`, `mesh` | Finding peers and handing out the resulting connections. |
-| `host` | `sim`, `protocol`, `mesh` | Retired as a separate role. The elected authority runs within `client`, as described in [ADR 0020](docs/adr/netv2/0020-game-referee-and-leadership-voting.md). |
+| `host` | `sim`, `protocol`, `mesh` | Retired as a separate role. The elected authority runs within `client`, as described in [ADR 0030](docs/adr/netv2/0030-game-referee-and-leadership-voting.md). |
 | `client` | `sim`, `protocol`, `mesh`, `leadership` | The player's runtime: owns the mesh loop and leadership adapters, submits commands, keeps the local view up to date, reconnects, and may serve as the elected referee. |
 | `web` | `sim`, `protocol`, `mesh`, `transport`, `transport-web`, `lobby`, `host`, `client` | Browser presentation, input, and wiring. |
 | `native` | `sim`, `protocol`, `mesh`, `transport`, `transport-native`, `lobby`, `host`, `client` | Native presentation, input, and wiring. |

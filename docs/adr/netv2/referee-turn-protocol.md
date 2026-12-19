@@ -9,7 +9,7 @@ be made. It does not define protobuf messages, a cryptographic construction,
 or implementation APIs.
 
 The authority decision is in
-[ADR 0020](0020-game-referee-and-leadership-voting.md).
+[ADR 0030](0030-game-referee-and-leadership-voting.md).
 
 ## 1. Scope and vocabulary
 

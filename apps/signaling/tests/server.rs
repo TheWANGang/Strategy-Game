@@ -203,7 +203,7 @@ async fn room_full_duplicate_and_bad_key_are_rejected() {
     let url = start(ServerConfig::default()).await;
     let mut clients = Vec::new();
     for index in 1..=MAX_PEERS {
-        let id = peer(index as u8);
+        let id = peer(u8::try_from(index).expect("peer index fits u8"));
         let mut client = connect(&url).await;
         advertise(&mut client, &id, "full").await;
         clients.push(client);
@@ -309,7 +309,7 @@ async fn first_message_must_be_advertise_and_text_closes() {
         .expect("close timeout");
     assert!(matches!(
         closed,
-        None | Some(Ok(WsMessage::Close(_))) | Some(Err(_))
+        None | Some(Ok(WsMessage::Close(_)) | Err(_))
     ));
 
     let mut text = connect(&url).await;
@@ -321,7 +321,7 @@ async fn first_message_must_be_advertise_and_text_closes() {
         .expect("close timeout");
     assert!(matches!(
         closed,
-        None | Some(Ok(WsMessage::Close(_))) | Some(Err(_))
+        None | Some(Ok(WsMessage::Close(_)) | Err(_))
     ));
 }
 

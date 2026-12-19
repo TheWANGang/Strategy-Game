@@ -1,0 +1,70 @@
+# World viewer
+
+Interactive 2.5D isometric viewer for evaluating generated worlds, per
+[ADR 0024](../../docs/adr/presentation/0024-rendering-generated-worlds.md). It generates
+worlds in the browser (WebAssembly) and renders them with `wgpu` on **WebGPU**.
+
+Its own Cargo workspace, like `worldgen`, so the root workspace and CI are untouched.
+
+## Try it
+
+Published to GitHub Pages from the `explore/worldgen` branch by
+[`viewer-pages.yml`](../../.github/workflows/viewer-pages.yml). Needs a WebGPU browser:
+recent Chrome or Edge, Firefox 141+ on Windows, or Safari 26.
+
+Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 = 768×768,
+2 = 1024×1024).
+
+## Controls
+
+- Drag: pan. Right-drag: rotate. Scroll: zoom (the camera tilts lower as you zoom in).
+- Q / E: rotate 45°. WASD or arrows: pan. R: home view. O: overlay. Tab: panel.
+- Hover a cell for its data (elevation, climate, flags, resources).
+- Side panel: preset, seed, size; layer (composite or diagnostic views); relief, terraces,
+  grain, sun; strategic overlay (routes, places, starts, shown faintly through terrain).
+
+## Run locally
+
+```bash
+cargo install trunk            # once
+cd worldgen/viewer
+trunk serve --release          # then open http://127.0.0.1:8080
+```
+
+Natively (same code, Vulkan/Metal/DirectX):
+
+```bash
+cargo run --release --manifest-path worldgen/viewer/Cargo.toml -- continents 42
+```
+
+Tests (shader validation, and reading a generated world through the format):
+
+```bash
+cargo test --release --manifest-path worldgen/viewer/Cargo.toml
+```
+
+## How it works
+
+- `world.rs` reads `terrain.bin` and `world.json` exactly as
+  [`FORMAT.md`](../FORMAT.md) describes. Even in-browser generation goes through the
+  encoded format, so the format stays the contract.
+- `stylized.rs`: the rendering engine, independent of egui. It draws the world as a smooth
+  mesh at about 330 pixels tall and scales it up in whole pixels.
+  - `stylized.wgsl`: light falls into four bands whose colours shift hue: shadows go
+    blue-violet, light goes warm. Small clumps of texture push light across band edges, so
+    it reads as painted. Sun shadows come from a shadow map fitted around the view.
+    - Trees are a trunk plus about 30 small camera-facing leaf cards. Each card is lit as
+      part of one rounded crown and as a small clump of its own.
+    - Rivers are ribbons along smoothed, slightly meandering courses.
+    - Diagnostic layers swap the terrain colours for flat data colours.
+  - `stylized_post.wgsl`: soft outlines in a darker, cooler shade of the object's own
+    colour (never black), highlights on ground creases, haze with distance, sky, a slight
+    vignette.
+  - `stylized_overlay.wgsl`: routes and places, drawn once faintly through terrain and once
+    against the scene's depth.
+  - When trees would be under about 7 pixels per cell, they turn into a canopy texture.
+- `renderer.rs`: settings and helpers shared by the engine, the UI and snapshots.
+- `snapshot.rs`: renders one frame natively, without a window, for checking the look:
+  `cargo run --release -- --snapshot out.ppm continents 42 45 8` (preset, seed, rotation,
+  zoom; `SNAPSHOT_LAYER=3` or `SNAPSHOT_OVERLAY=1` for layers and the overlay; `SNAPSHOT_REGIONS=1`, plus `SNAPSHOT_PARCELS=1`, for the dummy region and parcel borders). Uses any Vulkan device, including Mesa's software driver.
+- `app.rs`: the egui tool UI. The renderer doesn't depend on egui.

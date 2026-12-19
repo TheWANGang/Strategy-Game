@@ -1,4 +1,5 @@
 //! Mesh behavior against an in-memory transport.
+#![allow(clippy::needless_pass_by_value)] // test fakes take owned values the way the real channels do
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -416,7 +417,7 @@ impl SignalingSocket for FakeSignaling {
                         None => Ok(SignalingMessage::Closed),
                     };
                 }
-                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
             }
         }
     }

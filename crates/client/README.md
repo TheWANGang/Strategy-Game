@@ -1,7 +1,7 @@
 # client
 
 The peer runtime for a game. The referee and turn protocol is described in
-[ADR 0020](../../docs/adr/netv2/0020-game-referee-and-leadership-voting.md) and
+[ADR 0030](../../docs/adr/netv2/0030-game-referee-and-leadership-voting.md) and
 its [protocol specification](../../docs/adr/netv2/referee-turn-protocol.md).
 The `leadership` crate implements the fixed-roster election and referee
 lifecycle core; the client crate is still a runtime skeleton.

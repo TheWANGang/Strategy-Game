@@ -1,0 +1,116 @@
+# Art direction notes
+
+Working notes for the art-first renderer pass (brief: "art-first rendering engineer").
+ADR 0028 stays the style bible; this folder records what the frames look like and why.
+
+## Palette
+
+`worldgen/viewer/assets/palettes/materials.gpl` holds one 6-shade ramp per material,
+darkest (cool, violet-leaning) to lightest (warm, cream-leaning). It opens in Aseprite,
+GIMP or Lospec tools. The ramps were sampled from the four reference frames and then
+hand-adjusted for hue shift.
+
+The G-buffer stores a material id and a tone offset, never a colour. The light pass
+turns sun, cast shadow, contact shade and sky occlusion into one scalar level and picks
+that shade from the ramp, so every lit pixel is a palette colour. To change the look of
+a material, edit the `.gpl` file; no shader change is needed. `palette.rs` tests that
+every ramp is present and gets lighter from shade 0 to 5.
+
+| Shade | Meaning on land                     | Meaning on water        |
+|-------|-------------------------------------|-------------------------|
+| 0     | deep shade: cast shadow + crevice   | deep band in shadow     |
+| 1     | cast shadow on flat ground          | deep                    |
+| 2     | slope turned away from the sun      | mid                     |
+| 3     | flat open ground in sun             | light shelf, streams    |
+| 4     | slope facing the sun                | teal shelf edge         |
+| 5     | highlight                           | surf line (1 art pixel) |
+
+## Critique of the frames at 3c72221 (before this pass)
+
+Judged against the hamlet, river valley and lake-map references.
+
+- **Palette.** Colours were computed (material RGB × light × haze × vignette), so every
+  frame held thousands of near-identical colours and read as a soft 3D render. The
+  references use a handful of colours per material.
+- **Value.** Hillshade was smooth and weak; relief barely read at valley zoom. The
+  references posterise relief into 3–4 flat steps (see the lake map's mountains).
+- **Water.** Depth bands were there but lit, cloud-shadowed and hazed, so the ocean
+  mottled. No surf line. Beaches were tens of metres wide and bright yellow; the
+  references go straight from land to a white surf line and a teal shelf.
+- **Rivers.** Wide, with dark mud walls and a green fringe, so they read as trenches
+  rather than the thin bright blue lines of the references.
+- **Clusters.** Ground detail was per-clump noise (stipple, specks, firefly dots).
+  It reads as confetti, not as authored clusters.
+- **Trees.** Random billboard cards make blobby spheres. The valley reference has
+  tiered conifers with a crisp diagonal shadow and broadleaf crowns with clear lit and
+  shaded sides. This is still the biggest gap.
+- **Atmosphere.** Haze, valley mist and vignette pulled everything toward grey-blue.
+  The references are flat and clean at map zooms.
+
+## Log
+
+| Step | Frames | Change |
+|------|--------|--------|
+| 01   | `snapshots/01-palette-ramps.png` | Authored ramps; light indexes the ramp; flat water bands with a 1-px surf line; narrow strand instead of beaches; no haze, mist or vignette. |
+| 02   | `snapshots/02-ground-swatches.png`, `02-swatch-set.png` | Ground swatches give the pixel clusters (tufts, pebbles, ripples, cracks). Material borders interleave in 3×2 pixel blocks. Micro-relief no longer tilts normals per clump. |
+| 03   | `snapshots/03-tree-impostors.png`, `03-tree-atlas-preview.png` | Card trees replaced by baked impostor sprites: spruce, pine, oak and elm, 8 angles, 7 sizes, snapped to the art-pixel grid, lit from baked normals through the ramps. |
+| 04   | `snapshots/04-settlement.png` | First procedural settlement: paths out from the hearth, plots along them, cottages (thatch, plaster, timber posts, door, windows, chimney) with yards and tilled gardens; trees cleared off them. Zoomed out, the layout grows about its hearth as a map symbol. |
+
+## Settlements
+
+`cdlod/settlement.rs` lays out a settlement at each start hearth, deterministically from the
+seed: paths first (wandering out from the hearth, stopping at rivers), then plots along
+them, a house per plot with its door to the path, a worn yard, and a garden behind.
+Houses are drawn at 3× true size, like the trees (ADR 0026 §7). Zoomed out, the whole
+layout scales about its hearth by `(half_width / 650 m)^0.55`, so the village stays a
+readable cluster at valley zoom.
+
+`cdlod/houses.wgsl` instances one unit cottage mesh per house. Faces are flat-shaded
+from screen derivatives, so each wall and roof slope is one ramp shade. Detail (thatch
+courses, posts, door, windows) is drawn in whole art pixels and drops out when the house
+is too small to carry it. Paths, yards, gardens and the green are painted by the terrain
+shader from a small storage buffer.
+
+Is it beautiful? Up close it reads as a hamlet: warm thatch with dark courses, a bright
+gable against a shaded side, worn yards, tilled rows. Missing against the hamlet
+reference: chimney smoke, people, the round tree on the green, contact shade at wall
+bases, and paths that reach somewhere (water, fields, the next village).
+
+## Tree impostors
+
+`worldgen/viewer/examples/bake_trees.rs` ray-casts simple tree models with the game camera
+(pitch 36°) and writes `assets/trees/trees_mat.png` (material, tone, coverage) and
+`trees_nrm.png` (view-space normals). Re-bake with:
+
+    cargo run --release --manifest-path worldgen/viewer/Cargo.toml --example bake_trees
+
+Each tree is one quad. The shader picks the size tier nearest the tree's height in art
+pixels, so one sprite texel is one art pixel, and snaps the ground point to the art-pixel
+grid. The angle column is the camera's yaw step plus a per-tree turn. The atlases are
+fine to touch up by hand in Aseprite; re-baking overwrites them.
+
+## Ground swatches
+
+`worldgen/viewer/assets/swatches/<material>.png` are 32×32 tileable greyscale images, one
+texel per art pixel. Grey is a shade offset added to the lit ramp index: 0 = −2, 64 = −1,
+128 = base, 192 = +1, 255 = +2. Paint them in Aseprite with those five greys.
+
+The current set was seeded by `worldgen/viewer/tools/gen_swatches.py` from hand-designed
+stamps. It is a placeholder for an artist to repaint; once a swatch has been repainted,
+don't rerun the script over it.
+
+The swatch lattice is aligned to the camera's 45° yaw step and stretched along the view so
+texels stay square on screen. It is anchored in world metres, so it doesn't crawl when the
+camera pans. It does rescale during a continuous zoom; tying it to the √2 zoom ladder with
+a crossfade is still to do.
+
+## Next
+
+1. Tree shadows: crisper and longer, readable at valley zoom (the valley reference's
+   diagonal conifer shadows); a contact shadow under each trunk.
+2. Steep terrain still shows mesh facets as flat posterised polygons (see
+   `03-plateau-1200.png` in the project files). Cliffs need an authored treatment.
+3. Rivers: thinner and brighter, tapering at the source; drop the green fringe at map zooms.
+4. Repaint the swatches and tree atlases by hand; per-tier swatch sets for the map zooms.
+3. Rivers: thinner, brighter, tapering to 1–2 pixels at the source; drop the green
+   fringe at map zooms.

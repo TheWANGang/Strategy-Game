@@ -8,12 +8,12 @@ handled.
 No protocol-specific ADR is stored in this folder yet. The networking-v2
 authority decision and its companion semantic specification are:
 
-- [0020: Game referee and quorum-voted leadership](../netv2/0020-game-referee-and-leadership-voting.md)
+- [0030: Game referee and quorum-voted leadership](../netv2/0030-game-referee-and-leadership-voting.md)
 - [Referee and turn protocol](../netv2/referee-turn-protocol.md)
 
 The root decision index references proposed message, encoding, and cryptography
 specifications, but their source documents are absent in this checkout.
-ADR 0020 and the companion specification define semantic message and evidence
+ADR 0030 and the companion specification define semantic message and evidence
 concepts only; they are not a wire schema.
 
 ## Open questions
