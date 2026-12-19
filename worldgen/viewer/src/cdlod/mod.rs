@@ -1148,7 +1148,7 @@ impl CdlodRenderer {
             origin.ortho_view_proj(target_world, yaw_deg, pitch_deg, half_width_m, aspect);
         let inv_view_proj = view_proj.inverse();
 
-        let (sb, sh) = (215.0_f32.to_radians(), 36.0_f32.to_radians());
+        let (sb, sh) = (215.0_f32.to_radians(), 30.0_f32.to_radians());
         let sun = Vec3::new(sh.cos() * sb.sin(), sh.sin(), -sh.cos() * sb.cos()).normalize();
         let focus_local = origin.to_local(target_world);
         let sun_vp = build_sun_vp(focus_local, sun, half_width_m * 1.45);

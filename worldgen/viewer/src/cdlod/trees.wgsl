@@ -253,8 +253,14 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
 
     let base = vec3<f32>(local_xz.x, bed, local_xz.y);
     if for_shadow {
+        // Cast from a vertical card turned to face the sun, as tall as the sprite reads on
+        // screen, so trees throw long diagonal shadows (river-valley reference) instead of
+        // the squashed blot a camera-facing card makes from the sun's side.
         let art = u.eye.w;
-        let pos = base + u.cam_right.xyz * (qx * art) + u.cam_up.xyz * (qy * art);
+        let sun_flat = normalize(vec3<f32>(u.sun.x, 0.0, u.sun.z) + vec3<f32>(1e-4, 0.0, 0.0));
+        let right_s = vec3<f32>(-sun_flat.z, 0.0, sun_flat.x);
+        let up_scale = 1.0 / max(u.cam_up.y, 0.35);
+        let pos = base + right_s * (qx * art) + vec3<f32>(0.0, qy * art * up_scale, 0.0);
         o.clip = u.sun_view_proj * vec4<f32>(pos, 1.0);
         return o;
     }

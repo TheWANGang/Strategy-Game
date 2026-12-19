@@ -57,6 +57,7 @@ Judged against the hamlet, river valley and lake-map references.
 | 04   | `snapshots/04-settlement.png` | First procedural settlement: paths out from the hearth, plots along them, cottages (thatch, plaster, timber posts, door, windows, chimney) with yards and tilled gardens; trees cleared off them. Zoomed out, the layout grows about its hearth as a map symbol. |
 | 05   | `snapshots/05-town-cleanup.png`, `05-hamlet-150.png` | Town cleanup: chimney smoke as pixel puff stacks that drift and fade (smoke ramp); a planted landmark oak on the green; contact shade in a pixel band round each wall base; the first path heads for the nearest water; field strips along the outer paths; the green is trodden soil near the hearth, not a bright grass patch. |
 | 06   | `snapshots/06-middle-zoom.png` | Middle zooms (700 m to 3.5 km). Rivers take their outline from the bank SDF and lakes from a bilinear wet depth, so water edges are smooth ribbons instead of tile-sized staircases. Slopes turned from the sun darken at half rate and open ground never reaches the ramp's bottom shade, so shaded hillsides stop pooling into black holes. |
+| 07   | `snapshots/07-ground-and-shadows.png` | Against the river-valley reference: dry steppe ground muted from golden to earthy taupe; sun lowered to 30°; trees cast from a vertical sun-facing card so shadows are long and diagonal; the shadow depth bias was ~34 m of NDC slack (0.002 of a 17 km range), which detached every shadow from its trunk, now a fraction of a metre. Forest floors now sit in shade between trunks. |
 
 ## Settlements
 

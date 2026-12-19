@@ -10,12 +10,12 @@ Columns: 6
 135 160  74	grass 3
 170 181 101	grass 4
 207 208 138	grass 5
- 74  65  82	steppe 0
-110  92  85	steppe 1
-162 133  82	steppe 2
-201 163  95	steppe 3
-224 184 106	steppe 4
-246 212 136	steppe 5
+ 62  56  72	steppe 0
+ 95  84  88	steppe 1
+133 116  98	steppe 2
+165 141 112	steppe 3
+190 165 129	steppe 4
+215 194 154	steppe 5
  62  52  70	soil 0
  94  77  79	soil 1
 132 112  95	soil 2

@@ -64,13 +64,13 @@ fn local_at(px: vec2<i32>, size: vec2<i32>, d: f32) -> vec3<f32> {
 }
 
 fn sunlit(local_pos: vec3<f32>, n: vec3<f32>) -> f32 {
-    let bias_m = clamp(u.eye.w * 1.45, 2.2, 18.0);
+    let bias_m = clamp(u.eye.w * 0.8, 0.5, 10.0);
     let s = u.sun_view_proj * vec4<f32>(local_pos + n * bias_m, 1.0);
     let uv = vec2<f32>(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
     if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || s.z > 1.0 {
         return 1.0;
     }
-    return textureSampleCompareLevel(shadow_map, shadow_samp, uv, s.z - 0.0020);
+    return textureSampleCompareLevel(shadow_map, shadow_samp, uv, s.z - 0.00004);
 }
 
 fn shade(id: u32, idx: i32) -> vec3<f32> {
