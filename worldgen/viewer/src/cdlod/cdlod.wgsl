@@ -47,6 +47,25 @@ struct Frame {
 @group(0) @binding(0) var<uniform> u: Frame;
 @group(0) @binding(1) var tile_tex: texture_2d<f32>;
 @group(0) @binding(2) var tile_samp: sampler;
+@group(0) @binding(3) var swatches: texture_2d<f32>; // 32-texel band per material row (palette.rs)
+
+// Authored ground swatch (brief 5.2): a shade offset in whole steps (-2..+2) for this
+// material at this place. One swatch texel covers one art pixel on screen: the lattice is
+// aligned to the camera's 45-degree yaw step and stretched along the view so texels stay
+// square after foreshortening. It is anchored in world metres, so it does not crawl when
+// the camera pans.
+fn art_texel(xz: vec2<f32>) -> vec2<i32> {
+    let px_m = max(u.eye.w, 0.05);
+    let right = normalize(u.cam_right.xz);
+    let fwd = vec2<f32>(-right.y, right.x);
+    return vec2<i32>(floor(vec2<f32>(dot(xz, right) / px_m, dot(xz, fwd) * max(u.eye.y, 0.3) / px_m)));
+}
+
+fn swatch(id: u32, xz: vec2<f32>) -> f32 {
+    let q = ((art_texel(xz) % 32) + 32) % 32;
+    let v = textureLoad(swatches, vec2<i32>(q.x, q.y + (i32(id) - 1) * 32), 0).r;
+    return round((v - 0.5) * 4.0);
+}
 
 struct VertIn {
     @location(0) grid_uv: vec2<f32>,
@@ -311,17 +330,22 @@ fn fs_cdlod(i: VOut) -> GOut {
             micro = eval_micro_clumps(i.world_xz, clump_cell_m, stone_prob);
         }
         n = normalize(vec3<f32>(
-            n.x - micro.grad.x * micro_amp * 0.22,
+            n.x - micro.grad.x * micro_amp * 0.08,
             n.y,
-            n.z - micro.grad.y * micro_amp * 0.22,
+            n.z - micro.grad.y * micro_amp * 0.08,
         ));
-        micro_pocket_ao = select(0.0, 0.26 * micro_vis, micro.h < 0.04 && micro.cell_tone < 0.3);
+        micro_pocket_ao = 0.0;
     }
 
     // --- One material per pixel (ADR 0028 §3) ---
     // `pick` jitters thresholds by world-anchored clump, so borders interleave as tufts
     // instead of blending colours.
-    let pick = (micro.cell_seed - 0.5) * 0.16 * micro_vis + macro_patch * 0.05;
+    // The jitter cell is a 3x2 block of art pixels on the swatch lattice, so a border is
+    // made of small clean clusters rather than single-pixel confetti.
+    let tx = art_texel(i.world_xz);
+    let pick_cell = vec2<i32>(i32(floor(f32(tx.x) / 3.0)), i32(floor(f32(tx.y) / 2.0)));
+    let cell_seed = hash2(pick_cell, 47u);
+    let pick = (cell_seed - 0.5) * 0.16 + macro_patch * 0.05;
     var mat = MAT_STEPPE;
     var surf_class = 0.50;
 
@@ -353,8 +377,8 @@ fn fs_cdlod(i: VOut) -> GOut {
         } else {
             mat = MAT_LUSH;
         }
-        if bank_dist + (micro.cell_seed - 0.5) * 12.0 < 22.0 && micro_vis > 0.2 {
-            mat = select(MAT_MARSH, MAT_LUSH, micro.cell_tone > 0.55);
+        if bank_dist + (cell_seed - 0.5) * 12.0 < 22.0 && micro_vis > 0.2 {
+            mat = select(MAT_MARSH, MAT_LUSH, hash2(pick_cell, 67u) > 0.55);
         }
     }
 
@@ -365,9 +389,9 @@ fn fs_cdlod(i: VOut) -> GOut {
         surf_class = 0.50;
     }
 
-    // Tone: a fraction of a shade step, anchored to world clumps and patches. It only moves
-    // pixels that sit near a band edge, so edges come out ragged and hand-placed.
-    let tone = (micro.cell_tone - 0.5) * 0.5 * micro_vis + macro_patch * 1.1 + broad_patch * 0.6;
+    // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
+    // of a step, which only tips clusters near a band edge, so edges come out ragged.
+    let tone = swatch(mat, i.world_xz) + macro_patch * 1.1 + broad_patch * 0.6;
 
     out.albedo = gbuf(mat, tone, micro_pocket_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, surf_class);

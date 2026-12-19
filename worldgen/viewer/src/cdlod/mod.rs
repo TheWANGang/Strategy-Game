@@ -111,6 +111,7 @@ pub struct CdlodRenderer {
     cached_shadow_key: [f32; 6],
     macro_view: Option<wgpu::TextureView>,
     palette_view: Option<wgpu::TextureView>,
+    swatch_view: Option<wgpu::TextureView>,
     river_buf: Option<wgpu::Buffer>,
     river_count: u32,
     world_w_cells: usize,
@@ -214,6 +215,7 @@ impl CdlodRenderer {
                 uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
                 sampler_entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::SamplerBindingType::NonFiltering),
+                texture_entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -613,6 +615,7 @@ impl CdlodRenderer {
             cached_shadow_key: [f32::NAN; 6],
             macro_view: None,
             palette_view: None,
+            swatch_view: None,
             river_buf: None,
             river_count: 0,
             world_w_cells: 0,
@@ -653,6 +656,7 @@ impl CdlodRenderer {
     pub fn load_world(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
         if self.palette_view.is_none() {
             self.palette_view = Some(palette::create_palette_texture(device, queue));
+            self.swatch_view = Some(palette::create_swatch_texture(device, queue));
         }
         let t = &world.terrain;
         let w = t.width;
@@ -956,6 +960,12 @@ impl CdlodRenderer {
                 wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.tile_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.tile_samp) },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(
+                        self.swatch_view.as_ref().expect("load_world uploads the swatches"),
+                    ),
+                },
             ],
         });
 

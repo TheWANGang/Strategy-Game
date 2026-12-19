@@ -52,13 +52,27 @@ Judged against the hamlet, river valley and lake-map references.
 | Step | Frames | Change |
 |------|--------|--------|
 | 01   | `snapshots/01-palette-ramps.png` | Authored ramps; light indexes the ramp; flat water bands with a 1-px surf line; narrow strand instead of beaches; no haze, mist or vignette. |
+| 02   | `snapshots/02-ground-swatches.png`, `02-swatch-set.png` | Ground swatches give the pixel clusters (tufts, pebbles, ripples, cracks). Material borders interleave in 3×2 pixel blocks. Micro-relief no longer tilts normals per clump. |
+
+## Ground swatches
+
+`worldgen/viewer/assets/swatches/<material>.png` are 32×32 tileable greyscale images, one
+texel per art pixel. Grey is a shade offset added to the lit ramp index: 0 = −2, 64 = −1,
+128 = base, 192 = +1, 255 = +2. Paint them in Aseprite with those five greys.
+
+The current set was seeded by `worldgen/viewer/tools/gen_swatches.py` from hand-designed
+stamps. It is a placeholder for an artist to repaint; once a swatch has been repainted,
+don't rerun the script over it.
+
+The swatch lattice is aligned to the camera's 45° yaw step and stretched along the view so
+texels stay square on screen. It is anchored in world metres, so it doesn't crawl when the
+camera pans. It does rescale during a continuous zoom; tying it to the √2 zoom ladder with
+a crossfade is still to do.
 
 ## Next
 
-1. Ground swatches drawn at art-pixel size (grass, meadow, steppe, soil, sand), sampled
-   in world space, to replace the procedural speckle at close zoom (brief 5.2).
-2. Trees: authored silhouettes with a lit and a shaded side and a crisp cast shadow
-   (brief 5.3). Note that ADR 0028 §4 says "no hand-drawn sprite sheets"; the brief
-   suggests sprites or baked impostors. That needs a decision before the work starts.
+1. Trees: baked impostor sprites (decided; ADR 0028 §4 amended), 8 angles with normal
+   and depth, lit by the ramps, with crisp cast shadows (brief 5.3).
+2. Repaint the swatches by hand, and add per-tier swatch sets for the map zooms.
 3. Rivers: thinner, brighter, tapering to 1–2 pixels at the source; drop the green
    fringe at map zooms.
