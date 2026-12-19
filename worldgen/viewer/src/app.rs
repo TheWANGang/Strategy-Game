@@ -6,7 +6,7 @@ use glam::Vec3;
 
 use crate::camera::{Camera, auto_pitch, pick};
 use crate::regions;
-use crate::renderer::{FrameParams, Look, OverlayOptions, surface_smooth, surface_units};
+use crate::renderer::{FrameParams, Ribbon, Look, OverlayOptions, surface_smooth, surface_units};
 use crate::stylized::Stylized;
 use crate::world::{self, World};
 
@@ -52,6 +52,12 @@ pub struct ViewerApp {
     /// Game state, and the region the player is editing.
     game: Option<sim::GameState>,
     selected: Option<sim::RegionId>,
+    parcels: Option<regions::ParcelMap>,
+    /// Region borders, rebuilt when the game state or selection changes (`None` = stale).
+    region_ribbons: Option<Vec<Ribbon>>,
+    /// Every parcel border, for judging worldgen's parcels.
+    show_parcels: bool,
+    parcel_ribbons: Option<Vec<Ribbon>>,
 }
 
 impl ViewerApp {
@@ -97,6 +103,10 @@ impl ViewerApp {
             show_panel: true,
             game: None,
             selected: None,
+            parcels: None,
+            region_ribbons: None,
+            show_parcels: false,
+            parcel_ribbons: None,
         }
     }
 
@@ -130,6 +140,9 @@ impl ViewerApp {
                 let (game, region) = regions::dummy_game(&w);
                 self.game = Some(game);
                 self.selected = region;
+                self.parcels = Some(regions::ParcelMap::new(&w));
+                self.region_ribbons = None;
+                self.parcel_ribbons = None;
                 self.world = Some(w);
                 self.update_max_surface();
             }
@@ -274,17 +287,20 @@ impl ViewerApp {
                     ui.horizontal(|ui| {
                         ui.colored_label(egui::Color32::from_rgb(cr, cg, cb), "■");
                         let on = self.selected == Some(id);
-                        let n = game.cells_of(id).count();
-                        if ui.selectable_label(on, format!("{} ({n} cells)", r.label)).clicked() {
+                        let n = game.parcels_of(id).count();
+                        if ui.selectable_label(on, format!("{} ({n} parcels)", r.label)).clicked() {
                             self.selected = if on { None } else { Some(id) };
+                            self.region_ribbons = None;
                         }
                     });
                 }
                 ui.label(
-                    egui::RichText::new("Select a region, then click a cell next to it to add it, or right-click one of its cells to remove it.")
+                    egui::RichText::new("Select a region, then click a parcel next to it to add it, or right-click one of its parcels to remove it.")
                         .weak()
                         .small(),
                 );
+                ui.checkbox(&mut self.show_parcels, "Show all parcels")
+                    .on_hover_text("Parcel borders: blue along rivers, brown along ridges, white at coasts");
             });
         }
 
@@ -343,9 +359,11 @@ impl ViewerApp {
         let t = &w.terrain;
         let Some(i) = t.index(x, y) else { return };
         let land = t.is_land(i);
-        if let Some((game, c)) = self.game.as_ref().and_then(|g| Some((g, regions::sim_cell(g, w, (x, y))?))) {
-            let owner = game.owner(c).and_then(|id| game.region(id)).map_or("unowned", |r| r.label.as_str());
-            ui.label(format!("Sim cell ({}, {}) · {owner}", c.x, c.y));
+        if let Some(game) = &self.game {
+            let p = sim::ParcelId(t.parcel_id[i]);
+            let owner = game.owner(p).and_then(|id| game.region(id)).map_or("unowned", |r| r.label.as_str());
+            let cells = w.manifest.parcels.get(p.0 as usize).map_or(0, |q| q.cells);
+            ui.label(format!("Parcel {} · {cells} cells · {owner}", p.0));
         }
         let mat = world::MATERIAL_NAMES.get(t.material_id[i] as usize).copied().unwrap_or("?");
         let biome = world::BIOME_NAMES.get(t.biome_id[i] as usize).copied().unwrap_or("?");
@@ -567,13 +585,13 @@ impl eframe::App for ViewerApp {
             self.handle_input(ui, &response, th * scale, ppp);
             let frame_camera = self.camera.snapped(th);
             self.update_hover(&response, rect, &frame_camera);
-            let hover_cell = match (&self.game, &self.world, self.hover) {
-                (Some(g), Some(w), Some(h)) => regions::sim_cell(g, w, h),
+            let hover_parcel = match (&self.world, self.hover) {
+                (Some(w), Some(h)) => regions::parcel_at(w, h),
                 _ => None,
             };
-            if let (Some(game), Some(c)) = (self.game.as_mut(), hover_cell) {
+            if let (Some(game), Some(p)) = (self.game.as_mut(), hover_parcel) {
                 // Clicks become sim actions; the sim decides whether they are allowed.
-                let intent = regions::intent(game, self.selected, c);
+                let intent = regions::intent(game, self.selected, p);
                 let action = if response.clicked() {
                     intent.add
                 } else if response.secondary_clicked() {
@@ -582,16 +600,25 @@ impl eframe::App for ViewerApp {
                     None
                 };
                 if let Some(a) = action {
-                    if let Err(e) = game.apply(&a) {
-                        self.status = format!("Refused: {e}");
+                    match game.apply(&a) {
+                        Ok(()) => self.region_ribbons = None,
+                        Err(e) => self.status = format!("Refused: {e}"),
                     }
                 }
             }
-            let ribbons = self
-                .game
-                .as_ref()
-                .map(|g| regions::ribbons(g, self.selected, hover_cell))
-                .unwrap_or_default();
+            let mut ribbons = Vec::new();
+            if let (Some(w), Some(game), Some(map)) = (&self.world, &self.game, &self.parcels) {
+                if self.show_parcels {
+                    ribbons.extend_from_slice(self.parcel_ribbons.get_or_insert_with(|| regions::parcel_ribbons(w, map)));
+                }
+                let selected = self.selected;
+                ribbons.extend_from_slice(
+                    self.region_ribbons.get_or_insert_with(|| regions::region_ribbons(w, map, game, selected)),
+                );
+                if let Some(p) = hover_parcel {
+                    ribbons.extend(regions::hover_ribbons(w, map, game, selected, p));
+                }
+            }
 
             let Some(w) = &self.world else {
                 ui.painter().text(

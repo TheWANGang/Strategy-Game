@@ -35,6 +35,7 @@ pub fn terrain_bin_fields() -> Vec<String> {
         "resource_mask:u8".into(),
         "flags:u8".into(),
         "shade_seed:u8".into(),
+        "parcel_id:u32".into(),
     ]
 }
 
@@ -70,7 +71,7 @@ pub struct EncodedWorld {
 
 /// Encode `terrain.bin`, `terrain_summary.bin` and `world.json` in memory.
 pub fn encode_world(grid: &WorldGrid, manifest: &WorldManifest) -> std::io::Result<EncodedWorld> {
-    let mut terrain_bin = Vec::with_capacity(32 + 48 * grid.len());
+    let mut terrain_bin = Vec::with_capacity(32 + 52 * grid.len());
     encode_terrain_bin(&mut terrain_bin, grid)?;
     let mut terrain_summary_bin = Vec::new();
     encode_summary_bin(
@@ -141,6 +142,9 @@ pub fn encode_terrain_bin(w: &mut impl Write, grid: &WorldGrid) -> std::io::Resu
     w.write_all(&grid.resource_mask)?;
     w.write_all(&grid.flags)?;
     w.write_all(&grid.shade_seed)?;
+    for &v in &grid.parcel_id {
+        w.write_all(&v.to_le_bytes())?;
+    }
     Ok(())
 }
 

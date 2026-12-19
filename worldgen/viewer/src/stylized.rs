@@ -1400,8 +1400,15 @@ fn ribbon_geometry(mesh: &MeshGpu, ribbons: &[Ribbon]) -> Vec<OverlayVertex> {
                 if w1 <= w0 {
                     continue;
                 }
-                let off = |p: [f32; 2], w: f32| (p[0] + r.inward[0] * w, p[1] + r.inward[1] * w);
-                let q = [off(p0, w0), off(p1, w0), off(p1, w1), off(p0, w1)];
+                let inward = |t: f32| {
+                    let [a, b] = r.inward;
+                    let v = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    let l = (v[0] * v[0] + v[1] * v[1]).sqrt().max(1e-4);
+                    [v[0] / l, v[1] / l]
+                };
+                let (n0, n1) = (inward(t0), inward(t1));
+                let off = |p: [f32; 2], n: [f32; 2], w: f32| (p[0] + n[0] * w, p[1] + n[1] * w);
+                let q = [off(p0, n0, w0), off(p1, n1, w0), off(p1, n1, w1), off(p0, n0, w1)];
                 let v = [at(q[0].0, q[0].1, c0), at(q[1].0, q[1].1, c0), at(q[2].0, q[2].1, c1), at(q[3].0, q[3].1, c1)];
                 for i in [0, 1, 2, 0, 2, 3] {
                     out.push(v[i]);

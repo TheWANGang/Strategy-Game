@@ -74,8 +74,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let overlay = OverlayOptions::default();
     let ribbons = if std::env::var_os("SNAPSHOT_REGIONS").is_some() {
         let (game, selected) = crate::regions::dummy_game(&world);
-        let hover = selected.and_then(|id| game.cells_of(id).next()).and_then(|c| c.step(sim::Dir::North)?.step(sim::Dir::North));
-        crate::regions::ribbons(&game, selected, hover)
+        let map = crate::regions::ParcelMap::new(&world);
+        let mut r = Vec::new();
+        if std::env::var_os("SNAPSHOT_PARCELS").is_some() {
+            r = crate::regions::parcel_ribbons(&world, &map);
+        }
+        r.extend(crate::regions::region_ribbons(&world, &map, &game, selected));
+        r
     } else {
         Vec::new()
     };

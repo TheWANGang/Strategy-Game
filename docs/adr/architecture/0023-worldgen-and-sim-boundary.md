@@ -118,3 +118,4 @@ Anything the rules can depend on is generated (or, later, game state) at a fixed
 5. Canal capacity tiers (e.g. shallow barge canal vs. ocean-ship canal, upgradable across eras) and whether neglected canals require maintenance or silt up.
 6. Whether `worldgen` generates a fine polygon mesh internally before rasterising, or stays raster-only throughout.
 7. The style of ground shape below cell size (smooth, terraced, stepped) and its resolution, since buildings and movement depend on it; and whether movement uses a pre-computed navigation mesh.
+8. Parcels: worldgen outputs small natural areas bounded by rivers, ridges and coasts (`worldgen/FORMAT.md`). The game-state harness grows a dummy region parcel by parcel. Whether reach eventually spreads over parcels or stays organic over `TerrainSummary` (section 5) is open; organic reach is the likely long-term model.

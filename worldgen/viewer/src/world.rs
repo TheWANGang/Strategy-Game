@@ -82,6 +82,7 @@ pub struct Terrain {
     pub resource_mask: Vec<u8>,
     pub flags: Vec<u8>,
     pub shade_seed: Vec<u8>,
+    pub parcel_id: Vec<u32>,
 }
 
 impl Terrain {
@@ -191,7 +192,7 @@ pub fn parse_terrain_bin(bytes: &[u8]) -> Result<Terrain, FormatError> {
     let n = width
         .checked_mul(height)
         .ok_or_else(|| FormatError("terrain.bin: size overflow".into()))?;
-    let expected = 32 + 48 * n;
+    let expected = 32 + 52 * n;
     if bytes.len() != expected {
         return Err(FormatError(format!(
             "terrain.bin: expected {expected} bytes for {width}x{height}, got {}",
@@ -220,6 +221,7 @@ pub fn parse_terrain_bin(bytes: &[u8]) -> Result<Terrain, FormatError> {
         resource_mask: r.u8s(n)?,
         flags: r.u8s(n)?,
         shade_seed: r.u8s(n)?,
+        parcel_id: r.u32s(n)?,
     })
 }
 
@@ -242,6 +244,33 @@ pub struct Manifest {
     pub candidate_canals: Vec<Canal>,
     #[serde(default)]
     pub starts: Vec<Start>,
+    #[serde(default)]
+    pub parcels: Vec<Parcel>,
+    #[serde(default)]
+    pub parcel_edges: Vec<ParcelEdge>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Parcel {
+    pub id: u32,
+    pub water: bool,
+    pub cells: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum ParcelEdgeKind {
+    Open,
+    River,
+    Ridge,
+    Coast,
+    Sea,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ParcelEdge {
+    pub a: u32,
+    pub b: u32,
+    pub kind: ParcelEdgeKind,
 }
 
 #[derive(Debug, Clone, Deserialize)]

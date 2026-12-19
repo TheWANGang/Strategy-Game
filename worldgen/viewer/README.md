@@ -66,5 +66,5 @@ cargo test --release --manifest-path worldgen/viewer/Cargo.toml
 - `renderer.rs`: settings and helpers shared by the engine, the UI and snapshots.
 - `snapshot.rs`: renders one frame natively, without a window, for checking the look:
   `cargo run --release -- --snapshot out.ppm continents 42 45 8` (preset, seed, rotation,
-  zoom; `SNAPSHOT_LAYER=3` or `SNAPSHOT_OVERLAY=1` for layers and the overlay). Uses any Vulkan device, including Mesa's software driver.
+  zoom; `SNAPSHOT_LAYER=3` or `SNAPSHOT_OVERLAY=1` for layers and the overlay; `SNAPSHOT_REGIONS=1`, plus `SNAPSHOT_PARCELS=1`, for the dummy region and parcel borders). Uses any Vulkan device, including Mesa's software driver.
 - `app.rs`: the egui tool UI. The renderer doesn't depend on egui.

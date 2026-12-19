@@ -3,7 +3,8 @@
 Each generated world is written to its own directory containing three files:
 
 1. `world.json` — metadata, presets/parameters, validation report, `plates`, `basins`,
-   `places`, `routes` (with exact pixel polylines), `candidate_canals`, and `starts`.
+   `places`, `routes` (with exact pixel polylines), `candidate_canals`, `starts`, `parcels`
+   and `parcel_edges`.
 2. `terrain.bin` — full-resolution planar raster for presentation/rendering
    (default `512 × 256`, **little-endian**, row-major `index = y * width + x`).
 3. `terrain_summary.bin` — half-resolution immutable integer grid intended for `sim`
@@ -30,7 +31,7 @@ true, column `width - 1` connects seamlessly to column `0`.
 
 ### Planar arrays (from offset `32`, each length `width * height`)
 
-Total body size is **`48 * width * height` bytes** (`6,291,488` bytes total at `512 × 256`):
+Total body size is **`52 * width * height` bytes** (`6,815,776` bytes total at `512 × 256`):
 
 | Order | Name | Element | Notes |
 |-------|------|---------|-------|
@@ -51,6 +52,7 @@ Total body size is **`48 * width * height` bytes** (`6,291,488` bytes total at `
 | 15 | `resource_mask` | `u8` | Resource bitmask (below) |
 | 16 | `flags` | `u8` | Cell flags bitmask (below) |
 | 17 | `shade_seed` | `u8` | Deterministic per-pixel hash `0..=255` for painterly jitter |
+| 18 | `parcel_id` | `u32` | Parcel the cell belongs to (see `parcels` in `world.json`) |
 
 ### `MaterialId` (`u8`)
 
@@ -124,3 +126,18 @@ See [`src/types.rs`](src/types.rs) (`WorldManifest`). Key sections:
 - `starts` — candidate start sites with `early_score`, `industrial_score`, `modern_score`, `overall_score`.
 - `plates` & `basins` — tectonic plate vectors and water basin metadata.
 - `validation` & `stats` — pass/fail checks and aggregate counts.
+
+---
+
+## Parcels
+
+Parcels are small natural areas, the units game state is built on: a few dozen cells of
+land, more of water. Land and water never share a parcel. Borders settle along rivers and
+ridges where they can; deserts, ice and high mountains get larger parcels.
+
+- `terrain.bin` field `parcel_id` gives each cell's parcel.
+- `world.json` `parcels`: `{ id, water, cells, x, y, mean_elevation_m }`, where `(x, y)` is
+  a cell inside the parcel.
+- `world.json` `parcel_edges`: `{ a, b, kind, length }` for each pair of parcels sharing a
+  border (`a < b`), with the border's length in cell sides. `kind` is `Open`, `River`,
+  `Ridge`, `Coast` or `Sea`.

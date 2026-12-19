@@ -14,6 +14,7 @@ pub mod features;
 pub mod grid;
 pub mod hydrology;
 pub mod noise;
+pub mod parcels;
 pub mod terrain;
 pub mod types;
 
@@ -81,6 +82,7 @@ pub fn generate_once(params: &WorldParams, seed: u64, attempt: u32) -> Generated
     let (river_pct, lake_count) = hydrology::run_hydrology(&mut grid, params);
     climate::run_climate_and_biomes(&mut grid, params, seed);
     let extracted = features::extract_features(&mut grid, params, attempt);
+    let (parcels, parcel_edges) = parcels::build_parcels(&mut grid, seed);
 
     let stats = export::compute_stats(
         &grid,
@@ -110,6 +112,8 @@ pub fn generate_once(params: &WorldParams, seed: u64, attempt: u32) -> Generated
         routes: extracted.routes,
         candidate_canals: extracted.candidate_canals,
         starts: extracted.starts,
+        parcels,
+        parcel_edges,
     };
 
     GeneratedWorld { grid, manifest }

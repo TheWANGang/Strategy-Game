@@ -118,8 +118,9 @@ impl Default for OverlayOptions {
 pub struct Ribbon {
     pub a: [f32; 2],
     pub b: [f32; 2],
-    /// Unit vector from the edge into the side the strip lies on.
-    pub inward: [f32; 2],
+    /// Unit vectors from the edge into the side the strip lies on, at `a` and at `b`
+    /// (they differ where strips join round a bend).
+    pub inward: [[f32; 2]; 2],
     pub solid: f32,
     pub width: f32,
     pub colour: [u8; 4],

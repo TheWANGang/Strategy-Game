@@ -186,8 +186,8 @@ fn binary_export_headers_and_exact_sizes() {
         u32::from_le_bytes(terr[16..20].try_into().expect("h")),
         64
     );
-    // Header (32) + 8*f32(32) + 2*u32(8) + 1*u16(2) + 6*u8(6) = 48 bytes per cell.
-    assert_eq!(terr.len(), 32 + 128 * 64 * 48);
+    // Header (32) + 8*f32(32) + 2*u32(8) + 1*u16(2) + 6*u8(6) + 1*u32(4) = 52 bytes per cell.
+    assert_eq!(terr.len(), 32 + 128 * 64 * 52);
 
     let summ = fs::read(tmp.join("terrain_summary.bin")).expect("read terrain_summary.bin");
     assert_eq!(&summ[0..8], SUMMARY_BIN_MAGIC);

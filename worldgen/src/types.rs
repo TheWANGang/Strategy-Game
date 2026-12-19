@@ -424,6 +424,43 @@ pub struct CandidateCanal {
     pub elevation_profile_m: Vec<f32>,
 }
 
+/// What separates two neighbouring parcels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParcelEdgeKind {
+    /// Open land: nothing in the way.
+    Open,
+    /// A river runs along the edge (a barrier until bridges, ADR 0020).
+    River,
+    /// The edge follows high ground between the two parcels.
+    Ridge,
+    /// Land meets water.
+    Coast,
+    /// Between two water parcels.
+    Sea,
+}
+
+/// A parcel: a small natural area of land or water (a few dozen cells of land, more of
+/// water), bounded where possible by rivers, ridges and coasts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParcelInfo {
+    pub id: u32,
+    pub water: bool,
+    pub cells: u32,
+    /// A cell inside the parcel (its seed).
+    pub x: u16,
+    pub y: u16,
+    pub mean_elevation_m: f32,
+}
+
+/// Two parcels that share a border, with the border's length in cell sides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParcelEdge {
+    pub a: u32,
+    pub b: u32,
+    pub kind: ParcelEdgeKind,
+    pub length: u32,
+}
+
 /// Candidate nation starting location with multi-era fairness metrics.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartSite {
@@ -495,4 +532,6 @@ pub struct WorldManifest {
     pub routes: Vec<Route>,
     pub candidate_canals: Vec<CandidateCanal>,
     pub starts: Vec<StartSite>,
+    pub parcels: Vec<ParcelInfo>,
+    pub parcel_edges: Vec<ParcelEdge>,
 }
