@@ -1043,12 +1043,18 @@ fn build_mesh(world: &World, look: &Look) -> Mesh {
                     if t.flags[i] & flags::IS_RIVER == 0 {
                         continue;
                     }
+                    // At the sea or a lake, a river runs only to the shore; the water mesh
+                    // takes over there.
+                    let mouth = !t.is_land(d);
                     let half = ((t.flow_accum[i] as f32 + 1.0).ln() / 18.0).clamp(0.07, 0.4) * 0.5 + 0.05;
                     let (pc, pd) = (river_point(i), river_point(d));
                     let m1 = (pc + pd) * 0.5;
                     let m2 = match downstream(d) {
                         Some(e) if t.flags[d] & flags::IS_RIVER != 0 => (pd + river_point(e)) * 0.5,
-                        _ => pd,
+                        // The last land cell before the coast is often not flagged as river:
+                        // run on through it, so the river meets the shore.
+                        Some(e) => river_point(e),
+                        None => pd,
                     };
                     // A source (no river flowing in) also draws its first half step.
                     let source = !(0..8).any(|k| {
@@ -1059,8 +1065,8 @@ fn build_mesh(world: &World, look: &Look) -> Mesh {
                             t.flags[j] & flags::IS_RIVER != 0 && downstream(j) == Some(i)
                         }
                     });
-                    let mut curves = vec![(m1, pd, m2)];
-                    if source {
+                    let mut curves = if mouth { vec![(pc, (pc + m1) * 0.5, m1)] } else { vec![(m1, pd, m2)] };
+                    if source && !mouth {
                         curves.push((pc, (pc + m1) * 0.5, m1));
                     }
                     for (p0, ctrl, p2) in curves {
