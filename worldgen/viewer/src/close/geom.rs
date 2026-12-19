@@ -136,7 +136,12 @@ pub fn flood_water(f: &Flood) -> Vec<WaterVertex> {
             // Average the cells that meet at this corner.
             let (mut d, mut b, mut k) = (0.0, 0.0, 0.0);
             let mut dmax: f32 = 0.0;
-            for (ci, cj) in [(i, j), (i.wrapping_sub(1), j), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j.wrapping_sub(1))] {
+            for (ci, cj) in [
+                (i, j),
+                (i.wrapping_sub(1), j),
+                (i, j.wrapping_sub(1)),
+                (i.wrapping_sub(1), j.wrapping_sub(1)),
+            ] {
                 if ci < n && cj < n {
                     let c = cj * n + ci;
                     d += f.depth[c];
@@ -213,7 +218,10 @@ impl Builder {
     pub fn tri_n(&mut self, p: [Vec3; 3], n: [Vec3; 3]) {
         for (p, n) in p.into_iter().zip(n) {
             let s = if self.sway_height > 0.0 {
-                ((p.y - self.sway_base) / self.sway_height).clamp(0.0, 1.0).powi(2) * self.sway[0]
+                ((p.y - self.sway_base) / self.sway_height)
+                    .clamp(0.0, 1.0)
+                    .powi(2)
+                    * self.sway[0]
             } else {
                 0.0
             };
@@ -238,7 +246,8 @@ impl Builder {
 
     /// A box: centre, half sizes along its own axes, turned by `rot`.
     pub fn cuboid(&mut self, centre: Vec3, half: Vec3, rot: Mat3) {
-        let p = |x: f32, y: f32, z: f32| centre + rot * Vec3::new(x * half.x, y * half.y, z * half.z);
+        let p =
+            |x: f32, y: f32, z: f32| centre + rot * Vec3::new(x * half.x, y * half.y, z * half.z);
         let c = [
             p(-1.0, -1.0, -1.0),
             p(1.0, -1.0, -1.0),
@@ -324,8 +333,14 @@ impl Builder {
         let rim = |s: usize| {
             let a = std::f32::consts::TAU * (s % segs) as f32 / segs as f32 + seed as f32;
             let r = radius * (0.8 + 0.4 * hash01(seed, (s % segs) as u32, 79));
-            let p = base + Vec3::new(a.cos() * r, -0.15 * r * hash01(seed, (s % segs) as u32, 80), a.sin() * r);
-            let n = Vec3::new(a.cos() * slope.cos(), slope.sin(), a.sin() * slope.cos()).normalize();
+            let p = base
+                + Vec3::new(
+                    a.cos() * r,
+                    -0.15 * r * hash01(seed, (s % segs) as u32, 80),
+                    a.sin() * r,
+                );
+            let n =
+                Vec3::new(a.cos() * slope.cos(), slope.sin(), a.sin() * slope.cos()).normalize();
             (p, n)
         };
         for s in 0..segs {
@@ -375,7 +390,9 @@ fn roof_rise(h: &House) -> f32 {
 /// A house from its parts: walls, a roof, a door and windows, maybe a chimney.
 pub fn house(b: &mut Builder, h: &House, ground: &dyn Fn(f32, f32) -> f32) {
     let rot = yaw_rot(h.yaw);
-    let at = |x: f32, y: f32, z: f32| Vec3::new(h.x, 0.0, h.z) + rot * Vec3::new(x, 0.0, z) + Vec3::Y * y;
+    let at = |x: f32, y: f32, z: f32| {
+        Vec3::new(h.x, 0.0, h.z) + rot * Vec3::new(x, 0.0, z) + Vec3::Y * y
+    };
     let (hl, hw) = (h.length * 0.5, h.width * 0.5);
     let floor = h.floor_m;
     let top = floor + h.wall_m;
@@ -395,14 +412,26 @@ pub fn house(b: &mut Builder, h: &House, ground: &dyn Fn(f32, f32) -> f32) {
     };
     // Plinth of field stones.
     b.paint(vary(rgb(0x7e786e), s, 2, 0.1), kind::STONE);
-    b.cuboid(at(0.0, (low - 0.3 + floor + 0.25) * 0.5, 0.0), Vec3::new(hl + 0.12, (floor + 0.25 - low + 0.3) * 0.5, hw + 0.12), rot);
+    b.cuboid(
+        at(0.0, (low - 0.3 + floor + 0.25) * 0.5, 0.0),
+        Vec3::new(hl + 0.12, (floor + 0.25 - low + 0.3) * 0.5, hw + 0.12),
+        rot,
+    );
     b.paint(wall_col, wall_kind);
-    b.cuboid(at(0.0, (floor + top) * 0.5, 0.0), Vec3::new(hl, (top - floor) * 0.5, hw), rot);
+    b.cuboid(
+        at(0.0, (floor + top) * 0.5, 0.0),
+        Vec3::new(hl, (top - floor) * 0.5, hw),
+        rot,
+    );
     // Timber frame on daub houses: corner posts and a top beam.
     if h.walls == Walls::Daub {
         b.paint(vary(rgb(0x5a3f2a), s, 3, 0.1), kind::WOOD);
         for (x, z) in [(-hl, -hw), (hl, -hw), (hl, hw), (-hl, hw)] {
-            b.cuboid(at(x, (floor + top) * 0.5, z), Vec3::new(0.14, (top - floor) * 0.5, 0.14), rot);
+            b.cuboid(
+                at(x, (floor + top) * 0.5, z),
+                Vec3::new(0.14, (top - floor) * 0.5, 0.14),
+                rot,
+            );
         }
         for z in [-hw, hw] {
             b.cuboid(at(0.0, top - 0.1, z), Vec3::new(hl, 0.1, 0.08), rot);
@@ -430,7 +459,8 @@ pub fn house(b: &mut Builder, h: &House, ground: &dyn Fn(f32, f32) -> f32) {
     };
     let ridge_at = |i: usize| ridge - dip(i);
     let eave_at = |i: usize, side: f32| {
-        eave - dip(i) * 0.5 + (hash01(s, 20 + i as u32 + if side > 0.0 { 10 } else { 0 }, 14) - 0.5) * 0.16
+        eave - dip(i) * 0.5
+            + (hash01(s, 20 + i as u32 + if side > 0.0 { 10 } else { 0 }, 14) - 0.5) * 0.16
     };
     let d = Vec3::Y * -thick;
     for side in [-1.0_f32, 1.0] {
@@ -484,19 +514,35 @@ pub fn house(b: &mut Builder, h: &House, ground: &dyn Fn(f32, f32) -> f32) {
         let seg = (hl + ox) / segs as f32;
         for i in 0..segs {
             let y = (ridge_at(i) + ridge_at(i + 1)) * 0.5;
-            b.cuboid(at((xs(i) + xs(i + 1)) * 0.5, y + 0.05, 0.0), Vec3::new(seg + 0.05, 0.16, 0.26), rot);
+            b.cuboid(
+                at((xs(i) + xs(i + 1)) * 0.5, y + 0.05, 0.0),
+                Vec3::new(seg + 0.05, 0.16, 0.26),
+                rot,
+            );
         }
     }
     // Door: a dark recess and a plank door, on the path side.
     let ds = h.door_side;
     let door_x = (hash01(s, 7, 14) - 0.5) * (hl - 1.2);
     b.paint(vary(rgb(0x5b3b24), s, 6, 0.15), kind::WOOD);
-    b.cuboid(at(door_x, floor + 0.95, ds * (hw + 0.03)), Vec3::new(0.5, 0.95, 0.06), rot);
+    b.cuboid(
+        at(door_x, floor + 0.95, ds * (hw + 0.03)),
+        Vec3::new(0.5, 0.95, 0.06),
+        rot,
+    );
     b.paint(rgb(0x3c2a1c), kind::WOOD);
-    b.cuboid(at(door_x, floor + 1.95, ds * (hw + 0.06)), Vec3::new(0.62, 0.09, 0.08), rot);
+    b.cuboid(
+        at(door_x, floor + 1.95, ds * (hw + 0.06)),
+        Vec3::new(0.62, 0.09, 0.08),
+        rot,
+    );
     b.paint(rgb(0x6e6a62), kind::STONE);
     let step = at(door_x, 0.0, ds * (hw + 0.45));
-    b.cuboid(Vec3::new(step.x, floor - 0.05, step.z), Vec3::new(0.6, 0.12, 0.3), rot);
+    b.cuboid(
+        Vec3::new(step.x, floor - 0.05, step.z),
+        Vec3::new(0.6, 0.12, 0.3),
+        rot,
+    );
     // Windows: small shuttered openings.
     let windows = 1 + (hash01(s, 8, 14) * 2.0) as usize;
     for k in 0..windows {
@@ -509,32 +555,61 @@ pub fn house(b: &mut Builder, h: &House, ground: &dyn Fn(f32, f32) -> f32) {
             continue;
         }
         b.paint(rgb(0x2a2420), kind::PLAIN);
-        b.cuboid(at(x, floor + 1.35, ds * (hw + 0.02)), Vec3::new(0.32, 0.28, 0.04), rot);
+        b.cuboid(
+            at(x, floor + 1.35, ds * (hw + 0.02)),
+            Vec3::new(0.32, 0.28, 0.04),
+            rot,
+        );
         b.paint(vary(rgb(0x6a4a30), s, 9, 0.1), kind::WOOD);
-        b.cuboid(at(x - 0.48, floor + 1.35, ds * (hw + 0.05)), Vec3::new(0.15, 0.3, 0.03), rot);
+        b.cuboid(
+            at(x - 0.48, floor + 1.35, ds * (hw + 0.05)),
+            Vec3::new(0.15, 0.3, 0.03),
+            rot,
+        );
     }
     // A back window too.
     b.paint(rgb(0x2a2420), kind::PLAIN);
-    b.cuboid(at(-door_x * 0.5, floor + 1.35, -ds * (hw + 0.02)), Vec3::new(0.28, 0.25, 0.04), rot);
+    b.cuboid(
+        at(-door_x * 0.5, floor + 1.35, -ds * (hw + 0.02)),
+        Vec3::new(0.28, 0.25, 0.04),
+        rot,
+    );
     if h.chimney {
         let c = chimney_top(h);
         let base = floor + h.wall_m * 0.5;
         b.paint(vary(rgb(0x8a8378), s, 10, 0.1), kind::STONE);
-        b.cuboid(Vec3::new(c.x, (base + c.y) * 0.5, c.z), Vec3::new(0.38, (c.y - base) * 0.5, 0.38), rot);
+        b.cuboid(
+            Vec3::new(c.x, (base + c.y) * 0.5, c.z),
+            Vec3::new(0.38, (c.y - base) * 0.5, 0.38),
+            rot,
+        );
         b.paint(rgb(0x2b2622), kind::PLAIN);
-        b.cuboid(Vec3::new(c.x, c.y + 0.02, c.z), Vec3::new(0.22, 0.03, 0.22), rot);
+        b.cuboid(
+            Vec3::new(c.x, c.y + 0.02, c.z),
+            Vec3::new(0.22, 0.03, 0.22),
+            rot,
+        );
     }
     // Woodpile against a wall.
     if hash01(s, 11, 14) < 0.7 {
         let side = -ds;
         b.paint(vary(rgb(0x8d6a45), s, 12, 0.12), kind::WOOD);
         let p = at(hl * 0.3, 0.0, side * (hw + 0.45));
-        b.cuboid(Vec3::new(p.x, floor + 0.45, p.z), Vec3::new(1.1, 0.45, 0.3), rot);
+        b.cuboid(
+            Vec3::new(p.x, floor + 0.45, p.z),
+            Vec3::new(1.1, 0.45, 0.3),
+            rot,
+        );
     }
 }
 
 /// Fence posts around a garden, and rows of crops.
-pub fn garden(b: &mut Builder, g: &worldgen::hamlet::Garden, ground: &dyn Fn(f32, f32) -> f32, seed: u32) {
+pub fn garden(
+    b: &mut Builder,
+    g: &worldgen::hamlet::Garden,
+    ground: &dyn Fn(f32, f32) -> f32,
+    seed: u32,
+) {
     let rot = yaw_rot(g.yaw);
     let at = |x: f32, z: f32| Vec3::new(g.x, 0.0, g.z) + rot * Vec3::new(x, 0.0, z);
     let (hl, hw) = (g.length * 0.5, g.width * 0.5);
@@ -552,14 +627,22 @@ pub fn garden(b: &mut Builder, g: &worldgen::hamlet::Garden, ground: &dyn Fn(f32
             let t = s as f32 / n as f32;
             let p = at(a.0 + (c.0 - a.0) * t, a.1 + (c.1 - a.1) * t);
             let y = ground(p.x, p.z);
-            b.cuboid(Vec3::new(p.x, y + 0.45, p.z), Vec3::new(0.06, 0.45, 0.06), rot);
+            b.cuboid(
+                Vec3::new(p.x, y + 0.45, p.z),
+                Vec3::new(0.06, 0.45, 0.06),
+                rot,
+            );
         }
         // Wattle rail.
         let m = at((a.0 + c.0) * 0.5, (a.1 + c.1) * 0.5);
         let y = ground(m.x, m.z);
         let along = Vec3::new(c.0 - a.0, 0.0, c.1 - a.1).normalize();
         let r = rot * Mat3::from_cols(along, Vec3::Y, along.cross(Vec3::Y));
-        b.cuboid(Vec3::new(m.x, y + 0.62, m.z), Vec3::new(len * 0.5, 0.05, 0.04), r);
+        b.cuboid(
+            Vec3::new(m.x, y + 0.62, m.z),
+            Vec3::new(len * 0.5, 0.05, 0.04),
+            r,
+        );
     }
     // Crops: little green clumps in rows.
     let rows = (g.width / 0.9) as usize;
@@ -574,9 +657,18 @@ pub fn garden(b: &mut Builder, g: &worldgen::hamlet::Garden, ground: &dyn Fn(f32
             let p = at(x, z);
             let y = ground(p.x, p.z);
             let h = 0.25 + hash01(seed, (r * 97 + k) as u32, 33) * 0.25;
-            b.paint(vary(rgb(0x5f8f3a), seed, (r * 7 + k) as u32, 0.25), kind::LEAVES);
+            b.paint(
+                vary(rgb(0x5f8f3a), seed, (r * 7 + k) as u32, 0.25),
+                kind::LEAVES,
+            );
             b.swaying(0.4, p.x * 0.3 + p.z * 0.2, y, h);
-            b.blob(Vec3::new(p.x, y + h * 0.5, p.z), Vec3::new(0.25, h * 0.6, 0.25), seed ^ k as u32, 2, 4);
+            b.blob(
+                Vec3::new(p.x, y + h * 0.5, p.z),
+                Vec3::new(0.25, h * 0.6, 0.25),
+                seed ^ k as u32,
+                2,
+                4,
+            );
             b.still();
             x += 0.7;
             k += 1;
@@ -596,17 +688,31 @@ pub fn fire(b: &mut Builder, at: [f32; 2], ground: &dyn Fn(f32, f32) -> f32) {
     b.paint(rgb(0x4a3322), kind::WOOD);
     for k in 0..3 {
         let a = k as f32 * 1.1;
-        b.cuboid(Vec3::new(at[0], y + 0.12, at[1]), Vec3::new(0.55, 0.07, 0.07), yaw_rot(a));
+        b.cuboid(
+            Vec3::new(at[0], y + 0.12, at[1]),
+            Vec3::new(0.55, 0.07, 0.07),
+            yaw_rot(a),
+        );
     }
     b.paint([1.0, 0.6, 0.2], kind::EMBERS);
-    b.blob(Vec3::new(at[0], y + 0.1, at[1]), Vec3::new(0.4, 0.14, 0.4), 5, 2, 6);
+    b.blob(
+        Vec3::new(at[0], y + 0.1, at[1]),
+        Vec3::new(0.4, 0.14, 0.4),
+        5,
+        2,
+        6,
+    );
     // Sitting logs.
     b.paint(rgb(0x6e5034), kind::WOOD);
     for k in 0..3 {
         let a = 0.4 + k as f32 * 2.1;
         let (x, z) = (at[0] + a.cos() * 3.3, at[1] + a.sin() * 3.3);
         let yy = ground(x, z);
-        b.cuboid(Vec3::new(x, yy + 0.2, z), Vec3::new(1.1, 0.2, 0.2), yaw_rot(a + std::f32::consts::FRAC_PI_2));
+        b.cuboid(
+            Vec3::new(x, yy + 0.2, z),
+            Vec3::new(1.1, 0.2, 0.2),
+            yaw_rot(a + std::f32::consts::FRAC_PI_2),
+        );
     }
 }
 
@@ -614,11 +720,7 @@ pub fn fire(b: &mut Builder, at: [f32; 2], ground: &dyn Fn(f32, f32) -> f32) {
 pub fn plants(b: &mut Builder, ch: &DetailChunk) {
     // Trees and bushes belong to the world's one population of trees (render.rs); rocks are
     // shapes.
-    for p in ch
-        .plants
-        .iter()
-        .filter(|p| p.kind == PlantKind::Rock)
-    {
+    for p in ch.plants.iter().filter(|p| p.kind == PlantKind::Rock) {
         plant(b, p, ch.ground_at(p.x, p.z), false);
     }
     b.still();
@@ -644,7 +746,11 @@ pub fn plant(b: &mut Builder, p: &Plant, y: f32, simple: bool) {
                 b.paint(vary(rgb(0x5a4436), s, 2, 0.2), kind::BARK);
                 b.swaying(0.3, phase, y, h);
                 let tw = h * 0.03 + 0.08;
-                b.cuboid(Vec3::new(p.x, y + trunk_h * 0.5, p.z), Vec3::new(tw, trunk_h * 0.5 + 0.1, tw), yaw_rot(phase));
+                b.cuboid(
+                    Vec3::new(p.x, y + trunk_h * 0.5, p.z),
+                    Vec3::new(tw, trunk_h * 0.5 + 0.1, tw),
+                    yaw_rot(phase),
+                );
                 // Clumps of leaves around the crown, more on top, each on a branch.
                 let n = 6 + (hash01(s, 6, 50) * 4.0) as u32;
                 let mut spots = Vec::new();
@@ -664,21 +770,39 @@ pub fn plant(b: &mut Builder, p: &Plant, y: f32, simple: bool) {
                     let dir = (at - from).normalize();
                     let x = dir.cross(Vec3::Y).normalize_or_zero();
                     let rot = Mat3::from_cols(x, dir, x.cross(dir));
-                    b.cuboid(mid, Vec3::new(tw * 0.5, (at - from).length() * 0.5, tw * 0.5), rot);
+                    b.cuboid(
+                        mid,
+                        Vec3::new(tw * 0.5, (at - from).length() * 0.5, tw * 0.5),
+                        rot,
+                    );
                 }
                 let leaf = vary(rgb(0x55803a), s, 3, 0.3);
                 b.paint(leaf, kind::LEAVES);
                 b.swaying(1.0, phase, y, h);
-                b.clump(crown, Vec3::new(r * 0.62, r * 0.55, r * 0.62), s ^ 3, crown - Vec3::Y * r);
+                b.clump(
+                    crown,
+                    Vec3::new(r * 0.62, r * 0.55, r * 0.62),
+                    s ^ 3,
+                    crown - Vec3::Y * r,
+                );
                 for (k, &(at, cr)) in spots.iter().enumerate() {
-                    b.clump(at, Vec3::new(cr, cr * 0.82, cr), s.wrapping_add(k as u32 * 7919), crown - Vec3::Y * r * 0.4);
+                    b.clump(
+                        at,
+                        Vec3::new(cr, cr * 0.82, cr),
+                        s.wrapping_add(k as u32 * 7919),
+                        crown - Vec3::Y * r * 0.4,
+                    );
                 }
             }
             PlantKind::Conifer => {
                 let h = p.size;
                 b.paint(vary(rgb(0x4e3a2a), s, 2, 0.2), kind::BARK);
                 b.swaying(0.2, phase, y, h);
-                b.cuboid(Vec3::new(p.x, y + h * 0.12, p.z), Vec3::new(0.12, h * 0.12, 0.12), yaw_rot(phase));
+                b.cuboid(
+                    Vec3::new(p.x, y + h * 0.12, p.z),
+                    Vec3::new(0.12, h * 0.12, 0.12),
+                    yaw_rot(phase),
+                );
                 b.paint(vary(rgb(0x2f5a3c), s, 3, 0.25), kind::LEAVES);
                 b.swaying(0.8, phase, y, h);
                 let tiers = 4;
@@ -686,7 +810,13 @@ pub fn plant(b: &mut Builder, p: &Plant, y: f32, simple: bool) {
                     let f = t as f32 / tiers as f32;
                     let base = y + h * (0.14 + f * 0.5);
                     let r = h * (0.27 - f * 0.055);
-                    b.bough(Vec3::new(p.x, base, p.z), r, h * (0.36 - f * 0.04), 9, s.wrapping_add(t));
+                    b.bough(
+                        Vec3::new(p.x, base, p.z),
+                        r,
+                        h * (0.36 - f * 0.04),
+                        9,
+                        s.wrapping_add(t),
+                    );
                 }
             }
             PlantKind::Bush => {
@@ -694,16 +824,32 @@ pub fn plant(b: &mut Builder, p: &Plant, y: f32, simple: bool) {
                 b.paint(vary(rgb(0x5a7e3a), s, 3, 0.3), kind::LEAVES);
                 b.swaying(0.5, phase, y, h);
                 let c = Vec3::new(p.x, y + h * 0.35, p.z);
-                b.clump(c, Vec3::new(h * 0.55, h * 0.45, h * 0.5), s, c - Vec3::Y * h);
+                b.clump(
+                    c,
+                    Vec3::new(h * 0.55, h * 0.45, h * 0.5),
+                    s,
+                    c - Vec3::Y * h,
+                );
                 let a = hash01(s, 4, 50) * std::f32::consts::TAU;
                 let o = Vec3::new(a.cos(), 0.0, a.sin()) * h * 0.45;
-                b.clump(c + o - Vec3::Y * h * 0.1, Vec3::new(h * 0.4, h * 0.35, h * 0.4), s ^ 5, c - Vec3::Y * h);
+                b.clump(
+                    c + o - Vec3::Y * h * 0.1,
+                    Vec3::new(h * 0.4, h * 0.35, h * 0.4),
+                    s ^ 5,
+                    c - Vec3::Y * h,
+                );
             }
             PlantKind::Rock => {
                 let w = p.size;
                 b.still();
                 b.paint(vary(rgb(0x8a8781), s, 3, 0.15), kind::STONE);
-                b.blob(Vec3::new(p.x, y + w * 0.15, p.z), Vec3::new(w * 0.6, w * 0.4, w * 0.5), s, 3, 6);
+                b.blob(
+                    Vec3::new(p.x, y + w * 0.15, p.z),
+                    Vec3::new(w * 0.6, w * 0.4, w * 0.5),
+                    s,
+                    3,
+                    6,
+                );
             }
         }
     }
@@ -724,7 +870,11 @@ fn simple_plant(b: &mut Builder, p: &Plant, y: f32, phase: f32) {
         _ => {
             b.paint(vary(rgb(0x5a4436), s, 2, 0.2), kind::BARK);
             b.swaying(0.3, phase, y, h);
-            b.cuboid(Vec3::new(p.x, y + h * 0.2, p.z), Vec3::new(h * 0.04 + 0.08, h * 0.2, h * 0.04 + 0.08), yaw_rot(phase));
+            b.cuboid(
+                Vec3::new(p.x, y + h * 0.2, p.z),
+                Vec3::new(h * 0.04 + 0.08, h * 0.2, h * 0.04 + 0.08),
+                yaw_rot(phase),
+            );
             b.paint(vary(rgb(0x55803a), s, 3, 0.3), kind::LEAVES);
             b.swaying(1.0, phase, y, h);
             let c = Vec3::new(p.x, y + h * 0.62, p.z);
@@ -760,7 +910,11 @@ pub fn person(b: &mut Builder, p: &Person, ground: f32, wade: f32) {
         Doing::Working => (0.0, 0.35 + p.phase.sin().max(0.0) * 0.35, false),
         Doing::Resting => (0.0, 0.0, p.sits),
     };
-    let bob = if p.doing == Doing::Walking { (p.phase * 2.0).cos().abs() * 0.03 * u } else { 0.0 };
+    let bob = if p.doing == Doing::Walking {
+        (p.phase * 2.0).cos().abs() * 0.03 * u
+    } else {
+        0.0
+    };
     let hip_y = if sit { 0.42 * u } else { 0.82 * u + bob };
     let hip = base + Vec3::Y * hip_y;
     let side = face * Vec3::Z;
@@ -768,7 +922,11 @@ pub fn person(b: &mut Builder, p: &Person, ground: f32, wade: f32) {
     // Legs.
     b.paint(p.legs, kind::PLAIN);
     for (k, s) in [-1.0_f32, 1.0].iter().enumerate() {
-        let a = if sit { 1.45 } else { swing * if k == 0 { 1.0 } else { -1.0 } };
+        let a = if sit {
+            1.45
+        } else {
+            swing * if k == 0 { 1.0 } else { -1.0 }
+        };
         let dir = (fwd * a.sin() - Vec3::Y * a.cos()).normalize();
         let len = 0.8 * u;
         let top = hip + side * (0.1 * u * s);
@@ -778,7 +936,11 @@ pub fn person(b: &mut Builder, p: &Person, ground: f32, wade: f32) {
         if sit {
             // Shins down to the ground.
             let knee = top + dir * len;
-            b.cuboid(Vec3::new(knee.x, (knee.y + base.y) * 0.5, knee.z), Vec3::new(0.075 * u, (knee.y - base.y) * 0.5, 0.07 * u), face);
+            b.cuboid(
+                Vec3::new(knee.x, (knee.y + base.y) * 0.5, knee.z),
+                Vec3::new(0.075 * u, (knee.y - base.y) * 0.5, 0.07 * u),
+                face,
+            );
         }
     }
     // Body, leaning forward when working.
@@ -788,7 +950,11 @@ pub fn person(b: &mut Builder, p: &Person, ground: f32, wade: f32) {
     let up = rot * Vec3::Y;
     let chest = hip + up * torso_h * 0.5;
     b.paint(p.tunic, kind::PLAIN);
-    b.cuboid(chest, Vec3::new(0.11 * u, torso_h * 0.5 + 0.04 * u, 0.17 * u), rot);
+    b.cuboid(
+        chest,
+        Vec3::new(0.11 * u, torso_h * 0.5 + 0.04 * u, 0.17 * u),
+        rot,
+    );
     // Arms: swing opposite the legs; working arms hold a hoe.
     let shoulder = hip + up * torso_h * 0.92;
     for (k, s) in [-1.0_f32, 1.0].iter().enumerate() {
@@ -802,28 +968,49 @@ pub fn person(b: &mut Builder, p: &Person, ground: f32, wade: f32) {
         let dir = r * -Vec3::Y;
         let len = 0.58 * u;
         let top = shoulder + side * (0.22 * u * s);
-        b.cuboid(top + dir * len * 0.5, Vec3::new(0.06 * u, len * 0.5, 0.06 * u), r);
+        b.cuboid(
+            top + dir * len * 0.5,
+            Vec3::new(0.06 * u, len * 0.5, 0.06 * u),
+            r,
+        );
         b.paint(p.skin, kind::PLAIN);
-        b.cuboid(top + dir * (len + 0.03 * u), Vec3::new(0.05 * u, 0.05 * u, 0.05 * u), r);
+        b.cuboid(
+            top + dir * (len + 0.03 * u),
+            Vec3::new(0.05 * u, 0.05 * u, 0.05 * u),
+            r,
+        );
         b.paint(p.tunic, kind::PLAIN);
     }
     if p.doing == Doing::Working {
         // The hoe, from the hands down to the ground in front.
-        let hands = shoulder + rot * Mat3::from_rotation_z(0.9 + p.phase.sin() * 0.5) * -Vec3::Y * 0.6 * u;
+        let hands =
+            shoulder + rot * Mat3::from_rotation_z(0.9 + p.phase.sin() * 0.5) * -Vec3::Y * 0.6 * u;
         let tip = base + fwd * 0.9 * u;
         let mid = (hands + tip) * 0.5;
         let d = (hands - tip).normalize();
         let x = d.cross(Vec3::Y).normalize_or_zero();
         let z = x.cross(d);
         b.paint([0.45, 0.32, 0.2], kind::WOOD);
-        b.cuboid(mid, Vec3::new(0.03 * u, (hands - tip).length() * 0.5, 0.03 * u), Mat3::from_cols(x, d, z));
+        b.cuboid(
+            mid,
+            Vec3::new(0.03 * u, (hands - tip).length() * 0.5, 0.03 * u),
+            Mat3::from_cols(x, d, z),
+        );
     }
     // Head and hair.
     let neck = hip + up * (torso_h + 0.06 * u);
     b.paint(p.skin, kind::PLAIN);
-    b.cuboid(neck + up * 0.12 * u, Vec3::new(0.1 * u, 0.12 * u, 0.1 * u), rot);
+    b.cuboid(
+        neck + up * 0.12 * u,
+        Vec3::new(0.1 * u, 0.12 * u, 0.1 * u),
+        rot,
+    );
     b.paint(p.hair, kind::PLAIN);
-    b.cuboid(neck + up * 0.22 * u - rot * Vec3::X * 0.02 * u, Vec3::new(0.11 * u, 0.05 * u, 0.11 * u), rot);
+    b.cuboid(
+        neck + up * 0.22 * u - rot * Vec3::X * 0.02 * u,
+        Vec3::new(0.11 * u, 0.05 * u, 0.11 * u),
+        rot,
+    );
 }
 
 /// Everyone, each moved whole by `snap` so they step from pixel to pixel.
@@ -845,7 +1032,11 @@ pub fn people(scene: &CloseScene, snap: impl Fn(Vec3) -> Vec3) -> Vec<ObjectVert
 
 /// Smoke and sparks as pixel particles.
 /// Each puff is placed on a pixel corner and sized in whole pixels (`art` metres each).
-pub fn particles(scene: &CloseScene, snap: impl Fn(Vec3) -> Vec3, art: f32) -> Vec<ParticleInstance> {
+pub fn particles(
+    scene: &CloseScene,
+    snap: impl Fn(Vec3) -> Vec3,
+    art: f32,
+) -> Vec<ParticleInstance> {
     scene
         .particles
         .iter()
@@ -888,4 +1079,3 @@ pub fn wetness(scene: &CloseScene) -> Vec<u8> {
     }
     out
 }
-

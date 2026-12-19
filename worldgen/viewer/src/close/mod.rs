@@ -470,7 +470,9 @@ impl CloseScene {
         if c >= 1.0 {
             return self.chunk.ground_at(x, z);
         }
-        let w = self.field.ground(x + self.origin_m[0], z + self.origin_m[1]);
+        let w = self
+            .field
+            .ground(x + self.origin_m[0], z + self.origin_m[1]);
         if c <= 0.0 {
             return w;
         }
@@ -542,9 +544,14 @@ impl CloseScene {
             // Sit or stand at the fire.
             let a = self.rng.range(0.0, std::f32::consts::TAU);
             let r = self.rng.range(2.4, 3.6);
-            ([fire[0] + a.cos() * r, fire[1] + a.sin() * r], Doing::Resting, self.rng.next() < 0.6)
+            (
+                [fire[0] + a.cos() * r, fire[1] + a.sin() * r],
+                Doing::Resting,
+                self.rng.next() < 0.6,
+            )
         } else if roll < 0.55 && !h.gardens.is_empty() {
-            let g = h.gardens[(self.rng.next() * h.gardens.len() as f32) as usize % h.gardens.len()];
+            let g =
+                h.gardens[(self.rng.next() * h.gardens.len() as f32) as usize % h.gardens.len()];
             let (u, v) = (self.rng.range(-0.4, 0.4), self.rng.range(-0.35, 0.35));
             let (c, s) = (g.yaw.cos(), g.yaw.sin());
             let p = [
@@ -640,7 +647,8 @@ impl CloseScene {
                     let d = [next[0] - p.pos[0], next[1] - p.pos[1]];
                     let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
                     // Slower in flood water.
-                    let wade = (1.0 - self.flood.depth_at(p.pos[0], p.pos[1]) * 1.5).clamp(0.35, 1.0);
+                    let wade =
+                        (1.0 - self.flood.depth_at(p.pos[0], p.pos[1]) * 1.5).clamp(0.35, 1.0);
                     let step = p.speed * wade * dt;
                     if len <= step.max(0.05) {
                         p.pos = next;
@@ -713,7 +721,11 @@ impl CloseScene {
                 if fire && r.next() < 0.5 {
                     self.particles.push(Particle {
                         pos: at + glam::Vec3::new(r.range(-0.4, 0.4), 0.1, r.range(-0.4, 0.4)),
-                        vel: glam::Vec3::new(r.range(-0.2, 0.2), r.range(1.4, 2.4), r.range(-0.2, 0.2)),
+                        vel: glam::Vec3::new(
+                            r.range(-0.2, 0.2),
+                            r.range(1.4, 2.4),
+                            r.range(-0.2, 0.2),
+                        ),
                         age: 0.0,
                         life: r.range(0.6, 1.4),
                         size: 0.12,
@@ -775,7 +787,10 @@ impl CloseScene {
         let [fx, fz] = self.hamlet.fire;
         let cell = (0..n * n)
             .filter(|&c| {
-                let (x, z) = (((c % n) as f32 + 0.5) * FLOOD_CELL, ((c / n) as f32 + 0.5) * FLOOD_CELL);
+                let (x, z) = (
+                    ((c % n) as f32 + 0.5) * FLOOD_CELL,
+                    ((c / n) as f32 + 0.5) * FLOOD_CELL,
+                );
                 ((x - fx).powi(2) + (z - fz).powi(2)).sqrt() < 140.0
             })
             .max_by(|&a, &b| f.base[a].total_cmp(&f.base[b]))
@@ -828,7 +843,10 @@ pub fn site(w: &World) -> [f32; 2] {
 pub fn door(h: &hamlet::House, out: f32) -> [f32; 2] {
     let (c, s) = (h.yaw.cos(), h.yaw.sin());
     let across = h.width / 2.0 + out;
-    [h.x - s * across * h.door_side, h.z + c * across * h.door_side]
+    [
+        h.x - s * across * h.door_side,
+        h.z + c * across * h.door_side,
+    ]
 }
 
 fn localise(mut h: Hamlet, o: [f32; 2]) -> Hamlet {

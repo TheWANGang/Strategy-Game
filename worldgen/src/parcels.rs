@@ -185,8 +185,8 @@ pub fn build_parcels(grid: &mut WorldGrid, seed: u64) -> (Vec<ParcelInfo>, Vec<P
     // Number the surviving parcels in the order their first cell appears.
     let mut renumber = vec![NONE; next];
     let mut count = 0u32;
-    for i in 0..n {
-        let r = find(&parent, owner[i]) as usize;
+    for (i, &own) in owner.iter().enumerate().take(n) {
+        let r = find(&parent, own) as usize;
         if renumber[r] == NONE {
             renumber[r] = count;
             count += 1;

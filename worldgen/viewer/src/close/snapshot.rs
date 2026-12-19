@@ -38,7 +38,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     for m in &scene.chunk.mat_a {
         hist[usize::from(*m).min(15)] += 1;
     }
-    println!("materials (share of texels): {:?}", hist.map(|c| c * 1000 / scene.chunk.mat_a.len()));
+    println!(
+        "materials (share of texels): {:?}",
+        hist.map(|c| c * 1000 / scene.chunk.mat_a.len())
+    );
     let wet: Vec<usize> = (0..scene.chunk.water_m.len())
         .filter(|&k| scene.chunk.water_m[k] > scene.chunk.ground_m[k])
         .collect();
@@ -46,8 +49,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let n = scene.chunk.size;
         println!(
             "water texels {} from ({}, {}) to ({}, {}), middle ({}, {}); fire at {:?}",
-            wet.len(), a % n, a / n, b % n, b / n,
-            wet[wet.len() / 2] % n, wet[wet.len() / 2] / n, scene.hamlet.fire
+            wet.len(),
+            a % n,
+            a / n,
+            b % n,
+            b / n,
+            wet[wet.len() / 2] % n,
+            wet[wet.len() / 2] / n,
+            scene.hamlet.fire
         );
     }
     let mut weather = Weather::default();

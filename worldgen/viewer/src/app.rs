@@ -5,8 +5,8 @@ use eframe::egui_wgpu::wgpu;
 use glam::Vec3;
 
 use crate::camera::{Camera, auto_pitch, pick};
-use crate::close::{CloseCamera, CloseScene, Weather};
 use crate::close::render::CloseRenderer;
+use crate::close::{CloseCamera, CloseScene, Weather};
 use crate::lab;
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
@@ -669,12 +669,20 @@ impl ViewerApp {
         scene.step(dt, &self.weather);
         let ppp = ui.ctx().pixels_per_point();
         let avail = ui.available_rect_before_wrap();
-        let response = ui.interact(avail, ui.scope_id().with("close"), egui::Sense::click_and_drag());
+        let response = ui.interact(
+            avail,
+            ui.scope_id().with("close"),
+            egui::Sense::click_and_drag(),
+        );
         let h_px = avail.height() * ppp;
         let px = self.weather.pixel_px as f32;
         // Metres per screen pixel, as the picture is shown now.
         let m_px = |cam: &CloseCamera| {
-            if cam.shown_art > 0.0 { cam.shown_art / px } else { 2.0 * cam.half_m / h_px }
+            if cam.shown_art > 0.0 {
+                cam.shown_art / px
+            } else {
+                2.0 * cam.half_m / h_px
+            }
         };
         if response.dragged_by(egui::PointerButton::Primary) {
             let d = response.drag_delta() * ppp;
@@ -691,7 +699,11 @@ impl ViewerApp {
             cam.snap_turn();
         }
         let (scroll, pinch, touching) = ui.input(|i| {
-            (i.smooth_scroll_delta.y, i.zoom_delta(), i.multi_touch().is_some())
+            (
+                i.smooth_scroll_delta.y,
+                i.zoom_delta(),
+                i.multi_touch().is_some(),
+            )
         });
         if response.hovered() && scroll != 0.0 {
             cam.half_m *= (-scroll * 0.0015).exp();
@@ -740,9 +752,15 @@ impl ViewerApp {
         cam.target.y += (ground - cam.target.y) * (dt * 6.0).min(1.0);
 
         let screen = [(avail.width() * ppp).max(1.0) as u32, h_px.max(1.0) as u32];
-        let shown = self
-            .close_renderer
-            .render(&rs.device, &rs.queue, scene, cam, &self.weather, screen, dt);
+        let shown = self.close_renderer.render(
+            &rs.device,
+            &rs.queue,
+            scene,
+            cam,
+            &self.weather,
+            screen,
+            dt,
+        );
         if let Some(view) = self.close_renderer.view() {
             let sampler = wgpu::SamplerDescriptor {
                 label: Some("nearest"),
@@ -758,10 +776,10 @@ impl ViewerApp {
                     ),
                 Some(_) => {}
                 None => {
-                    self.close_texture = Some(
-                        egui_renderer
-                            .register_native_texture_with_sampler_options(&rs.device, view, sampler),
-                    );
+                    self.close_texture =
+                        Some(egui_renderer.register_native_texture_with_sampler_options(
+                            &rs.device, view, sampler,
+                        ));
                 }
             }
         }
@@ -783,7 +801,11 @@ impl ViewerApp {
             .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -10.0])
             .interactable(false)
             .show(ui.ctx(), |ui| {
-                let fps = if self.frame_time > 0.0 { 1.0 / self.frame_time } else { 0.0 };
+                let fps = if self.frame_time > 0.0 {
+                    1.0 / self.frame_time
+                } else {
+                    0.0
+                };
                 ui.label(
                     egui::RichText::new(format!(
                         "art pixel {:.2} m ×{:.0} · {:.0} fps",
@@ -820,11 +842,11 @@ impl ViewerApp {
                 ui.label("Seed");
                 ui.add(egui::DragValue::new(&mut self.request.seed).speed(1));
                 if ui.button("🎲").on_hover_text("Random seed").clicked() {
-                    self.request.seed = (web_time::SystemTime::now()
+                    self.request.seed = web_time::SystemTime::now()
                         .duration_since(web_time::UNIX_EPOCH)
                         .map(|d| d.as_nanos() as u64)
                         .unwrap_or(1)
-                        % 1_000_000) as u64;
+                        % 1_000_000;
                 }
             });
             ui.add(egui::Slider::new(&mut self.request.players, 2..=12).text("Players"));

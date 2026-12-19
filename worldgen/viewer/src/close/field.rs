@@ -89,7 +89,16 @@ impl WorldField {
                 (z + (hash3(i as i32, 37, 0, 3) - 0.5) * 0.5) * mpc,
             ]
         };
-        const D8: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+        const D8: [(i64, i64); 8] = [
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+        ];
         let down = |i: usize| -> Option<usize> {
             if t.flags[i] & flags::IS_RIVER == 0 || t.flow_dir[i] > 7 {
                 return None;
@@ -109,11 +118,11 @@ impl WorldField {
             }
         }
         let mut rivers = Vec::new();
-        for i in 0..n {
+        for (i, &upstream) in up.iter().enumerate() {
             let Some(d) = down(i) else { continue };
             let (p1, p2) = (point(i), point(d));
             // Neighbours on the course either side, so the river can curve through them.
-            let p0 = up[i].map_or([2.0 * p1[0] - p2[0], 2.0 * p1[1] - p2[1]], point);
+            let p0 = upstream.map_or([2.0 * p1[0] - p2[0], 2.0 * p1[1] - p2[1]], point);
             let p3 = down(d).map_or([2.0 * p2[0] - p1[0], 2.0 * p2[1] - p1[1]], point);
             let width = (1.2 * (t.flow_accum[i] as f32).sqrt()).clamp(3.0, 60.0);
             rivers.push([

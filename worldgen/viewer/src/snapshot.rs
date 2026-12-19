@@ -24,7 +24,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     // SNAPSHOT_SHAPE=m_per_cell,landform,relief overrides the default scale.
     let mut shape = world::Shape::default();
-    if let Some(v) = std::env::var("SNAPSHOT_SHAPE").ok() {
+    if let Ok(v) = std::env::var("SNAPSHOT_SHAPE") {
         let n: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
         if let [m, l, r] = n[..] {
             shape.metres_per_cell = m;
@@ -32,10 +32,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             shape.relief = r;
         }
     }
-    let side: u32 = std::env::var("SNAPSHOT_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(512);
+    let side: u32 = std::env::var("SNAPSHOT_SIZE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(512);
     let t0 = std::time::Instant::now();
-    let world = world::generate(&preset, seed, 6, (side, side), &shape)
-        .map_err(|e| e.to_string())?;
+    let world =
+        world::generate(&preset, seed, 6, (side, side), &shape).map_err(|e| e.to_string())?;
     println!("generated {side}² in {} ms", t0.elapsed().as_millis());
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,

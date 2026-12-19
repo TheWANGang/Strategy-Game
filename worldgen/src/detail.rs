@@ -93,7 +93,7 @@ impl DetailChunk {
         let i = ((x - self.origin_m[0]) / self.texel_m).floor();
         let j = ((z - self.origin_m[1]) / self.texel_m).floor();
         (i >= 0.0 && j >= 0.0 && (i as usize) < self.size && (j as usize) < self.size)
-            .then(|| (i as usize, j as usize))
+            .then_some((i as usize, j as usize))
     }
 
     /// Ground height at a world position (bilinear), clamped to the chunk.

@@ -90,7 +90,11 @@ pub fn framing(cam: &CloseCamera, screen: [u32; 2], pixel_px: u32) -> Framing {
     // fixed set of zoom levels; between levels the picture is briefly shown scaled.
     let px = pixel_px.clamp(1, 8) as f32;
     let art = cam.level_art(h, px);
-    let shown = if cam.shown_art > 0.0 { cam.shown_art } else { art };
+    let shown = if cam.shown_art > 0.0 {
+        cam.shown_art
+    } else {
+        art
+    };
     let scale = px * art / shown;
     let tw = 2.0 * (w / scale / 2.0).ceil() + 2.0;
     let th = 2.0 * (h / scale / 2.0).ceil() + 2.0;
@@ -223,7 +227,10 @@ impl Dynamic {
     }
 
     fn get(&self) -> Option<(&wgpu::Buffer, u32)> {
-        self.buf.as_ref().filter(|_| self.count > 0).map(|b| (b, self.count))
+        self.buf
+            .as_ref()
+            .filter(|_| self.count > 0)
+            .map(|b| (b, self.count))
     }
 }
 
@@ -358,7 +365,10 @@ impl CloseRenderer {
         );
         let light_shader = module(
             "close light",
-            concat!(include_str!("common.wgsl"), include_str!("close_light.wgsl")),
+            concat!(
+                include_str!("common.wgsl"),
+                include_str!("close_light.wgsl")
+            ),
         );
         let post_shader = module("close post", include_str!("close_post.wgsl"));
 
@@ -433,7 +443,11 @@ impl CloseRenderer {
             wgpu::VertexStepMode::Instance,
         )];
         let tile_attrs = wgpu::vertex_attr_array![0 => Float32x4];
-        let tile_l = [vertex_layout(16, &tile_attrs, wgpu::VertexStepMode::Instance)];
+        let tile_l = [vertex_layout(
+            16,
+            &tile_attrs,
+            wgpu::VertexStepMode::Instance,
+        )];
         let particle_l = [vertex_layout(
             size_of::<ParticleInstance>(),
             &particle_attrs,
@@ -520,9 +534,27 @@ impl CloseRenderer {
                 cache: None,
             })
         };
-        let terrain = scene_pipeline("close terrain", "vs_terrain", Some("fs_terrain"), &terrain_l, Kind::Gbuffer);
-        let objects = scene_pipeline("close objects", "vs_object", Some("fs_object"), &object_l, Kind::Gbuffer);
-        let water = scene_pipeline("close water", "vs_water", Some("fs_water"), &water_l, Kind::Transparent);
+        let terrain = scene_pipeline(
+            "close terrain",
+            "vs_terrain",
+            Some("fs_terrain"),
+            &terrain_l,
+            Kind::Gbuffer,
+        );
+        let objects = scene_pipeline(
+            "close objects",
+            "vs_object",
+            Some("fs_object"),
+            &object_l,
+            Kind::Gbuffer,
+        );
+        let water = scene_pipeline(
+            "close water",
+            "vs_water",
+            Some("fs_water"),
+            &water_l,
+            Kind::Transparent,
+        );
         let particles = scene_pipeline(
             "close particles",
             "vs_particle",
@@ -530,14 +562,54 @@ impl CloseRenderer {
             &particle_l,
             Kind::Transparent,
         );
-        let world = scene_pipeline("close world", "vs_world", Some("fs_terrain"), &tile_l, Kind::Gbuffer);
-        let world_shadow = scene_pipeline("close world shadow", "vs_world_shadow", None, &tile_l, Kind::Shadow);
+        let world = scene_pipeline(
+            "close world",
+            "vs_world",
+            Some("fs_terrain"),
+            &tile_l,
+            Kind::Gbuffer,
+        );
+        let world_shadow = scene_pipeline(
+            "close world shadow",
+            "vs_world_shadow",
+            None,
+            &tile_l,
+            Kind::Shadow,
+        );
         let river_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
-        let river_l = [vertex_layout(48, &river_attrs, wgpu::VertexStepMode::Instance)];
-        let rivers = scene_pipeline("close rivers", "vs_river", Some("fs_river"), &river_l, Kind::Transparent);
-        let world_water = scene_pipeline("close world water", "vs_world_water", Some("fs_world_water"), &tile_l, Kind::Transparent);
-        let terrain_shadow = scene_pipeline("close terrain shadow", "vs_terrain_shadow", None, &terrain_l, Kind::Shadow);
-        let trees = scene_pipeline("close trees", "vs_card", Some("fs_card"), &tree_l, Kind::Gbuffer);
+        let river_l = [vertex_layout(
+            48,
+            &river_attrs,
+            wgpu::VertexStepMode::Instance,
+        )];
+        let rivers = scene_pipeline(
+            "close rivers",
+            "vs_river",
+            Some("fs_river"),
+            &river_l,
+            Kind::Transparent,
+        );
+        let world_water = scene_pipeline(
+            "close world water",
+            "vs_world_water",
+            Some("fs_world_water"),
+            &tile_l,
+            Kind::Transparent,
+        );
+        let terrain_shadow = scene_pipeline(
+            "close terrain shadow",
+            "vs_terrain_shadow",
+            None,
+            &terrain_l,
+            Kind::Shadow,
+        );
+        let trees = scene_pipeline(
+            "close trees",
+            "vs_card",
+            Some("fs_card"),
+            &tree_l,
+            Kind::Gbuffer,
+        );
         let trees_shadow = scene_pipeline(
             "close trees shadow",
             "vs_card_shadow",
@@ -545,36 +617,57 @@ impl CloseRenderer {
             &tree_l,
             Kind::Shadow,
         );
-        let objects_shadow = scene_pipeline("close objects shadow", "vs_object_shadow", None, &object_l, Kind::Shadow);
-        let fullscreen = |label, pl: &wgpu::PipelineLayout, m: &wgpu::ShaderModule, vs, fs, format| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(pl),
-                vertex: wgpu::VertexState {
-                    module: m,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: m,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let light = fullscreen("close light", &light_pl, &light_shader, "vs_full", "fs_light", HDR_FORMAT);
-        let post = fullscreen("close post", &post_pl, &post_shader, "vs_post", "fs_post", COLOR_FORMAT);
+        let objects_shadow = scene_pipeline(
+            "close objects shadow",
+            "vs_object_shadow",
+            None,
+            &object_l,
+            Kind::Shadow,
+        );
+        let fullscreen =
+            |label, pl: &wgpu::PipelineLayout, m: &wgpu::ShaderModule, vs, fs, format| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(pl),
+                    vertex: wgpu::VertexState {
+                        module: m,
+                        entry_point: Some(vs),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: m,
+                        entry_point: Some(fs),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let light = fullscreen(
+            "close light",
+            &light_pl,
+            &light_shader,
+            "vs_full",
+            "fs_light",
+            HDR_FORMAT,
+        );
+        let post = fullscreen(
+            "close post",
+            &post_pl,
+            &post_shader,
+            "vs_post",
+            "fs_post",
+            COLOR_FORMAT,
+        );
         let present_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("close present layout"),
             entries: &[
@@ -590,7 +683,14 @@ impl CloseRenderer {
         });
         let present_pl = pipeline_layout(&present_layout);
         let present_shader = module("close present", include_str!("close_present.wgsl"));
-        let present = fullscreen("close present", &present_pl, &present_shader, "vs_present", "fs_present", COLOR_FORMAT);
+        let present = fullscreen(
+            "close present",
+            &present_pl,
+            &present_shader,
+            "vs_present",
+            "fs_present",
+            COLOR_FORMAT,
+        );
 
         let buffer = |label, size: usize| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -614,7 +714,10 @@ impl CloseRenderer {
                 usage: wgpu::BufferUsages::INDEX,
                 mapped_at_creation: true,
             });
-            b.slice(..).get_mapped_range_mut().expect("mapped at creation").copy_from_slice(bytes);
+            b.slice(..)
+                .get_mapped_range_mut()
+                .expect("mapped at creation")
+                .copy_from_slice(bytes);
             b.unmap();
             b
         };
@@ -716,7 +819,11 @@ impl CloseRenderer {
         let grid_ib = up("close grid", bytemuck::cast_slice(&idx), idx_usage);
         let water_vb = up("close water", bytemuck::cast_slice(&water), vtx);
         let scenery_vb = up("close scenery", bytemuck::cast_slice(&scenery), vtx);
-        let flood_ib = up("close flood grid", bytemuck::cast_slice(&flood_idx), idx_usage);
+        let flood_ib = up(
+            "close flood grid",
+            bytemuck::cast_slice(&flood_idx),
+            idx_usage,
+        );
         let size = ch.size as u32;
         let mats_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("close materials"),
@@ -831,10 +938,18 @@ impl CloseRenderer {
             })
         };
         let main_bind = bind("close bind", &self.uniforms, &self.shadow_view);
-        let shadow_bind = bind("close shadow bind", &self.shadow_uniforms, &self.dummy_shadow_view);
+        let shadow_bind = bind(
+            "close shadow bind",
+            &self.shadow_uniforms,
+            &self.dummy_shadow_view,
+        );
         let river_count = scene.field.rivers.len() as u32;
         let rivers = (river_count > 0).then(|| {
-            up("close rivers", bytemuck::cast_slice(&scene.field.rivers), vtx)
+            up(
+                "close rivers",
+                bytemuck::cast_slice(&scene.field.rivers),
+                vtx,
+            )
         });
         self.scene = Some(SceneGpu {
             rivers,
@@ -932,7 +1047,12 @@ impl CloseRenderer {
     /// when its texture is new.
     fn ensure_screen(&mut self, device: &wgpu::Device, size: [u32; 2]) -> bool {
         let fresh = !self.screen.as_ref().is_some_and(|s| s.size == size);
-        if !fresh && self.screen.as_ref().is_some_and(|s| s.art_generation == self.art_generation) {
+        if !fresh
+            && self
+                .screen
+                .as_ref()
+                .is_some_and(|s| s.art_generation == self.art_generation)
+        {
             return false;
         }
         let Some(t) = &self.target else { return false };
@@ -1048,7 +1168,10 @@ impl CloseRenderer {
             * Mat4::from_scale(Vec3::new(1.0, exaggeration(f.art_m), 1.0));
         let lt = lview.transform_point3(cam.target);
         let texel = 2.0 * reach / SHADOW_SIZE as f32;
-        let (lx, ly) = ((lt.x / texel).floor() * texel, (lt.y / texel).floor() * texel);
+        let (lx, ly) = (
+            (lt.x / texel).floor() * texel,
+            (lt.y / texel).floor() * texel,
+        );
         let depth_m = (reach * 3.0).max(1200.0) + (scene.field.max_m - scene.field.min_m);
         let lproj = glam::camera::rh::proj::directx::orthographic(
             lx - reach,
@@ -1105,7 +1228,11 @@ impl CloseRenderer {
         queue.write_buffer(&self.shadow_uniforms, 0, bytemuck::bytes_of(&su));
         let outline = if weather.outlines { 0.6 } else { 0.0 };
         let step = 0.3_f32.max(f.art_m * 3.0) / (2.0 * view_depth(cam.half_m));
-        let haze = [sky_colour[0] * 2.2, sky_colour[1] * 2.2, sky_colour[2] * 2.2];
+        let haze = [
+            sky_colour[0] * 2.2,
+            sky_colour[1] * 2.2,
+            sky_colour[2] * 2.2,
+        ];
         let inv = f.view_proj.inverse().to_cols_array();
         let pal = palette();
         let pitch = cam.pitch_deg.to_radians().sin().max(0.2);
@@ -1121,7 +1248,12 @@ impl CloseRenderer {
         post[6] = [mist_level, 2.5, mist, scene.time];
         post[7] = [sun.x, sun.y, sun.z, weather.palette];
         post[8] = [sun_colour[0], sun_colour[1], sun_colour[2], 1.0 / pitch];
-        post[9] = [sky_colour[0], sky_colour[1], sky_colour[2], pal.len() as f32];
+        post[9] = [
+            sky_colour[0],
+            sky_colour[1],
+            sky_colour[2],
+            pal.len() as f32,
+        ];
         post[10] = [wind[0], wind[1], f.art_m, 0.0];
         post[11] = [eye.x, eye.y, eye.z, 0.0];
         for (k, c) in pal.iter().enumerate().take(88) {
@@ -1463,15 +1595,26 @@ fn forest(scene: &CloseScene, first: i32, lo: glam::Vec2, hi: glam::Vec2) -> Vec
             let (size, colour) = tree_look(kind, p.seed, c[2]);
             let _ = size;
             out.push(TreeInstance {
-                pos_size: [p.x, scene.chunk.ground_at(p.x, p.z) - 0.1, p.z, p.size * 1.1],
+                pos_size: [
+                    p.x,
+                    scene.chunk.ground_at(p.x, p.z) - 0.1,
+                    p.z,
+                    p.size * 1.1,
+                ],
                 info: [kind | u32::from(c[2] < -4.0) << 16, p.seed, pack(colour), 0],
             });
         }
     }
     for level in first.max(0)..=TREE_LEVELS {
         let g = TREE_G0 * (1u32 << level) as f32;
-        let (i0, j0) = (((lo.x + ox) / g).floor() as i64, ((lo.y + oz) / g).floor() as i64);
-        let (i1, j1) = (((hi.x + ox) / g).ceil() as i64, ((hi.y + oz) / g).ceil() as i64);
+        let (i0, j0) = (
+            ((lo.x + ox) / g).floor() as i64,
+            ((lo.y + oz) / g).floor() as i64,
+        );
+        let (i1, j1) = (
+            ((hi.x + ox) / g).ceil() as i64,
+            ((hi.y + oz) / g).ceil() as i64,
+        );
         for j in j0..=j1 {
             for i in i0..=i1 {
                 // Points of the coarser lattice belong to the next level.
@@ -1488,7 +1631,11 @@ fn forest(scene: &CloseScene, first: i32, lo: glam::Vec2, hi: glam::Vec2) -> Vec
                 let cell = fd.cell_at(wx, wz);
                 let density = f32::from(fd.mats[cell][3]) / 255.0;
                 // A few lone trees on open grass too.
-                let lone = if matches!(fd.mats[cell][0], mat::GRASS | mat::MEADOW) { 0.02 } else { 0.0 };
+                let lone = if matches!(fd.mats[cell][0], mat::GRASS | mat::MEADOW) {
+                    0.02
+                } else {
+                    0.0
+                };
                 if h(3) >= density + lone {
                     continue;
                 }
@@ -1514,7 +1661,12 @@ fn forest(scene: &CloseScene, first: i32, lo: glam::Vec2, hi: glam::Vec2) -> Vec
                 let (size, colour) = tree_look(kind, seed, c[2]);
                 out.push(TreeInstance {
                     pos_size: [x, y - 0.1, z, size],
-                    info: [kind | (level as u32) << 8 | u32::from(c[2] < -4.0) << 16, seed, pack(colour), 0],
+                    info: [
+                        kind | (level as u32) << 8 | u32::from(c[2] < -4.0) << 16,
+                        seed,
+                        pack(colour),
+                        0,
+                    ],
                 });
                 if out.len() >= 60_000 {
                     return out;
@@ -1586,15 +1738,22 @@ impl CloseRenderer {
         let lo = glam::Vec2::new(key[0] as f32 * span, key[1] as f32 * span);
         let hi = glam::Vec2::new(key[2] as f32 * span, key[3] as f32 * span);
         let all = forest(scene, first, lo, hi);
-        self.forest.write(device, queue, bytemuck::cast_slice(&all), all.len());
+        self.forest
+            .write(device, queue, bytemuck::cast_slice(&all), all.len());
     }
 
     fn draw_forest<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, shadow: bool) {
-        let Some((b, n)) = self.forest.get() else { return };
+        let Some((b, n)) = self.forest.get() else {
+            return;
+        };
         if n == 0 {
             return;
         }
-        pass.set_pipeline(if shadow { &self.trees_shadow } else { &self.trees });
+        pass.set_pipeline(if shadow {
+            &self.trees_shadow
+        } else {
+            &self.trees
+        });
         pass.set_vertex_buffer(0, b.slice(..));
         pass.draw(0..(TREE_CARDS + 1) * 6, 0..n);
     }

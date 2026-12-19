@@ -127,6 +127,7 @@ pub enum Role {
 
 /// Whether this copy of the state agrees with the host's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)] // "in sync" reads better than the alternatives
 pub enum Sync {
     Unknown,
     InSync { seq: u64 },

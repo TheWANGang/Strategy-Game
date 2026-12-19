@@ -58,7 +58,11 @@ fn colour(l: f32, c: f32, h: f32) -> [f32; 4] {
         let rgb = oklab_to_linear(l, a, b);
         if rgb.iter().all(|&v| (-0.001..=1.001).contains(&v)) || c < 0.002 {
             let hex = rgb.iter().fold(0u32, |acc, &v| {
-                let e = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+                let e = if v <= 0.003_130_8 {
+                    12.92 * v
+                } else {
+                    1.055 * v.powf(1.0 / 2.4) - 0.055
+                };
                 (acc << 8) | (e.clamp(0.0, 1.0) * 255.0).round() as u32
             });
             return [l, a, b, hex as f32];
