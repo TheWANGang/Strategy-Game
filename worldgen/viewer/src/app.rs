@@ -632,7 +632,8 @@ impl ViewerApp {
                 ui.add(egui::Slider::new(&mut w.clouds, 0.0..=1.0).text("clouds"));
                 ui.add(egui::Slider::new(&mut w.wind_speed, 0.0..=12.0).text("wind m/s"));
                 ui.add(egui::Slider::new(&mut w.wind_bearing, 0.0..=360.0).text("wind from °"));
-                ui.add(egui::Slider::new(&mut w.pixel_px, 1..=6).text("pixel size (screen px)"));
+                ui.add(egui::Slider::new(&mut w.mark_scale, 0.5..=3.0).text("mark size"));
+                ui.add(egui::Slider::new(&mut w.pixel_px, 1..=4).text("render scale (screen px)"));
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut w.shadows, "Shadows");
                     ui.checkbox(&mut w.outlines, "Outlines");

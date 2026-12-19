@@ -23,6 +23,11 @@ pub struct ObjectVertex {
     pub colour: [f32; 4],
     /// How much it sways in the wind, and its phase.
     pub sway: [f32; 2],
+    /// Where this point is on its element, at rest: the element's pixel marks are
+    /// attached here, so they move with it.
+    pub anchor: [f32; 3],
+    /// Which element it belongs to.
+    pub id: f32,
 }
 
 #[repr(C)]
@@ -157,6 +162,9 @@ pub struct Builder {
     /// Sway at the base and top of the next shapes, by height above `sway_base`.
     sway_base: f32,
     sway_height: f32,
+    origin: Vec3,
+    id: f32,
+    next_id: f32,
 }
 
 impl Default for Builder {
@@ -168,11 +176,23 @@ impl Default for Builder {
             sway: [0.0; 2],
             sway_base: 0.0,
             sway_height: 0.0,
+            origin: Vec3::ZERO,
+            id: 1.0,
+            next_id: 1.0,
         }
     }
 }
 
 impl Builder {
+    /// The next shapes belong to a new element whose marks are attached relative to
+    /// `origin` (zero for things that stay put).
+    pub fn element(&mut self, origin: Vec3) -> &mut Self {
+        self.next_id += 1.0;
+        self.id = self.next_id;
+        self.origin = origin;
+        self
+    }
+
     pub fn paint(&mut self, colour: [f32; 3], kind: u8) -> &mut Self {
         self.colour = colour;
         self.kind = kind;
@@ -210,6 +230,8 @@ impl Builder {
                     f32::from(self.kind) / 255.0,
                 ],
                 sway: [s, self.sway[1]],
+                anchor: (p - self.origin).into(),
+                id: self.id,
             });
         }
     }
@@ -541,6 +563,7 @@ pub fn fire(b: &mut Builder, at: [f32; 2], ground: &dyn Fn(f32, f32) -> f32) {
 /// Trees, bushes and rocks.
 pub fn plants(b: &mut Builder, ch: &DetailChunk) {
     for p in &ch.plants {
+        b.element(Vec3::ZERO);
         let y = ch.ground_at(p.x, p.z);
         let s = p.seed;
         let phase = hash01(s, 1, 50) * std::f32::consts::TAU;
@@ -606,11 +629,14 @@ pub fn scenery(scene: &CloseScene) -> Vec<ObjectVertex> {
     let ground = |x: f32, z: f32| scene.chunk.ground_at(x, z);
     plants(&mut b, &scene.chunk);
     for (k, g) in scene.hamlet.gardens.iter().enumerate() {
+        b.element(Vec3::ZERO);
         garden(&mut b, g, &ground, k as u32 * 131 + 7);
     }
     for h in &scene.hamlet.houses {
+        b.element(Vec3::ZERO);
         house(&mut b, h, &ground);
     }
+    b.element(Vec3::ZERO);
     fire(&mut b, scene.hamlet.fire, &ground);
     b.v
 }
@@ -620,6 +646,7 @@ pub fn person(b: &mut Builder, p: &Person, ground: f32, wade: f32) {
     let u = p.height / 1.7; // body units: 1.0 for an adult of 1.7 m
     let face = Mat3::from_rotation_y(-p.facing);
     let base = Vec3::new(p.pos[0], ground - wade.min(0.6 * u), p.pos[1]);
+    b.element(base);
     let (swing, bend, sit) = match p.doing {
         Doing::Walking => (p.phase.sin() * 0.55, 0.05, false),
         Doing::Working => (0.0, 0.35 + p.phase.sin().max(0.0) * 0.35, false),
@@ -693,6 +720,8 @@ pub fn person(b: &mut Builder, p: &Person, ground: f32, wade: f32) {
 
 pub fn people(scene: &CloseScene) -> Vec<ObjectVertex> {
     let mut b = Builder::default();
+    // People's element numbers follow the scenery's, well clear of them.
+    b.next_id = 1_000_000.0;
     for p in &scene.people {
         let g = scene.ground(p.pos[0], p.pos[1]);
         let wade = scene.flood.depth_at(p.pos[0], p.pos[1]);

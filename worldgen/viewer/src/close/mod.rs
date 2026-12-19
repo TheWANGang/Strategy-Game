@@ -65,8 +65,10 @@ pub struct Weather {
     /// 0 = clear sky, 1 = mostly cloud.
     pub clouds: f32,
     pub outlines: bool,
-    /// Screen pixels per art pixel.
+    /// Screen pixels per rendered pixel (1 = full resolution).
     pub pixel_px: u32,
+    /// Size of the pixel marks things are painted with (1 = about 3 to 4 screen pixels).
+    pub mark_scale: f32,
     pub shadows: bool,
 }
 
@@ -79,7 +81,8 @@ impl Default for Weather {
             wind_speed: 2.5,
             clouds: 0.35,
             outlines: true,
-            pixel_px: 3,
+            pixel_px: 1,
+            mark_scale: 1.0,
             shadows: true,
         }
     }

@@ -21,6 +21,7 @@ use crate::renderer::COLOR_FORMAT;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const GBUF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const ANCHOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const SHADOW_SIZE: u32 = 2048;
 /// Depth either side of the target the camera sees, metres.
 const VIEW_DEPTH_M: f32 = 2500.0;
@@ -136,6 +137,7 @@ struct Target {
     size: [u32; 2],
     albedo_view: wgpu::TextureView,
     normal_view: wgpu::TextureView,
+    anchor_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     hdr_view: wgpu::TextureView,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Read back for snapshots.
@@ -324,6 +326,7 @@ impl CloseRenderer {
                 tex_entry(3, float),
                 tex_entry(4, float),
                 tex_entry(5, wgpu::TextureSampleType::Depth),
+                tex_entry(6, float),
             ],
         );
         let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -346,7 +349,7 @@ impl CloseRenderer {
         let post_pl = pipeline_layout(&post_layout);
 
         let terrain_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
-        let object_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2];
+        let object_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2, 4 => Float32x3, 5 => Float32];
         let water_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
         let particle_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
         let v = wgpu::VertexStepMode::Vertex;
@@ -373,6 +376,11 @@ impl CloseRenderer {
             }),
             Some(wgpu::ColorTargetState {
                 format: GBUF_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            }),
+            Some(wgpu::ColorTargetState {
+                format: ANCHOR_FORMAT,
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             }),
@@ -651,6 +659,7 @@ impl CloseRenderer {
         let view = |t: wgpu::Texture| t.create_view(&Default::default());
         let albedo_view = view(tex("close albedo", GBUF_FORMAT, ra));
         let normal_view = view(tex("close normal", GBUF_FORMAT, ra));
+        let anchor_view = view(tex("close anchor", ANCHOR_FORMAT, ra));
         let depth_view = view(tex("close depth", DEPTH_FORMAT, ra));
         let hdr_view = view(tex("close hdr", HDR_FORMAT, ra));
         let out_tex = tex("close out", COLOR_FORMAT, ra | wgpu::TextureUsages::COPY_SRC);
@@ -671,6 +680,7 @@ impl CloseRenderer {
                 view_entry(3, &albedo_view),
                 view_entry(4, &normal_view),
                 view_entry(5, &depth_view),
+                view_entry(6, &anchor_view),
             ],
         });
         let post_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -689,6 +699,7 @@ impl CloseRenderer {
             size,
             albedo_view,
             normal_view,
+            anchor_view,
             depth_view,
             hdr_view,
             out_tex,
@@ -781,7 +792,7 @@ impl CloseRenderer {
             sun_vp: sun_vp.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, if weather.shadows { 1.0 } else { 0.0 }],
             sun_colour: [sun_colour[0], sun_colour[1], sun_colour[2], 0.0],
-            sky_colour: [sky_colour[0], sky_colour[1], sky_colour[2], 0.0],
+            sky_colour: [sky_colour[0], sky_colour[1], sky_colour[2], weather.mark_scale],
             wind: [wind[0], wind[1], scene.time, lattice],
             chunk: [0.0, 0.0, scene.chunk.size as f32, scene.chunk.texel_m],
             light: [
@@ -887,7 +898,11 @@ impl CloseRenderer {
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("close geometry pass"),
-                color_attachments: &[colour(&t.albedo_view, clear), colour(&t.normal_view, clear)],
+                color_attachments: &[
+                    colour(&t.albedo_view, clear),
+                    colour(&t.normal_view, clear),
+                    colour(&t.anchor_view, clear),
+                ],
                 depth_stencil_attachment: clear_depth(&t.depth_view),
                 timestamp_writes: None,
                 occlusion_query_set: None,

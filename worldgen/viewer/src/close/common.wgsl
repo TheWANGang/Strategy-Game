@@ -56,7 +56,7 @@ fn to_lin(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
 }
 
-// Soft sun shadow: a 4 × 4 box of comparisons.
+// Soft sun shadow: four filtered comparisons.
 fn sunlit(p: vec3<f32>) -> f32 {
     if u.sun.w < 0.5 {
         return 1.0;
@@ -67,12 +67,12 @@ fn sunlit(p: vec3<f32>) -> f32 {
         return 1.0;
     }
     var lit = 0.0;
-    for (var j = -1.5; j <= 1.5; j += 1.0) {
-        for (var i = -1.5; i <= 1.5; i += 1.0) {
+    for (var j = -0.5; j <= 0.5; j += 1.0) {
+        for (var i = -0.5; i <= 0.5; i += 1.0) {
             lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(i, j) * u.light.y, s.z - u.light.w);
         }
     }
-    return lit / 16.0;
+    return lit / 4.0;
 }
 
 // Drifting cloud shadows.
