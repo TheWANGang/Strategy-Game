@@ -174,6 +174,10 @@ fn fs_terrain(i: TerrainOut) -> GOut {
     let lambert = max(dot(n, u.sun.xyz), 0.0);
     var light = lambert * sun * 0.85 + 0.15 + n.y * 0.1 + light_bonus;
     light += clump_light;
+    // Light dither: random 2x2-pixel cells anchored to the ground (not the screen), so it
+    // doesn't swim when panning and has no regular grid pattern.
+    let dc = floor(p.xz / (u.cam_right.w * 2.0));
+    light += (rnd(bitcast<u32>(i32(dc.x)), bitcast<u32>(i32(dc.y)), 51u) - 0.5) * 0.07 * tex;
     var o: GOut;
     o.colour = vec4<f32>(ramp(albedo, light), 1.0);
     o.normal = vec4<f32>(n * 0.5 + 0.5, 1.0);

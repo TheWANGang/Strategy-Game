@@ -78,7 +78,7 @@ impl Camera {
 pub fn auto_pitch(zoom: f32) -> f32 {
     let t = ((zoom.max(1.0).ln() - 6f32.ln()) / (150f32.ln() - 6f32.ln())).clamp(0.0, 1.0);
     let t = t * t * (3.0 - 2.0 * t);
-    32.0 + (60.0 - 32.0) * t
+    28.0 + (56.0 - 28.0) * t
 }
 
 /// March a ray through a height field; `height(x, z)` returns the surface height of the cell
