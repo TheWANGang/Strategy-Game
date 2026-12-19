@@ -22,6 +22,9 @@ const MAT_MARSH: u32 = 8u;
 const MAT_HEATHER: u32 = 9u;
 const MAT_MUD: u32 = 10u;
 const MAT_WATER: u32 = 15u;
+const PLOT_YARD: f32 = 1.0;
+const PLOT_GARDEN: f32 = 2.0;
+const PLOT_GREEN: f32 = 3.0;
 
 // G-buffer albedo encodes a material, not a colour:
 //   r = id / 255, g = tone (shade steps, 0.5 = none, 0.125 per step), b = emissive, a = contact shade.
@@ -48,6 +51,29 @@ struct Frame {
 @group(0) @binding(1) var tile_tex: texture_2d<f32>;
 @group(0) @binding(2) var tile_samp: sampler;
 @group(0) @binding(3) var swatches: texture_2d<f32>; // 32-texel band per material row (palette.rs)
+
+// Settlement decoration (settlement.rs): path segments and plots in local metres.
+struct Deco {
+    counts: vec4<u32>,                 // x: segments, y: plots
+    segs: array<vec4<f32>, 256>,       // p0.xz, p1.xz
+    plots: array<vec4<f32>, 128>,      // [cx, cz, yaw, kind], [half x, half z, 0, 0]
+}
+@group(0) @binding(6) var<storage, read> deco: Deco;
+
+fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let ba = b - a;
+    let h = clamp(dot(p - a, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
+    return length(p - a - ba * h);
+}
+
+// Plot-local coordinates (x along the plot's yaw, y across).
+fn plot_local(p: vec2<f32>, k: u32) -> vec2<f32> {
+    let c = deco.plots[k * 2u];
+    let d = p - c.xy;
+    let cs = cos(c.z);
+    let sn = sin(c.z);
+    return vec2<f32>(d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
+}
 
 // Authored ground swatch (brief 5.2): a shade offset in whole steps (-2..+2) for this
 // material at this place. One swatch texel covers one art pixel on screen: the lattice is
@@ -389,9 +415,46 @@ fn fs_cdlod(i: VOut) -> GOut {
         surf_class = 0.50;
     }
 
+    // Settlement ground: worn paths, yards, gardens and the green (ADR 0028 §8). Every
+    // edge is jittered by the same 3x2-pixel block seed, so worn ground frays into grass
+    // as clusters.
+    let lp = i.world_xz - u.origin.xz;
+    let fray = (cell_seed - 0.5) * 2.2 * art_px_m;
+    var deco_tone = 0.0;
+    for (var k = 0u; k < deco.counts.y; k++) {
+        let q = plot_local(lp, k);
+        let half = deco.plots[k * 2u + 1u].xy;
+        let kind = deco.plots[k * 2u].w;
+        let out_d = max(abs(q.x) - half.x, abs(q.y) - half.y);
+        if out_d + fray < 0.0 {
+            if kind == PLOT_GARDEN {
+                // Tilled rows across the plot, crops on every other row, a worn rim.
+                let row = i32(floor((q.y + half.y) / max(1.6, art_px_m * 1.5)));
+                mat = select(MAT_SOIL, MAT_LUSH, row % 2 == 0 && out_d < -1.0);
+                deco_tone = select(-0.5, 0.0, row % 2 == 0);
+            } else if kind == PLOT_YARD {
+                mat = select(MAT_GRASS, MAT_SOIL, cell_seed < 0.55 || out_d < -half.y * 0.4);
+            } else if kind == PLOT_GREEN {
+                mat = MAT_GRASS;
+                if length(q) < 4.0 * deco.plots[k * 2u + 1u].z + fray {
+                    mat = MAT_SOIL; // trodden ground round the hearth
+                }
+            }
+        }
+    }
+    for (var k = 0u; k < deco.counts.x; k++) {
+        let sg = deco.segs[k];
+        let d = seg_dist(lp, sg.xy, sg.zw);
+        let hw = max(1.4 * 3.0 * max(deco.plots[1].z, 1.0), art_px_m * 0.75);
+        if d + fray < hw {
+            mat = MAT_SOIL;
+            deco_tone = select(0.0, 0.6, d < hw * 0.45);
+        }
+    }
+
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
-    let tone = swatch(mat, i.world_xz) + macro_patch * 1.1 + broad_patch * 0.6;
+    let tone = swatch(mat, i.world_xz) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone;
 
     out.albedo = gbuf(mat, tone, micro_pocket_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, surf_class);

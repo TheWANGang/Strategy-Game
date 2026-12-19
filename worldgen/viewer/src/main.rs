@@ -180,6 +180,7 @@ mod tests {
             include_str!("cdlod/trees.wgsl"),
             include_str!("cdlod/props.wgsl"),
             include_str!("cdlod/voxel.wgsl"),
+            include_str!("cdlod/houses.wgsl"),
         ] {
             validate(src);
         }

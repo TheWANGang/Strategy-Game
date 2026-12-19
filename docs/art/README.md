@@ -54,6 +54,27 @@ Judged against the hamlet, river valley and lake-map references.
 | 01   | `snapshots/01-palette-ramps.png` | Authored ramps; light indexes the ramp; flat water bands with a 1-px surf line; narrow strand instead of beaches; no haze, mist or vignette. |
 | 02   | `snapshots/02-ground-swatches.png`, `02-swatch-set.png` | Ground swatches give the pixel clusters (tufts, pebbles, ripples, cracks). Material borders interleave in 3×2 pixel blocks. Micro-relief no longer tilts normals per clump. |
 | 03   | `snapshots/03-tree-impostors.png`, `03-tree-atlas-preview.png` | Card trees replaced by baked impostor sprites: spruce, pine, oak and elm, 8 angles, 7 sizes, snapped to the art-pixel grid, lit from baked normals through the ramps. |
+| 04   | `snapshots/04-settlement.png` | First procedural settlement: paths out from the hearth, plots along them, cottages (thatch, plaster, timber posts, door, windows, chimney) with yards and tilled gardens; trees cleared off them. Zoomed out, the layout grows about its hearth as a map symbol. |
+
+## Settlements
+
+`cdlod/settlement.rs` lays out a settlement at each start hearth, deterministically from the
+seed: paths first (wandering out from the hearth, stopping at rivers), then plots along
+them, a house per plot with its door to the path, a worn yard, and a garden behind.
+Houses are drawn at 3× true size, like the trees (ADR 0026 §7). Zoomed out, the whole
+layout scales about its hearth by `(half_width / 650 m)^0.55`, so the village stays a
+readable cluster at valley zoom.
+
+`cdlod/houses.wgsl` instances one unit cottage mesh per house. Faces are flat-shaded
+from screen derivatives, so each wall and roof slope is one ramp shade. Detail (thatch
+courses, posts, door, windows) is drawn in whole art pixels and drops out when the house
+is too small to carry it. Paths, yards, gardens and the green are painted by the terrain
+shader from a small storage buffer.
+
+Is it beautiful? Up close it reads as a hamlet: warm thatch with dark courses, a bright
+gable against a shaded side, worn yards, tilled rows. Missing against the hamlet
+reference: chimney smoke, people, the round tree on the green, contact shade at wall
+bases, and paths that reach somewhere (water, fields, the next village).
 
 ## Tree impostors
 

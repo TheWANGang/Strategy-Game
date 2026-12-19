@@ -300,6 +300,7 @@ mod tests {
             include_str!("trees.wgsl"),
             include_str!("props.wgsl"),
             include_str!("voxel.wgsl"),
+            include_str!("houses.wgsl"),
         ] {
             for (row, name) in MATERIALS.iter().enumerate() {
                 let decl = format!("const MAT_{}: u32 = {}u;", name.to_uppercase(), row + 1);

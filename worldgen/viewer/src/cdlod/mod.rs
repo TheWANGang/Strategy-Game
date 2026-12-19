@@ -9,6 +9,7 @@ pub mod config;
 pub mod palette;
 pub mod quadtree;
 pub mod river_sdf;
+pub mod settlement;
 
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::wgpu::{self, util::DeviceExt};
@@ -72,6 +73,29 @@ struct GridVertex {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct HouseInst {
+    pos_yaw: [f32; 4],
+    dims: [f32; 4],
+    seed: [u32; 4],
+}
+
+const MAX_DECO_SEGS: usize = 256;
+const MAX_DECO_PLOTS: usize = 64;
+const MAX_HOUSES: usize = 256;
+
+/// Settlement ground decoration for the terrain and tree shaders: path segments and plots
+/// (yards, gardens, greens), in floating-origin local metres.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct DecoUniform {
+    counts: [u32; 4],                  // x: segments, y: plots
+    // Plot entries carry the generalisation scale in [1].z; path widths use it too.
+    segs: [[f32; 4]; MAX_DECO_SEGS],   // p0.xz, p1.xz
+    plots: [[f32; 4]; MAX_DECO_PLOTS * 2], // [cx, cz, yaw, kind], [half x, half z, 0, 0]
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct TreeInst {
     local_xz_size: [f32; 3],
     seed: u32,
@@ -91,6 +115,12 @@ pub struct CdlodRenderer {
     voxel_shadow_pipeline: wgpu::RenderPipeline,
     prop_pipeline: wgpu::RenderPipeline,
     tree_pipeline: wgpu::RenderPipeline,
+    house_pipeline: wgpu::RenderPipeline,
+    house_shadow_pipeline: wgpu::RenderPipeline,
+    house_vb: wgpu::Buffer,
+    house_vertex_count: u32,
+    deco_buf: wgpu::Buffer,
+    settlements: Vec<settlement::Settlement>,
     tree_shadow_pipeline: wgpu::RenderPipeline,
     light_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
@@ -219,6 +249,16 @@ impl CdlodRenderer {
                 texture_entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
                 texture_entry(4, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
                 texture_entry(5, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -435,6 +475,78 @@ impl CdlodRenderer {
             cache: None,
         });
 
+        // Settlement houses: an instanced unit mesh.
+        let house_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod houses"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("houses.wgsl").into()),
+        });
+        let house_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<settlement::HouseVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint32],
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<HouseInst>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Uint32x4],
+            }),
+        ];
+        let house_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod house pipeline"),
+            layout: Some(&scene_layout),
+            vertex: wgpu::VertexState {
+                module: &house_shader,
+                entry_point: Some("vs_house"),
+                buffers: &house_buffers,
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &house_shader,
+                entry_point: Some("fs_house"),
+                targets: &[gbuf_target(), gbuf_target()],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let house_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod house shadow pipeline"),
+            layout: Some(&scene_layout),
+            vertex: wgpu::VertexState {
+                module: &house_shader,
+                entry_point: Some("vs_house_shadow"),
+                buffers: &house_buffers,
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &house_shader,
+                entry_point: Some("fs_house_shadow"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let house_mesh = settlement::house_mesh();
+        let house_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod house mesh"),
+            contents: bytemuck::cast_slice(&house_mesh),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let deco_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod settlement deco"),
+            size: std::mem::size_of::<DecoUniform>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         // Demodulated Deferred Lighting + 2.5D Radiance Cascade pass.
         let light_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod light bgl"),
@@ -598,6 +710,12 @@ impl CdlodRenderer {
             voxel_shadow_pipeline,
             prop_pipeline,
             tree_pipeline,
+            house_pipeline,
+            house_shadow_pipeline,
+            house_vb,
+            house_vertex_count: house_mesh.len() as u32,
+            deco_buf,
+            settlements: Vec::new(),
             tree_shadow_pipeline,
             light_pipeline,
             post_pipeline,
@@ -757,6 +875,15 @@ impl CdlodRenderer {
             .starts
             .iter()
             .map(|s| snap_dry_hearth_site(world, &self.scale, s.x as i64, s.y as i64))
+            .collect();
+        self.settlements = self
+            .starts_world
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let seed = (world.manifest.chosen_seed as u32) ^ (k as u32).wrapping_mul(0x9E37_79B9);
+                settlement::layout(world, self.scale.cell_m, glam::DVec2::new(p.x, p.z), seed, 12)
+            })
             .collect();
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
@@ -934,6 +1061,63 @@ impl CdlodRenderer {
             usage: wgpu::BufferUsages::VERTEX,
         });
 
+        // Settlements in view: ground decoration and house instances, in local metres.
+        let mut deco = DecoUniform::zeroed();
+        let mut houses: Vec<HouseInst> = Vec::new();
+        let view_r = span as f64 * 0.75;
+        for st in &self.settlements {
+            let hd = st.hearth.distance(glam::DVec2::new(target_world.x, target_world.z));
+            if hd > view_r + st.radius() * 3.0 {
+                continue;
+            }
+            // Generalisation (Töpfer, as for trees): zoomed out, the whole layout grows about
+            // its hearth so the settlement stays a readable focal point instead of specks.
+            let g = (half_width_m / 650.0).max(1.0).powf(0.55);
+            let gd = g as f64;
+            let loc = |p: glam::DVec2| {
+                let p = st.hearth + (p - st.hearth) * gd;
+                let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
+                [l.x, l.z]
+            };
+            for path in &st.paths {
+                for w in path.windows(2) {
+                    let n = deco.counts[0] as usize;
+                    if n < MAX_DECO_SEGS {
+                        let (a, b) = (loc(w[0]), loc(w[1]));
+                        deco.segs[n] = [a[0], a[1], b[0], b[1]];
+                        deco.counts[0] += 1;
+                    }
+                }
+            }
+            for pl in &st.plots {
+                let n = deco.counts[1] as usize;
+                if n < MAX_DECO_PLOTS {
+                    let c = loc(pl.pos);
+                    deco.plots[n * 2] = [c[0], c[1], pl.yaw, pl.kind as u32 as f32];
+                    deco.plots[n * 2 + 1] = [pl.half[0] * g, pl.half[1] * g, g, 0.0];
+                    deco.counts[1] += 1;
+                }
+            }
+            for h in &st.houses {
+                if houses.len() < MAX_HOUSES {
+                    let c = loc(h.pos);
+                    houses.push(HouseInst {
+                        pos_yaw: [c[0], c[1], h.yaw, h.length * g],
+                        dims: [h.width * g, h.wall_m * g, h.roof_m * g, h.door_side],
+                        seed: [h.seed, 0, 0, 0],
+                    });
+                }
+            }
+        }
+        queue.write_buffer(&self.deco_buf, 0, bytemuck::bytes_of(&deco));
+        let house_count = houses.len() as u32;
+        let dummy_house = [HouseInst::zeroed()];
+        let house_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod houses"),
+            contents: bytemuck::cast_slice(if houses.is_empty() { &dummy_house[..] } else { &houses }),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
         let voxel_side: u32 = 176;
         let col_m = (half_width_m * 2.4 / voxel_side as f32).clamp(2.2, 16.0);
         let vert_step_m = (col_m * 0.26).clamp(0.8, 3.8);
@@ -982,6 +1166,7 @@ impl CdlodRenderer {
                     binding: 5,
                     resource: wgpu::BindingResource::TextureView(&self.tree_views.as_ref().expect("trees").1),
                 },
+                wgpu::BindGroupEntry { binding: 6, resource: self.deco_buf.as_entire_binding() },
             ],
         });
 
@@ -1022,6 +1207,12 @@ impl CdlodRenderer {
                 spass.set_pipeline(&self.tree_shadow_pipeline);
                 spass.set_vertex_buffer(0, tree_buf.slice(..));
                 spass.draw(0..TREE_CARDS * 6, 0..tree_count);
+            }
+            if house_count > 0 {
+                spass.set_pipeline(&self.house_shadow_pipeline);
+                spass.set_vertex_buffer(0, self.house_vb.slice(..));
+                spass.set_vertex_buffer(1, house_buf.slice(..));
+                spass.draw(0..self.house_vertex_count, 0..house_count);
             }
             self.cached_shadow_key = shadow_key;
         }
@@ -1075,6 +1266,12 @@ impl CdlodRenderer {
                 rpass.set_pipeline(&self.tree_pipeline);
                 rpass.set_vertex_buffer(0, tree_buf.slice(..));
                 rpass.draw(0..TREE_CARDS * 6, 0..tree_count);
+            }
+            if house_count > 0 {
+                rpass.set_pipeline(&self.house_pipeline);
+                rpass.set_vertex_buffer(0, self.house_vb.slice(..));
+                rpass.set_vertex_buffer(1, house_buf.slice(..));
+                rpass.draw(0..self.house_vertex_count, 0..house_count);
             }
             if half_width_m <= 2_800.0 {
                 rpass.set_pipeline(&self.prop_pipeline);
