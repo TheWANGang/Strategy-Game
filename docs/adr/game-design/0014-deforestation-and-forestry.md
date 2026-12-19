@@ -15,6 +15,12 @@ visible and gives forests a cost when they're lost.
 
 ## Decision
 
+- **The world starts mostly forested.** Wherever trees would naturally grow, they do.
+  Farmland exists at the start only in a few select places where it would form
+  naturally, such as fertile river floodplains and open, well-watered plains.
+- **Clearing forest is how farmland grows.** Forest on land suited to farming can be
+  cleared and turned into farmland. Forest on unsuitable land can be cleared, but it
+  doesn't become farmland.
 - **Forests can be cleared.** Players clear forest near their places, for timber or to
   make room for farmland and building. Cleared land stays open.
 - **Forests don't grow back by themselves.** Lost forest is gone until the player's
@@ -37,7 +43,9 @@ visible and gives forests a cost when they're lost.
 
 ## Open questions
 
-1. What clearing costs (time, workers) and yields (timber, new farmland).
-2. Which era unlocks forestry.
-3. How long replanted forest takes to mature, and whether it yields less than old forest.
-4. Exact water and rainfall thresholds for replanting, and how close "near farmland" is.
+1. Which land counts as suited to farming (water, rainfall, slope, soil), and how rare
+   the starting farmland is.
+2. What clearing costs (time, workers) and yields (timber, new farmland).
+3. Which era unlocks forestry.
+4. How long replanted forest takes to mature, and whether it yields less than old forest.
+5. Exact water and rainfall thresholds for replanting, and how close "near farmland" is.
