@@ -854,3 +854,60 @@ fn fs_particle(i: POut) -> @location(0) vec4<f32> {
     let colour = i.colour.rgb * light;
     return vec4<f32>(colour * density, density);
 }
+
+// ---- zone borders (transparent) ----------------------------------------------------------------
+
+// Pieces each border edge is drawn in, so it follows the ground. Must match render.rs.
+const BORDER_PIECES: u32 = 4u;
+
+struct BorderIn {
+    @location(0) ab: vec4<f32>,     // the edge, world metres: a (xy) to b (zw)
+    @location(1) inward: vec4<f32>, // unit vectors into the zone at a (xy) and at b (zw)
+    @location(2) style: vec4<f32>,  // x: solid width (m), y: whole width (m)
+    @location(3) colour: vec4<f32>, // straight alpha
+}
+
+struct BOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) colour: vec4<f32>,
+}
+
+// A strip along the inside of a zone's edge: solid next to the edge, then fading.
+@vertex
+fn vs_border(@builtin(vertex_index) k: u32, e: BorderIn) -> BOut {
+    let band = k / (BORDER_PIECES * 6u);
+    let piece = (k / 6u) % BORDER_PIECES;
+    let corner = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    )[k % 6u];
+    let art = u.light.z;
+    // At least a pixel and a half solid, and a few pixels of fade, at any zoom.
+    let solid = max(e.style.x, art * 1.5);
+    let whole = max(e.style.y, solid + art * 3.0);
+    let t = (f32(piece) + corner.x) / f32(BORDER_PIECES);
+    let a = e.ab.xy - u.field.xy;
+    let b = e.ab.zw - u.field.xy;
+    let along = mix(a, b, t);
+    let n = normalize(mix(e.inward.xy, e.inward.zw, t) + vec2<f32>(1e-5, 0.0));
+    let w = select(mix(0.0, solid, corner.y), mix(solid, whole, corner.y), band == 1u);
+    let p = along + n * w;
+    let y = world_ground_lod(p, art * 4.0) + 0.6 + art * 1.5;
+    var fade = 1.0;
+    if band == 1u {
+        fade = 0.35 * (1.0 - corner.y);
+    }
+    if e.style.y <= e.style.x && band == 1u {
+        fade = 0.0;
+    }
+    var o: BOut;
+    o.clip = u.view_proj * vec4<f32>(p.x, y, p.y, 1.0);
+    let alpha = e.colour.a * fade;
+    o.colour = vec4<f32>(e.colour.rgb * alpha, alpha);
+    return o;
+}
+
+@fragment
+fn fs_border(i: BOut) -> @location(0) vec4<f32> {
+    return i.colour;
+}

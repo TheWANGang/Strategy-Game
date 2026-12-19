@@ -61,7 +61,7 @@ impl WorldField {
             };
             let _ = forest;
             // Trees as the map draws them, so the forest is the same at every zoom.
-            let (trees, kind) = crate::stylized::trees_for(w, i);
+            let (trees, kind) = trees_for(w, i);
             mats.push([m, m, 255, (trees * 255.0) as u8]);
             // Snow above a line that is lower where it is colder (as the map draws it).
             let line = 633.0 + 23.0 * t.temperature_c[i];
@@ -72,7 +72,7 @@ impl WorldField {
             } else {
                 smoothstep(line, line + 67.0, t.elevation_m[i])
             };
-            let base = crate::stylized::material_albedo(t.material_id[i]);
+            let base = material_albedo(t.material_id[i]);
             let a = [0.93, 0.95, 0.98];
             let a = [0, 1, 2].map(|k| a[k] * snow + base[k] * (1.0 - snow));
             let u8c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -271,4 +271,50 @@ pub fn vnoise(x: f32, z: f32, salt: u32) -> f32 {
     let top = a + (b - a) * sx;
     let bottom = c + (d - c) * sx;
     top + (bottom - top) * sz
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
+}
+
+/// Base colour of a material (the middle of its light ramp).
+pub fn material_albedo(m: u8) -> [f32; 3] {
+    match m {
+        0..=2 | 5 => rgb(188, 176, 132),
+        3 => rgb(150, 140, 110),
+        4 | 7 => rgb(138, 148, 78),
+        6 => rgb(226, 206, 152),
+        8 => rgb(92, 116, 74),
+        9 => rgb(118, 160, 70),
+        10 => rgb(160, 164, 82),
+        11 => rgb(196, 174, 98),
+        12 => rgb(172, 162, 106),
+        13 => rgb(222, 182, 122),
+        14 => rgb(84, 118, 58),
+        15 => rgb(70, 116, 54),
+        16 => rgb(82, 104, 70),
+        17 => rgb(148, 148, 122),
+        18 => rgb(150, 136, 118),
+        19 => rgb(140, 130, 122),
+        _ => rgb(236, 240, 246),
+    }
+}
+
+/// Tree density (0..1) and kind (0 conifer, 1 broadleaf, 2 rainforest, 3 acacia) of a cell.
+pub fn trees_for(world: &World, i: usize) -> (f32, u32) {
+    let t = &world.terrain;
+    if t.flags[i] & flags::IS_LAND == 0 || t.flags[i] & flags::IS_RIVER != 0 {
+        return (0.0, 0);
+    }
+    let (temp, moist) = (t.temperature_c[i], t.moisture[i]);
+    match t.material_id[i] {
+        16 => (0.85, 0),
+        14 => (0.8, 1),
+        15 => (0.95, 2),
+        11 => (0.12, 3),
+        8 => (0.25, 1),
+        9 | 17 if moist > 0.55 => (0.12, if temp < 6.0 { 0 } else { 1 }),
+        18 if temp > -2.0 && moist > 0.5 => (0.2, 0),
+        _ => (0.0, 0),
+    }
 }

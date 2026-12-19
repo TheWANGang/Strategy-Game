@@ -1,7 +1,7 @@
 //! Windowless close-view pictures, for checking the look:
 //! `worldgen-viewer --close out.ppm [preset] [seed] [width] [height] [half_m] [yaw] [seconds]`.
-//! `CLOSE_FLOOD=1` starts a flood at the beginning; `CLOSE_AT=x,z` looks at a point in
-//! chunk metres instead of the fire.
+//! `CLOSE_AT=x,z` looks at a point in chunk metres instead of the fire; `CLOSE_ZONES=1`
+//! draws the starting region's borders.
 
 use eframe::egui_wgpu::wgpu;
 
@@ -60,24 +60,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         );
     }
     let mut weather = Weather::default();
-    if let Some(px) = std::env::var("CLOSE_PX").ok().and_then(|v| v.parse().ok()) {
-        weather.pixel_px = px;
-    }
     let num = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
-    if let Some(v) = num("CLOSE_PALETTE") {
-        weather.palette = v;
-    }
-    if let Some(v) = num("CLOSE_MIST") {
-        weather.mist = v;
-    }
     if let Some(v) = num("CLOSE_SUN") {
         weather.sun_height = v;
     }
     if let Some(v) = num("CLOSE_BEARING") {
         weather.sun_bearing = v;
-    }
-    if std::env::var_os("CLOSE_FLOOD").is_some() {
-        scene.start_flood(250.0);
     }
     let steps = (seconds * 30.0) as usize;
     let t2 = std::time::Instant::now();
@@ -93,7 +81,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     cam.half_m = half;
     cam.yaw_deg = yaw;
     cam.yaw_goal = yaw;
-    cam.pitch_deg = super::CloseCamera::pitch_for(cam.level_art(h as f32, 3.0));
     if let Some((x, z)) = std::env::var("CLOSE_AT").ok().and_then(|v| {
         let (a, b) = v.split_once(',')?;
         Some((a.parse().ok()?, b.parse().ok()?))
@@ -118,7 +105,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }))
     .map_err(|e| format!("no device: {e}"))?;
     let mut r = CloseRenderer::new(&device);
-    let shown = r.render(&device, &queue, &scene, &cam, &weather, [w, h], 1.0);
+    if std::env::var_os("CLOSE_ZONES").is_some() {
+        let (game, selected) = crate::regions::dummy_game(&world);
+        let map = crate::regions::ParcelMap::new(&world);
+        let ribbons = crate::regions::region_ribbons(&world, &map, &game, selected);
+        r.set_borders(
+            &device,
+            &queue,
+            &ribbons,
+            world.manifest.params.metres_per_cell,
+        );
+    }
+    let shown = r.render(&device, &queue, &scene, &cam, &weather, [w, h]);
     let (tw, th, rgba) = r.read(&device, &queue).ok_or("readback failed")?;
     // Scale up and shift the way the viewer does, so the file shows what a screen would.
     let s = shown.scale.round().max(1.0) as i64;

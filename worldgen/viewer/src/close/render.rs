@@ -14,11 +14,26 @@
 use eframe::egui_wgpu::wgpu;
 use glam::{Mat4, Vec3};
 
-use super::geom::{self, ObjectVertex, ParticleInstance, TerrainVertex, TreeInstance, WaterVertex};
-use super::palette::palette;
-use super::{CloseCamera, CloseScene, Weather};
-use crate::renderer::COLOR_FORMAT;
+use super::geom::{
+    self, Border, ObjectVertex, ParticleInstance, TerrainVertex, TreeInstance, WaterVertex,
+};
+use super::{CloseCamera, CloseScene, PIXEL_PX, Weather};
+use crate::regions::Ribbon;
 
+pub const SCENE_WGSL: &str = concat!(
+    include_str!("common.wgsl"),
+    include_str!("field.wgsl"),
+    include_str!("close.wgsl")
+);
+pub const LIGHT_WGSL: &str = concat!(
+    include_str!("common.wgsl"),
+    include_str!("close_light.wgsl")
+);
+pub const POST_WGSL: &str = include_str!("close_post.wgsl");
+pub const PRESENT_WGSL: &str = include_str!("close_present.wgsl");
+
+/// The picture shown on screen.
+pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const GBUF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -53,6 +68,7 @@ struct Uniforms {
 /// How to show the rendered picture: its size in texels, the whole-number scale, and
 /// where its top-left corner goes, in physical pixels from the view's top-left.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Snapshots read the rest.
 pub struct Shown {
     pub scale: f32,
     pub offset_px: [f32; 2],
@@ -63,13 +79,8 @@ pub struct Shown {
     pub recreated: bool,
 }
 
-/// How much taller than true the land is drawn for an art pixel of `art` metres: true
-/// close up, half as tall again far out (as the map has always been drawn), smoothly
-/// between. Must match `exaggeration` in common.wgsl.
-pub fn exaggeration(art: f32) -> f32 {
-    let t = ((art.log2() - 0.5) / 5.0).clamp(0.0, 1.0);
-    1.0 + 0.5 * t * t * (3.0 - 2.0 * t)
-}
+/// How much taller than true the land is drawn, at every zoom. Must match common.wgsl.
+pub const EXAGGERATION: f32 = 1.5;
 
 /// Picture size and camera for a frame.
 #[derive(Debug, Clone, Copy)]
@@ -100,8 +111,8 @@ pub fn framing(cam: &CloseCamera, screen: [u32; 2], pixel_px: u32) -> Framing {
     let th = 2.0 * (h / scale / 2.0).ceil() + 2.0;
     let d = cam.eye_dir();
     let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, -d, Vec3::Y);
-    // Heights are stretched by the zoom's exaggeration before the camera sees them.
-    let stretch = Mat4::from_scale(Vec3::new(1.0, exaggeration(art), 1.0));
+    // Heights are stretched by the exaggeration before the camera sees them.
+    let stretch = Mat4::from_scale(Vec3::new(1.0, EXAGGERATION, 1.0));
     let view = view * stretch;
     let t = view.transform_point3(cam.target);
     let (gx, gy) = ((t.x / art).floor(), (t.y / art).floor());
@@ -155,12 +166,11 @@ fn light_colours(w: &Weather) -> ([f32; 3], [f32; 3]) {
         (0.32 + 0.5 * warm) * 2.7 * up,
     ];
     let day = 0.25 + 0.75 * s(-6.0, 25.0, h);
-    let overcast = 1.0 + w.clouds * 0.3;
     // A low sun leaves a violet sky light in the shade; a high one, a clear blue.
     let sky = [
-        (0.24 - 0.07 * warm) * day * overcast,
-        (0.2 + 0.04 * warm) * day * overcast,
-        0.38 * day * overcast,
+        (0.24 - 0.07 * warm) * day,
+        (0.2 + 0.04 * warm) * day,
+        0.38 * day,
     ];
     (sun, sky)
 }
@@ -246,14 +256,9 @@ struct SceneGpu {
     water_vb: wgpu::Buffer,
     scenery_vb: wgpu::Buffer,
     scenery_count: u32,
-    flood_ib: wgpu::Buffer,
-    flood_count: u32,
-    mats_tex: wgpu::Texture,
-    mats_data: Vec<u8>,
     main_bind: wgpu::BindGroup,
     shadow_bind: wgpu::BindGroup,
     seed: u64,
-    wet_clock: f32,
 }
 
 pub struct CloseRenderer {
@@ -266,6 +271,10 @@ pub struct CloseRenderer {
     world_shadow: wgpu::RenderPipeline,
     world_water: wgpu::RenderPipeline,
     rivers: wgpu::RenderPipeline,
+    borders: wgpu::RenderPipeline,
+    /// Zone borders, and the ribbons they were made from.
+    border_buf: Dynamic,
+    border_src: Vec<Ribbon>,
     tile_ib: wgpu::Buffer,
     tile_count: u32,
     tiles: Dynamic,
@@ -298,7 +307,6 @@ pub struct CloseRenderer {
     art_generation: u64,
     scene: Option<SceneGpu>,
     people: Dynamic,
-    flood: Dynamic,
     sparks: Dynamic,
 }
 
@@ -355,22 +363,9 @@ impl CloseRenderer {
                 source: wgpu::ShaderSource::Wgsl(src.into()),
             })
         };
-        let scene_shader = module(
-            "close scene",
-            concat!(
-                include_str!("common.wgsl"),
-                include_str!("field.wgsl"),
-                include_str!("close.wgsl")
-            ),
-        );
-        let light_shader = module(
-            "close light",
-            concat!(
-                include_str!("common.wgsl"),
-                include_str!("close_light.wgsl")
-            ),
-        );
-        let post_shader = module("close post", include_str!("close_post.wgsl"));
+        let scene_shader = module("close scene", SCENE_WGSL);
+        let light_shader = module("close light", LIGHT_WGSL);
+        let post_shader = module("close post", POST_WGSL);
 
         let float = wgpu::TextureSampleType::Float { filterable: false };
         let shadow_entries = [
@@ -589,6 +584,19 @@ impl CloseRenderer {
             &river_l,
             Kind::Transparent,
         );
+        let border_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
+        let border_l = [vertex_layout(
+            size_of::<Border>(),
+            &border_attrs,
+            wgpu::VertexStepMode::Instance,
+        )];
+        let borders = scene_pipeline(
+            "close borders",
+            "vs_border",
+            Some("fs_border"),
+            &border_l,
+            Kind::Transparent,
+        );
         let world_water = scene_pipeline(
             "close world water",
             "vs_world_water",
@@ -682,7 +690,7 @@ impl CloseRenderer {
             ],
         });
         let present_pl = pipeline_layout(&present_layout);
-        let present_shader = module("close present", include_str!("close_present.wgsl"));
+        let present_shader = module("close present", PRESENT_WGSL);
         let present = fullscreen(
             "close present",
             &present_pl,
@@ -702,7 +710,7 @@ impl CloseRenderer {
         };
         let uniforms = buffer("close uniforms", size_of::<Uniforms>());
         let shadow_uniforms = buffer("close shadow uniforms", size_of::<Uniforms>());
-        let post_uniforms = buffer("close post uniforms", 100 * 16);
+        let post_uniforms = buffer("close post uniforms", 16);
         let present_uniforms = buffer("close present uniforms", 16);
         let tile_idx = geom::grid_indices(TILE as usize + 1);
         let tile_count = tile_idx.len() as u32;
@@ -764,6 +772,9 @@ impl CloseRenderer {
             world_shadow,
             world_water,
             rivers,
+            borders,
+            border_buf: Dynamic::new("close borders"),
+            border_src: Vec::new(),
             tile_ib,
             tile_count,
             tiles: Dynamic::new("close world tiles"),
@@ -793,7 +804,6 @@ impl CloseRenderer {
             target: None,
             scene: None,
             people: Dynamic::new("close people"),
-            flood: Dynamic::new("close flood"),
             sparks: Dynamic::new("close particles"),
         }
     }
@@ -811,7 +821,6 @@ impl CloseRenderer {
         let (tv, idx) = geom::terrain(ch, TERRAIN_STEP);
         let water = geom::still_water(ch, TERRAIN_STEP);
         let scenery = geom::scenery(scene);
-        let flood_idx = geom::grid_indices(scene.flood.n + 1);
         let up = |label, bytes: &[u8], usage| upload(device, queue, label, bytes, usage);
         let vtx = wgpu::BufferUsages::VERTEX;
         let idx_usage = wgpu::BufferUsages::INDEX;
@@ -819,11 +828,6 @@ impl CloseRenderer {
         let grid_ib = up("close grid", bytemuck::cast_slice(&idx), idx_usage);
         let water_vb = up("close water", bytemuck::cast_slice(&water), vtx);
         let scenery_vb = up("close scenery", bytemuck::cast_slice(&scenery), vtx);
-        let flood_ib = up(
-            "close flood grid",
-            bytemuck::cast_slice(&flood_idx),
-            idx_usage,
-        );
         let size = ch.size as u32;
         let mats_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("close materials"),
@@ -960,14 +964,9 @@ impl CloseRenderer {
             water_vb,
             scenery_vb,
             scenery_count: scenery.len() as u32,
-            flood_ib,
-            flood_count: flood_idx.len() as u32,
-            mats_tex,
-            mats_data,
             main_bind,
             shadow_bind,
             seed: scene.seed,
-            wet_clock: 0.0,
         });
     }
 
@@ -1111,7 +1110,7 @@ impl CloseRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<(u32, u32, Vec<u8>)> {
         let s = self.screen.as_ref()?;
-        crate::renderer::read_texture(device, queue, &s.tex, s.size)
+        read_texture(device, queue, &s.tex, s.size)
     }
 
     /// Draw a frame for a screen of `screen` physical pixels.
@@ -1124,10 +1123,9 @@ impl CloseRenderer {
         cam: &CloseCamera,
         weather: &Weather,
         screen: [u32; 2],
-        dt: f32,
     ) -> Shown {
         self.ensure_scene(device, queue, scene);
-        let f = framing(cam, screen, weather.pixel_px);
+        let f = framing(cam, screen, PIXEL_PX);
         self.ensure_target(device, f.size);
         let screen = [screen[0].max(1), screen[1].max(1)];
         let recreated = self.ensure_screen(device, screen);
@@ -1146,26 +1144,13 @@ impl CloseRenderer {
             recreated,
         };
 
-        // Ground that remembers: send fresh wetness now and then.
-        if let Some(sg) = &mut self.scene {
-            sg.wet_clock += dt;
-            if scene.wet_dirty && sg.wet_clock > 0.5 {
-                sg.wet_clock = 0.0;
-                let wet = geom::wetness(scene);
-                for (px, w) in sg.mats_data.chunks_exact_mut(4).zip(wet) {
-                    px[3] = w;
-                }
-                write_mats(queue, &sg.mats_tex, scene.chunk.size as u32, &sg.mats_data);
-            }
-        }
-
         // Sun shadow map around the view, snapped to its texels so it doesn't shimmer.
         let sun = weather.sun_dir();
         // Around the view, wide enough for what it shows (coarser when zoomed out).
         let reach = cam.half_m * 2.2 + 25.0;
         let up = if sun.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
         let lview = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, -sun, up)
-            * Mat4::from_scale(Vec3::new(1.0, exaggeration(f.art_m), 1.0));
+            * Mat4::from_scale(Vec3::new(1.0, EXAGGERATION, 1.0));
         let lt = lview.transform_point3(cam.target);
         let texel = 2.0 * reach / SHADOW_SIZE as f32;
         let (lx, ly) = (
@@ -1188,7 +1173,7 @@ impl CloseRenderer {
         let lattice = 2f32.powf(level.floor());
         let level_blend = level - level.floor();
         let wind = weather.wind_at(scene.time);
-        let (sun_colour, sky_colour) = light_colours(weather);
+        let (_, sky_colour) = light_colours(weather);
         let t = scene.time;
         let flicker = 1.6 + 0.35 * (t * 11.0).sin() + 0.25 * (t * 17.3 + 1.0).sin();
         let [fx, fz] = scene.hamlet.fire;
@@ -1203,7 +1188,7 @@ impl CloseRenderer {
             wind: [wind[0], wind[1], scene.time, lattice],
             chunk: [0.0, 0.0, scene.chunk.size as f32, scene.chunk.texel_m],
             light: [
-                weather.clouds,
+                0.0,
                 1.0 / SHADOW_SIZE as f32,
                 f.art_m,
                 // Bias grows with the shadow map's texels, which grow with the view.
@@ -1228,37 +1213,12 @@ impl CloseRenderer {
         queue.write_buffer(&self.shadow_uniforms, 0, bytemuck::bytes_of(&su));
         let outline = if weather.outlines { 0.6 } else { 0.0 };
         let step = 0.3_f32.max(f.art_m * 3.0) / (2.0 * view_depth(cam.half_m));
-        let haze = [
-            sky_colour[0] * 2.2,
-            sky_colour[1] * 2.2,
-            sky_colour[2] * 2.2,
+        let post = [
+            outline,
+            step,
+            1.0 / (cam.half_m * 12.0).max(200.0),
+            2.0 * view_depth(cam.half_m),
         ];
-        let inv = f.view_proj.inverse().to_cols_array();
-        let pal = palette();
-        let pitch = cam.pitch_deg.to_radians().sin().max(0.2);
-        let mut post = vec![[0f32; 4]; 100];
-        post[0] = [outline, step, 1.0 / (cam.half_m * 12.0).max(200.0), 1.0];
-        post[1] = [haze[0], haze[1], haze[2], 2.0 * view_depth(cam.half_m)];
-        for k in 0..4 {
-            post[2 + k] = [inv[k * 4], inv[k * 4 + 1], inv[k * 4 + 2], inv[k * 4 + 3]];
-        }
-        let mist_level = scene.ground(cam.target.x, cam.target.z) - 1.5;
-        // Ground mist is a close-up thing: it thins away as the view widens.
-        let mist = 0.05 * weather.mist * (1.0 - super::field::smoothstep(1.0, 12.0, f.art_m));
-        post[6] = [mist_level, 2.5, mist, scene.time];
-        post[7] = [sun.x, sun.y, sun.z, weather.palette];
-        post[8] = [sun_colour[0], sun_colour[1], sun_colour[2], 1.0 / pitch];
-        post[9] = [
-            sky_colour[0],
-            sky_colour[1],
-            sky_colour[2],
-            pal.len() as f32,
-        ];
-        post[10] = [wind[0], wind[1], f.art_m, 0.0];
-        post[11] = [eye.x, eye.y, eye.z, 0.0];
-        for (k, c) in pal.iter().enumerate().take(88) {
-            post[12 + k] = *c;
-        }
         queue.write_buffer(&self.post_uniforms, 0, bytemuck::cast_slice(&post));
 
         // The world's ground: a grid over what the view can see, about two art pixels a
@@ -1276,12 +1236,6 @@ impl CloseRenderer {
         let parts = geom::particles(scene, |p| f.snap(p), f.art_m);
         self.sparks
             .write(device, queue, bytemuck::cast_slice(&parts), parts.len());
-        let flooding = scene.flood.active || scene.flood.source.is_some();
-        if flooding {
-            let fw = geom::flood_water(&scene.flood);
-            self.flood
-                .write(device, queue, bytemuck::cast_slice(&fw), fw.len());
-        }
 
         let (Some(sg), Some(t)) = (&self.scene, &self.target) else {
             return shown;
@@ -1412,12 +1366,10 @@ impl CloseRenderer {
             pass.set_vertex_buffer(0, sg.water_vb.slice(..));
             pass.set_index_buffer(sg.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..sg.grid_count, 0, 0..1);
-            if flooding {
-                if let Some((b, _)) = self.flood.get() {
-                    pass.set_vertex_buffer(0, b.slice(..));
-                    pass.set_index_buffer(sg.flood_ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..sg.flood_count, 0, 0..1);
-                }
+            if let Some((b, n)) = self.border_buf.get() {
+                pass.set_pipeline(&self.borders);
+                pass.set_vertex_buffer(0, b.slice(..));
+                pass.draw(0..BORDER_PIECES * 6 * 2, 0..n);
             }
             if let Some((b, n)) = self.sparks.get() {
                 pass.set_pipeline(&self.particles);
@@ -1558,6 +1510,8 @@ const TREE_PX: f32 = 4.0;
 const TREE_LEVELS: i32 = 14;
 /// Leaf cards per tree, plus its trunk. Must match CARDS in close.wgsl.
 const TREE_CARDS: u32 = 30;
+/// Pieces each border edge is drawn in. Must match close.wgsl.
+const BORDER_PIECES: u32 = 4;
 /// Pieces each river segment is drawn in, so it follows the ground. Must match close.wgsl.
 const RIVER_SEGMENTS: u32 = 8;
 
@@ -1709,6 +1663,36 @@ fn tree_look(kind: u32, seed: u32, temp: f32) -> (f32, [f32; 3]) {
 }
 
 impl CloseRenderer {
+    /// Zone borders to draw, as ribbons in cells of `mpc` metres. Cheap when unchanged.
+    pub fn set_borders(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        ribbons: &[Ribbon],
+        mpc: f32,
+    ) {
+        if self.border_src == ribbons {
+            return;
+        }
+        self.border_src = ribbons.to_vec();
+        let out: Vec<Border> = ribbons
+            .iter()
+            .map(|r| Border {
+                ab: [r.a[0] * mpc, r.a[1] * mpc, r.b[0] * mpc, r.b[1] * mpc],
+                inward: [
+                    r.inward[0][0],
+                    r.inward[0][1],
+                    r.inward[1][0],
+                    r.inward[1][1],
+                ],
+                style: [r.solid * mpc, r.width * mpc, 0.0, 0.0],
+                colour: r.colour.map(|c| f32::from(c) / 255.0),
+            })
+            .collect();
+        self.border_buf
+            .write(device, queue, bytemuck::cast_slice(&out), out.len());
+    }
+
     /// Place the trees for the view, when it has moved to new ground or a new level.
     fn place_forest(
         &mut self,
@@ -1757,4 +1741,106 @@ impl CloseRenderer {
         pass.set_vertex_buffer(0, b.slice(..));
         pass.draw(0..(TREE_CARDS + 1) * 6, 0..n);
     }
+}
+
+/// Read an RGBA8 texture back as tightly packed rows.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_arch = "wasm32"))]
+fn read_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    size: [u32; 2],
+) -> Option<(u32, u32, Vec<u8>)> {
+    let [w, h] = size;
+    let row = (w * 4).div_ceil(256) * 256;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: u64::from(row * h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(h),
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([enc.finish()]);
+    let slice = buf.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+    let data = slice.get_mapped_range().ok()?;
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let start = (y * row) as usize;
+        out.extend_from_slice(&data[start..start + (w * 4) as usize]);
+    }
+    Some((w, h, out))
+}
+
+/// The ground under screen pixel `at` (physical pixels from the view's top left), in view
+/// metres, or None off the world.
+pub fn pick(scene: &CloseScene, cam: &CloseCamera, screen: [u32; 2], at: [f32; 2]) -> Option<Vec3> {
+    let f = framing(cam, screen, PIXEL_PX);
+    // Back from screen pixels to the art picture, then to its clip space.
+    let t = [
+        (at[0] - f.offset_px[0]) / f.scale,
+        (at[1] - f.offset_px[1]) / f.scale,
+    ];
+    let ndc = [
+        t[0] / f.size[0] as f32 * 2.0 - 1.0,
+        1.0 - t[1] / f.size[1] as f32 * 2.0,
+    ];
+    let inv = f.view_proj.inverse();
+    let a = inv.project_point3(Vec3::new(ndc[0], ndc[1], 0.0));
+    let b = inv.project_point3(Vec3::new(ndc[0], ndc[1], 1.0));
+    let o = scene.origin_m;
+    let [w, h] = scene.field.size_m();
+    // Above the surface (ground, or water over it) is positive.
+    let above = |p: Vec3| {
+        let (wx, wz) = (p.x + o[0], p.z + o[1]);
+        if wx < 0.0 || wz < 0.0 || wx >= w || wz >= h {
+            return None;
+        }
+        let g = scene.ground(p.x, p.z);
+        let s = scene.field.water(wx, wz).map_or(g, |l| l.max(g));
+        Some(p.y - s)
+    };
+    // March from the eye side until below the surface, then narrow it down.
+    const STEPS: usize = 400;
+    let mut prev = a;
+    for k in 1..=STEPS {
+        let p = a.lerp(b, k as f32 / STEPS as f32);
+        if above(p).is_some_and(|d| d <= 0.0) {
+            let (mut lo, mut hi) = (prev, p);
+            for _ in 0..20 {
+                let m = lo.lerp(hi, 0.5);
+                if above(m).is_some_and(|d| d <= 0.0) {
+                    hi = m;
+                } else {
+                    lo = m;
+                }
+            }
+            return Some(hi);
+        }
+        prev = p;
+    }
+    None
 }

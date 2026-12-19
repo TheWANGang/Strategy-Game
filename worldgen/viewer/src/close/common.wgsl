@@ -11,7 +11,7 @@ struct U {
     sky_colour: vec4<f32>, // rgb: light from the sky; w: unused
     wind: vec4<f32>,       // xy: wind (m/s), z: time (s), w: texture lattice (m)
     chunk: vec4<f32>,      // xy: origin (m), z: size (texels), w: texel (m)
-    light: vec4<f32>,      // x: cloud cover, y: shadow texel (uv), z: art pixel (m), w: shadow bias
+    light: vec4<f32>,      // x: unused, y: shadow texel (uv), z: art pixel (m), w: shadow bias
     fire: vec4<f32>,       // xyz: the fire, w: its brightness
     eye: vec4<f32>,        // xyz: towards the eye
     cam_right: vec4<f32>,
@@ -77,37 +77,15 @@ fn sunlit(p: vec3<f32>) -> f32 {
     return lit / 16.0;
 }
 
-// Drifting cloud shadows.
-fn cloud(p: vec2<f32>) -> f32 {
-    let q = p / 420.0 - u.wind.xy * u.wind.z / 420.0 * 0.6;
-    let n = vnoise(q, 7u) * 0.65 + vnoise(q * 2.3, 8u) * 0.35;
-    return smoothstep(0.62 - u.light.x * 0.3, 0.8 - u.light.x * 0.3, n);
-}
-
-// How much direct sun reaches a surface, 0 to 1: facing, shadowed, under cloud.
+// How much direct sun reaches a surface, 0 to 1: facing and not shadowed.
 fn sun_amount(n: vec3<f32>, p: vec3<f32>) -> f32 {
-    return max(dot(n, u.sun.xyz), 0.0) * sunlit(p + n * 0.1) * (1.0 - cloud(p.xz) * 0.6);
-}
-
-// Light from the sky above, bounced off the ground, and from the fire nearby.
-fn ambient_light(n: vec3<f32>, p: vec3<f32>, occlusion: f32) -> vec3<f32> {
-    let up = n.y * 0.5 + 0.5;
-    let sky = u.sky_colour.rgb * (0.55 + 0.75 * up);
-    let bounce = vec3<f32>(0.16, 0.15, 0.09) * u.sun_colour.rgb * (1.0 - up) * 0.35;
-    let to_fire = u.fire.xyz + vec3<f32>(0.0, 0.6, 0.0) - p;
-    let d2 = dot(to_fire, to_fire);
-    let fire = vec3<f32>(1.0, 0.45, 0.16) * u.fire.w * max(dot(n, normalize(to_fire)), 0.0) / (1.0 + d2 * 0.35);
-    return (sky + bounce) * occlusion + fire;
-}
-
-fn irradiance(n: vec3<f32>, p: vec3<f32>, occlusion: f32) -> vec3<f32> {
-    return u.sun_colour.rgb * sun_amount(n, p) + ambient_light(n, p, occlusion);
+    return max(dot(n, u.sun.xyz), 0.0) * sunlit(p + n * 0.1);
 }
 
 fn specular(n: vec3<f32>, p: vec3<f32>, power: f32) -> vec3<f32> {
     let h = normalize(u.sun.xyz + u.eye.xyz);
     let s = pow(max(dot(n, h), 0.0), power) * (power + 8.0) / 25.0;
-    return u.sun_colour.rgb * s * sunlit(p + n * 0.1) * (1.0 - cloud(p.xz) * 0.8);
+    return u.sun_colour.rgb * s * sunlit(p + n * 0.1);
 }
 
 fn bayer(px: vec2<u32>) -> f32 {
@@ -140,10 +118,5 @@ fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
 }
 
-// How much taller than true the land is drawn for an art pixel of `art` metres: true close
-// up, half as tall again far out (as the map has always drawn it), smoothly between.
-// Must match `exaggeration` in render.rs.
-fn exaggeration(art: f32) -> f32 {
-    let t = clamp((log2(art) - 0.5) / 5.0, 0.0, 1.0);
-    return 1.0 + 0.5 * t * t * (3.0 - 2.0 * t);
-}
+// How much taller than true the land is drawn. Must match render.rs.
+const EXAGGERATION: f32 = 1.5;

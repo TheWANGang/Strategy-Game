@@ -56,7 +56,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(to_srgb(a.rgb) * (1.4 + u.fire.w * 0.3), 1.0);
     }
     // The land is drawn taller than true when zoomed out: light it as drawn.
-    let ex = exaggeration(u.light.z);
+    let ex = EXAGGERATION;
     let ns = normalize(vec3<f32>(n.x, n.y / ex, n.z));
     // As the map lights: the sun (shadowed, under drifting cloud), a little sky from
     // above, and nooks darkened by what is around them; then into the bands.

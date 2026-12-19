@@ -5,7 +5,17 @@ use glam::{Mat3, Vec3};
 use worldgen::detail::{DetailChunk, Plant, PlantKind, hash01};
 use worldgen::hamlet::{House, Roof, Walls};
 
-use super::{CloseScene, Doing, FLOOD_CELL, Flood, Person};
+use super::{CloseScene, Doing, Person};
+
+/// One edge of a zone border (see `vs_border`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Border {
+    pub ab: [f32; 4],
+    pub inward: [f32; 4],
+    pub style: [f32; 4],
+    pub colour: [f32; 4],
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -121,44 +131,6 @@ pub fn still_water(ch: &DetailChunk, step: usize) -> Vec<WaterVertex> {
             v.push(WaterVertex {
                 pos: [ti as f32 * ch.texel_m, h, tj as f32 * ch.texel_m],
                 info: [d, 0.0],
-            });
-        }
-    }
-    v
-}
-
-/// The flood water, one vertex per flood cell corner.
-pub fn flood_water(f: &Flood) -> Vec<WaterVertex> {
-    let n = f.n;
-    let mut v = Vec::with_capacity((n + 1) * (n + 1));
-    for j in 0..=n {
-        for i in 0..=n {
-            // Average the cells that meet at this corner.
-            let (mut d, mut b, mut k) = (0.0, 0.0, 0.0);
-            let mut dmax: f32 = 0.0;
-            for (ci, cj) in [
-                (i, j),
-                (i.wrapping_sub(1), j),
-                (i, j.wrapping_sub(1)),
-                (i.wrapping_sub(1), j.wrapping_sub(1)),
-            ] {
-                if ci < n && cj < n {
-                    let c = cj * n + ci;
-                    d += f.depth[c];
-                    b += f.base[c];
-                    dmax = dmax.max(f.depth[c]);
-                    k += 1.0;
-                }
-            }
-            let (d, b) = (d / k, b / k);
-            let (h, info) = if dmax > 0.015 {
-                (b + d + 0.03, d)
-            } else {
-                (b - 0.5, -0.4)
-            };
-            v.push(WaterVertex {
-                pos: [i as f32 * FLOOD_CELL, h, j as f32 * FLOOD_CELL],
-                info: [info, 1.0],
             });
         }
     }
@@ -901,10 +873,10 @@ pub fn scenery(scene: &CloseScene) -> Vec<ObjectVertex> {
 }
 
 /// A person, posed for what they are doing.
-pub fn person(b: &mut Builder, p: &Person, ground: f32, wade: f32) {
+pub fn person(b: &mut Builder, p: &Person, ground: f32) {
     let u = p.height / 1.7; // body units: 1.0 for an adult of 1.7 m
     let face = Mat3::from_rotation_y(-p.facing);
-    let base = Vec3::new(p.pos[0], ground - wade.min(0.6 * u), p.pos[1]);
+    let base = Vec3::new(p.pos[0], ground, p.pos[1]);
     let (swing, bend, sit) = match p.doing {
         Doing::Walking => (p.phase.sin() * 0.55, 0.05, false),
         Doing::Working => (0.0, 0.35 + p.phase.sin().max(0.0) * 0.35, false),
@@ -1018,9 +990,8 @@ pub fn people(scene: &CloseScene, snap: impl Fn(Vec3) -> Vec3) -> Vec<ObjectVert
     let mut b = Builder::default();
     for p in &scene.people {
         let g = scene.ground(p.pos[0], p.pos[1]);
-        let wade = scene.flood.depth_at(p.pos[0], p.pos[1]);
         let start = b.v.len();
-        person(&mut b, p, g, wade);
+        person(&mut b, p, g);
         let at = Vec3::new(p.pos[0], g, p.pos[1]);
         let d = snap(at) - at;
         for v in &mut b.v[start..] {
@@ -1059,23 +1030,4 @@ pub fn particles(
             }
         })
         .collect()
-}
-
-/// Ground wetness to show: the detail field's own, plus what floods left behind.
-pub fn wetness(scene: &CloseScene) -> Vec<u8> {
-    let ch = &scene.chunk;
-    let k = (FLOOD_CELL / ch.texel_m) as usize;
-    let n = scene.flood.n;
-    let mut out = ch.wet.clone();
-    for j in 0..ch.size {
-        for i in 0..ch.size {
-            let (ci, cj) = ((i / k).min(n - 1), (j / k).min(n - 1));
-            let s = scene.soaked[cj * n + ci];
-            if s > 0.0 {
-                let t = ch.index(i, j);
-                out[t] = out[t].max((s * 255.0) as u8);
-            }
-        }
-    }
-    out
 }

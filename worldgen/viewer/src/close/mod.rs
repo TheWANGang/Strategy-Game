@@ -1,13 +1,12 @@
 //! The close view (ADR 0028): a piece of the world around the settlement, drawn in art
 //! pixels. The ground, rivers, plants and hamlet come from the detail field and are the
-//! same every time for a world; people, smoke and flood water move on top.
+//! same every time for a world; people and smoke move on top.
 //!
 //! Positions here are metres from the chunk's corner (x east, y up, z south), which keeps
 //! numbers small enough for exact pixels.
 
 pub mod field;
 pub mod geom;
-pub mod palette;
 pub mod render;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod snapshot;
@@ -19,10 +18,12 @@ use crate::world::World;
 
 /// Side of the chunk, metres (one texel per metre).
 pub const CHUNK_M: usize = 640;
+/// Screen pixels per art pixel.
+pub const PIXEL_PX: u32 = 3;
+/// The camera's tilt above the horizon, degrees: the same at every zoom.
+pub const PITCH_DEG: f32 = 40.0;
 /// People are drawn a little larger than life so they read at this pixel size.
 pub const FIGURE_SCALE: f32 = 1.4;
-/// Flood simulation cell, metres.
-pub const FLOOD_CELL: f32 = 4.0;
 
 /// Camera for the close view: an orthographic look at a point, from a fixed pitch.
 #[derive(Debug, Clone, Copy)]
@@ -77,18 +78,10 @@ impl CloseCamera {
         if (self.shown_art / art - 1.0).abs() < 0.004 {
             self.shown_art = art;
         }
-        // Low and scenic close up, steeper and more like a map far out, smoothly between.
-        self.pitch_deg = Self::pitch_for(self.shown_art);
         self.yaw_deg += (self.yaw_goal - self.yaw_deg) * (dt * 12.0).min(1.0);
         if (self.yaw_goal - self.yaw_deg).abs() < 0.05 {
             self.yaw_deg = self.yaw_goal;
         }
-    }
-
-    /// Camera tilt (degrees above the horizon) for an art pixel of `art` metres.
-    pub fn pitch_for(art: f32) -> f32 {
-        let t = ((art.log2() - 0.4f32.log2()) / (40f32.log2() - 0.4f32.log2())).clamp(0.0, 1.0);
-        32.0 + 24.0 * t * t * (3.0 - 2.0 * t)
     }
 
     /// Turn the goal to the nearest step from where the camera points now.
@@ -121,16 +114,8 @@ pub struct Weather {
     /// Wind direction (degrees) and strength (m/s).
     pub wind_bearing: f32,
     pub wind_speed: f32,
-    /// 0 = clear sky, 1 = mostly cloud.
-    pub clouds: f32,
     pub outlines: bool,
-    /// Screen pixels per art pixel.
-    pub pixel_px: u32,
     pub shadows: bool,
-    /// Ground mist, 0 to 1.
-    pub mist: f32,
-    /// How fully pixels are put into the master palette, 0 to 1.
-    pub palette: f32,
 }
 
 impl Default for Weather {
@@ -140,12 +125,8 @@ impl Default for Weather {
             sun_height: 35.0,
             wind_bearing: 60.0,
             wind_speed: 2.5,
-            clouds: 0.0,
             outlines: true,
-            pixel_px: 3,
             shadows: true,
-            mist: 0.0,
-            palette: 0.0,
         }
     }
 }
@@ -224,152 +205,6 @@ pub struct Particle {
     pub spark: bool,
 }
 
-/// Shallow water on a coarse grid, by the "virtual pipes" method (Mei et al. 2007):
-/// water flows between neighbouring cells through pipes driven by the difference in
-/// water surface. Flood water sits on top of the ground and of the rivers' usual water.
-#[derive(Debug, Clone)]
-pub struct Flood {
-    pub n: usize,
-    /// Ground (or usual water surface) per cell, metres.
-    pub base: Vec<f32>,
-    pub depth: Vec<f32>,
-    /// Flow out to the east, south, west and north, m³/s.
-    flux: Vec<[f32; 4]>,
-    /// Where flood water comes in, and how much (m³/s).
-    pub source: Option<(usize, f32)>,
-    pub rain_mm_h: f32,
-    /// True while any water is out, so idle scenes cost nothing.
-    pub active: bool,
-}
-
-impl Flood {
-    fn new(ch: &DetailChunk) -> Self {
-        let k = (FLOOD_CELL / ch.texel_m) as usize;
-        let n = ch.size / k;
-        let mut base = vec![0.0; n * n];
-        for j in 0..n {
-            for i in 0..n {
-                let mut sum = 0.0;
-                for dj in 0..k {
-                    for di in 0..k {
-                        let t = ch.index(i * k + di, j * k + dj);
-                        sum += ch.ground_m[t].max(ch.water_m[t]);
-                    }
-                }
-                base[j * n + i] = sum / (k * k) as f32;
-            }
-        }
-        Self {
-            n,
-            base,
-            depth: vec![0.0; n * n],
-            flux: vec![[0.0; 4]; n * n],
-            source: None,
-            rain_mm_h: 0.0,
-            active: false,
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.depth.iter_mut().for_each(|d| *d = 0.0);
-        self.flux.iter_mut().for_each(|f| *f = [0.0; 4]);
-        self.source = None;
-        self.rain_mm_h = 0.0;
-        self.active = false;
-    }
-
-    /// Flood depth at a point (metres from the chunk corner).
-    pub fn depth_at(&self, x: f32, z: f32) -> f32 {
-        let i = (x / FLOOD_CELL) as isize;
-        let j = (z / FLOOD_CELL) as isize;
-        if i < 0 || j < 0 || i >= self.n as isize || j >= self.n as isize {
-            return 0.0;
-        }
-        self.depth[j as usize * self.n + i as usize]
-    }
-
-    /// Advance by `dt` seconds of simulated time.
-    pub fn step(&mut self, dt: f32) {
-        if !self.active && self.source.is_none() && self.rain_mm_h <= 0.0 {
-            return;
-        }
-        let n = self.n;
-        let l = FLOOD_CELL;
-        let area = l * l;
-        // Keep each sub-step stable for waves up to a few metres deep.
-        let steps = (dt / 0.25).ceil().max(1.0) as usize;
-        let h = dt / steps as f32;
-        let g = 9.81;
-        for _ in 0..steps {
-            if let Some((cell, q)) = self.source {
-                self.depth[cell] += q * h / area;
-            }
-            if self.rain_mm_h > 0.0 {
-                let r = self.rain_mm_h / 1000.0 / 3600.0 * h * 60.0; // a minute of rain each second
-                self.depth.iter_mut().for_each(|d| *d += r);
-            }
-            // Pipes.
-            for j in 0..n {
-                for i in 0..n {
-                    let c = j * n + i;
-                    let surf = self.base[c] + self.depth[c];
-                    let nb = [
-                        (i + 1 < n).then(|| c + 1),
-                        (j + 1 < n).then(|| c + n),
-                        (i > 0).then(|| c - 1),
-                        (j > 0).then(|| c - n),
-                    ];
-                    let mut f = self.flux[c];
-                    for (k, o) in nb.iter().enumerate() {
-                        f[k] = match o {
-                            Some(o) => {
-                                let dh = surf - (self.base[*o] + self.depth[*o]);
-                                (f[k] * 0.995 + h * l * g * dh).max(0.0)
-                            }
-                            // The edge of the chunk lets water out downhill freely.
-                            None => (f[k] * 0.995 + h * l * g * self.depth[c] * 0.5).max(0.0),
-                        };
-                    }
-                    let out = (f[0] + f[1] + f[2] + f[3]) * h;
-                    let have = self.depth[c] * area;
-                    if out > have && out > 0.0 {
-                        let s = have / out;
-                        f.iter_mut().for_each(|v| *v *= s);
-                    }
-                    self.flux[c] = f;
-                }
-            }
-            // Depths.
-            let mut any = false;
-            for j in 0..n {
-                for i in 0..n {
-                    let c = j * n + i;
-                    let f = self.flux[c];
-                    let mut inflow = 0.0;
-                    if i > 0 {
-                        inflow += self.flux[c - 1][0];
-                    }
-                    if j > 0 {
-                        inflow += self.flux[c - n][1];
-                    }
-                    if i + 1 < n {
-                        inflow += self.flux[c + 1][2];
-                    }
-                    if j + 1 < n {
-                        inflow += self.flux[c + n][3];
-                    }
-                    let outflow = f[0] + f[1] + f[2] + f[3];
-                    // A little soaks in.
-                    let d = (self.depth[c] + h * (inflow - outflow) / area - h * 0.000_08).max(0.0);
-                    self.depth[c] = d;
-                    any |= d > 0.01;
-                }
-            }
-            self.active = any;
-        }
-    }
-}
-
 /// Everything in the close view.
 pub struct CloseScene {
     pub chunk: DetailChunk,
@@ -381,12 +216,7 @@ pub struct CloseScene {
     pub field: field::WorldField,
     pub people: Vec<Person>,
     pub particles: Vec<Particle>,
-    pub flood: Flood,
-    /// Ground that remembers: wetness the flood leaves behind, 0 to 1, per flood cell.
-    pub soaked: Vec<f32>,
     pub time: f32,
-    /// Set when the wetness changed enough to send to the GPU again.
-    pub wet_dirty: bool,
     rng: Rng,
     smoke_clock: f32,
     pub seed: u64,
@@ -427,8 +257,6 @@ impl CloseScene {
             p.z -= origin_m[1];
         }
         let hamlet = localise(hamlet, origin_m);
-        let flood = Flood::new(&chunk);
-        let n = flood.n;
         let mut s = Self {
             chunk,
             hamlet,
@@ -436,10 +264,7 @@ impl CloseScene {
             field: field::WorldField::new(w),
             people: Vec::new(),
             particles: Vec::new(),
-            flood,
-            soaked: vec![0.0; n * n],
             time: 0.0,
-            wet_dirty: false,
             rng: Rng::new(seed as u32 ^ 0xC105E),
             smoke_clock: 0.0,
             seed,
@@ -454,7 +279,7 @@ impl CloseScene {
         CloseCamera {
             target: glam::Vec3::new(x, self.chunk.ground_at(x, z), z),
             yaw_deg: 45.0,
-            pitch_deg: 38.0,
+            pitch_deg: PITCH_DEG,
             half_m: 22.0,
             yaw_goal: 45.0,
             shown_art: 0.0,
@@ -622,8 +447,6 @@ impl CloseScene {
         let wind = weather.wind_at(self.time);
         self.step_people(dt);
         self.step_smoke(dt, wind);
-        self.flood.step(dt * 4.0);
-        self.remember_wet(dt);
     }
 
     fn step_people(&mut self, dt: f32) {
@@ -646,10 +469,7 @@ impl CloseScene {
                     };
                     let d = [next[0] - p.pos[0], next[1] - p.pos[1]];
                     let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
-                    // Slower in flood water.
-                    let wade =
-                        (1.0 - self.flood.depth_at(p.pos[0], p.pos[1]) * 1.5).clamp(0.35, 1.0);
-                    let step = p.speed * wade * dt;
+                    let step = p.speed * dt;
                     if len <= step.max(0.05) {
                         p.pos = next;
                         p.route.remove(0);
@@ -761,47 +581,6 @@ impl CloseScene {
             self.particles.drain(..extra);
         }
     }
-
-    /// Ground stays dark where water has been, then slowly dries.
-    fn remember_wet(&mut self, dt: f32) {
-        let mut changed = 0.0;
-        for (s, d) in self.soaked.iter_mut().zip(&self.flood.depth) {
-            let before = *s;
-            if *d > 0.02 {
-                *s = 1.0;
-            } else {
-                *s = (*s - dt * 0.004).max(0.0);
-            }
-            changed += (*s - before).abs();
-        }
-        if changed > 0.5 || (changed > 0.0 && self.flood.active) {
-            self.wet_dirty = true;
-        }
-    }
-
-    /// Start a flash flood: water pours in on the highest ground near the hamlet and
-    /// runs down through it.
-    pub fn start_flood(&mut self, cubic_m_per_s: f32) {
-        let f = &self.flood;
-        let n = f.n;
-        let [fx, fz] = self.hamlet.fire;
-        let cell = (0..n * n)
-            .filter(|&c| {
-                let (x, z) = (
-                    ((c % n) as f32 + 0.5) * FLOOD_CELL,
-                    ((c / n) as f32 + 0.5) * FLOOD_CELL,
-                );
-                ((x - fx).powi(2) + (z - fz).powi(2)).sqrt() < 140.0
-            })
-            .max_by(|&a, &b| f.base[a].total_cmp(&f.base[b]))
-            .unwrap_or(0);
-        self.flood.source = Some((cell, cubic_m_per_s));
-        self.flood.active = true;
-    }
-
-    pub fn stop_flood(&mut self) {
-        self.flood.source = None;
-    }
 }
 
 /// Where the hamlet grows: dry, gentle ground near the first start, with a stream two or
@@ -826,7 +605,7 @@ pub fn site(w: &World) -> [f32; 2] {
                     continue;
                 }
                 let (x, z) = (cx + dx, cz + dz);
-                if !crate::lab::dry(w, x, z) {
+                if !dry(w, x, z) {
                     continue;
                 }
                 let near = (-3..=3_i64).any(|a| (-3..=3_i64).any(|b| river(x + a, z + b)));
@@ -836,7 +615,23 @@ pub fn site(w: &World) -> [f32; 2] {
             }
         }
     }
-    crate::lab::site(w)
+    [cx as f32 + 0.5, cz as f32 + 0.5]
+}
+
+/// Dry, gentle land with no river within two cells.
+fn dry(w: &World, x: i64, z: i64) -> bool {
+    use crate::world::flags;
+    let t = &w.terrain;
+    let clear = (-2..=2).all(|dz| {
+        (-2..=2).all(|dx| {
+            t.index(x + dx, z + dz)
+                .is_some_and(|i| t.is_land(i) && t.flags[i] & flags::IS_RIVER == 0)
+        })
+    });
+    // `slope` is metres of rise per cell: keep below a 15% grade.
+    clear
+        && t.index(x, z)
+            .is_some_and(|i| t.slope[i] < 0.15 * w.manifest.params.metres_per_cell)
 }
 
 /// A spot just outside a house's door.

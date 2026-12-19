@@ -2,15 +2,9 @@
 //! Runs in the browser (WebGPU) and natively, from the same code.
 
 mod app;
-mod camera;
 mod close;
-mod lab;
 mod net;
 mod regions;
-mod renderer;
-#[cfg(not(target_arch = "wasm32"))]
-mod snapshot;
-mod stylized;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
 mod world;
 
@@ -53,13 +47,6 @@ fn main() -> eframe::Result {
     if args.get(1).map(String::as_str) == Some("--close") {
         if let Err(e) = close::snapshot::run(&args[2..]) {
             eprintln!("close snapshot failed: {e}");
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
-    if args.get(1).map(String::as_str) == Some("--snapshot") {
-        if let Err(e) = snapshot::run(&args[2..]) {
-            eprintln!("snapshot failed: {e}");
             std::process::exit(1);
         }
         return Ok(());
@@ -160,9 +147,11 @@ mod tests {
 
     #[test]
     fn shaders_validate() {
-        validate(crate::stylized::shader_source());
-        validate(crate::stylized::post_source());
-        validate(crate::stylized::overlay_source());
+        use crate::close::render as r;
+        validate(r::SCENE_WGSL);
+        validate(r::LIGHT_WGSL);
+        validate(r::POST_WGSL);
+        validate(r::PRESENT_WGSL);
     }
 
     #[test]
