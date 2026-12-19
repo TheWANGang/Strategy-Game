@@ -155,9 +155,8 @@ sea lanes:
   game in a night. With turns of one or a few days and 12-day seasons, 6 to 10 turns
   is less than one season.
 
-Before any of these are accepted, we need to choose: replace the nation-scale records,
-or treat this scale as the opening of a game that zooms out over time (for example,
-settlements first, nations and sea lanes in later eras).
+[ADR 0027](0027-tiers-of-play-and-timescales.md) resolves this: the game starts at this
+scale and zooms out through tiers of play, with the detail always simulated.
 
 ## Open questions
 
@@ -165,4 +164,4 @@ settlements first, nations and sea lanes in later eras).
 2. Are units ever split and merged by the player, and do they have roles?
 3. Do households or named people appear later?
 4. Exact parcel sizes, and how core parcels are formed around a settlement.
-5. How this scale fits with ADRs 0007, 0020 and 0021 (above).
+5. How this scale fits with ADRs 0007, 0020 and 0021: see [ADR 0027](0027-tiers-of-play-and-timescales.md).

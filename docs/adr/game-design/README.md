@@ -18,6 +18,7 @@ this folder, with the records kept as the history of why.
 - [0022: Logistics: production, resources and supply](0022-logistics-model.md)
 - [0025: Deforestation and forestry](0025-deforestation-and-forestry.md)
 - [0026: Scale: distance, time and units](0026-scale-time-and-units.md)
+- [0027: Tiers of play and timescales](0027-tiers-of-play-and-timescales.md)
 
 ## Open questions
 
