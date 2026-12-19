@@ -1,4 +1,7 @@
-//! Browser WebRTC and WebSocket bindings for the transport traits.
+//! Browser backend for the `transport` abstraction.
 //!
-//! Wraps the browser `RTCPeerConnection` and `WebSocket` APIs. The mesh client
-//! consumes these through `transport`.
+//! This crate is the shim between the browser `RtcPeerConnection` and
+//! `WebSocket` APIs and the traits in `transport`. `mesh` never depends on
+//! this crate.
+//!
+//! The shim is not implemented yet.

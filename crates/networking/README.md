@@ -4,11 +4,11 @@ Mesh transport for a small table. Spec: [docs/net](../../docs/net/README.md).
 
 | Crate | Path | Role |
 |-------|------|------|
-| `transport` | `transport/` | Traits for WebRTC peer connections and the signaling WebSocket. |
-| `transport-native` | `transport-native/` | Native implementations of those traits. |
-| `transport-web` | `transport-web/` | Browser bindings of those traits. |
+| `transport` | `transport/` | Abstraction: signaling socket, peer session handshake, `sg` channel. |
+| `transport-native` | `transport-native/` | Native shim from `webrtc` and WebSocket onto `transport`. |
+| `transport-web` | `transport-web/` | Browser shim from `RtcPeerConnection` and `WebSocket` onto `transport`. |
 | `protocol` | `protocol/` | Protobuf `sg.net.v1` types, framing helpers, and spec constants. |
 | `mesh` | `mesh/` | Transport-generic mesh client: join, Hello, gossip, ICE relay, message relay. |
 
-Apps pick `transport-native` or `transport-web` and hand the implementations to `mesh`.
-`mesh` does not depend on either backend.
+Apps pick `transport-native` or `transport-web` and hand the implementation to `mesh`.
+`mesh` depends on `transport`, not on a backend.

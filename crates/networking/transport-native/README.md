@@ -1,28 +1,32 @@
 # transport-native
 
-Native implementations of the `transport` traits: WebRTC peer connections and
-the signaling WebSocket.
+Native shim between the `webrtc` crate, a native WebSocket client, and the
+`transport` abstraction.
 
 ## Responsibilities
 
-- Native `RTCPeerConnection`, ICE, DTLS, and the `sg` data channel.
-- Native signaling WebSocket.
-- Local DTLS certificate fingerprint, for `Hello`.
+- Implement [`transport::Transport`](../transport/src/session.rs) for native
+  peers.
+- Map peer sessions onto native `RTCPeerConnection`, ICE, DTLS, and the `sg`
+  data channel.
+- Map signaling onto a native WebSocket.
+- Expose local and remote DTLS fingerprints for `Hello`.
 
 ## Not responsible for
 
-The trait definitions (`transport`), browser bindings (`transport-web`),
+The abstraction traits (`transport`), browser bindings (`transport-web`),
 protobuf encoding (`protocol`), or mesh logic (`mesh`).
 
 ## Depends on
 
-`transport`.
+`transport`. The `webrtc` crate and a WebSocket client will be added when the
+shim is implemented.
 
 ## Interface
 
-Not defined yet. Types in this crate will implement the `transport` traits.
+Not implemented yet. The native app will construct this backend and pass it
+to `mesh` as a `Transport`.
 
 ## Testing
 
-Loopback WebRTC and WebSocket against a local signaling stub, once those
-pieces exist.
+Loopback sessions and signaling against a local stub, once the shim exists.

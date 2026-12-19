@@ -1,17 +1,19 @@
 # transport-web
 
-Browser bindings of the `transport` traits: WebRTC peer connections and the
-signaling WebSocket.
+Browser shim between `RtcPeerConnection`, `WebSocket`, and the `transport`
+abstraction.
 
 ## Responsibilities
 
-- Browser `RTCPeerConnection`, ICE, DTLS, and the `sg` data channel.
-- Browser signaling WebSocket.
-- Local DTLS certificate fingerprint, for `Hello`.
+- Implement `transport::Transport` for browser peers.
+- Map peer sessions onto `RtcPeerConnection`, ICE, DTLS, and the `sg` data
+  channel.
+- Map signaling onto the browser `WebSocket`.
+- Expose local and remote DTLS fingerprints for `Hello`.
 
 ## Not responsible for
 
-The trait definitions (`transport`), native implementations (`transport-native`),
+The abstraction traits (`transport`), the native shim (`transport-native`),
 protobuf encoding (`protocol`), or mesh logic (`mesh`).
 
 ## Depends on
@@ -20,7 +22,8 @@ protobuf encoding (`protocol`), or mesh logic (`mesh`).
 
 ## Interface
 
-Not defined yet. Types in this crate will implement the `transport` traits.
+Not implemented yet. The web app will construct this backend and pass it to
+`mesh` as a `Transport`.
 
 ## Testing
 

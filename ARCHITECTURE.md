@@ -30,9 +30,9 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 |-------|---------------|------|
 | `sim` | nothing (no external crates without an allowlist entry) | Game rules, full game state, each player's view of it, deterministic randomness. |
 | `protocol` | nothing in the workspace | Protobuf signaling and mesh messages (`sg.net.v1`), framing, spec constants. |
-| `transport` | nothing in the workspace | Traits for WebRTC peer connections and the signaling WebSocket. |
-| `transport-native` | `transport` | Native WebRTC and WebSocket implementations. |
-| `transport-web` | `transport` | Browser WebRTC and WebSocket bindings. |
+| `transport` | nothing in the workspace | Abstraction for signaling, peer-session handshake, and `sg` channels. |
+| `transport-native` | `transport` | Native shim from `webrtc` and WebSocket onto `transport`. |
+| `transport-web` | `transport` | Browser shim from `RtcPeerConnection` and `WebSocket` onto `transport`. |
 | `mesh` | `transport`, `protocol` | Join, Hello, gossip, ICE relay, and message relay. Knows nothing about the game. |
 | `lobby` | `protocol`, `mesh` | Finding peers and handing out the resulting connections. |
 | `host` | `sim`, `protocol`, `mesh` | Retired. Networking v2 has no authoritative host. |
