@@ -184,7 +184,7 @@ fn fs_house_shadow() {}
 // disc drawn in whole art pixels and lit as a little sphere, so it takes a lit top and a
 // shaded underside from the smoke ramp. Puff size follows the house scale.
 
-const PUFFS: u32 = 22u;
+const PUFFS: u32 = 30u;
 const WIND: vec2<f32> = vec2<f32>(0.57, -0.82);
 
 struct SOut {
@@ -208,12 +208,13 @@ fn vs_smoke(@builtin(vertex_index) vi: u32, h: HouseIn) -> SOut {
     let phase = f32(h.seed.x % 997u) / 997.0;
     let age = fract(f32(k) / f32(PUFFS) + u.focus.w * 0.06 + phase);
     let top = house_point(vec4<f32>(0.34, 0.12, 1.0, 1.3), h);
-    let rise = sqrt(age) * 7.0 * scale;
-    let drift = age * age * 10.0 * scale;
-    let wobble = sin(age * 11.0 + phase * 6.0) * 0.5 * scale;
+    // Rises a little, then is carried off downwind as a long thin wisp (hamlet reference).
+    let rise = (1.0 - exp(-age * 6.0)) * 3.2 * scale + age * 1.2 * scale;
+    let drift = (age * 8.0 + age * age * 3.0) * scale;
+    let wobble = sin(age * 9.0 + phase * 6.0) * 0.45 * scale * age;
     let centre = top + vec3<f32>(WIND.x * drift - WIND.y * wobble, rise, WIND.y * drift + WIND.x * wobble);
     // Grow, then shrink away: no alpha, so the puff fades by getting smaller.
-    let r_m = (0.35 + 0.9 * age) * scale * sqrt(max(sin(3.14159 * min(age * 1.1, 1.0)), 0.0));
+    let r_m = (0.22 + 0.75 * age) * scale * sqrt(max(sin(3.14159 * min(age * 1.05, 1.0)), 0.0));
     let r_px = floor(r_m / px + 0.5);
     if r_px < 1.0 {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
@@ -242,10 +243,11 @@ fn fs_smoke(i: SOut) -> GOut {
     }
     let qn = clamp(i.q, vec2<f32>(-1.0), vec2<f32>(1.0));
     let z = sqrt(max(1.0 - dot(qn, qn), 0.0));
-    let n = normalize(u.cam_right.xyz * qn.x + u.cam_up.xyz * qn.y + u.eye.xyz * z);
+    // Mostly flat to the camera: a wisp, not a stack of lit balls.
+    let n = normalize(u.cam_right.xyz * qn.x * 0.35 + u.cam_up.xyz * (qn.y * 0.35 + 0.4) + u.eye.xyz * z);
     var out: GOut;
     // Older puffs thin out to the light end of the ramp.
-    out.albedo = gbuf(MAT_SMOKE, i.age * 1.4 - 0.6, 0.0);
+    out.albedo = gbuf(MAT_SMOKE, -1.1 + i.age * 0.7, 0.0);
     out.normal = vec4<f32>(n * 0.5 + 0.5, 0.50);
     return out;
 }

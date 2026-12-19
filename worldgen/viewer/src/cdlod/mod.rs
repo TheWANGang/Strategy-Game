@@ -30,7 +30,7 @@ const TREE_BASE_SPACING_M: f64 = 34.0;
 /// Reserved tree seed meaning "planted": skips clearing and growth rules (see trees.wgsl).
 const PLANTED_TREE_SEED: u32 = 0xFFFF_FF51;
 /// Smoke puffs per chimney; keep in step with `PUFFS` in houses.wgsl.
-const SMOKE_PUFFS: u32 = 22;
+const SMOKE_PUFFS: u32 = 30;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]

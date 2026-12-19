@@ -70,12 +70,12 @@ Columns: 6
  47  91  69	conifer 3
  67 114  74	conifer 4
  94 138  85	conifer 5
- 20  42  44	broadleaf 0
- 29  66  50	broadleaf 1
- 40  94  52	broadleaf 2
- 54 122  51	broadleaf 3
- 78 150  56	broadleaf 4
-115 178  74	broadleaf 5
+ 19  40  48	broadleaf 0
+ 29  66  54	broadleaf 1
+ 42  93  56	broadleaf 2
+ 53 122  53	broadleaf 3
+ 74 143  58	broadleaf 4
+102 163  70	broadleaf 5
  58  38  48	autumn 0
 106  58  44	autumn 1
 154  90  44	autumn 2
@@ -100,11 +100,11 @@ Columns: 6
 216 192 112	thatch 3
 230 212 138	thatch 4
 244 232 176	thatch 5
- 76  74  94	plaster 0
-120 115 126	plaster 1
-168 160 154	plaster 2
-207 198 180	plaster 3
-230 220 198	plaster 4
+ 92  88 102	plaster 0
+138 132 128	plaster 1
+176 167 150	plaster 2
+210 200 178	plaster 3
+232 222 198	plaster 4
 246 240 224	plaster 5
 106  42  26	ember 0
 168  68  28	ember 1

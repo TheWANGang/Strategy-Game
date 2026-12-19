@@ -101,11 +101,9 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let local_pos = local_at(px, size, d);
 
     if id == MAT_WATER {
-        // Flat bands; a cast shadow steps one band darker. The surf line stays white.
-        var band = i32(round(g.g * 5.0));
-        if band < 5 && sunlit(local_pos, vec3<f32>(0.0, 1.0, 0.0)) < 0.5 {
-            band -= 1;
-        }
+        // Flat bands, untouched by cast shadow: shade on the bands broke rivers into dark
+        // blotches, and the references keep water a calm flat colour under trees.
+        let band = i32(round(g.g * 5.0));
         return vec4<f32>(shade(id, max(band, 0)), 1.0);
     }
 
