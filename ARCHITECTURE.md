@@ -4,34 +4,42 @@ This document describes how the program is divided, and the rules that let peopl
 work on different parts at the same time without breaking each other.
 
 Status: the crate boundaries are **proposed** in [ADR 0005](docs/adr/architecture/0005-crate-boundaries.md).
+Mesh transport is specified in [docs/net](docs/net/README.md).
 Most of what crosses those boundaries is not decided yet; see the
 [decision index](docs/adr/README.md).
 
 ## Crates and dependency direction
 
 ```
-layer 4   apps         web        native
-layer 3   roles        lobby      host       client
-layer 2   messages     protocol
-layer 1   foundation   sim        net
+layer 4   apps         web               native            signaling
+layer 3   roles        lobby             host               client
+layer 2   mesh         mesh
+layer 1   backends     transport-native  transport-web
+layer 0   foundation   sim               transport          protocol
 ```
 
 A crate may depend only on crates in lower layers, and only on the specific crates
-the table below allows. `sim` and `net` are independent of each other, and `lobby`
-does not need `sim`.
+the table below allows. `sim`, `transport`, and `protocol` are independent of each
+other, and `lobby` does not need `sim`. `mesh` is generic over `transport` and does
+not depend on a backend; the apps choose `transport-native` or `transport-web`.
 
 The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 `Cargo.toml`, and CI fails on any other edge (`scripts/check-architecture.sh`).
 
-| Crate      | May depend on                  | Owns |
-|------------|--------------------------------|------|
-| `sim`      | nothing (no external crates without an allowlist entry) | Game rules, full game state, each player's view of it, deterministic randomness. |
-| `protocol` | `sim`                          | The messages peers exchange and their encoding and versioning. |
-| `net`      | nothing in the workspace       | Moving bytes between peers: connections, reliable ordered channels. Knows nothing about the game. |
-| `lobby`    | `protocol`, `net`              | Finding peers, the host vote, and handing out the resulting connections. |
-| `host`     | `sim`, `protocol`, `net`       | The authority: holds the full state, validates commands, sends each player only their view. |
-| `client`   | `sim`, `protocol`, `net`       | The player's side: submits commands, keeps the local view up to date, handles reconnecting. |
-| `web`, `native` | `sim`, `net`, `lobby`, `host`, `client` | Presentation, input and wiring: choose a transport, run the lobby, then start the host or client role. |
+| Crate | May depend on | Owns |
+|-------|---------------|------|
+| `sim` | nothing (no external crates without an allowlist entry) | Game rules, full game state, each player's view of it, deterministic randomness. |
+| `protocol` | nothing in the workspace | Protobuf signaling and mesh messages (`sg.net.v1`), framing, spec constants. |
+| `transport` | nothing in the workspace | Abstraction for signaling, peer-session handshake, and `sg` channels. |
+| `transport-native` | `transport` | Native shim from `webrtc` and WebSocket onto `transport`. |
+| `transport-web` | `transport` | Browser shim from `RtcPeerConnection` and `WebSocket` onto `transport`. |
+| `mesh` | `transport`, `protocol` | Advertise, Hello, gossip, ICE relay, and message relay. Knows nothing about the game. |
+| `lobby` | `protocol`, `mesh` | Finding peers and handing out the resulting connections. |
+| `host` | `sim`, `protocol`, `mesh` | Retired. Networking v2 has no authoritative host. |
+| `client` | `sim`, `protocol`, `mesh` | The player's side: submits commands, keeps the local view up to date, handles reconnecting. |
+| `web` | `sim`, `protocol`, `mesh`, `transport`, `transport-web`, `lobby`, `host`, `client` | Browser presentation, input, and wiring. |
+| `native` | `sim`, `protocol`, `mesh`, `transport`, `transport-native`, `lobby`, `host`, `client` | Native presentation, input, and wiring. |
+| `signaling` | `protocol` | In-memory WebSocket signaling server: advertise, list peers, and unicast dial handshake. |
 
 Each crate has a `README.md` stating its contract in more detail.
 
@@ -45,9 +53,10 @@ the code, plus a few that sit outside it:
 | game-design | none: what the game is, which `sim` implements |
 | sim | `sim` |
 | protocol | `protocol` |
-| net | `net` |
-| multiplayer | `lobby`, `host`, `client` |
-| presentation | `web`, `native` |
+| net | `transport`, `transport-native`, `transport-web`, `protocol`, `mesh` |
+| netv2 | `net`, `protocol`, `lobby`, `client`, `proofs` |
+| multiplayer | superseded by netv2 |
+| presentation | `native` |
 | architecture, process | everything |
 
 ## Rules that keep the parts independent
@@ -55,8 +64,8 @@ the code, plus a few that sit outside it:
 1. **`sim` is pure.** No IO, clock, threads, floats, or iteration over hashed
    collections. The compiler and clippy enforce what they can (`crates/sim/clippy.toml`).
    Anything `sim` needs from outside arrives as data.
-2. **`net` is game-agnostic.** It moves opaque bytes. Swapping WebRTC for a WebSocket
-   relay must not touch anything above it.
+2. **The mesh is game-agnostic.** It moves opaque bytes. Swapping a transport
+   backend must not touch anything above `mesh`.
 3. **`host` and `client` do not know about each other or about `lobby`.** They meet
    only through `protocol`. The app connects the lobby's result to the role, so each
    of the three can be built and tested alone.

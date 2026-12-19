@@ -1,6 +1,17 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*"]
+members = [
+    "apps/*",
+    "crates/client",
+    "crates/host",
+    "crates/lobby",
+    "crates/sim",
+    "crates/networking/mesh",
+    "crates/networking/protocol",
+    "crates/networking/transport",
+    "crates/networking/transport-native",
+    "crates/networking/transport-web",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,11 +21,18 @@ publish = false
 
 [workspace.dependencies]
 sim = { path = "crates/sim" }
-protocol = { path = "crates/protocol" }
-net = { path = "crates/net" }
+protocol = { path = "crates/networking/protocol" }
+transport = { path = "crates/networking/transport" }
+transport-native = { path = "crates/networking/transport-native" }
+transport-web = { path = "crates/networking/transport-web" }
+mesh = { path = "crates/networking/mesh" }
+signaling = { path = "apps/signaling" }
 lobby = { path = "crates/lobby" }
 host = { path = "crates/host" }
 client = { path = "crates/client" }
+prost = "0.14.6"
+prost-build = "0.14.6"
+protox = "0.10.0"
 
 # Allowed dependency graph between workspace crates. Enforced in CI by
 # scripts/check-architecture.sh; see ARCHITECTURE.md. Changing it is a
@@ -25,13 +43,17 @@ client = { path = "crates/client" }
 # may use; crates without `external` are unrestricted.
 [workspace.metadata.architecture]
 sim = { deps = [], external = [] }
-protocol = { deps = ["sim"] }
-net = { deps = [] }
-lobby = { deps = ["protocol", "net"] }
-host = { deps = ["sim", "protocol", "net"] }
-client = { deps = ["sim", "protocol", "net"] }
-web = { deps = ["sim", "net", "lobby", "host", "client"] }
-native = { deps = ["sim", "net", "lobby", "host", "client"] }
+protocol = { deps = [] }
+transport = { deps = [] }
+transport-native = { deps = ["transport"] }
+transport-web = { deps = ["transport"] }
+mesh = { deps = ["transport", "protocol"] }
+lobby = { deps = ["protocol", "mesh"] }
+host = { deps = ["sim", "protocol", "mesh"] }
+client = { deps = ["sim", "protocol", "mesh"] }
+web = { deps = ["sim", "protocol", "mesh", "transport", "transport-web", "lobby", "host", "client"] }
+native = { deps = ["sim", "protocol", "mesh", "transport", "transport-native", "lobby", "host", "client"] }
+signaling = { deps = ["protocol"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

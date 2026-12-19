@@ -1,15 +1,15 @@
 # Networking decisions
 
-How peers find each other and move bytes, in the browser and natively. Nothing
-here depends on what the bytes mean.
+How peers find each other and move bytes. Nothing here depends on what the bytes
+mean.
+
+These records are superseded by [networking v2](../netv2/README.md). Transport
+for new work is [ADR 0009](../netv2/0009-transport-webrtc-mesh.md).
 
 ## Records
 
-- [0003: Transport: WebRTC in a star around the host](0003-transport-webrtc-star.md)
+- [0003: Transport: WebRTC in a star around the host](0003-transport-webrtc-star.md) (superseded by 0009)
 
 ## Open questions
 
-| Question | Also affects |
-|----------|--------------|
-| Where signaling, STUN and TURN run, who maintains them, and who pays | none |
-| Use an existing crate that covers browser and native WebRTC (for example `matchbox`), or build on lower-level crates? | none |
+Moved to [networking v2](../netv2/README.md).

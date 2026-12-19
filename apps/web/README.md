@@ -1,23 +1,4 @@
 # web
 
-The browser (wasm) presentation layer.
-
-## Responsibilities
-
-- Drawing the game and handling input.
-- Wiring: choosing a transport, running the lobby, then starting the `host` or
-  `client` role with the lobby's result.
-
-## Not responsible for
-
-Game rules or network logic. Anything that both apps need belongs in a crate, not
-copied between them.
-
-## Depends on
-
-`sim`, `net`, `lobby`, `host`, `client`.
-
-## Interface
-
-Not defined yet. Waiting on the presentation technology decision (see
-[presentation decisions](../../docs/adr/presentation/README.md)).
+Retired while [ADR 0008](../../docs/adr/netv2/0008-native-only.md) stands. The
+game is native-only.

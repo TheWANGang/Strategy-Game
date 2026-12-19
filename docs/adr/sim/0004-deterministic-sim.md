@@ -4,10 +4,9 @@ Status: **Proposed**
 
 ## Context
 
-The host decides what happens, but other parts must agree with it exactly:
-clients checking that their view matches (state hashes), replays, save games, tests,
-and any future handover of the host role. All of these break if the same commands
-can produce different results.
+Peers must agree on the public result of the same rules. Proofs, MPC resolve,
+replays, save games, and catch-up all break if the same inputs can produce
+different results. See also [ADR 0012](../netv2/0012-public-private-state.md).
 
 ## Decision
 

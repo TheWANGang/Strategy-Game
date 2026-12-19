@@ -1,0 +1,22 @@
+[package]
+name = "transport-native"
+description = "Native WebRTC and WebSocket implementations of the transport traits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+transport.workspace = true
+async-trait = "0.1.89"
+bytes = "1.12.2"
+futures-util = "0.3.34"
+tokio = { version = "1.54.2", features = ["rt", "sync", "macros", "net", "time"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+webrtc = "0.21.4"
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time"] }

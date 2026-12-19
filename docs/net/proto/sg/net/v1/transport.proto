@@ -1,0 +1,155 @@
+syntax = "proto3";
+
+package sg.net.v1;
+
+// Every signaling and mesh message is one Envelope.
+message Envelope {
+  uint32 version = 1;
+  // Sender peer id (32-byte public key). Empty on server-originated messages.
+  bytes from = 2;
+  // Unicast destination peer id. Empty when the signaling server is the
+  // destination (Advertise, ListPeers).
+  bytes to = 3;
+  // Unique per sender. Random or monotonic.
+  uint64 msg_id = 4;
+
+  oneof body {
+    Advertise advertise = 10;
+    AdvertiseOk advertise_ok = 11;
+    AdvertiseReject advertise_reject = 12;
+    ListPeers list_peers = 13;
+    PeerList peer_list = 14;
+    Dial dial = 15;
+    AcceptDial accept_dial = 16;
+    RejectDial reject_dial = 17;
+    IceCandidate candidate = 18;
+    Finish finish = 19;
+    HandshakeError handshake_error = 43;
+
+    Hello hello = 20;
+    PeerAnnounce peer_announce = 21;
+    PeerGone peer_gone = 22;
+
+    IceOffer ice_offer = 30;
+    IceAnswer ice_answer = 31;
+    IceCandidate ice_candidate = 32;
+    IceRelay ice_relay = 33;
+
+    MsgRelay msg_relay = 40;
+    AppPayload app_payload = 41;
+  }
+}
+
+message PeerInfo {
+  bytes peer_id = 1;
+  bytes public_key = 2;
+}
+
+// Presence heartbeat. First client message after the WebSocket opens, then
+// repeated every SIGNALING_ADVERTISE_MS.
+message Advertise {
+  string room_id = 1;
+  bytes peer_id = 2;
+  bytes public_key = 3;
+}
+
+message AdvertiseOk {
+  string room_id = 1;
+}
+
+enum AdvertiseRejectReason {
+  ADVERTISE_REJECT_UNKNOWN = 0;
+  ADVERTISE_REJECT_ROOM_FULL = 1;
+  ADVERTISE_REJECT_DUPLICATE_PEER = 2;
+  ADVERTISE_REJECT_BAD_KEY = 3;
+}
+
+message AdvertiseReject {
+  AdvertiseRejectReason reason = 1;
+}
+
+message ListPeers {
+  string room_id = 1;
+}
+
+message PeerList {
+  // Live room members, excluding the requester.
+  repeated PeerInfo peers = 1;
+}
+
+// Unicast offer. The dialer is the offerer.
+message Dial {
+  IceOffer offer = 1;
+}
+
+// Callee accepts and returns the SDP answer.
+message AcceptDial {
+  IceAnswer answer = 1;
+}
+
+message RejectDial {}
+
+message Finish {}
+
+message HandshakeError {}
+
+message Hello {
+  bytes peer_id = 1;
+  bytes public_key = 2;
+  uint32 protocol_version = 3;
+  // SHA-256 fingerprint of the sender's local DTLS certificate, same form
+  // WebRTC places in SDP (for example "sha-256 AA:BB:...").
+  string dtls_fingerprint = 4;
+}
+
+message PeerAnnounce {
+  bytes subject_id = 1;
+  bytes subject_key = 2;
+  // Peer ids the subject currently has Hello-complete sg links with.
+  repeated bytes neighbors = 3;
+}
+
+message PeerGone {
+  // The sender no longer has a Hello-complete link to this peer.
+  bytes subject_id = 1;
+}
+
+message IceOffer {
+  string sdp = 1;
+}
+
+message IceAnswer {
+  string sdp = 1;
+}
+
+message IceCandidate {
+  string candidate = 1;
+  string sdp_mid = 2;
+  uint32 sdp_mline_index = 3;
+  bool end_of_candidates = 4;
+}
+
+// Mesh-carried ICE handshake. origin and dest stay end-to-end.
+message IceRelay {
+  bytes origin = 1;
+  bytes dest = 2;
+  uint32 ttl = 3;
+  oneof ice {
+    IceOffer offer = 4;
+    IceAnswer answer = 5;
+    IceCandidate candidate = 6;
+  }
+}
+
+// Mesh-carried application bytes. payload is the protobuf encoding of the
+// AppPayload Envelope the origin would have sent on a direct channel.
+message MsgRelay {
+  bytes origin = 1;
+  bytes dest = 2;
+  uint32 ttl = 3;
+  bytes payload = 4;
+}
+
+message AppPayload {
+  bytes payload = 1;
+}

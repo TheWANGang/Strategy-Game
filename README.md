@@ -1,7 +1,7 @@
 # Strategy-Game
 
-A turn-based strategy game with hidden information, written in Rust, playable in
-the browser and natively.
+A turn-based strategy game with hidden information, written in Rust, playable
+natively. Mesh transport is specified in [docs/net](docs/net/README.md).
 
 ## Where to start
 
@@ -22,7 +22,7 @@ The toolchain is pinned in `rust-toolchain.toml`; `rustup` installs it on first 
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --workspace --target wasm32-unknown-unknown --exclude native -- -D warnings
+cargo clippy --workspace --target wasm32-unknown-unknown --exclude native --exclude transport-native --exclude signaling -- -D warnings
 cargo test --workspace
 ./scripts/check-architecture.sh
 ```

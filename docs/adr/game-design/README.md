@@ -32,7 +32,9 @@ this folder, with the records kept as the history of why.
 | Logistics details: resource limits, how cut-off forces weaken, foraging, stockpiles, rights of passage (see [ADR 0011](0011-logistics-model.md)) | sim |
 | What the leaderboard shows | sim, presentation |
 | Era and turn length | multiplayer |
-| Are land forces a full part of the game, or mostly naval? | sim |
 | Diplomacy: formal agreements in the rules, or left to players? | sim, protocol |
+| Setting and theme | presentation |
+| Are land forces a full part of the game, or mostly naval? | sim |
+| What happens when a player hasn't submitted orders for a turn? | netv2 |
 | The core systems: which goods, ship types, combat, and so on | sim |
 | How much luck is involved, and where | sim |

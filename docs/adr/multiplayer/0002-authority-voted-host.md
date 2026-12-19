@@ -1,6 +1,6 @@
 # ADR 0002: Authority: a voted host
 
-Status: **Proposed**
+Status: **Superseded by [0010](../netv2/0010-authority-verified-log.md)**
 
 See also [ADR 0003](../net/0003-transport-webrtc-star.md) for how peers connect.
 

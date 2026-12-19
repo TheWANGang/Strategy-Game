@@ -1,6 +1,6 @@
 # ADR 0003: Transport: WebRTC in a star around the host
 
-Status: **Proposed**
+Status: **Superseded by [0009](../netv2/0009-transport-webrtc-mesh.md)**
 
 ## Context
 

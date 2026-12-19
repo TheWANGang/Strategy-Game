@@ -1,0 +1,467 @@
+//! Envelope helpers and handshake conversions.
+
+use prost::Message;
+use protocol::PROTOCOL_VERSION;
+use protocol::frame::{check_signaling_payload, decode_mesh_frame};
+use protocol::v1::{
+    AcceptDial, Dial, Envelope, Finish, HandshakeError, IceAnswer, IceCandidate as ProtoCandidate,
+    IceOffer, IceRelay, envelope, ice_relay,
+};
+use transport::{HandshakeMessage, IceCandidate, SessionDescription};
+
+use crate::error::{Error, Result};
+use crate::id::PeerId;
+
+pub(crate) fn envelope(
+    from: PeerId,
+    to: Option<PeerId>,
+    msg_id: u64,
+    body: envelope::Body,
+) -> Envelope {
+    Envelope {
+        version: PROTOCOL_VERSION,
+        from: from.to_vec(),
+        to: to.map(PeerId::to_vec).unwrap_or_default(),
+        msg_id,
+        body: Some(body),
+    }
+}
+
+pub(crate) fn encode_envelope_into(envelope: &Envelope, buf: &mut Vec<u8>) -> Result<()> {
+    buf.clear();
+    envelope
+        .encode(buf)
+        .map_err(|_| Error::Protocol("protobuf encode failed"))?;
+    Ok(())
+}
+
+pub(crate) fn encode_signaling_into(envelope: &Envelope, buf: &mut Vec<u8>) -> Result<()> {
+    encode_envelope_into(envelope, buf)?;
+    check_signaling_payload(buf).map_err(|_| Error::PayloadTooLarge)?;
+    Ok(())
+}
+
+/// Encode a Direct `AppPayload` mesh frame without building an intermediate
+/// protobuf struct. The payload bytes are written once into `buf`.
+pub(crate) fn encode_app_mesh_into(
+    from: PeerId,
+    to: PeerId,
+    msg_id: u64,
+    payload: &[u8],
+    buf: &mut Vec<u8>,
+) -> Result<()> {
+    buf.clear();
+    buf.extend_from_slice(&[0, 0, 0, 0]);
+    encode_app_envelope(from, to, msg_id, payload, buf);
+    finish_mesh_frame(buf)
+}
+
+/// Encode the inner `AppPayload` envelope used as `MsgRelay.payload`.
+pub(crate) fn encode_app_envelope_into(
+    from: PeerId,
+    to: PeerId,
+    msg_id: u64,
+    payload: &[u8],
+    buf: &mut Vec<u8>,
+) {
+    buf.clear();
+    encode_app_envelope(from, to, msg_id, payload, buf);
+}
+
+/// Fields for one `MsgRelay` hop.
+pub(crate) struct MsgRelayFrame<'a> {
+    pub from: PeerId,
+    pub to: PeerId,
+    pub msg_id: u64,
+    pub origin: PeerId,
+    pub dest: PeerId,
+    pub ttl: u32,
+    pub inner: &'a [u8],
+}
+
+/// Encode a `MsgRelay` mesh frame. `inner` is the protobuf `AppPayload`
+/// envelope that the origin would have sent on a Direct channel.
+pub(crate) fn encode_msg_relay_mesh_into(
+    frame: &MsgRelayFrame<'_>,
+    buf: &mut Vec<u8>,
+) -> Result<()> {
+    buf.clear();
+    buf.extend_from_slice(&[0, 0, 0, 0]);
+    put_envelope_header(frame.from, frame.to, frame.msg_id, buf);
+    let body_len = bytes_field_len(1, frame.origin.as_bytes())
+        + bytes_field_len(2, frame.dest.as_bytes())
+        + uint32_field_len(3, frame.ttl)
+        + bytes_field_len(4, frame.inner);
+    put_key(40, 2, buf);
+    put_varint(body_len as u64, buf);
+    put_bytes(1, frame.origin.as_bytes(), buf);
+    put_bytes(2, frame.dest.as_bytes(), buf);
+    put_uint32(3, frame.ttl, buf);
+    put_bytes(4, frame.inner, buf);
+    finish_mesh_frame(buf)
+}
+
+pub(crate) fn encode_mesh_into(envelope: &Envelope, buf: &mut Vec<u8>) -> Result<()> {
+    buf.clear();
+    buf.extend_from_slice(&[0, 0, 0, 0]);
+    envelope
+        .encode(buf)
+        .map_err(|_| Error::Protocol("protobuf encode failed"))?;
+    finish_mesh_frame(buf)
+}
+
+fn encode_app_envelope(from: PeerId, to: PeerId, msg_id: u64, payload: &[u8], buf: &mut Vec<u8>) {
+    put_envelope_header(from, to, msg_id, buf);
+    let body_len = bytes_field_len(1, payload);
+    put_key(41, 2, buf);
+    put_varint(body_len as u64, buf);
+    put_bytes(1, payload, buf);
+}
+
+fn put_envelope_header(from: PeerId, to: PeerId, msg_id: u64, buf: &mut Vec<u8>) {
+    put_uint32(1, PROTOCOL_VERSION, buf);
+    put_bytes(2, from.as_bytes(), buf);
+    put_bytes(3, to.as_bytes(), buf);
+    put_uint64(4, msg_id, buf);
+}
+
+fn finish_mesh_frame(buf: &mut [u8]) -> Result<()> {
+    let payload_len = buf.len().saturating_sub(4);
+    if payload_len == 0 || buf.len() > protocol::MAX_FRAME_BYTES {
+        return Err(if payload_len == 0 {
+            Error::Protocol("empty mesh payload")
+        } else {
+            Error::PayloadTooLarge
+        });
+    }
+    let length = u32::try_from(payload_len).map_err(|_| Error::PayloadTooLarge)?;
+    buf[..4].copy_from_slice(&length.to_be_bytes());
+    Ok(())
+}
+
+fn put_key(field: u32, wire: u8, buf: &mut Vec<u8>) {
+    put_varint(u64::from((field << 3) | u32::from(wire)), buf);
+}
+
+fn put_varint(mut value: u64, buf: &mut Vec<u8>) {
+    while value >= 0x80 {
+        buf.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    buf.push(value as u8);
+}
+
+fn put_uint32(field: u32, value: u32, buf: &mut Vec<u8>) {
+    if value != 0 {
+        put_key(field, 0, buf);
+        put_varint(u64::from(value), buf);
+    }
+}
+
+fn put_uint64(field: u32, value: u64, buf: &mut Vec<u8>) {
+    if value != 0 {
+        put_key(field, 0, buf);
+        put_varint(value, buf);
+    }
+}
+
+fn put_bytes(field: u32, bytes: &[u8], buf: &mut Vec<u8>) {
+    if !bytes.is_empty() {
+        put_key(field, 2, buf);
+        put_varint(bytes.len() as u64, buf);
+        buf.extend_from_slice(bytes);
+    }
+}
+
+fn varint_len(mut value: u64) -> usize {
+    let mut len = 1;
+    while value >= 0x80 {
+        len += 1;
+        value >>= 7;
+    }
+    len
+}
+
+fn bytes_field_len(field: u32, bytes: &[u8]) -> usize {
+    if bytes.is_empty() {
+        0
+    } else {
+        varint_len(u64::from((field << 3) | 2)) + varint_len(bytes.len() as u64) + bytes.len()
+    }
+}
+
+fn uint32_field_len(field: u32, value: u32) -> usize {
+    if value == 0 {
+        0
+    } else {
+        varint_len(u64::from(field << 3)) + varint_len(u64::from(value))
+    }
+}
+
+pub(crate) fn decode_signaling(bytes: &[u8]) -> Result<Envelope> {
+    check_signaling_payload(bytes).map_err(|_| Error::Protocol("signaling payload too large"))?;
+    decode_envelope(bytes)
+}
+
+pub(crate) fn decode_mesh(frame: &[u8]) -> Result<Envelope> {
+    let bytes = decode_mesh_frame(frame).map_err(|_| Error::Protocol("invalid mesh frame"))?;
+    decode_envelope(bytes)
+}
+
+fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
+    let envelope =
+        Envelope::decode(bytes).map_err(|_| Error::Protocol("protobuf decode failed"))?;
+    if envelope.version != PROTOCOL_VERSION {
+        return Err(Error::Protocol("unsupported protocol version"));
+    }
+    if envelope.body.is_none() {
+        return Err(Error::Protocol("envelope body is missing"));
+    }
+    Ok(envelope)
+}
+
+/// Map a backend handshake message onto a signaling dial-path body.
+///
+/// An offer becomes `Dial`, an answer becomes `AcceptDial`, a trickle
+/// candidate stays `IceCandidate`, and end-of-candidates becomes `Finish`.
+pub(crate) fn handshake_to_signaling_body(message: &HandshakeMessage) -> envelope::Body {
+    match message {
+        HandshakeMessage::Offer(offer) => envelope::Body::Dial(Dial {
+            offer: Some(IceOffer {
+                sdp: offer.sdp().to_owned(),
+            }),
+        }),
+        HandshakeMessage::Answer(answer) => envelope::Body::AcceptDial(AcceptDial {
+            answer: Some(IceAnswer {
+                sdp: answer.sdp().to_owned(),
+            }),
+        }),
+        HandshakeMessage::Candidate(candidate) if candidate.is_end_of_candidates() => {
+            envelope::Body::Finish(Finish {})
+        }
+        HandshakeMessage::Candidate(candidate) => {
+            envelope::Body::Candidate(candidate_to_proto(candidate))
+        }
+    }
+}
+
+/// Signaling body sent when a local handshake fails.
+pub(crate) fn handshake_error_body() -> envelope::Body {
+    envelope::Body::HandshakeError(HandshakeError {})
+}
+
+pub(crate) fn handshake_to_ice_relay(
+    origin: PeerId,
+    dest: PeerId,
+    message: &HandshakeMessage,
+) -> IceRelay {
+    IceRelay {
+        origin: origin.to_vec(),
+        dest: dest.to_vec(),
+        ttl: protocol::ICE_RELAY_TTL,
+        ice: Some(match message {
+            HandshakeMessage::Offer(offer) => ice_relay::Ice::Offer(IceOffer {
+                sdp: offer.sdp().to_owned(),
+            }),
+            HandshakeMessage::Answer(answer) => ice_relay::Ice::Answer(IceAnswer {
+                sdp: answer.sdp().to_owned(),
+            }),
+            HandshakeMessage::Candidate(candidate) => {
+                ice_relay::Ice::Candidate(candidate_to_proto(candidate))
+            }
+        }),
+    }
+}
+
+/// Convert an inbound `Dial` into a remote offer.
+pub(crate) fn dial_to_handshake(dial: Dial) -> Result<HandshakeMessage> {
+    let offer = dial.offer.ok_or(Error::Protocol("dial offer is missing"))?;
+    Ok(HandshakeMessage::Offer(SessionDescription::offer(
+        offer.sdp,
+    )))
+}
+
+/// Convert an inbound `AcceptDial` into a remote answer.
+pub(crate) fn accept_to_handshake(accept: AcceptDial) -> Result<HandshakeMessage> {
+    let answer = accept
+        .answer
+        .ok_or(Error::Protocol("accept answer is missing"))?;
+    Ok(HandshakeMessage::Answer(SessionDescription::answer(
+        answer.sdp,
+    )))
+}
+
+/// Convert an inbound signaling candidate into a handshake candidate.
+pub(crate) fn candidate_to_handshake(candidate: ProtoCandidate) -> HandshakeMessage {
+    HandshakeMessage::Candidate(candidate_from_proto(candidate))
+}
+
+/// Convert `Finish` into the end-of-candidates marker.
+pub(crate) fn finish_to_handshake() -> HandshakeMessage {
+    HandshakeMessage::Candidate(IceCandidate::end_of_candidates())
+}
+
+pub(crate) fn ice_relay_to_handshake(ice: ice_relay::Ice) -> HandshakeMessage {
+    match ice {
+        ice_relay::Ice::Offer(offer) => {
+            HandshakeMessage::Offer(SessionDescription::offer(offer.sdp))
+        }
+        ice_relay::Ice::Answer(answer) => {
+            HandshakeMessage::Answer(SessionDescription::answer(answer.sdp))
+        }
+        ice_relay::Ice::Candidate(candidate) => {
+            HandshakeMessage::Candidate(candidate_from_proto(candidate))
+        }
+    }
+}
+
+fn candidate_to_proto(candidate: &IceCandidate) -> ProtoCandidate {
+    ProtoCandidate {
+        candidate: candidate.candidate().to_owned(),
+        sdp_mid: candidate.sdp_mid().unwrap_or("").to_owned(),
+        sdp_mline_index: u32::from(candidate.sdp_mline_index().unwrap_or(0)),
+        end_of_candidates: candidate.is_end_of_candidates(),
+    }
+}
+
+fn candidate_from_proto(candidate: ProtoCandidate) -> IceCandidate {
+    if candidate.end_of_candidates {
+        IceCandidate::end_of_candidates()
+    } else {
+        IceCandidate::new(
+            candidate.candidate,
+            if candidate.sdp_mid.is_empty() {
+                None
+            } else {
+                Some(candidate.sdp_mid)
+            },
+            u16::try_from(candidate.sdp_mline_index).ok(),
+        )
+    }
+}
+
+pub(crate) fn hash_ice_relay(origin: PeerId, dest: PeerId, ice: &ice_relay::Ice) -> u128 {
+    let mut hash = Hash128::new();
+    hash.write(origin.as_bytes());
+    hash.write(dest.as_bytes());
+    match ice {
+        ice_relay::Ice::Offer(offer) => {
+            hash.write(&[1]);
+            hash.write(offer.sdp.as_bytes());
+        }
+        ice_relay::Ice::Answer(answer) => {
+            hash.write(&[2]);
+            hash.write(answer.sdp.as_bytes());
+        }
+        ice_relay::Ice::Candidate(candidate) => {
+            hash.write(&[3]);
+            hash.write(candidate.candidate.as_bytes());
+            hash.write(candidate.sdp_mid.as_bytes());
+            hash.write(&candidate.sdp_mline_index.to_be_bytes());
+            hash.write(&[u8::from(candidate.end_of_candidates)]);
+        }
+    }
+    hash.finish()
+}
+
+pub(crate) fn hash_msg_relay(origin: PeerId, dest: PeerId, payload: &[u8]) -> u128 {
+    let mut hash = Hash128::new();
+    hash.write(origin.as_bytes());
+    hash.write(dest.as_bytes());
+    hash.write(payload);
+    hash.finish()
+}
+
+struct Hash128 {
+    a: u64,
+    b: u64,
+}
+
+impl Hash128 {
+    fn new() -> Self {
+        Self {
+            a: 0xcbf2_9ce4_8422_2325,
+            b: 0x6c62_272e_07bb_0142,
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.a ^= u64::from(*byte);
+            self.a = self.a.wrapping_mul(0x0100_0000_01b3);
+            self.b ^= u64::from(*byte).wrapping_add(0x9e37_79b9_7f4a_7c15);
+            self.b = self.b.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn finish(self) -> u128 {
+        (u128::from(self.a) << 64) | u128::from(self.b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::v1::{AppPayload, MsgRelay, envelope};
+
+    fn peer(byte: u8) -> PeerId {
+        PeerId::from([byte; 32])
+    }
+
+    #[test]
+    fn app_mesh_matches_prost() {
+        let from = peer(1);
+        let to = peer(2);
+        let payload = b"hello-b";
+        let envelope = envelope(
+            from,
+            Some(to),
+            7,
+            envelope::Body::AppPayload(AppPayload {
+                payload: payload.to_vec(),
+            }),
+        );
+        let mut expected = Vec::new();
+        encode_mesh_into(&envelope, &mut expected).expect("prost");
+        let mut actual = Vec::new();
+        encode_app_mesh_into(from, to, 7, payload, &mut actual).expect("direct");
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn msg_relay_matches_prost() {
+        let from = peer(1);
+        let hop = peer(2);
+        let dest = peer(3);
+        let mut inner = Vec::new();
+        encode_app_envelope_into(from, dest, 8, b"via-b", &mut inner);
+        let envelope = envelope(
+            from,
+            Some(hop),
+            9,
+            envelope::Body::MsgRelay(MsgRelay {
+                origin: from.to_vec(),
+                dest: dest.to_vec(),
+                ttl: protocol::MSG_RELAY_TTL,
+                payload: inner.clone(),
+            }),
+        );
+        let mut expected = Vec::new();
+        encode_mesh_into(&envelope, &mut expected).expect("prost");
+        let mut actual = Vec::new();
+        encode_msg_relay_mesh_into(
+            &MsgRelayFrame {
+                from,
+                to: hop,
+                msg_id: 9,
+                origin: from,
+                dest,
+                ttl: protocol::MSG_RELAY_TTL,
+                inner: &inner,
+            },
+            &mut actual,
+        )
+        .expect("relay");
+        assert_eq!(actual, expected);
+    }
+}

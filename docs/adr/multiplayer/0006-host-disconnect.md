@@ -1,6 +1,6 @@
 # ADR 0006: When the host disconnects
 
-Status: **Proposed**
+Status: **Superseded by [0014](../netv2/0014-persistence-reconnect.md)**
 
 Builds on [ADR 0002](0002-authority-voted-host.md) (a voted host holds the full state)
 and [ADR 0003](../net/0003-transport-webrtc-star.md) (players connect only to the host).

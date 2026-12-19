@@ -19,9 +19,10 @@ category's `README.md` says what belongs in it and lists its open questions.
 | [game-design](game-design/README.md) | The game itself, as players experience it: rules, map, turns, winning | none directly; `sim` implements it |
 | [sim](sim/README.md) | How the rules are implemented: determinism, state, randomness | `sim` |
 | [protocol](protocol/README.md) | Messages between peers, encoding, versioning | `protocol` |
-| [net](net/README.md) | How peers connect and move bytes | `net` |
-| [multiplayer](multiplayer/README.md) | Who is in charge of a game, joining, and what happens when things go wrong | `lobby`, `host`, `client` |
-| [presentation](presentation/README.md) | How the game looks and is played, in the browser and natively | `web`, `native` |
+| [net](net/README.md) | Superseded by [netv2](netv2/README.md) | `net` |
+| [netv2](netv2/README.md) | Peer mesh, verified log, hidden-state proofs, turns, joiners | `net`, `protocol`, `lobby`, `client`, `proofs` |
+| [multiplayer](multiplayer/README.md) | Superseded by [netv2](netv2/README.md) | `lobby`, `host`, `client` |
+| [presentation](presentation/README.md) | How the game is drawn and controlled | `native` |
 
 **game-design** and **sim** are deliberately separate. Game design is about what
 the game *is* and can be discussed without any code. `sim` is about how those rules
@@ -33,17 +34,33 @@ or computed goes in sim.
 | ADR | Category | Title | Status | Affects |
 |-----|----------|-------|--------|---------|
 | [0001](process/0001-record-decisions.md) | process | Record decisions before building on them | Proposed | everything |
-| [0002](multiplayer/0002-authority-voted-host.md) | multiplayer | Authority: a voted host | Proposed | `lobby`, `host`, `client` |
-| [0003](net/0003-transport-webrtc-star.md) | net | Transport: WebRTC in a star around the host | Proposed | `net` |
+| [0002](multiplayer/0002-authority-voted-host.md) | multiplayer | Authority: a voted host | Superseded by 0010 | `lobby`, `host`, `client` |
+| [0003](net/0003-transport-webrtc-star.md) | net | Transport: WebRTC in a star around the host | Superseded by 0009 | `net` |
 | [0004](sim/0004-deterministic-sim.md) | sim | The simulation is deterministic and pure | Proposed | `sim` |
 | [0005](architecture/0005-crate-boundaries.md) | architecture | Crate boundaries and dependency rules | Proposed | everything |
-| [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Proposed | `host`, `client`, `lobby`, `protocol` |
-| [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, `host`, apps |
+| [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Superseded by 0014 | `host`, `client`, `lobby`, `protocol` |
+| [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, apps |
 | [0008](game-design/0008-generated-geography.md) | game-design | Generated, realistic geography | Proposed | `sim`, `host`, apps; possibly a new crate |
 | [0009](game-design/0009-ancient-to-modern.md) | game-design | From the ancient era to the modern | Proposed | `sim`, apps |
 | [0010](game-design/0010-length-winning-and-staying-in.md) | game-design | Game length, winning, and staying in the game | Proposed | `sim`, `host`, `lobby`, apps |
 | [0011](game-design/0011-logistics-model.md) | game-design | Logistics: production, resources and supply | Proposed | `sim`, apps |
 | [0012](architecture/0012-worldgen-and-sim-boundary.md) | architecture | World generation, terrain representation, and the simulation boundary | Proposed | `worldgen` (new), `sim`, `host`, apps |
+| [0008](netv2/0008-native-only.md) | netv2 | Native-only platform | Proposed | apps, CI |
+| [0009](netv2/0009-transport-webrtc-mesh.md) | netv2 | Transport: WebRTC mesh | Proposed | `net` |
+| [0010](netv2/0010-authority-verified-log.md) | netv2 | Authority: verified action log | Proposed | `lobby`, `client` |
+| [0011](netv2/0011-zero-trust-messages.md) | netv2 | Zero-trust proof-carrying messages | Proposed | `protocol` |
+| [0012](netv2/0012-public-private-state.md) | netv2 | Public and private simulation state | Proposed | `sim` |
+| [0013](netv2/0013-hidden-state-proofs-mpc.md) | netv2 | Hidden state: commitments, proofs, and MPC resolve | Proposed | `proofs`, `sim`, `client` |
+| [0014](netv2/0014-persistence-reconnect.md) | netv2 | Persistence, reconnect, and equivocation | Proposed | `client`, `protocol` |
+| [0015](netv2/0015-session-turns-joiners.md) | netv2 | Session lifecycle, turn acks, and joiners | Proposed | `lobby`, `client`, `protocol` |
+| [0016](netv2/0016-crate-boundaries.md) | netv2 | Crate boundaries for networking v2 | Proposed | everything |
+| [0017](netv2/0017-protobuf-encoding.md) | netv2 | Wire encoding: protobuf | Proposed | `protocol` |
+| [0018](netv2/0018-zk-proofs.md) | netv2 | Zero-knowledge proofs of hidden actions | Proposed | `proofs`, `sim`, `client` |
+| — | netv2 | [Protocol schema, checks, and examples](netv2/protocol.md) | Proposed | `protocol`, `client`, `lobby` |
+| — | netv2 | [Cryptography](netv2/crypto.md) | Proposed | `protocol`, `proofs`, `client` |
+| — | netv2 | [Lobby](netv2/lobby.md) | Proposed | `lobby` |
+| — | netv2 | [Crate flow](netv2/crates.md) | Proposed | everything |
+| — | netv2 | [Zero-knowledge proofs](netv2/proofs.md) | Proposed | `proofs`, `sim`, `client` |
 
 ## Writing a new record
 

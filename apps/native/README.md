@@ -5,17 +5,16 @@ The native presentation layer.
 ## Responsibilities
 
 - Drawing the game and handling input.
-- Wiring: choosing a transport, running the lobby, then starting the `host` or
-  `client` role with the lobby's result.
+- Wiring: choosing a transport, running the lobby, then starting the `client`
+  peer runtime with the lobby's result.
 
 ## Not responsible for
 
-Game rules or network logic. Anything that both apps need belongs in a crate, not
-copied between them.
+Game rules or network logic.
 
 ## Depends on
 
-`sim`, `net`, `lobby`, `host`, `client`.
+`sim`, `protocol`, `mesh`, `transport`, `transport-native`, `lobby`, `client`.
 
 ## Interface
 

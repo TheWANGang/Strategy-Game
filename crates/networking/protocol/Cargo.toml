@@ -1,6 +1,6 @@
 [package]
 name = "protocol"
-description = "Wire messages exchanged between peers, with versioning."
+description = "Protobuf signaling and mesh messages (`sg.net.v1`)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,3 +10,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+prost.workspace = true
+
+[build-dependencies]
+prost-build.workspace = true
+protox.workspace = true

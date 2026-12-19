@@ -1,0 +1,20 @@
+[package]
+name = "signaling"
+description = "In-memory WebSocket signaling server for mesh presence and dial handshake."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+protocol.workspace = true
+prost.workspace = true
+futures-util = "0.3.34"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio-tungstenite = "0.30.0"
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time"] }
