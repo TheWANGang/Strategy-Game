@@ -45,6 +45,7 @@ or computed goes in sim.
 | [0011](game-design/0011-logistics-model.md) | game-design | Logistics: production, resources and supply | Proposed | `sim`, apps |
 | [0012](architecture/0012-worldgen-and-sim-boundary.md) | architecture | World generation, terrain representation, and the simulation boundary | Proposed | `worldgen` (new), `sim`, `host`, apps |
 | [0013](presentation/0013-rendering-generated-worlds.md) | presentation | Rendering generated worlds | Proposed | `web`, `native`, world viewer |
+| [0014](game-design/0014-deforestation-and-forestry.md) | game-design | Deforestation and forestry | Proposed | `sim`, `worldgen`, presentation |
 
 ## Writing a new record
 

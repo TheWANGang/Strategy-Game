@@ -16,6 +16,7 @@ this folder, with the records kept as the history of why.
 - [0009: From the ancient era to the modern](0009-ancient-to-modern.md)
 - [0010: Game length, winning, and staying in the game](0010-length-winning-and-staying-in.md)
 - [0011: Logistics: production, resources and supply](0011-logistics-model.md)
+- [0014: Deforestation and forestry](0014-deforestation-and-forestry.md)
 
 ## Open questions
 
