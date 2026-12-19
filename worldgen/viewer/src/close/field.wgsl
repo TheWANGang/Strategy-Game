@@ -6,6 +6,7 @@
 @group(0) @binding(4) var coarse: texture_2d<f32>;      // ground, water (or NO_WATER), °C, slope
 @group(0) @binding(5) var coarse_mats: texture_2d<u32>; // material, second, blend, forest
 @group(0) @binding(6) var chunk_ground: texture_2d<f32>;
+@group(0) @binding(7) var coarse_albedo: texture_2d<f32>; // the map's colour (sRGB), tree kind
 
 const NO_WATER: f32 = -1.0e5;
 const OCTAVES: i32 = 10;
@@ -135,4 +136,27 @@ fn world_mats(p: vec2<f32>) -> vec4<u32> {
     let size = vec2<i32>(textureDimensions(coarse_mats));
     let c = clamp(vec2<i32>(floor((p + u.field.xy) / u.field.z)), vec2<i32>(0), size - 1);
     return textureLoad(coarse_mats, c, 0);
+}
+
+// The map's colour at view metres (sRGB, as the far view draws it): cell colours blended
+// smoothly, so every zoom starts from the same colours.
+fn world_albedo(p: vec2<f32>) -> vec3<f32> {
+    let uv = (p + u.field.xy) / u.field.z - 0.5;
+    let i = floor(uv);
+    let wu = bspline(uv.x - i.x);
+    let wv = bspline(uv.y - i.y);
+    let size = vec2<i32>(textureDimensions(coarse_albedo));
+    var c = vec3<f32>(0.0);
+    for (var b = 0; b < 4; b++) {
+        for (var a = 0; a < 4; a++) {
+            let k = clamp(vec2<i32>(i) + vec2<i32>(a - 1, b - 1), vec2<i32>(0), size - 1);
+            c += textureLoad(coarse_albedo, k, 0).rgb * (wu[a] * wv[b]);
+        }
+    }
+    return c;
+}
+
+// Tree density of the cell (0 to 1).
+fn world_forest(p: vec2<f32>) -> f32 {
+    return f32(world_mats(p).w) / 255.0;
 }

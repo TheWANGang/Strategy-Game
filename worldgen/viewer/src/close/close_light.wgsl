@@ -53,19 +53,26 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let p = world_at(px, size, d);
     if a.a > 0.5 {
         // Glowing embers.
-        return vec4<f32>(a.rgb * (2.5 + u.fire.w * 0.6), 1.0);
+        return vec4<f32>(to_srgb(a.rgb) * (1.4 + u.fire.w * 0.3), 1.0);
     }
-    // Light in bands, as pixel art is shaded: the sun in three steps, the shade of
-    // nooks in two, dithered only where bands meet.
-    let dither = bayer(vec2<u32>(px)) - 0.5;
-    let ao = 0.55 + 0.45 * steps((occlusion(px, size, p, n) - 0.25) / 0.75, 2.0, dither);
-    // Below 0.5, albedo alpha is shade from nearby relief (grass clumps).
-    let sun = steps(sun_amount(n, p) * (1.0 - a.a), 3.0, dither);
-    var c = a.rgb * (u.sun_colour.rgb * sun + ambient_light(n, p, ao));
+    // The land is drawn taller than true when zoomed out: light it as drawn.
+    let ex = exaggeration(u.light.z);
+    let ns = normalize(vec3<f32>(n.x, n.y / ex, n.z));
+    // As the map lights: the sun (shadowed, under drifting cloud), a little sky from
+    // above, and nooks darkened by what is around them; then into the bands.
+    let ao = occlusion(px, size, p, n);
+    // Below 0.5, albedo alpha is extra shade.
+    let sun = sun_amount(ns, p) * (1.0 - a.a);
+    let light = sun * 0.85 + 0.15 + ns.y * 0.1 - (1.0 - ao) * 0.45;
+    var c = band_light(to_srgb(a.rgb), light);
+    // Firelight warms what faces the fire.
+    let to_fire = u.fire.xyz + vec3<f32>(0.0, 0.6, 0.0) - p;
+    let d2 = dot(to_fire, to_fire);
+    c += to_srgb(a.rgb) * vec3<f32>(1.0, 0.5, 0.2) * u.fire.w * 0.25 * max(dot(n, normalize(to_fire)), 0.0) / (1.0 + d2 * 0.35);
     // Wet ground and leaves shine a little.
     let wet = nn.w;
     if wet > 0.01 {
-        c += specular(n, p, mix(20.0, 90.0, wet)) * wet * 0.5;
+        c += vec3<f32>(1.0, 0.95, 0.85) * specular(n, p, mix(20.0, 90.0, wet)) * wet * 0.15;
     }
     return vec4<f32>(c, 1.0);
 }

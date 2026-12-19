@@ -63,6 +63,14 @@ pub struct Shown {
     pub recreated: bool,
 }
 
+/// How much taller than true the land is drawn for an art pixel of `art` metres: true
+/// close up, half as tall again far out (as the map has always been drawn), smoothly
+/// between. Must match `exaggeration` in common.wgsl.
+pub fn exaggeration(art: f32) -> f32 {
+    let t = ((art.log2() - 0.5) / 5.0).clamp(0.0, 1.0);
+    1.0 + 0.5 * t * t * (3.0 - 2.0 * t)
+}
+
 /// Picture size and camera for a frame.
 #[derive(Debug, Clone, Copy)]
 pub struct Framing {
@@ -88,6 +96,9 @@ pub fn framing(cam: &CloseCamera, screen: [u32; 2], pixel_px: u32) -> Framing {
     let th = 2.0 * (h / scale / 2.0).ceil() + 2.0;
     let d = cam.eye_dir();
     let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, -d, Vec3::Y);
+    // Heights are stretched by the zoom's exaggeration before the camera sees them.
+    let stretch = Mat4::from_scale(Vec3::new(1.0, exaggeration(art), 1.0));
+    let view = view * stretch;
     let t = view.transform_point3(cam.target);
     let (gx, gy) = ((t.x / art).floor(), (t.y / art).floor());
     let (fx, fy) = (t.x / art - gx, t.y / art - gy);
@@ -110,8 +121,8 @@ pub fn framing(cam: &CloseCamera, screen: [u32; 2], pixel_px: u32) -> Framing {
             w * 0.5 - (tw * 0.5 + fx) * scale,
             h * 0.5 - (th * 0.5 - fy) * scale,
         ],
-        right: inv.transform_vector3(Vec3::X),
-        up: inv.transform_vector3(Vec3::Y),
+        right: inv.transform_vector3(Vec3::X).normalize(),
+        up: inv.transform_vector3(Vec3::Y).normalize(),
     }
 }
 
@@ -218,6 +229,9 @@ impl Dynamic {
 
 /// The meshes and textures of one scene.
 struct SceneGpu {
+    /// River segments of the whole world, and how many.
+    rivers: Option<wgpu::Buffer>,
+    river_count: u32,
     #[allow(dead_code)] // the chunk-only terrain, kept until the world grid has settled
     terrain_vb: wgpu::Buffer,
     grid_ib: wgpu::Buffer,
@@ -244,18 +258,15 @@ pub struct CloseRenderer {
     world: wgpu::RenderPipeline,
     world_shadow: wgpu::RenderPipeline,
     world_water: wgpu::RenderPipeline,
+    rivers: wgpu::RenderPipeline,
     tile_ib: wgpu::Buffer,
     tile_count: u32,
     tiles: Dynamic,
     objects: wgpu::RenderPipeline,
     trees: wgpu::RenderPipeline,
     trees_shadow: wgpu::RenderPipeline,
-    /// Tree templates, full and simple: a vertex buffer and its count per kind.
-    tree_shapes: [Vec<(wgpu::Buffer, u32)>; 2],
     forest: Dynamic,
-    /// Which templates, the range of instances of each kind, and what they were made for.
-    forest_simple: bool,
-    forest_ranges: [std::ops::Range<u32>; geom::TREE_KINDS],
+    /// What the trees in `forest` were placed for (see `place_forest`).
     forest_key: Option<[i64; 6]>,
     water: wgpu::RenderPipeline,
     particles: wgpu::RenderPipeline,
@@ -377,6 +388,7 @@ impl CloseRenderer {
                 tex_entry(4, float),
                 tex_entry(5, wgpu::TextureSampleType::Uint),
                 tex_entry(6, float),
+                tex_entry(7, float),
             ],
         );
         let light_layout = layout(
@@ -414,11 +426,12 @@ impl CloseRenderer {
         let terrain_l = [vertex_layout(size_of::<TerrainVertex>(), &terrain_attrs, v)];
         let object_l = [vertex_layout(size_of::<ObjectVertex>(), &object_attrs, v)];
         let water_l = [vertex_layout(size_of::<WaterVertex>(), &water_attrs, v)];
-        let tree_attrs = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4];
-        let tree_l = [
-            vertex_layout(size_of::<ObjectVertex>(), &object_attrs, v),
-            vertex_layout(size_of::<TreeInstance>(), &tree_attrs, wgpu::VertexStepMode::Instance),
-        ];
+        let tree_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint32x4];
+        let tree_l = [vertex_layout(
+            size_of::<TreeInstance>(),
+            &tree_attrs,
+            wgpu::VertexStepMode::Instance,
+        )];
         let tile_attrs = wgpu::vertex_attr_array![0 => Float32x4];
         let tile_l = [vertex_layout(16, &tile_attrs, wgpu::VertexStepMode::Instance)];
         let particle_l = [vertex_layout(
@@ -519,31 +532,19 @@ impl CloseRenderer {
         );
         let world = scene_pipeline("close world", "vs_world", Some("fs_terrain"), &tile_l, Kind::Gbuffer);
         let world_shadow = scene_pipeline("close world shadow", "vs_world_shadow", None, &tile_l, Kind::Shadow);
+        let river_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let river_l = [vertex_layout(48, &river_attrs, wgpu::VertexStepMode::Instance)];
+        let rivers = scene_pipeline("close rivers", "vs_river", Some("fs_river"), &river_l, Kind::Transparent);
         let world_water = scene_pipeline("close world water", "vs_world_water", Some("fs_world_water"), &tile_l, Kind::Transparent);
         let terrain_shadow = scene_pipeline("close terrain shadow", "vs_terrain_shadow", None, &terrain_l, Kind::Shadow);
-        let trees = scene_pipeline("close trees", "vs_tree", Some("fs_object"), &tree_l, Kind::Gbuffer);
-        let trees_shadow = scene_pipeline("close trees shadow", "vs_tree_shadow", None, &tree_l, Kind::Shadow);
-        let template = |t: Vec<ObjectVertex>, label| {
-            let bytes: &[u8] = bytemuck::cast_slice(&t);
-            let b = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: (bytes.len() as u64).max(16),
-                usage: wgpu::BufferUsages::VERTEX,
-                mapped_at_creation: true,
-            });
-            b.slice(..bytes.len() as u64)
-                .get_mapped_range_mut()
-                .expect("mapped at creation")
-                .copy_from_slice(bytes);
-            b.unmap();
-            (b, t.len() as u32)
-        };
-        let tree_shapes = [false, true].map(|simple| {
-            geom::tree_templates(simple)
-                .into_iter()
-                .map(|t| template(t, "close tree template"))
-                .collect::<Vec<_>>()
-        });
+        let trees = scene_pipeline("close trees", "vs_card", Some("fs_card"), &tree_l, Kind::Gbuffer);
+        let trees_shadow = scene_pipeline(
+            "close trees shadow",
+            "vs_card_shadow",
+            Some("fs_card_shadow"),
+            &tree_l,
+            Kind::Shadow,
+        );
         let objects_shadow = scene_pipeline("close objects shadow", "vs_object_shadow", None, &object_l, Kind::Shadow);
         let fullscreen = |label, pl: &wgpu::PipelineLayout, m: &wgpu::ShaderModule, vs, fs, format| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -659,6 +660,7 @@ impl CloseRenderer {
             world,
             world_shadow,
             world_water,
+            rivers,
             tile_ib,
             tile_count,
             tiles: Dynamic::new("close world tiles"),
@@ -669,10 +671,7 @@ impl CloseRenderer {
             objects_shadow,
             trees,
             trees_shadow,
-            tree_shapes,
             forest: Dynamic::new("close forest"),
-            forest_simple: false,
-            forest_ranges: std::array::from_fn(|_| 0..0),
             forest_key: None,
             light,
             post,
@@ -793,6 +792,14 @@ impl CloseRenderer {
             bytemuck::cast_slice(&fd.mats),
             4,
         );
+        let coarse_albedo_view = texture(
+            "close coarse colour",
+            fd.width,
+            fd.height,
+            wgpu::TextureFormat::Rgba8Unorm,
+            bytemuck::cast_slice(&fd.albedo),
+            4,
+        );
         let chunk_ground_view = texture(
             "close chunk ground",
             ch.size,
@@ -819,12 +826,19 @@ impl CloseRenderer {
                     view_entry(4, &coarse_view),
                     view_entry(5, &coarse_mats_view),
                     view_entry(6, &chunk_ground_view),
+                    view_entry(7, &coarse_albedo_view),
                 ],
             })
         };
         let main_bind = bind("close bind", &self.uniforms, &self.shadow_view);
         let shadow_bind = bind("close shadow bind", &self.shadow_uniforms, &self.dummy_shadow_view);
+        let river_count = scene.field.rivers.len() as u32;
+        let rivers = (river_count > 0).then(|| {
+            up("close rivers", bytemuck::cast_slice(&scene.field.rivers), vtx)
+        });
         self.scene = Some(SceneGpu {
+            rivers,
+            river_count,
             terrain_vb,
             grid_ib,
             grid_count: idx.len() as u32,
@@ -1030,7 +1044,8 @@ impl CloseRenderer {
         // Around the view, wide enough for what it shows (coarser when zoomed out).
         let reach = cam.half_m * 2.2 + 25.0;
         let up = if sun.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
-        let lview = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, -sun, up);
+        let lview = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, -sun, up)
+            * Mat4::from_scale(Vec3::new(1.0, exaggeration(f.art_m), 1.0));
         let lt = lview.transform_point3(cam.target);
         let texel = 2.0 * reach / SHADOW_SIZE as f32;
         let (lx, ly) = ((lt.x / texel).floor() * texel, (lt.y / texel).floor() * texel);
@@ -1060,7 +1075,7 @@ impl CloseRenderer {
             inv_view_proj: f.view_proj.inverse().to_cols_array_2d(),
             sun_vp: sun_vp.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, if weather.shadows { 1.0 } else { 0.0 }],
-            sun_colour: [sun_colour[0], sun_colour[1], sun_colour[2], 0.0],
+            sun_colour: [1.0, 0.97, 0.9, 0.0],
             sky_colour: [sky_colour[0], sky_colour[1], sky_colour[2], 0.0],
             wind: [wind[0], wind[1], scene.time, lattice],
             chunk: [0.0, 0.0, scene.chunk.size as f32, scene.chunk.texel_m],
@@ -1095,7 +1110,7 @@ impl CloseRenderer {
         let pal = palette();
         let pitch = cam.pitch_deg.to_radians().sin().max(0.2);
         let mut post = vec![[0f32; 4]; 100];
-        post[0] = [outline, step, 1.0 / (cam.half_m * 30.0).max(3000.0), 0.62];
+        post[0] = [outline, step, 1.0 / (cam.half_m * 12.0).max(200.0), 1.0];
         post[1] = [haze[0], haze[1], haze[2], 2.0 * view_depth(cam.half_m)];
         for k in 0..4 {
             post[2 + k] = [inv[k * 4], inv[k * 4 + 1], inv[k * 4 + 2], inv[k * 4 + 3]];
@@ -1256,6 +1271,11 @@ impl CloseRenderer {
                 pass.set_index_buffer(self.tile_ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.tile_count, 0, 0..n);
             }
+            if let Some(b) = &sg.rivers {
+                pass.set_pipeline(&self.rivers);
+                pass.set_vertex_buffer(0, b.slice(..));
+                pass.draw(0..RIVER_SEGMENTS * 6, 0..sg.river_count);
+            }
             pass.set_pipeline(&self.water);
             pass.set_vertex_buffer(0, sg.water_vb.slice(..));
             pass.set_index_buffer(sg.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -1389,7 +1409,7 @@ fn world_tiles(f: &Framing, lo: glam::Vec2, hi: glam::Vec2) -> Vec<[f32; 4]> {
     let mut out = Vec::new();
     for j in j0..j1 {
         for i in i0..i1 {
-            out.push([i as f32 * side, j as f32 * side, spacing, spacing * 2.0]);
+            out.push([i as f32 * side, j as f32 * side, spacing, spacing * 6.0]);
             if out.len() >= 4096 {
                 return out;
             }
@@ -1398,77 +1418,146 @@ fn world_tiles(f: &Framing, lo: glam::Vec2, hi: glam::Vec2) -> Vec<[f32; 4]> {
     out
 }
 
-/// Trees grow in a jittered lattice of cells this wide (metres): one tree a cell at most.
-fn forest_cell(art_m: f32) -> f32 {
-    5.0 * 2f32.powf((art_m * 2.5 / 5.0).max(1.0).log2().ceil())
+/// Spacing of the finest lattice of trees (m) and how many art pixels apart trees are
+/// shown at least. Must match TREE_G0 and TREE_PX in close.wgsl.
+const TREE_G0: f32 = 6.0;
+const TREE_PX: f32 = 4.0;
+/// The coarsest lattice: one tree per 6 m × 2^14, wider than any world.
+const TREE_LEVELS: i32 = 14;
+/// Leaf cards per tree, plus its trunk. Must match CARDS in close.wgsl.
+const TREE_CARDS: u32 = 30;
+/// Pieces each river segment is drawn in, so it follows the ground. Must match close.wgsl.
+const RIVER_SEGMENTS: u32 = 8;
+
+/// The tree level for an art pixel: below 0, every tree shows; at λ, lattices finer than
+/// λ have gone and the rest are drawn 2^λ times bigger, so the forest covers the same
+/// ground at every zoom (the shader does the fading and growing).
+fn tree_level(art_m: f32) -> f32 {
+    (TREE_PX * art_m / TREE_G0).log2()
 }
 
-/// The world's trees in `lo..hi`, by kind, outside the hamlet's chunk (which has its own).
-fn forest(scene: &CloseScene, art_m: f32, lo: glam::Vec2, hi: glam::Vec2) -> [Vec<TreeInstance>; geom::TREE_KINDS] {
+/// The world's trees in `lo..hi` (view metres) from lattice `first` up. There is one
+/// population of trees for every zoom: level L holds the points of a lattice 6 m × 2^L
+/// apart that are not on the next coarser one, each jittered within its cell and kept
+/// where the map says trees grow. The hamlet's chunk supplies its own finest trees.
+fn forest(scene: &CloseScene, first: i32, lo: glam::Vec2, hi: glam::Vec2) -> Vec<TreeInstance> {
     use super::field::hash3;
-    use worldgen::detail::mat;
-    let mut out: [Vec<TreeInstance>; geom::TREE_KINDS] = std::array::from_fn(|_| Vec::new());
-    let g = forest_cell(art_m);
-    // Fewer, bigger trees when each stands for several.
-    let grow = (g / 5.0).sqrt().min(1.8);
+    use worldgen::detail::{PlantKind, mat};
     let fd = &scene.field;
     let [ox, oz] = scene.origin_m;
-    let chunk = scene.chunk.size as f32 * scene.chunk.texel_m;
-    let (i0, j0) = ((lo.x / g).floor() as i32, (lo.y / g).floor() as i32);
-    let (i1, j1) = ((hi.x / g).ceil() as i32, (hi.y / g).ceil() as i32);
-    let mut total = 0;
-    for j in j0..j1 {
-        for i in i0..i1 {
-            // Cells are counted from the world's corner, so trees keep their places.
-            let (wi, wj) = (i + (ox / g) as i32, j + (oz / g) as i32);
-            let h = |salt| hash3(wi, wj, g as i32, salt);
-            let wx = (wi as f32 + 0.15 + 0.7 * h(1)) * g;
-            let wz = (wj as f32 + 0.15 + 0.7 * h(2)) * g;
-            let (x, z) = (wx - ox, wz - oz);
-            if (0.0..chunk).contains(&x) && (0.0..chunk).contains(&z) {
-                continue;
-            }
-            let m = fd.material(wx, wz);
-            if matches!(m, mat::SNOW | mat::ROCK | mat::SAND | mat::GRAVEL) {
-                continue;
-            }
-            let dense = fd.forest(wx, wz);
-            let chance = if dense > 0.3 { dense } else { dense + 0.02 };
-            if h(3) >= chance {
-                continue;
-            }
-            let y = fd.ground(wx, wz);
-            if fd.water(wx, wz).is_some_and(|w| w > y - 0.2) {
-                continue;
-            }
-            let c = fd.coarse[(wz / fd.mpc) as usize * fd.width + (wx / fd.mpc) as usize];
-            let cold = c[2] < 5.0;
-            let pick = h(4);
-            let (kind, size) = if dense <= 0.3 && pick < 0.5 {
-                (3, 3.0 + 2.5 * h(5))
-            } else if (cold && pick < 0.85) || (!cold && pick < 0.15) {
-                (2, (12.0 + 9.0 * h(5)) * grow)
-            } else {
-                (if h(6) < 0.5 { 0 } else { 1 }, (9.0 + 7.0 * h(5)) * grow)
+    let mut out = Vec::new();
+    let unorm = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let pack = |c: [f32; 3]| unorm(c[0]) | unorm(c[1]) << 8 | unorm(c[2]) << 16 | 255 << 24;
+    if first == 0 {
+        for p in &scene.chunk.plants {
+            let kind = match p.kind {
+                PlantKind::Conifer => 0,
+                PlantKind::Broadleaf => 1,
+                PlantKind::Bush => 4,
+                PlantKind::Rock => continue,
             };
-            let t = 0.85 + 0.3 * h(7);
-            out[kind].push(TreeInstance {
-                pos: [x, y - 0.1, z],
-                size,
-                tint: [t * (0.95 + 0.1 * h(8)), t, t * (0.9 + 0.1 * h(9))],
-                turn: h(10) * std::f32::consts::TAU,
+            if p.x < lo.x || p.x > hi.x || p.z < lo.y || p.z > hi.y {
+                continue;
+            }
+            let c = fd.coarse[fd.cell_at(p.x + ox, p.z + oz)];
+            let (size, colour) = tree_look(kind, p.seed, c[2]);
+            let _ = size;
+            out.push(TreeInstance {
+                pos_size: [p.x, scene.chunk.ground_at(p.x, p.z) - 0.1, p.z, p.size * 1.1],
+                info: [kind | u32::from(c[2] < -4.0) << 16, p.seed, pack(colour), 0],
             });
-            total += 1;
-            if total >= 40_000 {
-                return out;
+        }
+    }
+    for level in first.max(0)..=TREE_LEVELS {
+        let g = TREE_G0 * (1u32 << level) as f32;
+        let (i0, j0) = (((lo.x + ox) / g).floor() as i64, ((lo.y + oz) / g).floor() as i64);
+        let (i1, j1) = (((hi.x + ox) / g).ceil() as i64, ((hi.y + oz) / g).ceil() as i64);
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                // Points of the coarser lattice belong to the next level.
+                if level < TREE_LEVELS && i % 2 == 0 && j % 2 == 0 {
+                    continue;
+                }
+                let h = |salt| hash3(i as i32, j as i32, level, salt);
+                let wx = (i as f32 + (h(1) - 0.5) * 0.7) * g;
+                let wz = (j as f32 + (h(2) - 0.5) * 0.7) * g;
+                let [sw, sh] = fd.size_m();
+                if wx < 0.0 || wz < 0.0 || wx >= sw || wz >= sh {
+                    continue;
+                }
+                let cell = fd.cell_at(wx, wz);
+                let density = f32::from(fd.mats[cell][3]) / 255.0;
+                // A few lone trees on open grass too.
+                let lone = if matches!(fd.mats[cell][0], mat::GRASS | mat::MEADOW) { 0.02 } else { 0.0 };
+                if h(3) >= density + lone {
+                    continue;
+                }
+                let c = fd.coarse[cell];
+                if c[1] > super::field::DRY * 0.5 || c[3] / fd.mpc > 0.8 {
+                    continue;
+                }
+                let (x, z) = (wx - ox, wz - oz);
+                // In the hamlet, its own trees stand in for the finest lattice, and coarser
+                // trees only stand where it has woods.
+                if let Some((ti, tj)) = scene.chunk.texel_at(x, z) {
+                    let k = scene.chunk.index(ti, tj);
+                    if level == 0 || scene.chunk.mat_a[k] != mat::FOREST_FLOOR {
+                        continue;
+                    }
+                }
+                let y = scene.ground(x, z);
+                if fd.water(wx, wz).is_some_and(|w| w > y - 0.3) {
+                    continue;
+                }
+                let kind = u32::from(fd.albedo[cell][3] & 15);
+                let seed = (h(4) * 16_777_216.0) as u32;
+                let (size, colour) = tree_look(kind, seed, c[2]);
+                out.push(TreeInstance {
+                    pos_size: [x, y - 0.1, z, size],
+                    info: [kind | (level as u32) << 8 | u32::from(c[2] < -4.0) << 16, seed, pack(colour), 0],
+                });
+                if out.len() >= 60_000 {
+                    return out;
+                }
             }
         }
     }
     out
 }
 
+/// A tree's natural height (m) and colour (sRGB), as the map colours them: each a little
+/// different in tone, a few warm autumn trees among them.
+fn tree_look(kind: u32, seed: u32, temp: f32) -> (f32, [f32; 3]) {
+    use super::field::hash3;
+    let r = |k| hash3(seed as i32, k, 0, 77);
+    let v = r(3);
+    let (size, colour) = match kind {
+        0 => (13.0 + 8.0 * v, [48.0, 92.0, 72.0]),
+        2 => (15.0 + 7.0 * v, [52.0, 120.0, 52.0]),
+        3 => (8.0 + 3.0 * v, [124.0, 134.0, 64.0]),
+        4 => (1.5 + 1.0 * v, [76.0, 112.0, 52.0]),
+        _ => (10.0 + 6.0 * v, [80.0, 132.0, 58.0]),
+    };
+    let tone = (0.88 + r(4) * 0.24) / 255.0;
+    let warm = r(5) - 0.5;
+    let mut c = [
+        colour[0] * tone * (1.0 + warm * 0.12),
+        colour[1] * tone,
+        colour[2] * tone * (1.0 - warm * 0.12),
+    ];
+    let accent = r(6);
+    if (kind == 1 && temp < 14.0 && accent < 0.07) || (kind == 0 && temp > -6.0 && accent < 0.04) {
+        c = if r(8) < 0.5 {
+            [184.0 / 255.0, 112.0 / 255.0, 52.0 / 255.0]
+        } else {
+            [196.0 / 255.0, 150.0 / 255.0, 60.0 / 255.0]
+        };
+    }
+    (size, c)
+}
+
 impl CloseRenderer {
-    /// Place the trees for the view, if it has moved to new ground since last time.
+    /// Place the trees for the view, when it has moved to new ground or a new level.
     fn place_forest(
         &mut self,
         device: &wgpu::Device,
@@ -1478,52 +1567,35 @@ impl CloseRenderer {
         lo: glam::Vec2,
         hi: glam::Vec2,
     ) {
-        if f.art_m >= 6.0 {
-            self.forest_ranges = std::array::from_fn(|_| 0..0);
-            self.forest_key = None;
-            return;
-        }
-        let g = forest_cell(f.art_m);
-        // Place a margin beyond the view so a little panning needs no new trees.
-        let pad = glam::Vec2::splat(g * 8.0);
+        let first = tree_level(f.art_m).floor().max(0.0) as i32;
+        // Place a margin beyond the view, so panning a little needs no new trees, and
+        // wide enough that the crowns of trees just outside still show.
+        let span = TREE_G0 * (1u32 << first) as f32 * 16.0;
         let key = [
-            ((lo.x - pad.x) / (g * 8.0)).floor() as i64,
-            ((lo.y - pad.y) / (g * 8.0)).floor() as i64,
-            ((hi.x + pad.x) / (g * 8.0)).ceil() as i64,
-            ((hi.y + pad.y) / (g * 8.0)).ceil() as i64,
-            g as i64,
+            ((lo.x - span * 0.5) / span).floor() as i64,
+            ((lo.y - span * 0.5) / span).floor() as i64,
+            ((hi.x + span * 0.5) / span).ceil() as i64,
+            ((hi.y + span * 0.5) / span).ceil() as i64,
+            i64::from(first),
             scene.seed as i64,
         ];
         if self.forest_key == Some(key) {
             return;
         }
         self.forest_key = Some(key);
-        let span = g * 8.0;
         let lo = glam::Vec2::new(key[0] as f32 * span, key[1] as f32 * span);
         let hi = glam::Vec2::new(key[2] as f32 * span, key[3] as f32 * span);
-        let kinds = forest(scene, f.art_m, lo, hi);
-        let mut all = Vec::new();
-        for (k, v) in kinds.iter().enumerate() {
-            let start = all.len() as u32;
-            all.extend_from_slice(v);
-            self.forest_ranges[k] = start..all.len() as u32;
-        }
-        self.forest_simple = f.art_m > 0.8;
+        let all = forest(scene, first, lo, hi);
         self.forest.write(device, queue, bytemuck::cast_slice(&all), all.len());
     }
 
     fn draw_forest<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, shadow: bool) {
-        let Some((b, _)) = self.forest.get() else { return };
-        pass.set_pipeline(if shadow { &self.trees_shadow } else { &self.trees });
-        pass.set_vertex_buffer(1, b.slice(..));
-        let shapes = &self.tree_shapes[usize::from(self.forest_simple)];
-        for (k, (vb, n)) in shapes.iter().enumerate() {
-            let r = self.forest_ranges[k].clone();
-            if r.is_empty() || *n == 0 {
-                continue;
-            }
-            pass.set_vertex_buffer(0, vb.slice(..));
-            pass.draw(0..*n, r);
+        let Some((b, n)) = self.forest.get() else { return };
+        if n == 0 {
+            return;
         }
+        pass.set_pipeline(if shadow { &self.trees_shadow } else { &self.trees });
+        pass.set_vertex_buffer(0, b.slice(..));
+        pass.draw(0..(TREE_CARDS + 1) * 6, 0..n);
     }
 }

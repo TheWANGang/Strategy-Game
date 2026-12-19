@@ -56,8 +56,8 @@ fn ramp(m: u32) -> array<u32, 3> {
         case 2u: { return array<u32, 3>(0x6a5038u, 0x84674au, 0x9c8060u); }
         case 3u: { return array<u32, 3>(0x4a3c2eu, 0x5e4c3au, 0x726048u); }
         case 4u: { return array<u32, 3>(0xb8a47au, 0xcdb98cu, 0xdfcfa6u); }
-        case 5u: { return array<u32, 3>(0x77736au, 0x948f84u, 0xb2ada0u); }
-        case 6u: { return array<u32, 3>(0x6c6a6cu, 0x878480u, 0xa29e96u); }
+        case 5u: { return array<u32, 3>(0x857c70u, 0x9c9284u, 0xb4aa9au); }
+        case 6u: { return array<u32, 3>(0x73685eu, 0x8c7f70u, 0xa89886u); }
         case 7u: { return array<u32, 3>(0x4a4a2eu, 0x5d5a36u, 0x6e6a40u); }
         case 8u: { return array<u32, 3>(0xd6e0ecu, 0xe8eef5u, 0xf7f9fcu); }
         case 9u: { return array<u32, 3>(0x86725au, 0x9c876au, 0xb09c7eu); }
@@ -119,7 +119,8 @@ fn surface(m: u32, q: vec2<f32>, cell: vec2<i32>, p: vec3<f32>) -> Surface {
         }
         case 1u: {
             s.albedo = shade_of(m, 0.2 + lnoise(q, 0.8, 12u) * 0.5 + h * 0.2);
-            let bloom = hash2(vec2<i32>(floor(q / 0.12)), 11u);
+            // Flowers thin out smoothly as they become too small to see.
+            let bloom = hash2(vec2<i32>(floor(q / 0.12)), 11u) / max(1.0 - smoothstep(0.08, 0.35, u.light.z), 1e-3);
             if bloom < 0.012 {
                 s.albedo = select(lin(0xd88ea0u), lin(0xf0dc90u), bloom < 0.006);
             } else if bloom < 0.016 {
@@ -266,13 +267,7 @@ fn texel(q: vec2<f32>) -> vec4<u32> {
     return world_mats(q);
 }
 
-// ---- the ground's relief: clumps of grass -------------------------------------------------
-//
-// Grass is a field of low rounded clumps in the world: large clumps a metre or two across,
-// small tufts among and on top of them, earth showing in the gaps. It is not geometry:
-// each ground pixel walks its view ray back through the field to find the clump it
-// actually sees, so clumps stand up, overlap the ones behind them and cast short shadows,
-// all anchored to the world.
+// ---- the ground ------------------------------------------------------------------------------
 
 fn mat_at(q: vec2<f32>) -> vec4<u32> {
     // Each place reads the field a little off itself, so edges between materials are
@@ -305,211 +300,81 @@ fn lushness(m: u32) -> f32 {
     }
 }
 
-struct Lump {
-    h: f32,   // height (m)
-    tone: f32, // the clump's own shade, 0 to 1
+// Whether the map has farmland here (the cell a little off this place, as for materials).
+fn farmland(q: vec2<f32>) -> bool {
+    let w = q + u.field.xy;
+    let c = u.field.z;
+    let warp = (vec2<f32>(lnoise(w, c * 0.9, 3u), lnoise(w, c * 0.9, 4u)) - 0.5) * c * 0.9;
+    let size = vec2<i32>(textureDimensions(coarse_albedo));
+    let k = clamp(vec2<i32>(floor((w + warp) / c)), vec2<i32>(0), size - 1);
+    return (u32(textureLoad(coarse_albedo, k, 0).a * 255.0 + 0.5) & 16u) != 0u;
 }
 
-// The tallest of the rounded lumps around `q`, on a jittered lattice of `cell` metres.
-// Each lump is a bulging dome with a leafy, scalloped rim; `cover` is the share of
-// lattice cells that have one.
-fn lumps(q: vec2<f32>, cell: f32, radius: vec2<f32>, height: vec2<f32>, cover: f32, salt: u32) -> Lump {
-    let c = vec2<i32>(floor(q / cell));
-    var best: Lump;
-    best.h = 0.0;
-    best.tone = 0.5;
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
-            let id = c + vec2<i32>(i, j);
-            if hash2(id, salt) > cover {
-                continue;
-            }
-            let centre = (vec2<f32>(id) + 0.2 + 0.6 * vec2<f32>(hash2(id, salt + 1u), hash2(id, salt + 2u))) * cell;
-            let d = q - centre;
-            let a = atan2(d.y, d.x);
-            let k = hash2(id, salt + 3u);
-            let rim = 1.0 + 0.1 * sin(a * 5.0 + k * 40.0) + 0.06 * sin(a * 9.0 + k * 17.0);
-            let r = cell * mix(radius.x, radius.y, hash2(id, salt + 4u)) * rim;
-            let t = length(d) / r;
-            if t < 1.0 {
-                // Broad, nearly flat tops with a rounded fall at the rim: terraces of turf.
-                let t2 = t * t;
-                let h = mix(height.x, height.y, k) * sqrt(1.0 - t2 * t2);
-                if h > best.h {
-                    best.h = h;
-                    best.tone = hash2(id, salt + 5u);
-                }
-            }
-        }
+// Farmland as the map draws it: a patchwork of small fields in a few crop colours, with
+// darker hedgerows that thin away once they are narrower than a pixel. `c` is sRGB.
+fn patchwork(c: vec3<f32>, w: vec2<f32>, cell: f32) -> vec3<f32> {
+    let q = w / cell * 2.2 + vec2<f32>(vnoise(w / cell * 0.6, 21u), vnoise(w / cell * 0.6 + 7.0, 21u)) * 1.2;
+    let f = floor(q);
+    let k = hash2(vec2<i32>(f), 23u);
+    var crop = c * vec3<f32>(0.9, 1.04, 0.8);
+    if k > 0.66 {
+        crop = c * vec3<f32>(1.22, 1.1, 0.78);
+    } else if k > 0.33 {
+        crop = c * vec3<f32>(1.05, 0.92, 0.74);
     }
-    return best;
-}
-
-struct Relief {
-    h: f32,
-    tone: f32,
-    tuft: f32,
-}
-
-// Relief scale: full at close zooms, fading out once an art pixel is too big to show it.
-// Clumps fade later than the tufts, which are a third their size.
-fn relief_scale() -> f32 {
-    return 1.0 - smoothstep(0.35, 0.8, u.light.z);
-}
-
-fn tuft_scale() -> f32 {
-    return 1.0 - smoothstep(0.13, 0.3, u.light.z);
-}
-
-fn relief(q: vec2<f32>) -> Relief {
-    var r: Relief;
-    let lush = lushness(mat_at(q).x);
-    if lush <= 0.0 {
-        r.h = 0.0;
-        r.tone = 0.5;
-        r.tuft = 0.0;
-        return r;
+    let e = q - f;
+    let hedge_m = 3.0;
+    if min(min(e.x, e.y), min(1.0 - e.x, 1.0 - e.y)) * cell / 2.2 < max(hedge_m, u.light.z * 0.5) {
+        crop = mix(c * vec3<f32>(0.62, 0.72, 0.5), crop, smoothstep(2.0, 8.0, u.light.z) * 0.6);
     }
-    // Patches where the grass is thin and earth shows, a few metres across.
-    let thin = lnoise(q, 7.0, 80u) * 0.7 + lnoise(q, 2.5, 81u) * 0.3;
-    let cover = clamp(lush * (0.55 + 0.8 * thin), 0.0, 0.98);
-    let big = lumps(q, 2.8, vec2<f32>(0.55, 0.85), vec2<f32>(0.16, 0.3), cover, 70u);
-    var small = lumps(q, 0.9, vec2<f32>(0.45, 0.75), vec2<f32>(0.06, 0.12), cover * 0.7, 74u);
-    small.h *= tuft_scale();
-    // Tufts stand among the clumps and roughen their tops.
-    if big.h > 0.0 {
-        r.h = big.h + small.h * 0.45;
-        r.tone = big.tone;
-    } else {
-        r.h = small.h;
-        r.tone = small.tone;
-    }
-    r.tuft = small.h;
-    r.h *= relief_scale();
-    return r;
+    return crop;
 }
 
-struct TGOut {
-    @location(0) albedo: vec4<f32>, // rgb: linear albedo, a: glow, or below 0.5 shade
-    @location(1) normal: vec4<f32>,
-    @builtin(frag_depth) depth: f32,
-}
+// The ground. Its colour starts from the map's (world_albedo): the colour the far view
+// shows. Detail closer up only varies it around that average, and fades to the average
+// once it is smaller than an art pixel, so zooming never changes the colours.
 
 @fragment
-fn fs_terrain(i: TOut) -> TGOut {
+fn fs_terrain(i: TOut) -> GOut {
     set_dither(i.clip.xy);
-    let q0 = i.world.xz;
-    // Walk the view ray back from the ground towards the eye: at a horizontal distance s
-    // it is s * tan(pitch) above the ground. The first lump that reaches the ray, coming
-    // from the eye's side, is what this pixel shows.
-    let flat = length(u.eye.xz);
-    let towards = u.eye.xz / max(flat, 1e-4);
-    let rise = u.eye.y / max(flat, 1e-4);
-    let top = 0.5 * relief_scale();
-    var s = 0.0;
-    var rel = relief(q0);
-    if top > 0.0 {
-        let far = top / rise;
-        let n = 10;
-        var hit = -1.0;
-        for (var k = 0; k <= n; k++) {
-            let sk = far * (1.0 - f32(k) / f32(n));
-            if relief(q0 + towards * sk).h >= sk * rise {
-                hit = sk;
-                break;
-            }
-        }
-        if hit > 0.0 {
-            // Refine between the hit and the step before it.
-            var lo = hit;
-            var hi = min(hit + far / f32(n), far);
-            for (var b = 0; b < 4; b++) {
-                let mid = (lo + hi) * 0.5;
-                if relief(q0 + towards * mid).h >= mid * rise {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            s = lo;
-            rel = relief(q0 + towards * s);
-        }
-    }
-    let q = q0 + towards * s;
-    let lift = rel.h;
-    let p = vec3<f32>(q.x, i.world.y + lift, q.y);
-
-    // The lump's shape lights it: a normal from its slope.
-    let e = 0.05;
-    let gx = relief(q + vec2<f32>(e, 0.0)).h - relief(q - vec2<f32>(e, 0.0)).h;
-    let gz = relief(q + vec2<f32>(0.0, e)).h - relief(q - vec2<f32>(0.0, e)).h;
-    let slope = vec2<f32>(gx, gz) / (2.0 * e);
-    var n = normalize(normalize(i.normal) + vec3<f32>(-slope.x, 0.0, -slope.y));
-
-    // Short shadows from neighbouring lumps, towards the sun.
-    var shade = 0.0;
-    let sflat = length(u.sun.xz);
-    if lift >= 0.0 && sflat > 0.01 && top > 0.0 {
-        let sdir = u.sun.xz / sflat;
-        let srise = u.sun.y / sflat;
-        for (var k = 1; k <= 4; k++) {
-            let t = f32(k) * 0.14;
-            if relief(q + sdir * t).h > lift + t * srise + 0.01 {
-                shade = 0.42;
-                break;
-            }
-        }
-    }
-
+    let q = i.world.xz;
+    let p = i.world;
+    var n = normalize(i.normal);
     let t = mat_at(q);
     var m = t.x;
     // Steep ground sheds its soil: rock on slopes and cliffs.
-    let steep = 1.0 - normalize(i.normal).y;
-    if m != SNOW && steep > 0.45 + 0.12 * lnoise(q, 7.0, 85u) {
+    var cliff = false;
+    if m != SNOW && 1.0 - n.y > 0.45 + 0.12 * lnoise(q, 7.0, 85u) {
         m = ROCK;
+        cliff = true;
     }
-    let wet = f32(t.w) / 255.0;
-    var albedo: vec3<f32>;
-    let lush = lushness(m);
-    let near = relief_scale();
-    if lush > 0.0 && near < 1.0 {
-        // Too far for clumps to show: broad patches of shade, a few metres across.
-        // Variation at every scale the view can show, from a few metres to kilometres.
-        let wq = q + u.field.xy;
-        let broad = lnoise(q, 9.0, 83u) * 0.35 + lnoise(q, 3.5, 84u) * 0.15
-            + lnoise(wq, 90.0, 86u) * 0.25 + lnoise(wq, 700.0, 87u) * 0.25;
-        albedo = shade_of(m, 0.35 + (broad - 0.5) * 0.7);
+    // Wetness is the hamlet's (rain and floods); outside it, the cell's w is forest.
+    let wet = select(0.0, f32(t.w) / 255.0, in_chunk_cover(q));
+    let srf = surface(m, q, vec2<i32>(0), p);
+    var albedo = srf.albedo;
+    n = tilted(n, srf.tilt * 0.4);
+    let wq = q + u.field.xy;
+    let cell = u.field.z;
+    if !cliff && (lushness(m) > 0.0 || !in_chunk_cover(q)) {
+        // Ground cover, and anything outside the hamlet: the map's colour, patterned by
+        // the material around its average. (The hamlet's paths and yards keep their own.)
+        albedo = to_lin(world_albedo(q)) * albedo / lin(ramp(m)[1]);
+        // A forest's floor is shaded by its trees.
+        albedo *= 1.0 - 0.2 * smoothstep(0.3, 0.7, world_forest(q));
     }
-    if lush > 0.0 && near < 0.02 {
-        // (the broad patches alone)
-    } else if lush > 0.0 && lift > 0.005 {
-        // Grass: each clump its own shade, lighter on top, darker low down.
-        let up = clamp(lift / (0.42 * relief_scale() + 1e-3), 0.0, 1.0);
-        albedo = mix(albedo, shade_of(m, 0.4 + up * 0.45 + (rel.tone - 0.5) * 0.25), select(1.0, near, near < 1.0));
-        if m == MEADOW && rel.tuft > 0.09 && u.light.z < 0.5 {
-            let bloom = hash2(vec2<i32>(floor(q / 0.2)), 11u);
-            if bloom < 0.05 {
-                albedo = select(lin(0xd88ea0u), lin(0xf0dc90u), bloom < 0.025);
-            } else if bloom < 0.07 {
-                albedo = lin(0xe8e4dau);
-            }
-        }
-    } else if lush > 0.0 {
-        // Between the clumps: low, shaded grass, and bare earth only where the grass is
-        // thin.
-        let thin = lnoise(q, 7.0, 80u) * 0.7 + lnoise(q, 2.5, 81u) * 0.3;
-        let earth = mix(lin(0x5a4632u), lin(0x6e5a3eu), lnoise(q, 0.7, 82u)) * 0.9;
-        albedo = mix(albedo, select(shade_of(m, 0.1) * 0.85, earth, thin * lush < 0.2), select(1.0, near, near < 1.0));
-    } else {
-        let srf = surface(m, q, vec2<i32>(0), p);
-        albedo = srf.albedo;
-        n = tilted(n, srf.tilt * 0.4);
+    // The map's painted variation: broad patches and clumps of light, anchored to the world.
+    let clump = lnoise(wq, cell * 0.2, 3u) * 0.65 + lnoise(wq, cell * 0.077, 5u) * 0.35 - 0.5;
+    let broad = lnoise(wq, cell * 0.9, 9u) - 0.5;
+    albedo *= (1.0 + broad * 0.16) * (1.0 + clump * 0.24);
+    // Blends between colours step in irregular clusters rather than airbrushed gradients.
+    var srgb = pow(max(albedo, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    if !in_chunk_cover(q) && farmland(q) {
+        srgb = patchwork(srgb, wq, cell);
     }
-    var o: TGOut;
-    o.albedo = vec4<f32>(albedo * (1.0 - wet * 0.45), shade);
+    albedo = to_lin(floor(srgb * 14.0 + lnoise(wq, cell / 6.0, 15u)) / 14.0);
+    var o: GOut;
+    o.albedo = vec4<f32>(albedo * (1.0 - wet * 0.3), 0.0);
     o.normal = vec4<f32>(n, wet);
-    let clip = u.view_proj * vec4<f32>(p, 1.0);
-    o.depth = clip.z / clip.w;
     return o;
 }
 
@@ -548,37 +413,174 @@ fn vs_object(v: OIn) -> OOut {
 }
 
 // The world's trees: one template, many copies.
-struct TreeIn {
-    @location(4) pos_size: vec4<f32>,
-    @location(5) tint_turn: vec4<f32>,
+// ---- trees: one population at every zoom ------------------------------------------------
+//
+// Each tree is a trunk and a cloud of small camera-facing leaf cards, lit as one rounded
+// crown and as clumps of its own (as the map draws them). Trees come in lattices
+// (render.rs, `forest`): as the view widens, the finest lattice still shown shrinks away
+// while the rest grow, so a forest covers the same ground and keeps its colour at every
+// zoom, and close up every tree is there.
+
+const CARDS: u32 = 30u;
+const TREE_G0: f32 = 6.0;
+const TREE_PX: f32 = 4.0;
+
+struct CardIn {
+    @location(0) pos_size: vec4<f32>,
+    @location(1) info: vec4<u32>, // x: kind | level << 8 | snowy << 16, y: seed, z: colour
 }
 
-fn tree_point(v: OIn, t: TreeIn) -> vec3<f32> {
-    let c = cos(t.tint_turn.w);
-    let s = sin(t.tint_turn.w);
-    let l = v.pos * t.pos_size.w;
-    let gust = 0.6 + 0.4 * sin(u.wind.z * 0.7 + t.tint_turn.w * 3.0);
-    let sw = sin(u.wind.z * 1.7 + t.tint_turn.w * 5.0) * 0.5 + 0.5;
-    let push = u.wind.xy * (0.04 + 0.03 * sw) * gust * v.sway.x * min(t.pos_size.w / 8.0, 1.5);
-    return t.pos_size.xyz + vec3<f32>(c * l.x - s * l.z + push.x, l.y, s * l.x + c * l.z + push.y);
+struct CardOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) albedo: vec3<f32>,
+    @location(3) @interpolate(flat) misc: vec4<f32>, // x: trunk, y: snowy, z: outerness, w: random
 }
 
-@vertex
-fn vs_tree(v: OIn, t: TreeIn) -> OOut {
-    var o: OOut;
-    let p = tree_point(v, t);
-    let c = cos(t.tint_turn.w);
-    let s = sin(t.tint_turn.w);
-    o.clip = u.view_proj * vec4<f32>(p, 1.0);
-    o.world = p;
-    o.normal = vec3<f32>(c * v.normal.x - s * v.normal.z, v.normal.y, s * v.normal.x + c * v.normal.z);
-    o.colour = vec4<f32>(v.colour.rgb * t.tint_turn.xyz, v.colour.a);
+fn card_rnd(seed: u32, card: u32, k: u32) -> f32 {
+    return hash3(vec3<i32>(bitcast<i32>(seed), i32(card), i32(k)), 91u);
+}
+
+fn card_corner(k: u32) -> vec2<f32> {
+    var c = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    return c[k];
+}
+
+// A card's corner in the world, or None (w = 0) for a tree not shown at this zoom.
+fn card_point(vi: u32, t: CardIn, o: ptr<function, CardOut>) -> vec4<f32> {
+    let card = vi / 6u;
+    let c = card_corner(vi % 6u);
+    let kind = t.info.x & 255u;
+    let level = f32((t.info.x >> 8u) & 255u);
+    let seed = t.info.y;
+    // How far this zoom has thinned the trees, and so how this tree's lattice fades and
+    // how much each tree grows to cover for those gone.
+    let lambda = log2(TREE_PX * u.light.z / TREE_G0);
+    let show = smoothstep(0.0, 1.0, clamp(level + 1.0 - lambda, 0.0, 1.0));
+    let grow = exp2(max(lambda, 0.0));
+    let size = t.pos_size.w * grow * show;
+    // Grown trees spread more than they rise.
+    let flat = 1.0 / sqrt(grow);
+    let base = t.pos_size.xyz;
+    let right = u.cam_right.xyz;
+    let up = u.cam_up.xyz;
+    (*o).uv = c;
+    (*o).albedo = to_lin(unpack4x8unorm(t.info.z).rgb);
+    let r0 = card_rnd(seed, card, 1u);
+    let r1 = card_rnd(seed, card, 2u);
+    let r2 = card_rnd(seed, card, 3u);
+    var off = vec3<f32>(0.0);
+    if card == 0u {
+        // Trunk: upright, facing the camera around the vertical axis only.
+        let rh = normalize(vec3<f32>(right.x, 0.0, right.z) + vec3<f32>(1e-5, 0.0, 0.0));
+        var height = size * 0.45;
+        var width = size * 0.045;
+        if kind == 0u { height = size * 0.3; width = size * 0.04; }
+        if kind == 3u { height = size * 0.75; width = size * 0.035; }
+        if kind == 4u { height = 0.0; width = 0.0; }
+        off = rh * c.x * width + vec3<f32>(0.0, (c.y * 0.5 + 0.5) * height * flat - 0.03, 0.0);
+        (*o).normal = rh * c.x;
+        (*o).albedo = to_lin(vec3<f32>(0.36, 0.25, 0.18));
+        (*o).misc = vec4<f32>(1.0, 0.0, 0.0, r0);
+    } else {
+        var centre = vec3<f32>(0.0);
+        var n = vec3<f32>(0.0, 1.0, 0.0);
+        var half = size * 0.12;
+        var outer = 1.0;
+        if kind == 0u {
+            // Conifer: cards on a cone, in loose tiers, smaller towards the tip.
+            let h = r0;
+            let ang = r1 * 6.2831853;
+            let rr = mix(0.45, 1.0, r2);
+            let radius = (1.0 - h) * 0.27 * size + 0.02;
+            let d = vec3<f32>(cos(ang), 0.0, sin(ang));
+            centre = vec3<f32>(0.0, (0.22 + 0.74 * h) * size * flat, 0.0) + d * radius * rr;
+            n = normalize(d * rr + vec3<f32>(0.0, 0.6, 0.0));
+            half = size * (0.07 + 0.07 * (1.0 - h));
+            outer = rr;
+        } else {
+            var mid = vec3<f32>(0.0, 0.62, 0.0) * size;
+            var radii = vec3<f32>(0.30, 0.27, 0.30) * size;
+            if kind == 2u { radii = vec3<f32>(0.34, 0.28, 0.34) * size; mid = vec3<f32>(0.0, 0.66, 0.0) * size; }
+            if kind == 3u { radii = vec3<f32>(0.42, 0.09, 0.42) * size; mid = vec3<f32>(0.0, 0.8, 0.0) * size; }
+            if kind == 4u { radii = vec3<f32>(0.5, 0.38, 0.5) * size; mid = vec3<f32>(0.0, 0.38, 0.0) * size; }
+            mid.y *= flat;
+            radii.y *= flat;
+            let z = r0 * 2.0 - 1.0;
+            let ang = r1 * 6.2831853;
+            let ring = sqrt(max(1.0 - z * z, 0.0));
+            let d = vec3<f32>(ring * cos(ang), z, ring * sin(ang));
+            let rr = mix(0.4, 1.0, sqrt(r2));
+            centre = mid + d * rr * radii;
+            n = normalize(d * rr + vec3<f32>(0.0, 0.25, 0.0));
+            if kind == 3u { n = normalize(d * rr + vec3<f32>(0.0, 0.8, 0.0)); }
+            half = size * select(0.13, 0.2, kind == 4u) * (1.25 - 0.4 * rr);
+            outer = rr;
+        }
+        off = centre + (right * c.x + up * c.y) * half;
+        (*o).normal = n;
+        (*o).misc = vec4<f32>(0.0, f32((t.info.x >> 16u) & 1u), outer, r0 + r1);
+    }
+    return vec4<f32>(base + off, select(0.0, 1.0, show > 0.0));
+}
+
+fn card(vi: u32, t: CardIn) -> CardOut {
+    var o: CardOut;
+    let w = card_point(vi, t, &o);
+    o.clip = select(vec4<f32>(2.0, 2.0, 2.0, 1.0), u.view_proj * vec4<f32>(w.xyz, 1.0), w.w > 0.0);
     return o;
 }
 
 @vertex
-fn vs_tree_shadow(v: OIn, t: TreeIn) -> @builtin(position) vec4<f32> {
-    return u.view_proj * vec4<f32>(tree_point(v, t), 1.0);
+fn vs_card_shadow(@builtin(vertex_index) vi: u32, t: CardIn) -> CardOut {
+    return card(vi, t);
+}
+
+@vertex
+fn vs_card(@builtin(vertex_index) vi: u32, t: CardIn) -> CardOut {
+    return card(vi, t);
+}
+
+fn leaf_mask(uv: vec2<f32>, r: f32) -> bool {
+    let edge = 0.6 + 0.4 * vnoise(uv * 2.2 + vec2<f32>(r * 17.0, r * 29.0), 13u);
+    return length(uv) <= edge;
+}
+
+@fragment
+fn fs_card(i: CardOut) -> GOut {
+    var o: GOut;
+    if i.misc.x > 0.5 {
+        let n = normalize(i.normal + u.eye.xyz * 0.8);
+        o.albedo = vec4<f32>(i.albedo, 0.0);
+        o.normal = vec4<f32>(n, 0.0);
+        return o;
+    }
+    if !leaf_mask(i.uv, i.misc.w) {
+        discard;
+    }
+    let r = min(length(i.uv), 1.0);
+    let local = u.cam_right.xyz * i.uv.x + u.cam_up.xyz * i.uv.y + u.eye.xyz * sqrt(1.0 - r * r);
+    let n = normalize(i.normal * 0.75 + local * 0.55);
+    var albedo = i.albedo;
+    if i.misc.y > 0.5 && n.y + (vnoise(i.uv * 3.0 + i.misc.w * 11.0, 17u) - 0.5) * 0.4 > 0.5 {
+        albedo = to_lin(vec3<f32>(0.90, 0.93, 0.97));
+    }
+    // Inner clumps are darker; each clump (not each pixel) a little lighter or darker.
+    albedo *= (1.0 + (i.misc.z - 0.5) * 0.5) * (1.0 + (fract(i.misc.w * 7.31) - 0.5) * 0.16);
+    o.albedo = vec4<f32>(albedo, 0.0);
+    o.normal = vec4<f32>(n, 0.0);
+    return o;
+}
+
+@fragment
+fn fs_card_shadow(i: CardOut) {
+    if i.misc.x < 0.5 && !leaf_mask(i.uv, i.misc.w) {
+        discard;
+    }
 }
 
 @vertex
@@ -706,40 +708,104 @@ fn fs_world_water(i: WOut) -> @location(0) vec4<f32> {
     return water_colour(i);
 }
 
+// ---- rivers -------------------------------------------------------------------------------
+//
+// A river is a ribbon along its course, laid on the ground: its true width close up, never
+// thinner than a couple of art pixels far out, so it reads as a line on the map.
+
+const RIVER_SEGMENTS: u32 = 8u;
+
+struct RiverIn {
+    @location(0) p01: vec4<f32>,  // course before (p0) and this piece's start (p1), world m
+    @location(1) p23: vec4<f32>,  // this piece's end (p2) and the course after (p3)
+    @location(2) info: vec4<f32>, // x: width (m)
+}
+
+// Catmull-Rom: the course through p1 to p2, curving with its neighbours.
+fn course(p0: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>, p3: vec2<f32>, t: f32) -> vec2<f32> {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return 0.5 * (2.0 * p1 + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t3);
+}
+
+@vertex
+fn vs_river(@builtin(vertex_index) k: u32, r: RiverIn) -> WOut {
+    let piece = k / 6u;
+    let c = card_corner(k % 6u);
+    let o0 = u.field.xy;
+    let p0 = r.p01.xy - o0;
+    let p1 = r.p01.zw - o0;
+    let p2 = r.p23.xy - o0;
+    let p3 = r.p23.zw - o0;
+    let width = max(r.info.x, u.light.z * 2.2);
+    // Each piece runs a little past its ends, so pieces overlap round bends.
+    let t = clamp((f32(piece) + c.y * 0.5 + 0.5) / f32(RIVER_SEGMENTS), 0.0, 1.0);
+    let along = course(p0, p1, p2, p3, t);
+    let ahead = course(p0, p1, p2, p3, min(t + 0.02, 1.0)) - course(p0, p1, p2, p3, max(t - 0.02, 0.0));
+    let dir = normalize(ahead + vec2<f32>(1e-4, 0.0));
+    let side = vec2<f32>(-dir.y, dir.x);
+    let reach = width * 0.5 * select(0.0, 1.0, (piece == 0u && c.y < 0.0) || (piece == RIVER_SEGMENTS - 1u && c.y > 0.0));
+    let p = along + side * c.x * width * 0.5 + dir * c.y * reach;
+    let y = world_ground_lod(along, u.light.z * 4.0) + 0.4 + u.light.z * 0.5;
+    var o: WOut;
+    o.world = vec3<f32>(p.x, y, p.y);
+    o.info = vec2<f32>(2.0, 0.0);
+    o.clip = u.view_proj * vec4<f32>(o.world, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_river(i: WOut) -> @location(0) vec4<f32> {
+    // The hamlet's own streams are in its detail.
+    if in_chunk(i.world.xz) {
+        discard;
+    }
+    var col = mix(vec3<f32>(0.36, 0.72, 0.72), vec3<f32>(0.17, 0.45, 0.66), 0.65);
+    if sunlit(i.world) < 0.5 {
+        col *= vec3<f32>(0.58, 0.64, 0.82);
+    }
+    return vec4<f32>(col, 1.0);
+}
+
 fn water_colour(i: WOut) -> vec4<f32> {
+    // As the map draws water, in display colour: bands by depth, from foam at the edge
+    // through turquoise shallows to deep blue, shaded where shadow falls.
     let depth = i.info.x;
     let cell = art_cell(i.world).xz;
-    let q = (vec2<f32>(cell) + 0.5) * u.wind.w;
     let tm = u.wind.z;
     let mud = clamp(i.info.y, 0.0, 1.0);
-    // Ripples moving with the wind give the surface a wavy normal per pixel.
-    let flow = u.wind.xy * tm * 0.12;
-    let r1 = vnoise(q / 1.4 + flow, 30u);
-    let r2 = vnoise(q / 0.7 - flow.yx * 0.8, 31u);
-    // Ripples smaller than a pixel would only flicker: calm them as the view widens.
-    let calm = 1.0 - smoothstep(0.5, 4.0, u.light.z);
-    let n = normalize(vec3<f32>(((r1 - 0.5) * 0.35 + (r2 - 0.5) * 0.2) * calm, 1.0, ((r2 - 0.5) * 0.3 + (r1 - 0.5) * 0.15) * calm));
-    // Light is absorbed with depth, red first. Flood water carries silt.
-    let absorb = mix(vec3<f32>(1.1, 0.42, 0.3), vec3<f32>(1.6, 1.5, 1.6), mud);
-    let through = exp(-absorb * depth * 1.6);
-    let cover = 1.0 - (through.r + through.g + through.b) / 3.0;
-    let scatter = mix(lin(0x2f5f6au), lin(0x7a6646u), mud);
-    let lit = irradiance(n, i.world, 1.0);
-    let body = scatter * lit * 0.6;
-    // Sky reflection (Fresnel) and the sun's glints.
-    let cosv = max(dot(n, u.eye.xyz), 0.0);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - cosv, 5.0);
-    let sky = u.sky_colour.rgb * 1.3;
-    // Glints are single pixels of sun: only close up, where a pixel is a ripple.
-    let glint = specular(n, i.world, 180.0) * 2.0 * (1.0 - smoothstep(0.5, 3.0, u.light.z));
-    var colour = body * cover + sky * fresnel + glint;
-    var alpha = clamp(cover + fresnel, 0.0, 1.0);
-    // Foam where it is shallow and moving.
-    if depth < 0.1 && hash2(cell + vec2<i32>(i32(tm * 3.0)), 33u) < 0.45 {
-        colour = lin(0xe6eeeau) * lit * 0.7;
-        alpha = 1.0;
+    let wq = i.world.xz + u.field.xy;
+    // Depth wobbles a little with the waves, so band edges move like water.
+    let wave = lnoise(wq + u.wind.xy * tm * 0.3, 3.0, 7u) * 0.6 + lnoise(wq - u.wind.xy * tm * 0.2, 1.2, 8u) * 0.4;
+    let d = depth * (1.0 + (wave - 0.5) * 0.3);
+    let foam = vec3<f32>(0.88, 0.94, 0.95);
+    let shallow = vec3<f32>(0.36, 0.72, 0.72);
+    let mid = vec3<f32>(0.17, 0.45, 0.66);
+    let deep = vec3<f32>(0.10, 0.21, 0.45);
+    var col = deep;
+    var alpha = 1.0;
+    // A line of foam along the shore, at least about a pixel wide.
+    if d < 0.12 + u.light.z * 0.04 {
+        col = foam;
+        alpha = 0.9;
+    } else if d < 2.0 {
+        col = shallow;
+        alpha = 0.6 + 0.3 * smoothstep(0.0, 2.0, d);
+    } else if d < 55.0 {
+        col = shallow;
+    } else if d < 220.0 {
+        col = mid;
     }
-    return vec4<f32>(colour, alpha);
+    col = mix(col, vec3<f32>(0.48, 0.40, 0.28), mud * 0.7);
+    if sunlit(i.world) < 0.5 {
+        col *= vec3<f32>(0.58, 0.64, 0.82);
+    } else if hash2(cell + vec2<i32>(i32(tm * 2.0), 0), 33u) < 0.02 * (1.0 - smoothstep(20.0, 80.0, u.light.z)) {
+        // Sparkles where the sun catches the waves: single pixels, anchored to the water.
+        col = col * 1.25 + vec3<f32>(0.1, 0.1, 0.08);
+    }
+    // Premultiplied.
+    return vec4<f32>(col * alpha, alpha);
 }
 
 // ---- smoke and sparks (transparent) ----------------------------------------------------------
@@ -777,15 +843,14 @@ fn fs_particle(i: POut) -> @location(0) vec4<f32> {
     }
     if i.colour.a < 0.0 {
         // A spark: pure light, added.
-        return vec4<f32>(to_lin(i.colour.rgb) * -i.colour.a * 6.0, 0.0);
+        return vec4<f32>(i.colour.rgb * -i.colour.a * 1.5, 0.0);
     }
     // A soft puff with a lumpy edge, lit on its sunward side.
     let lump = vnoise(i.corner * 2.0 + i.world.xz * 3.0, 42u);
     let d = bayer(vec2<u32>(i.clip.xy)) - 0.5;
     let density = steps(i.colour.a * (1.0 - r * r) * (0.7 + lump * 0.6), 4.0, d) * 0.85;
     let n = normalize(u.cam_right.xyz * i.corner.x + u.cam_up.xyz * i.corner.y + u.eye.xyz * 0.7);
-    let sun = u.sun_colour.rgb * (0.45 + 0.55 * max(dot(n, u.sun.xyz), 0.0)) * sunlit(i.world);
-    let light = sun * 0.55 + u.sky_colour.rgb * 0.9;
-    let colour = to_lin(i.colour.rgb) * light;
+    let light = 0.7 + 0.3 * max(dot(n, u.sun.xyz), 0.0) * sunlit(i.world);
+    let colour = i.colour.rgb * light;
     return vec4<f32>(colour * density, density);
 }

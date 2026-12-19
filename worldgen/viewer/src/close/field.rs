@@ -24,6 +24,13 @@ pub struct WorldField {
     /// Per cell: ground material, second material, blend (255 = all first), forest
     /// density (0 to 255).
     pub mats: Vec<[u8; 4]>,
+    /// Per cell: the map's colour (sRGB, as the far view draws it); the kind of tree that
+    /// grows there (low 4 bits: 0 conifer, 1 broadleaf, 2 rainforest, 3 acacia) and 16
+    /// for farmland.
+    pub albedo: Vec<[u8; 4]>,
+    /// River courses: from each river cell to the next downstream (p1 to p2), with the
+    /// course either side (p0, p3) to curve through, in world metres; then (width m, ...).
+    pub rivers: Vec<[[f32; 4]; 3]>,
     pub min_m: f32,
     pub max_m: f32,
 }
@@ -34,6 +41,7 @@ impl WorldField {
         let n = t.width * t.height;
         let mut coarse = Vec::with_capacity(n);
         let mut mats = Vec::with_capacity(n);
+        let mut albedo = Vec::with_capacity(n);
         for i in 0..n {
             let water = t.flags[i] & flags::IS_LAND == 0;
             coarse.push([
@@ -51,7 +59,68 @@ impl WorldField {
             } else {
                 m
             };
-            mats.push([m, m, 255, (forest * 255.0) as u8]);
+            let _ = forest;
+            // Trees as the map draws them, so the forest is the same at every zoom.
+            let (trees, kind) = crate::stylized::trees_for(w, i);
+            mats.push([m, m, 255, (trees * 255.0) as u8]);
+            // Snow above a line that is lower where it is colder (as the map draws it).
+            let line = 633.0 + 23.0 * t.temperature_c[i];
+            let snow = if t.material_id[i] >= 20 || t.temperature_c[i] < -6.0 {
+                1.0
+            } else if water {
+                0.0
+            } else {
+                smoothstep(line, line + 67.0, t.elevation_m[i])
+            };
+            let base = crate::stylized::material_albedo(t.material_id[i]);
+            let a = [0.93, 0.95, 0.98];
+            let a = [0, 1, 2].map(|k| a[k] * snow + base[k] * (1.0 - snow));
+            let u8c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let farm = u8::from(t.material_id[i] == 10 && snow < 0.5);
+            albedo.push([u8c(a[0]), u8c(a[1]), u8c(a[2]), kind as u8 | farm << 4]);
+        }
+        // Rivers run between points near cell centres, nudged so they meander rather than
+        // follow the grid; width grows with the land they drain.
+        let mpc = w.manifest.params.metres_per_cell;
+        let point = |i: usize| {
+            let (x, z) = ((i % t.width) as f32 + 0.5, (i / t.width) as f32 + 0.5);
+            [
+                (x + (hash3(i as i32, 31, 0, 3) - 0.5) * 0.5) * mpc,
+                (z + (hash3(i as i32, 37, 0, 3) - 0.5) * 0.5) * mpc,
+            ]
+        };
+        const D8: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+        let down = |i: usize| -> Option<usize> {
+            if t.flags[i] & flags::IS_RIVER == 0 || t.flow_dir[i] > 7 {
+                return None;
+            }
+            let (dx, dz) = D8[t.flow_dir[i] as usize];
+            let (x, z) = ((i % t.width) as i64 + dx, (i / t.width) as i64 + dz);
+            (x >= 0 && z >= 0 && x < t.width as i64 && z < t.height as i64)
+                .then(|| z as usize * t.width + x as usize)
+        };
+        // The main river flowing into each river cell: the one draining the most.
+        let mut up: Vec<Option<usize>> = vec![None; n];
+        for i in 0..n {
+            if let Some(d) = down(i) {
+                if up[d].is_none_or(|u| t.flow_accum[u] < t.flow_accum[i]) {
+                    up[d] = Some(i);
+                }
+            }
+        }
+        let mut rivers = Vec::new();
+        for i in 0..n {
+            let Some(d) = down(i) else { continue };
+            let (p1, p2) = (point(i), point(d));
+            // Neighbours on the course either side, so the river can curve through them.
+            let p0 = up[i].map_or([2.0 * p1[0] - p2[0], 2.0 * p1[1] - p2[1]], point);
+            let p3 = down(d).map_or([2.0 * p2[0] - p1[0], 2.0 * p2[1] - p1[1]], point);
+            let width = (1.2 * (t.flow_accum[i] as f32).sqrt()).clamp(3.0, 60.0);
+            rivers.push([
+                [p0[0], p0[1], p1[0], p1[1]],
+                [p2[0], p2[1], p3[0], p3[1]],
+                [width, 0.0, 0.0, 0.0],
+            ]);
         }
         let (min_m, max_m) = t
             .elevation_m
@@ -63,6 +132,8 @@ impl WorldField {
             mpc: w.manifest.params.metres_per_cell,
             coarse,
             mats,
+            albedo,
+            rivers,
             min_m: min_m - 200.0,
             max_m: max_m + 200.0,
         }
@@ -118,16 +189,9 @@ impl WorldField {
         (s[1] > 0.0).then_some(s[2])
     }
 
-    /// Forest density (0 to 1) of the cell at absolute world metres.
-    pub fn forest(&self, x: f32, z: f32) -> f32 {
-        let c = self.cell((x / self.mpc).floor() as i64, (z / self.mpc).floor() as i64);
-        f32::from(self.mats[c][3]) / 255.0
-    }
-
-    /// Ground material of the cell at absolute world metres.
-    pub fn material(&self, x: f32, z: f32) -> u8 {
-        let c = self.cell((x / self.mpc).floor() as i64, (z / self.mpc).floor() as i64);
-        self.mats[c][0]
+    /// The cell at absolute world metres.
+    pub fn cell_at(&self, x: f32, z: f32) -> usize {
+        self.cell((x / self.mpc).floor() as i64, (z / self.mpc).floor() as i64)
     }
 
     pub fn size_m(&self) -> [f32; 2] {

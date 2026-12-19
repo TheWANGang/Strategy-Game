@@ -84,6 +84,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     cam.half_m = half;
     cam.yaw_deg = yaw;
     cam.yaw_goal = yaw;
+    cam.pitch_deg = super::CloseCamera::pitch_for(cam.level_art(h as f32, 3.0));
     if let Some((x, z)) = std::env::var("CLOSE_AT").ok().and_then(|v| {
         let (a, b) = v.split_once(',')?;
         Some((a.parse().ok()?, b.parse().ok()?))

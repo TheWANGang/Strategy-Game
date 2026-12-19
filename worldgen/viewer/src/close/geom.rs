@@ -25,15 +25,16 @@ pub struct ObjectVertex {
     pub sway: [f32; 2],
 }
 
-/// One tree of the world's forests: where it stands, its height, a colour tint and its
-/// turn (radians).
+/// One tree of the world's single population of trees, drawn as a cloud of leaf cards.
+/// Its level says which lattice it came from: finer levels give way as the view widens
+/// (render.rs, `forest`).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct TreeInstance {
-    pub pos: [f32; 3],
-    pub size: f32,
-    pub tint: [f32; 3],
-    pub turn: f32,
+    /// Base (view metres) and natural height (m).
+    pub pos_size: [f32; 4],
+    /// x: kind | level << 8 | snowy << 16; y: seed; z: colour (sRGB, packed RGBA); w: unused.
+    pub info: [u32; 4],
 }
 
 #[repr(C)]
@@ -611,7 +612,13 @@ pub fn fire(b: &mut Builder, at: [f32; 2], ground: &dyn Fn(f32, f32) -> f32) {
 
 /// Trees, bushes and rocks.
 pub fn plants(b: &mut Builder, ch: &DetailChunk) {
-    for p in &ch.plants {
+    // Trees and bushes belong to the world's one population of trees (render.rs); rocks are
+    // shapes.
+    for p in ch
+        .plants
+        .iter()
+        .filter(|p| p.kind == PlantKind::Rock)
+    {
         plant(b, p, ch.ground_at(p.x, p.z), false);
     }
     b.still();
@@ -882,30 +889,3 @@ pub fn wetness(scene: &CloseScene) -> Vec<u8> {
     out
 }
 
-/// Kinds of world tree, each a template built at unit height round the origin: full
-/// detail, then simple shapes for wide views.
-pub const TREE_KINDS: usize = 4;
-
-pub fn tree_templates(simple: bool) -> Vec<Vec<ObjectVertex>> {
-    let kinds = [
-        (PlantKind::Broadleaf, 11),
-        (PlantKind::Broadleaf, 29),
-        (PlantKind::Conifer, 5),
-        (PlantKind::Bush, 7),
-    ];
-    kinds
-        .iter()
-        .map(|&(kind, seed)| {
-            let mut b = Builder::default();
-            let p = Plant {
-                kind,
-                x: 0.0,
-                z: 0.0,
-                size: 1.0,
-                seed,
-            };
-            plant(&mut b, &p, 0.0, simple);
-            b.v
-        })
-        .collect()
-}

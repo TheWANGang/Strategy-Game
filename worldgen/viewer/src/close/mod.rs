@@ -44,9 +44,10 @@ impl CloseCamera {
     /// The finest art pixel (metres): closer than this, pixels would show more detail than
     /// the shapes have.
     pub const FINEST_ART_M: f32 = 0.1;
-    /// Zoom levels: art pixels of FINEST_ART_M times powers of this.
-    pub const LEVEL_RATIO: f32 = std::f32::consts::SQRT_2;
-    pub const LEVELS: i32 = 24;
+    /// Zoom steps: art pixels of FINEST_ART_M times powers of this. Steps are small and
+    /// the view eases between them, so zooming is continuous.
+    pub const LEVEL_RATIO: f32 = 1.189_207_1; // 2^(1/4)
+    pub const LEVELS: i32 = 48;
     /// The camera turns in steps of this many degrees.
     pub const TURN_STEP: f32 = 45.0;
 
@@ -76,10 +77,18 @@ impl CloseCamera {
         if (self.shown_art / art - 1.0).abs() < 0.004 {
             self.shown_art = art;
         }
+        // Low and scenic close up, steeper and more like a map far out, smoothly between.
+        self.pitch_deg = Self::pitch_for(self.shown_art);
         self.yaw_deg += (self.yaw_goal - self.yaw_deg) * (dt * 12.0).min(1.0);
         if (self.yaw_goal - self.yaw_deg).abs() < 0.05 {
             self.yaw_deg = self.yaw_goal;
         }
+    }
+
+    /// Camera tilt (degrees above the horizon) for an art pixel of `art` metres.
+    pub fn pitch_for(art: f32) -> f32 {
+        let t = ((art.log2() - 0.4f32.log2()) / (40f32.log2() - 0.4f32.log2())).clamp(0.0, 1.0);
+        32.0 + 24.0 * t * t * (3.0 - 2.0 * t)
     }
 
     /// Turn the goal to the nearest step from where the camera points now.
@@ -127,15 +136,15 @@ pub struct Weather {
 impl Default for Weather {
     fn default() -> Self {
         Self {
-            sun_bearing: 210.0,
-            sun_height: 24.0,
+            sun_bearing: 300.0,
+            sun_height: 35.0,
             wind_bearing: 60.0,
             wind_speed: 2.5,
-            clouds: 0.35,
+            clouds: 0.0,
             outlines: true,
             pixel_px: 3,
             shadows: true,
-            mist: 0.15,
+            mist: 0.0,
             palette: 0.0,
         }
     }

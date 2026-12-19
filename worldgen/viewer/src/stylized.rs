@@ -1197,7 +1197,7 @@ fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
 }
 
 /// Base colour of a material (the middle of its light ramp).
-fn material_albedo(m: u8) -> [f32; 3] {
+pub(crate) fn material_albedo(m: u8) -> [f32; 3] {
     match m {
         0..=2 | 5 => rgb(188, 176, 132),
         3 => rgb(150, 140, 110),
@@ -1220,7 +1220,7 @@ fn material_albedo(m: u8) -> [f32; 3] {
 }
 
 /// Tree density (0..1) and kind (0 conifer, 1 broadleaf, 2 rainforest, 3 acacia) of a cell.
-fn trees_for(world: &World, i: usize) -> (f32, u32) {
+pub(crate) fn trees_for(world: &World, i: usize) -> (f32, u32) {
     let t = &world.terrain;
     if t.flags[i] & flags::IS_LAND == 0 || t.flags[i] & flags::IS_RIVER != 0 {
         return (0.0, 0);

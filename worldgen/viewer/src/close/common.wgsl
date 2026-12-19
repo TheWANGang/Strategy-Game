@@ -1,5 +1,6 @@
-// Shared by the close view's scene and lighting shaders. Lighting is done in linear
-// colour and high dynamic range, then tone-mapped at the end (ADR 0028).
+// Shared by the world view's scene and lighting shaders. Surfaces store linear albedo;
+// the lighting pass lights them in the map's style: a few light bands that shift hue
+// (blue-violet shade, warm light) rather than only darken, in display colour (ADR 0028).
 
 struct U {
     view_proj: mat4x4<f32>,
@@ -118,4 +119,31 @@ fn bayer(px: vec2<u32>) -> f32 {
 // banding rather than smooth gradients). `d` is the pixel's ordered-dither value in ±0.5.
 fn steps(v: f32, n: f32, d: f32) -> f32 {
     return clamp(floor(clamp(v, 0.0, 1.0) * n + 0.5) / n, 0.0, 1.0);
+}
+
+// The map's light bands. Shadows shift towards blue-violet, light towards warm yellow:
+// colour changes hue with light, not only brightness. `albedo` and the result are sRGB.
+fn band_light(albedo: vec3<f32>, light: f32) -> vec3<f32> {
+    if light < 0.2 {
+        return albedo * vec3<f32>(0.30, 0.33, 0.52) + vec3<f32>(0.02, 0.025, 0.075);
+    }
+    if light < 0.45 {
+        return albedo * vec3<f32>(0.58, 0.62, 0.80) + vec3<f32>(0.015, 0.02, 0.055);
+    }
+    if light < 0.8 {
+        return albedo;
+    }
+    return albedo * vec3<f32>(1.08, 1.05, 0.95) + vec3<f32>(0.06, 0.05, 0.02);
+}
+
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+    return pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+}
+
+// How much taller than true the land is drawn for an art pixel of `art` metres: true close
+// up, half as tall again far out (as the map has always drawn it), smoothly between.
+// Must match `exaggeration` in render.rs.
+fn exaggeration(art: f32) -> f32 {
+    let t = clamp((log2(art) - 0.5) / 5.0, 0.0, 1.0);
+    return 1.0 + 0.5 * t * t * (3.0 - 2.0 * t);
 }

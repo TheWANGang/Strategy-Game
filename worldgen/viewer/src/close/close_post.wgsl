@@ -1,5 +1,6 @@
-// Close view composite: outlines, ground mist and aerial haze, exposure and a filmic curve,
-// then every pixel is put into the master palette.
+// World view composite, as the map finishes its picture: soft outlines in a darker, cooler
+// shade of the thing in front, haze with distance, sky, a little saturation and a gentle
+// vignette. The lit picture is already display colour.
 
 @group(0) @binding(0) var hdr: texture_2d<f32>;
 @group(0) @binding(1) var depth: texture_depth_2d;
@@ -103,44 +104,46 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
         if nearer > post[0].y {
-            let dark = front * vec3<f32>(0.34, 0.3, 0.42) + vec3<f32>(0.004, 0.003, 0.01);
+            let dark = front * vec3<f32>(0.6, 0.62, 0.78);
             c = mix(c, dark, post[0].x);
         }
     }
 
-    let sun = post[7].xyz;
-    let look = -post[11].xyz;
-    // Light scattered towards the eye is warmer looking towards the sun.
-    let towards = max(dot(look, sun), 0.0);
-    let scatter = post[9].rgb * 2.2 + post[8].rgb * (0.2 + 0.35 * towards * towards);
-    if d < 1.0 {
-        let p = world_at(px, size, d);
+    let ndc = vec2<f32>(frag.x / f32(size.x) * 2.0 - 1.0, 1.0 - frag.y / f32(size.y) * 2.0);
+    let haze_col = vec3<f32>(0.74, 0.82, 0.89);
+    if d >= 1.0 {
+        let t = clamp(frag.y / f32(size.y), 0.0, 1.0);
+        c = mix(vec3<f32>(0.42, 0.62, 0.84), haze_col, t);
+    } else {
         // Aerial perspective: things farther than the middle of the view fade into the air.
         let far_m = (d - 0.5) * post[1].w;
-        let haze = clamp(1.0 - exp(-max(far_m + 150.0, 0.0) * post[0].z), 0.0, 0.6);
-        c = mix(c, mix(post[1].rgb, scatter, 0.5), haze);
-        // Ground mist: thickest low down, in drifting banks, seen through at a slant.
-        let t = post[6].w;
-        let drift = p.xz - post[10].xy * t * 0.4;
-        let bank = vnoise(drift / 26.0, 61u) * 0.7 + vnoise(drift / 7.0 + t * 0.05, 62u) * 0.3;
-        let above = (p.y - post[6].x) / post[6].y;
-        let amount = post[6].z * post[6].y * exp(-clamp(above, -0.6, 6.0)) * post[8].w * smoothstep(0.3, 0.8, bank) * 2.0;
-        var mist = 1.0 - exp(-amount);
-        // In bands, dithered where they meet: pixel-art mist rather than a gradient.
-        mist = clamp(floor(clamp(mist, 0.0, 0.6) * 5.0 + 0.5) / 5.0, 0.0, 0.6);
-        c = mix(c, scatter, mist);
+        let haze = clamp(1.0 - exp(-max(far_m, 0.0) * post[0].z), 0.0, 0.6);
+        c = mix(c, haze_col, haze);
+        // Ground mist, low down in drifting banks (off unless asked for).
+        if post[6].z > 0.0 {
+            let p = world_at(px, size, d);
+            let t = post[6].w;
+            let drift = p.xz - post[10].xy * t * 0.4;
+            let bank = vnoise(drift / 26.0, 61u) * 0.7 + vnoise(drift / 7.0 + t * 0.05, 62u) * 0.3;
+            let above = (p.y - post[6].x) / post[6].y;
+            let amount = post[6].z * post[6].y * exp(-clamp(above, -0.6, 6.0)) * post[8].w * smoothstep(0.3, 0.8, bank) * 2.0;
+            let mist = clamp(floor(clamp(1.0 - exp(-amount), 0.0, 0.6) * 5.0 + 0.5) / 5.0, 0.0, 0.6);
+            c = mix(c, haze_col, mist);
+        }
     }
-
-    var o = aces(c * post[0].w);
-    let grey = dot(o, vec3<f32>(0.2126, 0.7152, 0.0722));
-    o = clamp(mix(vec3<f32>(grey), o, 1.06), vec3<f32>(0.0), vec3<f32>(1.0));
-    var out = pow(o, vec3<f32>(1.0 / 2.2));
+    let lum = dot(c, vec3<f32>(0.3, 0.59, 0.11));
+    c = mix(vec3<f32>(lum), c, 1.08);
+    // A gentle vignette pulls the eye to the middle of the view.
+    let v = smoothstep(0.6, 1.25, length(ndc * vec2<f32>(0.85, 1.0)));
+    c = c * (1.0 - 0.2 * v) + vec3<f32>(-0.01, -0.005, 0.02) * v;
+    let o = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    var out = o;
 
     // The master palette: the nearest colour, or now and then the second nearest where a
     // pixel lies between two (ordered dither), so every surface shares one set of colours.
     let count = i32(post[9].w);
     if post[7].w > 0.0 && count > 1 {
-        let lab = oklab(o);
+        let lab = oklab(pow(o, vec3<f32>(2.2)));
         var best = 1e9;
         var second = 1e9;
         var a = 0;
