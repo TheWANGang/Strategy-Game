@@ -58,11 +58,11 @@ manage a network, not shipments.
 - How output is limited (for example a rate per turn, or a number of builds at full
   speed) is still open.
 
-### 5. Mines are finite but deep
+### 5. Resource sources never run out
 
-- Within an era, a mine is a reliable source.
-- Over several eras of heavy use, it runs down, and nations must find new sources.
-  This reinforces eras changing what matters (ADR 0009).
+For now, mines and other sources are **infinite**. Their output per turn is limited
+(section 4), but they never deplete. Depletion can be revisited later (see
+Alternatives considered).
 
 ### 6. Supply arrives by connection, and armies blockade completely
 
@@ -123,6 +123,8 @@ No rule says large nations are weak. Instead:
 - **A separate overextension rule** (for example penalties above a certain size):
   simple, but arbitrary, and it doesn't respond to geography or technology.
 - **Perishable food:** another cost of distance; left out for now.
+- **Finite mines that run down over several eras:** would make regions' value change
+  over time, but adds tracking and tuning. Left out for now: sources are infinite.
 
 ## Open questions
 
