@@ -1119,7 +1119,7 @@ fn select_and_validate_starts(
     let desired = params.players.max(2) as usize;
     let mut picked: Vec<StartSite> = Vec::new();
     let mut picked_pts: Vec<(usize, usize)> = Vec::new();
-    let min_sep = (grid.width as f32 / (desired as f32 * 0.95).max(2.0)).max(55.0);
+    let min_sep = (grid.width as f32 / (desired as f32 * 0.95).max(2.0)).max(60.0);
 
     for &(overall, p, early, industrial, modern, near) in &scored {
         if picked.len() >= desired {

@@ -119,4 +119,4 @@ fn to_srgb(c: vec3<f32>) -> vec3<f32> {
 }
 
 // How much taller than true the land is drawn. Must match render.rs.
-const EXAGGERATION: f32 = 1.5;
+const EXAGGERATION: f32 = 2.0;

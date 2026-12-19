@@ -22,7 +22,7 @@ impl Player {
             &spec.preset,
             spec.seed,
             spec.players,
-            world::SIZES[spec.size],
+            spec.size,
             &spec.shape,
         )
         .expect("world");

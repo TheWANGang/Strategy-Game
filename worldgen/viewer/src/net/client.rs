@@ -23,7 +23,7 @@ use crate::regions;
 use crate::world::{self, World};
 
 /// Bumped when messages change shape.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// What a world is generated from. Sharing this is sharing the world.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -485,10 +485,16 @@ impl Client {
             return;
         }
         if ctx.spec.as_ref() != Some(&spec) || ctx.world.is_none() {
-            let Some(size) = world::SIZES.get(spec.size) else {
+            if spec.size >= world::ROOMS.len() {
                 return;
-            };
-            match world::generate(&spec.preset, spec.seed, spec.players, *size, &spec.shape) {
+            }
+            match world::generate(
+                &spec.preset,
+                spec.seed,
+                spec.players,
+                spec.size,
+                &spec.shape,
+            ) {
                 Ok(w) => {
                     *ctx.world = Some(w);
                     *ctx.spec = Some(spec.clone());

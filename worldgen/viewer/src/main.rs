@@ -76,13 +76,13 @@ fn main() {
     console_error_panic_hook::set_once();
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
 
-    // Optional `?preset=continents&seed=42&size=0` in the page URL (size indexes world::SIZES).
+    // Optional `?preset=continents&seed=42&size=0` in the page URL (size indexes world::ROOMS).
     let initial = web_sys::window()
         .and_then(|w| w.location().search().ok())
         .map(|q| {
             let mut preset = "continents".to_string();
             let mut seed = 42u64;
-            let mut size = 0usize;
+            let mut size = 1usize;
             for kv in q.trim_start_matches('?').split('&') {
                 let mut it = kv.splitn(2, '=');
                 match (it.next(), it.next()) {
@@ -156,15 +156,9 @@ mod tests {
 
     #[test]
     fn generated_world_parses_through_the_format() {
-        let w = crate::world::generate(
-            "continents",
-            7,
-            4,
-            (512, 512),
-            &crate::world::Shape::default(),
-        )
-        .expect("generate");
-        assert_eq!(w.terrain.width, 512);
+        let w = crate::world::generate("continents", 7, 4, 1, &crate::world::Shape::default())
+            .expect("generate");
+        assert_eq!(w.terrain.width, w.terrain.height);
         assert!(!w.terrain.wrap_x);
         assert!(!w.manifest.routes.is_empty());
     }
@@ -176,14 +170,7 @@ mod presets {
     #[ignore = "slow; run with --ignored to check every preset"]
     fn every_preset_validates_at_the_default_size() {
         for p in crate::world::PRESETS {
-            let w = crate::world::generate(
-                p,
-                42,
-                6,
-                crate::world::SIZES[0],
-                &crate::world::Shape::default(),
-            )
-            .unwrap();
+            let w = crate::world::generate(p, 42, 6, 1, &crate::world::Shape::default()).unwrap();
             let v = &w.manifest.validation;
             println!(
                 "{p}: passed={} attempt={} warnings={:?}",

@@ -501,21 +501,35 @@ impl World {
     }
 }
 
-/// World sizes offered in the viewer (width × height; square).
-pub const SIZES: [(u32, u32); 3] = [(512, 512), (768, 768), (1024, 1024)];
+/// How much room a world gives its players: its land grows with them.
+pub const ROOMS: [&str; 3] = ["Snug", "Normal", "Roomy"];
+
+/// Land per player at "Normal" room, in cells (70 km² at 100 m cells): a home valley
+/// within about 4 km of the settlement, plus as much again to contest.
+const LAND_PER_PLAYER: f64 = 7_000.0;
+
+/// The world's size (square, in cells) for its land share and number of players.
+pub fn world_size(land_fraction: f32, players: u32, room: usize) -> (u32, u32) {
+    let share = [0.6, 1.0, 1.6][room.min(ROOMS.len() - 1)];
+    let cells =
+        f64::from(players.max(2)) * LAND_PER_PLAYER * share / f64::from(land_fraction.max(0.1));
+    let side = ((cells.sqrt() / 16.0).round() as u32 * 16).clamp(160, 640);
+    (side, side)
+}
 
 /// Generate a world in-process and read it back through the exported format.
 pub fn generate(
     preset: &str,
     seed: u64,
     players: u32,
-    size: (u32, u32),
+    room: usize,
     shape: &Shape,
 ) -> Result<World, FormatError> {
     use worldgen::types::{WorldParams, WorldPreset};
     let preset = WorldPreset::parse(preset)
         .ok_or_else(|| FormatError(format!("unknown preset {preset}")))?;
     let mut params = WorldParams::from_preset(preset, seed, players);
+    let size = world_size(params.land_fraction, players, room);
     let area_scale = (size.0 as f64 * size.1 as f64) / (params.width as f64 * params.height as f64);
     params.width = size.0;
     params.height = size.1;

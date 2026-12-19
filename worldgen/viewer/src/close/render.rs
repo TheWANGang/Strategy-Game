@@ -80,7 +80,7 @@ pub struct Shown {
 }
 
 /// How much taller than true the land is drawn, at every zoom. Must match common.wgsl.
-pub const EXAGGERATION: f32 = 1.5;
+pub const EXAGGERATION: f32 = 2.0;
 
 /// Picture size and camera for a frame.
 #[derive(Debug, Clone, Copy)]

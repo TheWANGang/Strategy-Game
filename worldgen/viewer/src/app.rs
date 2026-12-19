@@ -107,8 +107,8 @@ impl ViewerApp {
         let mut request = GenRequest {
             preset: 1,
             seed: 42,
-            size: 0,
-            players: 6,
+            size: 1,
+            players: 4,
             shape: world::Shape::default(),
         };
         if let Some((preset, seed, size)) = initial {
@@ -116,7 +116,7 @@ impl ViewerApp {
                 request.preset = i;
             }
             request.seed = seed;
-            request.size = size.min(world::SIZES.len() - 1);
+            request.size = size.min(world::ROOMS.len() - 1);
         }
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         Self {
@@ -342,13 +342,7 @@ impl ViewerApp {
         }
         let start = web_time::Instant::now();
         let preset = world::PRESETS[req.preset];
-        match world::generate(
-            preset,
-            req.seed,
-            req.players,
-            world::SIZES[req.size],
-            &req.shape,
-        ) {
+        match world::generate(preset, req.seed, req.players, req.size, &req.shape) {
             Ok(w) => {
                 let ms = start.elapsed().as_millis();
                 let keep_camera = self
@@ -356,8 +350,9 @@ impl ViewerApp {
                     .as_ref()
                     .is_some_and(|old| old.terrain.width == w.terrain.width);
                 self.status = format!(
-                    "{preset} · seed {} · {}×{} · generated in {ms} ms",
-                    req.seed, w.terrain.width, w.terrain.height
+                    "{preset} · seed {} · {:.0} km across · generated in {ms} ms",
+                    req.seed,
+                    w.terrain.width as f32 * w.manifest.params.metres_per_cell / 1000.0
                 );
                 let (game, region) = regions::dummy_game(&w);
                 self.game = Some(game);
@@ -390,14 +385,17 @@ impl ViewerApp {
                             ui.selectable_value(&mut self.request.preset, i, *p);
                         }
                     });
-                let (w, h) = world::SIZES[self.request.size];
-                egui::ComboBox::from_label("Size")
-                    .selected_text(format!("{w} × {h}"))
+                egui::ComboBox::from_label("Room")
+                    .selected_text(world::ROOMS[self.request.size])
                     .show_ui(ui, |ui| {
-                        for (i, (w, h)) in world::SIZES.iter().enumerate() {
-                            ui.selectable_value(&mut self.request.size, i, format!("{w} × {h}"));
+                        for (i, r) in world::ROOMS.iter().enumerate() {
+                            ui.selectable_value(&mut self.request.size, i, *r);
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(
+                        "How much land each player has: the world grows with the players",
+                    );
                 ui.horizontal(|ui| {
                     ui.label("Seed");
                     ui.add(egui::DragValue::new(&mut self.request.seed).speed(1));

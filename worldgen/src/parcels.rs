@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, BinaryHeap};
 use crate::grid::{D4_DX, D4_DY, D8_DX, D8_DY, WorldGrid};
 use crate::types::{BiomeId, ParcelEdge, ParcelEdgeKind, ParcelInfo, cell_flags};
 
-const LAND_SPACING: usize = 6;
+const LAND_SPACING: usize = 10;
 const WATER_SPACING: usize = 20;
-const MIN_LAND_CELLS: u32 = 10;
+const MIN_LAND_CELLS: u32 = 28;
 const MIN_WATER_CELLS: u32 = 60;
 const NONE: u32 = u32::MAX;
 
