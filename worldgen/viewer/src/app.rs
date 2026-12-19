@@ -600,7 +600,7 @@ impl eframe::App for ViewerApp {
                     None
                 };
                 if let Some(a) = action {
-                    match game.apply(&a) {
+                    match game.apply(sim::PlayerId(0), &a) {
                         Ok(()) => self.region_ribbons = None,
                         Err(e) => self.status = format!("Refused: {e}"),
                     }

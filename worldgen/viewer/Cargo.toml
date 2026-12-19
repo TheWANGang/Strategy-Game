@@ -11,6 +11,9 @@ publish = false
 [dependencies]
 worldgen = { path = ".." }
 sim = { path = "../../crates/sim" }
+mesh = { path = "../../crates/networking/mesh" }
+futures-channel = "0.3"
+futures-util = "0.3"
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
 egui = "0.38"
 bytemuck = { version = "1", features = ["derive"] }
@@ -24,11 +27,18 @@ web-time = "1"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Element", "Location"] }
+js-sys = "0.3"
+transport-web = { path = "../../crates/networking/transport-web" }
 console_error_panic_hook = "0.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = "0.11"
 pollster = "0.4"
+transport-native = { path = "../../crates/networking/transport-native" }
+tokio = { version = "1", features = ["rt", "time", "net", "macros"] }
+
+[dev-dependencies]
+signaling = { path = "../../apps/signaling" }
 
 [profile.release]
 opt-level = 3
