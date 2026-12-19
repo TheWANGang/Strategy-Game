@@ -214,8 +214,8 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     let canopy = cv.canopy * settlement_keep(local_xz);
     // Beyond the tree tile's inner band the ground draws the canopy as an area instead
     // (cdlod.wgsl); this dithered band hands one over to the other.
-    let inset = tree_reach_inset(world_xz);
-    if !planted && (r_dens > smoothstep(0.03, 0.72, canopy) || inset < 0.06 + rnd(seed, 45u, 9u) * 0.2) {
+    let sprite = tree_is_sprite(world_xz, rnd(seed, 45u, 9u));
+    if !planted && (r_dens > smoothstep(0.03, 0.72, canopy) || !sprite) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }

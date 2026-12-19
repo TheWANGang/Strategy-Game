@@ -141,10 +141,16 @@ fn settlement_keep(local_xz: vec2<f32>) -> f32 {
 // Keep in step with TREE_BASE_SPACING_M and `scatter_trees_topfer` in mod.rs.
 const TREE_SPACING_M: f32 = 24.0;
 
-// How far inside the area where tree sprites are scattered a point lies, as a share of that
-// area's half-width (1 = centre, 0 = edge, negative outside). Beyond it, forest is drawn by
-// the ground shader as canopy seen from above.
-fn tree_reach_inset(world_xz: vec2<f32>) -> f32 {
+// Tree sprites and the ground-drawn canopy hand over by zoom, never by place: a spatial
+// boundary shows as a square on screen. Sprites are scattered over a square around the focus
+// (mirrors `scatter_trees_topfer`); while that square reaches well past every visible corner
+// all trees are sprites. As zooming out brings its edge toward the view, sprites thin out
+// (per tree, by a random threshold) and the canopy drawn by the ground takes over, gone
+// before the edge could show. Returns the share of trees drawn as sprites (0..1).
+const TREE_VIEW_SPAN: f32 = 4.4;   // scatter width, in view half-widths
+const TREE_HALF_CELLS_MAX: f32 = 160.0;
+const TREE_VIEW_REACH: f32 = 1.5;  // farthest visible ground from the focus, in half-widths
+fn tree_sprite_share() -> f32 {
     let keep = u.cam_right.w;
     var step = 1.0;
     if keep < 0.0625 {
@@ -153,16 +159,20 @@ fn tree_reach_inset(world_xz: vec2<f32>) -> f32 {
         step = 2.0;
     }
     let spacing = TREE_SPACING_M * step;
-    let view_span = min(u.sun.w * 2.5, u.tile_rect.z);
-    let half_cells = clamp(ceil(view_span * 0.5 / spacing), 8.0, 72.0);
-    let centre = u.focus.xz + u.origin.xz;
-    let d = abs(world_xz - centre);
-    let reach = half_cells * spacing - max(d.x, d.y);
+    let half_w = u.sun.w;
+    let view_span = min(half_w * TREE_VIEW_SPAN, u.tile_rect.z);
+    let half_cells = clamp(ceil(view_span * 0.5 / spacing), 8.0, TREE_HALF_CELLS_MAX);
+    let ratio = half_cells * spacing / (half_w * TREE_VIEW_REACH);
+    return smoothstep(1.0, 1.35, ratio);
+}
+
+// Whether the tree with random `r` (0..1) is drawn as a sprite here: by zoom share, and
+// inside the loaded tile.
+fn tree_is_sprite(world_xz: vec2<f32>, r: f32) -> bool {
     let lo = u.tile_rect.xy;
     let hi = lo + u.tile_rect.zw;
     let tile = min(min(world_xz.x - lo.x, hi.x - world_xz.x), min(world_xz.y - lo.y, hi.y - world_xz.y));
-    let extent = half_cells * spacing;
-    return min(reach, tile) / extent;
+    return r < tree_sprite_share() && tile > 0.0;
 }
 
 // Foliage ramp per species (palette rows, id = row + 1; see palette.rs).

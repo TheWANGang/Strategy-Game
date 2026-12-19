@@ -1887,6 +1887,11 @@ impl CdlodRenderer {
 /// Every candidate tree sits at a permanent canonical world coordinate `(wx, wz)` on a `34.0 m`
 /// base lattice; coarse zoom octaves (`step = 2` or `4`) visit exact subsets `(gx % step == 0)`
 /// whose hierarchical priority ranks lie in `[0, 1 / step²)`, eliminating zoom swimming completely.
+/// Tree scatter extent (see cover.wgsl).
+const TREE_VIEW_SPAN: f64 = 4.4;
+const TREE_HALF_CELLS_MAX: i32 = 160;
+const TREE_VIEW_REACH: f64 = 1.5;
+
 fn scatter_trees_topfer(
     origin: &FloatingOrigin,
     target_world: DVec3,
@@ -1905,8 +1910,15 @@ fn scatter_trees_topfer(
     };
 
     let step_spacing = TREE_BASE_SPACING_M * step as f64;
-    let view_span = (half_width_m as f64 * 2.5).min(tile_rect[2] as f64);
-    let half_cells = ((view_span * 0.5 / step_spacing).ceil() as i32).clamp(8, 72);
+    // Keep in step with cover.wgsl (`tree_sprite_share`): the square must reach past every
+    // visible corner while sprites are shown, so its edge never appears on screen.
+    let view_span = (half_width_m as f64 * TREE_VIEW_SPAN).min(tile_rect[2] as f64);
+    let half_cells = ((view_span * 0.5 / step_spacing).ceil() as i32).clamp(8, TREE_HALF_CELLS_MAX);
+    let ratio = half_cells as f64 * step_spacing / (half_width_m as f64 * TREE_VIEW_REACH);
+    if ratio <= 1.0 {
+        // Zoomed out past the handover: the ground draws all canopy.
+        return Vec::new();
+    }
     let anchor_gx = ((target_world.x / step_spacing).floor() as i32) * step;
     let anchor_gz = ((target_world.z / step_spacing).floor() as i32) * step;
 
@@ -2335,7 +2347,7 @@ mod tests {
         let tile_rect = [0.0, 0.0, 32_000.0, 32_000.0];
 
         let close_trees = scatter_trees_topfer(&origin, target, tile_rect, 500.0);
-        let valley_trees = scatter_trees_topfer(&origin, target, tile_rect, 4_500.0);
+        let valley_trees = scatter_trees_topfer(&origin, target, tile_rect, 2_200.0);
         assert!(!valley_trees.is_empty());
 
         // Inside the same 800x800 m patch of earth, Töpfer's Radical Law thins density per km²,

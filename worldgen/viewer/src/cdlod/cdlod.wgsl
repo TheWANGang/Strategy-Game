@@ -497,11 +497,11 @@ fn fs_cdlod(i: VOut) -> GOut {
                 mat = open_mat;
                 let canopy = cv.canopy * settlement_keep(i.world_xz - u.origin.xz);
                 if canopy + pick * 1.4 > 0.5 {
-                    // Inside the tree tile the trees are drawn and this is the floor under
-                    // them. Beyond it the canopy itself is drawn here, as crowns lit by the
-                    // sun, so a forest stays one mass at every zoom (forest is an area).
-                    let inset = tree_reach_inset(i.world_xz);
-                    if inset > 0.06 + cell_seed * 0.2 {
+                    // Where trees are drawn as sprites this is the floor under them; zoomed
+                    // out, the canopy itself is drawn here, as crowns lit by the sun, so a
+                    // forest stays one mass at every zoom (forest is an area). The handover
+                    // goes by zoom, not by place (cover.wgsl `tree_sprite_share`).
+                    if tree_is_sprite(i.world_xz, cell_seed) {
                         mat = MAT_FLOOR;
                     } else {
                         let cr = canopy_crowns(i.world_xz, max(13.0, art_px_m * 3.0));
