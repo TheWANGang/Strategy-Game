@@ -3,6 +3,7 @@
 
 mod app;
 mod camera;
+mod close;
 mod lab;
 mod net;
 mod regions;
@@ -49,6 +50,13 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
 fn main() -> eframe::Result {
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--close") {
+        if let Err(e) = close::snapshot::run(&args[2..]) {
+            eprintln!("close snapshot failed: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("--snapshot") {
         if let Err(e) = snapshot::run(&args[2..]) {
             eprintln!("snapshot failed: {e}");

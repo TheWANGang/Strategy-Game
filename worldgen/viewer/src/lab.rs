@@ -66,7 +66,7 @@ pub fn apply(scales: &Scales, w: &World, look: &mut Look) {
 }
 
 /// Dry, gentle land with no river within two cells.
-fn dry(w: &World, x: i64, z: i64) -> bool {
+pub fn dry(w: &World, x: i64, z: i64) -> bool {
     let t = &w.terrain;
     let clear = (-2..=2).all(|dz| {
         (-2..=2).all(|dx| {
