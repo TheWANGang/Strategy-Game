@@ -83,6 +83,8 @@ pub struct ViewerApp {
     /// The close view (ADR 0028), while it is open.
     close: Option<CloseScene>,
     close_cam: Option<CloseCamera>,
+    /// Show the old stylized map instead of the world view.
+    classic: bool,
     weather: Weather,
     close_renderer: CloseRenderer,
     close_texture: Option<egui::TextureId>,
@@ -189,6 +191,7 @@ impl ViewerApp {
             scales: lab::Scales::default(),
             close: None,
             close_cam: None,
+            classic: false,
             weather: Weather::default(),
             close_renderer,
             close_texture: None,
@@ -203,9 +206,18 @@ impl ViewerApp {
             self.yaw_target = self.camera.yaw_deg;
         }
         self.stylized.set_world();
-        self.close = None;
-        self.close_cam = None;
         self.close_renderer.reset();
+        if self.classic {
+            self.close = None;
+            self.close_cam = None;
+        } else {
+            let scene = CloseScene::new(w);
+            // A new world opens on its own home, unless the old view is wanted.
+            if !keep_camera || self.close_cam.is_none() {
+                self.close_cam = Some(scene.home_camera());
+            }
+            self.close = Some(scene);
+        }
         self.parcels = Some(regions::ParcelMap::new(w));
         self.region_ribbons = None;
         self.parcel_ribbons = None;
@@ -569,13 +581,14 @@ impl ViewerApp {
                         }
                     });
                     if ui
-                        .button("🏡 Close view (hamlet)")
-                        .on_hover_text("The settlement up close, in art pixels (ADR 0028)")
+                        .button("🌍 World view")
+                        .on_hover_text("The new renderer: the whole world, zoomable from a hamlet to the continent (ADR 0028)")
                         .clicked()
                     {
                         let scene = CloseScene::new(w);
                         self.close_cam = Some(scene.home_camera());
                         self.close = Some(scene);
+                        self.classic = false;
                     }
                 }
             });
@@ -583,16 +596,21 @@ impl ViewerApp {
 
     /// The close view's panel: back, flood, weather.
     fn close_controls(&mut self, ctx: &egui::Context) {
-        egui::Window::new("Close view")
+        egui::Window::new("World view")
             .default_pos([12.0, 12.0])
             .default_width(240.0)
             .resizable(false)
             .collapsible(true)
             .frame(egui::Frame::window(&ctx.global_style()).fill(egui::Color32::from_black_alpha(205)))
             .show(ctx, |ui| {
-                if ui.button("← Back to the map").clicked() {
+                if ui
+                    .button("Classic map")
+                    .on_hover_text("The old stylized renderer, with parcels and regions, until they move here")
+                    .clicked()
+                {
                     self.close = None;
                     self.close_cam = None;
+                    self.classic = true;
                     return;
                 }
                 let Some(scene) = &mut self.close else { return };
@@ -713,10 +731,11 @@ impl ViewerApp {
             });
         }
         cam.settle(dt, h_px, px);
-        // Keep the camera over the chunk, standing on the ground.
-        let size = scene.chunk.size as f32 * scene.chunk.texel_m;
-        cam.target.x = cam.target.x.clamp(0.0, size);
-        cam.target.z = cam.target.z.clamp(0.0, size);
+        // Keep the camera over the world, standing on the ground.
+        let [ww, wh] = scene.field.size_m();
+        let [ox, oz] = scene.origin_m;
+        cam.target.x = cam.target.x.clamp(-ox, ww - ox);
+        cam.target.z = cam.target.z.clamp(-oz, wh - oz);
         let ground = scene.ground(cam.target.x, cam.target.z);
         cam.target.y += (ground - cam.target.y) * (dt * 6.0).min(1.0);
 

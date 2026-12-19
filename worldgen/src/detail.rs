@@ -235,7 +235,7 @@ impl Coarse<'_> {
 }
 
 /// What the ground is like from the coarse material: (base, forest density, dryness).
-fn base_material(coarse_mat: u8) -> (u8, f32) {
+pub fn base_material(coarse_mat: u8) -> (u8, f32) {
     use mat::*;
     match coarse_mat {
         6 | 13 => (SAND, 0.0),

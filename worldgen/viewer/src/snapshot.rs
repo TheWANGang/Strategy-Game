@@ -22,8 +22,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
         args.get(6).and_then(|s| s.parse().ok()).unwrap_or(380u32),
     );
 
-    let world = world::generate(&preset, seed, 6, world::SIZES[0], &world::Shape::default())
+    // SNAPSHOT_SHAPE=m_per_cell,landform,relief overrides the default scale.
+    let mut shape = world::Shape::default();
+    if let Some(v) = std::env::var("SNAPSHOT_SHAPE").ok() {
+        let n: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+        if let [m, l, r] = n[..] {
+            shape.metres_per_cell = m;
+            shape.landform = l;
+            shape.relief = r;
+        }
+    }
+    let side: u32 = std::env::var("SNAPSHOT_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(512);
+    let t0 = std::time::Instant::now();
+    let world = world::generate(&preset, seed, 6, (side, side), &shape)
         .map_err(|e| e.to_string())?;
+    println!("generated {side}² in {} ms", t0.elapsed().as_millis());
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -48,6 +61,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     .map_err(|e| format!("no device: {e}"))?;
 
     let mut look = Look::default();
+    crate::lab::apply(&crate::lab::Scales::default(), &world, &mut look);
     if std::env::var_os("SNAPSHOT_NO_SHADOWS").is_some() {
         look.shadows = false;
     }

@@ -2,7 +2,7 @@
 //! shapes: the shader turns them into art pixels.
 
 use glam::{Mat3, Vec3};
-use worldgen::detail::{DetailChunk, PlantKind, hash01};
+use worldgen::detail::{DetailChunk, Plant, PlantKind, hash01};
 use worldgen::hamlet::{House, Roof, Walls};
 
 use super::{CloseScene, Doing, FLOOD_CELL, Flood, Person};
@@ -23,6 +23,17 @@ pub struct ObjectVertex {
     pub colour: [f32; 4],
     /// How much it sways in the wind, and its phase.
     pub sway: [f32; 2],
+}
+
+/// One tree of the world's forests: where it stands, its height, a colour tint and its
+/// turn (radians).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TreeInstance {
+    pub pos: [f32; 3],
+    pub size: f32,
+    pub tint: [f32; 3],
+    pub turn: f32,
 }
 
 #[repr(C)]
@@ -601,9 +612,21 @@ pub fn fire(b: &mut Builder, at: [f32; 2], ground: &dyn Fn(f32, f32) -> f32) {
 /// Trees, bushes and rocks.
 pub fn plants(b: &mut Builder, ch: &DetailChunk) {
     for p in &ch.plants {
-        let y = ch.ground_at(p.x, p.z);
+        plant(b, p, ch.ground_at(p.x, p.z), false);
+    }
+    b.still();
+}
+
+/// One plant standing on ground at height `y`; `simple` gives a low-detail shape for
+/// wide views.
+pub fn plant(b: &mut Builder, p: &Plant, y: f32, simple: bool) {
+    {
         let s = p.seed;
         let phase = hash01(s, 1, 50) * std::f32::consts::TAU;
+        if simple {
+            simple_plant(b, p, y, phase);
+            return;
+        }
         match p.kind {
             PlantKind::Broadleaf => {
                 let h = p.size;
@@ -675,6 +698,31 @@ pub fn plants(b: &mut Builder, ch: &DetailChunk) {
                 b.paint(vary(rgb(0x8a8781), s, 3, 0.15), kind::STONE);
                 b.blob(Vec3::new(p.x, y + w * 0.15, p.z), Vec3::new(w * 0.6, w * 0.4, w * 0.5), s, 3, 6);
             }
+        }
+    }
+    b.still();
+}
+
+/// A plant as a wide view sees it: a trunk and one or two masses of leaves.
+fn simple_plant(b: &mut Builder, p: &Plant, y: f32, phase: f32) {
+    let h = p.size;
+    let s = p.seed;
+    match p.kind {
+        PlantKind::Conifer => {
+            b.paint(vary(rgb(0x2f5a3c), s, 3, 0.25), kind::LEAVES);
+            b.swaying(0.5, phase, y, h);
+            b.bough(Vec3::new(p.x, y + h * 0.12, p.z), h * 0.27, h * 0.9, 6, s);
+        }
+        PlantKind::Rock => {}
+        _ => {
+            b.paint(vary(rgb(0x5a4436), s, 2, 0.2), kind::BARK);
+            b.swaying(0.3, phase, y, h);
+            b.cuboid(Vec3::new(p.x, y + h * 0.2, p.z), Vec3::new(h * 0.04 + 0.08, h * 0.2, h * 0.04 + 0.08), yaw_rot(phase));
+            b.paint(vary(rgb(0x55803a), s, 3, 0.3), kind::LEAVES);
+            b.swaying(1.0, phase, y, h);
+            let c = Vec3::new(p.x, y + h * 0.62, p.z);
+            let r = h * 0.38;
+            b.clump(c, Vec3::new(r, r * 0.85, r), s, c - Vec3::Y * r);
         }
     }
     b.still();
@@ -832,4 +880,32 @@ pub fn wetness(scene: &CloseScene) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Kinds of world tree, each a template built at unit height round the origin: full
+/// detail, then simple shapes for wide views.
+pub const TREE_KINDS: usize = 4;
+
+pub fn tree_templates(simple: bool) -> Vec<Vec<ObjectVertex>> {
+    let kinds = [
+        (PlantKind::Broadleaf, 11),
+        (PlantKind::Broadleaf, 29),
+        (PlantKind::Conifer, 5),
+        (PlantKind::Bush, 7),
+    ];
+    kinds
+        .iter()
+        .map(|&(kind, seed)| {
+            let mut b = Builder::default();
+            let p = Plant {
+                kind,
+                x: 0.0,
+                z: 0.0,
+                size: 1.0,
+                seed,
+            };
+            plant(&mut b, &p, 0.0, simple);
+            b.v
+        })
+        .collect()
 }

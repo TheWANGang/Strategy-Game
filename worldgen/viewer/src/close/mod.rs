@@ -5,6 +5,7 @@
 //! Positions here are metres from the chunk's corner (x east, y up, z south), which keeps
 //! numbers small enough for exact pixels.
 
+pub mod field;
 pub mod geom;
 pub mod palette;
 pub mod render;
@@ -45,7 +46,7 @@ impl CloseCamera {
     pub const FINEST_ART_M: f32 = 0.1;
     /// Zoom levels: art pixels of FINEST_ART_M times powers of this.
     pub const LEVEL_RATIO: f32 = std::f32::consts::SQRT_2;
-    pub const LEVELS: i32 = 12;
+    pub const LEVELS: i32 = 24;
     /// The camera turns in steps of this many degrees.
     pub const TURN_STEP: f32 = 45.0;
 
@@ -364,9 +365,11 @@ impl Flood {
 pub struct CloseScene {
     pub chunk: DetailChunk,
     pub hamlet: Hamlet,
-    /// Metres from the world origin to the chunk's corner.
-    #[allow(dead_code)] // For placing the sim's things in the view, next.
+    /// Metres from the world origin to the chunk's corner: view positions are measured
+    /// from there.
     pub origin_m: [f32; 2],
+    /// The whole world's ground, water and cover.
+    pub field: field::WorldField,
     pub people: Vec<Person>,
     pub particles: Vec<Particle>,
     pub flood: Flood,
@@ -421,6 +424,7 @@ impl CloseScene {
             chunk,
             hamlet,
             origin_m,
+            field: field::WorldField::new(w),
             people: Vec::new(),
             particles: Vec::new(),
             flood,
@@ -448,8 +452,20 @@ impl CloseScene {
         }
     }
 
+    /// Ground height at view metres: the chunk's own inside it, the world's outside,
+    /// blended over the chunk's border (as field.wgsl does).
     pub fn ground(&self, x: f32, z: f32) -> f32 {
-        self.chunk.ground_at(x, z)
+        let size = self.chunk.size as f32 * self.chunk.texel_m;
+        let edge = x.min(z).min(size - x).min(size - z);
+        let c = (edge / 40.0).clamp(0.0, 1.0);
+        if c >= 1.0 {
+            return self.chunk.ground_at(x, z);
+        }
+        let w = self.field.ground(x + self.origin_m[0], z + self.origin_m[1]);
+        if c <= 0.0 {
+            return w;
+        }
+        w + (self.chunk.ground_at(x, z) - w) * c
     }
 
     fn spawn_people(&mut self) {

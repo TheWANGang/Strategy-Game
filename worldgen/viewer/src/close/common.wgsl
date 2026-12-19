@@ -15,6 +15,7 @@ struct U {
     eye: vec4<f32>,        // xyz: towards the eye
     cam_right: vec4<f32>,
     cam_up: vec4<f32>,
+    field: vec4<f32>,      // xy: view origin in world metres, z: metres per cell, w: chunk size (m)
 }
 
 @group(0) @binding(0) var<uniform> u: U;
