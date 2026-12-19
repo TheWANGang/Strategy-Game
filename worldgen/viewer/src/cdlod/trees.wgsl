@@ -143,19 +143,19 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
         return o;
     }
 
-    let size = inst.local_xz_size.z * u.cam_right.w;
+    let size = inst.local_xz_size.z * u.cam_right.w * 1.32;
     let r0 = rnd(seed, card, 1u);
     let r1 = rnd(seed, card, 2u);
     let r2 = rnd(seed, card, 3u);
     let r_hue = rnd(seed, 42u, 7u);
     let is_conifer = bed > 680.0 || r_hue < 0.28;
 
-    // Rich sunlit emerald/olive broadleaves, cool spruce conifers, warm autumn accents.
-    var col = mix(vec3<f32>(0.24, 0.54, 0.22), vec3<f32>(0.42, 0.68, 0.27), r_hue);
+    // Restrained, grounded forest palette (deep spruce, muted sage broadleaves, subtle russet accents).
+    var col = mix(vec3<f32>(0.21, 0.41, 0.21), vec3<f32>(0.34, 0.51, 0.24), r_hue);
     if is_conifer {
-        col = mix(vec3<f32>(0.18, 0.38, 0.24), vec3<f32>(0.28, 0.50, 0.29), r_hue);
-    } else if r_hue > 0.92 {
-        col = vec3<f32>(0.78, 0.59, 0.24); // autumn gold accent
+        col = mix(vec3<f32>(0.16, 0.30, 0.22), vec3<f32>(0.24, 0.39, 0.26), r_hue);
+    } else if r_hue > 0.94 {
+        col = vec3<f32>(0.62, 0.47, 0.25); // quiet russet/autumn note
     }
 
     // Card 0: grounded dark wooden trunk (culled at distant region zooms where trunks go sub-pixel).

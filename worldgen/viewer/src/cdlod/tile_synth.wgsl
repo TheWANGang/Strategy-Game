@@ -151,28 +151,29 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             let d = sd_segment(river_xz, seg.p0, seg.p1);
-            let sd = d - seg.half_width_m;
-            bank_dist = smin(bank_dist, sd, 24.0);
-            if d < seg.half_width_m * 2.4 {
-                let t = clamp(d / seg.half_width_m, 0.0, 2.4);
+            let hw = max(seg.half_width_m * 0.62, 6.0);
+            let sd = d - hw;
+            bank_dist = smin(bank_dist, sd, 16.0);
+            if d < hw * 2.3 {
+                let t = clamp(d / hw, 0.0, 2.3);
                 // Smooth U-shaped channel + gently sloping valley wall.
                 let channel = (1.0 - smoothstep(0.0, 1.0, t)) * seg.depth_m;
-                let valley = (1.0 - smoothstep(0.6, 2.4, t)) * (seg.depth_m * 0.55);
+                let valley = (1.0 - smoothstep(0.6, 2.3, t)) * (seg.depth_m * 0.48);
                 let c = channel + valley;
                 if c > carve {
                     carve = c;
-                    river_water = min(bed, seg.water_y_m) + seg.depth_m * 0.15;
+                    river_water = min(bed, seg.water_y_m) + seg.depth_m * 0.12;
                 }
             }
         }
         if carve > 0.0 {
             bed -= carve;
-            if bank_dist < 4.0 && river_water > NO_WATER * 0.5 {
-                water = max(bed + 1.5, min(bed + carve * 0.45, river_water));
+            if bank_dist < 0.0 && river_water > NO_WATER * 0.5 {
+                water = max(bed + 1.2, min(bed + carve * 0.42, river_water));
             }
             // Riparian corridor boosts moisture for natural green ribbons through dry land.
-            let rip = 1.0 - smoothstep(-8.0, 120.0, bank_dist);
-            moist = clamp(moist + rip * 0.45, 0.0, 1.0);
+            let rip = 1.0 - smoothstep(-6.0, 95.0, bank_dist);
+            moist = clamp(moist + rip * 0.40, 0.0, 1.0);
         }
     }
 
