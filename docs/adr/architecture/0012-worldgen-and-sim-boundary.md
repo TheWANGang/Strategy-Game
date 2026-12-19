@@ -72,6 +72,15 @@ Freehand player-drawn infrastructure (especially **canals**, and later roads/rai
 4. **Automatic lock gates:** across moderate hills, step the channel with lock gates instead of carving impossible vertical slot canyons — and never drain elevated inland lakes into the sea.
 5. **Splice into `SimWorld`:** mutable game state stores only the compact accepted command (`BuildCanal { waypoints, ... }`). On completion, `sim` splices a real `RouteId` into the graph (connecting to existing hubs or inserting a junction node), so network supply, resource connections, blockades, forts, and raids ([ADR 0011](../game-design/0011-logistics-model.md)) all work automatically with no special cases. Overlapping simultaneous-turn builds resolve deterministically (merge at a shared junction or reject/refund the conflicting segment).
 
+### 7. Worldgen decides facts; the renderer only decorates
+
+Anything the rules can depend on is generated (or, later, game state) at a fixed resolution and shared by every player. The renderer may add detail below that resolution only as decoration that never contradicts the rules.
+
+- **Generated facts:** elevation, water, rivers (course and flow), climate, materials, resources, and **vegetation density and kind per cell**. Forest affects reach, movement, timber and possibly concealment, so it's a `worldgen` output (in `TerrainSummary` for `sim` and in `WorldGeometry` for presentation), not something each renderer infers from materials.
+- **The human layer is game state, not terrain:** farmland, settlements and roads come from `sim` and the client's filtered view, not from `worldgen` materials. (`MaterialId::FarmlandPlain` is a misnomer to revisit: today it marks fertile plain, not farms.)
+- **Ground shape below cell size is a fact, not decoration.** It decides where buildings fit and how troops move, so contours must match between players. The authoritative fine surface comes from shared data (generated once by the host and distributed with the world), possibly with a pre-computed navigation mesh or placement grid derived from it. Renderers draw that surface and may smooth between its samples, but must not add relief that changes what looks buildable or passable.
+- **Pure decoration:** individual tree positions and shapes, river meanders within the generated course, ground texture, light, shadow, water effects. It's deterministic from the world seed so everyone sees the same world, but nothing in `sim` reads it.
+
 ## Consequences
 
 - **Pure, tiny `sim`:** `sim` stays deterministic, fast to hash, cheap to save in browser IndexedDB ([ADR 0006](../multiplayer/0006-host-disconnect.md)), and light over WebRTC star ([ADR 0003](../net/0003-transport-webrtc-star.md)). `TerrainSummary` is static and hashed once.
@@ -108,3 +117,4 @@ Freehand player-drawn infrastructure (especially **canals**, and later roads/rai
 4. Whether players can found new hubs anywhere viable on `TerrainSummary`, or only at extracted candidate sites (bays, river mouths, passes, oases).
 5. Canal capacity tiers (e.g. shallow barge canal vs. ocean-ship canal, upgradable across eras) and whether neglected canals require maintenance or silt up.
 6. Whether `worldgen` generates a fine polygon mesh internally before rasterising, or stays raster-only throughout.
+7. The style of ground shape below cell size (smooth, terraced, stepped) and its resolution, since buildings and movement depend on it; and whether movement uses a pre-computed navigation mesh.

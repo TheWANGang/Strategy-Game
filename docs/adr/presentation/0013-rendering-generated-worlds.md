@@ -135,6 +135,10 @@ For `candidate_canals` now, and player-drawn canals later
   renderer. Render what `world.json` or `client` supplies.
 - Do **not** mutate terrain data as authoritative game state; apply visual edits (canals,
   roads, ice, scars) as separate derived layers so resetting or replaying is trivial.
+- Do **not** invent gameplay-relevant facts. Vegetation, ground shape that affects building
+  or movement, and the human layer come from shared data
+  ([ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md), section 7). Detail below
+  cell size is decoration only, deterministic from the world seed.
 - Do **not** render hidden enemy information unless it's in the player's filtered view.
 - Do **not** let relief permanently hide straits, passes, sea lanes or alerts: the player
   must always have a way to see them (rotation now, transparency later).
@@ -176,7 +180,10 @@ For `candidate_canals` now, and player-drawn canals later
 2. The transparency solution for occluded strategic elements.
 3. World size: how much larger than `512 × 256`, and the level-of-detail approach that
    scale needs.
-4. Exact colour palette and art direction, once worlds can be viewed side by side.
+4. Exact colour palette and art direction. A style test (cosy, stylised pixel art: a mesh
+   drawn at low resolution, hue-shifted light bands, sun shadows, leaf-card trees, soft
+   coloured outlines) is the viewer's default engine; it is on hold while the world data it
+   should draw from is settled.
 5. Continuous rotation, or snapping to fixed angles (for example every 45° or 90°) to keep
    pixels crisp.
 6. Cast shadows from the sun, or only lighting on each face.
