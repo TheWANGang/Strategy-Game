@@ -465,7 +465,10 @@ fn card_point(vi: u32, t: CardIn, o: ptr<function, CardOut>) -> vec4<f32> {
     let size = t.pos_size.w * grow * show;
     // Grown trees spread more than they rise.
     let flat = 1.0 / sqrt(grow);
-    let base = t.pos_size.xyz;
+    // Trees stand on the ground as the ground grid draws it.
+    let base = vec3<f32>(t.pos_size.x, world_ground_lod(t.pos_size.xz, u.cam_up.w) - 0.1, t.pos_size.z);
+    // Fewer cards far out (render.rs `tree_cards`), each bigger, so crowns stay as full.
+    let spread = sqrt(f32(CARDS) / max(u.cam_right.w, 1.0));
     let right = u.cam_right.xyz;
     let up = u.cam_up.xyz;
     (*o).uv = c;
@@ -521,7 +524,7 @@ fn card_point(vi: u32, t: CardIn, o: ptr<function, CardOut>) -> vec4<f32> {
             half = size * select(0.13, 0.2, kind == 4u) * (1.25 - 0.4 * rr);
             outer = rr;
         }
-        off = centre + (right * c.x + up * c.y) * half;
+        off = centre + (right * c.x + up * c.y) * half * spread;
         (*o).normal = n;
         (*o).misc = vec4<f32>(0.0, f32((t.info.x >> 16u) & 1u), outer, r0 + r1);
     }

@@ -117,6 +117,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
         );
     }
     let shown = r.render(&device, &queue, &scene, &cam, &weather, [w, h]);
+    // `CLOSE_FRAMES=n`: time n more frames, panning a little each frame.
+    if let Some(n) = std::env::var("CLOSE_FRAMES").ok().and_then(|v| v.parse::<u32>().ok()) {
+        let mut c = cam;
+        let t = std::time::Instant::now();
+        for k in 0..n {
+            c.target.x += if k % 20 < 10 { 1.0 } else { -1.0 } * shown.art_m;
+            r.render(&device, &queue, &scene, &c, &weather, [w, h]);
+            device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        }
+        let still = std::time::Instant::now();
+        for _ in 0..n {
+            r.render(&device, &queue, &scene, &c, &weather, [w, h]);
+            device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        }
+        println!(
+            "panning {:.1} ms/frame, still {:.1} ms/frame",
+            (still - t).as_secs_f32() * 1000.0 / n as f32,
+            still.elapsed().as_secs_f32() * 1000.0 / n as f32
+        );
+    }
     let (tw, th, rgba) = r.read(&device, &queue).ok_or("readback failed")?;
     // Scale up and shift the way the viewer does, so the file shows what a screen would.
     let s = shown.scale.round().max(1.0) as i64;

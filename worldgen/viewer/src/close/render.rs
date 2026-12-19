@@ -278,10 +278,15 @@ pub struct CloseRenderer {
     tile_ib: wgpu::Buffer,
     tile_count: u32,
     tiles: Dynamic,
+    water_tiles: Dynamic,
     objects: wgpu::RenderPipeline,
     trees: wgpu::RenderPipeline,
     trees_shadow: wgpu::RenderPipeline,
     forest: Dynamic,
+    /// What the shadow map was last drawn for.
+    shadow_key: Option<Vec<u32>>,
+    /// Leaf cards drawn per tree this frame.
+    tree_cards: u32,
     /// What the trees in `forest` were placed for (see `place_forest`).
     forest_key: Option<[i64; 6]>,
     water: wgpu::RenderPipeline,
@@ -778,6 +783,7 @@ impl CloseRenderer {
             tile_ib,
             tile_count,
             tiles: Dynamic::new("close world tiles"),
+            water_tiles: Dynamic::new("close water tiles"),
             objects,
             water,
             particles,
@@ -785,6 +791,8 @@ impl CloseRenderer {
             objects_shadow,
             trees,
             trees_shadow,
+            tree_cards: TREE_CARDS,
+            shadow_key: None,
             forest: Dynamic::new("close forest"),
             forest_key: None,
             light,
@@ -811,6 +819,7 @@ impl CloseRenderer {
     /// Forget the scene's meshes (a new world).
     pub fn reset(&mut self) {
         self.scene = None;
+        self.shadow_key = None;
     }
 
     fn ensure_scene(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &CloseScene) {
@@ -1196,8 +1205,8 @@ impl CloseRenderer {
             ],
             fire: [fx, scene.ground(fx, fz), fz, flicker],
             eye: [eye.x, eye.y, eye.z, level_blend],
-            cam_right: [f.right.x, f.right.y, f.right.z, 0.0],
-            cam_up: [f.up.x, f.up.y, f.up.z, 0.0],
+            cam_right: [f.right.x, f.right.y, f.right.z, tree_cards(f.art_m) as f32],
+            cam_up: [f.up.x, f.up.y, f.up.z, ground_spacing(f.art_m) * 6.0],
             field: [
                 scene.origin_m[0],
                 scene.origin_m[1],
@@ -1226,8 +1235,22 @@ impl CloseRenderer {
         let (lo, hi) = view_bounds(scene, cam, &f);
         let tiles = world_tiles(&f, lo, hi);
         self.place_forest(device, queue, scene, &f, lo, hi);
+        self.tree_cards = tree_cards(f.art_m);
         self.tiles
             .write(device, queue, bytemuck::cast_slice(&tiles), tiles.len());
+        // Water is drawn only on tiles that hold some.
+        let [ox, oz] = scene.origin_m;
+        let wet: Vec<[f32; 4]> = tiles
+            .iter()
+            .filter(|t| {
+                let side = t[2] * TILE as f32;
+                let lo = [t[0] + ox, t[1] + oz];
+                scene.field.any_water(lo, [lo[0] + side, lo[1] + side])
+            })
+            .copied()
+            .collect();
+        self.water_tiles
+            .write(device, queue, bytemuck::cast_slice(&wet), wet.len());
 
         // Moving things.
         let people = geom::people(scene, |p| f.snap(p));
@@ -1237,6 +1260,19 @@ impl CloseRenderer {
         self.sparks
             .write(device, queue, bytemuck::cast_slice(&parts), parts.len());
 
+        // The shadow map only needs drawing again when what casts shadows, or the sun's
+        // view of it, has changed (people are too small to cast any).
+        let mut key: Vec<u32> = sun_vp.to_cols_array().iter().map(|v| v.to_bits()).collect();
+        key.extend([
+            cam.yaw_deg.to_bits(),
+            f.art_m.to_bits(),
+            self.tree_cards,
+            u32::from(weather.shadows),
+            scene.seed as u32,
+        ]);
+        key.extend(self.forest_key.iter().flatten().map(|&v| v as u32));
+        let redraw_shadows = self.shadow_key.as_ref() != Some(&key);
+        self.shadow_key = Some(key);
         let (Some(sg), Some(t)) = (&self.scene, &self.target) else {
             return shown;
         };
@@ -1266,7 +1302,7 @@ impl CloseRenderer {
         };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         // 1. Shadows.
-        {
+        if redraw_shadows {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("close shadow pass"),
                 color_attachments: &[],
@@ -1287,10 +1323,6 @@ impl CloseRenderer {
                 pass.set_pipeline(&self.objects_shadow);
                 pass.set_vertex_buffer(0, sg.scenery_vb.slice(..));
                 pass.draw(0..sg.scenery_count, 0..1);
-                if let Some((b, n)) = self.people.get() {
-                    pass.set_vertex_buffer(0, b.slice(..));
-                    pass.draw(0..n, 0..1);
-                }
             }
         }
         // 2. Geometry buffers.
@@ -1351,7 +1383,7 @@ impl CloseRenderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &sg.main_bind, &[]);
-            if let Some((b, n)) = self.tiles.get() {
+            if let Some((b, n)) = self.water_tiles.get() {
                 pass.set_pipeline(&self.world_water);
                 pass.set_vertex_buffer(0, b.slice(..));
                 pass.set_index_buffer(self.tile_ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -1486,7 +1518,7 @@ fn view_bounds(scene: &CloseScene, cam: &CloseCamera, f: &Framing) -> (glam::Vec
 /// two art pixels, a power of two so vertices stay put while panning) and the shortest
 /// relief worth drawing at it.
 fn world_tiles(f: &Framing, lo: glam::Vec2, hi: glam::Vec2) -> Vec<[f32; 4]> {
-    let spacing = 2f32.powf((f.art_m * 2.0).log2().round()).max(0.125);
+    let spacing = ground_spacing(f.art_m);
     let side = TILE as f32 * spacing;
     let (i0, j0) = ((lo.x / side).floor() as i64, (lo.y / side).floor() as i64);
     let (i1, j1) = ((hi.x / side).ceil() as i64, (hi.y / side).ceil() as i64);
@@ -1500,6 +1532,20 @@ fn world_tiles(f: &Framing, lo: glam::Vec2, hi: glam::Vec2) -> Vec<[f32; 4]> {
         }
     }
     out
+}
+
+/// Vertex spacing of the ground grid for an art pixel (m): about two art pixels, a power of
+/// two so vertices stay put while panning.
+fn ground_spacing(art_m: f32) -> f32 {
+    2f32.powf((art_m * 2.0).log2().round()).max(0.125)
+}
+
+/// Leaf cards per tree for an art pixel: all of them close up, a handful once trees are
+/// only a few pixels across (they are drawn bigger, so the crown stays as full).
+fn tree_cards(art_m: f32) -> u32 {
+    // A typical tree's height on screen, in art pixels.
+    let px = 12.0 * 2f32.powf(tree_level(art_m).max(0.0)) / art_m;
+    ((px * 0.75).ceil() as u32).clamp(6, TREE_CARDS)
 }
 
 /// Spacing of the finest lattice of trees (m) and how many art pixels apart trees are
@@ -1549,12 +1595,7 @@ fn forest(scene: &CloseScene, first: i32, lo: glam::Vec2, hi: glam::Vec2) -> Vec
             let (size, colour) = tree_look(kind, p.seed, c[2]);
             let _ = size;
             out.push(TreeInstance {
-                pos_size: [
-                    p.x,
-                    scene.chunk.ground_at(p.x, p.z) - 0.1,
-                    p.z,
-                    p.size * 1.1,
-                ],
+                pos_size: [p.x, 0.0, p.z, p.size * 1.1],
                 info: [kind | u32::from(c[2] < -4.0) << 16, p.seed, pack(colour), 0],
             });
         }
@@ -1606,15 +1647,15 @@ fn forest(scene: &CloseScene, first: i32, lo: glam::Vec2, hi: glam::Vec2) -> Vec
                         continue;
                     }
                 }
-                let y = scene.ground(x, z);
-                if fd.water(wx, wz).is_some_and(|w| w > y - 0.3) {
+                // Not in or at the edge of water (the shader puts trees on the ground).
+                if fd.water_share(wx, wz) > 0.35 {
                     continue;
                 }
                 let kind = u32::from(fd.albedo[cell][3] & 15);
                 let seed = (h(4) * 16_777_216.0) as u32;
                 let (size, colour) = tree_look(kind, seed, c[2]);
                 out.push(TreeInstance {
-                    pos_size: [x, y - 0.1, z, size],
+                    pos_size: [x, 0.0, z, size],
                     info: [
                         kind | (level as u32) << 8 | u32::from(c[2] < -4.0) << 16,
                         seed,
@@ -1739,7 +1780,7 @@ impl CloseRenderer {
             &self.trees
         });
         pass.set_vertex_buffer(0, b.slice(..));
-        pass.draw(0..(TREE_CARDS + 1) * 6, 0..n);
+        pass.draw(0..(self.tree_cards + 1) * 6, 0..n);
     }
 }
 

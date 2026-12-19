@@ -33,6 +33,9 @@ pub struct WorldField {
     pub rivers: Vec<[[f32; 4]; 3]>,
     pub min_m: f32,
     pub max_m: f32,
+    /// Water cells summed over every rectangle from the origin (`(width + 1) × (height + 1)`),
+    /// so any area can be asked whether it holds water.
+    water_sum: Vec<u32>,
 }
 
 impl WorldField {
@@ -135,7 +138,18 @@ impl WorldField {
             .elevation_m
             .iter()
             .fold((f32::MAX, f32::MIN), |(lo, hi), &e| (lo.min(e), hi.max(e)));
+        let (sw, sh) = (t.width + 1, t.height + 1);
+        let mut water_sum = vec![0u32; sw * sh];
+        for z in 0..t.height {
+            for x in 0..t.width {
+                let wet = u32::from(coarse[z * t.width + x][1] > DRY * 0.5);
+                water_sum[(z + 1) * sw + x + 1] =
+                    wet + water_sum[z * sw + x + 1] + water_sum[(z + 1) * sw + x]
+                        - water_sum[z * sw + x];
+            }
+        }
         Self {
+            water_sum,
             width: t.width,
             height: t.height,
             mpc: w.manifest.params.metres_per_cell,
@@ -196,6 +210,28 @@ impl WorldField {
     pub fn water(&self, x: f32, z: f32) -> Option<f32> {
         let s = self.smooth(x, z);
         (s[1] > 0.0).then_some(s[2])
+    }
+
+    /// Whether any water lies within the square `lo..hi` of absolute world metres (or a
+    /// couple of cells beyond, where shores are smoothed).
+    pub fn any_water(&self, lo: [f32; 2], hi: [f32; 2]) -> bool {
+        let c = |v: f32, n: usize| ((v / self.mpc).floor() as i64).clamp(0, n as i64) as usize;
+        let (x0, z0) = (
+            c(lo[0] - 2.0 * self.mpc, self.width),
+            c(lo[1] - 2.0 * self.mpc, self.height),
+        );
+        let (x1, z1) = (
+            c(hi[0] + 3.0 * self.mpc, self.width),
+            c(hi[1] + 3.0 * self.mpc, self.height),
+        );
+        let sw = self.width + 1;
+        let s = |x: usize, z: usize| self.water_sum[z * sw + x];
+        s(x1, z1) + s(x0, z0) > s(x0, z1) + s(x1, z0)
+    }
+
+    /// How much of the land around absolute world metres is water, 0 to 1.
+    pub fn water_share(&self, x: f32, z: f32) -> f32 {
+        self.smooth(x, z)[1]
     }
 
     /// The cell at absolute world metres.
