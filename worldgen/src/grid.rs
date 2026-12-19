@@ -1,0 +1,211 @@
+//! Flat 2D raster grid holding every generated layer, with wrap-aware indexing.
+
+use crate::types::{BasinInfo, BiomeId, MaterialId, PlateInfo};
+
+/// Complete generated raster state before export.
+#[derive(Debug, Clone)]
+pub struct WorldGrid {
+    pub width: usize,
+    pub height: usize,
+    pub wrap_x: bool,
+    pub sea_level_m: f32,
+
+    /// Physical terrain height in metres (roughly -5000..+5500).
+    pub elevation_m: Vec<f32>,
+    /// Water surface height in metres (sea level on ocean, raised on inland lakes).
+    pub water_level_m: Vec<f32>,
+    /// Distance below water surface (positive metres in water, 0 on land).
+    pub bathymetry_m: Vec<f32>,
+    /// Local slope magnitude in metres per pixel (for hillshade / pass / harbour checks).
+    pub slope: Vec<f32>,
+    /// Temperature in degrees Celsius.
+    pub temperature_c: Vec<f32>,
+    /// Normalized annual moisture / precipitation in [0, 1].
+    pub moisture: Vec<f32>,
+    /// Prevailing wind vector (x = east, y = south).
+    pub wind_x: Vec<f32>,
+    pub wind_y: Vec<f32>,
+
+    /// D8 flow direction (0..7 clockwise from E; 255 = sink / ocean).
+    pub flow_dir: Vec<u8>,
+    /// Upstream drainage cell count.
+    pub flow_accum: Vec<u32>,
+
+    pub plate_id: Vec<u16>,
+    pub basin_id: Vec<u32>,
+    pub material_id: Vec<MaterialId>,
+    pub biome_id: Vec<BiomeId>,
+    pub resource_mask: Vec<u8>,
+    pub flags: Vec<u8>,
+    pub shade_seed: Vec<u8>,
+
+    pub plates: Vec<PlateInfo>,
+    pub basins: Vec<BasinInfo>,
+}
+
+/// D8 offsets: E, SE, S, SW, W, NW, N, NE.
+pub const D8_DX: [i32; 8] = [1, 1, 0, -1, -1, -1, 0, 1];
+pub const D8_DY: [i32; 8] = [0, 1, 1, 1, 0, -1, -1, -1];
+pub const D8_DIST: [f32; 8] = [
+    1.0,
+    std::f32::consts::SQRT_2,
+    1.0,
+    std::f32::consts::SQRT_2,
+    1.0,
+    std::f32::consts::SQRT_2,
+    1.0,
+    std::f32::consts::SQRT_2,
+];
+
+/// 4-connected cardinal offsets: E, S, W, N.
+pub const D4_DX: [i32; 4] = [1, 0, -1, 0];
+pub const D4_DY: [i32; 4] = [0, 1, 0, -1];
+
+impl WorldGrid {
+    pub fn new(width: usize, height: usize, wrap_x: bool) -> Self {
+        let len = width * height;
+        Self {
+            width,
+            height,
+            wrap_x,
+            sea_level_m: 0.0,
+            elevation_m: vec![0.0; len],
+            water_level_m: vec![0.0; len],
+            bathymetry_m: vec![0.0; len],
+            slope: vec![0.0; len],
+            temperature_c: vec![0.0; len],
+            moisture: vec![0.0; len],
+            wind_x: vec![0.0; len],
+            wind_y: vec![0.0; len],
+            flow_dir: vec![255; len],
+            flow_accum: vec![1; len],
+            plate_id: vec![0; len],
+            basin_id: vec![0; len],
+            material_id: vec![MaterialId::Ocean; len],
+            biome_id: vec![BiomeId::Ocean; len],
+            resource_mask: vec![0; len],
+            flags: vec![0; len],
+            shade_seed: vec![0; len],
+            plates: Vec::new(),
+            basins: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.width * self.height
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn idx(&self, x: usize, y: usize) -> usize {
+        y * self.width + x
+    }
+
+    #[inline]
+    pub fn coords(&self, i: usize) -> (usize, usize) {
+        (i % self.width, i / self.width)
+    }
+
+    #[inline]
+    pub fn step(&self, x: usize, y: usize, dx: i32, dy: i32) -> Option<(usize, usize)> {
+        let ny = y as i32 + dy;
+        if ny < 0 || ny >= self.height as i32 {
+            return None;
+        }
+        let mut nx = x as i32 + dx;
+        if self.wrap_x {
+            nx = nx.rem_euclid(self.width as i32);
+        } else if nx < 0 || nx >= self.width as i32 {
+            return None;
+        }
+        Some((nx as usize, ny as usize))
+    }
+
+    /// Shortest horizontal signed delta from `x0` to `x1` (respecting `wrap_x`).
+    #[inline]
+    pub fn delta_x(&self, x0: f32, x1: f32) -> f32 {
+        let mut dx = x1 - x0;
+        if self.wrap_x {
+            let w = self.width as f32;
+            if dx > w * 0.5 {
+                dx -= w;
+            } else if dx < -w * 0.5 {
+                dx += w;
+            }
+        }
+        dx
+    }
+
+    #[inline]
+    pub fn dist_sq(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+        let dx = self.delta_x(x0, x1);
+        let dy = y1 - y0;
+        dx * dx + dy * dy
+    }
+
+    #[inline]
+    pub fn is_land(&self, i: usize) -> bool {
+        self.elevation_m[i] >= self.sea_level_m
+    }
+
+    /// Sample elevation bilinearly for smooth hydraulic erosion droplets.
+    pub fn sample_elevation_bilinear(&self, x: f32, y: f32) -> f32 {
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let fy = y.clamp(0.0, (h - 1) as f32);
+        let fx = if self.wrap_x {
+            x.rem_euclid(w as f32)
+        } else {
+            x.clamp(0.0, (w - 1) as f32)
+        };
+        let x0 = fx.floor() as i32;
+        let y0 = fy.floor() as i32;
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let x1 = if self.wrap_x {
+            (x0 + 1).rem_euclid(w)
+        } else {
+            (x0 + 1).min(w - 1)
+        };
+        let y1 = (y0 + 1).min(h - 1);
+
+        let e00 = self.elevation_m[y0 as usize * self.width + x0 as usize];
+        let e10 = self.elevation_m[y0 as usize * self.width + x1 as usize];
+        let e01 = self.elevation_m[y1 as usize * self.width + x0 as usize];
+        let e11 = self.elevation_m[y1 as usize * self.width + x1 as usize];
+
+        let top = e00 + (e10 - e00) * tx;
+        let bot = e01 + (e11 - e01) * tx;
+        top + (bot - top) * ty
+    }
+
+    /// Recompute slope magnitude using central differences.
+    pub fn compute_slope(&mut self) {
+        let w = self.width;
+        let h = self.height;
+        for y in 0..h {
+            for x in 0..w {
+                let xl = if self.wrap_x {
+                    (x + w - 1) % w
+                } else {
+                    x.saturating_sub(1)
+                };
+                let xr = if self.wrap_x {
+                    (x + 1) % w
+                } else {
+                    (x + 1).min(w - 1)
+                };
+                let yu = y.saturating_sub(1);
+                let yd = (y + 1).min(h - 1);
+                let dx = (self.elevation_m[y * w + xr] - self.elevation_m[y * w + xl]) * 0.5;
+                let dy = (self.elevation_m[yd * w + x] - self.elevation_m[yu * w + x]) * 0.5;
+                self.slope[y * w + x] = (dx * dx + dy * dy).sqrt();
+            }
+        }
+    }
+}
