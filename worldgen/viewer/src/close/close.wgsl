@@ -310,24 +310,23 @@ fn farmland(q: vec2<f32>) -> bool {
     return (u32(textureLoad(coarse_albedo, k, 0).a * 255.0 + 0.5) & 16u) != 0u;
 }
 
-// Farmland as the map draws it: a patchwork of small fields in a few crop colours, with
-// darker hedgerows that thin away once they are narrower than a pixel. `c` is sRGB.
+// Farmland as the map draws it: soft patchwork fields with subtle hedgerows. `c` is sRGB.
 fn patchwork(c: vec3<f32>, w: vec2<f32>, cell: f32) -> vec3<f32> {
-    let q = w / cell * 2.2 + vec2<f32>(vnoise(w / cell * 0.6, 21u), vnoise(w / cell * 0.6 + 7.0, 21u)) * 1.2;
+    let q = w / cell * 2.2 + vec2<f32>(vnoise(w / cell * 0.6, 21u), vnoise(w / cell * 0.6 + 7.0, 21u)) * 1.4;
     let f = floor(q);
     let k = hash2(vec2<i32>(f), 23u);
-    var crop = c * vec3<f32>(0.9, 1.04, 0.8);
+    var crop = c * vec3<f32>(0.92, 1.02, 0.85);
     if k > 0.66 {
-        crop = c * vec3<f32>(1.22, 1.1, 0.78);
+        crop = c * vec3<f32>(1.10, 1.05, 0.84);
     } else if k > 0.33 {
-        crop = c * vec3<f32>(1.05, 0.92, 0.74);
+        crop = c * vec3<f32>(1.00, 0.94, 0.80);
     }
     let e = q - f;
     let hedge_m = 3.0;
     if min(min(e.x, e.y), min(1.0 - e.x, 1.0 - e.y)) * cell / 2.2 < max(hedge_m, u.light.z * 0.5) {
-        crop = mix(c * vec3<f32>(0.62, 0.72, 0.5), crop, smoothstep(2.0, 8.0, u.light.z) * 0.6);
+        crop = mix(c * vec3<f32>(0.72, 0.78, 0.62), crop, smoothstep(2.0, 8.0, u.light.z) * 0.65);
     }
-    return crop;
+    return mix(c, crop, 0.72);
 }
 
 // The ground. Its colour starts from the map's (world_albedo): the colour the far view
@@ -342,9 +341,13 @@ fn fs_terrain(i: TOut) -> GOut {
     var n = normalize(i.normal);
     let t = mat_at(q);
     var m = t.x;
-    // Steep ground sheds its soil: rock on slopes and cliffs.
+    let wq = q + u.field.xy;
+    let cell = u.field.z;
+    // Steep ground sheds its soil into stratified rock ledges (warm ochre to cool slate).
     var cliff = false;
-    if m != SNOW && 1.0 - n.y > 0.45 + 0.12 * lnoise(q, 7.0, 85u) {
+    let slope_k = 1.0 - n.y;
+    let rock_edge = 0.28 + 0.14 * lnoise(wq, cell * 0.4, 85u);
+    if m != SNOW && slope_k > rock_edge {
         m = ROCK;
         cliff = true;
     }
@@ -352,9 +355,13 @@ fn fs_terrain(i: TOut) -> GOut {
     let wet = select(0.0, f32(t.w) / 255.0, in_chunk_cover(q));
     let srf = surface(m, q, vec2<i32>(0), p);
     var albedo = srf.albedo;
+    if cliff {
+        // Cheap geological strata driven by height contours + subtle slope darkening.
+        let band = sin(p.y * 0.09 + lnoise(wq, cell * 0.6, 86u) * 3.2) * 0.5 + 0.5;
+        let strata = mix(lin(0x6d6257u), lin(0x9b8974u), select(0.25, 0.78, band > 0.52));
+        albedo = mix(albedo, strata, 0.72);
+    }
     n = tilted(n, srf.tilt * 0.4);
-    let wq = q + u.field.xy;
-    let cell = u.field.z;
     if !cliff && (lushness(m) > 0.0 || !in_chunk_cover(q)) {
         // Ground cover, and anything outside the hamlet: the map's colour, patterned by
         // the material around its average. (The hamlet's paths and yards keep their own.)
@@ -752,7 +759,8 @@ fn vs_river(@builtin(vertex_index) k: u32, r: RiverIn) -> WOut {
     let y = world_ground_lod(along, u.light.z * 4.0) + 0.4 + u.light.z * 0.5;
     var o: WOut;
     o.world = vec3<f32>(p.x, y, p.y);
-    o.info = vec2<f32>(2.0, 0.0);
+    // Pass ribbon cross-section `c.x` (-1..+1) in info.y so the fragment shader draws wet banks & glint.
+    o.info = vec2<f32>(2.0, c.x);
     o.clip = u.view_proj * vec4<f32>(o.world, 1.0);
     return o;
 }
@@ -763,7 +771,22 @@ fn fs_river(i: WOut) -> @location(0) vec4<f32> {
     if in_chunk(i.world.xz) {
         discard;
     }
-    var col = mix(vec3<f32>(0.36, 0.72, 0.72), vec3<f32>(0.17, 0.45, 0.66), 0.65);
+    let edge = abs(i.info.y);
+    let shallow = vec3<f32>(0.34, 0.68, 0.70);
+    let mid = vec3<f32>(0.16, 0.42, 0.64);
+    let bank = vec3<f32>(0.28, 0.31, 0.24);
+    var col = mix(mid, shallow, smoothstep(0.15, 0.75, edge));
+    // Soft wet bank rim grounds rivers into dry slopes with zero extra geometry.
+    if edge > 0.76 {
+        col = mix(col, bank, 0.72);
+    } else {
+        // Subtle animated flow glint down the sunlit centre of the stream.
+        let wq = i.world.xz + u.field.xy;
+        let flow = lnoise(wq * 0.14 - vec2<f32>(u.wind.z * 0.08, u.wind.z * 0.06), 1.0, 47u);
+        if edge < 0.32 && flow > 0.62 {
+            col = mix(col, vec3<f32>(0.62, 0.84, 0.86), 0.42);
+        }
+    }
     if sunlit(i.world) < 0.5 {
         col *= vec3<f32>(0.58, 0.64, 0.82);
     }
