@@ -76,8 +76,27 @@ fn band_light(albedo: vec3<f32>, light: f32) -> vec3<f32> {
 }
 
 fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
+    // Portable manual bilinear fetch for Rgba32Float (no float-filter extension needed in WebGPU).
+    let res = i32(u.world.x);
+    let max_i = res - 1;
     let uv = clamp((world_xz - u.tile_rect.xy) / u.tile_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
-    return textureSampleLevel(tile_tex, tile_samp, uv, 0.0);
+    let fcoord = uv * (u.world.x - 1.0);
+    let i0 = vec2<i32>(floor(fcoord));
+    let t = fcoord - vec2<f32>(i0);
+    let p00 = clamp(i0, vec2<i32>(0), vec2<i32>(max_i));
+    let p10 = clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), vec2<i32>(max_i));
+    let p01 = clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), vec2<i32>(max_i));
+    let p11 = clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), vec2<i32>(max_i));
+    let a = textureLoad(tile_tex, p00, 0);
+    let b = textureLoad(tile_tex, p10, 0);
+    let c = textureLoad(tile_tex, p01, 0);
+    let d = textureLoad(tile_tex, p11, 0);
+    let elev = mix(mix(a.r, b.r, t.x), mix(c.r, d.r, t.x), t.y);
+    let bdist = mix(mix(a.b, b.b, t.x), mix(c.b, d.b, t.x), t.y);
+    let moist = mix(mix(a.a, b.a, t.x), mix(c.a, d.a, t.x), t.y);
+    // Keep water level sharp across dry banks (never blend NO_WATER into wet level).
+    let nearest = select(select(a.g, b.g, t.x > 0.5), select(c.g, d.g, t.x > 0.5), t.y > 0.5);
+    return vec4<f32>(elev, nearest, bdist, moist);
 }
 
 @vertex
@@ -107,7 +126,7 @@ fn vs_cdlod(v: VertIn, n: NodeIn) -> VOut {
 
 @fragment
 fn fs_cdlod(i: VOut) -> @location(0) vec4<f32> {
-    let s = textureSample(tile_tex, tile_samp, i.tile_uv);
+    let s = sample_tile(i.world_xz);
     let bed = s.r;
     let water = s.g;
     let bank_dist = s.b;

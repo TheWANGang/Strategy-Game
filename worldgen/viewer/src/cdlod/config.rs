@@ -60,8 +60,6 @@ impl ScaleConfig {
 pub struct FloatingOrigin {
     /// Canonical `f64` origin subtracted from all world coordinates before upload.
     pub origin_m: DVec3,
-    /// Snap quantum in metres (prevents sub-texel crawl while panning).
-    pub snap_m: f64,
 }
 
 impl FloatingOrigin {
@@ -71,7 +69,6 @@ impl FloatingOrigin {
         let oz = (camera_target.z / s).floor() * s;
         Self {
             origin_m: DVec3::new(ox, 0.0, oz),
-            snap_m: s,
         }
     }
 

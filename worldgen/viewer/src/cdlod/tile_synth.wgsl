@@ -130,9 +130,15 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
     bed += micro * water_fade;
 
     // Analytical river SDF carving (only when above sea level).
+    // Domain-warp query coords so D8 grid segments meander organically.
     var bank_dist = 1.0e4;
     let rcount = u32(p.misc.y);
     if water <= NO_WATER * 0.5 && rcount > 0u {
+        let rw = vec2<f32>(
+            vnoise(world_xz / 240.0, 51u) - 0.5,
+            vnoise(world_xz / 240.0 + vec2<f32>(13.7, 7.3), 53u) - 0.5,
+        ) * 76.0;
+        let river_xz = world_xz + rw;
         var carve = 0.0;
         var river_water = NO_WATER;
         for (var i = 0u; i < rcount; i++) {
@@ -141,10 +147,10 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
             let pad = seg.half_width_m * 3.0 + 90.0;
             let min_p = min(seg.p0, seg.p1) - pad;
             let max_p = max(seg.p0, seg.p1) + pad;
-            if any(world_xz < min_p) || any(world_xz > max_p) {
+            if any(river_xz < min_p) || any(river_xz > max_p) {
                 continue;
             }
-            let d = sd_segment(world_xz, seg.p0, seg.p1);
+            let d = sd_segment(river_xz, seg.p0, seg.p1);
             let sd = d - seg.half_width_m;
             bank_dist = smin(bank_dist, sd, 24.0);
             if d < seg.half_width_m * 2.4 {
