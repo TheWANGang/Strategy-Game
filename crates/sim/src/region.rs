@@ -41,10 +41,11 @@ pub struct Region {
 /// are plain data and idempotent, so that applying one twice gives the same state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Add `cells` to `region`. A cell owned by another region moves to this one.
-    RegionAdd { region: RegionId, cells: Vec<Cell> },
-    /// Remove `cells` from `region`, leaving them unowned. Cells it does not own are untouched.
-    RegionSub { region: RegionId, cells: Vec<Cell> },
+    /// Give `cells` to `owner`, or make them unowned with `None`. Previous owners lose them.
+    SetOwner {
+        cells: Vec<Cell>,
+        owner: Option<RegionId>,
+    },
 }
 
 /// Why an action was refused. A refused action leaves the state unchanged.
@@ -152,22 +153,17 @@ impl GameState {
     /// # Errors
     /// Returns why the action was refused; the state is then unchanged.
     pub fn apply(&mut self, action: &Action) -> Result<(), ActionError> {
-        let (Action::RegionAdd { region, cells } | Action::RegionSub { region, cells }) = action;
-        if !self.regions.contains_key(region) {
-            return Err(ActionError::UnknownRegion(*region));
+        let Action::SetOwner { cells, owner } = action;
+        if let Some(id) = owner.filter(|id| !self.regions.contains_key(id)) {
+            return Err(ActionError::UnknownRegion(id));
         }
         // Validate everything before changing anything, so a refusal leaves no trace.
         let indices = cells
             .iter()
             .map(|&c| self.index(c).ok_or(ActionError::OutOfBounds(c)))
             .collect::<Result<Vec<_>, _>>()?;
-        let add = matches!(action, Action::RegionAdd { .. });
         for i in indices {
-            if add {
-                self.owners[i] = Some(*region);
-            } else if self.owners[i] == Some(*region) {
-                self.owners[i] = None;
-            }
+            self.owners[i] = *owner;
         }
         Ok(())
     }
@@ -184,46 +180,27 @@ mod tests {
 
     const RED: Colour = Colour([200, 40, 40]);
     const BLUE: Colour = Colour([40, 60, 200]);
-
-    fn add(region: RegionId, cells: &[Cell]) -> Action {
-        Action::RegionAdd {
-            region,
-            cells: cells.to_vec(),
-        }
-    }
-
-    fn sub(region: RegionId, cells: &[Cell]) -> Action {
-        Action::RegionSub {
-            region,
-            cells: cells.to_vec(),
-        }
-    }
-
     const C: Cell = Cell { x: 2, y: 1 };
+
+    fn set(cells: &[Cell], owner: Option<RegionId>) -> Action {
+        Action::SetOwner {
+            cells: cells.to_vec(),
+            owner,
+        }
+    }
 
     #[test]
     fn a_cell_has_at_most_one_owner() {
         let mut s = GameState::new(4, 3);
         let a = s.add_region("A", RED);
         let b = s.add_region("B", BLUE);
-        assert_eq!(s.apply(&add(a, &[C])), Ok(()));
-        assert_eq!(s.apply(&add(b, &[C])), Ok(()));
+        assert_eq!(s.apply(&set(&[C], Some(a))), Ok(()));
+        assert_eq!(s.apply(&set(&[C], Some(b))), Ok(()));
         assert_eq!(s.owner(C), Some(b));
         assert_eq!(s.cells_of(a).count(), 0);
         assert_eq!(s.cells_of(b).collect::<Vec<_>>(), vec![C]);
-    }
-
-    #[test]
-    fn sub_only_removes_own_cells() {
-        let mut s = GameState::new(4, 3);
-        let a = s.add_region("A", RED);
-        let b = s.add_region("B", BLUE);
-        let d = Cell { x: 0, y: 0 };
-        s.apply(&add(a, &[C])).ok();
-        s.apply(&add(b, &[d])).ok();
-        assert_eq!(s.apply(&sub(a, &[C, d])), Ok(()));
+        assert_eq!(s.apply(&set(&[C], None)), Ok(()));
         assert_eq!(s.owner(C), None);
-        assert_eq!(s.owner(d), Some(b));
     }
 
     #[test]
@@ -233,12 +210,12 @@ mod tests {
         let before = s.clone();
         let out = Cell { x: 4, y: 0 };
         assert_eq!(
-            s.apply(&add(a, &[C, out])),
+            s.apply(&set(&[C, out], Some(a))),
             Err(ActionError::OutOfBounds(out))
         );
         let ghost = RegionId(99);
         assert_eq!(
-            s.apply(&add(ghost, &[C])),
+            s.apply(&set(&[C], Some(ghost))),
             Err(ActionError::UnknownRegion(ghost))
         );
         assert_eq!(s, before);
@@ -249,12 +226,11 @@ mod tests {
         let mut s = GameState::new(8, 8);
         let a = s.add_region("A", RED);
         let b = s.add_region("B", BLUE);
-        for act in [add(a, &[C]), sub(a, &[C])] {
-            s.apply(&act).ok();
-            let once = s.clone();
-            s.apply(&act).ok();
-            assert_eq!(s, once);
-        }
+        let act = set(&[C], Some(a));
+        s.apply(&act).ok();
+        let once = s.clone();
+        s.apply(&act).ok();
+        assert_eq!(s, once);
         assert_eq!(
             s.regions().map(|(id, _)| id).collect::<Vec<_>>(),
             vec![a, b]
