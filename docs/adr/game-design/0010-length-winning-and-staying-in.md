@@ -105,8 +105,9 @@ leader:
 
 ### 6. Players can join late and leave early
 
-- A player can **join** a game in progress at an era transition, by founding a new
-  nation in a free region or taking over one run by standing orders.
+- A player can **join** a game in progress at an era transition by taking over a
+  nation that is being run by standing orders. The world is finite and fills up,
+  so there is no free land to found a new nation on (see Alternatives considered).
 - A player who has to **leave** hands their nation to its standing orders (pillar 4):
   it keeps its supply routes running, defends, and makes no new plans. They can
   return and take over at any point.
@@ -121,11 +122,11 @@ leader:
 - **"What matters" must be clear and well chosen.** It decides the winner, so it
   needs to be readable at a glance, and spread so that no nation starts holding most
   of it. That's a new requirement for world generation (ADR 0008), alongside "every
-  nation gets a moment" and room to found new nations at era transitions.
+  nation gets a moment".
 - **Turn timers and standing orders are essential.** A nation must be able to carry
   on safely under standing orders, including as a vassal fighting its overlord's war.
 - **sim:** needs war aims, a measure of whether a side can sustain a war, peace
-  terms, vassals and tribute, rebellion, and nations founded mid-game.
+  terms, vassals and tribute, rebellion, and nations changing hands between players.
 - **multiplayer:** players can join and leave mid-game, and the host must keep absent
   players' nations running. Games are naturally saved at era ends, which also helps
   with host loss ([ADR 0006](../multiplayer/0006-host-disconnect.md)).
@@ -142,6 +143,10 @@ leader:
   direct and logistics-driven, but makes war secondary.
 - **Measured economic strength:** the purest form of "power is what you can move",
   but it rewards whoever is already biggest, and isn't war.
+- **A fresh start for beaten players** (founding a new nation elsewhere, as in some
+  board games): rejected because the world is finite. By the later eras it's
+  filled, so there's nowhere realistic to start again. The same applies to late
+  joiners founding new nations.
 - **Explicit handicaps for the leader:** effective, but they feel like punishment
   for playing well.
 

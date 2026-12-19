@@ -60,5 +60,7 @@ without elimination.
 - **Losses should be capped and temporary** (Sirlin), so supply collapse doesn't
   compound into a hopeless position. Rebellion and raiding are perpetual-comeback
   forces, and must not be so strong that leading feels pointless.
-- **Vassalage might still feel like elimination.** Reconsider the fresh-start option
-  from the earlier draft of ADR 0010 alongside vassalage.
+- **Vassalage might still feel like elimination.** Small World's fresh start doesn't
+  fit us: our world is finite and full by the later eras, so there's nowhere to
+  start again (recorded in ADR 0010). The way back has to come from within the
+  existing world, such as rebellion.

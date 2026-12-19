@@ -30,8 +30,9 @@ points, most of them against ADR 0010:
    (the three-player problem) that can be a deliberate design choice, but has costs:
    stalemates, and the player who avoided fighting winning.
 3. **Being a vassal may still feel like elimination.** Losing places and units
-   "still feels bad". A fresh start (which an earlier draft of ADR 0010 had) is
-   praised as a way to keep conflict without elimination.
+   "still feels bad". A fresh start is praised as a way to keep conflict without
+   elimination, but we've rejected it: our world is finite and full by the later
+   eras, so there's nowhere to start again.
 4. **A decided game should be able to end early.** Two sources suggest the game
    detect a decided outcome and offer to end. Our fixed end prevents an endless game
    but not a pointless final era.
