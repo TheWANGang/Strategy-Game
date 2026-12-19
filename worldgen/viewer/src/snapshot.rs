@@ -1,0 +1,111 @@
+//! Native, windowless rendering of one frame to an image file, for checking the look
+//! without a browser: `worldgen-viewer --snapshot out.ppm [preset] [seed] [yaw] [zoom]`.
+
+use eframe::egui_wgpu::wgpu;
+
+use crate::camera::{Camera, auto_pitch};
+use crate::stylized::Stylized;
+use crate::renderer::{FrameParams, Look, OverlayOptions, Renderer, surface_units};
+use crate::world;
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let out = args.first().cloned().unwrap_or_else(|| "snapshot.ppm".into());
+    let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
+    let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(42);
+    let yaw: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(45.0);
+    let zoom: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(22.0);
+    let (w, h) = (
+        args.get(5).and_then(|s| s.parse().ok()).unwrap_or(640u32),
+        args.get(6).and_then(|s| s.parse().ok()).unwrap_or(380u32),
+    );
+
+    let world = world::generate(&preset, seed, 6, world::SIZES[0]).map_err(|e| e.to_string())?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no adapter: {e}"))?;
+    let supported = adapter.limits();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("snapshot"),
+        required_limits: wgpu::Limits {
+            max_storage_buffer_binding_size: supported.max_storage_buffer_binding_size,
+            max_buffer_size: supported.max_buffer_size,
+            ..wgpu::Limits::default()
+        },
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no device: {e}"))?;
+
+    let mut renderer = Renderer::new(&device);
+    renderer.set_world(&device, &queue, &world);
+    let mut look = Look::default();
+    if std::env::var_os("SNAPSHOT_NO_SHADOWS").is_some() {
+        look.shadows = false;
+    }
+    if let Some(r) = std::env::var("SNAPSHOT_ROUGHNESS").ok().and_then(|v| v.parse().ok()) {
+        look.roughness = r;
+    }
+    let t = &world.terrain;
+    let max_height = (0..t.width * t.height)
+        .map(|i| surface_units(&world, &look, i))
+        .fold(0.0_f32, f32::max)
+        + 0.5;
+    let mut camera = Camera::fit(t.width, t.height);
+    if let Some(s) = world.manifest.starts.first() {
+        camera.target = glam::Vec3::new(s.x as f32 + 0.5, 0.0, s.y as f32 + 0.5);
+    }
+    if let (Some(x), Some(z)) = (args.get(7).and_then(|s| s.parse().ok()), args.get(8).and_then(|s| s.parse().ok())) {
+        if x >= 0.0 {
+            camera.target = glam::Vec3::new(x, 0.0, z);
+        }
+    }
+    if args.get(9).map(String::as_str) == Some("peak") {
+        // Look at the highest land.
+        let i = (0..t.width * t.height)
+            .max_by(|&a, &b| t.elevation_m[a].total_cmp(&t.elevation_m[b]))
+            .unwrap_or(0);
+        camera.target = glam::Vec3::new((i % t.width) as f32 + 0.5, 0.0, (i / t.width) as f32 + 0.5);
+    }
+    camera.yaw_deg = yaw;
+    camera.zoom = zoom;
+    let traced = args.get(10).map(String::as_str) == Some("traced");
+    if !traced {
+        camera.pitch_deg = auto_pitch(zoom);
+    }
+    let camera = camera.snapped(h as f32);
+    let overlay = OverlayOptions::default();
+    let params = FrameParams {
+        camera: &camera,
+        look: &look,
+        mode: 0,
+        time: 0.0,
+        hover: None,
+        overlay: &overlay,
+        show_overlay: false,
+        max_height,
+    };
+    let (w, h, rgba) = if traced {
+        renderer.render(&device, &queue, &world, [w, h], &params);
+        renderer.read_color(&device, &queue).ok_or("readback failed")?
+    } else {
+        let mut stylized = Stylized::new(&device);
+        let start = std::time::Instant::now();
+        stylized.render(&device, &queue, &world, [w, h], &params);
+        println!("stylised first frame (mesh build) in {} ms", start.elapsed().as_millis());
+        stylized.read_color(&device, &queue).ok_or("readback failed")?
+    };
+    let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+    for px in rgba.chunks_exact(4) {
+        ppm.extend_from_slice(&px[..3]);
+    }
+    std::fs::write(&out, ppm).map_err(|e| e.to_string())?;
+    println!("wrote {out} ({w}x{h})");
+    Ok(())
+}

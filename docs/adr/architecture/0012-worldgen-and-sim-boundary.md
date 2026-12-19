@@ -26,7 +26,7 @@ At the same time, [docs/research/world-generation.md](../../research/world-gener
 - Create a separate `worldgen` crate (to be added to `[workspace.metadata.architecture]` and `ARCHITECTURE.md` once this record is accepted).
 - `worldgen` runs only at game start (called by `host`) and in offline tuning tools. It may use floating-point maths and approved third-party noise/math crates without weakening `sim`'s lints.
 - `sim` remains pure, float-free, and free of world-generation code.
-- A lightweight standalone tool/viewer renders generated worlds and their overlaid graphs (starting with PNG contact sheets per preset) so generation can be tuned before building the full game client.
+- A standalone interactive world viewer renders generated worlds and their overlaid graphs so generation can be tuned before building the full game client. It runs in the browser (Rust, `wgpu`, WebGPU), generates worlds there, and lives in `worldgen/viewer` (see [ADR 0013](../presentation/0013-rendering-generated-worlds.md)).
 
 ### 2. Staged, raster-backed generation
 
@@ -46,11 +46,12 @@ Every generated world compiles down to three linked structures sharing `PlaceId`
 |----------|----------|----------|----------------------|
 | `SimWorld` | `sim` | Pure-integer graph of places (harbours, river mouths/crossings, fertile plains, passes, straits, sea zones) and routes (sea lanes, rivers, land corridors, capacities, lengths, build/upgrade costs, resource tags). | Initial state input; changes stay small graph edits. |
 | `TerrainSummary` | `sim` (read-only) | Compact integer grid (e.g. `256×256`, `elevation: u8` + `terrain_class: u8`, ~128 KB) for deterministic validation, costing, and border reach. | **Immutable.** Hashed once at game start; never copied into per-turn diffs or mutated pixel buffers. |
-| `WorldGeometry` | presentation (`web`, `native`) | High-resolution 2D painted material raster (e.g. `512×512` or `1024×512`, *Noita*-style pixel map with material IDs, elevation, and seeded shade noise) plus pixel coordinates and polylines for every `PlaceId` and `RouteId`. | Updated locally on clients from small `sim` events (never synced pixel-by-pixel). |
+| `WorldGeometry` | presentation (`web`, `native`) | High-resolution material raster for the 2.5D isometric view (*Noita*-style pixels with material IDs, elevation, and seeded shade noise; significantly larger than today's `512×256`) plus pixel coordinates and polylines for every `PlaceId` and `RouteId`. | Updated locally on clients from small `sim` events (never synced pixel-by-pixel). |
 
-### 4. Painted 2D pixel world with local visual life — not pixel physics in `sim`
+### 4. A 2.5D isometric pixel world with local visual life — not pixel physics in `sim`
 
-- **Aesthetic and readability:** Render the world as a dense, top-down (or subtle-relief) 2D painted pixel map (*Noita*-style material variation, crisp silhouettes, animated wakes, drifting wind-aligned smoke, creeping winter ice, glowing cities, scarred battlegrounds). Avoiding full 3D geometry prevents peaks from occluding straits, passes, and supply routes, and keeps multi-era art affordable in both WASM and native.
+- **View and aesthetic:** Render the world as a **2.5D isometric** diorama with **rotation**: terrain has real relief, drawn in a *Noita*-style pixel look (dense material variation, crisp silhouettes) in the spirit of *Wild 'n Chill*-style isometric worlds, with local life such as animated wakes, drifting wind-aligned smoke, creeping winter ice, glowing cities and scarred battlegrounds. Relief makes valleys, ridges, passes and rain shadows readable at a glance.
+- **Occlusion:** Relief can hide straits, passes and routes behind high ground. Rotation is the first answer; a **transparency solution** for terrain that hides useful elements (for example fading or cutting away occluding terrain near the cursor or around selected routes) is to be considered later. Height exaggeration is adjustable.
 - **No per-pixel simulation in `sim`:** Water ripples, smoke, embers, ice creep, and canal-digging water inflow run locally on each client as presentation effects driven by compact, deterministic `sim` events. The host never sends pixel diffs over WebRTC, and hidden enemy activity (smoke, active digs, fleets) is never sent to players who cannot observe it ([ADR 0007](../game-design/0007-design-pillars.md), pillar 6).
 - **Semantic zoom:** Rich pixel detail up close pairs with slightly desaturated terrain, crisp ink borders, elevated/bold route lines, and clear hub/alert badges when zoomed out, preserving legibility ([ADR 0007](../game-design/0007-design-pillars.md), pillar 4).
 
@@ -71,6 +72,15 @@ Freehand player-drawn infrastructure (especially **canals**, and later roads/rai
 4. **Automatic lock gates:** across moderate hills, step the channel with lock gates instead of carving impossible vertical slot canyons — and never drain elevated inland lakes into the sea.
 5. **Splice into `SimWorld`:** mutable game state stores only the compact accepted command (`BuildCanal { waypoints, ... }`). On completion, `sim` splices a real `RouteId` into the graph (connecting to existing hubs or inserting a junction node), so network supply, resource connections, blockades, forts, and raids ([ADR 0011](../game-design/0011-logistics-model.md)) all work automatically with no special cases. Overlapping simultaneous-turn builds resolve deterministically (merge at a shared junction or reject/refund the conflicting segment).
 
+### 7. Worldgen decides facts; the renderer only decorates
+
+Anything the rules can depend on is generated (or, later, game state) at a fixed resolution and shared by every player. The renderer may add detail below that resolution only as decoration that never contradicts the rules.
+
+- **Generated facts:** elevation, water, rivers (course and flow), climate, materials, resources, and **vegetation density and kind per cell**. Forest affects reach, movement, timber and possibly concealment, so it's a `worldgen` output (in `TerrainSummary` for `sim` and in `WorldGeometry` for presentation), not something each renderer infers from materials. Forest cover then changes during play ([ADR 0014](../game-design/0014-deforestation-and-forestry.md)): `TerrainSummary` keeps the generated starting cover, and `sim` records clearing and replanting as compact game state.
+- **The human layer is game state, not terrain:** farmland, settlements and roads come from `sim` and the client's filtered view, not from `worldgen` materials. The one exception is the small amount of farmland that exists at the start where it forms naturally ([ADR 0014](../game-design/0014-deforestation-and-forestry.md)): `worldgen` marks those sites, and they become game state from turn 1. (`MaterialId::FarmlandPlain` is a misnomer to revisit: today it marks fertile plain, not farms.)
+- **Ground shape below cell size is a fact, not decoration.** It decides where buildings fit and how troops move, so contours must match between players. The authoritative fine surface comes from shared data (generated once by the host and distributed with the world), possibly with a pre-computed navigation mesh or placement grid derived from it. Renderers draw that surface and may smooth between its samples, but must not add relief that changes what looks buildable or passable.
+- **Pure decoration:** individual tree positions and shapes, river meanders within the generated course, ground texture, light, shadow, water effects. It's deterministic from the world seed so everyone sees the same world, but nothing in `sim` reads it.
+
 ## Consequences
 
 - **Pure, tiny `sim`:** `sim` stays deterministic, fast to hash, cheap to save in browser IndexedDB ([ADR 0006](../multiplayer/0006-host-disconnect.md)), and light over WebRTC star ([ADR 0003](../net/0003-transport-webrtc-star.md)). `TerrainSummary` is static and hashed once.
@@ -81,7 +91,7 @@ Freehand player-drawn infrastructure (especially **canals**, and later roads/rai
   - `SimWorld`, `TerrainSummary`, and `WorldGeometry` must keep their `PlaceId`/`RouteId` mappings and polylines strictly in sync.
   - Graph compilation (harbour shelter scoring, strait pinch-point detection, pass routing, route pruning) and multi-era fairness scoring have no off-the-shelf crate and will take tuning by eye and play.
   - Freehand validation/smoothing must be written carefully in integer maths inside `sim` (or a small shared pure helper).
-  - Presentation needs clean semantic zoom so dense pixel textures never hide routes or supply warnings.
+  - Presentation needs clean semantic zoom so dense pixel textures never hide routes or supply warnings, and a way to keep relief from hiding them (rotation now, transparency later).
 - **Crates affected once accepted:**
   - Add `worldgen` to `[workspace.metadata.architecture]` in `Cargo.toml` and `ARCHITECTURE.md` (with no dependency on `net`, `protocol`, `lobby`, `host`, or `client`).
   - `host` depends on `worldgen` to generate a game's world at start.
@@ -92,7 +102,8 @@ Freehand player-drawn infrastructure (especially **canals**, and later roads/rai
 ## Alternatives considered
 
 - **Put world generation inside `sim`:** forces erosion, noise, and climate into integer maths even though the host only generates the world once and stores it.
-- **Full 3D painted voxel diorama:** visually charming and cheap to author props for, but chunked greedy meshing is heavier in WASM and 3D peaks can occlude straits, passes, and routes.
+- **Flat top-down 2D painted map** (an earlier version of this record): nothing is ever occluded, but relief, valleys and passes are harder to read, and the world has less charm.
+- **Free perspective 3D camera:** most flexible, but occlusion and camera handling get much harder, and readability of the network suffers.
 - **Fixed static provinces (*Europa Universalis* / *Risk* style):** clean graph, but borders cannot grow organically; early civilisations feel oversized or cramped.
 - **Manual tile claiming (fine hex/square grid):** organic growth, but invites tile-by-tile bookkeeping against [ADR 0007](../game-design/0007-design-pillars.md), pillar 4.
 - **Pre-baked canal sites only:** simpler (removes the need for `TerrainSummary` in `sim`), but removes player creativity and surprise engineering choices.
@@ -100,9 +111,10 @@ Freehand player-drawn infrastructure (especially **canals**, and later roads/rai
 
 ## Open questions
 
-1. Exact resolutions for `TerrainSummary` (e.g. `256×256`) and `WorldGeometry` (e.g. `512×512` or `1024×512`), and whether world maps wrap horizontally.
+1. Exact resolutions for `TerrainSummary` and `WorldGeometry`, and whether world maps wrap horizontally. Worlds will need to be significantly larger than today's `512×256`.
 2. Exact algorithms and spacing/pruning rules for harbour shelter scoring, strait detection, mountain pass routing, and keeping the route graph readable.
-3. Where the standalone world viewer lives (binary inside `worldgen` vs. separate tool crate) — starting with PNG contact sheets, later an interactive previewer.
+3. ~~Where the standalone world viewer lives~~ — answered: `worldgen/viewer`, an interactive browser viewer ([ADR 0013](../presentation/0013-rendering-generated-worlds.md)).
 4. Whether players can found new hubs anywhere viable on `TerrainSummary`, or only at extracted candidate sites (bays, river mouths, passes, oases).
 5. Canal capacity tiers (e.g. shallow barge canal vs. ocean-ship canal, upgradable across eras) and whether neglected canals require maintenance or silt up.
 6. Whether `worldgen` generates a fine polygon mesh internally before rasterising, or stays raster-only throughout.
+7. The style of ground shape below cell size (smooth, terraced, stepped) and its resolution, since buildings and movement depend on it; and whether movement uses a pre-computed navigation mesh.

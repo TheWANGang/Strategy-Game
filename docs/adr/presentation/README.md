@@ -5,12 +5,16 @@ out of scope while [ADR 0008](../netv2/0008-native-only.md) stands.
 
 ## Records
 
-None yet. [ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md) (proposed)
-proposes a 2D painted pixel map (*Noita*-style) with local visual effects and semantic zoom.
+- [0013: Rendering generated worlds](0013-rendering-generated-worlds.md)
+
+[ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md) and ADR 0013 (both proposed)
+propose a 2.5D isometric, *Noita*-style pixel view with rotation, rendered with `wgpu`
+(WebGPU in the browser), with `egui` for tooling.
 
 ## Open questions
 
 | Question | Also affects |
 |----------|--------------|
-| Technology: a game engine (for example Bevy), a lightweight library (for example macroquad), or a web UI framework | architecture (how much is shared between web and native) |
+| Whether `egui` suits the game's interface long-term, or only tooling (rendering is `wgpu`, see ADR 0013) | architecture |
+| How to keep relief from hiding strategic elements (transparency) | game-design |
 | Art style and how much art we can realistically produce | game-design |

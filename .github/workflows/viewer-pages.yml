@@ -1,0 +1,49 @@
+# Builds the world viewer (worldgen/viewer) for the browser and publishes it to
+# GitHub Pages, so anyone can try generated worlds from a link.
+name: World viewer (GitHub Pages)
+
+on:
+  push:
+    branches: [explore/worldgen]
+    paths: ["worldgen/**", ".github/workflows/viewer-pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (toolchain from rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: worldgen/viewer
+      - name: Install trunk
+        run: |
+          curl -sSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin
+          trunk --version
+      - name: Build
+        working-directory: worldgen/viewer
+        run: trunk build --release
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: worldgen/viewer/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
