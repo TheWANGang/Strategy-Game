@@ -19,6 +19,7 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     let w = grid.width;
     let h = grid.height;
     let aspect = w as f32 / h as f32;
+    let landform = params.landform_scale.clamp(0.25, 16.0);
 
     // 1. Seed tectonic plates (Voronoi with domain warp at lookup time).
     let plate_count = params.plate_count.max(6) as usize;
@@ -100,17 +101,10 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             let idx = y * w + x;
 
             // Domain warp coordinates for organic plate borders and coastlines.
-            let wu = warp_noise.fbm_map(u, v, 2.2, aspect, 3, 2.0, 0.5, grid.wrap_x) * warp_strength;
-            let wv = warp_noise.fbm_map(
-                u + 0.31,
-                v + 0.17,
-                2.2,
-                aspect,
-                3,
-                2.0,
-                0.5,
-                grid.wrap_x,
-            ) * warp_strength;
+            let wu =
+                warp_noise.fbm_map(u, v, 2.2, aspect, 3, 2.0, 0.5, grid.wrap_x) * warp_strength;
+            let wv = warp_noise.fbm_map(u + 0.31, v + 0.17, 2.2, aspect, 3, 2.0, 0.5, grid.wrap_x)
+                * warp_strength;
             let px = (u + wu) * w as f32;
             let py = ((v + wv).clamp(0.0, 1.0)) * h as f32;
 
@@ -266,8 +260,7 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                         blob = blob.max(falloff * falloff * (3.0 - 2.0 * falloff));
                     }
                     let frag = (1.0 - params.fragmentation) * 0.55;
-                    let low_freq =
-                        macro_noise.fbm_map(u, v, 1.6, aspect, 3, 2.0, 0.5, grid.wrap_x);
+                    let low_freq = macro_noise.fbm_map(u, v, 1.6, aspect, 3, 2.0, 0.5, grid.wrap_x);
                     -0.38 + blob * (0.58 + frag * 0.35) + low_freq * 0.38
                 }
                 WorldPreset::Frontier => {
@@ -281,9 +274,11 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 }
             };
 
-            let base_fbm = base_noise.fbm_map(u, v, 3.2, aspect, 5, 2.05, 0.5, grid.wrap_x);
-            let ridged = ridge_noise.ridged_map(u, v, 4.4, aspect, 4, grid.wrap_x);
-            let fine = detail_noise.fbm_map(u, v, 11.0, aspect, 3, 2.0, 0.45, grid.wrap_x);
+            let base_fbm =
+                base_noise.fbm_map(u, v, 3.2 * landform, aspect, 5, 2.05, 0.5, grid.wrap_x);
+            let ridged = ridge_noise.ridged_map(u, v, 4.4 * landform, aspect, 4, grid.wrap_x);
+            let fine =
+                detail_noise.fbm_map(u, v, 11.0 * landform, aspect, 3, 2.0, 0.45, grid.wrap_x);
 
             // Soft polar taper so extreme top/bottom edges form sea/ice unless inland sea.
             let polar_taper = if params.preset == WorldPreset::InlandSea {
@@ -314,17 +309,17 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
         .round() as usize;
     let sea_raw = sorted[ocean_idx.min(sorted.len() - 1)];
 
-    // Convert normalized elevation into plausible metres: [-4800, +5200].
+    // Convert normalized elevation into metres: about [-4400, +5400] at relief 1.0.
     let max_above = (sorted[sorted.len() - 1] - sea_raw).max(0.25);
     let max_below = (sea_raw - sorted[0]).max(0.25);
     for (i, &val) in raw.iter().enumerate() {
         let rel = val - sea_raw;
         grid.elevation_m[i] = if rel >= 0.0 {
             // Concave curve gives broad fertile plains with dramatic alpine peaks.
-            (rel / max_above).powf(1.28) * (3600.0 + params.ruggedness * 1800.0)
+            (rel / max_above).powf(1.28) * (3600.0 + params.ruggedness * 1800.0) * params.relief
         } else {
             // Shallow coastal shelves dropping down to abyssal plains.
-            -(((-rel) / max_below).powf(0.95) * 4400.0)
+            -(((-rel) / max_below).powf(0.95) * 4400.0 * params.relief)
         };
     }
     grid.sea_level_m = 0.0;
@@ -411,8 +406,8 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
 
             let grad_x = (e10 - e00) * (1.0 - ty) + (e11 - e01) * ty;
             let grad_y = (e01 - e00) * (1.0 - tx) + (e11 - e10) * tx;
-            let height_old = (e00 * (1.0 - tx) + e10 * tx) * (1.0 - ty)
-                + (e01 * (1.0 - tx) + e11 * tx) * ty;
+            let height_old =
+                (e00 * (1.0 - tx) + e10 * tx) * (1.0 - ty) + (e01 * (1.0 - tx) + e11 * tx) * ty;
 
             dir_x = dir_x * inertia - grad_x * (1.0 - inertia);
             dir_y = dir_y * inertia - grad_y * (1.0 - inertia);
@@ -428,14 +423,17 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
 
             let new_x = x + dir_x;
             let new_y = y + dir_y;
-            if new_y < 1.0 || new_y >= hf - 2.0 || (!grid.wrap_x && (new_x < 1.0 || new_x >= wf - 2.0)) {
+            if new_y < 1.0
+                || new_y >= hf - 2.0
+                || (!grid.wrap_x && (new_x < 1.0 || new_x >= wf - 2.0))
+            {
                 break;
             }
             let height_new = grid.sample_elevation_bilinear(new_x, new_y);
             let delta_h = height_new - height_old;
 
-            let capacity = (-delta_h * speed * water * sediment_capacity_factor)
-                .max(min_sediment_capacity);
+            let capacity =
+                (-delta_h * speed * water * sediment_capacity_factor).max(min_sediment_capacity);
 
             if sediment > capacity || delta_h > 0.0 {
                 let amount = if delta_h > 0.0 {
@@ -449,7 +447,9 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
                 grid.elevation_m[(cy + 1) * w + cx] += amount * (1.0 - tx) * ty;
                 grid.elevation_m[(cy + 1) * w + rx] += amount * tx * ty;
             } else {
-                let amount = ((capacity - sediment) * erode_speed).min(-delta_h).min(38.0);
+                let amount = ((capacity - sediment) * erode_speed)
+                    .min(-delta_h)
+                    .min(38.0);
                 sediment += amount;
                 grid.elevation_m[cy * w + cx] -= amount * (1.0 - tx) * (1.0 - ty);
                 grid.elevation_m[cy * w + rx] -= amount * tx * (1.0 - ty);
@@ -462,7 +462,10 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
                 break;
             }
 
-            speed = (speed * speed + (-delta_h) * gravity * 0.01).max(0.25).sqrt().min(6.0);
+            speed = (speed * speed + (-delta_h) * gravity * 0.01)
+                .max(0.25)
+                .sqrt()
+                .min(6.0);
             water *= 1.0 - evaporate_speed;
             x = if grid.wrap_x {
                 new_x.rem_euclid(wf)

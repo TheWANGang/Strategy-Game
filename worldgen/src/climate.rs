@@ -18,8 +18,9 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
     // 1. Prevailing wind bands (trade winds, westerlies, polar easterlies) + temperature.
     for y in 0..h {
         let v = (y as f32 + 0.5) / h as f32;
-        // Signed latitude in [-1, 1]; narrow if climate_span < 1.
-        let lat = (v - 0.5) * 2.0 * params.climate_span.clamp(0.25, 1.0);
+        // Signed latitude in [-1, 1] around `latitude_centre`; narrow if climate_span < 1.
+        let lat = (params.latitude_centre + (v - 0.5) * 2.0 * params.climate_span.clamp(0.02, 1.0))
+            .clamp(-1.0, 1.0);
         let abs_lat = lat.abs();
 
         // Zonal prevailing winds (classic 3-cell approximation).
@@ -68,7 +69,9 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
     let max_trace = 36usize;
     for y in 0..h {
         let v = (y as f32 + 0.5) / h as f32;
-        let lat = ((v - 0.5) * 2.0 * params.climate_span).abs();
+        let lat = (params.latitude_centre + (v - 0.5) * 2.0 * params.climate_span)
+            .clamp(-1.0, 1.0)
+            .abs();
         // ITCZ wet belt near equator, subtropical dry belt around 0.25-0.38.
         let itcz = (-(lat * lat) / 0.045).exp() * 0.32;
         let sub_dry = (-((lat - 0.30).powi(2)) / 0.015).exp() * 0.24;
@@ -129,7 +132,8 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
             };
 
             let n = moisture_noise.fbm_map(u, v, 3.8, aspect, 3, 2.0, 0.5, grid.wrap_x) * 0.14;
-            humidity += water_seen.min(0.62) + local_rise + itcz + river_boost + n - shadow - sub_dry;
+            humidity +=
+                water_seen.min(0.62) + local_rise + itcz + river_boost + n - shadow - sub_dry;
             precip[i] = humidity.clamp(0.0, 1.0);
         }
     }
@@ -307,26 +311,10 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
             let mut mask = 0u8;
 
             let n_coal = deposit_noise.fbm_map(u, v, 7.5, aspect, 3, 2.0, 0.5, grid.wrap_x);
-            let n_oil = deposit_noise.fbm_map(
-                u + 0.41,
-                v + 0.29,
-                6.8,
-                aspect,
-                3,
-                2.0,
-                0.5,
-                grid.wrap_x,
-            );
-            let n_iron = deposit_noise.fbm_map(
-                u + 0.73,
-                v + 0.11,
-                8.2,
-                aspect,
-                3,
-                2.0,
-                0.5,
-                grid.wrap_x,
-            );
+            let n_oil =
+                deposit_noise.fbm_map(u + 0.41, v + 0.29, 6.8, aspect, 3, 2.0, 0.5, grid.wrap_x);
+            let n_iron =
+                deposit_noise.fbm_map(u + 0.73, v + 0.11, 8.2, aspect, 3, 2.0, 0.5, grid.wrap_x);
 
             if grid.is_land(i) && grid.bathymetry_m[i] <= 0.0 {
                 // Food: river alluvium, fertile farmland plains, wet savannas.
@@ -359,8 +347,10 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
                     mask |= resource_bits::COAL;
                 }
                 // Oil: arid/desert/steppe lowlands & marshy deltas.
-                if matches!(mat, MaterialId::Desert | MaterialId::Steppe | MaterialId::Marsh)
-                    && e < 620.0
+                if matches!(
+                    mat,
+                    MaterialId::Desert | MaterialId::Steppe | MaterialId::Marsh
+                ) && e < 620.0
                     && n_oil > oil_thresh - 0.22
                 {
                     mask |= resource_bits::OIL;

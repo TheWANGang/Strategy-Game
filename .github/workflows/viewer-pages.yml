@@ -1,102 +1,127 @@
 # Builds the world viewer (worldgen/viewer) for the browser and publishes it to
 # GitHub Pages, so anyone can try generated worlds from a link.
 #
-# Several branches are published side by side so builds can be compared:
-#   explore/worldgen  -> /Strategy-Game/
-#   any other branch  -> /Strategy-Game/<branch, with / replaced by ->/
-# /Strategy-Game/builds.html lists them all.
+# Every branch that carries this file and touches the viewer is published in
+# its own folder, side by side, so builds can be compared:
+#   <branch>          -> /Strategy-Game/<branch, with / replaced by ->/
+#   explore/worldgen  -> also the site's front page (/Strategy-Game/ redirects there)
+#   /Strategy-Game/builds.html lists them all.
 #
-# Deploys always run from explore/worldgen, which holds the branch list below.
-# A push to another listed branch only asks explore/worldgen to rebuild
-# everything. To add a branch, list it here on explore/worldgen and copy this
-# file onto that branch.
+# A push rebuilds only its own branch. The published folders are kept in the
+# gh-pages branch (one commit, rewritten each time), so a branch's update
+# replaces its own folder and leaves every other build in place. Deleting a
+# branch removes its folder (that part runs from the default branch's copy).
+# Run the workflow by hand with a branch name to (re)publish any branch.
+#
+# Deploying always runs from explore/worldgen (the branch the Pages environment
+# allows): other branches store their build, then ask it to deploy.
 name: World viewer (GitHub Pages)
 
 on:
   push:
-    branches: [explore/worldgen, claude/net-regions]
+    branches-ignore: [gh-pages]
     paths: ["worldgen/**", "crates/**", ".github/workflows/viewer-pages.yml"]
+  delete:
   workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to publish (empty: the branch this runs on)"
+        required: false
+      deploy_only:
+        description: "Only deploy what gh-pages holds"
+        type: boolean
+        default: false
 
 env:
-  ROOT_BRANCH: explore/worldgen
-  BRANCHES: "explore/worldgen claude/net-regions"
+  FRONT_BRANCH: explore/worldgen
+  STORE: gh-pages
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
   actions: write
 
-concurrency:
-  group: pages-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  # A push to a branch other than explore/worldgen: rebuild from there.
-  poke:
-    if: github.ref != 'refs/heads/explore/worldgen'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Ask explore/worldgen to rebuild every branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run viewer-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$ROOT_BRANCH"
-
   build:
-    if: github.ref == 'refs/heads/explore/worldgen'
+    if: github.event_name != 'delete' && !inputs.deploy_only
     runs-on: ubuntu-latest
+    # A newer push to the same branch supersedes this one; other branches are not touched.
+    concurrency:
+      group: viewer-build-${{ inputs.branch || github.ref_name }}
+      cancel-in-progress: true
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target-shared
+      BRANCH: ${{ inputs.branch || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          ref: ${{ inputs.branch || github.ref }}
       - name: Install Rust (toolchain from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: worldgen/viewer
-          cache-directories: target-shared
       - name: Install trunk
         run: |
           curl -sSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin
           trunk --version
-      - name: Build every branch
+      - name: Build
+        run: cd worldgen/viewer && trunk build --release
+      - name: Store in gh-pages
         run: |
           set -euo pipefail
-          site="$GITHUB_WORKSPACE/site"
-          mkdir -p "$site"
-          links=""
-          for branch in $BRANCHES; do
-            if ! git rev-parse --verify --quiet "origin/$branch" >/dev/null; then
-              echo "::warning::branch $branch not found, skipped"
-              continue
-            fi
-            if [ "$branch" = "$ROOT_BRANCH" ]; then slug=""; else slug="${branch//\//-}"; fi
-            tree="$RUNNER_TEMP/tree-${branch//\//-}"
-            git worktree add --detach "$tree" "origin/$branch"
-            (cd "$tree/worldgen/viewer" && trunk build --release)
-            mkdir -p "$site/$slug"
-            cp -r "$tree/worldgen/viewer/dist/." "$site/$slug/"
-            commit=$(git log -1 --format='%h %s' "origin/$branch" | sed 's/&/\&amp;/g; s/</\&lt;/g')
-            links="$links<li><a href=\"./$slug${slug:+/}\">$branch</a> <small>$commit</small></li>"
-          done
-          cat > "$site/builds.html" <<EOF
-          <!doctype html><meta charset="utf-8"><title>Viewer builds</title>
-          <body style="font-family:sans-serif;max-width:40em;margin:2em auto">
-          <h1>Viewer builds</h1><ul>$links</ul></body>
-          EOF
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
+          slug="${BRANCH//\//-}"
+          commit=$(git log -1 --format='%h %s')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          .github/scripts/pages-store.sh update "$slug" "$BRANCH" "$commit" worldgen/viewer/dist
+
+  remove:
+    if: github.event_name == 'delete' && github.event.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove the branch's folder from gh-pages
+        env:
+          BRANCH: ${{ github.event.ref }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          .github/scripts/pages-store.sh remove "${BRANCH//\//-}"
+
+  # Built or removed on another branch: ask explore/worldgen to deploy.
+  poke:
+    needs: [build, remove]
+    if: >-
+      always() && github.ref_name != 'explore/worldgen' &&
+      (needs.build.result == 'success' || needs.remove.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask explore/worldgen to deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run viewer-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$FRONT_BRANCH" -f deploy_only=true
 
   deploy:
-    needs: build
+    needs: [build, remove]
+    if: >-
+      always() && github.ref_name == 'explore/worldgen' &&
+      (needs.build.result == 'success' || needs.remove.result == 'success' || inputs.deploy_only)
     runs-on: ubuntu-latest
+    # Each deploy publishes all of gh-pages as it is then, so a newer one may replace
+    # an older one that is waiting: nothing is lost.
+    concurrency:
+      group: viewer-deploy
+      cancel-in-progress: true
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
       - id: deployment
         uses: actions/deploy-pages@v4

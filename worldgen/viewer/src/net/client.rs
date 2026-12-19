@@ -26,12 +26,14 @@ use crate::world::{self, World};
 pub const VERSION: u32 = 1;
 
 /// What a world is generated from. Sharing this is sharing the world.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorldSpec {
     pub preset: String,
     pub seed: u64,
     pub size: usize,
     pub players: u32,
+    #[serde(default)]
+    pub shape: world::Shape,
 }
 
 /// An action as it travels between clients (`sim` has no serialisation of its own).
@@ -45,8 +47,15 @@ pub enum WireAction {
 impl From<Action> for WireAction {
     fn from(a: Action) -> Self {
         match a {
-            Action::Grow { region, from, via } => Self::Grow { region: region.0, from: from.0, via },
-            Action::Shrink { region, parcel } => Self::Shrink { region: region.0, parcel: parcel.0 },
+            Action::Grow { region, from, via } => Self::Grow {
+                region: region.0,
+                from: from.0,
+                via,
+            },
+            Action::Shrink { region, parcel } => Self::Shrink {
+                region: region.0,
+                parcel: parcel.0,
+            },
         }
     }
 }
@@ -54,12 +63,15 @@ impl From<Action> for WireAction {
 impl From<WireAction> for Action {
     fn from(a: WireAction) -> Self {
         match a {
-            WireAction::Grow { region, from, via } => {
-                Self::Grow { region: RegionId(region), from: ParcelId(from), via }
-            }
-            WireAction::Shrink { region, parcel } => {
-                Self::Shrink { region: RegionId(region), parcel: ParcelId(parcel) }
-            }
+            WireAction::Grow { region, from, via } => Self::Grow {
+                region: RegionId(region),
+                from: ParcelId(from),
+                via,
+            },
+            WireAction::Shrink { region, parcel } => Self::Shrink {
+                region: RegionId(region),
+                parcel: ParcelId(parcel),
+            },
         }
     }
 }
@@ -82,11 +94,17 @@ pub struct Commit {
     pub hash: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum Msg {
     /// Host to a new guest: the world, the guest's seat, and how many commits follow.
-    Welcome { version: u32, world: WorldSpec, checksum: u64, seat: u8, commits: u64 },
+    Welcome {
+        version: u32,
+        world: WorldSpec,
+        checksum: u64,
+        seat: u8,
+        commits: u64,
+    },
     /// Guest to host: please apply this action for my seat.
     Propose { action: WireAction },
     /// Host to guests: the next entry in the log.
@@ -102,11 +120,14 @@ pub enum Role {
     /// In a room, waiting to learn who hosts.
     Waiting,
     Host,
-    Guest { host: PeerId },
+    Guest {
+        host: PeerId,
+    },
 }
 
 /// Whether this copy of the state agrees with the host's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)] // "in sync" reads better than the alternatives
 pub enum Sync {
     Unknown,
     InSync { seq: u64 },
@@ -172,7 +193,13 @@ pub fn apply_entry(game: &mut GameState, entry: &Entry) -> Result<(), sim::Actio
     match entry {
         Entry::AddRegion { seat, parcel } => {
             let colour = Colour(PALETTE[usize::from(*seat) % PALETTE.len()]);
-            game.add_region(seat_label(*seat), colour, ParcelId(*parcel), PlayerId(*seat)).map(|_| ())
+            game.add_region(
+                seat_label(*seat),
+                colour,
+                ParcelId(*parcel),
+                PlayerId(*seat),
+            )
+            .map(|_| ())
         }
         Entry::Act { seat, action } => game.apply(PlayerId(*seat), &Action::from(*action)),
     }
@@ -195,7 +222,9 @@ impl Client {
     /// The region this client may change, if it has one.
     pub fn my_region(&self, game: &GameState) -> Option<RegionId> {
         let seat = PlayerId(self.my_seat.unwrap_or(0));
-        game.regions().find(|(_, r)| r.player == seat).map(|(id, _)| id)
+        game.regions()
+            .find(|(_, r)| r.player == seat)
+            .map(|(id, _)| id)
     }
 
     /// The player this client acts as.
@@ -220,7 +249,8 @@ impl Client {
             self.become_host(ctx);
         } else {
             self.role = Role::Waiting;
-            self.notes.push("Joined the room; waiting for the host's world".into());
+            self.notes
+                .push("Joined the room; waiting for the host's world".into());
         }
     }
 
@@ -235,17 +265,25 @@ impl Client {
             ctx.game_changed = true;
         }
         self.seat_region(0, ctx);
-        self.sync = Sync::InSync { seq: self.log.len() as u64 };
-        self.notes.push("Hosting: share the room name with the other player".into());
+        self.sync = Sync::InSync {
+            seq: self.log.len() as u64,
+        };
+        self.notes
+            .push("Hosting: share the room name with the other player".into());
     }
 
     /// Host only: give `seat` a starting region and commit it.
     fn seat_region(&mut self, seat: u8, ctx: &mut Ctx<'_>) {
-        let (Some(w), Some(game)) = (ctx.world.as_ref(), ctx.game.as_mut()) else { return };
+        let (Some(w), Some(game)) = (ctx.world.as_ref(), ctx.game.as_mut()) else {
+            return;
+        };
         let starts = &w.manifest.starts;
         let candidates = (0..starts.len())
             .map(|k| (usize::from(seat) + k) % starts.len())
-            .filter_map(|k| w.terrain.index(i64::from(starts[k].x), i64::from(starts[k].y)))
+            .filter_map(|k| {
+                w.terrain
+                    .index(i64::from(starts[k].x), i64::from(starts[k].y))
+            })
             .map(|i| w.terrain.parcel_id[i])
             .chain(0..w.manifest.parcels.len() as u32);
         let mut entries = Vec::new();
@@ -263,7 +301,10 @@ impl Client {
                         .filter_map(|&n| game.grow_into(region, n))
                         .collect();
                     for a in around {
-                        let entry = Entry::Act { seat, action: a.into() };
+                        let entry = Entry::Act {
+                            seat,
+                            action: a.into(),
+                        };
                         if apply_entry(game, &entry).is_ok() {
                             entries.push((entry, game.ownership_hash()));
                         }
@@ -280,14 +321,25 @@ impl Client {
 
     /// Host only: log an entry already applied, and send it to every guest.
     fn commit_applied(&mut self, entry: Entry, hash: u64) {
-        let commit = Commit { seq: self.log.len() as u64, entry, hash };
+        let commit = Commit {
+            seq: self.log.len() as u64,
+            entry,
+            hash,
+        };
         log::info!("net: commit {} by host", commit.seq);
         self.log.push(commit.clone());
         let guests: Vec<PeerId> = self.seats.keys().copied().collect();
         for g in guests {
-            self.send(g, &Msg::Commit { commit: commit.clone() });
+            self.send(
+                g,
+                &Msg::Commit {
+                    commit: commit.clone(),
+                },
+            );
         }
-        self.sync = Sync::InSync { seq: self.log.len() as u64 };
+        self.sync = Sync::InSync {
+            seq: self.log.len() as u64,
+        };
     }
 
     /// A peer is now reachable.
@@ -295,7 +347,9 @@ impl Client {
         if self.role != Role::Host || self.seats.contains_key(&peer) {
             return;
         }
-        let (Some(w), Some(spec)) = (ctx.world.as_ref(), ctx.spec.clone()) else { return };
+        let (Some(w), Some(spec)) = (ctx.world.as_ref(), ctx.spec.clone()) else {
+            return;
+        };
         let seat = u8::try_from(self.seats.len() + 1).unwrap_or(u8::MAX);
         let checksum = world_checksum(w);
         // The new seat's commits reach the guests already seated; the newcomer gets the
@@ -304,7 +358,13 @@ impl Client {
         self.seats.insert(peer, seat);
         self.send(
             peer,
-            &Msg::Welcome { version: VERSION, world: spec, checksum, seat, commits: self.log.len() as u64 },
+            &Msg::Welcome {
+                version: VERSION,
+                world: spec,
+                checksum,
+                seat,
+                commits: self.log.len() as u64,
+            },
         );
         let log = self.log.clone();
         for commit in log {
@@ -315,10 +375,12 @@ impl Client {
 
     pub fn peer_down(&mut self, peer: PeerId) {
         if let Some(seat) = self.seats.remove(&peer) {
-            self.notes.push(format!("{} left (their region stays)", seat_label(seat)));
+            self.notes
+                .push(format!("{} left (their region stays)", seat_label(seat)));
         }
         if self.role == (Role::Guest { host: peer }) {
-            self.notes.push("Lost the host; the game is now local".into());
+            self.notes
+                .push("Lost the host; the game is now local".into());
             self.role = Role::Offline;
         }
     }
@@ -326,20 +388,31 @@ impl Client {
     /// This player wants `action`. Offline and on the host it applies at once; a guest asks
     /// the host. Returns a reason if it was refused locally.
     pub fn act(&mut self, action: Action, ctx: &mut Ctx<'_>) -> Result<(), String> {
-        let Some(game) = ctx.game.as_mut() else { return Err("no game".into()) };
+        let Some(game) = ctx.game.as_mut() else {
+            return Err("no game".into());
+        };
         match self.role {
             Role::Offline => {
-                game.apply(self.me_player(), &action).map_err(|e| e.to_string())?;
+                game.apply(self.me_player(), &action)
+                    .map_err(|e| e.to_string())?;
                 ctx.game_changed = true;
             }
             Role::Host => {
-                let entry = Entry::Act { seat: 0, action: action.into() };
+                let entry = Entry::Act {
+                    seat: 0,
+                    action: action.into(),
+                };
                 apply_entry(game, &entry).map_err(|e| e.to_string())?;
                 let hash = game.ownership_hash();
                 self.commit_applied(entry, hash);
                 ctx.game_changed = true;
             }
-            Role::Guest { host } => self.send(host, &Msg::Propose { action: action.into() }),
+            Role::Guest { host } => self.send(
+                host,
+                &Msg::Propose {
+                    action: action.into(),
+                },
+            ),
             Role::Waiting => return Err("waiting for the host".into()),
         }
         Ok(())
@@ -355,11 +428,18 @@ impl Client {
             }
         };
         match msg {
-            Msg::Welcome { version, world: spec, checksum, seat, .. } => {
+            Msg::Welcome {
+                version,
+                world: spec,
+                checksum,
+                seat,
+                ..
+            } => {
                 self.welcome(from, version, spec, checksum, seat, ctx);
             }
             Msg::Propose { action } => {
-                let (Role::Host, Some(&seat), Some(game)) = (self.role, self.seats.get(&from), ctx.game.as_mut())
+                let (Role::Host, Some(&seat), Some(game)) =
+                    (self.role, self.seats.get(&from), ctx.game.as_mut())
                 else {
                     return;
                 };
@@ -370,7 +450,12 @@ impl Client {
                         self.commit_applied(entry, hash);
                         ctx.game_changed = true;
                     }
-                    Err(e) => self.send(from, &Msg::Refused { reason: e.to_string() }),
+                    Err(e) => self.send(
+                        from,
+                        &Msg::Refused {
+                            reason: e.to_string(),
+                        },
+                    ),
                 }
             }
             Msg::Commit { commit } => self.on_commit(from, commit, ctx),
@@ -378,7 +463,15 @@ impl Client {
         }
     }
 
-    fn welcome(&mut self, from: PeerId, version: u32, spec: WorldSpec, checksum: u64, seat: u8, ctx: &mut Ctx<'_>) {
+    fn welcome(
+        &mut self,
+        from: PeerId,
+        version: u32,
+        spec: WorldSpec,
+        checksum: u64,
+        seat: u8,
+        ctx: &mut Ctx<'_>,
+    ) {
         match self.role {
             Role::Waiting | Role::Offline => {}
             // Both of us thought we were first: the lower id keeps hosting.
@@ -386,26 +479,32 @@ impl Client {
             _ => return,
         }
         if version != VERSION {
-            self.notes.push(format!("The host runs a different version ({version}, here {VERSION})"));
+            self.notes.push(format!(
+                "The host runs a different version ({version}, here {VERSION})"
+            ));
             return;
         }
         if ctx.spec.as_ref() != Some(&spec) || ctx.world.is_none() {
-            let Some(size) = world::SIZES.get(spec.size) else { return };
-            match world::generate(&spec.preset, spec.seed, spec.players, *size) {
+            let Some(size) = world::SIZES.get(spec.size) else {
+                return;
+            };
+            match world::generate(&spec.preset, spec.seed, spec.players, *size, &spec.shape) {
                 Ok(w) => {
                     *ctx.world = Some(w);
                     *ctx.spec = Some(spec.clone());
                     ctx.world_changed = true;
                 }
                 Err(e) => {
-                    self.notes.push(format!("Could not build the host's world: {e}"));
+                    self.notes
+                        .push(format!("Could not build the host's world: {e}"));
                     return;
                 }
             }
         }
         let Some(w) = ctx.world.as_ref() else { return };
         if world_checksum(w) != checksum {
-            self.notes.push("This world differs from the host's (checksum mismatch)".into());
+            self.notes
+                .push("This world differs from the host's (checksum mismatch)".into());
             self.sync = Sync::Diverged { seq: 0 };
         }
         *ctx.game = Some(regions::base_game(w));
@@ -414,16 +513,27 @@ impl Client {
         self.my_seat = Some(seat);
         self.seats.clear();
         self.log.clear();
-        self.notes.push(format!("Joined as {} in {} · seed {}", seat_label(seat), spec.preset, spec.seed));
+        self.notes.push(format!(
+            "Joined as {} in {} · seed {}",
+            seat_label(seat),
+            spec.preset,
+            spec.seed
+        ));
     }
 
     fn on_commit(&mut self, from: PeerId, commit: Commit, ctx: &mut Ctx<'_>) {
         if self.role != (Role::Guest { host: from }) {
             return;
         }
-        let Some(game) = ctx.game.as_mut() else { return };
+        let Some(game) = ctx.game.as_mut() else {
+            return;
+        };
         if commit.seq != self.log.len() as u64 {
-            self.notes.push(format!("Missed commits: expected {}, got {}", self.log.len(), commit.seq));
+            self.notes.push(format!(
+                "Missed commits: expected {}, got {}",
+                self.log.len(),
+                commit.seq
+            ));
             self.sync = Sync::Diverged { seq: commit.seq };
             return;
         }
@@ -431,7 +541,11 @@ impl Client {
         ctx.game_changed = true;
         let seq = commit.seq + 1;
         let ok = applied.is_ok() && game.ownership_hash() == commit.hash;
-        log::info!("net: commit {} applied, {}", commit.seq, if ok { "in sync" } else { "DIVERGED" });
+        log::info!(
+            "net: commit {} applied, {}",
+            commit.seq,
+            if ok { "in sync" } else { "DIVERGED" }
+        );
         self.log.push(commit);
         self.sync = match self.sync {
             Sync::Diverged { .. } => self.sync,

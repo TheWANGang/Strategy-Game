@@ -85,6 +85,41 @@ pub struct WorldParams {
     pub erosion_droplets: u32,
     /// Maximum retry attempts when searching for a valid, fair world.
     pub max_attempts: u32,
+    /// Ground distance covered by one cell, in metres (ADR 0026).
+    #[serde(default = "default_metres_per_cell")]
+    pub metres_per_cell: f32,
+    /// How many hills and valleys fit across the map: 1.0 is the original
+    /// layout, 2.0 halves the spacing between landforms.
+    #[serde(default = "one")]
+    pub landform_scale: f32,
+    /// Multiplies every height and depth: 1.0 gives land up to about
+    /// 3,600–5,400 m and seas down to about 4,400 m.
+    #[serde(default = "one")]
+    pub relief: f32,
+    /// Latitude at the middle of the map, from 0.0 (equator) to 1.0 (pole), in
+    /// the same units as `climate_span`. A small regional map wants a narrow
+    /// span around a temperate centre.
+    #[serde(default)]
+    pub latitude_centre: f32,
+}
+
+/// Scale for the first stage of play (ADR 0026, 0027): a band of people working a
+/// valley region. 100 m cells; about a kilometre of relief; hills and valleys a few
+/// kilometres apart on a 512-cell (about 50 km) map; one temperate climate.
+pub mod band {
+    pub const METRES_PER_CELL: f32 = 100.0;
+    pub const LANDFORM_SCALE: f32 = 4.0;
+    pub const RELIEF: f32 = 0.22;
+    pub const LATITUDE_CENTRE: f32 = 0.5;
+    pub const CLIMATE_SPAN: f32 = 0.06;
+}
+
+fn default_metres_per_cell() -> f32 {
+    100.0
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl WorldParams {
@@ -102,12 +137,16 @@ impl WorldParams {
                 fragmentation: 0.88,
                 ruggedness: 0.58,
                 coastline_detail: 0.85,
-                climate_span: 0.78,
                 river_density: 0.35,
                 resource_spread: 0.45,
                 plate_count: 18,
                 erosion_droplets: 35_000,
                 max_attempts: 8,
+                metres_per_cell: band::METRES_PER_CELL,
+                landform_scale: band::LANDFORM_SCALE,
+                relief: band::RELIEF,
+                latitude_centre: band::LATITUDE_CENTRE,
+                climate_span: band::CLIMATE_SPAN,
             },
             WorldPreset::Continents => Self {
                 preset,
@@ -121,12 +160,16 @@ impl WorldParams {
                 fragmentation: 0.32,
                 ruggedness: 0.62,
                 coastline_detail: 0.68,
-                climate_span: 0.92,
                 river_density: 0.78,
                 resource_spread: 0.55,
                 plate_count: 16,
                 erosion_droplets: 55_000,
                 max_attempts: 8,
+                metres_per_cell: band::METRES_PER_CELL,
+                landform_scale: band::LANDFORM_SCALE,
+                relief: band::RELIEF,
+                latitude_centre: band::LATITUDE_CENTRE,
+                climate_span: band::CLIMATE_SPAN,
             },
             WorldPreset::InlandSea => Self {
                 preset,
@@ -140,12 +183,16 @@ impl WorldParams {
                 fragmentation: 0.22,
                 ruggedness: 0.60,
                 coastline_detail: 0.74,
-                climate_span: 0.65,
                 river_density: 0.72,
                 resource_spread: 0.50,
                 plate_count: 14,
                 erosion_droplets: 55_000,
                 max_attempts: 8,
+                metres_per_cell: band::METRES_PER_CELL,
+                landform_scale: band::LANDFORM_SCALE,
+                relief: band::RELIEF,
+                latitude_centre: band::LATITUDE_CENTRE,
+                climate_span: band::CLIMATE_SPAN,
             },
             WorldPreset::Frontier => Self {
                 preset,
@@ -159,12 +206,16 @@ impl WorldParams {
                 fragmentation: 0.48,
                 ruggedness: 0.68,
                 coastline_detail: 0.70,
-                climate_span: 0.88,
                 river_density: 0.65,
                 resource_spread: 0.25,
                 plate_count: 16,
                 erosion_droplets: 50_000,
                 max_attempts: 8,
+                metres_per_cell: band::METRES_PER_CELL,
+                landform_scale: band::LANDFORM_SCALE,
+                relief: band::RELIEF,
+                latitude_centre: band::LATITUDE_CENTRE,
+                climate_span: band::CLIMATE_SPAN,
             },
         }
     }

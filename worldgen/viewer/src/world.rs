@@ -176,7 +176,9 @@ impl<'a> Reader<'a> {
 pub fn parse_terrain_bin(bytes: &[u8]) -> Result<Terrain, FormatError> {
     let mut r = Reader { bytes, pos: 0 };
     if r.take(8)? != b"SGWTERR1" {
-        return Err(FormatError("terrain.bin: bad magic (expected SGWTERR1)".into()));
+        return Err(FormatError(
+            "terrain.bin: bad magic (expected SGWTERR1)".into(),
+        ));
     }
     let version = r.u32()?;
     if version != 1 {
@@ -279,6 +281,42 @@ pub struct Params {
     pub width: u32,
     pub height: u32,
     pub players: u32,
+    #[serde(default = "default_metres_per_cell")]
+    pub metres_per_cell: f32,
+}
+
+fn default_metres_per_cell() -> f32 {
+    100.0
+}
+
+/// The scale a world is generated at (ADR 0026). Defaults suit the first stage of play.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, Deserialize)]
+pub struct Shape {
+    pub metres_per_cell: f32,
+    /// Hills and valleys across the map (1.0 = one continent's worth).
+    pub landform: f32,
+    /// Multiplies all heights and depths (1.0 = land up to about 5 km).
+    pub relief: f32,
+    /// 0 = gentle, 1 = dramatic; `None` keeps the preset's.
+    pub ruggedness: Option<f32>,
+    /// Latitude at the middle of the map (0 = equator, 1 = pole).
+    pub latitude: f32,
+    /// How far the climate changes from top to bottom of the map.
+    pub climate_span: f32,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        use worldgen::types::band;
+        Self {
+            metres_per_cell: band::METRES_PER_CELL,
+            landform: band::LANDFORM_SCALE,
+            relief: band::RELIEF,
+            ruggedness: None,
+            latitude: band::LATITUDE_CENTRE,
+            climate_span: band::CLIMATE_SPAN,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -467,7 +505,13 @@ impl World {
 pub const SIZES: [(u32, u32); 3] = [(512, 512), (768, 768), (1024, 1024)];
 
 /// Generate a world in-process and read it back through the exported format.
-pub fn generate(preset: &str, seed: u64, players: u32, size: (u32, u32)) -> Result<World, FormatError> {
+pub fn generate(
+    preset: &str,
+    seed: u64,
+    players: u32,
+    size: (u32, u32),
+    shape: &Shape,
+) -> Result<World, FormatError> {
     use worldgen::types::{WorldParams, WorldPreset};
     let preset = WorldPreset::parse(preset)
         .ok_or_else(|| FormatError(format!("unknown preset {preset}")))?;
@@ -475,6 +519,14 @@ pub fn generate(preset: &str, seed: u64, players: u32, size: (u32, u32)) -> Resu
     let area_scale = (size.0 as f64 * size.1 as f64) / (params.width as f64 * params.height as f64);
     params.width = size.0;
     params.height = size.1;
+    params.metres_per_cell = shape.metres_per_cell;
+    params.landform_scale = shape.landform;
+    params.relief = shape.relief;
+    params.latitude_centre = shape.latitude;
+    params.climate_span = shape.climate_span;
+    if let Some(r) = shape.ruggedness {
+        params.ruggedness = r;
+    }
     // Worlds don't wrap east to west: they are bounded regions, not globes.
     params.wrap_x = false;
     // Keep erosion density per cell roughly constant as the world grows.

@@ -8,7 +8,6 @@ use crate::world::{World, flags};
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-
 /// Visual settings shared by the GPU and the CPU (picking and overlays must agree on heights).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
@@ -20,6 +19,8 @@ pub struct Look {
     pub roughness: f32,
     /// How much of the forested ground has trees (0 = none).
     pub forest: f32,
+    /// Size of drawn trees, relative to the original look.
+    pub tree_scale: f32,
     /// Strength of per-pixel material texture.
     pub grain: f32,
     /// Strength of distance haze (0 = off).
@@ -41,6 +42,7 @@ impl Default for Look {
             land_lift: 0.12,
             roughness: 0.6,
             forest: 1.0,
+            tree_scale: 1.0,
             grain: 1.0,
             haze: 0.3,
             shadows: true,
@@ -70,7 +72,9 @@ pub fn surface_smooth(world: &World, look: &Look, x: f32, z: f32) -> f32 {
     let at = |cx: i64, cz: i64| -> f32 {
         let cz = cz.clamp(0, t.height as i64 - 1);
         let cx = cx.clamp(0, t.width as i64 - 1);
-        t.index(cx, cz).map(|i| surface_units(world, look, i)).unwrap_or(0.0)
+        t.index(cx, cz)
+            .map(|i| surface_units(world, look, i))
+            .unwrap_or(0.0)
     };
     let fx = x - 0.5;
     let fz = z - 0.5;
@@ -126,6 +130,32 @@ pub struct Ribbon {
     pub colour: [u8; 4],
 }
 
+/// The shape a prop is drawn as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropKind {
+    /// A standing person: `size` is their height.
+    Figure,
+    /// A round hut with a conical roof: `size` is its height.
+    Hut,
+    /// A small fire: `size` is its height.
+    Fire,
+    /// A worked patch of ground lying on the surface: `size` is its side.
+    Plot,
+}
+
+/// Something small standing on the ground, in world units (cells across, the same
+/// units up), so it is never stretched by the relief exaggeration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Prop {
+    pub kind: PropKind,
+    /// Position in cell coordinates.
+    pub pos: [f32; 2],
+    pub size: f32,
+    /// Rotation about the vertical, radians.
+    pub yaw: f32,
+    pub colour: [u8; 3],
+}
+
 /// Per-frame parameters.
 pub struct FrameParams<'a> {
     pub camera: &'a Camera,
@@ -136,47 +166,57 @@ pub struct FrameParams<'a> {
     pub show_overlay: bool,
     /// Game-state outlines (region borders, hover), drawn whatever `show_overlay` says.
     pub ribbons: &'a [Ribbon],
+    /// People, buildings and other small things standing on the ground.
+    pub props: &'a [Prop],
 }
 
 /// Read an RGBA8 texture back as tightly packed rows.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn read_texture(device: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, size: [u32; 2]) -> Option<(u32, u32, Vec<u8>)> {
-        let [w, h] = size;
-        let row = (w * 4).div_ceil(256) * 256;
-        let buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: u64::from(row * h),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+pub fn read_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    size: [u32; 2],
+) -> Option<(u32, u32, Vec<u8>)> {
+    let [w, h] = size;
+    let row = (w * 4).div_ceil(256) * 256;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: u64::from(row * h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(h),
             },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: Some(h),
-                },
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-        queue.submit([enc.finish()]);
-        let slice = buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        let data = slice.get_mapped_range().ok()?;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            let start = (y * row) as usize;
-            out.extend_from_slice(&data[start..start + (w * 4) as usize]);
-        }
-        Some((w, h, out))
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([enc.finish()]);
+    let slice = buf.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+    let data = slice.get_mapped_range().ok()?;
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let start = (y * row) as usize;
+        out.extend_from_slice(&data[start..start + (w * 4) as usize]);
     }
-
+    Some((w, h, out))
+}

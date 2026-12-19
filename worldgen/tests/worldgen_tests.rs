@@ -75,7 +75,10 @@ fn all_presets_produce_valid_graphs_and_draining_rivers() {
             let p = m.places.iter().find(|p| p.id == s.place_id);
             assert!(p.is_some());
             let kind = p.map(|p| p.kind);
-            assert!(matches!(kind, Some(PlaceKind::Harbour | PlaceKind::RiverMouth)));
+            assert!(matches!(
+                kind,
+                Some(PlaceKind::Harbour | PlaceKind::RiverMouth)
+            ));
         }
     }
 }
@@ -105,7 +108,10 @@ fn tectonic_boundaries_have_no_cliff_like_height_steps() {
             }
         }
     }
-    assert!(!boundary_diffs.is_empty(), "expected adjacent plate boundaries");
+    assert!(
+        !boundary_diffs.is_empty(),
+        "expected adjacent plate boundaries"
+    );
     boundary_diffs.sort_by(f32::total_cmp);
     let p95 = boundary_diffs[((boundary_diffs.len() - 1) * 95) / 100];
     let max = boundary_diffs[boundary_diffs.len() - 1];
@@ -178,27 +184,15 @@ fn binary_export_headers_and_exact_sizes() {
         u32::from_le_bytes(terr[8..12].try_into().expect("ver")),
         GENERATOR_VERSION
     );
-    assert_eq!(
-        u32::from_le_bytes(terr[12..16].try_into().expect("w")),
-        128
-    );
-    assert_eq!(
-        u32::from_le_bytes(terr[16..20].try_into().expect("h")),
-        64
-    );
+    assert_eq!(u32::from_le_bytes(terr[12..16].try_into().expect("w")), 128);
+    assert_eq!(u32::from_le_bytes(terr[16..20].try_into().expect("h")), 64);
     // Header (32) + 8*f32(32) + 2*u32(8) + 1*u16(2) + 6*u8(6) + 1*u32(4) = 52 bytes per cell.
     assert_eq!(terr.len(), 32 + 128 * 64 * 52);
 
     let summ = fs::read(tmp.join("terrain_summary.bin")).expect("read terrain_summary.bin");
     assert_eq!(&summ[0..8], SUMMARY_BIN_MAGIC);
-    assert_eq!(
-        u32::from_le_bytes(summ[12..16].try_into().expect("sw")),
-        64
-    );
-    assert_eq!(
-        u32::from_le_bytes(summ[16..20].try_into().expect("sh")),
-        32
-    );
+    assert_eq!(u32::from_le_bytes(summ[12..16].try_into().expect("sw")), 64);
+    assert_eq!(u32::from_le_bytes(summ[16..20].try_into().expect("sh")), 32);
     // Header (24) + (u8 + u8 + u16 = 4 bytes per summary cell).
     assert_eq!(summ.len(), 24 + 64 * 32 * 4);
 
