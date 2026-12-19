@@ -1,42 +1,40 @@
-// Real-world grounded 2/2.5D micro-props (Step 2: produce the soul).
-// Samples the exact same cached `tile_tex` (bed_height, water_surface, signed_bank_dist, moisture):
-//   - Shallow riverbanks -> sedge / reed tufts
-//   - Shores & steep slopes -> river cobbles & weathered slate/ochre boulders
-//   - Forest edges & meadows -> low scrub bushes & grass tufts
-// Zero CPU instance buffers: purely GPU-driven via `@builtin(instance_index)`.
+// World-fixed, Töpfer-generalized 2/2.5D micro-props & settlement campfire hearth (ADR 0029).
+// Outputs DEMODULATED G-buffer (`g_albedo` + `g_normal`, `surf_class = 0.92` for selective outlines;
+// `albedo.a = 0.95` for glowing hearth embers picked up by the 2.5D Radiance Cascade pass).
+//
+// Fixed canonical world spacing (`12.0 m` stepped hierarchically by 1 or 2) eliminates zoom swimming!
 
 const NO_WATER: f32 = -1.0e5;
 
 struct Frame {
     view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
     sun_view_proj: mat4x4<f32>,
-    origin: vec4<f32>,    // xyz: floating origin, w: col_step_m
+    origin: vec4<f32>,    // xyz: floating origin, w: grid_res
     tile_rect: vec4<f32>, // xy: tile min corner (m), zw: tile span (m)
-    focus: vec4<f32>,     // xyz: focus local, w: vert_step_m
+    focus: vec4<f32>,     // xyz: focus local, w: time (s)
     sun: vec4<f32>,       // xyz: sun dir, w: half_width_m
-    eye: vec4<f32>,       // xyz: eye dir, w: grid_side
+    eye: vec4<f32>,       // xyz: eye dir, w: art_px_m
     world: vec4<f32>,     // x: tile_res, y: world_w_m, z: world_h_m, w: sea_level_m
-    cam_right: vec4<f32>, // xyz: camera right, w: tree_scale
+    cam_right: vec4<f32>, // xyz: camera right, w: topfer_keep
     cam_up: vec4<f32>,    // xyz: camera up, w: shadow_texel
+    hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active
 }
 
 @group(0) @binding(0) var<uniform> u: Frame;
 @group(0) @binding(1) var tile_tex: texture_2d<f32>;
 @group(0) @binding(2) var tile_samp: sampler;
-@group(0) @binding(3) var shadow_map: texture_depth_2d;
-@group(0) @binding(4) var shadow_samp: sampler_comparison;
 
 struct POut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) albedo: vec3<f32>,
-    @location(2) @interpolate(flat) kind: f32, // 0 = boulder, 1 = reed, 2 = shrub
+    @location(2) @interpolate(flat) kind: f32, // 0 = boulder/cobble, 1 = reed, 2 = shrub, 3 = hearth fire
     @location(3) @interpolate(flat) seed: f32,
-    @location(4) local_pos: vec3<f32>,
 }
 
 struct GOut {
-    @location(0) colour: vec4<f32>,
+    @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
 }
 
@@ -79,22 +77,58 @@ fn card_corner(k: u32) -> vec2<f32> {
 @vertex
 fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> POut {
     var o: POut;
+    let c = card_corner(vi % 6u);
+
+    // Instance 0: warm settlement campfire / hearth beacon when within the active tile!
+    if ii == 0u {
+        if u.hearth.w < 0.5 || u.sun.w > 2600.0 {
+            o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+            return o;
+        }
+        let h_world = u.hearth.xz + u.origin.xz;
+        let hs = sample_tile(h_world);
+        let base_y = max(hs.r, select(hs.r, hs.g, hs.g > NO_WATER * 0.5));
+        let scale_f = clamp(u.eye.w * 2.2, 3.2, 9.0);
+        let pos = vec3<f32>(u.hearth.x, base_y, u.hearth.z)
+            + u.cam_right.xyz * (c.x * scale_f)
+            + vec3<f32>(0.0, c.y * scale_f * 1.35, 0.0);
+        o.uv = c;
+        o.albedo = vec3<f32>(1.0, 0.68, 0.24);
+        o.kind = 3.0;
+        o.seed = 0.5;
+        o.clip = u.view_proj * vec4<f32>(pos, 1.0);
+        return o;
+    }
+
+    // World-fixed canonical lattice (`12.0 m` base spacing, stepped by 2 above 950 m half-width).
     let side = 128u;
-    let ix = i32(ii % side) - i32(side / 2u);
-    let iz = i32(ii / side) - i32(side / 2u);
-    let spacing = max(u.sun.w * 2.2 / f32(side), 6.0);
-    let base_cell = floor((u.origin.xz + u.focus.xz) / spacing);
-    let gx = i32(base_cell.x) + ix;
-    let gz = i32(base_cell.y) + iz;
+    let ix = i32((ii - 1u) % side) - i32(side / 2u);
+    let iz = i32((ii - 1u) / side) - i32(side / 2u);
+    let step_mult = select(1, 2, u.sun.w > 950.0);
+    let base_spacing = 12.0;
+    let focus_world = u.origin.xz + u.focus.xz;
+    let anchor_cell = vec2<i32>(floor(focus_world / (base_spacing * f32(step_mult)))) * step_mult;
+    let gx = anchor_cell.x + ix * step_mult;
+    let gz = anchor_cell.y + iz * step_mult;
 
     let r0 = rnd(bitcast<u32>(gx), bitcast<u32>(gz), 11u);
     let r1 = rnd(bitcast<u32>(gx), bitcast<u32>(gz), 23u);
     let r2 = rnd(bitcast<u32>(gx), bitcast<u32>(gz), 37u);
     let r3 = rnd(bitcast<u32>(gx), bitcast<u32>(gz), 53u);
 
+    // Hierarchical Töpfer priority rank so even-lattice sites survive seamlessly as scale widens.
+    let is_coarse = (gx % 2 == 0) && (gz % 2 == 0);
+    let p_rank = select(0.25 + r0 * 0.75, r0 * 0.25, is_coarse);
+    let keep = clamp(sqrt(420.0 / max(u.sun.w, 420.0)), 0.08, 1.0);
+    if p_rank > keep {
+        o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return o;
+    }
+    let fade = smoothstep(keep, keep * 0.72, p_rank);
+
     let world_xz = vec2<f32>(
-        (f32(gx) + 0.5 + (r0 - 0.5) * 0.85) * spacing,
-        (f32(gz) + 0.5 + (r1 - 0.5) * 0.85) * spacing,
+        (f32(gx) + 0.5 + (r0 - 0.5) * 0.82) * base_spacing,
+        (f32(gz) + 0.5 + (r1 - 0.5) * 0.82) * base_spacing,
     );
     let tile_max = u.tile_rect.xy + u.tile_rect.zw;
     if any(world_xz < u.tile_rect.xy) || any(world_xz > tile_max) {
@@ -107,42 +141,54 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let water = s.g;
     let bank_dist = s.b;
     let moist = s.a;
+    let depth = max(water - bed, 0.0);
     let is_water = water > NO_WATER * 0.5 && water >= bed - 0.1;
 
-    // Physical placement rules:
-    //   Reeds: hugging riverbanks (dry rim or very shallow bank edge)
-    //   Boulders/cobbles: beaches, dry banks, rocky bare ground
-    //   Scrub bushes: moist meadow/forest edges
+    // 4-tap concavity check so boulders cluster naturally on rocky crags & river fords!
+    let step_m = max(u.tile_rect.z / max(u.world.x, 1.0), 1.0);
+    let s_e = sample_tile(world_xz + vec2<f32>(step_m, 0.0));
+    let s_w = sample_tile(world_xz - vec2<f32>(step_m, 0.0));
+    let s_n = sample_tile(world_xz + vec2<f32>(0.0, step_m));
+    let s_s = sample_tile(world_xz - vec2<f32>(0.0, step_m));
+    let concav = clamp((s_e.r + s_w.r + s_n.r + s_s.r - 4.0 * bed) / max(step_m * 0.35, 1.0), -1.0, 1.0);
+
     var kind = -1.0;
     var w = 0.0;
     var h = 0.0;
     var albedo = vec3<f32>(0.5);
+    let gen_scale = pow(max(u.sun.w / 420.0, 1.0), 0.28) * fade;
+    let unit_m = base_spacing * gen_scale;
 
-    if bank_dist > -4.0 && bank_dist < 16.0 && r2 > 0.62 {
-        kind = 1.0; // river reed / sedge tuft
-        w = spacing * (0.42 + r3 * 0.25);
-        h = spacing * (0.72 + r3 * 0.40);
-        albedo = mix(vec3<f32>(0.36, 0.46, 0.24), vec3<f32>(0.52, 0.54, 0.29), r3);
-    } else if !is_water && ((bed < 18.0 && r2 > 0.86) || (bank_dist < 28.0 && r2 > 0.84) || (moist < 0.40 && r2 > 0.91)) {
-        kind = 0.0; // coastal boulder / river cobble / field stone
-        w = spacing * (0.40 + r3 * 0.42);
+    if is_water && bank_dist < 8.0 && depth < 0.90 && r2 > 0.52 {
+        // Stepping-stone ford cobble emerging slightly in shallow wading riffles!
+        kind = 0.0;
+        w = unit_m * (0.28 + r3 * 0.22);
+        h = w * 0.58;
+        albedo = mix(vec3<f32>(0.39, 0.38, 0.36), vec3<f32>(0.54, 0.50, 0.43), r3);
+    } else if bank_dist > -3.5 && bank_dist < 15.0 && (!is_water || depth < 0.7) && r2 > 0.58 {
+        kind = 1.0; // river sedge / reed cluster
+        w = unit_m * (0.36 + r3 * 0.24);
+        h = unit_m * (0.64 + r3 * 0.36);
+        albedo = mix(vec3<f32>(0.35, 0.46, 0.23), vec3<f32>(0.50, 0.53, 0.28), r3);
+    } else if !is_water && ((concav < -0.10 && r2 > 0.74) || (bed < 18.0 && r2 > 0.86) || (bank_dist < 26.0 && r2 > 0.83) || (moist < 0.38 && r2 > 0.90)) {
+        kind = 0.0; // crag outcrop boulder / coastal stone / river cobble
+        w = unit_m * (0.36 + r3 * 0.40);
         h = w * (0.62 + r3 * 0.35);
-        albedo = mix(vec3<f32>(0.42, 0.40, 0.39), vec3<f32>(0.60, 0.55, 0.46), r3);
-    } else if !is_water && bed >= 16.0 && bed < 1400.0 && moist > 0.38 && r2 > 0.83 {
-        kind = 2.0; // low scrub bush / meadow tuft
-        w = spacing * (0.58 + r3 * 0.38);
-        h = w * (0.65 + r3 * 0.25);
-        albedo = mix(vec3<f32>(0.29, 0.45, 0.22), vec3<f32>(0.43, 0.55, 0.28), r3);
+        albedo = mix(vec3<f32>(0.41, 0.39, 0.38), vec3<f32>(0.59, 0.53, 0.44), r3);
+    } else if !is_water && bed >= 16.0 && bed < 1450.0 && moist > 0.40 && r2 > 0.82 {
+        kind = 2.0; // meadow / glade scrub bush
+        w = unit_m * (0.50 + r3 * 0.34);
+        h = w * (0.64 + r3 * 0.24);
+        albedo = mix(vec3<f32>(0.28, 0.44, 0.22), vec3<f32>(0.42, 0.54, 0.27), r3);
     }
 
-    if kind < 0.0 {
+    if kind < 0.0 || w < u.eye.w * 0.45 {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
 
-    let c = card_corner(vi % 6u);
     let local_xz = world_xz - u.origin.xz;
-    let base_y = select(bed, max(bed, water) - 0.5, is_water);
+    let base_y = select(bed, max(bed, water) - 0.25, is_water);
     let pos = vec3<f32>(local_xz.x, base_y, local_xz.y)
         + u.cam_right.xyz * (c.x * w)
         + vec3<f32>(0.0, c.y * h, 0.0);
@@ -151,7 +197,6 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     o.albedo = albedo;
     o.kind = kind;
     o.seed = r0 + r1;
-    o.local_pos = pos;
     o.clip = u.view_proj * vec4<f32>(pos, 1.0);
     return o;
 }
@@ -160,45 +205,42 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 fn fs_prop(i: POut) -> GOut {
     let x = abs(i.uv.x);
     let y = i.uv.y;
+    var out: GOut;
+
+    if i.kind > 2.5 {
+        // Settlement campfire: dark stone ring at base + glowing golden-amber flame core (`albedo.a = 0.95`).
+        if y < 0.24 {
+            if x > 0.88 { discard; }
+            let stone_n = normalize(vec3<f32>(i.uv.x * 0.5, 0.6, 0.5));
+            out.albedo = vec4<f32>(vec3<f32>(0.34, 0.31, 0.29), 0.15);
+            out.normal = vec4<f32>(stone_n * 0.5 + 0.5, 0.92);
+            return out;
+        }
+        let fy = (y - 0.20) / 0.80;
+        let flame_w = (1.0 - fy) * 0.62 + 0.08 * sin(fy * 9.0);
+        if x > flame_w { discard; }
+        let core = mix(vec3<f32>(1.0, 0.48, 0.14), vec3<f32>(1.0, 0.88, 0.46), 1.0 - x / max(flame_w, 0.05));
+        out.albedo = vec4<f32>(core, 0.95);
+        out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.92);
+        return out;
+    }
 
     if i.kind < 0.5 {
-        // Rounded boulder silhouette with crisp lit top & cool slate bottom.
         let r = length(vec2<f32>(x, (y - 0.42) * 1.15));
-        if r > 0.82 - 0.10 * sin(i.uv.x * 5.0 + i.seed * 6.0) {
-            discard;
-        }
+        if r > 0.82 - 0.10 * sin(i.uv.x * 5.0 + i.seed * 6.0) { discard; }
     } else if i.kind < 1.5 {
-        // Multi-blade river reed cluster fanning up from wet mud.
         let blade = sin((i.uv.x + (i.seed - 1.0) * 0.15) * 10.5) * 0.5 + 0.5;
         let tip = 1.0 - x * 0.55;
-        if y > tip || blade < 0.48 * y + 0.18 {
-            discard;
-        }
+        if y > tip || blade < 0.48 * y + 0.18 { discard; }
     } else {
-        // Low irregular shrub cluster.
         let r = length(vec2<f32>(x, (y - 0.36) * 1.25));
         let lump = 0.72 + 0.24 * sin(i.uv.x * 4.5 + i.seed * 7.0) * cos(y * 5.0 + i.seed * 5.0);
-        if r > lump {
-            discard;
-        }
+        if r > lump { discard; }
     }
 
-    let n = normalize(vec3<f32>(i.uv.x * 0.45, 0.45 + y * 0.55, 0.35));
-    let sun_dot = max(dot(n, u.sun.xyz), 0.0);
-    let s = u.sun_view_proj * vec4<f32>(i.local_pos + n * 2.0, 1.0);
-    let suv = vec2<f32>(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
-    var sh = 1.0;
-    if all(suv >= vec2<f32>(0.0)) && all(suv <= vec2<f32>(1.0)) && s.z <= 1.0 {
-        sh = textureSampleCompareLevel(shadow_map, shadow_samp, suv, s.z - 0.0022);
-    }
-
-    let shadow_tint = i.albedo * vec3<f32>(0.36, 0.43, 0.52) + vec3<f32>(0.01, 0.02, 0.045);
-    let lit_tint = i.albedo * vec3<f32>(1.10, 1.06, 0.92) + vec3<f32>(0.025, 0.02, 0.005);
-    let k = smoothstep(0.10, 0.72, sun_dot * sh * 0.90 + y * 0.25);
-    let col = mix(shadow_tint, lit_tint, k);
-
-    var out: GOut;
-    out.colour = vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
-    out.normal = vec4<f32>(n * 0.5 + 0.5, 0.66);
+    let n = normalize(vec3<f32>(i.uv.x * 0.45, 0.42 + y * 0.58, 0.35));
+    let base_ao = (1.0 - smoothstep(0.0, 0.35, y)) * 0.20;
+    out.albedo = vec4<f32>(clamp(i.albedo, vec3<f32>(0.0), vec3<f32>(1.0)), base_ao);
+    out.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     return out;
 }

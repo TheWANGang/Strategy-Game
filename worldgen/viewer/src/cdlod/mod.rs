@@ -1,7 +1,9 @@
-//! Unified CDLOD + floating-origin + compute river-SDF + GPU-instanced forest renderer (ADR 0029).
+//! Unified multi-scale CDLOD + 2.5D volume substrate + orthographic view-ray art-pixel surfacer
+//! + demodulated 2.5D Radiance Cascade renderer (ADR 0029).
 //!
-//! Runs alongside `close/` during migration via:
-//! `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw]`
+//! Headless snapshot CLIs:
+//! - `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau]`
+//! - `worldgen-viewer --voxel out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau]`
 
 pub mod config;
 pub mod quadtree;
@@ -11,7 +13,7 @@ use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::wgpu::{self, util::DeviceExt};
 use glam::{DVec3, Mat4, Vec3, Vec4};
 
-use crate::world::{self, World};
+use crate::world::{self, World, flags};
 
 use config::{FloatingOrigin, ScaleConfig};
 use quadtree::{NodeInstance, select_nodes};
@@ -21,10 +23,8 @@ const NO_WATER: f32 = -1.0e5;
 const TILE_RES: u32 = 1024;
 const SHADOW_RES: u32 = 2048;
 const MAX_RIVER_SEGMENTS: usize = 16_384;
-/// Baseline scale placeholder (actual frame resolution is zoom-adaptive in `render_snapshot`).
-#[allow(dead_code)]
-const ART_SCALE: u32 = 3;
 const TREE_CARDS: u32 = 12;
+const TREE_BASE_SPACING_M: f64 = 34.0;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -38,6 +38,7 @@ struct SynthParams {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct FrameUniform {
     view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
     sun_view_proj: [[f32; 4]; 4],
     origin: [f32; 4],
     tile_rect: [f32; 4],
@@ -47,12 +48,19 @@ struct FrameUniform {
     world: [f32; 4],
     cam_right: [f32; 4],
     cam_up: [f32; 4],
+    hearth: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct PostParams {
     params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct PresentParams {
+    scale: [f32; 4],
 }
 
 #[repr(C)]
@@ -72,8 +80,10 @@ pub struct CdlodRenderer {
     scale: ScaleConfig,
     synth_pipeline: wgpu::ComputePipeline,
     synth_bgl: wgpu::BindGroupLayout,
-    shadow_bgl: wgpu::BindGroupLayout,
-    render_bgl: wgpu::BindGroupLayout,
+    scene_bgl: wgpu::BindGroupLayout,
+    light_bgl: wgpu::BindGroupLayout,
+    post_bgl: wgpu::BindGroupLayout,
+    present_bgl: wgpu::BindGroupLayout,
     terrain_pipeline: wgpu::RenderPipeline,
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     voxel_pipeline: wgpu::RenderPipeline,
@@ -81,19 +91,23 @@ pub struct CdlodRenderer {
     prop_pipeline: wgpu::RenderPipeline,
     tree_pipeline: wgpu::RenderPipeline,
     tree_shadow_pipeline: wgpu::RenderPipeline,
+    light_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
-    post_bgl: wgpu::BindGroupLayout,
+    present_pipeline: wgpu::RenderPipeline,
     grid_vb: wgpu::Buffer,
     grid_ib: wgpu::Buffer,
     grid_index_count: u32,
     tile_view: wgpu::TextureView,
     tile_samp: wgpu::Sampler,
+    linear_samp: wgpu::Sampler,
     shadow_view: wgpu::TextureView,
     shadow_samp: wgpu::Sampler,
     frame_buf: wgpu::Buffer,
     synth_buf: wgpu::Buffer,
     post_buf: wgpu::Buffer,
+    present_buf: wgpu::Buffer,
     cached_tile_rect: [f32; 4],
+    cached_shadow_key: [f32; 6],
     macro_view: Option<wgpu::TextureView>,
     river_buf: Option<wgpu::Buffer>,
     river_count: u32,
@@ -101,11 +115,16 @@ pub struct CdlodRenderer {
     world_h_cells: usize,
     wrap_x: bool,
     sea_level_m: f32,
-    live_size: [u32; 2],
-    live_color_view: Option<wgpu::TextureView>,
-    live_norm_view: Option<wgpu::TextureView>,
-    live_depth_view: Option<wgpu::TextureView>,
-    live_post_view: Option<wgpu::TextureView>,
+    starts_world: Vec<DVec3>,
+    art_size: [u32; 2],
+    out_size: [u32; 2],
+    g_albedo_view: Option<wgpu::TextureView>,
+    g_norm_view: Option<wgpu::TextureView>,
+    g_depth_view: Option<wgpu::TextureView>,
+    lit_view: Option<wgpu::TextureView>,
+    post_view: Option<wgpu::TextureView>,
+    present_tex: Option<wgpu::Texture>,
+    present_view: Option<wgpu::TextureView>,
 }
 
 impl CdlodRenderer {
@@ -113,7 +132,7 @@ impl CdlodRenderer {
         let (grid_vb, grid_ib, grid_index_count) = build_static_grid(device, scale.node_grid_res);
 
         let tile_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cdlod tile"),
+            label: Some("cdlod tile cache"),
             size: wgpu::Extent3d { width: TILE_RES, height: TILE_RES, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
@@ -125,10 +144,18 @@ impl CdlodRenderer {
         let tile_view = tile_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let tile_samp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cdlod tile sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let linear_samp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("cdlod sharp-bilinear sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
 
@@ -145,38 +172,12 @@ impl CdlodRenderer {
         let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let shadow_samp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cdlod shadow sampler"),
-            compare: Some(wgpu::CompareFunction::LessEqual),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
 
-        let synth_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cdlod synth params"),
-            size: std::mem::size_of::<SynthParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cdlod frame uniform"),
-            size: std::mem::size_of::<FrameUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let post_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cdlod post params"),
-            size: std::mem::size_of::<PostParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Compute pipeline for unified river-SDF terrain synthesis.
-        let synth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod tile synth"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("tile_synth.wgsl").into()),
-        });
         let synth_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod synth bgl"),
             entries: &[
@@ -185,6 +186,10 @@ impl CdlodRenderer {
                 storage_entry(2, wgpu::ShaderStages::COMPUTE),
                 storage_tex_entry(3),
             ],
+        });
+        let synth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod tile_synth"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("tile_synth.wgsl").into()),
         });
         let synth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod synth layout"),
@@ -200,34 +205,18 @@ impl CdlodRenderer {
             cache: None,
         });
 
-        // Shadow pass bind group layout (no shadow map bound while writing to it).
-        let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod shadow bgl"),
+        // Unified demodulated scene layout (shared by shadow pass AND G-buffer pass — zero shadow fetches in G-buffer!).
+        let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod scene bgl"),
             entries: &[
                 uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
                 sampler_entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::SamplerBindingType::NonFiltering),
             ],
         });
-        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cdlod shadow layout"),
-            bind_group_layouts: &[Some(&shadow_bgl)],
-            immediate_size: 0,
-        });
-        // Shared bind group layout for terrain & tree rendering + shadows.
-        let render_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod render bgl"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                texture_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
-                sampler_entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::SamplerBindingType::NonFiltering),
-                texture_entry(3, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::TextureSampleType::Depth),
-                sampler_entry(4, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::SamplerBindingType::Comparison),
-            ],
-        });
-        let render_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cdlod render layout"),
-            bind_group_layouts: &[Some(&render_bgl)],
+        let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod scene layout"),
+            bind_group_layouts: &[Some(&scene_bgl)],
             immediate_size: 0,
         });
 
@@ -255,7 +244,7 @@ impl CdlodRenderer {
         ];
         let terrain_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cdlod terrain pipeline"),
-            layout: Some(&render_layout),
+            layout: Some(&scene_layout),
             vertex: wgpu::VertexState {
                 module: &terrain_shader,
                 entry_point: Some("vs_cdlod"),
@@ -280,7 +269,7 @@ impl CdlodRenderer {
         });
         let terrain_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cdlod terrain shadow pipeline"),
-            layout: Some(&shadow_layout),
+            layout: Some(&scene_layout),
             vertex: wgpu::VertexState {
                 module: &terrain_shader,
                 entry_point: Some("vs_cdlod_shadow"),
@@ -291,6 +280,86 @@ impl CdlodRenderer {
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let voxel_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod voxel"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("voxel.wgsl").into()),
+        });
+        let voxel_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod voxel pipeline"),
+            layout: Some(&scene_layout),
+            vertex: wgpu::VertexState {
+                module: &voxel_shader,
+                entry_point: Some("vs_voxel"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &voxel_shader,
+                entry_point: Some("fs_voxel"),
+                targets: &[gbuf_target(), gbuf_target()],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let voxel_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod voxel shadow pipeline"),
+            layout: Some(&scene_layout),
+            vertex: wgpu::VertexState {
+                module: &voxel_shader,
+                entry_point: Some("vs_voxel_shadow"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let prop_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod props"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("props.wgsl").into()),
+        });
+        let prop_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod prop pipeline"),
+            layout: Some(&scene_layout),
+            vertex: wgpu::VertexState {
+                module: &prop_shader,
+                entry_point: Some("vs_prop"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &prop_shader,
+                entry_point: Some("fs_prop"),
+                targets: &[gbuf_target(), gbuf_target()],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
                 ..Default::default()
             },
             depth_stencil: Some(depth_state()),
@@ -310,7 +379,7 @@ impl CdlodRenderer {
         })];
         let tree_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cdlod tree pipeline"),
-            layout: Some(&render_layout),
+            layout: Some(&scene_layout),
             vertex: wgpu::VertexState {
                 module: &tree_shader,
                 entry_point: Some("vs_tree"),
@@ -335,7 +404,7 @@ impl CdlodRenderer {
         });
         let tree_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cdlod tree shadow pipeline"),
-            layout: Some(&shadow_layout),
+            layout: Some(&scene_layout),
             vertex: wgpu::VertexState {
                 module: &tree_shader,
                 entry_point: Some("vs_tree_shadow"),
@@ -359,10 +428,49 @@ impl CdlodRenderer {
             cache: None,
         });
 
-        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod post"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod_post.wgsl").into()),
+        // Demodulated Deferred Lighting + 2.5D Radiance Cascade pass.
+        let light_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod light bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(1, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Depth),
+                texture_entry(4, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Depth),
+                sampler_entry(5, wgpu::ShaderStages::FRAGMENT, wgpu::SamplerBindingType::Comparison),
+            ],
         });
+        let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod light"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod_light.wgsl").into()),
+        });
+        let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod light layout"),
+            bind_group_layouts: &[Some(&light_bgl)],
+            immediate_size: 0,
+        });
+        let light_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod light pipeline"),
+            layout: Some(&light_layout),
+            vertex: wgpu::VertexState {
+                module: &light_shader,
+                entry_point: Some("vs_light"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &light_shader,
+                entry_point: Some("fs_light"),
+                targets: &[gbuf_target()],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod post bgl"),
             entries: &[
@@ -371,6 +479,10 @@ impl CdlodRenderer {
                 texture_entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
                 texture_entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Depth),
             ],
+        });
+        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod post"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod_post.wgsl").into()),
         });
         let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod post layout"),
@@ -399,92 +511,79 @@ impl CdlodRenderer {
             cache: None,
         });
 
-        let voxel_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod voxel"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("voxel.wgsl").into()),
+        // GPU Sharp-Bilinear Present pass.
+        let present_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod present bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(1, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: true }),
+                sampler_entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::SamplerBindingType::Filtering),
+            ],
         });
-        let voxel_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod voxel pipeline"),
-            layout: Some(&render_layout),
+        let present_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod present"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod_present.wgsl").into()),
+        });
+        let present_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod present layout"),
+            bind_group_layouts: &[Some(&present_bgl)],
+            immediate_size: 0,
+        });
+        let present_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod present pipeline"),
+            layout: Some(&present_layout),
             vertex: wgpu::VertexState {
-                module: &voxel_shader,
-                entry_point: Some("vs_voxel"),
+                module: &present_shader,
+                entry_point: Some("vs_present"),
                 buffers: &[],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: &voxel_shader,
-                entry_point: Some("fs_voxel"),
-                targets: &[gbuf_target(), gbuf_target()],
+                module: &present_shader,
+                entry_point: Some("fs_present"),
+                targets: &[gbuf_target()],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(depth_state()),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let voxel_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod voxel shadow pipeline"),
-            layout: Some(&shadow_layout),
-            vertex: wgpu::VertexState {
-                module: &voxel_shader,
-                entry_point: Some("vs_voxel_shadow"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: None,
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(depth_state()),
+            primitive: Default::default(),
+            depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
         });
 
-        let prop_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod props"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("props.wgsl").into()),
+        let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod frame uniform"),
+            size: std::mem::size_of::<FrameUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-        let prop_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod prop pipeline"),
-            layout: Some(&render_layout),
-            vertex: wgpu::VertexState {
-                module: &prop_shader,
-                entry_point: Some("vs_prop"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &prop_shader,
-                entry_point: Some("fs_prop"),
-                targets: &[gbuf_target(), gbuf_target()],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(depth_state()),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
+        let synth_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod synth uniform"),
+            size: std::mem::size_of::<SynthParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let post_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod post uniform"),
+            size: std::mem::size_of::<PostParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let present_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod present uniform"),
+            size: std::mem::size_of::<PresentParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
 
         Self {
             scale,
             synth_pipeline,
             synth_bgl,
-            shadow_bgl,
-            render_bgl,
+            scene_bgl,
+            light_bgl,
+            post_bgl,
+            present_bgl,
             terrain_pipeline,
             terrain_shadow_pipeline,
             voxel_pipeline,
@@ -492,19 +591,23 @@ impl CdlodRenderer {
             prop_pipeline,
             tree_pipeline,
             tree_shadow_pipeline,
+            light_pipeline,
             post_pipeline,
-            post_bgl,
+            present_pipeline,
             grid_vb,
             grid_ib,
             grid_index_count,
             tile_view,
             tile_samp,
+            linear_samp,
             shadow_view,
             shadow_samp,
             frame_buf,
             synth_buf,
             post_buf,
+            present_buf,
             cached_tile_rect: [f32::NAN; 4],
+            cached_shadow_key: [f32::NAN; 6],
             macro_view: None,
             river_buf: None,
             river_count: 0,
@@ -512,11 +615,16 @@ impl CdlodRenderer {
             world_h_cells: 0,
             wrap_x: false,
             sea_level_m: 0.0,
-            live_size: [0, 0],
-            live_color_view: None,
-            live_norm_view: None,
-            live_depth_view: None,
-            live_post_view: None,
+            starts_world: Vec::new(),
+            art_size: [0, 0],
+            out_size: [0, 0],
+            g_albedo_view: None,
+            g_norm_view: None,
+            g_depth_view: None,
+            lit_view: None,
+            post_view: None,
+            present_tex: None,
+            present_view: None,
         }
     }
 
@@ -527,30 +635,60 @@ impl CdlodRenderer {
     pub fn reset(&mut self) {
         self.macro_view = None;
         self.river_buf = None;
+        self.starts_world.clear();
         self.cached_tile_rect = [f32::NAN; 4];
+        self.cached_shadow_key = [f32::NAN; 6];
     }
 
     pub fn world_size_m(&self) -> (f64, f64) {
         self.scale.world_size_m(self.world_w_cells, self.world_h_cells)
     }
 
-    /// Upload immutable macro world fields and extracted river SDF segments once per world.
+    /// Upload immutable macro world fields (including Beven & Kirkby Topographic Wetness Index
+    /// and macro regolith concavity in `.a`) and extracted river SDF segments once per world.
     pub fn load_world(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
         let t = &world.terrain;
         let w = t.width;
         let h = t.height;
+        let cell_m = self.scale.cell_m as f32;
         let mut rgba = Vec::with_capacity(w * h * 4);
-        for i in 0..w * h {
-            let e = t.elevation_m[i];
-            let wl = if t.bathymetry_m[i] > 0.0 || e < t.sea_level_m {
-                t.water_level_m[i]
-            } else {
-                NO_WATER
-            };
-            rgba.push(e);
-            rgba.push(wl);
-            rgba.push(t.moisture[i]);
-            rgba.push(t.temperature_c[i]);
+
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let e = t.elevation_m[i];
+                let wl = if t.bathymetry_m[i] > 0.0 || e < t.sea_level_m {
+                    t.water_level_m[i]
+                } else {
+                    NO_WATER
+                };
+
+                // Compute true dimensionless slope `tan(beta)` and Laplacian concavity directly
+                // from canonical metre elevations (`cell_m = 100 m`).
+                let ew = t.index(x as i64 - 1, y as i64).map(|k| t.elevation_m[k]).unwrap_or(e);
+                let ee = t.index(x as i64 + 1, y as i64).map(|k| t.elevation_m[k]).unwrap_or(e);
+                let en = t.index(x as i64, y as i64 - 1).map(|k| t.elevation_m[k]).unwrap_or(e);
+                let es = t.index(x as i64, y as i64 + 1).map(|k| t.elevation_m[k]).unwrap_or(e);
+                let dz_dx = (ee - ew) / (2.0 * cell_m);
+                let dz_dy = (es - en) / (2.0 * cell_m);
+                let tan_beta = (dz_dx * dz_dx + dz_dy * dz_dy).sqrt().max(0.005);
+
+                // Beven & Kirkby (1979) Topographic Wetness Index: ln(a / (tan(beta) + eps)),
+                // where `a` is specific catchment area per unit contour length (metres).
+                let specific_a = (t.flow_accum[i].max(1) as f32 * cell_m).max(cell_m);
+                let twi_raw = (specific_a / (tan_beta + 0.010)).ln();
+                let twi_norm = ((twi_raw - 6.2) / 5.4).clamp(0.0, 1.0);
+
+                // Macro 4-neighbour Laplacian concavity (`> 0` in soil-collecting basins/swales;
+                // `< 0` on windswept rocky crags and plateau divides).
+                let concav = ((ew + ee + en + es - 4.0 * e) / 85.0).clamp(-0.35, 0.35);
+                let twi_regolith = (twi_norm * 0.68 + (0.5 + concav) * 0.32).clamp(0.0, 1.0);
+
+                rgba.push(e);
+                rgba.push(wl);
+                rgba.push(t.moisture[i]);
+                rgba.push(twi_regolith);
+            }
         }
 
         let macro_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -595,11 +733,18 @@ impl CdlodRenderer {
         self.world_h_cells = h;
         self.wrap_x = t.wrap_x;
         self.sea_level_m = t.sea_level_m;
+        self.starts_world = world
+            .manifest
+            .starts
+            .iter()
+            .map(|s| snap_dry_hearth_site(world, &self.scale, s.x as i64, s.y as i64))
+            .collect();
         self.cached_tile_rect = [f32::NAN; 4];
+        self.cached_shadow_key = [f32::NAN; 6];
     }
 
-    /// Zero-readback live render for the interactive egui viewer (native & WebGPU).
-    /// Returns `(post_view, art_size, recreated)`.
+    /// Zero-readback GPU render (shared by interactive `app.rs` and headless snapshots).
+    /// Returns `(present_view, [out_w, out_h], present_recreated)`.
     #[allow(clippy::too_many_arguments)]
     pub fn render_live(
         &mut self,
@@ -613,6 +758,8 @@ impl CdlodRenderer {
         out_h: u32,
         use_voxel: bool,
     ) -> (&wgpu::TextureView, [u32; 2], bool) {
+        let out_w = out_w.max(64);
+        let out_h = out_h.max(64);
         let art_scale: u32 = if half_width_m <= 2_600.0 {
             3
         } else if half_width_m <= 6_500.0 {
@@ -622,9 +769,9 @@ impl CdlodRenderer {
         };
         let art_w = (out_w / art_scale).max(64);
         let art_h = (out_h / art_scale).max(64);
-        let mut recreated = false;
-        if self.live_size != [art_w, art_h] || self.live_post_view.is_none() {
-            let mk_col = |label| {
+
+        if self.art_size != [art_w, art_h] || self.post_view.is_none() {
+            let mk_art = |label| {
                 device.create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d { width: art_w, height: art_h, depth_or_array_layers: 1 },
@@ -636,11 +783,12 @@ impl CdlodRenderer {
                     view_formats: &[],
                 })
             };
-            self.live_color_view = Some(mk_col("cdlod live g_color").create_view(&Default::default()));
-            self.live_norm_view = Some(mk_col("cdlod live g_normal").create_view(&Default::default()));
-            self.live_post_view = Some(mk_col("cdlod live post").create_view(&Default::default()));
+            self.g_albedo_view = Some(mk_art("cdlod g_albedo").create_view(&Default::default()));
+            self.g_norm_view = Some(mk_art("cdlod g_normal").create_view(&Default::default()));
+            self.lit_view = Some(mk_art("cdlod lit").create_view(&Default::default()));
+            self.post_view = Some(mk_art("cdlod post").create_view(&Default::default()));
             let dtex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("cdlod live depth"),
+                label: Some("cdlod g_depth"),
                 size: wgpu::Extent3d { width: art_w, height: art_h, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -649,8 +797,27 @@ impl CdlodRenderer {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
-            self.live_depth_view = Some(dtex.create_view(&Default::default()));
-            self.live_size = [art_w, art_h];
+            self.g_depth_view = Some(dtex.create_view(&Default::default()));
+            self.art_size = [art_w, art_h];
+        }
+
+        let mut recreated = false;
+        if self.out_size != [out_w, out_h] || self.present_view.is_none() {
+            let ptex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("cdlod sharp-bilinear present"),
+                size: wgpu::Extent3d { width: out_w, height: out_h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            self.present_view = Some(ptex.create_view(&Default::default()));
+            self.present_tex = Some(ptex);
+            self.out_size = [out_w, out_h];
             recreated = true;
         }
 
@@ -659,6 +826,8 @@ impl CdlodRenderer {
         let aspect = out_w as f32 / out_h.max(1) as f32;
         let (view_proj, eye_dir, cam_right, cam_up) =
             origin.ortho_view_proj(target_world, yaw_deg, pitch_deg, half_width_m, aspect);
+        let inv_view_proj = view_proj.inverse();
+
         let (sb, sh) = (215.0_f32.to_radians(), 36.0_f32.to_radians());
         let sun = Vec3::new(sh.cos() * sb.sin(), sh.sin(), -sh.cos() * sb.cos()).normalize();
         let focus_local = origin.to_local(target_world);
@@ -669,10 +838,24 @@ impl CdlodRenderer {
         let min_z = ((target_world.z as f32) - span * 0.5).clamp(0.0, (wh_m as f32 - span).max(0.0));
         let tile_rect = [min_x, min_z, span, span];
 
+        // Nearest settlement hearth campfire within view range.
+        let mut hearth = [0.0_f32; 4];
+        if let Some(best_start) = self
+            .starts_world
+            .iter()
+            .min_by(|a, b| a.distance_squared(target_world).total_cmp(&b.distance_squared(target_world)))
+        {
+            if best_start.distance(target_world) < (span as f64) * 0.55 {
+                let loc = origin.to_local(*best_start);
+                hearth = [loc.x, 0.0, loc.z, 1.0];
+            }
+        }
+
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("cdlod live frame"),
+            label: Some("cdlod frame"),
         });
 
+        let mut tile_dirty = false;
         if self.cached_tile_rect != tile_rect {
             if let (Some(macro_view), Some(river_buf)) = (&self.macro_view, &self.river_buf) {
                 let synth = SynthParams {
@@ -692,7 +875,7 @@ impl CdlodRenderer {
                 };
                 queue.write_buffer(&self.synth_buf, 0, bytemuck::bytes_of(&synth));
                 let synth_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("cdlod live synth bg"),
+                    label: Some("cdlod synth bg"),
                     layout: &self.synth_bgl,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: self.synth_buf.as_entire_binding() },
@@ -702,7 +885,7 @@ impl CdlodRenderer {
                     ],
                 });
                 let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("cdlod live synth pass"),
+                    label: Some("cdlod synth pass"),
                     timestamp_writes: None,
                 });
                 cpass.set_pipeline(&self.synth_pipeline);
@@ -711,29 +894,36 @@ impl CdlodRenderer {
                 cpass.dispatch_workgroups(groups, groups, 1);
                 drop(cpass);
                 self.cached_tile_rect = tile_rect;
+                tile_dirty = true;
             }
         }
 
         let nodes = select_nodes(&self.scale, &origin, target_world, ww_m, wh_m, (half_width_m * 2.1) as f64);
         let inst_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cdlod live instances"),
+            label: Some("cdlod instances"),
             contents: bytemuck::cast_slice(&nodes),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let trees = scatter_trees(&origin, tile_rect, half_width_m);
+
+        // World-fixed Töpfer's Radical Law tree scatter (zero zoom swimming!).
+        let trees = scatter_trees_topfer(&origin, target_world, tile_rect, half_width_m);
         let tree_count = trees.len() as u32;
         let dummy_tree = [TreeInst::zeroed()];
         let tree_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cdlod live trees"),
+            label: Some("cdlod trees"),
             contents: bytemuck::cast_slice(if trees.is_empty() { &dummy_tree[..] } else { &trees }),
             usage: wgpu::BufferUsages::VERTEX,
         });
 
-        let voxel_side: u32 = 160;
-        let col_m = (half_width_m * 2.4 / voxel_side as f32).clamp(2.5, 16.0);
-        let vert_step_m = (col_m * 0.28).clamp(0.9, 4.0);
+        let voxel_side: u32 = 176;
+        let col_m = (half_width_m * 2.4 / voxel_side as f32).clamp(2.2, 16.0);
+        let vert_step_m = (col_m * 0.26).clamp(0.8, 3.8);
+        let art_px_m = (half_width_m * 2.0) / art_w.max(1) as f32;
+        let topfer_keep = (650.0 / half_width_m.max(650.0)).sqrt().clamp(0.06, 1.0);
+
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
+            inv_view_proj: inv_view_proj.to_cols_array_2d(),
             sun_view_proj: sun_vp.to_cols_array_2d(),
             origin: [
                 origin.origin_m.x as f32,
@@ -744,36 +934,36 @@ impl CdlodRenderer {
             tile_rect,
             focus: [focus_local.x, focus_local.y, focus_local.z, if use_voxel { vert_step_m } else { 0.0 }],
             sun: [sun.x, sun.y, sun.z, half_width_m],
-            eye: [eye_dir.x, eye_dir.y, eye_dir.z, if use_voxel { voxel_side as f32 } else { self.scale.relief_scale }],
+            eye: [eye_dir.x, eye_dir.y, eye_dir.z, if use_voxel { voxel_side as f32 } else { art_px_m }],
             world: [TILE_RES as f32, ww_m as f32, wh_m as f32, self.sea_level_m],
-            cam_right: [cam_right.x, cam_right.y, cam_right.z, 1.0],
+            cam_right: [cam_right.x, cam_right.y, cam_right.z, topfer_keep],
             cam_up: [cam_up.x, cam_up.y, cam_up.z, 1.0 / SHADOW_RES as f32],
+            hearth,
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
-        let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod live shadow bg"),
-            layout: &self.shadow_bgl,
+        let scene_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod scene bg"),
+            layout: &self.scene_bgl,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.tile_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.tile_samp) },
             ],
         });
-        let render_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod live render bg"),
-            layout: &self.render_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.tile_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.tile_samp) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.shadow_samp) },
-            ],
-        });
-        {
+
+        // Pass 1: Shadow map (cached across stationary camera frames!).
+        let shadow_key = [
+            origin.origin_m.x as f32,
+            origin.origin_m.z as f32,
+            (focus_local.x * 2.0).round(),
+            (focus_local.z * 2.0).round(),
+            half_width_m.round(),
+            if use_voxel { 1.0 } else { 0.0 },
+        ];
+        if tile_dirty || self.cached_shadow_key != shadow_key {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cdlod live shadow pass"),
+                label: Some("cdlod shadow pass"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.shadow_view,
@@ -784,7 +974,7 @@ impl CdlodRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            spass.set_bind_group(0, &shadow_bg, &[]);
+            spass.set_bind_group(0, &scene_bg, &[]);
             if use_voxel {
                 spass.set_pipeline(&self.voxel_shadow_pipeline);
                 spass.draw(0..30, 0..(voxel_side * voxel_side));
@@ -800,31 +990,36 @@ impl CdlodRenderer {
                 spass.set_vertex_buffer(0, tree_buf.slice(..));
                 spass.draw(0..TREE_CARDS * 6, 0..tree_count);
             }
+            self.cached_shadow_key = shadow_key;
         }
 
-        let color_view = self.live_color_view.as_ref().unwrap();
-        let norm_view = self.live_norm_view.as_ref().unwrap();
-        let depth_view = self.live_depth_view.as_ref().unwrap();
-        let post_view = self.live_post_view.as_ref().unwrap();
+        // Pass 2: Demodulated Art-Pixel G-Buffer.
+        let g_albedo_view = self.g_albedo_view.as_ref().unwrap();
+        let g_norm_view = self.g_norm_view.as_ref().unwrap();
+        let g_depth_view = self.g_depth_view.as_ref().unwrap();
+        let lit_view = self.lit_view.as_ref().unwrap();
+        let post_view = self.post_view.as_ref().unwrap();
+        let present_view = self.present_view.as_ref().unwrap();
+
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cdlod live gbuf pass"),
+                label: Some("cdlod gbuf pass"),
                 color_attachments: &[
                     Some(wgpu::RenderPassColorAttachment {
-                        view: color_view,
+                        view: g_albedo_view,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.40, g: 0.56, b: 0.78, a: 1.0 }), store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                     }),
                     Some(wgpu::RenderPassColorAttachment {
-                        view: norm_view,
+                        view: g_norm_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.5, g: 1.0, b: 0.5, a: 0.0 }), store: wgpu::StoreOp::Store },
                     }),
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
+                    view: g_depth_view,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
@@ -832,7 +1027,7 @@ impl CdlodRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rpass.set_bind_group(0, &render_bg, &[]);
+            rpass.set_bind_group(0, &scene_bg, &[]);
             if use_voxel {
                 rpass.set_pipeline(&self.voxel_pipeline);
                 rpass.draw(0..30, 0..(voxel_side * voxel_side));
@@ -848,27 +1043,60 @@ impl CdlodRenderer {
                 rpass.set_vertex_buffer(0, tree_buf.slice(..));
                 rpass.draw(0..TREE_CARDS * 6, 0..tree_count);
             }
-            if half_width_m <= 2_400.0 {
+            if half_width_m <= 2_800.0 {
                 rpass.set_pipeline(&self.prop_pipeline);
-                rpass.draw(0..6, 0..(128 * 128));
+                rpass.draw(0..6, 0..(1 + 128 * 128));
             }
         }
 
-        let post_params = PostParams { params: [0.16, 0.0038, 0.35, 0.0] };
+        // Pass 3: Demodulated Deferred Lighting + 2-Interval 2.5D Radiance Cascade.
+        let light_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod light bg"),
+            layout: &self.light_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(g_albedo_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(g_norm_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(g_depth_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.shadow_samp) },
+            ],
+        });
+        {
+            let mut lpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cdlod light pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: lit_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            lpass.set_pipeline(&self.light_pipeline);
+            lpass.set_bind_group(0, &light_bg, &[]);
+            lpass.draw(0..3, 0..1);
+        }
+
+        // Pass 4: Selective object-only silhouette outlines + sky composite.
+        let post_params = PostParams { params: [0.34, 0.0024, 0.38, 0.0] };
         queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_params));
         let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod live post bg"),
+            label: Some("cdlod post bg"),
             layout: &self.post_bgl,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.post_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(color_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(norm_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(depth_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(lit_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(g_norm_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(g_depth_view) },
             ],
         });
         {
             let mut ppass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cdlod live post pass"),
+                label: Some("cdlod post pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: post_view,
                     depth_slice: None,
@@ -884,11 +1112,50 @@ impl CdlodRenderer {
             ppass.set_bind_group(0, &post_bg, &[]);
             ppass.draw(0..3, 0..1);
         }
+
+        // Pass 5: GPU Sharp-Bilinear Present to full viewport resolution.
+        let present_params = PresentParams {
+            scale: [
+                out_w as f32 / art_w as f32,
+                out_h as f32 / art_h as f32,
+                out_w as f32,
+                out_h as f32,
+            ],
+        };
+        queue.write_buffer(&self.present_buf, 0, bytemuck::bytes_of(&present_params));
+        let present_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod present bg"),
+            layout: &self.present_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.present_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(post_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_samp) },
+            ],
+        });
+        {
+            let mut prpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cdlod present pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: present_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            prpass.set_pipeline(&self.present_pipeline);
+            prpass.set_bind_group(0, &present_bg, &[]);
+            prpass.draw(0..3, 0..1);
+        }
+
         queue.submit([encoder.finish()]);
-        (post_view, [art_w, art_h], recreated)
+        (self.present_view.as_ref().unwrap(), [out_w, out_h], recreated)
     }
 
-    /// Render one snapshot frame to an RGBA8 image via Vulkan/WebGPU readback.
+    /// Render one snapshot frame to an RGBA8 image via GPU sharp-bilinear present + readback.
     #[allow(clippy::too_many_arguments)]
     pub fn render_snapshot(
         &mut self,
@@ -932,332 +1199,34 @@ impl CdlodRenderer {
         out_h: u32,
         use_voxel: bool,
     ) -> Result<Vec<u8>, String> {
-        let (ww_m, wh_m) = self.scale.world_size_m(self.world_w_cells, self.world_h_cells);
-        let origin = FloatingOrigin::snapped(target_world, 16.0);
-        let aspect = out_w as f32 / out_h.max(1) as f32;
-        let (view_proj, eye_dir, cam_right, cam_up) =
-            origin.ortho_view_proj(target_world, yaw_deg, pitch_deg, half_width_m, aspect);
-
-        // Front-left 3/4 warm key light.
-        let (sb, sh) = (215.0_f32.to_radians(), 36.0_f32.to_radians());
-        let sun = Vec3::new(sh.cos() * sb.sin(), sh.sin(), -sh.cos() * sb.cos()).normalize();
-        let focus_local = origin.to_local(target_world);
-        let sun_vp = build_sun_vp(focus_local, sun, half_width_m * 1.45);
-
-        let span = (half_width_m * 2.8).clamp(1_600.0, ww_m.max(wh_m) as f32);
-        let min_x = ((target_world.x as f32) - span * 0.5).clamp(0.0, (ww_m as f32 - span).max(0.0));
-        let min_z = ((target_world.z as f32) - span * 0.5).clamp(0.0, (wh_m as f32 - span).max(0.0));
-        let tile_rect = [min_x, min_z, span, span];
-
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("cdlod frame"),
-        });
-
-        if self.cached_tile_rect != tile_rect {
-            let synth = SynthParams {
-                tile_rect,
-                dims: [
-                    TILE_RES as f32,
-                    self.world_w_cells as f32,
-                    self.world_h_cells as f32,
-                    self.scale.cell_m as f32,
-                ],
-                misc: [
-                    self.scale.relief_scale,
-                    self.river_count as f32,
-                    if self.wrap_x { 1.0 } else { 0.0 },
-                    self.sea_level_m,
-                ],
-            };
-            queue.write_buffer(&self.synth_buf, 0, bytemuck::bytes_of(&synth));
-            let macro_view = self.macro_view.as_ref().ok_or("world not loaded")?;
-            let river_buf = self.river_buf.as_ref().ok_or("river buf missing")?;
-            let synth_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cdlod synth bg"),
-                layout: &self.synth_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.synth_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(macro_view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: river_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.tile_view) },
-                ],
-            });
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("cdlod synth pass"),
-                timestamp_writes: None,
-            });
-            cpass.set_pipeline(&self.synth_pipeline);
-            cpass.set_bind_group(0, &synth_bg, &[]);
-            let groups = TILE_RES.div_ceil(16);
-            cpass.dispatch_workgroups(groups, groups, 1);
-            drop(cpass);
-            self.cached_tile_rect = tile_rect;
-        }
-
-        let nodes = select_nodes(
-            &self.scale,
-            &origin,
+        let (_view, [w, h], _) = self.render_live(
+            device,
+            queue,
             target_world,
-            ww_m,
-            wh_m,
-            (half_width_m * 2.1) as f64,
+            half_width_m,
+            yaw_deg,
+            pitch_deg,
+            out_w,
+            out_h,
+            use_voxel,
         );
-        let inst_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cdlod instances"),
-            contents: bytemuck::cast_slice(&nodes),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+        let present_tex = self.present_tex.as_ref().ok_or("present texture missing")?;
 
-        // Deterministic world-space tree scatter inside active view (auto-culled in trees.wgsl).
-        let trees = scatter_trees(&origin, tile_rect, half_width_m);
-        let tree_count = trees.len() as u32;
-        let dummy_tree = [TreeInst::zeroed()];
-        let tree_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cdlod tree instances"),
-            contents: bytemuck::cast_slice(if trees.is_empty() {
-                &dummy_tree[..]
-            } else {
-                &trees
-            }),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-
-        let voxel_side: u32 = 160;
-        let col_m = (half_width_m * 2.4 / voxel_side as f32).clamp(2.5, 16.0);
-        let vert_step_m = (col_m * 0.28).clamp(0.9, 4.0);
-        let frame = FrameUniform {
-            view_proj: view_proj.to_cols_array_2d(),
-            sun_view_proj: sun_vp.to_cols_array_2d(),
-            origin: [
-                origin.origin_m.x as f32,
-                0.0,
-                origin.origin_m.z as f32,
-                if use_voxel { col_m } else { self.scale.node_grid_res as f32 },
-            ],
-            tile_rect,
-            focus: [
-                focus_local.x,
-                focus_local.y,
-                focus_local.z,
-                if use_voxel { vert_step_m } else { 0.0 },
-            ],
-            sun: [sun.x, sun.y, sun.z, half_width_m],
-            eye: [
-                eye_dir.x,
-                eye_dir.y,
-                eye_dir.z,
-                if use_voxel { voxel_side as f32 } else { self.scale.relief_scale },
-            ],
-            world: [TILE_RES as f32, ww_m as f32, wh_m as f32, self.sea_level_m],
-            cam_right: [cam_right.x, cam_right.y, cam_right.z, 1.0],
-            cam_up: [cam_up.x, cam_up.y, cam_up.z, 1.0 / SHADOW_RES as f32],
-        };
-        queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
-
-        let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod shadow bg"),
-            layout: &self.shadow_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.tile_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.tile_samp) },
-            ],
-        });
-        let render_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod render bg"),
-            layout: &self.render_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.tile_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.tile_samp) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.shadow_samp) },
-            ],
-        });
-
-        // Pass 1: Shadow map (terrain + GPU-instanced trees).
-        {
-            let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cdlod shadow pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            spass.set_bind_group(0, &shadow_bg, &[]);
-            if use_voxel {
-                spass.set_pipeline(&self.voxel_shadow_pipeline);
-                spass.draw(0..30, 0..(voxel_side * voxel_side));
-            } else {
-                spass.set_pipeline(&self.terrain_shadow_pipeline);
-                spass.set_vertex_buffer(0, self.grid_vb.slice(..));
-                spass.set_vertex_buffer(1, inst_buf.slice(..));
-                spass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
-                spass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
-            }
-            if tree_count > 0 {
-                spass.set_pipeline(&self.tree_shadow_pipeline);
-                spass.set_vertex_buffer(0, tree_buf.slice(..));
-                spass.draw(0..TREE_CARDS * 6, 0..tree_count);
-            }
-        }
-
-        let art_scale: u32 = if half_width_m <= 2_600.0 {
-            3
-        } else if half_width_m <= 6_500.0 {
-            2
-        } else {
-            1
-        };
-        let art_w = (out_w / art_scale).max(64);
-        let art_h = (out_h / art_scale).max(64);
-        let mk_col = |label| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width: art_w, height: art_h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            })
-        };
-        let color_tex = mk_col("cdlod g_color");
-        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let norm_tex = mk_col("cdlod g_normal");
-        let norm_view = norm_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let post_tex = mk_col("cdlod post_out");
-        let post_view = post_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cdlod depth"),
-            size: wgpu::Extent3d { width: art_w, height: art_h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
-        // Pass 2: G-buffer (CDLOD terrain + GPU-instanced leaf-card forests).
-        {
-            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cdlod render pass"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &color_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.45, g: 0.64, b: 0.84, a: 1.0 }),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &norm_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.5, g: 1.0, b: 0.5, a: 0.0 }),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                ],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            rpass.set_bind_group(0, &render_bg, &[]);
-            if use_voxel {
-                rpass.set_pipeline(&self.voxel_pipeline);
-                rpass.draw(0..30, 0..(voxel_side * voxel_side));
-            } else {
-                rpass.set_pipeline(&self.terrain_pipeline);
-                rpass.set_vertex_buffer(0, self.grid_vb.slice(..));
-                rpass.set_vertex_buffer(1, inst_buf.slice(..));
-                rpass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
-                rpass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
-            }
-            if tree_count > 0 {
-                rpass.set_pipeline(&self.tree_pipeline);
-                rpass.set_vertex_buffer(0, tree_buf.slice(..));
-                rpass.draw(0..TREE_CARDS * 6, 0..tree_count);
-            }
-            if half_width_m <= 2_400.0 {
-                rpass.set_pipeline(&self.prop_pipeline);
-                rpass.draw(0..6, 0..(128 * 128));
-            }
-        }
-
-        // Pass 3: Subtle depth separation + gentle sunlit ridge highlights (no heavy cartoon outlines).
-        let post_params = PostParams {
-            params: [0.16, 0.0038, 0.35, 0.0],
-        };
-        queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_params));
-        let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod post bg"),
-            layout: &self.post_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.post_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&color_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&norm_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth_view) },
-            ],
-        });
-        {
-            let mut ppass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cdlod post pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &post_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            ppass.set_pipeline(&self.post_pipeline);
-            ppass.set_bind_group(0, &post_bg, &[]);
-            ppass.draw(0..3, 0..1);
-        }
-
-        let unpadded = art_w * 4;
+        let unpadded = w * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded = unpadded.div_ceil(align) * align;
         let read_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod readback"),
-            size: (padded * art_h) as u64,
+            size: (padded * h) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("cdlod readback copy"),
+        });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &post_tex,
+                texture: present_tex,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -1267,10 +1236,10 @@ impl CdlodRenderer {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded),
-                    rows_per_image: Some(art_h),
+                    rows_per_image: Some(h),
                 },
             },
-            wgpu::Extent3d { width: art_w, height: art_h, depth_or_array_layers: 1 },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         queue.submit([encoder.finish()]);
 
@@ -1285,46 +1254,10 @@ impl CdlodRenderer {
             .map_err(|e| format!("map failed: {e}"))?;
 
         let data = slice.get_mapped_range().map_err(|e| format!("map range failed: {e}"))?;
-        let mut out = Vec::with_capacity((out_w * out_h * 4) as usize);
-        if art_w == out_w && art_h == out_h {
-            for row in 0..out_h as usize {
-                let start = row * padded as usize;
-                out.extend_from_slice(&data[start..start + unpadded as usize]);
-            }
-        } else {
-            // Sharp-bilinear upscale matching close_present.wgsl: each art pixel stays solid
-            // in the middle while blending over 1 screen pixel at edges for clean silhouettes.
-            let scale_x = out_w as f32 / art_w as f32;
-            let scale_y = out_h as f32 / art_h as f32;
-            let sample_px = |x: i32, y: i32| -> [f32; 4] {
-                let cx = x.clamp(0, art_w as i32 - 1) as usize;
-                let cy = y.clamp(0, art_h as i32 - 1) as usize;
-                let k = cy * padded as usize + cx * 4;
-                [data[k] as f32, data[k + 1] as f32, data[k + 2] as f32, data[k + 3] as f32]
-            };
-            for oy in 0..out_h {
-                let ty = (oy as f32 + 0.5) / scale_y - 0.5;
-                let y0 = ty.floor() as i32;
-                let fy = (ty - y0 as f32) - 0.5;
-                let wy = (fy.abs() - (0.5 - 0.5 / scale_y)).max(0.0) * scale_y;
-                let dy = if fy < 0.0 { -1 } else { 1 };
-                for ox in 0..out_w {
-                    let tx = (ox as f32 + 0.5) / scale_x - 0.5;
-                    let x0 = tx.floor() as i32;
-                    let fx = (tx - x0 as f32) - 0.5;
-                    let wx = (fx.abs() - (0.5 - 0.5 / scale_x)).max(0.0) * scale_x;
-                    let dx = if fx < 0.0 { -1 } else { 1 };
-                    let c00 = sample_px(x0, y0);
-                    let c10 = sample_px(x0 + dx, y0);
-                    let c01 = sample_px(x0, y0 + dy);
-                    let c11 = sample_px(x0 + dx, y0 + dy);
-                    for ch in 0..4 {
-                        let a = c00[ch] + (c10[ch] - c00[ch]) * wx;
-                        let b = c01[ch] + (c11[ch] - c01[ch]) * wx;
-                        out.push((a + (b - a) * wy).round().clamp(0.0, 255.0) as u8);
-                    }
-                }
-            }
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for row in 0..h as usize {
+            let start = row * padded as usize;
+            out.extend_from_slice(&data[start..start + unpadded as usize]);
         }
         drop(data);
         read_buf.unmap();
@@ -1332,26 +1265,73 @@ impl CdlodRenderer {
     }
 }
 
-/// Scatter deterministic candidate tree sites inside `tile_rect` (scaled cleanly to zoom).
-/// Actual placement/culling happens on the GPU from `tile_tex` in `trees.wgsl`.
-fn scatter_trees(origin: &FloatingOrigin, tile_rect: [f32; 4], half_width_m: f32) -> Vec<TreeInst> {
-    // Keep roughly constant screen coverage (~120x120 lattice cap = max ~14,400 instances).
-    let span = tile_rect[2];
-    let spacing = (half_width_m / 46.0).clamp(32.0, 260.0);
-    let nx = ((span / spacing).ceil() as i32).clamp(1, 130);
-    let mut out = Vec::with_capacity((nx * nx) as usize);
-    let base_ix = (tile_rect[0] / spacing).floor() as i32;
-    let base_iz = (tile_rect[1] / spacing).floor() as i32;
+/// World-fixed hierarchical scatter obeying Töpfer's Radical Law (`n_f = n_a * sqrt(M_a / M_f)`).
+/// Every candidate tree sits at a permanent canonical world coordinate `(wx, wz)` on a `34.0 m`
+/// base lattice; coarse zoom octaves (`step = 2` or `4`) visit exact subsets `(gx % step == 0)`
+/// whose hierarchical priority ranks lie in `[0, 1 / step²)`, eliminating zoom swimming completely.
+fn scatter_trees_topfer(
+    origin: &FloatingOrigin,
+    target_world: DVec3,
+    tile_rect: [f32; 4],
+    half_width_m: f32,
+) -> Vec<TreeInst> {
+    let keep = (650.0 / half_width_m.max(650.0)).powf(0.72).clamp(0.03, 1.0);
+    let step: i32 = if keep < 0.0625 {
+        4
+    } else if keep < 0.25 {
+        2
+    } else {
+        1
+    };
 
-    for gz in base_iz..(base_iz + nx) {
-        for gx in base_ix..(base_ix + nx) {
+    let step_spacing = TREE_BASE_SPACING_M * step as f64;
+    let view_span = (half_width_m as f64 * 2.5).min(tile_rect[2] as f64);
+    let half_cells = ((view_span * 0.5 / step_spacing).ceil() as i32).clamp(8, 72);
+    let anchor_gx = ((target_world.x / step_spacing).floor() as i32) * step;
+    let anchor_gz = ((target_world.z / step_spacing).floor() as i32) * step;
+
+    let tile_min_x = tile_rect[0] as f64;
+    let tile_min_z = tile_rect[1] as f64;
+    let tile_max_x = tile_min_x + tile_rect[2] as f64;
+    let tile_max_z = tile_min_z + tile_rect[3] as f64;
+
+    let gen_crown_mult = (half_width_m / 650.0).max(1.0).powf(0.34);
+    let mut out = Vec::with_capacity(((half_cells * 2 + 1) * (half_cells * 2 + 1)) as usize);
+
+    for dz in -half_cells..=half_cells {
+        let gz = anchor_gz + dz * step;
+        for dx in -half_cells..=half_cells {
+            let gx = anchor_gx + dx * step;
             let seed = hash2(gx, gz);
-            let jx = ((seed & 0xFF) as f32) / 255.0 - 0.5;
-            let jz = (((seed >> 8) & 0xFF) as f32) / 255.0 - 0.5;
-            let js = (((seed >> 16) & 0xFF) as f32) / 255.0;
-            let wx = (gx as f64 + 0.5 + jx as f64 * 0.85) * spacing as f64;
-            let wz = (gz as f64 + 0.5 + jz as f64 * 0.85) * spacing as f64;
-            let crown_m = (spacing * 1.15).clamp(24.0, 240.0) * (0.78 + js * 0.52);
+            let sub_rnd = ((seed >> 20) as f32) / 4095.0;
+
+            // Hierarchical priority rank so 4x4 super-sites survive longest, then 2x2, then 1x1.
+            let p_rank = if gx.rem_euclid(4) == 0 && gz.rem_euclid(4) == 0 {
+                sub_rnd * 0.0625
+            } else if gx.rem_euclid(2) == 0 && gz.rem_euclid(2) == 0 {
+                0.0625 + sub_rnd * 0.1875
+            } else {
+                0.25 + sub_rnd * 0.75
+            };
+            if p_rank > keep {
+                continue;
+            }
+
+            let jx = ((seed & 0xFF) as f64) / 255.0 - 0.5;
+            let jz = (((seed >> 8) & 0xFF) as f64) / 255.0 - 0.5;
+            let js = (((seed >> 16) & 0x0F) as f32) / 15.0;
+
+            let wx = (gx as f64 + 0.5 + jx * 0.82) * TREE_BASE_SPACING_M;
+            let wz = (gz as f64 + 0.5 + jz * 0.82) * TREE_BASE_SPACING_M;
+            if wx < tile_min_x || wx > tile_max_x || wz < tile_min_z || wz > tile_max_z {
+                continue;
+            }
+
+            // Smooth crown ease-in near Töpfer threshold so symbols never pop abruptly.
+            let fade = ((keep - p_rank) / (keep * 0.24).max(0.01)).clamp(0.25, 1.0);
+            let base_crown = 36.0 * (0.82 + js * 0.44);
+            let crown_m = (base_crown * gen_crown_mult * fade).clamp(14.0, 290.0);
+
             out.push(TreeInst {
                 local_xz_size: [
                     (wx - origin.origin_m.x) as f32,
@@ -1517,14 +1497,108 @@ fn sampler_entry(
     }
 }
 
+fn snap_dry_hearth_site(world: &World, scale: &ScaleConfig, sx: i64, sy: i64) -> DVec3 {
+    let t = &world.terrain;
+    let mut best = (sx, sy, -1.0e9_f32);
+    for dy in -3..=3 {
+        for dx in -3..=3 {
+            let (x, y) = (sx + dx, sy + dy);
+            let Some(i) = t.index(x, y) else { continue };
+            if !t.is_land(i) || (t.flags[i] & flags::IS_RIVER) != 0 || (t.flags[i] & flags::IS_COAST) != 0 {
+                continue;
+            }
+            let e = t.elevation_m[i];
+            if e < 22.0 || e > 400.0 {
+                continue;
+            }
+            let dist_pen = ((dx * dx + dy * dy) as f32).sqrt() * 0.15;
+            let score = t.moisture[i] * 2.0 - dist_pen;
+            if score > best.2 {
+                best = (x, y, score);
+            }
+        }
+    }
+    DVec3::new((best.0 as f64 + 0.5) * scale.cell_m, 0.0, (best.1 as f64 + 0.5) * scale.cell_m)
+}
+
+fn cell_tan_slope(t: &crate::world::Terrain, x: usize, y: usize, cell_m: f32) -> f32 {
+    let e = t.elevation_m[y * t.width + x];
+    let ew = t.index(x as i64 - 1, y as i64).map(|k| t.elevation_m[k]).unwrap_or(e);
+    let ee = t.index(x as i64 + 1, y as i64).map(|k| t.elevation_m[k]).unwrap_or(e);
+    let en = t.index(x as i64, y as i64 - 1).map(|k| t.elevation_m[k]).unwrap_or(e);
+    let es = t.index(x as i64, y as i64 + 1).map(|k| t.elevation_m[k]).unwrap_or(e);
+    let dx = (ee - ew) / (2.0 * cell_m);
+    let dy = (es - en) / (2.0 * cell_m);
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> DVec3 {
+    let t = &world.terrain;
+    let w = t.width;
+    let h = t.height;
+    let cell_m = scale.cell_m as f32;
+    let (ww_m, wh_m) = scale.world_size_m(w, h);
+
+    if focus_tag == "ford" {
+        let mut best: Option<(f32, usize, usize)> = None;
+        for y in 6..h.saturating_sub(6) {
+            for x in 6..w.saturating_sub(6) {
+                let i = y * w + x;
+                if (t.flags[i] & flags::IS_RIVER) == 0 || (t.flags[i] & flags::IS_COAST) != 0 {
+                    continue;
+                }
+                let e = t.elevation_m[i];
+                let accum = t.flow_accum[i];
+                let sl = cell_tan_slope(t, x, y, cell_m);
+                if e > 30.0 && e < 450.0 && accum >= 14 && accum <= 320 && sl < 0.09 {
+                    let score = t.moisture[i] * 2.2 + (accum as f32).ln() * 0.25 - sl * 8.0;
+                    if best.is_none_or(|b| score > b.0) {
+                        best = Some((score, x, y));
+                    }
+                }
+            }
+        }
+        if let Some((_, x, y)) = best {
+            return DVec3::new((x as f64 + 0.5) * scale.cell_m, 0.0, (y as f64 + 0.5) * scale.cell_m);
+        }
+    } else if focus_tag == "plateau" {
+        let mut best: Option<(f32, usize, usize)> = None;
+        for y in 8..h.saturating_sub(8) {
+            for x in 8..w.saturating_sub(8) {
+                let i = y * w + x;
+                if !t.is_land(i) {
+                    continue;
+                }
+                let e = t.elevation_m[i];
+                let sl = cell_tan_slope(t, x, y, cell_m);
+                if e > 300.0 && e < 1100.0 && sl < 0.11 && t.moisture[i] > 0.26 && t.moisture[i] < 0.72 {
+                    let score = (1.0 - sl * 6.0) + (t.flow_accum[i].min(50) as f32) * 0.04;
+                    if best.is_none_or(|b| score > b.0) {
+                        best = Some((score, x, y));
+                    }
+                }
+            }
+        }
+        if let Some((_, x, y)) = best {
+            return DVec3::new((x as f64 + 0.5) * scale.cell_m, 0.0, (y as f64 + 0.5) * scale.cell_m);
+        }
+    }
+
+    if let Some(s) = world.manifest.starts.first() {
+        snap_dry_hearth_site(world, scale, s.x as i64, s.y as i64)
+    } else {
+        DVec3::new(ww_m * 0.5, 0.0, wh_m * 0.5)
+    }
+}
+
 /// Headless snapshot CLI:
-/// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw]`
+/// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau]`
 pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     run_snapshot_mode(args, false)
 }
 
-/// Headless stepped-column voxel close-tier snapshot CLI:
-/// `worldgen-viewer --voxel out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw]`
+/// Headless 2.5D substrate close-tier snapshot CLI:
+/// `worldgen-viewer --voxel out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau]`
 pub fn run_voxel_snapshot(args: &[String]) -> Result<(), String> {
     run_snapshot_mode(args, true)
 }
@@ -1537,6 +1611,7 @@ fn run_snapshot_mode(args: &[String], use_voxel: bool) -> Result<(), String> {
     let h: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(720);
     let half_w: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(4500.0);
     let yaw: f32 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(45.0);
+    let focus_tag = args.get(7).map(String::as_str).unwrap_or("start");
 
     let t0 = std::time::Instant::now();
     let world = world::generate(&preset, seed, 6, 1, &world::Shape::default())
@@ -1545,11 +1620,7 @@ fn run_snapshot_mode(args: &[String], use_voxel: bool) -> Result<(), String> {
     let (ww_m, wh_m) = scale.world_size_m(world.terrain.width, world.terrain.height);
     println!("world {} ms ({:.1}x{:.1} km)", t0.elapsed().as_millis(), ww_m / 1000.0, wh_m / 1000.0);
 
-    let target = if let Some(s) = world.manifest.starts.first() {
-        DVec3::new((s.x as f64 + 0.5) * scale.cell_m, 0.0, (s.y as f64 + 0.5) * scale.cell_m)
-    } else {
-        DVec3::new(ww_m * 0.5, 0.0, wh_m * 0.5)
-    };
+    let target = pick_focus_site(&world, &scale, focus_tag);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
@@ -1577,7 +1648,12 @@ fn run_snapshot_mode(args: &[String], use_voxel: bool) -> Result<(), String> {
     } else {
         renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?
     };
-    println!("{} render {} ms (rivers: {})", if use_voxel { "voxel" } else { "cdlod" }, t1.elapsed().as_millis(), renderer.river_count);
+    println!(
+        "{} ({focus_tag}) render {} ms (rivers: {})",
+        if use_voxel { "voxel" } else { "cdlod" },
+        t1.elapsed().as_millis(),
+        renderer.river_count
+    );
 
     let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
     for px in rgba.chunks_exact(4) {
@@ -1586,4 +1662,41 @@ fn run_snapshot_mode(args: &[String], use_voxel: bool) -> Result<(), String> {
     std::fs::write(&out, ppm).map_err(|e| e.to_string())?;
     println!("wrote {out} ({w}x{h})");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topfer_scatter_keeps_surviving_trees_at_identical_world_coords() {
+        let target = DVec3::new(12_340.0, 0.0, 18_760.0);
+        let origin = FloatingOrigin::snapped(target, 16.0);
+        let tile_rect = [0.0, 0.0, 32_000.0, 32_000.0];
+
+        let close_trees = scatter_trees_topfer(&origin, target, tile_rect, 500.0);
+        let valley_trees = scatter_trees_topfer(&origin, target, tile_rect, 4_500.0);
+        assert!(!valley_trees.is_empty());
+
+        // Inside the same 800x800 m patch of earth, Töpfer's Radical Law thins density per km²,
+        // and every surviving valley tree sits at the EXACT canonical XZ coordinate of a close tree!
+        let in_patch = |t: &TreeInst| {
+            let wx = t.local_xz_size[0] as f64 + origin.origin_m.x;
+            let wz = t.local_xz_size[1] as f64 + origin.origin_m.z;
+            (wx - target.x).abs() < 400.0 && (wz - target.z).abs() < 400.0
+        };
+        let close_patch: Vec<&TreeInst> = close_trees.iter().filter(|t| in_patch(t)).collect();
+        let valley_patch: Vec<&TreeInst> = valley_trees.iter().filter(|t| in_patch(t)).collect();
+        assert!(close_patch.len() > valley_patch.len() * 2);
+        assert!(!valley_patch.is_empty());
+
+        for vt in &valley_patch {
+            let hit = close_patch.iter().any(|ct| {
+                ct.seed == vt.seed
+                    && (ct.local_xz_size[0] - vt.local_xz_size[0]).abs() < 1e-4
+                    && (ct.local_xz_size[1] - vt.local_xz_size[1]).abs() < 1e-4
+            });
+            assert!(hit, "surviving tree swam during zoom!");
+        }
+    }
 }

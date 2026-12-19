@@ -146,7 +146,7 @@ impl ViewerApp {
             cdlod: CdlodRenderer::new(&rs.device, ScaleConfig::default()),
             cdlod_texture: None,
             cdlod_loaded: false,
-            render_mode: RenderMode::Hybrid,
+            render_mode: RenderMode::Cdlod,
             hover: None,
             game: None,
             selected: None,
@@ -529,8 +529,8 @@ impl ViewerApp {
 
         ui.horizontal(|ui| {
             ui.label("Renderer");
-            ui.selectable_value(&mut self.render_mode, RenderMode::Hybrid, "Hybrid");
-            ui.selectable_value(&mut self.render_mode, RenderMode::Cdlod, "CDLOD");
+            ui.selectable_value(&mut self.render_mode, RenderMode::Cdlod, "View-Ray");
+            ui.selectable_value(&mut self.render_mode, RenderMode::Hybrid, "Substrate");
             ui.selectable_value(&mut self.render_mode, RenderMode::Close, "Close");
         });
         ui.separator();
