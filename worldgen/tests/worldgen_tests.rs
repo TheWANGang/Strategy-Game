@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use worldgen::export::write_world;
 use worldgen::generate_world;
+use worldgen::grid::WorldGrid;
+use worldgen::terrain::generate_terrain;
 use worldgen::types::{
     GENERATOR_VERSION, PlaceKind, SUMMARY_BIN_MAGIC, TERRAIN_BIN_MAGIC, WorldParams, WorldPreset,
 };
@@ -76,6 +78,85 @@ fn all_presets_produce_valid_graphs_and_draining_rivers() {
             assert!(matches!(kind, Some(PlaceKind::Harbour | PlaceKind::RiverMouth)));
         }
     }
+}
+
+#[test]
+fn tectonic_boundaries_have_no_cliff_like_height_steps() {
+    let mut params = WorldParams::from_preset(WorldPreset::Continents, 4_242, 4);
+    params.width = 192;
+    params.height = 96;
+    params.erosion_droplets = 0;
+    let mut grid = WorldGrid::new(params.width as usize, params.height as usize, params.wrap_x);
+    generate_terrain(&mut grid, &params, params.seed);
+
+    let mut boundary_diffs = Vec::new();
+    for y in 0..grid.height {
+        for x in 0..grid.width {
+            let i = grid.idx(x, y);
+            let right = grid.idx((x + 1) % grid.width, y);
+            if grid.plate_id[i] != grid.plate_id[right] {
+                boundary_diffs.push((grid.elevation_m[i] - grid.elevation_m[right]).abs());
+            }
+            if y + 1 < grid.height {
+                let below = grid.idx(x, y + 1);
+                if grid.plate_id[i] != grid.plate_id[below] {
+                    boundary_diffs.push((grid.elevation_m[i] - grid.elevation_m[below]).abs());
+                }
+            }
+        }
+    }
+    assert!(!boundary_diffs.is_empty(), "expected adjacent plate boundaries");
+    boundary_diffs.sort_by(f32::total_cmp);
+    let p95 = boundary_diffs[((boundary_diffs.len() - 1) * 95) / 100];
+    let max = boundary_diffs[boundary_diffs.len() - 1];
+
+    assert!(
+        p95 < 1_500.0 && max < 2_500.0,
+        "plate boundary height steps were too large: p95={p95:.1}m, max={max:.1}m"
+    );
+}
+
+#[test]
+fn inland_sea_transitions_have_no_cliff_like_height_steps() {
+    let mut params = WorldParams::from_preset(WorldPreset::InlandSea, 8_642, 4);
+    params.width = 192;
+    params.height = 96;
+    params.erosion_droplets = 0;
+    let mut grid = WorldGrid::new(params.width as usize, params.height as usize, params.wrap_x);
+    generate_terrain(&mut grid, &params, params.seed);
+
+    let mut max_diff = 0.0_f32;
+    let mut max_pair = (0, 0, 0, 0);
+    for y in 0..grid.height {
+        for x in 0..grid.width {
+            let i = grid.idx(x, y);
+            if x + 1 < grid.width || grid.wrap_x {
+                let right_x = (x + 1) % grid.width;
+                let right = grid.idx(right_x, y);
+                let right_diff = (grid.elevation_m[i] - grid.elevation_m[right]).abs();
+                if right_diff > max_diff {
+                    max_diff = right_diff;
+                    max_pair = (x, y, right_x, y);
+                }
+            }
+            if y + 1 < grid.height {
+                let below = grid.idx(x, y + 1);
+                let below_diff = (grid.elevation_m[i] - grid.elevation_m[below]).abs();
+                if below_diff > max_diff {
+                    max_diff = below_diff;
+                    max_pair = (x, y, x, y + 1);
+                }
+            }
+        }
+    }
+
+    assert!(
+        max_diff < 2_500.0,
+        "InlandSea adjacent height step was too large: max={max_diff:.1}m at {:?}, plates=({}, {})",
+        max_pair,
+        grid.plate_id[grid.idx(max_pair.0, max_pair.1)],
+        grid.plate_id[grid.idx(max_pair.2, max_pair.3)]
+    );
 }
 
 #[test]

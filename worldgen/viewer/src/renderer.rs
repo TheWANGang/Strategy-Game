@@ -82,7 +82,7 @@ pub fn surface_units(world: &World, look: &Look, i: usize) -> f32 {
         if t.material_id[i] == 3 || t.water_level_m[i] > 0.5 {
             return look.land_lift + t.water_level_m[i] * look.units_per_metre - 0.15;
         }
-        return 0.0;
+        return t.sea_level_m * look.units_per_metre;
     }
     look.land_lift + t.elevation_m[i].max(0.0) * look.units_per_metre
 }

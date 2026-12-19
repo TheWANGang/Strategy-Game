@@ -839,6 +839,7 @@ fn build_mesh(world: &World, look: &Look) -> Mesh {
             water_wt[i] = 1.0;
         } else {
             ground[i] = (t.elevation_m[i] * upm * 0.3).max(-3.0) - 0.12;
+            water_sum[i] = t.sea_level_m * upm;
             water_wt[i] = 1.0;
         }
         let a = material_albedo(m);

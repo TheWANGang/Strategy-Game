@@ -84,8 +84,12 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     let detail_amp = 0.22 + params.coastline_detail * 0.32;
     let ridge_amp = 0.28 + params.ruggedness * 0.58;
     let warp_strength = 0.06 + params.coastline_detail * 0.09;
+    let plate_blend_width = (h as f32 * 0.14).max(1.0);
+    let boundary_width = (h as f32 * 0.14).max(1.0);
+    let subduct_ramp = (h as f32 * 0.04).max(1.0);
 
     let mut raw = vec![0.0_f32; grid.len()];
+    let mut dists = vec![0.0_f32; plate_count];
 
     for y in 0..h {
         let v = (y as f32 + 0.5) / h as f32;
@@ -110,69 +114,107 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             let px = (u + wu) * w as f32;
             let py = ((v + wv).clamp(0.0, 1.0)) * h as f32;
 
-            // Find closest two tectonic plates (Voronoi).
+            // Find the closest plates (Voronoi) and retain distances for blended boundaries.
             let mut d1 = f32::MAX;
             let mut d2 = f32::MAX;
             let mut p1 = 0usize;
-            let mut p2 = 0usize;
             for (pi, plate) in plates.iter().enumerate() {
-                let d = grid.dist_sq(px, py, plate.center_x, plate.center_y);
+                let d = grid.dist_sq(px, py, plate.center_x, plate.center_y).sqrt();
+                dists[pi] = d;
                 if d < d1 {
                     d2 = d1;
-                    p2 = p1;
                     d1 = d;
                     p1 = pi;
                 } else if d < d2 {
                     d2 = d;
-                    p2 = pi;
                 }
             }
             grid.plate_id[idx] = p1 as u16;
             plates[p1].cell_count += 1;
 
-            let dist1 = d1.sqrt();
-            let dist2 = d2.sqrt();
             // Edge proximity in [0, 1] (1 = directly on plate boundary).
-            let boundary_dist = (dist2 - dist1) / (h as f32 * 0.14).max(1.0);
-            let boundary = (1.0 - boundary_dist).clamp(0.0, 1.0);
-            let boundary_sharp = boundary * boundary;
+            let boundary = (1.0 - (d2 - d1) / boundary_width).clamp(0.0, 1.0);
 
-            // Relative plate motion along the normal from p1 to p2.
-            let nx = grid.delta_x(plates[p1].center_x, plates[p2].center_x);
-            let ny = plates[p2].center_y - plates[p1].center_y;
-            let nlen = (nx * nx + ny * ny).sqrt().max(1e-4);
-            let dvx = plates[p1].vel_x - plates[p2].vel_x;
-            let dvy = plates[p1].vel_y - plates[p2].vel_y;
-            // Positive = convergent (collision), negative = divergent (rifting).
-            let convergence = (dvx * (nx / nlen) + dvy * (ny / nlen)).clamp(-2.0, 2.0) * 0.5;
+            let mut elev_sum = 0.0_f32;
+            let mut weight_sum = 0.0_f32;
+            for (pi, plate) in plates.iter().enumerate() {
+                let gap = dists[pi] - d1;
+                if gap < plate_blend_width {
+                    let s = 1.0 - gap / plate_blend_width;
+                    let w_p = s * s * (3.0 - 2.0 * s);
+                    elev_sum += plate.base_elevation * w_p;
+                    weight_sum += w_p;
+                }
+            }
+            let plate_blend = (elev_sum / weight_sum.max(1e-4)) * 0.45;
 
-            let a_ocean = plates[p1].oceanic;
-            let b_ocean = plates[p2].oceanic;
-            let tectonic_effect = if convergence > 0.05 {
-                if !a_ocean && !b_ocean {
-                    // Continental-continental: tall Himalayas-style fold belt.
-                    boundary_sharp * convergence * (0.95 + params.ruggedness * 0.65)
-                } else if a_ocean != b_ocean {
-                    // Subduction zone: trench on oceanic side, volcanic range on continental side.
-                    if a_ocean {
-                        -boundary_sharp * convergence * 0.65
-                    } else {
-                        boundary_sharp * convergence * (0.72 + params.ruggedness * 0.45)
+            // Sum nearby plate-pair effects symmetrically, including at triple junctions.
+            let mut tect_sum = 0.0_f32;
+            let mut tect_weight = 0.0_f32;
+            for a in 0..plate_count {
+                let gap_a = dists[a] - d1;
+                if gap_a >= boundary_width {
+                    continue;
+                }
+                for b in (a + 1)..plate_count {
+                    let gap_b = dists[b] - d1;
+                    let pair_gap = gap_a + gap_b;
+                    if pair_gap >= boundary_width {
+                        continue;
                     }
-                } else {
-                    // Ocean-ocean subduction: volcanic island arcs!
-                    boundary_sharp * convergence * 0.52
+
+                    let bw = 1.0 - pair_gap / boundary_width;
+                    let b_sharp = bw * bw;
+                    tect_weight += b_sharp;
+
+                    let nx = grid.delta_x(plates[a].center_x, plates[b].center_x);
+                    let ny = plates[b].center_y - plates[a].center_y;
+                    let nlen = (nx * nx + ny * ny).sqrt().max(1e-4);
+                    let dvx = plates[a].vel_x - plates[b].vel_x;
+                    let dvy = plates[a].vel_y - plates[b].vel_y;
+                    // Positive = convergent (collision), negative = divergent (rifting).
+                    let convergence =
+                        (dvx * (nx / nlen) + dvy * (ny / nlen)).clamp(-2.0, 2.0) * 0.5;
+
+                    let a_ocean = plates[a].oceanic;
+                    let b_ocean = plates[b].oceanic;
+                    let contribution = if convergence > 0.05 {
+                        if !a_ocean && !b_ocean {
+                            // Continental-continental: tall Himalayas-style fold belt.
+                            b_sharp * convergence * (0.95 + params.ruggedness * 0.65)
+                        } else if a_ocean != b_ocean {
+                            // Ramp from an offshore trench through the suture to a land arc.
+                            let (d_ocean, d_cont) = if a_ocean {
+                                (dists[a], dists[b])
+                            } else {
+                                (dists[b], dists[a])
+                            };
+                            let r = ((d_ocean - d_cont) / subduct_ramp).clamp(-1.0, 1.0);
+                            let side = r * (1.5 - 0.5 * r * r);
+                            let amp = if side < 0.0 {
+                                0.65
+                            } else {
+                                0.72 + params.ruggedness * 0.45
+                            };
+                            b_sharp * convergence * side * amp
+                        } else {
+                            // Ocean-ocean subduction: volcanic island arcs!
+                            b_sharp * convergence * 0.52
+                        }
+                    } else if convergence < -0.05 {
+                        // Divergent: rift valley on land, mid-ocean ridge in ocean.
+                        if a_ocean && b_ocean {
+                            b_sharp * (-convergence) * 0.22
+                        } else {
+                            -b_sharp * (-convergence) * 0.28
+                        }
+                    } else {
+                        0.0
+                    };
+                    tect_sum += contribution;
                 }
-            } else if convergence < -0.05 {
-                // Divergent: rift valley on land, mid-ocean ridge in ocean.
-                if a_ocean && b_ocean {
-                    boundary_sharp * (-convergence) * 0.22
-                } else {
-                    -boundary_sharp * (-convergence) * 0.28
-                }
-            } else {
-                0.0
-            };
+            }
+            let tectonic_effect = tect_sum / tect_weight.max(1.0);
 
             // Macro preset shaping.
             let macro_bias = match params.preset {
@@ -181,25 +223,26 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                     let dv = (v - 0.5) * 2.0;
                     let wobble = macro_noise.fbm_map(u, v, 1.8, aspect, 3, 2.0, 0.5, false) * 0.24;
                     let r = (du * du * 0.85 + dv * dv * 1.15).sqrt() + wobble;
-                    let mut mask = if r < 0.50 {
-                        // Central inland sea basin.
-                        -0.65 + r * 0.35
-                    } else if r < 0.92 {
-                        // Surrounding land ring.
-                        0.45 + (r - 0.50) * 0.35
-                    } else {
-                        // Outer ocean beyond edges so straits connect to the outer sea.
-                        0.28 - (r - 0.92) * 1.45
-                    };
+                    let basin = -0.65 + r * 0.35;
+                    let ring = 0.45 + (r - 0.50) * 0.35;
+                    let outer = 0.28 - (r - 0.92) * 1.45;
+                    let basin_ring = smoothstep(0.42, 0.58, r);
+                    let ring_outer = smoothstep(0.84, 1.00, r);
+                    let mut mask = (basin * (1.0 - basin_ring) + ring * basin_ring)
+                        * (1.0 - ring_outer)
+                        + outer * ring_outer;
                     // Carve a few natural strait corridors out of the ring.
                     let ang = dv.atan2(du);
                     for &sa in &strait_angles {
-                        let mut da = (ang - sa).abs();
+                        let mut da = (ang - sa).rem_euclid(TAU);
                         if da > std::f32::consts::PI {
                             da = TAU - da;
                         }
-                        if da < 0.16 && r > 0.40 && r < 1.05 {
-                            let groove = (1.0 - da / 0.16).powi(2);
+                        if da < 0.16 {
+                            let angular_groove = (1.0 - da / 0.16).powi(2);
+                            let inner_fade = smoothstep(0.40, 0.48, r);
+                            let outer_fade = 1.0 - smoothstep(0.97, 1.05, r);
+                            let groove = angular_groove * inner_fade * outer_fade;
                             mask -= groove * 0.62;
                         }
                     }
@@ -249,7 +292,6 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 ((lat_edge - 0.84) / 0.16).clamp(0.0, 1.0).powi(2) * 0.32
             };
 
-            let plate_blend = plates[p1].base_elevation * 0.45;
             let mut elev = plate_blend
                 + macro_bias * 0.72
                 + base_fbm * detail_amp
@@ -302,6 +344,11 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     }
 
     grid.compute_slope();
+}
+
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let t = ((value - edge0) / (edge1 - edge0).max(1e-4)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Fast particle-based hydraulic erosion (inspired by Beyer/Lague & `terrain-generator`).

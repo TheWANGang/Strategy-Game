@@ -26,6 +26,11 @@ fn sample_hw(p: vec2<f32>) -> vec2<f32> {
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
+fn visible_height(p: vec2<f32>, water_surface: bool) -> f32 {
+    let hw = sample_hw(p);
+    return select(hw.x, hw.y, water_surface);
+}
+
 fn inside(p: vec2<f32>) -> bool {
     return p.x >= 0.0 && p.y >= 0.0 && p.x < g.dims.x && p.y < g.dims.y;
 }
@@ -214,12 +219,12 @@ fn layer_colour(c: Cell) -> vec3<f32> {
     }
 }
 
-fn normal_at(p: vec2<f32>) -> vec3<f32> {
+fn normal_at(p: vec2<f32>, water_surface: bool) -> vec3<f32> {
     let e = 1.0 / f32(texels());
-    let hl = sample_hw(p - vec2<f32>(e, 0.0)).x;
-    let hr = sample_hw(p + vec2<f32>(e, 0.0)).x;
-    let hu = sample_hw(p - vec2<f32>(0.0, e)).x;
-    let hd = sample_hw(p + vec2<f32>(0.0, e)).x;
+    let hl = visible_height(p - vec2<f32>(e, 0.0), water_surface);
+    let hr = visible_height(p + vec2<f32>(e, 0.0), water_surface);
+    let hu = visible_height(p - vec2<f32>(0.0, e), water_surface);
+    let hd = visible_height(p + vec2<f32>(0.0, e), water_surface);
     return normalize(vec3<f32>(hl - hr, 2.0 * e, hu - hd));
 }
 
@@ -316,7 +321,7 @@ fn fs_main(in: VOut) -> FOut {
 
     if water_hit {
         let depth = hw.y - hw.x;
-        let n = normal_at(pos.xz);
+        let n = normal_at(pos.xz, true);
         let bed = land_colour(select(m, 6u, m <= 5u), pos.xz, hw.x, n, c) * 0.8;
         var deep = mix(rgb(40.0, 150.0, 160.0), rgb(26.0, 70.0, 130.0), smoothstep(0.0, 1.2, depth));
         deep = mix(deep, rgb(16.0, 30.0, 74.0), smoothstep(1.0, 3.0, depth));
@@ -339,7 +344,7 @@ fn fs_main(in: VOut) -> FOut {
         let vis = sun_visibility(vec3<f32>(pos.xz.x, hw.y, pos.z));
         col = col * mix(0.7, 1.0, vis);
     } else {
-        let n = normal_at(pos.xz);
+        let n = normal_at(pos.xz, false);
         if g.mode.x != 0u {
             col = layer_colour(c);
         } else if canopy > 0.3 && g.extra.w < 0.5 {
