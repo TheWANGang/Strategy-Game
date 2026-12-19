@@ -1,0 +1,1333 @@
+//! Running mesh client.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+#[cfg(target_arch = "wasm32")]
+use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+
+use futures_util::StreamExt;
+use prost::Message;
+use protocol::v1::{
+    AppPayload, Envelope, Hello, IceRelay, Join, Leave, MsgRelay, PeerAnnounce, PeerGone, envelope,
+    ice_relay,
+};
+use protocol::{
+    GOSSIP_INTERVAL_MS, HELLO_TIMEOUT_MS, ICE_RETRY_MS, ICE_TIMEOUT_MS, MSG_RELAY_TTL,
+    PEER_ID_BYTES, PROTOCOL_VERSION,
+};
+use transport::{
+    HandshakeMessage, MessageChannel, PeerSession, SignalingMessage, SignalingSocket, Transport,
+};
+
+use crate::clock::Clock;
+use crate::config::MeshConfig;
+use crate::error::{Error, Result};
+use crate::event::{Event, PeerStatus};
+use crate::graph::Graph;
+use crate::handshake::{ChannelPort, HandshakeHandle};
+use crate::id::PeerId;
+use crate::seen::SeenCache;
+use crate::wire::{
+    decode_mesh, decode_signaling, encode_mesh, encode_signaling, envelope, handshake_to_ice_relay,
+    handshake_to_signal, ice_fingerprint, ice_relay_to_handshake, signal_to_handshake,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+type Shared<T> = Arc<T>;
+#[cfg(target_arch = "wasm32")]
+type Shared<T> = Rc<T>;
+
+type BoxFut<T> = Pin<Box<dyn Future<Output = T>>>;
+type HandshakeFut<S> = BoxFut<(S, transport::Result<<S as PeerSession>::Channel>)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandshakePath {
+    Signal,
+    IceRelay,
+}
+
+struct HandshakeState<S: PeerSession> {
+    handle: HandshakeHandle,
+    future: HandshakeFut<S>,
+    path: HandshakePath,
+    completed: Option<(S, transport::Result<S::Channel>)>,
+}
+
+struct Link<T: Transport> {
+    status: PeerStatus,
+    session: Option<T::Session>,
+    channel: Option<Shared<<T::Session as PeerSession>::Channel>>,
+    recv: Option<BoxFut<transport::Result<Option<Vec<u8>>>>>,
+    handshake: Option<HandshakeState<T::Session>>,
+    ice_deadline: Option<u64>,
+    hello_deadline: Option<u64>,
+    retry_at: Option<u64>,
+    local_hello: bool,
+    remote_hello: bool,
+    pending_handshake: Vec<HandshakeMessage>,
+}
+
+impl<T: Transport> Link<T> {
+    fn new() -> Self {
+        Self {
+            status: PeerStatus::Signaling,
+            session: None,
+            channel: None,
+            recv: None,
+            handshake: None,
+            ice_deadline: None,
+            hello_deadline: None,
+            retry_at: None,
+            local_hello: false,
+            remote_hello: false,
+            pending_handshake: Vec::new(),
+        }
+    }
+}
+
+enum Wake<T: Transport> {
+    Signaling(transport::Result<SignalingMessage>),
+    Channel {
+        peer: PeerId,
+        frame: transport::Result<Option<Vec<u8>>>,
+    },
+    HandshakeOut {
+        peer: PeerId,
+        message: Option<HandshakeMessage>,
+    },
+    HandshakeDone {
+        peer: PeerId,
+        session: T::Session,
+        result: transport::Result<<T::Session as PeerSession>::Channel>,
+    },
+    Timer,
+}
+
+/// Transport-generic mesh client.
+///
+/// [`Self::join`] connects to signaling and waits for `JoinOk`. After that,
+/// drive the client by calling [`Self::next_event`] in a loop. [`Self::send`]
+/// may be called between events. The mesh itself is a single-task state
+/// machine and does not spawn work, so it runs on native and wasm.
+///
+/// Handshake messages use signaling while the WebSocket is open and the peer
+/// is on the latest roster. Otherwise they use `IceRelay` along the gossip
+/// graph. Application bytes use Direct `sg` when Hello has completed, and
+/// `MsgRelay` when the peer is only graph-reachable.
+pub struct Mesh<T: Transport, C: Clock> {
+    transport: T,
+    clock: C,
+    config: MeshConfig,
+    signaling: Option<Shared<T::Signaling>>,
+    signaling_recv: Option<BoxFut<transport::Result<SignalingMessage>>>,
+    signaling_open: bool,
+    joined: bool,
+    closed: bool,
+    next_msg_id: u64,
+    roster: BTreeSet<PeerId>,
+    links: BTreeMap<PeerId, Link<T>>,
+    direct: BTreeSet<PeerId>,
+    graph: Graph,
+    announces: BTreeMap<PeerId, Vec<PeerId>>,
+    keys: BTreeMap<PeerId, PeerId>,
+    seen: SeenCache,
+    events: VecDeque<Event>,
+    next_gossip: u64,
+}
+
+impl<T: Transport, C: Clock> std::fmt::Debug for Mesh<T, C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mesh")
+            .field("peer_id", &self.config.peer_id)
+            .field("joined", &self.joined)
+            .field("direct", &self.direct.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T, C> Mesh<T, C>
+where
+    T: Transport,
+    C: Clock,
+    T::Signaling: 'static,
+    T::Session: 'static,
+    <T::Session as PeerSession>::Channel: 'static,
+{
+    /// Connect to signaling, send `Join`, and wait for `JoinOk`.
+    ///
+    /// Returns after the server admits the local peer. Direct links, gossip,
+    /// and relays advance later, when the caller drives [`Self::next_event`].
+    /// The first event from [`Self::next_event`] is [`Event::Joined`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::JoinRejected`] when the server rejects the join, or a
+    /// transport or protocol error if the signaling handshake fails.
+    pub async fn join(transport: T, clock: C, config: MeshConfig) -> Result<Self> {
+        config.validate()?;
+        let signaling = Shared::new(transport.connect_signaling(&config.signaling_url).await?);
+        let mut mesh = Self {
+            transport,
+            clock,
+            config,
+            signaling: Some(Shared::clone(&signaling)),
+            signaling_recv: Some(signaling_recv_fut(Shared::clone(&signaling))),
+            signaling_open: true,
+            joined: false,
+            closed: false,
+            next_msg_id: 1,
+            roster: BTreeSet::new(),
+            links: BTreeMap::new(),
+            direct: BTreeSet::new(),
+            graph: Graph::default(),
+            announces: BTreeMap::new(),
+            keys: BTreeMap::new(),
+            seen: SeenCache::default(),
+            events: VecDeque::new(),
+            next_gossip: 0,
+        };
+        mesh.keys
+            .insert(mesh.config.peer_id, mesh.config.public_key);
+        mesh.send_join().await?;
+        loop {
+            mesh.drive_once().await?;
+            if mesh.joined {
+                return Ok(mesh);
+            }
+            if mesh.closed {
+                let rejected = mesh.events.iter().find_map(|event| match event {
+                    Event::JoinRejected(reason) => Some(Error::JoinRejected(*reason)),
+                    _ => None,
+                });
+                return Err(rejected.unwrap_or(Error::Closed));
+            }
+        }
+    }
+
+    /// Local peer id.
+    #[must_use]
+    pub fn local_id(&self) -> PeerId {
+        self.config.peer_id
+    }
+
+    /// Current status of `peer`, if the mesh knows that id.
+    #[must_use]
+    pub fn status(&self, peer: PeerId) -> Option<PeerStatus> {
+        self.links.get(&peer).map(|link| link.status)
+    }
+
+    /// Known remote peers and their status.
+    pub fn peers(&self) -> impl Iterator<Item = (PeerId, PeerStatus)> + '_ {
+        self.links.iter().map(|(id, link)| (*id, link.status))
+    }
+
+    /// Wait for the next event for the layer above.
+    ///
+    /// This also drives signaling, handshakes, channel I/O, gossip, and
+    /// timeouts. Call it in a loop for as long as the mesh should stay live.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Closed`] after [`Self::leave`] or a fatal signaling
+    /// failure. Returns a protocol or transport error if I/O fails.
+    pub async fn next_event(&mut self) -> Result<Event> {
+        loop {
+            if let Some(event) = self.events.pop_front() {
+                return Ok(event);
+            }
+            if self.closed {
+                return Err(Error::Closed);
+            }
+            self.drive_once().await?;
+        }
+    }
+
+    /// Send opaque application bytes to `dest`.
+    ///
+    /// Direct peers receive `AppPayload` on `sg`. Relayed peers receive the
+    /// same payload wrapped in `MsgRelay`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unreachable`] or [`Error::NotReady`] when `dest` is not
+    /// [`PeerStatus::Direct`] or [`PeerStatus::Relayed`]. Returns
+    /// [`Error::PayloadTooLarge`] if the encoded frame exceeds
+    /// [`protocol::MAX_FRAME_BYTES`].
+    pub async fn send(&mut self, dest: PeerId, payload: &[u8]) -> Result<()> {
+        if self.closed {
+            return Err(Error::Closed);
+        }
+        let status = self
+            .links
+            .get(&dest)
+            .map(|link| link.status)
+            .ok_or(Error::Unreachable(dest))?;
+        match status {
+            PeerStatus::Direct => self.send_app(dest, dest, payload).await,
+            PeerStatus::Relayed => self.send_relayed(dest, payload).await,
+            PeerStatus::Unreachable => Err(Error::Unreachable(dest)),
+            _ => Err(Error::NotReady(dest)),
+        }
+    }
+
+    /// Leave the room, close signaling, and close every session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a transport error if a close call fails. Closing an already
+    /// closed mesh succeeds.
+    pub async fn leave(&mut self) -> Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        if self.signaling_open {
+            let leave = envelope(
+                self.config.peer_id,
+                None,
+                self.take_msg_id(),
+                envelope::Body::Leave(Leave {
+                    room_id: self.config.room_id.clone(),
+                }),
+            );
+            if let Some(signaling) = self.signaling.as_ref() {
+                let _ = signaling.send(&encode_signaling(&leave)?).await;
+                let _ = signaling.close().await;
+            }
+        }
+        self.signaling_open = false;
+        self.signaling = None;
+        self.signaling_recv = None;
+        let peers: Vec<PeerId> = self.links.keys().copied().collect();
+        for peer in peers {
+            self.close_link(peer).await?;
+        }
+        self.closed = true;
+        Ok(())
+    }
+
+    fn take_msg_id(&mut self) -> u64 {
+        let id = self.next_msg_id;
+        self.next_msg_id = self.next_msg_id.saturating_add(1);
+        id
+    }
+
+    async fn send_join(&mut self) -> Result<()> {
+        let join = envelope(
+            self.config.peer_id,
+            None,
+            self.take_msg_id(),
+            envelope::Body::Join(Join {
+                room_id: self.config.room_id.clone(),
+                peer_id: self.config.peer_id.to_vec(),
+                public_key: self.config.public_key.to_vec(),
+            }),
+        );
+        self.send_signaling(&join).await
+    }
+
+    async fn send_signaling(&self, envelope: &Envelope) -> Result<()> {
+        let signaling = self.signaling.as_ref().ok_or(Error::Closed)?;
+        signaling.send(&encode_signaling(envelope)?).await?;
+        Ok(())
+    }
+
+    async fn send_app(&mut self, hop: PeerId, dest: PeerId, payload: &[u8]) -> Result<()> {
+        let body = envelope(
+            self.config.peer_id,
+            Some(dest),
+            self.take_msg_id(),
+            envelope::Body::AppPayload(AppPayload {
+                payload: payload.to_vec(),
+            }),
+        );
+        self.send_mesh(hop, &body).await
+    }
+
+    async fn send_relayed(&mut self, dest: PeerId, payload: &[u8]) -> Result<()> {
+        let inner = envelope(
+            self.config.peer_id,
+            Some(dest),
+            self.take_msg_id(),
+            envelope::Body::AppPayload(AppPayload {
+                payload: payload.to_vec(),
+            }),
+        );
+        let hop = self
+            .graph
+            .next_hop(self.config.peer_id, dest)
+            .ok_or(Error::Unreachable(dest))?;
+        let outer = envelope(
+            self.config.peer_id,
+            Some(hop),
+            self.take_msg_id(),
+            envelope::Body::MsgRelay(MsgRelay {
+                origin: self.config.peer_id.to_vec(),
+                dest: dest.to_vec(),
+                ttl: MSG_RELAY_TTL,
+                payload: inner.encode_to_vec(),
+            }),
+        );
+        self.send_mesh(hop, &outer).await
+    }
+
+    async fn send_mesh(&self, hop: PeerId, envelope: &Envelope) -> Result<()> {
+        let frame = encode_mesh(envelope)?;
+        let channel = self
+            .links
+            .get(&hop)
+            .and_then(|link| link.channel.as_ref())
+            .ok_or(Error::Unreachable(hop))?;
+        channel.send(&frame).await?;
+        Ok(())
+    }
+
+    async fn drive_once(&mut self) -> Result<()> {
+        self.check_timeouts().await?;
+        if !self.events.is_empty() {
+            return Ok(());
+        }
+        match self.wait_for_io().await {
+            Wake::Signaling(Ok(SignalingMessage::Binary(bytes))) => {
+                self.restart_signaling_recv();
+                self.handle_signaling_bytes(&bytes).await?;
+            }
+            Wake::Signaling(Ok(SignalingMessage::Closed) | Err(_)) => {
+                self.signaling_open = false;
+                self.signaling_recv = None;
+                if self.joined {
+                    self.events.push_back(Event::SignalingClosed);
+                } else {
+                    self.closed = true;
+                }
+            }
+            Wake::Channel { peer, frame } => {
+                self.restart_channel_recv(peer);
+                self.handle_channel_frame(peer, frame).await?;
+            }
+            Wake::HandshakeOut { peer, message } => {
+                if let Some(message) = message {
+                    self.forward_local_handshake(peer, message).await?;
+                }
+            }
+            Wake::HandshakeDone {
+                peer,
+                session,
+                result,
+            } => {
+                self.finish_handshake(peer, session, result).await?;
+            }
+            Wake::Timer => {}
+        }
+        Ok(())
+    }
+
+    fn restart_signaling_recv(&mut self) {
+        if let Some(signaling) = self.signaling.as_ref() {
+            self.signaling_recv = Some(signaling_recv_fut(Shared::clone(signaling)));
+        }
+    }
+
+    fn restart_channel_recv(&mut self, peer: PeerId) {
+        if let Some(link) = self.links.get_mut(&peer) {
+            if let Some(channel) = link.channel.as_ref() {
+                link.recv = Some(channel_recv_fut(Shared::clone(channel)));
+            } else {
+                link.recv = None;
+            }
+        }
+    }
+
+    async fn wait_for_io(&mut self) -> Wake<T> {
+        self.wait_poll().await
+    }
+
+    async fn wait_poll(&mut self) -> Wake<T> {
+        std::future::poll_fn(|cx| {
+            if let Some(fut) = self.signaling_recv.as_mut()
+                && let std::task::Poll::Ready(message) = fut.as_mut().poll(cx)
+            {
+                return std::task::Poll::Ready(Wake::Signaling(message));
+            }
+
+            let peers: Vec<PeerId> = self.links.keys().copied().collect();
+            for peer in peers {
+                if let Some(link) = self.links.get_mut(&peer) {
+                    if let Some(fut) = link.recv.as_mut()
+                        && let std::task::Poll::Ready(frame) = fut.as_mut().poll(cx)
+                    {
+                        return std::task::Poll::Ready(Wake::Channel { peer, frame });
+                    }
+                    if let Some(handshake) = link.handshake.as_mut()
+                        && handshake.completed.is_none()
+                        && let std::task::Poll::Ready(done) = handshake.future.as_mut().poll(cx)
+                    {
+                        handshake.completed = Some(done);
+                    }
+                    let outbound_ready = link.handshake.as_mut().and_then(|handshake| {
+                        match handshake.handle.outbound.poll_next_unpin(cx) {
+                            std::task::Poll::Ready(message) => Some(message),
+                            std::task::Poll::Pending => None,
+                        }
+                    });
+                    if let Some(Some(message)) = outbound_ready {
+                        return std::task::Poll::Ready(Wake::HandshakeOut {
+                            peer,
+                            message: Some(message),
+                        });
+                    }
+                    let finished = link.handshake.as_ref().is_some_and(|handshake| {
+                        handshake.completed.is_some() && outbound_ready == Some(None)
+                    });
+                    if finished
+                        && let Some(handshake) = link.handshake.take()
+                        && let Some((session, result)) = handshake.completed
+                    {
+                        return std::task::Poll::Ready(Wake::HandshakeDone {
+                            peer,
+                            session,
+                            result,
+                        });
+                    }
+                }
+            }
+
+            let deadline = self.next_deadline();
+            if self.clock.now_ms() >= deadline {
+                return std::task::Poll::Ready(Wake::Timer);
+            }
+
+            let mut sleep = std::pin::pin!(self.clock.sleep_until(deadline));
+            if sleep.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(Wake::Timer);
+            }
+            std::task::Poll::Pending
+        })
+        .await
+    }
+
+    fn next_deadline(&self) -> u64 {
+        let mut deadline = self.next_gossip;
+        if deadline == 0 {
+            deadline = self.clock.now_ms().saturating_add(GOSSIP_INTERVAL_MS);
+        }
+        for link in self.links.values() {
+            for value in [link.ice_deadline, link.hello_deadline, link.retry_at]
+                .into_iter()
+                .flatten()
+            {
+                deadline = deadline.min(value);
+            }
+        }
+        deadline
+    }
+
+    async fn check_timeouts(&mut self) -> Result<()> {
+        let now = self.clock.now_ms();
+        if self.next_gossip == 0 {
+            self.next_gossip = now.saturating_add(GOSSIP_INTERVAL_MS);
+        } else if now >= self.next_gossip {
+            self.dump_self_announce().await?;
+            self.next_gossip = now.saturating_add(GOSSIP_INTERVAL_MS);
+        }
+
+        let peers: Vec<PeerId> = self.links.keys().copied().collect();
+        for peer in peers {
+            let (ice_due, hello_due, retry_due, status) = {
+                let Some(link) = self.links.get(&peer) else {
+                    continue;
+                };
+                (
+                    link.ice_deadline.is_some_and(|at| now >= at),
+                    link.hello_deadline.is_some_and(|at| now >= at),
+                    link.retry_at.is_some_and(|at| now >= at),
+                    link.status,
+                )
+            };
+            if ice_due || hello_due {
+                self.fail_peer(peer).await?;
+            } else if retry_due && matches!(status, PeerStatus::Relayed | PeerStatus::Unreachable) {
+                if let Some(link) = self.links.get_mut(&peer) {
+                    link.retry_at = None;
+                    link.status = PeerStatus::Signaling;
+                    link.ice_deadline = Some(now.saturating_add(ICE_TIMEOUT_MS));
+                }
+                self.maybe_start_handshake(peer).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_signaling_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        let envelope = match decode_signaling(bytes) {
+            Ok(envelope) => envelope,
+            Err(_) => {
+                self.close_signaling().await;
+                return Ok(());
+            }
+        };
+        let Some(body) = envelope.body else {
+            self.close_signaling().await;
+            return Ok(());
+        };
+        match body {
+            envelope::Body::JoinOk(ok) => {
+                if !envelope.from.is_empty() {
+                    return Ok(());
+                }
+                let mut peers = Vec::new();
+                for info in ok.peers {
+                    if let Some(peer) = parse_peer_info(&info.peer_id, &info.public_key)
+                        && peer != self.config.peer_id
+                    {
+                        peers.push(peer);
+                        self.remember_peer(peer).await?;
+                    }
+                }
+                self.joined = true;
+                self.events.push_back(Event::Joined { peers });
+            }
+            envelope::Body::JoinReject(reject) => {
+                let reason = protocol::v1::JoinRejectReason::try_from(reject.reason)
+                    .unwrap_or(protocol::v1::JoinRejectReason::JoinRejectUnknown);
+                self.events.push_back(Event::JoinRejected(reason));
+                self.closed = true;
+                self.close_signaling().await;
+            }
+            envelope::Body::Roster(roster) => {
+                if !envelope.from.is_empty() {
+                    return Ok(());
+                }
+                self.roster.clear();
+                for info in roster.peers {
+                    if let Some(peer) = parse_peer_info(&info.peer_id, &info.public_key) {
+                        self.roster.insert(peer);
+                        if peer != self.config.peer_id {
+                            self.remember_peer(peer).await?;
+                        }
+                    }
+                }
+            }
+            envelope::Body::Signal(signal) => {
+                let from = match PeerId::from_slice(&envelope.from) {
+                    Ok(from) => from,
+                    Err(_) => return Ok(()),
+                };
+                if let Ok(to) = PeerId::from_slice(&envelope.to)
+                    && to != self.config.peer_id
+                {
+                    return Ok(());
+                }
+                let message = signal_to_handshake(signal)?;
+                self.deliver_handshake(from, message).await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn handle_channel_frame(
+        &mut self,
+        peer: PeerId,
+        frame: transport::Result<Option<Vec<u8>>>,
+    ) -> Result<()> {
+        let bytes = match frame {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) | Err(_) => {
+                self.fail_peer(peer).await?;
+                return Ok(());
+            }
+        };
+        let envelope = match decode_mesh(&bytes) {
+            Ok(envelope) => envelope,
+            Err(_) => {
+                self.fail_peer(peer).await?;
+                return Ok(());
+            }
+        };
+        let from = match PeerId::from_slice(&envelope.from) {
+            Ok(from) => from,
+            Err(_) => {
+                self.fail_peer(peer).await?;
+                return Ok(());
+            }
+        };
+        if from != peer {
+            self.fail_peer(peer).await?;
+            return Ok(());
+        }
+        if envelope.from.len() == PEER_ID_BYTES
+            && self
+                .seen
+                .hop_seen(from, envelope.msg_id, self.clock.now_ms())
+        {
+            return Ok(());
+        }
+        let Some(body) = envelope.body else {
+            self.fail_peer(peer).await?;
+            return Ok(());
+        };
+
+        let status = self
+            .links
+            .get(&peer)
+            .map(|link| link.status)
+            .unwrap_or(PeerStatus::Unreachable);
+        if status != PeerStatus::Direct {
+            if let envelope::Body::Hello(hello) = body {
+                self.handle_hello(peer, hello).await?;
+            }
+            return Ok(());
+        }
+
+        match body {
+            envelope::Body::Hello(_) => {}
+            envelope::Body::PeerAnnounce(announce) => {
+                self.handle_announce(peer, announce).await?;
+            }
+            envelope::Body::PeerGone(gone) => {
+                self.handle_gone(peer, gone).await?;
+            }
+            envelope::Body::IceRelay(relay) => {
+                self.handle_ice_relay(peer, relay).await?;
+            }
+            envelope::Body::MsgRelay(relay) => {
+                self.handle_msg_relay(peer, relay).await?;
+            }
+            envelope::Body::AppPayload(payload) => {
+                self.events.push_back(Event::Payload {
+                    from: peer,
+                    bytes: payload.payload,
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn handle_hello(&mut self, peer: PeerId, hello: Hello) -> Result<()> {
+        if hello.protocol_version != PROTOCOL_VERSION
+            || hello.peer_id != hello.public_key
+            || hello.peer_id.as_slice() != peer.as_bytes()
+        {
+            self.fail_peer(peer).await?;
+            return Ok(());
+        }
+        let remote = {
+            let Some(session) = self.links.get(&peer).and_then(|link| link.session.as_ref()) else {
+                self.fail_peer(peer).await?;
+                return Ok(());
+            };
+            session.remote_fingerprint().await
+        };
+        let Ok(remote) = remote else {
+            self.fail_peer(peer).await?;
+            return Ok(());
+        };
+        if hello.dtls_fingerprint != remote.as_str() {
+            self.fail_peer(peer).await?;
+            return Ok(());
+        }
+        if let Some(link) = self.links.get_mut(&peer) {
+            link.remote_hello = true;
+        }
+        self.maybe_complete_hello(peer).await
+    }
+
+    async fn maybe_complete_hello(&mut self, peer: PeerId) -> Result<()> {
+        let ready = self
+            .links
+            .get(&peer)
+            .is_some_and(|link| link.local_hello && link.remote_hello && link.channel.is_some());
+        if !ready {
+            return Ok(());
+        }
+        if self.direct.contains(&peer) {
+            return Ok(());
+        }
+        if let Some(link) = self.links.get_mut(&peer) {
+            link.status = PeerStatus::Direct;
+            link.ice_deadline = None;
+            link.hello_deadline = None;
+            link.retry_at = None;
+        }
+        self.direct.insert(peer);
+        self.rebuild_self_edges();
+        self.events.push_back(Event::PeerDirect(peer));
+        self.announce_after_hello(peer).await?;
+        self.recompute_reachability().await
+    }
+
+    async fn announce_after_hello(&mut self, peer: PeerId) -> Result<()> {
+        self.send_announce_to(peer, self.config.peer_id, self.direct_list())
+            .await?;
+        let others: Vec<PeerId> = self
+            .direct
+            .iter()
+            .copied()
+            .filter(|id| *id != peer)
+            .collect();
+        for subject in others {
+            let neighbors = self
+                .announces
+                .get(&subject)
+                .cloned()
+                .unwrap_or_else(|| vec![self.config.peer_id]);
+            self.send_announce_to(peer, subject, neighbors).await?;
+        }
+        self.notify_direct_change(Some(peer)).await
+    }
+
+    async fn notify_direct_change(&mut self, skip: Option<PeerId>) -> Result<()> {
+        let neighbors = self.direct_list();
+        let targets: Vec<PeerId> = self
+            .direct
+            .iter()
+            .copied()
+            .filter(|id| Some(*id) != skip)
+            .collect();
+        for target in targets {
+            self.send_announce_to(target, self.config.peer_id, neighbors.clone())
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn dump_self_announce(&mut self) -> Result<()> {
+        self.notify_direct_change(None).await
+    }
+
+    async fn send_announce_to(
+        &mut self,
+        dest: PeerId,
+        subject: PeerId,
+        neighbors: Vec<PeerId>,
+    ) -> Result<()> {
+        let key = self.keys.get(&subject).copied().unwrap_or(subject);
+        let body = envelope(
+            self.config.peer_id,
+            Some(dest),
+            self.take_msg_id(),
+            envelope::Body::PeerAnnounce(PeerAnnounce {
+                subject_id: subject.to_vec(),
+                subject_key: key.to_vec(),
+                neighbors: neighbors.into_iter().map(PeerId::to_vec).collect(),
+            }),
+        );
+        self.send_mesh(dest, &body).await
+    }
+
+    async fn handle_announce(&mut self, from: PeerId, announce: PeerAnnounce) -> Result<()> {
+        let Ok(subject) = PeerId::from_slice(&announce.subject_id) else {
+            return Ok(());
+        };
+        let Ok(key) = PeerId::from_slice(&announce.subject_key) else {
+            return Ok(());
+        };
+        if subject != key {
+            return Ok(());
+        }
+        let mut neighbors = Vec::new();
+        for raw in announce.neighbors {
+            let Ok(neighbor) = PeerId::from_slice(&raw) else {
+                return Ok(());
+            };
+            if neighbor == subject {
+                return Ok(());
+            }
+            neighbors.push(neighbor);
+        }
+        neighbors.sort_unstable();
+        neighbors.dedup();
+        self.keys.insert(subject, key);
+        if self.announces.get(&subject) == Some(&neighbors) {
+            return Ok(());
+        }
+        self.announces.insert(subject, neighbors.clone());
+        self.graph.set_neighbors(subject, neighbors.iter().copied());
+        self.rebuild_self_edges();
+
+        let mut learned = neighbors.clone();
+        learned.push(subject);
+        for id in learned {
+            if id != self.config.peer_id && !self.direct.contains(&id) {
+                self.remember_peer(id).await?;
+            }
+        }
+        self.recompute_reachability().await?;
+
+        if subject != self.config.peer_id {
+            let targets: Vec<PeerId> = self
+                .direct
+                .iter()
+                .copied()
+                .filter(|id| *id != from)
+                .collect();
+            for target in targets {
+                self.send_announce_to(target, subject, neighbors.clone())
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_gone(&mut self, from: PeerId, gone: PeerGone) -> Result<()> {
+        let Ok(subject) = PeerId::from_slice(&gone.subject_id) else {
+            return Ok(());
+        };
+        self.graph.remove_edge(from, subject);
+        if let Some(list) = self.announces.get_mut(&from) {
+            list.retain(|id| *id != subject);
+        }
+        self.recompute_reachability().await
+    }
+
+    async fn handle_ice_relay(&mut self, from: PeerId, relay: IceRelay) -> Result<()> {
+        let Ok(origin) = PeerId::from_slice(&relay.origin) else {
+            return Ok(());
+        };
+        let Ok(dest) = PeerId::from_slice(&relay.dest) else {
+            return Ok(());
+        };
+        let Some(ice) = relay.ice.clone() else {
+            return Ok(());
+        };
+        if dest == self.config.peer_id {
+            if let ice_relay::Ice::Offer(_) = ice
+                && self.config.peer_id < origin
+            {
+                return Ok(());
+            }
+            let message = ice_relay_to_handshake(ice);
+            self.remember_peer(origin).await?;
+            self.deliver_handshake(origin, message).await?;
+            return Ok(());
+        }
+        if relay.ttl <= 1 {
+            return Ok(());
+        }
+        let mut seen_key = origin.to_vec();
+        seen_key.extend_from_slice(dest.as_bytes());
+        seen_key.extend_from_slice(&ice_fingerprint(&ice));
+        if self.seen.relay_seen(seen_key, self.clock.now_ms()) {
+            return Ok(());
+        }
+        let Some(hop) = self.graph.next_hop(self.config.peer_id, dest) else {
+            return Ok(());
+        };
+        if hop == from {
+            return Ok(());
+        }
+        let mut forwarded = relay;
+        forwarded.ttl -= 1;
+        let body = envelope(
+            self.config.peer_id,
+            Some(hop),
+            self.take_msg_id(),
+            envelope::Body::IceRelay(forwarded),
+        );
+        self.send_mesh(hop, &body).await
+    }
+
+    async fn handle_msg_relay(&mut self, from: PeerId, relay: MsgRelay) -> Result<()> {
+        let Ok(origin) = PeerId::from_slice(&relay.origin) else {
+            return Ok(());
+        };
+        let Ok(dest) = PeerId::from_slice(&relay.dest) else {
+            return Ok(());
+        };
+        if dest == self.config.peer_id {
+            let inner = match Envelope::decode(relay.payload.as_slice()) {
+                Ok(inner) => inner,
+                Err(_) => return Ok(()),
+            };
+            if inner.version != PROTOCOL_VERSION
+                || inner.from.as_slice() != origin.as_bytes()
+                || inner.to.as_slice() != dest.as_bytes()
+            {
+                return Ok(());
+            }
+            if let Some(envelope::Body::AppPayload(payload)) = inner.body {
+                self.events.push_back(Event::Payload {
+                    from: origin,
+                    bytes: payload.payload,
+                });
+            }
+            return Ok(());
+        }
+        if relay.ttl <= 1 {
+            return Ok(());
+        }
+        if self.graph.next_hop(self.config.peer_id, dest).is_none()
+            && !self.links.contains_key(&dest)
+        {
+            return Ok(());
+        }
+        let mut seen_key = origin.to_vec();
+        seen_key.extend_from_slice(dest.as_bytes());
+        seen_key.extend_from_slice(&inner_msg_id_bytes(&relay.payload));
+        if self.seen.relay_seen(seen_key, self.clock.now_ms()) {
+            return Ok(());
+        }
+        let Some(hop) = self.graph.next_hop(self.config.peer_id, dest) else {
+            return Ok(());
+        };
+        if hop == from {
+            return Ok(());
+        }
+        let mut forwarded = relay;
+        forwarded.ttl -= 1;
+        let body = envelope(
+            self.config.peer_id,
+            Some(hop),
+            self.take_msg_id(),
+            envelope::Body::MsgRelay(forwarded),
+        );
+        self.send_mesh(hop, &body).await
+    }
+
+    async fn remember_peer(&mut self, peer: PeerId) -> Result<()> {
+        let now = self.clock.now_ms();
+        let link = self.links.entry(peer).or_insert_with(Link::new);
+        let waiting_retry = link.retry_at.is_some();
+        if !waiting_retry && link.ice_deadline.is_none() && link.status != PeerStatus::Direct {
+            link.ice_deadline = Some(now.saturating_add(ICE_TIMEOUT_MS));
+        }
+        self.maybe_start_handshake(peer).await
+    }
+
+    fn choose_path(&self, peer: PeerId) -> Option<HandshakePath> {
+        if self.signaling_open && self.roster.contains(&peer) {
+            Some(HandshakePath::Signal)
+        } else if self.graph.has_path(self.config.peer_id, peer) {
+            Some(HandshakePath::IceRelay)
+        } else {
+            None
+        }
+    }
+
+    async fn maybe_start_handshake(&mut self, peer: PeerId) -> Result<()> {
+        let status = self
+            .links
+            .get(&peer)
+            .map(|link| link.status)
+            .unwrap_or(PeerStatus::Signaling);
+        if !matches!(
+            status,
+            PeerStatus::Signaling | PeerStatus::Unreachable | PeerStatus::Relayed
+        ) {
+            return Ok(());
+        }
+        if self.links.get(&peer).is_some_and(|link| {
+            link.handshake.is_some()
+                || link.channel.is_some()
+                || link.retry_at.is_some_and(|at| self.clock.now_ms() < at)
+        }) {
+            return Ok(());
+        }
+        let Some(path) = self.choose_path(peer) else {
+            return Ok(());
+        };
+        if self.config.peer_id > peer {
+            // Answerer waits for the offer, but still opens the session so the
+            // backend can accept it as soon as it arrives.
+            if self
+                .links
+                .get(&peer)
+                .is_some_and(|link| !link.pending_handshake.is_empty())
+            {
+                self.start_handshake(peer, false, path).await?;
+            }
+            return Ok(());
+        }
+        self.start_handshake(peer, true, path).await
+    }
+
+    async fn start_handshake(
+        &mut self,
+        peer: PeerId,
+        offerer: bool,
+        path: HandshakePath,
+    ) -> Result<()> {
+        let session = self.transport.open_session(&self.config.rtc).await?;
+        let (port, handle) = ChannelPort::pair();
+        let pending = self
+            .links
+            .get_mut(&peer)
+            .map(|link| std::mem::take(&mut link.pending_handshake))
+            .unwrap_or_default();
+        for message in pending {
+            let _ = handle.inbound.unbounded_send(message);
+        }
+        let future: HandshakeFut<T::Session> = if offerer {
+            Box::pin(async move {
+                let mut port = port;
+                let result = session.offer(&mut port).await;
+                (session, result)
+            })
+        } else {
+            Box::pin(async move {
+                let mut port = port;
+                let result = session.answer(&mut port).await;
+                (session, result)
+            })
+        };
+        let now = self.clock.now_ms();
+        let link = self.links.entry(peer).or_insert_with(Link::new);
+        link.status = PeerStatus::Ice;
+        link.ice_deadline = Some(now.saturating_add(ICE_TIMEOUT_MS));
+        link.handshake = Some(HandshakeState {
+            handle,
+            future,
+            path,
+            completed: None,
+        });
+        Ok(())
+    }
+
+    async fn deliver_handshake(&mut self, from: PeerId, message: HandshakeMessage) -> Result<()> {
+        if matches!(message, HandshakeMessage::Offer(_)) && self.config.peer_id < from {
+            return Ok(());
+        }
+        self.links.entry(from).or_insert_with(Link::new);
+        let started = self
+            .links
+            .get(&from)
+            .is_some_and(|link| link.handshake.is_some());
+        if !started {
+            if let Some(link) = self.links.get_mut(&from) {
+                link.pending_handshake.push(message);
+            }
+            if self.config.peer_id > from {
+                let path = self.choose_path(from).unwrap_or(HandshakePath::Signal);
+                self.start_handshake(from, false, path).await?;
+            }
+            return Ok(());
+        }
+        if let Some(handshake) = self
+            .links
+            .get(&from)
+            .and_then(|link| link.handshake.as_ref())
+        {
+            let _ = handshake.handle.inbound.unbounded_send(message);
+        }
+        Ok(())
+    }
+
+    async fn forward_local_handshake(
+        &mut self,
+        peer: PeerId,
+        message: HandshakeMessage,
+    ) -> Result<()> {
+        let path = self
+            .links
+            .get(&peer)
+            .and_then(|link| link.handshake.as_ref().map(|handshake| handshake.path))
+            .or_else(|| self.choose_path(peer))
+            .unwrap_or(HandshakePath::Signal);
+        match path {
+            HandshakePath::Signal if self.signaling_open => {
+                let body = envelope(
+                    self.config.peer_id,
+                    Some(peer),
+                    self.take_msg_id(),
+                    envelope::Body::Signal(handshake_to_signal(&message)),
+                );
+                self.send_signaling(&body).await
+            }
+            _ => {
+                let Some(hop) = self.graph.next_hop(self.config.peer_id, peer) else {
+                    return Ok(());
+                };
+                let body = envelope(
+                    self.config.peer_id,
+                    Some(hop),
+                    self.take_msg_id(),
+                    envelope::Body::IceRelay(handshake_to_ice_relay(
+                        self.config.peer_id,
+                        peer,
+                        &message,
+                    )),
+                );
+                self.send_mesh(hop, &body).await
+            }
+        }
+    }
+
+    async fn finish_handshake(
+        &mut self,
+        peer: PeerId,
+        session: T::Session,
+        result: transport::Result<<T::Session as PeerSession>::Channel>,
+    ) -> Result<()> {
+        let channel = match result {
+            Ok(channel) => channel,
+            Err(_) => {
+                let _ = session.close().await;
+                self.fail_peer(peer).await?;
+                return Ok(());
+            }
+        };
+        if !session.ice_connection_state().await.is_connected() {
+            let _ = channel.close().await;
+            let _ = session.close().await;
+            self.fail_peer(peer).await?;
+            return Ok(());
+        }
+        let fingerprint = session.local_fingerprint().await?;
+        let shared = Shared::new(channel);
+        if let Some(link) = self.links.get_mut(&peer) {
+            link.session = Some(session);
+            link.channel = Some(Shared::clone(&shared));
+            link.recv = Some(channel_recv_fut(shared));
+            link.status = PeerStatus::HelloWait;
+            link.hello_deadline = Some(self.clock.now_ms().saturating_add(HELLO_TIMEOUT_MS));
+            link.local_hello = false;
+            link.remote_hello = false;
+        }
+        let hello = envelope(
+            self.config.peer_id,
+            Some(peer),
+            self.take_msg_id(),
+            envelope::Body::Hello(Hello {
+                peer_id: self.config.peer_id.to_vec(),
+                public_key: self.config.public_key.to_vec(),
+                protocol_version: PROTOCOL_VERSION,
+                dtls_fingerprint: fingerprint.as_str().to_owned(),
+            }),
+        );
+        self.send_mesh(peer, &hello).await?;
+        if let Some(link) = self.links.get_mut(&peer) {
+            link.local_hello = true;
+        }
+        self.maybe_complete_hello(peer).await
+    }
+
+    async fn fail_peer(&mut self, peer: PeerId) -> Result<()> {
+        let was_direct = self.direct.remove(&peer);
+        self.close_link(peer).await?;
+        if let Some(link) = self.links.get_mut(&peer) {
+            link.status = PeerStatus::Unreachable;
+            link.ice_deadline = None;
+            link.hello_deadline = None;
+            link.local_hello = false;
+            link.remote_hello = false;
+        }
+        if was_direct {
+            let targets: Vec<PeerId> = self.direct.iter().copied().collect();
+            for target in targets {
+                let gone = envelope(
+                    self.config.peer_id,
+                    Some(target),
+                    self.take_msg_id(),
+                    envelope::Body::PeerGone(PeerGone {
+                        subject_id: peer.to_vec(),
+                    }),
+                );
+                self.send_mesh(target, &gone).await?;
+            }
+            self.notify_direct_change(None).await?;
+        }
+        self.rebuild_self_edges();
+        self.recompute_reachability().await?;
+        if let Some(link) = self.links.get_mut(&peer) {
+            link.retry_at = Some(self.clock.now_ms().saturating_add(ICE_RETRY_MS));
+        }
+        Ok(())
+    }
+
+    async fn close_link(&mut self, peer: PeerId) -> Result<()> {
+        if let Some(link) = self.links.get_mut(&peer) {
+            link.handshake = None;
+            link.recv = None;
+            if let Some(channel) = link.channel.take() {
+                let _ = channel.close().await;
+            }
+            if let Some(session) = link.session.take() {
+                session.close().await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn recompute_reachability(&mut self) -> Result<()> {
+        let peers: Vec<PeerId> = self.links.keys().copied().collect();
+        for peer in peers {
+            if self.direct.contains(&peer) {
+                continue;
+            }
+            let status = self
+                .links
+                .get(&peer)
+                .map(|link| link.status)
+                .unwrap_or(PeerStatus::Unreachable);
+            if matches!(
+                status,
+                PeerStatus::Ice | PeerStatus::HelloWait | PeerStatus::Signaling
+            ) {
+                continue;
+            }
+            let next = if self.graph.has_path(self.config.peer_id, peer) {
+                PeerStatus::Relayed
+            } else {
+                PeerStatus::Unreachable
+            };
+            let previous = status;
+            if let Some(link) = self.links.get_mut(&peer) {
+                link.status = next;
+            }
+            if previous != next {
+                self.events.push_back(match next {
+                    PeerStatus::Relayed => Event::PeerRelayed(peer),
+                    _ => Event::PeerUnreachable(peer),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn rebuild_self_edges(&mut self) {
+        self.graph
+            .set_neighbors(self.config.peer_id, self.direct.iter().copied());
+        self.announces
+            .insert(self.config.peer_id, self.direct_list());
+    }
+
+    fn direct_list(&self) -> Vec<PeerId> {
+        self.direct.iter().copied().collect()
+    }
+
+    async fn close_signaling(&mut self) {
+        if let Some(signaling) = self.signaling.as_ref() {
+            let _ = signaling.close().await;
+        }
+        self.signaling_open = false;
+        self.signaling_recv = None;
+    }
+}
+
+fn parse_peer_info(peer_id: &[u8], public_key: &[u8]) -> Option<PeerId> {
+    let peer = PeerId::from_slice(peer_id).ok()?;
+    let key = PeerId::from_slice(public_key).ok()?;
+    (peer == key).then_some(peer)
+}
+
+fn inner_msg_id_bytes(payload: &[u8]) -> Vec<u8> {
+    Envelope::decode(payload)
+        .map(|envelope| envelope.msg_id.to_be_bytes().to_vec())
+        .unwrap_or_else(|_| payload.to_vec())
+}
+
+fn signaling_recv_fut<S: SignalingSocket + 'static>(
+    signaling: Shared<S>,
+) -> BoxFut<transport::Result<SignalingMessage>> {
+    Box::pin(async move { signaling.recv().await })
+}
+
+fn channel_recv_fut<C: MessageChannel + 'static>(
+    channel: Shared<C>,
+) -> BoxFut<transport::Result<Option<Vec<u8>>>> {
+    Box::pin(async move { channel.recv().await })
+}

@@ -18,14 +18,17 @@ protobuf encoding (`protocol`), or mesh logic (`mesh`).
 
 ## Depends on
 
-`transport`.
+`transport`. On `wasm32` the crate also uses `web-sys` bindings.
 
 ## Interface
 
-Not implemented yet. The web app will construct this backend and pass it to
-`mesh` as a `Transport`.
+The web app constructs [`WebTransport`](src/lib.rs) and passes it to `mesh` as
+a `Transport`. The method contract matches `transport-native`.
+
+On a host target the crate builds a stub so the workspace can type-check. Stub
+methods return `Error::Backend`.
 
 ## Testing
 
-Against a browser (or wasm) harness once the bindings exist. Native `cargo test`
-only checks that the crate builds.
+Native `cargo test` checks that the stub builds. Browser handshake coverage
+belongs in a wasm harness.

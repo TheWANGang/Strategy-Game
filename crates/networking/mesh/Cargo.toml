@@ -12,3 +12,16 @@ workspace = true
 [dependencies]
 protocol.workspace = true
 transport.workspace = true
+futures-channel = "0.3.34"
+futures-util = "0.3.34"
+prost.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+trait-variant = "0.1.3"
+tokio = { version = "1.54.2", features = ["time"] }
+
+[dev-dependencies]
+futures-channel = "0.3.34"
+futures-util = "0.3.34"
+prost.workspace = true
+tokio = { version = "1.54.2", features = ["rt", "macros", "time", "sync"] }

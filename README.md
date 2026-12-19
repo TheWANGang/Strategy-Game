@@ -20,7 +20,7 @@ The toolchain is pinned in `rust-toolchain.toml`; `rustup` installs it on first 
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --workspace --target wasm32-unknown-unknown --exclude native -- -D warnings
+cargo clippy --workspace --target wasm32-unknown-unknown --exclude native --exclude transport-native -- -D warnings
 cargo test --workspace
 ./scripts/check-architecture.sh
 ```

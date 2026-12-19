@@ -19,14 +19,23 @@ protobuf encoding (`protocol`), or mesh logic (`mesh`).
 
 ## Depends on
 
-`transport`. The `webrtc` crate and a WebSocket client will be added when the
-shim is implemented.
+`transport`, plus the native `webrtc` stack and `tokio-tungstenite`.
 
 ## Interface
 
-Not implemented yet. The native app will construct this backend and pass it
-to `mesh` as a `Transport`.
+The native app constructs [`NativeTransport`](src/session.rs) and passes it to
+`mesh` as a `Transport`.
+
+- `NativeTransport::connect_signaling` opens a binary WebSocket.
+- `NativeTransport::open_session` creates one `RTCPeerConnection`.
+- `NativeSession::offer` / `answer` run trickle ICE through the caller's
+  `HandshakePort` and return an open `sg` channel.
+- A text signaling frame is `Error::TextFrame`.
+- A data channel whose label is not `sg` is `Error::UnexpectedDataChannel`.
+
+Callers keep the session alive for as long as they use the channel.
 
 ## Testing
 
-Loopback sessions and signaling against a local stub, once the shim exists.
+Loopback offer/answer exchanges a frame. A local WebSocket echo checks binary
+signaling.

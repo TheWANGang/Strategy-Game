@@ -26,8 +26,44 @@ protobuf schema (`protocol`), or game and lobby messages.
 
 ## Interface
 
-Not defined yet. The layer above will send and receive opaque bytes addressed
-to a peer id.
+Construct a [`Mesh`](src/mesh.rs) with any [`transport::Transport`] and a
+[`Clock`](src/clock.rs):
+
+```rust
+let mut mesh = Mesh::join(transport, clock, config).await?;
+loop {
+    match mesh.next_event().await? {
+        Event::Payload { from, bytes } => { /* deliver upward */ }
+        Event::PeerDirect(peer) | Event::PeerRelayed(peer) => { /* reachable */ }
+        Event::PeerUnreachable(peer) => { /* no path */ }
+        Event::SignalingClosed => { /* stay in the mesh; ICE uses IceRelay */ }
+        Event::Joined { .. } | Event::JoinRejected(_) => {}
+    }
+    if dest_is_ready {
+        mesh.send(dest, payload).await?;
+    }
+}
+mesh.leave().await?;
+```
+
+- [`Mesh::join`](src/mesh.rs) opens signaling, sends `Join`, and returns after
+  `JoinOk`. Direct links start when the caller drives [`Mesh::next_event`].
+- [`Mesh::next_event`](src/mesh.rs) is the only driver. It multiplexes
+  signaling, handshakes, `sg` I/O, gossip, and timeouts. The mesh does not
+  spawn tasks, so the same client runs on native and wasm.
+- [`Mesh::send`](src/mesh.rs) accepts a destination in
+  [`PeerStatus::Direct`] or [`PeerStatus::Relayed`].
+- [`Mesh::status`](src/mesh.rs), [`Mesh::peers`](src/mesh.rs), and
+  [`Mesh::local_id`](src/mesh.rs) inspect the local view.
+- [`Mesh::leave`](src/mesh.rs) closes signaling and every session.
+
+Native targets can use [`StdClock`](src/clock.rs). Browser builds supply a
+clock that uses the host timer. Tests inject a fake clock.
+
+The smaller peer id is the offerer. While signaling is open and the remote
+peer is on the latest roster, handshake ICE uses `Signal`. After signaling
+drops, handshake ICE uses `IceRelay` if the gossip graph has a path.
+Application bytes to a non-Direct peer with a graph path use `MsgRelay`.
 
 ## Testing
 
