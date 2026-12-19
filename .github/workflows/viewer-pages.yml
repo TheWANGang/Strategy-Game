@@ -4,7 +4,7 @@
 # Every branch that carries this file and touches the viewer is published in
 # its own folder, side by side, so builds can be compared:
 #   <branch>          -> /Strategy-Game/<branch, with / replaced by ->/
-#   explore/worldgen  -> also the site's front page (/Strategy-Game/ redirects there)
+#   main              -> also the site's front page (/Strategy-Game/ redirects there)
 #   /Strategy-Game/builds.html lists them all.
 #
 # A push rebuilds only its own branch. The published folders are kept in the
@@ -13,7 +13,7 @@
 # branch removes its folder (that part runs from the default branch's copy).
 # Run the workflow by hand with a branch name to (re)publish any branch.
 #
-# Deploying always runs from explore/worldgen (the branch the Pages environment
+# Deploying always runs from main (the branch the Pages environment
 # allows): other branches store their build, then ask it to deploy.
 name: World viewer (GitHub Pages)
 
@@ -33,7 +33,7 @@ on:
         default: false
 
 env:
-  FRONT_BRANCH: explore/worldgen
+  FRONT_BRANCH: main
   STORE: gh-pages
 
 permissions:
@@ -89,15 +89,15 @@ jobs:
           git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
           .github/scripts/pages-store.sh remove "${BRANCH//\//-}"
 
-  # Built or removed on another branch: ask explore/worldgen to deploy.
+  # Built or removed on another branch: ask main to deploy.
   poke:
     needs: [build, remove]
     if: >-
-      always() && github.ref_name != 'explore/worldgen' &&
+      always() && github.ref_name != 'main' &&
       (needs.build.result == 'success' || needs.remove.result == 'success')
     runs-on: ubuntu-latest
     steps:
-      - name: Ask explore/worldgen to deploy
+      - name: Ask main to deploy
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run viewer-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$FRONT_BRANCH" -f deploy_only=true
@@ -105,7 +105,7 @@ jobs:
   deploy:
     needs: [build, remove]
     if: >-
-      always() && github.ref_name == 'explore/worldgen' &&
+      always() && github.ref_name == 'main' &&
       (needs.build.result == 'success' || needs.remove.result == 'success' || inputs.deploy_only)
     runs-on: ubuntu-latest
     # Each deploy publishes all of gh-pages as it is then, so a newer one may replace

@@ -8,7 +8,7 @@ set -euo pipefail
 
 action=$1
 slug=$2
-front=${FRONT_BRANCH:-explore/worldgen}
+front=${FRONT_BRANCH:-main}
 store=${STORE:-gh-pages}
 if [ "$action" = update ]; then
   branch=$3
