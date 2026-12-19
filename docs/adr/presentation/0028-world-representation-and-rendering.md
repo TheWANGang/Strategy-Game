@@ -86,6 +86,10 @@ separately: what can be drawn depends on what the world holds.
   they cast sun shadows, so they still turn with the camera and take the weather. Procedural
   card trees read as blobs; trees need authored silhouettes (tiered conifers, layered
   broadleaf crowns) to match the look.
+  The models are **grown, not modelled by hand**: broadleaves by space colonization inside a
+  species crown envelope, conifers as a leader with whorls of drooping branch pads, one
+  model per species. Which species stands where comes from worldgen's land cover (ADR 0023
+  §7), never from the renderer.
 - **Buildings** are made from parts by rules: walls, roof (thatch, turf or shingle by
   climate and era), door, windows and chimney.
 - **People** are small jointed figures with generated movement: walking, carrying,

@@ -64,8 +64,8 @@ fn plot_local(p: vec2<f32>, k: u32) -> vec2<f32> {
 }
 
 // Atlas layout; keep in step with examples/bake_trees.rs.
-const CELL: f32 = 32.0;
-const BASE_ROW: f32 = 30.0;
+const CELL: f32 = 40.0;
+const BASE_ROW: f32 = 37.0;
 const N_TIERS: u32 = 7u;
 
 struct TreeInst {
@@ -113,13 +113,22 @@ fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(elev, nearest, bdist, moist);
 }
 
-// Baked atlas rows (bake_trees.rs): 0 spruce, 1 pine, 2 oak, 3 elm.
+// Baked atlas rows (bake_trees.rs): 0 spruce, 1 fir, 2 pine, 3 larch, 4 oak, 5 beech,
+// 6 birch, 7 willow, 8 umbrella pine, 9 poplar. Species without a grown model borrow the
+// nearest form.
 fn atlas_row(sp: u32) -> u32 {
     switch sp {
-        case 1u, 2u, 4u, 5u: { return 0u; }   // spruce, fir, larch, mountain pine
-        case 3u, 13u: { return 1u; }          // Scots pine, umbrella
-        case 7u, 9u, 15u, 16u: { return 2u; } // oak, lime, tropical, holm oak
-        default: { return 3u; }               // birch, beech, aspen, willow, alder, palm
+        case 1u: { return 0u; }               // spruce
+        case 2u: { return 1u; }               // fir
+        case 3u, 5u: { return 2u; }           // Scots pine, mountain pine
+        case 4u: { return 3u; }               // larch
+        case 7u, 9u, 16u: { return 4u; }      // oak, lime, holm oak
+        case 8u, 12u, 15u: { return 5u; }     // beech, alder, tropical broadleaf
+        case 6u: { return 6u; }               // birch
+        case 11u: { return 7u; }              // willow
+        case 13u, 14u: { return 8u; }         // umbrella pine, palm
+        case 10u: { return 9u; }              // aspen
+        default: { return 5u; }
     }
 }
 
@@ -221,11 +230,9 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
 
     // Species: the stand's dominant species, with its companion mixed in by share.
     let r_sp = rnd(seed, 43u, 5u);
-    let sp = select(cv.sp_b, cv.sp_a, r_sp < cv.mix || cv.sp_b == SP_NONE);
-    var species = atlas_row(sp);
-    if planted {
-        species = 2u; // the big round oak on the green
-    }
+    // The planted tree on the green is always the big oak.
+    let sp = select(select(cv.sp_b, cv.sp_a, r_sp < cv.mix || cv.sp_b == SP_NONE), SP_OAK, planted);
+    let species = atlas_row(sp);
 
     // Stature: young stands are low, edges and sparse ground carry smaller trees.
     let r_size = rnd(seed, 44u, 3u);
@@ -315,10 +322,13 @@ fn fs_tree(i: TOut) -> GOut {
         discard;
     }
     var id = u32(round(m.r * 255.0));
-    if i.look.x > 0.5 && id != MAT_BARK {
+    // The atlas marks foliage as conifer (11) or broadleaf (12); the stand's species ramp
+    // replaces it. Bark (bark, birch bark) keeps its own ramp.
+    let foliage = id == 11u || id == 12u;
+    if i.look.x > 0.5 && foliage {
         id = u32(i.look.x);
     }
-    let tone = (m.g - 0.5) * 8.0 + select(i.look.y, 0.0, id == MAT_BARK);
+    let tone = (m.g - 0.5) * 8.0 + select(0.0, i.look.y, foliage);
     let nv = textureLoad(tree_nrm, t, 0).xyz * 2.0 - 1.0;
     let n = normalize(u.cam_right.xyz * nv.x + u.cam_up.xyz * nv.y + u.eye.xyz * nv.z);
     var out: GOut;

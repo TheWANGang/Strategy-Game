@@ -62,6 +62,7 @@ Judged against the hamlet, river valley and lake-map references.
 | 09   | `snapshots/09-river-ripples.png`, `09-hamlet-150.png` | Sparse light ripple flecks on rivers, laid out along the current (the bank SDF's level lines) and drifting with time, so rivers read as moving water rather than a flat slab. Frames from the new land-cover world. |
 | 10   | `snapshots/10-land-cover.png` (300 m, 4.5 km, 14 km) | Ground and trees read worldgen's land-cover layer (cover class, canopy, two species, mix, stand age per 100 m cell) instead of guessing vegetation per pixel. Forest is an area: sprites inside their reach, sunlit crowns in the ground shader beyond it, forest floor between. Species foliage ramps (pine, beech, oak, birch, willow, holm oak, larch). Settlements sit in a ragged clearing. Foliage takes a softer cast shadow and sky occlusion so dense stands stay green. Known gap: the sprite band is still darker than the crown texture at 4.5 km. |
 | 11   | `snapshots/11-cover-from-habitat.png` (top before, bottom after) | Land cover now reads the landscape pass instead of its own site guesses: the habitat sets what a cell can carry (closed wood, scrub, heath, bog, rock) and which species belong; soil depth, base status, drainage, flooding, heat load and frost pockets shape canopy and stands. Hills open into grassland, heath and rock instead of one unbroken forest. Rock habitats with soil carry turf. A stand-smoothing pass lets a cell follow its neighbours' lead species when that is its own second choice. |
+| 12   | `snapshots/12-grown-trees.png` (top before, bottom after) | Tree sprites are grown per species (space colonization broadleaves, whorled conifers) instead of sphere lumps and cones: ten species rows, clumped crowns with two-scale normals, long-boled pines, pale birch bark. The ground-drawn canopy beyond sprite reach drops a shade to match the sprites, so forest reads as one deep-green mass at 4.5 km without a seam. |
 
 ## Settlements
 
@@ -86,16 +87,26 @@ reads as long white streamers at some yaws and should shorten with zoom.
 
 ## Tree impostors
 
-`worldgen/viewer/examples/bake_trees.rs` ray-casts simple tree models with the game camera
-(pitch 36°) and writes `assets/trees/trees_mat.png` (material, tone, coverage) and
-`trees_nrm.png` (view-space normals). Re-bake with:
+`worldgen/viewer/examples/bake_trees.rs` grows one tree per species and ray-casts it with
+the game camera (pitch 36°) into `assets/trees/trees_mat.png` (material, tone, coverage)
+and `trees_nrm.png` (view-space normals). Re-bake with (about 4 s):
 
     cargo run --release --manifest-path worldgen/viewer/Cargo.toml --example bake_trees
 
+- **Growth.** Broadleaves: space colonization (Runions et al. 2007) inside the species'
+  crown envelope, pipe-model branch radii, twig tips clustered into 8 to 18 leaf clumps.
+  Conifers: a leader with whorls of drooping branch pads (spruce, fir, larch). Scots pine and
+  umbrella pine are a bare bole under a flat clumped crown.
+- **Shading in the bake.** Normals mix the whole crown's envelope (about 60%) with the
+  clump's own sphere, so a tree lights as one volume that breaks into clusters. Tone holds
+  crown occlusion and a one-step tuck under a nearer clump. Foliage is written as conifer or
+  broadleaf; the shader swaps in the stand's species ramp. Birch has its own pale bark.
+- **Rows** (`atlas_row` in `trees.wgsl`): spruce, fir, pine, larch, oak, beech, birch,
+  willow, umbrella pine, poplar; 7 size tiers (4 to 30 px) × 8 yaw angles in 40 px cells.
+
 Each tree is one quad. The shader picks the size tier nearest the tree's height in art
 pixels, so one sprite texel is one art pixel, and snaps the ground point to the art-pixel
-grid. The angle column is the camera's yaw step plus a per-tree turn. The atlases are
-fine to touch up by hand in Aseprite; re-baking overwrites them.
+grid. The angle column is the camera's yaw step plus a per-tree turn.
 
 ## Ground swatches
 

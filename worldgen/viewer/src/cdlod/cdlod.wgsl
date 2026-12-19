@@ -30,7 +30,7 @@ fn cr_pick(p: vec2<f32>, r: f32) -> f32 {
 
 // Crowns seen from above, for forest drawn as an area: the nearest of a jittered lattice of
 // crowns of radius `r` (metres). Returns the crown's dome normal (xyz) and a tone offset
-// (w): gaps between crowns go two shades darker.
+// (w): crowns a shade under open ground, gaps between them darker still.
 fn canopy_crowns(p: vec2<f32>, r: f32) -> vec4<f32> {
     let cell = r * 1.7;
     let g = vec2<i32>(floor(p / cell));
@@ -50,10 +50,11 @@ fn canopy_crowns(p: vec2<f32>, r: f32) -> vec4<f32> {
         }
     }
     if best > 1.0 {
-        return vec4<f32>(0.0, 1.0, 0.0, -1.5);
+        return vec4<f32>(0.0, 1.0, 0.0, -2.2);
     }
     let dome = normalize(vec3<f32>(off.x, sqrt(max(1.0 - best * best, 0.0)) + 0.35, off.y));
-    return vec4<f32>(dome, 0.2);
+    // Matches the baked sprites: their crowns sit about one shade under open ground.
+    return vec4<f32>(dome, -0.8);
 }
 const MAT_WATER: u32 = 15u;
 const PLOT_YARD: f32 = 1.0;
