@@ -2,6 +2,7 @@
 
 use protocol::v1::AdvertiseRejectReason;
 
+use crate::auth::SignatureError;
 use crate::id::PeerId;
 
 /// Result alias for mesh operations.
@@ -26,6 +27,8 @@ pub enum Error {
     Closed,
     /// A protocol check failed.
     Protocol(&'static str),
+    /// A caller-provided signing or verification operation failed.
+    Authentication(SignatureError),
     /// The transport backend failed.
     Transport(transport::Error),
 }
@@ -42,6 +45,7 @@ impl std::fmt::Display for Error {
             Self::PayloadTooLarge => write!(f, "payload exceeds MAX_FRAME_BYTES"),
             Self::Closed => write!(f, "mesh is closed"),
             Self::Protocol(reason) => write!(f, "mesh protocol error: {reason}"),
+            Self::Authentication(err) => write!(f, "mesh authentication failed: {err}"),
             Self::Transport(err) => write!(f, "{err}"),
         }
     }

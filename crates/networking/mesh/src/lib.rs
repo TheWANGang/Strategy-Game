@@ -8,6 +8,8 @@
 
 #![warn(missing_docs)]
 
+/// Caller-provided message signing and verification.
+mod auth;
 /// Time source used for mesh timeouts.
 mod clock;
 /// Advertise and mesh configuration.
@@ -29,6 +31,7 @@ mod seen;
 /// Envelope helpers and handshake conversions.
 mod wire;
 
+pub use auth::{SignatureError, Signer, Verifier};
 pub use clock::Clock;
 #[cfg(not(target_arch = "wasm32"))]
 pub use clock::StdClock;

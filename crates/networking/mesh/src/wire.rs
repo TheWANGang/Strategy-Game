@@ -24,8 +24,22 @@ pub(crate) fn envelope(
         from: from.to_vec(),
         to: to.map(PeerId::to_vec).unwrap_or_default(),
         msg_id,
+        signature: Vec::new(),
         body: Some(body),
     }
+}
+
+/// Domain-separated canonical bytes authenticated by a mesh message signature.
+pub(crate) fn signature_message(envelope: &Envelope) -> Vec<u8> {
+    const DOMAIN: &[u8] = b"sg.net.v1.mesh-envelope.signature\0";
+
+    let mut unsigned = envelope.clone();
+    unsigned.signature.clear();
+    let encoded = unsigned.encode_to_vec();
+    let mut message = Vec::with_capacity(DOMAIN.len() + encoded.len());
+    message.extend_from_slice(DOMAIN);
+    message.extend_from_slice(&encoded);
+    message
 }
 
 /// Protobuf-encode `envelope` into `buf`, replacing any previous contents.
@@ -51,11 +65,12 @@ pub(crate) fn encode_app_mesh_into(
     to: PeerId,
     msg_id: u64,
     payload: &[u8],
+    signature: &[u8],
     buf: &mut Vec<u8>,
 ) -> Result<()> {
     buf.clear();
     buf.extend_from_slice(&[0, 0, 0, 0]);
-    encode_app_envelope(from, to, msg_id, payload, buf);
+    encode_app_envelope(from, to, msg_id, payload, signature, buf);
     finish_mesh_frame(buf)
 }
 
@@ -65,10 +80,11 @@ pub(crate) fn encode_app_envelope_into(
     to: PeerId,
     msg_id: u64,
     payload: &[u8],
+    signature: &[u8],
     buf: &mut Vec<u8>,
 ) {
     buf.clear();
-    encode_app_envelope(from, to, msg_id, payload, buf);
+    encode_app_envelope(from, to, msg_id, payload, signature, buf);
 }
 
 /// Fields for one `MsgRelay` hop.
@@ -79,6 +95,8 @@ pub(crate) struct MsgRelayFrame<'a> {
     pub to: PeerId,
     /// Outer envelope message id.
     pub msg_id: u64,
+    /// Signature for this relay hop's outer envelope.
+    pub signature: &'a [u8],
     /// End-to-end origin of the payload.
     pub origin: PeerId,
     /// End-to-end destination of the payload.
@@ -98,6 +116,7 @@ pub(crate) fn encode_msg_relay_mesh_into(
     buf.clear();
     buf.extend_from_slice(&[0, 0, 0, 0]);
     put_envelope_header(frame.from, frame.to, frame.msg_id, buf);
+    put_bytes(5, frame.signature, buf);
     let body_len = bytes_field_len(1, frame.origin.as_bytes())
         + bytes_field_len(2, frame.dest.as_bytes())
         + uint32_field_len(3, frame.ttl)
@@ -122,8 +141,16 @@ pub(crate) fn encode_mesh_into(envelope: &Envelope, buf: &mut Vec<u8>) -> Result
 }
 
 /// Append an `AppPayload` envelope without a mesh length prefix.
-fn encode_app_envelope(from: PeerId, to: PeerId, msg_id: u64, payload: &[u8], buf: &mut Vec<u8>) {
+fn encode_app_envelope(
+    from: PeerId,
+    to: PeerId,
+    msg_id: u64,
+    payload: &[u8],
+    signature: &[u8],
+    buf: &mut Vec<u8>,
+) {
     put_envelope_header(from, to, msg_id, buf);
+    put_bytes(5, signature, buf);
     let body_len = bytes_field_len(1, payload);
     put_key(41, 2, buf);
     put_varint(body_len as u64, buf);
@@ -458,10 +485,13 @@ mod tests {
                 payload: payload.to_vec(),
             }),
         );
+        let signature = b"signature";
+        let mut signed = envelope.clone();
+        signed.signature = signature.to_vec();
         let mut expected = Vec::new();
-        encode_mesh_into(&envelope, &mut expected).expect("prost");
+        encode_mesh_into(&signed, &mut expected).expect("prost");
         let mut actual = Vec::new();
-        encode_app_mesh_into(from, to, 7, payload, &mut actual).expect("direct");
+        encode_app_mesh_into(from, to, 7, payload, signature, &mut actual).expect("direct");
         assert_eq!(actual, expected);
     }
 
@@ -471,7 +501,8 @@ mod tests {
         let hop = peer(2);
         let dest = peer(3);
         let mut inner = Vec::new();
-        encode_app_envelope_into(from, dest, 8, b"via-b", &mut inner);
+        let inner_signature = b"origin-signature";
+        encode_app_envelope_into(from, dest, 8, b"via-b", inner_signature, &mut inner);
         let envelope = envelope(
             from,
             Some(hop),
@@ -483,14 +514,18 @@ mod tests {
                 payload: inner.clone(),
             }),
         );
+        let hop_signature = b"hop-signature";
+        let mut signed = envelope.clone();
+        signed.signature = hop_signature.to_vec();
         let mut expected = Vec::new();
-        encode_mesh_into(&envelope, &mut expected).expect("prost");
+        encode_mesh_into(&signed, &mut expected).expect("prost");
         let mut actual = Vec::new();
         encode_msg_relay_mesh_into(
             &MsgRelayFrame {
                 from,
                 to: hop,
                 msg_id: 9,
+                signature: hop_signature,
                 origin: from,
                 dest,
                 ttl: protocol::MSG_RELAY_TTL,
@@ -500,5 +535,25 @@ mod tests {
         )
         .expect("relay");
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn signature_message_omits_signature_and_covers_envelope_fields() {
+        let mut signed = envelope(
+            peer(1),
+            Some(peer(2)),
+            7,
+            envelope::Body::AppPayload(AppPayload {
+                payload: b"payload".to_vec(),
+            }),
+        );
+        let unsigned_message = signature_message(&signed);
+        signed.signature = b"any signature".to_vec();
+        assert_eq!(signature_message(&signed), unsigned_message);
+
+        if let Some(envelope::Body::AppPayload(payload)) = signed.body.as_mut() {
+            payload.payload.push(b'!');
+        }
+        assert_ne!(signature_message(&signed), unsigned_message);
     }
 }

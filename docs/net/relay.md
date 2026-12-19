@@ -26,7 +26,7 @@ When the local peer sends opaque bytes to dest:
 1. If dest is `Direct`, send:
 
    ```
-   Envelope { from: me, to: dest, app_payload: { payload } }
+   Envelope { from: me, to: dest, app_payload: { payload }, signature: sign(me) }
    ```
 
    on that `sg`. Do not wrap.
@@ -43,8 +43,9 @@ When the local peer sends opaque bytes to dest:
        origin: me
        dest: dest
        ttl: MSG_RELAY_TTL
-       payload: protobuf(AppPayload envelope)
+       payload: protobuf(origin-signed AppPayload envelope)
      }
+     signature: sign(me, this hop's outer envelope)
    }
    ```
 
@@ -57,19 +58,26 @@ the lexicographically smaller peer id, matching [gossip.md](gossip.md).
 
 A peer that receives `MsgRelay` on a Direct `sg` link:
 
-1. Drop if `origin` or `dest` is not 32 bytes.
-2. If `dest` is the local peer: decode `payload` as an `Envelope`. Require
-   `version == PROTOCOL_VERSION`, `from == origin`, `to == dest`, and body
-   `AppPayload`. Deliver `AppPayload.payload` upward as from `origin`. Do not
-   forward. If decode or those checks fail, drop.
-3. Else if `ttl <= 1`: drop.
-4. Else if dest is unknown to the local graph: drop.
-5. Else if this `(origin, dest, inner Envelope msg_id)` was already seen
+1. Verify the outer envelope signature against the direct peer in
+   `Envelope.from`; an invalid or missing signature closes that direct link.
+2. Drop if `origin` or `dest` is not 32 bytes.
+3. If `dest` is the local peer: decode `payload` as an `Envelope`. Require
+   `version == PROTOCOL_VERSION`, `from == origin`, `to == dest`, body
+   `AppPayload`, and a valid origin signature. Deliver
+   `AppPayload.payload` upward as from `origin`. Do not forward. Invalid inner
+   messages are dropped.
+4. Else if `ttl <= 1`: drop.
+5. Else if dest is unknown to the local graph: drop.
+6. Else if this `(origin, dest, inner Envelope msg_id)` was already seen
    inside `SEEN_CACHE_MS`: drop.
-6. Else decrement `ttl` and forward to the next hop toward dest. Set outer
+7. Else decrement `ttl` and forward to the next hop toward dest. Set outer
    `from` to self, outer `to` to the next hop, and a new outer `msg_id`.
-   Leave `origin`, `dest`, and `payload` unchanged.
-7. Never send the relay back out the channel it arrived on.
+   Preserve the inner payload byte-for-byte and sign the new outer envelope
+   with this hop's key.
+8. Never send the relay back out the channel it arrived on.
+
+The signature input is the domain-separated canonical `Envelope` encoding
+with its `signature` field omitted; see [wire.md](wire.md#message-signatures).
 
 Relays treat `payload` as opaque. They may decode the inner envelope only
 far enough to read `msg_id` for the seen-cache, or they may hash `payload`
@@ -93,11 +101,12 @@ sequenceDiagram
 ```
 
 1. A's upper layer sends bytes addressed to C.
-2. A builds an `AppPayload` envelope from A to C and wraps it in `MsgRelay`
-   with `ttl` 8, next hop B.
-3. B sees `dest != B`, decrements TTL, forwards to C.
-4. C sees `dest == C`, unwraps, and delivers the opaque bytes to C's upper
-   layer as from A.
+2. A signs the `AppPayload` envelope from A to C, then wraps it in a
+   `MsgRelay` with `ttl` 8 and signs that outer envelope for next hop B.
+3. B verifies A's hop signature, decrements TTL, forwards to C, and signs the
+   updated outer envelope as B.
+4. C verifies B's hop signature and A's inner signature, then delivers the
+   opaque bytes to C's upper layer as from A.
 
 The reverse direction is the same: C wraps for dest A, B forwards.
 

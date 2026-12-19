@@ -311,6 +311,7 @@ fn send_server(
         from: Vec::new(),
         to: to.to_vec(),
         msg_id: *msg_id,
+        signature: Vec::new(),
         body: Some(body),
     };
     *msg_id = msg_id.saturating_add(1);

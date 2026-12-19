@@ -13,6 +13,10 @@ message Envelope {
   bytes to = 3;
   // Unique per sender. Random or monotonic.
   uint64 msg_id = 4;
+  // Ed25519 signature for mesh AppPayload and MsgRelay envelopes. Empty for
+  // other bodies. Sign the domain-separated canonical Envelope with this field
+  // omitted; the mesh frame length prefix is not part of the signed bytes.
+  bytes signature = 5;
 
   // Payload. Exactly one body is set.
   oneof body {

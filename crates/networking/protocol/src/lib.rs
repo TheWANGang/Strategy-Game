@@ -31,6 +31,7 @@ mod tests {
             from: vec![7; PEER_ID_BYTES],
             to: vec![9; PEER_ID_BYTES],
             msg_id: 1,
+            signature: Vec::new(),
             body: Some(envelope::Body::AppPayload(AppPayload {
                 payload: b"hello".to_vec(),
             })),

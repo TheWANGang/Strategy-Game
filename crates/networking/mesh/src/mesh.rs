@@ -11,17 +11,18 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use prost::Message;
 use protocol::v1::{
-    Advertise, Envelope, Hello, IceRelay, ListPeers, MsgRelay, PeerAnnounce, PeerGone, envelope,
-    ice_relay,
+    Advertise, AppPayload, Envelope, Hello, IceRelay, ListPeers, MsgRelay, PeerAnnounce, PeerGone,
+    envelope, ice_relay,
 };
 use protocol::{
     GOSSIP_INTERVAL_MS, HELLO_TIMEOUT_MS, ICE_RETRY_MS, ICE_TIMEOUT_MS, MAX_PEERS, MSG_RELAY_TTL,
-    PEER_ID_BYTES, PROTOCOL_VERSION, SIGNALING_ADVERTISE_MS, SIGNALING_LIST_MS,
+    PEER_ID_BYTES, PROTOCOL_VERSION, SIGNALING_ADVERTISE_MS, SIGNALING_LIST_MS, SIGNATURE_BYTES,
 };
 use transport::{
     HandshakeMessage, MessageChannel, PeerSession, SignalingMessage, SignalingSocket, Transport,
 };
 
+use crate::auth::{SignatureError, Signer, Verifier};
 use crate::clock::Clock;
 use crate::config::MeshConfig;
 use crate::error::{Error, Result};
@@ -35,7 +36,7 @@ use crate::wire::{
     dial_to_handshake, encode_app_envelope_into, encode_app_mesh_into, encode_mesh_into,
     encode_msg_relay_mesh_into, encode_signaling_into, envelope, finish_to_handshake,
     handshake_error_body, handshake_to_ice_relay, handshake_to_signaling_body, hash_ice_relay,
-    hash_msg_relay, ice_relay_to_handshake,
+    hash_msg_relay, ice_relay_to_handshake, signature_message,
 };
 
 /// Reference-counted handle. `Arc` on native, `Rc` on wasm.
@@ -167,6 +168,10 @@ pub struct Mesh<T: Transport, C: Clock> {
     clock: C,
     /// Room, identity, signaling URL, and STUN configuration.
     config: MeshConfig,
+    /// Caller-provided local message signer.
+    signer: Box<dyn Signer>,
+    /// Caller-provided peer signature verifier.
+    verifier: Box<dyn Verifier>,
     /// Open signaling socket, if any.
     signaling: Option<Shared<T::Signaling>>,
     /// In-flight signaling receive.
@@ -237,19 +242,39 @@ where
     /// Returns after the server accepts the advertisement and the first peer
     /// list arrives. Direct links, gossip, and relays advance later, when the
     /// caller drives [`Self::next_event`]. The first event from
-    /// [`Self::next_event`] is [`Event::Joined`].
+    /// [`Self::next_event`] is [`Event::Joined`]. `signer` and `verifier`
+    /// provide Ed25519 operations without transferring key ownership to mesh.
     ///
     /// # Errors
     ///
     /// Returns [`Error::JoinRejected`] when the server rejects the
-    /// advertisement, or a transport or protocol error if signaling fails.
-    pub async fn join(transport: T, clock: C, config: MeshConfig) -> Result<Self> {
+    /// advertisement, [`Error::InvalidConfig`] if the signer identity does not
+    /// match `config.peer_id`, or an authentication, transport, or protocol
+    /// error if an operation fails.
+    pub async fn join<S, V>(
+        transport: T,
+        clock: C,
+        config: MeshConfig,
+        signer: S,
+        verifier: V,
+    ) -> Result<Self>
+    where
+        S: Signer + 'static,
+        V: Verifier + 'static,
+    {
         config.validate()?;
+        if signer.peer_id() != config.peer_id {
+            return Err(Error::InvalidConfig(
+                "signer peer id must equal the configured peer id",
+            ));
+        }
         let signaling = Shared::new(transport.connect_signaling(&config.signaling_url).await?);
         let mut mesh = Self {
             transport,
             clock,
             config,
+            signer: Box::new(signer),
+            verifier: Box::new(verifier),
             signaling: Some(Shared::clone(&signaling)),
             signaling_recv: Some(signaling_recv_fut(Shared::clone(&signaling))),
             signaling_open: true,
@@ -332,14 +357,15 @@ where
     /// Send opaque application bytes to `dest`.
     ///
     /// Direct peers receive `AppPayload` on `sg`. Relayed peers receive the
-    /// same payload wrapped in `MsgRelay`.
+    /// same origin-signed payload wrapped in a hop-signed `MsgRelay`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Unreachable`] or [`Error::NotReady`] when `dest` is not
     /// [`PeerStatus::Direct`] or [`PeerStatus::Relayed`]. Returns
     /// [`Error::PayloadTooLarge`] if the encoded frame exceeds
-    /// [`protocol::MAX_FRAME_BYTES`].
+    /// [`protocol::MAX_FRAME_BYTES`], or [`Error::Authentication`] if local
+    /// signing fails.
     pub async fn send(&mut self, dest: PeerId, payload: &[u8]) -> Result<()> {
         if self.closed {
             return Err(Error::Closed);
@@ -392,6 +418,30 @@ where
         id
     }
 
+    /// Sign a mesh envelope without its signature field.
+    fn sign_envelope(&self, envelope: &Envelope) -> Result<Vec<u8>> {
+        let signature = self
+            .signer
+            .sign(&signature_message(envelope))
+            .map_err(Error::Authentication)?;
+        if signature.len() != SIGNATURE_BYTES {
+            return Err(Error::Authentication(SignatureError::new(
+                "signer returned an invalid Ed25519 signature length",
+            )));
+        }
+        Ok(signature)
+    }
+
+    /// Verify a mesh envelope signature against `signer`.
+    fn verify_envelope(&self, envelope: &Envelope, signer: PeerId) -> Result<bool> {
+        if envelope.signature.len() != SIGNATURE_BYTES {
+            return Ok(false);
+        }
+        self.verifier
+            .verify(signer, &signature_message(envelope), &envelope.signature)
+            .map_err(Error::Authentication)
+    }
+
     /// Send `Advertise` for the configured room and local identity.
     async fn send_advertise(&mut self) -> Result<()> {
         let advertise = envelope(
@@ -439,11 +489,22 @@ where
 
     /// Send a Direct `AppPayload` frame to `hop` addressed to `dest`.
     async fn send_app(&mut self, hop: PeerId, dest: PeerId, payload: &[u8]) -> Result<()> {
+        let msg_id = self.take_msg_id();
+        let unsigned = envelope(
+            self.config.peer_id,
+            Some(dest),
+            msg_id,
+            envelope::Body::AppPayload(AppPayload {
+                payload: payload.to_vec(),
+            }),
+        );
+        let signature = self.sign_envelope(&unsigned)?;
         encode_app_mesh_into(
             self.config.peer_id,
             dest,
-            self.take_msg_id(),
+            msg_id,
             payload,
+            &signature,
             &mut self.send_buf,
         )?;
         self.send_mesh_buf(hop).await
@@ -451,22 +512,47 @@ where
 
     /// Wrap application bytes in `MsgRelay` and send them toward `dest`.
     async fn send_relayed(&mut self, dest: PeerId, payload: &[u8]) -> Result<()> {
+        let inner_msg_id = self.take_msg_id();
+        let inner = envelope(
+            self.config.peer_id,
+            Some(dest),
+            inner_msg_id,
+            envelope::Body::AppPayload(AppPayload {
+                payload: payload.to_vec(),
+            }),
+        );
+        let inner_signature = self.sign_envelope(&inner)?;
         encode_app_envelope_into(
             self.config.peer_id,
             dest,
-            self.take_msg_id(),
+            inner_msg_id,
             payload,
+            &inner_signature,
             &mut self.inner_buf,
         );
         let hop = self
             .graph
             .next_hop(self.config.peer_id, dest)
             .ok_or(Error::Unreachable(dest))?;
+        let msg_id = self.take_msg_id();
+        let unsigned = envelope(
+            self.config.peer_id,
+            Some(hop),
+            msg_id,
+            envelope::Body::MsgRelay(MsgRelay {
+                origin: self.config.peer_id.to_vec(),
+                dest: dest.to_vec(),
+                ttl: MSG_RELAY_TTL,
+                payload: self.inner_buf.clone(),
+            }),
+        );
+        let signature = self.sign_envelope(&unsigned)?;
         encode_msg_relay_mesh_into(
             &MsgRelayFrame {
                 from: self.config.peer_id,
                 to: hop,
-                msg_id: self.take_msg_id(),
+                msg_id,
+                signature: &signature,
                 origin: self.config.peer_id,
                 dest,
                 ttl: MSG_RELAY_TTL,
@@ -847,10 +933,10 @@ where
         {
             return Ok(());
         }
-        let Some(body) = envelope.body else {
+        if envelope.body.is_none() {
             self.fail_peer(peer, true).await?;
             return Ok(());
-        };
+        }
 
         let status = self
             .links
@@ -858,27 +944,39 @@ where
             .map(|link| link.status)
             .unwrap_or(PeerStatus::Unreachable);
         if status != PeerStatus::Direct {
-            if let envelope::Body::Hello(hello) = body {
+            if let Some(envelope::Body::Hello(hello)) = envelope.body {
                 self.handle_hello(peer, hello).await?;
             }
             return Ok(());
         }
 
-        match body {
-            envelope::Body::Hello(_) => {}
-            envelope::Body::PeerAnnounce(announce) => {
+        let requires_signature = matches!(
+            envelope.body.as_ref(),
+            Some(envelope::Body::AppPayload(_)) | Some(envelope::Body::MsgRelay(_))
+        );
+        if requires_signature
+            && (envelope.to.as_slice() != self.config.peer_id.as_bytes()
+                || !self.verify_envelope(&envelope, peer)?)
+        {
+            self.fail_peer(peer, true).await?;
+            return Ok(());
+        }
+
+        match envelope.body {
+            Some(envelope::Body::Hello(_)) => {}
+            Some(envelope::Body::PeerAnnounce(announce)) => {
                 self.handle_announce(peer, announce).await?;
             }
-            envelope::Body::PeerGone(gone) => {
+            Some(envelope::Body::PeerGone(gone)) => {
                 self.handle_gone(peer, gone).await?;
             }
-            envelope::Body::IceRelay(relay) => {
+            Some(envelope::Body::IceRelay(relay)) => {
                 self.handle_ice_relay(peer, relay).await?;
             }
-            envelope::Body::MsgRelay(relay) => {
+            Some(envelope::Body::MsgRelay(relay)) => {
                 self.handle_msg_relay(peer, relay).await?;
             }
-            envelope::Body::AppPayload(payload) => {
+            Some(envelope::Body::AppPayload(payload)) => {
                 self.events.push_back(Event::Payload {
                     from: peer,
                     bytes: payload.payload,
@@ -1141,12 +1239,18 @@ where
             {
                 return Ok(());
             }
-            if let Some(envelope::Body::AppPayload(payload)) = inner.body {
-                self.events.push_back(Event::Payload {
-                    from: origin,
-                    bytes: payload.payload,
-                });
+            if !matches!(inner.body.as_ref(), Some(envelope::Body::AppPayload(_)))
+                || !self.verify_envelope(&inner, origin)?
+            {
+                return Ok(());
             }
+            let Some(envelope::Body::AppPayload(payload)) = inner.body else {
+                return Ok(());
+            };
+            self.events.push_back(Event::Payload {
+                from: origin,
+                bytes: payload.payload,
+            });
             return Ok(());
         }
         if relay.ttl <= 1 {
@@ -1171,12 +1275,13 @@ where
         }
         let mut forwarded = relay;
         forwarded.ttl -= 1;
-        let body = envelope(
+        let mut body = envelope(
             self.config.peer_id,
             Some(hop),
             self.take_msg_id(),
             envelope::Body::MsgRelay(forwarded),
         );
+        body.signature = self.sign_envelope(&body)?;
         self.send_mesh(hop, &body).await
     }
 

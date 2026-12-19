@@ -25,6 +25,7 @@ fn envelope_bytes(from: &[u8], to: &[u8], msg_id: u64, body: envelope::Body) -> 
         from: from.to_vec(),
         to: to.to_vec(),
         msg_id,
+        signature: Vec::new(),
         body: Some(body),
     }
     .encode_to_vec()

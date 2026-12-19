@@ -23,7 +23,8 @@ protobuf schema (`protocol`), or game and lobby messages.
 
 ## Depends on
 
-`transport`, `protocol`.
+`transport`, `protocol`, and caller-provided [`Signer`](src/auth.rs) and
+[`Verifier`](src/auth.rs) implementations.
 
 ## Interface
 
@@ -31,7 +32,7 @@ Construct a [`Mesh`](src/mesh.rs) with any [`transport::Transport`] and a
 [`Clock`](src/clock.rs):
 
 ```rust
-let mut mesh = Mesh::join(transport, clock, config).await?;
+let mut mesh = Mesh::join(transport, clock, config, signer, verifier).await?;
 loop {
     match mesh.next_event().await? {
         Event::Payload { from, bytes } => { /* deliver upward */ }
@@ -58,6 +59,8 @@ mesh.leave().await?;
 - [`Mesh::status`](src/mesh.rs), [`Mesh::peers`](src/mesh.rs), and
   [`Mesh::local_id`](src/mesh.rs) inspect the local view.
 - [`Mesh::leave`](src/mesh.rs) closes signaling and every session.
+- [`Signer`](src/auth.rs) and [`Verifier`](src/auth.rs) keep private-key
+  handling outside the mesh. The signer identity must match `MeshConfig.peer_id`.
 
 Native targets can use [`StdClock`](src/clock.rs). Browser builds supply a
 clock that uses the host timer. Tests inject a fake clock. The clock must be
@@ -67,6 +70,8 @@ The smaller peer id is the dialer and offerer. While signaling is open and the
 remote peer is on the latest peer list, handshake ICE uses `Dial`. After
 signaling drops, handshake ICE uses `IceRelay` if the gossip graph has a path.
 Application bytes to a non-Direct peer with a graph path use `MsgRelay`.
+Direct `AppPayload` envelopes and each `MsgRelay` hop are Ed25519-signed. The
+origin signature remains in the inner envelope through relaying.
 
 ## Testing
 

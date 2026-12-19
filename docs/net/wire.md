@@ -42,6 +42,7 @@ truncation and oversize frames before protobuf decode.
 | `from` | bytes | Sender peer id. Empty only on server-originated `AdvertiseOk`, `AdvertiseReject`, and `PeerList` |
 | `to` | bytes | Unicast destination. Empty when the signaling server is the destination |
 | `msg_id` | uint64 | Unique per sender. Zero is allowed if the sender never reuses it |
+| `signature` | bytes | 64-byte Ed25519 signature on mesh `AppPayload` and `MsgRelay`; empty otherwise |
 | `body` | oneof | Exactly one body must be set |
 
 On a Direct `sg` channel, `from` must equal the peer id accepted in `Hello`.
@@ -51,6 +52,24 @@ A mismatch closes the channel. During `HelloWait`, the only accepted body is
 `to` on a mesh hop is the next-hop peer id. For `IceRelay` and `MsgRelay`, the
 end-to-end destination is inside the body (`dest`), which may differ from
 `Envelope.to`.
+
+## Message signatures
+
+Direct mesh `AppPayload` envelopes and every outer `MsgRelay` envelope require
+a 64-byte Ed25519 signature. Sign the byte sequence
+`sg.net.v1.mesh-envelope.signature\0` followed by the canonical protobuf
+encoding of the `Envelope` with `signature` omitted. The 4-byte mesh frame
+length prefix is not signed. The `from`, `to`, `msg_id`, version, and complete
+body are authenticated.
+
+Verify a direct `AppPayload` against the public key in `Envelope.from` and
+require `Envelope.to` to be the receiving peer. Verify a received `MsgRelay`
+against the direct neighbor in its outer `Envelope.from` and require `to` to be
+the receiving hop. When forwarding, a peer updates the outer route, TTL, and
+message id, then signs that new outer envelope. The origin-signed inner
+`AppPayload` envelope remains byte-for-byte unchanged and is verified by the
+destination against `MsgRelay.origin` before delivery. Signatures do not cover
+signaling or other mesh control messages.
 
 ## Bodies
 
@@ -135,6 +154,9 @@ delivered the frame.
 9. `AdvertiseOk`, `AdvertiseReject`, `PeerList` with non-empty `from`: drop.
    The client accepts those bodies only on the signaling channel.
 10. Mesh `from` after Hello that does not match the Hello peer id: close.
+11. A mesh `AppPayload` or `MsgRelay` with a missing, wrong-sized, or invalid
+    hop signature: close the delivering `sg` channel. A `MsgRelay` whose inner
+    origin signature is invalid is dropped without delivering the payload.
 
 Drop means ignore this message and keep the channel. Close is reserved for
 framing, version, decode, and identity mismatch on a live channel.
@@ -142,7 +164,8 @@ framing, version, decode, and identity mismatch on a live channel.
 ## Size
 
 `AppPayload.payload` must leave room for the `Envelope` wrapper and, when
-relaying, the `MsgRelay` wrapper and the outer mesh `Envelope`. An
+relaying, the origin signature, `MsgRelay` wrapper, per-hop signature, and
+outer mesh `Envelope`. An
 implementation must reject an upward send whose encoded direct frame would
 exceed `MAX_FRAME_BYTES`, and must also reject a send whose encoded `MsgRelay`
 frame would exceed that limit, so a payload that fits direct also fits the

@@ -75,6 +75,7 @@ them.
 | `MAX_FRAME_BYTES` | 65536 | Maximum mesh frame size, including the 4-byte length prefix |
 | `MAX_PEERS` | 8 | Maximum peers in one signaling room |
 | `PEER_ID_BYTES` | 32 | Length of a peer id and of a public key |
+| `SIGNATURE_BYTES` | 64 | Length of a required Ed25519 signature on application envelopes |
 | `HELLO_TIMEOUT_MS` | 10000 | Time to receive a valid remote `Hello` after `sg` opens |
 | `ICE_TIMEOUT_MS` | 20000 | Time from local offer or answer start until `sg` is open and `Hello` completes |
 | `GOSSIP_INTERVAL_MS` | 15000 | Period for re-sending a self `PeerAnnounce` to each direct peer |
@@ -89,8 +90,10 @@ them.
 
 Identity key: 32-byte Ed25519 public key, unless a later crypto spec replaces
 the algorithm. The peer id **is** that public key. The private key never appears
-on the wire in this spec. The same key is reserved for later ZK-proof signatures;
-this transport does not sign messages.
+on the wire. Mesh application envelopes and each `MsgRelay` hop are signed with
+the identity key; caller-provided signer and verifier implementations keep
+private-key handling outside the mesh. This does not define game-action
+signatures or ZK-proof signatures.
 
 ## Identity
 
