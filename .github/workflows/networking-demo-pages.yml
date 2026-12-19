@@ -58,6 +58,8 @@ jobs:
           mkdir -p "$site/pkg"
           cp examples/networking/index.html examples/networking/style.css "$site/"
           cp -R examples/networking/pkg/. "$site/pkg/"
+          # wasm-pack's generated .gitignore would hide the package from git add.
+          rm -f "$site/pkg/.gitignore"
           touch "$site/.nojekyll"
       - name: Store branch build in gh-pages
         run: |
