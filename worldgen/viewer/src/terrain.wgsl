@@ -165,7 +165,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
 // ---------- colour ----------
 
 fn hash2(p: vec2<u32>) -> u32 {
-    var h = p.x * 0x8da6b343u ^ p.y * 0xd8163841u;
+    var h = (p.x * 0x8da6b343u) ^ (p.y * 0xd8163841u);
     h = (h ^ (h >> 13u)) * 0x85ebca6bu;
     h = h ^ (h >> 16u);
     return h;
