@@ -52,20 +52,70 @@ which a losing player has nothing left to play for.
 
 ### 4. A nation that is completely removed becomes a barbarian
 
-- A player whose nation is **completely removed** from the map doesn't leave the
-  game. They become a **barbarian**: a reasonably powerful fleet or army, without
-  territory, that roams the world.
-- A barbarian tries to **regain a foothold**: attacking to take territory and
-  build a nation again.
-- If an attack fails, the barbarian **isn't destroyed**. It must withdraw and
-  recover its strength, which takes a few turns.
-- **A barbarian never loses** and is balanced so it always has a fair chance of
-  establishing itself again.
-- Barbarians can work together, for example against a hegemon.
+A player whose nation is **completely removed** from the map doesn't leave the game.
+They become a **barbarian**: a reasonably powerful fleet or army, without territory,
+that roams the world and tries to **regain a foothold**. Barbarians can work
+together, for example against a hegemon.
 
 Because the world is finite and full by the later eras, this is the way back for a
 beaten player: taking land from others, not finding empty land (see Alternatives
 considered).
+
+**Barbarians are never eliminated.**
+
+- A barbarian **recovers passively** over time.
+- If a barbarian force is destroyed completely, it **reappears** after a while.
+- If an attack fails, the barbarian withdraws and recovers, which takes a few turns.
+- A barbarian is balanced so it always has a fair chance of establishing itself again.
+
+**Barbarians live by plunder.**
+
+- A barbarian force carries its own supplies, which run down over time like any
+  force away from home (pillar 5). Raiding refills them.
+- **Plunder scales with wealth.** A rich port of a great empire is worth far more than
+  a poor village, so the big targets are the tempting ones.
+- **Raiding a place completely lets a barbarian settle there**, gaining a foothold.
+
+**Footholds are easiest where control is weak.**
+
+- Taking a foothold depends on how well a place is held. **Neglected provinces**
+  (far from the capital, out of supply, restless) are very easy. **Strongholds** are
+  much harder.
+- But a barbarian always has a **fighting chance**, anywhere.
+- Together with plunder scaling with wealth, this points barbarians at the weak
+  points of large nations, and draws them together against a hegemon, without a
+  special rule.
+
+**Havens.**
+
+- Barbarians can retreat to **havens**: remote islands, fjords, frozen coasts, the
+  edge of the steppe. World generation (ADR 0008) must provide them.
+- Reaching a haven safely gives a **large recovery bonus**. The journey is risky: a
+  force caught on the way can be destroyed (and later reappears, as above).
+- Havens can be taken by nations in later eras, as the world fills up.
+- In later eras, barbarians might take a different form, such as **separatist
+  regions or insurgencies** inside existing nations. To be considered.
+
+**Strength is tied to the era.**
+
+- Barbarian forces use the technology of the current era, perhaps a step behind the
+  leaders.
+- "A fair chance" is judged against the places a barbarian can realistically target,
+  not against a hegemon's capital.
+
+**Being a barbarian is a way back, not a better place to be.**
+
+- A barbarian force is dangerous but can't build: no production, infrastructure or
+  technology of its own.
+- A nation can't choose to abandon its territory and become barbarian. It only
+  happens when a nation is completely removed.
+- **Nations can loot too**, especially in the early eras: plunder isn't only for
+  barbarians.
+
+**Diplomacy with barbarians.** Nations can deal with barbarians, not only fight them:
+pay them **tribute** to stay away, **hire** them against a rival, or **grant them
+land** in return for peace (a foothold by agreement). The details are for a later
+record.
 
 ### 5. Eras are chapters
 
@@ -113,9 +163,11 @@ Beyond the barbarians, catch-up comes from the world rather than handicaps:
   being a barbarian mustn't be more attractive than running a struggling nation.
 - **Overextension rules are central.** The difficulty of holding large territory is
   what creates openings, so it needs careful design and tuning.
-- **sim:** needs barbarians as a kind of player without territory, recovery after
-  failed attacks, overextension, and the leaderboard.
-- **World generation (ADR 0008):** "every nation gets a moment" still applies.
+- **sim:** needs barbarians as a kind of player without territory, plunder, passive
+  recovery and reappearing, settling by raiding, havens, looting by nations,
+  overextension, and the leaderboard.
+- **World generation (ADR 0008):** "every nation gets a moment" still applies, and
+  worlds must include havens for barbarians.
 - **multiplayer:** players can join and leave mid-game, and the host must keep
   absent players' nations running.
 
@@ -144,20 +196,20 @@ Beyond the barbarians, catch-up comes from the world rather than handicaps:
 
 1. **What does the leaderboard show?** It should be measured from the map (for
    example places held, goods moved, eras survived) so it stays direct.
-2. **Is there an incentive to be removed?** If being a barbarian is strong and fair,
-   a struggling nation might prefer it. What keeps running a nation more rewarding?
-3. **Do barbarians pick on the weak?** Barbarians have nothing to lose. What steers
-   them towards overextended large nations rather than small struggling ones, for
-   example footholds being easier to gain where control is weak?
-4. **How are barbarians supplied?** War runs on supply (pillar 5). Do barbarians
-   live off raiding, have a fixed fleet, or something else?
-5. **What does a barbarian do while recovering?** The few turns after a failed
-   attack shouldn't leave a player idle.
-6. **How does barbarian strength scale** across eras and with the size of nations?
-7. **Do vassals still exist** as a state between independence and removal?
-8. **Is hegemony a recognised status** in the game, and what does it bring, beyond
+2. **How do barbarians reappear** after being destroyed: after how long, where (a
+   haven, the map's edge), and with what strength?
+3. **What counts as raiding a place "completely"**, so that a barbarian can settle
+   there?
+4. **How risky is the journey to a haven**, and how large is the recovery bonus for
+   reaching one?
+5. **What do barbarians become in later eras**, once havens are taken: separatist
+   regions, insurgencies, or something else?
+6. **How does looting work for nations**, and how does it change across eras?
+7. **The details of diplomacy with barbarians:** tribute, hiring, granting land.
+8. **Do vassals still exist** as a state between independence and removal?
+9. **Is hegemony a recognised status** in the game, and what does it bring, beyond
    the leaderboard and the attention of others?
-9. **Can a late joiner start as a barbarian**, as an alternative to taking over a
-   nation run by standing orders?
-10. **What ends a session satisfyingly** without a winner: an era's end, a summary
+10. **Can a late joiner start as a barbarian**, as an alternative to taking over a
+    nation run by standing orders?
+11. **What ends a session satisfyingly** without a winner: an era's end, a summary
     of what each nation achieved, the leaderboard?
