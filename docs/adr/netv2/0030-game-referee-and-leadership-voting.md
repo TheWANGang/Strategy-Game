@@ -63,9 +63,10 @@ quorum vote made within the game.
   that the referee followed the rules. Independent verification would require
   additional game-state validation or a separately specified proof mechanism.
 
-The exact signed object is not fixed here. In particular, the protocol must
-distinguish a signed per-player move decision from a signed, fully resolved
-turn result before it can define message formats.
+The [companion game-log and turn draft](game-log-turn-protocol.md) proposes one
+certificate for the accepted entries and resolved result of a whole turn.
+That semantic choice is still proposed; the exact signed contents, encoding,
+and cryptographic construction are not fixed here.
 
 ### Referee absence and replacement
 

@@ -73,6 +73,9 @@ or computed goes in sim.
 
 - [Referee and turn protocol](netv2/referee-turn-protocol.md) (proposed
   semantic design accompanying ADR 0030; not a wire schema)
+- [Game log and turn protocol](netv2/game-log-turn-protocol.md) (proposed
+  semantic draft for ready votes, log collection, turn certification, and
+  gossip; not a wire schema)
 
 ## Writing a new record
 

@@ -10,6 +10,9 @@ or implementation APIs.
 
 The authority decision is in
 [ADR 0030](0030-game-referee-and-leadership-voting.md).
+Ready votes, final-log collection, turn certificates, and player-to-player
+gossip are sketched in the companion
+[game log and turn protocol](game-log-turn-protocol.md).
 
 ## 1. Scope and vocabulary
 
@@ -145,7 +148,10 @@ automatically. A later change again requires an explicit vote.
 
 ## 5. Turn submission, validation, and gossip
 
-The following is a semantic flow, not a finalized message sequence:
+The following is a semantic flow, not a finalized message sequence. The
+companion [game log and turn protocol](game-log-turn-protocol.md) expands it
+with ready votes, timer-driven closure, final-log collection, and certificate
+gossip.
 
 ```mermaid
 sequenceDiagram
@@ -172,12 +178,10 @@ unless the game explicitly permits that information to be shared.
 ### 5.2 Referee validation and signed information
 
 The referee checks a move against the authoritative state and the game rules.
-Invalid moves must not advance canonical state. The protocol must decide
-whether the referee signs:
-
-- each player's accepted move/state independently;
-- a resolved result for the whole turn; or
-- both a per-player receipt and a later resolved result.
+Invalid moves must not advance canonical state. The companion game-log draft
+proposes one certificate for the accepted entries and resolved result of a
+whole turn. This is a semantic proposal, not a wire-level decision. Whether
+rejected entries or rejection reasons are also recorded remains open.
 
 The signed statement should be bound to enough context to prevent reuse in a
 different game, turn, or leadership period. Candidate context includes the
@@ -341,7 +345,7 @@ receive it.
 | Absence | What detects referee/player absence, and what deadlines apply? | Separates temporary network issues from a full-turn absence or departure. |
 | Pause | What happens to pending submissions and partial turn work? | Prevents peers from disagreeing about which actions were accepted. |
 | State recovery | How does a successor obtain the complete hidden state? | Without it, a successful vote may still be unable to resume the game. |
-| Signed object | Is the signed unit a move, per-player turn state, whole-turn result, or more than one? | Determines what a signature claims and what peers gossip. |
+| Signed object | Does the companion draft's whole-turn certificate have the right scope, and should it include rejected entries or rejection reasons? | Determines what a signature claims and what peers gossip. |
 | Verification | Do peers trust the referee's signature, independently replay actions, or verify another proof? | A signature does not establish rule validity. |
 | Gossip/privacy | Which turn details are public, private to one player, or referee-only? | Prevents peer gossip from leaking hidden information. |
 | AI | Which policy, inputs, determinism, attribution, and return/appeal behavior apply? | Affects fairness, reproducibility, and player expectations. |

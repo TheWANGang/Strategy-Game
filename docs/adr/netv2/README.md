@@ -13,6 +13,9 @@ payloads.
 
 - [Referee and turn protocol](referee-turn-protocol.md) describes the proposed
   lifecycle and semantic turn flow. It is not a finalized wire schema.
+- [Game log and turn protocol](game-log-turn-protocol.md) sketches ready votes,
+  turn closure, final-log collection, whole-turn certification, and gossip. It
+  is a proposed semantic draft, not a wire specification.
 
 ## Open questions
 
