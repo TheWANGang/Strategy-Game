@@ -44,6 +44,7 @@ or computed goes in sim.
 | [0010](game-design/0010-length-winning-and-staying-in.md) | game-design | Game length, winning, and staying in the game | Proposed | `sim`, `host`, `lobby`, apps |
 | [0011](game-design/0011-logistics-model.md) | game-design | Logistics: production, resources and supply | Proposed | `sim`, apps |
 | [0012](architecture/0012-worldgen-and-sim-boundary.md) | architecture | World generation, terrain representation, and the simulation boundary | Proposed | `worldgen` (new), `sim`, `host`, apps |
+| [0013](presentation/0013-rendering-generated-worlds.md) | presentation | Rendering generated worlds (guidance) | Proposed | `web`, `native`, world viewer |
 
 ## Writing a new record
 

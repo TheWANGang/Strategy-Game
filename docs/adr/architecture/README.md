@@ -8,6 +8,9 @@ boundaries change. See also [ARCHITECTURE.md](../../../ARCHITECTURE.md).
 - [0005: Crate boundaries and dependency rules](0005-crate-boundaries.md)
 - [0012: World generation, terrain representation, and the simulation boundary](0012-worldgen-and-sim-boundary.md)
 
+See also [ADR 0013](../presentation/0013-rendering-generated-worlds.md) (proposed) for
+guidance on rendering the experimental `worldgen/` output format.
+
 ## Open questions
 
 | Question | Also affects |

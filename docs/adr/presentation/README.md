@@ -5,8 +5,10 @@ How the game is drawn and controlled, in the browser and natively, in the `web` 
 
 ## Records
 
-None yet. [ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md) (proposed)
-proposes a 2D painted pixel map (*Noita*-style) with local visual effects and semantic zoom.
+- [0013: Rendering generated worlds (guidance)](0013-rendering-generated-worlds.md)
+
+[ADR 0012](../architecture/0012-worldgen-and-sim-boundary.md) (proposed) proposes a 2D
+painted pixel map (*Noita*-style) with local visual effects and semantic zoom.
 
 ## Open questions
 
