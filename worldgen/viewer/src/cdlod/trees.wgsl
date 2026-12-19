@@ -36,6 +36,7 @@ struct TOut {
     @location(2) world_local: vec3<f32>,
     @location(3) albedo: vec3<f32>,
     @location(4) @interpolate(flat) rnd_id: f32,
+    @location(5) @interpolate(flat) is_trunk: f32,
 }
 
 struct GOut {
@@ -164,6 +165,30 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
         col = vec3<f32>(0.72, 0.52, 0.20); // autumn gold accent
     }
 
+    // Card 0: grounded dark wooden trunk (culled at distant region zooms where trunks go sub-pixel).
+    if card == 0u {
+        if u.sun.w > 9000.0 {
+            o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+            return o;
+        }
+        let trunk_h = size * select(0.46, 0.34, is_conifer);
+        let trunk_w = size * select(0.085, 0.070, is_conifer);
+        let base = vec3<f32>(local_xz.x, bed + trunk_h * 0.5 - size * 0.04, local_xz.y);
+        let pos = base + u.cam_right.xyz * (c.x * trunk_w) + vec3<f32>(0.0, c.y * trunk_h * 0.5, 0.0);
+        o.uv = c;
+        o.normal = normalize(u.cam_right.xyz * c.x * 0.4 + u.eye.xyz);
+        o.world_local = base;
+        o.albedo = vec3<f32>(0.24, 0.17, 0.12);
+        o.rnd_id = r0;
+        o.is_trunk = 1.0;
+        if for_shadow {
+            o.clip = u.sun_view_proj * vec4<f32>(pos, 1.0);
+        } else {
+            o.clip = u.view_proj * vec4<f32>(pos, 1.0);
+        }
+        return o;
+    }
+
     // Two distinct silhouettes: tall pointed conifers on uplands vs. rounded broadleaf crowns.
     var centre: vec3<f32>;
     var dir: vec3<f32>;
@@ -175,18 +200,18 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
         rr = mix(0.32, 1.0, r2);
         let cone_r = (1.0 - h_tier) * 0.36 * size + size * 0.04;
         dir = vec3<f32>(cos(ang), 0.35, sin(ang));
-        centre = vec3<f32>(local_xz.x, bed + (0.18 + 0.96 * h_tier) * size, local_xz.y)
+        centre = vec3<f32>(local_xz.x, bed + (0.22 + 0.96 * h_tier) * size, local_xz.y)
             + vec3<f32>(cos(ang), 0.0, sin(ang)) * cone_r * rr;
-        half = size * (0.16 + 0.16 * (1.0 - h_tier));
+        half = size * (0.17 + 0.16 * (1.0 - h_tier));
     } else {
         let z = r0 * 2.0 - 1.0;
         let ang = r1 * 6.2831853;
         let ring = sqrt(max(1.0 - z * z, 0.0));
         dir = vec3<f32>(ring * cos(ang), z, ring * sin(ang));
         rr = mix(0.35, 1.0, sqrt(r2));
-        centre = vec3<f32>(local_xz.x, bed + size * 0.52, local_xz.y)
-            + dir * rr * vec3<f32>(0.44, 0.36, 0.44) * size;
-        half = size * 0.29 * (1.2 - 0.35 * rr);
+        centre = vec3<f32>(local_xz.x, bed + size * 0.56, local_xz.y)
+            + dir * rr * vec3<f32>(0.45, 0.37, 0.45) * size;
+        half = size * 0.30 * (1.2 - 0.35 * rr);
     }
     let pos = centre + (u.cam_right.xyz * c.x + u.cam_up.xyz * c.y) * half;
 
@@ -195,6 +220,7 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     o.world_local = centre;
     o.albedo = col * (0.86 + 0.28 * rr);
     o.rnd_id = r0 + r1;
+    o.is_trunk = 0.0;
     if for_shadow {
         o.clip = u.sun_view_proj * vec4<f32>(pos, 1.0);
     } else {
@@ -215,6 +241,14 @@ fn vs_tree_shadow(@builtin(vertex_index) vi: u32, inst: TreeInst) -> TOut {
 
 @fragment
 fn fs_tree(i: TOut) -> GOut {
+    if i.is_trunk > 0.5 {
+        var out: GOut;
+        let bark_lit = 0.28 + 0.30 * max(dot(normalize(i.normal), u.sun.xyz), 0.0);
+        out.colour = vec4<f32>(band_light(i.albedo, bark_lit), 1.0);
+        out.normal = vec4<f32>(normalize(i.normal) * 0.5 + 0.5, 0.66);
+        return out;
+    }
+
     // Snap leaf-card coordinates onto a discrete pixel-cluster grid (crisp pixel silhouettes, not soft blobs).
     let q_cell = floor(i.uv * 4.5 + 0.5);
     let quv = q_cell / 4.5;
@@ -246,6 +280,9 @@ fn fs_tree(i: TOut) -> GOut {
 
 @fragment
 fn fs_tree_shadow(i: TOut) {
+    if i.is_trunk > 0.5 {
+        return;
+    }
     let q_cell = floor(i.uv * 4.5 + 0.5);
     let quv = q_cell / 4.5;
     let r = length(quv);

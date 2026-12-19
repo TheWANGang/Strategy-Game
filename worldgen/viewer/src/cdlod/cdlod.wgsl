@@ -339,7 +339,7 @@ fn fs_cdlod(i: VOut) -> GOut {
 
         // Single hue-shifted lighting pass with crisp cast shadows + subtle Bayer transition.
         let sh = sunlit(i.local_pos, n) * cloud_shadow;
-        let light = sun_dot * sh * 0.92 + 0.12 + n.y * 0.10 + clump * 0.08 + bayer * 0.045;
+        let light = sun_dot * sh * 0.92 + 0.12 + n.y * 0.10 + clump * 0.08 + bayer * 0.024;
         col = band_light(albedo, light);
 
         // Subtle valley mist pooling softly in low river basins.
@@ -348,16 +348,16 @@ fn fs_cdlod(i: VOut) -> GOut {
         col = mix(col, vec3<f32>(0.76, 0.84, 0.91), valley_mist);
     }
 
-    // Aerial perspective haze + soft world-border fade (prevents sharp floating diamond at region zoom).
-    let haze_col = vec3<f32>(0.75, 0.83, 0.90);
+    // Aerial perspective haze (gentle distance fade without a bright white halo at the map edge).
+    let haze_col = vec3<f32>(0.58, 0.72, 0.86);
     let along = dot(i.local_pos - u.focus.xyz, u.eye.xyz);
     let far = clamp(-along / (u.sun.w * 2.5 + 1.0), 0.0, 1.0);
     let edge_d = min(
         min(i.world_xz.x, u.world.y - i.world_xz.x),
         min(i.world_xz.y, u.world.z - i.world_xz.y),
     );
-    let border_fade = 1.0 - smoothstep(0.0, u.world.y * 0.06, edge_d);
-    col = mix(col, haze_col, clamp(far * 0.40 + border_fade * 0.85, 0.0, 0.92));
+    let border_fade = (1.0 - smoothstep(0.0, u.world.y * 0.045, edge_d)) * 0.42;
+    col = mix(col, haze_col, clamp(far * 0.38 + border_fade, 0.0, 0.72));
 
     // Subtle saturation balance; vignette & selective outlines run in cdlod_post.wgsl.
     let lum = dot(col, vec3<f32>(0.3, 0.59, 0.11));
