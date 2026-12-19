@@ -78,18 +78,14 @@ fn bayer4(c: vec2<i32>) -> f32 {
     return (m[y * 4 + x] + 0.5) / 16.0;
 }
 
-// Single hue-shifted 4-band pixel-art ramp (shadows lean blue-violet, sunlit leans warm cream).
-fn band_light(albedo: vec3<f32>, light: f32) -> vec3<f32> {
-    if light < 0.24 {
-        return albedo * vec3<f32>(0.30, 0.34, 0.54) + vec3<f32>(0.015, 0.02, 0.065);
-    }
-    if light < 0.49 {
-        return albedo * vec3<f32>(0.60, 0.65, 0.84) + vec3<f32>(0.015, 0.02, 0.05);
-    }
-    if light < 0.78 {
-        return albedo;
-    }
-    return albedo * vec3<f32>(1.10, 1.05, 0.94) + vec3<f32>(0.055, 0.042, 0.015);
+// Clean warm-sun / cool-slate-shadow pixel-art lighting (matches sunlit lookdev target:
+// crisp shadow silhouette, warm cream highlights, quiet cool desaturated slate shadows — no comic bands).
+fn shade_light(albedo: vec3<f32>, sun_dot: f32, sh: f32, ambient_up: f32) -> vec3<f32> {
+    let direct = clamp(sun_dot * sh, 0.0, 1.0);
+    let shadow_tint = albedo * vec3<f32>(0.36, 0.44, 0.50) + vec3<f32>(0.015, 0.025, 0.045);
+    let lit_tint = albedo * vec3<f32>(1.12, 1.07, 0.90) + vec3<f32>(0.03, 0.025, 0.005);
+    let k = smoothstep(0.08, 0.72, direct * 0.92 + ambient_up * 0.14);
+    return mix(shadow_tint, lit_tint, k);
 }
 
 fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
@@ -258,15 +254,15 @@ fn fs_cdlod(i: VOut) -> GOut {
         let w_lit = (0.66 + 0.34 * max(dot(vec3<f32>(0.0, 1.0, 0.0), u.sun.xyz), 0.0)) * (1.0 - cloud_w * 0.32);
         col *= mix(vec3<f32>(0.66, 0.71, 0.87), vec3<f32>(1.0), w_lit);
     } else {
-        // Structured biome + elevation + moisture materiality with ordered Bayer dithering.
-        let desert = vec3<f32>(0.78, 0.67, 0.44);
-        let steppe = vec3<f32>(0.63, 0.59, 0.37);
-        let meadow = vec3<f32>(0.45, 0.61, 0.29);
-        let forest = vec3<f32>(0.25, 0.43, 0.22);
-        let rock_dark = vec3<f32>(0.39, 0.34, 0.31);
-        let rock_warm = vec3<f32>(0.61, 0.52, 0.42);
-        let snow = vec3<f32>(0.91, 0.94, 0.98);
-        let sand = vec3<f32>(0.82, 0.74, 0.54);
+        // Structured biome + elevation + moisture materiality matching warm sunlit lookdev palette.
+        let desert = vec3<f32>(0.80, 0.71, 0.48);
+        let steppe = vec3<f32>(0.73, 0.69, 0.44);
+        let meadow = vec3<f32>(0.61, 0.70, 0.38);
+        let forest = vec3<f32>(0.36, 0.54, 0.28);
+        let rock_dark = vec3<f32>(0.42, 0.39, 0.36);
+        let rock_warm = vec3<f32>(0.65, 0.57, 0.47);
+        let snow = vec3<f32>(0.93, 0.95, 0.98);
+        let sand = vec3<f32>(0.84, 0.77, 0.56);
 
         // Dithered biome bands instead of mushy smooth gradients.
         let md = moist + bayer * 0.07 + clump * 0.06;
@@ -286,8 +282,8 @@ fn fs_cdlod(i: VOut) -> GOut {
             }
         }
 
-        // Tactile world-anchored pixel grain (grass blades / soil stipple — subtle, non-confetti).
-        let grain = speck * 0.075 + (vnoise(px_xz / 28.0, 37u) - 0.5) * 0.06;
+        // Tactile, quiet world-anchored pixel grain (grass blades / soil stipple at art-pixel scale).
+        let grain = speck * 0.09 + (vnoise(px_xz / 28.0, 37u) - 0.5) * 0.05;
         albedo *= 1.0 + grain;
 
         // Clustered meadow tufts & tiny warm dry-gold accents.
@@ -337,10 +333,9 @@ fn fs_cdlod(i: VOut) -> GOut {
             + vnoise(px_xz / 1100.0 - vec2<f32>(0.5, 0.4), 63u) * 0.3;
         let cloud_shadow = 1.0 - smoothstep(0.56, 0.78, cloud_n) * 0.50;
 
-        // Single hue-shifted lighting pass with crisp cast shadows + subtle Bayer transition.
+        // Clean warm-sun / cool-slate-shadow lighting with crisp cast shadows.
         let sh = sunlit(i.local_pos, n) * cloud_shadow;
-        let light = sun_dot * sh * 0.92 + 0.12 + n.y * 0.10 + clump * 0.08 + bayer * 0.024;
-        col = band_light(albedo, light);
+        col = shade_light(albedo, sun_dot, sh, n.y * 0.85 + clump * 0.18);
 
         // Subtle valley mist pooling softly in low river basins.
         let valley_mist = (1.0 - smoothstep(0.0, 260.0, max(bed, 0.0)))

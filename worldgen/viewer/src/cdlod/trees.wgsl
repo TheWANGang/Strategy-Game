@@ -72,17 +72,10 @@ fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(elev, nearest, bdist, moist);
 }
 
-fn band_light(albedo: vec3<f32>, light: f32) -> vec3<f32> {
-    if light < 0.24 {
-        return albedo * vec3<f32>(0.30, 0.34, 0.54) + vec3<f32>(0.015, 0.02, 0.065);
-    }
-    if light < 0.49 {
-        return albedo * vec3<f32>(0.60, 0.65, 0.84) + vec3<f32>(0.015, 0.02, 0.05);
-    }
-    if light < 0.78 {
-        return albedo;
-    }
-    return albedo * vec3<f32>(1.10, 1.05, 0.94) + vec3<f32>(0.055, 0.042, 0.015);
+fn shade_light(albedo: vec3<f32>, light: f32) -> vec3<f32> {
+    let shadow_tint = albedo * vec3<f32>(0.34, 0.43, 0.49) + vec3<f32>(0.015, 0.025, 0.045);
+    let lit_tint = albedo * vec3<f32>(1.14, 1.08, 0.90) + vec3<f32>(0.03, 0.025, 0.005);
+    return mix(shadow_tint, lit_tint, smoothstep(0.18, 0.78, light));
 }
 
 fn card_corner(k: u32) -> vec2<f32> {
@@ -157,12 +150,12 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     let r_hue = rnd(seed, 42u, 7u);
     let is_conifer = bed > 680.0 || r_hue < 0.28;
 
-    // Rich forest palette: cool alpine conifers, warm valley broadleaves, autumn gold accents.
-    var col = mix(vec3<f32>(0.22, 0.43, 0.19), vec3<f32>(0.36, 0.57, 0.23), r_hue);
+    // Rich sunlit emerald/olive broadleaves, cool spruce conifers, warm autumn accents.
+    var col = mix(vec3<f32>(0.24, 0.54, 0.22), vec3<f32>(0.42, 0.68, 0.27), r_hue);
     if is_conifer {
-        col = mix(vec3<f32>(0.15, 0.31, 0.20), vec3<f32>(0.23, 0.41, 0.24), r_hue);
+        col = mix(vec3<f32>(0.18, 0.38, 0.24), vec3<f32>(0.28, 0.50, 0.29), r_hue);
     } else if r_hue > 0.92 {
-        col = vec3<f32>(0.72, 0.52, 0.20); // autumn gold accent
+        col = vec3<f32>(0.78, 0.59, 0.24); // autumn gold accent
     }
 
     // Card 0: grounded dark wooden trunk (culled at distant region zooms where trunks go sub-pixel).
@@ -244,7 +237,7 @@ fn fs_tree(i: TOut) -> GOut {
     if i.is_trunk > 0.5 {
         var out: GOut;
         let bark_lit = 0.28 + 0.30 * max(dot(normalize(i.normal), u.sun.xyz), 0.0);
-        out.colour = vec4<f32>(band_light(i.albedo, bark_lit), 1.0);
+        out.colour = vec4<f32>(shade_light(i.albedo, bark_lit), 1.0);
         out.normal = vec4<f32>(normalize(i.normal) * 0.5 + 0.5, 0.66);
         return out;
     }
@@ -273,7 +266,7 @@ fn fs_tree(i: TOut) -> GOut {
     let ndl = max(dot(n, u.sun.xyz), 0.0);
     let light = ndl * sun_lit * 0.88 + 0.12 + n.y * 0.12 + base_ao + (fract(i.rnd_id * 7.31) - 0.5) * 0.08;
     var out: GOut;
-    out.colour = vec4<f32>(band_light(i.albedo, light), 1.0);
+    out.colour = vec4<f32>(shade_light(i.albedo, light), 1.0);
     out.normal = vec4<f32>(n * 0.5 + 0.5, 0.66);
     return out;
 }

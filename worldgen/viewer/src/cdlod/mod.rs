@@ -21,8 +21,9 @@ const NO_WATER: f32 = -1.0e5;
 const TILE_RES: u32 = 1024;
 const SHADOW_RES: u32 = 2048;
 const MAX_RIVER_SEGMENTS: usize = 16_384;
-/// Native crisp 1x resolution so silhouettes, coastlines, rivers, and cliffs stay sharp.
-const ART_SCALE: u32 = 1;
+/// Baseline scale placeholder (actual frame resolution is zoom-adaptive in `render_snapshot`).
+#[allow(dead_code)]
+const ART_SCALE: u32 = 3;
 const TREE_CARDS: u32 = 12;
 
 #[repr(C)]
@@ -655,8 +656,15 @@ impl CdlodRenderer {
             }
         }
 
-        let art_w = (out_w / ART_SCALE).max(64);
-        let art_h = (out_h / ART_SCALE).max(64);
+        let art_scale: u32 = if half_width_m <= 2_600.0 {
+            3
+        } else if half_width_m <= 6_500.0 {
+            2
+        } else {
+            1
+        };
+        let art_w = (out_w / art_scale).max(64);
+        let art_h = (out_h / art_scale).max(64);
         let mk_col = |label| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -738,9 +746,9 @@ impl CdlodRenderer {
             }
         }
 
-        // Pass 3: Selective edge outlines + convex ridge crease highlights.
+        // Pass 3: Subtle depth separation + gentle sunlit ridge highlights (no heavy cartoon outlines).
         let post_params = PostParams {
-            params: [0.58, 0.0020, 0.75, 0.0],
+            params: [0.16, 0.0038, 0.35, 0.0],
         };
         queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_params));
         let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
