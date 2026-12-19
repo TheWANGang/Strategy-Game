@@ -172,12 +172,19 @@ mod tests {
     #[test]
     fn cdlod_shaders_validate() {
         for src in [
-            include_str!("cdlod/cdlod.wgsl"),
+            // cover.wgsl is prepended to the terrain and tree shaders (see cdlod/mod.rs).
+            concat!(
+                include_str!("cdlod/cover.wgsl"),
+                include_str!("cdlod/cdlod.wgsl")
+            ),
             include_str!("cdlod/cdlod_light.wgsl"),
             include_str!("cdlod/cdlod_post.wgsl"),
             include_str!("cdlod/cdlod_present.wgsl"),
             include_str!("cdlod/tile_synth.wgsl"),
-            include_str!("cdlod/trees.wgsl"),
+            concat!(
+                include_str!("cdlod/cover.wgsl"),
+                include_str!("cdlod/trees.wgsl")
+            ),
             include_str!("cdlod/props.wgsl"),
             include_str!("cdlod/voxel.wgsl"),
             include_str!("cdlod/houses.wgsl"),

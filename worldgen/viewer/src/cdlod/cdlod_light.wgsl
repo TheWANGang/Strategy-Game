@@ -152,10 +152,14 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // zooms stay a readable mid-dark instead of pooling into the ramp's darkest shade.
     let turn = (dot(n, u.sun.xyz) - u.sun.y) * 5.0;
     var level = 3.3 + select(turn, turn * 0.5, turn < 0.0) + tone;
+    // Foliage (tree crowns, and canopy drawn as ground) lets light through and is the top of
+    // the forest: a cast shadow on it drops one step, and sky occlusion counts for less, so a
+    // closed canopy stays as bright as the reference forests instead of pooling into black.
+    let foliage = id == 11u || id == 12u || id == 13u || (id >= 21u && id <= 27u);
     if sun_vis < 0.5 {
-        level = min(level, 3.3) - 2.0;
+        level = min(level, 3.3) - select(2.0, 1.0, foliage);
     }
-    level -= contact * 4.0 + (1.0 - sky_vis) * 2.2;
+    level -= contact * 4.0 + (1.0 - sky_vis) * select(2.2, 1.0, foliage);
     // Open ground never drops to the ramp's bottom shade: that is kept for crevices under
     // objects, so terrain shadow reads as shadow and not as a hole.
     if surf_class < 0.85 {

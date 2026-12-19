@@ -118,3 +118,51 @@ Columns: 6
 198 200 204	smoke 3
 226 224 216	smoke 4
 246 242 230	smoke 5
+ 24  36  40	floor 0
+ 31  50  44	floor 1
+ 42  65  46	floor 2
+ 56  82  50	floor 3
+ 72  99  56	floor 4
+ 92 118  66	floor 5
+ 22  38  48	pine 0
+ 34  58  60	pine 1
+ 52  82  70	pine 2
+ 76 106  82	pine 3
+104 130  96	pine 4
+140 156 116	pine 5
+ 22  44  44	beech 0
+ 32  70  48	beech 1
+ 48 100  48	beech 2
+ 70 130  50	beech 3
+102 158  60	beech 4
+146 188  84	beech 5
+ 24  40  44	oak 0
+ 36  62  48	oak 1
+ 54  88  50	oak 2
+ 76 114  54	oak 3
+104 140  64	oak 4
+142 168  86	oak 5
+ 30  52  46	birch 0
+ 48  80  50	birch 1
+ 78 116  52	birch 2
+116 152  58	birch 3
+156 182  74	birch 4
+200 210 110	birch 5
+ 34  48  54	willow 0
+ 54  74  64	willow 1
+ 82 104  76	willow 2
+114 134  92	willow 3
+146 162 112	willow 4
+184 194 146	willow 5
+ 22  34  38	holm 0
+ 32  50  44	holm 1
+ 46  68  48	holm 2
+ 62  88  54	holm 3
+ 84 108  62	holm 4
+112 132  78	holm 5
+ 26  46  46	larch 0
+ 40  72  54	larch 1
+ 62 104  60	larch 2
+ 90 136  66	larch 3
+124 164  78	larch 4
+166 192 104	larch 5

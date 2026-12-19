@@ -21,6 +21,40 @@ const MAT_LUSH: u32 = 7u;
 const MAT_MARSH: u32 = 8u;
 const MAT_HEATHER: u32 = 9u;
 const MAT_MUD: u32 = 10u;
+const MAT_FLOOR: u32 = 20u; // forest floor under canopy
+
+// A per-crown random number, constant across one crown cell.
+fn cr_pick(p: vec2<f32>, r: f32) -> f32 {
+    return cv_hash(vec2<i32>(floor(p / (r * 1.7))), 814u);
+}
+
+// Crowns seen from above, for forest drawn as an area: the nearest of a jittered lattice of
+// crowns of radius `r` (metres). Returns the crown's dome normal (xyz) and a tone offset
+// (w): gaps between crowns go two shades darker.
+fn canopy_crowns(p: vec2<f32>, r: f32) -> vec4<f32> {
+    let cell = r * 1.7;
+    let g = vec2<i32>(floor(p / cell));
+    var best = 1e9;
+    var off = vec2<f32>(0.0);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let c = g + vec2<i32>(dx, dy);
+            let j = vec2<f32>(cv_hash(c, 811u), cv_hash(c, 812u));
+            let centre = (vec2<f32>(c) + 0.2 + j * 0.6) * cell;
+            let rr = r * (0.85 + 0.3 * cv_hash(c, 813u));
+            let d = length(p - centre) / rr;
+            if d < best {
+                best = d;
+                off = (p - centre) / rr;
+            }
+        }
+    }
+    if best > 1.0 {
+        return vec4<f32>(0.0, 1.0, 0.0, -1.5);
+    }
+    let dome = normalize(vec3<f32>(off.x, sqrt(max(1.0 - best * best, 0.0)) + 0.35, off.y));
+    return vec4<f32>(dome, 0.2);
+}
 const MAT_WATER: u32 = 15u;
 const PLOT_YARD: f32 = 1.0;
 const PLOT_GARDEN: f32 = 2.0;
@@ -410,6 +444,7 @@ fn fs_cdlod(i: VOut) -> GOut {
     let pick = (cell_seed - 0.5) * 0.16 + macro_patch * 0.05;
     var mat = MAT_STEPPE;
     var surf_class = 0.50;
+    var crown_tone = 0.0;
 
     if is_cliff {
         mat = MAT_ROCK;
@@ -427,17 +462,57 @@ fn fs_cdlod(i: VOut) -> GOut {
     } else if bank_dist + pick * 10.0 < 4.0 && micro_vis > 0.2 {
         mat = MAT_MUD; // a thin wet margin along streams, only where it can be seen
     } else {
+        // Ground follows worldgen's land cover (cover.wgsl); moisture only varies the shade of
+        // grass within a meadow. Under a forest canopy the ground is dark forest floor, so
+        // gaps between crowns read as shade, not as lawn.
+        let cv = cover_at(i.world_xz);
         let m_pick = eff_moist + pick * 0.75;
-        if crag_exposure > 0.58 && m_pick < 0.46 {
-            mat = MAT_HEATHER;
-        } else if m_pick < 0.36 {
-            mat = MAT_STEPPE;
-        } else if m_pick < 0.62 {
-            mat = MAT_GRASS;
-        } else if concav > 0.10 && slope < 0.08 {
-            mat = MAT_MARSH;
-        } else {
-            mat = MAT_LUSH;
+        var open_mat = MAT_GRASS;
+        if m_pick < 0.36 {
+            open_mat = MAT_STEPPE;
+        } else if m_pick > 0.62 {
+            open_mat = MAT_LUSH;
+        }
+        switch cv.kind {
+            case 5u: { // heath
+                mat = select(MAT_HEATHER, MAT_GRASS, cell_seed > 0.8);
+            }
+            case 6u: { // wetland
+                mat = select(MAT_MARSH, MAT_LUSH, cell_seed > 0.7);
+            }
+            case 7u: { // bare: rock on crags, dry steppe elsewhere
+                mat = select(MAT_STEPPE, MAT_ROCK, crag_exposure + pick > 0.45);
+            }
+            case 8u: {
+                mat = MAT_SNOW;
+            }
+            case 9u: { // open fertile floodplain
+                mat = MAT_LUSH;
+            }
+            case 3u: { // scrub: grass with patches of heather
+                mat = select(open_mat, MAT_HEATHER, macro_patch + pick > 0.12 && eff_moist < 0.7);
+            }
+            default: {
+                mat = open_mat;
+                let canopy = cv.canopy * settlement_keep(i.world_xz - u.origin.xz);
+                if canopy + pick * 1.4 > 0.5 {
+                    // Inside the tree tile the trees are drawn and this is the floor under
+                    // them. Beyond it the canopy itself is drawn here, as crowns lit by the
+                    // sun, so a forest stays one mass at every zoom (forest is an area).
+                    let inset = tree_reach_inset(i.world_xz);
+                    if inset > 0.06 + cell_seed * 0.2 {
+                        mat = MAT_FLOOR;
+                    } else {
+                        let cr = canopy_crowns(i.world_xz, max(13.0, art_px_m * 3.0));
+                        // Each crown takes the stand's dominant or second species by share.
+                        let crown_sp = select(cv.sp_b, cv.sp_a, cr_pick(i.world_xz, max(13.0, art_px_m * 3.0)) < cv.mix || cv.sp_b == SP_NONE);
+                        mat = foliage_mat(crown_sp);
+                        n = normalize(mix(n, cr.xyz, 0.8));
+                        crown_tone = cr.w;
+                        surf_class = 0.92;
+                    }
+                }
+            }
         }
         if bank_dist + (cell_seed - 0.5) * 12.0 < 22.0 && micro_vis > 0.2 {
             mat = select(MAT_MARSH, MAT_LUSH, hash2(pick_cell, 67u) > 0.55);
@@ -504,7 +579,7 @@ fn fs_cdlod(i: VOut) -> GOut {
 
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
-    let tone = swatch(mat, i.world_xz) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone;
+    let tone = swatch(mat, i.world_xz) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + crown_tone;
 
     out.albedo = gbuf(mat, tone, micro_pocket_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, surf_class);

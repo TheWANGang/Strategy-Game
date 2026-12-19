@@ -32,6 +32,15 @@ pub const MATERIALS: &[&str] = &[
     "plaster",
     "ember",
     "smoke",
+    "floor",
+    // Foliage by species (cover.wgsl `foliage_mat`); conifer and broadleaf cover the rest.
+    "pine",
+    "beech",
+    "oak",
+    "birch",
+    "willow",
+    "holm",
+    "larch",
 ];
 
 pub const MATERIALS_GPL: &str = include_str!("../../assets/palettes/materials.gpl");
@@ -141,6 +150,8 @@ pub const SWATCH_PNGS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/swatches/heather.png"),
     ),
     ("mud", include_bytes!("../../assets/swatches/mud.png")),
+    // Forest floor shares the lush clusters (moss and leaf litter) until it gets its own.
+    ("floor", include_bytes!("../../assets/swatches/lush.png")),
 ];
 
 /// Decodes one swatch to `SWATCH²` grey bytes (8-bit greyscale or RGB(A); red is used).

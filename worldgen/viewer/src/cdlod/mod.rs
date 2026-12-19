@@ -26,7 +26,7 @@ const TILE_RES: u32 = 1024;
 const SHADOW_RES: u32 = 2048;
 const MAX_RIVER_SEGMENTS: usize = 16_384;
 const TREE_CARDS: u32 = 1; // one impostor quad per tree
-const TREE_BASE_SPACING_M: f64 = 34.0;
+const TREE_BASE_SPACING_M: f64 = 24.0;
 /// Reserved tree seed meaning "planted": skips clearing and growth rules (see trees.wgsl).
 const PLANTED_TREE_SEED: u32 = 0xFFFF_FF51;
 /// Smoke puffs per chimney; keep in step with `PUFFS` in houses.wgsl.
@@ -148,6 +148,8 @@ pub struct CdlodRenderer {
     macro_view: Option<wgpu::TextureView>,
     palette_view: Option<wgpu::TextureView>,
     swatch_view: Option<wgpu::TextureView>,
+    /// Land cover per world cell (`cover.wgsl`).
+    cover_view: Option<wgpu::TextureView>,
     tree_views: Option<(wgpu::TextureView, wgpu::TextureView)>,
     river_buf: Option<wgpu::Buffer>,
     river_count: u32,
@@ -297,6 +299,12 @@ impl CdlodRenderer {
                     },
                     count: None,
                 },
+                // Land cover from worldgen (cover.wgsl).
+                texture_entry(
+                    7,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    wgpu::TextureSampleType::Uint,
+                ),
             ],
         });
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -307,7 +315,9 @@ impl CdlodRenderer {
 
         let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod render"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("cover.wgsl"), include_str!("cdlod.wgsl")).into(),
+            ),
         });
         let terrain_buffers = [
             Some(wgpu::VertexBufferLayout {
@@ -457,7 +467,9 @@ impl CdlodRenderer {
 
         let tree_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod trees"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("trees.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("cover.wgsl"), include_str!("trees.wgsl")).into(),
+            ),
         });
         let tree_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<TreeInst>() as u64,
@@ -857,6 +869,7 @@ impl CdlodRenderer {
             macro_view: None,
             palette_view: None,
             swatch_view: None,
+            cover_view: None,
             tree_views: None,
             river_buf: None,
             river_count: 0,
@@ -1005,6 +1018,7 @@ impl CdlodRenderer {
             },
         );
         self.macro_view = Some(macro_tex.create_view(&wgpu::TextureViewDescriptor::default()));
+        self.cover_view = Some(create_cover_texture(device, queue, world));
 
         let mut segs = extract_river_segments(world, &self.scale, MAX_RIVER_SEGMENTS);
         self.river_count = segs.len() as u32;
@@ -1424,6 +1438,14 @@ impl CdlodRenderer {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: self.deco_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(
+                        self.cover_view
+                            .as_ref()
+                            .expect("load_world uploads the land cover"),
+                    ),
                 },
             ],
         });
@@ -2337,4 +2359,53 @@ mod tests {
             assert!(hit, "surviving tree swam during zoom!");
         }
     }
+}
+
+/// Uploads worldgen's land cover (one texel per cell) for `cover.wgsl`:
+/// r = canopy | cover << 8, g = species_a | species_b << 8, b = species_mix | stand_age << 8.
+fn create_cover_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &crate::world::World,
+) -> wgpu::TextureView {
+    let t = &world.terrain;
+    let (w, h) = (t.width, t.height);
+    let mut texels: Vec<u16> = Vec::with_capacity(w * h * 4);
+    for i in 0..w * h {
+        texels.push(u16::from(t.canopy[i]) | u16::from(t.cover[i]) << 8);
+        texels.push(u16::from(t.species_a[i]) | u16::from(t.species_b[i]) << 8);
+        texels.push(u16::from(t.species_mix[i]) | u16::from(t.stand_age[i]) << 8);
+        texels.push(0);
+    }
+    let size = wgpu::Extent3d {
+        width: w as u32,
+        height: h as u32,
+        depth_or_array_layers: 1,
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cdlod land cover"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(&texels),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some((w * 8) as u32),
+            rows_per_image: Some(h as u32),
+        },
+        size,
+    );
+    tex.create_view(&wgpu::TextureViewDescriptor::default())
 }

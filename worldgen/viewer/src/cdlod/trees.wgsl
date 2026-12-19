@@ -4,8 +4,8 @@
 // the camera's 45-degree yaw step. The sprite stores material, tone and a view-space normal,
 // so the light pass shades it from the palette ramps and the sun like everything else.
 // Outputs the G-buffer (`surf_class = 0.92` for selective outlines).
-// Driven by physical silviculture from cached `tile_tex`: TWI moisture, Laplacian concavity
-// (regolith depth), slope, and solar insolation aspect.
+// Where trees grow, which species and how old the stand is come from worldgen's land cover
+// (cover.wgsl); the shader only places each tree and keeps it off water, channels and cliffs.
 
 const NO_WATER: f32 = -1.0e5;
 
@@ -113,6 +113,16 @@ fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(elev, nearest, bdist, moist);
 }
 
+// Baked atlas rows (bake_trees.rs): 0 spruce, 1 pine, 2 oak, 3 elm.
+fn atlas_row(sp: u32) -> u32 {
+    switch sp {
+        case 1u, 2u, 4u, 5u: { return 0u; }   // spruce, fir, larch, mountain pine
+        case 3u, 13u: { return 1u; }          // Scots pine, umbrella
+        case 7u, 9u, 15u, 16u: { return 2u; } // oak, lime, tropical, holm oak
+        default: { return 3u; }               // birch, beech, aspen, willow, alder, palm
+    }
+}
+
 fn tier_px(t: u32) -> f32 {
     var px = array<f32, 7>(4.0, 6.0, 8.0, 11.0, 16.0, 22.0, 30.0);
     return px[t];
@@ -168,12 +178,10 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     let bed = s.r;
     let water = s.g;
     let bank_dist = s.b;
-    let eco_moist = s.a;
 
     let is_water = water > NO_WATER * 0.5 && water >= bed - 0.5;
-    let rip = 1.0 - smoothstep(14.0, 125.0, bank_dist);
 
-    // 5-tap geomorphology: slope, Laplacian soil concavity, and solar insolation aspect.
+    // Slope from 5 taps: no trees on cliffs.
     let step_m = max(u.tile_rect.z / max(u.world.x, 1.0), 1.0);
     let s_e = sample_tile(world_xz + vec2<f32>(step_m, 0.0));
     let s_w = sample_tile(world_xz - vec2<f32>(step_m, 0.0));
@@ -181,49 +189,57 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     let s_s = sample_tile(world_xz - vec2<f32>(0.0, step_m));
     let n_land = normalize(vec3<f32>(s_w.r - s_e.r, 2.0 * step_m, s_s.r - s_n.r));
     let slope = 1.0 - n_land.y;
-    let concav = clamp((s_e.r + s_w.r + s_n.r + s_s.r - 4.0 * bed) / max(step_m * 0.35, 1.0), -1.0, 1.0);
-    let insolation = dot(n_land.xz, normalize(vec2<f32>(-0.55, 0.83)));
 
-    // Trees avoid open water, active river channels, steep cliffs, alpine snow, and bare convex crags.
-    let eff_moist = clamp(eco_moist + concav * 0.16 - insolation * 0.06, 0.0, 1.0);
-    let can_grow = eff_moist > 0.42 || (rip > 0.35 && eff_moist > 0.24);
-    if !planted && (is_water || bank_dist < 22.0 || bed < 19.0 || bed > 1680.0 || slope > 0.24 || !can_grow) {
+    // What grows here is a worldgen fact (land cover, cover.wgsl). This shader only places and
+    // shapes it: no tree where the land cover has none, whatever the moisture looks like.
+    let cv = cover_at(world_xz);
+    if !planted && (is_water || bank_dist < 14.0 || slope > 0.3 || cv.sp_a == SP_NONE) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
 
-    // Coherent grove & glade canopy structure anchored in world coordinates.
-    let g_cell = vec2<i32>(floor(world_xz / 480.0));
-    let g_f = fract(world_xz / 480.0);
-    let gs = g_f * g_f * (3.0 - 2.0 * g_f);
-    let gn = mix(
-        mix(rnd(bitcast<u32>(g_cell.x), bitcast<u32>(g_cell.y), 71u), rnd(bitcast<u32>(g_cell.x + 1), bitcast<u32>(g_cell.y), 71u), gs.x),
-        mix(rnd(bitcast<u32>(g_cell.x), bitcast<u32>(g_cell.y + 1), 71u), rnd(bitcast<u32>(g_cell.x + 1), bitcast<u32>(g_cell.y + 1), 71u), gs.x),
-        gs.y,
-    );
-
+    // Canopy decides how many lattice sites hold a tree: closed stands keep them all, open
+    // woodland and scrub thin out.
     let seed = inst.seed;
     let r_dens = rnd(seed, 9u, 11u);
-    let density_prob = clamp((eff_moist - 0.37) * 1.9 + rip * 0.50 + concav * 0.28 + (gn - 0.42) * 0.90, 0.0, 0.95);
-    if !planted && r_dens > density_prob {
+    let canopy = cv.canopy * settlement_keep(local_xz);
+    // Beyond the tree tile's inner band the ground draws the canopy as an area instead
+    // (cdlod.wgsl); this dithered band hands one over to the other.
+    let inset = tree_reach_inset(world_xz);
+    if !planted && (r_dens > smoothstep(0.03, 0.72, canopy) || inset < 0.06 + rnd(seed, 45u, 9u) * 0.2) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
 
-    // Ecological vigor scales tree height slightly (taller in sheltered TWI hollows, stunted on dry ridges).
-    let vigor = clamp(0.84 + eff_moist * 0.28 + concav * 0.14, 0.72, 1.22);
-    let size = inst.local_xz_size.z * vigor;
-    let r_hue = rnd(seed, 42u, 7u);
-    let r_sp = rnd(seed, 43u, 5u);
+    // Forest edge: canopy falls away within about 60 m. Edges carry a mantle of lower trees,
+    // so a wood ends in a soft fringe rather than a wall.
+    let around = min(
+        min(canopy_at(world_xz + vec2<f32>(60.0, 0.0)), canopy_at(world_xz - vec2<f32>(60.0, 0.0))),
+        min(canopy_at(world_xz + vec2<f32>(0.0, 60.0)), canopy_at(world_xz - vec2<f32>(0.0, 60.0))),
+    );
+    let edge = clamp((canopy - around) * 2.5 + (1.0 - settlement_keep(local_xz)) * 2.0, 0.0, 1.0);
 
-    // Species: cool shaded aspects and uplands favour conifers; warm sheltered hollows favour
-    // broadleaves.
-    let conifer_score = (bed - 520.0) / 500.0 - insolation * 0.35 - concav * 0.25 + (0.35 - r_hue);
-    var species = select(select(2u, 3u, r_sp > 0.6), select(0u, 1u, r_sp > 0.7), conifer_score > 0.0);
+    // Species: the stand's dominant species, with its companion mixed in by share.
+    let r_sp = rnd(seed, 43u, 5u);
+    let sp = select(cv.sp_b, cv.sp_a, r_sp < cv.mix || cv.sp_b == SP_NONE);
+    var species = atlas_row(sp);
     if planted {
         species = 2u; // the big round oak on the green
     }
-    let autumn = !planted && conifer_score <= 0.0 && r_hue > 0.94;
+
+    // Stature: young stands are low, edges and sparse ground carry smaller trees.
+    let r_size = rnd(seed, 44u, 3u);
+    let stature = select(
+        (0.5 + 0.5 * smoothstep(0.0, 0.6, cv.age))
+            * (1.0 - 0.4 * edge)
+            * (0.75 + 0.25 * smoothstep(0.15, 0.8, canopy))
+            * (0.85 + 0.3 * r_size),
+        1.0,
+        planted,
+    );
+    let size = inst.local_xz_size.z * stature;
+    let r_hue = rnd(seed, 42u, 7u);
+    let autumn = !planted && species_is_deciduous(sp) && r_hue > 0.97;
 
     // Size tier: the baked height nearest (in ratio) to the tree's height in art pixels.
     let want_px = size * 1.1 / max(u.eye.w, 0.01);
@@ -249,7 +265,7 @@ fn build_tree(vi: u32, inst: TreeInst, for_shadow: bool) -> TOut {
     let qy = select(-(CELL - BASE_ROW - 0.5), BASE_ROW + 0.5, c.y > 0.0);
     o.uv_px = vec2<f32>(qx + CELL * 0.5, BASE_ROW + 0.5 - qy);
     o.cell = vec2<f32>(f32(angle) * CELL, f32(species * N_TIERS + tier) * CELL);
-    o.look = vec2<f32>(select(0.0, f32(MAT_AUTUMN), autumn), (r_hue - 0.5) * 0.7);
+    o.look = vec2<f32>(f32(select(foliage_mat(sp), MAT_AUTUMN, autumn)), (r_hue - 0.5) * 0.7);
 
     let base = vec3<f32>(local_xz.x, bed, local_xz.y);
     if for_shadow {
