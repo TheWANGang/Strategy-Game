@@ -85,7 +85,13 @@ No rule says large nations are weak. Instead:
 - **Eras change the scale:** roads, sailing ships, steam and rail extend what can
   be held, so the same rules let industrial empires grow larger than ancient ones.
 
-### Deferred
+### Deferred and stretch goals
+
+- **Stretch goal: route capacity by weight.** Route capacity is abstract at first.
+  As a stretch goal, it could be measured in weight: each route carries so many
+  tonnes per turn, and armies' supply needs, troop movements and resources for
+  construction each have a weight. Routes would saturate realistically, and a route
+  good enough for grain could be too weak for an industrial army's munitions.
 
 - **Skimming by very small forces:** a force too small to blockade a route might
   instead take a share of what passes through. That would support barbarians and
