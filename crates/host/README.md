@@ -1,5 +1,6 @@
 # host
 
-Retired as a separate role crate. The proposed protocol elects one peer as the
-authoritative leader; that role runs inside the peer runtime in `client`. See
-[ADR 0019](../../docs/adr/netv2/0019-leadership-election-and-recovery.md).
+Retired as a separate role crate. The proposed protocol selects one peer as the
+game referee; that role runs inside the peer runtime in `client`. See
+[ADR 0020](../../docs/adr/netv2/0020-game-referee-and-leadership-voting.md) and
+the [referee and turn protocol specification](../../docs/adr/netv2/referee-turn-protocol.md).

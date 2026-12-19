@@ -17,7 +17,7 @@ category's `README.md` says what belongs in it and lists its open questions.
 | [sim](sim/README.md) | How the rules are implemented: determinism, state, randomness | `sim` |
 | [protocol](protocol/README.md) | Messages between peers, encoding, versioning | `protocol` |
 | [net](net/README.md) | Superseded by [netv2](netv2/README.md) | `net` |
-| [netv2](netv2/README.md) | Peer mesh, authority, encrypted state recovery, turns, joiners | `net`, `protocol`, `lobby`, `client`, `proofs` |
+| [netv2](netv2/README.md) | Peer mesh, referee authority, turn flow, state synchronization, joiners | `net`, `protocol`, `lobby`, `client`, `proofs` |
 | [multiplayer](multiplayer/README.md) | Superseded by [netv2](netv2/README.md) | `lobby`, `host`, `client` |
 | [presentation](presentation/README.md) | How the game is drawn and controlled | `native` |
 
@@ -39,7 +39,7 @@ or computed goes in sim.
 | [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, apps |
 | 0008 | netv2 | Native-only platform (source absent in this checkout) | Proposed | apps, CI |
 | 0009 | netv2 | Transport: WebRTC mesh (source absent in this checkout) | Proposed | `net` |
-| 0010 | netv2 | Authority: verified action log (source absent in this checkout) | Superseded by 0019 | `lobby`, `client` |
+| 0010 | netv2 | Authority: verified action log (source absent in this checkout) | Superseded by 0020 | `lobby`, `client` |
 | 0011 | netv2 | Zero-trust proof-carrying messages (source absent in this checkout) | Proposed | `protocol` |
 | 0012 | netv2 | Public and private simulation state (source absent in this checkout) | Proposed | `sim` |
 | 0013 | netv2 | Hidden state: commitments, proofs, and MPC resolve (source absent in this checkout) | Proposed | `proofs`, `sim`, `client` |
@@ -48,12 +48,17 @@ or computed goes in sim.
 | 0016 | netv2 | Crate boundaries for networking v2 (source absent in this checkout) | Proposed | everything |
 | 0017 | netv2 | Wire encoding: protobuf (source absent in this checkout) | Proposed | `protocol` |
 | 0018 | netv2 | Zero-knowledge proofs of hidden actions (source absent in this checkout) | Proposed | `proofs`, `sim`, `client` |
-| [0019](netv2/0019-leadership-election-and-recovery.md) | netv2 | Leadership: quorum election and encrypted recovery | Proposed | `lobby`, `client`, `protocol`, architecture |
+| [0020](netv2/0020-game-referee-and-leadership-voting.md) | netv2 | Game referee and quorum-voted leadership | Proposed | `lobby`, `client`, `protocol`, architecture |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |
 | — | netv2 | Crate flow (source absent in this checkout) | Proposed | everything |
 | — | netv2 | Zero-knowledge proofs (source absent in this checkout) | Proposed | `proofs`, `sim`, `client` |
+
+## Companion specifications
+
+- [Referee and turn protocol](netv2/referee-turn-protocol.md) (proposed
+  semantic design accompanying ADR 0020; not a wire schema)
 
 ## Writing a new record
 

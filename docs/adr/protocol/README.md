@@ -5,14 +5,16 @@ handled.
 
 ## Records
 
-No protocol-specific ADR is stored in this folder yet. The available
-networking-v2 authority decision is:
+No protocol-specific ADR is stored in this folder yet. The networking-v2
+authority decision and its companion semantic specification are:
 
-- [0019: Leadership: quorum election and encrypted recovery](../netv2/0019-leadership-election-and-recovery.md)
+- [0020: Game referee and quorum-voted leadership](../netv2/0020-game-referee-and-leadership-voting.md)
+- [Referee and turn protocol](../netv2/referee-turn-protocol.md)
 
 The root decision index references proposed message, encoding, and cryptography
 specifications, but their source documents are absent in this checkout.
-ADR 0019 defines semantic message families only; it is not a wire schema.
+ADR 0020 and the companion specification define semantic message and evidence
+concepts only; they are not a wire schema.
 
 ## Open questions
 

@@ -1,0 +1,123 @@
+# ADR 0020: Game referee and quorum-voted leadership
+
+Status: **Proposed**
+
+The detailed lifecycle and turn flow are in
+[the referee and turn protocol specification](referee-turn-protocol.md).
+The peer mesh remains game-agnostic; see [the transport
+specification](../../net/README.md).
+
+## Context
+
+The peer mesh moves opaque application messages. It does not interpret game
+actions, decide which peer is authoritative, or validate a game state
+transition. Those responsibilities belong to a game-level protocol.
+
+The game contains hidden information. A peer that must validate actions against
+the complete state needs access to information that other players should not
+necessarily see. The game therefore has a **referee**: one player-selected peer
+that can view the entire game state and act as the authority for turn
+validation.
+
+Players need a way to replace a referee who leaves, but absence alone must not
+silently transfer authority. A timeout cannot distinguish a failed peer from a
+partitioned peer. The game should stop advancing while its referee is absent,
+then either resume under that referee or change leadership through an explicit
+quorum vote made within the game.
+
+## Decision
+
+### Referee and trust
+
+- Each game has one current referee. The referee can view the full game state,
+  validate submitted moves, and produce the authoritative turn result.
+- Referee selection and replacement use an explicit quorum-based leadership
+  vote. Loss of contact, a timeout, or a peer's departure does not by itself
+  elect a replacement.
+- A player joining an existing game accepts its current referee; joining alone
+  does not trigger a new election.
+- The referee is trusted with hidden information and with the authority to
+  approve state transitions. A referee may therefore have an informational and
+  adjudication advantage over other players.
+
+### Turns and signatures
+
+- Players submit their moves to the current referee.
+- The referee checks each move against the current game state and rules, then
+  signs the resulting accepted turn information.
+- Players gossip the signed turn details to one another over the game
+  application layer. The transport carries these as opaque application
+  payloads.
+- The referee simulates an AI move for a player who is absent for an entire
+  turn. The resulting record identifies the action as referee-generated rather
+  than player-submitted.
+- A signature authenticates the referee's statement and detects modification.
+  It does **not** by itself prove to another player that the move was legal or
+  that the referee followed the rules. Independent verification would require
+  additional game-state validation or a separately specified proof mechanism.
+
+The exact signed object is not fixed here. In particular, the protocol must
+distinguish a signed per-player move decision from a signed, fully resolved
+turn result before it can define message formats.
+
+### Referee absence and replacement
+
+- When the active referee leaves or becomes unavailable, game progression
+  pauses. No new turn becomes authoritative while the game is paused.
+- If that same referee returns before a replacement is elected, play may resume
+  under the same authority and accepted game history.
+- A replacement takes authority only after an explicit quorum vote. Once a
+  replacement is established, the former referee cannot resume authority merely
+  by reconnecting; a later change requires another explicit vote.
+- A replacement must have the complete current game state before it can
+  validate new moves. How that state is transferred, recovered, or reconstructed
+  is unresolved. The protocol does not assume that peer-gossiped turn details
+  contain hidden state or are sufficient to recover it.
+
+The initial referee is also selected through a quorum-based vote. The exact
+timing and eligibility rules for this initial vote are open questions, as are
+the quorum threshold and the electorate when membership changes.
+
+## Consequences
+
+- The game can keep hidden information away from most players during ordinary
+  play, but all players must trust the referee with full-state access and
+  authoritative decisions.
+- A referee's departure interrupts play. Availability depends on the referee
+  returning or the players reaching quorum and making complete state available
+  to a successor.
+- Signed results can be attributed to a referee and checked for modification,
+  but they are not independent evidence of correctness.
+- The game-level protocol needs identities and signatures bound to game
+  membership, ordered turn records, quorum-vote semantics, and a policy for
+  private versus gossipable turn details. This ADR does not define a wire
+  schema or cryptographic construction.
+- The lobby and client documentation must distinguish mesh membership from
+  game leadership and voting membership. The transport's `AppPayload` remains
+  opaque.
+- AI actions can keep an absent player's seat participating, but their policy,
+  reproducibility, and disclosure rules affect fairness and must be specified.
+
+## Alternatives considered
+
+- **Elect a replacement automatically after a timeout:** rejected. A timeout
+  indicates suspected absence, not consent to transfer authority; it can also
+  split a partition into competing leadership views.
+- **Continue turns without an available referee:** rejected. Other peers do not
+  have the full state required by this authority model to validate turns.
+- **Treat a referee signature as a proof of legality:** rejected as an
+  unsupported claim. A signature identifies the signer and signed bytes; it
+  does not establish that the signed decision follows the game rules.
+- **Replicate full plaintext state to every player:** not selected. This would
+  simplify failover but expose hidden information. Any state-recovery design
+  must make its privacy and availability trade-offs explicit.
+- **Use a fully peer-validated protocol with no trusted referee:** not selected
+  by this proposal. It would require a separate design for validating actions
+  when no individual peer has all the information.
+
+## Open questions
+
+The linked [protocol specification](referee-turn-protocol.md#open-decisions)
+tracks unresolved details, including quorum membership and threshold, referee
+state recovery, signed-result semantics, player privacy during gossip, and AI
+behavior. They must be resolved before implementing a wire protocol.
