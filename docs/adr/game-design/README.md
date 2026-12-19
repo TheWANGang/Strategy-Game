@@ -17,6 +17,7 @@ this folder, with the records kept as the history of why.
 - [0021: Game length, winning, and staying in the game](0021-length-winning-and-staying-in.md)
 - [0022: Logistics: production, resources and supply](0022-logistics-model.md)
 - [0025: Deforestation and forestry](0025-deforestation-and-forestry.md)
+- [0026: Scale: distance, time and units](0026-scale-time-and-units.md)
 
 ## Open questions
 
@@ -32,7 +33,7 @@ this folder, with the records kept as the history of why.
 | Barbarians: strength, supply, regaining a foothold, recovery (see [ADR 0021](0021-length-winning-and-staying-in.md)) | sim, multiplayer |
 | Logistics details: resource limits, how cut-off forces weaken, foraging, stockpiles, rights of passage (see [ADR 0022](0022-logistics-model.md)) | sim |
 | What the leaderboard shows | sim, presentation |
-| Era and turn length | multiplayer |
+| Era and turn length ([ADR 0026](0026-scale-time-and-units.md) proposes turns of a few days, set by game speed, which conflicts with ADR 0021's era lengths) | multiplayer |
 | Diplomacy: formal agreements in the rules, or left to players? | sim, protocol |
 | Setting and theme | presentation |
 | Are land forces a full part of the game, or mostly naval? | sim |
