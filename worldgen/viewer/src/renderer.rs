@@ -111,6 +111,20 @@ impl Default for OverlayOptions {
     }
 }
 
+/// A strip lying on the ground along one side of an edge, in world cell coordinates: used
+/// for region borders and the hovered-cell outline. Solid for its first `solid` units from
+/// the edge, then a faint glow fading out over the rest of `width`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ribbon {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    /// Unit vector from the edge into the side the strip lies on.
+    pub inward: [f32; 2],
+    pub solid: f32,
+    pub width: f32,
+    pub colour: [u8; 4],
+}
+
 /// Per-frame parameters.
 pub struct FrameParams<'a> {
     pub camera: &'a Camera,
@@ -119,6 +133,8 @@ pub struct FrameParams<'a> {
     pub time: f32,
     pub overlay: &'a OverlayOptions,
     pub show_overlay: bool,
+    /// Game-state outlines (region borders, hover), drawn whatever `show_overlay` says.
+    pub ribbons: &'a [Ribbon],
 }
 
 /// Read an RGBA8 texture back as tightly packed rows.

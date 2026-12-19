@@ -2282,6 +2282,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "sim"
+version = "0.1.0"
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3344,6 +3348,7 @@ dependencies = [
  "pollster 0.4.0",
  "serde",
  "serde_json",
+ "sim",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

@@ -5,6 +5,7 @@ use eframe::egui_wgpu::wgpu;
 use glam::Vec3;
 
 use crate::camera::{Camera, auto_pitch, pick};
+use crate::regions;
 use crate::renderer::{FrameParams, Look, OverlayOptions, surface_smooth, surface_units};
 use crate::stylized::Stylized;
 use crate::world::{self, World};
@@ -48,6 +49,9 @@ pub struct ViewerApp {
     max_surface: f32,
     show_overlay: bool,
     show_panel: bool,
+    /// Game state, and the region the player is editing.
+    game: Option<sim::GameState>,
+    selected: Option<sim::RegionId>,
 }
 
 impl ViewerApp {
@@ -91,6 +95,8 @@ impl ViewerApp {
             max_surface: 20.0,
             show_overlay: false,
             show_panel: true,
+            game: None,
+            selected: None,
         }
     }
 
@@ -121,6 +127,9 @@ impl ViewerApp {
                     "{preset} · seed {} · {}×{} · generated in {ms} ms",
                     req.seed, w.terrain.width, w.terrain.height
                 );
+                let (game, region) = regions::dummy_game(&w);
+                self.game = Some(game);
+                self.selected = region;
                 self.world = Some(w);
                 self.update_max_surface();
             }
@@ -258,6 +267,27 @@ impl ViewerApp {
             colour_checkbox(ui, &mut self.overlay.starts, "Start sites", [255, 255, 255]);
         });
 
+        if let Some(game) = &self.game {
+            egui::CollapsingHeader::new("Regions").default_open(true).show(ui, |ui| {
+                for (id, r) in game.regions() {
+                    let [cr, cg, cb] = r.colour.0;
+                    ui.horizontal(|ui| {
+                        ui.colored_label(egui::Color32::from_rgb(cr, cg, cb), "■");
+                        let on = self.selected == Some(id);
+                        let n = game.cells_of(id).count();
+                        if ui.selectable_label(on, format!("{} ({n} cells)", r.label)).clicked() {
+                            self.selected = if on { None } else { Some(id) };
+                        }
+                    });
+                }
+                ui.label(
+                    egui::RichText::new("Select a region, then click a cell next to it to add it, or right-click one of its cells to remove it.")
+                        .weak()
+                        .small(),
+                );
+            });
+        }
+
         if let Some(w) = &self.world {
             let m = &w.manifest;
             egui::CollapsingHeader::new("World report").default_open(false).show(ui, |ui| {
@@ -302,7 +332,7 @@ impl ViewerApp {
 
         ui.separator();
         ui.label(egui::RichText::new(
-            "Drag: pan · Right-drag: rotate · Scroll: zoom\nQ/E: rotate 45° · WASD: pan · R: home\nO: overlay · Tab: hide this panel",
+            "Drag: pan · Right-drag: rotate · Scroll: zoom\nClick: add cell · Right-click: remove cell\nQ/E: rotate 45° · WASD: pan · R: home\nO: overlay · Tab: hide this panel",
         ).weak().small());
     }
 
@@ -313,6 +343,10 @@ impl ViewerApp {
         let t = &w.terrain;
         let Some(i) = t.index(x, y) else { return };
         let land = t.is_land(i);
+        if let Some((game, c)) = self.game.as_ref().and_then(|g| Some((g, regions::sim_cell(g, w, (x, y))?))) {
+            let owner = game.owner(c).and_then(|id| game.region(id)).map_or("unowned", |r| r.label.as_str());
+            ui.label(format!("Sim cell ({}, {}) · {owner}", c.x, c.y));
+        }
         let mat = world::MATERIAL_NAMES.get(t.material_id[i] as usize).copied().unwrap_or("?");
         let biome = world::BIOME_NAMES.get(t.biome_id[i] as usize).copied().unwrap_or("?");
         ui.label(egui::RichText::new(format!("({}, {})  {mat}", i % t.width, y)).strong());
@@ -533,6 +567,31 @@ impl eframe::App for ViewerApp {
             self.handle_input(ui, &response, th * scale, ppp);
             let frame_camera = self.camera.snapped(th);
             self.update_hover(&response, rect, &frame_camera);
+            let hover_cell = match (&self.game, &self.world, self.hover) {
+                (Some(g), Some(w), Some(h)) => regions::sim_cell(g, w, h),
+                _ => None,
+            };
+            if let (Some(game), Some(c)) = (self.game.as_mut(), hover_cell) {
+                // Clicks become sim actions; the sim decides whether they are allowed.
+                let intent = regions::intent(game, self.selected, c);
+                let action = if response.clicked() {
+                    intent.add
+                } else if response.secondary_clicked() {
+                    intent.remove
+                } else {
+                    None
+                };
+                if let Some(a) = action {
+                    if let Err(e) = game.apply(&a) {
+                        self.status = format!("Refused: {e}");
+                    }
+                }
+            }
+            let ribbons = self
+                .game
+                .as_ref()
+                .map(|g| regions::ribbons(g, self.selected, hover_cell))
+                .unwrap_or_default();
 
             let Some(w) = &self.world else {
                 ui.painter().text(
@@ -552,6 +611,7 @@ impl eframe::App for ViewerApp {
                 time,
                 overlay: &self.overlay,
                 show_overlay: self.show_overlay,
+                ribbons: &ribbons,
             };
             let recreated = self.stylized.render(&rs.device, &rs.queue, w, [tw as u32, th as u32], &params);
             if let Some(view) = self.stylized.color_view() {

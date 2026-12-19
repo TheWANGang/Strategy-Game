@@ -8,7 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::wgpu;
 use glam::{Mat4, Vec3, Vec4};
 
-use crate::renderer::{COLOR_FORMAT, FrameParams, Look, OverlayOptions, OverlayVertex};
+use crate::renderer::{COLOR_FORMAT, FrameParams, Look, OverlayOptions, OverlayVertex, Ribbon};
 use crate::world::{World, flags};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -108,6 +108,8 @@ struct MeshGpu {
     layer: Option<(u32, wgpu::Buffer)>,
     /// Overlay lines and markers, and the options they were built for.
     overlay: Option<(OverlayOptions, DrawBuffer, DrawBuffer)>,
+    /// Game-state outlines and the ribbons they were built from.
+    ribbons: (Vec<Ribbon>, DrawBuffer),
 }
 
 impl MeshGpu {
@@ -499,6 +501,7 @@ impl Stylized {
             s: mesh.s,
             layer: None,
             overlay: None,
+            ribbons: (Vec::new(), None),
         });
     }
 
@@ -537,6 +540,18 @@ impl Stylized {
                 })
             };
             mesh.overlay = Some((p.overlay.clone(), make("route lines", &lines), make("place markers", &markers)));
+        }
+        if mesh.ribbons.0 != p.ribbons {
+            let tris = ribbon_geometry(mesh, p.ribbons);
+            let buf = (!tris.is_empty()).then(|| {
+                let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("outlines"),
+                    contents: bytemuck::cast_slice(&tris),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (b, tris.len() as u32)
+            });
+            mesh.ribbons = (p.ribbons.to_vec(), buf);
         }
     }
 
@@ -763,7 +778,10 @@ impl Stylized {
             pass.set_bind_group(0, &target.post_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        if let (true, Some((_, lines, markers))) = (p.show_overlay, &mesh.overlay) {
+        let overlay = mesh.overlay.as_ref().filter(|_| p.show_overlay);
+        if overlay.is_some() || mesh.ribbons.1.is_some() {
+            let none = None;
+            let (lines, markers) = overlay.map_or((&none, &none), |(_, l, m)| (l, m));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("overlay"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -782,10 +800,13 @@ impl Stylized {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.overlay_bind_group, &[]);
-            for (buf, (xray, solid)) in [lines, markers].into_iter().zip(&self.overlay_pipelines) {
+            let [line_pipes, tri_pipes] = &self.overlay_pipelines;
+            // Outlines always show faintly through terrain and trees.
+            let draws = [(lines, line_pipes, false), (markers, tri_pipes, false), (&mesh.ribbons.1, tri_pipes, true)];
+            for (buf, (xray, solid), always_xray) in draws {
                 if let Some((b, n)) = buf {
                     pass.set_vertex_buffer(0, b.slice(..));
-                    if p.overlay.xray {
+                    if p.overlay.xray || always_xray {
                         pass.set_pipeline(xray);
                         pass.draw(0..*n, 0..1);
                     }
@@ -1353,6 +1374,42 @@ fn layer_colour(world: &World, mode: u32, i: usize) -> [u8; 3] {
         _ => hash_colour(u32::from(t.biome_id[i]) * 31 + 2),
     };
     c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// Triangles for ground ribbons, draped over the mesh surface (or the sea).
+fn ribbon_geometry(mesh: &MeshGpu, ribbons: &[Ribbon]) -> Vec<OverlayVertex> {
+    let mut out = Vec::new();
+    let at = |x: f32, z: f32, c: [f32; 4]| OverlayVertex {
+        pos: [x, mesh.height_at(x, z).max(0.0) + 0.06, z],
+        offset_px: [0.0, 0.0],
+        colour: c,
+    };
+    for r in ribbons {
+        let col = r.colour.map(|v| v as f32 / 255.0);
+        let clear = [col[0], col[1], col[2], 0.0];
+        let faint = [col[0], col[1], col[2], col[3] * 0.35];
+        let (dx, dz) = (r.b[0] - r.a[0], r.b[1] - r.a[1]);
+        // Steps of half a cell, so the strip follows the mesh's vertices.
+        let n = ((dx.abs() + dz.abs()) * 2.0).ceil().max(1.0) as usize;
+        let bands = [(0.0, r.solid, col, col), (r.solid, r.width, faint, clear)];
+        for k in 0..n {
+            let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
+            let p0 = [r.a[0] + dx * t0, r.a[1] + dz * t0];
+            let p1 = [r.a[0] + dx * t1, r.a[1] + dz * t1];
+            for (w0, w1, c0, c1) in bands {
+                if w1 <= w0 {
+                    continue;
+                }
+                let off = |p: [f32; 2], w: f32| (p[0] + r.inward[0] * w, p[1] + r.inward[1] * w);
+                let q = [off(p0, w0), off(p1, w0), off(p1, w1), off(p0, w1)];
+                let v = [at(q[0].0, q[0].1, c0), at(q[1].0, q[1].1, c0), at(q[2].0, q[2].1, c1), at(q[3].0, q[3].1, c1)];
+                for i in [0, 1, 2, 0, 2, 3] {
+                    out.push(v[i]);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Route lines and place markers, resting on the mesh surface.

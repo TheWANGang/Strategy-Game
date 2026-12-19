@@ -72,6 +72,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     camera.pitch_deg = auto_pitch(zoom);
     let camera = camera.snapped(h as f32);
     let overlay = OverlayOptions::default();
+    let ribbons = if std::env::var_os("SNAPSHOT_REGIONS").is_some() {
+        let (game, selected) = crate::regions::dummy_game(&world);
+        let hover = selected.and_then(|id| game.cells_of(id).next()).and_then(|c| c.step(sim::Dir::North)?.step(sim::Dir::North));
+        crate::regions::ribbons(&game, selected, hover)
+    } else {
+        Vec::new()
+    };
     let params = FrameParams {
         camera: &camera,
         look: &look,
@@ -79,6 +86,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         time: 0.0,
         overlay: &overlay,
         show_overlay: std::env::var_os("SNAPSHOT_OVERLAY").is_some(),
+        ribbons: &ribbons,
     };
     let mut stylized = Stylized::new(&device);
     let start = std::time::Instant::now();
