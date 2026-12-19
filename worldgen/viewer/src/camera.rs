@@ -21,7 +21,7 @@ impl Camera {
             target: Vec3::new(width as f32 / 2.0, 0.0, height as f32 / 2.0),
             yaw_deg: 0.0,
             pitch_deg: 35.0,
-            zoom: height as f32 * 0.55,
+            zoom: width.max(height) as f32 * 0.45,
         }
     }
 

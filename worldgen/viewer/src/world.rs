@@ -434,8 +434,8 @@ impl World {
     }
 }
 
-/// World sizes offered in the viewer (width × height; always 2:1).
-pub const SIZES: [(u32, u32); 4] = [(512, 256), (768, 384), (1024, 512), (1536, 768)];
+/// World sizes offered in the viewer (width × height; square).
+pub const SIZES: [(u32, u32); 3] = [(512, 512), (768, 768), (1024, 1024)];
 
 /// Generate a world in-process and read it back through the exported format.
 pub fn generate(preset: &str, seed: u64, players: u32, size: (u32, u32)) -> Result<World, FormatError> {
@@ -446,6 +446,8 @@ pub fn generate(preset: &str, seed: u64, players: u32, size: (u32, u32)) -> Resu
     let area_scale = (size.0 as f64 * size.1 as f64) / (params.width as f64 * params.height as f64);
     params.width = size.0;
     params.height = size.1;
+    // Worlds don't wrap east to west: they are bounded regions, not globes.
+    params.wrap_x = false;
     // Keep erosion density per cell roughly constant as the world grows.
     params.erosion_droplets = (params.erosion_droplets as f64 * area_scale) as u32;
     let generated = worldgen::generate_world(&params);

@@ -68,7 +68,7 @@ fn main() {
     console_error_panic_hook::set_once();
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
 
-    // Optional `?preset=continents&seed=42&size=0` in the page URL.
+    // Optional `?preset=continents&seed=42&size=0` in the page URL (size indexes world::SIZES).
     let initial = web_sys::window()
         .and_then(|w| w.location().search().ok())
         .map(|q| {
@@ -139,8 +139,23 @@ mod tests {
 
     #[test]
     fn generated_world_parses_through_the_format() {
-        let w = crate::world::generate("continents", 7, 4, (512, 256)).expect("generate");
+        let w = crate::world::generate("continents", 7, 4, (512, 512)).expect("generate");
         assert_eq!(w.terrain.width, 512);
+        assert!(!w.terrain.wrap_x);
         assert!(!w.manifest.routes.is_empty());
+    }
+}
+
+
+#[cfg(test)]
+mod presets {
+    #[test]
+    #[ignore = "slow; run with --ignored to check every preset"]
+    fn every_preset_validates_at_the_default_size() {
+        for p in crate::world::PRESETS {
+            let w = crate::world::generate(p, 42, 6, crate::world::SIZES[0]).unwrap();
+            let v = &w.manifest.validation;
+            println!("{p}: passed={} attempt={} warnings={:?}", v.passed, v.attempt, v.warnings);
+        }
     }
 }

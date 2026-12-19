@@ -12,8 +12,8 @@ Published to GitHub Pages from the `explore/worldgen` branch by
 [`viewer-pages.yml`](../../.github/workflows/viewer-pages.yml). Needs a WebGPU browser:
 recent Chrome or Edge, Firefox 141+ on Windows, or Safari 26.
 
-Link to a world with `?preset=frontier&seed=7&size=1` (`size`: 0 = 512×256, 1 = 768×384,
-2 = 1024×512, 3 = 1536×768).
+Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 = 768×768,
+2 = 1024×1024).
 
 ## Controls
 

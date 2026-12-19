@@ -72,7 +72,7 @@ impl ViewerApp {
             renderer,
             texture: None,
             world: None,
-            camera: Camera::fit(512, 256),
+            camera: Camera::fit(512, 512),
             yaw_target: 0.0,
             look: Look::default(),
             mode: 0,
@@ -176,8 +176,8 @@ impl ViewerApp {
                     self.pending = Some((self.request.clone(), 2));
                 }
             });
-            if self.request.size >= 2 {
-                ui.label(egui::RichText::new("Large worlds can take a while to generate.").weak());
+            if self.request.size >= 1 {
+                ui.label(egui::RichText::new("Larger worlds take longer, and the generator isn't tuned for them yet.").weak());
             }
         });
 
@@ -353,7 +353,7 @@ impl ViewerApp {
             .world
             .as_ref()
             .map(|w| (w.terrain.width, w.terrain.height))
-            .unwrap_or((512, 256));
+            .unwrap_or((512, 512));
         if response.dragged_by(egui::PointerButton::Primary) {
             let d = response.drag_delta() * ppp;
             self.camera.pan_pixels(d.x, d.y, view_h_px);
@@ -370,7 +370,7 @@ impl ViewerApp {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 self.camera.zoom = (self.camera.zoom * (-scroll * 0.0015).exp())
-                    .clamp(1.5, height as f32 * 1.2);
+                    .clamp(1.5, width.max(height) as f32 * 1.2);
             }
         }
         let wants_kb = ui.ctx().egui_wants_keyboard_input();
