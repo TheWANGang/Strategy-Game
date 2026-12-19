@@ -10,6 +10,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::encode::{put_u8, put_u16, put_u32};
+use crate::event::Event;
+use crate::rng::Rng;
+
 /// A parcel, as numbered by worldgen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ParcelId(pub u32);
@@ -108,6 +112,25 @@ pub enum Action {
     Shrink { region: RegionId, parcel: ParcelId },
 }
 
+impl Action {
+    /// Appends this action's canonical encoding: a kind tag, then its fields.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        match *self {
+            Self::Grow { region, from, via } => {
+                put_u8(out, 0);
+                put_u32(out, region.0);
+                put_u32(out, from.0);
+                put_u16(out, via);
+            }
+            Self::Shrink { region, parcel } => {
+                put_u8(out, 1);
+                put_u32(out, region.0);
+                put_u32(out, parcel.0);
+            }
+        }
+    }
+}
+
 /// Why an action was refused. A refused action leaves the state unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionError {
@@ -128,6 +151,16 @@ pub enum ActionError {
     LastParcel(ParcelId),
     /// The acting player does not control the region.
     NotYours(RegionId),
+    /// The order set names a different player than the one checking it.
+    WrongPlayer {
+        expected: PlayerId,
+        got: PlayerId,
+    },
+    /// The order set is for a different turn.
+    WrongTurn {
+        expected: u32,
+        got: u32,
+    },
 }
 
 impl fmt::Display for ActionError {
@@ -143,30 +176,56 @@ impl fmt::Display for ActionError {
             Self::Water(p) => write!(f, "parcel {} is water", p.0),
             Self::LastParcel(p) => write!(f, "parcel {} is the region's last", p.0),
             Self::NotYours(r) => write!(f, "region {} belongs to another player", r.0),
+            Self::WrongPlayer { expected, got } => {
+                write!(
+                    f,
+                    "orders for player {} checked as player {}",
+                    got.0, expected.0
+                )
+            }
+            Self::WrongTurn { expected, got } => {
+                write!(
+                    f,
+                    "orders for turn {got}, but the game is on turn {expected}"
+                )
+            }
         }
     }
 }
 
 impl std::error::Error for ActionError {}
 
-/// The game state so far: who owns each parcel, and the regions that own them.
+/// The game state so far: who owns each parcel, the regions that own them, and
+/// the framework fields every mechanic shares (turn and seeded randomness).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameState {
-    parcels: Parcels,
-    owners: Vec<Option<RegionId>>,
-    regions: BTreeMap<RegionId, Region>,
-    next_id: u32,
+    pub(crate) parcels: Parcels,
+    pub(crate) owners: Vec<Option<RegionId>>,
+    pub(crate) regions: BTreeMap<RegionId, Region>,
+    pub(crate) next_id: u32,
+    pub(crate) turn: u32,
+    pub(crate) rng: Rng,
 }
 
 impl GameState {
-    /// An empty state over a world's parcels.
+    /// An empty state over a world's parcels, starting at the first turn with
+    /// seed 0.
     #[must_use]
     pub fn new(parcels: Parcels) -> Self {
+        Self::with_seed(parcels, 0)
+    }
+
+    /// An empty state over a world's parcels, starting at the first turn with
+    /// the given random seed.
+    #[must_use]
+    pub fn with_seed(parcels: Parcels, seed: u64) -> Self {
         Self {
             owners: vec![None; parcels.len()],
             parcels,
             regions: BTreeMap::new(),
             next_id: 0,
+            turn: crate::turn::FIRST_TURN,
+            rng: Rng::new(seed),
         }
     }
 
@@ -224,21 +283,6 @@ impl GameState {
         &self.owners
     }
 
-    /// A hash of who owns what, for checking that two copies of the state agree. Stable
-    /// across platforms (FNV-1a over parcel owners).
-    #[must_use]
-    pub fn ownership_hash(&self) -> u64 {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for o in &self.owners {
-            let v = o.map_or(u32::MAX, |r| r.0);
-            for b in v.to_le_bytes() {
-                h ^= u64::from(b);
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-        h
-    }
-
     /// The parcels `id` owns, in id order.
     pub fn parcels_of(&self, id: RegionId) -> impl Iterator<Item = ParcelId> + '_ {
         self.owners
@@ -279,7 +323,7 @@ impl GameState {
     ///
     /// # Errors
     /// Returns why the action was refused; the state is then unchanged.
-    pub fn apply(&mut self, player: PlayerId, action: &Action) -> Result<(), ActionError> {
+    pub fn apply(&mut self, player: PlayerId, action: &Action) -> Result<Event, ActionError> {
         let region = match *action {
             Action::Grow { region, .. } | Action::Shrink { region, .. } => region,
         };
@@ -292,7 +336,19 @@ impl GameState {
         }
         let (i, owner) = self.check(action)?;
         self.owners[i] = owner;
-        Ok(())
+        Ok(match *action {
+            Action::Grow { region, from, .. } => Event::RegionGrew {
+                region,
+                from,
+                to: ParcelId(u32::try_from(i).unwrap_or(u32::MAX)),
+                player,
+            },
+            Action::Shrink { region, parcel } => Event::RegionShrank {
+                region,
+                parcel,
+                player,
+            },
+        })
     }
 
     /// Validate an action without changing anything: the parcel it changes and its new owner.
@@ -352,20 +408,11 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{BLUE, ME, RED, YOU, p, row_world};
 
-    const RED: Colour = Colour([200, 40, 40]);
-    const BLUE: Colour = Colour([40, 60, 200]);
-    const ME: PlayerId = PlayerId(0);
-    const YOU: PlayerId = PlayerId(1);
-    const fn p(i: u32) -> ParcelId {
-        ParcelId(i)
-    }
-
-    /// A row of land parcels 0-1-2-3-4, with water parcel 5 touching 2.
+    /// The row world with region A seeded at parcel 2 for [`ME`].
     fn state() -> (GameState, RegionId) {
-        let land = vec![true, true, true, true, true, false];
-        let edges = [(0, 1), (1, 2), (2, 3), (3, 4), (2, 5)].map(|(a, b)| (p(a), p(b)));
-        let mut s = GameState::new(Parcels::new(land, edges));
+        let mut s = row_world();
         let a = s.add_region("A", RED, p(2), ME).expect("seed");
         (s, a)
     }
@@ -375,7 +422,15 @@ mod tests {
         let (mut s, a) = state();
         assert_eq!(s.grow_into(a, p(0)), None, "two parcels away");
         let act = s.grow_into(a, p(1)).expect("neighbour");
-        assert_eq!(s.apply(ME, &act), Ok(()));
+        assert_eq!(
+            s.apply(ME, &act),
+            Ok(Event::RegionGrew {
+                region: a,
+                from: p(2),
+                to: p(1),
+                player: ME,
+            })
+        );
         assert_eq!(s.owner(p(1)), Some(a));
         assert!(s.grow_into(a, p(0)).is_some(), "now a neighbour");
     }
@@ -415,7 +470,14 @@ mod tests {
         s.apply(ME, &grow).expect("grow");
         assert_eq!(s.shrink_from(a, p(4)), None, "not owned");
         let shrink = s.shrink_from(a, p(2)).expect("owned");
-        assert_eq!(s.apply(ME, &shrink), Ok(()));
+        assert_eq!(
+            s.apply(ME, &shrink),
+            Ok(Event::RegionShrank {
+                region: a,
+                parcel: p(2),
+                player: ME,
+            })
+        );
         assert_eq!(s.parcels_of(a).collect::<Vec<_>>(), vec![p(1)]);
         let last = Action::Shrink {
             region: a,
@@ -425,15 +487,15 @@ mod tests {
     }
 
     #[test]
-    fn hash_tracks_ownership() {
+    fn state_hash_tracks_ownership() {
         let (mut s, a) = state();
-        let h0 = s.ownership_hash();
+        let h0 = s.state_hash();
         let grow = s.grow_into(a, p(1)).expect("neighbour");
         s.apply(ME, &grow).expect("grow");
-        assert_ne!(s.ownership_hash(), h0);
+        assert_ne!(s.state_hash(), h0);
         let shrink = s.shrink_from(a, p(1)).expect("owned");
         s.apply(ME, &shrink).expect("shrink");
-        assert_eq!(s.ownership_hash(), h0);
+        assert_eq!(s.state_hash(), h0);
     }
 
     #[test]
