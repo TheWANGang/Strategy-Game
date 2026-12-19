@@ -1196,6 +1196,17 @@ where
         if matches!(message, HandshakeMessage::Offer(_)) && self.config.peer_id < from {
             return Ok(());
         }
+        // Trailing candidates or a finish that arrive after the channel is up
+        // belong to the handshake that already completed. Starting a new
+        // handshake for them would reset a live link.
+        if !matches!(message, HandshakeMessage::Offer(_))
+            && self
+                .links
+                .get(&from)
+                .is_some_and(|link| link.handshake.is_none() && link.channel.is_some())
+        {
+            return Ok(());
+        }
         self.links.entry(from).or_insert_with(Link::new);
         let started = self
             .links
