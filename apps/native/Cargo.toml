@@ -10,3 +10,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+sim = { workspace = true }
+client = { path = "../../crates/client" }
+bevy_ecs = "0.20"
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+egui = "0.38"
+log = "0.4"
+env_logger = "0.11"
