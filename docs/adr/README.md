@@ -60,6 +60,7 @@ or computed goes in sim.
 | [0025](game-design/0025-deforestation-and-forestry.md) | game-design | Deforestation and forestry | Proposed | `sim`, `worldgen`, presentation |
 | [0026](game-design/0026-scale-time-and-units.md) | game-design | Scale: distance, time and units | Proposed | `sim`, `worldgen`, presentation, multiplayer |
 | [0027](game-design/0027-tiers-of-play-and-timescales.md) | game-design | Tiers of play and timescales | Proposed | `sim`, presentation, `worldgen`, multiplayer |
+| [0028](presentation/0028-world-representation-and-rendering.md) | presentation | World representation and rendering | Proposed | `worldgen`, `sim`, presentation |
 | — | netv2 | [Protocol schema, checks, and examples](netv2/protocol.md) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | [Cryptography](netv2/crypto.md) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | [Lobby](netv2/lobby.md) | Proposed | `lobby` |
