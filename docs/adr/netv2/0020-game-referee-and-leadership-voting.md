@@ -34,6 +34,13 @@ quorum vote made within the game.
 - Referee selection and replacement use an explicit quorum-based leadership
   vote. Loss of contact, a timeout, or a peer's departure does not by itself
   elect a replacement.
+- The v1 `leadership` library uses a fixed roster epoch and strict-majority
+  threshold (`floor(N / 2) + 1`). Joining peers do not vote unless a later,
+  separately defined roster transition includes them. Any roster member may
+  be selected as candidate.
+- An election starts only through an explicit command before initial
+  leadership or while locally paused. The library persists a voter's term and
+  ballot before signing or publishing that ballot.
 - A player joining an existing game accepts its current referee; joining alone
   does not trigger a new election.
 - The referee is trusted with hidden information and with the authority to
@@ -74,9 +81,11 @@ turn result before it can define message formats.
   is unresolved. The protocol does not assume that peer-gossiped turn details
   contain hidden state or are sufficient to recover it.
 
-The initial referee is also selected through a quorum-based vote. The exact
-timing and eligibility rules for this initial vote are open questions, as are
-the quorum threshold and the electorate when membership changes.
+The initial referee is also selected through a quorum-based vote. The
+`leadership` library exposes the certificate and activation handshake, but it
+does not acquire or verify the successor's game state. Its term-scoped
+certificates are not a consensus log and do not provide Byzantine-fault
+tolerance or global single-leader safety under arbitrary partitions.
 
 ## Consequences
 
@@ -92,6 +101,10 @@ the quorum threshold and the electorate when membership changes.
   membership, ordered turn records, quorum-vote semantics, and a policy for
   private versus gossipable turn details. This ADR does not define a wire
   schema or cryptographic construction.
+- The `leadership` crate implements the election/lifecycle slice only.
+  `client` must still execute its persistence and mesh-send effects; turn
+  validation, signed turn results, AI behavior, and state recovery remain
+  outside the implementation.
 - The lobby and client documentation must distinguish mesh membership from
   game leadership and voting membership. The transport's `AppPayload` remains
   opaque.
@@ -118,6 +131,6 @@ the quorum threshold and the electorate when membership changes.
 ## Open questions
 
 The linked [protocol specification](referee-turn-protocol.md#open-decisions)
-tracks unresolved details, including quorum membership and threshold, referee
-state recovery, signed-result semantics, player privacy during gossip, and AI
-behavior. They must be resolved before implementing a wire protocol.
+tracks unresolved details, including roster evolution, referee state recovery,
+signed-result semantics, player privacy during gossip, and AI behavior. They
+must be resolved before implementing the remaining turn protocol.

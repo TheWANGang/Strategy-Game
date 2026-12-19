@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package sg.game.v1;
+
+// Game-level leadership messages carried as opaque mesh application payloads.
+message LeadershipEnvelope {
+  uint32 version = 1;
+  bytes game_id = 2;
+  uint64 roster_epoch = 3;
+  uint64 term = 4;
+
+  oneof body {
+    Vote vote = 10;
+    ElectionCertificate certificate = 11;
+    RefereeActivation activation = 12;
+  }
+}
+
+message Vote {
+  bytes voter = 1;
+  bytes candidate = 2;
+  bytes signature = 3;
+}
+
+message ElectionCertificate {
+  bytes candidate = 1;
+  repeated Vote votes = 2;
+}
+
+message RefereeActivation {
+  bytes referee = 1;
+  ElectionCertificate certificate = 2;
+  bytes signature = 3;
+}
+
+// These payloads are encoded without signatures before being signed. Keep
+// their fields stable within a wire version.
+message VoteStatement {
+  string domain = 1;
+  uint32 version = 2;
+  bytes game_id = 3;
+  uint64 roster_epoch = 4;
+  uint64 term = 5;
+  bytes voter = 6;
+  bytes candidate = 7;
+}
+
+message ActivationStatement {
+  string domain = 1;
+  uint32 version = 2;
+  bytes game_id = 3;
+  uint64 roster_epoch = 4;
+  uint64 term = 5;
+  bytes referee = 6;
+}

@@ -1,11 +1,10 @@
 # client
 
-The peer runtime for a game.
-
-The responsibilities below describe the proposed referee and turn protocol in
+The peer runtime for a game. The referee and turn protocol is described in
 [ADR 0020](../../docs/adr/netv2/0020-game-referee-and-leadership-voting.md) and
-its [protocol specification](../../docs/adr/netv2/referee-turn-protocol.md);
-they are not implemented yet.
+its [protocol specification](../../docs/adr/netv2/referee-turn-protocol.md).
+The `leadership` crate implements the fixed-roster election and referee
+lifecycle core; the client crate is still a runtime skeleton.
 
 ## Responsibilities
 
@@ -20,6 +19,8 @@ they are not implemented yet.
 - Pausing local turn progression when the referee is unavailable, and resuming
   only after that referee returns or a replacement is explicitly elected and
   can obtain the required full state.
+- Driving the single mesh event loop and executing leadership persistence and
+  send effects without transferring mesh ownership to the election library.
 - Joining an existing game under its current referee.
 - Exposing the local view and events in a form the presentation can draw from.
 
@@ -30,16 +31,20 @@ Rendering or input handling (apps), proving engines (`proofs`), or moving bytes
 
 ## Depends on
 
-`sim`, `protocol`, `mesh`, `proofs`.
+`sim`, `protocol`, `mesh`, `leadership`, `proofs`.
 
 ## Interface
 
-Not defined yet. See the [referee and turn protocol
-specification](../../docs/adr/netv2/referee-turn-protocol.md) for unresolved
-questions, including quorum membership, signed-result semantics, and how a
-successor obtains complete state.
+The leadership reducer API is documented in
+[`crates/networking/leadership`](../networking/leadership/README.md). It
+requires the client to provide a fixed roster, signer/verifier, and durable
+storage adapter, then execute `SendTo` effects through its existing mesh.
+Signed turn results, AI behavior, and successor state recovery remain
+unimplemented; see the [referee and turn protocol
+specification](../../docs/adr/netv2/referee-turn-protocol.md).
 
 ## Testing
 
-Against the in-memory transport and scripted peers, including dropped
-connections, failed proofs, and catch-up from genesis.
+Leadership state-machine tests run with `cargo test -p leadership` and do not
+require a WebRTC backend. Runtime and turn-protocol integration tests remain
+to be added with the client implementation.

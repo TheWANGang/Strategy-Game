@@ -240,15 +240,39 @@ or transport-level disconnect is not itself a vote. The protocol needs an
 explicit record of who supported which candidate and enough evidence for peers
 to verify that the required quorum was reached.
 
-No threshold or voter set is selected in this proposal. The definition must
-address the denominator, absent and disconnected voters, new joiners, players
-who leave, candidate eligibility, and whether an existing referee may be a
-candidate again. It must also ensure two disjoint network partitions cannot
-each treat different candidates as elected under the same membership view.
+### 7.1 Implemented leadership-library contract
 
-The exact vote initiation rules, duration, tie/no-quorum handling, and
-signature format are open. If a vote fails or cannot be completed, the game
-remains paused rather than selecting a leader automatically.
+The `crates/networking/leadership` crate implements this limited v1:
+
+- The game/lobby layer supplies a fixed `Roster` and its epoch. Quorum is a
+  strict majority, `floor(N / 2) + 1`; an empty roster is invalid.
+- All roster members are eligible candidates. A late joiner is not a voter
+  until a future, separately specified roster transition creates a new roster.
+- A local election command is accepted only before initial leadership or while
+  the machine is paused. Unreachability pauses an active referee but never
+  starts a vote. The command carries the explicitly selected candidate.
+- Each vote is bound to the game id, roster epoch, term, voter, and candidate.
+  The caller-provided signer signs a versioned Protobuf statement with a
+  leadership-specific domain. The corresponding term and local ballot must be
+  durably stored before the library returns a signed vote for publication.
+- A certificate contains unique, valid signatures for at least the roster
+  quorum. It elects a successor but does not make that peer active; the
+  successor must first report that it has restored the complete game state and
+  broadcast a signed activation.
+- A returning referee resumes only while the local state is still `Paused`.
+  Reconnection does not cancel a vote already in progress. A missing quorum
+  leaves the machine non-active in `Voting`.
+
+The client owns mesh event processing, durable storage, signing keys, and
+effect execution. The crate does not transfer state, validate turns, or
+simulate AI. Certificates are term-scoped; the crate is not a consensus log
+and does not claim Byzantine-fault tolerance or global single-leader safety
+under arbitrary partitions and message delay. See the crate README for its
+adapter contract and limitations.
+
+The vote timeout/retry and game-abandonment policy are not implemented. The
+game remains non-active if no certificate is reached. The roster epoch source
+and future membership-transition protocol also remain outside this crate.
 
 ## 8. State needed by a successor
 
@@ -312,9 +336,8 @@ receive it.
 |------|---------------------|----------------|
 | Initial selection | When is the first referee selected, and which players may vote? | No authoritative turn may start before peers agree on the referee. |
 | Role naming | Are “referee” and “leader” synonyms? | Message and UI language must describe one consistent authority model. |
-| Quorum | What threshold and denominator define quorum? | Determines availability and whether concurrent conflicting elections are possible. |
-| Membership | Is the electorate fixed, or can players join/leave during a game? Do joiners vote? | Changes the quorum and election safety rules. |
-| Election | Who may initiate a vote, who may stand, can a vote replace an available referee or only occur after a pause, and what happens on ties/no quorum? | Defines the explicit leadership transition. |
+| Membership | How are roster epochs agreed, and how can membership change safely? When can late joiners vote? | The v1 library accepts a fixed roster only; a transition affects quorum and safety. |
+| Election | Who may invoke the local election command, and what retry or abandonment policy applies when no quorum is reached? | The v1 library permits a command only before initial leadership or while locally paused, but does not manage UI authorization, timeouts, or retries. |
 | Absence | What detects referee/player absence, and what deadlines apply? | Separates temporary network issues from a full-turn absence or departure. |
 | Pause | What happens to pending submissions and partial turn work? | Prevents peers from disagreeing about which actions were accepted. |
 | State recovery | How does a successor obtain the complete hidden state? | Without it, a successful vote may still be unable to resume the game. |
@@ -322,7 +345,7 @@ receive it.
 | Verification | Do peers trust the referee's signature, independently replay actions, or verify another proof? | A signature does not establish rule validity. |
 | Gossip/privacy | Which turn details are public, private to one player, or referee-only? | Prevents peer gossip from leaking hidden information. |
 | AI | Which policy, inputs, determinism, attribution, and return/appeal behavior apply? | Affects fairness, reproducibility, and player expectations. |
-| Partition | Can peers connected to the referee continue while others are paused? | Determines whether partial availability can create divergent views. |
+| Partition | Can peers connected to the referee continue while others are paused, and what stronger consensus guarantees are required? | The v1 election reducer does not claim global single-leader safety under arbitrary partitions or delayed messages. |
 | Reconnect | How do players and a returning referee catch up and reject stale results? | Required for a safe resume after interruptions. |
 
 Resolve these decisions before defining wire messages or claiming that
