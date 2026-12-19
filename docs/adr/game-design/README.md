@@ -26,8 +26,10 @@ this folder, with the records kept as the history of why.
 | Are games played in one live session, or over days with players taking turns when they can? [ADR 0010](0010-length-winning-and-staying-in.md) proposes a full game can fit in a night, with natural stopping points at era ends. | multiplayer, net |
 | Is unexplored geography hidden at the start? (See [ADR 0008](0008-generated-geography.md) for this and other generation questions.) | sim, multiplayer |
 | Detailed rules for seeing and scouting (the principle is proposed in ADR 0007) | sim, multiplayer |
-| Rules of war: aims, how a side breaks, peace, vassals and rebellion (see [ADR 0010](0010-length-winning-and-staying-in.md)) | sim, presentation |
-| Which places matter in each era, and how they're shown | sim, presentation |
+| Rules of war: how wars are fought, won and ended | sim, presentation |
+| Barbarians: strength, supply, regaining a foothold, recovery (see [ADR 0010](0010-length-winning-and-staying-in.md)) | sim, multiplayer |
+| Overextension: what makes large territory hard to hold | sim |
+| What the leaderboard shows | sim, presentation |
 | Era and turn length | multiplayer |
 | Are land forces a full part of the game, or mostly naval? | sim |
 | Diplomacy: formal agreements in the rules, or left to players? | sim, protocol |

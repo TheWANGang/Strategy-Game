@@ -121,7 +121,7 @@ well-protected network should be able to beat a larger one with long, exposed li
    [ADR 0010](0010-length-winning-and-staying-in.md) proposes a full game in a night, with eras as chapters.
 4. **Diplomacy:** formal agreements (trade deals, alliances, rights of passage) in the
    rules, or left to players talking to each other?
-5. **Winning:** proposed in [ADR 0010](0010-length-winning-and-staying-in.md): through war, by holding
-   the most of what matters at the end, with no player elimination.
+5. **Winning:** proposed in [ADR 0010](0010-length-winning-and-staying-in.md): there is no win condition,
+   only a leaderboard for fun; removed players become barbarians.
 6. **Waiting for orders:** proposed in [ADR 0010](0010-length-winning-and-staying-in.md): a turn timer, and a missed turn
    keeps running standing orders.
