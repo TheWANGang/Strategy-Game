@@ -92,6 +92,13 @@ code { color: #c9d6e8; }
 .action-list li { margin: 6px 0; }
 .network-log { max-height: 270px; margin-bottom: 0; overflow: auto; color: #aebbd0; font: .78rem/1.6 ui-monospace, monospace; }
 .network-log li { padding: 2px 0; border-bottom: 1px solid rgb(52 66 86 / 42%); overflow-wrap: anywhere; }
+.game-action-log { max-height: 360px; overflow: auto; }
+.game-action-turn { padding: 10px 0; }
+.game-action-turn + .game-action-turn { border-top: 1px solid #344256; }
+.game-action-turn h3 { margin: 0 0 6px; color: #93dfcf; font-size: .88rem; }
+.game-action-turn ul { margin: 0; padding-left: 22px; color: #c7d3e2; }
+.game-action-turn li, .game-action-empty { margin: 5px 0; color: #98a7bc; }
+.game-action-turn li:not(.game-action-empty) { color: #c7d3e2; }
 .error { min-height: 1.3em; margin: 4px 0; color: #ff9a91; }
 footer { padding: 8px 4px; font-size: .78rem; }
 

@@ -27,7 +27,7 @@ use crate::election_timeout::{REPLACEMENT_ELECTION_TIMEOUT_SECONDS, ReplacementE
 use crate::identity::{self, Identity};
 use crate::leadership_continuity;
 use crate::player_alias::normalize_alias;
-use crate::ui::{GameControls, GameView, Ui};
+use crate::ui::{GameActionTurn, GameControls, GameView, Ui};
 use crate::wire::{
     AcceptedAction, CheckpointActionOrigin, CheckpointCoordinatorPhase, CheckpointLog,
     CheckpointReadiness, CheckpointTurnWindow, CoordinatorCheckpoint, DemoAction, DemoMessage,
@@ -3649,6 +3649,14 @@ impl Runtime {
 
     fn render(&self, mesh: Option<&DemoMesh>) {
         self.render_network(mesh);
+        match self.game_action_turns() {
+            Ok(turns) => {
+                if let Err(error) = self.ui.render_game_action_log(&turns) {
+                    self.report_error(format!("Could not render game action log: {error:?}"));
+                }
+            }
+            Err(error) => self.report_error(format!("Could not build game action log: {error}")),
+        }
         if let Some(game) = self.game.as_ref() {
             self.render_active_game(game);
         } else if let Some(pending) = self.pending_admission.as_ref() {
@@ -3661,6 +3669,33 @@ impl Runtime {
                     && self.requested_game_from.is_empty(),
             );
         }
+    }
+
+    fn game_action_turns(&self) -> Result<Vec<GameActionTurn>, String> {
+        let mut turns = if let Some(game) = self.game.as_ref() {
+            game_action_turns_from_history(&game.history, &self.aliases)?
+        } else if let Some(pending) = self.pending_admission.as_ref() {
+            game_action_turns_from_history(&pending.snapshot.history, &self.aliases)?
+        } else {
+            Vec::new()
+        };
+
+        if let Some(game) = self.game.as_ref() {
+            turns.push(GameActionTurn {
+                heading: format!("Turn {} · current", game.turn_id.saturating_add(1)),
+                actions: game.action_descriptions(&self.aliases),
+            });
+        } else if let Some(pending) = self.pending_admission.as_ref() {
+            turns.push(GameActionTurn {
+                heading: format!(
+                    "Turn {} · admission pending",
+                    pending.snapshot.turn.saturating_add(1)
+                ),
+                actions: Vec::new(),
+            });
+        }
+
+        Ok(turns)
     }
 
     fn render_network(&self, mesh: Option<&DemoMesh>) {
@@ -4301,6 +4336,46 @@ fn parse_sorted_roster(text: &[String], epoch: u64) -> Result<Vec<PeerId>, Strin
     Ok(leadership_continuity::parse_roster(text, epoch)?
         .members()
         .collect())
+}
+
+fn game_action_turns_from_history(
+    history: &[GameHistoryEntry],
+    aliases: &BTreeMap<PeerId, String>,
+) -> Result<Vec<GameActionTurn>, String> {
+    let mut turns = Vec::new();
+    for entry in history {
+        let GameHistoryEntry::Turn {
+            roster,
+            roster_epoch,
+            body,
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        let roster = parse_sorted_roster(roster, *roster_epoch)?;
+        let actions = body
+            .accepted
+            .iter()
+            .map(|accepted| {
+                let seat = usize::try_from(accepted.seat)
+                    .map_err(|error| format!("Invalid action seat: {error}"))?;
+                let peer = roster.get(seat).ok_or_else(|| {
+                    format!("Turn {} action refers to an unknown seat.", body.turn)
+                })?;
+                Ok(format!(
+                    "{}: {}",
+                    display_peer(*peer, aliases),
+                    accepted.action.describe()
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        turns.push(GameActionTurn {
+            heading: format!("Turn {} · completed", body.turn.saturating_add(1)),
+            actions,
+        });
+    }
+    Ok(turns)
 }
 
 fn peer_strings(peers: impl IntoIterator<Item = PeerId>) -> Vec<String> {

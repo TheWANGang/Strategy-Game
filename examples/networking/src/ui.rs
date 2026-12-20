@@ -46,6 +46,11 @@ pub(crate) struct GameView<'a> {
     pub(crate) actions: &'a [String],
 }
 
+pub(crate) struct GameActionTurn {
+    pub(crate) heading: String,
+    pub(crate) actions: Vec<String>,
+}
+
 pub(crate) struct Ui {
     document: Document,
     logs: RefCell<VecDeque<String>>,
@@ -467,6 +472,47 @@ impl Ui {
             let row = self.document.create_element("li")?;
             row.set_text_content(Some(action));
             list.append_child(&row)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn render_game_action_log(
+        &self,
+        turns: &[GameActionTurn],
+    ) -> Result<(), wasm_bindgen::JsValue> {
+        let log = self.element("game-action-log")?;
+        log.set_inner_html("");
+        if turns.is_empty() {
+            let empty = self.document.create_element("p")?;
+            empty.set_class_name("game-action-empty");
+            empty.set_text_content(Some("No game actions yet."));
+            log.append_child(&empty)?;
+            return Ok(());
+        }
+
+        for turn in turns {
+            let section = self.document.create_element("section")?;
+            section.set_class_name("game-action-turn");
+
+            let heading = self.document.create_element("h3")?;
+            heading.set_text_content(Some(&turn.heading));
+            section.append_child(&heading)?;
+
+            let actions = self.document.create_element("ul")?;
+            if turn.actions.is_empty() {
+                let empty = self.document.create_element("li")?;
+                empty.set_class_name("game-action-empty");
+                empty.set_text_content(Some("No actions recorded."));
+                actions.append_child(&empty)?;
+            } else {
+                for action in &turn.actions {
+                    let row = self.document.create_element("li")?;
+                    row.set_text_content(Some(action));
+                    actions.append_child(&row)?;
+                }
+            }
+            section.append_child(&actions)?;
+            log.append_child(&section)?;
         }
         Ok(())
     }
