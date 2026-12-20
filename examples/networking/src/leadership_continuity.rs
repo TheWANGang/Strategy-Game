@@ -5,9 +5,9 @@ use leadership::{
 use mesh::PeerId;
 
 use crate::wire::{
-    GameHistoryEntry, LeadershipContinuityProof, RosterChangeProof, UnsignedCertificate,
-    decode_leadership_continuity_proof, encode_leadership_continuity_proof,
-    unsigned_certificate_bytes,
+    AcceptedAction, GameHistoryEntry, LeadershipContinuityProof, RosterChangeProof,
+    UnsignedCertificate, action_bundle_bytes, decode_leadership_continuity_proof,
+    encode_leadership_continuity_proof, unsigned_certificate_bytes,
 };
 
 const MAX_CONTINUITY_DEPTH: usize = mesh::protocol::MAX_PEERS;
@@ -134,6 +134,13 @@ fn verify_at_depth(
         return Err("Leadership continuity proof has an invalid turn context.".to_owned());
     }
     validate_turn_body(&continuity.turn, &old_roster)?;
+    for signed_bundle in &continuity.turn.bundles {
+        let bundle_bytes =
+            action_bundle_bytes(&signed_bundle.bundle).map_err(|error| error.to_string())?;
+        verifier
+            .verify(leader, &bundle_bytes, &signed_bundle.signature)
+            .map_err(|error| error.to_string())?;
+    }
     let turn_bytes =
         unsigned_certificate_bytes(&continuity.turn).map_err(|error| error.to_string())?;
     verifier
@@ -209,16 +216,49 @@ fn decode_hex(value: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
-fn validate_turn_body(turn: &UnsignedCertificate, roster: &Roster) -> Result<(), String> {
+pub(crate) fn validate_turn_body(
+    turn: &UnsignedCertificate,
+    roster: &Roster,
+) -> Result<(), String> {
     if turn.previous_turn != turn.turn.checked_sub(1) {
         return Err("Turn certificate does not continue the completed turn history.".to_owned());
     }
-    if turn
+    if turn.bundles.len() != roster.len() {
+        return Err(
+            "Turn certificate does not contain one bundle for every roster seat.".to_owned(),
+        );
+    }
+    let mut bundled_actions = Vec::new();
+    for (seat, signed_bundle) in turn.bundles.iter().enumerate() {
+        let bundle = &signed_bundle.bundle;
+        if usize::try_from(bundle.seat).ok() != Some(seat)
+            || bundle.game_id != turn.game_id
+            || bundle.roster_epoch != roster.epoch()
+            || bundle.turn != turn.turn
+            || bundle.term != turn.term
+        {
+            return Err("Turn certificate contains a bundle with invalid context.".to_owned());
+        }
+        bundled_actions.extend(bundle.actions.iter().cloned().map(|action| AcceptedAction {
+            seat: bundle.seat,
+            action,
+            origin: "player".to_owned(),
+        }));
+    }
+    if turn.accepted.iter().any(|action| {
+        usize::try_from(action.seat).map_or(true, |seat| seat >= roster.len())
+            || !matches!(action.origin.as_str(), "player" | "referee_ai")
+    }) {
+        return Err("Turn certificate contains an invalid action entry.".to_owned());
+    }
+    let accepted_player_actions: Vec<_> = turn
         .accepted
         .iter()
-        .any(|action| usize::try_from(action.seat).map_or(true, |seat| seat >= roster.len()))
-    {
-        return Err("Turn certificate contains an action outside the old roster.".to_owned());
+        .filter(|action| action.origin == "player")
+        .cloned()
+        .collect();
+    if accepted_player_actions != bundled_actions {
+        return Err("Turn certificate actions do not match the signed player bundles.".to_owned());
     }
     Ok(())
 }
@@ -232,7 +272,8 @@ mod tests {
 
     use super::*;
     use crate::wire::{
-        AcceptedAction, RosterChangeProposal, SignedRosterChangeApproval, UnsignedCertificate,
+        AcceptedAction, ActionBundle, DemoAction, RosterChangeProposal, SignedActionBundle,
+        SignedRosterChangeApproval, UnsignedCertificate, action_bundle_bytes,
     };
 
     struct TestAuth;
@@ -260,6 +301,26 @@ mod tests {
 
     fn peer(value: u8) -> PeerId {
         PeerId::from([value; 32])
+    }
+
+    fn signed_bundle(
+        game_id: &str,
+        roster_epoch: u64,
+        turn: u64,
+        term: u64,
+        seat: u32,
+        actions: Vec<DemoAction>,
+    ) -> SignedActionBundle {
+        let bundle = ActionBundle {
+            game_id: game_id.to_owned(),
+            roster_epoch,
+            turn,
+            term,
+            seat,
+            actions,
+        };
+        let signature = action_bundle_bytes(&bundle).expect("action-bundle bytes");
+        SignedActionBundle { bundle, signature }
     }
 
     #[test]
@@ -380,14 +441,16 @@ mod tests {
     }
 
     fn boundary_turn(game_id: &str) -> (UnsignedCertificate, Vec<u8>) {
+        let action = DemoAction::MoveUnit { unit: 1, to: 2 };
         let turn = UnsignedCertificate {
             game_id: game_id.to_owned(),
             turn: 0,
             term: 1,
             previous_turn: None,
+            bundles: vec![signed_bundle(game_id, 1, 0, 1, 0, vec![action.clone()])],
             accepted: vec![AcceptedAction {
                 seat: 0,
-                action: crate::wire::DemoAction::MoveUnit { unit: 1, to: 2 },
+                action,
                 origin: "player".to_owned(),
             }],
             result: "1 action accepted".to_owned(),
@@ -499,6 +562,62 @@ mod tests {
     }
 
     #[test]
+    fn continuity_proof_rejects_an_invalid_action_bundle_signature() {
+        let leader = peer(1);
+        let added = peer(2);
+        let game_id = "continuity-game";
+        let previous_proof = active_proof(leader, game_id);
+        let certificate = roster_change(leader, added, game_id);
+        let (mut turn, _) = boundary_turn(game_id);
+        turn.bundles[0].signature[0] ^= 1;
+        let turn_signature = unsigned_certificate_bytes(&turn).expect("turn bytes");
+        let history = activation_history(
+            leader,
+            previous_proof.clone(),
+            certificate.clone(),
+            turn.clone(),
+            turn_signature.clone(),
+        );
+        let proof = encode(previous_proof, certificate, turn, turn_signature)
+            .expect("encode continuity proof");
+        let roster = Roster::new(2, [leader, added]).expect("new roster");
+
+        assert!(
+            verify(game_id, &roster, &proof, &history, &TestAuth)
+                .expect_err("invalid action-bundle signature must be rejected")
+                .contains("signature mismatch")
+        );
+    }
+
+    #[test]
+    fn continuity_proof_rejects_actions_not_covered_by_bundles() {
+        let leader = peer(1);
+        let added = peer(2);
+        let game_id = "continuity-game";
+        let previous_proof = active_proof(leader, game_id);
+        let certificate = roster_change(leader, added, game_id);
+        let (mut turn, _) = boundary_turn(game_id);
+        turn.accepted[0].action = DemoAction::MoveUnit { unit: 1, to: 7 };
+        let turn_signature = unsigned_certificate_bytes(&turn).expect("turn bytes");
+        let history = activation_history(
+            leader,
+            previous_proof.clone(),
+            certificate.clone(),
+            turn.clone(),
+            turn_signature.clone(),
+        );
+        let proof = encode(previous_proof, certificate, turn, turn_signature)
+            .expect("encode continuity proof");
+        let roster = Roster::new(2, [leader, added]).expect("new roster");
+
+        assert!(
+            verify(game_id, &roster, &proof, &history, &TestAuth)
+                .expect_err("uncovered player action must be rejected")
+                .contains("do not match")
+        );
+    }
+
+    #[test]
     fn continuity_proof_rejects_an_invalid_roster_approval() {
         let leader = peer(1);
         let added = peer(2);
@@ -553,6 +672,10 @@ mod tests {
             turn: 1,
             term: 1,
             previous_turn: Some(0),
+            bundles: vec![
+                signed_bundle(game_id, 2, 1, 1, 0, Vec::new()),
+                signed_bundle(game_id, 2, 1, 1, 1, Vec::new()),
+            ],
             accepted: Vec::new(),
             result: "0 actions accepted".to_owned(),
         };

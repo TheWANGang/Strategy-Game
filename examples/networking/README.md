@@ -42,8 +42,16 @@ URL and room in each tab, but give each tab a different identity slot, such as
 `http://127.0.0.1:8080/?identity=player-2`. Connect the peers, then start a
 game from one tab. Each peer can nominate themselves; only self-nominated peers
 appear as candidates for other roster members to vote for. Candidates also
-cast their own ballot. The elected peer coordinates action logs, readiness,
-and turn certificates.
+cast their own ballot. The elected peer coordinates referee-signed action
+bundles, readiness, and turn certificates. Added actions stay in the player's
+local ordered buffer during the turn. At turn close, each player submits the
+complete bundle to the referee for signature, then broadcasts that signed
+bundle; individual actions are never broadcast. The referee-signed turn
+certificate also carries the complete signed bundle set, so a certificate
+arriving before a bundle broadcast still commits the exact signed actions; a
+later matching broadcast is treated as an idempotent duplicate. Peers commit
+accepted actions only after verifying the signed turn certificate and checking
+its accepted actions against the signed bundles.
 To join an already-running game, connect another peer to the same room. The
 current leader sends it the signed turn history and a read-only
 leadership/turn snapshot, then proposes admission. Each existing member must
@@ -59,8 +67,10 @@ overridden; that peer rejects the leadership state instead.
 An identity already in the roster follows a separate recovery path. Roster
 peers replicate the leader-signed checkpoint after game-state or leadership
 changes. Topology-only events do not advance the checkpoint sequence. The
-checkpoint contains the signed completed-turn and roster-transition history
-plus the current actions, readiness, and turn-reducer phase. Transient sends to
+checkpoint contains the signed completed-turn and roster-transition history,
+referee-signed bundles already published for the current turn, readiness, and
+the turn-reducer phase. Unsubmitted local action drafts are not part of shared
+checkpoints. Transient sends to
 unreachable or not-yet-ready peers are coalesced to the latest checkpoint and
 retried when the peer becomes reachable. On reconnect, the peer requests a
 checkpoint; it restores only after checking the leadership proof, history

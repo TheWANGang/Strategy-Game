@@ -29,12 +29,12 @@ use crate::leadership_continuity;
 use crate::player_alias::normalize_alias;
 use crate::ui::{GameActionTurn, GameControls, GameView, Ui};
 use crate::wire::{
-    AcceptedAction, CheckpointActionOrigin, CheckpointCoordinatorPhase, CheckpointLog,
-    CheckpointReadiness, CheckpointTurnWindow, CoordinatorCheckpoint, DemoAction, DemoMessage,
-    GameCheckpoint, GameHistoryEntry, GameStateSnapshot, PendingRosterChangeCheckpoint,
-    RosterChangeProof, RosterChangeProposal, SeatActions, SignedGameCheckpoint,
-    SignedRosterChangeApproval, UnsignedCertificate, decode_message, encode_message,
-    game_checkpoint_bytes, unsigned_certificate_bytes,
+    AcceptedAction, ActionBundle, CheckpointActionOrigin, CheckpointCoordinatorPhase,
+    CheckpointLog, CheckpointReadiness, CheckpointTurnWindow, CoordinatorCheckpoint, DemoAction,
+    DemoMessage, GameCheckpoint, GameHistoryEntry, GameStateSnapshot,
+    PendingRosterChangeCheckpoint, RosterChangeProof, RosterChangeProposal, SignedActionBundle,
+    SignedGameCheckpoint, SignedRosterChangeApproval, UnsignedCertificate, action_bundle_bytes,
+    decode_message, encode_message, game_checkpoint_bytes, unsigned_certificate_bytes,
 };
 
 type DemoMesh = Mesh<WebTransport, WebClock>;
@@ -68,6 +68,10 @@ struct Game {
     local_ready_revision: u64,
     readiness: BTreeMap<SeatId, (u64, bool)>,
     actions: BTreeMap<SeatId, Vec<DemoAction>>,
+    signed_bundles: BTreeMap<SeatId, SignedActionBundle>,
+    issued_bundles: BTreeMap<SeatId, SignedActionBundle>,
+    pending_bundle_broadcasts: BTreeMap<SeatId, SignedActionBundle>,
+    collected_bundles: BTreeSet<SeatId>,
     coordinator: Option<TurnCoordinator<String>>,
     coordinator_checkpoint: Option<TurnCoordinatorCheckpoint<String>>,
     last_result: Option<String>,
@@ -206,6 +210,10 @@ impl Game {
             local_ready_revision: 0,
             readiness: BTreeMap::new(),
             actions: BTreeMap::new(),
+            signed_bundles: BTreeMap::new(),
+            issued_bundles: BTreeMap::new(),
+            pending_bundle_broadcasts: BTreeMap::new(),
+            collected_bundles: BTreeSet::new(),
             coordinator: None,
             coordinator_checkpoint: None,
             last_result: progress.last_result,
@@ -231,9 +239,10 @@ impl Game {
             .as_ref()
             .map(TurnCoordinator::checkpoint)
             .or_else(|| self.coordinator_checkpoint.clone());
+        let signed_bundles: Vec<_> = self.signed_bundles.values().cloned().collect();
         let coordinator = coordinator_checkpoint
             .as_ref()
-            .map(|checkpoint| coordinator_checkpoint_to_wire(&self.id, checkpoint))
+            .map(|checkpoint| coordinator_checkpoint_to_wire(&self.id, checkpoint, &signed_bundles))
             .transpose()?;
         let pending_roster_change =
             self.pending_roster_change
@@ -271,14 +280,8 @@ impl Game {
             },
             leadership_proof,
             history: self.history.clone(),
-            actions: self
-                .actions
-                .iter()
-                .map(|(seat, actions)| SeatActions {
-                    seat: seat.0,
-                    actions: actions.clone(),
-                })
-                .collect(),
+            signed_bundles: self.signed_bundles.values().cloned().collect(),
+            collected_bundles: self.collected_bundles.iter().map(|seat| seat.0).collect(),
             readiness: self
                 .readiness
                 .iter()
@@ -389,16 +392,18 @@ impl Game {
         };
         game.leadership_activated = true;
         game.history = checkpoint.history.clone();
-        for entry in &checkpoint.actions {
-            if usize::try_from(entry.seat).map_or(true, |seat| seat >= game.roster.len()) {
-                return Err("Checkpoint action names a seat outside the roster.".to_owned());
+        for bundle in &checkpoint.signed_bundles {
+            let seat = validate_signed_action_bundle(&game, bundle)?;
+            if game.signed_bundles.insert(seat, bundle.clone()).is_some() {
+                return Err("Checkpoint repeats a signed action bundle for a seat.".to_owned());
             }
-            if game
-                .actions
-                .insert(SeatId(entry.seat), entry.actions.clone())
-                .is_some()
-            {
-                return Err("Checkpoint repeats a seat's action list.".to_owned());
+        }
+        for seat in &checkpoint.collected_bundles {
+            let seat = SeatId(*seat);
+            if !game.signed_bundles.contains_key(&seat) || !game.collected_bundles.insert(seat) {
+                return Err(
+                    "Checkpoint has an invalid or duplicate collected action bundle.".to_owned(),
+                );
             }
         }
         for entry in &checkpoint.readiness {
@@ -531,6 +536,10 @@ impl Game {
         self.previous_turn = Some(TurnId(previous));
         self.last_result = Some(result);
         self.actions.clear();
+        self.signed_bundles.clear();
+        self.issued_bundles.clear();
+        self.pending_bundle_broadcasts.clear();
+        self.collected_bundles.clear();
         self.readiness.clear();
         self.local_ready = false;
         self.local_ready_revision = 0;
@@ -590,22 +599,60 @@ impl Game {
         }
     }
 
-    fn action_descriptions(&self, aliases: &BTreeMap<PeerId, String>) -> Vec<String> {
-        self.actions
+    fn action_descriptions(
+        &self,
+        local_peer: PeerId,
+        aliases: &BTreeMap<PeerId, String>,
+    ) -> Vec<String> {
+        let local_seat = self.seats.get(&local_peer).copied();
+        self.roster
             .iter()
-            .flat_map(|(seat, actions)| {
-                let player = self
-                    .roster
-                    .iter()
-                    .find(|peer| self.seats.get(peer) == Some(seat))
-                    .map_or_else(
-                        || format!("Player {}", seat.0 + 1),
-                        |peer| display_peer(*peer, aliases),
+            .filter_map(|peer| {
+                let seat = self.seats.get(peer)?;
+                let player = display_peer(*peer, aliases);
+                if let Some(bundle) = self.pending_bundle_broadcasts.get(seat) {
+                    return Some(
+                        bundle
+                            .bundle
+                            .actions
+                            .iter()
+                            .map(|action| {
+                                format!(
+                                    "{player} · referee-signed, awaiting broadcast: {}",
+                                    action.describe()
+                                )
+                            })
+                            .collect::<Vec<_>>(),
                     );
-                actions
-                    .iter()
-                    .map(move |action| format!("{player}: {}", action.describe()))
+                }
+                if let Some(bundle) = self.signed_bundles.get(seat) {
+                    return Some(
+                        bundle
+                            .bundle
+                            .actions
+                            .iter()
+                            .map(|action| {
+                                format!("{player} · referee-signed: {}", action.describe())
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                if Some(*seat) == local_seat {
+                    let status = if self.turn_window == TurnWindow::Closed {
+                        "awaiting referee signature"
+                    } else {
+                        "local draft"
+                    };
+                    return self.actions.get(seat).map(|actions| {
+                        actions
+                            .iter()
+                            .map(|action| format!("{player} · {status}: {}", action.describe()))
+                            .collect()
+                    });
+                }
+                None
             })
+            .flatten()
             .collect()
     }
 }
@@ -809,6 +856,15 @@ impl Runtime {
         } else {
             if !alias_only {
                 if let Some(active_mesh) = mesh.as_mut() {
+                    match self.resume_pending_bundle_broadcasts(active_mesh).await {
+                        Ok(effects) => {
+                            if let Err(error) = self.apply_turn_effects(active_mesh, effects).await
+                            {
+                                self.report_error(error);
+                            }
+                        }
+                        Err(error) => self.report_error(error),
+                    }
                     if let Err(error) = self.resume_local_turn_work(active_mesh).await {
                         self.report_error(error);
                     }
@@ -915,7 +971,7 @@ impl Runtime {
                 Ok(false)
             }
             Command::AddAction(action) => {
-                self.add_action(mesh, action).await?;
+                self.add_action(action)?;
                 Ok(false)
             }
             Command::ToggleReady => {
@@ -1251,33 +1307,24 @@ impl Runtime {
         })
     }
 
-    async fn add_action(&mut self, mesh: &mut DemoMesh, action: DemoAction) -> Result<(), String> {
+    fn add_action(&mut self, action: DemoAction) -> Result<(), String> {
         let local_peer = self.identity.peer_id();
         let game = self
             .game
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| "Start a game before adding actions.".to_owned())?;
-        let (leader, term) = game
-            .active_leader()
+        game.active_leader()
             .ok_or_else(|| "Actions require an active elected leader.".to_owned())?;
         if game.turn_window != TurnWindow::Open {
             return Err("This turn is closed to new actions.".to_owned());
         }
         let seat = game.local_seat(local_peer)?;
-        let message = DemoMessage::ActionAdded {
-            game_id: game.id.clone(),
-            turn: game.turn_id,
-            term,
-            seat: seat.0,
-            action,
-        };
-        if leader == local_peer {
-            self.accept_action(mesh, local_peer, message).await
-        } else {
-            self.send_message(mesh, leader, &message).await?;
-            self.ui.log("Submitted an action to the elected leader.");
-            Ok(())
-        }
+        game.actions.entry(seat).or_default().push(action.clone());
+        self.ui.log(format!(
+            "Buffered action locally for this turn: {}.",
+            action.describe()
+        ));
+        Ok(())
     }
 
     async fn toggle_ready(&mut self, mesh: &mut DemoMesh) -> Result<(), String> {
@@ -1667,7 +1714,40 @@ impl Runtime {
                 );
             }
         }
-        let restored = Game::restore(signed, local_peer, &self.identity)?;
+        let preserved_local_state = self.game.as_ref().and_then(|current| {
+            if current.id != checkpoint.game_id
+                || current.roster_epoch != checkpoint.roster_epoch
+                || current.turn_id != checkpoint.turn
+            {
+                return None;
+            }
+            let seat = current.local_seat(local_peer).ok()?;
+            Some((
+                seat,
+                current.actions.get(&seat).cloned().unwrap_or_default(),
+                current.pending_bundle_broadcasts.get(&seat).cloned(),
+                current.issued_bundles.get(&seat).cloned(),
+            ))
+        });
+        let mut restored = Game::restore(signed, local_peer, &self.identity)?;
+        if let Some((seat, local_actions, pending_bundle, issued_bundle)) = preserved_local_state {
+            if !restored.signed_bundles.contains_key(&seat)
+                && pending_bundle.is_none()
+                && !local_actions.is_empty()
+            {
+                restored.actions.insert(seat, local_actions);
+            }
+            if let Some(bundle) = pending_bundle
+                && !restored.signed_bundles.contains_key(&seat)
+            {
+                restored.pending_bundle_broadcasts.insert(seat, bundle);
+            }
+            if let Some(bundle) = issued_bundle
+                && !restored.signed_bundles.contains_key(&seat)
+            {
+                restored.issued_bundles.insert(seat, bundle);
+            }
+        }
         let leader_reachable = checkpoint_leader == local_peer
             || mesh
                 .peers()
@@ -1679,6 +1759,21 @@ impl Runtime {
         self.requested_game_from.clear();
         self.pending_game_discovery.clear();
         self.pending_game_checkpoints.clear();
+        let local_bundle_missing = leader_reachable
+            .then(|| {
+                self.game.as_ref().and_then(|game| {
+                    let seat = game.seats.get(&local_peer)?;
+                    (game.turn_window == TurnWindow::Closed
+                        && !game.signed_bundles.contains_key(seat)
+                        && !game.pending_bundle_broadcasts.contains_key(seat))
+                    .then_some((game.turn_id, game.machine.highest_term()))
+                })
+            })
+            .flatten();
+        if let Some((turn, term)) = local_bundle_missing {
+            let effects = self.submit_local_action_bundle(mesh, turn, term).await?;
+            self.apply_turn_effects(mesh, effects).await?;
+        }
         if !leader_reachable {
             let effects = self.leadership_input(LeadershipInput::MeshEvent(
                 Event::PeerUnreachable(checkpoint_leader),
@@ -1990,6 +2085,23 @@ impl Runtime {
             let effects = self.leadership_input(LeadershipInput::MeshEvent(event))?;
             self.apply_leadership_effects(mesh, effects).await?;
         }
+        if let Some(peer) = reachable_peer
+            && let Some((turn, term)) = self.game.as_ref().and_then(|game| {
+                let seat = game.seats.get(&self.identity.peer_id())?;
+                (game
+                    .active_leader()
+                    .is_some_and(|(leader, _)| leader == peer)
+                    && game.turn_window == TurnWindow::Closed
+                    && !game.signed_bundles.contains_key(seat)
+                    && !game.pending_bundle_broadcasts.contains_key(seat))
+                .then(|| (game.turn_id, game.machine.highest_term()))
+            })
+        {
+            let effects = self.submit_local_action_bundle(mesh, turn, term).await?;
+            self.apply_turn_effects(mesh, effects).await?;
+        }
+        let bundle_effects = self.resume_pending_bundle_broadcasts(mesh).await?;
+        self.apply_turn_effects(mesh, bundle_effects).await?;
         let resumed_work = self.resume_local_turn_work(mesh).await?;
         let leadership_changed = self.game.as_ref().map(|game| game.machine.state().clone())
             != previous_leadership_state;
@@ -2050,21 +2162,18 @@ impl Runtime {
                 self.receive_roster_activation(from, certificate, turn, &turn_signature)
                     .await
             }
-            DemoMessage::ActionAdded {
-                game_id,
-                turn,
-                term,
-                seat,
-                action,
-            } => {
-                let message = DemoMessage::ActionAdded {
-                    game_id,
-                    turn,
-                    term,
-                    seat,
-                    action,
-                };
-                self.accept_action(mesh, from, message).await
+            DemoMessage::ActionBundleRequest { bundle } => {
+                self.receive_action_bundle_request(mesh, from, bundle).await
+            }
+            DemoMessage::ActionBundleSigned { bundle } => {
+                let effects = self
+                    .receive_signed_action_bundle(mesh, from, bundle)
+                    .await?;
+                self.apply_turn_effects(mesh, effects).await
+            }
+            DemoMessage::ActionBundleBroadcast { bundle } => {
+                let effects = self.receive_action_bundle_broadcast(from, bundle)?;
+                self.apply_turn_effects(mesh, effects).await
             }
             DemoMessage::Ready {
                 game_id,
@@ -2093,27 +2202,13 @@ impl Runtime {
                 self.receive_turn_closing(mesh, from, game_id, turn, term, reason)
                     .await
             }
-            DemoMessage::FinalLog {
-                game_id,
-                turn,
-                term,
-                seat,
-                actions,
-            } => {
-                let message = DemoMessage::FinalLog {
-                    game_id,
-                    turn,
-                    term,
-                    seat,
-                    actions,
-                };
-                self.receive_final_log(mesh, from, message).await
-            }
             DemoMessage::TurnCertificate { body, signature } => {
                 self.receive_certificate(from, body, &signature)
             }
         };
         result?;
+        let effects = self.resume_pending_bundle_broadcasts(mesh).await?;
+        self.apply_turn_effects(mesh, effects).await?;
         self.publish_game_checkpoint(mesh).await
     }
 
@@ -2887,7 +2982,8 @@ impl Runtime {
         {
             return Err("Roster activation does not finish the current turn.".to_owned());
         }
-        validate_turn_body(turn, &context.old_roster)?;
+        leadership_continuity::validate_turn_body(turn, &context.old_roster)?;
+        verify_turn_bundle_signatures(turn, from)?;
         let signed_bytes = unsigned_certificate_bytes(turn).map_err(|error| error.to_string())?;
         if !Identity::verify_bytes(from, &signed_bytes, turn_signature) {
             return Err("Roster activation has an invalid completed-turn signature.".to_owned());
@@ -2895,84 +2991,393 @@ impl Runtime {
         Ok(certificate)
     }
 
-    async fn accept_action(
+    async fn receive_action_bundle_request(
         &mut self,
         mesh: &mut DemoMesh,
         from: PeerId,
-        message: DemoMessage,
+        bundle: ActionBundle,
     ) -> Result<(), String> {
-        let DemoMessage::ActionAdded {
-            game_id,
-            turn,
-            term,
-            seat,
-            action,
-        } = message
-        else {
-            return Err("Expected an action message.".to_owned());
-        };
         let local_peer = self.identity.peer_id();
-        let (leader, active_term) = self
+        let leader = self
             .game
             .as_ref()
             .and_then(Game::active_leader)
-            .ok_or_else(|| "Ignoring action because no leader is active.".to_owned())?;
-        let mut forward = None;
-        let game = self.game.as_mut().expect("active game checked");
-        if game_id != game.id || turn != game.turn_id || term != active_term {
-            return Err("Ignoring an action for a stale game, turn, or term.".to_owned());
+            .map(|(leader, _)| leader)
+            .ok_or_else(|| "Action bundle signing requires an active leader.".to_owned())?;
+        if local_peer != leader {
+            return Err("Only the elected referee may sign action bundles.".to_owned());
         }
-        if local_peer == leader {
-            if game.turn_window != TurnWindow::Open {
-                return Err("The leader rejected an action after turn closure.".to_owned());
+
+        let seat = {
+            let game = self.game.as_ref().expect("active game checked");
+            if game.turn_window != TurnWindow::Closed {
+                return Err("The referee cannot sign a bundle before turn closure.".to_owned());
             }
-            let seat_id = SeatId(seat);
+            let seat = validate_action_bundle_context(game, &bundle)?;
             let sender_seat = game
                 .seats
                 .get(&from)
                 .copied()
-                .ok_or_else(|| "Action sender is not in the game roster.".to_owned())?;
-            if sender_seat != seat_id {
-                return Err("Action sender does not match the claimed player seat.".to_owned());
+                .ok_or_else(|| "Action bundle sender is not in the game roster.".to_owned())?;
+            if sender_seat != seat {
+                return Err("Action bundle sender does not match its claimed seat.".to_owned());
             }
-            game.actions
-                .entry(seat_id)
-                .or_default()
-                .push(action.clone());
-            self.ui.log(format!(
-                "Accepted action from player {}: {}.",
-                seat + 1,
-                action.describe()
-            ));
-            let forwarded = DemoMessage::ActionAdded {
-                game_id,
-                turn,
-                term,
-                seat,
-                action,
+            seat
+        };
+        let signed_bundle = self.sign_action_bundle(bundle)?;
+        self.ui.log(format!(
+            "Referee signed the full action bundle for player {}.",
+            seat.0 + 1
+        ));
+        self.send_message(
+            mesh,
+            from,
+            &DemoMessage::ActionBundleSigned {
+                bundle: signed_bundle,
+            },
+        )
+        .await
+    }
+
+    fn sign_action_bundle(&mut self, bundle: ActionBundle) -> Result<SignedActionBundle, String> {
+        let local_peer = self.identity.peer_id();
+        let game = self
+            .game
+            .as_ref()
+            .ok_or_else(|| "Action bundle signing requires an active game.".to_owned())?;
+        let (leader, _) = game
+            .active_leader()
+            .ok_or_else(|| "Action bundle signing requires active leadership.".to_owned())?;
+        if leader != local_peer || game.turn_window != TurnWindow::Closed {
+            return Err("Only the referee may sign a bundle after turn closure.".to_owned());
+        }
+        let seat = validate_action_bundle_context(game, &bundle)?;
+        if let Some(previous) = game
+            .issued_bundles
+            .get(&seat)
+            .or_else(|| game.signed_bundles.get(&seat))
+        {
+            if previous.bundle != bundle {
+                return Err(
+                    "The referee already signed a different bundle for this seat.".to_owned(),
+                );
+            }
+            return Ok(previous.clone());
+        }
+        let signature = self
+            .identity
+            .sign_bytes(&action_bundle_bytes(&bundle).map_err(|error| error.to_string())?);
+        let signed_bundle = SignedActionBundle { bundle, signature };
+        self.game
+            .as_mut()
+            .expect("active game checked")
+            .issued_bundles
+            .insert(seat, signed_bundle.clone());
+        Ok(signed_bundle)
+    }
+
+    async fn receive_signed_action_bundle(
+        &mut self,
+        mesh: &mut DemoMesh,
+        from: PeerId,
+        signed_bundle: SignedActionBundle,
+    ) -> Result<Vec<TurnEffect<String>>, String> {
+        let local_peer = self.identity.peer_id();
+        {
+            let game = self.game.as_ref().expect("active game checked");
+            let (leader, _) = game
+                .active_leader()
+                .ok_or_else(|| "A signed action bundle requires an active leader.".to_owned())?;
+            if from != leader || game.turn_window != TurnWindow::Closed {
+                return Err(
+                    "Signed action bundle came from a non-referee or outside turn closure."
+                        .to_owned(),
+                );
+            }
+            let seat = validate_signed_action_bundle(game, &signed_bundle)?;
+            if game.seats.get(&local_peer) != Some(&seat) {
+                return Err("The referee signed a bundle for a different player.".to_owned());
+            }
+            let previous = game
+                .pending_bundle_broadcasts
+                .get(&seat)
+                .or_else(|| game.signed_bundles.get(&seat));
+            if let Some(previous) = previous {
+                if previous != &signed_bundle {
+                    return Err("The referee returned a conflicting action bundle.".to_owned());
+                }
+            } else if game.actions.get(&seat).cloned().unwrap_or_default()
+                != signed_bundle.bundle.actions
+            {
+                return Err(
+                    "The signed bundle does not match this player's buffered actions.".to_owned(),
+                );
+            }
+        }
+        self.queue_signed_bundle_for_broadcast(signed_bundle)?;
+        self.ui
+            .log("Referee signed your ordered action bundle; broadcasting it to the roster.");
+        self.resume_pending_bundle_broadcasts(mesh).await
+    }
+
+    fn receive_action_bundle_broadcast(
+        &mut self,
+        from: PeerId,
+        signed_bundle: SignedActionBundle,
+    ) -> Result<Vec<TurnEffect<String>>, String> {
+        let local_peer = self.identity.peer_id();
+        let game = self
+            .game
+            .as_ref()
+            .ok_or_else(|| "Action bundle received without an active game.".to_owned())?;
+        if let Some(expected_peer) = committed_bundle_peer(game, &signed_bundle)? {
+            if from != expected_peer {
+                return Err(
+                    "Committed action bundle was retransmitted by the wrong player.".to_owned(),
+                );
+            }
+            return Ok(Vec::new());
+        }
+        let (seat, is_new, is_leader) = {
+            let (leader, _) = game
+                .active_leader()
+                .ok_or_else(|| "Action bundle received without an active leader.".to_owned())?;
+            let seat = validate_signed_action_bundle(game, &signed_bundle)?;
+            if game.seats.get(&from) != Some(&seat) {
+                return Err("Action bundle broadcast did not come from its player.".to_owned());
+            }
+            if local_peer == leader
+                && game
+                    .issued_bundles
+                    .get(&seat)
+                    .is_some_and(|issued| issued != &signed_bundle)
+            {
+                return Err(
+                    "Broadcast action bundle conflicts with the referee's signature record."
+                        .to_owned(),
+                );
+            }
+            let is_new = match game.signed_bundles.get(&seat) {
+                Some(previous) if previous != &signed_bundle => {
+                    return Err("Player broadcast a conflicting action bundle.".to_owned());
+                }
+                Some(_) => false,
+                None => true,
             };
-            forward = Some((game.roster.clone(), forwarded));
-        } else if from == leader {
-            let seat_id = SeatId(seat);
-            if !game.seats.values().any(|known| *known == seat_id) {
-                return Err("Leader announced an action for an unknown seat.".to_owned());
-            }
-            game.actions
-                .entry(seat_id)
-                .or_default()
-                .push(action.clone());
+            (seat, is_new, local_peer == leader)
+        };
+
+        if is_new {
+            self.game
+                .as_mut()
+                .expect("active game checked")
+                .signed_bundles
+                .insert(seat, signed_bundle.clone());
             self.ui.log(format!(
-                "Player {} action: {}.",
-                seat + 1,
-                action.describe()
+                "Verified referee-signed action bundle from player {} ({} actions).",
+                seat.0 + 1,
+                signed_bundle.bundle.actions.len()
             ));
+        }
+        if is_leader {
+            self.collect_signed_action_bundle(seat, &signed_bundle)
         } else {
-            return Err("Ignoring an action not forwarded by the elected leader.".to_owned());
+            Ok(Vec::new())
         }
-        if let Some((roster, message)) = forward {
-            self.broadcast(mesh, &roster, &message).await?;
+    }
+
+    fn queue_signed_bundle_for_broadcast(
+        &mut self,
+        signed_bundle: SignedActionBundle,
+    ) -> Result<(), String> {
+        let local_peer = self.identity.peer_id();
+        let game = self
+            .game
+            .as_mut()
+            .ok_or_else(|| "Action bundle queued without an active game.".to_owned())?;
+        let (leader, _) = game
+            .active_leader()
+            .ok_or_else(|| "Action bundle queued without an active leader.".to_owned())?;
+        let seat = validate_signed_action_bundle(game, &signed_bundle)?;
+        if game.seats.get(&local_peer) != Some(&seat) {
+            return Err("Only the bundle's player may broadcast it.".to_owned());
         }
+        let previous = game
+            .pending_bundle_broadcasts
+            .get(&seat)
+            .or_else(|| game.signed_bundles.get(&seat));
+        if let Some(previous) = previous {
+            if previous != &signed_bundle {
+                return Err(
+                    "A different action bundle is already recorded for this seat.".to_owned(),
+                );
+            }
+        } else if game.actions.get(&seat).cloned().unwrap_or_default()
+            != signed_bundle.bundle.actions
+        {
+            return Err(
+                "The signed bundle does not match this player's buffered actions.".to_owned(),
+            );
+        }
+        if game.signed_bundles.contains_key(&seat)
+            && (leader != local_peer || game.collected_bundles.contains(&seat))
+        {
+            return Ok(());
+        }
+        game.actions.remove(&seat);
+        game.pending_bundle_broadcasts.insert(seat, signed_bundle);
         Ok(())
+    }
+
+    async fn resume_pending_bundle_broadcasts(
+        &mut self,
+        mesh: &mut DemoMesh,
+    ) -> Result<Vec<TurnEffect<String>>, String> {
+        let mut effects = Vec::new();
+        loop {
+            let Some((seat, signed_bundle, roster)) = self.game.as_ref().and_then(|game| {
+                game.pending_bundle_broadcasts
+                    .iter()
+                    .next()
+                    .map(|(seat, bundle)| (*seat, bundle.clone(), game.roster.clone()))
+            }) else {
+                return Ok(effects);
+            };
+            self.broadcast(
+                mesh,
+                &roster,
+                &DemoMessage::ActionBundleBroadcast {
+                    bundle: signed_bundle.clone(),
+                },
+            )
+            .await?;
+            effects.extend(
+                self.receive_action_bundle_broadcast(
+                    self.identity.peer_id(),
+                    signed_bundle.clone(),
+                )?,
+            );
+            if let Some(game) = self.game.as_mut()
+                && game
+                    .pending_bundle_broadcasts
+                    .get(&seat)
+                    .is_some_and(|pending| pending == &signed_bundle)
+            {
+                game.pending_bundle_broadcasts.remove(&seat);
+            }
+        }
+    }
+
+    fn collect_signed_action_bundle(
+        &mut self,
+        seat: SeatId,
+        signed_bundle: &SignedActionBundle,
+    ) -> Result<Vec<TurnEffect<String>>, String> {
+        let game = self
+            .game
+            .as_mut()
+            .ok_or_else(|| "Action bundle collection requires an active game.".to_owned())?;
+        let (leader, term) = game
+            .active_leader()
+            .ok_or_else(|| "Action bundle collection requires active leadership.".to_owned())?;
+        if leader != self.identity.peer_id() || game.turn_window != TurnWindow::Closed {
+            return Err("Only the referee collects bundles for a closed turn.".to_owned());
+        }
+        if game.collected_bundles.contains(&seat) {
+            return Ok(Vec::new());
+        }
+        if game.signed_bundles.get(&seat) != Some(signed_bundle) {
+            return Err("The collected action bundle is not in the verified buffer.".to_owned());
+        }
+        let final_log = TurnLog::new(
+            game.turn_context(term),
+            seat,
+            signed_bundle
+                .bundle
+                .actions
+                .iter()
+                .map(DemoAction::to_turn_action),
+        );
+        let coordinator = game
+            .coordinator
+            .as_mut()
+            .ok_or_else(|| "The referee has no turn coordinator.".to_owned())?;
+        let effects = coordinator
+            .handle(TurnInput::FinalLog(final_log))
+            .map_err(|error| error.to_string())?;
+        game.collected_bundles.insert(seat);
+        self.ui.log(format!(
+            "Collected referee-signed action bundle from player {}.",
+            seat.0 + 1
+        ));
+        Ok(effects)
+    }
+
+    fn queue_local_bundle_for_signing(
+        &mut self,
+        turn: u64,
+        term: u64,
+    ) -> Result<(PeerId, ActionBundle), String> {
+        let local_peer = self.identity.peer_id();
+        let game = self
+            .game
+            .as_mut()
+            .ok_or_else(|| "Turn closed without an active game.".to_owned())?;
+        let (leader, active_term) = game
+            .active_leader()
+            .ok_or_else(|| "Turn closed after leadership became inactive.".to_owned())?;
+        if game.turn_window != TurnWindow::Closed || game.turn_id != turn || active_term != term {
+            return Err("Cannot submit an action bundle for a stale or open turn.".to_owned());
+        }
+        let seat = game.local_seat(local_peer)?;
+        let bundle = ActionBundle {
+            game_id: game.id.clone(),
+            roster_epoch: game.roster_epoch,
+            turn,
+            term,
+            seat: seat.0,
+            actions: game.actions.get(&seat).cloned().unwrap_or_default(),
+        };
+        Ok((leader, bundle))
+    }
+
+    async fn submit_local_action_bundle(
+        &mut self,
+        mesh: &mut DemoMesh,
+        turn: u64,
+        term: u64,
+    ) -> Result<Vec<TurnEffect<String>>, String> {
+        let local_peer = self.identity.peer_id();
+        let (leader, bundle) = self.queue_local_bundle_for_signing(turn, term)?;
+        let seat = SeatId(bundle.seat);
+        let signed = self.game.as_ref().and_then(|game| {
+            game.pending_bundle_broadcasts
+                .get(&seat)
+                .or_else(|| game.signed_bundles.get(&seat))
+                .cloned()
+        });
+        if let Some(signed) = signed {
+            if leader == local_peer
+                && !self
+                    .game
+                    .as_ref()
+                    .is_some_and(|game| game.collected_bundles.contains(&seat))
+            {
+                self.queue_signed_bundle_for_broadcast(signed)?;
+                return self.resume_pending_bundle_broadcasts(mesh).await;
+            }
+            return Ok(Vec::new());
+        }
+        if leader != local_peer {
+            self.send_message(mesh, leader, &DemoMessage::ActionBundleRequest { bundle })
+                .await?;
+            self.ui
+                .log("Submitted the complete turn bundle to the referee for signature.");
+            return Ok(Vec::new());
+        }
+        let signed_bundle = self.sign_action_bundle(bundle)?;
+        self.queue_signed_bundle_for_broadcast(signed_bundle)?;
+        self.resume_pending_bundle_broadcasts(mesh).await
     }
 
     async fn accept_ready(
@@ -3090,7 +3495,6 @@ impl Runtime {
         term: u64,
         reason: String,
     ) -> Result<(), String> {
-        let local_peer = self.identity.peer_id();
         let (leader, active_term) = self
             .game
             .as_ref()
@@ -3105,77 +3509,9 @@ impl Runtime {
         }
         game.turn_window = TurnWindow::Closed;
         self.ui.log(format!(
-            "Turn closing: {reason}. Submitting final action log."
+            "Turn closing: {reason}. Preparing your ordered bundle."
         ));
-        let seat = game.local_seat(local_peer)?;
-        let actions = game.actions.get(&seat).cloned().unwrap_or_default();
-        let final_log = DemoMessage::FinalLog {
-            game_id: game.id.clone(),
-            turn,
-            term,
-            seat: seat.0,
-            actions,
-        };
-        if local_peer == leader {
-            self.receive_final_log(mesh, local_peer, final_log).await
-        } else {
-            self.send_message(mesh, leader, &final_log).await?;
-            Ok(())
-        }
-    }
-
-    async fn receive_final_log(
-        &mut self,
-        mesh: &mut DemoMesh,
-        from: PeerId,
-        message: DemoMessage,
-    ) -> Result<(), String> {
-        let DemoMessage::FinalLog {
-            game_id,
-            turn,
-            term,
-            seat,
-            actions,
-        } = message
-        else {
-            return Err("Expected a final-log message.".to_owned());
-        };
-        let local_peer = self.identity.peer_id();
-        let (leader, active_term) = self
-            .game
-            .as_ref()
-            .and_then(Game::active_leader)
-            .ok_or_else(|| "Final logs require an active leader.".to_owned())?;
-        if local_peer != leader {
-            return Err("Only the elected leader collects final logs.".to_owned());
-        }
-        let game = self.game.as_mut().expect("active game checked");
-        if game_id != game.id || turn != game.turn_id || term != active_term {
-            return Err("Ignoring a final log for a stale game, turn, or term.".to_owned());
-        }
-        let expected_seat = game
-            .seats
-            .get(&from)
-            .copied()
-            .ok_or_else(|| "Final-log sender is not in the game roster.".to_owned())?;
-        if expected_seat != SeatId(seat) {
-            return Err("Final-log sender does not match the claimed seat.".to_owned());
-        }
-        let actions = actions.iter().map(DemoAction::to_turn_action);
-        let context = game.turn_context(active_term);
-        let coordinator = game
-            .coordinator
-            .as_mut()
-            .ok_or_else(|| "The leader has no turn coordinator.".to_owned())?;
-        let effects = coordinator
-            .handle(TurnInput::FinalLog(TurnLog::new(
-                context,
-                expected_seat,
-                actions,
-            )))
-            .map_err(|error| error.to_string())?;
-        self.ui
-            .log(format!("Collected final log from player {}.", seat + 1));
+        let effects = self.submit_local_action_bundle(mesh, turn, term).await?;
         self.apply_turn_effects(mesh, effects).await
     }
 
@@ -3206,6 +3542,20 @@ impl Runtime {
             .any(|action| !game.seats.values().any(|seat| seat.0 == action.seat))
         {
             return Err("Turn certificate contains an action for an unknown seat.".to_owned());
+        }
+        let roster = Roster::new(game.roster_epoch, game.roster.iter().copied())
+            .map_err(|error| error.to_string())?;
+        leadership_continuity::validate_turn_body(&body, &roster)?;
+        for bundle in &body.bundles {
+            validate_signed_action_bundle_for(
+                bundle,
+                leader,
+                &game.id,
+                game.roster_epoch,
+                game.turn_id,
+                term,
+                game.roster.len(),
+            )?;
         }
         let signed_bytes = unsigned_certificate_bytes(&body).map_err(|error| error.to_string())?;
         if !Identity::verify_bytes(leader, &signed_bytes, signature) {
@@ -3420,6 +3770,33 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| "Certificate signing requires an active game.".to_owned())?;
         let unsigned = unsigned_from_body(game, body);
+        let (leader, term) = game
+            .active_leader()
+            .ok_or_else(|| "Certificate signing requires an active leader.".to_owned())?;
+        if leader != self.identity.peer_id() {
+            return Err("Only the elected referee may sign a turn certificate.".to_owned());
+        }
+        if unsigned.game_id != game.id
+            || unsigned.turn != game.turn_id
+            || unsigned.term != term
+            || unsigned.previous_turn != game.previous_turn.map(|previous| previous.0)
+        {
+            return Err("Turn certificate signing received an invalid game context.".to_owned());
+        }
+        let roster = Roster::new(game.roster_epoch, game.roster.iter().copied())
+            .map_err(|error| error.to_string())?;
+        leadership_continuity::validate_turn_body(&unsigned, &roster)?;
+        for bundle in &unsigned.bundles {
+            validate_signed_action_bundle_for(
+                bundle,
+                leader,
+                &game.id,
+                game.roster_epoch,
+                unsigned.turn,
+                term,
+                game.roster.len(),
+            )?;
+        }
         let signed_bytes =
             unsigned_certificate_bytes(&unsigned).map_err(|error| error.to_string())?;
         let signature = self.identity.sign_bytes(&signed_bytes);
@@ -3493,7 +3870,7 @@ impl Runtime {
         context: TurnContext,
         reason: turnstate::TurnClosingReason,
     ) -> Result<Vec<TurnEffect<String>>, String> {
-        let (roster, turn, term, game_id, seat, actions) = {
+        let (roster, turn, term, game_id) = {
             let game = self
                 .game
                 .as_mut()
@@ -3505,14 +3882,11 @@ impl Runtime {
             if leader != self.identity.peer_id() {
                 return Err("Only the leader may close a turn.".to_owned());
             }
-            let seat = game.local_seat(self.identity.peer_id())?;
             (
                 game.roster.clone(),
                 context.turn_id.0,
                 term,
                 game.id.clone(),
-                seat,
-                game.actions.get(&seat).cloned().unwrap_or_default(),
             )
         };
         self.ui.log(format!("Turn closing: {reason:?}."));
@@ -3527,19 +3901,7 @@ impl Runtime {
             },
         )
         .await?;
-        let final_log = TurnLog::new(
-            context,
-            seat,
-            actions.iter().map(DemoAction::to_turn_action),
-        );
-        let game = self.game.as_mut().expect("active game checked");
-        let coordinator = game
-            .coordinator
-            .as_mut()
-            .ok_or_else(|| "The leader has no turn coordinator.".to_owned())?;
-        coordinator
-            .handle(TurnInput::FinalLog(final_log))
-            .map_err(|error| error.to_string())
+        self.submit_local_action_bundle(mesh, turn, term).await
     }
 
     async fn broadcast(
@@ -3683,7 +4045,7 @@ impl Runtime {
         if let Some(game) = self.game.as_ref() {
             turns.push(GameActionTurn {
                 heading: format!("Turn {} · current", game.turn_id.saturating_add(1)),
-                actions: game.action_descriptions(&self.aliases),
+                actions: game.action_descriptions(self.identity.peer_id(), &self.aliases),
             });
         } else if let Some(pending) = self.pending_admission.as_ref() {
             turns.push(GameActionTurn {
@@ -3996,7 +4358,7 @@ impl Runtime {
             GameControls::Disabled
         };
         let leadership = game.leadership_description(&self.aliases);
-        let actions = game.action_descriptions(&self.aliases);
+        let actions = game.action_descriptions(local_peer, &self.aliases);
         if let Err(error) = self.ui.render_game(&GameView {
             leadership: &leadership,
             candidate: &candidate,
@@ -4188,7 +4550,8 @@ fn validate_game_history(
                 }) {
                     return Err("Turn history leadership is stale or conflicting.".to_owned());
                 }
-                validate_turn_body(body, &leadership_roster)?;
+                leadership_continuity::validate_turn_body(body, &leadership_roster)?;
+                verify_turn_bundle_signatures(body, leader)?;
                 let signed_bytes =
                     unsigned_certificate_bytes(body).map_err(|error| error.to_string())?;
                 if !Identity::verify_bytes(leader, &signed_bytes, signature) {
@@ -4336,6 +4699,113 @@ fn parse_sorted_roster(text: &[String], epoch: u64) -> Result<Vec<PeerId>, Strin
     Ok(leadership_continuity::parse_roster(text, epoch)?
         .members()
         .collect())
+}
+
+fn validate_action_bundle_context(game: &Game, bundle: &ActionBundle) -> Result<SeatId, String> {
+    let (_, term) = game
+        .active_leader()
+        .ok_or_else(|| "Action bundle requires active leadership.".to_owned())?;
+    validate_action_bundle_context_for(
+        bundle,
+        &game.id,
+        game.roster_epoch,
+        game.turn_id,
+        term,
+        game.roster.len(),
+    )
+}
+
+fn validate_action_bundle_context_for(
+    bundle: &ActionBundle,
+    game_id: &str,
+    roster_epoch: u64,
+    turn: u64,
+    term: u64,
+    roster_len: usize,
+) -> Result<SeatId, String> {
+    if bundle.game_id != game_id
+        || bundle.roster_epoch != roster_epoch
+        || bundle.turn != turn
+        || bundle.term != term
+    {
+        return Err("Action bundle belongs to a stale game, roster, turn, or term.".to_owned());
+    }
+    if usize::try_from(bundle.seat).map_or(true, |seat| seat >= roster_len) {
+        return Err("Action bundle names a seat outside the roster.".to_owned());
+    }
+    Ok(SeatId(bundle.seat))
+}
+
+fn validate_signed_action_bundle_for(
+    signed_bundle: &SignedActionBundle,
+    leader: PeerId,
+    game_id: &str,
+    roster_epoch: u64,
+    turn: u64,
+    term: u64,
+    roster_len: usize,
+) -> Result<SeatId, String> {
+    let seat = validate_action_bundle_context_for(
+        &signed_bundle.bundle,
+        game_id,
+        roster_epoch,
+        turn,
+        term,
+        roster_len,
+    )?;
+    let statement =
+        action_bundle_bytes(&signed_bundle.bundle).map_err(|error| error.to_string())?;
+    if !Identity::verify_bytes(leader, &statement, &signed_bundle.signature) {
+        return Err("Action bundle has an invalid referee signature.".to_owned());
+    }
+    Ok(seat)
+}
+
+fn validate_signed_action_bundle(
+    game: &Game,
+    signed_bundle: &SignedActionBundle,
+) -> Result<SeatId, String> {
+    let (leader, term) = game
+        .active_leader()
+        .ok_or_else(|| "Signed action bundle requires active leadership.".to_owned())?;
+    validate_signed_action_bundle_for(
+        signed_bundle,
+        leader,
+        &game.id,
+        game.roster_epoch,
+        game.turn_id,
+        term,
+        game.roster.len(),
+    )
+}
+
+fn committed_bundle_peer(
+    game: &Game,
+    signed_bundle: &SignedActionBundle,
+) -> Result<Option<PeerId>, String> {
+    for entry in game.history.iter().rev() {
+        let GameHistoryEntry::Turn {
+            roster,
+            roster_epoch,
+            body,
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        if !body.bundles.contains(signed_bundle) {
+            continue;
+        }
+        let members = parse_sorted_roster(roster, *roster_epoch)?;
+        let seat = usize::try_from(signed_bundle.bundle.seat)
+            .map_err(|_| "Committed action bundle has an invalid seat.".to_owned())?;
+        let peer = members
+            .get(seat)
+            .copied()
+            .ok_or_else(|| "Committed action bundle names a seat outside its roster.".to_owned())?;
+        return Ok(Some(peer));
+    }
+    Ok(None)
 }
 
 fn game_action_turns_from_history(
@@ -4486,33 +4956,36 @@ fn roster_change_proof(certificate: &RosterChangeCertificate) -> RosterChangePro
     }
 }
 
-fn validate_turn_body(turn: &UnsignedCertificate, old_roster: &Roster) -> Result<(), String> {
-    if turn.previous_turn != turn.turn.checked_sub(1) {
-        return Err("Turn certificate does not continue the completed turn history.".to_owned());
-    }
-    if turn
-        .accepted
-        .iter()
-        .any(|action| usize::try_from(action.seat).map_or(true, |seat| seat >= old_roster.len()))
-    {
-        return Err("Turn certificate contains an action outside the old roster.".to_owned());
+fn verify_turn_bundle_signatures(turn: &UnsignedCertificate, leader: PeerId) -> Result<(), String> {
+    for signed_bundle in &turn.bundles {
+        let statement =
+            action_bundle_bytes(&signed_bundle.bundle).map_err(|error| error.to_string())?;
+        if !Identity::verify_bytes(leader, &statement, &signed_bundle.signature) {
+            return Err("Turn certificate contains an invalid action-bundle signature.".to_owned());
+        }
     }
     Ok(())
 }
 
 fn unsigned_from_body(game: &Game, body: &CertificateBody<String>) -> UnsignedCertificate {
-    unsigned_from_certificate_body(&game.id, body)
+    unsigned_from_certificate_body(
+        &game.id,
+        body,
+        game.signed_bundles.values().cloned().collect(),
+    )
 }
 
 fn unsigned_from_certificate_body(
     game_id: &str,
     body: &CertificateBody<String>,
+    bundles: Vec<SignedActionBundle>,
 ) -> UnsignedCertificate {
     UnsignedCertificate {
         game_id: game_id.to_owned(),
         turn: body.context.turn_id.0,
         term: body.context.leadership_term.0,
         previous_turn: body.previous_turn.map(|turn| turn.0),
+        bundles,
         accepted: body
             .accepted_actions
             .iter()
@@ -4532,6 +5005,7 @@ fn unsigned_from_certificate_body(
 fn coordinator_checkpoint_to_wire(
     game_id: &str,
     checkpoint: &TurnCoordinatorCheckpoint<String>,
+    bundles: &[SignedActionBundle],
 ) -> Result<CoordinatorCheckpoint, String> {
     Ok(CoordinatorCheckpoint {
         phase: match checkpoint.phase {
@@ -4566,7 +5040,7 @@ fn coordinator_checkpoint_to_wire(
         pending_certificate: checkpoint
             .pending_certificate
             .as_ref()
-            .map(|body| unsigned_from_certificate_body(game_id, body)),
+            .map(|body| unsigned_from_certificate_body(game_id, body, bundles.to_vec())),
     })
 }
 

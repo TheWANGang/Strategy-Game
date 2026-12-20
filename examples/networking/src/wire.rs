@@ -2,9 +2,10 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_arch = "wasm32")]
 use turnstate::{Action, LocationId, StructureTypeId, UnitId, UnitTypeId};
 
-const DEMO_PROTOCOL_VERSION: u8 = 4;
+const DEMO_PROTOCOL_VERSION: u8 = 6;
 const LEADERSHIP_CONTINUITY_PROOF_PREFIX: &[u8] =
     b"strategy-game.networking-demo.leadership-continuity.v1\0";
+const ACTION_BUNDLE_SIGNATURE_PREFIX: &[u8] = b"strategy-game.networking-demo.action-bundle.v1\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -91,12 +92,14 @@ pub(crate) enum DemoMessage {
         turn: UnsignedCertificate,
         turn_signature: Vec<u8>,
     },
-    ActionAdded {
-        game_id: String,
-        turn: u64,
-        term: u64,
-        seat: u32,
-        action: DemoAction,
+    ActionBundleRequest {
+        bundle: ActionBundle,
+    },
+    ActionBundleSigned {
+        bundle: SignedActionBundle,
+    },
+    ActionBundleBroadcast {
+        bundle: SignedActionBundle,
     },
     Ready {
         game_id: String,
@@ -111,13 +114,6 @@ pub(crate) enum DemoMessage {
         turn: u64,
         term: u64,
         reason: String,
-    },
-    FinalLog {
-        game_id: String,
-        turn: u64,
-        term: u64,
-        seat: u32,
-        actions: Vec<DemoAction>,
     },
     TurnCertificate {
         body: UnsignedCertificate,
@@ -166,7 +162,8 @@ pub(crate) struct GameCheckpoint {
     pub(crate) turn_window: CheckpointTurnWindow,
     pub(crate) leadership_proof: Vec<u8>,
     pub(crate) history: Vec<GameHistoryEntry>,
-    pub(crate) actions: Vec<SeatActions>,
+    pub(crate) signed_bundles: Vec<SignedActionBundle>,
+    pub(crate) collected_bundles: Vec<u32>,
     pub(crate) readiness: Vec<CheckpointReadiness>,
     pub(crate) coordinator: Option<CoordinatorCheckpoint>,
     pub(crate) pending_roster_change: Option<PendingRosterChangeCheckpoint>,
@@ -208,9 +205,19 @@ pub(crate) struct LeadershipContinuityProof {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SeatActions {
+pub(crate) struct ActionBundle {
+    pub(crate) game_id: String,
+    pub(crate) roster_epoch: u64,
+    pub(crate) turn: u64,
+    pub(crate) term: u64,
     pub(crate) seat: u32,
     pub(crate) actions: Vec<DemoAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignedActionBundle {
+    pub(crate) bundle: ActionBundle,
+    pub(crate) signature: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +303,7 @@ pub(crate) struct UnsignedCertificate {
     pub(crate) turn: u64,
     pub(crate) term: u64,
     pub(crate) previous_turn: Option<u64>,
+    pub(crate) bundles: Vec<SignedActionBundle>,
     pub(crate) accepted: Vec<AcceptedAction>,
     pub(crate) result: String,
 }
@@ -321,6 +329,12 @@ pub(crate) fn unsigned_certificate_bytes(
     certificate: &UnsignedCertificate,
 ) -> Result<Vec<u8>, serde_json::Error> {
     serde_json::to_vec(certificate)
+}
+
+pub(crate) fn action_bundle_bytes(bundle: &ActionBundle) -> Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = ACTION_BUNDLE_SIGNATURE_PREFIX.to_vec();
+    bytes.extend(serde_json::to_vec(bundle)?);
+    Ok(bytes)
 }
 
 pub(crate) fn encode_leadership_continuity_proof(

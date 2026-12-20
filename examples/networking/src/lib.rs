@@ -99,24 +99,123 @@ fn identity_slot() -> Result<String, JsValue> {
 #[cfg(test)]
 mod tests {
     use super::wire::{
-        CheckpointTurnWindow, DemoAction, DemoMessage, GameCheckpoint, GameStateSnapshot,
-        RosterChangeProof, RosterChangeProposal, SignedGameCheckpoint, SignedRosterChangeApproval,
-        UnsignedCertificate, decode_message, encode_message,
+        AcceptedAction, ActionBundle, CheckpointTurnWindow, DemoAction, DemoMessage,
+        GameCheckpoint, GameStateSnapshot, RosterChangeProof, RosterChangeProposal,
+        SignedActionBundle, SignedGameCheckpoint, SignedRosterChangeApproval, UnsignedCertificate,
+        action_bundle_bytes, decode_message, encode_message, unsigned_certificate_bytes,
     };
 
     #[test]
-    fn demo_messages_round_trip() {
-        let message = DemoMessage::ActionAdded {
+    fn action_bundle_messages_round_trip() {
+        let bundle = ActionBundle {
+            game_id: "a1b2".into(),
+            roster_epoch: 2,
+            turn: 3,
+            term: 4,
+            seat: 1,
+            actions: vec![
+                DemoAction::MoveUnit { unit: 4, to: 9 },
+                DemoAction::Construct {
+                    structure: 2,
+                    at: 11,
+                },
+            ],
+        };
+        let signed = SignedActionBundle {
+            bundle: bundle.clone(),
+            signature: vec![1, 2, 3],
+        };
+        let certificate = UnsignedCertificate {
             game_id: "a1b2".into(),
             turn: 3,
-            term: 2,
-            seat: 1,
-            action: DemoAction::MoveUnit { unit: 4, to: 9 },
+            term: 4,
+            previous_turn: Some(2),
+            bundles: vec![signed.clone()],
+            accepted: bundle
+                .actions
+                .iter()
+                .cloned()
+                .map(|action| AcceptedAction {
+                    seat: 1,
+                    action,
+                    origin: "player".into(),
+                })
+                .collect(),
+            result: "2 actions accepted".into(),
         };
-        let bytes = encode_message(&message).expect("encode demo message");
-        assert_eq!(
-            decode_message(&bytes).expect("decode demo message"),
-            message
+        let certificate_bytes =
+            unsigned_certificate_bytes(&certificate).expect("encode unsigned certificate");
+        let mut changed_certificate = certificate.clone();
+        changed_certificate.bundles[0].bundle.actions.reverse();
+        assert_ne!(
+            certificate_bytes,
+            unsigned_certificate_bytes(&changed_certificate).expect("encode changed certificate")
+        );
+        let messages = [
+            DemoMessage::ActionBundleRequest {
+                bundle: bundle.clone(),
+            },
+            DemoMessage::ActionBundleSigned {
+                bundle: signed.clone(),
+            },
+            DemoMessage::ActionBundleBroadcast {
+                bundle: signed.clone(),
+            },
+            DemoMessage::TurnCertificate {
+                body: certificate,
+                signature: vec![8, 9, 10],
+            },
+        ];
+        for message in messages {
+            let bytes = encode_message(&message).expect("encode action bundle message");
+            assert_eq!(
+                decode_message(&bytes).expect("decode action bundle message"),
+                message
+            );
+        }
+    }
+
+    #[test]
+    fn action_bundle_signature_binds_the_ordered_actions_and_context() {
+        use ed25519_dalek::{Signer, SigningKey, Verifier};
+
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let bundle = ActionBundle {
+            game_id: "a1b2".into(),
+            roster_epoch: 2,
+            turn: 3,
+            term: 4,
+            seat: 1,
+            actions: vec![
+                DemoAction::MoveUnit { unit: 4, to: 9 },
+                DemoAction::Construct {
+                    structure: 2,
+                    at: 11,
+                },
+            ],
+        };
+        let statement = action_bundle_bytes(&bundle).expect("encode action bundle");
+        let signature = key.sign(&statement);
+        key.verifying_key()
+            .verify(&statement, &signature)
+            .expect("verify signed bundle");
+
+        let mut reordered = bundle.clone();
+        reordered.actions.reverse();
+        let reordered_statement = action_bundle_bytes(&reordered).expect("encode reordered bundle");
+        assert!(
+            key.verifying_key()
+                .verify(&reordered_statement, &signature)
+                .is_err()
+        );
+
+        let mut stale_context = bundle;
+        stale_context.turn += 1;
+        let stale_statement = action_bundle_bytes(&stale_context).expect("encode stale bundle");
+        assert!(
+            key.verifying_key()
+                .verify(&stale_statement, &signature)
+                .is_err()
         );
     }
 
@@ -194,6 +293,7 @@ mod tests {
                     turn: 0,
                     term: 1,
                     previous_turn: None,
+                    bundles: Vec::new(),
                     accepted: Vec::new(),
                     result: "0 actions accepted".into(),
                 },
@@ -229,7 +329,8 @@ mod tests {
                     turn_window: CheckpointTurnWindow::Open,
                     leadership_proof: vec![1, 2, 3],
                     history: Vec::new(),
-                    actions: Vec::new(),
+                    signed_bundles: Vec::new(),
+                    collected_bundles: Vec::new(),
                     readiness: Vec::new(),
                     coordinator: None,
                     pending_roster_change: None,
