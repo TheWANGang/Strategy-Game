@@ -305,12 +305,12 @@ pub fn extract_river_network(
         let hard = rock_hardness(t.rock[i]);
         // Hard rock pinches rivers into narrow gorges; soft rock widens floodplains.
         let rock_w = 1.18 - 0.48 * hard;
-        let flare = (-(y - sea).max(0.0) / 8.0).exp();
+        let flare = (-(y - sea).max(0.0) / 10.0).exp();
         let mouth_u = mouth_kind_of[i];
-        let estuary_flare = if mouth_u == RiverMouthKind::Estuary as u8 { 1.45 } else { 1.0 };
+        let flare_gain = if mouth_u == RiverMouthKind::Estuary as u8 { 0.24 } else { 0.12 };
 
         let max_hw = scale.river_max_half_width_m * 0.72;
-        let half_w = (max_hw * w_pow * rock_w * (1.0 + 0.55 * flare * estuary_flare)).max(1.0);
+        let half_w = (max_hw * w_pow * rock_w * (1.0 + flare_gain * flare)).max(1.0);
         let depth = (scale.river_max_depth_m * d_pow * (1.0 - 0.38 * flare)).max(0.35);
         let sed_n = ((sed_accum[i] / (accum.max(1) as f32 * 0.35 + 1.0)) * 0.85).clamp(0.0, 0.92);
         Node {
@@ -349,11 +349,18 @@ pub fn extract_river_network(
 
         let a = node(i, surface[i], t.flow_accum[i], arc_s[i], curv_a);
         let edge_len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
-        let b = if in_network(ni) && !surface[ni].is_nan() {
+        let mut b = if in_network(ni) && !surface[ni].is_nan() {
             node(ni, surface[ni], t.flow_accum[ni], arc_s[i] + edge_len, curv_b)
         } else {
             node(ni, below_of[i], t.flow_accum[i], arc_s[i] + edge_len, curv_b)
         };
+        // Extend terminal sea mouths half a cell seaward so rivers never stop short on a flat beach bar.
+        if !in_network(ni) && !t.is_land(ni) {
+            let dx = pb[0] - pa[0];
+            let dz = pb[1] - pa[1];
+            let l = (dx * dx + dz * dz).sqrt().max(1.0);
+            b.p = [pb[0] + dx / l * cell * 0.65, pb[1] + dz / l * cell * 0.65];
+        }
 
         let hard_edge = (a.hard + b.hard) * 0.5;
         let mouth_code = mouth_kind_of[i] as f32;

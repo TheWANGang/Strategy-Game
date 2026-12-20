@@ -420,11 +420,12 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
             let riffle = clamp(pool_wave * 0.5 + 0.5, 0.0, 1.0);
             let depth = depth_base * (1.0 + 0.22 * pool_wave) * (1.0 + 0.20 * bend_out);
 
-            // Asymmetric valley wall: steep bare cut bank on outside of bends & hard rock;
-            // gentle gravel/sand point bar on inside of bends & soft rock floodplains.
+            // Asymmetric valley wall: fade smoothly to zero across flat sandy beaches near sea level
+            // so rivers never carve a razor-thin dark scarp crack across the sand.
+            let land_above_sea = smoothstep(0.0, 14.0, bed0 - sea_y);
             let hard_wall = mix(0.62, 1.65, hard);
             let bend_wall = mix(0.45, 1.65, bend_out * 0.5 + 0.5);
-            let wall = max(d - hw, 0.0) * WALL_SLOPE * hard_wall * bend_wall;
+            let wall = max(d - hw, 0.0) * WALL_SLOPE * hard_wall * bend_wall * land_above_sea;
 
             // Round channel up to surface at the bank.
             let t = clamp(d / max(hw, 0.5), 0.0, 1.0);
