@@ -11,6 +11,9 @@ mod election_grace;
 mod election_timeout;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod leadership_continuity;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod player_alias;
 
 #[cfg(target_arch = "wasm32")]
@@ -130,7 +133,7 @@ mod tests {
     }
 
     #[test]
-    fn late_join_admission_messages_round_trip() {
+    fn game_discovery_and_late_join_messages_round_trip() {
         let proposal = RosterChangeProposal {
             game_id: "a1b2".into(),
             old_epoch: 1,
@@ -146,6 +149,9 @@ mod tests {
         };
         let messages = [
             DemoMessage::GameStateRequest {
+                requester: "joiner".into(),
+            },
+            DemoMessage::NoActiveGame {
                 requester: "joiner".into(),
             },
             DemoMessage::GameStateSnapshot {

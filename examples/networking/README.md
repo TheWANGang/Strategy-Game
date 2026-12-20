@@ -49,9 +49,12 @@ current leader sends it the signed turn history and a read-only
 leadership/turn snapshot, then proposes admission. Each existing member must
 explicitly approve; approvals are signed and saved with the browser identity.
 Quorum approval does not interrupt the current turn: the roster expands at its
-signed turn boundary, then a fresh leadership election must complete before
-the next turn opens. Until activated, the joiner cannot act or vote. A missing
-quorum leaves the game roster unchanged.
+signed turn boundary, carrying the established leader and term into the new
+roster. Peers verify the old-roster leadership proof, quorum-certified
+admission, and leader-signed turn boundary before accepting that continuity.
+Until activated, the joiner cannot act or vote. A missing quorum leaves the
+game roster unchanged. A conflicting newer persisted election vote is not
+overridden; that peer rejects the leadership state instead.
 
 An identity already in the roster follows a separate recovery path. Roster
 peers replicate the leader-signed checkpoint after game-state or leadership

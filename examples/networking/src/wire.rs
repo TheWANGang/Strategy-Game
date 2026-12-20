@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_arch = "wasm32")]
 use turnstate::{Action, LocationId, StructureTypeId, UnitId, UnitTypeId};
 
-const DEMO_PROTOCOL_VERSION: u8 = 2;
+const DEMO_PROTOCOL_VERSION: u8 = 4;
+const LEADERSHIP_CONTINUITY_PROOF_PREFIX: &[u8] =
+    b"strategy-game.networking-demo.leadership-continuity.v1\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -64,6 +66,9 @@ pub(crate) enum DemoMessage {
         roster_epoch: u64,
     },
     GameStateRequest {
+        requester: String,
+    },
+    NoActiveGame {
         requester: String,
     },
     GameStateSnapshot {
@@ -192,6 +197,16 @@ pub(crate) enum GameHistoryEntry {
     },
 }
 
+// Election proofs are roster-epoch scoped; this binds the old proof to the
+// certified expansion and its signed turn boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LeadershipContinuityProof {
+    pub(crate) previous_proof: Vec<u8>,
+    pub(crate) certificate: RosterChangeProof,
+    pub(crate) turn: UnsignedCertificate,
+    pub(crate) turn_signature: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SeatActions {
     pub(crate) seat: u32,
@@ -302,11 +317,27 @@ pub(crate) fn decode_message(bytes: &[u8]) -> Result<DemoMessage, serde_json::Er
     Ok(envelope.message)
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) fn unsigned_certificate_bytes(
     certificate: &UnsignedCertificate,
 ) -> Result<Vec<u8>, serde_json::Error> {
     serde_json::to_vec(certificate)
+}
+
+pub(crate) fn encode_leadership_continuity_proof(
+    proof: &LeadershipContinuityProof,
+) -> Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = LEADERSHIP_CONTINUITY_PROOF_PREFIX.to_vec();
+    bytes.extend(serde_json::to_vec(proof)?);
+    Ok(bytes)
+}
+
+pub(crate) fn decode_leadership_continuity_proof(
+    bytes: &[u8],
+) -> Result<Option<LeadershipContinuityProof>, serde_json::Error> {
+    let Some(encoded) = bytes.strip_prefix(LEADERSHIP_CONTINUITY_PROOF_PREFIX) else {
+        return Ok(None);
+    };
+    serde_json::from_slice(encoded).map(Some)
 }
 
 #[cfg(target_arch = "wasm32")]

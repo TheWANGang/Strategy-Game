@@ -25,6 +25,7 @@ use crate::election_grace::{
 };
 use crate::election_timeout::{REPLACEMENT_ELECTION_TIMEOUT_SECONDS, ReplacementElectionTimer};
 use crate::identity::{self, Identity};
+use crate::leadership_continuity;
 use crate::player_alias::normalize_alias;
 use crate::ui::{GameControls, GameView, Ui};
 use crate::wire::{
@@ -157,6 +158,13 @@ impl Game {
         let persisted = identity
             .load_vote(&leadership_game_id, roster_epoch)
             .map_err(|error| format!("Could not load persisted election state: {error:?}"))?;
+        if let Some(referee) = progress.current_referee {
+            leadership_continuity::validate_persisted_authority(
+                &persisted,
+                referee,
+                progress.current_term,
+            )?;
+        }
         let local_voted_term = persisted.voted_for().map(|_| persisted.highest_term());
         let election_roster =
             Roster::new(roster_epoch, roster.iter().copied()).map_err(|error| error.to_string())?;
@@ -329,11 +337,11 @@ impl Game {
             );
         }
         validate_checkpoint_history(&checkpoint, identity, &initial_roster)?;
-        let (proof_leader, proof_term) = LeadershipMachine::verify_active_proof(
-            &LeadershipGameId::new(checkpoint.game_id.as_bytes().to_vec())
-                .map_err(|error| error.to_string())?,
+        let (proof_leader, proof_term) = leadership_continuity::verify(
+            &checkpoint.game_id,
             &current_roster,
             &checkpoint.leadership_proof,
+            &checkpoint.history,
             identity,
         )
         .map_err(|error| error.to_string())?;
@@ -622,6 +630,8 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
         game: None,
         pending_admission: None,
         requested_game_from: BTreeSet::new(),
+        pending_game_discovery: BTreeSet::new(),
+        game_discovery_ready: false,
         pending_join_requests: BTreeSet::new(),
         pending_game_checkpoints: BTreeMap::new(),
         election_grace: ElectionGrace::default(),
@@ -654,6 +664,7 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
                 runtime.ui.set_connection(false, "Connecting to signaling…");
                 match runtime.connect(signaling_url, room_id).await {
                     Ok(joined) => {
+                        runtime.begin_game_discovery(&joined);
                         mesh = Some(joined);
                         runtime.ui.set_connection(true, "Connected to signaling");
                         runtime.ui.log("Joined the signaling room.");
@@ -740,6 +751,8 @@ struct Runtime {
     requested_game_from: BTreeSet<PeerId>,
     pending_join_requests: BTreeSet<PeerId>,
     pending_game_checkpoints: BTreeMap<PeerId, SignedGameCheckpoint>,
+    pending_game_discovery: BTreeSet<PeerId>,
+    game_discovery_ready: bool,
     election_grace: ElectionGrace,
 }
 
@@ -815,6 +828,8 @@ impl Runtime {
         self.requested_game_from.clear();
         self.pending_join_requests.clear();
         self.pending_game_checkpoints.clear();
+        self.pending_game_discovery.clear();
+        self.game_discovery_ready = false;
         self.pending_aliases.clear();
         self.election_grace.cancel();
         self.replacement_election_timer.cancel();
@@ -849,6 +864,11 @@ impl Runtime {
         Ok(joined)
     }
 
+    fn begin_game_discovery(&mut self, mesh: &DemoMesh) {
+        self.game_discovery_ready = false;
+        self.pending_game_discovery = mesh.peers().map(|(peer, _)| peer).collect();
+    }
+
     async fn handle_command(
         &mut self,
         mesh: &mut DemoMesh,
@@ -864,6 +884,8 @@ impl Runtime {
                 self.game = None;
                 self.pending_admission = None;
                 self.requested_game_from.clear();
+                self.pending_game_discovery.clear();
+                self.game_discovery_ready = false;
                 self.pending_join_requests.clear();
                 Ok(true)
             }
@@ -969,6 +991,15 @@ impl Runtime {
     async fn start_game(&mut self, mesh: &mut DemoMesh) -> Result<(), String> {
         if self.game.is_some() || self.pending_admission.is_some() {
             return Err("A game has already started in this browser.".to_owned());
+        }
+        if !self.game_discovery_ready
+            || !self.pending_game_discovery.is_empty()
+            || !self.requested_game_from.is_empty()
+        {
+            return Err(
+                "Still checking connected peers for an existing game; wait for discovery to finish."
+                    .to_owned(),
+            );
         }
         let local_peer = self.identity.peer_id();
         let mut roster: Vec<PeerId> = mesh
@@ -1292,12 +1323,23 @@ impl Runtime {
     }
 
     async fn request_game_state_from_peers(&mut self, mesh: &mut DemoMesh) -> Result<(), String> {
+        let all_peers: Vec<_> = mesh.peers().map(|(peer, _)| peer).collect();
+        self.pending_game_discovery.extend(all_peers);
         let peers: Vec<_> = mesh
             .peers()
             .filter_map(|(peer, status)| status.can_send().then_some(peer))
             .collect();
+        let mut failures = Vec::new();
         for peer in peers {
-            self.peer_became_reachable(mesh, peer).await?;
+            if let Err(error) = self.peer_became_reachable(mesh, peer).await {
+                failures.push(format!("{peer}: {error}"));
+            }
+        }
+        if !failures.is_empty() {
+            return Err(format!(
+                "Could not query every reachable peer for game state: {}",
+                failures.join("; ")
+            ));
         }
         Ok(())
     }
@@ -1314,6 +1356,9 @@ impl Runtime {
             }
         }
         let Some(game) = self.game.as_ref() else {
+            if self.pending_admission.is_none() {
+                self.pending_game_discovery.insert(peer);
+            }
             return self.request_game_state(mesh, peer).await;
         };
         if game.roster.contains(&peer) || !self.pending_join_requests.insert(peer) {
@@ -1384,6 +1429,26 @@ impl Runtime {
             }
         }
         let Some(game) = self.game.as_ref() else {
+            if let Some(pending) = self.pending_admission.as_ref() {
+                let leader = parse_peer(&pending.snapshot.leader)?;
+                self.send_message(
+                    mesh,
+                    leader,
+                    &DemoMessage::GameStateRequest {
+                        requester: requester.to_string(),
+                    },
+                )
+                .await?;
+            } else {
+                self.send_message(
+                    mesh,
+                    requester,
+                    &DemoMessage::NoActiveGame {
+                        requester: requester.to_string(),
+                    },
+                )
+                .await?;
+            }
             return Ok(());
         };
         if game.roster.contains(&requester) {
@@ -1612,6 +1677,7 @@ impl Runtime {
         self.sync_election_grace(&restored_leadership);
         self.pending_admission = None;
         self.requested_game_from.clear();
+        self.pending_game_discovery.clear();
         self.pending_game_checkpoints.clear();
         if !leader_reachable {
             let effects = self.leadership_input(LeadershipInput::MeshEvent(
@@ -1870,6 +1936,8 @@ impl Runtime {
                     "Mesh joined; {} remote peers are in the room.",
                     peers.len()
                 ));
+                self.game_discovery_ready = true;
+                self.pending_game_discovery.extend(peers.iter().copied());
                 self.request_game_state_from_peers(mesh).await?;
             }
             Event::PeerDirect(peer) => {
@@ -1960,6 +2028,7 @@ impl Runtime {
             DemoMessage::GameStateSnapshot { snapshot } => {
                 self.receive_game_state_snapshot(from, snapshot)
             }
+            DemoMessage::NoActiveGame { requester } => self.receive_no_active_game(from, requester),
             DemoMessage::GameCheckpoint { checkpoint } => {
                 self.receive_game_checkpoint(mesh, from, checkpoint).await
             }
@@ -1978,7 +2047,7 @@ impl Runtime {
                 turn,
                 turn_signature,
             } => {
-                self.receive_roster_activation(mesh, from, certificate, turn, &turn_signature)
+                self.receive_roster_activation(from, certificate, turn, &turn_signature)
                     .await
             }
             DemoMessage::ActionAdded {
@@ -2111,6 +2180,8 @@ impl Runtime {
             &self.identity,
         )?;
         self.game = Some(game);
+        self.pending_game_discovery.clear();
+        self.requested_game_from.clear();
         self.ui.log(format!(
             "Game started with a locked {}-peer roster; candidate {}.",
             roster_text.len(),
@@ -2157,17 +2228,6 @@ impl Runtime {
                 "The game-state snapshot is inconsistent with its sender or roster.".to_owned(),
             );
         }
-        let (proof_leader, proof_term) = LeadershipMachine::verify_active_proof(
-            &LeadershipGameId::new(snapshot.game_id.as_bytes().to_vec())
-                .map_err(|error| error.to_string())?,
-            &roster,
-            &snapshot.leadership_proof,
-            &self.identity,
-        )
-        .map_err(|error| error.to_string())?;
-        if proof_leader != leader || proof_term != snapshot.term {
-            return Err("The game-state snapshot has an invalid leadership proof.".to_owned());
-        }
         validate_game_history(
             &snapshot.game_id,
             snapshot.initial_roster_epoch,
@@ -2182,6 +2242,16 @@ impl Runtime {
             snapshot.last_result.as_deref(),
             &self.identity,
         )?;
+        let (proof_leader, proof_term) = leadership_continuity::verify(
+            &snapshot.game_id,
+            &roster,
+            &snapshot.leadership_proof,
+            &snapshot.history,
+            &self.identity,
+        )?;
+        if proof_leader != leader || proof_term != snapshot.term {
+            return Err("The game-state snapshot has an invalid leadership proof.".to_owned());
+        }
 
         if let Some(pending) = self.pending_admission.as_mut() {
             if pending.snapshot.game_id != snapshot.game_id
@@ -2212,8 +2282,28 @@ impl Runtime {
             });
         }
         self.requested_game_from.remove(&from);
+        self.pending_game_discovery.clear();
         self.ui.log(format!(
             "Received active game state from leader {}; waiting for roster admission.",
+            display_peer(from, &self.aliases)
+        ));
+        Ok(())
+    }
+
+    fn receive_no_active_game(&mut self, from: PeerId, requester: String) -> Result<(), String> {
+        let requester = identity::parse_peer_id(&requester).map_err(|error| js_error(&error))?;
+        if requester != self.identity.peer_id() {
+            return Err("The no-active-game response is addressed to another peer.".to_owned());
+        }
+        if self.game.is_some() || self.pending_admission.is_some() {
+            return Ok(());
+        }
+        if !self.requested_game_from.remove(&from) {
+            return Err("Received an unsolicited no-active-game response.".to_owned());
+        }
+        self.pending_game_discovery.remove(&from);
+        self.ui.log(format!(
+            "{} confirmed that no game is active.",
             display_peer(from, &self.aliases)
         ));
         Ok(())
@@ -2569,7 +2659,6 @@ impl Runtime {
 
     async fn receive_roster_activation(
         &mut self,
-        mesh: &mut DemoMesh,
         from: PeerId,
         proof: RosterChangeProof,
         turn: UnsignedCertificate,
@@ -2585,23 +2674,26 @@ impl Runtime {
             .turn
             .checked_add(1)
             .ok_or_else(|| "The game turn counter is exhausted.".to_owned())?;
-        let new_roster: Vec<_> = certificate.new_roster().members().collect();
-        let (proof_leader, proof_term) = LeadershipMachine::verify_active_proof(
-            &LeadershipGameId::new(context.game_id.as_bytes().to_vec())
-                .map_err(|error| error.to_string())?,
+        let (proof_leader, proof_term) = leadership_continuity::verify(
+            &context.game_id,
             &context.old_roster,
             &context.leadership_proof,
+            &context.history,
             &self.identity,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         if proof_leader != context.expected_leader || proof_term != context.expected_term {
             return Err("Roster activation has an invalid leadership proof.".to_owned());
         }
+        let game_id = context.game_id.clone();
+        let old_roster = context.old_roster.clone();
+        let old_proof = context.leadership_proof.clone();
+        let initial_roster_epoch = context.initial_roster_epoch;
+        let initial_roster = context.initial_roster.clone();
         let mut history = context.history;
         history.push(GameHistoryEntry::Turn {
-            roster: peer_strings(context.old_roster.members()),
+            roster: peer_strings(old_roster.members()),
             roster_epoch: context.old_epoch,
-            leadership_proof: context.leadership_proof,
+            leadership_proof: old_proof.clone(),
             body: turn.clone(),
             signature: turn_signature.to_vec(),
         });
@@ -2610,50 +2702,87 @@ impl Runtime {
             turn: turn.clone(),
             turn_signature: turn_signature.to_vec(),
         });
+        let new_roster: Vec<_> = certificate.new_roster().members().collect();
+        let new_electorate =
+            Roster::new(certificate.new_roster().epoch(), new_roster.iter().copied())
+                .map_err(|error| error.to_string())?;
+        let continuity_proof = leadership_continuity::encode(
+            old_proof,
+            proof.clone(),
+            turn.clone(),
+            turn_signature.to_vec(),
+        )?;
+        let (continuity_leader, continuity_term) = leadership_continuity::verify(
+            &game_id,
+            &new_electorate,
+            &continuity_proof,
+            &history,
+            &self.identity,
+        )?;
+        if continuity_leader != proof_leader || continuity_term != proof_term {
+            return Err("Roster activation does not preserve the current leader.".to_owned());
+        }
         validate_game_history(
-            &context.game_id,
-            context.initial_roster_epoch,
-            &context.initial_roster,
+            &game_id,
+            initial_roster_epoch,
+            &initial_roster,
             &history,
             certificate.new_roster().epoch(),
             &new_roster,
             next_turn,
             Some(turn.turn),
-            0,
-            None,
+            proof_term,
+            Some(proof_leader),
             Some(turn.result.as_str()),
             &self.identity,
         )?;
         let mut new_game = Game::new_at(
-            context.game_id,
+            game_id,
             certificate.new_roster().epoch(),
             new_roster,
-            from,
+            proof_leader,
             local_peer,
             &self.identity,
             GameProgress {
                 turn_id: next_turn,
                 previous_turn: Some(TurnId(turn.turn)),
                 last_result: Some(turn.result.clone()),
-                ..GameProgress::default()
+                current_referee: Some(proof_leader),
+                current_term: proof_term,
             },
         )?;
-        new_game.initial_roster_epoch = context.initial_roster_epoch;
-        new_game.initial_roster = context.initial_roster;
+        if !matches!(
+            new_game.machine.state(),
+            LeadershipState::Active { referee, term }
+                if *referee == proof_leader && *term == proof_term
+        ) {
+            return Err(
+                "A newer persisted election vote prevents preserving the established leader."
+                    .to_owned(),
+            );
+        }
+        new_game.initial_roster_epoch = initial_roster_epoch;
+        new_game.initial_roster = initial_roster;
         new_game.history = history;
+        new_game.leadership_proof = Some(continuity_proof);
+        new_game.candidate = proof_leader;
+        new_game.selected_candidate = proof_leader;
+        new_game.leadership_activated = true;
+        new_game.turn_window = TurnWindow::Open;
+        if proof_leader == local_peer {
+            new_game.start_turn_reducer(local_peer)?;
+        }
         self.game = Some(new_game);
         self.pending_admission = None;
+        self.requested_game_from.clear();
+        self.pending_game_discovery.clear();
         self.ui.log(format!(
-            "Roster epoch {} activated after turn {}; starting a fresh election.",
+            "Roster epoch {} activated after turn {}; retaining leader {} at term {}.",
             proof.proposal.new_epoch,
-            turn.turn + 1
+            turn.turn + 1,
+            display_peer(proof_leader, &self.aliases),
+            proof_term
         ));
-        if from == local_peer {
-            let effects = self.leadership_input(LeadershipInput::StartElection {
-                candidate: local_peer,
-            })?;
-            self.apply_leadership_effects(mesh, effects).await?;
-        }
         Ok(())
     }
 
@@ -3337,14 +3466,8 @@ impl Runtime {
                 "Gossiped the signed certificate for turn {} and roster activation.",
                 unsigned.turn + 1
             ));
-            self.receive_roster_activation(
-                mesh,
-                self.identity.peer_id(),
-                proof,
-                unsigned,
-                &signature,
-            )
-            .await?;
+            self.receive_roster_activation(self.identity.peer_id(), proof, unsigned, &signature)
+                .await?;
         } else {
             self.broadcast(
                 mesh,
@@ -3531,7 +3654,12 @@ impl Runtime {
         } else if let Some(pending) = self.pending_admission.as_ref() {
             self.render_pending_admission(pending);
         } else {
-            self.render_no_game(mesh.is_some());
+            self.render_no_game(
+                mesh.is_some()
+                    && self.game_discovery_ready
+                    && self.pending_game_discovery.is_empty()
+                    && self.requested_game_from.is_empty(),
+            );
         }
     }
 
@@ -3636,7 +3764,14 @@ impl Runtime {
             can_select_candidate: false,
             can_nominate_self: false,
             election_grace: "",
-            roster: "The game roster is fixed when a game starts.",
+            roster: if self.game_discovery_ready
+                && self.pending_game_discovery.is_empty()
+                && self.requested_game_from.is_empty()
+            {
+                "The game roster is fixed when a game starts."
+            } else {
+                "Checking connected peers for an existing game before allowing a new one."
+            },
             turn: "Waiting for an elected leader",
             admission: "No pending roster changes.",
             controls,
@@ -3974,7 +4109,7 @@ fn validate_game_history(
     let mut last_leadership: Option<(u64, PeerId)> = None;
     let mut transition_applied_after_last_turn = false;
 
-    for entry in history {
+    for (entry_index, entry) in history.iter().enumerate() {
         match entry {
             GameHistoryEntry::Turn {
                 roster: entry_roster,
@@ -4003,14 +4138,13 @@ fn validate_game_history(
                 }
                 let leadership_roster = Roster::new(roster_epoch, roster.iter().copied())
                     .map_err(|error| error.to_string())?;
-                let (leader, term) = LeadershipMachine::verify_active_proof(
-                    &LeadershipGameId::new(game_id.as_bytes().to_vec())
-                        .map_err(|error| error.to_string())?,
+                let (leader, term) = leadership_continuity::verify(
+                    game_id,
                     &leadership_roster,
                     leadership_proof,
+                    &history[..entry_index],
                     identity,
-                )
-                .map_err(|error| error.to_string())?;
+                )?;
                 if term != body.term {
                     return Err("Turn history term differs from its leadership proof.".to_owned());
                 }
@@ -4058,7 +4192,6 @@ fn validate_game_history(
                 roster_epoch = roster_certificate.new_roster().epoch();
                 transition_applied_after_last_turn = true;
                 last_turn = None;
-                last_leadership = None;
             }
         }
     }
@@ -4165,18 +4298,9 @@ fn parse_peer(text: &str) -> Result<PeerId, String> {
 }
 
 fn parse_sorted_roster(text: &[String], epoch: u64) -> Result<Vec<PeerId>, String> {
-    if text.is_empty() || text.len() > mesh::protocol::MAX_PEERS {
-        return Err("Roster size is outside the supported peer limit.".to_owned());
-    }
-    let roster = text
-        .iter()
-        .map(|peer| parse_peer(peer))
-        .collect::<Result<Vec<_>, _>>()?;
-    if roster.windows(2).any(|pair| pair[0] >= pair[1]) {
-        return Err("Roster peer ids must be unique and canonically sorted.".to_owned());
-    }
-    Roster::new(epoch, roster.iter().copied()).map_err(|error| error.to_string())?;
-    Ok(roster)
+    Ok(leadership_continuity::parse_roster(text, epoch)?
+        .members()
+        .collect())
 }
 
 fn peer_strings(peers: impl IntoIterator<Item = PeerId>) -> Vec<String> {
@@ -4261,28 +4385,7 @@ fn parse_roster_change_proof(
     expected_game_id: &str,
     old_roster: &Roster,
 ) -> Result<RosterChangeCertificate, String> {
-    if proof.proposal.game_id != expected_game_id || proof.proposal.old_epoch != old_roster.epoch()
-    {
-        return Err("Roster-change certificate has the wrong game or old epoch.".to_owned());
-    }
-    if proof
-        .approvals
-        .iter()
-        .any(|approval| approval.proposal != proof.proposal)
-    {
-        return Err("Roster-change certificate mixes proposals.".to_owned());
-    }
-    let mut approvals = BTreeMap::new();
-    for approval in &proof.approvals {
-        let voter = parse_peer(&approval.voter)?;
-        if approvals
-            .insert(voter, approval.signature.clone())
-            .is_some()
-        {
-            return Err("Roster-change certificate repeats an approval.".to_owned());
-        }
-    }
-    roster_change_certificate(&proof.proposal, old_roster, &approvals)
+    leadership_continuity::parse_roster_change_proof(proof, expected_game_id, old_roster)
 }
 
 fn roster_change_proof(certificate: &RosterChangeCertificate) -> RosterChangeProof {
