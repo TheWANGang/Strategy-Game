@@ -484,6 +484,12 @@ impl ViewerApp {
                     ui.checkbox(&mut w.shadows, "Shadows");
                     ui.checkbox(&mut w.outlines, "Outlines");
                 });
+                ui.checkbox(&mut self.cdlod.art_pixel_light, "Light per art pixel")
+                    .on_hover_text(
+                        "On: shading texture (grass bumps, tone, sky shade) is decided once per art \
+                         pixel, so it survives the 3x3 vote. Off: every sample lights itself and the \
+                         vote keeps the majority (calmer, loses fine texture).",
+                    );
                 if ui
                     .button("Home")
                     .on_hover_text("Back to the start (R)")

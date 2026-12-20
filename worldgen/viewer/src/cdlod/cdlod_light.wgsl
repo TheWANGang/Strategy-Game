@@ -15,7 +15,7 @@ struct Frame {
     sun: vec4<f32>,       // xyz: sun dir, w: half_width_m
     eye: vec4<f32>,       // xyz: eye dir, w: art_px_m
     world: vec4<f32>,     // x: tile_res, y: world_w_m, z: world_h_m, w: sea_level_m
-    cam_right: vec4<f32>,
+    cam_right: vec4<f32>, // xyz: camera right, w: 1 = light decided per art pixel (see fs_light)
     cam_up: vec4<f32>,    // xyz: camera up, w: shadow_texel
     hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active
 }
@@ -110,8 +110,32 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(shade(id, max(band, 0)), 1.0);
     }
 
-    let n = normalize(nk.xyz * 2.0 - 1.0);
-    let contact = clamp(g.a, 0.0, 0.48);
+    // Two lighting schemes over the vote (View > "Light per art pixel"):
+    // - per sample: every sample lights its own normal, tone and sky occlusion, and the vote
+    //   then keeps whatever the majority of the 3x3 block is. Sub-grid speckle (grass bumps,
+    //   small shade) loses the vote and disappears.
+    // - per art pixel: the parts of the light that make texture (surface normal, tone,
+    //   contact, sky occlusion, firelight) are read at the art pixel's centre sample, so the
+    //   whole block agrees and the texture survives the vote as whole art pixels. What makes
+    //   shape stays per sample and is voted: cast shadow, outlines, and which surface covers
+    //   the sample. A sample on another surface than the centre (an edge) lights itself.
+    var lp = px;
+    if u.cam_right.w > 0.5 {
+        let c = clamp((px / VOTE) * VOTE + VOTE / 2, vec2<i32>(0), size - 1);
+        let dc = textureLoad(g_depth, c, 0);
+        let gc = textureLoad(g_albedo, c, 0);
+        let same = dc < 1.0 && u32(round(gc.r * 255.0)) == id && abs(dc - d) < 0.0012
+            && abs(textureLoad(g_normal, c, 0).w - surf_class) < 0.01;
+        if same {
+            lp = c;
+        }
+    }
+    let gl = textureLoad(g_albedo, lp, 0);
+    let nl = textureLoad(g_normal, lp, 0);
+    let light_pos = local_at(lp, size, textureLoad(g_depth, lp, 0));
+    let n = normalize(nl.xyz * 2.0 - 1.0);
+    let ltone = (gl.g - 0.5) * 8.0;
+    let contact = clamp(gl.a, 0.0, 0.48);
 
     // Directional sky occlusion from the depth buffer (8 taps at 2 and 9 art pixels): used only
     // to step shade down in gorges, under canopies and at contacts.
@@ -124,19 +148,19 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     var occ_near = 0.0;
     var occ_far = 0.0;
     for (var k = 0; k < 8; k++) {
-        let q0 = clamp(px + dirs[k] * 2 * VOTE, vec2<i32>(0), size - 1);
+        let q0 = clamp(lp + dirs[k] * 2 * VOTE, vec2<i32>(0), size - 1);
         let d0 = textureLoad(g_depth, q0, 0);
         if d0 < 1.0 {
-            let v0 = local_at(q0, size, d0) - local_pos;
+            let v0 = local_at(q0, size, d0) - light_pos;
             let len0 = length(v0);
             if len0 > 0.15 && len0 < reach_near {
                 occ_near += max(dot(n, v0 / len0) - 0.12, 0.0) * (1.0 - len0 / reach_near);
             }
         }
-        let q1 = clamp(px + dirs[k] * 9 * VOTE, vec2<i32>(0), size - 1);
+        let q1 = clamp(lp + dirs[k] * 9 * VOTE, vec2<i32>(0), size - 1);
         let d1 = textureLoad(g_depth, q1, 0);
         if d1 < 1.0 {
-            let v1 = local_at(q1, size, d1) - local_pos;
+            let v1 = local_at(q1, size, d1) - light_pos;
             let len1 = length(v1);
             if len1 > 0.5 && len1 < reach_far {
                 let q1_class = textureLoad(g_normal, q1, 0).w;
@@ -154,7 +178,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Slopes turned away from the sun darken at half rate, so big shaded hillsides at middle
     // zooms stay a readable mid-dark instead of pooling into the ramp's darkest shade.
     let turn = (dot(n, u.sun.xyz) - u.sun.y) * 5.0;
-    var level = 3.3 + select(turn, turn * 0.5, turn < 0.0) + tone;
+    var level = 3.3 + select(turn, turn * 0.5, turn < 0.0) + ltone;
     // Foliage (tree crowns, and canopy drawn as ground) lets light through and is the top of
     // the forest: a cast shadow on it drops one step, and sky occlusion counts for less, so a
     // closed canopy stays as bright as the reference forests instead of pooling into black.
@@ -198,7 +222,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     if u.hearth.w > 0.5 && u.sun.w < 3200.0 {
-        let to_fire = vec3<f32>(u.hearth.x, local_pos.y + 3.5, u.hearth.z) - local_pos;
+        let to_fire = vec3<f32>(u.hearth.x, light_pos.y + 3.5, u.hearth.z) - light_pos;
         level += 0.9 / (1.0 + dot(to_fire, to_fire) / 420.0);
     }
 

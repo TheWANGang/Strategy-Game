@@ -46,7 +46,7 @@ struct Frame {
     sun: vec4<f32>,       // xyz: sun dir, w: half_width_m
     eye: vec4<f32>,       // xyz: eye dir (target -> camera), w: art_px_m
     world: vec4<f32>,     // x: tile_res, y: world_w_m, z: world_h_m, w: sea_level_m
-    cam_right: vec4<f32>, // xyz: camera right, w: topfer_keep
+    cam_right: vec4<f32>, // xyz: camera right, w: 1 = light per art pixel
     cam_up: vec4<f32>,    // xyz: camera up, w: shadow_texel
     hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active (0/1)
 }

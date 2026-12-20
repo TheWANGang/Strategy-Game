@@ -132,6 +132,8 @@ struct ForestUniform {
 }
 
 pub struct CdlodRenderer {
+    /// Light decided per art pixel (texture survives the vote) or per sample (voted).
+    pub art_pixel_light: bool,
     scale: ScaleConfig,
     synth_pipeline: wgpu::ComputePipeline,
     synth_bgl: wgpu::BindGroupLayout,
@@ -1011,6 +1013,7 @@ impl CdlodRenderer {
         });
 
         Self {
+            art_pixel_light: std::env::var("CDLOD_LIGHT").map_or(true, |v| v != "sample"),
             scale,
             synth_pipeline,
             synth_bgl,
@@ -1563,7 +1566,6 @@ impl CdlodRenderer {
         let col_m = (half_width_m * 2.4 / voxel_side as f32).clamp(2.2, 16.0);
         let vert_step_m = (col_m * 0.26).clamp(0.8, 3.8);
         let art_px_m = (half_width_m * 2.0) / art_w.max(1) as f32;
-        let topfer_keep = (650.0 / half_width_m.max(650.0)).sqrt().clamp(0.06, 1.0);
 
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
@@ -1602,7 +1604,7 @@ impl CdlodRenderer {
                 },
             ],
             world: [TILE_RES as f32, ww_m as f32, wh_m as f32, self.sea_level_m],
-            cam_right: [cam_right.x, cam_right.y, cam_right.z, topfer_keep],
+            cam_right: [cam_right.x, cam_right.y, cam_right.z, f32::from(u8::from(self.art_pixel_light))],
             cam_up: [cam_up.x, cam_up.y, cam_up.z, 1.0 / SHADOW_RES as f32],
             hearth,
         };
