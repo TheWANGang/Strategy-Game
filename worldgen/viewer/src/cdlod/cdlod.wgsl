@@ -104,12 +104,14 @@ fn ground_marks(id: u32, xz: vec2<f32>, px: f32) -> f32 {
     for (var k = 7; k >= 0; k--) {
         let sp = exp2(f32(k));
         let ratio = sp / px;
-        let vis = smoothstep(1.0, 2.0, ratio) * (1.0 - smoothstep(8.0, 16.0, ratio));
+        // Sparse: texture is a few deliberate clusters on calm flat ground, not a speckle
+        // over every pixel (single off-shade pixels read as noise).
+        let vis = 0.35 * smoothstep(2.0, 4.0, ratio) * (1.0 - smoothstep(8.0, 16.0, ratio));
         if vis <= 0.0 {
             continue;
         }
-        // A mark spans about 0.4 of its spacing, as whole pixels (1 to 3).
-        let size_px = clamp(round(0.4 * ratio), 1.0, 3.0);
+        // A mark spans about 0.4 of its spacing, as whole pixels: never a lone pixel (2 to 4).
+        let size_px = clamp(round(0.4 * ratio), 2.0, 4.0);
         let base = vec2<i32>(floor(xz / sp));
         for (var dz = -1; dz <= 1; dz++) {
             for (var dx = -1; dx <= 1; dx++) {
@@ -127,7 +129,7 @@ fn ground_marks(id: u32, xz: vec2<f32>, px: f32) -> f32 {
                     // Shade step from the authored swatch, at a texel chosen by the mark.
                     let q = vec2<i32>(i32(hash2(c, salt + 3u) * 32.0), i32(hash2(c, salt + 4u) * 32.0));
                     let v = textureLoad(swatches, vec2<i32>(q.x, q.y + (i32(id) - 1) * 32), 0).r;
-                    tone = round((v - 0.5) * 4.0);
+                    tone = clamp(round((v - 0.5) * 4.0), -1.0, 1.0);
                 }
             }
         }

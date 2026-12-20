@@ -41,19 +41,27 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let n = nk.xyz * 2.0 - 1.0;
     let kind = nk.w;
 
-    // Cluster cleanup (pixel-art rule): on standing things, a lone pixel whose four
-    // neighbours are another colour, three or more of them the same one, takes that colour.
+    // Cluster cleanup (pixel-art rule): a lone pixel whose four neighbours are another colour,
+    // three or more of them the same one, takes that colour. On standing things the
+    // neighbours must be the same thing; on the ground, any ground (shade contours and
+    // material borders then stay clean lines instead of scattered single pixels).
     // Outlines are drawn in the light pass, in palette shades.
     let offs = array<vec2<i32>, 4>(
         vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
     );
-    if kind > 0.84 {
+    let standing = kind > 0.84;
+    if standing || kind < 0.70 {
         var nc: array<vec3<f32>, 4>;
         var lone = true;
         for (var k = 0; k < 4; k++) {
             let q = clamp(px + offs[k], vec2<i32>(0), size - 1);
             nc[k] = textureLoad(lit_col, q, 0).rgb;
-            let same_surface = abs(depth_at(q, size) - d) < 0.0012 && textureLoad(scene_norm, q, 0).w > 0.84;
+            let qk = textureLoad(scene_norm, q, 0).w;
+            let same_surface = select(
+                qk < 0.70 && depth_at(q, size) < 1.0,
+                abs(depth_at(q, size) - d) < 0.0012 && qk > 0.84,
+                standing,
+            );
             if !same_surface || all(abs(nc[k] - col) < vec3<f32>(0.004)) {
                 lone = false;
             }
