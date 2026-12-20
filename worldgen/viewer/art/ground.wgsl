@@ -88,82 +88,113 @@ fn broad_patch_at(xz: vec2<f32>) -> f32 {
     return vnoise(xz / 1200.0, 9u) - 0.5;
 }
 
+// Smooth rounded water-cell pattern (organic bubbling caustics & eddies, zero lines/static).
+fn water_cells(p: vec2<f32>, salt: u32) -> f32 {
+    let n0 = vnoise(p, salt);
+    let n1 = vnoise(p * 1.9 + vec2<f32>(4.7, 9.2), salt + 7u);
+    return n0 * 0.62 + n1 * 0.38;
+}
+
+// Valve-style dual-phase flow advection (Vlachos 2010): two half-cycle offset lookups
+// cross-faded with a triangle wave so water flows continuously around bends and confluences
+// without conveyor-belt stretching, repeating lines, or seams.
+fn valve_flow(xz: vec2<f32>, flow_vel: vec2<f32>, scale_m: f32, time_s: f32, salt: u32) -> f32 {
+    let cycle_hz = 0.24;
+    let p0 = fract(time_s * cycle_hz);
+    let p1 = fract(time_s * cycle_hz + 0.5);
+    let w = abs(p0 * 2.0 - 1.0); // 0 -> 1 -> 0 smooth cross-fade
+    let adv = flow_vel * (scale_m * 0.42);
+    let s0 = water_cells((xz - adv * p0) / scale_m, salt);
+    let s1 = water_cells((xz - adv * p1) / scale_m + vec2<f32>(11.3, 5.7), salt);
+    return mix(s0, s1, w);
+}
+
 // --- Water -------------------------------------------------------------------------------
 
-// Flat, stepped depth bands (lake reference): band 5 = surf, 4 = teal shelf edge, 3 = light
-// shelf, 2 = mid, 1 = deep. The band is the shade (art/light.wgsl `water_shade`). Shallow
-// fords show cobbles. Returns the G-buffer without its dab.
+// Calm, artistically transparent water using stepped palette bands (art/light.wgsl `water_shade`):
+// band 5 = foam/sparkle, 4 = translucent shallow teal, 3 = mid, 2 = deep, 1 = abyss.
+// Valve dual-phase flow bubbles & caustics emerge naturally up close and fade cleanly to flat,
+// restful bands at distance so rivers never crawl or shimmer.
 fn water_look(g: GroundSite) -> GOut {
     var out: GOut;
     let depth = g.wet_depth;
-    let micro_vis = micro_vis_at(g.art_px_m);
     // Horizontal distance to the shore in art pixels, so the surf line stays one pixel wide at any zoom.
     let shore_px = depth / max(g.bed_grad_m, 1e-3) / g.art_px_m;
     let is_river = g.bank_dist < 8.0;
+    // Natural zoom-driven detail fade: completely calm & non-crawling past ~5.5 m/art-px.
+    let detail_vis = 1.0 - smoothstep(1.8, 5.5, g.art_px_m);
+    let close_vis = 1.0 - smoothstep(1.1, 3.0, g.art_px_m);
     var band = 1.0;
+
     if is_river {
-        // Flow direction & speed in local metres (falls back to bank contour tangent if near edge).
+        // Local flow velocity (falls back gently to tangent of bank gradient near edges).
         let f_spd = length(g.flow);
         let f_dir = select(
             vec2<f32>(-g.bank_grad.y, g.bank_grad.x) / max(length(g.bank_grad), 1e-4),
             g.flow / max(f_spd, 1e-4),
             f_spd > 0.05,
         );
-        let across = vec2<f32>(-f_dir.y, f_dir.x);
-        let u_along = dot(g.xz, f_dir);
-        let v_across = dot(g.xz, across);
-        let drift = g.time_s * clamp(f_spd * 0.55, 0.20, 1.8);
+        let flow_vel = f_dir * clamp(f_spd, 0.35, 2.8);
 
-        // Coherent flow-aligned ribbon noise (long along current, thin across — zero salt-and-pepper static!).
-        let streak_q = vec2<f32>(
-            u_along / max(g.art_px_m * 7.5, 9.0) - drift * 0.85,
-            v_across / max(g.art_px_m * 1.6, 2.5),
-        );
-        let ribbon = vnoise(streak_q, 73u) * 0.65 + vnoise(streak_q * vec2<f32>(1.8, 2.2) + vec2<f32>(-drift * 0.3, 4.1), 79u) * 0.35;
-
-        let is_steep_drop = g.bed_grad_m > 0.22;
-
-        if depth < 0.68 {
-            // Shallow gravel ford margin: clean luminous teal with gentle flowing white streaks
-            // (no speckled grey cobble confetti along the banks).
-            band = select(4.0, 5.0, ribbon > 0.78 && micro_vis > 0.35);
+        // Artistic transparency from channel shape: shallow inner point bars & margins read warm
+        // and luminous (hinting at sand/gravel beneath); outside cut banks & centre run deep blue.
+        let is_shallow_bar = g.bank_feat < -0.14 && g.bank_dist > -11.0;
+        let is_deep_thalweg = g.bank_dist < -15.0 || (g.bank_feat > 0.22 && g.bank_dist < -6.0);
+        if depth < 0.72 || (is_shallow_bar && depth < 2.2) {
+            band = 4.0;
+        } else if is_deep_thalweg {
+            band = 2.0;
         } else {
-            // Thalweg depth banding: deeper royal blue along outside cut bank & centre,
-            // luminous shallow teal hugging inside point bars and gentle margins.
-            let is_shallow_bar = g.bank_feat < -0.14 && g.bank_dist > -10.0;
-            let is_deep_thalweg = g.bank_dist < -16.0 || (g.bank_feat > 0.20 && g.bank_dist < -6.0);
-            band = select(3.0, 2.0, is_deep_thalweg);
-            if is_shallow_bar && depth < 2.2 {
+            band = 3.0;
+        }
+
+        // Far away: pure calm stepped depth bands — zero crawling lines or noisy speckles.
+        if detail_vis > 0.02 {
+            // Dual-phase Valve flow fields: broad serene caustics + finer bubbling eddies.
+            let scale_broad = max(g.art_px_m * 6.5, 16.0);
+            let scale_bub = max(g.art_px_m * 3.0, 6.5);
+            let caustic = valve_flow(g.xz, flow_vel, scale_broad, g.time_s, 73u);
+            let bubble = valve_flow(g.xz, flow_vel * 1.18, scale_bub, g.time_s + 1.3, 83u);
+
+            // Artistic depth translucency: shallow golden-sand rim subtly reveals the riverbed
+            // through the water right up to the bank edge (no harsh outline).
+            let shallow_trans = clamp(1.0 - depth / 1.4, 0.0, 1.0) * detail_vis;
+            if g.bank_feat < -0.16 && shallow_trans > 0.45 && caustic > 0.42 && close_vis > 0.3 {
+                // Soft hint of sunlit sand bed showing right beneath clear shallow water.
+                out.albedo = gbuf(MAT_SAND, -0.35 + (caustic - 0.5) * 0.4, 0.0);
+                out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.50);
+                return out;
+            }
+
+            // Gentle caustic brightness shift (never harsh white zebra stripes!).
+            if band == 2.0 && caustic > 0.64 && detail_vis > 0.35 {
+                band = 3.0;
+            } else if band == 3.0 && caustic > 0.68 && detail_vis > 0.4 {
                 band = 4.0;
-            } else if g.bank_dist > -2.5 && g.art_px_m < 4.5 {
-                // Breathing bank margin sheen that laps against stones and roots.
-                let lap = sin(g.time_s * 1.9 + u_along * 0.14) * 0.8;
-                if g.bank_dist + lap > -2.2 {
-                    band = min(band + 1.0, 4.0);
+            } else if band == 3.0 && caustic < 0.28 && detail_vis > 0.5 {
+                band = 2.0;
+            }
+
+            // Stylised bubbling foam strictly on steep rapids/falls/confluences — rounded
+            // dissolving clusters, never bright white conveyor-belt lines across calm water.
+            let is_steep = g.bed_grad_m > 0.24;
+            let rapid_energy = max(g.white_plume, select(0.0, clamp((g.bed_grad_m - 0.20) * 2.8, 0.0, 0.9), is_steep));
+            let foam_amt = rapid_energy * detail_vis;
+            if foam_amt > 0.28 {
+                let cluster = caustic * 0.5 + bubble * 0.5;
+                if foam_amt > 0.62 && cluster > 0.60 {
+                    band = 5.0; // compact bubbling white foam crest
+                } else if cluster > 0.72 - foam_amt * 0.26 {
+                    band = max(band, 4.0); // soft aerated teal swirl
                 }
             }
 
-            // Coherent whitewater streaks on rapids, falls & mountain cascades (never speckled static!).
-            let ww_vis = 1.0 - smoothstep(4.5, 14.0, g.art_px_m);
-            let wf = max(g.white_plume, select(0.0, clamp((g.bed_grad_m - 0.18) * 3.2, 0.0, 0.95), is_steep_drop)) * ww_vis;
-            if wf > 0.12 {
-                if wf > 0.50 && ribbon > 0.52 {
-                    band = 5.0; // crisp tumbling cascade / rapid crest ribbon
-                } else if ribbon > 0.68 - wf * 0.40 {
-                    band = max(band, 4.0); // silky light-teal riffle streak
-                }
-            }
-
-            // Graceful downstream current glint dashes (4-6 px long, 1 px thin, sparse and calm).
-            if dot(f_dir, f_dir) > 0.1 && g.art_px_m < 7.5 {
-                let da = u_along / (g.art_px_m * 5.0) - drift * 0.75;
-                let dc = v_across / (g.art_px_m * 1.1);
-                if hash2(vec2<i32>(i32(floor(da)), i32(floor(dc))), 71u) < 0.022 + wf * 0.035 {
-                    band = min(band + 1.0, 5.0);
-                }
+            // Delicate, rare close-up sun sparkle on water cells (fades completely as you zoom out).
+            if close_vis > 0.2 && bubble > 0.79 && caustic > 0.58 {
+                band = min(band + 1.0, 5.0);
             }
         }
-    } else if shore_px + sin(g.time_s * 1.45 + vnoise(g.xz / 45.0, 61u) * 6.2832) * 0.45 < 1.0 {
+    } else if shore_px + sin(g.time_s * 1.1 + vnoise(g.xz / 55.0, 61u) * 6.2832) * 0.35 * detail_vis < 1.0 {
         band = 5.0;
     } else if shore_px < 2.5 || depth < 4.0 {
         band = 4.0;
