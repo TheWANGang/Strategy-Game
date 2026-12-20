@@ -1,6 +1,6 @@
 # Build the networking example for every branch and keep each build in its own
-# folder on gh-pages. The existing viewer-pages workflow deploys the updated
-# gh-pages tree through the GitHub Pages environment.
+# folder on gh-pages. The separate deployment workflow on main publishes the
+# updated tree through the GitHub Pages environment.
 name: Networking demo (GitHub Pages)
 
 on:
@@ -95,4 +95,4 @@ jobs:
       - name: Ask main to deploy the updated gh-pages branch
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run viewer-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$FRONT_BRANCH" -f deploy_only=true
+        run: gh workflow run pages-deploy.yml --repo "$GITHUB_REPOSITORY" --ref "$FRONT_BRANCH"
