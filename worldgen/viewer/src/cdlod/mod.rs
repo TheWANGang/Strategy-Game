@@ -2255,7 +2255,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     renderer.load_world(&device, &queue, &world);
     if std::env::var_os("CDLOD_REGIONS").is_some() {
         let (game, sel) = crate::regions::dummy_game(&world);
-        renderer.set_borders(&queue, Some(&game), sel, None, false);
+        renderer.set_borders(&queue, Some(&game), sel, None, std::env::var_os("SHOW_PARCELS").is_some());
     }
     let pitch = 36.0_f32;
     let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
