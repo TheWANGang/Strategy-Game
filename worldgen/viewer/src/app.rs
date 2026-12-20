@@ -618,6 +618,11 @@ impl ViewerApp {
     /// The world view: camera input, picking, clicks on parcels, and the picture.
     fn view(&mut self, ui: &mut egui::Ui, rs: &eframe::egui_wgpu::RenderState) {
         let avail = ui.available_rect_before_wrap();
+        // The far views (View-Ray, Substrate) draw with the CDLOD renderer, whose camera is
+        // an orthographic view `half_w` metres across each side of the target, at
+        // CDLOD_PITCH_DEG. Input must move and zoom that camera, not the close view's.
+        let far_view = self.render_mode != RenderMode::Close;
+        let cdlod_w_m = self.cdlod.world_size_m().0 as f32;
         let (Some(scene), Some(cam)) = (&mut self.scene, &mut self.cam) else {
             ui.painter().text(
                 avail.center(),
@@ -638,9 +643,14 @@ impl ViewerApp {
         );
         let h_px = avail.height() * ppp;
         let px = PIXEL_PX as f32;
-        // Metres per screen pixel, as the picture is shown now.
+        let screen_w = (avail.width() * ppp).max(1.0);
+        // Metres per screen pixel, as the picture is shown now. In the far views `half_m` is
+        // the half-width of the picture (scene metres), so a drag keeps the ground under the
+        // pointer.
         let m_px = |cam: &CloseCamera| {
-            if cam.shown_art > 0.0 {
+            if far_view {
+                2.0 * cam.half_m / screen_w
+            } else if cam.shown_art > 0.0 {
                 cam.shown_art / px
             } else {
                 2.0 * cam.half_m / h_px
@@ -649,7 +659,7 @@ impl ViewerApp {
         if response.dragged_by(egui::PointerButton::Primary) {
             let d = response.drag_delta() * ppp;
             let m = m_px(cam);
-            cam.pan_pixels(d.x, d.y, m);
+            pan(cam, far_view, d.x, d.y, m);
         }
         // Turning: free while dragging, then it settles on the nearest step.
         if response.dragged_by(egui::PointerButton::Secondary)
@@ -701,7 +711,7 @@ impl ViewerApp {
                     // Half the view's height a second.
                     let speed = h_px * 0.6 * dt;
                     let m = m_px(cam);
-                    cam.pan_pixels(d.x * speed, d.y * speed, m);
+                    pan(cam, far_view, d.x * speed, d.y * speed, m);
                 }
                 home |= i.key_pressed(egui::Key::R);
                 self.grow_key |= i.key_pressed(egui::Key::G);
@@ -714,8 +724,17 @@ impl ViewerApp {
             *cam = scene.home_camera();
         }
         cam.settle(dt, h_px, px);
-        // Keep the camera over the world, standing on the ground.
         let [ww, wh] = scene.field.size_m();
+        if far_view && cdlod_w_m > 0.0 {
+            // Zoom stays inside what the far renderer draws, so every scroll step shows (the
+            // close view's 22 m home used to sit far below the 200 m floor, and scrolling out
+            // did nothing visible until it climbed past it).
+            let to_scene = ww / cdlod_w_m;
+            cam.half_m = cam
+                .half_m
+                .clamp(CDLOD_MIN_HALF_W_M * to_scene, CDLOD_MAX_HALF_W_M * to_scene);
+        }
+        // Keep the camera over the world, standing on the ground.
         let [ox, oz] = scene.origin_m;
         cam.target.x = cam.target.x.clamp(-ox, ww - ox);
         cam.target.z = cam.target.z.clamp(-oz, wh - oz);
@@ -727,7 +746,13 @@ impl ViewerApp {
         let mpc = scene.field.mpc;
         self.hover = response.hover_pos().and_then(|p| {
             let at = (p - avail.min) * ppp;
-            let hit = render::pick(scene, cam, screen, [at.x, at.y])?;
+            let hit = if far_view {
+                // The far picture's own camera, so hover and parcel clicks land where the
+                // pointer is (the close camera's pick answered for a different view).
+                far_pick(cam, screen, [at.x, at.y], |x, z| scene.ground(x, z))
+            } else {
+                render::pick(scene, cam, screen, [at.x, at.y])?
+            };
             let (x, z) = (hit.x + ox, hit.z + oz);
             Some(((x / mpc).floor() as i64, (z / mpc).floor() as i64))
         });
@@ -749,7 +774,8 @@ impl ViewerApp {
                 let nx = ((cam.target.x + ox) / ww.max(1.0)).clamp(0.0, 1.0) as f64;
                 let nz = ((cam.target.z + oz) / wh.max(1.0)).clamp(0.0, 1.0) as f64;
                 let target_world = glam::DVec3::new(nx * cww, 0.0, nz * cwh);
-                let half_w = (cam.half_m * (cww as f32 / ww.max(1.0))).clamp(200.0, 20_000.0);
+                let half_w = (cam.half_m * (cww as f32 / ww.max(1.0)))
+                    .clamp(CDLOD_MIN_HALF_W_M, CDLOD_MAX_HALF_W_M);
                 let use_voxel = self.render_mode == RenderMode::Hybrid && half_w <= 1_400.0;
                 let (view, _art_size, recreated) = self.cdlod.render_live(
                     &rs.device,
@@ -757,7 +783,7 @@ impl ViewerApp {
                     target_world,
                     half_w,
                     cam.yaw_deg,
-                    36.0,
+                    CDLOD_PITCH_DEG,
                     screen[0],
                     screen[1],
                     use_voxel,
@@ -981,5 +1007,121 @@ impl eframe::App for ViewerApp {
                 });
             });
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, &rs));
+    }
+}
+
+/// Zoom range and pitch of the far (CDLOD) views.
+const CDLOD_MIN_HALF_W_M: f32 = 200.0;
+const CDLOD_MAX_HALF_W_M: f32 = 20_000.0;
+const CDLOD_PITCH_DEG: f32 = 36.0;
+
+/// Pan by a drag of `dx, dy` screen pixels of `m` metres each. The far views use the CDLOD
+/// camera's axes (`FloatingOrigin::ortho_view_proj`: eye toward `(sin yaw, cos yaw)`), which
+/// differ from the close camera's `(cos yaw, sin yaw)`: with the close axes a drag went the
+/// wrong way after any turn away from 45°.
+fn pan(cam: &mut CloseCamera, far_view: bool, dx: f32, dy: f32, m: f32) {
+    if !far_view {
+        cam.pan_pixels(dx, dy, m);
+        return;
+    }
+    let (sy, cy) = cam.yaw_deg.to_radians().sin_cos();
+    let right = glam::Vec3::new(cy, 0.0, -sy);
+    let fwd = glam::Vec3::new(-sy, 0.0, -cy);
+    let pitch = CDLOD_PITCH_DEG.to_radians().sin();
+    cam.target += right * (-dx * m) + fwd * (dy * m / pitch);
+}
+
+/// The ground point under screen pixel `at` in the far view (scene metres): a ray from the
+/// orthographic CDLOD camera (target at height 0, `half_m` half-width), stepped onto the
+/// ground a few times.
+fn far_pick(
+    cam: &CloseCamera,
+    screen: [u32; 2],
+    at: [f32; 2],
+    ground: impl Fn(f32, f32) -> f32,
+) -> glam::Vec3 {
+    let (w, h) = (screen[0].max(1) as f32, screen[1].max(1) as f32);
+    let (sy, cy) = cam.yaw_deg.to_radians().sin_cos();
+    let (sp, cp) = CDLOD_PITCH_DEG.to_radians().sin_cos();
+    let d = glam::Vec3::new(cp * sy, sp, cp * cy);
+    let right = glam::Vec3::new(cy, 0.0, -sy);
+    let up = right.cross(-d);
+    let (nx, ny) = (at[0] / w * 2.0 - 1.0, 1.0 - at[1] / h * 2.0);
+    let half_h = cam.half_m * h / w;
+    let p0 = glam::Vec3::new(cam.target.x, 0.0, cam.target.z)
+        + right * (nx * cam.half_m)
+        + up * (ny * half_h);
+    let mut t = p0.y / d.y;
+    for _ in 0..8 {
+        let q = p0 - d * t;
+        t = (p0.y - ground(q.x, q.z)) / d.y;
+    }
+    p0 - d * t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cdlod::config::FloatingOrigin;
+
+    /// A drag moves the ground under the pointer with it, at every turn of the far camera.
+    #[test]
+    fn far_pan_keeps_ground_under_pointer() {
+        let (w, h) = (1280.0_f32, 720.0_f32);
+        let half_w = 900.0_f32;
+        for yaw in [0.0_f32, 45.0, 90.0, 135.0, 180.0, 270.0, 315.0] {
+            let mut cam = CloseCamera {
+                target: glam::Vec3::new(5_000.0, 0.0, 7_000.0),
+                yaw_deg: yaw,
+                pitch_deg: 40.0,
+                half_m: half_w,
+                yaw_goal: yaw,
+                shown_art: 0.0,
+            };
+            let ground = glam::DVec3::new(5_130.0, 0.0, 6_940.0);
+            let screen = |cam: &CloseCamera| {
+                let t = cam.target.as_dvec3();
+                let o = FloatingOrigin::snapped(t, 16.0);
+                let (vp, ..) = o.ortho_view_proj(t, cam.yaw_deg, CDLOD_PITCH_DEG, half_w, w / h);
+                let c = vp * o.to_local(ground).extend(1.0);
+                glam::Vec2::new((c.x + 1.0) * 0.5 * w, (1.0 - c.y) * 0.5 * h)
+            };
+            let before = screen(&cam);
+            pan(&mut cam, true, 37.0, -21.0, 2.0 * half_w / w);
+            let moved = screen(&cam) - before;
+            assert!(
+                (moved - glam::Vec2::new(37.0, -21.0)).length() < 0.5,
+                "yaw {yaw}: ground moved {moved:?} for a drag of (37, -21)"
+            );
+        }
+    }
+
+    /// Picking a pixel finds the ground point drawn there.
+    #[test]
+    fn far_pick_finds_the_drawn_point() {
+        let (w, h) = (1280.0_f32, 720.0_f32);
+        let half_w = 1_500.0_f32;
+        let ground = |x: f32, z: f32| 120.0 + 0.05 * x - 0.03 * z;
+        for yaw in [0.0_f32, 45.0, 135.0, 270.0] {
+            let cam = CloseCamera {
+                target: glam::Vec3::new(4_000.0, 0.0, 3_000.0),
+                yaw_deg: yaw,
+                pitch_deg: 40.0,
+                half_m: half_w,
+                yaw_goal: yaw,
+                shown_art: 0.0,
+            };
+            let p = glam::DVec3::new(4_400.0, ground(4_400.0, 2_700.0) as f64, 2_700.0);
+            let t = cam.target.as_dvec3();
+            let o = FloatingOrigin::snapped(t, 16.0);
+            let (vp, ..) = o.ortho_view_proj(t, yaw, CDLOD_PITCH_DEG, half_w, w / h);
+            let c = vp * o.to_local(p).extend(1.0);
+            let at = [(c.x + 1.0) * 0.5 * w, (1.0 - c.y) * 0.5 * h];
+            let hit = far_pick(&cam, [w as u32, h as u32], at, ground);
+            assert!(
+                (hit - p.as_vec3()).length() < 1.0,
+                "yaw {yaw}: picked {hit:?}, drawn at {p:?}"
+            );
+        }
     }
 }
