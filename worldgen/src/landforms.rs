@@ -290,7 +290,7 @@ pub fn evolve(
 
     // 3. Alluvial valley floors: big, gentle rivers lie in flat floodplains a few
     //    hundred metres to a couple of kilometres wide. Steep rivers stay in gorges.
-    valley_floors(grid, &mut h, &drainage, &is_sea, cell_m);
+    valley_floors(grid, &mut h, &drainage, &is_sea, cell_m, seed);
 
     // 4. Hillslope creep: soft rock rounds off, hard rock keeps its edges.
     for _ in 0..3 {
@@ -461,8 +461,14 @@ fn valley_floors(
     drainage: &Drainage,
     is_sea: &[bool],
     cell_m: f32,
+    seed: u64,
 ) {
     let n = grid.len();
+    let w = grid.width;
+    let h_rows = grid.height;
+    let aspect = w as f32 / h_rows as f32;
+    let fp_noise = GradientNoise::new(seed ^ 0xFA11_E401);
+    let wrap = grid.wrap();
     // Nearest channel downstream, its area, and the flow-path distance to it.
     let mut ch = vec![usize::MAX; n];
     let mut path = vec![0.0_f32; n];
@@ -536,10 +542,21 @@ fn valley_floors(
         if s > 0.03 {
             continue;
         }
-        let t = (fp_d[i] / half).clamp(0.0, 1.0);
-        // Floor rises gently, then blends into the valley side at the edge.
-        let floor = h[c] + fp_d[i] * cell_m * 0.004;
-        let blend = t * t * t;
+        let u = ((i % w) as f32 + 0.5) / w as f32;
+        let v = ((i / w) as f32 + 0.5) / h_rows as f32;
+        let fn1 = fp_noise.fbm_map(u, v, 14.0, aspect, 3, 2.0, 0.5, wrap) * 0.5 + 0.5;
+        let fn2 = fp_noise.fbm_map(u + 0.37, v + 0.19, 28.0, aspect, 2, 2.0, 0.5, wrap);
+        // Noise-warp the floodplain half-width & distance so D8 chamfer octagons become
+        // natural curving valley contours.
+        let local_half = (half * (0.62 + 0.76 * fn1)).max(0.8);
+        let d_eff = (fp_d[i] + fn2 * 1.15).max(0.0);
+        let t = (d_eff / local_half).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            continue;
+        }
+        // Gentle rising valley floor blending smoothly into flanking slopes (no sharp flat cut).
+        let floor = h[c] + d_eff * cell_m * 0.006;
+        let blend = t * t * (3.0 - 2.0 * t);
         let target = floor * (1.0 - blend) + h[i] * blend;
         if target < h[i] {
             h[i] = target;

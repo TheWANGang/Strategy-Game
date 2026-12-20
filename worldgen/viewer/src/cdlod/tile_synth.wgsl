@@ -373,7 +373,7 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
         let rw = vec2<f32>(
             vnoise(world_xz / 230.0, 51u) - 0.5,
             vnoise(world_xz / 230.0 + vec2<f32>(13.7, 7.3), 53u) - 0.5,
-        ) * 28.0;
+        ) * 38.0;
         let river_xz = world_xz + rw;
         var cut = 0.0;
         var levee_lift = 0.0;

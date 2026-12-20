@@ -224,6 +224,37 @@ pub fn extract_river_network(
         }
     }
 
+    // Count incoming donors per cell so confluences & springs stay anchored during smoothing.
+    let mut in_deg = vec![0u8; w * h];
+    for &i in &cells {
+        let ni = next[i];
+        if ni != usize::MAX {
+            in_deg[ni] = in_deg[ni].saturating_add(1);
+        }
+    }
+    // Relax raw 100 m D8 cell centers along each river reach with 4 passes of Laplacian smoothing
+    // so 45°/90° grid kinks turn into sweeping natural meanders while keeping junctions anchored.
+    let mut pos: Vec<[f32; 2]> = (0..w * h).map(centre).collect();
+    let mut next_pos = pos.clone();
+    for _ in 0..4 {
+        for &i in &cells {
+            let ni = next[i];
+            let pr = trib[i];
+            if pr != usize::MAX && ni != usize::MAX && in_deg[i] == 1 && in_network(ni) {
+                let a = pos[pr];
+                let c = pos[i];
+                let b = pos[ni];
+                next_pos[i] = [
+                    0.40 * c[0] + 0.30 * (a[0] + b[0]),
+                    0.40 * c[1] + 0.30 * (a[1] + b[1]),
+                ];
+            } else {
+                next_pos[i] = pos[i];
+            }
+        }
+        std::mem::swap(&mut pos, &mut next_pos);
+    }
+
     // Surface height & downstream accumulation order.
     cells.sort_by(|&a, &b| t.flow_accum[b].cmp(&t.flow_accum[a]));
     let mut surface = vec![f32::NAN; w * h];
@@ -332,28 +363,30 @@ pub fn extract_river_network(
             break;
         }
         let ni = next[i];
-        let pa = centre(i);
-        let pb = centre(ni);
+        let pa = pos[i];
+        let pb = pos[ni];
         let before = if trib[i] != usize::MAX {
-            centre(trib[i])
+            pos[trib[i]]
         } else {
             [2.0 * pa[0] - pb[0], 2.0 * pa[1] - pb[1]]
         };
         let after = if next[ni] != usize::MAX && in_network(ni) {
-            centre(next[ni])
+            pos[next[ni]]
         } else {
             [2.0 * pb[0] - pa[0], 2.0 * pb[1] - pa[1]]
         };
         let curv_a = signed_curvature(before, pa, pb);
         let curv_b = signed_curvature(pa, pb, after);
 
-        let a = node(i, surface[i], t.flow_accum[i], arc_s[i], curv_a);
+        let mut a = node(i, surface[i], t.flow_accum[i], arc_s[i], curv_a);
+        a.p = pa;
         let edge_len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
         let mut b = if in_network(ni) && !surface[ni].is_nan() {
             node(ni, surface[ni], t.flow_accum[ni], arc_s[i] + edge_len, curv_b)
         } else {
             node(ni, below_of[i], t.flow_accum[i], arc_s[i] + edge_len, curv_b)
         };
+        b.p = pb;
         // Extend terminal mouths gently toward the actual water cell (never shooting straight
         // past a curving bay like a canal).
         if !in_network(ni) {
