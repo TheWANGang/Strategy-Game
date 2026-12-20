@@ -177,19 +177,40 @@ fn joint_blocks(q: vec2<f32>, s: f32, salt: u32) -> f32 {
     }
     // Distance to the joint (the bisector between the two nearest centres), in cell units.
     let edge = (d2 - d1) * 0.5;
-    return smoothstep(0.0, 0.18, edge) * (0.25 + 0.75 * top);
+    return smoothstep(0.0, 0.18, edge) * (0.15 + 0.85 * top * top * top);
 }
 
-fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, slope: f32, convex: f32, texel: f32) -> vec2<f32> {
+// Parallel grooves running down the slope `dir`, about one per `lam`: a sum of short
+// stripes, each in its own jittered cell and laid in that cell's local frame (so the
+// pattern follows the slope as it turns). Returns -1..1, low in the grooves.
+fn slope_grooves(xz: vec2<f32>, dir: vec2<f32>, lam: f32, salt: u32) -> f32 {
+    let g = xz / lam;
+    let c0 = vec2<i32>(floor(g));
+    let across = vec2<f32>(-dir.y, dir.x);
+    var acc = 0.0;
+    var wsum = 0.0;
+    for (var j = 0; j < 9; j++) {
+        let c = c0 + vec2<i32>(j % 3 - 1, j / 3 - 1);
+        let o = vec2<f32>(c) + vec2<f32>(hash2(c, salt), hash2(c, salt + 3u));
+        let d = g - o;
+        let w = exp(-dot(d, d) * 1.6);
+        acc += cos(dot(d, across) * 6.2832 + hash2(c, salt + 5u) * 6.2832) * w;
+        wsum += w;
+    }
+    return acc / max(wsum, 1e-4);
+}
+
+fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, convex: f32, texel: f32) -> vec2<f32> {
+    let slope = length(grad);
     let hard = rock.r;
     let soil = rock.g;
     let bedded = rock.b;
     let joint = max(rock.a, 2.0);
     let bare = clamp(1.0 - soil / 1.2, 0.0, 1.0) * (0.35 + 0.65 * max(convex, slope));
 
-    // Weathered surface: amplitude ~ wavelength^H; soft rock smooth (H = 1), hard rock keeps
-    // more of its roughness at small scales (H = 0.75).
-    let hurst = mix(1.0, 0.75, hard);
+    // Weathered surface: amplitude ~ wavelength^H; soft rock smoother, hard rock keeps
+    // more of its roughness at small scales.
+    let hurst = mix(0.82, 0.66, hard);
     var weather = 0.0;
     var lam = 640.0;
     for (var k = 0u; k < 10u; k++) {
@@ -232,7 +253,19 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, slope: f32, convex: f3
     let ledge = (stair - z) * t * firm * band(t, texel);
     let w_bed = bedded * hard * bare * smoothstep(0.12, 0.5, slope);
 
-    return vec2<f32>(weather + proud + ledge * w_bed, weather / 13.0);
+    // Gullies: runoff cuts grooves straight down the slope, deeper in soft ground and where
+    // more water gathers; hard rock holds them to shallow chutes.
+    let down = -grad / max(slope, 1e-4);
+    let runoff = smoothstep(0.06, 0.45, slope) * (1.0 - 0.6 * hard) * (0.4 + 0.6 * (1.0 - convex));
+    var gully = 0.0;
+    for (var k = 0u; k < 2u; k++) {
+        let lam = select(36.0, 110.0, k == 0u);
+        let n = slope_grooves(xz, down, lam, 171u + k * 11u);
+        gully -= smoothstep(0.2, -0.85, n) * lam * 0.07 * band(lam, texel);
+    }
+    gully *= runoff;
+
+    return vec2<f32>(weather + gully + proud + ledge * w_bed, weather / 13.0);
 }
 
 // Returns (distance_to_segment, along_segment_param_h in 0..1).
@@ -274,9 +307,8 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
     let gstep = max(texel, 4.0);
     let gx = sample_macro(world_xz + vec2<f32>(gstep, 0.0)).r * relief - bed;
     let gz = sample_macro(world_xz + vec2<f32>(0.0, gstep)).r * relief - bed;
-    let slope = length(vec2<f32>(gx, gz)) / gstep;
-    let convex = clamp(1.0 - twi_reg * 1.4, 0.0, 1.0);
-    let rr = rock_relief(world_xz, bed, sample_rock(world_xz), slope, convex, texel);
+        let convex = clamp(1.0 - twi_reg * 1.4, 0.0, 1.0);
+    let rr = rock_relief(world_xz, bed, sample_rock(world_xz), vec2<f32>(gx, gz) / gstep, convex, texel);
     let swale = rr.y;
     let water_fade = select(1.0, 0.15, water > NO_WATER * 0.5);
     bed += rr.x * water_fade;
