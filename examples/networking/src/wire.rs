@@ -76,7 +76,7 @@ pub(crate) enum DemoMessage {
         snapshot: GameStateSnapshot,
     },
     GameCheckpoint {
-        checkpoint: SignedGameCheckpoint,
+        checkpoint: Box<SignedGameCheckpoint>,
     },
     RosterChangeProposal {
         proposal: RosterChangeProposal,

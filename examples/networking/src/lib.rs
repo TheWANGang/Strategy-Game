@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn game_checkpoint_messages_round_trip() {
         let message = DemoMessage::GameCheckpoint {
-            checkpoint: SignedGameCheckpoint {
+            checkpoint: Box::new(SignedGameCheckpoint {
                 checkpoint: GameCheckpoint {
                     sequence: 4,
                     game_id: "a1b2".into(),
@@ -336,7 +336,7 @@ mod tests {
                     pending_roster_change: None,
                 },
                 signature: vec![4, 5, 6],
-            },
+            }),
         };
         let bytes = encode_message(&message).expect("encode checkpoint message");
         assert_eq!(

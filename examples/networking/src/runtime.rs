@@ -1553,7 +1553,7 @@ impl Runtime {
             return Ok(());
         };
         let message = DemoMessage::GameCheckpoint {
-            checkpoint: signed.clone(),
+            checkpoint: Box::new(signed.clone()),
         };
         let bytes = encode_message(&message).map_err(|error| error.to_string())?;
         let mut failed = Vec::new();
@@ -1635,7 +1635,7 @@ impl Runtime {
             return Ok(());
         }
         let bytes = encode_message(&DemoMessage::GameCheckpoint {
-            checkpoint: checkpoint.clone(),
+            checkpoint: Box::new(checkpoint.clone()),
         })
         .map_err(|error| error.to_string())?;
         self.send_game_checkpoint_to_peer(mesh, peer, checkpoint, &bytes)
@@ -1675,7 +1675,7 @@ impl Runtime {
         &mut self,
         mesh: &mut DemoMesh,
         from: PeerId,
-        signed: SignedGameCheckpoint,
+        signed: Box<SignedGameCheckpoint>,
     ) -> Result<(), String> {
         let checkpoint = &signed.checkpoint;
         if checkpoint.game_id.is_empty() || checkpoint.game_id.len() > 256 {
@@ -1823,7 +1823,7 @@ impl Runtime {
             .and_then(|game| game.last_checkpoint.clone());
         if let Some(checkpoint) = checkpoint {
             let bytes = encode_message(&DemoMessage::GameCheckpoint {
-                checkpoint: checkpoint.clone(),
+                checkpoint: Box::new(checkpoint.clone()),
             })
             .map_err(|error| error.to_string())?;
             return self

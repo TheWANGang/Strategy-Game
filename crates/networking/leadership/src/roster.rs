@@ -18,6 +18,10 @@ impl Roster {
     ///
     /// Membership changes require a new roster epoch and are not performed by
     /// this type.
+    ///
+    /// # Errors
+    /// Returns [`LeadershipError::EmptyRoster`] or
+    /// [`LeadershipError::DuplicateMember`] for invalid membership.
     pub fn new(epoch: u64, members: impl IntoIterator<Item = PeerId>) -> Result<Self> {
         let mut set = BTreeSet::new();
         for member in members {
@@ -67,6 +71,7 @@ impl Roster {
     }
 
     /// Voters in stable peer-id order.
+    #[must_use]
     pub fn members(&self) -> impl ExactSizeIterator<Item = PeerId> + '_ {
         self.members.iter().copied()
     }
@@ -95,7 +100,8 @@ mod tests {
     #[test]
     fn calculates_strict_majority_for_odd_and_even_rosters() {
         for (size, quorum) in [(1, 1), (2, 2), (3, 2), (4, 3), (5, 3)] {
-            let members = (0..size).map(|value| peer(value as u8));
+            let members =
+                (0..size).map(|value| peer(u8::try_from(value).expect("test size fits u8")));
             let roster = Roster::new(7, members).expect("valid roster");
             assert_eq!(roster.quorum(), quorum);
             assert_eq!(roster.len(), size);

@@ -25,6 +25,9 @@ pub struct GameId(Vec<u8>);
 
 impl GameId {
     /// Create a game id containing between 1 and 256 bytes.
+    ///
+    /// # Errors
+    /// Returns an error if `bytes` is empty or exceeds 256 bytes.
     pub fn new(bytes: impl Into<Vec<u8>>) -> Result<Self> {
         let bytes = bytes.into();
         if bytes.is_empty() || bytes.len() > GAME_ID_MAX_BYTES {
@@ -433,7 +436,7 @@ impl LeadershipMachine {
         };
         let activation = RefereeActivation {
             referee: referee.to_vec(),
-            certificate: Some(self.certificate_to_wire(certificate)),
+            certificate: Some(Self::certificate_to_wire(certificate)),
             signature: signature.clone(),
         };
         self.encode(term, leadership_envelope::Body::Activation(activation))
@@ -618,7 +621,7 @@ impl LeadershipMachine {
                     if candidate != self.local_peer && !self.is_nominated_candidate(candidate) {
                         return Err(LeadershipError::CandidateNotNominated(candidate));
                     }
-                    self.request_vote_persistence(term, candidate)
+                    Ok(self.request_vote_persistence(term, candidate))
                 }
             };
         }
@@ -631,7 +634,7 @@ impl LeadershipMachine {
         if candidate != self.local_peer && !self.is_nominated_candidate(candidate) {
             return Err(LeadershipError::CandidateNotNominated(candidate));
         }
-        self.request_vote_persistence(term, candidate)
+        Ok(self.request_vote_persistence(term, candidate))
     }
 
     fn restart_election(&mut self, term: u64, candidate: PeerId) -> Result<Vec<Effect>> {
@@ -659,10 +662,10 @@ impl LeadershipMachine {
             .highest_term
             .checked_add(1)
             .ok_or(LeadershipError::TermExhausted)?;
-        self.request_vote_persistence(next_term, candidate)
+        Ok(self.request_vote_persistence(next_term, candidate))
     }
 
-    fn request_vote_persistence(&mut self, term: u64, candidate: PeerId) -> Result<Vec<Effect>> {
+    fn request_vote_persistence(&mut self, term: u64, candidate: PeerId) -> Vec<Effect> {
         let previous_referee = self.current_referee();
         let expected = self.persisted_state(term, Some(candidate));
         self.pending = Some(PendingPersistence {
@@ -673,7 +676,7 @@ impl LeadershipMachine {
                 previous_referee,
             },
         });
-        Ok(vec![Effect::PersistState(expected)])
+        vec![Effect::PersistState(expected)]
     }
 
     fn storage_persisted(
@@ -930,7 +933,7 @@ impl LeadershipMachine {
         let certificate = self.make_certificate(term, candidate)?;
         let certificate_payload = match self.encode(
             term,
-            leadership_envelope::Body::Certificate(self.certificate_to_wire(&certificate)),
+            leadership_envelope::Body::Certificate(Self::certificate_to_wire(&certificate)),
         ) {
             Ok(payload) => payload,
             Err(error) => {
@@ -939,9 +942,9 @@ impl LeadershipMachine {
                 return Err(error);
             }
         };
-        effects.extend(self.set_elected(certificate.clone()));
+        effects.extend(self.set_elected(&certificate));
         effects.push(Effect::ElectionCertified(certificate.clone()));
-        effects.extend(self.broadcast(certificate_payload));
+        effects.extend(self.broadcast(&certificate_payload));
         Ok(effects)
     }
 
@@ -1046,7 +1049,7 @@ impl LeadershipMachine {
             self.voter_choices.insert(vote.voter, vote.candidate);
             self.votes.insert(vote.voter, vote.clone());
         }
-        let effects = self.set_elected(certificate.clone());
+        let effects = self.set_elected(&certificate);
         let mut output = effects;
         output.push(Effect::ElectionCertified(certificate));
         Ok(output)
@@ -1166,14 +1169,14 @@ impl LeadershipMachine {
         self.activation_signature = Some(signature.clone());
         let activation = RefereeActivation {
             referee: referee.to_vec(),
-            certificate: Some(self.certificate_to_wire(&certificate)),
+            certificate: Some(Self::certificate_to_wire(&certificate)),
             signature,
         };
         let payload = self.encode(term, leadership_envelope::Body::Activation(activation))?;
         self.current_term = term;
         self.state = LeadershipState::Active { referee, term };
         let mut effects = vec![Effect::StateChanged(self.state.clone())];
-        effects.extend(self.broadcast(payload));
+        effects.extend(self.broadcast(&payload));
         Ok(effects)
     }
 
@@ -1207,9 +1210,9 @@ impl LeadershipMachine {
         };
         let payload = self.encode(
             term,
-            leadership_envelope::Body::Vote(self.vote_to_wire(&vote)),
+            leadership_envelope::Body::Vote(Self::vote_to_wire(&vote)),
         )?;
-        let mut effects = self.broadcast(payload);
+        let mut effects = self.broadcast(&payload);
         effects.extend(self.record_vote(term, vote)?);
         Ok(effects)
     }
@@ -1243,7 +1246,7 @@ impl LeadershipMachine {
         })
     }
 
-    fn set_elected(&mut self, certificate: ElectionCertificate) -> Vec<Effect> {
+    fn set_elected(&mut self, certificate: &ElectionCertificate) -> Vec<Effect> {
         self.highest_term = self.highest_term.max(certificate.term);
         self.certificate = Some(certificate.clone());
         self.state = LeadershipState::ElectedAwaitingActivation {
@@ -1253,13 +1256,13 @@ impl LeadershipMachine {
         vec![Effect::StateChanged(self.state.clone())]
     }
 
-    fn broadcast(&self, payload: Vec<u8>) -> Vec<Effect> {
+    fn broadcast(&self, payload: &[u8]) -> Vec<Effect> {
         self.roster
             .members()
             .filter(|peer| *peer != self.local_peer)
             .map(|peer| Effect::SendTo {
                 peer,
-                payload: payload.clone(),
+                payload: payload.to_vec(),
             })
             .collect()
     }
@@ -1304,7 +1307,7 @@ impl LeadershipMachine {
         }
     }
 
-    fn vote_to_wire(&self, vote: &VoteRecord) -> WireVote {
+    fn vote_to_wire(vote: &VoteRecord) -> WireVote {
         WireVote {
             voter: vote.voter.to_vec(),
             candidate: vote.candidate.to_vec(),
@@ -1312,14 +1315,10 @@ impl LeadershipMachine {
         }
     }
 
-    fn certificate_to_wire(&self, certificate: &ElectionCertificate) -> WireCertificate {
+    fn certificate_to_wire(certificate: &ElectionCertificate) -> WireCertificate {
         WireCertificate {
             candidate: certificate.candidate.to_vec(),
-            votes: certificate
-                .votes
-                .iter()
-                .map(|vote| self.vote_to_wire(vote))
-                .collect(),
+            votes: certificate.votes.iter().map(Self::vote_to_wire).collect(),
         }
     }
 
@@ -1389,6 +1388,25 @@ mod tests {
                 Err(SignatureError::new("signature mismatch"))
             }
         }
+    }
+
+    fn assert_active_proof(
+        game_id: &GameId,
+        roster: &Roster,
+        proof: &[u8],
+        expected: PeerId,
+        verifier: &TestVerifier,
+    ) {
+        assert_eq!(
+            LeadershipMachine::verify_active_proof(game_id, roster, proof, verifier)
+                .expect("verify active proof"),
+            (expected, 1)
+        );
+        let mut tampered = proof.to_vec();
+        tampered.push(0);
+        assert!(
+            LeadershipMachine::verify_active_proof(game_id, roster, &tampered, verifier).is_err()
+        );
     }
 
     fn peer(value: u8) -> PeerId {
@@ -1692,26 +1710,12 @@ mod tests {
             .expect("encode active proof")
             .expect("active machine has proof");
         let roster = Roster::new(1, [p1, p2]).expect("valid roster");
-        assert_eq!(
-            LeadershipMachine::verify_active_proof(
-                &GameId::new(b"game-1".to_vec()).expect("valid game id"),
-                &roster,
-                &proof,
-                &verifier,
-            )
-            .expect("verify active proof"),
-            (p1, 1)
-        );
-        let mut tampered = proof;
-        tampered.push(0);
-        assert!(
-            LeadershipMachine::verify_active_proof(
-                &GameId::new(b"game-1".to_vec()).expect("valid game id"),
-                &roster,
-                &tampered,
-                &verifier,
-            )
-            .is_err()
+        assert_active_proof(
+            &GameId::new(b"game-1".to_vec()).expect("valid game id"),
+            &roster,
+            &proof,
+            p1,
+            &verifier,
         );
     }
 

@@ -28,12 +28,18 @@ pub trait Signer {
     ///
     /// Implementations must use the identity corresponding to the local peer
     /// supplied when constructing the leadership machine.
+    ///
+    /// # Errors
+    /// Returns an error if the implementation cannot produce a valid signature.
     fn sign(&self, statement: &[u8]) -> Result<Vec<u8>, SignatureError>;
 }
 
 /// Verifies a canonical leadership statement against a roster member.
 pub trait Verifier {
     /// Verify that `signature` authenticates `statement` as `signer`.
+    ///
+    /// # Errors
+    /// Returns an error if the signature is invalid or cannot be verified.
     fn verify(
         &self,
         signer: PeerId,
