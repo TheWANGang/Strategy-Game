@@ -354,12 +354,32 @@ pub fn extract_river_network(
         } else {
             node(ni, below_of[i], t.flow_accum[i], arc_s[i] + edge_len, curv_b)
         };
-        // Extend terminal sea mouths half a cell seaward so rivers never stop short on a flat beach bar.
-        if !in_network(ni) && !t.is_land(ni) {
-            let dx = pb[0] - pa[0];
-            let dz = pb[1] - pa[1];
-            let l = (dx * dx + dz * dz).sqrt().max(1.0);
-            b.p = [pb[0] + dx / l * cell * 0.65, pb[1] + dz / l * cell * 0.65];
+        // Extend terminal mouths gently toward the actual water cell (never shooting straight
+        // past a curving bay like a canal).
+        if !in_network(ni) {
+            if !t.is_land(ni) {
+                let dx = pb[0] - pa[0];
+                let dz = pb[1] - pa[1];
+                let l = (dx * dx + dz * dz).sqrt().max(1.0);
+                b.p = [pb[0] + dx / l * cell * 0.55, pb[1] + dz / l * cell * 0.55];
+                b.y = sea;
+            } else {
+                // Find the lowest water neighbour right next to `ni` so the channel curves into the sea.
+                let nx = ni % w;
+                let ny = ni / w;
+                let mut best_p = pb;
+                let mut best_e = t.elevation_m[ni];
+                for d in 0..8 {
+                    if let Some(si) = t.index(nx as i64 + D8_DX[d], ny as i64 + D8_DY[d]) {
+                        if !t.is_land(si) && t.elevation_m[si] < best_e {
+                            best_e = t.elevation_m[si];
+                            best_p = centre(si);
+                        }
+                    }
+                }
+                b.p = best_p;
+                b.y = sea;
+            }
         }
 
         let hard_edge = (a.hard + b.hard) * 0.5;
