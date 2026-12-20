@@ -9,6 +9,7 @@
 mod auth;
 mod error;
 mod machine;
+mod membership;
 mod roster;
 
 mod wire {
@@ -21,6 +22,7 @@ pub use machine::{
     Effect, ElectionCertificate, GameId, Input, LeadershipMachine, LeadershipState, PersistedState,
     VoteRecord,
 };
+pub use membership::{RosterChangeApproval, RosterChangeCertificate};
 pub use roster::Roster;
 
 /// Leadership wire protocol version.

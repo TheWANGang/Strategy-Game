@@ -1,6 +1,10 @@
 # Referee and turn protocol
 
-Status: **Proposed semantic design; not a wire specification**
+Status: **Proposed semantic design; not a production wire specification**
+
+The networking browser demo implements a prototype late-admission flow above
+the mesh. Its JSON messages and browser persistence demonstrate the decisions
+below but do not define a production-ready consensus protocol.
 
 This document describes the game-level protocol above the
 [game-agnostic mesh transport](../../net/README.md). It records behavior
@@ -114,13 +118,29 @@ locks the electorate are not specified here.
 
 ### 4.2 Joining an existing game
 
-A joiner learns which referee is current and accepts that authority. It does
-not trigger a replacement vote just by joining. The joiner needs enough state
-to participate without treating older results as current.
+A mesh join does not itself change game membership. The late peer requests a
+snapshot containing the game id, current roster and epoch, elected leader and
+term, and turn display state. It remains read-only while waiting for an
+admission decision; the snapshot is not the referee's hidden state and does
+not let the requester submit actions or vote in the current epoch.
 
-The protocol has not decided whether a joiner is a voter, how late seating
-changes the electorate, what state is safe to disclose to a new player, or
-whether joining mid-turn is permitted.
+The active leader proposes adding exactly one peer. Existing members
+explicitly approve the proposed expansion by signing a domain-separated
+statement bound to the game, old and next roster epochs, both canonical
+rosters, the added peer, and the voter. The application persists one decision
+per identity, game, and old epoch before sending an approval. A strict majority
+of the old roster must approve; otherwise membership remains unchanged.
+
+Quorum approval does not interrupt an in-progress turn. The old roster
+completes and signs that turn, then the signed turn certificate and roster
+change certificate activate the expanded roster at the boundary. The game id,
+completed turn number, and last result are carried forward; the new epoch
+starts with no prior leadership votes. A fresh election must activate before
+the next turn opens. The admitted peer may vote in that election, but cannot
+submit turn actions before it completes.
+
+The demo coordinates one roster expansion at a time. The mesh remains
+game-agnostic, and admission does not transfer complete hidden referee state.
 
 ### 4.3 Referee unavailable
 
@@ -250,8 +270,12 @@ The `crates/networking/leadership` crate implements this limited v1:
 
 - The game/lobby layer supplies a fixed `Roster` and its epoch. Quorum is a
   strict majority, `floor(N / 2) + 1`; an empty roster is invalid.
-- All roster members are eligible candidates. A late joiner is not a voter
-  until a future, separately specified roster transition creates a new roster.
+- All roster members are eligible candidates. A late joiner becomes a voter
+  only after an old-roster majority certifies the next-epoch expansion.
+- `RosterChangeCertificate` validates signatures from a strict majority of
+  the old roster for adding exactly one member in the next epoch. The
+  application still owns durable one-decision-per-epoch storage, turn-boundary
+  activation, and construction of the new fixed-roster machine.
 - A local election command is accepted only before initial leadership or while
   the machine is paused. Unreachability pauses an active referee but never
   starts a vote. The command carries the explicitly selected candidate.
@@ -275,8 +299,8 @@ under arbitrary partitions and message delay. See the crate README for its
 adapter contract and limitations.
 
 The vote timeout/retry and game-abandonment policy are not implemented. The
-game remains non-active if no certificate is reached. The roster epoch source
-and future membership-transition protocol also remain outside this crate.
+game remains non-active if no certificate is reached. The game application
+coordinates roster epochs and applies verified roster-change certificates.
 
 ## 8. State needed by a successor
 
@@ -310,7 +334,7 @@ after an unrecoverable referee loss will let the game resume.
 | Players vote for a replacement | Change authority only after an explicit quorum vote. | Electorate, threshold, candidate rules, state transfer, fencing. |
 | Vote cannot reach quorum | Remain paused; do not elect automatically. | Whether/how players can retry or abandon the game. |
 | Ordinary player misses an entire turn | Referee simulates and signs an AI action for that seat. | Absence deadline, AI policy, override and review behavior. |
-| New player joins | Player assumes the current referee. | State disclosure, turn boundary, voting rights, roster changes. |
+| New mesh peer joins an active game | It sees a read-only leadership/turn snapshot; old-roster quorum approval and a signed turn boundary admit it for the next epoch, followed by a fresh election. | Complete hidden-state transfer and recovery after missed activation. |
 | Duplicate or reordered gossip | Recipients need to identify duplicates and respect turn order. | Exact IDs, buffering, retransmission, stale-message policy. |
 | Conflicting signed results | A signature alone does not resolve which result is valid. | Whether to halt, investigate, validate, or apply a deterministic conflict rule. |
 | Network partition | No timeout-based election. | Whether a reachable subset may continue with the referee, or the whole game pauses. |
@@ -340,7 +364,7 @@ receive it.
 |------|---------------------|----------------|
 | Initial selection | When is the first referee selected, and which players may vote? | No authoritative turn may start before peers agree on the referee. |
 | Role naming | Are “referee” and “leader” synonyms? | Message and UI language must describe one consistent authority model. |
-| Membership | How are roster epochs agreed, and how can membership change safely? When can late joiners vote? | The v1 library accepts a fixed roster only; a transition affects quorum and safety. |
+| Membership recovery | How should production clients recover if they miss the signed activation, or if leadership changes during an in-flight admission? | The demo supports one prototype transition at a time; it does not provide a replicated consensus log or activation retransmission protocol. |
 | Election | Who may invoke the local election command, and what retry or abandonment policy applies when no quorum is reached? | The v1 library permits a command only before initial leadership or while locally paused, but does not manage UI authorization, timeouts, or retries. |
 | Absence | What detects referee/player absence, and what deadlines apply? | Separates temporary network issues from a full-turn absence or departure. |
 | Pause | What happens to pending submissions and partial turn work? | Prevents peers from disagreeing about which actions were accepted. |

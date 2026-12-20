@@ -6,7 +6,7 @@ leadership state machine; it does not own a mesh driver.
 
 ## Responsibilities
 
-- Hold a fixed voter roster and calculate strict-majority quorum.
+- Hold a fixed voter roster per machine and calculate strict-majority quorum.
 - Let every roster member stand as a candidate; the caller explicitly chooses
   the candidate when starting or joining a vote.
 - Accept only explicit leadership votes; mesh reachability changes pause or
@@ -16,6 +16,8 @@ leadership state machine; it does not own a mesh driver.
 - Require the caller to durably store the local term and vote before the vote
   is signed and broadcast.
 - Expose a state-ready activation gate for the elected referee.
+- Validate a strict-majority certificate that adds exactly one member in the
+  next roster epoch.
 
 ## Not responsible for
 
@@ -43,11 +45,15 @@ caller; retry policy is also the caller's responsibility.
 Election messages use this crate's versioned Protobuf schema and travel as
 opaque application payload bytes. The concrete signer and verifier are
 provided by the caller; this crate does not select a cryptographic algorithm.
-The roster epoch is supplied by the game/lobby layer. Membership changes are
-not supported inside this crate; a new roster requires a new machine and a
-separately designed transition. Persisted state carries and validates both the
-game id and roster epoch, so storage must return the record for that exact
-scope.
+The roster epoch is supplied by the game/lobby layer. A
+[`RosterChangeCertificate`](src/membership.rs) validates domain-separated
+signatures from a strict majority of the old roster for adding one peer in
+exactly the next epoch. It does not sequence or apply the transition: the
+application must finish the current turn, install a new `Roster`, and create
+a new `LeadershipMachine`. Persisted election state carries and validates both
+the game id and roster epoch, so storage must return the record for that exact
+scope. Applications should persist one approval decision per game and old
+epoch before publishing a signature, as the browser demo does.
 
 Elections can be started only before initial leadership or while locally
 paused. An unreachable referee never starts an election. If that referee
@@ -58,13 +64,16 @@ non-active `Voting` state.
 ## Safety limits
 
 Strict-majority certificates require an authenticated fixed roster and durable
-one-vote-per-term records. Quorum guarantees are term-scoped: this crate is not
-a consensus log, does not provide Byzantine-fault tolerance, and does not
-prove global single-leader safety under arbitrary partitions or delayed
-messages. Applications must not treat it as Raft or as protection from a
-malicious referee. A quorum certificate only elects a successor; it does not
-activate that peer until the caller confirms state recovery. The crate neither
-transfers nor validates the hidden game state.
+one-vote-per-term records. Roster-change certificates prove only that the old
+roster approved one membership expansion; durable one-decision-per-epoch
+storage remains the application's responsibility. Quorum guarantees are
+term-scoped: this crate is not a consensus log, does not provide
+Byzantine-fault tolerance, and does not prove global single-leader safety
+under arbitrary partitions or delayed messages. Applications must not treat
+it as Raft or as protection from a malicious referee. An election certificate
+only elects a successor; it does not activate that peer until the caller
+confirms state recovery. The crate neither transfers nor validates the hidden
+game state.
 
 ## Minimal reducer flow
 

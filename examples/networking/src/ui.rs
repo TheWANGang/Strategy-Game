@@ -5,7 +5,10 @@ use futures_channel::mpsc::UnboundedSender;
 use mesh::{PeerId, PeerStatus, PeerTopology};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
-use web_sys::{Document, Element, Event, HtmlButtonElement, HtmlInputElement, HtmlSelectElement};
+use web_sys::{
+    Document, Element, Event, HtmlButtonElement, HtmlInputElement, HtmlSelectElement,
+    UrlSearchParams,
+};
 
 use crate::{Command, wire::DemoAction};
 
@@ -30,7 +33,9 @@ pub(crate) struct GameView<'a> {
     pub(crate) candidate: &'a str,
     pub(crate) roster: &'a str,
     pub(crate) turn: &'a str,
+    pub(crate) admission: &'a str,
     pub(crate) controls: GameControls,
+    pub(crate) can_approve_admission: bool,
     pub(crate) ready_label: &'a str,
     pub(crate) actions: &'a [String],
 }
@@ -46,16 +51,19 @@ impl Ui {
             .ok_or_else(|| wasm_bindgen::JsValue::from_str("browser window is unavailable"))?
             .document()
             .ok_or_else(|| wasm_bindgen::JsValue::from_str("browser document is unavailable"))?;
-        Ok(Self {
+        let ui = Self {
             document,
             logs: RefCell::new(VecDeque::new()),
-        })
+        };
+        ui.initialize_connection_fields()?;
+        Ok(ui)
     }
 
     pub(crate) fn bind(
         &self,
         sender: UnboundedSender<Command>,
     ) -> Result<(), wasm_bindgen::JsValue> {
+        bind_connection_query_sync(&self.document)?;
         bind_click(&self.document, "connect", sender.clone(), |document| {
             let signaling_url = input_value(document, "signaling-url")
                 .ok_or_else(|| "Signaling URL is missing.".to_owned())?;
@@ -77,6 +85,9 @@ impl Ui {
         })?;
         bind_click(&self.document, "vote", sender.clone(), |_| {
             Ok(Some(Command::Vote))
+        })?;
+        bind_click(&self.document, "approve-admission", sender.clone(), |_| {
+            Ok(Some(Command::ApproveAdmission))
         })?;
         bind_click(&self.document, "add-action", sender.clone(), |document| {
             Ok(Some(Command::AddAction(action_from_form(document)?)))
@@ -359,7 +370,13 @@ impl Ui {
         set_text(&self.document, "candidate-state", view.candidate);
         set_text(&self.document, "roster-state", view.roster);
         set_text(&self.document, "turn-state", view.turn);
+        set_text(&self.document, "admission-state", view.admission);
         set_text(&self.document, "ready", view.ready_label);
+        set_button_disabled(
+            &self.document,
+            "approve-admission",
+            !view.can_approve_admission,
+        );
         let (can_start, can_vote, can_act, can_ready) = match view.controls {
             GameControls::Disabled => (false, false, false, false),
             GameControls::StartGame => (true, false, false, false),
@@ -409,6 +426,72 @@ impl Ui {
     fn svg_element(&self, name: &str) -> Result<Element, wasm_bindgen::JsValue> {
         self.document.create_element_ns(Some(SVG_NS), name)
     }
+
+    fn initialize_connection_fields(&self) -> Result<(), wasm_bindgen::JsValue> {
+        let window = web_sys::window()
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("browser window is unavailable"))?;
+        let params = UrlSearchParams::new_with_str(&window.location().search()?)?;
+        for (parameter, input_id) in [("signaling", "signaling-url"), ("room", "room-id")] {
+            if let Some(value) = params.get(parameter) {
+                let input = self
+                    .document
+                    .get_element_by_id(input_id)
+                    .ok_or_else(|| {
+                        wasm_bindgen::JsValue::from_str(&format!("missing input #{input_id}"))
+                    })?
+                    .dyn_into::<HtmlInputElement>()?;
+                input.set_value(&value);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn bind_connection_query_sync(document: &Document) -> Result<(), wasm_bindgen::JsValue> {
+    for id in ["signaling-url", "room-id"] {
+        let element = document
+            .get_element_by_id(id)
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str(&format!("missing input #{id}")))?;
+        let document = document.clone();
+        let callback = Closure::wrap(Box::new(move |_event: Event| {
+            if let Err(error) = update_connection_query(&document) {
+                set_text(
+                    &document,
+                    "error",
+                    &format!("Could not update connection URL: {error:?}"),
+                );
+            }
+        }) as Box<dyn FnMut(Event)>);
+        element.add_event_listener_with_callback("input", callback.as_ref().unchecked_ref())?;
+        HANDLERS.with(|handlers| handlers.borrow_mut().push(callback));
+    }
+    Ok(())
+}
+
+fn update_connection_query(document: &Document) -> Result<(), wasm_bindgen::JsValue> {
+    let window = web_sys::window()
+        .ok_or_else(|| wasm_bindgen::JsValue::from_str("browser window is unavailable"))?;
+    let location = window.location();
+    let params = UrlSearchParams::new_with_str(&location.search()?)?;
+    for (parameter, input_id) in [("signaling", "signaling-url"), ("room", "room-id")] {
+        let value = input_value(document, input_id).ok_or_else(|| {
+            wasm_bindgen::JsValue::from_str(&format!("missing input #{input_id}"))
+        })?;
+        params.set(parameter, &value);
+    }
+    let query = params
+        .to_string()
+        .as_string()
+        .ok_or_else(|| wasm_bindgen::JsValue::from_str("connection URL query is unavailable"))?;
+    let query = if query.is_empty() {
+        String::new()
+    } else {
+        format!("?{query}")
+    };
+    let url = format!("{}{query}{}", location.pathname()?, location.hash()?);
+    window
+        .history()?
+        .replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url))
 }
 
 fn bind_click(

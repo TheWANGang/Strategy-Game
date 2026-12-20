@@ -46,6 +46,10 @@ pub enum LeadershipError {
     },
     /// A voter sent conflicting ballots for the same term.
     EquivocatingVote(PeerId),
+    /// A peer appears more than once in a roster-change certificate.
+    DuplicateRosterChangeVoter(PeerId),
+    /// A proposed roster transition does not add exactly one peer in the next epoch.
+    InvalidRosterChange(&'static str),
     /// A message was signed by a peer other than its mesh origin.
     SenderMismatch,
     /// A remote signature did not verify for the claimed peer.
@@ -94,6 +98,15 @@ impl std::fmt::Display for LeadershipError {
             }
             Self::EquivocatingVote(peer) => {
                 write!(f, "peer {peer} sent conflicting votes for one term")
+            }
+            Self::DuplicateRosterChangeVoter(peer) => {
+                write!(
+                    f,
+                    "peer {peer} appears more than once in a roster-change certificate"
+                )
+            }
+            Self::InvalidRosterChange(reason) => {
+                write!(f, "invalid roster change: {reason}")
             }
             Self::SenderMismatch => f.write_str("mesh sender does not match message signer"),
             Self::InvalidSignature(peer) => write!(f, "invalid signature from {peer}"),

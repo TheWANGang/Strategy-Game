@@ -35,7 +35,9 @@ web-sys = { version = "0.3.107", features = [
     "HtmlButtonElement",
     "HtmlInputElement",
     "HtmlSelectElement",
+    "History",
     "Location",
     "Storage",
+    "UrlSearchParams",
     "Window",
 ] }

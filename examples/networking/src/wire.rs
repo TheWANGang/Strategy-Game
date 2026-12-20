@@ -60,6 +60,26 @@ pub(crate) enum DemoMessage {
         candidate: String,
         roster_epoch: u64,
     },
+    GameStateRequest {
+        requester: String,
+    },
+    GameStateSnapshot {
+        snapshot: GameStateSnapshot,
+    },
+    RosterChangeProposal {
+        proposal: RosterChangeProposal,
+    },
+    RosterChangeApproval {
+        approval: SignedRosterChangeApproval,
+    },
+    RosterChangeCertificate {
+        certificate: RosterChangeProof,
+    },
+    RosterActivated {
+        certificate: RosterChangeProof,
+        turn: UnsignedCertificate,
+        turn_signature: Vec<u8>,
+    },
     ActionAdded {
         game_id: String,
         turn: u64,
@@ -92,6 +112,43 @@ pub(crate) enum DemoMessage {
         body: UnsignedCertificate,
         signature: Vec<u8>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct GameStateSnapshot {
+    pub(crate) game_id: String,
+    pub(crate) roster: Vec<String>,
+    pub(crate) roster_epoch: u64,
+    pub(crate) candidate: String,
+    pub(crate) leader: String,
+    pub(crate) term: u64,
+    pub(crate) turn: u64,
+    pub(crate) previous_turn: Option<u64>,
+    pub(crate) turn_phase: String,
+    pub(crate) last_result: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RosterChangeProposal {
+    pub(crate) game_id: String,
+    pub(crate) old_epoch: u64,
+    pub(crate) new_epoch: u64,
+    pub(crate) proposer: String,
+    pub(crate) added_peer: String,
+    pub(crate) new_roster: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignedRosterChangeApproval {
+    pub(crate) proposal: RosterChangeProposal,
+    pub(crate) voter: String,
+    pub(crate) signature: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RosterChangeProof {
+    pub(crate) proposal: RosterChangeProposal,
+    pub(crate) approvals: Vec<SignedRosterChangeApproval>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

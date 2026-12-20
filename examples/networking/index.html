@@ -56,6 +56,8 @@
             <button id="vote" disabled>Vote for candidate</button>
           </div>
           <p id="candidate-state" class="muted">Candidate: —</p>
+          <p id="admission-state" class="muted">No pending roster changes.</p>
+          <button id="approve-admission" disabled>Approve new player</button>
         </section>
 
         <section class="panel">
@@ -92,7 +94,7 @@
         <ol id="network-log" class="network-log"></ol>
       </section>
       <p id="error" class="error" role="alert"></p>
-      <footer>Demo only: game membership is fixed after start; later mesh peers are visible but not voters.</footer>
+      <footer>Demo only: late players require old-roster quorum approval and join at a signed turn boundary.</footer>
     </main>
     <script type="module">
       import init from "./pkg/networking_demo.js";

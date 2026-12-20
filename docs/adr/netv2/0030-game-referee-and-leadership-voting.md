@@ -34,10 +34,10 @@ quorum vote made within the game.
 - Referee selection and replacement use an explicit quorum-based leadership
   vote. Loss of contact, a timeout, or a peer's departure does not by itself
   elect a replacement.
-- The v1 `leadership` library uses a fixed roster epoch and strict-majority
-  threshold (`floor(N / 2) + 1`). Joining peers do not vote unless a later,
-  separately defined roster transition includes them. Any roster member may
-  be selected as candidate.
+- Each `LeadershipMachine` uses one fixed roster epoch and strict-majority
+  threshold (`floor(N / 2) + 1`). A late mesh peer is not a game participant
+  until the current roster approves an explicit transition to the next epoch.
+  Any roster member may be selected as candidate.
 - An election starts only through an explicit command before initial
   leadership or while locally paused. The library persists a voter's term and
   ballot before signing or publishing that ballot.
@@ -46,6 +46,26 @@ quorum vote made within the game.
 - The referee is trusted with hidden information and with the authority to
   approve state transitions. A referee may therefore have an informational and
   adjudication advantage over other players.
+
+### Late game admission (networking demo)
+
+- A late peer requests an application-level game snapshot. It receives the
+  current game id, roster epoch, elected leader/term, and turn display state;
+  this is not a transfer of hidden referee state or authority to act.
+- The active leader proposes adding exactly one peer. Each existing member may
+  explicitly approve the same transition. Approval signatures bind the game,
+  old and next epochs, old and expanded rosters, added peer, and voter. The
+  browser demo persists one approval decision per identity, game, and old
+  epoch before publishing its signature.
+- A strict majority of the old roster must approve. Without quorum, the roster
+  remains unchanged and the requester stays a mesh peer only.
+- An approved transition does not interrupt the current turn. The old roster
+  completes and signs that turn; the turn certificate and quorum proof then
+  activate the expanded roster at the boundary. The game id and turn history
+  continue, while leadership election state is rebuilt for the next epoch.
+- The expanded roster must complete a fresh election before the next turn
+  opens. The admitted peer may vote in that election, but cannot submit turn
+  actions before leadership is active.
 
 ### Turns and signatures
 
@@ -100,8 +120,9 @@ tolerance or global single-leader safety under arbitrary partitions.
   but they are not independent evidence of correctness.
 - The game-level protocol needs identities and signatures bound to game
   membership, ordered turn records, quorum-vote semantics, and a policy for
-  private versus gossipable turn details. This ADR does not define a wire
-  schema or cryptographic construction.
+  private versus gossipable turn details. The networking demo implements a
+  prototype JSON admission protocol; it is not a production wire schema or
+  complete consensus protocol.
 - The `leadership` crate implements the election/lifecycle slice only.
   `client` must still execute its persistence and mesh-send effects; turn
   validation, signed turn results, AI behavior, and state recovery remain
@@ -132,6 +153,7 @@ tolerance or global single-leader safety under arbitrary partitions.
 ## Open questions
 
 The linked [protocol specification](referee-turn-protocol.md#open-decisions)
-tracks unresolved details, including roster evolution, referee state recovery,
-signed-result semantics, player privacy during gossip, and AI behavior. They
-must be resolved before implementing the remaining turn protocol.
+tracks unresolved details, including complete referee state recovery,
+signed-result semantics, player privacy during gossip, and AI behavior. The
+demo's roster-transition behavior is a prototype decision, not a substitute
+for resolving production membership, persistence, and partition semantics.

@@ -29,6 +29,7 @@ pub(crate) enum Command {
     Disconnect,
     StartGame,
     Vote,
+    ApproveAdmission,
     AddAction(wire::DemoAction),
     ToggleReady,
 }
@@ -81,7 +82,10 @@ fn identity_slot() -> Result<String, JsValue> {
 
 #[cfg(test)]
 mod tests {
-    use super::wire::{DemoAction, DemoMessage, decode_message, encode_message};
+    use super::wire::{
+        DemoAction, DemoMessage, GameStateSnapshot, RosterChangeProof, RosterChangeProposal,
+        SignedRosterChangeApproval, UnsignedCertificate, decode_message, encode_message,
+    };
 
     #[test]
     fn demo_messages_round_trip() {
@@ -97,6 +101,76 @@ mod tests {
             decode_message(&bytes).expect("decode demo message"),
             message
         );
+    }
+
+    #[test]
+    fn late_join_admission_messages_round_trip() {
+        let proposal = RosterChangeProposal {
+            game_id: "a1b2".into(),
+            old_epoch: 1,
+            new_epoch: 2,
+            proposer: "leader".into(),
+            added_peer: "joiner".into(),
+            new_roster: vec!["leader".into(), "joiner".into()],
+        };
+        let signed_approval = SignedRosterChangeApproval {
+            proposal: proposal.clone(),
+            voter: "leader".into(),
+            signature: vec![1, 2, 3],
+        };
+        let messages = [
+            DemoMessage::GameStateRequest {
+                requester: "joiner".into(),
+            },
+            DemoMessage::GameStateSnapshot {
+                snapshot: GameStateSnapshot {
+                    game_id: "a1b2".into(),
+                    roster: vec!["leader".into()],
+                    roster_epoch: 1,
+                    candidate: "leader".into(),
+                    leader: "leader".into(),
+                    term: 1,
+                    turn: 0,
+                    previous_turn: None,
+                    turn_phase: "Open".into(),
+                    last_result: None,
+                },
+            },
+            DemoMessage::RosterChangeProposal {
+                proposal: proposal.clone(),
+            },
+            DemoMessage::RosterChangeApproval {
+                approval: signed_approval.clone(),
+            },
+            DemoMessage::RosterChangeCertificate {
+                certificate: RosterChangeProof {
+                    proposal: proposal.clone(),
+                    approvals: vec![signed_approval.clone()],
+                },
+            },
+            DemoMessage::RosterActivated {
+                certificate: RosterChangeProof {
+                    proposal,
+                    approvals: vec![signed_approval],
+                },
+                turn: UnsignedCertificate {
+                    game_id: "a1b2".into(),
+                    turn: 0,
+                    term: 1,
+                    previous_turn: None,
+                    accepted: Vec::new(),
+                    result: "0 actions accepted".into(),
+                },
+                turn_signature: vec![4, 5, 6],
+            },
+        ];
+        for message in messages {
+            let bytes = encode_message(&message).expect("encode admission message");
+            assert_eq!(
+                decode_message(&bytes).expect("decode admission message"),
+                message
+            );
+        }
     }
 
     #[test]

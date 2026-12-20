@@ -3,8 +3,8 @@
 This example runs the browser WebRTC transport and peer mesh, then layers the
 quorum leadership and turn-state reducers over mesh application messages. The
 topology is the local peer's current view; it is not a globally authoritative
-graph. Mesh peers may connect or disconnect while the game electorate remains
-fixed for the active game.
+graph. Mesh membership is independent of the game roster: new mesh peers are
+not game participants until the current roster approves an epoch transition.
 
 Topology snapshots are origin-signed and versioned by process incarnation and
 revision. The graph distinguishes locally verified or reciprocally reported
@@ -39,6 +39,18 @@ URL and room in each tab, but give each tab a different identity slot, such as
 `http://127.0.0.1:8080/?identity=player-2`. Connect the peers, then start a
 game from one tab. Other roster members can vote for the proposed candidate.
 The elected peer coordinates action logs, readiness, and turn certificates.
+To join an already-running game, connect another peer to the same room. The
+current leader sends it a read-only leadership/turn snapshot and proposes
+admission. Each existing member must explicitly approve; approvals are signed
+and saved with the browser identity. Quorum approval does not interrupt the
+current turn: the roster expands at its signed turn boundary, then a fresh
+leadership election must complete before the next turn opens. Until activated,
+the joiner cannot act or vote. A missing quorum leaves the game roster
+unchanged.
+The `signaling` and `room` query parameters prefill the connection fields, for
+example `?signaling=wss%3A%2F%2Fsignal.example&room=my-room`. Editing either
+field updates the address bar without reloading the page and preserves other
+query parameters such as `identity`.
 
 The demo's action resolver accepts every submitted action; it demonstrates
 network and reducer flow, not game-rule validation or AI log generation.
@@ -59,7 +71,9 @@ Connection panel.
 ## Checks
 
 ```sh
+cargo test -p leadership
 cargo test -p mesh
+cargo test -p turnstate
 cargo test -p networking-demo
 cargo check -p networking-demo
 cargo check -p networking-demo --target wasm32-unknown-unknown
