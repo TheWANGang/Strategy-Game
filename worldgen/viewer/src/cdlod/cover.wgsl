@@ -154,7 +154,7 @@ fn tree_sprite_share() -> f32 {
     let full_until = TREE_HALF_CELLS_MAX * TREE_SPACING_M / TREE_TILE_HALF;
     // Ends at 0.88 of the cap (about 2.4 km) so it doesn't stack on the art-scale step at
     // 2.6 km half-width.
-    return 1.0 - smoothstep(full_until * 0.64, full_until * TREE_HANDOVER_END, u.sun.w);
+    return 1.0 - smoothstep(full_until * 0.45, full_until * TREE_HANDOVER_END, u.sun.w);
 }
 
 // Whether the tree with random `r` (0..1) is drawn as a sprite here: by zoom share, and
