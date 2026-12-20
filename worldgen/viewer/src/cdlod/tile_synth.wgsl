@@ -422,19 +422,14 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             // Asymmetric valley wall: steep bare cut bank on outside of bends & hard rock;
             // gentle gravel/sand point bar on inside of bends & soft rock floodplains.
-            // Smoothly fade wall carving to zero as ground nears sea level so beaches never
-            // get a sharp dark scarp crack running across the sand!
-            let land_above_sea = smoothstep(0.0, 14.0, bed0 - sea_y);
             let hard_wall = mix(0.62, 1.65, hard);
             let bend_wall = mix(0.45, 1.65, bend_out * 0.5 + 0.5);
-            let wall = max(d - hw, 0.0) * WALL_SLOPE * hard_wall * bend_wall * land_above_sea;
+            let wall = max(d - hw, 0.0) * WALL_SLOPE * hard_wall * bend_wall;
 
-            // Round channel up to surface at the bank; smoothly blend into bay bathymetry
-            // instead of punching a capsule trench to a dead stop inside open water.
+            // Round channel up to surface at the bank.
             let t = clamp(d / max(hw, 0.5), 0.0, 1.0);
             let profile = y - depth * (1.0 - smoothstep(0.0, 1.0, t)) + wall;
-            let open_fade = select(1.0, smoothstep(-5.0, 2.5, bed0 - sea_y), is_open_water);
-            let fade = (1.0 - smoothstep(0.5, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)))) * open_fade;
+            let fade = 1.0 - smoothstep(0.5, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)));
             let c = max(bed0 - profile, 0.0) * fade;
             if c > cut {
                 // Keep confluence water surface continuous instead of stepping up abruptly.
@@ -443,9 +438,9 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
                 surf = next_surf;
             }
 
-            // Soft-rock natural levees only well inland above the coastal beach plain.
+            // Soft-rock natural levees just outside the bank + floodplain moisture & meander scars.
             if !is_open_water && hard < 0.52 && d > hw * 0.95 && d < hw * 3.8 {
-                let soft_k = (1.0 - hard * 1.6) * land_above_sea;
+                let soft_k = 1.0 - hard * 1.6;
                 let lev_bell = exp(-pow((d - hw * 1.45) / max(hw * 0.55, 6.0), 2.0));
                 levee_lift = max(levee_lift, lev_bell * (0.65 + 0.55 * sed) * soft_k);
             }

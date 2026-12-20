@@ -119,58 +119,61 @@ fn bayer4_world(xz: vec2<f32>, art_px_m: f32) -> f32 {
 
 // --- Water -------------------------------------------------------------------------------
 
-// ONE unified water model for rivers, estuaries, lakes, and oceans (no competing `is_river`
-// branch or capsule SDF end-cap!). Driven purely by three continuous physical fields:
-//   - Physical depth `h = max(wet_depth, 0.0)` -> stepped palette bands (1 deep .. 4 shallow)
-//   - Flow velocity `g.flow` -> single dual-phase Valve advection (calm drift on still water)
-//   - Actual shoreline distance `h / |grad b|` + slope -> broken near-white edge kiss (band 5)
+// Calm, painterly water using stepped palette bands (art/light.wgsl `water_shade`):
+// band 5 = delicate shore highlight / rapid foam, 4 = shallow luminous teal, 3 = mid, 2 = deep.
+// Fast early-outs keep open ocean/deep channels virtually free, while world-pinned Bayer
+// feathering and single dual-phase Valve flow eliminate both lag and zoom/pan aliasing.
 fn water_look(g: GroundSite) -> GOut {
     var out: GOut;
-    let depth = max(g.wet_depth, 0.0);
-    let shore_px = depth / max(g.bed_grad_m, 1e-3) / max(g.art_px_m, 0.25);
+    let depth = g.wet_depth;
+    let is_river = g.bank_dist < 8.0;
+    let shore_px = depth / max(g.bed_grad_m, 1e-3) / g.art_px_m;
     let detail_vis = 1.0 - smoothstep(1.8, 5.5, g.art_px_m);
-    let f_spd = length(g.flow);
     var band = 1.0;
 
-    // Fast early-out: deep calm open water pays zero noise cost.
-    if depth > 35.0 && shore_px > 4.0 && f_spd < 0.08 && g.white_plume >= -0.06 {
-        band = select(2.0, 1.0, depth >= 110.0);
-    } else {
+    if is_river {
+        let in_m = max(-g.bank_dist, 0.0);
+        let edge_px = in_m / max(g.art_px_m, 0.25);
+
         // Single shared Valve dual-phase flow lookup (only evaluated when close enough).
         var flow_n = 0.5;
         if detail_vis > 0.02 {
-            let flow_vel = select(
-                vec2<f32>(0.45, 0.20),
-                g.flow / max(f_spd, 1e-4) * clamp(f_spd, 0.35, 2.6),
-                f_spd > 0.08,
+            let f_spd = length(g.flow);
+            let f_dir = select(
+                vec2<f32>(-g.bank_grad.y, g.bank_grad.x) / max(length(g.bank_grad), 1e-4),
+                g.flow / max(f_spd, 1e-4),
+                f_spd > 0.05,
             );
-            let scale_m = max(g.art_px_m * mix(6.8, 5.6, clamp(f_spd * 0.5, 0.0, 1.0)), 14.0);
-            flow_n = valve_flow(g.xz, flow_vel, scale_m, g.time_s, 73u);
+            let flow_vel = f_dir * clamp(f_spd, 0.35, 2.6);
+            flow_n = valve_flow(g.xz, flow_vel, max(g.art_px_m * 5.8, 13.0), g.time_s, 73u);
         }
 
-        // Continuous physical depth curve: seamlessly spans shallow creeks, wide rivers,
-        // estuaries, lakes, and deep sea with zero capsule seams or sudden steps.
-        let depth_t = exp(-depth / 18.0) * 0.42 + exp(-depth / 2.9) * 0.58;
-        let wobble = (flow_n - 0.5) * 0.22 * detail_vis;
-        let level = 1.0 + clamp(depth_t + wobble, 0.0, 1.0) * 3.0;
-        // Fade world-pinned Bayer feathering over deep wide water so estuaries stay silky-smooth.
-        let dither_fade = detail_vis * (1.0 - smoothstep(2.2, 5.0, depth));
-        let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.38 * dither_fade;
-        band = clamp(floor(level + 0.5 + dither), 1.0, 4.0);
+        // Continuous shallow-to-deep curve (point bars widen the shallow shelf).
+        let shelf_w = mix(7.5, 24.0, smoothstep(0.35, -0.35, g.bank_feat));
+        let shore_t = exp(-in_m / shelf_w);
+        let depth_t = exp(-max(depth, 0.0) / 1.85);
+        let wobble = (flow_n - 0.5) * 0.24 * detail_vis;
+        let level = 2.0 + clamp(shore_t * 0.68 + depth_t * 0.42 + wobble, 0.0, 1.0) * 2.1;
+        // Fade Bayer feathering gently over deep wide open water so estuaries stay silky-smooth.
+        let dither_fade = detail_vis * (1.0 - smoothstep(2.2, 4.5, depth));
+        let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.40 * dither_fade;
+        band = clamp(floor(level + 0.5 + dither), 2.0, 4.0);
 
-        // Delicate shoreline-driven near-white highlight strictly where REAL water meets dry land.
-        let shore_rough = clamp(0.25 + smoothstep(0.06, 0.28, g.bed_grad_m) * 0.75, 0.20, 1.0);
-        let lap = (flow_n - 0.5) * 0.42 * detail_vis;
-        if shore_px + lap < 0.90 + shore_rough * 0.35 {
-            if detail_vis < 0.20 || flow_n > mix(0.58, 0.38, shore_rough) {
+        // Shoreline-driven near-white highlight kiss: require BOTH proximity to bank_dist==0
+        // AND actual shallow water (`shore_px < 2.6`) so segment end-caps inside open bays
+        // and tributary merges inside wide mainstems never draw fake white arcs across water!
+        let bank_rough = clamp(0.35 + g.bank_feat * 0.45 + smoothstep(0.12, 0.34, g.bed_grad_m) * 0.45, 0.15, 1.0);
+        let at_real_shore = shore_px < 2.6 && depth < 1.6;
+        if at_real_shore && edge_px < 1.15 + bank_rough * 0.45 && detail_vis > 0.20 {
+            if flow_n > mix(0.64, 0.44, bank_rough) {
                 band = 5.0;
             } else {
                 band = max(band, 4.0);
             }
         }
 
-        // Compact bubbling foam strictly on shallow steep rapids/falls/confluences.
-        if detail_vis > 0.10 && depth < 2.8 && f_spd > 0.25 {
+        // Compact bubbling foam strictly on steep rapids/falls/confluences (never deep bay mouths).
+        if detail_vis > 0.10 && depth < 2.8 {
             let is_steep = g.bed_grad_m > 0.24;
             let rapid_energy = max(g.white_plume, select(0.0, clamp((g.bed_grad_m - 0.20) * 2.6, 0.0, 0.9), is_steep));
             let foam_amt = rapid_energy * detail_vis;
@@ -182,10 +185,30 @@ fn water_look(g: GroundSite) -> GOut {
                 }
             }
         }
+    } else if depth > 35.0 && shore_px > 4.0 && g.white_plume >= -0.06 {
+        // Fast early-out: deep open ocean/lake pays zero noise cost.
+        band = select(2.0, 1.0, depth >= 110.0);
+    } else {
+        let coastal_rough = clamp(0.25 + smoothstep(0.06, 0.26, g.bed_grad_m) * 0.75, 0.20, 1.0);
+        var sea_flow = 0.5;
+        if detail_vis > 0.02 {
+            sea_flow = valve_flow(g.xz, vec2<f32>(0.55, 0.25), max(g.art_px_m * 7.0, 20.0), g.time_s, 61u);
+        }
+        let lap = (sea_flow - 0.5) * 0.45 * detail_vis;
+        if shore_px + lap < 0.95 + coastal_rough * 0.30 {
+            if detail_vis < 0.2 || sea_flow > mix(0.56, 0.36, coastal_rough) {
+                band = 5.0;
+            } else {
+                band = 4.0;
+            }
+        } else {
+            let depth_level = 1.0 + clamp(exp(-depth / 18.0) * 0.55 + exp(-depth / 4.2) * 0.45, 0.0, 1.0) * 3.0;
+            let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.50 * detail_vis;
+            band = clamp(floor(depth_level + 0.5 + dither + (sea_flow - 0.5) * 0.24 * detail_vis), 1.0, 4.0);
+        }
     }
-
-    // Cloudy freshwater plume fading smoothly out into the sea at river mouths (`white_plume < 0`).
-    if g.white_plume < -0.06 {
+    // Cloudy freshwater plume fading out into the sea at river mouths (`white_plume < 0`).
+    if !is_river && g.white_plume < -0.06 {
         let plume = -g.white_plume;
         let p_noise = band_noise(g.xz, g.art_px_m, 97u);
         if plume + (p_noise - 0.5) * 0.35 > 0.48 {
