@@ -79,22 +79,79 @@ fn plot_local(p: vec2<f32>, k: u32) -> vec2<f32> {
     return vec2<f32>(d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
 }
 
-// Authored ground swatch (brief 5.2): a shade offset in whole steps (-2..+2) for this
-// material at this place. One swatch texel covers one art pixel on screen: the lattice is
-// aligned to the camera's 45-degree yaw step and stretched along the view so texels stay
-// square after foreshortening. It is anchored in world metres, so it does not crawl when
-// the camera pans.
-fn art_texel(xz: vec2<f32>) -> vec2<i32> {
-    let px_m = max(u.eye.w, 0.05);
+// Ground marks (brief 5.2): the fine pattern of light tufts and dark gaps, as points pinned
+// in the world, not a texture laid on the screen's pixel grid. Marks are scattered on
+// world-fixed jittered lattices one octave apart (1 m to 128 m); an art pixel shows a mark
+// when the mark's centre falls inside the pixel, so each mark is one pixel (or a small
+// cluster once it spans several) and keeps its identity: turning the camera moves marks
+// from pixel to pixel like any object, and zooming never rescales them. An octave's marks
+// appear one by one as its spacing grows past a pixel and thin out as it grows past eight,
+// so the speckle's density stays the same at every zoom. Each mark takes its shade step from
+// the material's authored swatch, so the swatches still set the look.
+
+// The art pixel's footprint axes on the ground: right (one pixel = px m) and forward
+// (one pixel = px / eye.y m, foreshortened).
+fn pixel_axes() -> mat2x2<f32> {
     let right = normalize(u.cam_right.xz);
-    let fwd = vec2<f32>(-right.y, right.x);
-    return vec2<i32>(floor(vec2<f32>(dot(xz, right) / px_m, dot(xz, fwd) * max(u.eye.y, 0.3) / px_m)));
+    return mat2x2<f32>(right, vec2<f32>(-right.y, right.x));
 }
 
-fn swatch(id: u32, xz: vec2<f32>) -> f32 {
-    let q = ((art_texel(xz) % 32) + 32) % 32;
-    let v = textureLoad(swatches, vec2<i32>(q.x, q.y + (i32(id) - 1) * 32), 0).r;
-    return round((v - 0.5) * 4.0);
+fn ground_marks(id: u32, xz: vec2<f32>, px: f32) -> f32 {
+    let ax = pixel_axes();
+    let fore = max(u.eye.y, 0.3);
+    var tone = 0.0;
+    // Coarse octaves first, so finer marks sit on top.
+    for (var k = 7; k >= 0; k--) {
+        let sp = exp2(f32(k));
+        let ratio = sp / px;
+        let vis = smoothstep(1.0, 2.0, ratio) * (1.0 - smoothstep(8.0, 16.0, ratio));
+        if vis <= 0.0 {
+            continue;
+        }
+        // A mark spans about 0.4 of its spacing, as whole pixels (1 to 3).
+        let size_px = clamp(round(0.4 * ratio), 1.0, 3.0);
+        let base = vec2<i32>(floor(xz / sp));
+        for (var dz = -1; dz <= 1; dz++) {
+            for (var dx = -1; dx <= 1; dx++) {
+                let c = base + vec2<i32>(dx, dz);
+                let salt = u32(k) * 7u + 101u;
+                if hash2(c, salt) >= vis {
+                    continue;
+                }
+                let m = (vec2<f32>(c) + vec2<f32>(hash2(c, salt + 1u), hash2(c, salt + 2u))) * sp;
+                // The mark's offset from this pixel's centre, in pixels on screen.
+                let d = xz - m;
+                let o = vec2<f32>(dot(d, ax[0]), dot(d, ax[1]) * fore) / px;
+                let half = 0.5 * size_px;
+                if o.x >= -half && o.x < half && o.y >= -half && o.y < half {
+                    // Shade step from the authored swatch, at a texel chosen by the mark.
+                    let q = vec2<i32>(i32(hash2(c, salt + 3u) * 32.0), i32(hash2(c, salt + 4u) * 32.0));
+                    let v = textureLoad(swatches, vec2<i32>(q.x, q.y + (i32(id) - 1) * 32), 0).r;
+                    tone = round((v - 0.5) * 4.0);
+                }
+            }
+        }
+    }
+    return tone;
+}
+
+// Value noise band-limited to the art pixel: octaves (2 m to 256 m) count only once they
+// span two pixels or more, so thresholds on it make world-fixed ragged borders that neither
+// alias nor reshuffle as the camera turns or zooms. 0..1.
+fn band_noise(xz: vec2<f32>, px: f32, salt: u32) -> f32 {
+    var sum = 0.0;
+    var wsum = 0.0;
+    for (var k = 1; k <= 8; k++) {
+        let sp = exp2(f32(k));
+        let w = smoothstep(2.0, 4.0, sp / px) * (1.0 - smoothstep(16.0, 32.0, sp / px));
+        if w > 0.0 {
+            sum += w * vnoise(xz / sp, salt + u32(k));
+            wsum += w;
+        }
+    }
+    // Averaging octaves narrows the spread; widen it back so thresholds keep their meaning.
+    let v = select(vnoise(xz / 256.0, salt), sum / wsum, wsum > 0.0);
+    return clamp(0.5 + (v - 0.5) * 2.2, 0.0, 1.0);
 }
 
 struct VertIn {
@@ -374,9 +431,12 @@ fn fs_cdlod(i: VOut) -> GOut {
     var micro_pocket_ao = 0.0;
 
     if micro_vis > 0.01 && !is_cliff {
-        micro_amp = micro_vis * mix(0.45, 1.35, smoothstep(0.22, 0.72, eff_moist));
+        // Clumps show only while they span a few pixels: smaller, they would alias as the
+        // camera turns.
+        let clump_px = smoothstep(2.0, 3.5, clump_cell_m / art_px_m);
+        micro_amp = micro_vis * clump_px * mix(0.45, 1.35, smoothstep(0.22, 0.72, eff_moist));
         if is_beach_zone {
-            micro_amp = micro_vis * 0.35;
+            micro_amp = micro_vis * clump_px * 0.35;
         }
         let ray_span_xz = (u.eye.xz / max(u.eye.y, 0.35)) * micro_amp;
         var hit_t = 0.0;
@@ -404,11 +464,9 @@ fn fs_cdlod(i: VOut) -> GOut {
     // --- One material per pixel (ADR 0028 §3) ---
     // `pick` jitters thresholds by world-anchored clump, so borders interleave as tufts
     // instead of blending colours.
-    // The jitter cell is a 3x2 block of art pixels on the swatch lattice, so a border is
-    // made of small clean clusters rather than single-pixel confetti.
-    let tx = art_texel(i.world_xz);
-    let pick_cell = vec2<i32>(i32(floor(f32(tx.x) / 3.0)), i32(floor(f32(tx.y) / 2.0)));
-    let cell_seed = hash2(pick_cell, 47u);
+    // The jitter is world-fixed noise band-limited to the art pixel (`band_noise`), so a
+    // border is ragged at two pixels and up, and stays put as the camera turns or zooms.
+    let cell_seed = band_noise(i.world_xz, art_px_m, 47u);
     let pick = (cell_seed - 0.5) * 0.16 + macro_patch * 0.05;
     var mat = MAT_STEPPE;
     var surf_class = 0.50;
@@ -494,7 +552,7 @@ fn fs_cdlod(i: VOut) -> GOut {
             }
         }
         if !on_canopy && bank_dist + (cell_seed - 0.5) * 12.0 < 22.0 && micro_vis > 0.2 {
-            mat = select(MAT_MARSH, MAT_LUSH, hash2(pick_cell, 67u) > 0.55);
+            mat = select(MAT_MARSH, MAT_LUSH, band_noise(i.world_xz, art_px_m, 67u) > 0.55);
         }
     }
 
@@ -558,7 +616,7 @@ fn fs_cdlod(i: VOut) -> GOut {
 
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
-    let tone = swatch(mat, i.world_xz) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + crown_tone;
+    let tone = ground_marks(mat, i.world_xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + crown_tone;
 
     out.albedo = gbuf(mat, tone, micro_pocket_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, surf_class);
