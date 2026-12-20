@@ -20,6 +20,7 @@ pub mod grid;
 pub mod hamlet;
 pub mod hydrology;
 pub mod landforms;
+pub mod landmarks;
 pub mod landscape;
 pub mod noise;
 pub mod parcels;
@@ -90,6 +91,7 @@ pub fn generate_once(params: &WorldParams, seed: u64, attempt: u32) -> Generated
     let (river_pct, lake_count) = hydrology::run_hydrology(&mut grid, params);
     climate::run_climate(&mut grid, params, seed);
     landscape::run_landscape(&mut grid, params, seed);
+    landmarks::find_landmarks(&mut grid, params);
     climate::assign_resources(&mut grid, params, seed);
     grid.land_cover = cover::run_land_cover(&grid, params, seed);
     cover::apply_timber(&mut grid);

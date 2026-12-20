@@ -42,6 +42,12 @@ pub enum PlaceKind {
     Harbour,
     Lagoon,
     Archipelago,
+    LoneHill,
+    Mesa,
+    CraterLake,
+    SeaStacks,
+    Waterfall,
+    Gorge,
 }
 
 impl PlaceKind {
@@ -50,6 +56,12 @@ impl PlaceKind {
             Self::Harbour => "harbour",
             Self::Lagoon => "lagoon",
             Self::Archipelago => "archipelago",
+            Self::LoneHill => "lone hill",
+            Self::Mesa => "mesa",
+            Self::CraterLake => "crater lake",
+            Self::SeaStacks => "sea stacks",
+            Self::Waterfall => "waterfall",
+            Self::Gorge => "gorge",
         }
     }
 }

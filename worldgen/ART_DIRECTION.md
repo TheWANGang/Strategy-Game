@@ -55,6 +55,28 @@ turned up: clear ranges, readable coasts, distinct climates, and places you want
 
 Each is recorded in `grid.places` for play.
 
+## Calm land, few landmarks (landmarks.rs)
+
+Noise is texture, not structure: the domain warp and fine noise were halved, and straight
+faults (a scarp with a small trough) give the land lines that are straight on purpose.
+
+A landmark is a local feature that makes a place itself, so each kind is rare (a few per
+region) and found by a site rule, then shaped deliberately (ellipse + low harmonics + a few
+gully notches, never a squiggle):
+
+| Landmark | Site rule | Shape |
+|---|---|---|
+| Lone hill (bornhardt) | flat plain, inland | 1-3 granite domes in a row |
+| Mesa / butte | sandstone, basalt or limestone in rolling land | tilted flat caprock, cliff edge, scree, notched |
+| Crater lake | basalt upland | rimmed bowl; hydrology fills it |
+| Sea stacks | hard, high headland with body | 1-3 pillars offshore |
+| Waterfall | river step on hard rock (found) | - |
+| Gorge | river with steep walls both sides on hard rock (found) | - |
+
+Shaped landmarks go in before hydrology, so rivers, soils and habitats respond to them.
+Limit: at 100 m cells stacks and tors are below one cell; they need point features in the
+world format and the renderer to read as what they are.
+
 ## Next
 
 - Feature curves (breaklines) for coasts and cliffs, so a cliff is a true face at any zoom.

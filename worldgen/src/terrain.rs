@@ -102,11 +102,20 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     } else {
         Vec::new()
     };
+    // Faults: a few long, straight breaks across the map. One side stands higher, with a
+    // scarp along the line and a weak, eroded strip that guides a straight valley. They are
+    // what gives land its straight lines: escarpments, fault coasts, aligned valleys.
+    let faults: Vec<Fault> = {
+        let count = 2 + (params.ruggedness * 3.0).round() as usize;
+        (0..count).map(|_| Fault::new(&mut rng, w as f32, h as f32)).collect()
+    };
     let pass_noise = GradientNoise::new(if grid.wrap_y { rng.derive_seed(6) } else { 0 });
 
-    let detail_amp = 0.22 + params.coastline_detail * 0.32;
+    // Calm: broad shapes carry the land; fine wiggle is kept small so straight and flat
+    // structure (faults, plateaus, valley floors) can read.
+    let detail_amp = (0.22 + params.coastline_detail * 0.32) * 0.6;
     let ridge_amp = 0.28 + params.ruggedness * 0.58;
-    let warp_strength = 0.06 + params.coastline_detail * 0.09;
+    let warp_strength = (0.06 + params.coastline_detail * 0.09) * 0.5;
     let plate_blend_width = (h as f32 * 0.14).max(1.0);
     let boundary_width = (h as f32 * 0.14).max(1.0);
     let subduct_ramp = (h as f32 * 0.04).max(1.0);
@@ -301,7 +310,7 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             };
 
             let base_fbm =
-                base_noise.fbm_map(u, v, 3.2 * landform, aspect, 5, 2.05, 0.5, grid.wrap());
+                base_noise.fbm_map(u, v, 3.2 * landform, aspect, 3, 2.05, 0.5, grid.wrap());
             let ridged = ridge_noise.ridged_map(u, v, 4.4 * landform, aspect, 4, grid.wrap());
             let fine =
                 detail_noise.fbm_map(u, v, 11.0 * landform, aspect, 3, 2.0, 0.45, grid.wrap());
@@ -321,6 +330,7 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 ((lat_edge - 0.84) / 0.16).clamp(0.0, 1.0).powi(2) * 0.32
             };
 
+            let fault_effect: f32 = faults.iter().map(|f| f.offset(grid, x as f32, y as f32)).sum();
             let spine_uplift = spines
                 .iter()
                 .map(|sp| sp.uplift(grid, x as f32, y as f32, &pass_noise))
@@ -330,7 +340,8 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 + macro_bias * 0.72
                 + base_fbm * detail_amp
                 + tectonic_effect * 0.65
-                + fine * 0.07
+                + fine * 0.035
+                + fault_effect
                 - polar_taper
                 - edge_taper;
 
@@ -396,6 +407,8 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     // 3. The sea finishes the coast: rock-cut bays and headlands, a shelf, and places made
     //    where the land nearly offers them (see `coast.rs`).
     grid.places = crate::coast::shape_coasts(grid, params, rng.derive_seed(96));
+    // 4. Landmarks: the few local features that make a place itself (see `landmarks.rs`).
+    crate::landmarks::shape_landmarks(grid, params, rng.derive_seed(97));
 
     grid.compute_slope();
 }
@@ -607,5 +620,44 @@ impl Spine {
         let n = self.points.len() as f32 - 1.0;
         let taper = smoothstep(0.0, 2.0, best_t) * smoothstep(0.0, 2.0, n - best_t);
         across * saddle * taper
+    }
+}
+
+/// A straight fault: a long segment with one side thrown up.
+struct Fault {
+    centre: (f32, f32),
+    dir: (f32, f32),
+    half_len: f32,
+    throw: f32,
+    width: f32,
+}
+
+impl Fault {
+    fn new(rng: &mut Rng, w: f32, h: f32) -> Self {
+        let a = rng.range_f32(0.0, TAU);
+        let side = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
+        Fault {
+            centre: (rng.range_f32(0.0, w), rng.range_f32(0.0, h)),
+            dir: (a.cos(), a.sin()),
+            half_len: w.min(h) * rng.range_f32(0.2, 0.45),
+            throw: side * rng.range_f32(0.05, 0.13),
+            width: rng.range_f32(0.8, 1.8),
+        }
+    }
+
+    /// Height offset (normalised units) at a cell: half the throw up on one side, half
+    /// down on the other, a scarp between, and a shallow trough along the line.
+    fn offset(&self, grid: &WorldGrid, x: f32, y: f32) -> f32 {
+        let dx = grid.delta_x(self.centre.0, x);
+        let dy = grid.delta_y(self.centre.1, y);
+        let along = dx * self.dir.0 + dy * self.dir.1;
+        let across = -dx * self.dir.1 + dy * self.dir.0;
+        let ends = 1.0 - smoothstep(self.half_len * 0.75, self.half_len, along.abs());
+        if ends <= 0.0 {
+            return 0.0;
+        }
+        let step = smoothstep(-self.width, self.width, across) - 0.5;
+        let trough = (-(across / (self.width * 2.5)).powi(2)).exp() * 0.008;
+        (self.throw * step - trough) * ends
     }
 }
