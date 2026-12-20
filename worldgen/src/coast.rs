@@ -256,12 +256,14 @@ fn shape_sea_floor(grid: &mut WorldGrid, params: &WorldParams, cell_m: f32, seed
         let dm = d[i] * cell_m;
         let shelf_depth = 130.0_f32.min(abyss * 0.5);
         let depth = if dm < shelf_m {
-            2.0 + (shelf_depth - 2.0) * (dm / shelf_m).powf(0.8)
+            // Start the shallow shelf smoothly at 0.2 m (never a 2.0 m vertical cliff step at dm=0
+            // that creates a dark 1-dab pencil line along flat sandy beaches!).
+            0.2 + (shelf_depth - 0.2) * (dm / shelf_m).powf(0.85)
         } else {
             let t = ((dm - shelf_m) / slope_m).clamp(0.0, 1.0);
             shelf_depth + (abyss - shelf_depth) * t * t * (3.0 - 2.0 * t)
         };
-        grid.elevation_m[i] = -(depth * (1.0 + 0.12 * fine)).max(1.0);
+        grid.elevation_m[i] = -(depth * (1.0 + 0.12 * fine)).max(0.2);
     }
 }
 

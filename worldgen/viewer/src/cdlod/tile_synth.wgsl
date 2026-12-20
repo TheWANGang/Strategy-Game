@@ -322,6 +322,19 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
     return min(a, b) - h * h * k * 0.25;
 }
 
+// Smooth C1 clamp to >= 0 with exact zero for x <= -k and exact x for x >= k.
+// Removes the razor-thin dark crease line where a river cut intersects flat coastal sand.
+fn smax_zero(x: f32, k: f32) -> f32 {
+    if x <= -k {
+        return 0.0;
+    }
+    if x >= k {
+        return x;
+    }
+    let t = (x + k) / (2.0 * k);
+    return t * t * k;
+}
+
 @compute @workgroup_size(16, 16, 1)
 fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
     let res = u32(p.dims.x);
@@ -433,7 +446,7 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
             let profile = y - depth * (1.0 - smoothstep(0.0, 1.0, t)) + wall;
             let open_fade = select(1.0, smoothstep(-4.5, 2.0, bed0 - sea_y), is_open_water);
             let fade = (1.0 - smoothstep(0.35, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)))) * open_fade;
-            let c = max(bed0 - profile, 0.0) * fade;
+            let c = smax_zero(bed0 - profile, 2.8) * fade;
             if c > cut {
                 let next_surf = select(y, min(surf, y), surf > NO_WATER * 0.5 && abs(y - surf) < 4.5);
                 cut = c;

@@ -215,9 +215,11 @@ fn land_site(g: GroundSite) -> LandSite {
     l.eff_moist = clamp(g.moist + g.concav * 0.14 - g.insolation * 0.05, 0.0, 1.0);
     l.crag_exposure = clamp(-g.concav * 1.45 + g.slope * 1.75 - l.eff_moist * 0.35, 0.0, 1.0);
     let rock_edge = 0.19 + 0.065 * vnoise(g.xz / 290.0, 85u);
-    // Steep faces AND sharp convex ridge crests/arêtes break out into bare crag rock.
-    let ridge_crag = g.concav < -0.14 && g.slope > 0.08 && l.eff_moist < 0.78;
-    l.is_cliff = g.slope > rock_edge || ridge_crag;
+    // Steep faces AND sharp convex ridge crests/arêtes break out into bare crag rock
+    // (never low sandy beaches right near sea level, which otherwise draw a 1-dab dark wire line).
+    let above_beach = g.bed > g.sea + 5.5;
+    let ridge_crag = above_beach && g.concav < -0.14 && g.slope > 0.08 && l.eff_moist < 0.78;
+    l.is_cliff = (above_beach && g.slope > rock_edge) || (g.slope > 0.42) || ridge_crag;
     // Talus / scree aprons skirt the foot of cliffs before transitioning to heath/forest.
     l.is_scree = !l.is_cliff && g.slope > rock_edge - 0.085 && g.bed > g.sea + 120.0;
     l.clump_cell_m = 3.6;
