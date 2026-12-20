@@ -30,6 +30,8 @@ const MAX_RIVER_SEGMENTS: usize = 16_384;
 const FOREST_SPACING_M: f64 = 24.0;
 /// Forest map texels per side: 512 x 24 m covers about 12 km round the focus.
 const FOREST_MAP_SIDE: u32 = 512;
+/// Most tree parts drawn at once (tree_parts.wgsl `MAX_PARTS`): 64 bytes each.
+const MAX_TREE_PARTS: u32 = 262_144;
 /// The map recentres in steps of this many cells.
 const FOREST_MAP_STEP: i64 = 32;
 /// Top of the forest layer above the ground (forest_common.wgsl FOREST_TOP_M).
@@ -145,6 +147,11 @@ pub struct CdlodRenderer {
     /// Indirect draw arguments for the tree boxes, and the cells holding a tree.
     tree_args_buf: wgpu::Buffer,
     tree_cells_buf: wgpu::Buffer,
+    part_args_buf: wgpu::Buffer,
+    parts_buf: wgpu::Buffer,
+    tree_parts_pipeline: wgpu::ComputePipeline,
+    parts_cs_out_bgl: wgpu::BindGroupLayout,
+    cached_parts_key: [f32; 8],
     forest_map_pipeline: wgpu::ComputePipeline,
     forest_cs_bgl: wgpu::BindGroupLayout,
     forest_cs_out_bgl: wgpu::BindGroupLayout,
@@ -529,6 +536,21 @@ impl CdlodRenderer {
                 storage_entry(2, wgpu::ShaderStages::VERTEX),
             ],
         });
+        let parts_cs_out_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod tree parts out bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
+                texture_entry(
+                    1,
+                    wgpu::ShaderStages::COMPUTE,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
+                storage_entry(2, wgpu::ShaderStages::COMPUTE),
+                storage_entry(3, wgpu::ShaderStages::COMPUTE),
+                storage_rw_entry(4),
+                storage_rw_entry(5),
+            ],
+        });
         let forest_map_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod forest map"),
             source: wgpu::ShaderSource::Wgsl(
@@ -552,6 +574,34 @@ impl CdlodRenderer {
                 layout: Some(&forest_map_layout),
                 module: &forest_map_shader,
                 entry_point: Some("cs_forest_map"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        // Trees as part hierarchies: each visible tree refined into solids no finer than a
+        // pixel (tree_parts.wgsl), drawn by the forest pipelines below.
+        let tree_parts_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod tree parts"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("cover.wgsl"),
+                    include_str!("canopy.wgsl"),
+                    include_str!("forest_common.wgsl"),
+                    include_str!("tree_parts.wgsl")
+                )
+                .into(),
+            ),
+        });
+        let tree_parts_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod tree parts layout"),
+            bind_group_layouts: &[Some(&forest_cs_bgl), Some(&parts_cs_out_bgl)],
+            immediate_size: 0,
+        });
+        let tree_parts_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("cdlod tree parts pipeline"),
+                layout: Some(&tree_parts_layout),
+                module: &tree_parts_shader,
+                entry_point: Some("cs_tree_parts"),
                 compilation_options: Default::default(),
                 cache: None,
             });
@@ -611,11 +661,11 @@ impl CdlodRenderer {
                 cache: None,
             })
         };
-        let tree_pipeline = field_pipeline("cdlod tree pipeline", "vs_tree", "fs_tree", &[], false);
+        let tree_pipeline = field_pipeline("cdlod tree pipeline", "vs_part", "fs_part", &[], false);
         let tree_shadow_pipeline = field_pipeline(
             "cdlod tree shadow pipeline",
-            "vs_tree_shadow",
-            "fs_tree_shadow",
+            "vs_part_shadow",
+            "fs_part_shadow",
             &[],
             true,
         );
@@ -638,11 +688,26 @@ impl CdlodRenderer {
             contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::INDIRECT
-                | wgpu::BufferUsages::COPY_DST,
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
         });
         let tree_cells_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod tree cells"),
             size: (FOREST_MAP_SIDE * FOREST_MAP_SIDE * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let part_args_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod tree part draw args"),
+            contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+        });
+        let parts_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod tree parts"),
+            size: MAX_TREE_PARTS as u64 * 64,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -918,6 +983,11 @@ impl CdlodRenderer {
             house_shadow_pipeline,
             tree_args_buf,
             tree_cells_buf,
+            part_args_buf,
+            parts_buf,
+            tree_parts_pipeline,
+            parts_cs_out_bgl,
+            cached_parts_key: [f32::NAN; 8],
             forest_map_pipeline,
             forest_cs_bgl,
             forest_cs_out_bgl,
@@ -980,6 +1050,7 @@ impl CdlodRenderer {
         self.starts_world.clear();
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_parts_key = [f32::NAN; 8];
         self.cached_forest_key = [f32::NAN; 12];
     }
 
@@ -1127,6 +1198,7 @@ impl CdlodRenderer {
             .collect();
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_parts_key = [f32::NAN; 8];
         self.cached_forest_key = [f32::NAN; 12];
     }
 
@@ -1631,10 +1703,94 @@ impl CdlodRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: self.tree_cells_buf.as_entire_binding(),
+                    resource: self.parts_buf.as_entire_binding(),
                 },
             ],
         });
+
+        // Trees into parts: only when the view, the zoom, the turn or the forest changed.
+        let parts_key = [
+            origin.origin_m.x as f32,
+            origin.origin_m.z as f32,
+            (focus_local.x * 2.0).round(),
+            (focus_local.z * 2.0).round(),
+            half_width_m.round(),
+            yaw_deg,
+            art_px_m,
+            if use_voxel { 1.0 } else { 0.0 },
+        ];
+        let parts_dirty = forest_dirty || self.cached_parts_key != parts_key;
+        if parts_dirty && !use_voxel {
+            let cs_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cdlod tree parts in bg"),
+                layout: &self.forest_cs_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.frame_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.tile_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: self.deco_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(
+                            self.cover_view.as_ref().expect("land cover"),
+                        ),
+                    },
+                ],
+            });
+            let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cdlod tree parts out bg"),
+                layout: &self.parts_cs_out_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.forest_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.forest_map_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.tree_cells_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: self.tree_args_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.part_args_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: self.parts_buf.as_entire_binding(),
+                    },
+                ],
+            });
+            queue.write_buffer(
+                &self.part_args_buf,
+                0,
+                bytemuck::cast_slice(&[6u32, 0, 0, 0]),
+            );
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cdlod tree parts pass"),
+                timestamp_writes: None,
+            });
+            cpass.set_pipeline(&self.tree_parts_pipeline);
+            cpass.set_bind_group(0, &cs_bg, &[]);
+            cpass.set_bind_group(1, &out_bg, &[]);
+            cpass.dispatch_workgroups((FOREST_MAP_SIDE * FOREST_MAP_SIDE).div_ceil(64), 1, 1);
+            drop(cpass);
+            self.cached_parts_key = parts_key;
+        }
 
         // Pass 1: Shadow map (cached across stationary camera frames!).
         let shadow_key = [
@@ -1645,7 +1801,7 @@ impl CdlodRenderer {
             half_width_m.round(),
             if use_voxel { 1.0 } else { 0.0 },
         ];
-        if forest_dirty || self.cached_shadow_key != shadow_key {
+        if forest_dirty || parts_dirty || self.cached_shadow_key != shadow_key {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
                 color_attachments: &[],
@@ -1674,8 +1830,10 @@ impl CdlodRenderer {
             }
             if !use_voxel {
                 spass.set_bind_group(1, &forest_bg, &[]);
-                spass.set_pipeline(&self.tree_shadow_pipeline);
-                spass.draw_indirect(&self.tree_args_buf, 0);
+                if std::env::var_os("CDLOD_NO_TREES").is_none() {
+                    spass.set_pipeline(&self.tree_shadow_pipeline);
+                    spass.draw_indirect(&self.part_args_buf, 0);
+                }
                 if house_count > 0 {
                     spass.set_pipeline(&self.house_shadow_pipeline);
                     spass.set_vertex_buffer(0, house_buf.slice(..));
@@ -1746,8 +1904,10 @@ impl CdlodRenderer {
             }
             if !use_voxel {
                 rpass.set_bind_group(1, &forest_bg, &[]);
-                rpass.set_pipeline(&self.tree_pipeline);
-                rpass.draw_indirect(&self.tree_args_buf, 0);
+                if std::env::var_os("CDLOD_NO_TREES").is_none() {
+                    rpass.set_pipeline(&self.tree_pipeline);
+                    rpass.draw_indirect(&self.part_args_buf, 0);
+                }
                 if house_count > 0 {
                     rpass.set_pipeline(&self.house_pipeline);
                     rpass.set_vertex_buffer(0, house_buf.slice(..));
@@ -2043,7 +2203,25 @@ impl CdlodRenderer {
                 depth_or_array_layers: 1,
             },
         );
+        // Tree and part counts, for the snapshot log (CDLOD_COUNTS=1).
+        let counts_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod counts readback"),
+            size: 32,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_buffer_to_buffer(&self.tree_args_buf, 0, &counts_buf, 0, 16);
+        encoder.copy_buffer_to_buffer(&self.part_args_buf, 0, &counts_buf, 16, 16);
         queue.submit([encoder.finish()]);
+        if std::env::var_os("CDLOD_COUNTS").is_some() {
+            let cs = counts_buf.slice(..);
+            cs.map_async(wgpu::MapMode::Read, |_| {});
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            if let Ok(d) = cs.get_mapped_range() {
+                let v: &[u32] = bytemuck::cast_slice(&d);
+                eprintln!("trees listed {}, tree parts {}", v[1], v[5]);
+            }
+        }
 
         let slice = read_buf.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2465,6 +2643,19 @@ fn run_snapshot_mode(args: &[String], use_voxel: bool) -> Result<(), String> {
         t1.elapsed().as_millis(),
         renderer.river_count
     );
+    // Steady-state frame time: the median of 8 frames panned 3 m apart, so the views that
+    // depend on the camera (tree parts, shadows) redraw as they do while panning.
+    if !use_voxel {
+        let mut ms = Vec::new();
+        for k in 1..=8 {
+            let t = DVec3::new(target.x + 3.0 * k as f64, target.y, target.z);
+            let tf = std::time::Instant::now();
+            renderer.render_snapshot(&device, &queue, t, half_w, yaw, pitch, w, h)?;
+            ms.push(tf.elapsed().as_secs_f64() * 1000.0);
+        }
+        ms.sort_by(f64::total_cmp);
+        println!("frame {:.0} ms (median of 8 panned frames)", ms[4]);
+    }
 
     let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
     for px in rgba.chunks_exact(4) {
