@@ -94,6 +94,7 @@ struct HouseInst {
 
 const MAX_DECO_SEGS: usize = 256;
 const MAX_DECO_PLOTS: usize = 64;
+const MAX_DECO_GROUPS: usize = 32;
 const MAX_HOUSES: usize = 256;
 
 /// Settlement ground decoration for the terrain and tree shaders: path segments and plots
@@ -101,10 +102,13 @@ const MAX_HOUSES: usize = 256;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct DecoUniform {
-    counts: [u32; 4], // x: segments, y: plots
+    counts: [u32; 4], // x: segments, y: plots, z: groups
     // Plot entries carry the generalisation scale in [1].z; path widths use it too.
     segs: [[f32; 4]; MAX_DECO_SEGS],       // p0.xz, p1.xz
     plots: [[f32; 4]; MAX_DECO_PLOTS * 2], // [cx, cz, yaw, kind], [half x, half z, 0, 0]
+    // One group per settlement, so a pixel only tests the settlements it lies in:
+    // [min x, min z, max x, max z] (local m, with margin), [seg0, seg1, plot0, plot1].
+    groups: [[f32; 4]; MAX_DECO_GROUPS * 2],
 }
 
 /// Keep in step with `Forest` in forest_common.wgsl.
@@ -1224,6 +1228,9 @@ impl CdlodRenderer {
         let mut deco = DecoUniform::zeroed();
         let mut houses: Vec<HouseInst> = Vec::new();
         let view_r = span as f64 * 0.75;
+        // Margin round a group's box: widest path half width, worn-edge fray and contact shade.
+        let deco_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * ART_SCALE as f32;
+        let deco_margin = 6.0 * g_settle.max(1.0) + 3.0 * deco_px_m + 2.0;
         for st in &self.settlements {
             let hd = st
                 .hearth
@@ -1240,6 +1247,13 @@ impl CdlodRenderer {
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
                 [l.x, l.z]
             };
+            let (seg0, plot0) = (deco.counts[0], deco.counts[1]);
+            let mut lo = [f32::MAX; 2];
+            let mut hi = [f32::MIN; 2];
+            let mut grow = |c: [f32; 2], r: f32| {
+                lo = [lo[0].min(c[0] - r), lo[1].min(c[1] - r)];
+                hi = [hi[0].max(c[0] + r), hi[1].max(c[1] + r)];
+            };
             for path in &st.paths {
                 for w in path.windows(2) {
                     let n = deco.counts[0] as usize;
@@ -1247,6 +1261,8 @@ impl CdlodRenderer {
                         let (a, b) = (loc(w[0]), loc(w[1]));
                         deco.segs[n] = [a[0], a[1], b[0], b[1]];
                         deco.counts[0] += 1;
+                        grow(a, 0.0);
+                        grow(b, 0.0);
                     }
                 }
             }
@@ -1259,7 +1275,19 @@ impl CdlodRenderer {
                     let k = g * SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
                     deco.plots[n * 2 + 1] = [pl.half[0] * k, pl.half[1] * k, g, 0.0];
                     deco.counts[1] += 1;
+                    // The green's trodden ring reaches 4 m x scale from its centre.
+                    grow(c, (pl.half[0] * k).hypot(pl.half[1] * k).max(4.0 * g));
                 }
+            }
+            let ng = deco.counts[2] as usize;
+            if (deco.counts[0] > seg0 || deco.counts[1] > plot0) && ng < MAX_DECO_GROUPS {
+                deco.groups[ng * 2] = [lo[0] - deco_margin, lo[1] - deco_margin, hi[0] + deco_margin, hi[1] + deco_margin];
+                deco.groups[ng * 2 + 1] = [seg0 as f32, deco.counts[0] as f32, plot0 as f32, deco.counts[1] as f32];
+                deco.counts[2] += 1;
+            } else {
+                // No group to find them by: drop this settlement's ground marks.
+                deco.counts[0] = seg0;
+                deco.counts[1] = plot0;
             }
             for h in &st.houses {
                 if houses.len() < MAX_HOUSES {

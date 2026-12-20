@@ -434,48 +434,61 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     let lp = xz - u.origin.xz;
     let fray = (cell_seed - 0.5) * 2.2 * art_px_m;
     var deco_tone = 0.0;
-    for (var k = 0u; k < deco.counts.y; k++) {
-        let q = plot_local(lp, k);
-        let half = deco.plots[k * 2u + 1u].xy;
-        let kind = deco.plots[k * 2u].w;
-        let out_d = max(abs(q.x) - half.x, abs(q.y) - half.y);
-        if kind == PLOT_FOOTPRINT {
-            // Contact shade: a crisp one-to-two pixel dark band hugging the walls.
-            if out_d > 0.0 && out_d < max(art_px_m * 1.5, 1.2) {
-                ao = 0.3;
-            }
+    // Only the settlements whose box holds this pixel (counts.z groups), plots first and
+    // then paths, so later marks win as before.
+    for (var gi = 0u; gi < deco.counts.z * 2u; gi++) {
+        let grp = gi % deco.counts.z;
+        let box = deco.groups[grp * 2u];
+        if lp.x < box.x || lp.y < box.y || lp.x > box.z || lp.y > box.w {
             continue;
         }
-        if kind == PLOT_FIELD && out_d + fray < 0.0 {
-            // Field strips: long furrows, alternating crop and soil, one crop per field.
-            let row = i32(floor((q.y + half.y) / max(2.4, art_px_m * 1.5)));
-            let crop = select(MAT_GRASS, MAT_STEPPE, hash2(vec2<i32>(i32(deco.plots[k * 2u].x), i32(deco.plots[k * 2u].y)), 91u) > 0.5);
-            mat = select(MAT_SOIL, crop, row % 3 != 0);
-            deco_tone = select(-0.4, 0.4, row % 3 == 1);
-            continue;
-        }
-        if out_d + fray < 0.0 {
-            if kind == PLOT_GARDEN {
-                // Tilled rows across the plot, crops on every other row, a worn rim.
-                let row = i32(floor((q.y + half.y) / max(1.6, art_px_m * 1.5)));
-                mat = select(MAT_SOIL, MAT_LUSH, row % 2 == 0 && out_d < -1.0);
-                deco_tone = select(-0.5, 0.0, row % 2 == 0);
-            } else if kind == PLOT_YARD {
-                mat = select(MAT_GRASS, MAT_SOIL, cell_seed < 0.55 || out_d < -half.y * 0.4);
-            } else if kind == PLOT_GREEN {
-                if length(q) < 4.0 * deco.plots[k * 2u + 1u].z + fray {
-                    mat = MAT_SOIL; // trodden ground round the hearth
+        let rng = vec4<u32>(deco.groups[grp * 2u + 1u]);
+        if gi < deco.counts.z {
+            for (var k = rng.z; k < rng.w; k++) {
+                let q = plot_local(lp, k);
+                let half = deco.plots[k * 2u + 1u].xy;
+                let kind = deco.plots[k * 2u].w;
+                let out_d = max(abs(q.x) - half.x, abs(q.y) - half.y);
+                if kind == PLOT_FOOTPRINT {
+                    // Contact shade: a crisp one-to-two pixel dark band hugging the walls.
+                    if out_d > 0.0 && out_d < max(art_px_m * 1.5, 1.2) {
+                        ao = 0.3;
+                    }
+                    continue;
+                }
+                if kind == PLOT_FIELD && out_d + fray < 0.0 {
+                    // Field strips: long furrows, alternating crop and soil, one crop per field.
+                    let row = i32(floor((q.y + half.y) / max(2.4, art_px_m * 1.5)));
+                    let crop = select(MAT_GRASS, MAT_STEPPE, hash2(vec2<i32>(i32(deco.plots[k * 2u].x), i32(deco.plots[k * 2u].y)), 91u) > 0.5);
+                    mat = select(MAT_SOIL, crop, row % 3 != 0);
+                    deco_tone = select(-0.4, 0.4, row % 3 == 1);
+                    continue;
+                }
+                if out_d + fray < 0.0 {
+                    if kind == PLOT_GARDEN {
+                        // Tilled rows across the plot, crops on every other row, a worn rim.
+                        let row = i32(floor((q.y + half.y) / max(1.6, art_px_m * 1.5)));
+                        mat = select(MAT_SOIL, MAT_LUSH, row % 2 == 0 && out_d < -1.0);
+                        deco_tone = select(-0.5, 0.0, row % 2 == 0);
+                    } else if kind == PLOT_YARD {
+                        mat = select(MAT_GRASS, MAT_SOIL, cell_seed < 0.55 || out_d < -half.y * 0.4);
+                    } else if kind == PLOT_GREEN {
+                        if length(q) < 4.0 * deco.plots[k * 2u + 1u].z + fray {
+                            mat = MAT_SOIL; // trodden ground round the hearth
+                        }
+                    }
                 }
             }
-        }
-    }
-    for (var k = 0u; k < deco.counts.x; k++) {
-        let sg = deco.segs[k];
-        let d = seg_dist(lp, sg.xy, sg.zw);
-        let hw = max(1.4 * 3.0 * max(deco.plots[1].z, 1.0), art_px_m * 0.75);
-        if d + fray < hw {
-            mat = MAT_SOIL;
-            deco_tone = select(0.0, 0.6, d < hw * 0.45);
+        } else {
+            for (var k = rng.x; k < rng.y; k++) {
+                let sg = deco.segs[k];
+                let d = seg_dist(lp, sg.xy, sg.zw);
+                let hw = max(1.4 * 3.0 * max(deco.plots[1].z, 1.0), art_px_m * 0.75);
+                if d + fray < hw {
+                    mat = MAT_SOIL;
+                    deco_tone = select(0.0, 0.6, d < hw * 0.45);
+                }
+            }
         }
     }
 
