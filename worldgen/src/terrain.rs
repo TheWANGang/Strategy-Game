@@ -104,8 +104,8 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
 
             // Domain warp coordinates for organic plate borders and coastlines.
             let wu =
-                warp_noise.fbm_map(u, v, 2.2, aspect, 3, 2.0, 0.5, grid.wrap_x) * warp_strength;
-            let wv = warp_noise.fbm_map(u + 0.31, v + 0.17, 2.2, aspect, 3, 2.0, 0.5, grid.wrap_x)
+                warp_noise.fbm_map(u, v, 2.2, aspect, 3, 2.0, 0.5, grid.wrap()) * warp_strength;
+            let wv = warp_noise.fbm_map(u + 0.31, v + 0.17, 2.2, aspect, 3, 2.0, 0.5, grid.wrap())
                 * warp_strength;
             let px = (u + wu) * w as f32;
             let py = ((v + wv).clamp(0.0, 1.0)) * h as f32;
@@ -251,7 +251,7 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                         blob = blob.max((1.0 - d / rad).clamp(0.0, 1.0));
                     }
                     let island_noise =
-                        macro_noise.fbm_map(u, v, 4.6, aspect, 4, 2.1, 0.52, grid.wrap_x);
+                        macro_noise.fbm_map(u, v, 4.6, aspect, 4, 2.1, 0.52, grid.wrap());
                     -0.25 + blob * 0.48 + island_noise * 0.62
                 }
                 WorldPreset::Continents => {
@@ -262,7 +262,7 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                         blob = blob.max(falloff * falloff * (3.0 - 2.0 * falloff));
                     }
                     let frag = (1.0 - params.fragmentation) * 0.55;
-                    let low_freq = macro_noise.fbm_map(u, v, 1.6, aspect, 3, 2.0, 0.5, grid.wrap_x);
+                    let low_freq = macro_noise.fbm_map(u, v, 1.6, aspect, 3, 2.0, 0.5, grid.wrap());
                     -0.38 + blob * (0.58 + frag * 0.35) + low_freq * 0.38
                 }
                 WorldPreset::Frontier => {
@@ -271,16 +271,16 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                         let d = grid.dist_sq(x as f32, y as f32, cx, cy).sqrt() / h as f32;
                         blob = blob.max((1.0 - d / rad).clamp(0.0, 1.0));
                     }
-                    let broad = macro_noise.fbm_map(u, v, 2.2, aspect, 4, 2.0, 0.5, grid.wrap_x);
+                    let broad = macro_noise.fbm_map(u, v, 2.2, aspect, 4, 2.0, 0.5, grid.wrap());
                     -0.30 + blob * 0.62 + broad * 0.48
                 }
             };
 
             let base_fbm =
-                base_noise.fbm_map(u, v, 3.2 * landform, aspect, 5, 2.05, 0.5, grid.wrap_x);
-            let ridged = ridge_noise.ridged_map(u, v, 4.4 * landform, aspect, 4, grid.wrap_x);
+                base_noise.fbm_map(u, v, 3.2 * landform, aspect, 5, 2.05, 0.5, grid.wrap());
+            let ridged = ridge_noise.ridged_map(u, v, 4.4 * landform, aspect, 4, grid.wrap());
             let fine =
-                detail_noise.fbm_map(u, v, 11.0 * landform, aspect, 3, 2.0, 0.45, grid.wrap_x);
+                detail_noise.fbm_map(u, v, 11.0 * landform, aspect, 3, 2.0, 0.45, grid.wrap());
 
             // Soft polar taper so extreme top/bottom edges form sea/ice unless inland sea.
             let polar_taper = if params.preset == WorldPreset::InlandSea {

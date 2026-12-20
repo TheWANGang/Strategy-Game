@@ -114,7 +114,7 @@ pub fn encode_world(grid: &WorldGrid, manifest: &WorldManifest) -> std::io::Resu
 /// - `[8..12]`  generator_version (`u32` LE)
 /// - `[12..16]` width (`u32` LE)
 /// - `[16..20]` height (`u32` LE)
-/// - `[20..24]` flags (`u32` LE; bit 0 = `wrap_x`)
+/// - `[20..24]` flags (`u32` LE; bit 0 = `wrap_x`, bit 1 = `wrap_y`)
 /// - `[24..28]` sea_level_m (`f32` LE)
 /// - `[28..32]` reserved (`u32` LE = 0)
 /// - `[32..]`   contiguous planar arrays in the order given by `terrain_bin_fields()`,
@@ -132,7 +132,7 @@ pub fn encode_terrain_bin(w: &mut impl Write, grid: &WorldGrid) -> std::io::Resu
     w.write_all(&GENERATOR_VERSION.to_le_bytes())?;
     w.write_all(&(grid.width as u32).to_le_bytes())?;
     w.write_all(&(grid.height as u32).to_le_bytes())?;
-    let header_flags: u32 = u32::from(grid.wrap_x);
+    let header_flags: u32 = u32::from(grid.wrap_x) | u32::from(grid.wrap_y) << 1;
     w.write_all(&header_flags.to_le_bytes())?;
     w.write_all(&grid.sea_level_m.to_le_bytes())?;
     w.write_all(&0u32.to_le_bytes())?;
@@ -205,7 +205,7 @@ pub fn encode_terrain_bin(w: &mut impl Write, grid: &WorldGrid) -> std::io::Resu
 /// - `[8..12]`  generator_version (`u32` LE)
 /// - `[12..16]` summary_width (`u32` LE)
 /// - `[16..20]` summary_height (`u32` LE)
-/// - `[20..24]` flags (`u32` LE; bit 0 = `wrap_x`)
+/// - `[20..24]` flags (`u32` LE; bit 0 = `wrap_x`, bit 1 = `wrap_y`)
 /// - `[24..]`   planar arrays of length `summary_width * summary_height`:
 ///   - `elevation_u8` (`0` = sea level or below, `1..=255` = land height scaled over 0..5500m)
 ///   - `terrain_class` (`TerrainClass` as `u8`)
@@ -232,7 +232,7 @@ pub fn encode_summary_bin(
     w.write_all(&GENERATOR_VERSION.to_le_bytes())?;
     w.write_all(&(sw as u32).to_le_bytes())?;
     w.write_all(&(sh as u32).to_le_bytes())?;
-    w.write_all(&u32::from(grid.wrap_x).to_le_bytes())?;
+    w.write_all(&(u32::from(grid.wrap_x) | u32::from(grid.wrap_y) << 1).to_le_bytes())?;
 
     let div_x = (grid.width / sw.max(1)).max(1);
     let div_y = (grid.height / sh.max(1)).max(1);

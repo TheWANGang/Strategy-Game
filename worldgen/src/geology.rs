@@ -310,10 +310,10 @@ impl Geology {
                 let u = (x as f32 + 0.5) / w as f32;
                 let i = y * w + x;
                 warp_m[i] =
-                    warp_noise.fbm_map(u, v, pluton_freq * 0.7, aspect, 3, 2.0, 0.5, grid.wrap_x)
+                    warp_noise.fbm_map(u, v, pluton_freq * 0.7, aspect, 3, 2.0, 0.5, grid.wrap())
                         * relief
                         * 0.18;
-                let p = pluton_noise.fbm_map(u, v, pluton_freq, aspect, 3, 2.0, 0.5, grid.wrap_x);
+                let p = pluton_noise.fbm_map(u, v, pluton_freq, aspect, 3, 2.0, 0.5, grid.wrap());
                 pluton[i] = ((p - 0.18) / 0.2).clamp(0.0, 1.0);
             }
         }
@@ -328,8 +328,8 @@ impl Geology {
             let v = (y as f32 + 0.5) / h as f32;
             for x in 0..w {
                 let u = (x as f32 + 0.5) / w as f32;
-                let dx = wob_a.fbm_map(u, v, pluton_freq * 0.8, aspect, 4, 2.0, 0.55, grid.wrap_x);
-                let dy = wob_b.fbm_map(u, v, pluton_freq * 0.8, aspect, 4, 2.0, 0.55, grid.wrap_x);
+                let dx = wob_a.fbm_map(u, v, pluton_freq * 0.8, aspect, 4, 2.0, 0.55, grid.wrap());
+                let dy = wob_b.fbm_map(u, v, pluton_freq * 0.8, aspect, 4, 2.0, 0.55, grid.wrap());
                 let sx = (x as f32 + dx * wob_cells * 2.0).round() as i32;
                 let sy = (y as f32 + dy * wob_cells * 2.0).round() as i32;
                 if let Some((nx, ny)) = grid.step(0, 0, sx, sy) {

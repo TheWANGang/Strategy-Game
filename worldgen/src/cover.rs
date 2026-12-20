@@ -480,7 +480,7 @@ pub fn run_land_cover(grid: &WorldGrid, params: &WorldParams, seed: u64) -> Land
             let moist = (grid.moisture[i] - sun * 0.05 + wet * 0.1).clamp(0.0, 1.0);
 
             // Disturbance history: low = recently burnt, blown down or flooded.
-            let dn = disturb.fbm_map(u, v, disturb_freq, aspect, 3, 2.0, 0.5, grid.wrap_x);
+            let dn = disturb.fbm_map(u, v, disturb_freq, aspect, 3, 2.0, 0.5, grid.wrap());
             // Dry, warm ground burns more often; damp hollows less; floods reset stands.
             let age = (0.55 + dn * 0.9 - (0.5 - moist).max(0.0) * 0.5 + wet * 0.1
                 - (grid.flood[i] >= 2) as u8 as f32 * 0.2)
@@ -492,7 +492,7 @@ pub fn run_land_cover(grid: &WorldGrid, params: &WorldParams, seed: u64) -> Land
             let mut canopy = pr.canopy_max * smoothstep(need - 0.12, need + 0.1, moist);
             canopy *= 0.35 + 0.65 * smoothstep(0.0, 0.35, depth);
             // Natural openings: glades in old forest.
-            let on = opening.fbm_map(u, v, stand_freq * 1.6, aspect, 2, 2.0, 0.5, grid.wrap_x);
+            let on = opening.fbm_map(u, v, stand_freq * 1.6, aspect, 2, 2.0, 0.5, grid.wrap());
             if on > 0.42 {
                 canopy *= 1.0 - smoothstep(0.42, 0.55, on);
             }
@@ -524,7 +524,7 @@ pub fn run_land_cover(grid: &WorldGrid, params: &WorldParams, seed: u64) -> Land
                     0.3
                 };
                 let patch =
-                    species_fields[k].fbm_map(u, v, stand_freq, aspect, 2, 2.0, 0.5, grid.wrap_x);
+                    species_fields[k].fbm_map(u, v, stand_freq, aspect, 2, 2.0, 0.5, grid.wrap());
                 s *= (1.0 + patch * 1.1).max(0.05);
                 if s > best.0 {
                     second = best;

@@ -89,7 +89,7 @@ fn tectonic_boundaries_have_no_cliff_like_height_steps() {
     params.width = 192;
     params.height = 96;
     params.erosion_droplets = 0;
-    let mut grid = WorldGrid::new(params.width as usize, params.height as usize, params.wrap_x);
+    let mut grid = WorldGrid::new(params.width as usize, params.height as usize, params.wrap_x, params.wrap_y);
     generate_terrain(&mut grid, &params, params.seed);
 
     let mut boundary_diffs = Vec::new();
@@ -128,7 +128,7 @@ fn inland_sea_transitions_have_no_cliff_like_height_steps() {
     params.width = 192;
     params.height = 96;
     params.erosion_droplets = 0;
-    let mut grid = WorldGrid::new(params.width as usize, params.height as usize, params.wrap_x);
+    let mut grid = WorldGrid::new(params.width as usize, params.height as usize, params.wrap_x, params.wrap_y);
     generate_terrain(&mut grid, &params, params.seed);
 
     let mut max_diff = 0.0_f32;

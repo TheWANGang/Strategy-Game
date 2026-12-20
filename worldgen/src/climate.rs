@@ -68,7 +68,7 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             let z = land_e[i];
 
             // --- Temperature -------------------------------------------------------
-            let noise_c = temp_noise.fbm_map(u, v, 2.0, aspect, 2, 2.0, 0.5, grid.wrap_x) * 0.6;
+            let noise_c = temp_noise.fbm_map(u, v, 2.0, aspect, 2, 2.0, 0.5, grid.wrap()) * 0.6;
             let mean = spec.mean_c + lat_offset - z * LAPSE_C_PER_M + noise_c;
             // Continentality widens the seasonal range inland.
             let inland_km = sea_dist[i] * cell_m / 1000.0;
@@ -142,7 +142,7 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             let oro = (upslope * 12.0).min(0.6);
             let height_gain = 1.0 + z * 0.0009;
             let sea_air = 1.0 + (sea_upwind / (trace_cells as f32 / step)).min(1.0) * 0.12;
-            let nz = moisture_noise.fbm_map(u, v, 2.5, aspect, 3, 2.0, 0.5, grid.wrap_x) * 0.08;
+            let nz = moisture_noise.fbm_map(u, v, 2.5, aspect, 3, 2.0, 0.5, grid.wrap()) * 0.08;
             precip[i] = spec.precip_mm * shadow * (1.0 + oro) * height_gain * sea_air * (1.0 + nz);
         }
     }
@@ -258,11 +258,11 @@ pub fn assign_resources(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             let slope = grid.slope[i];
             let mut mask = 0u8;
 
-            let n_coal = deposit_noise.fbm_map(u, v, 7.5, aspect, 3, 2.0, 0.5, grid.wrap_x);
+            let n_coal = deposit_noise.fbm_map(u, v, 7.5, aspect, 3, 2.0, 0.5, grid.wrap());
             let n_oil =
-                deposit_noise.fbm_map(u + 0.41, v + 0.29, 6.8, aspect, 3, 2.0, 0.5, grid.wrap_x);
+                deposit_noise.fbm_map(u + 0.41, v + 0.29, 6.8, aspect, 3, 2.0, 0.5, grid.wrap());
             let n_iron =
-                deposit_noise.fbm_map(u + 0.73, v + 0.11, 8.2, aspect, 3, 2.0, 0.5, grid.wrap_x);
+                deposit_noise.fbm_map(u + 0.73, v + 0.11, 8.2, aspect, 3, 2.0, 0.5, grid.wrap());
 
             if grid.is_land(i) && grid.bathymetry_m[i] <= 0.0 {
                 // Food: river alluvium, fertile farmland plains, wet savannas.

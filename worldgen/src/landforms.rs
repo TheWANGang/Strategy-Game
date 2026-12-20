@@ -81,7 +81,7 @@ pub fn route(grid: &WorldGrid, h: &[f32], is_outlet: &[bool]) -> Drainage {
     let mut heap = BinaryHeap::new();
     for i in 0..n {
         let (x, y) = (i % w, i / w);
-        let edge = y == 0 || y == ht - 1 || (!grid.wrap_x && (x == 0 || x == w - 1));
+        let edge = grid.on_open_edge(x, y);
         if is_outlet[i] || edge {
             done[i] = true;
             filled[i] = h[i];
@@ -187,7 +187,7 @@ pub fn evolve(
         .map(|i| {
             let u = ((i % w) as f32 + 0.5) / w as f32;
             let v = ((i / w) as f32 + 0.5) / h_rows as f32;
-            jitter_noise.fbm_map(u, v, freq, aspect, 4, 2.0, 0.55, grid.wrap_x)
+            jitter_noise.fbm_map(u, v, freq, aspect, 4, 2.0, 0.55, grid.wrap())
         })
         .collect();
 
@@ -320,7 +320,7 @@ pub fn evolve(
         let u = ((i % w) as f32 + 0.5) / w as f32;
         let v = ((i / w) as f32 + 0.5) / h_rows as f32;
         let rough = 1.0 / geology.rock_at(i, h[i]).erodibility().max(0.3);
-        let n = fine_noise.fbm_map(u, v, ffreq, aspect, 3, 2.0, 0.5, grid.wrap_x);
+        let n = fine_noise.fbm_map(u, v, ffreq, aspect, 3, 2.0, 0.5, grid.wrap());
         let amp = (target_peak_m * 0.006 * rough * (h[i] / 40.0).min(1.0)).max(1.2);
         h[i] = (h[i] + n * amp).max(0.5);
     }
@@ -376,7 +376,7 @@ fn glaciate(
         let sc = 0.55
             + 0.45
                 * scour
-                    .fbm_map(u, v, sfreq, aspect, 2, 2.0, 0.5, grid.wrap_x)
+                    .fbm_map(u, v, sfreq, aspect, 2, 2.0, 0.5, grid.wrap())
                     .abs()
                 * 2.0;
         let depth = (ice[i].sqrt() * 4.0 * legacy * sc).min(peak_m * 0.18);
@@ -440,7 +440,7 @@ fn glaciate(
         }
         let u = ((i % w) as f32 + 0.5) / w as f32;
         let v = ((i / w) as f32 + 0.5) / rows as f32;
-        let k = kettle.fbm_map(u, v, kfreq, aspect, 2, 2.0, 0.5, grid.wrap_x);
+        let k = kettle.fbm_map(u, v, kfreq, aspect, 2, 2.0, 0.5, grid.wrap());
         let thr = 0.62 - 0.2 * legacy;
         if k > thr && h[i] > 4.0 {
             h[i] -= ((k - thr) * 60.0 * legacy).min(h[i] - 2.0);

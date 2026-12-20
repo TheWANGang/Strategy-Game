@@ -63,6 +63,9 @@ pub struct WorldParams {
     pub summary_divisor: u32,
     /// Horizontal globe wrapping.
     pub wrap_x: bool,
+    /// Vertical wrapping too: a torus, with latitude a periodic function of y.
+    #[serde(default)]
+    pub wrap_y: bool,
     /// Expected number of starting nations for fairness checks.
     pub players: u32,
     /// Target share of land cells (roughly 0.18..0.68).
@@ -278,6 +281,7 @@ impl WorldParams {
                 height: 256,
                 summary_divisor: 2,
                 wrap_x: true,
+                wrap_y: false,
                 players,
                 land_fraction: 0.27,
                 fragmentation: 0.88,
@@ -302,6 +306,7 @@ impl WorldParams {
                 height: 256,
                 summary_divisor: 2,
                 wrap_x: true,
+                wrap_y: false,
                 players,
                 land_fraction: 0.42,
                 fragmentation: 0.32,
@@ -326,6 +331,7 @@ impl WorldParams {
                 height: 256,
                 summary_divisor: 2,
                 wrap_x: false,
+                wrap_y: false,
                 players,
                 land_fraction: 0.56,
                 fragmentation: 0.22,
@@ -350,6 +356,7 @@ impl WorldParams {
                 height: 256,
                 summary_divisor: 2,
                 wrap_x: true,
+                wrap_y: false,
                 players,
                 land_fraction: 0.46,
                 fragmentation: 0.48,
