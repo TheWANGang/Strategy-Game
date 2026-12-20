@@ -42,26 +42,7 @@ const NO_WATER: f32 = -1.0e5;
 // Tallest tree (m), with the shared size exaggeration: the forest layer's thickness.
 const FOREST_TOP_M: f32 = 60.0;
 
-// Tree forms.
-const FORM_BROADLEAF: u32 = 0u;
-const FORM_CONIFER: u32 = 1u;
-const FORM_HIGH: u32 = 2u;   // high crown on a bare bole: pines, umbrella pine, palm
-const FORM_NARROW: u32 = 3u; // birch, aspen
-const FORM_WILLOW: u32 = 4u;
-
-const MAT_AUTUMN: u32 = 13u;
-const MAT_BARK: u32 = 14u;
-const MAT_BIRCHBARK: u32 = 28u;
-
-fn tree_form(sp: u32) -> u32 {
-    switch sp {
-        case 1u, 2u, 4u, 5u: { return FORM_CONIFER; }
-        case 3u, 13u, 14u: { return FORM_HIGH; }
-        case 6u, 10u: { return FORM_NARROW; }
-        case 11u: { return FORM_WILLOW; }
-        default: { return FORM_BROADLEAF; }
-    }
-}
+// Materials, tree forms and `tree_form`: art/materials.wgsl.
 
 fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
     let res = i32(u.world.x);

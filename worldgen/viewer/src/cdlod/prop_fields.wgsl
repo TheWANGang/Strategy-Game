@@ -10,11 +10,6 @@
 // ground there (water, banks, crags, moist meadow); the layer hands over to bare ground as
 // the view widens, per prop at its own moment.
 
-const MAT_LUSH: u32 = 7u;
-const MAT_MARSH: u32 = 8u;
-const MAT_EMBER: u32 = 18u;
-const MAT_SMOKE: u32 = 19u;
-
 // Sites per side of the lattice round the focus (PROP_SIDE in mod.rs) and their spacing (m).
 const PROP_SIDE: u32 = 192u;
 const PROP_SPACING_M: f32 = 12.0;

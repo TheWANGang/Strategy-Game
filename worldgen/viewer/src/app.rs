@@ -3,8 +3,8 @@
 use eframe::egui;
 use eframe::egui_wgpu::wgpu;
 
-use crate::cdlod::config::ScaleConfig;
 use crate::cdlod::borders::{self, HoverKind};
+use crate::cdlod::config::ScaleConfig;
 use crate::cdlod::{self, CdlodRenderer};
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
@@ -679,7 +679,9 @@ impl ViewerApp {
         let cell_m = ScaleConfig::default().cell_m;
         let hit = response.hover_pos().map(|p| {
             let at = (p - avail.min) * ppp;
-            cam.pick(screen, [at.x, at.y], |x, z| view::ground_m(world, cell_m, x, z))
+            cam.pick(screen, [at.x, at.y], |x, z| {
+                view::ground_m(world, cell_m, x, z)
+            })
         });
         self.hover = hit.map(|hit| {
             (

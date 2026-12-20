@@ -11,25 +11,8 @@
 
 const NO_WATER: f32 = -1.0e5;
 
-// Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
-const MAT_GRASS: u32 = 1u;
-const MAT_STEPPE: u32 = 2u;
-const MAT_SOIL: u32 = 3u;
-const MAT_SAND: u32 = 4u;
-const MAT_ROCK: u32 = 5u;
-const MAT_SNOW: u32 = 6u;
-const MAT_LUSH: u32 = 7u;
-const MAT_MARSH: u32 = 8u;
-const MAT_HEATHER: u32 = 9u;
-const MAT_MUD: u32 = 10u;
-const MAT_FLOOR: u32 = 20u; // forest floor under canopy
-
-const MAT_WATER: u32 = 15u;
-const PLOT_YARD: f32 = 1.0;
-const PLOT_GARDEN: f32 = 2.0;
-const PLOT_GREEN: f32 = 3.0;
-const PLOT_FOOTPRINT: f32 = 4.0;
-const PLOT_FIELD: f32 = 5.0;
+// Material ids (MAT_*): art/materials.wgsl.
+// Settlement plot kinds (PLOT_*): art/ground.wgsl.
 
 // G-buffer albedo encodes a material, not a colour:
 //   r = id / 255, g = tone (shade steps, 0.5 = none, 0.125 per step), b = emissive, a = contact shade.
@@ -98,44 +81,7 @@ fn pixel_axes() -> mat2x2<f32> {
     return mat2x2<f32>(right, vec2<f32>(-right.y, right.x));
 }
 
-fn ground_marks(id: u32, xz: vec2<f32>, px: f32) -> f32 {
-    let ax = pixel_axes();
-    let fore = max(u.eye.y, 0.3);
-    var tone = 0.0;
-    // Coarse octaves first, so finer marks sit on top.
-    for (var k = 7; k >= 0; k--) {
-        let sp = exp2(f32(k));
-        let ratio = sp / px;
-        let vis = smoothstep(1.0, 2.0, ratio) * (1.0 - smoothstep(8.0, 16.0, ratio));
-        if vis <= 0.0 {
-            continue;
-        }
-        // A mark spans about 0.4 of its spacing, as whole pixels (1 to 3).
-        let size_px = clamp(round(0.4 * ratio), 1.0, 3.0);
-        let base = vec2<i32>(floor(xz / sp));
-        for (var dz = -1; dz <= 1; dz++) {
-            for (var dx = -1; dx <= 1; dx++) {
-                let c = base + vec2<i32>(dx, dz);
-                let salt = u32(k) * 7u + 101u;
-                if hash2(c, salt) >= vis {
-                    continue;
-                }
-                let m = (vec2<f32>(c) + vec2<f32>(hash2(c, salt + 1u), hash2(c, salt + 2u))) * sp;
-                // The mark's offset from this pixel's centre, in pixels on screen.
-                let d = xz - m;
-                let o = vec2<f32>(dot(d, ax[0]), dot(d, ax[1]) * fore) / px;
-                let half = 0.5 * size_px;
-                if o.x >= -half && o.x < half && o.y >= -half && o.y < half {
-                    // Shade step from the authored swatch, at a texel chosen by the mark.
-                    let q = vec2<i32>(i32(hash2(c, salt + 3u) * 32.0), i32(hash2(c, salt + 4u) * 32.0));
-                    let v = textureLoad(swatches, vec2<i32>(q.x, q.y + (i32(id) - 1) * 32), 0).r;
-                    tone = round((v - 0.5) * 4.0);
-                }
-            }
-        }
-    }
-    return tone;
-}
+// Tone marks on the ground: art/ground.wgsl `ground_marks`.
 
 // Value noise band-limited to the art pixel: octaves (2 m to 256 m) count only once they
 // span two pixels or more, so thresholds on it make world-fixed ragged borders that neither
@@ -378,7 +324,6 @@ fn fs_cdlod(i: VOut) -> GOut {
     let s = sample_tile(xz);
     let bed = s.r;
     let bank_dist = s.b;
-    let eco_moist = s.a;
 
     // 5-tap stencil on cached `tile_tex`: gives both surface normal AND Laplacian concavity
     // (`concav > 0` = soil-collecting swale/hollow; `concav < 0` = thin-soil rocky knoll/crag).
@@ -389,118 +334,46 @@ fn fs_cdlod(i: VOut) -> GOut {
     let s_s = sample_tile(xz - vec2<f32>(0.0, step_m));
 
     var n = normalize(vec3<f32>(s_w.r - s_e.r, 2.0 * step_m, s_s.r - s_n.r));
-    let slope = 1.0 - n.y;
     let laplacian = (s_e.r + s_w.r + s_n.r + s_s.r - 4.0 * bed) / max(step_m * 0.35, 1.0);
-    let concav = clamp(laplacian, -1.0, 1.0);
 
+    // What the ground is at this dab, in physical terms; art/ground.wgsl decides its look.
+    var g: GroundSite;
+    g.xz = xz;
+    g.bed = bed;
+    g.bank_dist = bank_dist;
+    g.moist = s.a;
+    g.slope = 1.0 - n.y;
+    g.concav = clamp(laplacian, -1.0, 1.0);
     // Annual solar insolation aspect (south-west sunny slopes warmer/drier; north-east cooler/mossy).
-    let insolation = dot(n.xz, normalize(vec2<f32>(-0.55, 0.83)));
+    g.insolation = dot(n.xz, normalize(vec2<f32>(-0.55, 0.83)));
+    g.wet_depth = wet_depth(xz);
+    g.bed_grad_m = length(vec2<f32>(s_e.r - s_w.r, s_n.r - s_s.r)) / (2.0 * step_m);
+    g.bank_grad = vec2<f32>(s_e.b - s_w.b, s_n.b - s_s.b);
+    g.art_px_m = max(u.eye.w, 0.25);
+    g.sea = u.world.w;
+    g.time_s = u.focus.w;
 
     // Rivers take their outline from the bank SDF (smooth at any tile size); lakes and sea
     // from the interpolated wet depth.
-    let wd = wet_depth(xz);
     let near_river = bank_dist < 40.0;
-    let is_water = select(wd > 0.0, bank_dist < 0.0, near_river && wd < 1.5);
-    let art_px_m = max(u.eye.w, 0.25);
-    // Smooth Imhof generalization: volumetric micro-relief is vivid up close and fades out cleanly
-    // before clumps shrink below an art pixel (zero sub-pixel aliasing!).
-    let micro_vis = 1.0 - smoothstep(1.6, 5.2, art_px_m);
-
-    // Calm macro landform variation.
-    let macro_patch = vnoise(xz / 340.0, 3u) * 0.65 + vnoise(xz / 115.0, 5u) * 0.35 - 0.5;
-    let broad_patch = vnoise(xz / 1200.0, 9u) - 0.5;
-
-    var out: GOut;
-
-
+    let is_water = select(g.wet_depth > 0.0, bank_dist < 0.0, near_river && g.wet_depth < 1.5);
     if is_water {
-        // Flat, stepped depth bands (lake reference): shade 5 = surf, 4 = teal shelf edge,
-        // 3 = light shelf, 2 = mid, 1 = deep. The band is stored in the tone channel and the
-        // light pass only ever steps it one band darker in cast shadow.
-        let depth = wd;
-        let grad_m = length(vec2<f32>(s_e.r - s_w.r, s_n.r - s_s.r)) / (2.0 * step_m);
-        // Horizontal distance to the shore in art pixels, so the surf line stays one pixel wide at any zoom.
-        let shore_px = depth / max(grad_m, 1e-3) / art_px_m;
-        let is_river = bank_dist < 8.0;
-        var band = 1.0;
-        if is_river {
-            if depth < 0.95 && micro_vis > 0.05 {
-                let cob = eval_micro_clumps(xz, 3.2, 0.75);
-                if cob.is_stone && cob.h > 0.38 && micro_vis > 0.5 {
-                    out.albedo = gbuf(MAT_ROCK, (cob.cell_tone - 0.5), 0.0);
-                    out.normal = vec4<f32>(normalize(vec3<f32>(-cob.grad.x * 0.35, 1.0, -cob.grad.y * 0.35)) * 0.5 + 0.5, 0.76);
-                    out.dab = dab;
-                    return out;
-                }
-                band = select(4.0, 5.0, cob.cell_tone > 0.86 && micro_vis > 0.5);
-            } else {
-                // A bright readable stream with a darker channel where it runs deep.
-                band = select(3.0, 2.0, bank_dist < -14.0);
-                // Sparse light ripple dashes running with the current (river-valley
-                // reference): cells four art pixels long along the flow, one across, drifting
-                // downstream-ish with time. Flow is along the bank SDF's level lines.
-                let gb = vec2<f32>(s_e.b - s_w.b, s_n.b - s_s.b);
-                if dot(gb, gb) > 1e-6 && art_px_m < 6.0 {
-                    let across = normalize(gb);
-                    let along = vec2<f32>(-across.y, across.x);
-                    let a = dot(xz, along) / (art_px_m * 4.0) + u.focus.w * 0.25;
-                    let c = dot(xz, across) / art_px_m;
-                    if hash2(vec2<i32>(i32(floor(a)), i32(floor(c))), 71u) < 0.035 {
-                        band += 1.0;
-                    }
-                }
-            }
-        } else if shore_px < 1.0 {
-            band = 5.0;
-        } else if shore_px < 2.5 || depth < 4.0 {
-            band = 4.0;
-        } else if depth < 30.0 {
-            band = 3.0;
-        } else if depth < 110.0 {
-            band = 2.0;
-        }
-        out.albedo = vec4<f32>(f32(MAT_WATER) / 255.0, band / 5.0, 0.0, 0.0);
-        out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.20);
-        out.dab = dab;
-        return out;
+        var w = water_look(g);
+        w.dab = dab;
+        return w;
     }
 
-    // Effective site ecology from TWI moisture, regolith concavity, and solar aspect.
-    let eff_moist = clamp(eco_moist + concav * 0.14 - insolation * 0.05, 0.0, 1.0);
-    let crag_exposure = clamp(-concav * 1.35 + slope * 1.6 - eff_moist * 0.35, 0.0, 1.0);
-    let rock_edge = 0.20 + 0.07 * vnoise(xz / 310.0, 85u);
-    let is_cliff = slope > rock_edge;
-
     // --- 6-step orthographic view-ray micro-relief march (close views) ---
-    let clump_cell_m = 3.6;
-    let sea = u.world.w;
-    let is_beach_zone = bed < sea + 4.0 && eff_moist < 0.72;
-    let stone_prob = clamp(
-        crag_exposure * 0.42
-        + select(0.0, 0.22, bank_dist < 16.0 && !is_beach_zone)
-        + select(0.0, 0.025, is_beach_zone),
-        0.005,
-        0.65,
-    );
-
-    var micro = MicroSample(0.0, vec2<f32>(0.0), hash2(vec2<i32>(floor(xz / clump_cell_m)), 47u), 0.5, false);
-    var micro_amp = 0.0;
-    var micro_pocket_ao = 0.0;
-
-    if micro_vis > 0.01 && !is_cliff {
-        // Clumps show only while they span a few pixels: smaller, they would alias as the
-        // camera turns.
-        let clump_px = smoothstep(2.0, 3.5, clump_cell_m / art_px_m);
-        micro_amp = micro_vis * clump_px * mix(0.45, 1.35, smoothstep(0.22, 0.72, eff_moist));
-        if is_beach_zone {
-            micro_amp = micro_vis * clump_px * 0.35;
-        }
+    let land = land_site(g);
+    var micro = MicroSample(0.0, vec2<f32>(0.0), hash2(vec2<i32>(floor(xz / land.clump_cell_m)), 47u), 0.5, false);
+    let micro_amp = micro_amp_at(g, land);
+    if micro_vis_at(g.art_px_m) > 0.01 && !land.is_cliff {
         let ray_span_xz = (u.eye.xz / max(u.eye.y, 0.35)) * micro_amp;
         var hit_t = 0.0;
         for (var st = 0; st < 6; st++) {
             let h_test = 1.0 - f32(st) / 5.0;
             let p_xz = xz + ray_span_xz * h_test;
-            let ms = eval_micro_clumps(p_xz, clump_cell_m, stone_prob);
+            let ms = eval_micro_clumps(p_xz, land.clump_cell_m, land.stone_prob);
             if ms.h >= h_test {
                 micro = ms;
                 hit_t = h_test;
@@ -508,175 +381,45 @@ fn fs_cdlod(i: VOut) -> GOut {
             }
         }
         if hit_t == 0.0 {
-            micro = eval_micro_clumps(xz, clump_cell_m, stone_prob);
+            micro = eval_micro_clumps(xz, land.clump_cell_m, land.stone_prob);
         }
         n = normalize(vec3<f32>(
-            n.x - micro.grad.x * micro_amp * 0.08,
+            n.x - micro.grad.x * micro_amp * MICRO_NORMAL_TILT,
             n.y,
-            n.z - micro.grad.y * micro_amp * 0.08,
+            n.z - micro.grad.y * micro_amp * MICRO_NORMAL_TILT,
         ));
-        micro_pocket_ao = 0.0;
     }
 
-    // --- One material per pixel (ADR 0028 §3) ---
-    // `pick` jitters thresholds by world-anchored clump, so borders interleave as tufts
-    // instead of blending colours.
-    // The jitter is world-fixed noise band-limited to the art pixel (`band_noise`), so a
-    // border is ragged at two pixels and up, and stays put as the camera turns or zooms.
-    let cell_seed = band_noise(xz, art_px_m, 47u);
-    let pick = (cell_seed - 0.5) * 0.16 + macro_patch * 0.05;
-    var mat = MAT_STEPPE;
-    var surf_class = 0.50;
-    var crown_tone = 0.0;
+    var look = ground_material(g, land, micro);
+
+    // Far trees: where the tree lattice spans under 2 px, each cell hands its tree over to a
+    // patch of canopy drawn here on the ground (canopy.wgsl), so the far forest costs nothing
+    // beyond the ground it covers. Close up the trees stand over the floor as solids
+    // (forest.wgsl).
     var on_canopy = false;
-
-    if is_cliff {
-        mat = MAT_ROCK;
-        // Bedding ledges read as a crisp darker line, not as striped colours.
-        let strata_y = bed + vnoise(xz / 340.0, 86u) * 38.0;
-        if micro_vis > 0.05 && fract(strata_y / 14.0) < 0.16 {
-            micro_pocket_ao = 0.3;
-        }
-        surf_class = 0.76;
-    } else if micro.is_stone && micro_vis > 0.15 && micro.h > 0.18 {
-        mat = MAT_ROCK;
-        surf_class = 0.76;
-    } else if bed + pick * 6.0 < sea + 3.0 && eff_moist < 0.72 {
-        mat = MAT_SAND; // a narrow strand only; the references go straight from land to surf
-    } else if bank_dist + pick * 10.0 < 4.0 && micro_vis > 0.2 {
-        mat = MAT_MUD; // a thin wet margin along streams, only where it can be seen
-    } else {
-        // Ground follows worldgen's land cover (cover.wgsl); moisture only varies the shade of
-        // grass within a meadow. Under a forest canopy the ground is dark forest floor, so
-        // gaps between crowns read as shade, not as lawn.
-        let cv = cover_at(xz);
-        let m_pick = eff_moist + pick * 0.75;
-        var open_mat = MAT_GRASS;
-        if m_pick < 0.36 {
-            open_mat = MAT_STEPPE;
-        } else if m_pick > 0.62 {
-            open_mat = MAT_LUSH;
-        }
-        switch cv.kind {
-            case 5u: { // heath
-                mat = select(MAT_HEATHER, MAT_GRASS, cell_seed > 0.8);
-            }
-            case 6u: { // wetland
-                mat = select(MAT_MARSH, MAT_LUSH, cell_seed > 0.7);
-            }
-            case 7u: { // bare: rock on crags, dry steppe elsewhere
-                mat = select(MAT_STEPPE, MAT_ROCK, crag_exposure + pick > 0.45);
-            }
-            case 8u: {
-                mat = MAT_SNOW;
-            }
-            case 9u: { // open fertile floodplain
-                mat = MAT_LUSH;
-            }
-            case 3u: { // scrub: grass with patches of heather
-                mat = select(open_mat, MAT_HEATHER, macro_patch + pick > 0.12 && eff_moist < 0.7);
-            }
-            default: {
-                mat = open_mat;
-                let canopy = cv.canopy * settlement_keep(xz - u.origin.xz);
-                let dense = canopy + pick * 1.4 > 0.5;
-                // Under a closed canopy the ground is forest floor; close up the trees stand
-                // over it as fields (forest.wgsl). Where the lattice spans under 2 px, each
-                // cell hands its tree over to a patch of canopy drawn here (canopy.wgsl), so
-                // the far forest costs nothing beyond the ground it covers.
-                if dense {
-                    mat = MAT_FLOOR;
-                }
-                let share = tree_share_at(art_px_m);
-                let cell_seed_t = tree_seed(vec2<i32>(floor(xz / TREE_SPACING_M)));
-                if canopy > 0.02 && !cell_shows_tree(cell_seed_t, share) {
-                    let local = xz - u.origin.xz;
-                    let ok = bank_dist > 14.0;
-                    let cg = canopy_at_px(xz, local, art_px_m, ok);
-                    if cg.occ > 0.0 {
-                        let e = max(art_px_m, 3.0);
-                        let hx = canopy_at_px(xz + vec2<f32>(e, 0.0), local + vec2<f32>(e, 0.0), art_px_m, ok).top;
-                        let hz = canopy_at_px(xz + vec2<f32>(0.0, e), local + vec2<f32>(0.0, e), art_px_m, ok).top;
-                        let ny = max(n.y, 0.2);
-                        // Crown relief reads twice as steep, as the canopy's own shading would show it.
-                        n = normalize(vec3<f32>(n.x / ny - 2.0 * (hx - cg.top) / e, 1.0, n.z / ny - 2.0 * (hz - cg.top) / e));
-                        mat = cg.mat;
-                        crown_tone = cg.tone;
-                        surf_class = 0.92;
-                        on_canopy = true;
-                    }
-                }
-            }
-        }
-        if !on_canopy && bank_dist + (cell_seed - 0.5) * 12.0 < 22.0 && micro_vis > 0.2 {
-            mat = select(MAT_MARSH, MAT_LUSH, band_noise(xz, art_px_m, 67u) > 0.55);
-        }
-    }
-
-    // Snow pools first in hollows, before bare ridges.
-    let snow_line = 2080.0 - concav * 190.0 + macro_patch * 320.0 + broad_patch * 220.0;
-    if bed + pick * 180.0 > snow_line && n.y > 0.45 {
-        mat = MAT_SNOW;
-        surf_class = 0.50;
-    }
-
-    // Settlement ground: worn paths, yards, gardens and the green (ADR 0028 §8). Every
-    // edge is jittered by the same 3x2-pixel block seed, so worn ground frays into grass
-    // as clusters.
-    let lp = xz - u.origin.xz;
-    let fray = (cell_seed - 0.5) * 2.2 * art_px_m;
-    var deco_tone = 0.0;
-    for (var k = 0u; k < deco.counts.y; k++) {
-        let q = plot_local(lp, k);
-        let half = deco.plots[k * 2u + 1u].xy;
-        let kind = deco.plots[k * 2u].w;
-        let out_d = max(abs(q.x) - half.x, abs(q.y) - half.y);
-        if kind == PLOT_FOOTPRINT {
-            // Contact shade: a crisp one-to-two pixel dark band hugging the walls.
-            if out_d > 0.0 && out_d < max(art_px_m * 1.5, 1.2) {
-                micro_pocket_ao = 0.3;
-            }
-            continue;
-        }
-        if kind == PLOT_FIELD && out_d + fray < 0.0 {
-            // Field strips: long furrows, alternating crop and soil, one crop per field.
-            let row = i32(floor((q.y + half.y) / max(2.4, art_px_m * 1.5)));
-            let crop = select(MAT_GRASS, MAT_STEPPE, hash2(vec2<i32>(i32(deco.plots[k * 2u].x), i32(deco.plots[k * 2u].y)), 91u) > 0.5);
-            mat = select(MAT_SOIL, crop, row % 3 != 0);
-            deco_tone = select(-0.4, 0.4, row % 3 == 1);
-            continue;
-        }
-        if out_d + fray < 0.0 {
-            if kind == PLOT_GARDEN {
-                // Tilled rows across the plot, crops on every other row, a worn rim.
-                let row = i32(floor((q.y + half.y) / max(1.6, art_px_m * 1.5)));
-                mat = select(MAT_SOIL, MAT_LUSH, row % 2 == 0 && out_d < -1.0);
-                deco_tone = select(-0.5, 0.0, row % 2 == 0);
-            } else if kind == PLOT_YARD {
-                mat = select(MAT_GRASS, MAT_SOIL, cell_seed < 0.55 || out_d < -half.y * 0.4);
-            } else if kind == PLOT_GREEN {
-                if length(q) < 4.0 * deco.plots[k * 2u + 1u].z + fray {
-                    mat = MAT_SOIL; // trodden ground round the hearth
-                }
+    if look.canopy > 0.02 {
+        let art_px_m = g.art_px_m;
+        let share = tree_share_at(art_px_m);
+        let cell_seed_t = tree_seed(vec2<i32>(floor(xz / TREE_SPACING_M)));
+        if !cell_shows_tree(cell_seed_t, share) {
+            let local = xz - u.origin.xz;
+            let ok = bank_dist > 14.0;
+            let cg = canopy_at_px(xz, local, art_px_m, ok);
+            if cg.occ > 0.0 {
+                let e = max(art_px_m, 3.0);
+                let hx = canopy_at_px(xz + vec2<f32>(e, 0.0), local + vec2<f32>(e, 0.0), art_px_m, ok).top;
+                let hz = canopy_at_px(xz + vec2<f32>(0.0, e), local + vec2<f32>(0.0, e), art_px_m, ok).top;
+                let ny = max(n.y, 0.2);
+                n = normalize(vec3<f32>(n.x / ny - CANOPY_RELIEF * (hx - cg.top) / e, 1.0, n.z / ny - CANOPY_RELIEF * (hz - cg.top) / e));
+                look.mat = cg.mat;
+                look.tone = cg.tone;
+                look.surf_class = 0.92;
+                on_canopy = true;
             }
         }
     }
-    for (var k = 0u; k < deco.counts.x; k++) {
-        let sg = deco.segs[k];
-        let d = seg_dist(lp, sg.xy, sg.zw);
-        let hw = max(1.4 * 3.0 * max(deco.plots[1].z, 1.0), art_px_m * 0.75);
-        if d + fray < hw {
-            mat = MAT_SOIL;
-            deco_tone = select(0.0, 0.6, d < hw * 0.45);
-        }
-    }
 
-    // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
-    // of a step, which only tips clusters near a band edge, so edges come out ragged.
-    let tone = ground_marks(mat, xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + crown_tone;
-
-    out.albedo = gbuf(mat, tone, micro_pocket_ao);
-    out.normal = vec4<f32>(n * 0.5 + 0.5, surf_class);
+    var out = ground_finish(g, look, n, on_canopy);
     out.dab = dab;
     return out;
 }

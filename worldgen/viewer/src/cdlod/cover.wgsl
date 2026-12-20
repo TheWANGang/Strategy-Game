@@ -137,18 +137,3 @@ fn settlement_keep(local_xz: vec2<f32>) -> f32 {
     let r = length(d) / ragged;
     return smoothstep(150.0, 260.0, r);
 }
-
-// Foliage ramp per species (palette rows, id = row + 1; see palette.rs).
-fn foliage_mat(sp: u32) -> u32 {
-    switch sp {
-        case 1u, 2u: { return 11u; }       // spruce, fir: conifer
-        case 3u, 5u, 13u: { return 21u; }  // Scots pine, mountain pine, umbrella: pine
-        case 8u: { return 22u; }           // beech
-        case 7u: { return 23u; }           // oak
-        case 6u, 10u: { return 24u; }      // birch, aspen
-        case 11u: { return 25u; }          // willow
-        case 16u: { return 26u; }          // holm oak
-        case 4u: { return 27u; }           // larch
-        default: { return 12u; }           // lime, alder, palm, tropical: broadleaf
-    }
-}

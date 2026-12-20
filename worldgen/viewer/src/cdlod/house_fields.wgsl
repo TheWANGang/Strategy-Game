@@ -8,10 +8,6 @@
 // where they span a pixel. Each house is drawn as a screen box round its bounds and traced
 // only inside it, so the cost follows the pixels it covers.
 
-const MAT_ROCK: u32 = 5u;
-const MAT_THATCH: u32 = 16u;
-const MAT_PLASTER: u32 = 17u;
-
 // Keep in step with `HouseInst` in mod.rs (drawn as instances).
 struct HouseF {
     @location(2) pos_yaw: vec4<f32>, // local x, local z, yaw, length (m)

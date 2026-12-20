@@ -1,0 +1,75 @@
+// ART DIRECTION: materials and tree forms (see art/README.md).
+// Prepended once to every shader that names a material (src/cdlod/shaders.rs).
+//
+// Every surface the renderer draws is one of these materials. A material is a row of the
+// palette (art/palettes/materials.gpl, id = row + 1, in the order of `MATERIALS` in
+// src/cdlod/palette.rs); the light pass picks one of its six shades. Adding a material means
+// a new palette row, a new name in `MATERIALS` and a new id here.
+
+const MAT_GRASS: u32 = 1u;
+const MAT_STEPPE: u32 = 2u;
+const MAT_SOIL: u32 = 3u;
+const MAT_SAND: u32 = 4u;
+const MAT_ROCK: u32 = 5u;
+const MAT_SNOW: u32 = 6u;
+const MAT_LUSH: u32 = 7u;
+const MAT_MARSH: u32 = 8u;
+const MAT_HEATHER: u32 = 9u;
+const MAT_MUD: u32 = 10u;
+const MAT_CONIFER: u32 = 11u;
+const MAT_BROADLEAF: u32 = 12u;
+const MAT_AUTUMN: u32 = 13u;
+const MAT_BARK: u32 = 14u;
+const MAT_WATER: u32 = 15u;
+const MAT_THATCH: u32 = 16u;
+const MAT_PLASTER: u32 = 17u;
+const MAT_EMBER: u32 = 18u;
+const MAT_SMOKE: u32 = 19u;
+const MAT_FLOOR: u32 = 20u; // forest floor under canopy
+const MAT_PINE: u32 = 21u;
+const MAT_BEECH: u32 = 22u;
+const MAT_OAK: u32 = 23u;
+const MAT_BIRCH: u32 = 24u;
+const MAT_WILLOW: u32 = 25u;
+const MAT_HOLM: u32 = 26u;
+const MAT_LARCH: u32 = 27u;
+const MAT_BIRCHBARK: u32 = 28u;
+
+// Foliage lets light through and is the top of the forest: the light pass treats it more
+// gently in shadow (art/light.wgsl).
+fn is_foliage(id: u32) -> bool {
+    return id == MAT_CONIFER || id == MAT_BROADLEAF || id == MAT_AUTUMN
+        || (id >= MAT_PINE && id <= MAT_LARCH);
+}
+
+// Foliage ramp per species (species ids: SP_* in src/cdlod/cover.wgsl).
+fn foliage_mat(sp: u32) -> u32 {
+    switch sp {
+        case 1u, 2u: { return MAT_CONIFER; }   // spruce, fir
+        case 3u, 5u, 13u: { return MAT_PINE; } // Scots pine, mountain pine, umbrella
+        case 8u: { return MAT_BEECH; }
+        case 7u: { return MAT_OAK; }
+        case 6u, 10u: { return MAT_BIRCH; }    // birch, aspen
+        case 11u: { return MAT_WILLOW; }
+        case 16u: { return MAT_HOLM; }         // holm oak
+        case 4u: { return MAT_LARCH; }
+        default: { return MAT_BROADLEAF; }     // lime, alder, palm, tropical
+    }
+}
+
+// Tree forms: the silhouette family a species grows into (art/trees.wgsl draws each).
+const FORM_BROADLEAF: u32 = 0u;
+const FORM_CONIFER: u32 = 1u;
+const FORM_HIGH: u32 = 2u;   // high crown on a bare bole: pines, umbrella pine, palm
+const FORM_NARROW: u32 = 3u; // birch, aspen
+const FORM_WILLOW: u32 = 4u;
+
+fn tree_form(sp: u32) -> u32 {
+    switch sp {
+        case 1u, 2u, 4u, 5u: { return FORM_CONIFER; }
+        case 3u, 13u, 14u: { return FORM_HIGH; }
+        case 6u, 10u: { return FORM_NARROW; }
+        case 11u: { return FORM_WILLOW; }
+        default: { return FORM_BROADLEAF; }
+    }
+}

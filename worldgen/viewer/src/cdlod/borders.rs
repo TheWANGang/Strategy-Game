@@ -57,8 +57,13 @@ impl Borders {
         cell_m: f32,
     ) {
         let t = &world.terrain;
-        self.parcel_view =
-            parcel_texture(device, Some(queue), t.width as u32, t.height as u32, &t.parcel_id);
+        self.parcel_view = parcel_texture(
+            device,
+            Some(queue),
+            t.width as u32,
+            t.height as u32,
+            &t.parcel_id,
+        );
         let mut words = vec![0u32; HEADER + REGION_SLOTS + world.manifest.parcels.len()];
         words[2] = FLAG_ON;
         words[3] = t.width as u32;
@@ -115,7 +120,11 @@ impl Borders {
         // Write the changed span only.
         let first = next.iter().zip(&self.words).position(|(a, b)| a != b);
         if let Some(first) = first {
-            let last = next.iter().zip(&self.words).rposition(|(a, b)| a != b).unwrap();
+            let last = next
+                .iter()
+                .zip(&self.words)
+                .rposition(|(a, b)| a != b)
+                .unwrap();
             queue.write_buffer(
                 &self.buf,
                 (first * 4) as u64,
@@ -190,7 +199,13 @@ pub fn smooth_parcel(world: &World, cell_m: f32, x_m: f32, z_m: f32) -> Option<P
     let (cx, cz) = (x_m / cell_m - 0.5, z_m / cell_m - 0.5);
     let (ix, iz) = (cx.round(), cz.round());
     let (tx, tz) = (cx - ix, cz - iz);
-    let wts = |t: f32| [0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t)];
+    let wts = |t: f32| {
+        [
+            0.5 * (0.5 - t) * (0.5 - t),
+            0.75 - t * t,
+            0.5 * (0.5 + t) * (0.5 + t),
+        ]
+    };
     let (wx, wz) = (wts(tx), wts(tz));
     let mut ids = [0u32; 9];
     let mut ws = [0f32; 9];

@@ -10,6 +10,7 @@ pub mod palette;
 pub mod quadtree;
 pub mod river_sdf;
 pub mod settlement;
+pub mod shaders;
 
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::wgpu::{self, util::DeviceExt};
@@ -255,7 +256,7 @@ impl CdlodRenderer {
         });
         let synth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod tile_synth"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("tile_synth.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shaders::TILE_SYNTH.into()),
         });
         let synth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod synth layout"),
@@ -317,14 +318,7 @@ impl CdlodRenderer {
 
         let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod render"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("cover.wgsl"),
-                    include_str!("canopy.wgsl"),
-                    include_str!("cdlod.wgsl")
-                )
-                .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(shaders::TERRAIN.into()),
         });
         let terrain_buffers = [
             Some(wgpu::VertexBufferLayout {
@@ -448,15 +442,7 @@ impl CdlodRenderer {
         });
         let forest_map_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod forest map"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("cover.wgsl"),
-                    include_str!("canopy.wgsl"),
-                    include_str!("forest_common.wgsl"),
-                    include_str!("forest_map.wgsl")
-                )
-                .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(shaders::FOREST_MAP.into()),
         });
         let forest_map_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod forest map layout"),
@@ -476,15 +462,7 @@ impl CdlodRenderer {
         // pixel (tree_parts.wgsl), drawn by the forest pipelines below.
         let tree_parts_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod tree parts"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("cover.wgsl"),
-                    include_str!("canopy.wgsl"),
-                    include_str!("forest_common.wgsl"),
-                    include_str!("tree_parts.wgsl")
-                )
-                .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(shaders::TREE_PARTS.into()),
         });
         let tree_parts_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod tree parts layout"),
@@ -502,17 +480,7 @@ impl CdlodRenderer {
             });
         let forest_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod forest"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("cover.wgsl"),
-                    include_str!("canopy.wgsl"),
-                    include_str!("forest_common.wgsl"),
-                    include_str!("house_fields.wgsl"),
-                    include_str!("forest.wgsl"),
-                    include_str!("prop_fields.wgsl")
-                )
-                .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(shaders::FOREST.into()),
         });
         let forest_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod forest layout"),
@@ -693,13 +661,17 @@ impl CdlodRenderer {
                     wgpu::ShaderStages::FRAGMENT,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
-                texture_entry(8, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Uint),
+                texture_entry(
+                    8,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::TextureSampleType::Uint,
+                ),
                 storage_entry(9, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod light"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod_light.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shaders::LIGHT.into()),
         });
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod light layout"),

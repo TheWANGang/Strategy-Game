@@ -41,7 +41,6 @@ const B_HEADER: u32 = 8u;
 const B_REGIONS: u32 = 256u;
 
 // Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
-const MAT_WATER: u32 = 15u;
 // Screen pixels per art pixel: the side of a dab (ART_SCALE in mod.rs).
 const ART_PX: i32 = 3;
 
@@ -250,8 +249,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let d = textureLoad(g_depth, px, 0);
     if d >= 1.0 {
         let t = clamp(frag.y / max(f32(size.y), 1.0), 0.0, 1.0);
-        let sky = mix(vec3<f32>(0.36, 0.54, 0.80), vec3<f32>(0.75, 0.83, 0.89), pow(t, 0.85));
-        return vec4<f32>(sky, 1.0);
+        return vec4<f32>(sky_colour(t), 1.0);
     }
 
     let g = textureLoad(g_albedo, px, 0);
@@ -263,7 +261,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0, 0.0, 1.0, 1.0); // a writer forgot its material: show it loudly
     }
     if g.b > 0.5 {
-        return lit(id, i32(round(3.0 + tone))); // emissive (embers): unlit
+        return lit(id, emissive_shade(tone)); // emissive (embers): unlit
     }
 
     let local_pos = local_at(px, size, d);
@@ -275,10 +273,9 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let lp = select(px, pixel_of(dab.xyz, size), dab.w > 0.5);
 
     if id == MAT_WATER {
-        // Flat bands, untouched by cast shadow: shade on the bands broke rivers into dark
-        // blotches, and the references keep water a calm flat colour under trees.
+        // Flat bands, chosen by art/light.wgsl `water_shade`.
         let band = i32(round(g.g * 5.0));
-        let wc = lit(id, max(band, 0)).rgb;
+        let wc = lit(id, water_shade(band)).rgb;
         return vec4<f32>(border_overlay(wc, lp, size, 3.0), 1.0);
     }
     let dl = textureLoad(g_depth, lp, 0);
@@ -320,18 +317,21 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let sky_vis = clamp(1.0 - (occ_near * 0.16 + occ_far * 0.14), 0.28, 1.0);
 
-    // Light as a scalar, measured in palette steps. Flat open ground sits on shade 3; each
-    // ~12 degrees of tilt toward or away from the sun moves one step. A cast shadow drops two
-    // steps, crisply. Nothing here is a colour: the ramp supplies the colour.
-    let sun_vis = sunlit(light_pos, n);
-    // Slopes turned away from the sun darken at half rate, so big shaded hillsides at middle
-    // zooms stay a readable mid-dark instead of pooling into the ramp's darkest shade.
-    let turn = (dot(n, u.sun.xyz) - u.sun.y) * 5.0;
-    var level = 3.3 + select(turn, turn * 0.5, turn < 0.0) + ltone;
-    // Contrast budget: texture (tone marks, grass bumps, small relief) may move the light at
-    // most one palette step from the surface's broad light, measured from the normals of the
-    // neighbouring art pixels on the same surface. Shape (cast shadow, sky shade, outlines)
-    // is applied after and may still step further. Quiets the speckle without removing it.
+    // Light as a scalar, measured in palette steps: the pass measures, art/light.wgsl
+    // (`light_level`) decides. Nothing here is a colour: the ramp supplies the colour.
+    var li: LightIn;
+    li.id = id;
+    li.tone = ltone;
+    li.sun = sun_level(n, u.sun.xyz);
+    li.sun_vis = sunlit(light_pos, n);
+    li.sky_vis = sky_vis;
+    li.contact = contact;
+    li.ground = surf_class < 0.85;
+    li.pos = light_pos;
+    li.hearth = u.hearth;
+    li.half_width_m = u.sun.w;
+    // The surface's broad light, from the normals of the neighbouring art pixels on the same
+    // surface, for the contrast budget.
     {
         let step = ART_PX * 2;
         let nb = array<vec2<i32>, 4>(
@@ -346,35 +346,17 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
                 nsum += normalize(nq.xyz * 2.0 - 1.0);
             }
         }
-        let nb_n = normalize(nsum);
-        let bturn = (dot(nb_n, u.sun.xyz) - u.sun.y) * 5.0;
-        let broad = 3.3 + select(bturn, bturn * 0.5, bturn < 0.0);
-        level = broad + clamp(level - broad, -1.0, 1.0);
-    }
-    // Foliage (tree crowns, and canopy drawn as ground) lets light through and is the top of
-    // the forest: a cast shadow on it drops one step, and sky occlusion counts for less, so a
-    // closed canopy stays as bright as the reference forests instead of pooling into black.
-    let foliage = id == 11u || id == 12u || id == 13u || (id >= 21u && id <= 27u);
-    if sun_vis < 0.5 {
-        level = min(level, 3.3) - select(2.0, 1.0, foliage);
-    }
-    level -= contact * 4.0 + (1.0 - sky_vis) * select(2.2, 1.0, foliage);
-    // Open ground never drops to the ramp's bottom shade: that is kept for crevices under
-    // objects, so terrain shadow reads as shadow and not as a hole.
-    if surf_class < 0.85 {
-        level = max(level, 0.75);
+        li.broad = sun_level(normalize(nsum), u.sun.xyz);
     }
 
-    // Selective outline, in the palette (pixel-art rule): a standing thing's silhouette
-    // pixels on the side turned from the sun step down to a dark shade of its own ramp; the
-    // sunlit side keeps no line. Only where the thing is at least two pixels thick there, so
-    // small crowns are not swallowed by their own outline.
+    // Silhouette edge on the side turned from the sun, where the thing is at least two
+    // pixels thick there (so small crowns are not swallowed by their own outline).
+    li.outline = false;
     if surf_class > 0.84 {
         let sun2 = vec2<f32>(dot(u.sun.xyz, u.cam_right.xyz), dot(u.sun.xyz, u.cam_up.xyz));
         let offs = array<vec2<i32>, 4>(
             vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
         );
-        var dark_edge = false;
         for (var k = 0; k < 4; k++) {
             let q = clamp(lp + offs[k] * ART_PX, vec2<i32>(0), size - 1);
             let back = clamp(lp - offs[k] * ART_PX, vec2<i32>(0), size - 1);
@@ -384,29 +366,21 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let thick = abs(db - dl) < 0.0012 && textureLoad(g_normal, back, 0).w > 0.84;
             // Screen offset with y up.
             let o = vec2<f32>(f32(offs[k].x), -f32(offs[k].y));
-            if behind && thick && dot(o, sun2) < 0.1 {
-                dark_edge = true;
+            if behind && thick && dot(o, sun2) < OUTLINE_SUN_SIDE {
+                li.outline = true;
             }
-        }
-        if dark_edge {
-            level = min(level - 1.6, 1.0);
         }
     }
 
-    // Crag lip (pixel-art rule): a sunlit rim one dab thick where rock breaks over an edge.
+    // Crag lip: rock breaking over an edge, lit side up.
+    li.crag_lip = false;
     if surf_class > 0.70 && surf_class < 0.84 {
         let nq = textureLoad(g_normal, clamp(lp - vec2<i32>(0, ART_PX), vec2<i32>(0), size - 1), 0);
         let nn = normalize(nq.xyz * 2.0 - 1.0);
-        if nq.w > 0.45 && dot(n, nn) < 0.86 && n.y > nn.y {
-            level += 0.6;
-        }
+        li.crag_lip = nq.w > 0.45 && dot(n, nn) < CRAG_LIP_COS && n.y > nn.y;
     }
 
-    if u.hearth.w > 0.5 && u.sun.w < 3200.0 {
-        let to_fire = vec3<f32>(u.hearth.x, light_pos.y + 3.5, u.hearth.z) - light_pos;
-        level += 0.9 / (1.0 + dot(to_fire, to_fire) / 420.0);
-    }
-
+    let level = light_level(li);
     let c = lit(id, i32(floor(level + 0.5))).rgb;
     if surf_class > 0.84 {
         return vec4<f32>(c, 1.0); // standing things are drawn over borders
