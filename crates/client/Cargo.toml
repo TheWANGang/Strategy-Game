@@ -10,4 +10,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+futures-channel = { version = "0.3.34", features = ["sink"] }
+futures-util = { version = "0.3.34", features = ["sink"] }
 leadership.workspace = true
+mesh.workspace = true
+turnstate.workspace = true
+
+[dev-dependencies]
+futures-util = "0.3.34"

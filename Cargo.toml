@@ -59,9 +59,9 @@ turnstate = { deps = [] }
 networking-demo = { deps = ["leadership", "mesh", "transport-web", "turnstate"] }
 lobby = { deps = ["protocol", "mesh"] }
 host = { deps = ["sim", "protocol", "mesh"] }
-client = { deps = ["sim", "protocol", "mesh", "leadership", "turnstate"] }
-web = { deps = ["sim", "protocol", "mesh", "transport", "transport-web", "lobby", "host", "client"] }
-native = { deps = ["sim", "protocol", "mesh", "transport", "transport-native", "lobby", "host", "client"] }
+client = { deps = ["mesh", "leadership", "turnstate"] }
+web = { deps = ["sim", "transport-web", "client"] }
+native = { deps = ["sim", "transport-native", "client"] }
 signaling = { deps = ["protocol"] }
 
 [workspace.lints.rust]

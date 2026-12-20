@@ -1,25 +1,61 @@
 # Networking browser demo
 
-This example runs the browser WebRTC transport and peer mesh, then layers the
-quorum leadership and turn-state reducers over mesh application messages. The
-topology is the local peer's current view; it is not a globally authoritative
-graph. Mesh membership is independent of the game roster: new mesh peers are
-not game participants until the current roster approves an epoch transition.
+This example combines the browser WebRTC mesh, quorum leadership, and turn
+state machines. The mesh moves signed application messages; the game logic
+decides which peer is leader, which turn is open, and whether a roster change
+is allowed.
+
+Use this demo to observe peer discovery and mesh topology, explicit quorum
+leadership, ordered player action bundles, referee-signed turns, late-player
+admission, leader reconnect grace and replacement elections, and leader-signed
+checkpoints.
+
+It is a protocol prototype, not a production multiplayer implementation.
+The demo action resolver accepts every submitted action, and checkpoints are
+held in memory rather than persisted as durable game storage.
+
+## Identity and display name
+
+The browser stores an Ed25519 demo identity in origin-local storage so the peer
+id survives reloads. Select an identity slot with the `identity` query
+parameter. Use a different slot for each tab that represents a different
+player, for example:
+
+- `?identity=player-1`
+- `?identity=player-2`
+- `?identity=player-3`
+
+This example-only key storage is not a secure wallet or production identity
+system.
+
+Each slot has a random default alias. The alias is saved locally and shared
+with connected peers. It can contain 1 to 31 characters. Edit it in the
+**Connection** panel and select **Save alias**.
+
+## Topology behavior
+
+The topology diagram is one peer's current view. It is not a globally
+authoritative graph.
+
+- **Solid edge:** a directly confirmed and usable `sg` link.
+- **Dotted edge:** reachability reported by another peer.
+- **Dashed amber edge:** a local relay route.
+- **Faded dashed edge:** a stale claim.
 
 Topology snapshots are origin-signed and versioned by process incarnation and
-revision. The graph distinguishes locally verified or reciprocally reported
-direct links from peer-reported reachability and local relay routes. Reports
-expire after three gossip intervals and remain visible as stale claims; this
-eventual view is not consensus.
+revision. Direct-link claims are distinguished from peer-reported reachability
+and relay routes. Gossip reports expire after three gossip intervals and remain
+visible as stale claims while their history is retained. Peers do not reach
+consensus on this view.
 
-The browser stores an Ed25519 demo identity in origin-local storage so the
-peer id survives reloads. Identity slots are selected with the `identity`
-query parameter; use different slots for multiple tabs from the same browser,
-for example `?identity=player-1` and `?identity=player-2`. This is example-only
-key storage, not a secure wallet or production identity system.
-Each identity slot also gets a random default player alias, which is saved in
-local storage and shared with connected peers. Edit it in the Connection panel;
-aliases can contain 1 to 31 characters.
+Mesh membership is independent of game membership. A peer can appear in the
+topology without being in the game roster. It becomes a game participant only
+after the roster approves an epoch transition.
+
+The WebRTC mesh requires a signaling server for discovery and the first
+handshake. Once the peer link is established, signaling is not used for game
+play. One peer that cannot make a direct link to another can still communicate
+through a relay path if it has a route through an intermediate peer.
 
 ## Run
 
@@ -36,82 +72,201 @@ wasm-pack build examples/networking --target web --out-dir pkg
 python3 -m http.server 8080 --directory examples/networking
 ```
 
-Open `http://127.0.0.1:8080` in two or more browser tabs. Use the same signaling
-URL and room in each tab, but give each tab a different identity slot, such as
-`http://127.0.0.1:8080/?identity=player-1` and
-`http://127.0.0.1:8080/?identity=player-2`. Connect the peers, then start a
-game from one tab. Each peer can nominate themselves; only self-nominated peers
-appear as candidates for other roster members to vote for. Candidates also
-cast their own ballot. The elected peer coordinates referee-signed action
-bundles, readiness, and turn certificates. Added actions stay in the player's
-local ordered buffer during the turn. At turn close, each player submits the
-complete bundle to the referee for signature, then broadcasts that signed
-bundle; individual actions are never broadcast. The referee-signed turn
-certificate also carries the complete signed bundle set, so a certificate
-arriving before a bundle broadcast still commits the exact signed actions; a
-later matching broadcast is treated as an idempotent duplicate. Peers commit
-accepted actions only after verifying the signed turn certificate and checking
-its accepted actions against the signed bundles.
-To join an already-running game, connect another peer to the same room. The
-current leader sends it the signed turn history and a read-only
-leadership/turn snapshot, then proposes admission. Each existing member must
-explicitly approve; approvals are signed and saved with the browser identity.
-Quorum approval does not interrupt the current turn: the roster expands at its
-signed turn boundary, carrying the established leader and term into the new
-roster. Peers verify the old-roster leadership proof, quorum-certified
-admission, and leader-signed turn boundary before accepting that continuity.
-Until activated, the joiner cannot act or vote. A missing quorum leaves the
-game roster unchanged. A conflicting newer persisted election vote is not
-overridden; that peer rejects the leadership state instead.
+Open `http://127.0.0.1:8080` in two or more tabs. Give every tab a different
+identity slot, for example:
 
-An identity already in the roster follows a separate recovery path. Roster
-peers replicate the leader-signed checkpoint after game-state or leadership
-changes. Topology-only events do not advance the checkpoint sequence. The
-checkpoint contains the signed completed-turn and roster-transition history,
-referee-signed bundles already published for the current turn, readiness, and
-the turn-reducer phase. Unsubmitted local action drafts are not part of shared
-checkpoints. Transient sends to
+- `http://127.0.0.1:8080/?identity=player-1`
+- `http://127.0.0.1:8080/?identity=player-2`
+
+Enter the same signaling URL and room in each tab, then select **Connect**.
+The tabs that see peers in the topology are ready to participate in a game.
+
+## Demonstration walkthrough
+
+### 1. Start a game
+
+In one connected tab, select **Lock roster & start election**. This locks the
+currently active mesh roster and begins a new game. The roster is the set of
+peers that can nominate, vote, act, become leader, or approve admissions.
+Peers visible only in the mesh are not automatically game participants.
+
+### 2. Nominate and vote
+
+Each peer can select **Nominate myself** to enter the election. The candidate
+selector shows only self-nominated peers. Select a candidate and **Vote for
+candidate**.
+
+The browser persists the highest election term and ballot for each identity
+before publishing it. A peer cannot vote twice in the same term. Every election
+uses a strict majority:
+
+```text
+majority = floor(roster size / 2) + 1
+```
+
+A candidate needs a strict majority to activate. A tie or no-majority result
+does not activate a leader.
+
+The elected peer becomes the referee. It coordinates readiness, action bundles,
+turn certificates, and turn progression.
+
+### 3. Play a turn
+
+While the turn is open, each roster member can use the turn form to add actions.
+Actions remain in that player's local ordered buffer. They are not sent
+individually and are not included in a shared checkpoint until the player
+submits a complete bundle.
+
+Select **Ready for next turn** to publish readiness. The referee waits for the
+turn's players to submit their bundles and for the readiness state to allow
+turn close.
+
+At turn close, each player submits the complete ordered bundle to the referee.
+The referee signs that bundle and sends it back, then the bundle is broadcast
+as a signed value. Individual actions are never broadcast.
+
+The referee issues a signed turn certificate containing:
+
+- the game and turn context;
+- the complete signed bundle set;
+- the accepted actions;
+- the turn result.
+
+Peers verify the certificate and then verify each accepted action against the
+signed bundles. A certificate that arrives before a bundle broadcast still
+commits the exact action set. A later matching broadcast is an idempotent
+duplicate.
+
+The demo resolver accepts every submitted action. It demonstrates network and
+reducer flow, not game-rule validation or AI log generation.
+
+## Leadership states
+
+| State | Meaning | Available controls |
+|---|---|---|
+| No game | No active game or game has not been discovered | **Lock roster & start election** after connecting |
+| Awaiting election | Initial election has not produced a leader | **Nominate myself** |
+| Voting | An election is in progress | Nominate or select a self-nominated candidate and vote |
+| Active | The term has a quorum-elected leader | Turn actions and readiness |
+| Paused | The current leader is unreachable | Wait for reconnect grace; then nominate manually |
+| Elected, restoring | A quorum-elected replacement is validating state | No turn controls until activation |
+
+The initial referee is not selected automatically. It is selected through the
+same explicit election mechanism.
+
+### Replacement elections
+
+When the local mesh reports `PeerUnreachable` for the current leader, the demo
+enters a paused state and starts a 10-second reconnect countdown. Receiving a
+replacement vote alone does not start this timer.
+
+- The timer starts per peer when that peer's mesh reports the leader stale.
+- No successor is elected automatically when the timer expires.
+- Expiry only enables manual nominate/vote controls.
+- If verified leadership returns to Active before voting starts, the countdown
+  is canceled.
+- Once a replacement vote starts, reconnecting the former leader does not
+  cancel it.
+
+All replacement elections still require a strict-majority vote and verified
+state before the successor can resume turns.
+
+### Election retries
+
+A replacement election automatically restarts after 15 seconds without quorum.
+The timer is term-scoped and starts only for a replacement election, not an
+initial election.
+
+An election also retries immediately if every roster member has voted but no
+candidate has strict majority. Retry nominations rotate deterministically using
+the term and sorted roster. If the rotated candidate does not reconnect, any
+roster member can explicitly self-nominate to start the retry.
+
+## Late peer admission
+
+To join an already-running game, connect a new identity in the same room. The
+new peer requests a game snapshot.
+
+The current leader sends:
+
+- the signed turn and roster history;
+- the current leadership state;
+- a read-only turn snapshot;
+- a proposal to add exactly one peer.
+
+Every existing roster member must separately approve the proposal. Approval
+signatures bind the game, old and new epochs, old and expanded rosters, added
+peer, and voter. The browser persists one approval decision per identity,
+game, and old epoch before publishing it.
+
+A strict majority of the old roster must approve. With no quorum, the game
+roster remains unchanged and the requester remains mesh-only.
+
+An approved admission does not interrupt the current turn:
+
+1. The old roster completes and signs the current turn.
+2. The turn certificate carries the quorum roster certificate.
+3. The roster expands at that signed turn boundary.
+4. The established leader and term carry into the new roster.
+5. The joiner is activated only after the boundary and election continuity
+   checks pass.
+
+Until activation, the joiner cannot act or vote. Peers reject the change if
+they find invalid leadership, roster, or turn continuity. A conflicting newer
+persisted election vote is not overwritten; that peer rejects the leadership
+state instead.
+
+## Reconnect and checkpoints
+
+Roster peers replicate a leader-signed checkpoint after game-state or leadership
+changes. Topology-only events do not advance the checkpoint sequence.
+
+A checkpoint contains:
+
+- the signed completed-turn and roster-transition history;
+- referee-signed bundles already published for the current turn;
+- readiness and the turn-reducer phase;
+- the active leadership proof;
+- the roster and roster epoch.
+
+Unsubmitted local action drafts are not in shared checkpoints. Sends to
 unreachable or not-yet-ready peers are coalesced to the latest checkpoint and
-retried when the peer becomes reachable. On reconnect, the peer requests a
-checkpoint; it restores only after checking the leadership proof, history
-chain, roster certificates, checkpoint signature, and its persisted election
-vote. This supports mid-turn recovery, including a restarted current leader. A
-returning leader publishes a newly signed checkpoint after restore; cached
-checkpoints from other peers do not by themselves unpause a game while the
-leader is still unreachable. If recovery cannot be verified or no checkpoint
-is available, the game remains paused and requires the explicit leadership
-recovery path.
+retried when the peer becomes reachable.
 
-When a current leader becomes unreachable, the demo keeps the game paused and
-shows a 10-second reconnect countdown. Each roster member starts its timer when
-its local mesh emits `PeerUnreachable` for the leader; receiving a replacement
-vote alone does not start the countdown. That member must wait 10 seconds from
-the mesh's stale decision before nominating or voting. Timer expiry only enables
-the manual election controls; it never elects a successor automatically. If
-the current leader's state is verified and leadership
-returns to Active before a replacement vote starts, that member's countdown is
-canceled. Once a replacement vote starts, reconnecting does not cancel it. A
-replacement election automatically restarts in a new term after 15 seconds
-without quorum. Any election immediately retries when every roster member has
-voted but no candidate has a strict majority. Retries rotate to a deterministic
-roster member, who self-nominates in the next term; if they do not reconnect,
-any roster member can self-nominate to start that retry. Other peers see only
-self-nominated candidates and vote for one of them. Every replacement still
-needs a strict-majority vote and state recovery before it can resume turns.
+On reconnect, a roster peer requests a checkpoint. It restores only after
+verifying the leadership proof, signed history chain, roster certificates,
+checkpoint signature, and persisted election vote.
 
-Recovery data is held in memory by connected roster peers; it is not durable
-game storage. The full history is sent in one mesh message, whose frame limit
-is 65,536 bytes. The mesh rejects oversized frames, and this prototype does not
-chunk history synchronization, so long-running games may eventually need a
-separate chunked-history protocol. Application messages are versioned; all demo
-peers must run a compatible revision.
-The `signaling` and `room` query parameters prefill the connection fields, for
-example `?signaling=wss%3A%2F%2Fsignal.example&room=my-room`. Editing either
-field updates the address bar without reloading the page and preserves other
-query parameters such as `identity`.
+This supports mid-turn recovery, including restart of the current leader:
 
-The demo's action resolver accepts every submitted action; it demonstrates
-network and reducer flow, not game-rule validation or AI log generation.
+- A returning leader restores the checkpoint before publishing a newly signed
+  checkpoint.
+- Cached checkpoints from another peer do not unpause the game while the
+  leader is still unreachable.
+- If verification fails or no checkpoint is available, the game remains paused
+  and requires the explicit replacement leadership flow.
+
+Recovery data is held in memory by connected roster peers. It is not durable
+game storage, and work newer than the latest replicated checkpoint can be lost.
+
+The full history is sent in one mesh message whose frame limit is 65,536 bytes.
+The mesh rejects oversized frames. This prototype does not chunk history
+synchronization, so long-running games can eventually exceed the limit.
+
+Application messages are versioned. All demo peers must run a compatible
+revision. Identity, election, action, admission, and checkpoint messages use
+the browser demo protocol; this is not a production wire schema.
+
+## Query parameters
+
+The `signaling` and `room` query parameters prefill the connection fields:
+
+```text
+?signaling=wss%3A%2F%2Fsignal.example&room=my-room
+```
+
+Editing either field updates the address bar without reloading the page. Other
+parameters, such as `identity`, are preserved.
 
 ## GitHub Pages
 

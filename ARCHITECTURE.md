@@ -11,8 +11,9 @@ Most of what crosses those boundaries is not decided yet; see the
 ## Crates and dependency direction
 
 ```
-layer 4   apps         web               native            signaling       networking-demo
-layer 3   roles        lobby             host  leadership  turnstate  client
+layer 5   apps         web               native            signaling       networking-demo
+layer 4   session      client
+layer 3   roles        lobby             host  leadership  turnstate
 layer 2   mesh         mesh
 layer 1   backends     transport-native  transport-web
 layer 0   foundation   sim               transport          protocol
@@ -38,9 +39,9 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `turnstate` | nothing in the workspace | Network-specific action logs, turn readiness and collection reducer, and unsigned turn-certificate contents. The client executes its effects. |
 | `lobby` | `protocol`, `mesh` | Finding peers and handing out the resulting connections. |
 | `host` | `sim`, `protocol`, `mesh` | Retired as a separate role. The elected authority runs within `client`, as described in [ADR 0030](docs/adr/netv2/0030-game-referee-and-leadership-voting.md). |
-| `client` | `sim`, `protocol`, `mesh`, `leadership`, `turnstate` | The player's runtime: owns the mesh loop and networking reducer adapters, submits commands, keeps the local view up to date, reconnects, and may serve as the elected referee. |
-| `web` | `sim`, `protocol`, `mesh`, `transport`, `transport-web`, `lobby`, `host`, `client` | Browser presentation, input, and wiring. |
-| `native` | `sim`, `protocol`, `mesh`, `transport`, `transport-native`, `lobby`, `host`, `client` | Native presentation, input, and wiring. |
+| `client` | `mesh`, `leadership`, `turnstate` | The player's session facade: joins a mesh room, owns the mesh loop, adapts leadership and turn reducers, exposes state queries and events, and may serve as the elected referee. Game-specific payload and result types remain generic. |
+| `web` | `sim`, `transport-web`, `client` | Browser presentation and input; selects the browser transport backend and uses the client facade. |
+| `native` | `sim`, `transport-native`, `client` | Native presentation and input; selects the native transport backend and uses the client facade. |
 | `signaling` | `protocol` | In-memory WebSocket signaling server: advertise, list peers, and unicast dial handshake. |
 | `networking-demo` | `mesh`, `transport-web`, `leadership`, `turnstate` | Browser-only integration example for the networking stack; not a production client. |
 
@@ -69,14 +70,17 @@ the code, plus a few that sit outside it:
    Anything `sim` needs from outside arrives as data.
 2. **The mesh is game-agnostic.** It moves opaque bytes. Swapping a transport
    backend must not touch anything above `mesh`.
-3. **The peer runtime does not depend on `lobby`.** The app passes the lobby's
-   locked roster and connections to `client`; `client` drives `mesh` and uses
-   `leadership` and `turnstate` for follower or elected-referee behavior. The
-   retired `host` crate is not a separate authority role.
+3. **Applications use one session facade.** `client` joins a mesh room, drives
+   the mesh event loop, and adapts `leadership` and `turnstate` for follower or
+   elected-referee behavior. Apps use its commands, queries, and event stream
+   rather than wiring gameplay networking directly. `lobby` remains a
+   separate discovery component until it exposes a runtime API. The retired
+   `host` crate is not a separate authority role.
 4. **Each crate can be tested on its own.** Where a crate needs a lower layer at test
    time, it uses a fake (for example an in-memory transport) rather than the real thing.
-5. **Presentation never reaches into game state directly.** It renders what `client`
-   exposes and sends input through it.
+5. **Presentation never reaches into game state directly.** It renders what
+   `client` exposes and sends input through it. The client API keeps
+   application-defined actions, events, snapshots, and turn results generic.
 
 ## Changing a boundary
 

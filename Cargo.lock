@@ -303,7 +303,11 @@ dependencies = [
 name = "client"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
+ "futures-util",
  "leadership",
+ "mesh",
+ "turnstate",
 ]
 
 [[package]]

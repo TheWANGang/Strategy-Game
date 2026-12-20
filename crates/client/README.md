@@ -1,56 +1,85 @@
 # client
 
-The peer runtime for a game. The referee and turn protocol is described in
-[ADR 0030](../../docs/adr/netv2/0030-game-referee-and-leadership-voting.md) and
-its [protocol specification](../../docs/adr/netv2/referee-turn-protocol.md).
-The `leadership` crate implements the fixed-roster election and referee
-lifecycle core; the client crate is still a runtime skeleton.
+The player-facing session facade. Applications hold a [`Client`](src/lib.rs)
+and use its queries, commands, and event stream. The client owns the mesh
+event loop and adapts leadership and turn-state reducers, keeping presentation
+code independent of those runtime details.
+
+The public API is defined in `src/lib.rs`; its runtime implementation is in
+`src/runtime.rs`.
 
 ## Responsibilities
 
-- As referee, holding the full game state, validating submitted moves, and
-  signing authoritative turn information.
-- As a player, submitting moves to the current referee and applying signed
-  results to this seat's permitted local view.
-- Gossiping authorized turn details to peers through the game application
-  protocol.
-- Simulating and identifying a referee-generated AI action for a player absent
-  for an entire turn.
-- Pausing local turn progression when the referee is unavailable, and resuming
-  only after that referee returns or a replacement is explicitly elected and
-  can obtain the required full state.
-- Driving the single mesh event loop and executing leadership persistence and
-  send effects without transferring mesh ownership to the election library.
-- Driving the pure [`turnstate`](../networking/turnstate) reducer and executing
-  its turn-closing, AI-log, signing, and gossip effects through the existing
-  runtime adapters.
-- Joining an existing game under its current referee.
-- Exposing the local view and events in a form the presentation can draw from.
+- Join and leave a signaling room, discover peers, and expose the local
+  topology view.
+- Start a game by fixing the currently known peer set as its initial roster.
+- Own the single mesh event loop and execute leadership and turn-state effects.
+- Expose leadership, roster, and turn state through read-only queries and an
+  ordered asynchronous event stream.
+- Sign ordered action batches locally, validate and relay the signed final
+  logs, and send transient application events.
+- Accept application-defined action, transient-event, and turn-result types
+  without binding the API to game-specific data.
 
 ## Not responsible for
 
-Rendering or input handling (apps), proving engines (`proofs`), or moving bytes
-(`net`).
+Rendering or input handling, a production wire schema, game-specific rules,
+cryptographic key storage, or durable game saves. The application supplies
+game-specific data, rule behavior, message encoding, signature operations, and
+durable leadership-vote storage. The client does not make referee signatures
+a proof that game rules were followed.
 
 ## Depends on
 
-`sim`, `protocol`, `mesh`, `leadership`, `proofs`.
+`mesh`, `leadership`, and `turnstate`. The `lobby` crate remains an independent
+discovery component until it exposes a runtime API; this initial client joins
+a mesh room directly.
 
-## Interface
+## Interface contract
 
-The leadership reducer API is documented in
-[`crates/networking/leadership`](../networking/leadership/README.md). It
-requires the client to provide a fixed roster, signer/verifier, and durable
-storage adapter, then execute `SendTo` effects through its existing mesh.
-The turn protocol reducer API is documented in
-[`crates/networking/turnstate`](../networking/turnstate/README.md); the client
-still owns action validation, simulation, signing, clocks, and mesh delivery.
-Signed turn results, AI behavior, and successor state recovery remain
-unimplemented; see the [referee and turn protocol
-specification](../../docs/adr/netv2/referee-turn-protocol.md).
+`Client` uses associated types for game-specific data, while keeping
+`PeerId`, `Roster`, `LeadershipState`, `TurnContext`, and `TurnPhase` concrete.
+The networking signature format remains the existing byte-vector signature.
+
+| API | Contract |
+|-----|----------|
+| `join_network` | Join signaling and mesh discovery; joining a room alone does not create game membership. The returned `ClientTask` must be polled exactly once on an executor. |
+| `start_game` | Lock the current local peer view into an initial roster and begin the initial election. |
+| `network_graph`, `roster`, `leadership`, `leader`, `current_turn` | Read current local state; topology is a local, eventually updated view. |
+| `sign_action_batch` | Sign an ordered batch locally for the current game, seat, turn, and leadership term. |
+| `broadcast_signed_actions` | Submit a signed final log after action entry closes; the referee verifies and relays it to the roster. |
+| `set_ready` | Publish the local seat's latest ready or unready vote for the turn. |
+| `expire_turn_timer`, `expire_log_collection` | Let the active referee's application timer advance turn closure and missing-log handling. |
+| `submit_ai_log`, `resolve_turn` | Supply referee-generated missing-seat logs, then application-validated resolution. |
+| `broadcast_non_logged`, `send_non_logged` | Send application events outside the authoritative turn log; direct sends may fail when the peer is unreachable. |
+| `nominate_self`, `vote_for`, `restart_election` | Request explicit election actions; nominations and votes remain subject to the leadership reducer's term, roster, persistence, and quorum rules. |
+| `events` | Consume ordered state and network updates through one event stream. |
+| `leave_network` | Stop the session and leave the room. |
+
+Commands report immediate failures through their returned `Result`. Runtime
+failures are also reported on the event stream; fatal failures close it. The
+stream is single-consumer and ordered. Runtime implementations apply
+backpressure rather than silently dropping events, so the application must
+continue polling while connected. Event delivery is observational and is not
+used to acknowledge protocol persistence or message delivery.
+
+## Protocol boundaries and status
+
+The client is the adapter for
+[`leadership`](../networking/leadership) and
+[`turnstate`](../networking/turnstate). The builder supplies transport, clock,
+authenticator, vote storage, and codec. The caller drives `ClientTask::run`,
+provides application timers, generates AI logs when requested, validates game
+rules, and returns turn resolutions. The client persists leadership ballots
+before the leadership reducer emits signatures or votes.
+
+The networking browser demo in [`examples/networking`](../../examples/networking/README.md)
+is a reference for current prototype behavior, not a production protocol
+contract. Admission, reconnecting an in-progress game, restoring turn
+checkpoints, and durable game-state recovery are not implemented. The initial
+roster is chosen from each starter's local mesh view; applications should not
+treat that as a consensus-backed admission protocol.
 
 ## Testing
 
-Leadership state-machine tests run with `cargo test -p leadership` and do not
-require a WebRTC backend. Runtime and turn-protocol integration tests remain
-to be added with the client implementation.
+Run `cargo test -p client` for the client API and generic action-model tests.
