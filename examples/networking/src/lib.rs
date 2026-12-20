@@ -4,6 +4,9 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod wire;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod election_grace;
+
 #[cfg(target_arch = "wasm32")]
 mod clock;
 #[cfg(target_arch = "wasm32")]
@@ -28,7 +31,9 @@ pub(crate) enum Command {
     },
     Disconnect,
     StartGame,
+    StartElection,
     Vote,
+    SelectElectionCandidate(String),
     ApproveAdmission,
     AddAction(wire::DemoAction),
     ToggleReady,

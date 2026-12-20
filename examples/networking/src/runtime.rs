@@ -8,7 +8,7 @@ use leadership::{
     LeadershipMachine, LeadershipState, Roster, RosterChangeApproval, RosterChangeCertificate,
 };
 use mesh::transport::{IceServer, RtcConfig};
-use mesh::{Event, Mesh, MeshConfig, PeerId, PeerStatus, PeerTopology};
+use mesh::{Clock, Event, Mesh, MeshConfig, PeerId, PeerStatus, PeerTopology};
 use transport_web::WebTransport;
 use turnstate::{
     Action, ActionOrigin, AttributedLog, CertificateBody, Effect as TurnEffect, Input as TurnInput,
@@ -19,6 +19,11 @@ use wasm_bindgen::JsValue;
 
 use crate::Command;
 use crate::clock::WebClock;
+use crate::election_grace::{
+    ELECTION_GRACE_SECONDS, ELECTION_GRACE_UPDATE_MS, ElectionGrace, can_cast_vote,
+    can_select_replacement_candidate, can_start_replacement_election,
+    default_replacement_candidate,
+};
 use crate::identity::{self, Identity};
 use crate::ui::{GameControls, GameView, Ui};
 use crate::wire::{
@@ -49,13 +54,14 @@ struct Game {
     initial_roster: Vec<PeerId>,
     seats: BTreeMap<PeerId, SeatId>,
     candidate: PeerId,
+    selected_candidate: PeerId,
     machine: LeadershipMachine,
     leadership_proof: Option<Vec<u8>>,
     turn_id: u64,
     previous_turn: Option<TurnId>,
     turn_window: TurnWindow,
     leadership_activated: bool,
-    local_voted: bool,
+    local_voted_term: Option<u64>,
     local_ready: bool,
     local_ready_revision: u64,
     readiness: BTreeMap<SeatId, (u64, bool)>,
@@ -150,8 +156,7 @@ impl Game {
         let persisted = identity
             .load_vote(&leadership_game_id, roster_epoch)
             .map_err(|error| format!("Could not load persisted election state: {error:?}"))?;
-        let local_voted =
-            progress.current_term < persisted.highest_term() && persisted.voted_for().is_some();
+        let local_voted_term = persisted.voted_for().map(|_| persisted.highest_term());
         let election_roster =
             Roster::new(roster_epoch, roster.iter().copied()).map_err(|error| error.to_string())?;
         let machine = LeadershipMachine::new(
@@ -180,13 +185,14 @@ impl Game {
             initial_roster,
             seats,
             candidate,
+            selected_candidate: candidate,
             machine,
             leadership_proof: None,
             turn_id: progress.turn_id,
             previous_turn: progress.previous_turn,
             turn_window: TurnWindow::Waiting,
             leadership_activated: false,
-            local_voted,
+            local_voted_term,
             local_ready: false,
             local_ready_revision: 0,
             readiness: BTreeMap::new(),
@@ -588,6 +594,7 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
     enum Tick {
         Event(Result<Event, mesh::Error>),
         Command(Option<Command>),
+        ElectionGrace,
     }
 
     let mut runtime = Runtime {
@@ -598,8 +605,14 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
         requested_game_from: BTreeSet::new(),
         pending_join_requests: BTreeSet::new(),
         pending_game_checkpoints: BTreeMap::new(),
+        election_grace: ElectionGrace::default(),
     };
     let mut mesh: Option<DemoMesh> = None;
+    let mut election_grace_timer = Box::pin(
+        WebClock
+            .sleep_until(WebClock.now_ms().saturating_add(ELECTION_GRACE_UPDATE_MS))
+            .fuse(),
+    );
 
     loop {
         if mesh.is_none() {
@@ -639,6 +652,7 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
             select! {
                 event = event_future => Tick::Event(event),
                 command = command_future => Tick::Command(command),
+                _ = election_grace_timer.as_mut() => Tick::ElectionGrace,
             }
         };
         match tick {
@@ -647,6 +661,16 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
                 if runtime.handle_command_tick(&mut mesh, command).await {
                     break;
                 }
+            }
+            Tick::ElectionGrace => {
+                if runtime.handle_election_grace_tick() {
+                    runtime.render(mesh.as_ref());
+                }
+                election_grace_timer = Box::pin(
+                    WebClock
+                        .sleep_until(WebClock.now_ms().saturating_add(ELECTION_GRACE_UPDATE_MS))
+                        .fuse(),
+                );
             }
         }
     }
@@ -660,6 +684,7 @@ struct Runtime {
     requested_game_from: BTreeSet<PeerId>,
     pending_join_requests: BTreeSet<PeerId>,
     pending_game_checkpoints: BTreeMap<PeerId, SignedGameCheckpoint>,
+    election_grace: ElectionGrace,
 }
 
 impl Runtime {
@@ -731,6 +756,7 @@ impl Runtime {
         self.requested_game_from.clear();
         self.pending_join_requests.clear();
         self.pending_game_checkpoints.clear();
+        self.election_grace.cancel();
     }
 
     async fn connect(
@@ -783,8 +809,16 @@ impl Runtime {
                 self.start_game(mesh).await?;
                 Ok(false)
             }
+            Command::StartElection => {
+                self.start_replacement_election(mesh).await?;
+                Ok(false)
+            }
             Command::Vote => {
                 self.cast_vote(mesh).await?;
+                Ok(false)
+            }
+            Command::SelectElectionCandidate(candidate) => {
+                self.select_election_candidate(&candidate)?;
                 Ok(false)
             }
             Command::ApproveAdmission => {
@@ -852,9 +886,6 @@ impl Runtime {
             candidate: local_peer,
         })?;
         self.apply_leadership_effects(mesh, effects).await?;
-        if let Some(game) = self.game.as_mut() {
-            game.local_voted = true;
-        }
         Ok(())
     }
 
@@ -863,20 +894,88 @@ impl Runtime {
             .game
             .as_ref()
             .ok_or_else(|| "Start a game before voting.".to_owned())?;
-        let term = match game.machine.state() {
-            LeadershipState::Voting { term, .. } => *term,
+        let (term, replacement) = match game.machine.state() {
+            LeadershipState::Voting {
+                term,
+                previous_referee,
+            } => (*term, previous_referee.is_some()),
             _ => return Err("Wait for the candidate's ballot before voting.".to_owned()),
         };
-        let candidate = game.candidate;
+        let now_ms = WebClock.now_ms();
+        if !can_cast_vote(
+            game.machine.state(),
+            game.local_voted_term,
+            self.election_grace,
+            now_ms,
+        ) {
+            if game.local_voted_term == Some(term) {
+                return Err("You have already voted in this election term.".to_owned());
+            }
+            if replacement {
+                let remaining = self.election_grace.remaining_seconds(now_ms).unwrap_or(0);
+                return Err(format!(
+                    "Wait {remaining} more seconds for the leader to reconnect before voting."
+                ));
+            }
+            return Err("This election is not accepting a vote from this peer.".to_owned());
+        }
+        let candidate = game.selected_candidate;
         let effects = self.leadership_input(LeadershipInput::CastVote { term, candidate })?;
         self.ui.log(format!(
             "Cast a vote for {} in term {term}.",
             short_peer(candidate)
         ));
         self.apply_leadership_effects(mesh, effects).await?;
-        if let Some(game) = self.game.as_mut() {
-            game.local_voted = true;
+        Ok(())
+    }
+
+    async fn start_replacement_election(&mut self, mesh: &mut DemoMesh) -> Result<(), String> {
+        let game = self
+            .game
+            .as_ref()
+            .ok_or_else(|| "Start a game before electing a replacement.".to_owned())?;
+        if !matches!(game.machine.state(), LeadershipState::Paused { .. }) {
+            return Err(
+                "A replacement election can start only while leadership is paused.".to_owned(),
+            );
         }
+        let now_ms = WebClock.now_ms();
+        if !can_start_replacement_election(game.machine.state(), self.election_grace, now_ms) {
+            let remaining = self.election_grace.remaining_seconds(now_ms).unwrap_or(0);
+            return Err(format!(
+                "Wait {remaining} more seconds for the leader to reconnect before starting an election."
+            ));
+        }
+        let candidate = game.selected_candidate;
+        let effects = self.leadership_input(LeadershipInput::StartElection { candidate })?;
+        self.ui.log(format!(
+            "Started a replacement election, nominating {}.",
+            short_peer(candidate)
+        ));
+        self.apply_leadership_effects(mesh, effects).await?;
+        Ok(())
+    }
+
+    fn select_election_candidate(&mut self, candidate: &str) -> Result<(), String> {
+        let candidate = identity::parse_peer_id(candidate).map_err(|error| js_error(&error))?;
+        let game = self
+            .game
+            .as_mut()
+            .ok_or_else(|| "Start a game before choosing an election candidate.".to_owned())?;
+        if !can_select_replacement_candidate(
+            game.machine.state(),
+            self.election_grace,
+            WebClock.now_ms(),
+        ) {
+            return Err(
+                "Candidate selection is available after the reconnect grace period during a replacement election."
+                    .to_owned(),
+            );
+        }
+        if !game.roster.contains(&candidate) {
+            return Err("The election candidate must be in the current game roster.".to_owned());
+        }
+        game.selected_candidate = candidate;
         Ok(())
     }
 
@@ -1261,7 +1360,9 @@ impl Runtime {
             || mesh
                 .peers()
                 .any(|(peer, status)| peer == checkpoint_leader && status.can_send());
+        let restored_leadership = restored.machine.state().clone();
         self.game = Some(restored);
+        self.sync_election_grace(&restored_leadership);
         self.pending_admission = None;
         self.requested_game_from.clear();
         self.pending_game_checkpoints.clear();
@@ -2268,9 +2369,6 @@ impl Runtime {
                 candidate: local_peer,
             })?;
             self.apply_leadership_effects(mesh, effects).await?;
-            if let Some(game) = self.game.as_mut() {
-                game.local_voted = true;
-            }
         }
         Ok(())
     }
@@ -2742,7 +2840,13 @@ impl Runtime {
                             ),
                         });
                     }
+                    let local_vote_term = state.voted_for().map(|_| state.highest_term());
                     let more = self.leadership_input(LeadershipInput::StoragePersisted(state))?;
+                    if let Some(term) = local_vote_term
+                        && let Some(game) = self.game.as_mut()
+                    {
+                        game.local_voted_term = Some(term);
+                    }
                     pending.extend(more);
                 }
                 LeadershipEffect::SendTo { peer, payload } => {
@@ -2757,6 +2861,8 @@ impl Runtime {
                             .game
                             .as_mut()
                             .ok_or_else(|| "Leadership activated without a game.".to_owned())?;
+                        game.candidate = referee;
+                        game.selected_candidate = referee;
                         if let Some(proof) = game
                             .machine
                             .active_proof()
@@ -3043,13 +3149,78 @@ impl Runtime {
         &mut self,
         input: LeadershipInput,
     ) -> Result<Vec<LeadershipEffect>, String> {
-        let game = self
-            .game
-            .as_mut()
-            .ok_or_else(|| "Start a game before using leadership.".to_owned())?;
-        game.machine
-            .handle(input, &self.identity, &self.identity)
-            .map_err(|error| error.to_string())
+        let (effects, state) = {
+            let game = self
+                .game
+                .as_mut()
+                .ok_or_else(|| "Start a game before using leadership.".to_owned())?;
+            let effects = game
+                .machine
+                .handle(input, &self.identity, &self.identity)
+                .map_err(|error| error.to_string())?;
+            (effects, game.machine.state().clone())
+        };
+        self.sync_election_grace(&state);
+        Ok(effects)
+    }
+
+    fn sync_election_grace(&mut self, state: &LeadershipState) {
+        let previous_referee = match state {
+            LeadershipState::Paused { referee, .. } => Some(*referee),
+            LeadershipState::Voting {
+                previous_referee: Some(referee),
+                ..
+            } => Some(*referee),
+            _ => None,
+        };
+        if let Some(referee) = previous_referee {
+            if self.election_grace.start(WebClock.now_ms()) {
+                let default_candidate = self
+                    .game
+                    .as_ref()
+                    .and_then(|game| default_replacement_candidate(&game.roster, referee));
+                if let Some(candidate) = default_candidate
+                    && let Some(game) = self.game.as_mut()
+                {
+                    game.selected_candidate = candidate;
+                }
+                self.ui.log(format!(
+                    "Leader reconnect grace started: {ELECTION_GRACE_SECONDS} seconds."
+                ));
+            }
+            return;
+        }
+        match state {
+            LeadershipState::Active { .. } => {
+                if !matches!(self.election_grace, ElectionGrace::NotStarted) {
+                    self.election_grace.cancel();
+                    self.ui.log("Leadership active; reconnect grace cleared.");
+                }
+            }
+            LeadershipState::AwaitingInitialElection
+            | LeadershipState::Voting {
+                previous_referee: None,
+                ..
+            }
+            | LeadershipState::ElectedAwaitingActivation { .. } => {
+                self.election_grace.cancel();
+            }
+            LeadershipState::Paused { .. }
+            | LeadershipState::Voting {
+                previous_referee: Some(_),
+                ..
+            } => {}
+        }
+    }
+
+    fn handle_election_grace_tick(&mut self) -> bool {
+        let waiting = matches!(self.election_grace, ElectionGrace::Waiting { .. });
+        if self.election_grace.tick(WebClock.now_ms()) {
+            self.ui.log(
+                "Leader reconnect grace expired; a manual replacement election may be started.",
+            );
+        }
+        waiting
     }
 
     fn render(&self, mesh: Option<&DemoMesh>) {
@@ -3127,6 +3298,11 @@ impl Runtime {
         if let Err(error) = self.ui.render_game(&GameView {
             leadership: &leadership,
             candidate: &candidate,
+            candidates: &[],
+            selected_candidate: None,
+            can_select_candidate: false,
+            can_start_election: false,
+            election_grace: "",
             roster: &roster,
             turn: &turn,
             admission: &admission,
@@ -3148,6 +3324,11 @@ impl Runtime {
         if let Err(error) = self.ui.render_game(&GameView {
             leadership: "No game started",
             candidate: "Candidate: —",
+            candidates: &[],
+            selected_candidate: None,
+            can_select_candidate: false,
+            can_start_election: false,
+            election_grace: "",
             roster: "The game roster is fixed when a game starts.",
             turn: "Waiting for an elected leader",
             admission: "No pending roster changes.",
@@ -3160,12 +3341,53 @@ impl Runtime {
         }
     }
 
+    fn election_grace_description(&self, game: &Game, now_ms: u64) -> String {
+        let is_paused = matches!(game.machine.state(), LeadershipState::Paused { .. });
+        let is_replacement_vote = matches!(
+            game.machine.state(),
+            LeadershipState::Voting {
+                previous_referee: Some(_),
+                ..
+            }
+        );
+        if !is_paused && !is_replacement_vote {
+            return String::new();
+        }
+        match self.election_grace.remaining_seconds(now_ms) {
+            Some(remaining) if remaining > 0 && is_paused => format!(
+                "The leader has {remaining}s to reconnect before a replacement election is available."
+            ),
+            Some(remaining) if remaining > 0 => format!(
+                "The leader has {remaining}s to reconnect before you can cast a replacement vote."
+            ),
+            Some(_) if is_paused => {
+                "Reconnect grace ended. A roster member may start a replacement election."
+                    .to_owned()
+            }
+            Some(_) => "Reconnect grace ended. You may cast a replacement vote.".to_owned(),
+            None => "Waiting for the leader reconnect grace timer.".to_owned(),
+        }
+    }
+
     fn render_active_game(&self, game: &Game) {
         let local_peer = self.identity.peer_id();
-        let can_vote =
-            !game.local_voted && matches!(game.machine.state(), LeadershipState::Voting { .. });
+        let now_ms = WebClock.now_ms();
+        let can_start_election =
+            can_start_replacement_election(game.machine.state(), self.election_grace, now_ms);
+        let can_select_candidate =
+            can_select_replacement_candidate(game.machine.state(), self.election_grace, now_ms);
+        let can_vote = can_cast_vote(
+            game.machine.state(),
+            game.local_voted_term,
+            self.election_grace,
+            now_ms,
+        );
         let is_active = game.active_leader().is_some();
-        let candidate = format!("Candidate: {}", short_peer(game.candidate));
+        let candidate = format!(
+            "Selected candidate: {}",
+            short_peer(game.selected_candidate)
+        );
+        let election_grace = self.election_grace_description(game, now_ms);
         let roster = format!(
             "{} players · roster epoch {}",
             game.roster.len(),
@@ -3215,6 +3437,11 @@ impl Runtime {
         if let Err(error) = self.ui.render_game(&GameView {
             leadership: &leadership,
             candidate: &candidate,
+            candidates: &game.roster,
+            selected_candidate: Some(game.selected_candidate),
+            can_select_candidate,
+            can_start_election,
+            election_grace: &election_grace,
             roster: &roster,
             turn: &turn,
             admission: &admission,

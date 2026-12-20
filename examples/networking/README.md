@@ -64,6 +64,17 @@ leader is still unreachable. If recovery cannot be verified or no checkpoint
 is available, the game remains paused and requires the explicit leadership
 recovery path.
 
+When a current leader becomes unreachable, the demo keeps the game paused and
+shows a 10-second reconnect countdown. Each roster member starts its own timer
+when it detects the loss (or first learns of a replacement vote) and must wait
+for that timer before starting or casting a replacement-election vote. Timer
+expiry only enables the manual election controls; it never elects a successor
+automatically. If the current leader's state is verified and leadership
+returns to Active before a replacement vote starts, that member's countdown is
+canceled. Once a replacement vote starts, reconnecting does not cancel it. A
+replacement still needs a strict-majority vote and state recovery before it
+can resume turns.
+
 Recovery data is held in memory by connected roster peers; it is not durable
 game storage. The full history is sent in one mesh message, whose frame limit
 is 65,536 bytes. The mesh rejects oversized frames, and this prototype does not

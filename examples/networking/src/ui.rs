@@ -31,6 +31,11 @@ pub(crate) enum GameControls {
 pub(crate) struct GameView<'a> {
     pub(crate) leadership: &'a str,
     pub(crate) candidate: &'a str,
+    pub(crate) candidates: &'a [PeerId],
+    pub(crate) selected_candidate: Option<PeerId>,
+    pub(crate) can_select_candidate: bool,
+    pub(crate) can_start_election: bool,
+    pub(crate) election_grace: &'a str,
     pub(crate) roster: &'a str,
     pub(crate) turn: &'a str,
     pub(crate) admission: &'a str,
@@ -83,9 +88,21 @@ impl Ui {
         bind_click(&self.document, "start-game", sender.clone(), |_| {
             Ok(Some(Command::StartGame))
         })?;
+        bind_click(&self.document, "start-election", sender.clone(), |_| {
+            Ok(Some(Command::StartElection))
+        })?;
         bind_click(&self.document, "vote", sender.clone(), |_| {
             Ok(Some(Command::Vote))
         })?;
+        bind_change(
+            &self.document,
+            "election-candidate",
+            sender.clone(),
+            |document| {
+                let candidate = select_value(document, "election-candidate")?;
+                Ok(Some(Command::SelectElectionCandidate(candidate)))
+            },
+        )?;
         bind_click(&self.document, "approve-admission", sender.clone(), |_| {
             Ok(Some(Command::ApproveAdmission))
         })?;
@@ -368,10 +385,26 @@ impl Ui {
     pub(crate) fn render_game(&self, view: &GameView<'_>) -> Result<(), wasm_bindgen::JsValue> {
         set_text(&self.document, "leadership-state", view.leadership);
         set_text(&self.document, "candidate-state", view.candidate);
+        set_text(&self.document, "election-grace", view.election_grace);
         set_text(&self.document, "roster-state", view.roster);
         set_text(&self.document, "turn-state", view.turn);
         set_text(&self.document, "admission-state", view.admission);
         set_text(&self.document, "ready", view.ready_label);
+        let candidate_select = self
+            .element("election-candidate")?
+            .dyn_into::<HtmlSelectElement>()?;
+        candidate_select.set_inner_html("");
+        for candidate in view.candidates {
+            let option = self.document.create_element("option")?;
+            let value = candidate.to_string();
+            option.set_attribute("value", &value)?;
+            option.set_text_content(Some(&format!("{} · {value}", short_id(*candidate))));
+            candidate_select.append_child(&option)?;
+        }
+        if let Some(selected) = view.selected_candidate {
+            candidate_select.set_value(&selected.to_string());
+        }
+        candidate_select.set_disabled(!view.can_select_candidate);
         set_button_disabled(
             &self.document,
             "approve-admission",
@@ -384,6 +417,7 @@ impl Ui {
             GameControls::ActiveTurn => (false, false, true, true),
         };
         set_button_disabled(&self.document, "start-game", !can_start);
+        set_button_disabled(&self.document, "start-election", !view.can_start_election);
         set_button_disabled(&self.document, "vote", !can_vote);
         set_button_disabled(&self.document, "add-action", !can_act);
         set_button_disabled(&self.document, "ready", !can_ready);
@@ -524,12 +558,55 @@ fn bind_click(
     Ok(())
 }
 
+fn bind_change(
+    document: &Document,
+    id: &str,
+    sender: UnboundedSender<Command>,
+    mut build: impl FnMut(&Document) -> Result<Option<Command>, String> + 'static,
+) -> Result<(), wasm_bindgen::JsValue> {
+    let element = document
+        .get_element_by_id(id)
+        .ok_or_else(|| wasm_bindgen::JsValue::from_str(&format!("missing select #{id}")))?;
+    let document = document.clone();
+    let callback = Closure::wrap(Box::new(move |_event: Event| match build(&document) {
+        Ok(Some(command)) => {
+            if sender.unbounded_send(command).is_err() {
+                set_text(
+                    &document,
+                    "error",
+                    "Networking task is no longer available.",
+                );
+            } else {
+                set_text(&document, "error", "");
+            }
+        }
+        Ok(None) => {}
+        Err(error) => set_text(&document, "error", &error),
+    }) as Box<dyn FnMut(Event)>);
+    element.add_event_listener_with_callback("change", callback.as_ref().unchecked_ref())?;
+    HANDLERS.with(|handlers| handlers.borrow_mut().push(callback));
+    Ok(())
+}
+
 fn input_value(document: &Document, id: &str) -> Option<String> {
     document
         .get_element_by_id(id)?
         .dyn_into::<HtmlInputElement>()
         .ok()
         .map(|input| input.value().trim().to_owned())
+}
+
+fn select_value(document: &Document, id: &str) -> Result<String, String> {
+    let value = document
+        .get_element_by_id(id)
+        .ok_or_else(|| format!("Candidate selector #{id} is missing."))?
+        .dyn_into::<HtmlSelectElement>()
+        .map_err(|_| "Candidate selector is unavailable.".to_owned())?
+        .value();
+    if value.is_empty() {
+        return Err("Choose a candidate from the game roster.".to_owned());
+    }
+    Ok(value)
 }
 
 fn action_from_form(document: &Document) -> Result<DemoAction, String> {

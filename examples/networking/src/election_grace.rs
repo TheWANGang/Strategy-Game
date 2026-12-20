@@ -1,0 +1,188 @@
+use leadership::LeadershipState;
+use mesh::PeerId;
+
+pub(crate) const ELECTION_GRACE_SECONDS: u64 = 10;
+const ELECTION_GRACE_MS: u64 = ELECTION_GRACE_SECONDS * 1_000;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const ELECTION_GRACE_UPDATE_MS: u64 = 1_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ElectionGrace {
+    #[default]
+    NotStarted,
+    Waiting {
+        deadline_ms: u64,
+    },
+    Elapsed,
+}
+
+impl ElectionGrace {
+    pub(crate) fn start(&mut self, now_ms: u64) -> bool {
+        if *self != Self::NotStarted {
+            return false;
+        }
+        *self = Self::Waiting {
+            deadline_ms: now_ms.saturating_add(ELECTION_GRACE_MS),
+        };
+        true
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        *self = Self::NotStarted;
+    }
+
+    pub(crate) fn is_complete(self, now_ms: u64) -> bool {
+        matches!(self, Self::Elapsed)
+            || matches!(self, Self::Waiting { deadline_ms } if now_ms >= deadline_ms)
+    }
+
+    pub(crate) fn remaining_seconds(self, now_ms: u64) -> Option<u64> {
+        match self {
+            Self::Waiting { deadline_ms } => {
+                let remaining_ms = deadline_ms.saturating_sub(now_ms);
+                Some(remaining_ms.saturating_add(999) / 1_000)
+            }
+            Self::Elapsed => Some(0),
+            Self::NotStarted => None,
+        }
+    }
+
+    pub(crate) fn tick(&mut self, now_ms: u64) -> bool {
+        if matches!(self, Self::Waiting { deadline_ms } if now_ms >= *deadline_ms) {
+            *self = Self::Elapsed;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub(crate) fn can_start_replacement_election(
+    state: &LeadershipState,
+    grace: ElectionGrace,
+    now_ms: u64,
+) -> bool {
+    matches!(state, LeadershipState::Paused { .. }) && grace.is_complete(now_ms)
+}
+
+pub(crate) fn can_select_replacement_candidate(
+    state: &LeadershipState,
+    grace: ElectionGrace,
+    now_ms: u64,
+) -> bool {
+    matches!(
+        state,
+        LeadershipState::Paused { .. }
+            | LeadershipState::Voting {
+                previous_referee: Some(_),
+                ..
+            }
+    ) && grace.is_complete(now_ms)
+}
+
+pub(crate) fn can_cast_vote(
+    state: &LeadershipState,
+    local_voted_term: Option<u64>,
+    grace: ElectionGrace,
+    now_ms: u64,
+) -> bool {
+    match state {
+        LeadershipState::Voting {
+            term,
+            previous_referee: None,
+        } => local_voted_term != Some(*term),
+        LeadershipState::Voting {
+            term,
+            previous_referee: Some(_),
+        } => local_voted_term != Some(*term) && grace.is_complete(now_ms),
+        _ => false,
+    }
+}
+
+pub(crate) fn default_replacement_candidate(
+    roster: &[PeerId],
+    current_referee: PeerId,
+) -> Option<PeerId> {
+    roster
+        .iter()
+        .copied()
+        .filter(|candidate| *candidate != current_referee)
+        .min()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_ten_seconds_then_exposes_completed_state() {
+        let mut grace = ElectionGrace::default();
+        assert!(grace.start(1_000));
+        assert!(!grace.start(2_000));
+        assert_eq!(grace.remaining_seconds(1_000), Some(10));
+        assert_eq!(grace.remaining_seconds(10_001), Some(1));
+        assert!(!grace.is_complete(10_999));
+        assert!(grace.tick(11_000));
+        assert!(grace.is_complete(11_000));
+        assert_eq!(grace.remaining_seconds(11_000), Some(0));
+    }
+
+    #[test]
+    fn cancellation_clears_the_pending_grace_period() {
+        let mut grace = ElectionGrace::default();
+        assert!(grace.start(42));
+        grace.cancel();
+        assert_eq!(grace, ElectionGrace::NotStarted);
+        assert_eq!(grace.remaining_seconds(42), None);
+        assert!(!grace.is_complete(42));
+        assert!(grace.start(50));
+        assert_eq!(grace.remaining_seconds(50), Some(10));
+    }
+
+    #[test]
+    fn replacement_election_and_votes_wait_for_each_peer_grace() {
+        let referee = PeerId::from([1; 32]);
+        let paused = LeadershipState::Paused { referee, term: 4 };
+        let voting = LeadershipState::Voting {
+            term: 5,
+            previous_referee: Some(referee),
+        };
+        let mut grace = ElectionGrace::default();
+        assert!(grace.start(1_000));
+
+        assert!(!can_start_replacement_election(&paused, grace, 10_999));
+        assert!(!can_select_replacement_candidate(&paused, grace, 10_999));
+        assert!(!can_cast_vote(&voting, None, grace, 10_999));
+
+        assert!(grace.tick(11_000));
+        assert!(can_start_replacement_election(&paused, grace, 11_000));
+        assert!(can_select_replacement_candidate(&voting, grace, 11_000));
+        assert!(can_cast_vote(&voting, None, grace, 11_000));
+        assert!(!can_cast_vote(&voting, Some(5), grace, 11_000));
+    }
+
+    #[test]
+    fn initial_election_does_not_wait_for_reconnect_grace() {
+        let voting = LeadershipState::Voting {
+            term: 1,
+            previous_referee: None,
+        };
+        assert!(can_cast_vote(&voting, None, ElectionGrace::NotStarted, 0));
+        assert!(!can_start_replacement_election(
+            &voting,
+            ElectionGrace::Elapsed,
+            10_000
+        ));
+    }
+
+    #[test]
+    fn default_replacement_candidate_is_stable_and_not_the_unreachable_referee() {
+        let referee = PeerId::from([3; 32]);
+        let roster = [referee, PeerId::from([2; 32]), PeerId::from([1; 32])];
+        assert_eq!(
+            default_replacement_candidate(&roster, referee),
+            Some(PeerId::from([1; 32]))
+        );
+        assert_eq!(default_replacement_candidate(&[referee], referee), None);
+    }
+}
