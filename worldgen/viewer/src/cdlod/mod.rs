@@ -24,8 +24,13 @@ use river_sdf::{RiverMouthKind, RiverSegment, extract_river_network};
 
 const NO_WATER: f32 = -1.0e5;
 const TILE_RES: u32 = 1024;
-/// Shadow map texels per side: about 0.85 m at 300 m half-width, finer than an art pixel.
-const SHADOW_RES: u32 = 1024;
+/// Shadow map texels across the view's shadow window: about 0.85 m at 300 m half-width,
+/// finer than an art pixel.
+const SHADOW_CORE_RES: u32 = 1024;
+/// The window moves in steps of this many texels, so a pan redraws the shadow map only every
+/// step; the map holds half a step of margin on each side to keep the view covered.
+const SHADOW_STEP: u32 = 64;
+const SHADOW_RES: u32 = SHADOW_CORE_RES + SHADOW_STEP;
 const MAX_RIVER_SEGMENTS: usize = 65_536;
 /// Tree lattice spacing (m); keep in step with forest_map.wgsl and cover.wgsl.
 const FOREST_SPACING_M: f64 = 24.0;
@@ -1094,8 +1099,10 @@ impl CdlodRenderer {
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
         // stay pinned to the world while panning (stable shadow maps): a window centred
         // exactly on the focus slid its texels under the ground and every shadow edge crawled.
-        let shadow_half_m = half_width_m * 1.45;
-        let shadow_focus = origin.to_local(snap_to_shadow_texels(target_world, sun, shadow_half_m));
+        let shadow_core_half_m = half_width_m * 1.45;
+        let shadow_half_m = shadow_core_half_m * SHADOW_RES as f32 / SHADOW_CORE_RES as f32;
+        let (shadow_world, shadow_cell) = snap_to_shadow_texels(target_world, sun, shadow_core_half_m);
+        let shadow_focus = origin.to_local(shadow_world);
         let sun_vp = build_sun_vp(shadow_focus, sun, shadow_half_m);
 
         // The terrain tile likewise moves in whole steps of 8 tile texels, so its texels stay
@@ -1599,15 +1606,18 @@ impl CdlodRenderer {
         }
 
         // Pass 1: Shadow map (cached across stationary camera frames!).
+        // Keyed on the window's step, the zoom and the part refinement (yaw, art pixel): the
+        // parts inside the sun's window don't change with the view, so a pan within one step
+        // keeps the map.
         let shadow_key = [
-            origin.origin_m.x as f32,
-            origin.origin_m.z as f32,
-            shadow_focus.x,
-            shadow_focus.z,
+            shadow_cell[0],
+            shadow_cell[1],
             half_width_m.round(),
-            0.0,
+            yaw_deg,
+            art_px_m,
+            shadow_cell[2],
         ];
-        if forest_dirty || parts_dirty || self.cached_shadow_key != shadow_key {
+        if forest_dirty || self.cached_shadow_key != shadow_key {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
                 color_attachments: &[],
@@ -1986,14 +1996,18 @@ impl CdlodRenderer {
 
 /// `target` moved to the nearest whole shadow texel across the sun's view (its right and up
 /// axes, as in `build_sun_vp`), in world metres so the lattice is world-fixed.
-fn snap_to_shadow_texels(target: DVec3, sun_dir: Vec3, half_m: f32) -> DVec3 {
+/// Snapped in steps of SHADOW_STEP texels on all three sun axes (along the sun too, so the
+/// map's depths stay valid while it is kept); also returns the step indices.
+fn snap_to_shadow_texels(target: DVec3, sun_dir: Vec3, core_half_m: f32) -> (DVec3, [f32; 3]) {
     let f = (-sun_dir).normalize();
     let right = f.cross(Vec3::Y).normalize_or(Vec3::X).as_dvec3();
     let up = right.cross(f.as_dvec3()).normalize_or(DVec3::Y);
-    let texel = 2.0 * half_m as f64 / SHADOW_RES as f64;
-    let (r, u) = (target.dot(right), target.dot(up));
-    let snap = |v: f64| (v / texel).round() * texel;
-    target + right * (snap(r) - r) + up * (snap(u) - u)
+    let step = 2.0 * core_half_m as f64 / SHADOW_CORE_RES as f64 * SHADOW_STEP as f64;
+    let fd = f.as_dvec3();
+    let (r, u, d) = (target.dot(right), target.dot(up), target.dot(fd));
+    let snap = |v: f64| (v / step).round() * step;
+    let cell = [(r / step).round() as f32, (u / step).round() as f32, (d / step).round() as f32];
+    (target + right * (snap(r) - r) + up * (snap(u) - u) + fd * (snap(d) - d), cell)
 }
 
 fn build_sun_vp(focus_local: Vec3, sun_dir: Vec3, half_m: f32) -> Mat4 {
