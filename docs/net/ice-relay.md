@@ -16,9 +16,19 @@ When starting ICE toward peer C:
 3. Otherwise stay `Signaling` until a peer list, a gossip path, or
    `ICE_TIMEOUT_MS`. On timeout the attempt is `IceFailed`.
 
-Use one path per attempt. If signaling is available, do not also send the same
-handshake as `IceRelay`. If signaling drops mid-handshake, the attempt may
-fail; the later ICE retry may then use `IceRelay`.
+Use one setup path per handshake attempt. If signaling is available, do not
+also send the same SDP or candidates as `IceRelay`. A direct upgrade is still
+only one WebRTC session: ICE gathers candidates and selects the best working
+candidate pair.
+
+The setup path and application route are independent. If C is currently
+reachable through `MsgRelay`, keep using that route while the direct ICE and
+`Hello` handshake runs. Switch to Direct only after `Hello` succeeds; on
+failure, retain the relay route and retry after `ICE_RETRY_MS`. A rejoining
+client starts its own attempt immediately, and an incoming offer is accepted
+even while the normal retry backoff is active. If signaling drops
+mid-handshake, the attempt may fail; the later retry can use `IceRelay` if a
+graph path remains.
 
 ICE itself still gathers only host and srflx candidates. Relaying SDP does
 not create a packet path between A and C. If those candidates cannot connect,

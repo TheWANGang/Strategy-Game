@@ -12,7 +12,7 @@ use futures_util::StreamExt;
 use prost::Message;
 use protocol::v1::{
     Advertise, AppPayload, Envelope, Hello, IceRelay, ListPeers, MsgRelay, PeerAnnounce, PeerGone,
-    envelope, ice_relay,
+    PeerInfo, envelope, ice_relay,
 };
 use protocol::{
     GOSSIP_INTERVAL_MS, HELLO_TIMEOUT_MS, ICE_RETRY_MS, ICE_TIMEOUT_MS, MAX_PEERS, MSG_RELAY_TTL,
@@ -98,6 +98,8 @@ struct HandshakeState<S: PeerSession> {
     future: HandshakeFut<S>,
     /// Path used to forward local handshake messages.
     path: HandshakePath,
+    /// Whether this side started the offer.
+    offerer: bool,
     /// Handshake result, stored until outbound messages drain.
     completed: Option<(S, transport::Result<S::Channel>)>,
 }
@@ -114,6 +116,8 @@ struct Link<T: Transport> {
     recv: Option<BoxFut<transport::Result<Option<Vec<u8>>>>>,
     /// Handshake still running, if any.
     handshake: Option<HandshakeState<T::Session>>,
+    /// Role of the current attempt, retained through Hello for glare handling.
+    local_offerer: Option<bool>,
     /// Deadline to finish ICE and open `sg`.
     ice_deadline: Option<u64>,
     /// Deadline to complete `Hello` after `sg` opens.
@@ -137,6 +141,7 @@ impl<T: Transport> Link<T> {
             channel: None,
             recv: None,
             handshake: None,
+            local_offerer: None,
             ice_deadline: None,
             hello_deadline: None,
             retry_at: None,
@@ -941,12 +946,13 @@ where
                 self.roster.clear();
                 self.roster.insert(self.config.peer_id);
                 for info in list.peers {
-                    if let Some(peer) = parse_peer_info(&info.peer_id, &info.public_key) {
-                        self.roster.insert(peer);
-                        if peer != self.config.peer_id {
-                            peers.push(peer);
-                            self.remember_peer(peer).await?;
+                    if let Some(peer) = parse_peer_info(&info) {
+                        if peer == self.config.peer_id {
+                            continue;
                         }
+                        self.roster.insert(peer);
+                        peers.push(peer);
+                        self.remember_peer(peer).await?;
                     }
                 }
                 if !self.joined {
@@ -1122,6 +1128,7 @@ where
             link.ice_deadline = None;
             link.hello_deadline = None;
             link.retry_at = None;
+            link.local_offerer = None;
         }
         self.direct.insert(peer);
         self.rebuild_graph();
@@ -1538,6 +1545,9 @@ where
     async fn remember_peer(&mut self, peer: PeerId) -> Result<()> {
         let now = self.clock.now_ms();
         let link = self.links.entry(peer).or_insert_with(Link::new);
+        if self.graph.has_path(self.config.peer_id, peer) && link.status != PeerStatus::Direct {
+            link.status = PeerStatus::Relayed;
+        }
         let waiting_retry = link.retry_at.is_some();
         if !waiting_retry && link.ice_deadline.is_none() && link.status != PeerStatus::Direct {
             link.ice_deadline = Some(now.saturating_add(ICE_TIMEOUT_MS));
@@ -1558,8 +1568,8 @@ where
 
     /// Start ICE when the peer is not Direct and no handshake or retry is pending.
     ///
-    /// The smaller peer id offers. The larger id waits for an offer, but starts
-    /// answering as soon as one is queued.
+    /// During initial join, either side may offer so a restarted higher-id peer
+    /// can immediately reconnect. For later retries, the smaller peer offers.
     async fn maybe_start_handshake(&mut self, peer: PeerId) -> Result<()> {
         let status = self
             .links
@@ -1581,7 +1591,7 @@ where
         let Some(path) = self.choose_path(peer) else {
             return Ok(());
         };
-        if self.config.peer_id > peer {
+        if self.joined && self.config.peer_id > peer {
             // Answerer waits for the offer, but still opens the session so the
             // backend can accept it as soon as it arrives.
             if self
@@ -1628,12 +1638,19 @@ where
         };
         let now = self.clock.now_ms();
         let link = self.links.entry(peer).or_insert_with(Link::new);
-        link.status = PeerStatus::Ice;
+        link.status = if self.graph.has_path(self.config.peer_id, peer) {
+            PeerStatus::Relayed
+        } else {
+            PeerStatus::Ice
+        };
+        link.retry_at = None;
         link.ice_deadline = Some(now.saturating_add(ICE_TIMEOUT_MS));
+        link.local_offerer = Some(offerer);
         link.handshake = Some(HandshakeState {
             handle,
             future,
             path,
+            offerer,
             completed: None,
         });
         Ok(())
@@ -1641,13 +1658,31 @@ where
 
     /// Queue or start handling a remote handshake message from `from`.
     async fn deliver_handshake(&mut self, from: PeerId, message: HandshakeMessage) -> Result<()> {
-        if matches!(message, HandshakeMessage::Offer(_)) && self.config.peer_id < from {
-            return Ok(());
+        let is_offer = matches!(&message, HandshakeMessage::Offer(_));
+        if is_offer {
+            let current_offer = self
+                .links
+                .get(&from)
+                .and_then(|link| link.handshake.as_ref())
+                .map(|handshake| handshake.offerer)
+                .or_else(|| self.links.get(&from).and_then(|link| link.local_offerer));
+            let has_channel = self
+                .links
+                .get(&from)
+                .is_some_and(|link| link.channel.is_some());
+            if current_offer == Some(true) && self.config.peer_id < from {
+                return Ok(());
+            }
+            let replace = self.direct.contains(&from) || has_channel || current_offer.is_some();
+            if replace {
+                self.prepare_for_incoming_offer(from).await?;
+            }
+            self.seen.forget_peer(from);
         }
         // Trailing candidates or a finish that arrive after the channel is up
         // belong to the handshake that already completed. Starting a new
         // handshake for them would reset a live link.
-        if !matches!(message, HandshakeMessage::Offer(_))
+        if !is_offer
             && self
                 .links
                 .get(&from)
@@ -1664,7 +1699,7 @@ where
             if let Some(link) = self.links.get_mut(&from) {
                 link.pending_handshake.push(message);
             }
-            if self.config.peer_id > from {
+            if is_offer || self.config.peer_id > from {
                 let path = self.choose_path(from).unwrap_or(HandshakePath::Dial);
                 self.start_handshake(from, false, path).await?;
             }
@@ -1676,6 +1711,32 @@ where
             .and_then(|link| link.handshake.as_ref())
         {
             let _ = handshake.handle.inbound.unbounded_send(message);
+        }
+        Ok(())
+    }
+
+    /// Replace the current link state before accepting a new offer from `peer`.
+    async fn prepare_for_incoming_offer(&mut self, peer: PeerId) -> Result<()> {
+        let was_direct = self.direct.remove(&peer);
+        self.close_link(peer).await?;
+        if let Some(link) = self.links.get_mut(&peer) {
+            link.retry_at = None;
+            link.ice_deadline = None;
+            link.hello_deadline = None;
+            link.local_hello = false;
+            link.remote_hello = false;
+            link.pending_handshake.clear();
+            link.status = if self.graph.has_path(self.config.peer_id, peer) {
+                PeerStatus::Relayed
+            } else {
+                PeerStatus::Signaling
+            };
+        }
+        self.rebuild_graph();
+        self.recompute_reachability();
+        if was_direct {
+            self.publish_peer_gone(peer).await?;
+            self.publish_local_topology(true).await?;
         }
         Ok(())
     }
@@ -1745,7 +1806,11 @@ where
             link.session = Some(session);
             link.channel = Some(Shared::clone(&shared));
             link.recv = Some(channel_recv_fut(shared));
-            link.status = PeerStatus::HelloWait;
+            link.status = if self.graph.has_path(self.config.peer_id, peer) {
+                PeerStatus::Relayed
+            } else {
+                PeerStatus::HelloWait
+            };
             link.hello_deadline = Some(self.clock.now_ms().saturating_add(HELLO_TIMEOUT_MS));
             link.local_hello = false;
             link.remote_hello = false;
@@ -1834,6 +1899,7 @@ where
         if let Some(link) = self.links.get_mut(&peer) {
             link.handshake = None;
             link.recv = None;
+            link.local_offerer = None;
             if let Some(channel) = link.channel.take() {
                 let _ = channel.close().await;
             }
@@ -1844,7 +1910,7 @@ where
         Ok(())
     }
 
-    /// Update Relayed or Unreachable status for peers that are not Direct or in handshake.
+    /// Update each non-Direct peer's status from the currently usable graph.
     fn recompute_reachability(&mut self) {
         let peers = snapshot_link_ids(&self.links);
         for peer in peers.iter() {
@@ -1855,14 +1921,17 @@ where
                 .links
                 .get(&peer)
                 .map_or(PeerStatus::Unreachable, |link| link.status);
-            if matches!(
-                status,
-                PeerStatus::Ice | PeerStatus::HelloWait | PeerStatus::Signaling
-            ) {
-                continue;
-            }
+            let link = self.links.get(&peer);
             let next = if self.graph.has_path(self.config.peer_id, peer) {
                 PeerStatus::Relayed
+            } else if status == PeerStatus::Signaling
+                && link.is_some_and(|link| link.handshake.is_none() && link.channel.is_none())
+            {
+                PeerStatus::Signaling
+            } else if link.is_some_and(|link| link.handshake.is_some()) {
+                PeerStatus::Ice
+            } else if link.is_some_and(|link| link.channel.is_some()) {
+                PeerStatus::HelloWait
             } else {
                 PeerStatus::Unreachable
             };
@@ -2015,9 +2084,9 @@ fn topology_version_is_acceptable(
 }
 
 /// Parse a listed peer whose id equals its public key.
-fn parse_peer_info(peer_id: &[u8], public_key: &[u8]) -> Option<PeerId> {
-    let peer = PeerId::from_slice(peer_id).ok()?;
-    let key = PeerId::from_slice(public_key).ok()?;
+fn parse_peer_info(info: &PeerInfo) -> Option<PeerId> {
+    let peer = PeerId::from_slice(&info.peer_id).ok()?;
+    let key = PeerId::from_slice(&info.public_key).ok()?;
     (peer == key).then_some(peer)
 }
 

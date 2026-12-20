@@ -124,6 +124,6 @@ link graph fits in memory and that shortest-path routing on that graph is cheap.
 
 - ZK proofs, signatures on game actions, hidden state
 - Game messages, lobby roster lock, turn protocol
-- Reconnect persistence and authority
+- Game-state reconnect persistence and authority
 - Implementation, STUN hosting, signaling-server deployment
 - TURN, SFU, and media

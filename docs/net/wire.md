@@ -157,6 +157,8 @@ delivered the frame.
 5. Unknown `body` field number (future arm): drop the message, keep the
    channel.
 6. Duplicate `msg_id` from the same `from` inside `SEEN_CACHE_MS`: drop.
+   When a fresh ICE offer is accepted, the client clears that peer's cached
+   hop ids because a restarted client may begin its message ids again.
    Server-originated messages with empty `from` are not deduplicated this way.
 7. Mesh body other than `Hello` before Hello succeeds: drop.
 8. `IceRelay` or `MsgRelay` whose `origin` is not 32 bytes: drop.
@@ -198,7 +200,11 @@ Envelope {
   from: J
   to: (empty)
   msg_id: 1
-  advertise: { room_id: "table-7", peer_id: J, public_key: J }
+  advertise: {
+    room_id: "table-7"
+    peer_id: J
+    public_key: J
+  }
 }
 ```
 

@@ -44,6 +44,11 @@ impl SeenCache {
         }
     }
 
+    /// Forget hop ids from an earlier connection to the same peer.
+    pub(crate) fn forget_peer(&mut self, peer: PeerId) {
+        self.hops.retain(|(from, _), _| *from != peer);
+    }
+
     /// Drop entries whose expiry is at or before `now`.
     fn expire(&mut self, now: u64) {
         if now < self.next_expire {

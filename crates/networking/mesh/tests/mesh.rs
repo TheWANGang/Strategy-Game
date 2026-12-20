@@ -116,6 +116,10 @@ impl Fabric {
         self.inner.lock().expect("fabric").signaling_up = false;
     }
 
+    fn session_count(&self) -> u64 {
+        self.inner.lock().expect("fabric").next_session
+    }
+
     fn tamper_next_app_payload(&self) {
         self.inner.lock().expect("fabric").tamper_next_body = Some(TamperBody::AppPayload);
     }
@@ -712,6 +716,42 @@ async fn two_peers_join_and_exchange_payload() {
 }
 
 #[tokio::test]
+async fn restarted_peer_reconnects_without_waiting_for_direct_ice_backoff() {
+    let fabric = Fabric::new();
+    let clock = FakeClock::new();
+    let mut stable = join(&fabric, clock.clone(), peer(1)).await;
+    let mut old_process = join(&fabric, clock.clone(), peer(2)).await;
+    clock.advance(protocol::SIGNALING_LIST_MS);
+
+    drive_until(&mut [&mut stable, &mut old_process], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(1)) == Some(PeerStatus::Direct)
+    })
+    .await;
+
+    old_process.leave().await.expect("old process leaves");
+    assert_eq!(stable.status(peer(2)), Some(PeerStatus::Direct));
+
+    let mut restarted = join(&fabric, clock.clone(), peer(2)).await;
+    let _ = restarted.next_event().await.expect("joined event");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if stable.status(peer(2)) == Some(PeerStatus::Direct)
+            && restarted.status(peer(1)) == Some(PeerStatus::Direct)
+        {
+            return;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(20), stable.next_event()).await;
+        let _ = tokio::time::timeout(Duration::from_millis(20), restarted.next_event()).await;
+    }
+    panic!(
+        "direct reconnect failed: stable={:?}, restarted={:?}",
+        stable.status(peer(2)),
+        restarted.status(peer(1))
+    );
+}
+
+#[tokio::test]
 async fn tampered_direct_payload_closes_the_peer_link() {
     let fabric = Fabric::new();
     let clock = FakeClock::new();
@@ -870,6 +910,15 @@ async fn failed_direct_path_relays_payload() {
             && meshes[2].status(peer(1)) == Some(PeerStatus::Relayed)
     })
     .await;
+
+    let sessions_before_retry = fabric.session_count();
+    clock.advance(protocol::ICE_RETRY_MS + 1);
+    drive_until(&mut [&mut a, &mut b, &mut c], |_| {
+        fabric.session_count() > sessions_before_retry
+    })
+    .await;
+    assert_eq!(a.status(peer(3)), Some(PeerStatus::Relayed));
+    assert_eq!(c.status(peer(1)), Some(PeerStatus::Relayed));
 
     a.send(peer(3), b"via-b").await.expect("relay send");
     let start = tokio::time::Instant::now();
