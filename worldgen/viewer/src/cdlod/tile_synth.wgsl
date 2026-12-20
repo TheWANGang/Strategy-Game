@@ -47,6 +47,25 @@ fn hash2(c: vec2<i32>, salt: u32) -> f32 {
     return f32(h >> 8u) / 16777216.0;
 }
 
+// Gradient noise, 0..1. Value noise flattens along every lattice line (its slope is zero
+// there), which a ridged sum turns into long straight lit stripes and creases; gradient noise
+// keeps its slope across the lattice.
+fn grad_at(c: vec2<i32>, salt: u32, f: vec2<f32>) -> f32 {
+    let a = hash2(c, salt) * 6.2831853;
+    return dot(vec2<f32>(cos(a), sin(a)), f);
+}
+
+fn gnoise(q: vec2<f32>, salt: u32) -> f32 {
+    let i = vec2<i32>(floor(q));
+    let f = fract(q);
+    let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let a = grad_at(i, salt, f);
+    let b = grad_at(i + vec2<i32>(1, 0), salt, f - vec2<f32>(1.0, 0.0));
+    let c = grad_at(i + vec2<i32>(0, 1), salt, f - vec2<f32>(0.0, 1.0));
+    let d = grad_at(i + vec2<i32>(1, 1), salt, f - vec2<f32>(1.0, 1.0));
+    return clamp(0.5 + 0.75 * mix(mix(a, b, s.x), mix(c, d, s.x), s.y), 0.0, 1.0);
+}
+
 fn vnoise(q: vec2<f32>, salt: u32) -> f32 {
     let i = vec2<i32>(floor(q));
     let f = fract(q);
@@ -284,8 +303,10 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, conve
             let sa = sin(f32(k) * 1.37 + 0.42);
             let rq = vec2<f32>(cq.x * ca - cq.y * sa, cq.x * sa + cq.y * ca) / r_lam;
             let aniso = select(vec2<f32>(1.0, 1.0), vec2<f32>(0.72, 1.32), bedded > 0.2 && bedded < 0.55);
-            let n = vnoise(rq * aniso + vec2<f32>(f32(k) * 5.7, f32(k) * 9.1), 211u + k * 7u);
-            var ridge = 1.0 - abs(n * 2.0 - 1.0);
+            let n = gnoise(rq * aniso + vec2<f32>(f32(k) * 5.7, f32(k) * 9.1), 211u + k * 7u);
+            // Rounded crest (a hard |x| crease draws a knife line one texel wide).
+            let dv = n * 2.0 - 1.0;
+            var ridge = 1.2 - sqrt(dv * dv + 0.04);
             ridge = ridge * ridge * weight;
             weight = clamp(ridge * 1.85, 0.20, 1.0);
             crag += (ridge - 0.30) * r_amp * band(r_lam, texel);
