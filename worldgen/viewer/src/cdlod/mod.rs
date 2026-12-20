@@ -35,7 +35,7 @@ const MAX_TREE_PARTS: u32 = 262_144;
 const FOREST_MAP_STEP: i64 = 32;
 /// Top of the forest layer above the ground (forest_common.wgsl FOREST_TOP_M).
 const FOREST_TOP_M: f32 = 60.0;
-/// Prop lattice sites per side (props.wgsl `side`).
+/// Prop lattice sites per side (prop_fields.wgsl PROP_SIDE).
 const PROP_SIDE: u32 = 192;
 /// Screen pixels per art pixel, the same at every zoom: the side of a dab. Everything is
 /// rendered at screen pixels; a dab is a crisp art-pixel square that belongs to the world
@@ -48,7 +48,7 @@ const TREE_TRUE_SIZE_M: f32 = 18.0;
 /// One size exaggeration shared by houses and trees, the same at every zoom (ADR 0026 §7):
 /// nothing on the ground changes size while zooming.
 const SIZE_EXAGGERATION: f32 = settlement::HOUSE_SCALE as f32;
-/// Smoke puffs per chimney; keep in step with `PUFFS` in houses.wgsl.
+/// Smoke puffs per chimney; keep in step with `SMOKE_PUFFS` in prop_fields.wgsl.
 const SMOKE_PUFFS: u32 = 30;
 
 #[repr(C)]
@@ -126,6 +126,7 @@ pub struct CdlodRenderer {
     terrain_pipeline: wgpu::RenderPipeline,
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     prop_pipeline: wgpu::RenderPipeline,
+    prop_shadow_pipeline: wgpu::RenderPipeline,
     tree_pipeline: wgpu::RenderPipeline,
     tree_shadow_pipeline: wgpu::RenderPipeline,
     house_pipeline: wgpu::RenderPipeline,
@@ -388,36 +389,6 @@ impl CdlodRenderer {
                 cache: None,
             });
 
-        let prop_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod props"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("props.wgsl").into()),
-        });
-        let prop_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod prop pipeline"),
-            layout: Some(&scene_layout),
-            vertex: wgpu::VertexState {
-                module: &prop_shader,
-                entry_point: Some("vs_prop"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &prop_shader,
-                entry_point: Some("fs_prop"),
-                targets: &gbuf_targets(),
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(depth_state()),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
         // Trees as fields (forest_map.wgsl, forest.wgsl): a compute pass fills the forest map,
         // one texel per lattice cell; a fullscreen pass traces it per art pixel.
         let forest_cs_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -535,7 +506,8 @@ impl CdlodRenderer {
                     include_str!("canopy.wgsl"),
                     include_str!("forest_common.wgsl"),
                     include_str!("house_fields.wgsl"),
-                    include_str!("forest.wgsl")
+                    include_str!("forest.wgsl"),
+                    include_str!("prop_fields.wgsl")
                 )
                 .into(),
             ),
@@ -605,6 +577,22 @@ impl CdlodRenderer {
             &[Some(house_inst_layout.clone())],
             true,
         );
+        // Ground props and chimney smoke: small solids hit per dab (prop_fields.wgsl).
+        let prop_pipeline = field_pipeline("cdlod prop pipeline", "vs_prop", "fs_prop", &[], false);
+        let prop_shadow_pipeline = field_pipeline(
+            "cdlod prop shadow pipeline",
+            "vs_prop_shadow",
+            "fs_prop_shadow",
+            &[],
+            true,
+        );
+        let smoke_pipeline = field_pipeline(
+            "cdlod chimney smoke pipeline",
+            "vs_smoke",
+            "fs_smoke",
+            &[Some(house_inst_layout.clone())],
+            false,
+        );
         let tree_args_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cdlod tree draw args"),
             contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
@@ -656,36 +644,6 @@ impl CdlodRenderer {
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        // Chimney smoke over the houses (the houses are fields, house_fields.wgsl).
-        let house_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod houses"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("houses.wgsl").into()),
-        });
-        let smoke_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod chimney smoke pipeline"),
-            layout: Some(&scene_layout),
-            vertex: wgpu::VertexState {
-                module: &house_shader,
-                entry_point: Some("vs_smoke"),
-                buffers: &[Some(house_inst_layout)],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &house_shader,
-                entry_point: Some("fs_smoke"),
-                targets: &gbuf_targets(),
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(depth_state()),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
         let deco_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod settlement deco"),
             size: std::mem::size_of::<DecoUniform>() as u64,
@@ -788,6 +746,7 @@ impl CdlodRenderer {
             terrain_pipeline,
             terrain_shadow_pipeline,
             prop_pipeline,
+            prop_shadow_pipeline,
             tree_pipeline,
             tree_shadow_pipeline,
             house_pipeline,
@@ -1604,6 +1563,10 @@ impl CdlodRenderer {
                     spass.set_vertex_buffer(0, house_buf.slice(..));
                     spass.draw(0..6, 0..house_count);
                 }
+                if half_width_m <= 2_800.0 {
+                    spass.set_pipeline(&self.prop_shadow_pipeline);
+                    spass.draw(0..6, 0..(1 + PROP_SIDE * PROP_SIDE));
+                }
             }
             self.cached_shadow_key = shadow_key;
         }
@@ -1682,16 +1645,13 @@ impl CdlodRenderer {
                     rpass.set_pipeline(&self.house_pipeline);
                     rpass.set_vertex_buffer(0, house_buf.slice(..));
                     rpass.draw(0..6, 0..house_count);
+                    rpass.set_pipeline(&self.smoke_pipeline);
+                    rpass.draw(0..SMOKE_PUFFS * 6, 0..house_count);
                 }
-            }
-            if house_count > 0 {
-                rpass.set_pipeline(&self.smoke_pipeline);
-                rpass.set_vertex_buffer(0, house_buf.slice(..));
-                rpass.draw(0..SMOKE_PUFFS * 6, 0..house_count);
-            }
-            if half_width_m <= 2_800.0 {
-                rpass.set_pipeline(&self.prop_pipeline);
-                rpass.draw(0..6, 0..(1 + PROP_SIDE * PROP_SIDE));
+                if half_width_m <= 2_800.0 {
+                    rpass.set_pipeline(&self.prop_pipeline);
+                    rpass.draw(0..6, 0..(1 + PROP_SIDE * PROP_SIDE));
+                }
             }
         }
 

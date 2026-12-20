@@ -257,8 +257,7 @@ mod tests {
             include_str!("cdlod_light.wgsl"),
             include_str!("forest_common.wgsl"),
             include_str!("house_fields.wgsl"),
-            include_str!("props.wgsl"),
-            include_str!("houses.wgsl"),
+            include_str!("prop_fields.wgsl"),
         ] {
             for (row, name) in MATERIALS.iter().enumerate() {
                 let decl = format!("const MAT_{}: u32 = {}u;", name.to_uppercase(), row + 1);

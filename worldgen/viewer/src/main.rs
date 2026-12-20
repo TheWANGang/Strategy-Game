@@ -181,10 +181,9 @@ mod tests {
                 include_str!("cdlod/canopy.wgsl"),
                 include_str!("cdlod/forest_common.wgsl"),
                 include_str!("cdlod/house_fields.wgsl"),
-                include_str!("cdlod/forest.wgsl")
+                include_str!("cdlod/forest.wgsl"),
+                include_str!("cdlod/prop_fields.wgsl")
             ),
-            include_str!("cdlod/props.wgsl"),
-            include_str!("cdlod/houses.wgsl"),
         ] {
             validate(src);
         }
