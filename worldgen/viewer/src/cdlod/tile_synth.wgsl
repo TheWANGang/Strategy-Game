@@ -124,7 +124,15 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     if b.g > NO_WATER * 0.5 { wsum += wt10; wlev += b.g * wt10; }
     if c.g > NO_WATER * 0.5 { wsum += wt01; wlev += c.g * wt01; }
     if d.g > NO_WATER * 0.5 { wsum += wt11; wlev += d.g * wt11; }
-    let water = select(NO_WATER, wlev / max(wsum, 1e-4), wsum > 0.25);
+    var water = select(NO_WATER, wlev / max(wsum, 1e-4), wsum > 0.25);
+    // The sea is one level everywhere: wherever a neighbouring cell is sea, the sea surface
+    // stands at sea level and the shoreline is simply where the smooth bed crosses it. (The
+    // weighted 2x2 mask above would otherwise cut the coast into 100 m stair steps.)
+    let sea = p.misc.w;
+    let is_sea = abs(a.g - sea) < 0.05 || abs(b.g - sea) < 0.05 || abs(c.g - sea) < 0.05 || abs(d.g - sea) < 0.05;
+    if is_sea {
+        water = sea;
+    }
     return vec4<f32>(elev, water, moist, twi_reg);
 }
 

@@ -162,7 +162,9 @@ fn water_look(g: GroundSite) -> GOut {
         if (detail_vis > 0.20 || is_open_coast) && shore_px + lap < 0.90 + shore_rough * 0.35 {
             if is_open_coast && detail_vis < 0.20 {
                 band = 5.0;
-            } else if flow_n > mix(0.58, 0.38, shore_rough) {
+            } else if is_open_coast && flow_n > mix(0.58, 0.38, shore_rough) {
+                // Surf breaks only on open shores; river banks get a pale rim, never a white
+                // one (white along both banks read as snow).
                 band = 5.0;
             } else {
                 band = max(band, 4.0);
@@ -210,6 +212,12 @@ struct LandSite {
     clump_cell_m: f32,  // micro clump spacing (m)
 }
 
+// Rise over run from `slope` (1 - n.y).
+fn slope_tan(s: f32) -> f32 {
+    let c = max(1.0 - s, 0.05);
+    return sqrt(max(1.0 / (c * c) - 1.0, 0.0));
+}
+
 fn land_site(g: GroundSite) -> LandSite {
     var l: LandSite;
     l.eff_moist = clamp(g.moist + g.concav * 0.14 - g.insolation * 0.05, 0.0, 1.0);
@@ -219,11 +227,14 @@ fn land_site(g: GroundSite) -> LandSite {
     // (never low sandy beaches right near sea level, which otherwise draw a 1-dab dark wire line).
     let above_beach = g.bed > g.sea + 5.5;
     let ridge_crag = above_beach && g.concav < -0.14 && g.slope > 0.08 && l.eff_moist < 0.78;
-    l.is_cliff = (above_beach && g.slope > rock_edge) || (g.slope > 0.42) || ridge_crag;
+    // A steep shore stays rock right down to the water: sea cliffs, not sand ramps.
+    // Sea cliffs: steep ground in the lowest 60 m is wave- and salt-bared rock.
+    let sea_cliff = g.bed < g.sea + 60.0 && slope_tan(g.slope) > 0.42 + 0.1 * vnoise(g.xz / 120.0, 87u);
+    l.is_cliff = (g.slope > rock_edge && (above_beach || slope_tan(g.slope) > 0.6)) || (g.slope > 0.42) || ridge_crag || sea_cliff;
     // Talus / scree aprons skirt the foot of cliffs before transitioning to heath/forest.
     l.is_scree = !l.is_cliff && g.slope > rock_edge - 0.085 && g.bed > g.sea + 120.0;
     l.clump_cell_m = 3.6;
-    l.beach_zone = g.bed < g.sea + 4.0 && l.eff_moist < 0.72;
+    l.beach_zone = g.bed < g.sea + 4.0 && l.eff_moist < 0.72 && slope_tan(g.slope) < 0.12;
     l.stone_prob = clamp(
         l.crag_exposure * 0.45
         + select(0.0, 0.28, l.is_scree)
@@ -306,8 +317,13 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
     } else if micro.is_stone && micro_vis > 0.15 && micro.h > 0.18 {
         o.mat = MAT_ROCK;
         o.surf_class = 0.76;
-    } else if g.bed + pick * 6.0 < g.sea + 3.0 && l.eff_moist < 0.72 {
-        o.mat = MAT_SAND; // a narrow strand only; the references go straight from land to surf
+    } else if g.bed + pick * 6.0 < g.sea + 3.0 && l.eff_moist < 0.72 && slope_tan(g.slope) + pick * 0.4 < 0.11 {
+        o.mat = MAT_SAND; // a strand only where the shore is gentle; steeper shores keep their cover
+    } else if g.bed + pick * 4.0 < g.sea + 2.0 && slope_tan(g.slope) > 0.22 {
+        // Steep low shore: a wave-washed rock platform and boulders, not sand.
+        o.mat = MAT_ROCK;
+        o.surf_class = 0.76;
+        o.tone = select(-0.2, 0.2, o.cell_seed > 0.6);
     } else if g.bank_dist + pick * 6.0 < 9.0 && g.bank_feat > 0.24 && micro_vis > 0.15 {
         // Cut bank on the outside of a bend: cohesive dark earth ribbon with grouped rock outcrops.
         let outcrop = vnoise(g.xz / 18.0, 113u) > 0.68 || g.slope > 0.22;

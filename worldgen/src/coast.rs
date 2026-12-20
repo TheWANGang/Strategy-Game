@@ -73,7 +73,8 @@ pub fn shape_coasts(grid: &mut WorldGrid, params: &WorldParams, seed: u64) -> Ve
     let cell_m = params.metres_per_cell.max(1.0);
     remove_specks(grid, cell_m);
     cut_coasts(grid, cell_m, rng.derive_seed(1));
-    shape_sea_floor(grid, params, cell_m, rng.derive_seed(2));
+    let cliff_of = shape_shores(grid, cell_m);
+    shape_sea_floor(grid, params, cell_m, rng.derive_seed(2), &cliff_of);
     let mut places = Vec::new();
     make_harbours(grid, cell_m, &mut rng, &mut places);
     make_lagoons(grid, cell_m, &mut rng, &mut places);
@@ -132,6 +133,40 @@ fn distance_from(grid: &WorldGrid, source: impl Fn(usize) -> bool) -> Vec<f32> {
         }
     }
     d
+}
+
+/// Like `distance_from`, also giving the nearest source cell.
+fn distance_and_source(grid: &WorldGrid, source: impl Fn(usize) -> bool) -> (Vec<f32>, Vec<Option<usize>>) {
+    let n = grid.len();
+    let w = grid.width;
+    let mut d = vec![f32::MAX; n];
+    let mut from = vec![None; n];
+    let mut heap = BinaryHeap::new();
+    for i in 0..n {
+        if source(i) {
+            d[i] = 0.0;
+            from[i] = Some(i);
+            heap.push(Node(0.0, i));
+        }
+    }
+    while let Some(Node(c, i)) = heap.pop() {
+        if c > d[i] {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        for k in 0..8 {
+            if let Some((nx, ny)) = grid.step(x, y, D8_DX[k], D8_DY[k]) {
+                let j = ny * w + nx;
+                let nc = c + if k % 2 == 1 { SQRT2 } else { 1.0 };
+                if nc < d[j] {
+                    d[j] = nc;
+                    from[j] = from[i];
+                    heap.push(Node(nc, j));
+                }
+            }
+        }
+    }
+    (d, from)
 }
 
 fn land(grid: &WorldGrid, i: usize) -> bool {
@@ -204,6 +239,20 @@ fn exposure(grid: &WorldGrid, i: usize, cell_m: f32) -> f32 {
 fn cut_coasts(grid: &mut WorldGrid, cell_m: f32, seed: u64) {
     let w = grid.width;
     let n = grid.len();
+    let h_rows = grid.height;
+    let aspect = w as f32 / h_rows as f32;
+    let wrap = grid.wrap();
+    // Weak zones (joints, faults, softer lenses) at cove scale: neighbouring cells give way
+    // together, so the sea opens coves and leaves headlands instead of nibbling single cells.
+    let weak_noise = GradientNoise::new(seed ^ 0x5EA_C0E);
+    let cove_freq = (w as f32 * cell_m / 1800.0).max(2.0);
+    let weak: Vec<f32> = (0..n)
+        .map(|i| {
+            let u = ((i % w) as f32 + 0.5) / w as f32;
+            let v = ((i / w) as f32 + 0.5) / h_rows as f32;
+            weak_noise.fbm_map(u, v, cove_freq, aspect, 2, 2.0, 0.5, wrap) * 0.5 + 0.5
+        })
+        .collect();
     let steps = (300.0 / cell_m).round().clamp(1.0, 3.0) as u64;
     for step in 0..steps {
         let mut cut = Vec::new();
@@ -224,7 +273,9 @@ fn cut_coasts(grid: &mut WorldGrid, cell_m: f32, seed: u64) {
             let e = exposure(grid, i, cell_m);
             // Squared softness: clay and chalk give way, everything harder mostly stands.
             let p = (e * e * e * 1.6 * soft * soft * low).clamp(0.0, 0.45);
-            if hash01(seed ^ step, i as u64) < p {
+            // Mostly the weak zone decides, a little per-cell chance keeps edges ragged.
+            let chance = 0.8 * (1.0 - weak[i]) + 0.2 * hash01(seed ^ step, i as u64);
+            if chance < p * 1.3 {
                 cut.push((i, e));
             }
         }
@@ -235,12 +286,38 @@ fn cut_coasts(grid: &mut WorldGrid, cell_m: f32, seed: u64) {
 }
 
 /// Sea floor from distance to land: a shelf of varying width, then a slope to the deep.
-fn shape_sea_floor(grid: &mut WorldGrid, params: &WorldParams, cell_m: f32, seed: u64) {
+fn shape_sea_floor(grid: &mut WorldGrid, params: &WorldParams, cell_m: f32, seed: u64, cliff_of: &[f32]) {
     let w = grid.width;
     let h = grid.height;
     let aspect = w as f32 / h as f32;
     let noise = GradientNoise::new(seed);
-    let d = distance_from(grid, |i| land(grid, i));
+    let (d, src) = distance_and_source(grid, |i| land(grid, i));
+    // Character of the nearest shore, blurred along the sea so cliff and beach stretches
+    // hand over gradually (a hard switch draws streaks out to sea).
+    let n = grid.len();
+    let mut cs: Vec<f32> = (0..n)
+        .map(|i| src[i].map_or(0.3, |j| if cliff_of[j] >= 0.0 { cliff_of[j] } else { 0.3 }))
+        .collect();
+    let r = (600.0 / cell_m).clamp(1.0, 6.0) as i32;
+    for _ in 0..3 {
+        let prev = cs.clone();
+        for i in 0..n {
+            if land(grid, i) {
+                continue;
+            }
+            let (x, y) = (i % w, i / w);
+            let (mut sum, mut k) = (0.0, 0.0);
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if let Some((nx, ny)) = grid.step(x, y, dx, dy) {
+                        sum += prev[ny * w + nx];
+                        k += 1.0;
+                    }
+                }
+            }
+            cs[i] = sum / k;
+        }
+    }
     let abyss = 4000.0 * params.relief.max(0.1);
     let wrap = grid.wrap();
     for i in 0..grid.len() {
@@ -253,7 +330,14 @@ fn shape_sea_floor(grid: &mut WorldGrid, params: &WorldParams, cell_m: f32, seed
         let fine = noise.fbm_map(u + 0.37, v + 0.11, 9.0, aspect, 3, 2.0, 0.5, wrap);
         let shelf_m = 3000.0 + broad * 22_000.0;
         let slope_m = 15_000.0;
-        let dm = d[i] * cell_m;
+        // Off cliffs the floor falls away fast (the shelf is squeezed toward the shore); off
+        // beaches it stays shallow for longer. Distance is rescaled, so depth still only
+        // grows going out to sea: no trenches or holes.
+        let c = cs[i];
+        let reach_m = 2500.0;
+        let d_raw = d[i] * cell_m;
+        let squeeze = 0.45 + 0.55 * smooth01(0.0, 0.2, c) + 8.0 * smooth01(0.2, 1.0, c);
+        let dm = d_raw * (1.0 + (squeeze - 1.0) * reach_m / (reach_m + d_raw));
         let shelf_depth = 130.0_f32.min(abyss * 0.5);
         let depth = if dm < shelf_m {
             // Start the shallow shelf smoothly at 0.2 m (never a 2.0 m vertical cliff step at dm=0
@@ -685,4 +769,49 @@ fn to_land_sea_adjacent(grid: &WorldGrid, i: usize) -> bool {
         grid.step(x, y, D4_DX[k], D4_DY[k])
             .is_some_and(|(nx, ny)| !land(grid, ny * w + nx))
     })
+}
+
+/// Each shore gets a profile from its rock, exposure and the height of the land behind:
+/// hard, exposed, high shores stand as cliffs dropping into deep water; soft, low, sheltered
+/// ones get a beach that shelves gently. Without this every shore is the same gentle ramp.
+fn shape_shores(grid: &mut WorldGrid, cell_m: f32) -> Vec<f32> {
+    let n = grid.len();
+    let w = grid.width;
+    let outlet: Vec<bool> = (0..n).map(|i| !land(grid, i)).collect();
+    let dr = landforms::route(grid, &grid.elevation_m, &outlet);
+    // Rivers keep their mouths: never raise a cell that drains a real catchment.
+    let stream_area = ((2e6 / (cell_m * cell_m)) as u32).max(3);
+    let behind = (300.0 / cell_m).clamp(1.0, 3.0) as i32;
+    let src = grid.elevation_m.clone();
+    let mut cliff_of = vec![-1.0_f32; n];
+    for i in 0..n {
+        if !land(grid, i) || !to_land_sea_adjacent(grid, i) {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        let mut rise = src[i];
+        for dy in -behind..=behind {
+            for dx in -behind..=behind {
+                if let Some((nx, ny)) = grid.step(x, y, dx, dy) {
+                    rise = rise.max(src[ny * w + nx]);
+                }
+            }
+        }
+        let rock = Rock::from_u8(grid.rock[i]);
+        let hold = smooth01(0.5, 1.4, rock.critical_slope());
+        let e = exposure(grid, i, cell_m);
+        let cliff = hold * smooth01(0.15, 0.5, e) * smooth01(12.0, 60.0, rise);
+        cliff_of[i] = cliff;
+        if cliff > 0.25 && dr.area[i] < stream_area {
+            // Cliff top: the shore cell keeps most of the height behind it.
+            let top = rise * (0.45 + 0.4 * cliff);
+            grid.elevation_m[i] = grid.elevation_m[i].max(top);
+        }
+    }
+    cliff_of
+}
+
+fn smooth01(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }

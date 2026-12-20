@@ -2733,3 +2733,223 @@ fn create_cover_texture(
     );
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Coastline evaluation on fresh worlds:
+/// `worldgen-viewer --coast-eval out_dir [preset] [first_seed] [seed_count] [w] [h]`
+/// For each seed, picks coastal sites by kind (beach, cliff, river mouth, random shore) spread
+/// over the map, and renders each at close, middle and far zoom plus a steep near-plan view.
+/// Writes `<seed>-<kind><n>-<zoom>.ppm` and `sites.tsv` (seed, kind, x, z, elevation, slope).
+pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
+    let out_dir = args.first().ok_or("missing out dir")?;
+    let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
+    let first_seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1000);
+    let count: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(3);
+    let w: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(960);
+    let h: u32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(540);
+    let per_kind: usize = std::env::var("COAST_PER_KIND").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no adapter: {e}"))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("coast eval"),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no device: {e}"))?;
+
+    let mut tsv = String::from("seed\tsite\tx_m\tz_m\telev_m\tslope\n");
+    let mut stats_tsv = String::new();
+    // (label, half width m, pitch deg)
+    let zooms: [(&str, f32, f32); 4] =
+        [("close", 350.0, 36.0), ("mid", 1400.0, 36.0), ("far", 5000.0, 36.0), ("plan", 2500.0, 80.0)];
+    for seed in first_seed..first_seed + count {
+        let t0 = std::time::Instant::now();
+        let world = world::generate(&preset, seed, 6, 1, &world::Shape::default())
+            .map_err(|e| e.to_string())?;
+        let scale = ScaleConfig::default();
+        // COAST_SITES=<sites.tsv> re-renders the sites of an earlier run (before/after).
+        let sites = match std::env::var("COAST_SITES") {
+            Ok(path) => std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())?
+                .lines()
+                .skip(1)
+                .filter_map(|l| {
+                    let f: Vec<&str> = l.split('\t').collect();
+                    (f.first()?.parse::<u64>().ok()? == seed).then(|| {
+                        let x = (f[2].parse::<f64>().unwrap_or(0.0) / scale.cell_m) as usize;
+                        let y = (f[3].parse::<f64>().unwrap_or(0.0) / scale.cell_m) as usize;
+                        (f[1].to_string(), x, y)
+                    })
+                })
+                .collect(),
+            Err(_) => pick_coast_sites(&world, &scale, seed, per_kind),
+        };
+        let stats = coast_stats(&world);
+        println!("seed {seed}: {stats}");
+        stats_tsv += &format!("{seed}\t{stats}\n");
+        println!("seed {seed}: world {} ms, {} sites", t0.elapsed().as_millis(), sites.len());
+        let mut renderer = CdlodRenderer::new(&device, scale);
+        renderer.load_world(&device, &queue, &world);
+        for (name, x, y) in sites {
+            let t = &world.terrain;
+            let i = y * t.width + x;
+            let target = DVec3::new((x as f64 + 0.5) * scale.cell_m, 0.0, (y as f64 + 0.5) * scale.cell_m);
+            tsv += &format!(
+                "{seed}\t{name}\t{:.0}\t{:.0}\t{:.1}\t{:.3}\n",
+                target.x,
+                target.z,
+                t.elevation_m[i],
+                cell_tan_slope(t, x, y, scale.cell_m as f32)
+            );
+            for (zl, half_w, pitch) in zooms {
+                let rgba = renderer.render_snapshot(&device, &queue, target, half_w, 45.0, pitch, w, h)?;
+                let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+                for px in rgba.chunks_exact(4) {
+                    ppm.extend_from_slice(&px[..3]);
+                }
+                std::fs::write(format!("{out_dir}/{seed}-{name}-{zl}.ppm"), ppm)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    std::fs::write(format!("{out_dir}/sites.tsv"), tsv).map_err(|e| e.to_string())?;
+    std::fs::write(format!("{out_dir}/stats.tsv"), stats_tsv).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Coastal sites of each kind, spread apart: `beach` (low gentle shore), `cliff` (high steep
+/// shore), `mouth` (big river meeting the sea), `shore` (any shore cell). Deterministic per seed.
+fn pick_coast_sites(world: &World, scale: &ScaleConfig, seed: u64, per_kind: usize) -> Vec<(String, usize, usize)> {
+    let t = &world.terrain;
+    let (w, h) = (t.width, t.height);
+    let cell_m = scale.cell_m as f32;
+    let hash = |i: usize| {
+        let mut z = (i as u64 ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z ^= z >> 31;
+        (z >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let shore = |x: usize, y: usize| {
+        let i = y * w + x;
+        t.is_land(i)
+            && [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
+                t.index(x as i64 + dx, y as i64 + dy)
+                    .is_some_and(|j| !t.is_land(j) && t.elevation_m[j] < -0.1 && t.water_level_m[j].abs() < 0.5 && (t.flags[j] & flags::IS_RIVER) == 0)
+            })
+    };
+    // Max elevation within r cells: how high the land rises behind the shore.
+    let rise = |x: usize, y: usize, r: i64| {
+        let mut m = f32::MIN;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if let Some(j) = t.index(x as i64 + dx, y as i64 + dy) {
+                    m = m.max(t.elevation_m[j]);
+                }
+            }
+        }
+        m
+    };
+    let mut cands: [Vec<(f32, usize, usize)>; 4] = Default::default();
+    // Keep the far view (5 km half width) off the map edge.
+    let m = ((5000.0 / cell_m) as usize).min(w / 4).min(h / 4);
+    for y in m..h.saturating_sub(m) {
+        for x in m..w.saturating_sub(m) {
+            if !shore(x, y) {
+                continue;
+            }
+            let i = y * w + x;
+            let e = t.elevation_m[i];
+            let r = rise(x, y, 3);
+            let jitter = hash(i);
+            if (t.flags[i] & flags::IS_RIVER) != 0 && t.flow_accum[i] > 60 {
+                cands[2].push(((t.flow_accum[i] as f32).ln() + jitter, x, y));
+            }
+            if e < 6.0 && r < 20.0 {
+                cands[0].push((jitter, x, y));
+            }
+            if r > 60.0 {
+                cands[1].push((r / 100.0 + jitter, x, y));
+            }
+            cands[3].push((jitter, x, y));
+        }
+    }
+    let names = ["beach", "cliff", "mouth", "shore"];
+    let spacing = (6000.0 / cell_m).max(8.0);
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
+    for (k, list) in cands.iter_mut().enumerate() {
+        list.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut n = 0;
+        for &(_, x, y) in list.iter() {
+            if n >= per_kind {
+                break;
+            }
+            let far = out.iter().all(|(_, ox, oy)| {
+                let dx = *ox as f32 - x as f32;
+                let dy = *oy as f32 - y as f32;
+                dx * dx + dy * dy > spacing * spacing
+            });
+            if far {
+                n += 1;
+                out.push((format!("{}{}", names[k], n), x, y));
+            }
+        }
+    }
+    let _ = cell_m;
+    out
+}
+
+/// Shore profile numbers for one world: how high the land stands at the sea and just behind
+/// it, and how often the shore is steep. Sea = below 0 m (lakes are excluded).
+fn coast_stats(world: &World) -> String {
+    let t = &world.terrain;
+    let (w, h) = (t.width, t.height);
+    let sea = |j: usize| t.elevation_m[j] < 0.0;
+    let mut e0 = Vec::new();
+    let mut e3 = Vec::new();
+    for y in 3..h - 3 {
+        for x in 3..w - 3 {
+            let i = y * w + x;
+            if sea(i) {
+                continue;
+            }
+            let mut seadir = None;
+            for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+                let j = ((y as i64 + dy) as usize) * w + (x as i64 + dx) as usize;
+                if sea(j) {
+                    seadir = Some((dx, dy));
+                }
+            }
+            let Some((dx, dy)) = seadir else { continue };
+            e0.push(t.elevation_m[i]);
+            let j = ((y as i64 - 3 * dy) as usize) * w + (x as i64 - 3 * dx) as usize;
+            e3.push(t.elevation_m[j]);
+        }
+    }
+    let pct = |v: &mut Vec<f32>, p: f32| {
+        v.sort_by(f32::total_cmp);
+        if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f32 * p) as usize] }
+    };
+    let n = e0.len().max(1) as f32;
+    let high = e0.iter().filter(|&&e| e > 10.0).count() as f32 / n;
+    let low = e0.iter().filter(|&&e| e < 3.0).count() as f32 / n;
+    format!(
+        "shore_cells={} shore_elev_p10/50/90={:.1}/{:.1}/{:.1} inland300m_p50/90={:.0}/{:.0} shore>10m={:.0}% shore<3m={:.0}%",
+        e0.len(),
+        pct(&mut e0, 0.1),
+        pct(&mut e0, 0.5),
+        pct(&mut e0, 0.9),
+        pct(&mut e3, 0.5),
+        pct(&mut e3, 0.9),
+        high * 100.0,
+        low * 100.0
+    )
+}
