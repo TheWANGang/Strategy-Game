@@ -3,13 +3,12 @@
 use eframe::egui;
 use eframe::egui_wgpu::wgpu;
 
-use crate::cdlod::CdlodRenderer;
 use crate::cdlod::config::ScaleConfig;
-use crate::close::render::{self, CloseRenderer};
-use crate::close::{CloseCamera, CloseScene, PIXEL_PX, Weather};
+use crate::cdlod::{self, CdlodRenderer};
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
-use crate::regions::{self, Ribbon};
+use crate::regions;
+use crate::view::{self, Camera};
 use crate::world::{self, World};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,40 +20,22 @@ struct GenRequest {
     shape: world::Shape,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RenderMode {
-    Close,
-    Hybrid,
-    Cdlod,
-}
-
 pub struct ViewerApp {
     world: Option<World>,
     request: GenRequest,
     pending: Option<(GenRequest, u8)>,
     status: String,
     show_panel: bool,
-    /// The world view: the scene, its camera, and how it is drawn.
-    scene: Option<CloseScene>,
-    cam: Option<CloseCamera>,
-    weather: Weather,
-    renderer: CloseRenderer,
-    texture: Option<egui::TextureId>,
+    /// The world view: its camera and the renderer that draws it.
+    cam: Option<Camera>,
     cdlod: CdlodRenderer,
     cdlod_texture: Option<egui::TextureId>,
     cdlod_loaded: bool,
-    render_mode: RenderMode,
     /// The generated cell under the pointer.
     hover: Option<(i64, i64)>,
     /// Game state, and the region the player is editing.
     game: Option<sim::GameState>,
     selected: Option<sim::RegionId>,
-    parcels: Option<regions::ParcelMap>,
-    /// Region borders, rebuilt when the game state or selection changes (`None` = stale).
-    region_ribbons: Option<Vec<Ribbon>>,
-    /// Every parcel border, for judging worldgen's parcels.
-    show_parcels: bool,
-    parcel_ribbons: Option<Vec<Ribbon>>,
     /// What the current world was generated from (shared with other players).
     spec: Option<WorldSpec>,
     /// The shared table, and the mesh under it while connected.
@@ -138,22 +119,13 @@ impl ViewerApp {
             request,
             status: String::new(),
             show_panel: true,
-            scene: None,
             cam: None,
-            weather: Weather::default(),
-            renderer: CloseRenderer::new(&rs.device),
-            texture: None,
             cdlod: CdlodRenderer::new(&rs.device, ScaleConfig::default()),
             cdlod_texture: None,
             cdlod_loaded: false,
-            render_mode: RenderMode::Cdlod,
             hover: None,
             game: None,
             selected: None,
-            parcels: None,
-            region_ribbons: None,
-            show_parcels: false,
-            parcel_ribbons: None,
             spec: None,
             client: Client::new(driver::random_peer_id()),
             net: None,
@@ -166,21 +138,15 @@ impl ViewerApp {
         }
     }
 
-    /// After the world was replaced: build its scene, and reset what depends on it.
+    /// After the world was replaced: reset what depends on it.
     fn world_replaced(&mut self, keep_camera: bool) {
         let Some(w) = &self.world else { return };
-        self.renderer.reset();
         self.cdlod.reset();
         self.cdlod_loaded = false;
-        let scene = CloseScene::new(w);
         // A new world opens on its own home, unless the old view is wanted.
         if !keep_camera || self.cam.is_none() {
-            self.cam = Some(scene.home_camera());
+            self.cam = Some(home_camera(w));
         }
-        self.scene = Some(scene);
-        self.parcels = Some(regions::ParcelMap::new(w));
-        self.region_ribbons = None;
-        self.parcel_ribbons = None;
         if let Some(spec) = &self.spec {
             if let Some(i) = world::PRESETS.iter().position(|p| *p == spec.preset) {
                 self.request.preset = i;
@@ -261,14 +227,11 @@ impl ViewerApp {
             let keep = width_before == self.world.as_ref().map(|w| w.terrain.width);
             self.world_replaced(keep);
         }
-        if game_changed {
-            self.region_ribbons = None;
-        }
+        let _ = game_changed;
         if self.client.role != Role::Offline {
             let mine = self.game.as_ref().and_then(|g| self.client.my_region(g));
             if mine != self.selected {
                 self.selected = mine;
-                self.region_ribbons = None;
             }
         }
     }
@@ -460,7 +423,6 @@ impl ViewerApp {
                         let label = egui::Button::selectable(on, format!("{} ({n} parcels)", r.label));
                         if ui.add_enabled(mine, label).clicked() {
                             self.selected = if on { None } else { Some(id) };
-                            self.region_ribbons = None;
                         }
                     });
                 }
@@ -469,21 +431,12 @@ impl ViewerApp {
                         .weak()
                         .small(),
                 );
-                ui.checkbox(&mut self.show_parcels, "Show all parcels")
-                    .on_hover_text("Parcel borders: blue along rivers, brown along ridges, white at coasts");
             });
         }
 
         egui::CollapsingHeader::new("View")
             .default_open(false)
             .show(ui, |ui| {
-                let w = &mut self.weather;
-                ui.add(egui::Slider::new(&mut w.sun_bearing, 0.0..=360.0).text("Sun bearing °"));
-                ui.add(egui::Slider::new(&mut w.sun_height, 5.0..=80.0).text("Sun height °"));
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut w.shadows, "Shadows");
-                    ui.checkbox(&mut w.outlines, "Outlines");
-                });
                 if ui
                     .button("Home")
                     .on_hover_text("Back to the start (R)")
@@ -527,12 +480,6 @@ impl ViewerApp {
                 });
         }
 
-        ui.horizontal(|ui| {
-            ui.label("Renderer");
-            ui.selectable_value(&mut self.render_mode, RenderMode::Cdlod, "View-Ray");
-            ui.selectable_value(&mut self.render_mode, RenderMode::Hybrid, "Substrate");
-            ui.selectable_value(&mut self.render_mode, RenderMode::Close, "Close");
-        });
         ui.separator();
         ui.label(egui::RichText::new(
             "Drag: pan · Right-drag or Q/E: turn · Scroll: zoom\nClick: add parcel · Right-click: remove · G: grow\nWASD: pan · R: home · Tab: hide this panel",
@@ -540,8 +487,8 @@ impl ViewerApp {
     }
 
     fn go_home(&mut self) {
-        if let Some(scene) = &self.scene {
-            self.cam = Some(scene.home_camera());
+        if let Some(w) = &self.world {
+            self.cam = Some(home_camera(w));
         }
     }
 
@@ -618,12 +565,13 @@ impl ViewerApp {
     /// The world view: camera input, picking, clicks on parcels, and the picture.
     fn view(&mut self, ui: &mut egui::Ui, rs: &eframe::egui_wgpu::RenderState) {
         let avail = ui.available_rect_before_wrap();
-        // The far views (View-Ray, Substrate) draw with the CDLOD renderer, whose camera is
-        // an orthographic view `half_w` metres across each side of the target, at
-        // CDLOD_PITCH_DEG. Input must move and zoom that camera, not the close view's.
-        let far_view = self.render_mode != RenderMode::Close;
-        let cdlod_w_m = self.cdlod.world_size_m().0 as f32;
-        let (Some(scene), Some(cam)) = (&mut self.scene, &mut self.cam) else {
+        if !self.cdlod_loaded {
+            if let Some(w) = &self.world {
+                self.cdlod.load_world(&rs.device, &rs.queue, w);
+                self.cdlod_loaded = true;
+            }
+        }
+        let (Some(world), Some(cam)) = (&self.world, &mut self.cam) else {
             ui.painter().text(
                 avail.center(),
                 egui::Align2::CENTER_CENTER,
@@ -634,32 +582,22 @@ impl ViewerApp {
             return;
         };
         let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
-        scene.step(dt, &self.weather);
         let ppp = ui.ctx().pixels_per_point();
         let response = ui.interact(
             avail,
             ui.scope_id().with("view"),
             egui::Sense::click_and_drag(),
         );
-        let h_px = avail.height() * ppp;
-        let px = PIXEL_PX as f32;
-        let screen_w = (avail.width() * ppp).max(1.0);
-        // Metres per screen pixel, as the picture is shown now. In the far views `half_m` is
-        // the half-width of the picture (scene metres), so a drag keeps the ground under the
-        // pointer.
-        let m_px = |cam: &CloseCamera| {
-            if far_view {
-                2.0 * cam.half_m / screen_w
-            } else if cam.shown_art > 0.0 {
-                cam.shown_art / px
-            } else {
-                2.0 * cam.half_m / h_px
-            }
-        };
+        let screen = [
+            (avail.width() * ppp).max(1.0) as u32,
+            (avail.height() * ppp).max(1.0) as u32,
+        ];
+        // Metres per screen pixel: `half_m` is half the picture's width, so a drag keeps the
+        // ground under the pointer.
+        let m_px = 2.0 * cam.half_m / screen[0] as f32;
         if response.dragged_by(egui::PointerButton::Primary) {
             let d = response.drag_delta() * ppp;
-            let m = m_px(cam);
-            pan(cam, far_view, d.x, d.y, m);
+            cam.pan_pixels(d.x, d.y, m_px);
         }
         // Turning: free while dragging, then it settles on the nearest step.
         if response.dragged_by(egui::PointerButton::Secondary)
@@ -688,11 +626,11 @@ impl ViewerApp {
             ui.input(|i| {
                 if i.key_pressed(egui::Key::Q) {
                     cam.snap_turn();
-                    cam.yaw_goal -= CloseCamera::TURN_STEP;
+                    cam.yaw_goal -= Camera::TURN_STEP;
                 }
                 if i.key_pressed(egui::Key::E) {
                     cam.snap_turn();
-                    cam.yaw_goal += CloseCamera::TURN_STEP;
+                    cam.yaw_goal += Camera::TURN_STEP;
                 }
                 let mut d = egui::Vec2::ZERO;
                 if i.key_down(egui::Key::A) || i.key_down(egui::Key::ArrowLeft) {
@@ -709,9 +647,8 @@ impl ViewerApp {
                 }
                 if d != egui::Vec2::ZERO {
                     // Half the view's height a second.
-                    let speed = h_px * 0.6 * dt;
-                    let m = m_px(cam);
-                    pan(cam, far_view, d.x * speed, d.y * speed, m);
+                    let speed = screen[1] as f32 * 0.6 * dt;
+                    cam.pan_pixels(d.x * speed, d.y * speed, m_px);
                 }
                 home |= i.key_pressed(egui::Key::R);
                 self.grow_key |= i.key_pressed(egui::Key::G);
@@ -721,143 +658,65 @@ impl ViewerApp {
             });
         }
         if home {
-            *cam = scene.home_camera();
+            *cam = home_camera(world);
         }
-        cam.settle(dt, h_px, px);
-        let [ww, wh] = scene.field.size_m();
-        if far_view && cdlod_w_m > 0.0 {
-            // Zoom stays inside what the far renderer draws, so every scroll step shows (the
-            // close view's 22 m home used to sit far below the 200 m floor, and scrolling out
-            // did nothing visible until it climbed past it).
-            let to_scene = ww / cdlod_w_m;
-            cam.half_m = cam
-                .half_m
-                .clamp(CDLOD_MIN_HALF_W_M * to_scene, CDLOD_MAX_HALF_W_M * to_scene);
-        }
-        // Keep the camera over the world, standing on the ground.
-        let [ox, oz] = scene.origin_m;
-        cam.target.x = cam.target.x.clamp(-ox, ww - ox);
-        cam.target.z = cam.target.z.clamp(-oz, wh - oz);
-        let ground = scene.ground(cam.target.x, cam.target.z);
-        cam.target.y += (ground - cam.target.y) * (dt * 6.0).min(1.0);
+        cam.settle(dt, self.cdlod.world_size_m());
 
-        let screen = [(avail.width() * ppp).max(1.0) as u32, h_px.max(1.0) as u32];
         // The cell under the pointer.
-        let mpc = scene.field.mpc;
-        self.hover = response.hover_pos().and_then(|p| {
+        let cell_m = ScaleConfig::default().cell_m;
+        self.hover = response.hover_pos().map(|p| {
             let at = (p - avail.min) * ppp;
-            let hit = if far_view {
-                // The far picture's own camera, so hover and parcel clicks land where the
-                // pointer is (the close camera's pick answered for a different view).
-                far_pick(cam, screen, [at.x, at.y], |x, z| scene.ground(x, z))
-            } else {
-                render::pick(scene, cam, screen, [at.x, at.y])?
-            };
-            let (x, z) = (hit.x + ox, hit.z + oz);
-            Some(((x / mpc).floor() as i64, (z / mpc).floor() as i64))
+            let hit = cam.pick(screen, [at.x, at.y], |x, z| {
+                view::ground_m(world, cell_m, x, z)
+            });
+            (
+                (hit.x / cell_m).floor() as i64,
+                (hit.z / cell_m).floor() as i64,
+            )
         });
         self.act_on_parcels(&response);
-        self.update_borders(rs, mpc);
-        let (Some(scene), Some(cam)) = (&self.scene, &self.cam) else {
-            return;
-        };
+        let Some(cam) = self.cam else { return };
 
-        if self.render_mode != RenderMode::Close {
-            if !self.cdlod_loaded {
-                if let Some(w) = &self.world {
-                    self.cdlod.load_world(&rs.device, &rs.queue, w);
-                    self.cdlod_loaded = true;
-                }
-            }
-            if self.cdlod.is_loaded() {
-                let (cww, cwh) = self.cdlod.world_size_m();
-                let nx = ((cam.target.x + ox) / ww.max(1.0)).clamp(0.0, 1.0) as f64;
-                let nz = ((cam.target.z + oz) / wh.max(1.0)).clamp(0.0, 1.0) as f64;
-                let target_world = glam::DVec3::new(nx * cww, 0.0, nz * cwh);
-                let half_w = (cam.half_m * (cww as f32 / ww.max(1.0)))
-                    .clamp(CDLOD_MIN_HALF_W_M, CDLOD_MAX_HALF_W_M);
-                let use_voxel = self.render_mode == RenderMode::Hybrid && half_w <= 1_400.0;
-                let (view, _art_size, recreated) = self.cdlod.render_live(
-                    &rs.device,
-                    &rs.queue,
-                    target_world,
-                    half_w,
-                    cam.yaw_deg,
-                    CDLOD_PITCH_DEG,
-                    screen[0],
-                    screen[1],
-                    use_voxel,
-                );
-                let sampler = wgpu::SamplerDescriptor {
-                    label: Some("cdlod nearest"),
-                    mag_filter: wgpu::FilterMode::Nearest,
-                    min_filter: wgpu::FilterMode::Nearest,
-                    ..Default::default()
-                };
-                let mut egui_renderer = rs.renderer.write();
-                match self.cdlod_texture {
-                    Some(id) if recreated => egui_renderer
-                        .update_egui_texture_from_wgpu_texture_with_sampler_options(
-                            &rs.device, view, sampler, id,
-                        ),
-                    Some(_) => {}
-                    None => {
-                        self.cdlod_texture =
-                            Some(egui_renderer.register_native_texture_with_sampler_options(
-                                &rs.device, view, sampler,
-                            ));
-                    }
-                }
-                drop(egui_renderer);
-                if let Some(id) = self.cdlod_texture {
-                    ui.painter_at(avail).image(
-                        id,
-                        avail,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
-                }
-                ui.ctx().request_repaint();
-                return;
-            }
-        }
-
-        let shown = self
-            .renderer
-            .render(&rs.device, &rs.queue, scene, cam, &self.weather, screen);
-        if let Some(view) = self.renderer.view() {
+        if self.cdlod.is_loaded() {
+            let (view, _size, recreated) = self.cdlod.render_live(
+                &rs.device,
+                &rs.queue,
+                cam.target,
+                cam.half_m,
+                cam.yaw_deg,
+                view::PITCH_DEG,
+                screen[0],
+                screen[1],
+            );
             let sampler = wgpu::SamplerDescriptor {
-                label: Some("nearest"),
+                label: Some("cdlod nearest"),
                 mag_filter: wgpu::FilterMode::Nearest,
                 min_filter: wgpu::FilterMode::Nearest,
                 ..Default::default()
             };
             let mut egui_renderer = rs.renderer.write();
-            match self.texture {
-                Some(id) if shown.recreated => egui_renderer
+            match self.cdlod_texture {
+                Some(id) if recreated => egui_renderer
                     .update_egui_texture_from_wgpu_texture_with_sampler_options(
                         &rs.device, view, sampler, id,
                     ),
                 Some(_) => {}
                 None => {
-                    self.texture =
+                    self.cdlod_texture =
                         Some(egui_renderer.register_native_texture_with_sampler_options(
                             &rs.device, view, sampler,
                         ));
                 }
             }
-        }
-        if let Some(id) = self.texture {
-            let rect = egui::Rect::from_min_size(
-                avail.min,
-                egui::vec2(shown.size[0] as f32, shown.size[1] as f32) / ppp,
-            );
-            ui.painter_at(avail).image(
-                id,
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
+            drop(egui_renderer);
+            if let Some(id) = self.cdlod_texture {
+                ui.painter_at(avail).image(
+                    id,
+                    avail,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
         }
         if self.hover.is_some() {
             egui::Area::new(ui.scope_id().with("hover"))
@@ -910,33 +769,10 @@ impl ViewerApp {
             };
             log::info!("net: local action {a:?}");
             match self.client.act(a, &mut ctx) {
-                Ok(()) => self.region_ribbons = None,
+                Ok(()) => {}
                 Err(e) => self.status = format!("Refused: {e}"),
             }
         }
-    }
-
-    /// Region borders, every parcel's border if asked for, and the hovered parcel's outline.
-    fn update_borders(&mut self, rs: &eframe::egui_wgpu::RenderState, mpc: f32) {
-        let mut ribbons = Vec::new();
-        if let (Some(w), Some(game), Some(map)) = (&self.world, &self.game, &self.parcels) {
-            if self.show_parcels {
-                ribbons.extend_from_slice(
-                    self.parcel_ribbons
-                        .get_or_insert_with(|| regions::parcel_ribbons(w, map)),
-                );
-            }
-            let selected = self.selected;
-            ribbons.extend_from_slice(
-                self.region_ribbons
-                    .get_or_insert_with(|| regions::region_ribbons(w, map, game, selected)),
-            );
-            if let Some(p) = self.hover.and_then(|h| regions::parcel_at(w, h)) {
-                ribbons.extend(regions::hover_ribbons(w, map, game, selected, p));
-            }
-        }
-        self.renderer
-            .set_borders(&rs.device, &rs.queue, &ribbons, mpc);
     }
 }
 
@@ -1010,118 +846,7 @@ impl eframe::App for ViewerApp {
     }
 }
 
-/// Zoom range and pitch of the far (CDLOD) views.
-const CDLOD_MIN_HALF_W_M: f32 = 200.0;
-const CDLOD_MAX_HALF_W_M: f32 = 20_000.0;
-const CDLOD_PITCH_DEG: f32 = 36.0;
-
-/// Pan by a drag of `dx, dy` screen pixels of `m` metres each. The far views use the CDLOD
-/// camera's axes (`FloatingOrigin::ortho_view_proj`: eye toward `(sin yaw, cos yaw)`), which
-/// differ from the close camera's `(cos yaw, sin yaw)`: with the close axes a drag went the
-/// wrong way after any turn away from 45°.
-fn pan(cam: &mut CloseCamera, far_view: bool, dx: f32, dy: f32, m: f32) {
-    if !far_view {
-        cam.pan_pixels(dx, dy, m);
-        return;
-    }
-    let (sy, cy) = cam.yaw_deg.to_radians().sin_cos();
-    let right = glam::Vec3::new(cy, 0.0, -sy);
-    let fwd = glam::Vec3::new(-sy, 0.0, -cy);
-    let pitch = CDLOD_PITCH_DEG.to_radians().sin();
-    cam.target += right * (-dx * m) + fwd * (dy * m / pitch);
-}
-
-/// The ground point under screen pixel `at` in the far view (scene metres): a ray from the
-/// orthographic CDLOD camera (target at height 0, `half_m` half-width), stepped onto the
-/// ground a few times.
-fn far_pick(
-    cam: &CloseCamera,
-    screen: [u32; 2],
-    at: [f32; 2],
-    ground: impl Fn(f32, f32) -> f32,
-) -> glam::Vec3 {
-    let (w, h) = (screen[0].max(1) as f32, screen[1].max(1) as f32);
-    let (sy, cy) = cam.yaw_deg.to_radians().sin_cos();
-    let (sp, cp) = CDLOD_PITCH_DEG.to_radians().sin_cos();
-    let d = glam::Vec3::new(cp * sy, sp, cp * cy);
-    let right = glam::Vec3::new(cy, 0.0, -sy);
-    let up = right.cross(-d);
-    let (nx, ny) = (at[0] / w * 2.0 - 1.0, 1.0 - at[1] / h * 2.0);
-    let half_h = cam.half_m * h / w;
-    let p0 = glam::Vec3::new(cam.target.x, 0.0, cam.target.z)
-        + right * (nx * cam.half_m)
-        + up * (ny * half_h);
-    let mut t = p0.y / d.y;
-    for _ in 0..8 {
-        let q = p0 - d * t;
-        t = (p0.y - ground(q.x, q.z)) / d.y;
-    }
-    p0 - d * t
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cdlod::config::FloatingOrigin;
-
-    /// A drag moves the ground under the pointer with it, at every turn of the far camera.
-    #[test]
-    fn far_pan_keeps_ground_under_pointer() {
-        let (w, h) = (1280.0_f32, 720.0_f32);
-        let half_w = 900.0_f32;
-        for yaw in [0.0_f32, 45.0, 90.0, 135.0, 180.0, 270.0, 315.0] {
-            let mut cam = CloseCamera {
-                target: glam::Vec3::new(5_000.0, 0.0, 7_000.0),
-                yaw_deg: yaw,
-                pitch_deg: 40.0,
-                half_m: half_w,
-                yaw_goal: yaw,
-                shown_art: 0.0,
-            };
-            let ground = glam::DVec3::new(5_130.0, 0.0, 6_940.0);
-            let screen = |cam: &CloseCamera| {
-                let t = cam.target.as_dvec3();
-                let o = FloatingOrigin::snapped(t, 16.0);
-                let (vp, ..) = o.ortho_view_proj(t, cam.yaw_deg, CDLOD_PITCH_DEG, half_w, w / h);
-                let c = vp * o.to_local(ground).extend(1.0);
-                glam::Vec2::new((c.x + 1.0) * 0.5 * w, (1.0 - c.y) * 0.5 * h)
-            };
-            let before = screen(&cam);
-            pan(&mut cam, true, 37.0, -21.0, 2.0 * half_w / w);
-            let moved = screen(&cam) - before;
-            assert!(
-                (moved - glam::Vec2::new(37.0, -21.0)).length() < 0.5,
-                "yaw {yaw}: ground moved {moved:?} for a drag of (37, -21)"
-            );
-        }
-    }
-
-    /// Picking a pixel finds the ground point drawn there.
-    #[test]
-    fn far_pick_finds_the_drawn_point() {
-        let (w, h) = (1280.0_f32, 720.0_f32);
-        let half_w = 1_500.0_f32;
-        let ground = |x: f32, z: f32| 120.0 + 0.05 * x - 0.03 * z;
-        for yaw in [0.0_f32, 45.0, 135.0, 270.0] {
-            let cam = CloseCamera {
-                target: glam::Vec3::new(4_000.0, 0.0, 3_000.0),
-                yaw_deg: yaw,
-                pitch_deg: 40.0,
-                half_m: half_w,
-                yaw_goal: yaw,
-                shown_art: 0.0,
-            };
-            let p = glam::DVec3::new(4_400.0, ground(4_400.0, 2_700.0) as f64, 2_700.0);
-            let t = cam.target.as_dvec3();
-            let o = FloatingOrigin::snapped(t, 16.0);
-            let (vp, ..) = o.ortho_view_proj(t, yaw, CDLOD_PITCH_DEG, half_w, w / h);
-            let c = vp * o.to_local(p).extend(1.0);
-            let at = [(c.x + 1.0) * 0.5 * w, (1.0 - c.y) * 0.5 * h];
-            let hit = far_pick(&cam, [w as u32, h as u32], at, ground);
-            assert!(
-                (hit - p.as_vec3()).length() < 1.0,
-                "yaw {yaw}: picked {hit:?}, drawn at {p:?}"
-            );
-        }
-    }
+/// The camera a world opens on: its first settlement, close up.
+fn home_camera(w: &World) -> Camera {
+    Camera::looking_at(cdlod::pick_focus_site(w, &ScaleConfig::default(), "start"))
 }

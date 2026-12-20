@@ -3,9 +3,9 @@
 
 mod app;
 mod cdlod;
-mod close;
 mod net;
 mod regions;
+mod view;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
 mod world;
 
@@ -45,13 +45,6 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
 fn main() -> eframe::Result {
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--close") {
-        if let Err(e) = close::snapshot::run(&args[2..]) {
-            eprintln!("close snapshot failed: {e}");
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
     if args.get(1).map(String::as_str) == Some("--cdlod") {
         if let Err(e) = cdlod::run_snapshot(&args[2..]) {
             eprintln!("cdlod snapshot failed: {e}");
@@ -62,13 +55,6 @@ fn main() -> eframe::Result {
     if args.get(1).map(String::as_str) == Some("--cdlod-sweep") {
         if let Err(e) = cdlod::run_sweep(&args[2..]) {
             eprintln!("cdlod sweep failed: {e}");
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
-    if args.get(1).map(String::as_str) == Some("--voxel") {
-        if let Err(e) = cdlod::run_voxel_snapshot(&args[2..]) {
-            eprintln!("voxel snapshot failed: {e}");
             std::process::exit(1);
         }
         return Ok(());
@@ -168,15 +154,6 @@ mod tests {
     }
 
     #[test]
-    fn shaders_validate() {
-        use crate::close::render as r;
-        validate(r::SCENE_WGSL);
-        validate(r::LIGHT_WGSL);
-        validate(r::POST_WGSL);
-        validate(r::PRESENT_WGSL);
-    }
-
-    #[test]
     fn cdlod_shaders_validate() {
         for src in [
             // cover.wgsl is prepended to the terrain and tree shaders (see cdlod/mod.rs).
@@ -207,7 +184,6 @@ mod tests {
                 include_str!("cdlod/forest.wgsl")
             ),
             include_str!("cdlod/props.wgsl"),
-            include_str!("cdlod/voxel.wgsl"),
             include_str!("cdlod/houses.wgsl"),
         ] {
             validate(src);
