@@ -25,8 +25,10 @@ const D8_DY: [i64; 8] = [0, 1, 1, 1, 0, -1, -1, -1];
 const SUBDIV: usize = 3;
 /// Least surface drop per cell, so the water always runs downhill (m).
 const MIN_DROP_M: f32 = 0.06;
-/// Accumulation where the smallest continuous rill/stream enters the network (shrinking toward 0).
-const SPRING_ACCUM: f32 = 5.0;
+/// Minimum climate-weighted discharge (`flow_accum * runoff`) where a stream enters the network.
+const SPRING_DISCHARGE: f32 = 14.0;
+/// Reference discharge for a full majestic mainstem river (power-law scaling below this).
+const MAINSTEM_DISCHARGE: f32 = 2_400.0;
 
 /// River mouth morphology driven by the balance of sediment, tides/shelter, and waves.
 #[repr(u8)]
@@ -176,12 +178,20 @@ pub fn extract_river_network(
     let sea = t.sea_level_m * relief;
     let centre = |i: usize| [((i % w) as f32 + 0.5) * cell, ((i / w) as f32 + 0.5) * cell];
 
-    // One continuous network: every land cell at or above `SPRING_ACCUM` (plus tagged IS_RIVER).
+    // Climate-dependent runoff proxy: wet catchments carry lively streams; dry basins fall off sharply.
+    let runoff = |i: usize| -> f32 {
+        let m = t.moisture[i].clamp(0.0, 1.0);
+        0.18 + 1.22 * m * m
+    };
+    let discharge = |i: usize| -> f32 { t.flow_accum[i] as f32 * runoff(i) };
+
+    // One continuous network weighted by climate runoff: dry rills fall away naturally instead
+    // of turning every valley into a full-size river.
     let in_network = |i: usize| {
-        if (t.flags[i] & flags::IS_RIVER) != 0 {
+        if (t.flags[i] & flags::IS_RIVER) != 0 && discharge(i) >= SPRING_DISCHARGE * 0.65 {
             return true;
         }
-        t.is_land(i) && (t.flow_accum[i] as f32) >= SPRING_ACCUM
+        t.is_land(i) && discharge(i) >= SPRING_DISCHARGE
     };
 
     let mut next = vec![usize::MAX; w * h];
@@ -283,25 +293,30 @@ pub fn extract_river_network(
     }
 
     let node = |i: usize, y: f32, accum: u32, s_m: f32, curv: f32| {
-        let a = (accum.max(1) as f32).ln();
-        let k = (a / 9.0).clamp(0.0, 1.0);
-        // Smooth hydraulic geometry shrinking continuously toward zero at the smallest rill.
-        let rill_t = ((a - SPRING_ACCUM.ln()) / 2.8).clamp(0.0, 1.0);
-        let spring = 0.08 + 0.92 * rill_t * rill_t * (3.0 - 2.0 * rill_t);
+        // Leopold & Maddock (1953) power-law hydraulic geometry driven by climate-weighted discharge:
+        //   W ~ Q^0.50,  D ~ Q^0.38
+        // Eliminates the "8 Hudsons joining the Hudson" look of logarithmic scaling: a brook with
+        // 1/25th the discharge is genuinely 1/5th as wide!
+        let q = (accum.max(1) as f32 * runoff(i)).max(1.0);
+        let q_norm = (q / MAINSTEM_DISCHARGE).clamp(0.0, 1.8);
+        let w_pow = q_norm.powf(0.50);
+        let d_pow = q_norm.powf(0.38);
+
         let hard = rock_hardness(t.rock[i]);
         // Hard rock pinches rivers into narrow gorges; soft rock widens floodplains.
-        let rock_w = 1.24 - 0.50 * hard;
+        let rock_w = 1.18 - 0.48 * hard;
         let flare = (-(y - sea).max(0.0) / 8.0).exp();
         let mouth_u = mouth_kind_of[i];
         let estuary_flare = if mouth_u == RiverMouthKind::Estuary as u8 { 1.45 } else { 1.0 };
-        let half_w = scale.river_min_half_width_m
-            + (scale.river_max_half_width_m - scale.river_min_half_width_m) * k;
-        let depth = 2.2 + (scale.river_max_depth_m - 2.2) * k;
+
+        let max_hw = scale.river_max_half_width_m * 0.72;
+        let half_w = (max_hw * w_pow * rock_w * (1.0 + 0.55 * flare * estuary_flare)).max(1.0);
+        let depth = (scale.river_max_depth_m * d_pow * (1.0 - 0.38 * flare)).max(0.35);
         let sed_n = ((sed_accum[i] / (accum.max(1) as f32 * 0.35 + 1.0)) * 0.85).clamp(0.0, 0.92);
         Node {
             p: centre(i),
-            hw: (half_w * 0.5 * spring * rock_w * (1.0 + 0.65 * flare * estuary_flare)).max(1.2),
-            depth: (depth * spring * (1.0 - 0.42 * flare)).max(0.45),
+            hw: half_w,
+            depth,
             y,
             s_m,
             curv,

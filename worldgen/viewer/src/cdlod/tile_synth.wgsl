@@ -419,13 +419,13 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
                 best_flow_w = f_w;
                 flow_vec = tang * speed;
             }
-            // Real whitewater needs genuinely steep rapids/falls (>= 8% grade) or crisp hard-rock riffle crests.
-            let slope_rapid = smoothstep(0.085, 0.24, seg_slope) * (0.35 + 0.65 * hard);
-            let riffle_foam = smoothstep(0.68, 0.98, pool_wave) * (0.25 + 0.45 * hard) * smoothstep(0.015, 0.06, seg_slope);
-            let seg_white = clamp(slope_rapid * 0.85 + riffle_foam * 0.55, 0.0, 1.0) * f_w;
-            // End-taper along segment avoids sharp transverse cutoffs between adjacent segments.
-            let end_env = smoothstep(0.0, 0.18, dh.y) * smoothstep(1.0, 0.82, dh.y);
-            white_plume = max(white_plume, seg_white * mix(0.45, 1.0, end_env));
+            // Whitewater appears gracefully on steep rapids/falls (>= 10% grade) and gentle riffle crests.
+            let slope_rapid = smoothstep(0.10, 0.28, seg_slope) * (0.30 + 0.70 * hard);
+            let riffle_foam = smoothstep(0.72, 0.99, pool_wave) * (0.20 + 0.40 * hard) * smoothstep(0.02, 0.08, seg_slope);
+            let seg_white = clamp(slope_rapid * 0.80 + riffle_foam * 0.45, 0.0, 1.0) * f_w;
+            // Smooth cosine taper at segment ends so rapids flow seamlessly across joins.
+            let end_env = sin(dh.y * 3.14159265);
+            white_plume = max(white_plume, seg_white * mix(0.55, 1.0, end_env));
 
             // Bank geomorphology feature near the banks (`+`: cut bank, `-`: inside gravel/sand bar).
             let near_bank = 1.0 - smoothstep(0.0, max(hw * 1.15, 10.0), abs(d - hw));

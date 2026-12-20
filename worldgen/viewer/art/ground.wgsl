@@ -102,44 +102,62 @@ fn water_look(g: GroundSite) -> GOut {
     let is_river = g.bank_dist < 8.0;
     var band = 1.0;
     if is_river {
-        if depth < 0.95 && micro_vis > 0.05 {
-            let cob = eval_micro_clumps(g.xz, 3.2, 0.75);
-            if cob.is_stone && cob.h > 0.38 && micro_vis > 0.5 {
-                out.albedo = gbuf(MAT_ROCK, (cob.cell_tone - 0.5), 0.0);
+        // Flow direction & speed in local metres (falls back to bank contour tangent if near edge).
+        let f_spd = length(g.flow);
+        let f_dir = select(
+            vec2<f32>(-g.bank_grad.y, g.bank_grad.x) / max(length(g.bank_grad), 1e-4),
+            g.flow / max(f_spd, 1e-4),
+            f_spd > 0.05,
+        );
+        let across = vec2<f32>(-f_dir.y, f_dir.x);
+        let u_along = dot(g.xz, f_dir);
+        let v_across = dot(g.xz, across);
+        let drift = g.time_s * clamp(f_spd * 0.55, 0.20, 1.8);
+
+        // Coherent flow-aligned ribbon noise (long along current, thin across — zero salt-and-pepper static!).
+        let streak_q = vec2<f32>(
+            u_along / max(g.art_px_m * 7.5, 9.0) - drift * 0.85,
+            v_across / max(g.art_px_m * 1.6, 2.5),
+        );
+        let ribbon = vnoise(streak_q, 73u) * 0.65 + vnoise(streak_q * vec2<f32>(1.8, 2.2) + vec2<f32>(-drift * 0.3, 4.1), 79u) * 0.35;
+
+        if depth < 0.85 && micro_vis > 0.05 {
+            let cob = eval_micro_clumps(g.xz, 3.4, 0.72);
+            if cob.is_stone && cob.h > 0.44 && micro_vis > 0.5 {
+                out.albedo = gbuf(MAT_ROCK, (cob.cell_tone - 0.5) * 0.6, 0.0);
                 out.normal = vec4<f32>(normalize(vec3<f32>(-cob.grad.x * 0.35, 1.0, -cob.grad.y * 0.35)) * 0.5 + 0.5, 0.76);
                 return out;
             }
-            band = select(4.0, 5.0, (cob.cell_tone > 0.80 || g.white_plume > 0.35) && micro_vis > 0.4);
+            // Shallow gravel ford riffles: serene teal with occasional flowing white streaks.
+            band = select(4.0, 5.0, ribbon > 0.72 && micro_vis > 0.35);
         } else {
-            // A bright readable stream with a darker channel where it runs deep.
-            band = select(3.0, 2.0, g.bank_dist < -14.0);
-            // Subtle whitewater on steep rapids, falls, and shallow riffle crests (keeps rivers blue at distance!).
-            let ww_vis = 1.0 - smoothstep(4.5, 16.0, g.art_px_m);
-            if g.white_plume > 0.25 && ww_vis > 0.05 {
-                let foam_n = hash2(vec2<i32>(floor(g.xz / max(g.art_px_m, 1.5))), 83u);
-                let wf = g.white_plume * ww_vis;
-                if wf > 0.68 && foam_n < 0.78 {
-                    band = 5.0;
-                } else if wf > 0.32 && foam_n < wf * 0.85 {
-                    band = 4.0;
-                } else if wf > 0.18 && foam_n < wf * 0.45 {
-                    band = min(band + 1.0, 4.0);
+            // Thalweg depth banding: deeper royal blue along outside cut bank & centre,
+            // luminous shallow teal hugging inside point bars and gentle margins.
+            let is_shallow_bar = g.bank_feat < -0.14 && g.bank_dist > -10.0;
+            let is_deep_thalweg = g.bank_dist < -16.0 || (g.bank_feat > 0.20 && g.bank_dist < -6.0);
+            band = select(3.0, 2.0, is_deep_thalweg);
+            if is_shallow_bar && depth < 2.2 {
+                band = 4.0;
+            } else if g.bank_dist > -2.5 && g.art_px_m < 4.5 {
+                band = min(band + 1.0, 4.0); // crisp shallow margin sheen
+            }
+
+            // Coherent whitewater streaks on rapids, falls & riffles (never speckled static!).
+            let ww_vis = 1.0 - smoothstep(4.5, 14.0, g.art_px_m);
+            let wf = g.white_plume * ww_vis;
+            if wf > 0.12 {
+                if wf > 0.52 && ribbon > 0.58 {
+                    band = 5.0; // crisp white rapid crest ribbon
+                } else if ribbon > 0.70 - wf * 0.38 {
+                    band = max(band, 4.0); // silky light-teal riffle streak
                 }
             }
-            // Flowing ripple dashes moving downstream along `g.flow` (dab rules!).
-            let f_spd = length(g.flow);
-            let f_dir = select(
-                vec2<f32>(-g.bank_grad.y, g.bank_grad.x) / max(length(g.bank_grad), 1e-4),
-                g.flow / max(f_spd, 1e-4),
-                f_spd > 0.05,
-            );
-            if dot(f_dir, f_dir) > 0.1 && g.art_px_m < 8.0 {
-                let across = vec2<f32>(-f_dir.y, f_dir.x);
-                let drift = g.time_s * clamp(f_spd * 0.45, 0.18, 1.6);
-                let a = dot(g.xz, f_dir) / (g.art_px_m * 4.0) - drift;
-                let c = dot(g.xz, across) / g.art_px_m;
-                let dash_prob = 0.032 + clamp(g.white_plume, 0.0, 1.0) * 0.09;
-                if hash2(vec2<i32>(i32(floor(a)), i32(floor(c))), 71u) < dash_prob {
+
+            // Graceful downstream current glint dashes (4-6 px long, 1 px thin, sparse and calm).
+            if dot(f_dir, f_dir) > 0.1 && g.art_px_m < 7.5 {
+                let da = u_along / (g.art_px_m * 5.0) - drift * 0.75;
+                let dc = v_across / (g.art_px_m * 1.1);
+                if hash2(vec2<i32>(i32(floor(da)), i32(floor(dc))), 71u) < 0.022 + wf * 0.03 {
                     band = min(band + 1.0, 5.0);
                 }
             }
@@ -257,14 +275,16 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
         o.surf_class = 0.76;
     } else if g.bed + pick * 6.0 < g.sea + 3.0 && l.eff_moist < 0.72 {
         o.mat = MAT_SAND; // a narrow strand only; the references go straight from land to surf
-    } else if g.bank_dist + pick * 8.0 < 10.0 && g.bank_feat > 0.22 && micro_vis > 0.15 {
-        // Cut bank on the outside of a bend: steep, bare earth or rock showing.
-        o.mat = select(MAT_MUD, MAT_ROCK, g.slope > 0.14 || o.cell_seed > 0.72);
-        o.ao = 0.14;
-    } else if g.bank_dist + pick * 8.0 < 14.0 && g.bank_feat < -0.18 && micro_vis > 0.15 {
-        // Point bar on the inside of a bend: gentle gravel and sand deposit.
-        o.mat = select(MAT_SAND, MAT_ROCK, micro.is_stone || o.cell_seed > 0.80);
-    } else if g.bank_dist + pick * 10.0 < 4.0 && micro_vis > 0.2 {
+    } else if g.bank_dist + pick * 6.0 < 9.0 && g.bank_feat > 0.24 && micro_vis > 0.15 {
+        // Cut bank on the outside of a bend: cohesive dark earth ribbon with grouped rock outcrops.
+        let outcrop = vnoise(g.xz / 18.0, 113u) > 0.68 || g.slope > 0.22;
+        o.mat = select(MAT_MUD, MAT_ROCK, outcrop);
+        o.ao = 0.16;
+    } else if g.bank_dist + pick * 6.0 < 12.0 && g.bank_feat < -0.20 && micro_vis > 0.15 {
+        // Point bar on the inside of a bend: calm warm sand/shingle crescent with occasional pebbles.
+        let pebble = micro.is_stone && micro.h > 0.42;
+        o.mat = select(MAT_SAND, MAT_ROCK, pebble);
+    } else if g.bank_dist + pick * 8.0 < 3.5 && micro_vis > 0.2 {
         o.mat = MAT_MUD; // a thin wet margin along streams, only where it can be seen
     } else {
         // Ground follows worldgen's land cover; moisture only varies the shade of grass within
@@ -338,9 +358,10 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     var surf_class = look.surf_class;
     var ao = look.ao;
 
-    // Wet margins along streams: marsh and lush grass.
-    if look.from_cover && !on_canopy && g.bank_dist + (cell_seed - 0.5) * 12.0 < 22.0 && micro_vis > 0.2 {
-        mat = select(MAT_MARSH, MAT_LUSH, band_noise(xz, art_px_m, 67u) > 0.55);
+    // Wet margins along streams: calm patches of marsh and lush grass (never noisy checkerboard).
+    if look.from_cover && !on_canopy && g.bank_dist + macro_patch * 14.0 < 20.0 && micro_vis > 0.2 {
+        let marsh_patch = vnoise(xz / 42.0, 67u) + (cell_seed - 0.5) * 0.25;
+        mat = select(MAT_LUSH, MAT_MARSH, marsh_patch > 0.60);
     }
 
     // Snow pools first in hollows, before bare ridges.
