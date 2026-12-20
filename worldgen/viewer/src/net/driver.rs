@@ -143,13 +143,12 @@ async fn run<T, C>(
     let emit = |e: NetEvent| {
         let _ = events.unbounded_send(e);
     };
-    let mut mesh = match Mesh::join(transport, clock.clone(), config).await {
-        Ok(m) => m,
-        Err(e) => {
-            emit(NetEvent::Failed(format!("could not join: {e}")));
-            return;
-        }
-    };
+    // TEMPORARY BYPASS: `Mesh::join` now also takes a signer and a verifier (net-v2); the
+    // viewer has neither yet, so multiplayer is off until it does. Keeps the viewer building.
+    let _ = (transport, config);
+    emit(NetEvent::Failed("multiplayer disabled: viewer not yet updated to the net-v2 Mesh::join".into()));
+    #[allow(unreachable_code)]
+    let mut mesh: Mesh<T, C> = return;
     // Messages for peers that are not reachable yet.
     let mut waiting: VecDeque<(PeerId, Vec<u8>)> = VecDeque::new();
     let mut stalled_since: Option<u64> = None;
@@ -202,6 +201,7 @@ async fn run<T, C>(
                     Event::Payload { from, bytes } => emit(NetEvent::Payload(from, bytes)),
                     Event::JoinRejected(r) => emit(NetEvent::Failed(format!("rejected: {r:?}"))),
                     Event::SignalingClosed => {}
+                    _ => {} // net-v2 topology events: not used by the viewer yet
                 }
             }
             Either::Left((Err(e), _)) => {
