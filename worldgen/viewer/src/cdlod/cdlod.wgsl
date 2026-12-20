@@ -54,6 +54,9 @@ struct Frame {
 @group(0) @binding(0) var<uniform> u: Frame;
 @group(0) @binding(1) var tile_tex: texture_2d<f32>;
 @group(0) @binding(2) var tile_samp: sampler;
+// Samples per art pixel along each axis (cdlod_vote.wgsl; keep in step with mod.rs).
+const VOTE: i32 = 3;
+
 @group(0) @binding(3) var swatches: texture_2d<f32>; // 32-texel band per material row (palette.rs)
 
 // Settlement decoration (settlement.rs): path segments and plots in local metres.
@@ -320,6 +323,12 @@ fn eval_micro_clumps(xz: vec2<f32>, cell_m: f32, stone_prob: f32) -> MicroSample
 
 @fragment
 fn fs_cdlod(i: VOut) -> GOut {
+    // Texture marks are decided once per art pixel, at its centre, so a mark fills whole art
+    // pixels; shapes and edges are decided per sample and settled by the coverage vote
+    // (cdlod_vote.wgsl). The ground under the art pixel's centre, from the screen-space rate
+    // of change of the ground position (taken here, in uniform control flow).
+    let fine_to_centre = (floor(i.clip.xy / f32(VOTE)) + 0.5) * f32(VOTE) - i.clip.xy;
+    let art_centre_xz = i.world_xz + dpdx(i.world_xz) * fine_to_centre.x + dpdy(i.world_xz) * fine_to_centre.y;
     let s = sample_tile(i.world_xz);
     let bed = s.r;
     let bank_dist = s.b;
@@ -616,7 +625,7 @@ fn fs_cdlod(i: VOut) -> GOut {
 
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
-    let tone = ground_marks(mat, i.world_xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + crown_tone;
+    let tone = ground_marks(mat, art_centre_xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + crown_tone;
 
     out.albedo = gbuf(mat, tone, micro_pocket_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, surf_class);

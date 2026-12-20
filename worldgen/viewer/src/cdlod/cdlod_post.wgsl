@@ -20,8 +20,20 @@ fn vs_post(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
 }
 
+// The G-buffer holds VOTE x VOTE samples per art pixel (cdlod_vote.wgsl); depth and normal
+// of an art pixel are read at its centre sample.
+const VOTE: i32 = 3;
+
+fn centre(px: vec2<i32>, size: vec2<i32>) -> vec2<i32> {
+    return clamp(px, vec2<i32>(0), size - 1) * VOTE + VOTE / 2;
+}
+
 fn depth_at(px: vec2<i32>, size: vec2<i32>) -> f32 {
-    return textureLoad(scene_depth, clamp(px, vec2<i32>(0), size - 1), 0);
+    return textureLoad(scene_depth, centre(px, size), 0);
+}
+
+fn norm_at(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
+    return textureLoad(scene_norm, centre(px, size), 0);
 }
 
 @fragment
@@ -30,14 +42,15 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let size = vec2<i32>(textureDimensions(lit_col));
     let d = depth_at(px, size);
 
-    if d >= 1.0 {
+    // Sky where the vote chose sky (the light pass leaves sky transparent).
+    if textureLoad(lit_col, px, 0).a < 0.5 {
         let t = clamp(frag.y / max(f32(size.y), 1.0), 0.0, 1.0);
         let sky = mix(vec3<f32>(0.36, 0.54, 0.80), vec3<f32>(0.75, 0.83, 0.89), pow(t, 0.85));
         return vec4<f32>(sky, 1.0);
     }
 
     var col = textureLoad(lit_col, px, 0).rgb;
-    let nk = textureLoad(scene_norm, px, 0);
+    let nk = norm_at(px, size);
     let n = nk.xyz * 2.0 - 1.0;
     let kind = nk.w;
 
@@ -53,7 +66,7 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         for (var k = 0; k < 4; k++) {
             let q = clamp(px + offs[k], vec2<i32>(0), size - 1);
             nc[k] = textureLoad(lit_col, q, 0).rgb;
-            let same_surface = abs(depth_at(q, size) - d) < 0.0012 && textureLoad(scene_norm, q, 0).w > 0.84;
+            let same_surface = abs(depth_at(q, size) - d) < 0.0012 && norm_at(q, size).w > 0.84;
             if !same_surface || all(abs(nc[k] - col) < vec3<f32>(0.004)) {
                 lone = false;
             }
@@ -77,7 +90,7 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if kind > 0.70 && kind < 0.84 {
         // Subtle 1-px sunlit crest highlight on exposed rock crags and cliff lips.
         let q = clamp(px + vec2<i32>(0, -1), vec2<i32>(0), size - 1);
-        let nq = textureLoad(scene_norm, q, 0);
+        let nq = norm_at(q, size);
         let nn = nq.xyz * 2.0 - 1.0;
         if nq.w > 0.45 && dot(n, nn) < 0.86 && n.y > nn.y {
             col = col * (1.0 + 0.11 * p.params.z) + vec3<f32>(0.022, 0.018, 0.005) * p.params.z;

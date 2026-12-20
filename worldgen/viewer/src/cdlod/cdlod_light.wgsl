@@ -30,6 +30,9 @@ struct Frame {
 
 // Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
 const MAT_WATER: u32 = 15u;
+// Samples per art pixel along each axis (cdlod_vote.wgsl): screen-space taps and outlines
+// are measured in art pixels, so they step VOTE samples.
+const VOTE: i32 = 3;
 
 @vertex
 fn vs_light(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
@@ -121,7 +124,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     var occ_near = 0.0;
     var occ_far = 0.0;
     for (var k = 0; k < 8; k++) {
-        let q0 = clamp(px + dirs[k] * 2, vec2<i32>(0), size - 1);
+        let q0 = clamp(px + dirs[k] * 2 * VOTE, vec2<i32>(0), size - 1);
         let d0 = textureLoad(g_depth, q0, 0);
         if d0 < 1.0 {
             let v0 = local_at(q0, size, d0) - local_pos;
@@ -130,7 +133,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
                 occ_near += max(dot(n, v0 / len0) - 0.12, 0.0) * (1.0 - len0 / reach_near);
             }
         }
-        let q1 = clamp(px + dirs[k] * 9, vec2<i32>(0), size - 1);
+        let q1 = clamp(px + dirs[k] * 9 * VOTE, vec2<i32>(0), size - 1);
         let d1 = textureLoad(g_depth, q1, 0);
         if d1 < 1.0 {
             let v1 = local_at(q1, size, d1) - local_pos;
@@ -177,8 +180,8 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         );
         var dark_edge = false;
         for (var k = 0; k < 4; k++) {
-            let q = clamp(px + offs[k], vec2<i32>(0), size - 1);
-            let back = clamp(px - offs[k], vec2<i32>(0), size - 1);
+            let q = clamp(px + offs[k] * VOTE, vec2<i32>(0), size - 1);
+            let back = clamp(px - offs[k] * VOTE, vec2<i32>(0), size - 1);
             let dq = textureLoad(g_depth, q, 0);
             let db = textureLoad(g_depth, back, 0);
             let behind = dq - d > 0.0024;

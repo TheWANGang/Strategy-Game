@@ -187,6 +187,7 @@ mod tests {
             ),
             include_str!("cdlod/cdlod_light.wgsl"),
             include_str!("cdlod/cdlod_post.wgsl"),
+            include_str!("cdlod/cdlod_vote.wgsl"),
             include_str!("cdlod/cdlod_present.wgsl"),
             include_str!("cdlod/tile_synth.wgsl"),
             concat!(

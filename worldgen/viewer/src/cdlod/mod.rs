@@ -30,6 +30,10 @@ const MAX_RIVER_SEGMENTS: usize = 16_384;
 const FOREST_SPACING_M: f64 = 24.0;
 /// Forest map texels per side: 512 x 24 m covers about 12 km round the focus.
 const FOREST_MAP_SIDE: u32 = 512;
+/// Samples per art pixel along each axis: the G-buffer and lighting run at VOTE x VOTE
+/// samples per art pixel and the vote pass (cdlod_vote.wgsl) gives each art pixel the colour
+/// covering most of it. Keep in step with VOTE in cdlod_light/post/vote.wgsl.
+const VOTE: u32 = 3;
 /// Most tree parts drawn at once (tree_parts.wgsl `MAX_PARTS`): 64 bytes each.
 const MAX_TREE_PARTS: u32 = 262_144;
 /// The map recentres in steps of this many cells.
@@ -200,7 +204,10 @@ pub struct CdlodRenderer {
     g_norm_view: Option<wgpu::TextureView>,
     g_depth_view: Option<wgpu::TextureView>,
     lit_view: Option<wgpu::TextureView>,
+    vote_view: Option<wgpu::TextureView>,
     post_view: Option<wgpu::TextureView>,
+    vote_bgl: wgpu::BindGroupLayout,
+    vote_pipeline: wgpu::RenderPipeline,
     present_tex: Option<wgpu::Texture>,
     present_view: Option<wgpu::TextureView>,
 }
@@ -891,6 +898,45 @@ impl CdlodRenderer {
             cache: None,
         });
 
+        let vote_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod vote bgl"),
+            entries: &[texture_entry(
+                0,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::TextureSampleType::Float { filterable: false },
+            )],
+        });
+        let vote_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod vote"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod_vote.wgsl").into()),
+        });
+        let vote_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod vote layout"),
+            bind_group_layouts: &[Some(&vote_bgl)],
+            immediate_size: 0,
+        });
+        let vote_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod vote pipeline"),
+            layout: Some(&vote_layout),
+            vertex: wgpu::VertexState {
+                module: &vote_shader,
+                entry_point: Some("vs_vote"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &vote_shader,
+                entry_point: Some("fs_vote"),
+                targets: &[gbuf_target()],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // GPU Sharp-Bilinear Present pass.
         let present_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod present bgl"),
@@ -1034,7 +1080,10 @@ impl CdlodRenderer {
             g_norm_view: None,
             g_depth_view: None,
             lit_view: None,
+            vote_view: None,
             post_view: None,
+            vote_bgl,
+            vote_pipeline,
             present_tex: None,
             present_view: None,
         }
@@ -1225,13 +1274,14 @@ impl CdlodRenderer {
         let art_w = (out_w / art_scale).max(64);
         let art_h = (out_h / art_scale).max(64);
 
+        let (fine_w, fine_h) = (art_w * VOTE, art_h * VOTE);
         if self.art_size != [art_w, art_h] || self.post_view.is_none() {
-            let mk_art = |label| {
+            let mk_tex = |label, w, h| {
                 device.create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d {
-                        width: art_w,
-                        height: art_h,
+                        width: w,
+                        height: h,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -1243,15 +1293,20 @@ impl CdlodRenderer {
                     view_formats: &[],
                 })
             };
-            self.g_albedo_view = Some(mk_art("cdlod g_albedo").create_view(&Default::default()));
-            self.g_norm_view = Some(mk_art("cdlod g_normal").create_view(&Default::default()));
-            self.lit_view = Some(mk_art("cdlod lit").create_view(&Default::default()));
-            self.post_view = Some(mk_art("cdlod post").create_view(&Default::default()));
+            // G-buffer and lighting at VOTE x VOTE samples per art pixel; vote and post at art
+            // pixels.
+            let fine = |label| mk_tex(label, fine_w, fine_h).create_view(&Default::default());
+            let art = |label| mk_tex(label, art_w, art_h).create_view(&Default::default());
+            self.g_albedo_view = Some(fine("cdlod g_albedo"));
+            self.g_norm_view = Some(fine("cdlod g_normal"));
+            self.lit_view = Some(fine("cdlod lit"));
+            self.vote_view = Some(art("cdlod vote"));
+            self.post_view = Some(art("cdlod post"));
             let dtex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("cdlod g_depth"),
                 size: wgpu::Extent3d {
-                    width: art_w,
-                    height: art_h,
+                    width: fine_w,
+                    height: fine_h,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -1612,8 +1667,8 @@ impl CdlodRenderer {
             cell0: [cell0[0] as i32, cell0[1] as i32, landmark_count as i32, 0],
             view: [top_m, art_px_m, tree_share(art_px_m), house_count as f32],
             size: [
-                art_w as f32,
-                art_h as f32,
+                fine_w as f32,
+                fine_h as f32,
                 SHADOW_RES as f32,
                 SHADOW_RES as f32,
             ],
@@ -1997,6 +2052,38 @@ impl CdlodRenderer {
             lpass.draw(0..3, 0..1);
         }
 
+        // Pass 3b: each art pixel takes the colour covering most of its samples.
+        let vote_view = self.vote_view.as_ref().unwrap();
+        let vote_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod vote bg"),
+            layout: &self.vote_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(lit_view),
+            }],
+        });
+        {
+            let mut vpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cdlod vote pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: vote_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            vpass.set_pipeline(&self.vote_pipeline);
+            vpass.set_bind_group(0, &vote_bg, &[]);
+            vpass.draw(0..3, 0..1);
+        }
+
         // Pass 4: Selective object-only silhouette outlines + sky composite.
         let post_params = PostParams {
             params: [0.34, 0.0024, 0.38, 0.0],
@@ -2012,7 +2099,7 @@ impl CdlodRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(lit_view),
+                    resource: wgpu::BindingResource::TextureView(vote_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
