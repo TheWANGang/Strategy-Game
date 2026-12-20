@@ -49,17 +49,20 @@ the next turn opens. Until activated, the joiner cannot act or vote. A missing
 quorum leaves the game roster unchanged.
 
 An identity already in the roster follows a separate recovery path. Roster
-peers replicate the leader-signed checkpoint after game-state changes. It
-contains the signed completed-turn and roster-transition history plus the
-current actions, readiness, and turn-reducer phase. On reconnect, the peer
-requests a checkpoint; it restores only after checking the leadership proof,
-history chain, roster certificates, checkpoint signature, and its persisted
-election vote. This supports mid-turn recovery, including a restarted current
-leader. A returning leader publishes a newly signed checkpoint after restore;
-cached checkpoints from other peers do not by themselves unpause a game while
-the leader is still unreachable. If recovery cannot be verified or no
-checkpoint is available, the game remains paused and requires the explicit
-leadership recovery path.
+peers replicate the leader-signed checkpoint after game-state or leadership
+changes. Topology-only events do not advance the checkpoint sequence. The
+checkpoint contains the signed completed-turn and roster-transition history
+plus the current actions, readiness, and turn-reducer phase. Transient sends to
+unreachable or not-yet-ready peers are coalesced to the latest checkpoint and
+retried when the peer becomes reachable. On reconnect, the peer requests a
+checkpoint; it restores only after checking the leadership proof, history
+chain, roster certificates, checkpoint signature, and its persisted election
+vote. This supports mid-turn recovery, including a restarted current leader. A
+returning leader publishes a newly signed checkpoint after restore; cached
+checkpoints from other peers do not by themselves unpause a game while the
+leader is still unreachable. If recovery cannot be verified or no checkpoint
+is available, the game remains paused and requires the explicit leadership
+recovery path.
 
 Recovery data is held in memory by connected roster peers; it is not durable
 game storage. The full history is sent in one mesh message, whose frame limit

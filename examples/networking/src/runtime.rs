@@ -597,6 +597,7 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
         pending_admission: None,
         requested_game_from: BTreeSet::new(),
         pending_join_requests: BTreeSet::new(),
+        pending_game_checkpoints: BTreeMap::new(),
     };
     let mut mesh: Option<DemoMesh> = None;
 
@@ -658,6 +659,7 @@ struct Runtime {
     pending_admission: Option<PendingAdmission>,
     requested_game_from: BTreeSet<PeerId>,
     pending_join_requests: BTreeSet<PeerId>,
+    pending_game_checkpoints: BTreeMap<PeerId, SignedGameCheckpoint>,
 }
 
 impl Runtime {
@@ -728,6 +730,7 @@ impl Runtime {
         self.pending_admission = None;
         self.requested_game_from.clear();
         self.pending_join_requests.clear();
+        self.pending_game_checkpoints.clear();
     }
 
     async fn connect(
@@ -1091,22 +1094,111 @@ impl Runtime {
         }) else {
             return Ok(());
         };
-        self.broadcast(
-            mesh,
-            &roster,
-            &DemoMessage::GameCheckpoint { checkpoint: signed },
-        )
-        .await
+        let message = DemoMessage::GameCheckpoint {
+            checkpoint: signed.clone(),
+        };
+        let bytes = encode_message(&message).map_err(|error| error.to_string())?;
+        let mut failed = Vec::new();
+        for peer in roster.into_iter().filter(|peer| *peer != local_peer) {
+            if let Err(error) = self
+                .send_game_checkpoint_to_peer(mesh, peer, signed.clone(), &bytes)
+                .await
+            {
+                failed.push(format!("{peer}: {error}"));
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Could not publish game checkpoint: {}",
+                failed.join("; ")
+            ))
+        }
     }
 
-    async fn resume_local_turn_work(&mut self, mesh: &mut DemoMesh) -> Result<(), String> {
+    async fn send_game_checkpoint_to_peer(
+        &mut self,
+        mesh: &mut DemoMesh,
+        peer: PeerId,
+        checkpoint: SignedGameCheckpoint,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        if !mesh
+            .peers()
+            .any(|(known_peer, status)| known_peer == peer && status.can_send())
+        {
+            let already_pending = self.pending_game_checkpoints.contains_key(&peer);
+            self.pending_game_checkpoints.insert(peer, checkpoint);
+            if !already_pending {
+                self.ui.log(format!(
+                    "Queued a recovery checkpoint for {}; waiting for a reachable link.",
+                    short_peer(peer)
+                ));
+            }
+            return Ok(());
+        }
+
+        match mesh.send(peer, bytes).await {
+            Ok(()) => {
+                self.pending_game_checkpoints.remove(&peer);
+                Ok(())
+            }
+            Err(mesh::Error::NotReady(_) | mesh::Error::Unreachable(_)) => {
+                let already_pending = self.pending_game_checkpoints.contains_key(&peer);
+                self.pending_game_checkpoints.insert(peer, checkpoint);
+                if !already_pending {
+                    self.ui.log(format!(
+                        "Queued a recovery checkpoint for {}; waiting for a reachable link.",
+                        short_peer(peer)
+                    ));
+                }
+                Ok(())
+            }
+            Err(error) => Err(format!("Could not send game checkpoint to {peer}: {error}")),
+        }
+    }
+
+    async fn flush_pending_game_checkpoint(
+        &mut self,
+        mesh: &mut DemoMesh,
+        peer: PeerId,
+    ) -> Result<(), String> {
+        let Some(checkpoint) = self.pending_game_checkpoints.get(&peer).cloned() else {
+            return Ok(());
+        };
+        let is_current = self
+            .game
+            .as_ref()
+            .and_then(|game| game.last_checkpoint.as_ref())
+            .is_some_and(|latest| latest == &checkpoint);
+        if !is_current {
+            self.pending_game_checkpoints.remove(&peer);
+            return Ok(());
+        }
+        let bytes = encode_message(&DemoMessage::GameCheckpoint {
+            checkpoint: checkpoint.clone(),
+        })
+        .map_err(|error| error.to_string())?;
+        self.send_game_checkpoint_to_peer(mesh, peer, checkpoint, &bytes)
+            .await?;
+        if !self.pending_game_checkpoints.contains_key(&peer) {
+            self.ui.log(format!(
+                "Sent the queued recovery checkpoint to {}.",
+                short_peer(peer)
+            ));
+        }
+        Ok(())
+    }
+
+    async fn resume_local_turn_work(&mut self, mesh: &mut DemoMesh) -> Result<bool, String> {
         let local_peer = self.identity.peer_id();
         let is_local_leader = self.game.as_ref().is_some_and(|game| {
             game.active_leader()
                 .is_some_and(|(leader, _)| leader == local_peer)
         });
         if !is_local_leader {
-            return Ok(());
+            return Ok(false);
         }
         let effects = self
             .game
@@ -1116,7 +1208,9 @@ impl Runtime {
             .transpose()
             .map_err(|error| error.to_string())?
             .unwrap_or_default();
-        self.apply_turn_effects(mesh, effects).await
+        let has_effects = !effects.is_empty();
+        self.apply_turn_effects(mesh, effects).await?;
+        Ok(has_effects)
     }
 
     async fn receive_game_checkpoint(
@@ -1170,6 +1264,7 @@ impl Runtime {
         self.game = Some(restored);
         self.pending_admission = None;
         self.requested_game_from.clear();
+        self.pending_game_checkpoints.clear();
         if !leader_reachable {
             let effects = self.leadership_input(LeadershipInput::MeshEvent(
                 Event::PeerUnreachable(checkpoint_leader),
@@ -1218,8 +1313,12 @@ impl Runtime {
             .as_ref()
             .and_then(|game| game.last_checkpoint.clone());
         if let Some(checkpoint) = checkpoint {
+            let bytes = encode_message(&DemoMessage::GameCheckpoint {
+                checkpoint: checkpoint.clone(),
+            })
+            .map_err(|error| error.to_string())?;
             return self
-                .send_message(mesh, requester, &DemoMessage::GameCheckpoint { checkpoint })
+                .send_game_checkpoint_to_peer(mesh, requester, checkpoint, &bytes)
                 .await;
         }
         self.ui.log(format!(
@@ -1398,6 +1497,11 @@ impl Runtime {
     }
 
     async fn handle_mesh_event(&mut self, mesh: &mut DemoMesh, event: Event) -> Result<(), String> {
+        let previous_leadership_state = self.game.as_ref().map(|game| game.machine.state().clone());
+        let reachable_peer = match &event {
+            Event::PeerDirect(peer) | Event::PeerRelayed(peer) => Some(*peer),
+            _ => None,
+        };
         match &event {
             Event::Joined { peers } => {
                 self.ui.log(format!(
@@ -1452,8 +1556,18 @@ impl Runtime {
             let effects = self.leadership_input(LeadershipInput::MeshEvent(event))?;
             self.apply_leadership_effects(mesh, effects).await?;
         }
-        self.resume_local_turn_work(mesh).await?;
-        self.publish_game_checkpoint(mesh).await?;
+        let resumed_work = self.resume_local_turn_work(mesh).await?;
+        let leadership_changed = self.game.as_ref().map(|game| game.machine.state().clone())
+            != previous_leadership_state;
+        if leadership_changed {
+            self.pending_game_checkpoints.clear();
+        }
+        if leadership_changed || resumed_work {
+            self.publish_game_checkpoint(mesh).await?;
+        }
+        if let Some(peer) = reachable_peer {
+            self.flush_pending_game_checkpoint(mesh, peer).await?;
+        }
         Ok(())
     }
 
