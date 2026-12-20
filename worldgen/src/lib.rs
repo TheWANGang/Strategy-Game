@@ -128,7 +128,6 @@ pub fn generate_once(params: &WorldParams, seed: u64, attempt: u32) -> Generated
         starts: extracted.starts,
         parcels,
         parcel_edges,
-        rock_forms: grid.rock_forms.clone(),
     };
 
     GeneratedWorld { grid, manifest }

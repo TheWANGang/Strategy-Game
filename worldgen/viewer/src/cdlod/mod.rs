@@ -92,17 +92,6 @@ struct HouseInst {
     seed: [u32; 4],
 }
 
-/// A rock form instance (prop_fields.wgsl `RockF`): local x, z, top height, radius; kind,
-/// seed.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct RockInst {
-    pos: [f32; 4],
-    dims: [f32; 4],
-    unused: [u32; 4],
-}
-
-const MAX_ROCKS: usize = 1024;
 const MAX_DECO_SEGS: usize = 256;
 const MAX_DECO_PLOTS: usize = 64;
 const MAX_HOUSES: usize = 256;
@@ -140,8 +129,6 @@ pub struct CdlodRenderer {
     terrain_pipeline: wgpu::RenderPipeline,
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     prop_pipeline: wgpu::RenderPipeline,
-    rock_pipeline: wgpu::RenderPipeline,
-    rock_shadow_pipeline: wgpu::RenderPipeline,
     prop_shadow_pipeline: wgpu::RenderPipeline,
     tree_pipeline: wgpu::RenderPipeline,
     tree_shadow_pipeline: wgpu::RenderPipeline,
@@ -167,7 +154,6 @@ pub struct CdlodRenderer {
     smoke_pipeline: wgpu::RenderPipeline,
     deco_buf: wgpu::Buffer,
     settlements: Vec<settlement::Settlement>,
-    rock_forms: Vec<crate::world::RockForm>,
     clock: web_time::Instant,
     light_pipeline: wgpu::RenderPipeline,
     grid_vb: wgpu::Buffer,
@@ -182,6 +168,8 @@ pub struct CdlodRenderer {
     cached_tile_rect: [f32; 4],
     cached_shadow_key: [f32; 6],
     macro_view: Option<wgpu::TextureView>,
+    /// Bedrock per cell for the tile's fine relief (`rock_texture`).
+    rock_view: Option<wgpu::TextureView>,
     palette_view: Option<wgpu::TextureView>,
     swatch_view: Option<wgpu::TextureView>,
     /// Land cover per world cell (`cover.wgsl`).
@@ -266,6 +254,11 @@ impl CdlodRenderer {
                 ),
                 storage_entry(2, wgpu::ShaderStages::COMPUTE),
                 storage_tex_entry(3),
+                texture_entry(
+                    4,
+                    wgpu::ShaderStages::COMPUTE,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
             ],
         });
         let synth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -570,26 +563,6 @@ impl CdlodRenderer {
             &[],
             true,
         );
-        // Rock forms from worldgen (sea stacks, tors), drawn like props from instances.
-        let rock_inst_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<RockInst>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Uint32x4],
-        };
-        let rock_pipeline = field_pipeline(
-            "cdlod rock pipeline",
-            "vs_rock",
-            "fs_rock",
-            &[Some(rock_inst_layout.clone())],
-            false,
-        );
-        let rock_shadow_pipeline = field_pipeline(
-            "cdlod rock shadow pipeline",
-            "vs_rock_shadow",
-            "fs_rock_shadow",
-            &[Some(rock_inst_layout)],
-            true,
-        );
         let smoke_pipeline = field_pipeline(
             "cdlod chimney smoke pipeline",
             "vs_smoke",
@@ -757,8 +730,6 @@ impl CdlodRenderer {
             terrain_pipeline,
             terrain_shadow_pipeline,
             prop_pipeline,
-            rock_pipeline,
-            rock_shadow_pipeline,
             prop_shadow_pipeline,
             tree_pipeline,
             tree_shadow_pipeline,
@@ -782,7 +753,6 @@ impl CdlodRenderer {
             smoke_pipeline,
             deco_buf,
             settlements: Vec::new(),
-            rock_forms: Vec::new(),
             clock: web_time::Instant::now(),
             light_pipeline,
             grid_vb,
@@ -797,6 +767,7 @@ impl CdlodRenderer {
             cached_tile_rect: [f32::NAN; 4],
             cached_shadow_key: [f32::NAN; 6],
             macro_view: None,
+            rock_view: None,
             palette_view: None,
             swatch_view: None,
             cover_view: None,
@@ -934,6 +905,7 @@ impl CdlodRenderer {
             },
         );
         self.macro_view = Some(macro_tex.create_view(&wgpu::TextureViewDescriptor::default()));
+        self.rock_view = Some(rock_texture(device, queue, world));
         self.cover_view = Some(create_cover_texture(device, queue, world));
         self.elev_cells = t.elevation_m.clone();
 
@@ -958,7 +930,6 @@ impl CdlodRenderer {
             .iter()
             .map(|s| snap_dry_hearth_site(world, &self.scale, s.x as i64, s.y as i64))
             .collect();
-        self.rock_forms = world.manifest.rock_forms.clone();
         self.settlements = self
             .starts_world
             .iter()
@@ -1120,7 +1091,9 @@ impl CdlodRenderer {
 
         let mut tile_dirty = false;
         if self.cached_tile_rect != tile_rect {
-            if let (Some(macro_view), Some(river_buf)) = (&self.macro_view, &self.river_buf) {
+            if let (Some(macro_view), Some(river_buf), Some(rock_view)) =
+                (&self.macro_view, &self.river_buf, &self.rock_view)
+            {
                 let synth = SynthParams {
                     tile_rect,
                     dims: [
@@ -1156,6 +1129,10 @@ impl CdlodRenderer {
                         wgpu::BindGroupEntry {
                             binding: 3,
                             resource: wgpu::BindingResource::TextureView(&self.tile_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(rock_view),
                         },
                     ],
                 });
@@ -1260,33 +1237,6 @@ impl CdlodRenderer {
             }
         }
         queue.write_buffer(&self.deco_buf, 0, bytemuck::bytes_of(&deco));
-
-        // Rock forms in view (the shader drops those outside the tile or under half a dab).
-        let mut rocks: Vec<RockInst> = Vec::new();
-        for r in &self.rock_forms {
-            let (wx, wz) = (r.x as f64 * self.scale.cell_m, r.y as f64 * self.scale.cell_m);
-            if (wx - target_world.x).abs().max((wz - target_world.z).abs()) > view_r * 1.5 {
-                continue;
-            }
-            if rocks.len() < MAX_ROCKS {
-                let l = origin.to_local(DVec3::new(wx, 0.0, wz));
-                let kind = if r.kind == crate::world::RockKind::Stack { 0.0 } else { 1.0 };
-                rocks.push(RockInst {
-                    pos: [l.x, l.z, r.height_m, r.radius_m],
-                    dims: [kind, (r.seed >> 8) as f32 / 16_777_216.0, 0.0, 0.0],
-                    unused: [0; 4],
-                });
-            }
-        }
-        let rock_count = rocks.len() as u32;
-        if rocks.is_empty() {
-            rocks.push(RockInst::zeroed());
-        }
-        let rock_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cdlod rock forms"),
-            contents: bytemuck::cast_slice(&rocks),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
         let house_count = houses.len() as u32;
         let dummy_house = [HouseInst::zeroed()];
         let house_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1621,11 +1571,6 @@ impl CdlodRenderer {
                     spass.set_vertex_buffer(0, house_buf.slice(..));
                     spass.draw(0..6, 0..house_count);
                 }
-                if rock_count > 0 {
-                    spass.set_pipeline(&self.rock_shadow_pipeline);
-                    spass.set_vertex_buffer(0, rock_buf.slice(..));
-                    spass.draw(0..6, 0..rock_count);
-                }
                 if half_width_m <= 2_800.0 {
                     spass.set_pipeline(&self.prop_shadow_pipeline);
                     spass.draw(0..6, 0..(1 + PROP_SIDE * PROP_SIDE));
@@ -1710,11 +1655,6 @@ impl CdlodRenderer {
                     rpass.draw(0..6, 0..house_count);
                     rpass.set_pipeline(&self.smoke_pipeline);
                     rpass.draw(0..SMOKE_PUFFS * 6, 0..house_count);
-                }
-                if rock_count > 0 {
-                    rpass.set_pipeline(&self.rock_pipeline);
-                    rpass.set_vertex_buffer(0, rock_buf.slice(..));
-                    rpass.draw(0..6, 0..rock_count);
                 }
                 if half_width_m <= 2_800.0 {
                     rpass.set_pipeline(&self.prop_pipeline);
@@ -2155,6 +2095,54 @@ fn sampler_entry(
     }
 }
 
+/// Bedrock per cell, for the tile's fine relief (tile_synth.wgsl `sample_rock`):
+/// r hardness 0..1, g soil depth (m), b bedded (0 massive .. 1 layered), a joint spacing (m).
+/// What the rock *is* lives here; the relief it makes is the shader's rule.
+fn rock_texture(device: &wgpu::Device, queue: &wgpu::Queue, world: &World) -> wgpu::TextureView {
+    let t = &world.terrain;
+    let (w, h) = (t.width, t.height);
+    let mut px: Vec<f32> = Vec::with_capacity(w * h * 4);
+    for i in 0..w * h {
+        // worldgen geology::Rock: granite, schist, basalt, sandstone, limestone, chalk, shale.
+        let (hard, bedded, joint_m) = match t.rock[i] {
+            0 => (0.80, 0.0, 9.0),
+            1 => (0.55, 0.35, 4.0),
+            2 => (0.78, 0.6, 6.0),
+            3 => (0.62, 1.0, 8.0),
+            4 => (0.68, 0.9, 7.0),
+            5 => (0.12, 0.5, 4.0),
+            _ => (0.0, 0.4, 3.0),
+        };
+        px.extend_from_slice(&[hard, t.soil_depth[i] as f32 / 10.0, bedded, joint_m]);
+    }
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cdlod rock"),
+        size: wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(&px),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some((w * 16) as u32),
+            rows_per_image: Some(h as u32),
+        },
+        wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+    );
+    tex.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
 fn snap_dry_hearth_site(world: &World, scale: &ScaleConfig, sx: i64, sy: i64) -> DVec3 {
     let t = &world.terrain;
     let mut best = (sx, sy, -1.0e9_f32);
@@ -2215,16 +2203,6 @@ pub(crate) fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &st
     let h = t.height;
     let cell_m = scale.cell_m as f32;
     let (ww_m, wh_m) = scale.world_size_m(w, h);
-
-    // "stack" / "tor": the first rock form of that kind (worldgen landmarks).
-    if let Some(r) = world.manifest.rock_forms.iter().find(|r| {
-        (focus_tag == "stack" && r.kind == crate::world::RockKind::Stack)
-            || (focus_tag == "tor" && r.kind == crate::world::RockKind::Tor)
-    }) {
-        let i = t.index(r.x as i64, r.y as i64).unwrap_or(0);
-        let y = t.elevation_m[i].max(t.sea_level_m) as f64;
-        return DVec3::new(r.x as f64 * scale.cell_m, y, r.y as f64 * scale.cell_m);
-    }
 
     if focus_tag == "ford" {
         let mut best: Option<(f32, usize, usize)> = None;

@@ -15,8 +15,6 @@ pub struct WorldGrid {
     pub zonal_lat: Vec<f32>,
     /// Places made on purpose for play (coast.rs).
     pub places: Vec<crate::coast::Place>,
-    /// Rock forms smaller than a cell, as points (landmarks.rs).
-    pub rock_forms: Vec<crate::landmarks::RockForm>,
     pub sea_level_m: f32,
 
     /// Physical terrain height in metres (roughly -5000..+5500).
@@ -114,7 +112,6 @@ impl WorldGrid {
             wrap_y,
             zonal_lat: Vec::new(),
             places: Vec::new(),
-            rock_forms: Vec::new(),
             sea_level_m: 0.0,
             elevation_m: vec![0.0; len],
             water_level_m: vec![0.0; len],

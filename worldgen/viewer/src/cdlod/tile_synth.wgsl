@@ -29,6 +29,8 @@ struct RiverSeg {
 @group(0) @binding(1) var macro_tex: texture_2d<f32>; // r: elev_m, g: water_m, b: climatic_moist, a: twi_regolith
 @group(0) @binding(2) var<storage, read> rivers: array<RiverSeg>;
 @group(0) @binding(3) var out_tile: texture_storage_2d<rgba32float, write>;
+// r: hardness 0..1, g: soil depth (m), b: bedded 0..1, a: joint spacing (m) (mod.rs `rock_texture`).
+@group(0) @binding(4) var rock_tex: texture_2d<f32>;
 
 fn hash2(c: vec2<i32>, salt: u32) -> f32 {
     var h = (bitcast<u32>(c.x) * 0x9E3779B1u) ^ (bitcast<u32>(c.y) * 0x85EBCA77u) ^ (salt * 0x27D4EB2Fu);
@@ -119,6 +121,120 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(elev, water, moist, twi_reg);
 }
 
+// Bedrock at a point, B-spline blended like elevation so rock boundaries are soft.
+fn sample_rock(world_xz: vec2<f32>) -> vec4<f32> {
+    let w = i32(p.dims.y);
+    let h = i32(p.dims.z);
+    let do_wrap = p.misc.z > 0.5;
+    let uv = world_xz / p.dims.w - 0.5;
+    let i0 = vec2<i32>(floor(uv));
+    let f = fract(uv);
+    let wx = bspline_w(f.x);
+    let wy = bspline_w(f.y);
+    var r = vec4<f32>(0.0);
+    for (var dy = -1; dy <= 2; dy++) {
+        let yy = clamp(i0.y + dy, 0, h - 1);
+        for (var dx = -1; dx <= 2; dx++) {
+            let xx = wrap_coord(i0.x + dx, w, do_wrap);
+            r += textureLoad(rock_tex, vec2<i32>(xx, yy), 0) * (wx[dx + 1] * wy[dy + 1]);
+        }
+    }
+    return r;
+}
+
+// --- Fine relief from the bedrock ---
+// One rule over all land, no feature types: what the rock is (hardness, bedding, joint
+// spacing), how much soil covers it, and how steep and exposed the ground is decide the
+// relief. Hard bare rock breaks along its joints into blocks and shows its beds as ledges;
+// soft rock under soil weathers smooth. Tors, crags, cliff bands and blocky shores are just
+// where these meet. Every term is band-limited to the tile texel (about 0.6 art pixel), so
+// detail reaches the art pixel at every zoom and grows in continuously as the view narrows.
+
+fn band(lambda: f32, texel: f32) -> f32 {
+    return smoothstep(1.2 * texel, 3.0 * texel, lambda);
+}
+
+// Blocks between joints at spacing `s`: cells of a jittered lattice stretched along the
+// strike (q.x), so blocks are irregular but share a grain. Each block has a rounded top
+// at its own height and a groove where it meets the next. Returns height / s.
+fn joint_blocks(q: vec2<f32>, s: f32, salt: u32) -> f32 {
+    let g = q / vec2<f32>(s * 1.6, s);
+    let c0 = vec2<i32>(floor(g));
+    var d1 = 1e9;
+    var d2 = 1e9;
+    var top = 0.0;
+    for (var j = 0; j < 9; j++) {
+        let c = c0 + vec2<i32>(j % 3 - 1, j / 3 - 1);
+        let o = vec2<f32>(hash2(c, salt), hash2(c, salt + 7u)) * 0.8 + 0.1;
+        let d = length(vec2<f32>(c) + o - g);
+        if d < d1 {
+            d2 = d1;
+            d1 = d;
+            top = hash2(c, salt + 1u);
+        } else if d < d2 {
+            d2 = d;
+        }
+    }
+    // Distance to the joint (the bisector between the two nearest centres), in cell units.
+    let edge = (d2 - d1) * 0.5;
+    return smoothstep(0.0, 0.18, edge) * (0.25 + 0.75 * top);
+}
+
+fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, slope: f32, convex: f32, texel: f32) -> vec2<f32> {
+    let hard = rock.r;
+    let soil = rock.g;
+    let bedded = rock.b;
+    let joint = max(rock.a, 2.0);
+    let bare = clamp(1.0 - soil / 1.2, 0.0, 1.0) * (0.35 + 0.65 * max(convex, slope));
+
+    // Weathered surface: amplitude ~ wavelength^H; soft rock smooth (H = 1), hard rock keeps
+    // more of its roughness at small scales (H = 0.75).
+    let hurst = mix(1.0, 0.75, hard);
+    var weather = 0.0;
+    var lam = 640.0;
+    for (var k = 0u; k < 10u; k++) {
+        if lam < texel * 1.2 {
+            break;
+        }
+        let amp = 13.0 * pow(lam / 640.0, hurst);
+        weather += (vnoise(xz / lam + vec2<f32>(f32(k) * 7.31, f32(k) * 3.17), 101u + k) * 2.0 - 1.0) * amp * band(lam, texel);
+        lam *= 0.5;
+    }
+
+    // Joints: two sets at a slowly turning strike; master joints at 4x the spacing.
+    let ang = vnoise(xz / 3000.0, 131u) * 3.14159;
+    let cs = vec2<f32>(cos(ang), sin(ang));
+    let q = vec2<f32>(xz.x * cs.x + xz.y * cs.y, -xz.x * cs.y + xz.y * cs.x);
+    let master = joint * 4.0;
+    let blocks = joint_blocks(q, master, 151u) * master * 0.18 * band(master, texel)
+        + joint_blocks(q, joint, 157u) * joint * 0.35 * band(joint, texel);
+    // The blocks sit in their own weathered debris. Where soil and debris are stripped
+    // (thin soil, convex or steep, in patches) the tallest stand out first: scattered
+    // boulders, then tors, then a whole blockfield as the ground gets barer.
+    let tallest = master * 0.18 + joint * 0.35;
+    let patchy = smoothstep(0.25, 0.75, vnoise(xz / 260.0, 161u) * 0.7 + vnoise(xz / 70.0, 163u) * 0.3);
+    let strip = clamp(bare * (0.2 + 0.95 * patchy), 0.0, 1.0);
+    let bury = tallest * (1.0 - strip);
+    let k = max(joint * 0.15, texel);
+    let stand = max(blocks - bury, 0.0);
+    let proud = stand * stand / (stand + k) * hard;
+
+    // Beds: layered rock steps into ledges where a slope cuts through it. The beds dip
+    // gently (so ledges cross the contours), vary in thickness, and only the harder beds
+    // hold a ledge.
+    let t = joint * 3.0;
+    let dip = (vec2<f32>(vnoise(xz / 4000.0, 141u), vnoise(xz / 4000.0, 143u)) - 0.5) * 0.12;
+    let zr = (base + dot(xz, dip)) / t;
+    let z = zr + (vnoise(vec2<f32>(zr * 0.37, 0.5), 147u) - 0.5) * 0.8;
+    let bed_i = floor(z);
+    let firm = smoothstep(0.35, 0.75, hash2(vec2<i32>(i32(bed_i), 3), 149u));
+    let stair = bed_i + smoothstep(0.55, 1.0, fract(z));
+    let ledge = (stair - z) * t * firm * band(t, texel);
+    let w_bed = bedded * hard * bare * smoothstep(0.12, 0.5, slope);
+
+    return vec2<f32>(weather + proud + ledge * w_bed, weather / 13.0);
+}
+
 // Returns (distance_to_segment, along_segment_param_h in 0..1).
 fn sd_segment_h(pt: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let pa = pt - a;
@@ -153,23 +269,21 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
     let clim_moist = macro_s.b;
     let twi_reg = macro_s.a;
 
-    // Meso-geomorphology: thin-soil convex crags/knolls vs. smooth regolith-filled concave swales.
-    // Even on upland plateaus, low TWI/regolith exposes rocky ribs while high TWI forms damp basins.
-    let rugged = smoothstep(35.0, 620.0, max(bed, 0.0));
-    let thin_soil = clamp(1.0 - twi_reg * 1.25, 0.0, 1.0);
-    let n1 = vnoise(world_xz / 520.0, 11u) * 2.0 - 1.0;
-    let n2 = vnoise(world_xz / 170.0, 17u) * 2.0 - 1.0;
-    let n3 = vnoise(world_xz / 58.0, 23u) * 2.0 - 1.0;
-    let ridge = 1.0 - abs(n1);
-    let crag_rib = (1.0 - abs(n2)) * thin_soil * (6.0 + 18.0 * rugged);
-    let swale = n1 * 0.55 + n2 * 0.30 + n3 * 0.15;
-    let micro = swale * (7.0 + 44.0 * rugged) + (ridge - 0.5) * 30.0 * rugged + crag_rib;
+    // Fine relief from the bedrock (see `rock_relief`).
+    let texel = p.tile_rect.z / p.dims.x;
+    let gstep = max(texel, 4.0);
+    let gx = sample_macro(world_xz + vec2<f32>(gstep, 0.0)).r * relief - bed;
+    let gz = sample_macro(world_xz + vec2<f32>(0.0, gstep)).r * relief - bed;
+    let slope = length(vec2<f32>(gx, gz)) / gstep;
+    let convex = clamp(1.0 - twi_reg * 1.4, 0.0, 1.0);
+    let rr = rock_relief(world_xz, bed, sample_rock(world_xz), slope, convex, texel);
+    let swale = rr.y;
     let water_fade = select(1.0, 0.15, water > NO_WATER * 0.5);
-    bed += micro * water_fade;
+    bed += rr.x * water_fade;
 
     // Combine climatic rainfall, Beven & Kirkby TWI, and meso-swale concavity so flat plateaus
     // naturally partition into wet sedge hollows, loamy glades, dry heath, and stony knolls.
-    let meso_swale_wet = clamp(-swale * 0.22 - (ridge - 0.5) * 0.16, -0.22, 0.24);
+    let meso_swale_wet = clamp(-swale * 0.3, -0.22, 0.24);
     var eco_moist = clamp(clim_moist * 0.56 + twi_reg * 0.44 + meso_swale_wet, 0.0, 1.0);
 
     // Analytical river SDF carving with upstream spring tapering and natural gravel riffle fords.

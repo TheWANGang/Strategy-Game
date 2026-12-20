@@ -14,30 +14,6 @@ use crate::grid::{D8_DX, D8_DY, WorldGrid};
 use crate::noise::Rng;
 use crate::types::{WorldParams, cell_flags};
 
-/// A rock form smaller than a cell, stored as a point and drawn as a solid: a sea stack
-/// standing from the sea floor, or a granite tor on a hilltop.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RockForm {
-    pub kind: RockKind,
-    /// Position in cells (fractional; cell centres at +0.5).
-    pub x: f32,
-    pub y: f32,
-    /// Radius at the base (m).
-    pub radius_m: f32,
-    /// Height of its top (m): above sea level for a stack (it stands from the sea floor),
-    /// above the ground beneath it for a tor.
-    pub height_m: f32,
-    /// Seed for its shape.
-    pub seed: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RockKind {
-    Stack,
-    Tor,
-}
-
 /// Shape landmarks into the terrain (call after coasts, before hydrology).
 pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     let mut rng = Rng::from_seed(seed ^ 0x1A4D_4A12);
@@ -85,20 +61,6 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 best
             }, Some(Rock::Granite))
             .raise(grid);
-            // Tors: blocks of jointed granite left standing on the crown.
-            for _ in 0..rng.range_usize(3, 7) {
-                let (ox, oy, ..) = &domes[rng.range_usize(0, domes.len())];
-                let (ox, oy) = (*ox, *oy);
-                let (a, d) = (rng.range_f32(0.0, 6.283), rng.range_f32(0.0, 0.45) * r);
-                grid.rock_forms.push(RockForm {
-                    kind: RockKind::Tor,
-                    x: x as f32 + 0.5 + ox + d * a.cos(),
-                    y: y as f32 + 0.5 + oy + d * a.sin(),
-                    radius_m: rng.range_f32(5.0, 12.0),
-                    height_m: rng.range_f32(5.0, 14.0),
-                    seed: rng.next_u64() as u32,
-                });
-            }
             grid.places.push(Place { kind: PlaceKind::LoneHill, x, y });
         }
     }
@@ -177,34 +139,20 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     });
     for (x, y) in stacks {
         let (nx, ny) = seaward(grid, x, y, 5);
-        let top = grid.elevation_m[grid.idx(x, y)] - grid.sea_level_m;
-        let gap = 80.0 / cell_m;
-        let mut placed = 0;
-        for k in 0..rng.range_usize(2, 6) {
-            let off = 0.9 + gap * (1.0 + k as f32 * rng.range_f32(0.6, 1.4));
-            let side = rng.range_f32(-1.5, 1.5) * gap;
-            let (sx, sy) = (x as f32 + 0.5 + nx * off - ny * side, y as f32 + 0.5 + ny * off + nx * side);
-            let Some((cx, cy)) = grid.step(x, y, (sx.floor() as i32) - x as i32, (sy.floor() as i32) - y as i32) else {
-                continue;
-            };
-            let j = grid.idx(cx, cy);
+        let n = rng.range_usize(1, 4);
+        let base_h = grid.elevation_m[grid.idx(x, y)] - grid.sea_level_m;
+        for k in 0..n {
+            let off = 1.5 + k as f32 * rng.range_f32(0.8, 1.6);
+            let side = rng.range_f32(-1.2, 1.2);
+            let sx = (x as f32 + nx * off - ny * side).round() as i32;
+            let sy = (y as f32 + ny * off + nx * side).round() as i32;
+            let Some((sx, sy)) = grid.step(x, y, sx - x as i32, sy - y as i32) else { continue };
+            let j = grid.idx(sx, sy);
             if grid.is_land(j) {
                 continue;
             }
-            // The further out, the lower: the sea has had longer at it.
-            let height = (top.clamp(30.0, 80.0) * rng.range_f32(0.7, 1.15) / (1.0 + 0.2 * k as f32)).max(18.0);
-            grid.rock_forms.push(RockForm {
-                kind: RockKind::Stack,
-                x: sx,
-                y: sy,
-                radius_m: rng.range_f32(5.0, 11.0),
-                height_m: height,
-                seed: rng.next_u64() as u32,
-            });
-            placed += 1;
-        }
-        if placed == 0 {
-            continue;
+            grid.elevation_m[j] = grid.sea_level_m + base_h * rng.range_f32(0.5, 0.9);
+            grid.rock[j] = grid.rock[grid.idx(x, y)];
         }
         grid.places.push(Place { kind: PlaceKind::SeaStacks, x, y });
     }
