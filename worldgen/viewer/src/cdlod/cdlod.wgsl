@@ -29,9 +29,11 @@ fn cr_pick(p: vec2<f32>, r: f32) -> f32 {
 }
 
 // Crowns seen from above, for forest drawn as an area: the nearest of a jittered lattice of
-// crowns of radius `r` (metres). Returns the crown's dome normal (xyz) and a tone offset
-// (w): crowns a shade under open ground, gaps between them darker still.
-fn canopy_crowns(p: vec2<f32>, r: f32) -> vec4<f32> {
+// crowns of radius `r` (metres), each lattice site holding a tree with probability `dens`
+// (the same density rule the tree sprites use, so sparse woodland stays scattered trees).
+// Returns the crown's dome normal (xyz) and a tone offset (w): crowns a shade under open
+// ground; w < -9 where no crown covers the point.
+fn canopy_crowns(p: vec2<f32>, r: f32, dens: f32) -> vec4<f32> {
     let cell = r * 1.7;
     let g = vec2<i32>(floor(p / cell));
     var best = 1e9;
@@ -39,6 +41,9 @@ fn canopy_crowns(p: vec2<f32>, r: f32) -> vec4<f32> {
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
             let c = g + vec2<i32>(dx, dy);
+            if cv_hash(c, 815u) >= dens {
+                continue;
+            }
             let j = vec2<f32>(cv_hash(c, 811u), cv_hash(c, 812u));
             let centre = (vec2<f32>(c) + 0.2 + j * 0.6) * cell;
             let rr = r * (0.85 + 0.3 * cv_hash(c, 813u));
@@ -50,11 +55,11 @@ fn canopy_crowns(p: vec2<f32>, r: f32) -> vec4<f32> {
         }
     }
     if best > 1.0 {
-        return vec4<f32>(0.0, 1.0, 0.0, -2.2);
+        return vec4<f32>(0.0, 1.0, 0.0, -99.0);
     }
     let dome = normalize(vec3<f32>(off.x, sqrt(max(1.0 - best * best, 0.0)) + 0.35, off.y));
     // Matches the baked sprites: their crowns sit about one shade under open ground.
-    return vec4<f32>(dome, -0.8);
+    return vec4<f32>(dome, -1.3);
 }
 const MAT_WATER: u32 = 15u;
 const PLOT_YARD: f32 = 1.0;
@@ -496,21 +501,33 @@ fn fs_cdlod(i: VOut) -> GOut {
             default: {
                 mat = open_mat;
                 let canopy = cv.canopy * settlement_keep(i.world_xz - u.origin.xz);
-                if canopy + pick * 1.4 > 0.5 {
-                    // Where trees are drawn as sprites this is the floor under them; zoomed
-                    // out, the canopy itself is drawn here, as crowns lit by the sun, so a
-                    // forest stays one mass at every zoom (forest is an area). The handover
-                    // goes by zoom, not by place (cover.wgsl `tree_sprite_share`).
-                    if tree_is_sprite(i.world_xz, cell_seed) {
+                let dense = canopy + pick * 1.4 > 0.5;
+                // Where trees are drawn as sprites this is the floor under them; zoomed
+                // out, the canopy itself is drawn here, as crowns lit by the sun, so a
+                // forest stays one mass at every zoom (forest is an area). The handover
+                // goes by zoom, not by place (cover.wgsl `tree_sprite_share`). Crowns use
+                // the sprites' density rule, so open woodland stays scattered trees.
+                if tree_is_sprite(i.world_xz, cell_seed) {
+                    if dense {
                         mat = MAT_FLOOR;
-                    } else {
-                        let cr = canopy_crowns(i.world_xz, max(13.0, art_px_m * 3.0));
+                    }
+                } else if canopy > 0.02 {
+                    let cr_r = max(13.0, art_px_m * 3.0);
+                    let cr = canopy_crowns(i.world_xz, cr_r, smoothstep(0.03, 0.72, canopy) * 1.1);
+                    if cr.w > -9.0 {
                         // Each crown takes the stand's dominant or second species by share.
-                        let crown_sp = select(cv.sp_b, cv.sp_a, cr_pick(i.world_xz, max(13.0, art_px_m * 3.0)) < cv.mix || cv.sp_b == SP_NONE);
-                        mat = foliage_mat(crown_sp);
+                        let crown_sp = select(cv.sp_b, cv.sp_a, cr_pick(i.world_xz, cr_r) < cv.mix || cv.sp_b == SP_NONE);
+                        // A few deciduous crowns turn early, as the sprites do.
+                        let early = species_is_deciduous(crown_sp)
+                            && cv_hash(vec2<i32>(floor(i.world_xz / (cr_r * 1.7))), 816u) > 0.985;
+                        mat = select(foliage_mat(crown_sp), 13u, early);
                         n = normalize(mix(n, cr.xyz, 0.8));
                         crown_tone = cr.w;
                         surf_class = 0.92;
+                    } else if dense {
+                        // Between crowns in closed forest: shaded floor.
+                        mat = MAT_FLOOR;
+                        crown_tone = -1.3;
                     }
                 }
             }

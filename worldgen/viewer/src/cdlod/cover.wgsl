@@ -142,28 +142,16 @@ fn settlement_keep(local_xz: vec2<f32>) -> f32 {
 const TREE_SPACING_M: f32 = 24.0;
 
 // Tree sprites and the ground-drawn canopy hand over by zoom, never by place: a spatial
-// boundary shows as a square on screen. Sprites are scattered over a square around the focus
-// (mirrors `scatter_trees_topfer`); while that square reaches well past every visible corner
-// all trees are sprites. As zooming out brings its edge toward the view, sprites thin out
-// (per tree, by a random threshold) and the canopy drawn by the ground takes over, gone
-// before the edge could show. Returns the share of trees drawn as sprites (0..1).
-const TREE_VIEW_SPAN: f32 = 4.4;   // scatter width, in view half-widths
+// boundary shows as a square on screen. Sprites are scattered over the whole synthesized
+// tile, which is what covers the view (mirrors `scatter_trees_topfer`), up to a cap of
+// cells. While the cap is not reached every tree is a sprite; as zooming out nears it,
+// sprites thin out per tree (random threshold) and the canopy drawn by the ground takes
+// over, gone before the cap could leave part of the tile bare. Returns the sprite share.
 const TREE_HALF_CELLS_MAX: f32 = 160.0;
-const TREE_VIEW_REACH: f32 = 1.5;  // farthest visible ground from the focus, in half-widths
+const TREE_TILE_HALF: f32 = 1.4; // synth tile half-span, in view half-widths (mod.rs)
 fn tree_sprite_share() -> f32 {
-    let keep = u.cam_right.w;
-    var step = 1.0;
-    if keep < 0.0625 {
-        step = 4.0;
-    } else if keep < 0.25 {
-        step = 2.0;
-    }
-    let spacing = TREE_SPACING_M * step;
-    let half_w = u.sun.w;
-    let view_span = min(half_w * TREE_VIEW_SPAN, u.tile_rect.z);
-    let half_cells = clamp(ceil(view_span * 0.5 / spacing), 8.0, TREE_HALF_CELLS_MAX);
-    let ratio = half_cells * spacing / (half_w * TREE_VIEW_REACH);
-    return smoothstep(1.0, 1.35, ratio);
+    let full_until = TREE_HALF_CELLS_MAX * TREE_SPACING_M / TREE_TILE_HALF;
+    return 1.0 - smoothstep(full_until * 0.75, full_until, u.sun.w);
 }
 
 // Whether the tree with random `r` (0..1) is drawn as a sprite here: by zoom share, and
