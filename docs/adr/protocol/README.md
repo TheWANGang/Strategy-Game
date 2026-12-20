@@ -5,14 +5,16 @@ handled.
 
 ## Records
 
-None in this folder yet. Networking v2 sets the message model:
+No protocol-specific ADR is stored in this folder yet. The networking-v2
+authority decision and its companion semantic specification are:
 
-- [0011: Zero-trust proof-carrying messages](../netv2/0011-zero-trust-messages.md)
-- [0015: Session lifecycle, turn acks, and joiners](../netv2/0015-session-turns-joiners.md)
-- [0017: Wire encoding: protobuf](../netv2/0017-protobuf-encoding.md)
-- [Protocol schema, checks, and examples](../netv2/protocol.md)
-- [proto/sg/v1/protocol.proto](../netv2/proto/sg/v1/protocol.proto)
-- [Cryptography](../netv2/crypto.md)
+- [0030: Game referee and quorum-voted leadership](../netv2/0030-game-referee-and-leadership-voting.md)
+- [Referee and turn protocol](../netv2/referee-turn-protocol.md)
+
+The root decision index references proposed message, encoding, and cryptography
+specifications, but their source documents are absent in this checkout.
+ADR 0030 and the companion specification define semantic message and evidence
+concepts only; they are not a wire schema.
 
 ## Open questions
 

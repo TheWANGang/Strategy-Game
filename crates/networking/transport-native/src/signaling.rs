@@ -8,16 +8,20 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use transport::{Error, Result, SignalingMessage, SignalingSocket};
 
+/// Native WebSocket stream used for signaling.
 type NativeSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// Signaling WebSocket backed by `tokio-tungstenite`.
 #[derive(Debug)]
 pub struct NativeSignaling {
+    /// Write half of the WebSocket.
     write: Arc<Mutex<futures_util::stream::SplitSink<NativeSocket, Message>>>,
+    /// Read half of the WebSocket.
     read: Mutex<futures_util::stream::SplitStream<NativeSocket>>,
 }
 
 impl NativeSignaling {
+    /// Open a `ws:` or `wss:` signaling socket.
     pub(crate) async fn connect(url: &str) -> Result<Self> {
         if !(url.starts_with("ws://") || url.starts_with("wss://")) {
             return Err(Error::InvalidConfig(format!(
@@ -37,6 +41,7 @@ impl NativeSignaling {
 }
 
 impl SignalingSocket for NativeSignaling {
+    /// Send one binary WebSocket message.
     async fn send(&self, bytes: &[u8]) -> Result<()> {
         let mut write = self.write.lock().await;
         write
@@ -45,6 +50,7 @@ impl SignalingSocket for NativeSignaling {
             .map_err(|err| Error::Backend(err.to_string()))
     }
 
+    /// Receive the next binary message, skipping ping and pong frames.
     async fn recv(&self) -> Result<SignalingMessage> {
         let mut read = self.read.lock().await;
         loop {
@@ -60,6 +66,7 @@ impl SignalingSocket for NativeSignaling {
         }
     }
 
+    /// Close the signaling WebSocket. An already closed socket succeeds.
     async fn close(&self) -> Result<()> {
         let mut write = self.write.lock().await;
         match write.close().await {

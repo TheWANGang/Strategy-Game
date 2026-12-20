@@ -4,6 +4,7 @@ package sg.net.v1;
 
 // Every signaling and mesh message is one Envelope.
 message Envelope {
+  // Required `PROTOCOL_VERSION`.
   uint32 version = 1;
   // Sender peer id (32-byte public key). Empty on server-originated messages.
   bytes from = 2;
@@ -12,66 +13,109 @@ message Envelope {
   bytes to = 3;
   // Unique per sender. Random or monotonic.
   uint64 msg_id = 4;
+  // Ed25519 signature for mesh AppPayload and MsgRelay envelopes. Empty for
+  // other bodies. Sign the domain-separated canonical Envelope with this field
+  // omitted; the mesh frame length prefix is not part of the signed bytes.
+  bytes signature = 5;
 
+  // Payload. Exactly one body is set.
   oneof body {
+    // Client presence heartbeat.
     Advertise advertise = 10;
+    // Server accepted the advertisement.
     AdvertiseOk advertise_ok = 11;
+    // Server rejected the advertisement.
     AdvertiseReject advertise_reject = 12;
+    // Client asks for live room members.
     ListPeers list_peers = 13;
+    // Server reply with live room members.
     PeerList peer_list = 14;
+    // Unicast SDP offer.
     Dial dial = 15;
+    // Unicast SDP answer.
     AcceptDial accept_dial = 16;
+    // Callee refused the dial.
     RejectDial reject_dial = 17;
+    // Dial-path trickle candidate.
     IceCandidate candidate = 18;
+    // Dial-path end-of-candidates.
     Finish finish = 19;
+    // Dial-path handshake failure.
     HandshakeError handshake_error = 43;
 
+    // Mesh identity and DTLS binding after `sg` opens.
     Hello hello = 20;
+    // Gossip of Hello-complete neighbors.
     PeerAnnounce peer_announce = 21;
+    // Gossip that a Hello-complete link is gone.
     PeerGone peer_gone = 22;
 
+    // Mesh SDP offer. Direct handshake bodies; ICE now uses IceRelay.
     IceOffer ice_offer = 30;
+    // Mesh SDP answer. Direct handshake bodies; ICE now uses IceRelay.
     IceAnswer ice_answer = 31;
+    // Mesh trickle candidate. Direct handshake bodies; ICE now uses IceRelay.
     IceCandidate ice_candidate = 32;
+    // Relayed ICE handshake.
     IceRelay ice_relay = 33;
 
+    // Relayed application bytes.
     MsgRelay msg_relay = 40;
+    // Direct application bytes.
     AppPayload app_payload = 41;
   }
 }
 
+// One live room member advertised by the signaling server.
 message PeerInfo {
+  // 32-byte peer id.
   bytes peer_id = 1;
+  // 32-byte public key. Equal to `peer_id`.
   bytes public_key = 2;
 }
 
 // Presence heartbeat. First client message after the WebSocket opens, then
 // repeated every SIGNALING_ADVERTISE_MS.
 message Advertise {
+  // Shared room secret.
   string room_id = 1;
+  // Advertised peer id.
   bytes peer_id = 2;
+  // Advertised public key. Must equal `peer_id`.
   bytes public_key = 3;
 }
 
+// Server accepted an advertisement.
 message AdvertiseOk {
+  // Room the peer was admitted to.
   string room_id = 1;
 }
 
+// Why the server rejected an advertisement.
 enum AdvertiseRejectReason {
+  // Unspecified reject reason.
   ADVERTISE_REJECT_UNKNOWN = 0;
+  // The room already has `MAX_PEERS` live members.
   ADVERTISE_REJECT_ROOM_FULL = 1;
+  // `peer_id` is already live on another socket.
   ADVERTISE_REJECT_DUPLICATE_PEER = 2;
+  // `peer_id` or `public_key` is invalid, or the two differ.
   ADVERTISE_REJECT_BAD_KEY = 3;
 }
 
+// Server rejected an advertisement. The socket is then closed.
 message AdvertiseReject {
+  // Why the advertisement was rejected.
   AdvertiseRejectReason reason = 1;
 }
 
+// Ask the server for live peers in a room.
 message ListPeers {
+  // Room whose live members should be listed.
   string room_id = 1;
 }
 
+// Live peers in a room, sent in reply to `ListPeers`.
 message PeerList {
   // Live room members, excluding the requester.
   repeated PeerInfo peers = 1;
@@ -79,64 +123,112 @@ message PeerList {
 
 // Unicast offer. The dialer is the offerer.
 message Dial {
+  // SDP offer from the dialer.
   IceOffer offer = 1;
 }
 
 // Callee accepts and returns the SDP answer.
 message AcceptDial {
+  // SDP answer from the callee.
   IceAnswer answer = 1;
 }
 
+// Callee refuses a dial.
 message RejectDial {}
 
+// End-of-candidates on the dial path.
 message Finish {}
 
+// Handshake failed on either side of a dial.
 message HandshakeError {}
 
+// Identity and DTLS binding sent on `sg` after the channel opens.
 message Hello {
+  // Sender peer id.
   bytes peer_id = 1;
+  // Sender public key. Must equal `peer_id`.
   bytes public_key = 2;
+  // Required `PROTOCOL_VERSION`.
   uint32 protocol_version = 3;
   // SHA-256 fingerprint of the sender's local DTLS certificate, same form
   // WebRTC places in SDP (for example "sha-256 AA:BB:...").
   string dtls_fingerprint = 4;
 }
 
+// Origin-signed, versioned full topology snapshot.
 message PeerAnnounce {
+  // Peer that signed this snapshot.
   bytes subject_id = 1;
+  // Public key of the subject. Must equal `subject_id`.
   bytes subject_key = 2;
   // Peer ids the subject currently has Hello-complete sg links with.
   repeated bytes neighbors = 3;
+  // Random identifier generated for this mesh process; exactly 16 bytes.
+  bytes incarnation = 4;
+  // Monotonically increasing within this incarnation.
+  uint64 revision = 5;
+  // Peers the subject can currently reach through its local topology view.
+  repeated bytes reachable_peers = 6;
+  // Ed25519 signature over the domain-separated canonical snapshot,
+  // independent of the forwarding Envelope.
+  bytes signature = 7;
 }
 
+// Versioned edge-removal claim made by `origin_id`.
 message PeerGone {
-  // The sender no longer has a Hello-complete link to this peer.
-  bytes subject_id = 1;
+  // The peer whose link to `subject_id` is gone.
+  bytes origin_id = 1;
+  // Public key of the origin. Must equal `origin_id`.
+  bytes origin_key = 2;
+  // The origin no longer has a Hello-complete link to this peer.
+  bytes subject_id = 3;
+  // Random identifier generated for the origin's current mesh process.
+  bytes incarnation = 4;
+  // Monotonically increasing within this incarnation.
+  uint64 revision = 5;
+  // Ed25519 signature over the domain-separated canonical removal claim.
+  bytes signature = 6;
 }
 
+// SDP offer.
 message IceOffer {
+  // SDP offer text.
   string sdp = 1;
 }
 
+// SDP answer.
 message IceAnswer {
+  // SDP answer text.
   string sdp = 1;
 }
 
+// Trickle ICE candidate, or the end-of-candidates marker.
 message IceCandidate {
+  // Candidate attribute, or empty for the end-of-candidates marker.
   string candidate = 1;
+  // SDP media stream identification, if present.
   string sdp_mid = 2;
+  // SDP m-line index, if present.
   uint32 sdp_mline_index = 3;
+  // Whether this value is the end-of-candidates marker.
   bool end_of_candidates = 4;
 }
 
 // Mesh-carried ICE handshake. origin and dest stay end-to-end.
 message IceRelay {
+  // Peer that originated the handshake.
   bytes origin = 1;
+  // Peer that should receive the handshake.
   bytes dest = 2;
+  // Remaining relay hops.
   uint32 ttl = 3;
+  // Handshake payload.
   oneof ice {
+    // Relayed SDP offer.
     IceOffer offer = 4;
+    // Relayed SDP answer.
     IceAnswer answer = 5;
+    // Relayed trickle candidate or end-of-candidates marker.
     IceCandidate candidate = 6;
   }
 }
@@ -144,12 +236,18 @@ message IceRelay {
 // Mesh-carried application bytes. payload is the protobuf encoding of the
 // AppPayload Envelope the origin would have sent on a direct channel.
 message MsgRelay {
+  // Peer that originated the payload.
   bytes origin = 1;
+  // Peer that should receive the payload.
   bytes dest = 2;
+  // Remaining relay hops.
   uint32 ttl = 3;
+  // Protobuf encoding of the origin `AppPayload` envelope.
   bytes payload = 4;
 }
 
+// Opaque application bytes carried on a Direct `sg` channel.
 message AppPayload {
+  // Application bytes. The mesh does not interpret them.
   bytes payload = 1;
 }

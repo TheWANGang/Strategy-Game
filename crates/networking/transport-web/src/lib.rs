@@ -9,8 +9,10 @@
 
 #![warn(missing_docs)]
 
+/// Host stub so `transport-web` type-checks outside the browser.
 #[cfg(not(target_arch = "wasm32"))]
 mod host;
+/// wasm32 implementation of the browser transport shim.
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 

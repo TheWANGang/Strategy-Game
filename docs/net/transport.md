@@ -47,6 +47,11 @@ fallback. The pair then uses [ICE relay](ice-relay.md) only for the handshake
 attempt itself if a path exists, and [message relay](relay.md) for application
 bytes if the handshake still fails.
 
+When upgrading an existing relayed route to Direct, ICE negotiation does not
+interrupt application traffic: keep sending through `MsgRelay` until both
+Hellos succeed on the direct `sg` channel. The direct link is preferred only
+after that verification; a failed upgrade leaves the relay route usable.
+
 ## Signaling channel
 
 The signaling channel is a WebSocket to the signaling server.
@@ -131,8 +136,10 @@ A remote peer is **Direct** only when all of the following are true:
 2. the `sg` data channel is open
 3. both sides have sent and accepted `Hello`
 
-Until then the link is not used for gossip, relay, or `AppPayload`. The only
-mesh body allowed before `Hello` succeeds is `Hello` itself.
+Until then that direct channel is not used for gossip, relay, or `AppPayload`.
+The only mesh body allowed before `Hello` succeeds is `Hello` itself. If a
+separate graph path already reaches the peer, application traffic continues
+over that relay while the direct channel is being established.
 
 `ICE_TIMEOUT_MS` runs from the local offer or answer start. If the three
 conditions above are not all true when it expires, the attempt is `IceFailed`.
@@ -161,6 +168,7 @@ The transport reports to the layer above:
 - peer became `Direct`
 - peer became `Relayed`
 - peer became `Unreachable`
+- signed topology snapshot changed or became stale
 - send failed because the destination is `Unreachable`
 - local signaling join was rejected
 

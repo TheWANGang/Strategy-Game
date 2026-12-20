@@ -20,7 +20,9 @@ pub enum SdpType {
 /// Session description carried in a handshake offer or answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionDescription {
+    /// Whether this description is an offer or an answer.
     kind: SdpType,
+    /// SDP text.
     sdp: String,
 }
 
@@ -69,9 +71,13 @@ impl SessionDescription {
 /// Trickle ICE candidate, or the end-of-candidates marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IceCandidate {
+    /// Candidate attribute, or empty for the end-of-candidates marker.
     candidate: String,
+    /// SDP media stream identification, if present.
     sdp_mid: Option<String>,
+    /// SDP m-line index, if present.
     sdp_mline_index: Option<u16>,
+    /// Whether this value is the end-of-candidates marker.
     end_of_candidates: bool,
 }
 
@@ -142,7 +148,10 @@ pub enum HandshakeMessage {
 ///
 /// Example: `sha-256 D7:2A:4B:...`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DtlsFingerprint(String);
+pub struct DtlsFingerprint(
+    /// Fingerprint text, for example `sha-256 D7:2A:4B:...`.
+    String,
+);
 
 impl DtlsFingerprint {
     /// Wrap a fingerprint string. Callers that parse SDP should use
@@ -160,12 +169,14 @@ impl DtlsFingerprint {
 }
 
 impl AsRef<str> for DtlsFingerprint {
+    /// Borrow the fingerprint text.
     fn as_ref(&self) -> &str {
         self.as_str()
     }
 }
 
 impl std::fmt::Display for DtlsFingerprint {
+    /// Write the fingerprint text.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }

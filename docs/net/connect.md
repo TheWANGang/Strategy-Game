@@ -16,7 +16,8 @@ mesh bytes from the server. The server never sees `AppPayload`.
 
 The server keeps only a live map of `room_id` to currently advertised peers.
 It does not store handshake state, SDP, or candidates. The server does not
-choose the offerer. Clients do, by peer id order.
+choose the offerer. Clients coordinate offers using their join state and peer
+id order.
 
 ### Duties
 
@@ -49,8 +50,8 @@ Joiner J and seated peer P:
    peer id, and J's public key.
 2. The server sends `AdvertiseOk`. J sends `ListPeers` and receives `PeerList`
    listing P (and any other live peers).
-3. For each listed peer, the lexicographically smaller peer id is the dialer
-   and offerer. Compare the 32 raw bytes.
+3. During initial join, J offers to every listed peer, regardless of peer-id
+   order. If both sides offer at once, the smaller peer id's offer wins.
 4. The offerer creates an `RTCPeerConnection` with the configured STUN servers,
    creates the `sg` data channel, calls `createOffer`, then
    `setLocalDescription`. The offerer sends `Dial { offer }` with `to` set to
@@ -72,15 +73,33 @@ Joiner J and seated peer P:
 11. J repeats `Advertise` every `SIGNALING_ADVERTISE_MS` and polls `ListPeers`
     every `SIGNALING_LIST_MS`.
 
+### Reconnects
+
+A restarted client keeps the same peer id. It lists the room and immediately
+starts a new connection attempt to each listed peer; it does not need to tell
+other clients that its process changed. This lets a rejoining peer initiate
+even when its id would normally make it the answerer.
+
+An incoming offer for a peer id that already has a link replaces that old link.
+The new link is not considered Direct until both sides complete `Hello`.
+Incoming offers are accepted even while the normal `ICE_RETRY_MS` backoff is
+active, so a reconnect does not wait for that timer. The server still rejects
+a duplicate peer id while its old signaling socket is live.
+
+If a usable graph route exists, the peer remains `Relayed` while a direct
+connection is negotiated; application bytes continue over `MsgRelay`.
+
 While the signaling WebSocket is open and the remote peer is on the latest
 `PeerList`, handshake ICE uses the dial messages. If the WebSocket is closed,
 handshake ICE uses [IceRelay](ice-relay.md) when the local graph has a path.
 
 ### Offerer and glare
 
-Only the smaller peer id sends a `Dial`. If the larger id also dials, the
-smaller id ignores it. If two offers somehow exist, both sides keep the
-connection whose offerer is the smaller id and close the other.
+A newly joined client offers to each peer in its first `PeerList`, even when
+its id is larger. If both sides offer simultaneously, the smaller-id offer
+wins: the smaller peer ignores the competing offer, and the larger peer
+switches to answering it. After initial join, ordinary retries use the
+smaller-id peer as offerer.
 
 A peer starts at most one handshake at a time toward a given remote id.
 
@@ -166,6 +185,9 @@ Transitions:
   graph path exists, otherwise `Unreachable`.
 - Direct channel close: `Direct` → `IceFailed`, then `Relayed` or
   `Unreachable`. Retry ICE after `ICE_RETRY_MS`.
+- A new client immediately offers to listed peers. An incoming offer clears
+  any retry deadline and replaces a stale link; the new link becomes Direct
+  only after Hello succeeds.
 - Graph gains a path: `Unreachable` → `Relayed`.
 - Graph loses the last path: `Relayed` → `Unreachable`.
 - ICE retry succeeds: `Relayed` → `Direct`. Stop message-relaying to that
@@ -179,8 +201,8 @@ The layer above may send `AppPayload` only to `Direct` or `Relayed` peers.
 joiner does not start ICE.
 
 **Duplicate peer id.** Server sends `AdvertiseReject { DUPLICATE_PEER }` and
-closes. A reconnecting player must wait until the server has dropped the old
-advertisement.
+closes when the old socket is still live. A reconnecting player must wait
+until the server has dropped the old advertisement.
 
 **Bad key.** Server sends `AdvertiseReject { BAD_KEY }` and closes.
 

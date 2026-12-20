@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package sg.net.v1;
+
+// SDP offer. Used inside `Dial` and `IceRelay`.
+message IceOffer {
+  // SDP offer text.
+  string sdp = 1;
+}
+
+// SDP answer. Used inside `AcceptDial` and `IceRelay`.
+message IceAnswer {
+  // SDP answer text.
+  string sdp = 1;
+}
+
+// Trickle ICE candidate, or the end-of-candidates marker.
+message IceCandidate {
+  // Candidate attribute, or empty for the end-of-candidates marker.
+  string candidate = 1;
+  // SDP media stream identification, if present.
+  string sdp_mid = 2;
+  // SDP m-line index, if present.
+  uint32 sdp_mline_index = 3;
+  // Whether this value is the end-of-candidates marker.
+  bool end_of_candidates = 4;
+}

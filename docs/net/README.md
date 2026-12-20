@@ -14,7 +14,7 @@ and lobby rules sit above this layer and are out of scope here.
 - STUN for public addresses; no TURN
 - Protobuf framing and the control messages on signaling and on the mesh
 - How a player advertises through the signaling server and opens the first links
-- How peers gossip live neighbors so the mesh can converge
+- How peers gossip signed, versioned direct links and reachability
 - How a connected peer forwards SDP and ICE so two other peers can handshake
 - How a connected peer forwards application bytes when two peers cannot ICE
   each other
@@ -75,9 +75,10 @@ them.
 | `MAX_FRAME_BYTES` | 65536 | Maximum mesh frame size, including the 4-byte length prefix |
 | `MAX_PEERS` | 8 | Maximum peers in one signaling room |
 | `PEER_ID_BYTES` | 32 | Length of a peer id and of a public key |
+| `SIGNATURE_BYTES` | 64 | Length of required Ed25519 signatures on application envelopes and topology claims |
 | `HELLO_TIMEOUT_MS` | 10000 | Time to receive a valid remote `Hello` after `sg` opens |
 | `ICE_TIMEOUT_MS` | 20000 | Time from local offer or answer start until `sg` is open and `Hello` completes |
-| `GOSSIP_INTERVAL_MS` | 15000 | Period for re-sending a self `PeerAnnounce` to each direct peer |
+| `GOSSIP_INTERVAL_MS` | 15000 | Period for refreshing a versioned self `PeerAnnounce` to each direct peer |
 | `ICE_RELAY_TTL` | 3 | Initial TTL on `IceRelay` |
 | `MSG_RELAY_TTL` | 8 | Initial TTL on `MsgRelay` |
 | `SEEN_CACHE_MS` | 60000 | Window for dropping duplicate ids |
@@ -87,10 +88,17 @@ them.
 | `SIGNALING_PEER_TTL_MS` | 60000 | Time after the last advertisement before the server drops a peer |
 | Data channel label | `sg` | The only mesh data channel |
 
+The topology snapshot fields are additions to the prototype's version-1
+messages. `PROTOCOL_VERSION` remains 1; clients are expected to upgrade
+together.
+
 Identity key: 32-byte Ed25519 public key, unless a later crypto spec replaces
 the algorithm. The peer id **is** that public key. The private key never appears
-on the wire in this spec. The same key is reserved for later ZK-proof signatures;
-this transport does not sign messages.
+on the wire. Mesh application envelopes and each `MsgRelay` hop are signed with
+the identity key; caller-provided signer and verifier implementations keep
+private-key handling outside the mesh. Origin-signed topology snapshots and
+edge removals use the same identity key. This does not define game-action
+signatures or ZK-proof signatures.
 
 ## Identity
 
@@ -116,6 +124,6 @@ link graph fits in memory and that shortest-path routing on that graph is cheap.
 
 - ZK proofs, signatures on game actions, hidden state
 - Game messages, lobby roster lock, turn protocol
-- Reconnect persistence and authority
+- Game-state reconnect persistence and authority
 - Implementation, STUN hosting, signaling-server deployment
 - TURN, SFU, and media

@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package sg.net.v1;
+
+import "sg/net/v1/ice.proto";
+
+// Every `sg` data-channel message is one MeshEnvelope.
+message MeshEnvelope {
+  // Required `PROTOCOL_VERSION`.
+  uint32 version = 1;
+  // Sender peer id (32-byte public key). On a hop this is the hop sender.
+  bytes from = 2;
+  // Hop destination peer id. For `IceRelay` and `MsgRelay` the end-to-end
+  // destination is inside the body.
+  bytes to = 3;
+  // Unique per sender. Random or monotonic.
+  uint64 msg_id = 4;
+  // Ed25519 signature for AppPayload and MsgRelay envelopes. Sign the
+  // domain-separated canonical MeshEnvelope with this field omitted.
+  bytes signature = 5;
+
+  // Mesh payload. Exactly one body is set.
+  oneof body {
+    // Mesh identity and DTLS binding after `sg` opens.
+    Hello hello = 20;
+    // Gossip of Hello-complete neighbors.
+    PeerAnnounce peer_announce = 21;
+    // Gossip that a Hello-complete link is gone.
+    PeerGone peer_gone = 22;
+    // Relayed ICE handshake.
+    IceRelay ice_relay = 33;
+    // Relayed application bytes.
+    MsgRelay msg_relay = 40;
+    // Direct application bytes.
+    AppPayload app_payload = 41;
+  }
+}
+
+// Identity and DTLS binding sent on `sg` after the channel opens.
+message Hello {
+  // Sender peer id.
+  bytes peer_id = 1;
+  // Sender public key. Must equal `peer_id`.
+  bytes public_key = 2;
+  // Required `PROTOCOL_VERSION`.
+  uint32 protocol_version = 3;
+  // SHA-256 fingerprint of the sender's local DTLS certificate, same form
+  // WebRTC places in SDP (for example "sha-256 AA:BB:...").
+  string dtls_fingerprint = 4;
+}
+
+// Gossip of one peer's Hello-complete neighbors.
+message PeerAnnounce {
+  // Peer whose neighbors are listed.
+  bytes subject_id = 1;
+  // Public key of the subject. Must equal `subject_id`.
+  bytes subject_key = 2;
+  // Peer ids the subject currently has Hello-complete sg links with.
+  repeated bytes neighbors = 3;
+}
+
+// The sender no longer has a Hello-complete link to `subject_id`.
+message PeerGone {
+  // The sender no longer has a Hello-complete link to this peer.
+  bytes subject_id = 1;
+}
+
+// Mesh-carried ICE handshake. origin and dest stay end-to-end.
+message IceRelay {
+  // Peer that originated the handshake.
+  bytes origin = 1;
+  // Peer that should receive the handshake.
+  bytes dest = 2;
+  // Remaining relay hops.
+  uint32 ttl = 3;
+  // Handshake payload.
+  oneof ice {
+    // Relayed SDP offer.
+    IceOffer offer = 4;
+    // Relayed SDP answer.
+    IceAnswer answer = 5;
+    // Relayed trickle candidate or end-of-candidates marker.
+    IceCandidate candidate = 6;
+  }
+}
+
+// Mesh-carried application bytes. payload is the protobuf encoding of the
+// AppPayload MeshEnvelope the origin would have sent on a direct channel.
+message MsgRelay {
+  // Peer that originated the payload.
+  bytes origin = 1;
+  // Peer that should receive the payload.
+  bytes dest = 2;
+  // Remaining relay hops.
+  uint32 ttl = 3;
+  // Protobuf encoding of the origin `AppPayload` mesh envelope.
+  bytes payload = 4;
+}
+
+// Opaque application bytes carried on a Direct `sg` channel.
+message AppPayload {
+  // Application bytes. The mesh does not interpret them.
+  bytes payload = 1;
+}

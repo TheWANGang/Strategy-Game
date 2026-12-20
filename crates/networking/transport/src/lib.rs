@@ -23,11 +23,17 @@
 
 #![warn(missing_docs)]
 
+/// Reliable ordered message channel for one peer link.
 mod channel;
+/// STUN-only session configuration.
 mod config;
+/// Transport errors shared by every backend.
 mod error;
+/// Handshake payloads exchanged before a peer channel is usable.
 mod handshake;
+/// Peer sessions and the platform [`Transport`] entry point.
 mod session;
+/// Signaling socket.
 mod signaling;
 
 pub use channel::MessageChannel;

@@ -2,6 +2,7 @@
 
 use protocol::v1::AdvertiseRejectReason;
 
+use crate::auth::SignatureError;
 use crate::id::PeerId;
 
 /// Result alias for mesh operations.
@@ -26,11 +27,16 @@ pub enum Error {
     Closed,
     /// A protocol check failed.
     Protocol(&'static str),
+    /// The operating system or browser could not provide random bytes.
+    Entropy,
+    /// A caller-provided signing or verification operation failed.
+    Authentication(SignatureError),
     /// The transport backend failed.
     Transport(transport::Error),
 }
 
 impl std::fmt::Display for Error {
+    /// Format the mesh error for logs and callers.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidConfig(reason) => write!(f, "invalid mesh config: {reason}"),
@@ -41,14 +47,18 @@ impl std::fmt::Display for Error {
             Self::PayloadTooLarge => write!(f, "payload exceeds MAX_FRAME_BYTES"),
             Self::Closed => write!(f, "mesh is closed"),
             Self::Protocol(reason) => write!(f, "mesh protocol error: {reason}"),
+            Self::Entropy => f.write_str("could not generate a mesh incarnation id"),
+            Self::Authentication(err) => write!(f, "mesh authentication failed: {err}"),
             Self::Transport(err) => write!(f, "{err}"),
         }
     }
 }
 
+/// Marker impl; [`std::fmt::Display`] is the public message.
 impl std::error::Error for Error {}
 
 impl From<transport::Error> for Error {
+    /// Wrap a transport backend error.
     fn from(value: transport::Error) -> Self {
         Self::Transport(value)
     }

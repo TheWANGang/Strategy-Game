@@ -10,15 +10,22 @@ use webrtc::data_channel::{DataChannel, DataChannelEvent};
 
 /// Reliable ordered data channel backed by the native WebRTC stack.
 pub struct NativeChannel {
+    /// Native data channel.
     inner: Arc<dyn DataChannel>,
+    /// Channel label. Mesh sessions require `sg`.
     label: String,
+    /// Whether the channel has opened.
     open: Arc<AtomicBool>,
+    /// Whether the channel has closed or failed.
     closed: Arc<AtomicBool>,
+    /// Wake waiters when the channel opens or closes.
     open_notify: Arc<Notify>,
+    /// Inbound binary messages. `None` means the channel closed.
     incoming: Mutex<mpsc::UnboundedReceiver<Option<Vec<u8>>>>,
 }
 
 impl std::fmt::Debug for NativeChannel {
+    /// Format label and open/closed flags.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeChannel")
             .field("label", &self.label)
@@ -29,6 +36,7 @@ impl std::fmt::Debug for NativeChannel {
 }
 
 impl NativeChannel {
+    /// Require label `sg` and start polling channel events.
     pub(crate) async fn attach(inner: Arc<dyn DataChannel>) -> Result<Self> {
         let label = inner
             .label()
@@ -84,10 +92,12 @@ impl NativeChannel {
         })
     }
 
+    /// Whether the channel is open and not closed.
     pub(crate) fn is_open(&self) -> bool {
         self.open.load(Ordering::SeqCst) && !self.closed.load(Ordering::SeqCst)
     }
 
+    /// Wait until the channel opens, or return [`Error::Closed`].
     pub(crate) async fn wait_open(&self) -> Result<()> {
         loop {
             if self.is_open() {
@@ -109,10 +119,12 @@ impl NativeChannel {
 }
 
 impl MessageChannel for NativeChannel {
+    /// Channel label. Mesh sessions use `sg`.
     fn label(&self) -> &str {
         &self.label
     }
 
+    /// Send one binary message on the open channel.
     async fn send(&self, bytes: &[u8]) -> Result<()> {
         if !self.is_open() {
             return Err(Error::Closed);
@@ -123,6 +135,7 @@ impl MessageChannel for NativeChannel {
             .map_err(|err| Error::Backend(err.to_string()))
     }
 
+    /// Receive one binary message, or `None` if the channel closed.
     async fn recv(&self) -> Result<Option<Vec<u8>>> {
         let mut incoming = self.incoming.lock().await;
         match incoming.recv().await {
@@ -131,6 +144,7 @@ impl MessageChannel for NativeChannel {
         }
     }
 
+    /// Close the native data channel.
     async fn close(&self) -> Result<()> {
         self.closed.store(true, Ordering::SeqCst);
         self.open_notify.notify_waiters();

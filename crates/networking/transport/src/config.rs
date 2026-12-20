@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 /// One STUN server used for ICE host and server-reflexive candidates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IceServer {
+    /// STUN URLs, in the order they were given.
     urls: Vec<String>,
 }
 
@@ -40,6 +41,7 @@ impl IceServer {
 /// ICE uses host and server-reflexive candidates only. TURN is not supported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RtcConfig {
+    /// STUN servers used for ICE gathering.
     ice_servers: Vec<IceServer>,
 }
 
@@ -66,6 +68,7 @@ impl RtcConfig {
     }
 }
 
+/// Reject TURN URLs and STUN URLs that lack a host.
 fn validate_stun_url(url: &str) -> Result<()> {
     let lower = url.to_ascii_lowercase();
     let host = if let Some(rest) = lower.strip_prefix("stuns:") {

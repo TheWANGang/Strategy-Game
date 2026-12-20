@@ -7,10 +7,13 @@ members = [
     "crates/lobby",
     "crates/sim",
     "crates/networking/mesh",
+    "crates/networking/leadership",
+    "crates/networking/turnstate",
     "crates/networking/protocol",
     "crates/networking/transport",
     "crates/networking/transport-native",
     "crates/networking/transport-web",
+    "examples/networking",
 ]
 
 [workspace.package]
@@ -26,6 +29,9 @@ transport = { path = "crates/networking/transport" }
 transport-native = { path = "crates/networking/transport-native" }
 transport-web = { path = "crates/networking/transport-web" }
 mesh = { path = "crates/networking/mesh" }
+leadership = { path = "crates/networking/leadership" }
+turnstate = { path = "crates/networking/turnstate" }
+networking-demo = { path = "examples/networking" }
 signaling = { path = "apps/signaling" }
 lobby = { path = "crates/lobby" }
 host = { path = "crates/host" }
@@ -48,9 +54,12 @@ transport = { deps = [] }
 transport-native = { deps = ["transport"] }
 transport-web = { deps = ["transport"] }
 mesh = { deps = ["transport", "protocol"] }
+leadership = { deps = ["mesh"] }
+turnstate = { deps = [] }
+networking-demo = { deps = ["leadership", "mesh", "transport-web", "turnstate"] }
 lobby = { deps = ["protocol", "mesh"] }
 host = { deps = ["sim", "protocol", "mesh"] }
-client = { deps = ["sim", "protocol", "mesh"] }
+client = { deps = ["sim", "protocol", "mesh", "leadership", "turnstate"] }
 web = { deps = ["sim", "protocol", "mesh", "transport", "transport-web", "lobby", "host", "client"] }
 native = { deps = ["sim", "protocol", "mesh", "transport", "transport-native", "lobby", "host", "client"] }
 signaling = { deps = ["protocol"] }

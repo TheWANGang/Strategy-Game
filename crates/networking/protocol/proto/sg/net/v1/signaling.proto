@@ -1,0 +1,120 @@
+syntax = "proto3";
+
+package sg.net.v1;
+
+import "sg/net/v1/ice.proto";
+
+// Every signaling WebSocket message is one SignalingEnvelope.
+message SignalingEnvelope {
+  // Required `PROTOCOL_VERSION`.
+  uint32 version = 1;
+  // Sender peer id (32-byte public key). Empty on server-originated messages.
+  bytes from = 2;
+  // Unicast destination peer id. Empty when the signaling server is the
+  // destination (Advertise, ListPeers).
+  bytes to = 3;
+  // Unique per sender. Random or monotonic.
+  uint64 msg_id = 4;
+
+  // Signaling payload. Exactly one body is set.
+  oneof body {
+    // Client presence heartbeat.
+    Advertise advertise = 10;
+    // Server accepted the advertisement.
+    AdvertiseOk advertise_ok = 11;
+    // Server rejected the advertisement.
+    AdvertiseReject advertise_reject = 12;
+    // Client asks for live room members.
+    ListPeers list_peers = 13;
+    // Server reply with live room members.
+    PeerList peer_list = 14;
+    // Unicast SDP offer.
+    Dial dial = 15;
+    // Unicast SDP answer.
+    AcceptDial accept_dial = 16;
+    // Callee refused the dial.
+    RejectDial reject_dial = 17;
+    // Dial-path trickle candidate.
+    IceCandidate candidate = 18;
+    // Dial-path end-of-candidates.
+    Finish finish = 19;
+    // Dial-path handshake failure.
+    HandshakeError handshake_error = 43;
+  }
+}
+
+// One live room member advertised by the signaling server.
+message PeerInfo {
+  // 32-byte peer id.
+  bytes peer_id = 1;
+  // 32-byte public key. Equal to `peer_id`.
+  bytes public_key = 2;
+}
+
+// Presence heartbeat. First client message after the WebSocket opens, then
+// repeated every SIGNALING_ADVERTISE_MS.
+message Advertise {
+  // Shared room secret.
+  string room_id = 1;
+  // Advertised peer id.
+  bytes peer_id = 2;
+  // Advertised public key. Must equal `peer_id`.
+  bytes public_key = 3;
+}
+
+// Server accepted an advertisement.
+message AdvertiseOk {
+  // Room the peer was admitted to.
+  string room_id = 1;
+}
+
+// Why the server rejected an advertisement.
+enum AdvertiseRejectReason {
+  // Unspecified reject reason.
+  ADVERTISE_REJECT_UNKNOWN = 0;
+  // The room already has `MAX_PEERS` live members.
+  ADVERTISE_REJECT_ROOM_FULL = 1;
+  // `peer_id` is already live on another socket.
+  ADVERTISE_REJECT_DUPLICATE_PEER = 2;
+  // `peer_id` or `public_key` is invalid, or the two differ.
+  ADVERTISE_REJECT_BAD_KEY = 3;
+}
+
+// Server rejected an advertisement. The socket is then closed.
+message AdvertiseReject {
+  // Why the advertisement was rejected.
+  AdvertiseRejectReason reason = 1;
+}
+
+// Ask the server for live peers in a room.
+message ListPeers {
+  // Room whose live members should be listed.
+  string room_id = 1;
+}
+
+// Live peers in a room, sent in reply to `ListPeers`.
+message PeerList {
+  // Live room members, excluding the requester.
+  repeated PeerInfo peers = 1;
+}
+
+// Unicast offer. The dialer is the offerer.
+message Dial {
+  // SDP offer from the dialer.
+  IceOffer offer = 1;
+}
+
+// Callee accepts and returns the SDP answer.
+message AcceptDial {
+  // SDP answer from the callee.
+  IceAnswer answer = 1;
+}
+
+// Callee refuses a dial.
+message RejectDial {}
+
+// End-of-candidates on the dial path.
+message Finish {}
+
+// Handshake failed on either side of a dial.
+message HandshakeError {}

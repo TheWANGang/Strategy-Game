@@ -15,14 +15,20 @@ use crate::wasm::error::{bytes_from_js, js_error};
 
 /// Signaling WebSocket backed by the browser `WebSocket` API.
 pub struct WebSignaling {
+    /// Browser WebSocket.
     socket: WebSocket,
+    /// Inbound signaling messages and socket errors.
     incoming: Mutex<mpsc::UnboundedReceiver<Result<SignalingMessage>>>,
+    /// Message callback kept alive for the lifetime of the socket.
     _on_message: Closure<dyn FnMut(MessageEvent)>,
+    /// Close callback kept alive for the lifetime of the socket.
     _on_close: Closure<dyn FnMut(web_sys::Event)>,
+    /// Error callback kept alive for the lifetime of the socket.
     _on_error: Closure<dyn FnMut(web_sys::Event)>,
 }
 
 impl std::fmt::Debug for WebSignaling {
+    /// Format the WebSocket ready state.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebSignaling")
             .field("ready_state", &self.socket.ready_state())
@@ -31,6 +37,7 @@ impl std::fmt::Debug for WebSignaling {
 }
 
 impl WebSignaling {
+    /// Open a `ws:` or `wss:` signaling socket and wait until it is ready.
     pub(crate) async fn connect(url: &str) -> Result<Self> {
         if !(url.starts_with("ws://") || url.starts_with("wss://")) {
             return Err(Error::InvalidConfig(format!(
@@ -119,10 +126,12 @@ impl WebSignaling {
 }
 
 impl SignalingSocket for WebSignaling {
+    /// Send one binary WebSocket message.
     async fn send(&self, bytes: &[u8]) -> Result<()> {
         self.socket.send_with_u8_array(bytes).map_err(js_error)
     }
 
+    /// Receive the next binary message, or an error from the socket callbacks.
     async fn recv(&self) -> Result<SignalingMessage> {
         let mut incoming = self.incoming.lock().await;
         match incoming.next().await {
@@ -132,6 +141,7 @@ impl SignalingSocket for WebSignaling {
         }
     }
 
+    /// Close the signaling WebSocket.
     async fn close(&self) -> Result<()> {
         self.socket.close().map_err(js_error)
     }

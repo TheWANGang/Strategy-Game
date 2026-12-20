@@ -9,7 +9,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::StreamExt;
-use mesh::{Clock, Event, Mesh, MeshConfig, PeerId, PeerStatus};
+use mesh::{Clock, Event, Mesh, MeshConfig, PeerId, PeerStatus, SignatureError, Signer, Verifier};
 use prost::Message;
 use protocol::PROTOCOL_VERSION;
 use protocol::v1::{
@@ -33,6 +33,13 @@ struct FabricInner {
     blocked: BTreeSet<(PeerId, PeerId)>,
     reject: Option<AdvertiseRejectReason>,
     signaling_up: bool,
+    tamper_next_body: Option<TamperBody>,
+}
+
+#[derive(Clone, Copy)]
+enum TamperBody {
+    AppPayload,
+    MsgRelay,
 }
 
 struct Room {
@@ -82,6 +89,7 @@ impl Fabric {
                 blocked: BTreeSet::new(),
                 reject: None,
                 signaling_up: true,
+                tamper_next_body: None,
             })),
         }
     }
@@ -106,6 +114,18 @@ impl Fabric {
 
     fn drop_signaling(&self) {
         self.inner.lock().expect("fabric").signaling_up = false;
+    }
+
+    fn session_count(&self) -> u64 {
+        self.inner.lock().expect("fabric").next_session
+    }
+
+    fn tamper_next_app_payload(&self) {
+        self.inner.lock().expect("fabric").tamper_next_body = Some(TamperBody::AppPayload);
+    }
+
+    fn tamper_next_msg_relay(&self) {
+        self.inner.lock().expect("fabric").tamper_next_body = Some(TamperBody::MsgRelay);
     }
 
     fn unblock_pair(&self, a: PeerId, b: PeerId) {
@@ -198,6 +218,19 @@ impl Fabric {
         Ok(())
     }
 
+    fn close_session(&self, local: u64) -> TransportResult<()> {
+        let inner = self.fabric_pair_guard()?;
+        if let Some(remote) = inner
+            .sessions
+            .get(&local)
+            .and_then(|session| session.pair)
+            .and_then(|id| inner.sessions.get(&id))
+        {
+            let _ = remote.inbox.unbounded_send(None);
+        }
+        Ok(())
+    }
+
     fn fabric_pair_guard(&self) -> TransportResult<std::sync::MutexGuard<'_, FabricInner>> {
         self.inner
             .lock()
@@ -207,6 +240,20 @@ impl Fabric {
 
 fn ordered(a: PeerId, b: PeerId) -> (PeerId, PeerId) {
     if a < b { (a, b) } else { (b, a) }
+}
+
+fn has_body(frame: &[u8], wanted: TamperBody) -> bool {
+    let Ok(bytes) = protocol::frame::decode_mesh_frame(frame) else {
+        return false;
+    };
+    let Ok(envelope) = Envelope::decode(bytes) else {
+        return false;
+    };
+    matches!(
+        (wanted, envelope.body),
+        (TamperBody::AppPayload, Some(envelope::Body::AppPayload(_)))
+            | (TamperBody::MsgRelay, Some(envelope::Body::MsgRelay(_)))
+    )
 }
 
 fn peer(byte: u8) -> PeerId {
@@ -223,12 +270,64 @@ fn config(id: PeerId) -> MeshConfig {
     }
 }
 
+struct TestSigner(PeerId);
+
+impl Signer for TestSigner {
+    fn peer_id(&self) -> PeerId {
+        self.0
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignatureError> {
+        Ok(test_signature(self.0, message))
+    }
+}
+
+struct TestVerifier;
+
+impl Verifier for TestVerifier {
+    fn verify(
+        &self,
+        signer: PeerId,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, SignatureError> {
+        Ok(signature == test_signature(signer, message))
+    }
+}
+
+fn test_signature(peer: PeerId, message: &[u8]) -> Vec<u8> {
+    let mut state = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in peer.as_bytes().iter().chain(message) {
+        state ^= u64::from(*byte);
+        state = state.wrapping_mul(0x0100_0000_01b3).rotate_left(11);
+    }
+    let mut signature = Vec::with_capacity(protocol::SIGNATURE_BYTES);
+    for _ in 0..protocol::SIGNATURE_BYTES / std::mem::size_of::<u64>() {
+        state = state.rotate_left(17).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        signature.extend_from_slice(&state.to_be_bytes());
+    }
+    signature
+}
+
+async fn join(fabric: &Fabric, clock: FakeClock, id: PeerId) -> Mesh<FakeTransport, FakeClock> {
+    Mesh::join(
+        fabric.transport(),
+        clock,
+        config(id),
+        TestSigner(id),
+        TestVerifier,
+    )
+    .await
+    .expect("join")
+}
+
 fn server_envelope(body: envelope::Body) -> Vec<u8> {
     Envelope {
         version: PROTOCOL_VERSION,
         from: Vec::new(),
         to: Vec::new(),
         msg_id: 1,
+        signature: Vec::new(),
         body: Some(body),
     }
     .encode_to_vec()
@@ -477,7 +576,7 @@ impl PeerSession for FakeSession {
     }
 
     async fn close(&self) -> TransportResult<()> {
-        Ok(())
+        self.fabric.close_session(self.id)
     }
 }
 
@@ -487,18 +586,31 @@ impl MessageChannel for FakeChannel {
     }
 
     async fn send(&self, bytes: &[u8]) -> TransportResult<()> {
-        let inner = self
-            .fabric
-            .inner
-            .lock()
-            .map_err(|_| transport::Error::Backend("fabric poisoned".into()))?;
-        let inbox = inner
-            .sessions
-            .get(&self.remote)
-            .map(|session| session.inbox.clone())
-            .ok_or(transport::Error::Closed)?;
+        let (inbox, tamper) = {
+            let mut inner = self
+                .fabric
+                .inner
+                .lock()
+                .map_err(|_| transport::Error::Backend("fabric poisoned".into()))?;
+            let tamper = inner
+                .tamper_next_body
+                .is_some_and(|body| has_body(bytes, body));
+            if tamper {
+                inner.tamper_next_body = None;
+            }
+            let inbox = inner
+                .sessions
+                .get(&self.remote)
+                .map(|session| session.inbox.clone())
+                .ok_or(transport::Error::Closed)?;
+            (inbox, tamper)
+        };
+        let mut frame = bytes.to_vec();
+        if tamper && let Some(byte) = frame.last_mut() {
+            *byte ^= 1;
+        }
         inbox
-            .unbounded_send(Some(bytes.to_vec()))
+            .unbounded_send(Some(frame))
             .map_err(|_| transport::Error::Closed)
     }
 
@@ -575,12 +687,8 @@ where
 async fn two_peers_join_and_exchange_payload() {
     let fabric = Fabric::new();
     let clock = FakeClock::new();
-    let mut a = Mesh::join(fabric.transport(), clock.clone(), config(peer(1)))
-        .await
-        .expect("join a");
-    let mut b = Mesh::join(fabric.transport(), clock.clone(), config(peer(2)))
-        .await
-        .expect("join b");
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
     clock.advance(protocol::SIGNALING_LIST_MS);
 
     drive_until(&mut [&mut a, &mut b], |meshes| {
@@ -588,6 +696,9 @@ async fn two_peers_join_and_exchange_payload() {
             && meshes[1].status(peer(1)) == Some(PeerStatus::Direct)
     })
     .await;
+
+    assert_eq!(a.topology_edges(), vec![(peer(1), peer(2))]);
+    assert_eq!(a.route_to(peer(2)), Some(vec![peer(1), peer(2)]));
 
     a.send(peer(2), b"hello-b").await.expect("send");
     let payload = loop {
@@ -605,12 +716,133 @@ async fn two_peers_join_and_exchange_payload() {
 }
 
 #[tokio::test]
+async fn restarted_peer_reconnects_without_waiting_for_direct_ice_backoff() {
+    let fabric = Fabric::new();
+    let clock = FakeClock::new();
+    let mut stable = join(&fabric, clock.clone(), peer(1)).await;
+    let mut old_process = join(&fabric, clock.clone(), peer(2)).await;
+    clock.advance(protocol::SIGNALING_LIST_MS);
+
+    drive_until(&mut [&mut stable, &mut old_process], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(1)) == Some(PeerStatus::Direct)
+    })
+    .await;
+
+    old_process.leave().await.expect("old process leaves");
+    assert_eq!(stable.status(peer(2)), Some(PeerStatus::Direct));
+
+    let mut restarted = join(&fabric, clock.clone(), peer(2)).await;
+    let _ = restarted.next_event().await.expect("joined event");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if stable.status(peer(2)) == Some(PeerStatus::Direct)
+            && restarted.status(peer(1)) == Some(PeerStatus::Direct)
+        {
+            return;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(20), stable.next_event()).await;
+        let _ = tokio::time::timeout(Duration::from_millis(20), restarted.next_event()).await;
+    }
+    panic!(
+        "direct reconnect failed: stable={:?}, restarted={:?}",
+        stable.status(peer(2)),
+        restarted.status(peer(1))
+    );
+}
+
+#[tokio::test]
+async fn tampered_direct_payload_closes_the_peer_link() {
+    let fabric = Fabric::new();
+    let clock = FakeClock::new();
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
+    clock.advance(protocol::SIGNALING_LIST_MS);
+
+    drive_until(&mut [&mut a, &mut b], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(1)) == Some(PeerStatus::Direct)
+    })
+    .await;
+
+    fabric.tamper_next_app_payload();
+    a.send(peer(2), b"tampered").await.expect("send");
+    drive_until(&mut [&mut b], |meshes| {
+        meshes[0].status(peer(1)) != Some(PeerStatus::Direct)
+    })
+    .await;
+    assert_ne!(b.status(peer(1)), Some(PeerStatus::Direct));
+}
+
+#[tokio::test]
+async fn tampered_relay_hop_signature_closes_the_peer_link() {
+    let fabric = Fabric::new();
+    fabric.block_pair(peer(1), peer(3));
+    let clock = FakeClock::new();
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
+    let mut c = join(&fabric, clock.clone(), peer(3)).await;
+    clock.advance(protocol::SIGNALING_LIST_MS);
+
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(3)) == Some(PeerStatus::Direct)
+            && meshes[2].status(peer(2)) == Some(PeerStatus::Direct)
+    })
+    .await;
+
+    clock.advance(protocol::ICE_TIMEOUT_MS + 1);
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(3)) == Some(PeerStatus::Direct)
+            && meshes[2].status(peer(2)) == Some(PeerStatus::Direct)
+    })
+    .await;
+    clock.advance(protocol::ICE_TIMEOUT_MS + 1);
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(3)) == Some(PeerStatus::Relayed)
+            && meshes[2].status(peer(1)) == Some(PeerStatus::Relayed)
+    })
+    .await;
+
+    assert_eq!(a.route_to(peer(3)), Some(vec![peer(1), peer(2), peer(3)]));
+    assert!(a.topology_edges().contains(&(peer(2), peer(3))));
+    let c_snapshot = a
+        .topology()
+        .into_iter()
+        .find(|snapshot| snapshot.peer_id == peer(3))
+        .expect("forwarded topology snapshot");
+    assert!(!c_snapshot.stale);
+    assert_eq!(c_snapshot.neighbors, vec![peer(2)]);
+    let b_snapshot = a
+        .topology()
+        .into_iter()
+        .find(|snapshot| snapshot.peer_id == peer(2))
+        .expect("neighbor topology snapshot");
+    assert!(b_snapshot.reachable_peers.contains(&peer(3)));
+
+    fabric.tamper_next_msg_relay();
+    a.send(peer(3), b"tampered relay").await.expect("send");
+    drive_until(&mut [&mut b], |meshes| {
+        meshes[0].status(peer(1)) != Some(PeerStatus::Direct)
+    })
+    .await;
+    assert_ne!(b.status(peer(1)), Some(PeerStatus::Direct));
+}
+
+#[tokio::test]
 async fn join_reject_is_reported() {
     let fabric = Fabric::new();
     fabric.reject_joins(AdvertiseRejectReason::AdvertiseRejectRoomFull);
-    let err = Mesh::join(fabric.transport(), FakeClock::new(), config(peer(1)))
-        .await
-        .expect_err("reject");
+    let err = Mesh::join(
+        fabric.transport(),
+        FakeClock::new(),
+        config(peer(1)),
+        TestSigner(peer(1)),
+        TestVerifier,
+    )
+    .await
+    .expect_err("reject");
     assert!(matches!(
         err,
         mesh::Error::JoinRejected(AdvertiseRejectReason::AdvertiseRejectRoomFull)
@@ -618,24 +850,33 @@ async fn join_reject_is_reported() {
 }
 
 #[tokio::test]
+async fn join_rejects_signer_for_a_different_peer_id() {
+    let fabric = Fabric::new();
+    let err = Mesh::join(
+        fabric.transport(),
+        FakeClock::new(),
+        config(peer(1)),
+        TestSigner(peer(2)),
+        TestVerifier,
+    )
+    .await
+    .expect_err("mismatched signer");
+    assert!(matches!(err, mesh::Error::InvalidConfig(_)));
+}
+
+#[tokio::test]
 async fn third_peer_joins_existing_mesh() {
     let fabric = Fabric::new();
     let clock = FakeClock::new();
-    let mut a = Mesh::join(fabric.transport(), clock.clone(), config(peer(1)))
-        .await
-        .expect("a");
-    let mut b = Mesh::join(fabric.transport(), clock.clone(), config(peer(2)))
-        .await
-        .expect("b");
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
     clock.advance(protocol::SIGNALING_LIST_MS);
     drive_until(&mut [&mut a, &mut b], |meshes| {
         meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
     })
     .await;
 
-    let mut c = Mesh::join(fabric.transport(), clock.clone(), config(peer(3)))
-        .await
-        .expect("c");
+    let mut c = join(&fabric, clock.clone(), peer(3)).await;
     clock.advance(protocol::SIGNALING_LIST_MS);
     drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
         meshes[2].status(peer(1)) == Some(PeerStatus::Direct)
@@ -650,15 +891,9 @@ async fn failed_direct_path_relays_payload() {
     let fabric = Fabric::new();
     fabric.block_pair(peer(1), peer(3));
     let clock = FakeClock::new();
-    let mut a = Mesh::join(fabric.transport(), clock.clone(), config(peer(1)))
-        .await
-        .expect("a");
-    let mut b = Mesh::join(fabric.transport(), clock.clone(), config(peer(2)))
-        .await
-        .expect("b");
-    let mut c = Mesh::join(fabric.transport(), clock.clone(), config(peer(3)))
-        .await
-        .expect("c");
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
+    let mut c = join(&fabric, clock.clone(), peer(3)).await;
     clock.advance(protocol::SIGNALING_LIST_MS);
 
     drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
@@ -675,6 +910,15 @@ async fn failed_direct_path_relays_payload() {
             && meshes[2].status(peer(1)) == Some(PeerStatus::Relayed)
     })
     .await;
+
+    let sessions_before_retry = fabric.session_count();
+    clock.advance(protocol::ICE_RETRY_MS + 1);
+    drive_until(&mut [&mut a, &mut b, &mut c], |_| {
+        fabric.session_count() > sessions_before_retry
+    })
+    .await;
+    assert_eq!(a.status(peer(3)), Some(PeerStatus::Relayed));
+    assert_eq!(c.status(peer(1)), Some(PeerStatus::Relayed));
 
     a.send(peer(3), b"via-b").await.expect("relay send");
     let start = tokio::time::Instant::now();
@@ -695,19 +939,82 @@ async fn failed_direct_path_relays_payload() {
 }
 
 #[tokio::test]
+async fn peer_gone_removes_a_versioned_remote_edge() {
+    let fabric = Fabric::new();
+    fabric.block_pair(peer(1), peer(3));
+    let clock = FakeClock::new();
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
+    let mut c = join(&fabric, clock.clone(), peer(3)).await;
+    clock.advance(protocol::SIGNALING_LIST_MS);
+
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(3)) == Some(PeerStatus::Direct)
+            && meshes[2].status(peer(2)) == Some(PeerStatus::Direct)
+    })
+    .await;
+    clock.advance(protocol::ICE_TIMEOUT_MS + 1);
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(3)) == Some(PeerStatus::Relayed)
+            && meshes[2].status(peer(1)) == Some(PeerStatus::Relayed)
+    })
+    .await;
+    assert_eq!(c.route_to(peer(1)), Some(vec![peer(3), peer(2), peer(1)]));
+
+    a.leave().await.expect("leave");
+    drive_until(&mut [&mut b, &mut c], |meshes| {
+        meshes[1].status(peer(1)) == Some(PeerStatus::Unreachable)
+            && meshes[1].route_to(peer(1)).is_none()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stale_topology_expires_from_the_routing_graph() {
+    let fabric = Fabric::new();
+    fabric.block_pair(peer(1), peer(3));
+    let clock = FakeClock::new();
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
+    let mut c = join(&fabric, clock.clone(), peer(3)).await;
+    clock.advance(protocol::SIGNALING_LIST_MS);
+
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(3)) == Some(PeerStatus::Direct)
+            && meshes[2].status(peer(2)) == Some(PeerStatus::Direct)
+    })
+    .await;
+    clock.advance(protocol::ICE_TIMEOUT_MS + 1);
+    drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {
+        meshes[0].status(peer(3)) == Some(PeerStatus::Relayed)
+            && meshes[0]
+                .topology()
+                .iter()
+                .any(|snapshot| snapshot.peer_id == peer(3) && !snapshot.stale)
+    })
+    .await;
+
+    clock.advance(protocol::GOSSIP_INTERVAL_MS * 3 + 1);
+    drive_until(&mut [&mut a], |meshes| {
+        meshes[0]
+            .topology()
+            .iter()
+            .any(|snapshot| snapshot.peer_id == peer(3) && snapshot.stale)
+    })
+    .await;
+    assert!(a.route_to(peer(3)).is_none());
+}
+
+#[tokio::test]
 async fn ice_relay_retries_after_signaling_drop() {
     let fabric = Fabric::new();
     fabric.block_pair(peer(1), peer(3));
     let clock = FakeClock::new();
-    let mut a = Mesh::join(fabric.transport(), clock.clone(), config(peer(1)))
-        .await
-        .expect("a");
-    let mut b = Mesh::join(fabric.transport(), clock.clone(), config(peer(2)))
-        .await
-        .expect("b");
-    let mut c = Mesh::join(fabric.transport(), clock.clone(), config(peer(3)))
-        .await
-        .expect("c");
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
+    let mut c = join(&fabric, clock.clone(), peer(3)).await;
     clock.advance(protocol::SIGNALING_LIST_MS);
 
     drive_until(&mut [&mut a, &mut b, &mut c], |meshes| {

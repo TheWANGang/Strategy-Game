@@ -16,6 +16,7 @@ pub enum FrameError {
 }
 
 impl std::fmt::Display for FrameError {
+    /// Format the framing error for logs and callers.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooLarge => write!(f, "frame exceeds MAX_FRAME_BYTES ({MAX_FRAME_BYTES})"),
@@ -24,6 +25,7 @@ impl std::fmt::Display for FrameError {
     }
 }
 
+/// Marker impl; [`std::fmt::Display`] is the public message.
 impl std::error::Error for FrameError {}
 
 /// Prefix a protobuf `Envelope` with a big-endian `u32` length for the `sg`

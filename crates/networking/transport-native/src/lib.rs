@@ -6,8 +6,11 @@
 
 #![warn(missing_docs)]
 
+/// Native `sg` data channel.
 mod channel;
+/// Native peer sessions and the [`NativeTransport`] entry point.
 mod session;
+/// Native signaling WebSocket.
 mod signaling;
 
 pub use session::{NativeSession, NativeTransport};

@@ -11,6 +11,10 @@ turns, joiners, and disconnects for new work live there.
 - [0002: Authority: a voted host](0002-authority-voted-host.md) (superseded by 0010)
 - [0006: When the host disconnects](0006-host-disconnect.md) (superseded by 0014)
 
+The current proposed referee authority and quorum-voted leadership model is
+[ADR 0030](../netv2/0030-game-referee-and-leadership-voting.md), with its
+[turn protocol specification](../netv2/referee-turn-protocol.md).
+
 ## Open questions
 
 Moved to [networking v2](../netv2/README.md).

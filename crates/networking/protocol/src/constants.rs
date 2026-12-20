@@ -12,6 +12,9 @@ pub const MAX_PEERS: usize = 8;
 /// Length of a peer id and of a public key.
 pub const PEER_ID_BYTES: usize = 32;
 
+/// Length of an Ed25519 signature.
+pub const SIGNATURE_BYTES: usize = 64;
+
 /// Time to receive a valid remote `Hello` after `sg` opens.
 pub const HELLO_TIMEOUT_MS: u64 = 10_000;
 

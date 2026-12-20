@@ -13,13 +13,18 @@ use web_sys::{MessageEvent, RtcDataChannel, RtcDataChannelState, RtcDataChannelT
 
 use crate::wasm::error::{bytes_from_js, js_error};
 
+/// Shared open/closed flags for a browser data channel.
 struct ChannelState {
+    /// Whether the channel has opened.
     open: Cell<bool>,
+    /// Whether the channel has closed or failed.
     closed: Cell<bool>,
+    /// Waiters blocked on [`WebChannel::wait_open`].
     waiters: RefCell<Vec<oneshot::Sender<()>>>,
 }
 
 impl ChannelState {
+    /// Wake every waiter blocked on open or close.
     fn notify(&self) {
         for waiter in self.waiters.borrow_mut().drain(..) {
             let _ = waiter.send(());
@@ -29,17 +34,26 @@ impl ChannelState {
 
 /// Reliable ordered data channel backed by the browser `RtcDataChannel`.
 pub struct WebChannel {
+    /// Browser data channel.
     inner: RtcDataChannel,
+    /// Channel label. Mesh sessions require `sg`.
     label: String,
+    /// Shared open and closed flags.
     state: Rc<ChannelState>,
+    /// Inbound binary messages. `None` means the channel closed.
     incoming: Mutex<mpsc::UnboundedReceiver<Option<Vec<u8>>>>,
+    /// Open callback kept alive for the lifetime of the channel.
     _on_open: Closure<dyn FnMut(web_sys::Event)>,
+    /// Message callback kept alive for the lifetime of the channel.
     _on_message: Closure<dyn FnMut(MessageEvent)>,
+    /// Close callback kept alive for the lifetime of the channel.
     _on_close: Closure<dyn FnMut(web_sys::Event)>,
+    /// Error callback kept alive for the lifetime of the channel.
     _on_error: Closure<dyn FnMut(web_sys::Event)>,
 }
 
 impl std::fmt::Debug for WebChannel {
+    /// Format label and open/closed flags.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebChannel")
             .field("label", &self.label)
@@ -50,6 +64,7 @@ impl std::fmt::Debug for WebChannel {
 }
 
 impl WebChannel {
+    /// Require label `sg` and install channel callbacks.
     pub(crate) fn attach(inner: RtcDataChannel) -> Result<Self> {
         let label = inner.label();
         if label != DATA_CHANNEL_LABEL {
@@ -115,10 +130,12 @@ impl WebChannel {
         })
     }
 
+    /// Whether the channel is open and not closed.
     pub(crate) fn is_open(&self) -> bool {
         self.state.open.get() && !self.state.closed.get()
     }
 
+    /// Wait until the channel opens, or return [`Error::Closed`].
     pub(crate) async fn wait_open(&self) -> Result<()> {
         loop {
             if self.is_open() {
@@ -141,10 +158,12 @@ impl WebChannel {
 }
 
 impl MessageChannel for WebChannel {
+    /// Channel label. Mesh sessions use `sg`.
     fn label(&self) -> &str {
         &self.label
     }
 
+    /// Send one binary message on the open channel.
     async fn send(&self, bytes: &[u8]) -> Result<()> {
         if !self.is_open() {
             return Err(Error::Closed);
@@ -152,6 +171,7 @@ impl MessageChannel for WebChannel {
         self.inner.send_with_u8_array(bytes).map_err(js_error)
     }
 
+    /// Receive one binary message, or `None` if the channel closed.
     async fn recv(&self) -> Result<Option<Vec<u8>>> {
         let mut incoming = self.incoming.lock().await;
         match incoming.next().await {
@@ -160,6 +180,7 @@ impl MessageChannel for WebChannel {
         }
     }
 
+    /// Close the browser data channel.
     async fn close(&self) -> Result<()> {
         self.state.closed.set(true);
         self.state.notify();

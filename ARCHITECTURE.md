@@ -11,8 +11,8 @@ Most of what crosses those boundaries is not decided yet; see the
 ## Crates and dependency direction
 
 ```
-layer 4   apps         web               native            signaling
-layer 3   roles        lobby             host               client
+layer 4   apps         web               native            signaling       networking-demo
+layer 3   roles        lobby             host  leadership  turnstate  client
 layer 2   mesh         mesh
 layer 1   backends     transport-native  transport-web
 layer 0   foundation   sim               transport          protocol
@@ -34,12 +34,15 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `transport-native` | `transport` | Native shim from `webrtc` and WebSocket onto `transport`. |
 | `transport-web` | `transport` | Browser shim from `RtcPeerConnection` and `WebSocket` onto `transport`. |
 | `mesh` | `transport`, `protocol` | Advertise, Hello, gossip, ICE relay, and message relay. Knows nothing about the game. |
+| `leadership` | `mesh` | Fixed-roster quorum votes, signed election certificates, and referee pause/rejoin/activation state. Does not own the mesh loop or game state. |
+| `turnstate` | nothing in the workspace | Network-specific action logs, turn readiness and collection reducer, and unsigned turn-certificate contents. The client executes its effects. |
 | `lobby` | `protocol`, `mesh` | Finding peers and handing out the resulting connections. |
-| `host` | `sim`, `protocol`, `mesh` | Retired. Networking v2 has no authoritative host. |
-| `client` | `sim`, `protocol`, `mesh` | The player's side: submits commands, keeps the local view up to date, handles reconnecting. |
+| `host` | `sim`, `protocol`, `mesh` | Retired as a separate role. The elected authority runs within `client`, as described in [ADR 0030](docs/adr/netv2/0030-game-referee-and-leadership-voting.md). |
+| `client` | `sim`, `protocol`, `mesh`, `leadership`, `turnstate` | The player's runtime: owns the mesh loop and networking reducer adapters, submits commands, keeps the local view up to date, reconnects, and may serve as the elected referee. |
 | `web` | `sim`, `protocol`, `mesh`, `transport`, `transport-web`, `lobby`, `host`, `client` | Browser presentation, input, and wiring. |
 | `native` | `sim`, `protocol`, `mesh`, `transport`, `transport-native`, `lobby`, `host`, `client` | Native presentation, input, and wiring. |
 | `signaling` | `protocol` | In-memory WebSocket signaling server: advertise, list peers, and unicast dial handshake. |
+| `networking-demo` | `mesh`, `transport-web`, `leadership`, `turnstate` | Browser-only integration example for the networking stack; not a production client. |
 
 Each crate has a `README.md` stating its contract in more detail.
 
@@ -66,9 +69,10 @@ the code, plus a few that sit outside it:
    Anything `sim` needs from outside arrives as data.
 2. **The mesh is game-agnostic.** It moves opaque bytes. Swapping a transport
    backend must not touch anything above `mesh`.
-3. **`host` and `client` do not know about each other or about `lobby`.** They meet
-   only through `protocol`. The app connects the lobby's result to the role, so each
-   of the three can be built and tested alone.
+3. **The peer runtime does not depend on `lobby`.** The app passes the lobby's
+   locked roster and connections to `client`; `client` drives `mesh` and uses
+   `leadership` and `turnstate` for follower or elected-referee behavior. The
+   retired `host` crate is not a separate authority role.
 4. **Each crate can be tested on its own.** Where a crate needs a lower layer at test
    time, it uses a fake (for example an in-memory transport) rather than the real thing.
 5. **Presentation never reaches into game state directly.** It renders what `client`
