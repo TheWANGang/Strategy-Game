@@ -6,15 +6,17 @@
 //! stopping at water), then plots along the paths, then a house on each plot, long side to the
 //! path, with a worn yard and a garden behind.
 //!
-//! Scale note (ADR 0026 §7): buildings are drawn at `HOUSE_SCALE` × true size, like the
-//! trees, so a cottage reads as a shape at village zoom instead of a 3-pixel speck.
+//! Scale note (ADR 0026 §7, amended 2026-12-20): houses and trees share one size
+//! exaggeration that eases from true size close up to `HOUSE_SCALE` at village zoom
+//! (`size_exaggeration` in mod.rs). The layout is made once at `HOUSE_SCALE` spacing, so
+//! houses grow and shrink in place and never slide over the ground while zooming.
 
 use glam::DVec2;
 
 use crate::world::{World, flags};
 
-/// Exaggeration applied to buildings, paths and plots (stated per ADR 0026 §7).
-pub const HOUSE_SCALE: f64 = 3.0;
+/// Largest size exaggeration of houses and trees, and the spacing the layout is made at.
+pub const HOUSE_SCALE: f64 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct House {

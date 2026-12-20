@@ -27,6 +27,16 @@ const SHADOW_RES: u32 = 2048;
 const MAX_RIVER_SEGMENTS: usize = 16_384;
 const TREE_CARDS: u32 = 1; // one impostor quad per tree
 const TREE_BASE_SPACING_M: f64 = 24.0;
+/// True height of a mid-sized tree, before `size_exaggeration`.
+const TREE_TRUE_SIZE_M: f32 = 18.0;
+
+/// One size exaggeration shared by houses and trees (ADR 0026 §7, Benjamin 2026-12-20):
+/// true size up to 300 m view half-width, easing to `HOUSE_SCALE` by 1.5 km, so close up the
+/// hamlet sits on the land at its real size and from further out it still reads.
+fn size_exaggeration(half_width_m: f32) -> f32 {
+    let t = ((half_width_m - 300.0) / 1_200.0).clamp(0.0, 1.0);
+    1.0 + (settlement::HOUSE_SCALE as f32 - 1.0) * t * t * (3.0 - 2.0 * t)
+}
 /// Reserved tree seed meaning "planted": skips clearing and growth rules (see trees.wgsl).
 const PLANTED_TREE_SEED: u32 = 0xFFFF_FF51;
 /// Smoke puffs per chimney; keep in step with `PUFFS` in houses.wgsl.
@@ -1268,7 +1278,11 @@ impl CdlodRenderer {
             if let Some(t) = st.landmark_tree {
                 let p = st.hearth + (t - st.hearth) * g_settle as f64;
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
-                let crown = (40.0 * (half_width_m / 650.0).max(1.0).powf(0.34)).min(290.0);
+                let crown = (TREE_TRUE_SIZE_M
+                    * 1.1
+                    * size_exaggeration(half_width_m)
+                    * (half_width_m / 650.0).max(1.0).powf(0.34))
+                .min(290.0);
                 trees.push(TreeInst {
                     local_xz_size: [l.x, l.z, crown],
                     seed: PLANTED_TREE_SEED,
@@ -1322,16 +1336,20 @@ impl CdlodRenderer {
                 if n < MAX_DECO_PLOTS {
                     let c = loc(pl.pos);
                     deco.plots[n * 2] = [c[0], c[1], pl.yaw, pl.kind as u32 as f32];
-                    deco.plots[n * 2 + 1] = [pl.half[0] * g, pl.half[1] * g, g, 0.0];
+                    // Yards and gardens shrink with their houses, in place.
+                    let k = g * size_exaggeration(half_width_m) / settlement::HOUSE_SCALE as f32;
+                    deco.plots[n * 2 + 1] = [pl.half[0] * k, pl.half[1] * k, g, 0.0];
                     deco.counts[1] += 1;
                 }
             }
             for h in &st.houses {
                 if houses.len() < MAX_HOUSES {
                     let c = loc(h.pos);
+                    // Laid out at HOUSE_SCALE; drawn at the shared exaggeration, in place.
+                    let k = g * size_exaggeration(half_width_m) / settlement::HOUSE_SCALE as f32;
                     houses.push(HouseInst {
-                        pos_yaw: [c[0], c[1], h.yaw, h.length * g],
-                        dims: [h.width * g, h.wall_m * g, h.roof_m * g, h.door_side],
+                        pos_yaw: [c[0], c[1], h.yaw, h.length * k],
+                        dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
                         seed: [h.seed, 0, 0, 0],
                     });
                 }
@@ -1928,6 +1946,7 @@ fn scatter_trees_topfer(
     let tile_max_z = tile_min_z + tile_rect[3] as f64;
 
     let gen_crown_mult = (half_width_m / 650.0).max(1.0).powf(0.34);
+    let exaggeration = size_exaggeration(half_width_m);
     let mut out = Vec::with_capacity(((half_cells * 2 + 1) * (half_cells * 2 + 1)) as usize);
 
     for dz in -half_cells..=half_cells {
@@ -1961,8 +1980,8 @@ fn scatter_trees_topfer(
 
             // Smooth crown ease-in near Töpfer threshold so symbols never pop abruptly.
             let fade = ((keep - p_rank) / (keep * 0.24).max(0.01)).clamp(0.25, 1.0);
-            let base_crown = 36.0 * (0.82 + js * 0.44);
-            let crown_m = (base_crown * gen_crown_mult * fade).clamp(14.0, 290.0);
+            let base_crown = TREE_TRUE_SIZE_M * (0.82 + js * 0.44) * exaggeration;
+            let crown_m = (base_crown * gen_crown_mult * fade).clamp(7.0, 290.0);
 
             out.push(TreeInst {
                 local_xz_size: [

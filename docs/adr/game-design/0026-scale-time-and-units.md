@@ -106,6 +106,10 @@ each presentation layer:
   reads well.
 - **Trees:** at one hectare per cell, a cell of woodland holds a few hundred trees, so
   each drawn tree stands for a group of trees.
+- **Houses and trees (amended 2026-12-20):** one shared size exaggeration, true size at
+  the closest zooms (up to 300 m view half-width), easing to 2× by 1.5 km. Settlements are
+  laid out at 2× spacing once, so houses grow and shrink in place and nothing slides over
+  the ground while zooming.
 - **Units:** a unit is drawn as a few figures, more for bigger units, with its
   headcount shown. Figures are drawn larger than true scale so they can be seen.
 - **Terrain detail is drawn, not simulated.** Shrinking the cell made worlds look more
