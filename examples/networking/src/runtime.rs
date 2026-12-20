@@ -13,7 +13,7 @@ use transport_web::WebTransport;
 use turnstate::{
     Action, ActionOrigin, AttributedLog, CertificateBody, Effect as TurnEffect, Input as TurnInput,
     LeadershipTerm, ReadyUpdate, ResolvedAction, SeatId, SignedCertificate, TurnContext,
-    TurnCoordinator, TurnId, TurnLog, TurnResolution,
+    TurnCoordinator, TurnCoordinatorCheckpoint, TurnId, TurnLog, TurnPhase, TurnResolution,
 };
 use wasm_bindgen::JsValue;
 
@@ -22,9 +22,12 @@ use crate::clock::WebClock;
 use crate::identity::{self, Identity};
 use crate::ui::{GameControls, GameView, Ui};
 use crate::wire::{
-    AcceptedAction, DemoAction, DemoMessage, GameStateSnapshot, RosterChangeProof,
-    RosterChangeProposal, SignedRosterChangeApproval, UnsignedCertificate, decode_message,
-    encode_message, unsigned_certificate_bytes,
+    AcceptedAction, CheckpointActionOrigin, CheckpointCoordinatorPhase, CheckpointLog,
+    CheckpointReadiness, CheckpointTurnWindow, CoordinatorCheckpoint, DemoAction, DemoMessage,
+    GameCheckpoint, GameHistoryEntry, GameStateSnapshot, PendingRosterChangeCheckpoint,
+    RosterChangeProof, RosterChangeProposal, SeatActions, SignedGameCheckpoint,
+    SignedRosterChangeApproval, UnsignedCertificate, decode_message, encode_message,
+    game_checkpoint_bytes, unsigned_certificate_bytes,
 };
 
 type DemoMesh = Mesh<WebTransport, WebClock>;
@@ -42,9 +45,12 @@ struct Game {
     id: String,
     roster_epoch: u64,
     roster: Vec<PeerId>,
+    initial_roster_epoch: u64,
+    initial_roster: Vec<PeerId>,
     seats: BTreeMap<PeerId, SeatId>,
     candidate: PeerId,
     machine: LeadershipMachine,
+    leadership_proof: Option<Vec<u8>>,
     turn_id: u64,
     previous_turn: Option<TurnId>,
     turn_window: TurnWindow,
@@ -55,8 +61,12 @@ struct Game {
     readiness: BTreeMap<SeatId, (u64, bool)>,
     actions: BTreeMap<SeatId, Vec<DemoAction>>,
     coordinator: Option<TurnCoordinator<String>>,
+    coordinator_checkpoint: Option<TurnCoordinatorCheckpoint<String>>,
     last_result: Option<String>,
     pending_roster_change: Option<PendingRosterChange>,
+    history: Vec<GameHistoryEntry>,
+    last_checkpoint: Option<SignedGameCheckpoint>,
+    checkpoint_sequence: u64,
 }
 
 #[derive(Default)]
@@ -64,6 +74,8 @@ struct GameProgress {
     turn_id: u64,
     previous_turn: Option<TurnId>,
     last_result: Option<String>,
+    current_referee: Option<PeerId>,
+    current_term: u64,
 }
 
 struct PendingRosterChange {
@@ -88,6 +100,10 @@ struct PreparedAdmission {
 struct RosterActivationContext {
     game_id: String,
     old_roster: Roster,
+    initial_roster_epoch: u64,
+    initial_roster: Vec<PeerId>,
+    history: Vec<GameHistoryEntry>,
+    leadership_proof: Vec<u8>,
     old_epoch: u64,
     expected_leader: PeerId,
     expected_term: u64,
@@ -128,19 +144,22 @@ impl Game {
         if !roster.contains(&local_peer) {
             return Err("The fixed game roster does not include this peer.".to_owned());
         }
+        let initial_roster = roster.clone();
         let leadership_game_id =
             LeadershipGameId::new(id.as_bytes().to_vec()).map_err(|error| error.to_string())?;
         let persisted = identity
             .load_vote(&leadership_game_id, roster_epoch)
             .map_err(|error| format!("Could not load persisted election state: {error:?}"))?;
+        let local_voted =
+            progress.current_term < persisted.highest_term() && persisted.voted_for().is_some();
         let election_roster =
             Roster::new(roster_epoch, roster.iter().copied()).map_err(|error| error.to_string())?;
         let machine = LeadershipMachine::new(
             leadership_game_id,
             local_peer,
             election_roster,
-            None,
-            0,
+            progress.current_referee,
+            progress.current_term,
             persisted,
         )
         .map_err(|error| error.to_string())?;
@@ -157,22 +176,271 @@ impl Game {
             id,
             roster_epoch,
             roster,
+            initial_roster_epoch: roster_epoch,
+            initial_roster,
             seats,
             candidate,
             machine,
+            leadership_proof: None,
             turn_id: progress.turn_id,
             previous_turn: progress.previous_turn,
             turn_window: TurnWindow::Waiting,
             leadership_activated: false,
-            local_voted: false,
+            local_voted,
             local_ready: false,
             local_ready_revision: 0,
             readiness: BTreeMap::new(),
             actions: BTreeMap::new(),
             coordinator: None,
+            coordinator_checkpoint: None,
             last_result: progress.last_result,
             pending_roster_change: None,
+            history: Vec::new(),
+            last_checkpoint: None,
+            checkpoint_sequence: 0,
         })
+    }
+
+    fn checkpoint(&self, sequence: u64) -> Result<GameCheckpoint, String> {
+        let (leader, term) = self
+            .active_leader()
+            .ok_or_else(|| "A game checkpoint requires active leadership.".to_owned())?;
+        let leadership_proof = self
+            .machine
+            .active_proof()
+            .map_err(|error| error.to_string())?
+            .or_else(|| self.leadership_proof.clone())
+            .ok_or_else(|| "The active leader proof is unavailable.".to_owned())?;
+        let coordinator_checkpoint = self
+            .coordinator
+            .as_ref()
+            .map(TurnCoordinator::checkpoint)
+            .or_else(|| self.coordinator_checkpoint.clone());
+        let coordinator = coordinator_checkpoint
+            .as_ref()
+            .map(|checkpoint| coordinator_checkpoint_to_wire(&self.id, checkpoint))
+            .transpose()?;
+        let pending_roster_change =
+            self.pending_roster_change
+                .as_ref()
+                .map(|pending| PendingRosterChangeCheckpoint {
+                    proposal: pending.proposal.clone(),
+                    approvals: pending
+                        .approvals
+                        .iter()
+                        .map(|(voter, signature)| SignedRosterChangeApproval {
+                            proposal: pending.proposal.clone(),
+                            voter: voter.to_string(),
+                            signature: signature.clone(),
+                        })
+                        .collect(),
+                    certificate: pending.certificate.clone(),
+                });
+        Ok(GameCheckpoint {
+            sequence,
+            game_id: self.id.clone(),
+            initial_roster: peer_strings(self.initial_roster.iter().copied()),
+            initial_roster_epoch: self.initial_roster_epoch,
+            roster: peer_strings(self.roster.iter().copied()),
+            roster_epoch: self.roster_epoch,
+            candidate: self.candidate.to_string(),
+            leader: leader.to_string(),
+            term,
+            turn: self.turn_id,
+            previous_turn: self.previous_turn.map(|turn| turn.0),
+            last_result: self.last_result.clone(),
+            turn_window: match self.turn_window {
+                TurnWindow::Waiting => CheckpointTurnWindow::Waiting,
+                TurnWindow::Open => CheckpointTurnWindow::Open,
+                TurnWindow::Closed => CheckpointTurnWindow::Closed,
+            },
+            leadership_proof,
+            history: self.history.clone(),
+            actions: self
+                .actions
+                .iter()
+                .map(|(seat, actions)| SeatActions {
+                    seat: seat.0,
+                    actions: actions.clone(),
+                })
+                .collect(),
+            readiness: self
+                .readiness
+                .iter()
+                .map(|(seat, (revision, ready))| CheckpointReadiness {
+                    seat: seat.0,
+                    revision: *revision,
+                    ready: *ready,
+                })
+                .collect(),
+            coordinator,
+            pending_roster_change,
+        })
+    }
+
+    fn restore(
+        signed: SignedGameCheckpoint,
+        local_peer: PeerId,
+        identity: &Identity,
+    ) -> Result<Self, String> {
+        let checkpoint = signed.checkpoint;
+        if checkpoint.sequence == 0
+            || checkpoint.game_id.is_empty()
+            || checkpoint.game_id.len() > 256
+            || checkpoint.initial_roster_epoch == 0
+            || checkpoint.roster_epoch == 0
+            || checkpoint.term == 0
+            || checkpoint.previous_turn != checkpoint.turn.checked_sub(1)
+        {
+            return Err("The game checkpoint has invalid identity or sequence fields.".to_owned());
+        }
+        let initial_roster =
+            parse_sorted_roster(&checkpoint.initial_roster, checkpoint.initial_roster_epoch)?;
+        let roster = parse_sorted_roster(&checkpoint.roster, checkpoint.roster_epoch)?;
+        let current_roster = Roster::new(checkpoint.roster_epoch, roster.iter().copied())
+            .map_err(|error| error.to_string())?;
+        let leader = parse_peer(&checkpoint.leader)?;
+        let candidate = parse_peer(&checkpoint.candidate)?;
+        if !current_roster.contains(local_peer)
+            || !current_roster.contains(leader)
+            || !current_roster.contains(candidate)
+        {
+            return Err("The game checkpoint does not match the local roster member.".to_owned());
+        }
+        let leadership_game_id = LeadershipGameId::new(checkpoint.game_id.as_bytes().to_vec())
+            .map_err(|error| error.to_string())?;
+        let persisted = identity
+            .load_vote(&leadership_game_id, checkpoint.roster_epoch)
+            .map_err(|error| format!("Could not load persisted election state: {error:?}"))?;
+        if persisted.highest_term() == checkpoint.term
+            && persisted
+                .voted_for()
+                .is_some_and(|voted_for| voted_for != leader)
+        {
+            return Err(
+                "The checkpoint conflicts with this peer's persisted election vote.".to_owned(),
+            );
+        }
+        validate_checkpoint_history(&checkpoint, identity, &initial_roster)?;
+        let (proof_leader, proof_term) = LeadershipMachine::verify_active_proof(
+            &LeadershipGameId::new(checkpoint.game_id.as_bytes().to_vec())
+                .map_err(|error| error.to_string())?,
+            &current_roster,
+            &checkpoint.leadership_proof,
+            identity,
+        )
+        .map_err(|error| error.to_string())?;
+        if proof_leader != leader || proof_term != checkpoint.term {
+            return Err(
+                "The checkpoint leadership proof does not match its leader and term.".to_owned(),
+            );
+        }
+        let signing_bytes =
+            game_checkpoint_bytes(&checkpoint).map_err(|error| error.to_string())?;
+        if !Identity::verify_bytes(leader, &signing_bytes, &signed.signature) {
+            return Err("The game checkpoint has an invalid leader signature.".to_owned());
+        }
+        let mut game = Self::new_at(
+            checkpoint.game_id.clone(),
+            checkpoint.roster_epoch,
+            roster,
+            candidate,
+            local_peer,
+            identity,
+            GameProgress {
+                turn_id: checkpoint.turn,
+                previous_turn: checkpoint.previous_turn.map(TurnId),
+                last_result: checkpoint.last_result.clone(),
+                current_referee: Some(leader),
+                current_term: checkpoint.term,
+            },
+        )?;
+        if !matches!(
+            game.machine.state(),
+            LeadershipState::Active { referee, term }
+                if *referee == leader && *term == checkpoint.term
+        ) {
+            return Err(
+                "The checkpoint is older than this peer's persisted election state.".to_owned(),
+            );
+        }
+        game.initial_roster_epoch = checkpoint.initial_roster_epoch;
+        game.initial_roster = initial_roster;
+        game.leadership_proof = Some(checkpoint.leadership_proof.clone());
+        game.turn_window = match checkpoint.turn_window {
+            CheckpointTurnWindow::Waiting => TurnWindow::Waiting,
+            CheckpointTurnWindow::Open => TurnWindow::Open,
+            CheckpointTurnWindow::Closed => TurnWindow::Closed,
+        };
+        game.leadership_activated = true;
+        game.history = checkpoint.history.clone();
+        for entry in &checkpoint.actions {
+            if usize::try_from(entry.seat).map_or(true, |seat| seat >= game.roster.len()) {
+                return Err("Checkpoint action names a seat outside the roster.".to_owned());
+            }
+            if game
+                .actions
+                .insert(SeatId(entry.seat), entry.actions.clone())
+                .is_some()
+            {
+                return Err("Checkpoint repeats a seat's action list.".to_owned());
+            }
+        }
+        for entry in &checkpoint.readiness {
+            if usize::try_from(entry.seat).map_or(true, |seat| seat >= game.roster.len()) {
+                return Err("Checkpoint readiness names a seat outside the roster.".to_owned());
+            }
+            if game
+                .readiness
+                .insert(SeatId(entry.seat), (entry.revision, entry.ready))
+                .is_some()
+            {
+                return Err("Checkpoint repeats a seat's readiness state.".to_owned());
+            }
+        }
+        let local_seat = game.local_seat(local_peer)?;
+        if let Some((revision, ready)) = game.readiness.get(&local_seat) {
+            game.local_ready_revision = *revision;
+            game.local_ready = *ready;
+        }
+        game.pending_roster_change = restore_pending_roster_change(
+            checkpoint.pending_roster_change.clone(),
+            &game,
+            identity,
+        )?;
+        if let Some(coordinator) = checkpoint.coordinator.clone() {
+            let coordinator_checkpoint = coordinator_checkpoint_from_wire(
+                coordinator,
+                &game.id,
+                &game.roster,
+                game.turn_id,
+                checkpoint.term,
+                checkpoint.previous_turn,
+                &checkpoint.readiness,
+            )?;
+            let restored = TurnCoordinator::restore(coordinator_checkpoint.clone())
+                .map_err(|error| error.to_string())?;
+            let expected_window = if restored.phase() == TurnPhase::Open {
+                TurnWindow::Open
+            } else {
+                TurnWindow::Closed
+            };
+            if game.turn_window != expected_window {
+                return Err(
+                    "The checkpoint turn window conflicts with its reducer phase.".to_owned(),
+                );
+            }
+            game.coordinator_checkpoint = Some(coordinator_checkpoint);
+            if leader == local_peer {
+                game.coordinator = Some(restored);
+            }
+        }
+        game.checkpoint_sequence = checkpoint.sequence;
+        game.last_checkpoint = Some(SignedGameCheckpoint {
+            checkpoint,
+            signature: signed.signature,
+        });
+        Ok(game)
     }
 
     fn active_leader(&self) -> Option<(PeerId, u64)> {
@@ -203,23 +471,48 @@ impl Game {
                 .active_leader()
                 .is_some_and(|(leader, _)| leader == local_peer)
         {
-            let participants = self.seats.values().copied();
-            self.coordinator = Some(
-                TurnCoordinator::new(
-                    self.turn_context(self.machine.highest_term()),
-                    self.previous_turn,
-                    participants,
-                )
-                .map_err(|error| error.to_string())?,
-            );
-            self.turn_window = TurnWindow::Open;
+            let context = self.turn_context(self.machine.highest_term());
+            if let Some(mut checkpoint) = self.coordinator_checkpoint.clone() {
+                if checkpoint.context.game_id != context.game_id
+                    || checkpoint.context.turn_id != context.turn_id
+                {
+                    return Err(
+                        "The saved turn coordinator belongs to a different game or turn."
+                            .to_owned(),
+                    );
+                }
+                checkpoint.context.leadership_term = context.leadership_term;
+                if let Some(certificate) = checkpoint.pending_certificate.as_mut() {
+                    certificate.context = context;
+                }
+                self.coordinator = Some(
+                    TurnCoordinator::restore(checkpoint.clone())
+                        .map_err(|error| error.to_string())?,
+                );
+                self.coordinator_checkpoint = Some(checkpoint);
+            } else {
+                let participants = self.seats.values().copied();
+                self.coordinator = Some(
+                    TurnCoordinator::new(context, self.previous_turn, participants)
+                        .map_err(|error| error.to_string())?,
+                );
+            }
+            self.turn_window = match self.coordinator.as_ref().map(TurnCoordinator::phase) {
+                Some(TurnPhase::Open) | None => TurnWindow::Open,
+                Some(_) => TurnWindow::Closed,
+            };
+            self.coordinator_checkpoint =
+                self.coordinator.as_ref().map(TurnCoordinator::checkpoint);
         }
         Ok(())
     }
 
     fn advance_turn(&mut self, result: String, local_peer: PeerId) -> Result<(), String> {
         let previous = self.turn_id;
-        self.turn_id = self.turn_id.saturating_add(1);
+        self.turn_id = self
+            .turn_id
+            .checked_add(1)
+            .ok_or_else(|| "The game turn counter is exhausted.".to_owned())?;
         self.previous_turn = Some(TurnId(previous));
         self.last_result = Some(result);
         self.actions.clear();
@@ -227,6 +520,7 @@ impl Game {
         self.local_ready = false;
         self.local_ready_revision = 0;
         self.coordinator = None;
+        self.coordinator_checkpoint = None;
         self.turn_window = TurnWindow::Open;
         self.start_turn_reducer(local_peer)
     }
@@ -416,6 +710,14 @@ impl Runtime {
             self.ui.set_connection(false, "Disconnected");
             self.render(None);
         } else {
+            if let Some(active_mesh) = mesh.as_mut() {
+                if let Err(error) = self.resume_local_turn_work(active_mesh).await {
+                    self.report_error(error);
+                }
+                if let Err(error) = self.publish_game_checkpoint(active_mesh).await {
+                    self.report_error(error);
+                }
+            }
             self.render(mesh.as_ref());
         }
         false
@@ -736,6 +1038,7 @@ impl Runtime {
             return Ok(());
         };
         if game.roster.contains(&requester) {
+            self.respond_to_game_resume(mesh, requester).await?;
             return Ok(());
         }
         if self.pending_admission.is_some() {
@@ -760,6 +1063,172 @@ impl Runtime {
         Ok(())
     }
 
+    async fn publish_game_checkpoint(&mut self, mesh: &mut DemoMesh) -> Result<(), String> {
+        let local_peer = self.identity.peer_id();
+        let Some((signed, roster)) = ({
+            let Some(game) = self.game.as_mut() else {
+                return Ok(());
+            };
+            if !game
+                .active_leader()
+                .is_some_and(|(leader, _)| leader == local_peer)
+            {
+                return Ok(());
+            }
+            let sequence = game
+                .checkpoint_sequence
+                .checked_add(1)
+                .ok_or_else(|| "The game checkpoint sequence is exhausted.".to_owned())?;
+            let checkpoint = game.checkpoint(sequence)?;
+            let bytes = game_checkpoint_bytes(&checkpoint).map_err(|error| error.to_string())?;
+            let signed = SignedGameCheckpoint {
+                checkpoint,
+                signature: self.identity.sign_bytes(&bytes),
+            };
+            game.checkpoint_sequence = sequence;
+            game.last_checkpoint = Some(signed.clone());
+            Some((signed, game.roster.clone()))
+        }) else {
+            return Ok(());
+        };
+        self.broadcast(
+            mesh,
+            &roster,
+            &DemoMessage::GameCheckpoint { checkpoint: signed },
+        )
+        .await
+    }
+
+    async fn resume_local_turn_work(&mut self, mesh: &mut DemoMesh) -> Result<(), String> {
+        let local_peer = self.identity.peer_id();
+        let is_local_leader = self.game.as_ref().is_some_and(|game| {
+            game.active_leader()
+                .is_some_and(|(leader, _)| leader == local_peer)
+        });
+        if !is_local_leader {
+            return Ok(());
+        }
+        let effects = self
+            .game
+            .as_mut()
+            .and_then(|game| game.coordinator.as_ref())
+            .map(TurnCoordinator::resume_effects)
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .unwrap_or_default();
+        self.apply_turn_effects(mesh, effects).await
+    }
+
+    async fn receive_game_checkpoint(
+        &mut self,
+        mesh: &mut DemoMesh,
+        from: PeerId,
+        signed: SignedGameCheckpoint,
+    ) -> Result<(), String> {
+        let checkpoint = &signed.checkpoint;
+        if checkpoint.game_id.is_empty() || checkpoint.game_id.len() > 256 {
+            return Err("The game checkpoint has an invalid game identifier.".to_owned());
+        }
+        let roster = parse_sorted_roster(&checkpoint.roster, checkpoint.roster_epoch)?;
+        let local_peer = self.identity.peer_id();
+        if !roster.contains(&local_peer) || !roster.contains(&from) {
+            return Err("The game checkpoint was sent outside its roster.".to_owned());
+        }
+        let sequence = checkpoint.sequence;
+        let checkpoint_leader = parse_peer(&checkpoint.leader)?;
+        if let Some(current) = self.game.as_ref() {
+            if checkpoint.game_id != current.id {
+                return Err("The game checkpoint belongs to a different active game.".to_owned());
+            }
+            if checkpoint.roster_epoch < current.roster_epoch
+                || checkpoint.turn < current.turn_id
+                || checkpoint.term < current.machine.highest_term()
+                || checkpoint.sequence < current.checkpoint_sequence
+            {
+                return Err("Ignoring a stale game checkpoint.".to_owned());
+            }
+            if checkpoint.sequence == current.checkpoint_sequence {
+                if current.last_checkpoint.as_ref() == Some(&signed) {
+                    return Ok(());
+                }
+                return Err("Conflicting game checkpoints use the same sequence.".to_owned());
+            }
+            if let Some((leader, term)) = current.active_leader()
+                && checkpoint.term == term
+                && checkpoint_leader != leader
+            {
+                return Err(
+                    "A game checkpoint changes leaders without advancing its term.".to_owned(),
+                );
+            }
+        }
+        let restored = Game::restore(signed, local_peer, &self.identity)?;
+        let leader_reachable = checkpoint_leader == local_peer
+            || mesh
+                .peers()
+                .any(|(peer, status)| peer == checkpoint_leader && status.can_send());
+        self.game = Some(restored);
+        self.pending_admission = None;
+        self.requested_game_from.clear();
+        if !leader_reachable {
+            let effects = self.leadership_input(LeadershipInput::MeshEvent(
+                Event::PeerUnreachable(checkpoint_leader),
+            ))?;
+            self.apply_leadership_effects(mesh, effects).await?;
+        }
+        if checkpoint_leader == local_peer {
+            self.resume_local_turn_work(mesh).await?;
+        }
+        self.ui.log(format!(
+            "Restored verified game state from checkpoint sequence {}.",
+            sequence
+        ));
+        Ok(())
+    }
+
+    async fn respond_to_game_resume(
+        &mut self,
+        mesh: &mut DemoMesh,
+        requester: PeerId,
+    ) -> Result<(), String> {
+        let local_peer = self.identity.peer_id();
+        let active_leader = self.game.as_ref().and_then(Game::active_leader);
+        let is_active_leader = active_leader.is_some_and(|(leader, _)| leader == local_peer);
+        if let Some((leader, _)) = active_leader
+            && leader != local_peer
+            && mesh
+                .peers()
+                .any(|(peer, status)| peer == leader && status.can_send())
+        {
+            return self
+                .send_message(
+                    mesh,
+                    leader,
+                    &DemoMessage::GameStateRequest {
+                        requester: requester.to_string(),
+                    },
+                )
+                .await;
+        }
+        if is_active_leader {
+            self.publish_game_checkpoint(mesh).await?;
+        }
+        let checkpoint = self
+            .game
+            .as_ref()
+            .and_then(|game| game.last_checkpoint.clone());
+        if let Some(checkpoint) = checkpoint {
+            return self
+                .send_message(mesh, requester, &DemoMessage::GameCheckpoint { checkpoint })
+                .await;
+        }
+        self.ui.log(format!(
+            "No recovery checkpoint is available for {} yet.",
+            short_peer(requester)
+        ));
+        Ok(())
+    }
+
     fn game_state_snapshot(game: &Game, local_peer: PeerId) -> Result<GameStateSnapshot, String> {
         let (leader, term) = game
             .active_leader()
@@ -771,8 +1240,16 @@ impl Runtime {
             || format!("{:?}", game.turn_window),
             |coordinator| format!("{:?}", coordinator.phase()),
         );
+        let leadership_proof = game
+            .machine
+            .active_proof()
+            .map_err(|error| error.to_string())?
+            .or_else(|| game.leadership_proof.clone())
+            .ok_or_else(|| "The active leader proof is unavailable.".to_owned())?;
         Ok(GameStateSnapshot {
             game_id: game.id.clone(),
+            initial_roster: peer_strings(game.initial_roster.iter().copied()),
+            initial_roster_epoch: game.initial_roster_epoch,
             roster: peer_strings(game.roster.iter().copied()),
             roster_epoch: game.roster_epoch,
             candidate: leader.to_string(),
@@ -782,6 +1259,8 @@ impl Runtime {
             previous_turn: game.previous_turn.map(|turn| turn.0),
             turn_phase,
             last_result: game.last_result.clone(),
+            leadership_proof,
+            history: game.history.clone(),
         })
     }
 
@@ -973,6 +1452,8 @@ impl Runtime {
             let effects = self.leadership_input(LeadershipInput::MeshEvent(event))?;
             self.apply_leadership_effects(mesh, effects).await?;
         }
+        self.resume_local_turn_work(mesh).await?;
+        self.publish_game_checkpoint(mesh).await?;
         Ok(())
     }
 
@@ -982,7 +1463,7 @@ impl Runtime {
         from: PeerId,
         message: DemoMessage,
     ) -> Result<(), String> {
-        match message {
+        let result = match message {
             DemoMessage::GameStarted {
                 game_id,
                 roster,
@@ -994,6 +1475,9 @@ impl Runtime {
             }
             DemoMessage::GameStateSnapshot { snapshot } => {
                 self.receive_game_state_snapshot(from, snapshot)
+            }
+            DemoMessage::GameCheckpoint { checkpoint } => {
+                self.receive_game_checkpoint(mesh, from, checkpoint).await
             }
             DemoMessage::RosterChangeProposal { proposal } => {
                 self.receive_roster_change_proposal(from, proposal)
@@ -1075,7 +1559,9 @@ impl Runtime {
             DemoMessage::TurnCertificate { body, signature } => {
                 self.receive_certificate(from, body, &signature)
             }
-        }
+        };
+        result?;
+        self.publish_game_checkpoint(mesh).await
     }
 
     fn receive_game_start(
@@ -1151,9 +1637,14 @@ impl Runtime {
                 "The game-state snapshot has an invalid game or leadership term.".to_owned(),
             );
         }
+        let initial_roster =
+            parse_sorted_roster(&snapshot.initial_roster, snapshot.initial_roster_epoch)?;
         let roster_peers = parse_sorted_roster(&snapshot.roster, snapshot.roster_epoch)?;
         let roster = Roster::new(snapshot.roster_epoch, roster_peers.iter().copied())
             .map_err(|error| error.to_string())?;
+        if snapshot.initial_roster_epoch > snapshot.roster_epoch {
+            return Err("The game-state snapshot has an invalid initial roster epoch.".to_owned());
+        }
         let candidate =
             identity::parse_peer_id(&snapshot.candidate).map_err(|error| js_error(&error))?;
         let leader = identity::parse_peer_id(&snapshot.leader).map_err(|error| js_error(&error))?;
@@ -1167,6 +1658,31 @@ impl Runtime {
                 "The game-state snapshot is inconsistent with its sender or roster.".to_owned(),
             );
         }
+        let (proof_leader, proof_term) = LeadershipMachine::verify_active_proof(
+            &LeadershipGameId::new(snapshot.game_id.as_bytes().to_vec())
+                .map_err(|error| error.to_string())?,
+            &roster,
+            &snapshot.leadership_proof,
+            &self.identity,
+        )
+        .map_err(|error| error.to_string())?;
+        if proof_leader != leader || proof_term != snapshot.term {
+            return Err("The game-state snapshot has an invalid leadership proof.".to_owned());
+        }
+        validate_game_history(
+            &snapshot.game_id,
+            snapshot.initial_roster_epoch,
+            &initial_roster,
+            &snapshot.history,
+            snapshot.roster_epoch,
+            &roster_peers,
+            snapshot.turn,
+            snapshot.previous_turn,
+            snapshot.term,
+            Some(leader),
+            snapshot.last_result.as_deref(),
+            &self.identity,
+        )?;
 
         if let Some(pending) = self.pending_admission.as_mut() {
             if pending.snapshot.game_id != snapshot.game_id
@@ -1571,7 +2087,45 @@ impl Runtime {
             .checked_add(1)
             .ok_or_else(|| "The game turn counter is exhausted.".to_owned())?;
         let new_roster: Vec<_> = certificate.new_roster().members().collect();
-        let new_game = Game::new_at(
+        let (proof_leader, proof_term) = LeadershipMachine::verify_active_proof(
+            &LeadershipGameId::new(context.game_id.as_bytes().to_vec())
+                .map_err(|error| error.to_string())?,
+            &context.old_roster,
+            &context.leadership_proof,
+            &self.identity,
+        )
+        .map_err(|error| error.to_string())?;
+        if proof_leader != context.expected_leader || proof_term != context.expected_term {
+            return Err("Roster activation has an invalid leadership proof.".to_owned());
+        }
+        let mut history = context.history;
+        history.push(GameHistoryEntry::Turn {
+            roster: peer_strings(context.old_roster.members()),
+            roster_epoch: context.old_epoch,
+            leadership_proof: context.leadership_proof,
+            body: turn.clone(),
+            signature: turn_signature.to_vec(),
+        });
+        history.push(GameHistoryEntry::RosterActivated {
+            certificate: proof.clone(),
+            turn: turn.clone(),
+            turn_signature: turn_signature.to_vec(),
+        });
+        validate_game_history(
+            &context.game_id,
+            context.initial_roster_epoch,
+            &context.initial_roster,
+            &history,
+            certificate.new_roster().epoch(),
+            &new_roster,
+            next_turn,
+            Some(turn.turn),
+            0,
+            None,
+            Some(turn.result.as_str()),
+            &self.identity,
+        )?;
+        let mut new_game = Game::new_at(
             context.game_id,
             certificate.new_roster().epoch(),
             new_roster,
@@ -1582,8 +2136,12 @@ impl Runtime {
                 turn_id: next_turn,
                 previous_turn: Some(TurnId(turn.turn)),
                 last_result: Some(turn.result.clone()),
+                ..GameProgress::default()
             },
         )?;
+        new_game.initial_roster_epoch = context.initial_roster_epoch;
+        new_game.initial_roster = context.initial_roster;
+        new_game.history = history;
         self.game = Some(new_game);
         self.pending_admission = None;
         self.ui.log(format!(
@@ -1619,10 +2177,20 @@ impl Runtime {
             let (expected_leader, expected_term) = game
                 .active_leader()
                 .ok_or_else(|| "Roster activation received without an active leader.".to_owned())?;
+            let leadership_proof = game
+                .machine
+                .active_proof()
+                .map_err(|error| error.to_string())?
+                .or_else(|| game.leadership_proof.clone())
+                .ok_or_else(|| "The active leader proof is unavailable.".to_owned())?;
             return Ok(Some(RosterActivationContext {
                 game_id: game.id.clone(),
                 old_roster: Roster::new(game.roster_epoch, game.roster.iter().copied())
                     .map_err(|error| error.to_string())?,
+                initial_roster_epoch: game.initial_roster_epoch,
+                initial_roster: game.initial_roster.clone(),
+                history: game.history.clone(),
+                leadership_proof,
                 old_epoch: game.roster_epoch,
                 expected_leader,
                 expected_term,
@@ -1637,10 +2205,18 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| "Roster activation received without a pending game.".to_owned())?;
         let roster = parse_sorted_roster(&pending.snapshot.roster, pending.snapshot.roster_epoch)?;
+        let initial_roster = parse_sorted_roster(
+            &pending.snapshot.initial_roster,
+            pending.snapshot.initial_roster_epoch,
+        )?;
         Ok(Some(RosterActivationContext {
             game_id: pending.snapshot.game_id.clone(),
             old_roster: Roster::new(pending.snapshot.roster_epoch, roster)
                 .map_err(|error| error.to_string())?,
+            initial_roster_epoch: pending.snapshot.initial_roster_epoch,
+            initial_roster,
+            history: pending.snapshot.history.clone(),
+            leadership_proof: pending.snapshot.leadership_proof.clone(),
             old_epoch: pending.snapshot.roster_epoch,
             expected_leader: parse_peer(&pending.snapshot.leader)?,
             expected_term: pending.snapshot.term,
@@ -2010,6 +2586,22 @@ impl Runtime {
         if !Identity::verify_bytes(leader, &signed_bytes, signature) {
             return Err("Turn certificate has an invalid referee signature.".to_owned());
         }
+        game.turn_id
+            .checked_add(1)
+            .ok_or_else(|| "The game turn counter is exhausted.".to_owned())?;
+        let leadership_proof = game
+            .machine
+            .active_proof()
+            .map_err(|error| error.to_string())?
+            .or_else(|| game.leadership_proof.clone())
+            .ok_or_else(|| "Turn certificate has no active leadership proof.".to_owned())?;
+        game.history.push(GameHistoryEntry::Turn {
+            roster: peer_strings(game.roster.iter().copied()),
+            roster_epoch: game.roster_epoch,
+            leadership_proof,
+            body: body.clone(),
+            signature: signature.to_vec(),
+        });
         self.ui.log(format!(
             "Verified signed turn certificate with {} accepted actions.",
             body.accepted.len()
@@ -2051,6 +2643,13 @@ impl Runtime {
                             .game
                             .as_mut()
                             .ok_or_else(|| "Leadership activated without a game.".to_owned())?;
+                        if let Some(proof) = game
+                            .machine
+                            .active_proof()
+                            .map_err(|error| error.to_string())?
+                        {
+                            game.leadership_proof = Some(proof);
+                        }
                         if !game.leadership_activated {
                             game.leadership_activated = true;
                             game.turn_window = TurnWindow::Open;
@@ -2596,6 +3195,236 @@ fn prepare_admission_proposal(
     }))
 }
 
+fn validate_checkpoint_history(
+    checkpoint: &GameCheckpoint,
+    identity: &Identity,
+    initial_roster: &[PeerId],
+) -> Result<(), String> {
+    let roster = parse_sorted_roster(&checkpoint.roster, checkpoint.roster_epoch)?;
+    validate_game_history(
+        &checkpoint.game_id,
+        checkpoint.initial_roster_epoch,
+        initial_roster,
+        &checkpoint.history,
+        checkpoint.roster_epoch,
+        &roster,
+        checkpoint.turn,
+        checkpoint.previous_turn,
+        checkpoint.term,
+        Some(parse_peer(&checkpoint.leader)?),
+        checkpoint.last_result.as_deref(),
+        identity,
+    )
+}
+
+fn validate_game_history(
+    game_id: &str,
+    initial_roster_epoch: u64,
+    initial_roster: &[PeerId],
+    history: &[GameHistoryEntry],
+    current_roster_epoch: u64,
+    current_roster: &[PeerId],
+    current_turn: u64,
+    previous_turn: Option<u64>,
+    current_term: u64,
+    current_leader: Option<PeerId>,
+    current_last_result: Option<&str>,
+    identity: &Identity,
+) -> Result<(), String> {
+    let mut roster = initial_roster.to_vec();
+    let mut roster_epoch = initial_roster_epoch;
+    let mut completed_turn: Option<u64> = None;
+    let mut completed_result: Option<String> = None;
+    let mut last_turn: Option<(UnsignedCertificate, Vec<u8>)> = None;
+    let mut last_leadership: Option<(u64, PeerId)> = None;
+    let mut transition_applied_after_last_turn = false;
+
+    for entry in history {
+        match entry {
+            GameHistoryEntry::Turn {
+                roster: entry_roster,
+                roster_epoch: entry_epoch,
+                leadership_proof,
+                body,
+                signature,
+            } => {
+                let entry_members = parse_sorted_roster(entry_roster, *entry_epoch)?;
+                if *entry_epoch != roster_epoch || entry_members != roster {
+                    return Err(
+                        "Turn history changes roster without a certified transition.".to_owned(),
+                    );
+                }
+                let expected_turn = match completed_turn {
+                    Some(previous) => previous
+                        .checked_add(1)
+                        .ok_or_else(|| "Turn history exceeds the turn counter.".to_owned())?,
+                    None => 0,
+                };
+                if body.game_id != game_id
+                    || body.previous_turn != completed_turn
+                    || body.turn != expected_turn
+                {
+                    return Err("Turn history is not contiguous.".to_owned());
+                }
+                let leadership_roster = Roster::new(roster_epoch, roster.iter().copied())
+                    .map_err(|error| error.to_string())?;
+                let (leader, term) = LeadershipMachine::verify_active_proof(
+                    &LeadershipGameId::new(game_id.as_bytes().to_vec())
+                        .map_err(|error| error.to_string())?,
+                    &leadership_roster,
+                    leadership_proof,
+                    identity,
+                )
+                .map_err(|error| error.to_string())?;
+                if term != body.term {
+                    return Err("Turn history term differs from its leadership proof.".to_owned());
+                }
+                if last_leadership.is_some_and(|(previous_term, previous_leader)| {
+                    term < previous_term || (term == previous_term && leader != previous_leader)
+                }) {
+                    return Err("Turn history leadership is stale or conflicting.".to_owned());
+                }
+                validate_turn_body(body, &leadership_roster)?;
+                let signed_bytes =
+                    unsigned_certificate_bytes(body).map_err(|error| error.to_string())?;
+                if !Identity::verify_bytes(leader, &signed_bytes, signature) {
+                    return Err("Turn history has an invalid referee signature.".to_owned());
+                }
+                completed_turn = Some(body.turn);
+                completed_result = Some(body.result.clone());
+                last_turn = Some((body.clone(), signature.clone()));
+                last_leadership = Some((term, leader));
+                transition_applied_after_last_turn = false;
+            }
+            GameHistoryEntry::RosterActivated {
+                certificate,
+                turn,
+                turn_signature,
+            } => {
+                let Some((completed, signature)) = last_turn.as_ref() else {
+                    return Err("Roster history has no completed turn boundary.".to_owned());
+                };
+                if transition_applied_after_last_turn
+                    || completed != turn
+                    || signature != turn_signature
+                {
+                    return Err(
+                        "Roster history does not match its signed turn boundary.".to_owned()
+                    );
+                }
+                let old_roster = Roster::new(roster_epoch, roster.iter().copied())
+                    .map_err(|error| error.to_string())?;
+                let roster_certificate =
+                    parse_roster_change_proof(certificate, game_id, &old_roster)?;
+                roster_certificate
+                    .verify(identity)
+                    .map_err(|error| error.to_string())?;
+                roster = roster_certificate.new_roster().members().collect();
+                roster_epoch = roster_certificate.new_roster().epoch();
+                transition_applied_after_last_turn = true;
+                last_turn = None;
+                last_leadership = None;
+            }
+        }
+    }
+
+    let expected_turn = match completed_turn {
+        Some(previous) => previous
+            .checked_add(1)
+            .ok_or_else(|| "Game state exceeds the turn counter.".to_owned())?,
+        None => 0,
+    };
+    if roster_epoch != current_roster_epoch
+        || roster != current_roster
+        || previous_turn != completed_turn
+        || current_turn != expected_turn
+        || current_last_result != completed_result.as_deref()
+    {
+        return Err("Game state does not continue its signed history.".to_owned());
+    }
+    if last_leadership.is_some_and(|(last_term, last_leader)| {
+        current_term < last_term
+            || (current_term == last_term
+                && current_leader.is_some_and(|leader| leader != last_leader))
+    }) {
+        return Err("Game checkpoint leadership conflicts with its signed history.".to_owned());
+    }
+    Ok(())
+}
+
+fn restore_pending_roster_change(
+    snapshot: Option<PendingRosterChangeCheckpoint>,
+    game: &Game,
+    identity: &Identity,
+) -> Result<Option<PendingRosterChange>, String> {
+    let Some(snapshot) = snapshot else {
+        return Ok(None);
+    };
+    let active_leader = game
+        .active_leader()
+        .map(|(leader, _)| leader)
+        .ok_or_else(|| "Pending roster change has no active leader.".to_owned())?;
+    if snapshot.proposal.game_id != game.id
+        || snapshot.proposal.old_epoch != game.roster_epoch
+        || snapshot.proposal.proposer != active_leader.to_string()
+    {
+        return Err("Pending roster change does not match the checkpoint game.".to_owned());
+    }
+    let old_roster = Roster::new(game.roster_epoch, game.roster.iter().copied())
+        .map_err(|error| error.to_string())?;
+    let new_members =
+        parse_sorted_roster(&snapshot.proposal.new_roster, snapshot.proposal.new_epoch)?;
+    let added_peer = parse_peer(&snapshot.proposal.added_peer)?;
+    let proposer = parse_peer(&snapshot.proposal.proposer)?;
+    proposal_shape(
+        &game.id,
+        game.roster_epoch,
+        snapshot.proposal.new_epoch,
+        proposer,
+        added_peer,
+        &new_members,
+        &game.roster,
+    )?;
+    let new_roster =
+        Roster::new(snapshot.proposal.new_epoch, new_members).map_err(|error| error.to_string())?;
+    let game_id =
+        LeadershipGameId::new(game.id.as_bytes().to_vec()).map_err(|error| error.to_string())?;
+    let mut approvals = BTreeMap::new();
+    for approval in snapshot.approvals {
+        if approval.proposal != snapshot.proposal {
+            return Err("Pending roster approval belongs to another proposal.".to_owned());
+        }
+        let voter = parse_peer(&approval.voter)?;
+        let statement = RosterChangeCertificate::signing_bytes(
+            &game_id,
+            proposer,
+            added_peer,
+            &old_roster,
+            &new_roster,
+            voter,
+        )
+        .map_err(|error| error.to_string())?;
+        if !Identity::verify_bytes(voter, &statement, &approval.signature) {
+            return Err("Pending roster change has an invalid approval signature.".to_owned());
+        }
+        if approvals.insert(voter, approval.signature).is_some() {
+            return Err("Pending roster change contains duplicate approvals.".to_owned());
+        }
+    }
+    if let Some(certificate) = snapshot.certificate.as_ref() {
+        let parsed = parse_roster_change_proof(certificate, &game.id, &old_roster)?;
+        parsed.verify(identity).map_err(|error| error.to_string())?;
+        if certificate.proposal != snapshot.proposal {
+            return Err("Pending roster certificate conflicts with its proposal.".to_owned());
+        }
+    }
+    Ok(Some(PendingRosterChange {
+        proposal: snapshot.proposal,
+        approvals,
+        certificate: snapshot.certificate,
+    }))
+}
+
 fn parse_peer(text: &str) -> Result<PeerId, String> {
     identity::parse_peer_id(text).map_err(|error| js_error(&error))
 }
@@ -2759,8 +3588,15 @@ fn validate_turn_body(turn: &UnsignedCertificate, old_roster: &Roster) -> Result
 }
 
 fn unsigned_from_body(game: &Game, body: &CertificateBody<String>) -> UnsignedCertificate {
+    unsigned_from_certificate_body(&game.id, body)
+}
+
+fn unsigned_from_certificate_body(
+    game_id: &str,
+    body: &CertificateBody<String>,
+) -> UnsignedCertificate {
     UnsignedCertificate {
-        game_id: game.id.clone(),
+        game_id: game_id.to_owned(),
         turn: body.context.turn_id.0,
         term: body.context.leadership_term.0,
         previous_turn: body.previous_turn.map(|turn| turn.0),
@@ -2778,6 +3614,147 @@ fn unsigned_from_body(game: &Game, body: &CertificateBody<String>) -> UnsignedCe
             .collect(),
         result: body.result.clone(),
     }
+}
+
+fn coordinator_checkpoint_to_wire(
+    game_id: &str,
+    checkpoint: &TurnCoordinatorCheckpoint<String>,
+) -> Result<CoordinatorCheckpoint, String> {
+    Ok(CoordinatorCheckpoint {
+        phase: match checkpoint.phase {
+            TurnPhase::Open => CheckpointCoordinatorPhase::Open,
+            TurnPhase::CollectingLogs => CheckpointCoordinatorPhase::CollectingLogs,
+            TurnPhase::WaitingForAiLogs => CheckpointCoordinatorPhase::WaitingForAiLogs,
+            TurnPhase::AwaitingResolution => CheckpointCoordinatorPhase::AwaitingResolution,
+            TurnPhase::AwaitingSignature => CheckpointCoordinatorPhase::AwaitingSignature,
+            TurnPhase::Certified => CheckpointCoordinatorPhase::Certified,
+        },
+        logs: checkpoint
+            .logs
+            .iter()
+            .map(|log| CheckpointLog {
+                seat: log.seat.0,
+                origin: match log.origin {
+                    ActionOrigin::Player => CheckpointActionOrigin::Player,
+                    ActionOrigin::RefereeAi => CheckpointActionOrigin::RefereeAi,
+                },
+                actions: log
+                    .entries
+                    .iter()
+                    .map(|entry| demo_action(&entry.action))
+                    .collect(),
+            })
+            .collect(),
+        missing_ai_logs: checkpoint
+            .missing_ai_logs
+            .iter()
+            .map(|seat| seat.0)
+            .collect(),
+        pending_certificate: checkpoint
+            .pending_certificate
+            .as_ref()
+            .map(|body| unsigned_from_certificate_body(game_id, body)),
+    })
+}
+
+fn coordinator_checkpoint_from_wire(
+    checkpoint: CoordinatorCheckpoint,
+    game_id: &str,
+    roster: &[PeerId],
+    turn: u64,
+    term: u64,
+    previous_turn: Option<u64>,
+    readiness: &[CheckpointReadiness],
+) -> Result<TurnCoordinatorCheckpoint<String>, String> {
+    let game_id = turnstate::GameId::new(game_id.as_bytes().to_vec());
+    let context = TurnContext {
+        game_id,
+        turn_id: TurnId(turn),
+        leadership_term: LeadershipTerm(term),
+    };
+    let participants = (0..roster.len())
+        .map(|seat| {
+            u32::try_from(seat)
+                .map(SeatId)
+                .map_err(|_| "The roster is too large to restore turn seats.".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let readiness = readiness
+        .iter()
+        .map(|update| (SeatId(update.seat), update.revision, update.ready))
+        .collect();
+    let logs = checkpoint
+        .logs
+        .into_iter()
+        .map(|log| AttributedLog {
+            seat: SeatId(log.seat),
+            origin: match log.origin {
+                CheckpointActionOrigin::Player => ActionOrigin::Player,
+                CheckpointActionOrigin::RefereeAi => ActionOrigin::RefereeAi,
+            },
+            entries: log
+                .actions
+                .iter()
+                .map(|action| turnstate::LogEntry {
+                    action: action.to_turn_action(),
+                })
+                .collect(),
+        })
+        .collect();
+    let missing_ai_logs = checkpoint.missing_ai_logs.into_iter().map(SeatId).collect();
+    let pending_certificate = checkpoint
+        .pending_certificate
+        .as_ref()
+        .map(certificate_body_from_unsigned)
+        .transpose()?;
+    Ok(TurnCoordinatorCheckpoint {
+        context,
+        previous_turn: previous_turn.map(TurnId),
+        participants,
+        readiness,
+        logs,
+        missing_ai_logs,
+        phase: match checkpoint.phase {
+            CheckpointCoordinatorPhase::Open => TurnPhase::Open,
+            CheckpointCoordinatorPhase::CollectingLogs => TurnPhase::CollectingLogs,
+            CheckpointCoordinatorPhase::WaitingForAiLogs => TurnPhase::WaitingForAiLogs,
+            CheckpointCoordinatorPhase::AwaitingResolution => TurnPhase::AwaitingResolution,
+            CheckpointCoordinatorPhase::AwaitingSignature => TurnPhase::AwaitingSignature,
+            CheckpointCoordinatorPhase::Certified => TurnPhase::Certified,
+        },
+        pending_certificate,
+    })
+}
+
+fn certificate_body_from_unsigned(
+    certificate: &UnsignedCertificate,
+) -> Result<CertificateBody<String>, String> {
+    let accepted_actions = certificate
+        .accepted
+        .iter()
+        .map(|action| {
+            let origin = match action.origin.as_str() {
+                "player" => ActionOrigin::Player,
+                "referee_ai" => ActionOrigin::RefereeAi,
+                _ => return Err("Turn checkpoint has an unknown action origin.".to_owned()),
+            };
+            Ok(ResolvedAction {
+                seat: SeatId(action.seat),
+                origin,
+                action: action.action.to_turn_action(),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(CertificateBody {
+        context: TurnContext {
+            game_id: turnstate::GameId::new(certificate.game_id.as_bytes().to_vec()),
+            turn_id: TurnId(certificate.turn),
+            leadership_term: LeadershipTerm(certificate.term),
+        },
+        previous_turn: certificate.previous_turn.map(TurnId),
+        accepted_actions,
+        result: certificate.result.clone(),
+    })
 }
 
 fn demo_action(action: &Action) -> DemoAction {

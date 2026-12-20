@@ -17,6 +17,9 @@ unsigned contents of whole-turn certificates.
   prepare a certificate body from the caller's resolution.
 - Return effects for the caller to announce turn closure, request AI logs,
   sign a certificate, and gossip the signed certificate.
+- Capture and validate a reducer checkpoint so a caller can restore a turn
+  phase, collected logs, readiness revisions, and any pending certificate.
+- Re-emit pending resolution, AI-log, or signing effects after restoration.
 
 ## Not responsible for
 
@@ -39,6 +42,13 @@ updates, supplies delivered readiness/timer/log/resolution/signing events to
 The certificate body is generic over the caller's resolved result type. A
 caller-provided signer returns signature bytes; `turnstate` does not choose an
 algorithm or encoding.
+
+`TurnCoordinator::checkpoint` and `TurnCoordinator::restore` preserve the
+reducer's turn context and phase, readiness, final logs, AI-log requirements,
+and pending certificate. After restoring, the caller should run
+`resume_effects` and execute the returned effects; this retries work that was
+pending at the checkpoint boundary. Clock deadlines and transport delivery
+state belong to the caller and are not stored by the reducer.
 
 The action variants are network-log examples, not current simulation commands:
 

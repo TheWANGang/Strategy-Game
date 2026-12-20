@@ -9,13 +9,14 @@ leadership state machine; it does not own a mesh driver.
 - Hold a fixed voter roster per machine and calculate strict-majority quorum.
 - Let every roster member stand as a candidate; the caller explicitly chooses
   the candidate when starting or joining a vote.
-- Accept only explicit leadership votes; mesh reachability changes pause or
-  resume the current referee but never start an election.
+- Accept only explicit leadership votes; mesh reachability can pause the
+  current referee but cannot resume it or start an election by itself.
 - Verify signed votes, aggregate a term-scoped quorum certificate, and reject
   lower-term messages after a higher term has been observed locally.
 - Require the caller to durably store the local term and vote before the vote
   is signed and broadcast.
 - Expose a state-ready activation gate for the elected referee.
+- Export and verify signed active-leadership proofs for application recovery.
 - Validate a strict-majority certificate that adds exactly one member in the
   next roster epoch.
 
@@ -35,7 +36,9 @@ commands to `LeadershipMachine::handle`, then performs the returned effects:
 - `SendTo` is sent with `Mesh::send`.
 - `StateChanged` is exposed to the UI/game layer.
 - The elected peer calls `Input::StateRestored` only after it has recovered the
-  full game state.
+  full game state. A paused current referee calls
+  `Input::CurrentRefereeRestored` only after its same-term state checkpoint is
+  verified and installed.
 
 While a persistence effect is outstanding, the caller must queue other inputs
 until it reports `StoragePersisted` or `StorageFailed`. The reducer does not
@@ -56,10 +59,11 @@ scope. Applications should persist one approval decision per game and old
 epoch before publishing a signature, as the browser demo does.
 
 Elections can be started only before initial leadership or while locally
-paused. An unreachable referee never starts an election. If that referee
-returns while still paused, it resumes; once a vote has started, reconnecting
-does not cancel that vote. A vote without a certificate remains in the
-non-active `Voting` state.
+paused. An unreachable referee never starts an election. Reachability alone
+does not resume a paused referee; the caller must first restore and verify
+application state, then send `CurrentRefereeRestored` for the same term. Once a
+vote has started, reconnecting does not cancel that vote. A vote without a
+certificate remains in the non-active `Voting` state.
 
 ## Safety limits
 
@@ -73,7 +77,9 @@ under arbitrary partitions or delayed messages. Applications must not treat
 it as Raft or as protection from a malicious referee. An election certificate
 only elects a successor; it does not activate that peer until the caller
 confirms state recovery. The crate neither transfers nor validates the hidden
-game state.
+game state. `active_proof` and `verify_active_proof` expose the existing
+activation certificate for applications that implement their own signed
+checkpoint and history-recovery protocol.
 
 ## Minimal reducer flow
 

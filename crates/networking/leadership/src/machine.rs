@@ -220,6 +220,12 @@ pub enum Input {
         /// Term whose state has been recovered.
         term: u64,
     },
+    /// Confirm that the current referee's application checkpoint has been
+    /// restored after a same-term reconnect.
+    CurrentRefereeRestored {
+        /// Term of the referee whose checkpoint was verified.
+        term: u64,
+    },
     /// Forward one event from the mesh client.
     MeshEvent(MeshEvent),
 }
@@ -262,6 +268,7 @@ pub struct LeadershipMachine {
     votes: BTreeMap<PeerId, VoteRecord>,
     voter_choices: BTreeMap<PeerId, PeerId>,
     certificate: Option<ElectionCertificate>,
+    activation_signature: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -358,6 +365,7 @@ impl LeadershipMachine {
             votes: BTreeMap::new(),
             voter_choices: BTreeMap::new(),
             certificate: None,
+            activation_signature: None,
         })
     }
 
@@ -371,6 +379,83 @@ impl LeadershipMachine {
     #[must_use]
     pub const fn roster(&self) -> &Roster {
         &self.roster
+    }
+
+    /// Return the signed active-leadership proof for the current referee.
+    ///
+    /// # Errors
+    /// Returns an error if encoding the proof exceeds the protocol size limit.
+    pub fn active_proof(&self) -> Result<Option<Vec<u8>>> {
+        let LeadershipState::Active { referee, term } = self.state else {
+            return Ok(None);
+        };
+        let (Some(certificate), Some(signature)) = (
+            self.certificate.as_ref(),
+            self.activation_signature.as_ref(),
+        ) else {
+            return Ok(None);
+        };
+        let activation = RefereeActivation {
+            referee: referee.to_vec(),
+            certificate: Some(self.certificate_to_wire(certificate)),
+            signature: signature.clone(),
+        };
+        self.encode(term, leadership_envelope::Body::Activation(activation))
+            .map(Some)
+    }
+
+    /// Verify a serialized activation envelope against a game and roster.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid envelope, certificate, quorum, or
+    /// activation signature.
+    pub fn verify_active_proof(
+        game_id: &GameId,
+        roster: &Roster,
+        payload: &[u8],
+        verifier: &impl Verifier,
+    ) -> Result<(PeerId, u64)> {
+        if payload.len() > MAX_LEADERSHIP_MESSAGE_BYTES {
+            return Err(LeadershipError::InvalidMessage(
+                "active proof exceeds size limit",
+            ));
+        }
+        let envelope = LeadershipEnvelope::decode(payload)
+            .map_err(|_| LeadershipError::InvalidMessage("malformed active proof"))?;
+        if envelope.version != LEADERSHIP_PROTOCOL_VERSION {
+            return Err(LeadershipError::InvalidMessage(
+                "unsupported active proof version",
+            ));
+        }
+        if envelope.game_id != game_id.0 {
+            return Err(LeadershipError::WrongGame);
+        }
+        if envelope.roster_epoch != roster.epoch() {
+            return Err(LeadershipError::WrongRoster);
+        }
+        let Some(leadership_envelope::Body::Activation(activation)) = envelope.body else {
+            return Err(LeadershipError::InvalidMessage(
+                "active proof does not contain an activation",
+            ));
+        };
+        let referee = PeerId::from_slice(&activation.referee)
+            .map_err(|_| LeadershipError::InvalidMessage("invalid active referee id"))?;
+        let wire_certificate = activation
+            .certificate
+            .ok_or(LeadershipError::InvalidMessage(
+                "active proof is missing its election certificate",
+            ))?;
+        let persisted = PersistedState::new(game_id.clone(), roster.epoch(), 0, None);
+        let validator = Self::new(game_id.clone(), referee, roster.clone(), None, 0, persisted)?;
+        let certificate =
+            validator.verify_certificate(envelope.term, wire_certificate, verifier)?;
+        if certificate.candidate != referee {
+            return Err(LeadershipError::InvalidMessage(
+                "activation referee does not match election certificate",
+            ));
+        }
+        validator.verify_activation(referee, envelope.term, &activation.signature, verifier)?;
+        Ok((referee, envelope.term))
     }
 
     /// Highest term observed by this machine.
@@ -408,8 +493,29 @@ impl LeadershipMachine {
             Input::StoragePersisted(state) => self.storage_persisted(state, signer),
             Input::StorageFailed => self.storage_failed(),
             Input::StateRestored { term } => self.activate(term, signer),
+            Input::CurrentRefereeRestored { term } => self.current_referee_restored(term),
             Input::MeshEvent(event) => self.handle_mesh_event(event, verifier),
         }
+    }
+
+    fn current_referee_restored(&mut self, term: u64) -> Result<Vec<Effect>> {
+        let LeadershipState::Paused {
+            referee,
+            term: paused_term,
+        } = self.state
+        else {
+            return Err(LeadershipError::InvalidState(
+                "current-referee restoration requires a paused leader",
+            ));
+        };
+        if paused_term != term || self.highest_term != term {
+            return Err(LeadershipError::StaleTerm {
+                received: term,
+                current: self.highest_term,
+            });
+        }
+        self.state = LeadershipState::Active { referee, term };
+        Ok(vec![Effect::StateChanged(self.state.clone())])
     }
 
     fn start_election(&mut self, candidate: PeerId) -> Result<Vec<Effect>> {
@@ -567,19 +673,6 @@ impl LeadershipMachine {
                     && *referee == peer
                 {
                     self.state = LeadershipState::Paused {
-                        referee: *referee,
-                        term: *term,
-                    };
-                    return Ok(vec![Effect::StateChanged(self.state.clone())]);
-                }
-                Ok(Vec::new())
-            }
-            MeshEvent::PeerDirect(peer) | MeshEvent::PeerRelayed(peer) => {
-                if let LeadershipState::Paused { referee, term } = &self.state
-                    && *referee == peer
-                    && self.highest_term == *term
-                {
-                    self.state = LeadershipState::Active {
                         referee: *referee,
                         term: *term,
                     };
@@ -881,7 +974,7 @@ impl LeadershipMachine {
         &mut self,
         certificate: ElectionCertificate,
         referee: PeerId,
-        _signature: Vec<u8>,
+        signature: Vec<u8>,
     ) -> Result<Vec<Effect>> {
         if certificate.candidate != referee {
             return Err(LeadershipError::InvalidMessage(
@@ -901,6 +994,8 @@ impl LeadershipMachine {
             && *active_term == certificate.term
             && *active_referee == referee
         {
+            self.certificate = Some(certificate);
+            self.activation_signature = Some(signature);
             return Ok(Vec::new());
         }
         if let Some(current) = &self.certificate
@@ -931,6 +1026,7 @@ impl LeadershipMachine {
             self.votes.insert(vote.voter, vote.clone());
         }
         self.certificate = Some(certificate);
+        self.activation_signature = Some(signature);
         self.state = LeadershipState::Active {
             referee,
             term: self.current_term,
@@ -964,6 +1060,7 @@ impl LeadershipMachine {
         let signature = signer
             .sign(&statement.encode_to_vec())
             .map_err(LeadershipError::Authentication)?;
+        self.activation_signature = Some(signature.clone());
         let activation = RefereeActivation {
             referee: referee.to_vec(),
             certificate: Some(self.certificate_to_wire(&certificate)),
@@ -1463,6 +1560,32 @@ mod tests {
             m2.state(),
             LeadershipState::Active { referee, term: 1 } if *referee == p1
         ));
+        let proof = m1
+            .active_proof()
+            .expect("encode active proof")
+            .expect("active machine has proof");
+        let roster = Roster::new(1, [p1, p2]).expect("valid roster");
+        assert_eq!(
+            LeadershipMachine::verify_active_proof(
+                &GameId::new(b"game-1".to_vec()).expect("valid game id"),
+                &roster,
+                &proof,
+                &verifier,
+            )
+            .expect("verify active proof"),
+            (p1, 1)
+        );
+        let mut tampered = proof;
+        tampered.push(0);
+        assert!(
+            LeadershipMachine::verify_active_proof(
+                &GameId::new(b"game-1".to_vec()).expect("valid game id"),
+                &roster,
+                &tampered,
+                &verifier,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1700,7 +1823,7 @@ mod tests {
     }
 
     #[test]
-    fn referee_loss_pauses_without_voting_and_rejoin_resumes() {
+    fn referee_loss_stays_paused_until_application_state_is_restored() {
         let referee = peer(1);
         let local = peer(2);
         let signer = TestSigner::default();
@@ -1732,13 +1855,26 @@ mod tests {
             Effect::PersistState(_) | Effect::ElectionCertified(_)
         )));
 
-        machine
+        let effects = machine
             .handle(
                 Input::MeshEvent(MeshEvent::PeerRelayed(referee)),
                 &signer,
                 &verifier,
             )
-            .expect("resume when referee returns");
+            .expect("mesh reachability alone does not resume the referee");
+        assert!(effects.is_empty());
+        assert!(matches!(
+            machine.state(),
+            LeadershipState::Paused { referee: current, term: 4 } if *current == referee
+        ));
+
+        machine
+            .handle(
+                Input::CurrentRefereeRestored { term: 4 },
+                &signer,
+                &verifier,
+            )
+            .expect("resume after validated application state restore");
         assert!(matches!(
             machine.state(),
             LeadershipState::Active { referee: current, term: 4 } if *current == referee

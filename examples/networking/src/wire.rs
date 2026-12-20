@@ -66,6 +66,9 @@ pub(crate) enum DemoMessage {
     GameStateSnapshot {
         snapshot: GameStateSnapshot,
     },
+    GameCheckpoint {
+        checkpoint: SignedGameCheckpoint,
+    },
     RosterChangeProposal {
         proposal: RosterChangeProposal,
     },
@@ -117,6 +120,8 @@ pub(crate) enum DemoMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct GameStateSnapshot {
     pub(crate) game_id: String,
+    pub(crate) initial_roster: Vec<String>,
+    pub(crate) initial_roster_epoch: u64,
     pub(crate) roster: Vec<String>,
     pub(crate) roster_epoch: u64,
     pub(crate) candidate: String,
@@ -126,6 +131,115 @@ pub(crate) struct GameStateSnapshot {
     pub(crate) previous_turn: Option<u64>,
     pub(crate) turn_phase: String,
     pub(crate) last_result: Option<String>,
+    pub(crate) leadership_proof: Vec<u8>,
+    pub(crate) history: Vec<GameHistoryEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignedGameCheckpoint {
+    pub(crate) checkpoint: GameCheckpoint,
+    pub(crate) signature: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct GameCheckpoint {
+    pub(crate) sequence: u64,
+    pub(crate) game_id: String,
+    pub(crate) initial_roster: Vec<String>,
+    pub(crate) initial_roster_epoch: u64,
+    pub(crate) roster: Vec<String>,
+    pub(crate) roster_epoch: u64,
+    pub(crate) candidate: String,
+    pub(crate) leader: String,
+    pub(crate) term: u64,
+    pub(crate) turn: u64,
+    pub(crate) previous_turn: Option<u64>,
+    pub(crate) last_result: Option<String>,
+    pub(crate) turn_window: CheckpointTurnWindow,
+    pub(crate) leadership_proof: Vec<u8>,
+    pub(crate) history: Vec<GameHistoryEntry>,
+    pub(crate) actions: Vec<SeatActions>,
+    pub(crate) readiness: Vec<CheckpointReadiness>,
+    pub(crate) coordinator: Option<CoordinatorCheckpoint>,
+    pub(crate) pending_roster_change: Option<PendingRosterChangeCheckpoint>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckpointTurnWindow {
+    Waiting,
+    Open,
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum GameHistoryEntry {
+    Turn {
+        roster: Vec<String>,
+        roster_epoch: u64,
+        leadership_proof: Vec<u8>,
+        body: UnsignedCertificate,
+        signature: Vec<u8>,
+    },
+    RosterActivated {
+        certificate: RosterChangeProof,
+        turn: UnsignedCertificate,
+        turn_signature: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SeatActions {
+    pub(crate) seat: u32,
+    pub(crate) actions: Vec<DemoAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CheckpointReadiness {
+    pub(crate) seat: u32,
+    pub(crate) revision: u64,
+    pub(crate) ready: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CoordinatorCheckpoint {
+    pub(crate) phase: CheckpointCoordinatorPhase,
+    pub(crate) logs: Vec<CheckpointLog>,
+    pub(crate) missing_ai_logs: Vec<u32>,
+    pub(crate) pending_certificate: Option<UnsignedCertificate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckpointCoordinatorPhase {
+    Open,
+    CollectingLogs,
+    WaitingForAiLogs,
+    AwaitingResolution,
+    AwaitingSignature,
+    Certified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CheckpointLog {
+    pub(crate) seat: u32,
+    pub(crate) origin: CheckpointActionOrigin,
+    pub(crate) actions: Vec<DemoAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckpointActionOrigin {
+    Player,
+    RefereeAi,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PendingRosterChangeCheckpoint {
+    pub(crate) proposal: RosterChangeProposal,
+    pub(crate) approvals: Vec<SignedRosterChangeApproval>,
+    pub(crate) certificate: Option<RosterChangeProof>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,4 +304,13 @@ pub(crate) fn unsigned_certificate_bytes(
     certificate: &UnsignedCertificate,
 ) -> Result<Vec<u8>, serde_json::Error> {
     serde_json::to_vec(certificate)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn game_checkpoint_bytes(
+    checkpoint: &GameCheckpoint,
+) -> Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = b"strategy-game.networking-demo.checkpoint.v1\0".to_vec();
+    bytes.extend(serde_json::to_vec(checkpoint)?);
+    Ok(bytes)
 }

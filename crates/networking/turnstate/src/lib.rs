@@ -8,7 +8,10 @@
 mod machine;
 mod model;
 
-pub use machine::{Effect, Input, TurnClosingReason, TurnCoordinator, TurnPhase, TurnstateError};
+pub use machine::{
+    Effect, Input, TurnClosingReason, TurnCoordinator, TurnCoordinatorCheckpoint, TurnPhase,
+    TurnstateError,
+};
 pub use model::{
     Action, ActionOrigin, AttributedLog, CertificateBody, GameId, LeadershipTerm, LocationId,
     LogEntry, ReadyUpdate, ResolvedAction, SeatId, SignedCertificate, StructureTypeId, TurnContext,

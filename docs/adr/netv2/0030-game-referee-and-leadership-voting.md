@@ -92,15 +92,24 @@ and cryptographic construction are not fixed here.
 
 - When the active referee leaves or becomes unavailable, game progression
   pauses. No new turn becomes authoritative while the game is paused.
-- If that same referee returns before a replacement is elected, play may resume
-  under the same authority and accepted game history.
+- The networking demo replicates the latest verified, leader-signed checkpoint
+  to roster peers. A returning roster member validates the leadership proof,
+  signed turn and roster history, checkpoint signature, and its persisted
+  election vote before restoring current actions, readiness, and reducer phase.
+- A restarted current referee restores a verified checkpoint before publishing
+  a new same-term signed checkpoint. Followers receiving cached state while
+  that referee is still unreachable remain paused; reachability alone does not
+  resume leadership.
 - A replacement takes authority only after an explicit quorum vote. Once a
   replacement is established, the former referee cannot resume authority merely
   by reconnecting; a later change requires another explicit vote.
-- A replacement must have the complete current game state before it can
-  validate new moves. How that state is transferred, recovered, or reconstructed
-  is unresolved. The protocol does not assume that peer-gossiped turn details
-  contain hidden state or are sufficient to recover it.
+- The demo's new leader may restore the replicated checkpoint before continuing
+  the turn under its new term. The leadership crate still does not acquire or
+  validate application state; this recovery behavior belongs to the demo.
+- Checkpoints are held in memory, not persisted as durable game saves. The
+  full signed history is sent in one mesh message (maximum frame size 65,536
+  bytes), and the prototype does not implement chunked history synchronization.
+  Work newer than the latest replicated checkpoint may be lost.
 
 The initial referee is also selected through a quorum-based vote. The
 `leadership` library exposes the certificate and activation handshake, but it
@@ -143,9 +152,11 @@ tolerance or global single-leader safety under arbitrary partitions.
 - **Treat a referee signature as a proof of legality:** rejected as an
   unsupported claim. A signature identifies the signer and signed bytes; it
   does not establish that the signed decision follows the game rules.
-- **Replicate full plaintext state to every player:** not selected. This would
-  simplify failover but expose hidden information. Any state-recovery design
-  must make its privacy and availability trade-offs explicit.
+- **Replicate production hidden state to every player:** not selected. This
+  would simplify failover but expose hidden information. The demo replicates
+  its own action/readiness/reducer state and is not a production hidden-state
+  model. Any production recovery design must make its privacy and availability
+  trade-offs explicit.
 - **Use a fully peer-validated protocol with no trusted referee:** not selected
   by this proposal. It would require a separate design for validating actions
   when no individual peer has all the information.
@@ -153,7 +164,8 @@ tolerance or global single-leader safety under arbitrary partitions.
 ## Open questions
 
 The linked [protocol specification](referee-turn-protocol.md#open-decisions)
-tracks unresolved details, including complete referee state recovery,
+tracks unresolved details, including production hidden-state recovery,
 signed-result semantics, player privacy during gossip, and AI behavior. The
-demo's roster-transition behavior is a prototype decision, not a substitute
-for resolving production membership, persistence, and partition semantics.
+demo's checkpoint and roster-transition behavior is a prototype decision, not
+a substitute for resolving production membership, persistence, and partition
+semantics.

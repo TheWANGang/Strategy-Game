@@ -151,17 +151,35 @@ not use a timeout to elect a successor. How clients detect and display the
 paused condition, and whether a temporary network loss pauses every peer or
 only those unable to contact the referee, need further definition.
 
-If the same referee returns before a replacement is elected, the intended
-behavior is to resume with that referee and the last accepted game history.
-Treatment of in-flight or unacknowledged moves is open.
+The networking demo replicates the latest verified, leader-signed checkpoint
+to roster peers. It includes signed completed-turn and roster-transition
+history, current actions and readiness, and the turn-coordinator checkpoint.
+An existing roster member requests it on reconnect and installs it only after
+checking the leadership proof, history chain, roster certificates, checkpoint
+signature, and its persisted election vote. This restores the current turn
+rather than waiting for its boundary.
+
+A restarted current referee restores a verified checkpoint before publishing a
+new checkpoint signed in the same term. A follower that receives cached state
+while the referee is still unreachable restores its application state but
+remains paused; reachability alone does not resume leadership. Without a valid
+checkpoint, the game remains paused and uses the explicit election/recovery
+path. Work newer than the latest checkpoint may be lost.
+
+This is prototype behavior, not a production checkpoint format. Checkpoints
+are replicated in memory, not persisted as durable game saves, and the full
+history is sent in one mesh message. The mesh frame limit is 65,536 bytes; the
+demo does not yet chunk history synchronization.
 
 ### 4.4 Explicit replacement vote
 
 While paused, players may conduct an explicit quorum vote to select a
 replacement. If no candidate reaches quorum, the game remains paused. A
 replacement may resume only when it has the complete, current state needed to
-adjudicate moves. A new leadership generation should distinguish its messages
-from any messages from the prior referee; the precise fencing rule is open.
+adjudicate moves. In the demo, a successor can restore a roster peer's
+checkpoint before the new-term coordinator resumes. A new leadership
+generation should distinguish its messages from any messages from the prior
+referee; the precise fencing rule is open.
 
 After replacement, a returning former referee does not regain authority
 automatically. A later change again requires an explicit vote.
@@ -306,7 +324,9 @@ coordinates roster epochs and applies verified roster-change certificates.
 
 Electing a new referee is not enough to continue play: the successor must
 obtain the complete current state, including hidden information needed to
-validate later moves. The current proposal does not define how that happens.
+validate later moves. The networking demo now demonstrates same-roster
+checkpoint recovery and signed-history verification, but it does not define a
+production hidden-state transfer or durable storage protocol.
 
 Gossiped turn details may be incomplete, player-specific, or intentionally
 exclude hidden state. They must not be assumed to reconstruct the referee's
@@ -321,20 +341,22 @@ example:
   hidden state and randomness; or
 - pausing permanently / ending the game if the only full-state copy is lost.
 
-These are alternatives for future decision-making, not selected behavior.
-Until a recovery model exists, the documents cannot promise that a quorum vote
-after an unrecoverable referee loss will let the game resume.
+These remain alternatives for production recovery. The demo's current
+checkpoints contain its action/readiness/reducer state and signed history; they
+are not a model for replicating private production game state. If every peer
+loses its in-memory checkpoint, a quorum vote alone cannot recover the game.
 
 ## 9. Failure and recovery cases
 
 | Situation | Behavior captured by this proposal | Still to define |
 |-----------|------------------------------------|-----------------|
 | Referee leaves during play | Pause turn advancement. | How departure is distinguished from transient loss; treatment of pending moves. |
-| Same referee returns before replacement | Resume with the same authority and accepted history. | Reconnect/catch-up protocol and validation of local state. |
+| Same referee returns before replacement | Restore a verified checkpoint; resume only when the referee is reachable and the checkpoint is valid. | Durable recovery if all peer copies are lost; handling of work newer than the checkpoint. |
 | Players vote for a replacement | Change authority only after an explicit quorum vote. | Electorate, threshold, candidate rules, state transfer, fencing. |
 | Vote cannot reach quorum | Remain paused; do not elect automatically. | Whether/how players can retry or abandon the game. |
 | Ordinary player misses an entire turn | Referee simulates and signs an AI action for that seat. | Absence deadline, AI policy, override and review behavior. |
-| New mesh peer joins an active game | It sees a read-only leadership/turn snapshot; old-roster quorum approval and a signed turn boundary admit it for the next epoch, followed by a fresh election. | Complete hidden-state transfer and recovery after missed activation. |
+| New mesh peer joins an active game | It receives signed history with a read-only leadership/turn snapshot; old-roster quorum approval and a signed turn boundary admit it for the next epoch, followed by a fresh election. | Production hidden-state transfer and recovery after missed activation. |
+| Existing roster member reconnects | It requests and verifies the latest replicated checkpoint, including mid-turn reducer state. | Durable checkpoint storage and chunking history beyond one mesh frame. |
 | Duplicate or reordered gossip | Recipients need to identify duplicates and respect turn order. | Exact IDs, buffering, retransmission, stale-message policy. |
 | Conflicting signed results | A signature alone does not resolve which result is valid. | Whether to halt, investigate, validate, or apply a deterministic conflict rule. |
 | Network partition | No timeout-based election. | Whether a reachable subset may continue with the referee, or the whole game pauses. |
@@ -368,13 +390,13 @@ receive it.
 | Election | Who may invoke the local election command, and what retry or abandonment policy applies when no quorum is reached? | The v1 library permits a command only before initial leadership or while locally paused, but does not manage UI authorization, timeouts, or retries. |
 | Absence | What detects referee/player absence, and what deadlines apply? | Separates temporary network issues from a full-turn absence or departure. |
 | Pause | What happens to pending submissions and partial turn work? | Prevents peers from disagreeing about which actions were accepted. |
-| State recovery | How does a successor obtain the complete hidden state? | Without it, a successful vote may still be unable to resume the game. |
+| State recovery | How should production clients transfer or reconstruct complete hidden state? | The demo checkpoints are in-memory and do not define production privacy or durability. |
 | Signed object | Does the companion draft's whole-turn certificate have the right scope, and should it include rejected entries or rejection reasons? | Determines what a signature claims and what peers gossip. |
 | Verification | Do peers trust the referee's signature, independently replay actions, or verify another proof? | A signature does not establish rule validity. |
 | Gossip/privacy | Which turn details are public, private to one player, or referee-only? | Prevents peer gossip from leaking hidden information. |
 | AI | Which policy, inputs, determinism, attribution, and return/appeal behavior apply? | Affects fairness, reproducibility, and player expectations. |
 | Partition | Can peers connected to the referee continue while others are paused, and what stronger consensus guarantees are required? | The v1 election reducer does not claim global single-leader safety under arbitrary partitions or delayed messages. |
-| Reconnect | How do players and a returning referee catch up and reject stale results? | Required for a safe resume after interruptions. |
+| Reconnect | How do production clients catch up and reject stale results? | The demo implements signed checkpoint/history recovery for roster members, but not durable storage or chunked history. |
 
 Resolve these decisions before defining wire messages or claiming that
 signatures independently prove turn validity.

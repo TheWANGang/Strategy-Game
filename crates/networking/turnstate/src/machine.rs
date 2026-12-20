@@ -109,6 +109,9 @@ pub enum TurnstateError {
     UnsubmittedAction(SeatId),
     /// The coordinator entered signing without a pending certificate body.
     MissingPendingCertificate,
+    /// A checkpoint contains state that is inconsistent with its phase or
+    /// participant roster.
+    InvalidCheckpoint,
 }
 
 impl fmt::Display for TurnstateError {
@@ -140,6 +143,7 @@ impl fmt::Display for TurnstateError {
             Self::MissingPendingCertificate => {
                 f.write_str("no certificate body is pending signature")
             }
+            Self::InvalidCheckpoint => f.write_str("turn coordinator checkpoint is inconsistent"),
         }
     }
 }
@@ -160,6 +164,27 @@ pub struct TurnCoordinator<R> {
     missing_ai_logs: BTreeSet<SeatId>,
     phase: TurnPhase,
     pending_certificate: Option<CertificateBody<R>>,
+}
+
+/// Complete reducer state needed to resume a turn coordinator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnCoordinatorCheckpoint<R> {
+    /// Game, turn, and leadership context.
+    pub context: TurnContext,
+    /// Previous completed turn.
+    pub previous_turn: Option<TurnId>,
+    /// Fixed participant seats.
+    pub participants: Vec<SeatId>,
+    /// Latest readiness revision and value per seat.
+    pub readiness: Vec<(SeatId, u64, bool)>,
+    /// Accepted player/referee logs collected for this turn.
+    pub logs: Vec<AttributedLog>,
+    /// Seats still awaiting referee-generated logs.
+    pub missing_ai_logs: Vec<SeatId>,
+    /// Current reducer phase.
+    pub phase: TurnPhase,
+    /// Certificate body waiting for its signature, if any.
+    pub pending_certificate: Option<CertificateBody<R>>,
 }
 
 impl<R> TurnCoordinator<R> {
@@ -212,6 +237,153 @@ impl<R> TurnCoordinator<R> {
     #[must_use]
     pub const fn participants(&self) -> &BTreeSet<SeatId> {
         &self.participants
+    }
+
+    /// Capture the complete current reducer state.
+    #[must_use]
+    pub fn checkpoint(&self) -> TurnCoordinatorCheckpoint<R>
+    where
+        R: Clone,
+    {
+        TurnCoordinatorCheckpoint {
+            context: self.context.clone(),
+            previous_turn: self.previous_turn,
+            participants: self.participants.iter().copied().collect(),
+            readiness: self
+                .ready
+                .iter()
+                .map(|(seat, (revision, ready))| (*seat, *revision, *ready))
+                .collect(),
+            logs: self.logs.values().cloned().collect(),
+            missing_ai_logs: self.missing_ai_logs.iter().copied().collect(),
+            phase: self.phase,
+            pending_certificate: self.pending_certificate.clone(),
+        }
+    }
+
+    /// Return any caller effects that remain pending after restoring this
+    /// coordinator from a checkpoint.
+    ///
+    /// # Errors
+    /// Returns [`TurnstateError::MissingPendingCertificate`] if the
+    /// coordinator is awaiting a signature without its certificate body.
+    pub fn resume_effects(&self) -> Result<Vec<Effect<R>>, TurnstateError>
+    where
+        R: Clone,
+    {
+        let effects = match self.phase {
+            TurnPhase::AwaitingResolution => {
+                let logs = self
+                    .participants
+                    .iter()
+                    .filter_map(|seat| self.logs.get(seat).cloned())
+                    .collect();
+                vec![Effect::ResolveTurn {
+                    context: self.context.clone(),
+                    logs,
+                }]
+            }
+            TurnPhase::WaitingForAiLogs => vec![Effect::RequestAiLogs {
+                context: self.context.clone(),
+                seats: self.missing_ai_logs.clone(),
+            }],
+            TurnPhase::AwaitingSignature => vec![Effect::SignCertificate(
+                self.pending_certificate
+                    .clone()
+                    .ok_or(TurnstateError::MissingPendingCertificate)?,
+            )],
+            TurnPhase::Open | TurnPhase::CollectingLogs | TurnPhase::Certified => Vec::new(),
+        };
+        Ok(effects)
+    }
+
+    /// Restore a coordinator from a validated checkpoint.
+    ///
+    /// # Errors
+    /// Returns [`TurnstateError::InvalidCheckpoint`] when the checkpoint's
+    /// phase, participant set, logs, readiness, or pending certificate are
+    /// inconsistent.
+    pub fn restore(checkpoint: TurnCoordinatorCheckpoint<R>) -> Result<Self, TurnstateError> {
+        let participants: BTreeSet<_> = checkpoint.participants.iter().copied().collect();
+        if participants.is_empty() || participants.len() != checkpoint.participants.len() {
+            return Err(TurnstateError::InvalidCheckpoint);
+        }
+
+        let mut ready = BTreeMap::new();
+        for (seat, revision, is_ready) in checkpoint.readiness {
+            if !participants.contains(&seat) || ready.insert(seat, (revision, is_ready)).is_some() {
+                return Err(TurnstateError::InvalidCheckpoint);
+            }
+        }
+
+        let mut logs = BTreeMap::new();
+        for log in checkpoint.logs {
+            if !participants.contains(&log.seat) || logs.insert(log.seat, log).is_some() {
+                return Err(TurnstateError::InvalidCheckpoint);
+            }
+        }
+
+        let missing_ai_logs: BTreeSet<_> = checkpoint.missing_ai_logs.iter().copied().collect();
+        if missing_ai_logs.len() != checkpoint.missing_ai_logs.len()
+            || !missing_ai_logs
+                .iter()
+                .all(|seat| participants.contains(seat) && !logs.contains_key(seat))
+        {
+            return Err(TurnstateError::InvalidCheckpoint);
+        }
+
+        let logs_are_complete = logs.len() == participants.len();
+        let expected_missing: BTreeSet<_> = participants
+            .difference(&logs.keys().copied().collect())
+            .copied()
+            .collect();
+        let pending_certificate_matches =
+            checkpoint
+                .pending_certificate
+                .as_ref()
+                .is_some_and(|certificate| {
+                    certificate.context == checkpoint.context
+                        && certificate.previous_turn == checkpoint.previous_turn
+                });
+        let phase_is_valid = match checkpoint.phase {
+            TurnPhase::Open => {
+                logs.is_empty()
+                    && missing_ai_logs.is_empty()
+                    && checkpoint.pending_certificate.is_none()
+            }
+            TurnPhase::CollectingLogs => {
+                !logs_are_complete
+                    && missing_ai_logs.is_empty()
+                    && checkpoint.pending_certificate.is_none()
+            }
+            TurnPhase::WaitingForAiLogs => {
+                !missing_ai_logs.is_empty()
+                    && missing_ai_logs == expected_missing
+                    && checkpoint.pending_certificate.is_none()
+            }
+            TurnPhase::AwaitingResolution | TurnPhase::Certified => {
+                logs_are_complete
+                    && missing_ai_logs.is_empty()
+                    && checkpoint.pending_certificate.is_none()
+            }
+            TurnPhase::AwaitingSignature => {
+                logs_are_complete && missing_ai_logs.is_empty() && pending_certificate_matches
+            }
+        };
+        if !phase_is_valid {
+            return Err(TurnstateError::InvalidCheckpoint);
+        }
+
+        Ok(Self {
+            context: checkpoint.context,
+            previous_turn: checkpoint.previous_turn,
+            participants,
+            ready,
+            logs,
+            missing_ai_logs,
+            phase: checkpoint.phase,
+            pending_certificate: checkpoint.pending_certificate,
+        })
     }
 
     /// Apply one input and return effects for the caller to execute.
@@ -526,6 +698,12 @@ mod tests {
             .expect("timer event");
     }
 
+    fn assert_checkpoint_restores(machine: &TurnCoordinator<u32>) {
+        let checkpoint = machine.checkpoint();
+        let restored = TurnCoordinator::restore(checkpoint.clone()).expect("valid checkpoint");
+        assert_eq!(restored.checkpoint(), checkpoint);
+    }
+
     #[test]
     fn latest_ready_revision_controls_all_ready_close() {
         let mut machine = coordinator();
@@ -795,6 +973,90 @@ mod tests {
                 .handle(final_log(A, vec![move_unit(1, 5)]))
                 .expect_err("conflicting duplicate"),
             TurnstateError::ConflictingLog(A)
+        );
+    }
+
+    #[test]
+    fn checkpoints_restore_every_turn_phase_and_its_state() {
+        let mut machine = coordinator();
+        machine.handle(ready(A, 3, true)).expect("ready update");
+        assert_checkpoint_restores(&machine);
+
+        open_collection(&mut machine);
+        assert_checkpoint_restores(&machine);
+        machine.handle(final_log(A, vec![])).expect("A final log");
+        machine
+            .handle(Input::LogCollectionDeadline(context(8)))
+            .expect("collection deadline");
+        assert_checkpoint_restores(&machine);
+
+        machine
+            .handle(Input::AiLog(TurnLog::new(context(8), B, [])))
+            .expect("B AI log");
+        assert_checkpoint_restores(&machine);
+        machine
+            .handle(Input::Resolved(TurnResolution {
+                context: context(8),
+                accepted_actions: vec![],
+                result: 42,
+            }))
+            .expect("resolution");
+        assert_checkpoint_restores(&machine);
+        machine
+            .handle(Input::CertificateSigned(vec![1, 2, 3]))
+            .expect("certificate signature");
+        assert_checkpoint_restores(&machine);
+    }
+
+    #[test]
+    fn restored_coordinator_reemits_pending_resolution_and_signature_work() {
+        let mut machine = coordinator();
+        open_collection(&mut machine);
+        machine.handle(final_log(A, vec![])).expect("A final log");
+        let ai_log_effects = machine
+            .handle(Input::LogCollectionDeadline(context(8)))
+            .expect("log collection deadline");
+        let restored =
+            TurnCoordinator::restore(machine.checkpoint()).expect("valid AI-log checkpoint");
+        assert_eq!(
+            restored.resume_effects().expect("resume AI-log request"),
+            ai_log_effects
+        );
+
+        let mut machine = coordinator();
+        open_collection(&mut machine);
+        machine.handle(final_log(A, vec![])).expect("A final log");
+        let resolution_effects = machine.handle(final_log(B, vec![])).expect("B final log");
+        let restored =
+            TurnCoordinator::restore(machine.checkpoint()).expect("valid resolution checkpoint");
+        assert_eq!(
+            restored.resume_effects().expect("resume resolution"),
+            resolution_effects
+        );
+
+        let mut machine = restored;
+        let signature_effects = machine
+            .handle(Input::Resolved(TurnResolution {
+                context: context(8),
+                accepted_actions: vec![],
+                result: 42,
+            }))
+            .expect("resolution");
+        let restored =
+            TurnCoordinator::restore(machine.checkpoint()).expect("valid signature checkpoint");
+        assert_eq!(
+            restored.resume_effects().expect("resume signature"),
+            signature_effects
+        );
+    }
+
+    #[test]
+    fn restore_rejects_phase_inconsistent_checkpoints() {
+        let mut checkpoint = coordinator().checkpoint();
+        checkpoint.phase = TurnPhase::AwaitingSignature;
+        assert_eq!(
+            TurnCoordinator::restore(checkpoint).expect_err("missing certificate is invalid"),
+            TurnstateError::InvalidCheckpoint
         );
     }
 }

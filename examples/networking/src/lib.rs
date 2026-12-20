@@ -83,8 +83,9 @@ fn identity_slot() -> Result<String, JsValue> {
 #[cfg(test)]
 mod tests {
     use super::wire::{
-        DemoAction, DemoMessage, GameStateSnapshot, RosterChangeProof, RosterChangeProposal,
-        SignedRosterChangeApproval, UnsignedCertificate, decode_message, encode_message,
+        CheckpointTurnWindow, DemoAction, DemoMessage, GameCheckpoint, GameStateSnapshot,
+        RosterChangeProof, RosterChangeProposal, SignedGameCheckpoint, SignedRosterChangeApproval,
+        UnsignedCertificate, decode_message, encode_message,
     };
 
     #[test]
@@ -125,6 +126,8 @@ mod tests {
             DemoMessage::GameStateSnapshot {
                 snapshot: GameStateSnapshot {
                     game_id: "a1b2".into(),
+                    initial_roster: vec!["leader".into()],
+                    initial_roster_epoch: 1,
                     roster: vec!["leader".into()],
                     roster_epoch: 1,
                     candidate: "leader".into(),
@@ -134,6 +137,8 @@ mod tests {
                     previous_turn: None,
                     turn_phase: "Open".into(),
                     last_result: None,
+                    leadership_proof: Vec::new(),
+                    history: Vec::new(),
                 },
             },
             DemoMessage::RosterChangeProposal {
@@ -171,6 +176,41 @@ mod tests {
                 message
             );
         }
+    }
+
+    #[test]
+    fn game_checkpoint_messages_round_trip() {
+        let message = DemoMessage::GameCheckpoint {
+            checkpoint: SignedGameCheckpoint {
+                checkpoint: GameCheckpoint {
+                    sequence: 4,
+                    game_id: "a1b2".into(),
+                    initial_roster: vec!["leader".into()],
+                    initial_roster_epoch: 1,
+                    roster: vec!["leader".into()],
+                    roster_epoch: 1,
+                    candidate: "leader".into(),
+                    leader: "leader".into(),
+                    term: 1,
+                    turn: 3,
+                    previous_turn: Some(2),
+                    last_result: Some("turn complete".into()),
+                    turn_window: CheckpointTurnWindow::Open,
+                    leadership_proof: vec![1, 2, 3],
+                    history: Vec::new(),
+                    actions: Vec::new(),
+                    readiness: Vec::new(),
+                    coordinator: None,
+                    pending_roster_change: None,
+                },
+                signature: vec![4, 5, 6],
+            },
+        };
+        let bytes = encode_message(&message).expect("encode checkpoint message");
+        assert_eq!(
+            decode_message(&bytes).expect("decode checkpoint message"),
+            message
+        );
     }
 
     #[test]

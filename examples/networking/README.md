@@ -40,13 +40,33 @@ URL and room in each tab, but give each tab a different identity slot, such as
 game from one tab. Other roster members can vote for the proposed candidate.
 The elected peer coordinates action logs, readiness, and turn certificates.
 To join an already-running game, connect another peer to the same room. The
-current leader sends it a read-only leadership/turn snapshot and proposes
-admission. Each existing member must explicitly approve; approvals are signed
-and saved with the browser identity. Quorum approval does not interrupt the
-current turn: the roster expands at its signed turn boundary, then a fresh
-leadership election must complete before the next turn opens. Until activated,
-the joiner cannot act or vote. A missing quorum leaves the game roster
-unchanged.
+current leader sends it the signed turn history and a read-only
+leadership/turn snapshot, then proposes admission. Each existing member must
+explicitly approve; approvals are signed and saved with the browser identity.
+Quorum approval does not interrupt the current turn: the roster expands at its
+signed turn boundary, then a fresh leadership election must complete before
+the next turn opens. Until activated, the joiner cannot act or vote. A missing
+quorum leaves the game roster unchanged.
+
+An identity already in the roster follows a separate recovery path. Roster
+peers replicate the leader-signed checkpoint after game-state changes. It
+contains the signed completed-turn and roster-transition history plus the
+current actions, readiness, and turn-reducer phase. On reconnect, the peer
+requests a checkpoint; it restores only after checking the leadership proof,
+history chain, roster certificates, checkpoint signature, and its persisted
+election vote. This supports mid-turn recovery, including a restarted current
+leader. A returning leader publishes a newly signed checkpoint after restore;
+cached checkpoints from other peers do not by themselves unpause a game while
+the leader is still unreachable. If recovery cannot be verified or no
+checkpoint is available, the game remains paused and requires the explicit
+leadership recovery path.
+
+Recovery data is held in memory by connected roster peers; it is not durable
+game storage. The full history is sent in one mesh message, whose frame limit
+is 65,536 bytes. The mesh rejects oversized frames, and this prototype does not
+chunk history synchronization, so long-running games may eventually need a
+separate chunked-history protocol. The prototype message shape changes without
+a protocol-version bump; all demo peers must run the same revision.
 The `signaling` and `room` query parameters prefill the connection fields, for
 example `?signaling=wss%3A%2F%2Fsignal.example&room=my-room`. Editing either
 field updates the address bar without reloading the page and preserves other
