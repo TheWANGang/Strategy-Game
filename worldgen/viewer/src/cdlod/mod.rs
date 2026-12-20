@@ -134,6 +134,12 @@ struct ForestUniform {
 pub struct CdlodRenderer {
     /// Light decided per art pixel (texture survives the vote) or per sample (voted).
     pub art_pixel_light: bool,
+    /// Texture moves the light at most one palette step from the surface's broad light.
+    pub contrast_budget: bool,
+    /// Art pixels split between two colours take an in-between palette shade.
+    pub soft_edges: bool,
+    /// Pitch 30 and houses squared to 45 degree headings: edges rest on clean 2:1 lines.
+    pub clean_angles: bool,
     scale: ScaleConfig,
     synth_pipeline: wgpu::ComputePipeline,
     synth_bgl: wgpu::BindGroupLayout,
@@ -215,6 +221,11 @@ pub struct CdlodRenderer {
 }
 
 impl CdlodRenderer {
+    /// The View tickboxes as bits for the shaders (cam_right.w; cdlod_light.wgsl FLAG_*).
+    fn render_flags(&self) -> u32 {
+        u32::from(self.art_pixel_light) | u32::from(self.contrast_budget) << 1
+    }
+
     pub fn new(device: &wgpu::Device, scale: ScaleConfig) -> Self {
         let (grid_vb, grid_ib, grid_index_count) = build_static_grid(device, scale.node_grid_res);
 
@@ -902,11 +913,19 @@ impl CdlodRenderer {
 
         let vote_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod vote bgl"),
-            entries: &[texture_entry(
-                0,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::TextureSampleType::Float { filterable: false },
-            )],
+            entries: &[
+                texture_entry(
+                    0,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
+                texture_entry(
+                    1,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
+                uniform_entry(2, wgpu::ShaderStages::FRAGMENT),
+            ],
         });
         let vote_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod vote"),
@@ -1014,6 +1033,9 @@ impl CdlodRenderer {
 
         Self {
             art_pixel_light: std::env::var("CDLOD_LIGHT").map_or(true, |v| v != "sample"),
+            contrast_budget: env_flag("CDLOD_BUDGET"),
+            soft_edges: env_flag("CDLOD_SOFT"),
+            clean_angles: std::env::var("CDLOD_CLEAN").is_ok_and(|v| v == "1"),
             scale,
             synth_pipeline,
             synth_bgl,
@@ -1271,6 +1293,14 @@ impl CdlodRenderer {
     ) -> (&wgpu::TextureView, [u32; 2], bool) {
         let out_w = out_w.max(64);
         let out_h = out_h.max(64);
+        // Clean angles: at 30 degrees pitch a world axis 45 degrees off the view steps exactly
+        // two pixels across per pixel down (2:1), and turning already settles on 45 degree
+        // steps, so walls and roofs squared to 45 degrees rest on clean pixel lines.
+        let pitch_deg = if self.clean_angles {
+            CLEAN_PITCH_DEG
+        } else {
+            pitch_deg
+        };
         // One art-pixel size at every zoom: switching it by zoom made the whole picture's
         // grain jump twice while scrolling (look audit, check 3).
         let art_scale: u32 = ART_SCALE;
@@ -1484,6 +1514,15 @@ impl CdlodRenderer {
         // Planted landmark trees on settlement greens: the big oak, a little taller.
         let mut landmarks = [[0.0_f32; 4]; 8];
         let mut landmark_count = 0usize;
+        // Clean angles square each house (and its yard) to the nearest 45 degrees.
+        let clean = self.clean_angles;
+        let square = |yaw: f32| {
+            if clean {
+                (yaw / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4
+            } else {
+                yaw
+            }
+        };
         for st in &self.settlements {
             if let Some(t) = st.landmark_tree {
                 if landmark_count < landmarks.len() {
@@ -1529,7 +1568,7 @@ impl CdlodRenderer {
                 let n = deco.counts[1] as usize;
                 if n < MAX_DECO_PLOTS {
                     let c = loc(pl.pos);
-                    deco.plots[n * 2] = [c[0], c[1], pl.yaw, pl.kind as u32 as f32];
+                    deco.plots[n * 2] = [c[0], c[1], square(pl.yaw), pl.kind as u32 as f32];
                     // Yards and gardens shrink with their houses, in place.
                     let k = g * SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
                     deco.plots[n * 2 + 1] = [pl.half[0] * k, pl.half[1] * k, g, 0.0];
@@ -1542,7 +1581,7 @@ impl CdlodRenderer {
                     // Laid out at HOUSE_SCALE; drawn at the shared exaggeration, in place.
                     let k = g * SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
                     houses.push(HouseInst {
-                        pos_yaw: [c[0], c[1], h.yaw, h.length * k],
+                        pos_yaw: [c[0], c[1], square(h.yaw), h.length * k],
                         dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
                         seed: [h.seed, 0, 0, 0],
                     });
@@ -1604,7 +1643,12 @@ impl CdlodRenderer {
                 },
             ],
             world: [TILE_RES as f32, ww_m as f32, wh_m as f32, self.sea_level_m],
-            cam_right: [cam_right.x, cam_right.y, cam_right.z, f32::from(u8::from(self.art_pixel_light))],
+            cam_right: [
+                cam_right.x,
+                cam_right.y,
+                cam_right.z,
+                self.render_flags() as f32,
+            ],
             cam_up: [cam_up.x, cam_up.y, cam_up.z, 1.0 / SHADOW_RES as f32],
             hearth,
         };
@@ -2054,15 +2098,32 @@ impl CdlodRenderer {
             lpass.draw(0..3, 0..1);
         }
 
-        // Pass 3b: each art pixel takes the colour covering most of its samples.
+        // Pass 3b: each art pixel takes the colour covering most of its samples. The vote
+        // reads soft_edges from the post params' w.
+        let post_params = PostParams {
+            params: [0.34, 0.0024, 0.38, f32::from(u8::from(self.soft_edges))],
+        };
+        queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_params));
         let vote_view = self.vote_view.as_ref().unwrap();
         let vote_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod vote bg"),
             layout: &self.vote_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(lit_view),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(lit_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        self.palette_view.as_ref().unwrap(),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.post_buf.as_entire_binding(),
+                },
+            ],
         });
         {
             let mut vpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2087,10 +2148,6 @@ impl CdlodRenderer {
         }
 
         // Pass 4: Selective object-only silhouette outlines + sky composite.
-        let post_params = PostParams {
-            params: [0.34, 0.0024, 0.38, 0.0],
-        };
-        queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_params));
         let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod post bg"),
             layout: &self.post_bgl,
@@ -2474,6 +2531,14 @@ fn depth_state() -> wgpu::DepthStencilState {
         stencil: Default::default(),
         bias: Default::default(),
     }
+}
+
+/// Pitch used when `clean_angles` is on (2:1 dimetric).
+const CLEAN_PITCH_DEG: f32 = 30.0;
+
+/// Snapshot switches: `CDLOD_SOFT=1` turns a tickbox on, `=0` off (default on).
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).map_or(true, |v| v != "0")
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {

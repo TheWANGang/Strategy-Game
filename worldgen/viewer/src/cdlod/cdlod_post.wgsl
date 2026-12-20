@@ -43,7 +43,7 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let d = depth_at(px, size);
 
     // Sky where the vote chose sky (the light pass leaves sky transparent).
-    if textureLoad(lit_col, px, 0).a < 0.5 {
+    if textureLoad(lit_col, px, 0).a < 0.5 / 255.0 {
         let t = clamp(frag.y / max(f32(size.y), 1.0), 0.0, 1.0);
         let sky = mix(vec3<f32>(0.36, 0.54, 0.80), vec3<f32>(0.75, 0.83, 0.89), pow(t, 0.85));
         return vec4<f32>(sky, 1.0);

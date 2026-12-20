@@ -10,6 +10,23 @@
 const VOTE: i32 = 3; // keep in step with VOTE in mod.rs and cdlod_light.wgsl
 
 @group(0) @binding(0) var lit_fine: texture_2d<f32>;
+@group(0) @binding(1) var palette: texture_2d<f32>;
+// The post pass's params (mod.rs PostParams); w: 1 = soft edges.
+@group(0) @binding(2) var<uniform> vote_flags: vec4<f32>;
+
+// Palette entry of a lit sample (cdlod_light.wgsl `lit`): material row and shade, or -1.
+fn entry(c: vec4<f32>) -> vec2<i32> {
+    let e = i32(round(c.a * 255.0)) - 1;
+    let rows = i32(textureDimensions(palette).y);
+    if e < 0 || e >= rows * 6 {
+        return vec2<i32>(-1);
+    }
+    return vec2<i32>(e / 6, e % 6);
+}
+
+fn pal(row: i32, k: i32) -> vec4<f32> {
+    return vec4<f32>(textureLoad(palette, vec2<i32>(k, row), 0).rgb, f32(row * 6 + k + 1) / 255.0);
+}
 
 @vertex
 fn vs_vote(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
@@ -41,5 +58,47 @@ fn fs_vote(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             best = c[ka];
         }
     }
-    return best;
+    if vote_flags.w < 0.5 || best_n > 6 {
+        return best;
+    }
+    // Soft edges (the pixel artist's hand anti-aliasing): a block split between two colours,
+    // the loser covering at least a third of it, takes the palette shade nearest their
+    // coverage-weighted mix, chosen from the two colours' own ramps. Interiors stay crisp;
+    // a stair corner passes through an in-between shade instead of flipping at full contrast.
+    var second = best;
+    var second_n = 0;
+    for (var a = 0; a < 9; a++) {
+        if all(abs(c[a] - best) < vec4<f32>(0.004)) {
+            continue;
+        }
+        var n = 0;
+        for (var b = 0; b < 9; b++) {
+            if all(abs(c[b] - c[a]) < vec4<f32>(0.004)) {
+                n += 1;
+            }
+        }
+        if n > second_n {
+            second_n = n;
+            second = c[a];
+        }
+    }
+    let e1 = entry(best);
+    let e2 = entry(second);
+    if second_n < 3 || e1.x < 0 || e2.x < 0 {
+        return best;
+    }
+    let t = f32(second_n) / f32(best_n + second_n);
+    let want = mix(best.rgb, second.rgb, t);
+    var pick = best;
+    var pick_d = 1e9;
+    for (var k = 0; k < 12; k++) {
+        let cand = pal(select(e2.x, e1.x, k < 6), k % 6);
+        let dv = cand.rgb - want;
+        let dd = dot(dv, dv);
+        if dd < pick_d {
+            pick_d = dd;
+            pick = cand;
+        }
+    }
+    return pick;
 }

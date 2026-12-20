@@ -15,7 +15,7 @@ struct Frame {
     sun: vec4<f32>,       // xyz: sun dir, w: half_width_m
     eye: vec4<f32>,       // xyz: eye dir, w: art_px_m
     world: vec4<f32>,     // x: tile_res, y: world_w_m, z: world_h_m, w: sea_level_m
-    cam_right: vec4<f32>, // xyz: camera right, w: 1 = light decided per art pixel (see fs_light)
+    cam_right: vec4<f32>, // xyz: camera right, w: flag bits (FLAG_* below)
     cam_up: vec4<f32>,    // xyz: camera up, w: shadow_texel
     hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active
 }
@@ -33,6 +33,20 @@ const MAT_WATER: u32 = 15u;
 // Samples per art pixel along each axis (cdlod_vote.wgsl): screen-space taps and outlines
 // are measured in art pixels, so they step VOTE samples.
 const VOTE: i32 = 3;
+// Bits of u.cam_right.w (the View tickboxes; mod.rs `render_flags`).
+const FLAG_ART_LIGHT: u32 = 1u;
+const FLAG_BUDGET: u32 = 2u;
+
+fn flag(bit: u32) -> bool {
+    return (u32(u.cam_right.w) & bit) != 0u;
+}
+
+// A lit sample: its palette colour, with alpha naming the entry (material row * 6 + shade,
+// plus one; 0 is sky) so the vote can find in-between shades on the palette.
+fn lit(id: u32, idx: i32) -> vec4<f32> {
+    let k = clamp(idx, 0, 5);
+    return vec4<f32>(shade(id, k), f32((id - 1u) * 6u + u32(k) + 1u) / 255.0);
+}
 
 @vertex
 fn vs_light(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
@@ -98,7 +112,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0, 0.0, 1.0, 1.0); // a writer forgot its material: show it loudly
     }
     if g.b > 0.5 {
-        return vec4<f32>(shade(id, i32(round(3.0 + tone))), 1.0); // emissive (embers): unlit
+        return lit(id, i32(round(3.0 + tone))); // emissive (embers): unlit
     }
 
     let local_pos = local_at(px, size, d);
@@ -107,7 +121,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // Flat bands, untouched by cast shadow: shade on the bands broke rivers into dark
         // blotches, and the references keep water a calm flat colour under trees.
         let band = i32(round(g.g * 5.0));
-        return vec4<f32>(shade(id, max(band, 0)), 1.0);
+        return lit(id, max(band, 0));
     }
 
     // Two lighting schemes over the vote (View > "Light per art pixel"):
@@ -120,7 +134,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     //   shape stays per sample and is voted: cast shadow, outlines, and which surface covers
     //   the sample. A sample on another surface than the centre (an edge) lights itself.
     var lp = px;
-    if u.cam_right.w > 0.5 {
+    if flag(FLAG_ART_LIGHT) {
         let c = clamp((px / VOTE) * VOTE + VOTE / 2, vec2<i32>(0), size - 1);
         let dc = textureLoad(g_depth, c, 0);
         let gc = textureLoad(g_albedo, c, 0);
@@ -179,6 +193,30 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // zooms stay a readable mid-dark instead of pooling into the ramp's darkest shade.
     let turn = (dot(n, u.sun.xyz) - u.sun.y) * 5.0;
     var level = 3.3 + select(turn, turn * 0.5, turn < 0.0) + ltone;
+    // Contrast budget: texture (tone marks, grass bumps, small relief) may move the light at
+    // most one palette step from the surface's broad light, measured from the normals of the
+    // neighbouring art pixels on the same surface. Shape (cast shadow, sky shade, outlines)
+    // is applied after and may still step further. Quiets the speckle without removing it.
+    if flag(FLAG_BUDGET) {
+        let step = VOTE * 2;
+        let nb = array<vec2<i32>, 4>(
+            vec2<i32>(step, 0), vec2<i32>(-step, 0), vec2<i32>(0, step), vec2<i32>(0, -step),
+        );
+        let dl = textureLoad(g_depth, lp, 0);
+        var nsum = n;
+        for (var k = 0; k < 4; k++) {
+            let q = clamp(lp + nb[k], vec2<i32>(0), size - 1);
+            let dq = textureLoad(g_depth, q, 0);
+            let nq = textureLoad(g_normal, q, 0);
+            if dq < 1.0 && abs(dq - dl) < 0.004 && abs(nq.w - surf_class) < 0.01 {
+                nsum += normalize(nq.xyz * 2.0 - 1.0);
+            }
+        }
+        let nb_n = normalize(nsum);
+        let bturn = (dot(nb_n, u.sun.xyz) - u.sun.y) * 5.0;
+        let broad = 3.3 + select(bturn, bturn * 0.5, bturn < 0.0);
+        level = broad + clamp(level - broad, -1.0, 1.0);
+    }
     // Foliage (tree crowns, and canopy drawn as ground) lets light through and is the top of
     // the forest: a cast shadow on it drops one step, and sky occlusion counts for less, so a
     // closed canopy stays as bright as the reference forests instead of pooling into black.
@@ -226,5 +264,5 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         level += 0.9 / (1.0 + dot(to_fire, to_fire) / 420.0);
     }
 
-    return vec4<f32>(shade(id, i32(floor(level + 0.5))), 1.0);
+    return lit(id, i32(floor(level + 0.5)));
 }
