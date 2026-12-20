@@ -1315,17 +1315,22 @@ impl CdlodRenderer {
         let (sb, sh) = (215.0_f32.to_radians(), 30.0_f32.to_radians());
         let sun = Vec3::new(sh.cos() * sb.sin(), sh.sin(), -sh.cos() * sb.cos()).normalize();
         let focus_local = origin.to_local(target_world);
+        // How far the picture reaches over the ground from the focus, from the screen's real
+        // shape: every window round the camera (terrain mesh, terrain tile, shadow map) is
+        // sized from it. Sizing them from the width alone left the top and bottom of a portrait
+        // phone screen outside all three.
+        let reach_m = view_reach_m(half_width_m, out_w, out_h, pitch_deg);
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
         // stay pinned to the world while panning (stable shadow maps): a window centred
         // exactly on the focus slid its texels under the ground and every shadow edge crawled.
-        let shadow_half_m = half_width_m * 1.45;
+        let shadow_half_m = reach_m * 1.05;
         let shadow_focus = origin.to_local(snap_to_shadow_texels(target_world, sun, shadow_half_m));
         let sun_vp = build_sun_vp(shadow_focus, sun, shadow_half_m);
 
         // The terrain tile likewise moves in whole steps of 8 tile texels, so its texels stay
         // pinned to the world (heights, water depth and coastlines are read from them) and it
         // is rebuilt only when the view crosses a step, not every frame of a pan.
-        let span = (half_width_m * 2.8).clamp(1_600.0, ww_m.max(wh_m) as f32);
+        let span = (reach_m * 2.0).clamp(1_600.0, ww_m.max(wh_m) as f32);
         let tile_step = span / TILE_RES as f32 * 8.0;
         let tile_min = |c: f64, size_m: f64| {
             let lo = ((c as f32) - span * 0.5).clamp(0.0, (size_m as f32 - span).max(0.0));
@@ -1412,7 +1417,7 @@ impl CdlodRenderer {
             target_world,
             ww_m,
             wh_m,
-            (half_width_m * 2.1) as f64,
+            (reach_m * 1.1) as f64,
         );
         let inst_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cdlod instances"),
@@ -2299,6 +2304,15 @@ impl CdlodRenderer {
         }
         top.max(self.sea_level_m) * self.scale.relief_scale + 60.0
     }
+}
+
+/// Radius (m) of the ground the picture shows round the focus: half the diagonal of the
+/// view's footprint on the ground (height stretched by the pitch's foreshortening), with a
+/// margin for relief that rises into view from beyond it. Turning keeps it the same.
+fn view_reach_m(half_width_m: f32, out_w: u32, out_h: u32, pitch_deg: f32) -> f32 {
+    let half_h = half_width_m * out_h as f32 / out_w.max(1) as f32;
+    let deep = half_h / pitch_deg.to_radians().sin().max(0.2);
+    (half_width_m * half_width_m + deep * deep).sqrt() * 1.15
 }
 
 /// `target` moved to the nearest whole shadow texel across the sun's view (its right and up
