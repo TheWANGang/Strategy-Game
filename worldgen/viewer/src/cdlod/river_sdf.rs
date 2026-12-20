@@ -232,27 +232,29 @@ pub fn extract_river_network(
             in_deg[ni] = in_deg[ni].saturating_add(1);
         }
     }
-    // Relax raw 100 m D8 cell centers along each river reach with 4 passes of Laplacian smoothing
-    // so 45°/90° grid kinks turn into sweeping natural meanders while keeping junctions anchored.
+    // Relax high-frequency 45°/90° D8 grid kinks with 2 passes of non-shrinking Taubin smoothing
+    // (lambda > 0 smooths zig-zags, mu < 0 restores broad meanders so rivers never pull taut
+    // into straight strings between anchored confluences, preserving bends & point bars).
     let mut pos: Vec<[f32; 2]> = (0..w * h).map(centre).collect();
     let mut next_pos = pos.clone();
-    for _ in 0..4 {
-        for &i in &cells {
-            let ni = next[i];
-            let pr = trib[i];
-            if pr != usize::MAX && ni != usize::MAX && in_deg[i] == 1 && in_network(ni) {
-                let a = pos[pr];
-                let c = pos[i];
-                let b = pos[ni];
-                next_pos[i] = [
-                    0.40 * c[0] + 0.30 * (a[0] + b[0]),
-                    0.40 * c[1] + 0.30 * (a[1] + b[1]),
-                ];
-            } else {
-                next_pos[i] = pos[i];
+    for _ in 0..2 {
+        for &w_step in &[0.36_f32, -0.37_f32] {
+            for &i in &cells {
+                let ni = next[i];
+                let pr = trib[i];
+                if pr != usize::MAX && ni != usize::MAX && in_deg[i] == 1 && in_network(ni) {
+                    let a = pos[pr];
+                    let c = pos[i];
+                    let b = pos[ni];
+                    let mx = 0.5 * (a[0] + b[0]) - c[0];
+                    let mz = 0.5 * (a[1] + b[1]) - c[1];
+                    next_pos[i] = [c[0] + w_step * mx, c[1] + w_step * mz];
+                } else {
+                    next_pos[i] = pos[i];
+                }
             }
+            std::mem::swap(&mut pos, &mut next_pos);
         }
-        std::mem::swap(&mut pos, &mut next_pos);
     }
 
     // Surface height & downstream accumulation order.
