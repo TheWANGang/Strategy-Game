@@ -71,7 +71,6 @@ pub struct Drainage {
 /// `is_outlet` marks cells that drain out of the world (sea).
 pub fn route(grid: &WorldGrid, h: &[f32], is_outlet: &[bool]) -> Drainage {
     let w = grid.width;
-    let ht = grid.height;
     let n = grid.len();
     let mut filled = vec![0.0_f32; n];
     let mut done = vec![false; n];

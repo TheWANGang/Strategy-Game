@@ -252,6 +252,105 @@ impl ClimateRegime {
     }
 }
 
+/// Latitude of row `y` as a fraction of the way from equator (0) to pole (1) on a world that
+/// wraps in y: one equator band and one polar band per cycle, so the climate is continuous
+/// across the wrap.
+pub fn zonal_latitude(y: usize, h: usize) -> f32 {
+    let v = (y as f32 + 0.5) / h as f32;
+    (v * std::f32::consts::TAU).sin().abs()
+}
+
+/// The zonal ladder from equator to pole: the baseline climate at each latitude, as the
+/// planet's circulation cells give it (wet tropics, dry subtropical belt, wet westerly
+/// mid-latitudes, cold dry poles).
+fn zonal_ladder() -> [(f32, RegimeSpec); 8] {
+    let sp = |m, r, p, d, g, wind| RegimeSpec {
+        mean_c: m,
+        range_c: r,
+        precip_mm: p,
+        summer_drought: d,
+        glacial_legacy: g,
+        wind,
+    };
+    [
+        (0.00, sp(26.5, 4.0, 2400.0, 0.0, 0.0, (-1.0, 0.0))),
+        (0.15, sp(25.0, 6.0, 1700.0, 0.1, 0.0, (-1.0, 0.1))),
+        (0.30, sp(21.0, 13.0, 300.0, 0.7, 0.0, (0.0, 0.0))),
+        (0.42, ClimateRegime::Mediterranean.spec()),
+        (0.55, ClimateRegime::Oceanic.spec()),
+        (0.68, ClimateRegime::Boreal.spec()),
+        (0.85, ClimateRegime::Subarctic.spec()),
+        (1.00, sp(-14.0, 26.0, 220.0, 0.0, 0.6, (-1.0, 0.0))),
+    ]
+}
+
+fn lerp_spec(a: &RegimeSpec, b: &RegimeSpec, t: f32) -> RegimeSpec {
+    let l = |x: f32, y: f32| x + (y - x) * t;
+    RegimeSpec {
+        mean_c: l(a.mean_c, b.mean_c),
+        range_c: l(a.range_c, b.range_c),
+        precip_mm: l(a.precip_mm, b.precip_mm),
+        summer_drought: l(a.summer_drought, b.summer_drought),
+        glacial_legacy: l(a.glacial_legacy, b.glacial_legacy),
+        wind: (l(a.wind.0, b.wind.0), l(a.wind.1, b.wind.1)),
+    }
+}
+
+/// Baseline climate at a latitude (0 equator .. 1 pole) on a planet-like world.
+pub fn zonal_spec(lat: f32) -> RegimeSpec {
+    let ladder = zonal_ladder();
+    let lat = lat.clamp(0.0, 1.0);
+    for k in 1..ladder.len() {
+        if lat <= ladder[k].0 {
+            let (l0, a) = &ladder[k - 1];
+            let (l1, b) = &ladder[k];
+            return lerp_spec(a, b, (lat - l0) / (l1 - l0));
+        }
+    }
+    ladder[ladder.len() - 1].1
+}
+
+/// The regime nearest a latitude, for the tables (habitats, soils) keyed on regimes.
+pub fn zonal_regime(lat: f32) -> ClimateRegime {
+    match lat {
+        l if l < 0.22 => ClimateRegime::Subtropical,
+        l if l < 0.36 => ClimateRegime::SemiArid,
+        l if l < 0.48 => ClimateRegime::Mediterranean,
+        l if l < 0.62 => ClimateRegime::Oceanic,
+        l if l < 0.76 => ClimateRegime::Boreal,
+        _ => ClimateRegime::Subarctic,
+    }
+}
+
+impl WorldParams {
+    /// The climate regime at row `y`: the chosen regime on a regional map, the zonal one on
+    /// a world that wraps in y.
+    pub fn regime_at(&self, y: usize, h: usize) -> ClimateRegime {
+        if self.wrap_y {
+            zonal_regime(zonal_latitude(y, h))
+        } else {
+            self.climate
+        }
+    }
+
+    /// Glacial legacy averaged over the map, for passes that take one number.
+    pub fn glacial_legacy(&self, h: usize) -> f32 {
+        if self.wrap_y {
+            (0..h).map(|y| self.spec_at(y, h).glacial_legacy).sum::<f32>() / h as f32
+        } else {
+            self.climate.spec().glacial_legacy
+        }
+    }
+
+    pub fn spec_at(&self, y: usize, h: usize) -> RegimeSpec {
+        if self.wrap_y {
+            zonal_spec(zonal_latitude(y, h))
+        } else {
+            self.climate.spec()
+        }
+    }
+}
+
 /// Scale for the first stage of play (ADR 0026, 0027): a band of people working a
 /// valley region. 100 m cells; about a kilometre of relief; hills and valleys a few
 /// kilometres apart on a 512-cell (about 50 km) map; one temperate climate.

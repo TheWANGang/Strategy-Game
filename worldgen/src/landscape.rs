@@ -579,14 +579,15 @@ fn deposits_and_soils(grid: &mut WorldGrid, params: &WorldParams, s: &Site, seed
     let w = grid.width;
     let h = grid.height;
     let aspect = w as f32 / h as f32;
-    let spec = params.climate.spec();
     let mut rng = Rng::from_seed(seed ^ 0x5017_D00D);
     let patch = GradientNoise::new(rng.derive_seed(1));
     let freq = (h as f32 / 20.0).max(2.0);
 
     // Onshore coasts get dunes: is the wind blowing from the sea onto this cell?
-    let (wx, wy) = spec.wind;
     for i in 0..n {
+        let regime = params.regime_at(i / w, h);
+        let spec = regime.spec();
+        let (wx, wy) = spec.wind;
         if is_water(grid, i) {
             grid.deposit[i] = Deposit::Bedrock as u8;
             grid.soil_depth[i] = 0;
@@ -640,7 +641,7 @@ fn deposits_and_soils(grid: &mut WorldGrid, params: &WorldParams, s: &Site, seed
         {
             Deposit::Till
         } else if matches!(
-            params.climate,
+            regime,
             ClimateRegime::SemiArid | ClimateRegime::Continental
         ) && t < 0.08
             && noise > 0.15
@@ -764,7 +765,6 @@ fn classify_habitats(grid: &mut WorldGrid, params: &WorldParams, s: &Site, seed:
     let w = grid.width;
     let h = grid.height;
     let aspect = w as f32 / h as f32;
-    let regime = params.climate;
     let mut rng = Rng::from_seed(seed ^ 0x4AB1_7A75);
     let patch = GradientNoise::new(rng.derive_seed(1));
     let freq = (h as f32 / 14.0).max(2.0);
@@ -812,7 +812,7 @@ fn classify_habitats(grid: &mut WorldGrid, params: &WorldParams, s: &Site, seed:
     for (i, &hab) in habs.iter().enumerate() {
         grid.habitat[i] = hab as u8;
         grid.biome_id[i] = hab.biome();
-        grid.material_id[i] = material_for(grid, i, hab, regime);
+        grid.material_id[i] = material_for(grid, i, hab, params.regime_at(i / grid.width, grid.height));
         if is_water(grid, i) && grid.cold_month_c[i] < -2.0 {
             grid.flags[i] |= cell_flags::SEASONAL_ICE;
         }
@@ -821,7 +821,7 @@ fn classify_habitats(grid: &mut WorldGrid, params: &WorldParams, s: &Site, seed:
 
 fn habitat_at(grid: &WorldGrid, params: &WorldParams, s: &Site, i: usize, noise: f32) -> Habitat {
     use Habitat as H;
-    let regime = params.climate;
+    let regime = params.regime_at(i / grid.width, grid.height);
     let spec = regime.spec();
     let warm = grid.warm_month_c[i];
     let cold = grid.cold_month_c[i];
