@@ -2097,10 +2097,11 @@ fn forest_map_cell0(target_world: DVec3) -> [i64; 2] {
 }
 
 /// Share of the forest drawn as single trees rather than as a canopy height field, by the
-/// art pixel's size (forest.wgsl): every tree while the lattice spans 2.6 art pixels or more,
-/// the canopy alone once it spans 1.3 or less, blended in between.
+/// art pixel's size (forest.wgsl): every tree while the lattice spans 2 art pixels or more,
+/// the canopy alone once it spans 1 or less, blended in between. The canopy's finest octave
+/// is the same trees as domes, so the blend keeps them in place.
 fn tree_share(art_px_m: f32) -> f32 {
-    let x = ((FOREST_SPACING_M as f32 / art_px_m.max(1e-3) - 1.3) / 1.3).clamp(0.0, 1.0);
+    let x = (FOREST_SPACING_M as f32 / art_px_m.max(1e-3) - 1.0).clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }
 

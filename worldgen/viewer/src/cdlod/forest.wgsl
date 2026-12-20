@@ -201,6 +201,28 @@ fn domes(world: vec2<f32>, lam: f32, salt: u32) -> f32 {
     return best;
 }
 
+// The real trees seen as domes: the same lattice, jitter and thinning as the forest map
+// (forest_map.wgsl), so the canopy's finest octave is the trees the close view shows.
+fn tree_domes(world: vec2<f32>, dens: f32) -> f32 {
+    let sp_m = fu.map.z;
+    let c = vec2<i32>(floor(world / sp_m));
+    var best = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let k = c + vec2<i32>(i, j);
+            let seed = tree_seed(k);
+            if seed_rnd(seed, 3u) > dens {
+                continue;
+            }
+            let jit = vec2<f32>(seed_rnd(seed, 1u), seed_rnd(seed, 2u)) - 0.5;
+            let centre = (vec2<f32>(k) + 0.5 + jit * 0.82) * sp_m;
+            let d = length(world - centre) / (0.56 * sp_m);
+            best = max(best, 1.0 - d * d);
+        }
+    }
+    return best;
+}
+
 // The canopy as a height field, for views where single trees would be under ~2 px: closed
 // stands as a mass of crown groups, open woodland as scattered clumps whose share follows the
 // land cover's canopy. Built from world-fixed octaves that each fade in once they span about
@@ -222,7 +244,7 @@ fn slab_field(p: vec3<f32>, g: f32, px: f32) -> Part {
     let fs = smoothstep(2.0, 4.0, 192.0 / px);
     let f0 = smoothstep(2.0, 4.0, 96.0 / px);
     let f1 = smoothstep(2.0, 4.0, 48.0 / px);
-    let f2 = smoothstep(2.0, 4.0, 24.0 / px);
+    let f2 = smoothstep(1.4, 2.6, 24.0 / px);
     var bump = 0.0;
     if fs > 0.0 {
         bump += 0.5 * fs * (domes(world, 192.0, 400u) - 0.5);
@@ -234,7 +256,7 @@ fn slab_field(p: vec3<f32>, g: f32, px: f32) -> Part {
         bump += 0.3 * f1 * (domes(world, 48.0, 420u) - 0.5);
     }
     if f2 > 0.0 {
-        bump += 0.2 * f2 * (domes(world, 24.0, 430u) - 0.5);
+        bump += 0.35 * f2 * (tree_domes(world, dens) - 0.5);
     }
     // Where no canopy stands the field's surface sinks well under the ground (by more than
     // the trace's hit tolerance), so the ray reaches the ground and misses.
@@ -251,7 +273,7 @@ fn slab_field(p: vec3<f32>, g: f32, px: f32) -> Part {
 // The whole forest field at `p` (ground height `g` below it).
 fn forest_field(p: vec3<f32>, g: f32) -> Part {
     let px = fu.view.y;
-    let w = fu.view.z; // share of single trees: 1 while the lattice spans 2.6+ px
+    let w = fu.view.z; // share of single trees: 1 while the lattice spans 2+ px
     var t = Part(1e9, 0u, 0.0);
     var s = Part(1e9, 0u, 0.0);
     if w > 0.0 {
