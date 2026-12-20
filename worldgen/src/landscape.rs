@@ -585,7 +585,7 @@ fn deposits_and_soils(grid: &mut WorldGrid, params: &WorldParams, s: &Site, seed
 
     // Onshore coasts get dunes: is the wind blowing from the sea onto this cell?
     for i in 0..n {
-        let regime = params.regime_at(i / w, h);
+        let regime = params.regime_cell(&grid.zonal_lat, i);
         let spec = regime.spec();
         let (wx, wy) = spec.wind;
         if is_water(grid, i) {
@@ -812,7 +812,7 @@ fn classify_habitats(grid: &mut WorldGrid, params: &WorldParams, s: &Site, seed:
     for (i, &hab) in habs.iter().enumerate() {
         grid.habitat[i] = hab as u8;
         grid.biome_id[i] = hab.biome();
-        grid.material_id[i] = material_for(grid, i, hab, params.regime_at(i / grid.width, grid.height));
+        grid.material_id[i] = material_for(grid, i, hab, params.regime_cell(&grid.zonal_lat, i));
         if is_water(grid, i) && grid.cold_month_c[i] < -2.0 {
             grid.flags[i] |= cell_flags::SEASONAL_ICE;
         }
@@ -821,7 +821,7 @@ fn classify_habitats(grid: &mut WorldGrid, params: &WorldParams, s: &Site, seed:
 
 fn habitat_at(grid: &WorldGrid, params: &WorldParams, s: &Site, i: usize, noise: f32) -> Habitat {
     use Habitat as H;
-    let regime = params.regime_at(i / grid.width, grid.height);
+    let regime = params.regime_cell(&grid.zonal_lat, i);
     let spec = regime.spec();
     let warm = grid.warm_month_c[i];
     let cold = grid.cold_month_c[i];

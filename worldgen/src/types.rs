@@ -342,6 +342,21 @@ impl WorldParams {
         }
     }
 
+    /// The climate regime at cell `i`, from its wandering latitude on a world that wraps in y.
+    pub fn regime_cell(&self, zonal_lat: &[f32], i: usize) -> ClimateRegime {
+        match zonal_lat.get(i) {
+            Some(&lat) if self.wrap_y => zonal_regime(lat),
+            _ => self.climate,
+        }
+    }
+
+    pub fn spec_cell(&self, zonal_lat: &[f32], i: usize) -> RegimeSpec {
+        match zonal_lat.get(i) {
+            Some(&lat) if self.wrap_y => zonal_spec(lat),
+            _ => self.climate.spec(),
+        }
+    }
+
     pub fn spec_at(&self, y: usize, h: usize) -> RegimeSpec {
         if self.wrap_y {
             zonal_spec(zonal_latitude(y, h))

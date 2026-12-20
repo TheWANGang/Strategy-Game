@@ -42,6 +42,9 @@ fn main() {
     }
     let world = generate_world(&params);
     let g = &world.grid;
+    for p in &g.places {
+        println!("place: {} at {},{}", p.kind.as_str(), p.x, p.y);
+    }
     fs::create_dir_all(&out).expect("create out dir");
     let shade = hillshade(g);
 

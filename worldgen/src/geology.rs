@@ -164,6 +164,11 @@ pub struct Geology {
     terranes: Vec<Terrane>,
     /// Per-cell structural perturbation (m): gentle warps of the beds.
     warp_m: Vec<f32>,
+    /// Per-cell sideways shift of fold axes (cells), so strike lines bend instead of running
+    /// dead straight across a terrane.
+    bend: Vec<f32>,
+    /// Per-cell fold strength in [0, 1]: folds plunge and die out along their axes.
+    plunge: Vec<f32>,
     /// Per-cell granite pluton strength in [0, 1].
     pluton: Vec<f32>,
     plate_id: Vec<u16>,
@@ -302,6 +307,8 @@ impl Geology {
         let aspect = w as f32 / h as f32;
         let mut warp_m = vec![0.0; grid.len()];
         let mut pluton = vec![0.0; grid.len()];
+        let mut bend = vec![0.0; grid.len()];
+        let mut plunge = vec![1.0; grid.len()];
         // Plutons are a few kilometres across whatever the map size.
         let pluton_freq = (h as f32 / 60.0).max(1.0);
         for y in 0..h {
@@ -310,9 +317,14 @@ impl Geology {
                 let u = (x as f32 + 0.5) / w as f32;
                 let i = y * w + x;
                 warp_m[i] =
-                    warp_noise.fbm_map(u, v, pluton_freq * 0.7, aspect, 3, 2.0, 0.5, grid.wrap())
+                    warp_noise.fbm_map(u, v, pluton_freq * 0.35, aspect, 3, 2.0, 0.5, grid.wrap())
                         * relief
-                        * 0.18;
+                        * 0.5;
+                bend[i] = warp_noise.fbm_map(u + 0.53, v + 0.29, pluton_freq * 0.3, aspect, 3, 2.0, 0.5, grid.wrap())
+                    * h as f32
+                    * 0.25;
+                let pl = warp_noise.fbm_map(u + 0.17, v + 0.71, pluton_freq * 0.5, aspect, 2, 2.0, 0.5, grid.wrap());
+                plunge[i] = (0.55 + pl * 1.2).clamp(0.1, 1.0);
                 let p = pluton_noise.fbm_map(u, v, pluton_freq, aspect, 3, 2.0, 0.5, grid.wrap());
                 pluton[i] = ((p - 0.18) / 0.2).clamp(0.0, 1.0);
             }
@@ -341,6 +353,8 @@ impl Geology {
         Self {
             terranes,
             warp_m,
+            bend,
+            plunge,
             pluton,
             plate_id,
             width: w,
@@ -395,10 +409,10 @@ impl Geology {
     fn stack_height(&self, t: &Terrane, i: usize, z: f32) -> f32 {
         let x = (i % self.width) as f32;
         let y = (i / self.width) as f32;
-        let along = x * t.dip_dir.0 + y * t.dip_dir.1;
-        let across = -x * t.dip_dir.1 + y * t.dip_dir.0;
+        let along = x * t.dip_dir.0 + y * t.dip_dir.1 + self.bend[i] * 0.5;
+        let across = -x * t.dip_dir.1 + y * t.dip_dir.0 + self.bend[i];
         let fold = if t.fold_amp > 0.0 {
-            (across / t.fold_wavelength * std::f32::consts::TAU).sin() * t.fold_amp
+            (across / t.fold_wavelength * std::f32::consts::TAU).sin() * t.fold_amp * self.plunge[i]
         } else {
             0.0
         };

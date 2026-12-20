@@ -51,10 +51,22 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     let mut precip = vec![0.0_f32; n];
     let trace_cells = (15_000.0 / cell_m).clamp(10.0, 400.0) as usize;
     let step = 2.0_f32;
+    // Latitude per cell: the belts' edges wander by a few degrees with broad noise, so a
+    // climate boundary is a meandering front, never a straight row.
+    if grid.wrap_y {
+        let front = GradientNoise::new(rng.derive_seed(3));
+        grid.zonal_lat = (0..n)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let u = (x as f32 + 0.5) / w as f32;
+                let v = (y as f32 + 0.5) / h as f32;
+                let wobble = front.fbm_map(u, v, 3.0, aspect, 3, 2.0, 0.5, grid.wrap()) * 0.05;
+                ((v + wobble) * std::f32::consts::TAU).sin().abs()
+            })
+            .collect();
+    }
     for y in 0..h {
         let v = (y as f32 + 0.5) / h as f32;
-        let spec = params.spec_at(y, h);
-        let (wx, wy) = wind_of(&spec);
         // Small latitude gradient across a regional map (zero for its centre). A world that
         // wraps in y takes everything from its zonal climate instead.
         let lat = (params.latitude_centre + (v - 0.5) * 2.0 * params.climate_span.clamp(0.0, 1.0))
@@ -80,6 +92,8 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
         for x in 0..w {
             let u = (x as f32 + 0.5) / w as f32;
             let i = y * w + x;
+            let spec = params.spec_cell(&grid.zonal_lat, i);
+            let (wx, wy) = wind_of(&spec);
             grid.wind_x[i] = wx;
             grid.wind_y[i] = wy;
             let z = land_e[i];
@@ -169,7 +183,7 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
         let t = grid.temperature_c[i];
         let warm = grid.warm_month_c[i];
         let pet = (350.0 + 32.0 * t.max(-5.0) + 12.0 * warm.max(0.0)).max(150.0)
-            * (1.0 + params.spec_at(i / w, h).summer_drought * 0.6);
+            * (1.0 + params.spec_cell(&grid.zonal_lat, i).summer_drought * 0.6);
         let ratio = grid.precip_mm[i] / pet;
         grid.moisture[i] = ((ratio - 0.15) / 1.9).clamp(0.0, 1.0);
     }

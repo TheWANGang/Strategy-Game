@@ -10,6 +10,7 @@
 //!    pruned A* routes, candidate canal isthmuses) + start fairness validation.
 
 pub mod climate;
+pub mod coast;
 pub mod cover;
 pub mod detail;
 pub mod export;

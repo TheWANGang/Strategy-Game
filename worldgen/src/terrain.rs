@@ -307,6 +307,14 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 detail_noise.fbm_map(u, v, 11.0 * landform, aspect, 3, 2.0, 0.45, grid.wrap());
 
             // Soft polar taper so extreme top/bottom edges form sea/ice unless inland sea.
+            // A bounded map fades to sea at its frame, so no coast is cut by the map edge.
+            let frame = |t: f32| ((0.06 - t) / 0.06).clamp(0.0, 1.0);
+            let edge_taper = if grid.wrap_x {
+                0.0
+            } else {
+                let e = frame(u.min(1.0 - u)).max(if grid.wrap_y { 0.0 } else { frame(v.min(1.0 - v)) });
+                e * e * 0.6
+            };
             let polar_taper = if params.preset == WorldPreset::InlandSea || grid.wrap_y {
                 0.0
             } else {
@@ -318,12 +326,13 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 .map(|sp| sp.uplift(grid, x as f32, y as f32, &pass_noise))
                 .fold(0.0_f32, f32::max);
             let mut elev = plate_blend
-                + spine_uplift * 0.8
+                + spine_uplift * 0.5
                 + macro_bias * 0.72
                 + base_fbm * detail_amp
                 + tectonic_effect * 0.65
                 + fine * 0.07
-                - polar_taper;
+                - polar_taper
+                - edge_taper;
 
             // Add ridged mountains primarily on elevated land and convergent belts.
             let mountain_mask = ((elev + 0.05) * 2.1).clamp(0.0, 1.0);
@@ -383,6 +392,10 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     for e in &mut grid.elevation_m {
         *e -= shift;
     }
+
+    // 3. The sea finishes the coast: rock-cut bays and headlands, a shelf, and places made
+    //    where the land nearly offers them (see `coast.rs`).
+    grid.places = crate::coast::shape_coasts(grid, params, rng.derive_seed(96));
 
     grid.compute_slope();
 }
@@ -557,7 +570,7 @@ impl Spine {
         }
         Spine {
             points,
-            sigma: w.min(h) * rng.range_f32(0.025, 0.045),
+            sigma: w.min(h) * rng.range_f32(0.04, 0.07),
             id,
         }
     }

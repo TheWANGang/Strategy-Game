@@ -10,6 +10,11 @@ pub struct WorldGrid {
     pub wrap_x: bool,
     /// The world also wraps top to bottom (a torus).
     pub wrap_y: bool,
+    /// On a world that wraps in y: each cell's latitude (0 equator .. 1 pole), with the
+    /// climate belts' edges wandering so no boundary is a straight row. Empty otherwise.
+    pub zonal_lat: Vec<f32>,
+    /// Places made on purpose for play (coast.rs).
+    pub places: Vec<crate::coast::Place>,
     pub sea_level_m: f32,
 
     /// Physical terrain height in metres (roughly -5000..+5500).
@@ -105,6 +110,8 @@ impl WorldGrid {
             height,
             wrap_x,
             wrap_y,
+            zonal_lat: Vec::new(),
+            places: Vec::new(),
             sea_level_m: 0.0,
             elevation_m: vec![0.0; len],
             water_level_m: vec![0.0; len],
