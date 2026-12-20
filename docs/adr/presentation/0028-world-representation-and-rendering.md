@@ -83,20 +83,22 @@ separately: what can be drawn depends on what the world holds.
 - **Trees** (amended 2026-12-20, replacing the baked impostors of 2026-12-19) are
   **shape fields traced once per art pixel**, neither meshes pixelated afterwards nor baked
   sprites. Each tree is a signed distance field (crown envelope, foliage clumps, conifer
-  tiers, bole) standing on a world-fixed lattice; a fullscreen pass sphere-traces the trees
-  around each art pixel's ray and writes material, tone and normal into the G-buffer, and
-  the shadow map is traced from the same fields. Detail is limited by the art pixel in the
-  field itself: clumps and tiers fade as they shrink towards two pixels, neighbouring crowns
-  blend over about a pixel so a closed stand becomes one canopy, boles draw back into the
-  crown, and once the lattice nears two pixels the stand blends into a canopy height field
-  built from world-fixed crown-group octaves that each fade in at about three pixels. One
+  tiers, bole) standing on a world-fixed lattice; each tree draws one screen box and
+  sphere-traces its own field inside it per art pixel, writing material, tone, normal and
+  depth into the G-buffer, and the shadow map is traced from the same boxes (amended
+  2026-12-20: per-object boxes replaced a fullscreen trace, about three times cheaper, so
+  phones can run it). Detail is limited by the art pixel in the field itself: clumps and
+  tiers fade as they shrink towards two pixels, boles draw back into the crown, a crown of a
+  few pixels takes the light of the ground's slope, and once the lattice nears two pixels
+  the trees hand over cell by cell to a canopy height field drawn by the ground, built from
+  world-fixed crown-group octaves that each fade in at two to four pixels. One
   description serves every zoom, so nothing swaps, pops or changes size. Baked sprites
   snapped between a few sizes and shimmered while zooming, and read as pasted on.
   Which species stands where, how dense and how old comes from worldgen's land cover (ADR
   0023 §7), never from the renderer.
 - **Buildings** are made from parts by rules: walls, roof (thatch, turf or shingle by
-  climate and era), door, windows and chimney. They are fields too, traced in the same pass
-  as the trees (2026-12-20): parts sink away as they near two pixels and painted details
+  climate and era), door, windows and chimney. They are fields too, traced the same way as
+  the trees, one box each (2026-12-20): parts sink away as they near two pixels and painted details
   appear only where they span one.
 - **People** are small jointed figures with generated movement: walking, carrying,
   working, sitting by a fire. Each looks different.

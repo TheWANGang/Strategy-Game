@@ -182,6 +182,7 @@ mod tests {
             // cover.wgsl is prepended to the terrain and tree shaders (see cdlod/mod.rs).
             concat!(
                 include_str!("cdlod/cover.wgsl"),
+                include_str!("cdlod/canopy.wgsl"),
                 include_str!("cdlod/cdlod.wgsl")
             ),
             include_str!("cdlod/cdlod_light.wgsl"),
@@ -190,11 +191,13 @@ mod tests {
             include_str!("cdlod/tile_synth.wgsl"),
             concat!(
                 include_str!("cdlod/cover.wgsl"),
+                include_str!("cdlod/canopy.wgsl"),
                 include_str!("cdlod/forest_common.wgsl"),
                 include_str!("cdlod/forest_map.wgsl")
             ),
             concat!(
                 include_str!("cdlod/cover.wgsl"),
+                include_str!("cdlod/canopy.wgsl"),
                 include_str!("cdlod/forest_common.wgsl"),
                 include_str!("cdlod/house_fields.wgsl"),
                 include_str!("cdlod/forest.wgsl")

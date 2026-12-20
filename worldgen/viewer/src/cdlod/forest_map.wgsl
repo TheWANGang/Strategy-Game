@@ -14,6 +14,22 @@ struct Deco {
 @group(0) @binding(6) var<storage, read> deco: Deco;
 @group(1) @binding(2) var forest_out: texture_storage_2d<rgba32float, write>;
 
+// The cells holding a tree, appended as the map is written, with the indirect draw's
+// arguments (6 vertices per tree box).
+struct TreeList {
+    vertex_count: u32,
+    instance_count: atomic<u32>,
+    first_vertex: u32,
+    first_instance: u32,
+}
+@group(1) @binding(3) var<storage, read_write> tree_args: TreeList;
+@group(1) @binding(4) var<storage, read_write> tree_cells: array<u32>;
+
+fn list_tree(texel: vec2<i32>) {
+    let k = atomicAdd(&tree_args.instance_count, 1u);
+    tree_cells[k] = u32(texel.y) * u32(fu.map.w) + u32(texel.x);
+}
+
 fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let ba = b - a;
     let h = clamp(dot(p - a, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
@@ -69,6 +85,7 @@ fn cs_forest_map(@builtin(global_invocation_id) gid: vec3<u32>) {
             let off = lm.xz - centre;
             let bed = ground_at(lm.xz + u.origin.xz);
             textureStore(forest_out, texel, vec4<f32>(off.x, bed, off.y, tree_code(lm.w, foliage_mat(SP_OAK), FORM_BROADLEAF)));
+            list_tree(texel);
             return;
         }
     }
@@ -130,4 +147,5 @@ fn cs_forest_map(@builtin(global_invocation_id) gid: vec3<u32>) {
     let autumn = species_is_deciduous(sp) && seed_rnd(seed, 7u) > 0.97;
     let code = tree_code(min(h, 99.0), foliage_mat(sp), tree_form(sp)) + select(0.0, AUTUMN_FLAG, autumn);
     textureStore(forest_out, texel, vec4<f32>(off.x, bed, off.y, code));
+    list_tree(texel);
 }

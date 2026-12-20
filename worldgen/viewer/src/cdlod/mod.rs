@@ -23,7 +23,8 @@ use river_sdf::{RiverSegment, extract_river_segments};
 
 const NO_WATER: f32 = -1.0e5;
 const TILE_RES: u32 = 1024;
-const SHADOW_RES: u32 = 2048;
+/// Shadow map texels per side: about 0.85 m at 300 m half-width, finer than an art pixel.
+const SHADOW_RES: u32 = 1024;
 const MAX_RIVER_SEGMENTS: usize = 16_384;
 /// Tree lattice spacing (m); keep in step with forest_map.wgsl and cover.wgsl.
 const FOREST_SPACING_M: f64 = 24.0;
@@ -137,8 +138,13 @@ pub struct CdlodRenderer {
     voxel_pipeline: wgpu::RenderPipeline,
     voxel_shadow_pipeline: wgpu::RenderPipeline,
     prop_pipeline: wgpu::RenderPipeline,
-    forest_pipeline: wgpu::RenderPipeline,
-    forest_shadow_pipeline: wgpu::RenderPipeline,
+    tree_pipeline: wgpu::RenderPipeline,
+    tree_shadow_pipeline: wgpu::RenderPipeline,
+    house_pipeline: wgpu::RenderPipeline,
+    house_shadow_pipeline: wgpu::RenderPipeline,
+    /// Indirect draw arguments for the tree boxes, and the cells holding a tree.
+    tree_args_buf: wgpu::Buffer,
+    tree_cells_buf: wgpu::Buffer,
     forest_map_pipeline: wgpu::ComputePipeline,
     forest_cs_bgl: wgpu::BindGroupLayout,
     forest_cs_out_bgl: wgpu::BindGroupLayout,
@@ -329,7 +335,12 @@ impl CdlodRenderer {
         let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod render"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("cover.wgsl"), include_str!("cdlod.wgsl")).into(),
+                concat!(
+                    include_str!("cover.wgsl"),
+                    include_str!("canopy.wgsl"),
+                    include_str!("cdlod.wgsl")
+                )
+                .into(),
             ),
         });
         let terrain_buffers = [
@@ -502,6 +513,8 @@ impl CdlodRenderer {
             entries: &[
                 uniform_entry(0, wgpu::ShaderStages::COMPUTE),
                 storage_tex_entry(2),
+                storage_rw_entry(3),
+                storage_rw_entry(4),
             ],
         });
         let forest_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -510,10 +523,10 @@ impl CdlodRenderer {
                 uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture_entry(
                     1,
-                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
-                storage_entry(2, wgpu::ShaderStages::FRAGMENT),
+                storage_entry(2, wgpu::ShaderStages::VERTEX),
             ],
         });
         let forest_map_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -521,6 +534,7 @@ impl CdlodRenderer {
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
                     include_str!("cover.wgsl"),
+                    include_str!("canopy.wgsl"),
                     include_str!("forest_common.wgsl"),
                     include_str!("forest_map.wgsl")
                 )
@@ -546,6 +560,7 @@ impl CdlodRenderer {
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
                     include_str!("cover.wgsl"),
+                    include_str!("canopy.wgsl"),
                     include_str!("forest_common.wgsl"),
                     include_str!("house_fields.wgsl"),
                     include_str!("forest.wgsl")
@@ -558,45 +573,31 @@ impl CdlodRenderer {
             bind_group_layouts: &[Some(&scene_bgl), Some(&forest_bgl)],
             immediate_size: 0,
         });
-        let forest_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod forest pipeline"),
-            layout: Some(&forest_layout),
-            vertex: wgpu::VertexState {
-                module: &forest_shader,
-                entry_point: Some("vs_forest"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &forest_shader,
-                entry_point: Some("fs_forest"),
-                targets: &[gbuf_target(), gbuf_target()],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(depth_state()),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let forest_shadow_pipeline =
+        let house_inst_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<HouseInst>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Uint32x4],
+        };
+        // Trees and houses: one screen box each, traced inside (forest.wgsl, house_fields.wgsl).
+        let field_pipeline = |label: &str,
+                              vs: &str,
+                              fs: &str,
+                              buffers: &[Option<wgpu::VertexBufferLayout>],
+                              shadow: bool| {
+            let gbuf = [gbuf_target(), gbuf_target()];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("cdlod forest shadow pipeline"),
+                label: Some(label),
                 layout: Some(&forest_layout),
                 vertex: wgpu::VertexState {
                     module: &forest_shader,
-                    entry_point: Some("vs_forest"),
-                    buffers: &[],
+                    entry_point: Some(vs),
+                    buffers,
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &forest_shader,
-                    entry_point: Some("fs_forest_shadow"),
-                    targets: &[],
+                    entry_point: Some(fs),
+                    targets: if shadow { &[] } else { &gbuf },
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -608,7 +609,43 @@ impl CdlodRenderer {
                 multisample: Default::default(),
                 multiview_mask: None,
                 cache: None,
-            });
+            })
+        };
+        let tree_pipeline = field_pipeline("cdlod tree pipeline", "vs_tree", "fs_tree", &[], false);
+        let tree_shadow_pipeline = field_pipeline(
+            "cdlod tree shadow pipeline",
+            "vs_tree_shadow",
+            "fs_tree_shadow",
+            &[],
+            true,
+        );
+        let house_pipeline = field_pipeline(
+            "cdlod house pipeline",
+            "vs_house",
+            "fs_house",
+            &[Some(house_inst_layout.clone())],
+            false,
+        );
+        let house_shadow_pipeline = field_pipeline(
+            "cdlod house shadow pipeline",
+            "vs_house_shadow",
+            "fs_house_shadow",
+            &[Some(house_inst_layout.clone())],
+            true,
+        );
+        let tree_args_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod tree draw args"),
+            contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST,
+        });
+        let tree_cells_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod tree cells"),
+            size: (FOREST_MAP_SIDE * FOREST_MAP_SIDE * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let forest_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod forest uniform"),
             size: std::mem::size_of::<ForestUniform>() as u64,
@@ -637,11 +674,6 @@ impl CdlodRenderer {
             label: Some("cdlod houses"),
             source: wgpu::ShaderSource::Wgsl(include_str!("houses.wgsl").into()),
         });
-        let house_inst_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<HouseInst>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Uint32x4],
-        };
         let smoke_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cdlod chimney smoke pipeline"),
             layout: Some(&scene_layout),
@@ -880,8 +912,12 @@ impl CdlodRenderer {
             voxel_pipeline,
             voxel_shadow_pipeline,
             prop_pipeline,
-            forest_pipeline,
-            forest_shadow_pipeline,
+            tree_pipeline,
+            tree_shadow_pipeline,
+            house_pipeline,
+            house_shadow_pipeline,
+            tree_args_buf,
+            tree_cells_buf,
             forest_map_pipeline,
             forest_cs_bgl,
             forest_cs_out_bgl,
@@ -1553,8 +1589,22 @@ impl CdlodRenderer {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(&self.forest_map_view),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: self.tree_args_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.tree_cells_buf.as_entire_binding(),
+                    },
                 ],
             });
+            // The map pass appends every tree it places; start the list empty.
+            queue.write_buffer(
+                &self.tree_args_buf,
+                0,
+                bytemuck::cast_slice(&[6u32, 0, 0, 0]),
+            );
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cdlod forest map pass"),
                 timestamp_writes: None,
@@ -1581,7 +1631,7 @@ impl CdlodRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: house_buf.as_entire_binding(),
+                    resource: self.tree_cells_buf.as_entire_binding(),
                 },
             ],
         });
@@ -1623,9 +1673,14 @@ impl CdlodRenderer {
                 spass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
             }
             if !use_voxel {
-                spass.set_pipeline(&self.forest_shadow_pipeline);
                 spass.set_bind_group(1, &forest_bg, &[]);
-                spass.draw(0..3, 0..1);
+                spass.set_pipeline(&self.tree_shadow_pipeline);
+                spass.draw_indirect(&self.tree_args_buf, 0);
+                if house_count > 0 {
+                    spass.set_pipeline(&self.house_shadow_pipeline);
+                    spass.set_vertex_buffer(0, house_buf.slice(..));
+                    spass.draw(0..6, 0..house_count);
+                }
             }
             self.cached_shadow_key = shadow_key;
         }
@@ -1690,9 +1745,14 @@ impl CdlodRenderer {
                 rpass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
             }
             if !use_voxel {
-                rpass.set_pipeline(&self.forest_pipeline);
                 rpass.set_bind_group(1, &forest_bg, &[]);
-                rpass.draw(0..3, 0..1);
+                rpass.set_pipeline(&self.tree_pipeline);
+                rpass.draw_indirect(&self.tree_args_buf, 0);
+                if house_count > 0 {
+                    rpass.set_pipeline(&self.house_pipeline);
+                    rpass.set_vertex_buffer(0, house_buf.slice(..));
+                    rpass.draw(0..6, 0..house_count);
+                }
             }
             if house_count > 0 {
                 rpass.set_pipeline(&self.smoke_pipeline);
@@ -2164,6 +2224,19 @@ fn texture_entry(
             sample_type,
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn storage_rw_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: false },
+            has_dynamic_offset: false,
+            min_binding_size: None,
         },
         count: None,
     }

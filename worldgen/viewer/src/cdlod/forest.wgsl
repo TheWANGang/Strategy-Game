@@ -1,28 +1,19 @@
-// Trees as fields, traced once per art pixel (ADR 0028 §4).
-// forest_common.wgsl and cover.wgsl are prepended (mod.rs).
+// Trees as fields, each traced inside its own screen box (ADR 0028 §4).
+// cover.wgsl, canopy.wgsl, forest_common.wgsl and house_fields.wgsl are prepended (mod.rs).
 //
-// A fullscreen pass after the terrain: each art pixel's ray drops to the forest layer (ground
-// to ground + FOREST_TOP_M) and sphere-traces the trees standing around it, read from the
-// forest map. The shapes are limited to what one art pixel can show (`px`, metres per art
-// pixel):
-//   - crown clumps and conifer tiers fade out as they shrink below about 4 px;
-//   - neighbouring crowns blend over about one pixel, so a closed stand reads as one canopy;
-//   - trunks draw back into the crown as the tree shrinks below about 8 px tall;
-//   - when the lattice itself nears 2 px, the stand blends into a canopy height field built
-//     from world-fixed octaves, each fading in as it grows past ~3 px.
-// So nothing switches representation with zoom: the same field just carries less detail.
-// The hit writes material, tone and normal into the G-buffer (`surf_class = 0.92` for
-// selective outlines), and the shadow entry traces the same field from the sun.
+// Each tree in the forest map is drawn as one screen-space box round its bounds; the
+// fragment shader sphere-traces that tree's signed distance field along the art pixel's ray
+// and writes material, tone, normal and depth into the G-buffer. Cost follows the pixels a
+// tree covers, so open ground and sky cost nothing. The shape is limited to what one art
+// pixel can show (`px`, metres per art pixel): crown clumps and conifer tiers fade out as
+// they shrink below about 4 px, and the bole draws back into the crown below about 8 px
+// tall. Below 2 px of lattice the trees hand over cell by cell to the canopy the ground
+// draws (canopy.wgsl). The shadow entries trace the same field from the sun.
 
 @group(1) @binding(1) var forest_map: texture_2d<f32>;
 
 fn gbuf(id: u32, tone: f32, ao: f32) -> vec4<f32> {
     return vec4<f32>(f32(id) / 255.0, clamp(0.5 + tone * 0.125, 0.0, 1.0), 0.0, clamp(ao, 0.0, 0.45));
-}
-
-fn smin(a: f32, b: f32, k: f32) -> f32 {
-    let h = max(k - abs(a - b), 0.0) / k;
-    return min(a, b) - h * h * k * 0.25;
 }
 
 fn sd_ellipsoid(p: vec3<f32>, r: vec3<f32>) -> f32 {
@@ -120,222 +111,9 @@ fn tree_sdf(q: vec3<f32>, h: f32, form: u32, seed: u32, px: f32) -> TreeD {
     // The bole draws back up into the crown as the tree shrinks below about 8 px tall.
     let show = smoothstep(4.0, 8.0, h / px);
     let rt = max(0.03 * h, 0.5 * px);
-    let trunk = sd_trunk(q, mix(crown_low, -3.0, show), trunk_top, rt);
+    // (Hidden inside the crown entirely once the tree is a few pixels tall.)
+    let trunk = select(1e9, sd_trunk(q, mix(crown_low, -3.0, show), trunk_top, rt), show > 0.0);
     return TreeD(crown, trunk);
-}
-
-struct Part {
-    d: f32,
-    mat: u32,
-    tone: f32,
-}
-
-// The trees around `p` (4x4 lattice cells nearest to it: crowns reach well past their own
-// cell in a closed stand), blended into one canopy.
-fn trees_field(p: vec3<f32>, px: f32) -> Part {
-    let sp_m = fu.map.z;
-    let side = i32(fu.map.w);
-    let rel = (p.xz - fu.map.xy) / sp_m;
-    let base = vec2<i32>(floor(rel - 0.5)) - vec2<i32>(1);
-    let k = max(0.8, px * 0.9);
-    var dc = 1e9;
-    var dt = 1e9;
-    var best = 1e9;
-    var mat = 0u;
-    var tone = 0.0;
-    var bark = MAT_BARK;
-    for (var j = 0; j < 4; j++) {
-        for (var i = 0; i < 4; i++) {
-            let t = base + vec2<i32>(i, j);
-            if any(t < vec2<i32>(0)) || any(t >= vec2<i32>(side)) {
-                continue;
-            }
-            let m = textureLoad(forest_map, t, 0);
-            if m.w < 0.5 {
-                continue;
-            }
-            let early = m.w >= 25600.0; // AUTUMN_FLAG, forest_map.wgsl
-            let w_code = select(m.w, m.w - 25600.0, early);
-            let kk = floor(w_code / 100.0);
-            let h = w_code - kk * 100.0;
-            let code = u32(kk);
-            let foot = fu.map.xy + (vec2<f32>(t) + 0.5) * sp_m + m.xz;
-            let q = p - vec3<f32>(foot.x, m.y, foot.y);
-            // Cheap bound first: a cylinder round the whole tree.
-            let bound = max(length(q.xz) - 0.62 * h, max(q.y - 1.05 * h, -4.0 - q.y));
-            if bound > min(dc, dt) + k {
-                continue;
-            }
-            let form = code / 32u;
-            let seed = tree_seed(fu.cell0.xy + t);
-            let td = tree_sdf(q, h, form, seed, px);
-            if td.crown < best {
-                best = td.crown;
-                mat = code % 32u;
-                // Early autumn shows once the crown is big enough to read as a tree.
-                if early && seed_rnd(seed, 9u) < smoothstep(2.5, 5.0, h * 0.6 / px) {
-                    mat = MAT_AUTUMN;
-                }
-                tone = (seed_rnd(seed, 8u) - 0.5) * 0.7;
-                bark = select(MAT_BARK, MAT_BIRCHBARK, form == FORM_NARROW);
-            }
-            dc = smin(dc, td.crown, k);
-            dt = min(dt, td.trunk);
-        }
-    }
-    if dt < dc {
-        return Part(dt, bark, 0.0);
-    }
-    return Part(dc, mat, tone);
-}
-
-// Crowns seen as domes on a world-fixed jittered lattice of spacing `lam` (m): 1 at a dome's
-// top, 0 in the gaps between domes.
-fn domes(world: vec2<f32>, lam: f32, salt: u32) -> f32 {
-    let q = world / lam;
-    let c = vec2<i32>(floor(q));
-    var best = 0.0;
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
-            let k = c + vec2<i32>(i, j);
-            let centre = vec2<f32>(k) + 0.5 + (vec2<f32>(cv_hash(k, salt), cv_hash(k, salt + 1u)) - 0.5) * 0.7;
-            let r = 0.62 + 0.2 * cv_hash(k, salt + 2u);
-            let d = length(q - centre) / r;
-            best = max(best, 1.0 - d * d);
-        }
-    }
-    return best;
-}
-
-// The real trees seen as domes: the same lattice, jitter and thinning as the forest map
-// (forest_map.wgsl), so the canopy's finest octave is the trees the close view shows.
-fn tree_domes(world: vec2<f32>, dens: f32) -> f32 {
-    let sp_m = fu.map.z;
-    let c = vec2<i32>(floor(world / sp_m));
-    var best = 0.0;
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
-            let k = c + vec2<i32>(i, j);
-            let seed = tree_seed(k);
-            if seed_rnd(seed, 3u) > dens {
-                continue;
-            }
-            let jit = vec2<f32>(seed_rnd(seed, 1u), seed_rnd(seed, 2u)) - 0.5;
-            let centre = (vec2<f32>(k) + 0.5 + jit * 0.82) * sp_m;
-            let d = length(world - centre) / (0.56 * sp_m);
-            best = max(best, 1.0 - d * d);
-        }
-    }
-    return best;
-}
-
-// The canopy as a height field, for views where single trees would be under ~2 px: closed
-// stands as a mass of crown groups, open woodland as scattered clumps whose share follows the
-// land cover's canopy. Built from world-fixed octaves that each fade in once they span about
-// 3 px, so zooming in adds detail instead of moving it.
-fn slab_field(p: vec3<f32>, g: f32, px: f32) -> Part {
-    let world = p.xz + u.origin.xz;
-    let cv = cover_at(world);
-    let c = cv.canopy * settlement_keep(p.xz);
-    let dens = smoothstep(0.03, 0.72, c);
-    var fbm = (cv_noise(world / 192.0, 401u) - 0.5) * 0.5;
-    fbm += (cv_noise(world / 96.0, 402u) - 0.5) * 0.32 * smoothstep(2.0, 4.0, 96.0 / px);
-    fbm += (cv_noise(world / 48.0, 403u) - 0.5) * 0.22 * smoothstep(2.0, 4.0, 48.0 / px);
-    // No canopy over water and channels, as no tree stands there.
-    let bank = sample_tile(world).b;
-    let ok = cv.sp_a != SP_NONE && in_tile(world) && bank > 14.0;
-    let occ = select(-1.0, dens - 0.5 + fbm * 1.4, ok);
-    let hs = 36.0 * (0.5 + 0.5 * smoothstep(0.0, 0.6, cv.age)) * (0.75 + 0.25 * smoothstep(0.15, 0.8, c));
-    // Crown groups at four scales, from stands down to the trees themselves.
-    let fs = smoothstep(2.0, 4.0, 192.0 / px);
-    let f0 = smoothstep(2.0, 4.0, 96.0 / px);
-    let f1 = smoothstep(2.0, 4.0, 48.0 / px);
-    let f2 = smoothstep(1.4, 2.6, 24.0 / px);
-    var bump = 0.0;
-    if fs > 0.0 {
-        bump += 0.5 * fs * (domes(world, 192.0, 400u) - 0.5);
-    }
-    if f0 > 0.0 {
-        bump += 0.4 * f0 * (domes(world, 96.0, 410u) - 0.5);
-    }
-    if f1 > 0.0 {
-        bump += 0.3 * f1 * (domes(world, 48.0, 420u) - 0.5);
-    }
-    if f2 > 0.0 {
-        bump += 0.35 * f2 * (tree_domes(world, dens) - 0.5);
-    }
-    // Where no canopy stands the field's surface sinks well under the ground (by more than
-    // the trace's hit tolerance), so the ray reaches the ground and misses.
-    let sink = 8.0 + px;
-    let top = g - sink + (hs * (1.0 + bump * 0.7) + sink) * smoothstep(-0.04, 0.04, occ);
-    // Material: the stand's two species in world-fixed patches.
-    let sp = select(cv.sp_b, cv.sp_a, cv_noise(world / 70.0, 406u) < cv.mix || cv.sp_b == SP_NONE);
-    // Low parts of the canopy lie in its own shade: gaps between crown groups step darker.
-    // Matches the trees' mean shade (their field occlusion darkens them about half a step).
-    let tone = (cv_noise(world / 130.0, 408u) - 0.5) * 0.5 + bump * 1.8 - 0.45;
-    return Part((p.y - top) * 0.5, foliage_mat(sp), tone);
-}
-
-// The whole forest field at `p` (ground height `g` below it).
-fn forest_field(p: vec3<f32>, g: f32) -> Part {
-    let px = fu.view.y;
-    let w = fu.view.z; // share of single trees: 1 while the lattice spans 2+ px
-    var t = Part(1e9, 0u, 0.0);
-    var s = Part(1e9, 0u, 0.0);
-    if w > 0.0 {
-        t = trees_field(p, px);
-    }
-    if w < 1.0 {
-        s = slab_field(p, g, px);
-    }
-    if w >= 1.0 {
-        return t;
-    }
-    if w <= 0.0 {
-        return s;
-    }
-    let d = mix(s.d, min(t.d, FOREST_TOP_M), w);
-    let use_t = t.d < s.d;
-    return Part(d, select(s.mat, t.mat, use_t), select(s.tone, t.tone, use_t));
-}
-
-struct Hit {
-    p: vec3<f32>,
-    ok: bool,
-}
-
-// March a ray down into the forest layer and sphere-trace the field there.
-fn trace(ro: vec3<f32>, rd: vec3<f32>) -> Hit {
-    var out: Hit;
-    out.ok = false;
-    if rd.y > -0.02 {
-        return out;
-    }
-    let px = fu.view.y;
-    let eps = max(0.3 * px, 0.05);
-    let horiz = length(rd.xz);
-    var t = max((fu.view.x - ro.y) / rd.y, 0.0);
-    for (var i = 0; i < 160; i++) {
-        let p = ro + rd * t;
-        let g = ground_at(p.xz + u.origin.xz);
-        if p.y < g - 1.0 {
-            return out;
-        }
-        let above = p.y - (g + FOREST_TOP_M);
-        if above > 0.0 {
-            // Above the forest layer: close in on it, safe for ground slopes up to 1.2.
-            t += max(above / (-rd.y + horiz * 1.2), 0.5);
-            continue;
-        }
-        let d = forest_field(p, g).d;
-        if d < eps {
-            out.p = p;
-            out.ok = true;
-            return out;
-        }
-        t += clamp(d, eps * 0.8, max(6.0, px));
-    }
-    return out;
 }
 
 fn ray_from(inv: mat4x4<f32>, frag: vec2<f32>, size: vec2<f32>) -> array<vec3<f32>, 2> {
@@ -346,12 +124,6 @@ fn ray_from(inv: mat4x4<f32>, frag: vec2<f32>, size: vec2<f32>) -> array<vec3<f3
     let pa = a.xyz / a.w;
     let pb = b.xyz / b.w;
     return array<vec3<f32>, 2>(pa, normalize(pb - pa));
-}
-
-@vertex
-fn vs_forest(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
-    let uv = vec2<f32>(f32((k << 1u) & 2u), f32(k & 2u));
-    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
 }
 
 struct GOut {
@@ -385,27 +157,157 @@ fn shade_house(p: vec3<f32>, h: HouseF) -> GOut {
     return o;
 }
 
-@fragment
-fn fs_forest(@builtin(position) frag: vec4<f32>) -> GOut {
-    let ray = ray_from(u.inv_view_proj, frag.xy, fu.size.xy);
-    let hit = trace(ray[0], ray[1]);
-    let t_tree = select(1e9, dot(hit.p - ray[0], ray[1]), hit.ok);
-    let hh = trace_houses(ray[0], ray[1], t_tree);
-    if hh.k >= 0 {
-        return shade_house(ray[0] + ray[1] * hh.t, houses[hh.k]);
+
+@group(1) @binding(2) var<storage, read> tree_list: array<u32>;
+
+struct TreeV {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) foot: vec3<f32>,
+    @location(1) @interpolate(flat) info: vec4<f32>, // height, form, foliage material, early
+    @location(2) @interpolate(flat) seed: u32,
+    // Ground normal at the stand's scale: what a crown too small to show sides leans to.
+    @location(3) @interpolate(flat) slope_n: vec3<f32>,
+}
+
+const NO_CLIP: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+
+fn box_corner(k: u32) -> vec2<f32> {
+    var c = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    return c[k];
+}
+
+// A screen box round the world box `lo..hi` under `vp`, padded by a pixel of `size`.
+fn screen_box(vp: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>, k: u32, size: vec2<f32>) -> vec4<f32> {
+    var mn = vec3<f32>(1e9);
+    var mx = vec3<f32>(-1e9);
+    for (var i = 0u; i < 8u; i++) {
+        let p = vec3<f32>(
+            select(lo.x, hi.x, (i & 1u) != 0u),
+            select(lo.y, hi.y, (i & 2u) != 0u),
+            select(lo.z, hi.z, (i & 4u) != 0u),
+        );
+        let c = vp * vec4<f32>(p, 1.0);
+        let n = c.xyz / c.w;
+        mn = min(mn, n);
+        mx = max(mx, n);
     }
+    let pad = 2.0 / size;
+    mn = vec3<f32>(mn.xy - pad, mn.z);
+    mx = vec3<f32>(mx.xy + pad, mx.z);
+    if any(mx.xy < vec2<f32>(-1.0)) || any(mn.xy > vec2<f32>(1.0)) || mx.z < 0.0 || mn.z > 1.0 {
+        return NO_CLIP;
+    }
+    let c = box_corner(k);
+    return vec4<f32>(mix(mn.xy, mx.xy, c), clamp(mn.z, 0.0, 1.0), 1.0);
+}
+
+fn tree_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> TreeV {
+    var o: TreeV;
+    let side = u32(fu.map.w);
+    let idx = tree_list[ii];
+    let t = vec2<i32>(i32(idx % side), i32(idx / side));
+    let m = textureLoad(forest_map, t, 0);
+    let early = m.w >= 25600.0; // AUTUMN_FLAG, forest_map.wgsl
+    let code = select(m.w, m.w - 25600.0, early);
+    let kk = floor(code / 100.0);
+    let h = code - kk * 100.0;
+    let seed = tree_seed(fu.cell0.xy + t);
+    if m.w < 0.5 || !cell_shows_tree(seed, fu.view.z) {
+        o.clip = NO_CLIP;
+        return o;
+    }
+    let sp_m = fu.map.z;
+    let foot_xz = fu.map.xy + (vec2<f32>(t) + 0.5) * sp_m + m.xz;
+    o.foot = vec3<f32>(foot_xz.x, m.y, foot_xz.y);
+    o.info = vec4<f32>(h, f32(u32(kk) / 32u), f32(u32(kk) % 32u), select(0.0, 1.0, early));
+    o.seed = seed;
+    let gw = foot_xz + u.origin.xz;
+    let st = max(sp_m, 2.0 * fu.view.y);
+    let dx = ground_at(gw + vec2<f32>(st, 0.0)) - ground_at(gw - vec2<f32>(st, 0.0));
+    let dz = ground_at(gw + vec2<f32>(0.0, st)) - ground_at(gw - vec2<f32>(0.0, st));
+    o.slope_n = normalize(vec3<f32>(-dx, st, -dz));
+    let r = 0.62 * h;
+    o.clip = screen_box(vp, o.foot - vec3<f32>(r, 4.0, r), o.foot + vec3<f32>(r, 1.05 * h, r), vi % 6u, size);
+    return o;
+}
+
+@vertex
+fn vs_tree(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TreeV {
+    return tree_vertex(vi, ii, u.view_proj, fu.size.xy);
+}
+
+@vertex
+fn vs_tree_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TreeV {
+    return tree_vertex(vi, ii, u.sun_view_proj, fu.size.zw);
+}
+
+// Entry and exit of a ray through an axis-aligned box (t1 < t0: missed).
+fn ray_box(ro: vec3<f32>, rd: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec2<f32> {
+    let inv = 1.0 / select(rd, vec3<f32>(1e-6), abs(rd) < vec3<f32>(1e-6));
+    let ta = (lo - ro) * inv;
+    let tb = (hi - ro) * inv;
+    let tmin = min(ta, tb);
+    let tmax = max(ta, tb);
+    return vec2<f32>(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
+}
+
+struct TreeHit {
+    q: vec3<f32>, // hit point, tree frame (foot at the origin)
+    t: f32,
+    ok: bool,
+}
+
+fn trace_tree(ro: vec3<f32>, rd: vec3<f32>, i: TreeV) -> TreeHit {
+    var o: TreeHit;
+    o.ok = false;
+    let h = i.info.x;
+    let form = u32(i.info.y);
+    let px = fu.view.y;
+    let eps = max(0.3 * px, 0.03);
+    let r = 0.62 * h;
+    let lo = ro - i.foot;
+    let span = ray_box(lo, rd, vec3<f32>(-r, -4.0, -r), vec3<f32>(r, 1.05 * h, r));
+    if span.y < span.x {
+        return o;
+    }
+    var t = max(span.x, 0.0);
+    for (var k = 0; k < 48; k++) {
+        if t > span.y {
+            return o;
+        }
+        let q = lo + rd * t;
+        let td = tree_sdf(q, h, form, i.seed, px);
+        let d = min(td.crown, td.trunk);
+        if d < eps {
+            o.q = q;
+            o.t = t;
+            o.ok = true;
+            return o;
+        }
+        t += max(d, eps * 0.5);
+    }
+    return o;
+}
+
+@fragment
+fn fs_tree(i: TreeV) -> GOut {
+    let ray = ray_from(u.inv_view_proj, i.clip.xy, fu.size.xy);
+    let hit = trace_tree(ray[0], ray[1], i);
     if !hit.ok {
         discard;
     }
-    let p = hit.p;
+    let q = hit.q;
+    let h = i.info.x;
+    let form = u32(i.info.y);
     let px = fu.view.y;
-    let g = ground_at(p.xz + u.origin.xz);
-    let part = forest_field(p, g);
-
-    // Normal from the field (tetrahedral differences), then occlusion from the field itself:
-    // the inner crown and the foot of the canopy step darker. One loop keeps the shader small.
-    let e = max(0.2, 0.4 * px);
-    let h1 = max(1.2, 0.8 * px);
+    // Normal from the field (tetrahedral differences), then occlusion from it: the inner
+    // crown and its underside step darker.
+    let e = max(min(0.4 * px, 0.08 * h), 0.15);
+    // Occlusion reach stays within the tree, however coarse the pixel.
+    let h1 = max(min(0.8 * px, 0.12 * h), 0.5);
     var taps = array<vec4<f32>, 6>(
         vec4<f32>(1.0, -1.0, -1.0, e),
         vec4<f32>(-1.0, -1.0, 1.0, e),
@@ -420,7 +322,8 @@ fn fs_forest(@builtin(position) frag: vec4<f32>) -> GOut {
     for (var k = 0; k < 6; k++) {
         let tp = taps[k];
         let dir = select(tp.xyz, n, k >= 4);
-        let d = forest_field(p + dir * tp.w, g).d;
+        let td = tree_sdf(q + dir * tp.w, h, form, i.seed, px);
+        let d = min(td.crown, td.trunk);
         if k < 4 {
             grad += tp.xyz * d;
             if k == 3 {
@@ -430,25 +333,40 @@ fn fs_forest(@builtin(position) frag: vec4<f32>) -> GOut {
             occ += clamp((tp.w - d) / tp.w, 0.0, 1.0) * select(0.55, 0.45, k == 5);
         }
     }
-
+    // Band limit on shading: a crown under a few art pixels has no lit and shaded sides of
+    // its own to show, only the stand's mean (upward normal, the stand's shade). Without
+    // this each 1-2 px tree gets a sunlit top and a dark flank, which speckles and swims
+    // when panning.
+    let detail = smoothstep(1.5, 4.0, h * 0.6 / px);
+    n = normalize(mix(i.slope_n, n, detail));
+    occ = mix(0.35, occ, detail);
+    let td = tree_sdf(q, h, form, i.seed, px);
+    var mat = u32(i.info.z);
+    var tone = (seed_rnd(i.seed, 8u) - 0.5) * mix(0.35, 0.7, detail) - 0.9 - occ * 1.4;
+    // The lower crown sits in the stand's shade.
+    tone -= mix(0.3, 1.0 - clamp(q.y / h, 0.0, 1.0), detail) * 0.6;
+    if td.trunk < td.crown {
+        mat = select(MAT_BARK, MAT_BIRCHBARK, form == FORM_NARROW);
+        tone = -0.3 - occ;
+    } else if i.info.w > 0.5 && seed_rnd(i.seed, 9u) < smoothstep(2.5, 5.0, h * 0.6 / px) {
+        // Early autumn shows once the crown is big enough to read as a tree.
+        mat = MAT_AUTUMN;
+    }
     var o: GOut;
-    o.albedo = gbuf(part.mat, part.tone - 0.9 - occ * 1.4, 0.0);
+    o.albedo = gbuf(mat, tone, 0.0);
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
-    let clip = u.view_proj * vec4<f32>(p, 1.0);
+    let clip = u.view_proj * vec4<f32>(i.foot + q, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
     return o;
 }
 
 @fragment
-fn fs_forest_shadow(@builtin(position) frag: vec4<f32>) -> @builtin(frag_depth) f32 {
-    let ray = ray_from(fu.inv_sun_vp, frag.xy, fu.size.zw);
-    let hit = trace(ray[0], ray[1]);
-    let t_tree = select(1e9, dot(hit.p - ray[0], ray[1]), hit.ok);
-    let hh = trace_houses(ray[0], ray[1], t_tree);
-    if hh.k < 0 && !hit.ok {
+fn fs_tree_shadow(i: TreeV) -> @builtin(frag_depth) f32 {
+    let ray = ray_from(fu.inv_sun_vp, i.clip.xy, fu.size.zw);
+    let hit = trace_tree(ray[0], ray[1], i);
+    if !hit.ok {
         discard;
     }
-    let p = select(hit.p, ray[0] + ray[1] * hh.t, hh.k >= 0);
-    let clip = u.sun_view_proj * vec4<f32>(p, 1.0);
+    let clip = u.sun_view_proj * vec4<f32>(i.foot + hit.q, 1.0);
     return clamp(clip.z / clip.w, 0.0, 1.0);
 }

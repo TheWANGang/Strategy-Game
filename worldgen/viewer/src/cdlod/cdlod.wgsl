@@ -412,6 +412,8 @@ fn fs_cdlod(i: VOut) -> GOut {
     let pick = (cell_seed - 0.5) * 0.16 + macro_patch * 0.05;
     var mat = MAT_STEPPE;
     var surf_class = 0.50;
+    var crown_tone = 0.0;
+    var on_canopy = false;
 
     if is_cliff {
         mat = MAT_ROCK;
@@ -463,14 +465,35 @@ fn fs_cdlod(i: VOut) -> GOut {
                 mat = open_mat;
                 let canopy = cv.canopy * settlement_keep(i.world_xz - u.origin.xz);
                 let dense = canopy + pick * 1.4 > 0.5;
-                // Under a closed canopy the ground is forest floor; the trees themselves are
-                // traced as fields over it (forest.wgsl), at every zoom.
+                // Under a closed canopy the ground is forest floor; close up the trees stand
+                // over it as fields (forest.wgsl). Where the lattice spans under 2 px, each
+                // cell hands its tree over to a patch of canopy drawn here (canopy.wgsl), so
+                // the far forest costs nothing beyond the ground it covers.
                 if dense {
                     mat = MAT_FLOOR;
                 }
+                let share = tree_share_at(art_px_m);
+                let cell_seed_t = tree_seed(vec2<i32>(floor(i.world_xz / TREE_SPACING_M)));
+                if canopy > 0.02 && !cell_shows_tree(cell_seed_t, share) {
+                    let local = i.world_xz - u.origin.xz;
+                    let ok = bank_dist > 14.0;
+                    let cg = canopy_at_px(i.world_xz, local, art_px_m, ok);
+                    if cg.occ > 0.0 {
+                        let e = max(art_px_m, 3.0);
+                        let hx = canopy_at_px(i.world_xz + vec2<f32>(e, 0.0), local + vec2<f32>(e, 0.0), art_px_m, ok).top;
+                        let hz = canopy_at_px(i.world_xz + vec2<f32>(0.0, e), local + vec2<f32>(0.0, e), art_px_m, ok).top;
+                        let ny = max(n.y, 0.2);
+                        // Crown relief reads twice as steep, as the canopy's own shading would show it.
+                        n = normalize(vec3<f32>(n.x / ny - 2.0 * (hx - cg.top) / e, 1.0, n.z / ny - 2.0 * (hz - cg.top) / e));
+                        mat = cg.mat;
+                        crown_tone = cg.tone;
+                        surf_class = 0.92;
+                        on_canopy = true;
+                    }
+                }
             }
         }
-        if bank_dist + (cell_seed - 0.5) * 12.0 < 22.0 && micro_vis > 0.2 {
+        if !on_canopy && bank_dist + (cell_seed - 0.5) * 12.0 < 22.0 && micro_vis > 0.2 {
             mat = select(MAT_MARSH, MAT_LUSH, hash2(pick_cell, 67u) > 0.55);
         }
     }
@@ -535,7 +558,7 @@ fn fs_cdlod(i: VOut) -> GOut {
 
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
-    let tone = swatch(mat, i.world_xz) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone;
+    let tone = swatch(mat, i.world_xz) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + crown_tone;
 
     out.albedo = gbuf(mat, tone, micro_pocket_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, surf_class);

@@ -70,6 +70,7 @@ Judged against the hamlet, river valley and lake-map references.
 | 17   | `snapshots/17-trees-as-fields.png` (300 m, 4.5 km, 14 km; top before, bottom after) | Trees are fields traced per art pixel (ADR 0028 §4 amended; Benjamin: "neither polys post-processed into pixels nor baked sprites"). A compute pass fills a forest map, one texel per 24 m lattice cell round the view, from land cover, clearings and terrain; a fullscreen pass sphere-traces the trees round each art pixel and writes the G-buffer; the shadow map is traced from the same fields. Detail fades in the field as it nears two pixels, and zoomed out the stand blends into a canopy height field of world-fixed crown-group octaves. Tree sprites, the atlases, the bake and the ground-drawn crowns are gone, and with them the handover. Look audit: worst zoom step 1.3× the median, pan change unchanged. |
 | 18   | `snapshots/18-pixel-rules.png` (300 m, 4.5 km, 14 km; top before, bottom after) | Pixel-art rules move into the lighting. Single trees last until the lattice is 2 px (was 2.6) and the canopy's finest octave is the same trees as domes, so the 2 to 3 km band keeps crown texture. Selective outlines are drawn in the light pass in a dark shade of the thing's own ramp, only on the side turned from the sun and only where it is at least two pixels thick (they were a tinted, off-palette line on the background). Cluster cleanup: on standing things, a lone pixel surrounded by one colour takes it. Early-autumn trees stay green until their crown is big enough to read, so far views lose the orange speckle. |
 | 19   | `snapshots/19-houses-as-fields.png` (300 m, 4.5 km, 14 km; top before, bottom after) | Houses are fields traced per art pixel with the trees, in the same pass and shading path (the instanced house mesh is gone). Each house is walls with a footing, a gabled roof with eaves and a chimney in its own frame; a ray tests each footprint first and traces only the houses it passes over. Eaves and chimney sink into the roof as they near two pixels; timber posts, door, windows and thatch courses are painted only where they span a pixel. Shadows are traced from the same fields. Look audit: worst zoom step 1.4× the median (at 5.6 km, where single trees finish blending into the canopy), pan change at 3 km up from 1.1 to 1.3 as trees now stay single there. |
+| 20   | `snapshots/20-per-object-boxes.png` (300 m, 4.5 km, 14 km; top before, bottom after) | Same look, about 3 to 3.5 times cheaper (lavapipe: 5.9 s to 1.6 s at 300 m, 4.3 s to 1.6 s at 4.5 km, 4.7 s to 1.3 s at 14 km), for phones. Each tree and house now draws its own screen box and traces only its own field inside it, instead of every art pixel searching the 4 × 4 nearest cells. The far canopy moved into the ground shader as a height field, handing over to traced trees cell by cell. A tree under a few pixels takes the light of the ground's slope rather than a lit top and dark flank of its own, which kept the 3 km pan calm. Shadow map 1024² (was 2048²). Trade-off: neighbouring crowns overlap instead of blending. Look audit: worst zoom step 1.3× the median, pan change 1.4 / 1.3 / 1.5 / 1.9 at 300 m / 1.5 / 3 / 9 km (was 1.3 / 1.3 / 1.3 / 2.0). |
 
 ## Look audit
 
@@ -113,35 +114,24 @@ Trees are signed distance fields traced once per art pixel (`forest_common.wgsl`
 - **Forms.** Broadleaf (ellipsoid crown), conifer (cone with whorled tiers), high crown on
   a bare bole (pines, umbrella pine, palm), narrow (birch, aspen) and willow. Crowns carry
   foliage clumps at two scales; each tree is turned its own way.
-- **Trace.** Each art pixel's ray drops to the forest layer (ground to ground + 60 m) and
-  sphere-traces the 4 × 4 nearest lattice cells, crowns blended with a smooth minimum.
+- **Trace.** The forest map pass also lists every tree cell; trees are drawn as one
+  instanced screen box each (drawn indirect, the box the tree's world bounds project to),
+  and each box sphere-traces only its own tree, writing depth so crowns overlap correctly.
   Normal and occlusion come from the field. `surf_class` 0.92 marks a standing thing for
   the light pass's selective outline and the post pass's cluster cleanup.
 - **Band limit** (`px` = metres per art pixel): clumps and tiers fade as they near 2 px;
-  crowns blend over about 0.9 px; boles draw back into the crown below about 8 px tall.
-  While the lattice spans under 2.6 px the stand blends into a canopy height field
-  (`slab_field`): occupancy from canopy plus world-fixed noise, crown-group domes at 192,
-  96, 48 and 24 m, each fading in once it spans about 3 px; under 1.3 px it is the canopy
-  alone.
-- **Shadows** are traced from the sun camera through the same field into the shadow map.
-- **Houses** (`house_fields.wgsl`) are traced in the same pass: per house, a footprint slab
-  test, then a sphere trace of walls, gabled roof and chimney in the house's frame. Eaves
-  and chimney sink into the roof below about 2 px; painted details need a pixel to show.
-
-## Ground swatches
-
-`worldgen/viewer/assets/swatches/<material>.png` are 32×32 tileable greyscale images, one
-texel per art pixel. Grey is a shade offset added to the lit ramp index: 0 = −2, 64 = −1,
-128 = base, 192 = +1, 255 = +2. Paint them in Aseprite with those five greys.
-
-The current set was seeded by `worldgen/viewer/tools/gen_swatches.py` from hand-designed
-stamps. It is a placeholder for an artist to repaint; once a swatch has been repainted,
-don't rerun the script over it.
-
-The swatch lattice is aligned to the camera's 45° yaw step and stretched along the view so
-texels stay square on screen. It is anchored in world metres, so it doesn't crawl when the
-camera pans. It does rescale during a continuous zoom; tying it to the √2 zoom ladder with
-a crossfade is still to do.
+  boles draw back into the crown below about 8 px tall; a crown under about 4 px fades its
+  own lit and shaded sides into the ground's slope normal and the stand's mean shade.
+- **Far canopy** (`canopy.wgsl`) is drawn by the ground shader: a height field of
+  world-fixed crown-group domes at 192, 96 and 48 m plus the trees themselves as 24 m
+  domes, each octave fading in once it spans 2 to 4 px. Each lattice cell shows either its
+  traced tree or its canopy patch: the share of traced trees rises from 0 at 1 px of
+  lattice to 1 at 2 px, chosen per cell by its seed, so nothing pops as a whole.
+- **Shadows** are traced from the sun camera through the same boxes into a 1024² shadow
+  map, redrawn only when the view's shadow window or the forest changes.
+- **Houses** (`house_fields.wgsl`) are drawn the same way: one box per house, a sphere
+  trace of walls, gabled roof and chimney in the house's frame. Eaves and chimney sink into
+  the roof below about 2 px; painted details need a pixel to show.
 
 ## Next
 

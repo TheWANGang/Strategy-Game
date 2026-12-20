@@ -63,21 +63,6 @@ fn tree_form(sp: u32) -> u32 {
     }
 }
 
-fn hash_u(x: u32) -> u32 {
-    var h = x * 747796405u + 2891336453u;
-    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-    return (h >> 22u) ^ h;
-}
-
-// A tree's seed from its global lattice cell.
-fn tree_seed(c: vec2<i32>) -> u32 {
-    return hash_u(bitcast<u32>(c.x) ^ hash_u(bitcast<u32>(c.y) ^ 0x7F4A7C15u));
-}
-
-fn seed_rnd(seed: u32, salt: u32) -> f32 {
-    return f32(hash_u(seed ^ (salt * 0x9E3779B9u)) & 0xffffffu) / 16777216.0;
-}
-
 fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
     let res = i32(u.world.x);
     let max_i = res - 1;
