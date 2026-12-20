@@ -25,6 +25,9 @@ struct RiverSeg {
     half_width_m: vec2<f32>, // at p0, p1
     depth_m: vec2<f32>,
     water_y_m: vec2<f32>,
+    s_m: vec2<f32>,          // cumulative arc-length downstream (m)
+    curv: vec2<f32>,         // signed bend curvature (-1..1)
+    rock_sed: vec2<f32>,     // x: hardness (0..1), y: sed (0..0.95) + mouth_kind
 }
 
 @group(0) @binding(0) var<uniform> p: SynthParams;
@@ -33,6 +36,8 @@ struct RiverSeg {
 @group(0) @binding(3) var out_tile: texture_storage_2d<rgba32float, write>;
 // r: hardness 0..1, g: soil depth (m), b: bedded 0..1, a: joint spacing (m) (mod.rs `rock_texture`).
 @group(0) @binding(4) var rock_tex: texture_2d<f32>;
+// r: flow_x (m/s), g: flow_z (m/s), b: bank_feat (-1 bar .. +1 cut bank), a: whitewater (>0) / plume (<0)
+@group(0) @binding(5) var out_river: texture_storage_2d<rgba32float, write>;
 
 fn hash2(c: vec2<i32>, salt: u32) -> f32 {
     var h = (bitcast<u32>(c.x) * 0x9E3779B1u) ^ (bitcast<u32>(c.y) * 0x85EBCA77u) ^ (salt * 0x27D4EB2Fu);
@@ -320,25 +325,36 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
     let meso_swale_wet = clamp(-swale * 0.3, -0.22, 0.24);
     var eco_moist = clamp(clim_moist * 0.56 + twi_reg * 0.44 + meso_swale_wet, 0.0, 1.0);
 
-    // Rivers: smooth reaches (river_sdf.rs). The terrain is cut down to each reach's water
-    // surface: a channel whose banks rise along a valley wall, so a river always sits in a
-    // valley and meets the sea exactly. Carving also runs under existing water, which is what
-    // lets a mouth open into the sea or a lake.
+    // Rivers: one continuous network from smallest rill/stream to great river (river_sdf.rs).
+    // Shape drives banks (cut banks outside bends, gravel/sand bars inside bends, alternating
+    // pools & riffles), rock drives character (narrow rapids/falls vs wide levees & floodplains),
+    // and mouth balance (delta lobes, tidal estuaries, wave-barred spits) shapes where rivers meet the sea.
     var bank_dist = 1.0e4;
+    var flow_vec = vec2<f32>(0.0, 0.0);
+    var bank_feat = 0.0;
+    var white_plume = 0.0;
+    let sea_y = p.misc.w * relief;
+    let is_open_water = water > NO_WATER * 0.5;
     let rcount = u32(p.misc.y);
     if rcount > 0u {
         let rw = vec2<f32>(
             vnoise(world_xz / 230.0, 51u) - 0.5,
             vnoise(world_xz / 230.0 + vec2<f32>(13.7, 7.3), 53u) - 0.5,
-        ) * 30.0;
+        ) * 28.0;
         let river_xz = world_xz + rw;
         var cut = 0.0;
+        var levee_lift = 0.0;
+        var mouth_delta_lift = 0.0;
+        var mouth_spit_lift = 0.0;
         var surf = NO_WATER;
+        var best_flow_w = 0.0;
         let bed0 = bed;
         for (var i = 0u; i < rcount; i++) {
             let seg = rivers[i];
             let hmax = max(seg.half_width_m.x, seg.half_width_m.y);
-            let reach = hmax * 2.0 + VALLEY_M;
+            let mouth_kind = i32(floor(seg.rock_sed.y));
+            let is_mouth = mouth_kind > 0;
+            let reach = hmax * select(2.8, 5.5, is_mouth) + VALLEY_M;
             let min_p = min(seg.p0, seg.p1) - reach;
             let max_p = max(seg.p0, seg.p1) + reach;
             if any(river_xz < min_p) || any(river_xz > max_p) {
@@ -347,30 +363,141 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
             let dh = sd_segment_h(river_xz, seg.p0, seg.p1);
             let d = dh.x;
             let hw = mix(seg.half_width_m.x, seg.half_width_m.y, dh.y);
-            let depth = mix(seg.depth_m.x, seg.depth_m.y, dh.y);
+            let depth_base = mix(seg.depth_m.x, seg.depth_m.y, dh.y);
             let y = mix(seg.water_y_m.x, seg.water_y_m.y, dh.y);
-            bank_dist = smin(bank_dist, d - hw, 14.0);
-            // Bed profile: round channel up to the surface at the bank, then a valley wall.
-            let t = clamp(d / hw, 0.0, 1.0);
-            let wall = max(d - hw, 0.0) * WALL_SLOPE;
+            let s_along = mix(seg.s_m.x, seg.s_m.y, dh.y);
+            let curv = mix(seg.curv.x, seg.curv.y, dh.y);
+            let hard = seg.rock_sed.x;
+            let sed = fract(seg.rock_sed.y);
+
+            let ba = seg.p1 - seg.p0;
+            let seg_len = max(length(ba), 0.1);
+            let tang = ba / seg_len;
+            let rel = river_xz - (seg.p0 + ba * dh.y);
+            // Signed side: `+` is left of downstream direction, `-` is right.
+            let cross_s = tang.x * rel.y - tang.y * rel.x;
+            let side_sign = select(-1.0, 1.0, cross_s >= 0.0);
+            // Outside of bend -> `bend_out > 0` (cut bank); inside -> `bend_out < 0` (point bar).
+            let bend_out = clamp(-side_sign * curv * 2.2, -1.0, 1.0);
+
+            bank_dist = smin(bank_dist, d - hw, max(min(hw * 0.6, 14.0), 3.0));
+
+            // Alternating pools (deep, calm) & riffles (shallow, bright whitewater) every ~6 channel widths.
+            let pool_wave = sin(s_along / max(hw * 6.0, 18.0));
+            let riffle = clamp(pool_wave * 0.5 + 0.5, 0.0, 1.0);
+            let depth = depth_base * (1.0 + 0.22 * pool_wave) * (1.0 + 0.20 * bend_out);
+
+            // Asymmetric valley wall: steep bare cut bank on outside of bends & hard rock;
+            // gentle gravel/sand point bar on inside of bends & soft rock floodplains.
+            let hard_wall = mix(0.62, 1.65, hard);
+            let bend_wall = mix(0.45, 1.65, bend_out * 0.5 + 0.5);
+            let wall = max(d - hw, 0.0) * WALL_SLOPE * hard_wall * bend_wall;
+
+            // Round channel up to surface at the bank.
+            let t = clamp(d / max(hw, 0.5), 0.0, 1.0);
             let profile = y - depth * (1.0 - smoothstep(0.0, 1.0, t)) + wall;
-            // The cut fades to nothing at the edge of the valley, so it never leaves a step.
-            let fade = 1.0 - smoothstep(0.5, 1.0, (d - hw) / (hw + VALLEY_M));
+            let fade = 1.0 - smoothstep(0.5, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)));
             let c = max(bed0 - profile, 0.0) * fade;
             if c > cut {
                 cut = c;
                 surf = y;
             }
+
+            // Soft-rock natural levees just outside the bank + floodplain moisture & meander scars.
+            if !is_open_water && hard < 0.52 && d > hw * 0.95 && d < hw * 3.8 {
+                let soft_k = 1.0 - hard * 1.6;
+                let lev_bell = exp(-pow((d - hw * 1.45) / max(hw * 0.55, 6.0), 2.0));
+                levee_lift = max(levee_lift, lev_bell * (0.65 + 0.55 * sed) * soft_k);
+            }
+
+            // Flow speed & direction inside channel (slope + discharge driven), plus subtle whitewater/rapids.
+            // Weighted smooth max avoids hard oval boundaries between neighbouring segments.
+            let seg_slope = max((seg.water_y_m.x - seg.water_y_m.y) / seg_len, 0.0005);
+            let speed = clamp(sqrt(seg_slope * 180.0) * (0.55 + 0.45 * (1.0 - 0.35 * pool_wave)) * (0.6 + 0.7 * hard), 0.25, 3.8);
+            let f_w = 1.0 - smoothstep(hw * 0.75, hw * 1.45, d);
+            if f_w > best_flow_w {
+                best_flow_w = f_w;
+                flow_vec = tang * speed;
+            }
+            // Real whitewater needs genuinely steep rapids/falls (>= 8% grade) or crisp hard-rock riffle crests.
+            let slope_rapid = smoothstep(0.085, 0.24, seg_slope) * (0.35 + 0.65 * hard);
+            let riffle_foam = smoothstep(0.68, 0.98, pool_wave) * (0.25 + 0.45 * hard) * smoothstep(0.015, 0.06, seg_slope);
+            let seg_white = clamp(slope_rapid * 0.85 + riffle_foam * 0.55, 0.0, 1.0) * f_w;
+            // End-taper along segment avoids sharp transverse cutoffs between adjacent segments.
+            let end_env = smoothstep(0.0, 0.18, dh.y) * smoothstep(1.0, 0.82, dh.y);
+            white_plume = max(white_plume, seg_white * mix(0.45, 1.0, end_env));
+
+            // Bank geomorphology feature near the banks (`+`: cut bank, `-`: inside gravel/sand bar).
+            let near_bank = 1.0 - smoothstep(0.0, max(hw * 1.15, 10.0), abs(d - hw));
+            if near_bank > 0.08 {
+                let bf = bend_out * near_bank;
+                if abs(bf) > abs(bank_feat) {
+                    bank_feat = bf;
+                }
+            }
+
+            // River mouth morphology & cloudy freshwater plume fading into the sea!
+            if is_mouth {
+                let seaward = river_xz - seg.p1;
+                let fwd = dot(seaward, tang);
+                let lat = abs(tang.x * seaward.y - tang.y * seaward.x);
+                let mouth_r = max(hw * 5.0, 85.0);
+                if fwd > -hw * 0.5 && length(seaward) < mouth_r * 1.6 {
+                    // Cloudy freshwater plume fades smoothly out into the sea (negative channel `a`).
+                    let p_fall = (1.0 - smoothstep(0.0, mouth_r * 1.35, length(seaward)))
+                        * (0.45 + 0.55 * sed);
+                    if is_open_water && white_plume <= 0.01 {
+                        white_plume = min(white_plume, -p_fall);
+                    }
+                    if mouth_kind == 1 {
+                        // Delta: modest branching lobes building low marshy silt/sand islands out into the sea.
+                        let ang = atan2(lat, max(fwd, 1.0));
+                        let lobe = sin(ang * 5.0 + vnoise(river_xz / 65.0, 93u) * 2.4) * 0.5 + 0.5;
+                        let fan = (1.0 - smoothstep(hw * 0.3, mouth_r * 0.65, length(seaward)))
+                            * smoothstep(0.45, 0.82, lobe) * (0.45 + 0.45 * sed);
+                        mouth_delta_lift = max(mouth_delta_lift, fan * 3.6);
+                    } else if mouth_kind == 3 && is_open_water {
+                        // Barred / Spit: longshore sand bar pushed across the outer mouth.
+                        let along_bar = fwd - hw * 2.2;
+                        let spit_env = exp(-pow(along_bar / max(hw * 0.65, 14.0), 2.0))
+                            * smoothstep(hw * 0.55, hw * 1.4, lat)
+                            * (1.0 - smoothstep(hw * 2.8, hw * 4.4, lat));
+                        mouth_spit_lift = max(mouth_spit_lift, spit_env * 6.5);
+                    }
+                }
+            }
         }
         if cut > 0.0 {
             bed = bed0 - cut;
             if bank_dist < 0.0 && water <= NO_WATER * 0.5 {
-                water = max(surf, bed + 0.6);
+                water = max(surf, bed + 0.45);
             }
+            // Riparian moisture + wider floodplain / meander-scar wet swales on soft ground.
             let rip = 1.0 - smoothstep(-6.0, 92.0, bank_dist);
-            eco_moist = clamp(eco_moist + rip * 0.38, 0.0, 1.0);
+            let scar = smoothstep(0.58, 0.85, vnoise(world_xz / 95.0, 181u))
+                * (1.0 - smoothstep(20.0, 170.0, bank_dist));
+            eco_moist = clamp(eco_moist + rip * 0.38 + scar * 0.22, 0.0, 1.0);
+        }
+        // Apply soft-rock natural levees and delta/spit mouth bars cleanly.
+        if levee_lift > 0.0 && bank_dist > 2.0 {
+            bed += levee_lift;
+        }
+        if mouth_delta_lift > 0.0 && bed < sea_y + 2.4 {
+            bed = max(bed, sea_y - 3.5 + mouth_delta_lift * 0.9);
+            if bed > sea_y + 0.2 {
+                water = NO_WATER;
+                eco_moist = clamp(eco_moist + 0.35, 0.0, 1.0);
+            }
+        }
+        if mouth_spit_lift > 0.0 && bed < sea_y + 1.8 {
+            bed = max(bed, sea_y - 3.2 + mouth_spit_lift * 0.95);
+            if bed > sea_y + 0.25 {
+                water = NO_WATER;
+                eco_moist = 0.25; // dry sandy spit
+            }
         }
     }
 
     textureStore(out_tile, vec2<i32>(gid.xy), vec4<f32>(bed, water, bank_dist, eco_moist));
+    textureStore(out_river, vec2<i32>(gid.xy), vec4<f32>(flow_vec.x, flow_vec.y, bank_feat, white_plume));
 }

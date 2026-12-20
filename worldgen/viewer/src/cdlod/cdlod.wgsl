@@ -40,6 +40,8 @@ struct Frame {
 @group(0) @binding(2) var tile_samp: sampler;
 
 @group(0) @binding(3) var swatches: texture_2d<f32>; // 32-texel band per material row (palette.rs)
+// r: flow_x (m/s), g: flow_z (m/s), b: bank_feat (-1 bar .. +1 cut bank), a: whitewater (>0) / plume (<0)
+@group(0) @binding(4) var river_tex: texture_2d<f32>;
 
 // Settlement decoration (settlement.rs): path segments and plots in local metres.
 struct Deco {
@@ -179,6 +181,20 @@ fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
     let moist = mix(mix(a.a, b.a, t.x), mix(c.a, d.a, t.x), t.y);
     let nearest = select(select(a.g, b.g, t.x > 0.5), select(c.g, d.g, t.x > 0.5), t.y > 0.5);
     return vec4<f32>(elev, nearest, bdist, moist);
+}
+
+fn sample_river(world_xz: vec2<f32>) -> vec4<f32> {
+    let res = i32(u.world.x);
+    let max_i = res - 1;
+    let uv = clamp((world_xz - u.tile_rect.xy) / u.tile_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
+    let fcoord = uv * (u.world.x - 1.0);
+    let i0 = vec2<i32>(floor(fcoord));
+    let t = fcoord - vec2<f32>(i0);
+    let a = textureLoad(river_tex, clamp(i0, vec2<i32>(0), vec2<i32>(max_i)), 0);
+    let b = textureLoad(river_tex, clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), vec2<i32>(max_i)), 0);
+    let c = textureLoad(river_tex, clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), vec2<i32>(max_i)), 0);
+    let d = textureLoad(river_tex, clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), vec2<i32>(max_i)), 0);
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
 @vertex
@@ -349,6 +365,10 @@ fn fs_cdlod(i: VOut) -> GOut {
     g.wet_depth = wet_depth(xz);
     g.bed_grad_m = length(vec2<f32>(s_e.r - s_w.r, s_n.r - s_s.r)) / (2.0 * step_m);
     g.bank_grad = vec2<f32>(s_e.b - s_w.b, s_n.b - s_s.b);
+    let rf = sample_river(xz);
+    g.flow = rf.xy;
+    g.bank_feat = rf.z;
+    g.white_plume = rf.w;
     g.art_px_m = max(u.eye.w, 0.25);
     g.sea = u.world.w;
     g.time_s = u.focus.w;

@@ -20,6 +20,9 @@ struct GroundSite {
     wet_depth: f32,       // water depth (m), > 0 in water
     bed_grad_m: f32,      // terrain gradient (m per m)
     bank_grad: vec2<f32>, // gradient of bank_dist (points away from the river)
+    flow: vec2<f32>,      // downstream water velocity (m/s) from river_tex
+    bank_feat: f32,       // -1 inside point bar .. +1 outside cut bank
+    white_plume: f32,     // > 0 rapid/riffle/fall whitewater; < 0 cloudy sea plume
     art_px_m: f32,        // the art pixel, in metres
     sea: f32,             // sea level (m)
     time_s: f32,
@@ -106,21 +109,38 @@ fn water_look(g: GroundSite) -> GOut {
                 out.normal = vec4<f32>(normalize(vec3<f32>(-cob.grad.x * 0.35, 1.0, -cob.grad.y * 0.35)) * 0.5 + 0.5, 0.76);
                 return out;
             }
-            band = select(4.0, 5.0, cob.cell_tone > 0.86 && micro_vis > 0.5);
+            band = select(4.0, 5.0, (cob.cell_tone > 0.80 || g.white_plume > 0.35) && micro_vis > 0.4);
         } else {
             // A bright readable stream with a darker channel where it runs deep.
             band = select(3.0, 2.0, g.bank_dist < -14.0);
-            // Sparse light ripple dashes running with the current (river-valley reference):
-            // cells four art pixels long along the flow, one across, drifting downstream-ish
-            // with time. Flow is along the bank distance's level lines.
-            let gb = g.bank_grad;
-            if dot(gb, gb) > 1e-6 && g.art_px_m < 6.0 {
-                let across = normalize(gb);
-                let along = vec2<f32>(-across.y, across.x);
-                let a = dot(g.xz, along) / (g.art_px_m * 4.0) + g.time_s * 0.25;
+            // Subtle whitewater on steep rapids, falls, and shallow riffle crests (keeps rivers blue at distance!).
+            let ww_vis = 1.0 - smoothstep(4.5, 16.0, g.art_px_m);
+            if g.white_plume > 0.25 && ww_vis > 0.05 {
+                let foam_n = hash2(vec2<i32>(floor(g.xz / max(g.art_px_m, 1.5))), 83u);
+                let wf = g.white_plume * ww_vis;
+                if wf > 0.68 && foam_n < 0.78 {
+                    band = 5.0;
+                } else if wf > 0.32 && foam_n < wf * 0.85 {
+                    band = 4.0;
+                } else if wf > 0.18 && foam_n < wf * 0.45 {
+                    band = min(band + 1.0, 4.0);
+                }
+            }
+            // Flowing ripple dashes moving downstream along `g.flow` (dab rules!).
+            let f_spd = length(g.flow);
+            let f_dir = select(
+                vec2<f32>(-g.bank_grad.y, g.bank_grad.x) / max(length(g.bank_grad), 1e-4),
+                g.flow / max(f_spd, 1e-4),
+                f_spd > 0.05,
+            );
+            if dot(f_dir, f_dir) > 0.1 && g.art_px_m < 8.0 {
+                let across = vec2<f32>(-f_dir.y, f_dir.x);
+                let drift = g.time_s * clamp(f_spd * 0.45, 0.18, 1.6);
+                let a = dot(g.xz, f_dir) / (g.art_px_m * 4.0) - drift;
                 let c = dot(g.xz, across) / g.art_px_m;
-                if hash2(vec2<i32>(i32(floor(a)), i32(floor(c))), 71u) < 0.035 {
-                    band += 1.0;
+                let dash_prob = 0.032 + clamp(g.white_plume, 0.0, 1.0) * 0.09;
+                if hash2(vec2<i32>(i32(floor(a)), i32(floor(c))), 71u) < dash_prob {
+                    band = min(band + 1.0, 5.0);
                 }
             }
         }
@@ -132,6 +152,16 @@ fn water_look(g: GroundSite) -> GOut {
         band = 3.0;
     } else if depth < 110.0 {
         band = 2.0;
+    }
+    // Cloudy freshwater plume fading out into the sea at river mouths (`white_plume < 0`).
+    if !is_river && g.white_plume < -0.06 {
+        let plume = -g.white_plume;
+        let p_noise = band_noise(g.xz, g.art_px_m, 97u);
+        if plume + (p_noise - 0.5) * 0.35 > 0.48 {
+            band = max(band, 4.0);
+        } else if plume + (p_noise - 0.5) * 0.35 > 0.20 {
+            band = max(band, 3.0);
+        }
     }
     out.albedo = vec4<f32>(f32(MAT_WATER) / 255.0, band / 5.0, 0.0, 0.0);
     out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.20);
@@ -227,6 +257,13 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
         o.surf_class = 0.76;
     } else if g.bed + pick * 6.0 < g.sea + 3.0 && l.eff_moist < 0.72 {
         o.mat = MAT_SAND; // a narrow strand only; the references go straight from land to surf
+    } else if g.bank_dist + pick * 8.0 < 10.0 && g.bank_feat > 0.22 && micro_vis > 0.15 {
+        // Cut bank on the outside of a bend: steep, bare earth or rock showing.
+        o.mat = select(MAT_MUD, MAT_ROCK, g.slope > 0.14 || o.cell_seed > 0.72);
+        o.ao = 0.14;
+    } else if g.bank_dist + pick * 8.0 < 14.0 && g.bank_feat < -0.18 && micro_vis > 0.15 {
+        // Point bar on the inside of a bend: gentle gravel and sand deposit.
+        o.mat = select(MAT_SAND, MAT_ROCK, micro.is_stone || o.cell_seed > 0.80);
     } else if g.bank_dist + pick * 10.0 < 4.0 && micro_vis > 0.2 {
         o.mat = MAT_MUD; // a thin wet margin along streams, only where it can be seen
     } else {

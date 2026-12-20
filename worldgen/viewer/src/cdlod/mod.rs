@@ -20,13 +20,13 @@ use crate::world::{self, World, flags};
 
 use config::{FloatingOrigin, ScaleConfig};
 use quadtree::{NodeInstance, select_nodes};
-use river_sdf::{RiverSegment, extract_river_segments};
+use river_sdf::{RiverMouthKind, RiverSegment, extract_river_network};
 
 const NO_WATER: f32 = -1.0e5;
 const TILE_RES: u32 = 1024;
 /// Shadow map texels per side: about 0.85 m at 300 m half-width, finer than an art pixel.
 const SHADOW_RES: u32 = 1024;
-const MAX_RIVER_SEGMENTS: usize = 49_152;
+const MAX_RIVER_SEGMENTS: usize = 65_536;
 /// Tree lattice spacing (m); keep in step with forest_map.wgsl and cover.wgsl.
 const FOREST_SPACING_M: f64 = 24.0;
 /// Forest map texels per side: 512 x 24 m covers about 12 km round the focus.
@@ -160,6 +160,7 @@ pub struct CdlodRenderer {
     grid_ib: wgpu::Buffer,
     grid_index_count: u32,
     tile_view: wgpu::TextureView,
+    river_tex_view: wgpu::TextureView,
     tile_samp: wgpu::Sampler,
     shadow_view: wgpu::TextureView,
     shadow_samp: wgpu::Sampler,
@@ -211,6 +212,21 @@ impl CdlodRenderer {
             view_formats: &[],
         });
         let tile_view = tile_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let river_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cdlod river field"),
+            size: wgpu::Extent3d {
+                width: TILE_RES,
+                height: TILE_RES,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let river_tex_view = river_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let tile_samp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cdlod tile sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
@@ -259,6 +275,7 @@ impl CdlodRenderer {
                     wgpu::ShaderStages::COMPUTE,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
+                storage_tex_entry(5),
             ],
         });
         let synth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -296,6 +313,12 @@ impl CdlodRenderer {
                 ),
                 texture_entry(
                     3,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
+                // River field (flow vector, cut bank / point bar, whitewater / plume) from tile_synth.wgsl.
+                texture_entry(
+                    4,
                     wgpu::ShaderStages::FRAGMENT,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
@@ -759,6 +782,7 @@ impl CdlodRenderer {
             grid_ib,
             grid_index_count,
             tile_view,
+            river_tex_view,
             tile_samp,
             shadow_view,
             shadow_samp,
@@ -909,8 +933,16 @@ impl CdlodRenderer {
         self.cover_view = Some(create_cover_texture(device, queue, world));
         self.elev_cells = t.elevation_m.clone();
 
-        let mut segs = extract_river_segments(world, &self.scale, MAX_RIVER_SEGMENTS);
+        let (mut segs, mouths) = extract_river_network(world, &self.scale, MAX_RIVER_SEGMENTS);
         self.river_count = segs.len() as u32;
+        let deltas = mouths.iter().filter(|m| m.kind == RiverMouthKind::Delta).count();
+        let estuaries = mouths.iter().filter(|m| m.kind == RiverMouthKind::Estuary).count();
+        let barred = mouths.iter().filter(|m| m.kind == RiverMouthKind::Barred).count();
+        log::info!(
+            "cdlod rivers: {} segments, {} mouths ({deltas} delta, {estuaries} estuary, {barred} barred)",
+            self.river_count,
+            mouths.len()
+        );
         if segs.is_empty() {
             segs.push(RiverSegment::zeroed());
         }
@@ -1134,6 +1166,10 @@ impl CdlodRenderer {
                             binding: 4,
                             resource: wgpu::BindingResource::TextureView(rock_view),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&self.river_tex_view),
+                        },
                     ],
                 });
                 let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1300,6 +1336,10 @@ impl CdlodRenderer {
                             .as_ref()
                             .expect("load_world uploads the swatches"),
                     ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&self.river_tex_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
