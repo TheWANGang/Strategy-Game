@@ -45,12 +45,6 @@ pub fn dummy_game(w: &World) -> (GameState, Option<RegionId>) {
     (game, Some(id))
 }
 
-/// The parcel under a generated cell.
-pub fn parcel_at(w: &World, hover: (i64, i64)) -> Option<ParcelId> {
-    let i = w.terrain.index(hover.0, hover.1)?;
-    Some(ParcelId(w.terrain.parcel_id[i]))
-}
-
 /// What a click on the hovered parcel would do for the selected region.
 pub struct Intent {
     pub add: Option<Action>,

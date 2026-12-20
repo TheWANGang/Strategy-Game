@@ -30,6 +30,15 @@ struct Frame {
 @group(0) @binding(5) var shadow_samp: sampler_comparison;
 @group(0) @binding(6) var palette: texture_2d<f32>;
 @group(0) @binding(7) var g_dab: texture_2d<f32>; // xyz: the pixel's dab centre (local m), w: 1
+// Region and parcel borders (borders.rs): each cell's parcel, and a table of
+//   [0] hovered parcel + 1, [1] hover kind (0 none, 1 add, 2 remove),
+//   [2] flags (1: every parcel border, 2: on), [3..5] grid width, height, cell_m (f32 bits),
+//   [B_HEADER..+B_REGIONS] region colour rgb8 + selected << 24 (slot 0: unowned),
+//   then per parcel: region slot | water << 8.
+@group(0) @binding(8) var parcel_map: texture_2d<u32>;
+@group(0) @binding(9) var<storage, read> borders: array<u32>;
+const B_HEADER: u32 = 8u;
+const B_REGIONS: u32 = 256u;
 
 // Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
 const MAT_WATER: u32 = 15u;
@@ -93,6 +102,147 @@ fn pixel_of(p: vec3<f32>, size: vec2<i32>) -> vec2<i32> {
     return clamp(vec2<i32>(floor(uv)), vec2<i32>(0), size - 1);
 }
 
+
+// The parcel drawn at a world point (m): the largest quadratic B-spline weight over the 3x3
+// cells round it, so borders round the cell staircase off. Same rule and order as
+// borders.rs `smooth_parcel`, which picking uses.
+fn parcel_at_m(world_xz: vec2<f32>) -> u32 {
+    let dims = vec2<i32>(i32(borders[3]), i32(borders[4]));
+    let cell_m = bitcast<f32>(borders[5]);
+    let c = world_xz / cell_m - 0.5;
+    let i0 = vec2<i32>(round(c));
+    let t = c - vec2<f32>(i0);
+    var wx = array<f32, 3>(0.5 * (0.5 - t.x) * (0.5 - t.x), 0.75 - t.x * t.x, 0.5 * (0.5 + t.x) * (0.5 + t.x));
+    var wz = array<f32, 3>(0.5 * (0.5 - t.y) * (0.5 - t.y), 0.75 - t.y * t.y, 0.5 * (0.5 + t.y) * (0.5 + t.y));
+    var ids: array<u32, 9>;
+    var ws: array<f32, 9>;
+    for (var k = 0; k < 9; k++) {
+        let q = clamp(i0 + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), dims - 1);
+        ids[k] = textureLoad(parcel_map, q, 0).r;
+        ws[k] = wx[k % 3] * wz[k / 3];
+    }
+    var best = ids[4];
+    var best_w = -1.0;
+    for (var a = 0; a < 9; a++) {
+        var sum = 0.0;
+        for (var b = 0; b < 9; b++) {
+            if ids[b] == ids[a] {
+                sum += ws[b];
+            }
+        }
+        if sum > best_w + 1e-6 {
+            best_w = sum;
+            best = ids[a];
+        }
+    }
+    return best;
+}
+
+fn parcel_entry(p: u32) -> u32 {
+    let i = B_HEADER + B_REGIONS + p;
+    return select(0u, borders[min(i, arrayLength(&borders) - 1u)], i < arrayLength(&borders));
+}
+
+fn rgb8(w: u32) -> vec3<f32> {
+    return vec3<f32>(f32(w & 255u), f32((w >> 8u) & 255u), f32((w >> 16u) & 255u)) / 255.0;
+}
+
+// Borders over the lit ground, decided once per dab from the dab centres round it (so a
+// border is a run of whole dabs, fixed to the world). Inside a region: its colour one dab
+// thick along the edge (two when selected), then a faint wash two dabs further. The hovered
+// parcel gets an outline coloured by what a click would do. Objects stand over borders.
+fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) -> vec3<f32> {
+    let flags = borders[2];
+    if (flags & 2u) == 0u {
+        return col;
+    }
+    let dab0 = textureLoad(g_dab, lp, 0);
+    if dab0.w < 0.5 {
+        return col;
+    }
+    let p0 = parcel_at_m(dab0.xz + u.origin.xz);
+    let e0 = parcel_entry(p0);
+    let slot0 = e0 & 255u;
+    let reg0 = borders[B_HEADER + slot0];
+    let selected = slot0 != 0u && (reg0 >> 24u) != 0u;
+    let hover = borders[0];
+    let is_hover = hover != 0u && p0 == hover - 1u;
+    let show_parcels = (flags & 1u) != 0u;
+    if slot0 == 0u && !is_hover && !show_parcels {
+        return col;
+    }
+    // Deep inside a parcel nothing within three dabs can differ: when three dabs (ground
+    // foreshortened at our pitch) span under half a cell and the 5x5 cells round this one
+    // all hold the same parcel, every tap below would agree. Most dabs stop here.
+    let cell_m = bitcast<f32>(borders[5]);
+    if u.eye.w * 3.0 * 1.8 < cell_m * 0.5 {
+        let dims = vec2<i32>(i32(borders[3]), i32(borders[4]));
+        let i0 = vec2<i32>(round((dab0.xz + u.origin.xz) / cell_m - 0.5));
+        var same = true;
+        for (var k = 0; k < 25; k++) {
+            let q = clamp(i0 + vec2<i32>(k % 5 - 2, k / 5 - 2), vec2<i32>(0), dims - 1);
+            same = same && textureLoad(parcel_map, q, 0).r == p0;
+        }
+        if same {
+            return col;
+        }
+    }
+
+    // Ring 1: the next dab out in four directions; rings 2-3 for the selected edge and wash.
+    let dirs = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
+    var region_edge = 0;
+    var hover_edge = false;
+    var parcel_edge = false;
+    for (var ring = 1; ring <= 3; ring++) {
+        for (var k = 0; k < 4; k++) {
+            let q = clamp(lp + dirs[k] * (ART_PX * ring), vec2<i32>(0), size - 1);
+            let dq = textureLoad(g_dab, q, 0);
+            if dq.w > 0.5 {
+                let pq = parcel_at_m(dq.xz + u.origin.xz);
+                if pq != p0 {
+                    let eq = parcel_entry(pq);
+                    if slot0 != 0u && (eq & 255u) != slot0 && region_edge == 0 {
+                        region_edge = ring;
+                    }
+                    if ring == 1 && is_hover {
+                        hover_edge = true;
+                    }
+                    // Every parcel border: one dab, on the lower id's side; none on coasts.
+                    let land0 = (e0 & 256u) == 0u;
+                    let landq = (eq & 256u) == 0u;
+                    if ring == 1 && show_parcels && p0 < pq && land0 && landq {
+                        parcel_edge = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Shade overlay colours with the dab's light so they lie on the ground, in a few steps.
+    let shade = 0.62 + 0.11 * clamp(floor(level + 0.5), 0.0, 4.0);
+    if hover_edge {
+        let kind = borders[1];
+        var hc = vec3<f32>(0.63, 0.63, 0.67);
+        if kind == 1u {
+            hc = vec3<f32>(0.96, 0.96, 0.94);
+        } else if kind == 2u {
+            hc = vec3<f32>(1.0, 0.78, 0.47);
+        }
+        return hc * (0.75 + 0.25 * shade);
+    }
+    let rc = rgb8(reg0);
+    if region_edge == 1 || (region_edge == 2 && selected) {
+        return rc * shade;
+    }
+    if parcel_edge {
+        return mix(col, vec3<f32>(0.16, 0.13, 0.11), 0.65);
+    }
+    if region_edge > 0 {
+        return mix(col, rc * shade, select(0.22, 0.32, selected));
+    }
+    return col;
+}
+
 @fragment
 fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
@@ -118,18 +268,19 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     let local_pos = local_at(px, size, d);
 
-    if id == MAT_WATER {
-        // Flat bands, untouched by cast shadow: shade on the bands broke rivers into dark
-        // blotches, and the references keep water a calm flat colour under trees.
-        let band = i32(round(g.g * 5.0));
-        return lit(id, max(band, 0));
-    }
-
     // The dab this pixel belongs to: its centre, and the pixel that centre lands on. Every
     // neighbour test below starts there, so all pixels of a dab agree.
     let dab = textureLoad(g_dab, px, 0);
     let light_pos = select(local_pos, dab.xyz, dab.w > 0.5);
     let lp = select(px, pixel_of(dab.xyz, size), dab.w > 0.5);
+
+    if id == MAT_WATER {
+        // Flat bands, untouched by cast shadow: shade on the bands broke rivers into dark
+        // blotches, and the references keep water a calm flat colour under trees.
+        let band = i32(round(g.g * 5.0));
+        let wc = lit(id, max(band, 0)).rgb;
+        return vec4<f32>(border_overlay(wc, lp, size, 3.0), 1.0);
+    }
     let dl = textureLoad(g_depth, lp, 0);
     let n = normalize(nk.xyz * 2.0 - 1.0);
     let ltone = tone;
@@ -256,5 +407,9 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         level += 0.9 / (1.0 + dot(to_fire, to_fire) / 420.0);
     }
 
-    return lit(id, i32(floor(level + 0.5)));
+    let c = lit(id, i32(floor(level + 0.5))).rgb;
+    if surf_class > 0.84 {
+        return vec4<f32>(c, 1.0); // standing things are drawn over borders
+    }
+    return vec4<f32>(border_overlay(c, lp, size, level), 1.0);
 }

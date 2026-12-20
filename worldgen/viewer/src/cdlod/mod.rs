@@ -4,6 +4,7 @@
 //! Headless snapshot CLIs:
 //! - `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau]`
 
+pub mod borders;
 pub mod config;
 pub mod palette;
 pub mod quadtree;
@@ -123,6 +124,7 @@ pub struct CdlodRenderer {
     synth_bgl: wgpu::BindGroupLayout,
     scene_bgl: wgpu::BindGroupLayout,
     light_bgl: wgpu::BindGroupLayout,
+    borders: borders::Borders,
     terrain_pipeline: wgpu::RenderPipeline,
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     prop_pipeline: wgpu::RenderPipeline,
@@ -691,6 +693,8 @@ impl CdlodRenderer {
                     wgpu::ShaderStages::FRAGMENT,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
+                texture_entry(8, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Uint),
+                storage_entry(9, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -743,6 +747,7 @@ impl CdlodRenderer {
             synth_bgl,
             scene_bgl,
             light_bgl,
+            borders: borders::Borders::new(device),
             terrain_pipeline,
             terrain_shadow_pipeline,
             prop_pipeline,
@@ -964,6 +969,22 @@ impl CdlodRenderer {
         self.cached_shadow_key = [f32::NAN; 6];
         self.cached_parts_key = [f32::NAN; 8];
         self.cached_forest_key = [f32::NAN; 12];
+        self.borders
+            .load_world(device, queue, world, self.scale.cell_m as f32);
+    }
+
+    /// Region and parcel borders from game state (see borders.rs). Cheap to call every
+    /// frame: the GPU table is rewritten only where it changed.
+    pub fn set_borders(
+        &mut self,
+        queue: &wgpu::Queue,
+        game: Option<&sim::GameState>,
+        selected: Option<sim::RegionId>,
+        hover: Option<(sim::ParcelId, borders::HoverKind)>,
+        show_parcels: bool,
+    ) {
+        self.borders
+            .update(queue, game, selected, hover, show_parcels);
     }
 
     /// Zero-readback GPU render (shared by interactive `app.rs` and headless snapshots).
@@ -1696,6 +1717,14 @@ impl CdlodRenderer {
                     binding: 7,
                     resource: wgpu::BindingResource::TextureView(g_dab_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(&self.borders.parcel_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: self.borders.buf.as_entire_binding(),
+                },
             ],
         });
         {
@@ -2252,6 +2281,10 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     let t1 = std::time::Instant::now();
     let mut renderer = CdlodRenderer::new(&device, scale);
     renderer.load_world(&device, &queue, &world);
+    if std::env::var_os("CDLOD_REGIONS").is_some() {
+        let (game, sel) = crate::regions::dummy_game(&world);
+        renderer.set_borders(&queue, Some(&game), sel, None, false);
+    }
     let pitch = 36.0_f32;
     let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
     println!(

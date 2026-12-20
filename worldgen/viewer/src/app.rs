@@ -4,6 +4,7 @@ use eframe::egui;
 use eframe::egui_wgpu::wgpu;
 
 use crate::cdlod::config::ScaleConfig;
+use crate::cdlod::borders::{self, HoverKind};
 use crate::cdlod::{self, CdlodRenderer};
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
@@ -33,6 +34,11 @@ pub struct ViewerApp {
     cdlod_loaded: bool,
     /// The generated cell under the pointer.
     hover: Option<(i64, i64)>,
+    /// The parcel drawn under the pointer (borders.rs `smooth_parcel`, the rule the
+    /// renderer draws borders by, so clicks land in the parcel the player sees).
+    hover_parcel: Option<sim::ParcelId>,
+    /// Draw every parcel's border, for judging worldgen's parcels.
+    show_parcels: bool,
     /// Game state, and the region the player is editing.
     game: Option<sim::GameState>,
     selected: Option<sim::RegionId>,
@@ -124,6 +130,8 @@ impl ViewerApp {
             cdlod_texture: None,
             cdlod_loaded: false,
             hover: None,
+            hover_parcel: None,
+            show_parcels: false,
             game: None,
             selected: None,
             spec: None,
@@ -227,6 +235,9 @@ impl ViewerApp {
             let keep = width_before == self.world.as_ref().map(|w| w.terrain.width);
             self.world_replaced(keep);
         }
+        // Borders follow game state by themselves (CdlodRenderer::set_borders every frame
+        // compares and rewrites only what changed), so a peer's action shows up as soon as
+        // it is applied here.
         let _ = game_changed;
         if self.client.role != Role::Offline {
             let mine = self.game.as_ref().and_then(|g| self.client.my_region(g));
@@ -431,6 +442,8 @@ impl ViewerApp {
                         .weak()
                         .small(),
                 );
+                ui.checkbox(&mut self.show_parcels, "Show all parcels")
+                    .on_hover_text("Every parcel's border (coasts are left to the shoreline)");
             });
         }
 
@@ -500,7 +513,7 @@ impl ViewerApp {
         let Some(i) = t.index(x, y) else { return };
         let land = t.is_land(i);
         if let Some(game) = &self.game {
-            let p = sim::ParcelId(t.parcel_id[i]);
+            let p = self.hover_parcel.unwrap_or(sim::ParcelId(t.parcel_id[i]));
             let owner = game
                 .owner(p)
                 .and_then(|id| game.region(id))
@@ -664,17 +677,43 @@ impl ViewerApp {
 
         // The cell under the pointer.
         let cell_m = ScaleConfig::default().cell_m;
-        self.hover = response.hover_pos().map(|p| {
+        let hit = response.hover_pos().map(|p| {
             let at = (p - avail.min) * ppp;
-            let hit = cam.pick(screen, [at.x, at.y], |x, z| {
-                view::ground_m(world, cell_m, x, z)
-            });
+            cam.pick(screen, [at.x, at.y], |x, z| view::ground_m(world, cell_m, x, z))
+        });
+        self.hover = hit.map(|hit| {
             (
                 (hit.x / cell_m).floor() as i64,
                 (hit.z / cell_m).floor() as i64,
             )
         });
+        self.hover_parcel = hit.and_then(|hit| {
+            borders::smooth_parcel(world, cell_m as f32, hit.x as f32, hit.z as f32)
+        });
         self.act_on_parcels(&response);
+        let hover = self.hover_parcel.map(|p| {
+            let kind = match &self.game {
+                Some(game) => {
+                    let i = regions::intent(game, self.selected, p);
+                    if i.add.is_some() {
+                        HoverKind::Add
+                    } else if i.remove.is_some() {
+                        HoverKind::Remove
+                    } else {
+                        HoverKind::None
+                    }
+                }
+                None => HoverKind::None,
+            };
+            (p, kind)
+        });
+        self.cdlod.set_borders(
+            &rs.queue,
+            self.game.as_ref(),
+            self.selected,
+            hover,
+            self.show_parcels,
+        );
         let Some(cam) = self.cam else { return };
 
         if self.cdlod.is_loaded() {
@@ -736,10 +775,7 @@ impl ViewerApp {
     /// Clicks on the hovered parcel (and G) become sim actions; the sim decides whether
     /// they are allowed.
     fn act_on_parcels(&mut self, response: &egui::Response) {
-        let hover_parcel = match (&self.world, self.hover) {
-            (Some(w), Some(h)) => regions::parcel_at(w, h),
-            _ => None,
-        };
+        let hover_parcel = self.hover_parcel;
         let grow = std::mem::take(&mut self.grow_key);
         let action = match (&self.game, hover_parcel) {
             (Some(game), _) if grow => self.selected.and_then(|r| {
