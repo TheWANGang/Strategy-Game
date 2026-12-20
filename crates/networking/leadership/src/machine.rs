@@ -199,16 +199,23 @@ impl ElectionCertificate {
 /// Input handled by [`LeadershipMachine`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
-    /// Explicitly start an election and cast the local vote for `candidate`.
+    /// Start an election and nominate the local peer with its first ballot.
     StartElection {
-        /// Candidate selected by the local player.
+        /// Must be the local peer.
         candidate: PeerId,
     },
-    /// Cast a local vote after observing a ballot for the same election term.
+    /// Cast a local vote after observing the candidate's self-nomination.
     CastVote {
         /// Election term displayed to the local player.
         term: u64,
         /// Candidate selected by the local player.
+        candidate: PeerId,
+    },
+    /// Restart a split or expired election and self-nominate in the next term.
+    RestartElection {
+        /// Election term that expired or split.
+        term: u64,
+        /// Must be the local peer.
         candidate: PeerId,
     },
     /// Report that the requested state has been durably stored.
@@ -246,8 +253,21 @@ pub enum Effect {
     },
     /// The local observable state changed.
     StateChanged(LeadershipState),
+    /// A roster member nominated themselves in this election term.
+    CandidateNominated {
+        /// Election term.
+        term: u64,
+        /// Self-nominated candidate.
+        candidate: PeerId,
+    },
     /// A strict-majority certificate is ready for the game layer.
     ElectionCertified(ElectionCertificate),
+    /// Every roster member voted in an election, but no candidate received a
+    /// strict majority.
+    ElectionSplit {
+        /// Election term with the split vote.
+        term: u64,
+    },
 }
 
 /// Stateless leadership state machine.
@@ -381,6 +401,22 @@ impl LeadershipMachine {
         &self.roster
     }
 
+    /// Candidates that have explicitly nominated themselves in the current
+    /// election term.
+    #[must_use]
+    pub fn nominated_candidates(&self) -> Vec<PeerId> {
+        self.voter_choices
+            .iter()
+            .filter_map(|(voter, candidate)| (voter == candidate).then_some(*candidate))
+            .collect()
+    }
+
+    /// Whether a peer has nominated themselves in the current election term.
+    #[must_use]
+    pub fn is_nominated_candidate(&self, candidate: PeerId) -> bool {
+        self.voter_choices.get(&candidate) == Some(&candidate)
+    }
+
     /// Return the signed active-leadership proof for the current referee.
     ///
     /// # Errors
@@ -490,6 +526,7 @@ impl LeadershipMachine {
         match input {
             Input::StartElection { candidate } => self.start_election(candidate),
             Input::CastVote { term, candidate } => self.cast_vote(term, candidate, signer),
+            Input::RestartElection { term, candidate } => self.restart_election(term, candidate),
             Input::StoragePersisted(state) => self.storage_persisted(state, signer),
             Input::StorageFailed => self.storage_failed(),
             Input::StateRestored { term } => self.activate(term, signer),
@@ -528,6 +565,11 @@ impl LeadershipMachine {
             ));
         }
         self.ensure_candidate(candidate)?;
+        if candidate != self.local_peer {
+            return Err(LeadershipError::InvalidState(
+                "an election must be started by nominating the local peer",
+            ));
+        }
         let term = self
             .highest_term
             .checked_add(1)
@@ -572,7 +614,12 @@ impl LeadershipMachine {
                     term,
                     candidate: previous,
                 }),
-                None => self.request_vote_persistence(term, candidate),
+                None => {
+                    if candidate != self.local_peer && !self.is_nominated_candidate(candidate) {
+                        return Err(LeadershipError::CandidateNotNominated(candidate));
+                    }
+                    self.request_vote_persistence(term, candidate)
+                }
             };
         }
         if self.persisted.highest_term > term {
@@ -581,7 +628,38 @@ impl LeadershipMachine {
                 current: self.persisted.highest_term,
             });
         }
+        if candidate != self.local_peer && !self.is_nominated_candidate(candidate) {
+            return Err(LeadershipError::CandidateNotNominated(candidate));
+        }
         self.request_vote_persistence(term, candidate)
+    }
+
+    fn restart_election(&mut self, term: u64, candidate: PeerId) -> Result<Vec<Effect>> {
+        self.ensure_candidate(candidate)?;
+        if candidate != self.local_peer {
+            return Err(LeadershipError::InvalidState(
+                "an election restart must nominate the local peer",
+            ));
+        }
+        let LeadershipState::Voting {
+            term: active_term, ..
+        } = &self.state
+        else {
+            return Err(LeadershipError::InvalidState(
+                "only an active election can be restarted",
+            ));
+        };
+        if *active_term != term {
+            return Err(LeadershipError::StaleTerm {
+                received: term,
+                current: self.highest_term,
+            });
+        }
+        let next_term = self
+            .highest_term
+            .checked_add(1)
+            .ok_or(LeadershipError::TermExhausted)?;
+        self.request_vote_persistence(next_term, candidate)
     }
 
     fn request_vote_persistence(&mut self, term: u64, candidate: PeerId) -> Result<Vec<Effect>> {
@@ -818,18 +896,35 @@ impl LeadershipMachine {
             };
         }
         let voter = vote.voter;
-        self.voter_choices.insert(voter, vote.candidate);
+        let voted_candidate = vote.candidate;
+        let is_nomination = voter == voted_candidate;
+        self.voter_choices.insert(voter, voted_candidate);
         self.votes.insert(voter, vote);
+        let mut effects = if is_nomination {
+            vec![Effect::CandidateNominated {
+                term,
+                candidate: voted_candidate,
+            }]
+        } else {
+            Vec::new()
+        };
 
-        let candidate = self.voter_choices.values().copied().find(|candidate| {
-            self.voter_choices
-                .values()
-                .filter(|choice| *choice == candidate)
-                .count()
-                >= self.roster.quorum()
-        });
+        let candidate = self
+            .voter_choices
+            .iter()
+            .filter_map(|(voter, candidate)| (voter == candidate).then_some(*candidate))
+            .find(|candidate| {
+                self.voter_choices
+                    .values()
+                    .filter(|choice| *choice == candidate)
+                    .count()
+                    >= self.roster.quorum()
+            });
         let Some(candidate) = candidate else {
-            return Ok(Vec::new());
+            if self.voter_choices.len() == self.roster.len() {
+                effects.push(Effect::ElectionSplit { term });
+            }
+            return Ok(effects);
         };
 
         let certificate = self.make_certificate(term, candidate)?;
@@ -844,7 +939,7 @@ impl LeadershipMachine {
                 return Err(error);
             }
         };
-        let mut effects = self.set_elected(certificate.clone());
+        effects.extend(self.set_elected(certificate.clone()));
         effects.push(Effect::ElectionCertified(certificate.clone()));
         effects.extend(self.broadcast(certificate_payload));
         Ok(effects)
@@ -904,6 +999,14 @@ impl LeadershipMachine {
                 required: self.roster.quorum(),
                 received: votes.len(),
             });
+        }
+        if !votes
+            .iter()
+            .any(|vote| vote.voter == candidate && vote.candidate == candidate)
+        {
+            return Err(LeadershipError::InvalidMessage(
+                "certificate candidate did not nominate themselves",
+            ));
         }
         Ok(ElectionCertificate {
             roster_epoch: self.roster.epoch(),
@@ -1112,13 +1215,20 @@ impl LeadershipMachine {
     }
 
     fn make_certificate(&self, term: u64, candidate: PeerId) -> Result<ElectionCertificate> {
-        let votes: Vec<_> = self
+        let mut votes: Vec<_> = self
             .votes
             .values()
-            .filter(|vote| vote.candidate == candidate)
-            .take(self.roster.quorum())
+            .filter(|vote| vote.voter == candidate && vote.candidate == candidate)
             .cloned()
             .collect();
+        let remaining = self.roster.quorum().saturating_sub(votes.len());
+        votes.extend(
+            self.votes
+                .values()
+                .filter(|vote| vote.candidate == candidate && vote.voter != candidate)
+                .take(remaining)
+                .cloned(),
+        );
         if votes.len() < self.roster.quorum() {
             return Err(LeadershipError::InsufficientQuorum {
                 required: self.roster.quorum(),
@@ -1304,6 +1414,23 @@ mod tests {
             persisted_state(0, None),
         )
         .expect("valid machine")
+    }
+
+    fn active_machine(
+        local: PeerId,
+        members: &[PeerId],
+        referee: PeerId,
+        term: u64,
+    ) -> LeadershipMachine {
+        LeadershipMachine::new(
+            GameId::new(b"game-1".to_vec()).expect("valid game id"),
+            local,
+            Roster::new(1, members.iter().copied()).expect("valid roster"),
+            Some(referee),
+            term,
+            persisted_state(term, None),
+        )
+        .expect("valid active machine")
     }
 
     fn persisted_effect(effects: &[Effect]) -> PersistedState {
@@ -1589,6 +1716,104 @@ mod tests {
     }
 
     #[test]
+    fn peers_must_self_nominate_before_their_candidate_can_receive_votes() {
+        let p1 = peer(1);
+        let p2 = peer(2);
+        let p3 = peer(3);
+        let signer = TestSigner::default();
+        let verifier = TestVerifier;
+        let mut candidate = machine(p1, &[p1, p2, p3]);
+        let mut voter = machine(p2, &[p1, p2, p3]);
+
+        assert!(matches!(
+            voter.handle(Input::StartElection { candidate: p1 }, &signer, &verifier,),
+            Err(LeadershipError::InvalidState(_))
+        ));
+
+        let start = candidate
+            .handle(Input::StartElection { candidate: p1 }, &signer, &verifier)
+            .expect("p1 self-nominates");
+        let vote_effects = complete_persistence(&mut candidate, &start, &signer, &verifier);
+        let received = voter
+            .handle(
+                Input::MeshEvent(MeshEvent::Payload {
+                    from: p1,
+                    bytes: payload_for(&vote_effects, p2, 10),
+                }),
+                &signer,
+                &verifier,
+            )
+            .expect("receive p1 nomination");
+        complete_persistence(&mut voter, &received, &signer, &verifier);
+
+        assert!(matches!(
+            voter.handle(
+                Input::CastVote {
+                    term: 1,
+                    candidate: p3,
+                },
+                &signer,
+                &verifier,
+            ),
+            Err(LeadershipError::CandidateNotNominated(candidate)) if candidate == p3
+        ));
+
+        let p2_vote = VoteRecord {
+            voter: p2,
+            candidate: p3,
+            signature: signer
+                .sign(
+                    candidate
+                        .vote_statement(1, p2, p3)
+                        .encode_to_vec()
+                        .as_slice(),
+                )
+                .expect("sign p2 vote"),
+        };
+        assert!(
+            candidate
+                .receive_vote(1, p2_vote)
+                .expect("receive vote before nomination")
+                .is_empty()
+        );
+        assert!(candidate.nominated_candidates().contains(&p1));
+
+        let p3_nomination = VoteRecord {
+            voter: p3,
+            candidate: p3,
+            signature: signer
+                .sign(
+                    candidate
+                        .vote_statement(1, p3, p3)
+                        .encode_to_vec()
+                        .as_slice(),
+                )
+                .expect("sign p3 self-nomination"),
+        };
+        let effects = candidate
+            .receive_vote(1, p3_nomination)
+            .expect("receive p3 self-nomination");
+        assert!(effects.contains(&Effect::CandidateNominated {
+            term: 1,
+            candidate: p3,
+        }));
+        assert!(matches!(
+            candidate.state(),
+            LeadershipState::ElectedAwaitingActivation { referee, term: 1 } if *referee == p3
+        ));
+        let certificate = effects.iter().find_map(|effect| match effect {
+            Effect::ElectionCertified(certificate) => Some(certificate),
+            _ => None,
+        });
+        assert!(certificate.is_some_and(|certificate| {
+            certificate
+                .votes()
+                .iter()
+                .any(|vote| vote.voter() == p3 && vote.candidate() == p3)
+        }));
+    }
+
+    #[test]
     fn duplicate_vote_is_idempotent_and_invalid_signature_is_rejected() {
         let p1 = peer(1);
         let p2 = peer(2);
@@ -1819,6 +2044,250 @@ mod tests {
             !effects
                 .iter()
                 .any(|effect| matches!(effect, Effect::ElectionCertified(_)))
+        );
+    }
+
+    #[test]
+    fn a_split_initial_election_can_restart_in_a_new_term() {
+        let p1 = peer(1);
+        let p2 = peer(2);
+        let p3 = peer(3);
+        let signer = TestSigner::default();
+        let verifier = TestVerifier;
+        let mut machine = machine(p1, &[p1, p2, p3]);
+        let start = machine
+            .handle(Input::StartElection { candidate: p1 }, &signer, &verifier)
+            .expect("p1 self-nominates");
+        let _ = complete_persistence(&mut machine, &start, &signer, &verifier);
+
+        for (voter, expected_split) in [(p2, false), (p3, true)] {
+            let vote = VoteRecord {
+                voter,
+                candidate: voter,
+                signature: signer
+                    .sign(
+                        machine
+                            .vote_statement(1, voter, voter)
+                            .encode_to_vec()
+                            .as_slice(),
+                    )
+                    .expect("sign self-nomination"),
+            };
+            let effects = machine.receive_vote(1, vote).expect("receive nomination");
+            assert_eq!(
+                effects.contains(&Effect::ElectionSplit { term: 1 }),
+                expected_split
+            );
+        }
+
+        let retry = machine
+            .handle(
+                Input::RestartElection {
+                    term: 1,
+                    candidate: p1,
+                },
+                &signer,
+                &verifier,
+            )
+            .expect("restart split initial election");
+        assert_eq!(persisted_effect(&retry), persisted_state(2, Some(p1)));
+    }
+
+    #[test]
+    fn generated_certificate_always_includes_the_candidate_self_vote() {
+        let p1 = peer(1);
+        let p2 = peer(2);
+        let p3 = peer(3);
+        let signer = TestSigner::default();
+        let verifier = TestVerifier;
+        let mut machine = machine(p3, &[p1, p2, p3]);
+
+        let first_vote = VoteRecord {
+            voter: p1,
+            candidate: p3,
+            signature: signer
+                .sign(machine.vote_statement(1, p1, p3).encode_to_vec().as_slice())
+                .expect("sign first vote"),
+        };
+        let persist = machine
+            .receive_vote(1, first_vote)
+            .expect("receive first vote");
+        let _ = complete_persistence(&mut machine, &persist, &signer, &verifier);
+        let second_vote = VoteRecord {
+            voter: p2,
+            candidate: p3,
+            signature: signer
+                .sign(machine.vote_statement(1, p2, p3).encode_to_vec().as_slice())
+                .expect("sign second vote"),
+        };
+        assert!(
+            machine
+                .receive_vote(1, second_vote)
+                .expect("receive second vote")
+                .is_empty()
+        );
+
+        let self_vote = machine
+            .handle(
+                Input::CastVote {
+                    term: 1,
+                    candidate: p3,
+                },
+                &signer,
+                &verifier,
+            )
+            .expect("persist candidate self-vote");
+        let effects = complete_persistence(&mut machine, &self_vote, &signer, &verifier);
+        let certificate = effects.iter().find_map(|effect| match effect {
+            Effect::ElectionCertified(certificate) => Some(certificate),
+            _ => None,
+        });
+        assert!(certificate.is_some_and(|certificate| {
+            certificate
+                .votes()
+                .iter()
+                .any(|vote| vote.voter() == p3 && vote.candidate() == p3)
+        }));
+    }
+
+    #[test]
+    fn certificate_without_candidate_self_nomination_is_rejected() {
+        let p1 = peer(1);
+        let p2 = peer(2);
+        let p3 = peer(3);
+        let signer = TestSigner::default();
+        let machine = machine(p1, &[p1, p2, p3]);
+        let vote = |voter: PeerId| WireVote {
+            voter: voter.to_vec(),
+            candidate: p1.to_vec(),
+            signature: signer
+                .sign(
+                    machine
+                        .vote_statement(1, voter, p1)
+                        .encode_to_vec()
+                        .as_slice(),
+                )
+                .expect("sign candidate vote"),
+        };
+        assert!(matches!(
+            machine.verify_certificate(
+                1,
+                WireCertificate {
+                    candidate: p1.to_vec(),
+                    votes: vec![vote(p2), vote(p3)],
+                },
+                &TestVerifier,
+            ),
+            Err(LeadershipError::InvalidMessage(
+                "certificate candidate did not nominate themselves"
+            ))
+        ));
+    }
+
+    #[test]
+    fn split_replacement_vote_signals_restart_and_next_term_persists_a_new_ballot() {
+        let p1 = peer(1);
+        let p2 = peer(2);
+        let p3 = peer(3);
+        let signer = TestSigner::default();
+        let verifier = TestVerifier;
+        let mut machine = active_machine(p2, &[p1, p2, p3], p1, 4);
+        machine
+            .handle(
+                Input::MeshEvent(MeshEvent::PeerUnreachable(p1)),
+                &signer,
+                &verifier,
+            )
+            .expect("pause unreachable referee");
+
+        let start = machine
+            .handle(Input::StartElection { candidate: p2 }, &signer, &verifier)
+            .expect("start replacement election");
+        let local_vote = complete_persistence(&mut machine, &start, &signer, &verifier);
+        assert!(local_vote.contains(&Effect::CandidateNominated {
+            term: 5,
+            candidate: p2
+        }));
+        assert!(matches!(
+            machine.state(),
+            LeadershipState::Voting {
+                term: 5,
+                previous_referee: Some(referee)
+            } if *referee == p1
+        ));
+
+        let vote_for_p1 = VoteRecord {
+            voter: p1,
+            candidate: p1,
+            signature: signer
+                .sign(machine.vote_statement(5, p1, p1).encode_to_vec().as_slice())
+                .expect("sign p1 nomination"),
+        };
+        assert!(
+            machine
+                .receive_vote(5, vote_for_p1)
+                .expect("receive p1 nomination")
+                .contains(&Effect::CandidateNominated {
+                    term: 5,
+                    candidate: p1
+                })
+        );
+        let vote_for_p3 = VoteRecord {
+            voter: p3,
+            candidate: p3,
+            signature: signer
+                .sign(machine.vote_statement(5, p3, p3).encode_to_vec().as_slice())
+                .expect("sign third ballot"),
+        };
+        let split = machine
+            .receive_vote(5, vote_for_p3)
+            .expect("receive final split ballot");
+        assert!(split.contains(&Effect::ElectionSplit { term: 5 }));
+        assert!(matches!(
+            machine.state(),
+            LeadershipState::Voting { term: 5, .. }
+        ));
+
+        let restart = machine
+            .handle(
+                Input::RestartElection {
+                    term: 5,
+                    candidate: p2,
+                },
+                &signer,
+                &verifier,
+            )
+            .expect("start next replacement term");
+        assert_eq!(persisted_effect(&restart), persisted_state(6, Some(p2)));
+        let effects = complete_persistence(&mut machine, &restart, &signer, &verifier);
+        assert!(matches!(
+            machine.state(),
+            LeadershipState::Voting {
+                term: 6,
+                previous_referee: Some(referee)
+            } if *referee == p1
+        ));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendTo { .. }))
+        );
+
+        assert!(matches!(
+            machine.handle(
+                Input::RestartElection {
+                    term: 5,
+                    candidate: p2,
+                },
+                &signer,
+                &verifier,
+            ),
+            Err(LeadershipError::StaleTerm { .. })
+        ));
+        assert!(
+            local_vote
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendTo { .. }))
         );
     }
 

@@ -7,8 +7,8 @@ leadership state machine; it does not own a mesh driver.
 ## Responsibilities
 
 - Hold a fixed voter roster per machine and calculate strict-majority quorum.
-- Let every roster member stand as a candidate; the caller explicitly chooses
-  the candidate when starting or joining a vote.
+- Require candidates to nominate themselves and cast their own ballot before
+  other votes can count toward electing them.
 - Accept only explicit leadership votes; mesh reachability can pause the
   current referee but cannot resume it or start an election by itself.
 - Verify signed votes, aggregate a term-scoped quorum certificate, and reject
@@ -35,6 +35,11 @@ commands to `LeadershipMachine::handle`, then performs the returned effects:
   machine; a saved ballot can be re-signed and retransmitted, but not changed.
 - `SendTo` is sent with `Mesh::send`.
 - `StateChanged` is exposed to the UI/game layer.
+- `CandidateNominated` identifies a roster member's self-nomination.
+- `ElectionSplit` is emitted when every roster member voted in an election
+  and no candidate has a strict majority. The designated retry
+  candidate must self-nominate in the next term with
+  `Input::RestartElection`; timeout policy remains with the caller.
 - The elected peer calls `Input::StateRestored` only after it has recovered the
   full game state. A paused current referee calls
   `Input::CurrentRefereeRestored` only after its same-term state checkpoint is
@@ -59,11 +64,19 @@ scope. Applications should persist one approval decision per game and old
 epoch before publishing a signature, as the browser demo does.
 
 Elections can be started only before initial leadership or while locally
-paused. An unreachable referee never starts an election. Reachability alone
-does not resume a paused referee; the caller must first restore and verify
-application state, then send `CurrentRefereeRestored` for the same term. Once a
-vote has started, reconnecting does not cancel that vote. A vote without a
-certificate remains in the non-active `Voting` state.
+paused. `StartElection` and `RestartElection` require the local peer as the
+candidate, so those inputs always self-nominate. During an election, a peer may
+cast its one ballot for itself or for a peer returned by
+`nominated_candidates()`. Votes for a candidate do not count toward a quorum
+until that candidate has self-nominated. Certificates must include the
+candidate's signed self-nomination. An unreachable referee never starts an
+election. Reachability alone does not resume a paused referee; the caller must
+first restore and verify application state, then send `CurrentRefereeRestored`
+for the same term. Once a vote has started, reconnecting does not cancel that
+vote. A vote without a certificate remains in the non-active `Voting` state.
+The caller may restart a fully split election or an expired replacement
+election with `Input::RestartElection`, which persists the next term and local
+self-vote before sending it.
 
 ## Safety limits
 
@@ -102,6 +115,8 @@ for effect in effects {
         }
         Effect::SendTo { peer, payload } => mesh.send(peer, &payload).await?,
         Effect::StateChanged(state) => publish_state(state),
+        Effect::CandidateNominated { term, candidate } => publish_nominee(term, candidate),
+        Effect::ElectionSplit { term } => restart_split_election(term)?,
         Effect::ElectionCertified(certificate) => publish_certificate(certificate),
     }
 }

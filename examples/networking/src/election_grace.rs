@@ -57,27 +57,44 @@ impl ElectionGrace {
     }
 }
 
-pub(crate) fn can_start_replacement_election(
+pub(crate) fn can_nominate_self(
     state: &LeadershipState,
+    local_voted_term: Option<u64>,
     grace: ElectionGrace,
     now_ms: u64,
 ) -> bool {
-    matches!(state, LeadershipState::Paused { .. }) && grace.is_complete(now_ms)
+    match state {
+        LeadershipState::AwaitingInitialElection => true,
+        LeadershipState::Paused { .. } => grace.is_complete(now_ms),
+        LeadershipState::Voting {
+            term,
+            previous_referee: None,
+        } => local_voted_term != Some(*term),
+        LeadershipState::Voting {
+            term,
+            previous_referee: Some(_),
+        } => local_voted_term != Some(*term) && grace.is_complete(now_ms),
+        LeadershipState::Active { .. } | LeadershipState::ElectedAwaitingActivation { .. } => false,
+    }
 }
 
-pub(crate) fn can_select_replacement_candidate(
+pub(crate) fn can_select_candidate(
     state: &LeadershipState,
+    local_voted_term: Option<u64>,
     grace: ElectionGrace,
     now_ms: u64,
 ) -> bool {
-    matches!(
-        state,
-        LeadershipState::Paused { .. }
-            | LeadershipState::Voting {
-                previous_referee: Some(_),
-                ..
-            }
-    ) && grace.is_complete(now_ms)
+    match state {
+        LeadershipState::Voting {
+            term,
+            previous_referee: None,
+        } => local_voted_term != Some(*term),
+        LeadershipState::Voting {
+            term,
+            previous_referee: Some(_),
+        } => local_voted_term != Some(*term) && grace.is_complete(now_ms),
+        _ => false,
+    }
 }
 
 pub(crate) fn can_cast_vote(
@@ -99,15 +116,23 @@ pub(crate) fn can_cast_vote(
     }
 }
 
-pub(crate) fn default_replacement_candidate(
+pub(crate) fn retry_candidate_for_term(
     roster: &[PeerId],
-    current_referee: PeerId,
+    current_referee: Option<PeerId>,
+    term: u64,
 ) -> Option<PeerId> {
-    roster
+    let mut candidates: Vec<_> = roster
         .iter()
         .copied()
-        .filter(|candidate| *candidate != current_referee)
-        .min()
+        .filter(|candidate| Some(*candidate) != current_referee)
+        .collect();
+    candidates.sort_unstable();
+    if candidates.is_empty() {
+        return None;
+    }
+    let count = u64::try_from(candidates.len()).ok()?;
+    let index = usize::try_from(term % count).ok()?;
+    candidates.get(index).copied()
 }
 
 #[cfg(test)]
@@ -150,13 +175,13 @@ mod tests {
         let mut grace = ElectionGrace::default();
         assert!(grace.start(1_000));
 
-        assert!(!can_start_replacement_election(&paused, grace, 10_999));
-        assert!(!can_select_replacement_candidate(&paused, grace, 10_999));
+        assert!(!can_nominate_self(&paused, None, grace, 10_999));
+        assert!(!can_select_candidate(&voting, None, grace, 10_999));
         assert!(!can_cast_vote(&voting, None, grace, 10_999));
 
         assert!(grace.tick(11_000));
-        assert!(can_start_replacement_election(&paused, grace, 11_000));
-        assert!(can_select_replacement_candidate(&voting, grace, 11_000));
+        assert!(can_nominate_self(&paused, None, grace, 11_000));
+        assert!(can_select_candidate(&voting, None, grace, 11_000));
         assert!(can_cast_vote(&voting, None, grace, 11_000));
         assert!(!can_cast_vote(&voting, Some(5), grace, 11_000));
     }
@@ -167,22 +192,49 @@ mod tests {
             term: 1,
             previous_referee: None,
         };
-        assert!(can_cast_vote(&voting, None, ElectionGrace::NotStarted, 0));
-        assert!(!can_start_replacement_election(
-            &voting,
-            ElectionGrace::Elapsed,
-            10_000
+        assert!(can_nominate_self(
+            &LeadershipState::AwaitingInitialElection,
+            None,
+            ElectionGrace::NotStarted,
+            0
         ));
+        assert!(can_nominate_self(
+            &voting,
+            None,
+            ElectionGrace::NotStarted,
+            0
+        ));
+        assert!(!can_nominate_self(
+            &voting,
+            Some(1),
+            ElectionGrace::NotStarted,
+            0
+        ));
+        assert!(can_cast_vote(&voting, None, ElectionGrace::NotStarted, 0));
     }
 
     #[test]
-    fn default_replacement_candidate_is_stable_and_not_the_unreachable_referee() {
+    fn retry_candidate_rotates_deterministically_by_term() {
         let referee = PeerId::from([3; 32]);
-        let roster = [referee, PeerId::from([2; 32]), PeerId::from([1; 32])];
+        let first = PeerId::from([1; 32]);
+        let second = PeerId::from([2; 32]);
+        let roster = [second, referee, first];
         assert_eq!(
-            default_replacement_candidate(&roster, referee),
-            Some(PeerId::from([1; 32]))
+            retry_candidate_for_term(&roster, Some(referee), 0),
+            Some(first)
         );
-        assert_eq!(default_replacement_candidate(&[referee], referee), None);
+        assert_eq!(
+            retry_candidate_for_term(&roster, Some(referee), 1),
+            Some(second)
+        );
+        assert_eq!(
+            retry_candidate_for_term(&roster, Some(referee), 2),
+            Some(first)
+        );
+        assert_eq!(retry_candidate_for_term(&[referee], Some(referee), 0), None);
+        assert_eq!(
+            retry_candidate_for_term(&[second, first], None, 2),
+            Some(first)
+        );
     }
 }

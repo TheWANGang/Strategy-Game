@@ -8,6 +8,9 @@ mod wire;
 mod election_grace;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod election_timeout;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod player_alias;
 
 #[cfg(target_arch = "wasm32")]
@@ -34,8 +37,8 @@ pub(crate) enum Command {
     },
     Disconnect,
     StartGame,
-    StartElection,
-    Vote,
+    NominateSelf,
+    Vote(String),
     SetAlias(String),
     SelectElectionCandidate(String),
     ApproveAdmission,

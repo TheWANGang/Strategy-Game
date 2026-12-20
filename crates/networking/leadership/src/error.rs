@@ -22,6 +22,8 @@ pub enum LeadershipError {
     VoterNotMember(PeerId),
     /// The referee or candidate is not in the voter roster.
     CandidateNotMember(PeerId),
+    /// A ballot names a candidate who has not nominated themselves.
+    CandidateNotNominated(PeerId),
     /// A payload was malformed or exceeded the leadership limit.
     InvalidMessage(&'static str),
     /// A message belongs to another game.
@@ -85,6 +87,9 @@ impl std::fmt::Display for LeadershipError {
             Self::VoterNotMember(peer) => write!(f, "voter {peer} is not a roster member"),
             Self::CandidateNotMember(peer) => {
                 write!(f, "candidate {peer} is not a roster member")
+            }
+            Self::CandidateNotNominated(peer) => {
+                write!(f, "candidate {peer} has not nominated themselves")
             }
             Self::InvalidMessage(reason) => write!(f, "invalid leadership message: {reason}"),
             Self::WrongGame => f.write_str("message belongs to another game"),

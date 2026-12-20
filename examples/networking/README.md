@@ -40,8 +40,10 @@ Open `http://127.0.0.1:8080` in two or more browser tabs. Use the same signaling
 URL and room in each tab, but give each tab a different identity slot, such as
 `http://127.0.0.1:8080/?identity=player-1` and
 `http://127.0.0.1:8080/?identity=player-2`. Connect the peers, then start a
-game from one tab. Other roster members can vote for the proposed candidate.
-The elected peer coordinates action logs, readiness, and turn certificates.
+game from one tab. Each peer can nominate themselves; only self-nominated peers
+appear as candidates for other roster members to vote for. Candidates also
+cast their own ballot. The elected peer coordinates action logs, readiness,
+and turn certificates.
 To join an already-running game, connect another peer to the same room. The
 current leader sends it the signed turn history and a read-only
 leadership/turn snapshot, then proposes admission. Each existing member must
@@ -75,8 +77,13 @@ expiry only enables the manual election controls; it never elects a successor
 automatically. If the current leader's state is verified and leadership
 returns to Active before a replacement vote starts, that member's countdown is
 canceled. Once a replacement vote starts, reconnecting does not cancel it. A
-replacement still needs a strict-majority vote and state recovery before it
-can resume turns.
+replacement election automatically restarts in a new term after 15 seconds
+without quorum. Any election immediately retries when every roster member has
+voted but no candidate has a strict majority. Retries rotate to a deterministic
+roster member, who self-nominates in the next term; if they do not reconnect,
+any roster member can self-nominate to start that retry. Other peers see only
+self-nominated candidates and vote for one of them. Every replacement still
+needs a strict-majority vote and state recovery before it can resume turns.
 
 Recovery data is held in memory by connected roster peers; it is not durable
 game storage. The full history is sent in one mesh message, whose frame limit

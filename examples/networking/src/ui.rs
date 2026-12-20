@@ -35,7 +35,7 @@ pub(crate) struct GameView<'a> {
     pub(crate) candidates: &'a [PeerId],
     pub(crate) selected_candidate: Option<PeerId>,
     pub(crate) can_select_candidate: bool,
-    pub(crate) can_start_election: bool,
+    pub(crate) can_nominate_self: bool,
     pub(crate) election_grace: &'a str,
     pub(crate) roster: &'a str,
     pub(crate) turn: &'a str,
@@ -95,10 +95,13 @@ impl Ui {
             Ok(Some(Command::StartGame))
         })?;
         bind_click(&self.document, "start-election", sender.clone(), |_| {
-            Ok(Some(Command::StartElection))
+            Ok(Some(Command::NominateSelf))
         })?;
-        bind_click(&self.document, "vote", sender.clone(), |_| {
-            Ok(Some(Command::Vote))
+        bind_click(&self.document, "vote", sender.clone(), |document| {
+            Ok(Some(Command::Vote(select_value(
+                document,
+                "election-candidate",
+            )?)))
         })?;
         bind_change(
             &self.document,
@@ -453,7 +456,7 @@ impl Ui {
             GameControls::ActiveTurn => (false, false, true, true),
         };
         set_button_disabled(&self.document, "start-game", !can_start);
-        set_button_disabled(&self.document, "start-election", !view.can_start_election);
+        set_button_disabled(&self.document, "start-election", !view.can_nominate_self);
         set_button_disabled(&self.document, "vote", !can_vote);
         set_button_disabled(&self.document, "add-action", !can_act);
         set_button_disabled(&self.document, "ready", !can_ready);
@@ -640,7 +643,7 @@ fn select_value(document: &Document, id: &str) -> Result<String, String> {
         .map_err(|_| "Candidate selector is unavailable.".to_owned())?
         .value();
     if value.is_empty() {
-        return Err("Choose a candidate from the game roster.".to_owned());
+        return Err("Choose a self-nominated candidate.".to_owned());
     }
     Ok(value)
 }
