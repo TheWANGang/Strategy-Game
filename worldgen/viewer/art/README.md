@@ -16,6 +16,7 @@ GitHub issue. Don't change the engine to get one element's look.
 The look bible (intent, references, rules such as "nothing pops" and the contrast budget)
 sits across both and lives in [`docs/art/README.md`](../../../docs/art/README.md).
 
-Still in the engine, waiting to move: trees (`tree_parts.wgsl`), houses
-(`house_fields.wgsl`), props and smoke (`prop_fields.wgsl`), far canopy tone
-(`canopy.wgsl`), region border styling (`cdlod_light.wgsl`).
+
+Files: `materials.wgsl` (materials, tree forms), `light.wgsl`, `ground.wgsl` (ground and
+water), `trees.wgsl`, `houses.wgsl`, `props.wgsl`, plus `palettes/` and `swatches/`.
+Not yet moved: far canopy tone (`canopy.wgsl`), region border styling and smoke motion.

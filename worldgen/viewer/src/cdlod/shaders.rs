@@ -36,6 +36,7 @@ pub const TREE_PARTS: &str = concat!(
     include_str!("cover.wgsl"),
     include_str!("canopy.wgsl"),
     include_str!("forest_common.wgsl"),
+    art!("trees.wgsl"),
     include_str!("tree_parts.wgsl")
 );
 
@@ -44,6 +45,8 @@ pub const FOREST: &str = concat!(
     include_str!("cover.wgsl"),
     include_str!("canopy.wgsl"),
     include_str!("forest_common.wgsl"),
+    art!("houses.wgsl"),
+    art!("props.wgsl"),
     include_str!("house_fields.wgsl"),
     include_str!("forest.wgsl"),
     include_str!("prop_fields.wgsl")
