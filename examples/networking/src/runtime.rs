@@ -240,10 +240,9 @@ impl Game {
             .map(TurnCoordinator::checkpoint)
             .or_else(|| self.coordinator_checkpoint.clone());
         let signed_bundles: Vec<_> = self.signed_bundles.values().cloned().collect();
-        let coordinator = coordinator_checkpoint
-            .as_ref()
-            .map(|checkpoint| coordinator_checkpoint_to_wire(&self.id, checkpoint, &signed_bundles))
-            .transpose()?;
+        let coordinator = coordinator_checkpoint.as_ref().map(|checkpoint| {
+            coordinator_checkpoint_to_wire(&self.id, checkpoint, &signed_bundles)
+        });
         let pending_roster_change =
             self.pending_roster_change
                 .as_ref()
@@ -296,6 +295,7 @@ impl Game {
         })
     }
 
+    #[allow(clippy::too_many_lines)] // Validate and restore a checkpoint as one operation.
     fn restore(
         signed: SignedGameCheckpoint,
         local_peer: PeerId,
@@ -346,8 +346,7 @@ impl Game {
             &checkpoint.leadership_proof,
             &checkpoint.history,
             identity,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         if proof_leader != leader || proof_term != checkpoint.term {
             return Err(
                 "The checkpoint leadership proof does not match its leader and term.".to_owned(),
@@ -391,7 +390,7 @@ impl Game {
             CheckpointTurnWindow::Closed => TurnWindow::Closed,
         };
         game.leadership_activated = true;
-        game.history = checkpoint.history.clone();
+        game.history.clone_from(&checkpoint.history);
         for bundle in &checkpoint.signed_bundles {
             let seat = validate_signed_action_bundle(&game, bundle)?;
             if game.signed_bundles.insert(seat, bundle.clone()).is_some() {
@@ -657,6 +656,7 @@ impl Game {
     }
 }
 
+#[allow(clippy::too_many_lines)] // The event loop handles the complete connection lifecycle.
 pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedReceiver<Command>) {
     enum Tick {
         Event(Result<Event, mesh::Error>),
@@ -736,7 +736,7 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
             select! {
                 event = event_future => Tick::Event(event),
                 command = command_future => Tick::Command(command),
-                _ = election_grace_timer.as_mut() => Tick::ElectionGrace,
+                () = election_grace_timer.as_mut() => Tick::ElectionGrace,
             }
         };
         match tick {
@@ -750,22 +750,22 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
                 let grace_waiting = runtime.handle_election_grace_tick();
                 let election_waiting = runtime.replacement_election_timer.is_waiting();
                 let expired_term = runtime.replacement_election_timer.expire(WebClock.now_ms());
-                if let Some(term) = expired_term {
-                    if let Some(active_mesh) = mesh.as_mut() {
-                        runtime.ui.log(format!(
-                            "Replacement election in term {term} exceeded \
+                if let Some(term) = expired_term
+                    && let Some(active_mesh) = mesh.as_mut()
+                {
+                    runtime.ui.log(format!(
+                        "Replacement election in term {term} exceeded \
                              {REPLACEMENT_ELECTION_TIMEOUT_SECONDS}s; retrying with a self-nomination."
-                        ));
-                        match runtime.restart_split_election(term) {
-                            Ok(effects) => {
-                                if let Err(error) =
-                                    runtime.apply_leadership_effects(active_mesh, effects).await
-                                {
-                                    runtime.report_error(error);
-                                }
+                    ));
+                    match runtime.restart_split_election(term) {
+                        Ok(effects) => {
+                            if let Err(error) =
+                                runtime.apply_leadership_effects(active_mesh, effects).await
+                            {
+                                runtime.report_error(error);
                             }
-                            Err(error) => runtime.report_error(error),
                         }
+                        Err(error) => runtime.report_error(error),
                     }
                 }
                 if grace_waiting || election_waiting || expired_term.is_some() {
@@ -854,23 +854,20 @@ impl Runtime {
             self.ui.set_connection(false, "Disconnected");
             self.render(None);
         } else {
-            if !alias_only {
-                if let Some(active_mesh) = mesh.as_mut() {
-                    match self.resume_pending_bundle_broadcasts(active_mesh).await {
-                        Ok(effects) => {
-                            if let Err(error) = self.apply_turn_effects(active_mesh, effects).await
-                            {
-                                self.report_error(error);
-                            }
+            if !alias_only && let Some(active_mesh) = mesh.as_mut() {
+                match self.resume_pending_bundle_broadcasts(active_mesh).await {
+                    Ok(effects) => {
+                        if let Err(error) = self.apply_turn_effects(active_mesh, effects).await {
+                            self.report_error(error);
                         }
-                        Err(error) => self.report_error(error),
                     }
-                    if let Err(error) = self.resume_local_turn_work(active_mesh).await {
-                        self.report_error(error);
-                    }
-                    if let Err(error) = self.publish_game_checkpoint(active_mesh).await {
-                        self.report_error(error);
-                    }
+                    Err(error) => self.report_error(error),
+                }
+                if let Err(error) = self.resume_local_turn_work(active_mesh).await {
+                    self.report_error(error);
+                }
+                if let Err(error) = self.publish_game_checkpoint(active_mesh).await {
+                    self.report_error(error);
                 }
             }
             self.render(mesh.as_ref());
@@ -1319,10 +1316,10 @@ impl Runtime {
             return Err("This turn is closed to new actions.".to_owned());
         }
         let seat = game.local_seat(local_peer)?;
-        game.actions.entry(seat).or_default().push(action.clone());
+        let description = action.describe();
+        game.actions.entry(seat).or_default().push(action);
         self.ui.log(format!(
-            "Buffered action locally for this turn: {}.",
-            action.describe()
+            "Buffered action locally for this turn: {description}."
         ));
         Ok(())
     }
@@ -1530,9 +1527,9 @@ impl Runtime {
             let Some(game) = self.game.as_mut() else {
                 return Ok(());
             };
-            if !game
+            if game
                 .active_leader()
-                .is_some_and(|(leader, _)| leader == local_peer)
+                .is_none_or(|(leader, _)| leader != local_peer)
             {
                 return Ok(());
             }
@@ -1671,11 +1668,12 @@ impl Runtime {
         Ok(has_effects)
     }
 
+    #[allow(clippy::too_many_lines)] // Validate, restore, and resume the checkpoint together.
     async fn receive_game_checkpoint(
         &mut self,
         mesh: &mut DemoMesh,
         from: PeerId,
-        signed: Box<SignedGameCheckpoint>,
+        signed: SignedGameCheckpoint,
     ) -> Result<(), String> {
         let checkpoint = &signed.checkpoint;
         if checkpoint.game_id.is_empty() || checkpoint.game_id.len() > 256 {
@@ -1784,8 +1782,7 @@ impl Runtime {
             self.resume_local_turn_work(mesh).await?;
         }
         self.ui.log(format!(
-            "Restored verified game state from checkpoint sequence {}.",
-            sequence
+            "Restored verified game state from checkpoint sequence {sequence}."
         ));
         Ok(())
     }
@@ -2005,6 +2002,7 @@ impl Runtime {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // One dispatch covers all mesh event variants.
     async fn handle_mesh_event(&mut self, mesh: &mut DemoMesh, event: Event) -> Result<(), String> {
         let previous_leadership_state = self.game.as_ref().map(|game| game.machine.state().clone());
         if let Event::PeerUnreachable(peer) = &event
@@ -2140,9 +2138,11 @@ impl Runtime {
             DemoMessage::GameStateSnapshot { snapshot } => {
                 self.receive_game_state_snapshot(from, snapshot)
             }
-            DemoMessage::NoActiveGame { requester } => self.receive_no_active_game(from, requester),
+            DemoMessage::NoActiveGame { requester } => {
+                self.receive_no_active_game(from, &requester)
+            }
             DemoMessage::GameCheckpoint { checkpoint } => {
-                self.receive_game_checkpoint(mesh, from, checkpoint).await
+                self.receive_game_checkpoint(mesh, from, *checkpoint).await
             }
             DemoMessage::RosterChangeProposal { proposal } => {
                 self.receive_roster_change_proposal(from, proposal)
@@ -2158,10 +2158,7 @@ impl Runtime {
                 certificate,
                 turn,
                 turn_signature,
-            } => {
-                self.receive_roster_activation(from, certificate, turn, &turn_signature)
-                    .await
-            }
+            } => self.receive_roster_activation(from, &certificate, &turn, &turn_signature),
             DemoMessage::ActionBundleRequest { bundle } => {
                 self.receive_action_bundle_request(mesh, from, bundle).await
             }
@@ -2172,7 +2169,7 @@ impl Runtime {
                 self.apply_turn_effects(mesh, effects).await
             }
             DemoMessage::ActionBundleBroadcast { bundle } => {
-                let effects = self.receive_action_bundle_broadcast(from, bundle)?;
+                let effects = self.receive_action_bundle_broadcast(from, &bundle)?;
                 self.apply_turn_effects(mesh, effects).await
             }
             DemoMessage::Ready {
@@ -2385,8 +2382,8 @@ impl Runtime {
         Ok(())
     }
 
-    fn receive_no_active_game(&mut self, from: PeerId, requester: String) -> Result<(), String> {
-        let requester = identity::parse_peer_id(&requester).map_err(|error| js_error(&error))?;
+    fn receive_no_active_game(&mut self, from: PeerId, requester: &str) -> Result<(), String> {
+        let requester = identity::parse_peer_id(requester).map_err(|error| js_error(&error))?;
         if requester != self.identity.peer_id() {
             return Err("The no-active-game response is addressed to another peer.".to_owned());
         }
@@ -2752,19 +2749,20 @@ impl Runtime {
         Ok(())
     }
 
-    async fn receive_roster_activation(
+    #[allow(clippy::too_many_lines)] // Verify the transition before installing the new roster.
+    fn receive_roster_activation(
         &mut self,
         from: PeerId,
-        proof: RosterChangeProof,
-        turn: UnsignedCertificate,
+        proof: &RosterChangeProof,
+        turn: &UnsignedCertificate,
         turn_signature: &[u8],
     ) -> Result<(), String> {
         let local_peer = self.identity.peer_id();
-        let Some(context) = self.roster_activation_context(&proof, &turn)? else {
+        let Some(context) = self.roster_activation_context(proof, turn)? else {
             return Ok(());
         };
         let certificate =
-            self.validate_roster_activation(from, &proof, &turn, turn_signature, &context)?;
+            self.validate_roster_activation(from, proof, turn, turn_signature, &context)?;
         let next_turn = turn
             .turn
             .checked_add(1)
@@ -3123,14 +3121,14 @@ impl Runtime {
     fn receive_action_bundle_broadcast(
         &mut self,
         from: PeerId,
-        signed_bundle: SignedActionBundle,
+        signed_bundle: &SignedActionBundle,
     ) -> Result<Vec<TurnEffect<String>>, String> {
         let local_peer = self.identity.peer_id();
         let game = self
             .game
             .as_ref()
             .ok_or_else(|| "Action bundle received without an active game.".to_owned())?;
-        if let Some(expected_peer) = committed_bundle_peer(game, &signed_bundle)? {
+        if let Some(expected_peer) = committed_bundle_peer(game, signed_bundle)? {
             if from != expected_peer {
                 return Err(
                     "Committed action bundle was retransmitted by the wrong player.".to_owned(),
@@ -3142,7 +3140,7 @@ impl Runtime {
             let (leader, _) = game
                 .active_leader()
                 .ok_or_else(|| "Action bundle received without an active leader.".to_owned())?;
-            let seat = validate_signed_action_bundle(game, &signed_bundle)?;
+            let seat = validate_signed_action_bundle(game, signed_bundle)?;
             if game.seats.get(&from) != Some(&seat) {
                 return Err("Action bundle broadcast did not come from its player.".to_owned());
             }
@@ -3150,7 +3148,7 @@ impl Runtime {
                 && game
                     .issued_bundles
                     .get(&seat)
-                    .is_some_and(|issued| issued != &signed_bundle)
+                    .is_some_and(|issued| issued != signed_bundle)
             {
                 return Err(
                     "Broadcast action bundle conflicts with the referee's signature record."
@@ -3158,7 +3156,7 @@ impl Runtime {
                 );
             }
             let is_new = match game.signed_bundles.get(&seat) {
-                Some(previous) if previous != &signed_bundle => {
+                Some(previous) if previous != signed_bundle => {
                     return Err("Player broadcast a conflicting action bundle.".to_owned());
                 }
                 Some(_) => false,
@@ -3180,7 +3178,7 @@ impl Runtime {
             ));
         }
         if is_leader {
-            self.collect_signed_action_bundle(seat, &signed_bundle)
+            self.collect_signed_action_bundle(seat, signed_bundle)
         } else {
             Ok(Vec::new())
         }
@@ -3252,10 +3250,7 @@ impl Runtime {
             )
             .await?;
             effects.extend(
-                self.receive_action_bundle_broadcast(
-                    self.identity.peer_id(),
-                    signed_bundle.clone(),
-                )?,
+                self.receive_action_bundle_broadcast(self.identity.peer_id(), &signed_bundle)?,
             );
             if let Some(game) = self.game.as_mut()
                 && game
@@ -3585,6 +3580,7 @@ impl Runtime {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // One dispatch covers all leadership effect variants.
     async fn apply_leadership_effects(
         &mut self,
         mesh: &mut DemoMesh,
@@ -3649,10 +3645,10 @@ impl Runtime {
                     }
                 }
                 LeadershipEffect::CandidateNominated { term, candidate } => {
-                    if let Some(game) = self.game.as_mut() {
-                        if !game.machine.is_nominated_candidate(game.selected_candidate) {
-                            game.selected_candidate = candidate;
-                        }
+                    if let Some(game) = self.game.as_mut()
+                        && !game.machine.is_nominated_candidate(game.selected_candidate)
+                    {
+                        game.selected_candidate = candidate;
                     }
                     self.ui.log(format!(
                         "{} nominated themselves in term {term}.",
@@ -3843,8 +3839,7 @@ impl Runtime {
                 "Gossiped the signed certificate for turn {} and roster activation.",
                 unsigned.turn + 1
             ));
-            self.receive_roster_activation(self.identity.peer_id(), proof, unsigned, &signature)
-                .await?;
+            self.receive_roster_activation(self.identity.peer_id(), &proof, &unsigned, &signature)?;
         } else {
             self.broadcast(
                 mesh,
@@ -4233,6 +4228,7 @@ impl Runtime {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Build the complete active-game view in one place.
     fn render_active_game(&self, game: &Game) {
         let local_peer = self.identity.peer_id();
         let now_ms = WebClock.now_ms();
@@ -4484,6 +4480,7 @@ fn validate_checkpoint_history(
     )
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Validate the full history boundary.
 fn validate_game_history(
     game_id: &str,
     initial_roster_epoch: u64,
@@ -5006,8 +5003,8 @@ fn coordinator_checkpoint_to_wire(
     game_id: &str,
     checkpoint: &TurnCoordinatorCheckpoint<String>,
     bundles: &[SignedActionBundle],
-) -> Result<CoordinatorCheckpoint, String> {
-    Ok(CoordinatorCheckpoint {
+) -> CoordinatorCheckpoint {
+    CoordinatorCheckpoint {
         phase: match checkpoint.phase {
             TurnPhase::Open => CheckpointCoordinatorPhase::Open,
             TurnPhase::CollectingLogs => CheckpointCoordinatorPhase::CollectingLogs,
@@ -5041,7 +5038,7 @@ fn coordinator_checkpoint_to_wire(
             .pending_certificate
             .as_ref()
             .map(|body| unsigned_from_certificate_body(game_id, body, bundles.to_vec())),
-    })
+    }
 }
 
 fn coordinator_checkpoint_from_wire(
@@ -5173,9 +5170,10 @@ fn display_peer(peer: PeerId, aliases: &BTreeMap<PeerId, String>) -> String {
 }
 
 fn display_peer_text(peer: &str, aliases: &BTreeMap<PeerId, String>) -> String {
-    identity::parse_peer_id(peer)
-        .map(|peer| display_peer(peer, aliases))
-        .unwrap_or_else(|_| short_peer_text(peer))
+    identity::parse_peer_id(peer).map_or_else(
+        |_| short_peer_text(peer),
+        |peer| display_peer(peer, aliases),
+    )
 }
 
 fn short_peer_text(peer: &str) -> String {
