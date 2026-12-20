@@ -88,34 +88,26 @@ fn broad_patch_at(xz: vec2<f32>) -> f32 {
     return vnoise(xz / 1200.0, 9u) - 0.5;
 }
 
-// Smooth rounded water-cell pattern (organic bubbling caustics & eddies, zero lines/static).
-fn water_cells(p: vec2<f32>, salt: u32) -> f32 {
-    let n0 = vnoise(p, salt);
-    let n1 = vnoise(p * 1.9 + vec2<f32>(4.7, 9.2), salt + 7u);
-    return n0 * 0.62 + n1 * 0.38;
-}
-
-// Valve-style dual-phase flow advection (Vlachos 2010): two half-cycle offset lookups
-// cross-faded with a triangle wave so water flows continuously around bends and confluences
-// without conveyor-belt stretching, repeating lines, or seams.
+// Valve-style dual-phase flow advection (Vlachos 2010): two single-octave half-cycle
+// lookups cross-faded with a triangle wave — half the ALU cost while staying organic,
+// rounded, and free of conveyor-belt stretching.
 fn valve_flow(xz: vec2<f32>, flow_vel: vec2<f32>, scale_m: f32, time_s: f32, salt: u32) -> f32 {
     let cycle_hz = 0.22;
     let p0 = fract(time_s * cycle_hz);
     let p1 = fract(time_s * cycle_hz + 0.5);
     let w = abs(p0 * 2.0 - 1.0); // 0 -> 1 -> 0 smooth cross-fade
     let adv = flow_vel * (scale_m * 0.42);
-    let s0 = water_cells((xz - adv * p0) / scale_m, salt);
-    let s1 = water_cells((xz - adv * p1) / scale_m + vec2<f32>(11.3, 5.7), salt);
+    let s0 = vnoise((xz - adv * p0) / scale_m, salt);
+    let s1 = vnoise((xz - adv * p1) / scale_m + vec2<f32>(11.3, 5.7), salt);
     return mix(s0, s1, w);
 }
 
-// Gentle 2x2 / 4x4 clustered Bayer threshold (0..1) so depth bands feather gracefully
-// like classic pixel art instead of hard sticker edges or noisy hash static.
-fn bayer4(p: vec2<f32>) -> f32 {
-    let q = vec2<i32>(floor(p)) & vec2<i32>(3, 3);
-    let x = q.x;
-    let y = q.y;
-    let i = ((x & 1) << 3) | ((y & 1) << 2) | ((x & 2) << 1) | (y & 2);
+// World-pinned 4x4 Bayer threshold snapped to the same power-of-two spacing as `dab_at`
+// (cdlod.wgsl), so dithering never slides or moiré-aliases as the camera pans or zooms.
+fn bayer4_world(xz: vec2<f32>, art_px_m: f32) -> f32 {
+    let sp = exp2(floor(log2(max(art_px_m, 0.5))));
+    let q = vec2<i32>(floor(xz / sp)) & vec2<i32>(3, 3);
+    let i = ((q.x & 1) << 3) | ((q.y & 1) << 2) | ((q.x & 2) << 1) | (q.y & 2);
     let m = array<f32, 16>(
         0.0, 8.0, 2.0, 10.0,
         12.0, 4.0, 14.0, 6.0,
@@ -129,100 +121,85 @@ fn bayer4(p: vec2<f32>) -> f32 {
 
 // Calm, painterly water using stepped palette bands (art/light.wgsl `water_shade`):
 // band 5 = delicate shore highlight / rapid foam, 4 = shallow luminous teal, 3 = mid, 2 = deep.
-// A continuous depth/shore gradient feathers bands gracefully using Valve dual-phase flow,
-// while shoreline steepness drives broken near-white edge highlights. Distant water stays still.
+// Fast early-outs keep open ocean/deep channels virtually free, while world-pinned Bayer
+// feathering and single dual-phase Valve flow eliminate both lag and zoom/pan aliasing.
 fn water_look(g: GroundSite) -> GOut {
     var out: GOut;
     let depth = g.wet_depth;
-    let shore_px = depth / max(g.bed_grad_m, 1e-3) / g.art_px_m;
     let is_river = g.bank_dist < 8.0;
-    // Calm zoom-driven LOD: ripples and fine highlights fade smoothly past ~5.5 m/art-px.
+    let shore_px = depth / max(g.bed_grad_m, 1e-3) / g.art_px_m;
     let detail_vis = 1.0 - smoothstep(1.8, 5.5, g.art_px_m);
-    let close_vis = 1.0 - smoothstep(1.1, 3.0, g.art_px_m);
-    var band = 2.0;
+    var band = 1.0;
 
     if is_river {
-        // Local flow velocity (falls back gently to tangent of bank gradient near edges).
-        let f_spd = length(g.flow);
-        let f_dir = select(
-            vec2<f32>(-g.bank_grad.y, g.bank_grad.x) / max(length(g.bank_grad), 1e-4),
-            g.flow / max(f_spd, 1e-4),
-            f_spd > 0.05,
-        );
-        let flow_vel = f_dir * clamp(f_spd, 0.35, 2.6);
-
-        // Distance inward from the shoreline (m, >= 0 inside water).
         let in_m = max(-g.bank_dist, 0.0);
         let edge_px = in_m / max(g.art_px_m, 0.25);
 
-        // Dual-phase Valve flow fields (active only when close enough to read cleanly).
-        var caustic = 0.5;
-        var bubble = 0.5;
+        // Single shared Valve dual-phase flow lookup (only evaluated when close enough).
+        var flow_n = 0.5;
         if detail_vis > 0.02 {
-            let scale_broad = max(g.art_px_m * 6.5, 16.0);
-            let scale_bub = max(g.art_px_m * 3.0, 6.5);
-            caustic = valve_flow(g.xz, flow_vel, scale_broad, g.time_s, 73u);
-            bubble = valve_flow(g.xz, flow_vel * 1.18, scale_bub, g.time_s + 1.3, 83u);
+            let f_spd = length(g.flow);
+            let f_dir = select(
+                vec2<f32>(-g.bank_grad.y, g.bank_grad.x) / max(length(g.bank_grad), 1e-4),
+                g.flow / max(f_spd, 1e-4),
+                f_spd > 0.05,
+            );
+            let flow_vel = f_dir * clamp(f_spd, 0.35, 2.6);
+            flow_n = valve_flow(g.xz, flow_vel, max(g.art_px_m * 5.8, 13.0), g.time_s, 73u);
         }
 
-        // Continuous shallow-to-deep factor (0 = deep core, 1 = sunlit shoreline).
-        // Inside point bars widen the translucent shallow shelf; cut banks drop off steeply.
+        // Continuous shallow-to-deep curve (point bars widen the shallow shelf).
         let shelf_w = mix(7.5, 24.0, smoothstep(0.35, -0.35, g.bank_feat));
         let shore_t = exp(-in_m / shelf_w);
         let depth_t = exp(-max(depth, 0.0) / 1.85);
-        // Gentle flowing offset softens the band contour so shallows blend organically into deeps.
-        let flow_wobble = (caustic - 0.5) * 0.28 * detail_vis;
-        var level = 2.0 + clamp(shore_t * 0.68 + depth_t * 0.42 + flow_wobble, 0.0, 1.0) * 2.1;
-
-        // Soft pixel-art Bayer feathering between depth bands (never harsh sticker borders!).
-        let dither = (bayer4(g.xz / max(g.art_px_m, 0.5)) - 0.5) * 0.65 * detail_vis;
+        let wobble = (flow_n - 0.5) * 0.26 * detail_vis;
+        let level = 2.0 + clamp(shore_t * 0.68 + depth_t * 0.42 + wobble, 0.0, 1.0) * 2.1;
+        let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.58 * detail_vis;
         band = clamp(floor(level + 0.5 + dither), 2.0, 4.0);
 
-        // Shoreline-driven near-white highlight kiss: crisp & slightly rougher where banks are
-        // steep/cut or fast; soft, delicate, and broken along calm sandy point bars.
+        // Shoreline-driven near-white highlight kiss (world-stable, no sub-pixel flicker).
         let bank_rough = clamp(0.35 + g.bank_feat * 0.45 + smoothstep(0.12, 0.34, g.bed_grad_m) * 0.45, 0.15, 1.0);
-        if edge_px < 1.35 + bank_rough * 0.5 && detail_vis > 0.15 {
-            let edge_wave = caustic * 0.55 + bubble * 0.45;
-            if edge_wave > mix(0.66, 0.44, bank_rough) {
-                band = 5.0; // delicate broken white shoreline highlight
+        if edge_px < 1.15 + bank_rough * 0.45 && detail_vis > 0.20 {
+            if flow_n > mix(0.64, 0.44, bank_rough) {
+                band = 5.0;
             } else {
-                band = max(band, 4.0); // luminous shallow rim
+                band = max(band, 4.0);
             }
         }
 
         // Compact bubbling foam strictly on steep rapids/falls/confluences.
-        if detail_vis > 0.08 {
+        if detail_vis > 0.10 {
             let is_steep = g.bed_grad_m > 0.24;
             let rapid_energy = max(g.white_plume, select(0.0, clamp((g.bed_grad_m - 0.20) * 2.6, 0.0, 0.9), is_steep));
             let foam_amt = rapid_energy * detail_vis;
-            if foam_amt > 0.30 {
-                let cluster = caustic * 0.5 + bubble * 0.5;
-                if foam_amt > 0.60 && cluster > 0.62 {
+            if foam_amt > 0.32 {
+                if foam_amt > 0.62 && flow_n > 0.60 {
                     band = 5.0;
-                } else if cluster > 0.72 - foam_amt * 0.24 {
+                } else if flow_n > 0.70 - foam_amt * 0.24 {
                     band = max(band, 4.0);
                 }
             }
-            // Rare close-up sun sparkle that fades naturally with zoom.
-            if close_vis > 0.25 && bubble > 0.81 && caustic > 0.58 {
-                band = min(band + 1.0, 5.0);
-            }
         }
+    } else if depth > 35.0 && shore_px > 4.0 && g.white_plume >= -0.06 {
+        // Fast early-out: deep open ocean/lake pays zero noise cost.
+        band = select(2.0, 1.0, depth >= 110.0);
     } else {
-        // Lakes & ocean: smooth gradual depth shelf with shoreline-driven lapping highlights.
         let coastal_rough = clamp(0.25 + smoothstep(0.06, 0.26, g.bed_grad_m) * 0.75, 0.20, 1.0);
-        let sea_flow = valve_flow(g.xz, vec2<f32>(0.55, 0.25), max(g.art_px_m * 7.0, 20.0), g.time_s, 61u);
-        let lap = (sea_flow - 0.5) * 0.55 * detail_vis;
-        if shore_px + lap < 0.85 + coastal_rough * 0.35 {
-            if detail_vis < 0.2 || sea_flow > mix(0.56, 0.34, coastal_rough) {
-                band = 5.0; // crisp broken white shore highlight, thicker on rough/steep coasts
+        var sea_flow = 0.5;
+        if detail_vis > 0.02 {
+            sea_flow = valve_flow(g.xz, vec2<f32>(0.55, 0.25), max(g.art_px_m * 7.0, 20.0), g.time_s, 61u);
+        }
+        let lap = (sea_flow - 0.5) * 0.45 * detail_vis;
+        if shore_px + lap < 0.95 + coastal_rough * 0.30 {
+            if detail_vis < 0.2 || sea_flow > mix(0.56, 0.36, coastal_rough) {
+                band = 5.0;
             } else {
                 band = 4.0;
             }
         } else {
             let depth_level = 1.0 + clamp(exp(-depth / 18.0) * 0.55 + exp(-depth / 4.2) * 0.45, 0.0, 1.0) * 3.0;
-            let dither = (bayer4(g.xz / max(g.art_px_m, 0.5)) - 0.5) * 0.55 * detail_vis;
-            band = clamp(floor(depth_level + 0.5 + dither + (sea_flow - 0.5) * 0.28 * detail_vis), 1.0, 4.0);
+            let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.50 * detail_vis;
+            band = clamp(floor(depth_level + 0.5 + dither + (sea_flow - 0.5) * 0.24 * detail_vis), 1.0, 4.0);
         }
     }
     // Cloudy freshwater plume fading out into the sea at river mouths (`white_plume < 0`).
