@@ -87,3 +87,46 @@ fn prop_prim(s: Site, k: u32) -> Prim {
     return p;
 }
 
+
+// Rock forms from worldgen (landmarks.rs), drawn by prop_fields.wgsl. Kind 0: a sea stack,
+// a jointed column from the sea floor with a turf cap. Kind 1: a granite tor, a pile of
+// rounded blocks. `base` is on the ground, `top` the height of the top (local m).
+fn rock_form_prim(kind: u32, base: vec3<f32>, top: f32, r: f32, seed: f32, k: u32) -> Prim {
+    var p: Prim;
+    p.r = 0.0;
+    p.kind = PART_SPHEROID;
+    p.mat = MAT_ROCK;
+    let j = fract(seed * 7.31 + f32(k) * 0.618);
+    let a = (f32(k) + seed * 6.0) * 2.39996;
+    let lean = vec3<f32>(cos(a), 0.0, sin(a));
+    let h = max(top - base.y, r * 0.5);
+    if kind == 0u {
+        // Stack: three jointed blocks, each narrower and set a little off the one below,
+        // standing from the sea floor; a thin turf cap on top.
+        let sea = u.world.w;
+        let above = top - sea;
+        if k < 3u {
+            let lo = select(base.y, sea + above * (f32(k) / 3.0) - r * 0.1, k > 0u);
+            let hi = sea + above * (f32(k + 1u) / 3.0);
+            p.kind = PART_TRUNK;
+            p.r = r * (1.0 - 0.14 * f32(k)) * (0.9 + j * 0.2);
+            p.ry = (hi - lo) * 0.5;
+            p.c = vec3<f32>(base.x, (lo + hi) * 0.5, base.z) + lean * r * 0.12 * f32(k);
+            p.tone = (seed - 0.5) * 0.6 + (j - 0.5) * 0.5;
+        } else {
+            p.r = r * 0.66;
+            p.ry = r * 0.12;
+            p.c = vec3<f32>(base.x, top, base.z) + lean * r * 0.24;
+            p.mat = MAT_GRASS;
+            p.tone = 0.2;
+        }
+    } else if k < 4u { // tor: blocks stacked, each smaller and set a little off
+        let f = 1.0 - f32(k) * 0.22;
+        let bh = h / 3.2;
+        p.r = r * f * (0.85 + j * 0.3);
+        p.ry = bh * 0.62;
+        p.c = base + vec3<f32>(0.0, bh * (f32(k) + 0.45), 0.0) + lean * r * 0.18 * f32(k);
+        p.tone = (j - 0.5) * 0.8 - f32(k) * 0.1;
+    }
+    return p;
+}

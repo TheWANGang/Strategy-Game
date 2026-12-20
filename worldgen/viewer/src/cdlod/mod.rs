@@ -92,6 +92,17 @@ struct HouseInst {
     seed: [u32; 4],
 }
 
+/// A rock form instance (prop_fields.wgsl `RockF`): local x, z, top height, radius; kind,
+/// seed.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct RockInst {
+    pos: [f32; 4],
+    dims: [f32; 4],
+    unused: [u32; 4],
+}
+
+const MAX_ROCKS: usize = 1024;
 const MAX_DECO_SEGS: usize = 256;
 const MAX_DECO_PLOTS: usize = 64;
 const MAX_HOUSES: usize = 256;
@@ -129,6 +140,8 @@ pub struct CdlodRenderer {
     terrain_pipeline: wgpu::RenderPipeline,
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     prop_pipeline: wgpu::RenderPipeline,
+    rock_pipeline: wgpu::RenderPipeline,
+    rock_shadow_pipeline: wgpu::RenderPipeline,
     prop_shadow_pipeline: wgpu::RenderPipeline,
     tree_pipeline: wgpu::RenderPipeline,
     tree_shadow_pipeline: wgpu::RenderPipeline,
@@ -154,6 +167,7 @@ pub struct CdlodRenderer {
     smoke_pipeline: wgpu::RenderPipeline,
     deco_buf: wgpu::Buffer,
     settlements: Vec<settlement::Settlement>,
+    rock_forms: Vec<crate::world::RockForm>,
     clock: web_time::Instant,
     light_pipeline: wgpu::RenderPipeline,
     grid_vb: wgpu::Buffer,
@@ -556,6 +570,26 @@ impl CdlodRenderer {
             &[],
             true,
         );
+        // Rock forms from worldgen (sea stacks, tors), drawn like props from instances.
+        let rock_inst_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<RockInst>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Uint32x4],
+        };
+        let rock_pipeline = field_pipeline(
+            "cdlod rock pipeline",
+            "vs_rock",
+            "fs_rock",
+            &[Some(rock_inst_layout.clone())],
+            false,
+        );
+        let rock_shadow_pipeline = field_pipeline(
+            "cdlod rock shadow pipeline",
+            "vs_rock_shadow",
+            "fs_rock_shadow",
+            &[Some(rock_inst_layout)],
+            true,
+        );
         let smoke_pipeline = field_pipeline(
             "cdlod chimney smoke pipeline",
             "vs_smoke",
@@ -723,6 +757,8 @@ impl CdlodRenderer {
             terrain_pipeline,
             terrain_shadow_pipeline,
             prop_pipeline,
+            rock_pipeline,
+            rock_shadow_pipeline,
             prop_shadow_pipeline,
             tree_pipeline,
             tree_shadow_pipeline,
@@ -746,6 +782,7 @@ impl CdlodRenderer {
             smoke_pipeline,
             deco_buf,
             settlements: Vec::new(),
+            rock_forms: Vec::new(),
             clock: web_time::Instant::now(),
             light_pipeline,
             grid_vb,
@@ -921,6 +958,7 @@ impl CdlodRenderer {
             .iter()
             .map(|s| snap_dry_hearth_site(world, &self.scale, s.x as i64, s.y as i64))
             .collect();
+        self.rock_forms = world.manifest.rock_forms.clone();
         self.settlements = self
             .starts_world
             .iter()
@@ -1222,6 +1260,33 @@ impl CdlodRenderer {
             }
         }
         queue.write_buffer(&self.deco_buf, 0, bytemuck::bytes_of(&deco));
+
+        // Rock forms in view (the shader drops those outside the tile or under half a dab).
+        let mut rocks: Vec<RockInst> = Vec::new();
+        for r in &self.rock_forms {
+            let (wx, wz) = (r.x as f64 * self.scale.cell_m, r.y as f64 * self.scale.cell_m);
+            if (wx - target_world.x).abs().max((wz - target_world.z).abs()) > view_r * 1.5 {
+                continue;
+            }
+            if rocks.len() < MAX_ROCKS {
+                let l = origin.to_local(DVec3::new(wx, 0.0, wz));
+                let kind = if r.kind == crate::world::RockKind::Stack { 0.0 } else { 1.0 };
+                rocks.push(RockInst {
+                    pos: [l.x, l.z, r.height_m, r.radius_m],
+                    dims: [kind, (r.seed >> 8) as f32 / 16_777_216.0, 0.0, 0.0],
+                    unused: [0; 4],
+                });
+            }
+        }
+        let rock_count = rocks.len() as u32;
+        if rocks.is_empty() {
+            rocks.push(RockInst::zeroed());
+        }
+        let rock_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod rock forms"),
+            contents: bytemuck::cast_slice(&rocks),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
         let house_count = houses.len() as u32;
         let dummy_house = [HouseInst::zeroed()];
         let house_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1556,6 +1621,11 @@ impl CdlodRenderer {
                     spass.set_vertex_buffer(0, house_buf.slice(..));
                     spass.draw(0..6, 0..house_count);
                 }
+                if rock_count > 0 {
+                    spass.set_pipeline(&self.rock_shadow_pipeline);
+                    spass.set_vertex_buffer(0, rock_buf.slice(..));
+                    spass.draw(0..6, 0..rock_count);
+                }
                 if half_width_m <= 2_800.0 {
                     spass.set_pipeline(&self.prop_shadow_pipeline);
                     spass.draw(0..6, 0..(1 + PROP_SIDE * PROP_SIDE));
@@ -1640,6 +1710,11 @@ impl CdlodRenderer {
                     rpass.draw(0..6, 0..house_count);
                     rpass.set_pipeline(&self.smoke_pipeline);
                     rpass.draw(0..SMOKE_PUFFS * 6, 0..house_count);
+                }
+                if rock_count > 0 {
+                    rpass.set_pipeline(&self.rock_pipeline);
+                    rpass.set_vertex_buffer(0, rock_buf.slice(..));
+                    rpass.draw(0..6, 0..rock_count);
                 }
                 if half_width_m <= 2_800.0 {
                     rpass.set_pipeline(&self.prop_pipeline);
@@ -2140,6 +2215,16 @@ pub(crate) fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &st
     let h = t.height;
     let cell_m = scale.cell_m as f32;
     let (ww_m, wh_m) = scale.world_size_m(w, h);
+
+    // "stack" / "tor": the first rock form of that kind (worldgen landmarks).
+    if let Some(r) = world.manifest.rock_forms.iter().find(|r| {
+        (focus_tag == "stack" && r.kind == crate::world::RockKind::Stack)
+            || (focus_tag == "tor" && r.kind == crate::world::RockKind::Tor)
+    }) {
+        let i = t.index(r.x as i64, r.y as i64).unwrap_or(0);
+        let y = t.elevation_m[i].max(t.sea_level_m) as f64;
+        return DVec3::new(r.x as f64 * scale.cell_m, y, r.y as f64 * scale.cell_m);
+    }
 
     if focus_tag == "ford" {
         let mut best: Option<(f32, usize, usize)> = None;

@@ -295,6 +295,28 @@ pub struct Manifest {
     pub parcels: Vec<Parcel>,
     #[serde(default)]
     pub parcel_edges: Vec<ParcelEdge>,
+    #[serde(default)]
+    pub rock_forms: Vec<RockForm>,
+}
+
+/// A rock form smaller than a cell (worldgen landmarks.rs): a sea stack or a tor.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RockForm {
+    pub kind: RockKind,
+    /// Position in cells (fractional).
+    pub x: f32,
+    pub y: f32,
+    pub radius_m: f32,
+    /// Top above sea level (stack) or above its ground (tor).
+    pub height_m: f32,
+    pub seed: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RockKind {
+    Stack,
+    Tor,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -856,4 +856,7 @@ pub struct WorldManifest {
     pub starts: Vec<StartSite>,
     pub parcels: Vec<ParcelInfo>,
     pub parcel_edges: Vec<ParcelEdge>,
+    /// Rock forms smaller than a cell (sea stacks, tors), drawn as solids (`landmarks.rs`).
+    #[serde(default)]
+    pub rock_forms: Vec<crate::landmarks::RockForm>,
 }
