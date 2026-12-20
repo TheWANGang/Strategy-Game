@@ -52,6 +52,13 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    if args.get(1).map(String::as_str) == Some("--cdlod-anim") {
+        if let Err(e) = cdlod::run_anim(&args[2..]) {
+            eprintln!("cdlod anim failed: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("--cdlod-sweep") {
         if let Err(e) = cdlod::run_sweep(&args[2..]) {
             eprintln!("cdlod sweep failed: {e}");

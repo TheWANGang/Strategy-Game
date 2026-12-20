@@ -155,6 +155,7 @@ pub struct CdlodRenderer {
     deco_buf: wgpu::Buffer,
     settlements: Vec<settlement::Settlement>,
     clock: web_time::Instant,
+    time_override_s: Option<f32>,
     light_pipeline: wgpu::RenderPipeline,
     grid_vb: wgpu::Buffer,
     grid_ib: wgpu::Buffer,
@@ -777,6 +778,7 @@ impl CdlodRenderer {
             deco_buf,
             settlements: Vec::new(),
             clock: web_time::Instant::now(),
+            time_override_s: None,
             light_pipeline,
             grid_vb,
             grid_ib,
@@ -1302,7 +1304,8 @@ impl CdlodRenderer {
                 focus_local.x,
                 focus_local.y,
                 focus_local.z,
-                self.clock.elapsed().as_secs_f32(),
+                self.time_override_s
+                    .unwrap_or_else(|| self.clock.elapsed().as_secs_f32()),
             ],
             sun: [sun.x, sun.y, sun.z, half_width_m],
             eye: [eye_dir.x, eye_dir.y, eye_dir.z, art_px_m],
@@ -2411,6 +2414,67 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     }
     std::fs::write(&out, ppm).map_err(|e| e.to_string())?;
     println!("wrote {out} ({w}x{h})");
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Headless animated sequence renderer on the hardware GPU (Vulkan HighPerformance):
+/// `worldgen-viewer --cdlod-anim out_dir [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak] [frames] [fps]`
+pub fn run_anim(args: &[String]) -> Result<(), String> {
+    let out_dir = args.first().cloned().unwrap_or_else(|| "anim_frames".into());
+    let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
+    let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(42);
+    let w: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(960);
+    let h: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(540);
+    let half_w: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(450.0);
+    let yaw: f32 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(45.0);
+    let focus_tag = args.get(7).map(String::as_str).unwrap_or("ford");
+    let frames: u32 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(36);
+    let fps: f32 = args.get(9).and_then(|s| s.parse().ok()).unwrap_or(15.0);
+
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let world = world::generate(&preset, seed, 6, 1, &world::Shape::default())
+        .map_err(|e| e.to_string())?;
+    let scale = ScaleConfig::default();
+    let target = pick_focus_site(&world, &scale, focus_tag);
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no adapter: {e}"))?;
+    let info = adapter.get_info();
+    println!("adapter: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("cdlod anim"),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no device: {e}"))?;
+
+    let mut renderer = CdlodRenderer::new(&device, scale);
+    renderer.load_world(&device, &queue, &world);
+    let pitch = 36.0_f32;
+    let t0 = std::time::Instant::now();
+    for f in 0..frames {
+        renderer.time_override_s = Some(f as f32 / fps.max(1.0));
+        let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for px in rgba.chunks_exact(4) {
+            ppm.extend_from_slice(&px[..3]);
+        }
+        let path = format!("{out_dir}/f_{f:04}.ppm");
+        std::fs::write(&path, ppm).map_err(|e| e.to_string())?;
+    }
+    println!(
+        "rendered {frames} frames ({w}x{h} @ {fps} fps) in {} ms to {out_dir}",
+        t0.elapsed().as_millis()
+    );
     Ok(())
 }
 

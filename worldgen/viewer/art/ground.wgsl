@@ -121,15 +121,29 @@ fn water_look(g: GroundSite) -> GOut {
         );
         let ribbon = vnoise(streak_q, 73u) * 0.65 + vnoise(streak_q * vec2<f32>(1.8, 2.2) + vec2<f32>(-drift * 0.3, 4.1), 79u) * 0.35;
 
-        if depth < 0.85 && micro_vis > 0.05 {
+        // Water <-> in-stream boulders: emergent rocks get white splash collars and downstream wakes.
+        let wake_vis = micro_vis > 0.15 && f_spd > 0.08;
+        let is_steep_drop = g.bed_grad_m > 0.22;
+
+        if depth < 1.15 && micro_vis > 0.05 {
             let cob = eval_micro_clumps(g.xz, 3.4, 0.72);
-            if cob.is_stone && cob.h > 0.44 && micro_vis > 0.5 {
-                out.albedo = gbuf(MAT_ROCK, (cob.cell_tone - 0.5) * 0.6, 0.0);
+            if cob.is_stone && cob.h > 0.42 && micro_vis > 0.45 {
+                // Wet emergent boulder sitting directly inside the stream (darkened rim at waterline).
+                out.albedo = gbuf(MAT_ROCK, (cob.cell_tone - 0.5) * 0.5 - 0.25, 0.22);
                 out.normal = vec4<f32>(normalize(vec3<f32>(-cob.grad.x * 0.35, 1.0, -cob.grad.y * 0.35)) * 0.5 + 0.5, 0.76);
                 return out;
             }
-            // Shallow gravel ford riffles: serene teal with occasional flowing white streaks.
-            band = select(4.0, 5.0, ribbon > 0.72 && micro_vis > 0.35);
+            // Check slightly upstream for a boulder so water parts around it with a foam collar & wake.
+            var wake = false;
+            if wake_vis {
+                let up1 = eval_micro_clumps(g.xz - f_dir * 2.2, 3.4, 0.72);
+                let up2 = eval_micro_clumps(g.xz - f_dir * 5.0, 3.4, 0.72);
+                let collar = up1.is_stone && up1.h > 0.42;
+                let tail = up2.is_stone && up2.h > 0.44 && ribbon > 0.48;
+                wake = collar || tail;
+            }
+            // Shallow gravel ford riffles: serene teal with boulder wakes & flowing white streaks.
+            band = select(4.0, 5.0, wake || (ribbon > 0.72 && micro_vis > 0.35));
         } else {
             // Thalweg depth banding: deeper royal blue along outside cut bank & centre,
             // luminous shallow teal hugging inside point bars and gentle margins.
@@ -139,16 +153,20 @@ fn water_look(g: GroundSite) -> GOut {
             if is_shallow_bar && depth < 2.2 {
                 band = 4.0;
             } else if g.bank_dist > -2.5 && g.art_px_m < 4.5 {
-                band = min(band + 1.0, 4.0); // crisp shallow margin sheen
+                // Breathing bank margin sheen that laps against stones and roots.
+                let lap = sin(g.time_s * 1.9 + u_along * 0.14) * 0.8;
+                if g.bank_dist + lap > -2.2 {
+                    band = min(band + 1.0, 4.0);
+                }
             }
 
-            // Coherent whitewater streaks on rapids, falls & riffles (never speckled static!).
+            // Coherent whitewater streaks on rapids, falls & mountain cascades (never speckled static!).
             let ww_vis = 1.0 - smoothstep(4.5, 14.0, g.art_px_m);
-            let wf = g.white_plume * ww_vis;
+            let wf = max(g.white_plume, select(0.0, clamp((g.bed_grad_m - 0.18) * 3.2, 0.0, 0.95), is_steep_drop)) * ww_vis;
             if wf > 0.12 {
-                if wf > 0.52 && ribbon > 0.58 {
-                    band = 5.0; // crisp white rapid crest ribbon
-                } else if ribbon > 0.70 - wf * 0.38 {
+                if wf > 0.50 && ribbon > 0.52 {
+                    band = 5.0; // crisp tumbling cascade / rapid crest ribbon
+                } else if ribbon > 0.68 - wf * 0.40 {
                     band = max(band, 4.0); // silky light-teal riffle streak
                 }
             }
@@ -157,12 +175,12 @@ fn water_look(g: GroundSite) -> GOut {
             if dot(f_dir, f_dir) > 0.1 && g.art_px_m < 7.5 {
                 let da = u_along / (g.art_px_m * 5.0) - drift * 0.75;
                 let dc = v_across / (g.art_px_m * 1.1);
-                if hash2(vec2<i32>(i32(floor(da)), i32(floor(dc))), 71u) < 0.022 + wf * 0.03 {
+                if hash2(vec2<i32>(i32(floor(da)), i32(floor(dc))), 71u) < 0.022 + wf * 0.035 {
                     band = min(band + 1.0, 5.0);
                 }
             }
         }
-    } else if shore_px < 1.0 {
+    } else if shore_px + sin(g.time_s * 1.45 + vnoise(g.xz / 45.0, 61u) * 6.2832) * 0.45 < 1.0 {
         band = 5.0;
     } else if shore_px < 2.5 || depth < 4.0 {
         band = 4.0;
@@ -377,10 +395,31 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     var surf_class = look.surf_class;
     var ao = look.ao;
 
-    // Wet margins along streams: calm patches of marsh and lush grass (never noisy checkerboard).
+    // Wet margins along streams & coasts: water visibly darkens adjacent rock/sand/bank
+    // (damp splash rim), and calm marsh/lush patches border slower streams.
+    let wet_rim = (g.bank_dist < 4.5 && g.bank_dist >= 0.0) || (g.bed < g.sea + 1.2 && g.wet_depth <= 0.0);
+    if wet_rim && micro_vis > 0.12 {
+        ao = max(ao, 0.22);
+    }
     if look.from_cover && !on_canopy && g.bank_dist + macro_patch * 14.0 < 20.0 && micro_vis > 0.2 {
         let marsh_patch = vnoise(xz / 42.0, 67u) + (cell_seed - 0.5) * 0.25;
         mat = select(MAT_LUSH, MAT_MARSH, marsh_patch > 0.60);
+    }
+
+    // Drifting mist / spray wisps rising off steep mountain cascades & whitewater banks.
+    if g.bank_dist >= 0.0 && g.bank_dist < 8.5 && g.white_plume > 0.45 && micro_vis > 0.25 {
+        let spray_q = vec2<f32>(xz.x / 5.5 - g.time_s * 0.9, xz.y / 5.5 - g.time_s * 0.5);
+        if vnoise(spray_q, 99u) > 0.80 {
+            mat = MAT_SMOKE;
+            ao = 0.0;
+        }
+    }
+
+    // Coherent wind waves rippling across open grass, steppe, lush meadow & heather.
+    var wind_tone = 0.0;
+    if look.from_cover && !on_canopy && (mat == MAT_GRASS || mat == MAT_STEPPE || mat == MAT_LUSH || mat == MAT_HEATHER) {
+        let wind_phase = dot(xz, vec2<f32>(0.82, 0.57)) * 0.042 - g.time_s * 1.15 + macro_patch * 2.4;
+        wind_tone = smoothstep(0.55, 0.98, sin(wind_phase)) * 0.42;
     }
 
     // Alpine snow: clings in concave couloirs, bowls & upper benches while steep dark rock ribs
@@ -446,7 +485,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
 
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
-    let tone = ground_marks(mat, xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone;
+    let tone = ground_marks(mat, xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + wind_tone + look.tone;
 
     var out: GOut;
     out.albedo = gbuf(mat, tone, ao);
