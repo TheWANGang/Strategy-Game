@@ -166,6 +166,34 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         level = max(level, 0.75);
     }
 
+    // Selective outline, in the palette (pixel-art rule): a standing thing's silhouette
+    // pixels on the side turned from the sun step down to a dark shade of its own ramp; the
+    // sunlit side keeps no line. Only where the thing is at least two pixels thick there, so
+    // small crowns are not swallowed by their own outline.
+    if surf_class > 0.84 {
+        let sun2 = vec2<f32>(dot(u.sun.xyz, u.cam_right.xyz), dot(u.sun.xyz, u.cam_up.xyz));
+        let offs = array<vec2<i32>, 4>(
+            vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
+        );
+        var dark_edge = false;
+        for (var k = 0; k < 4; k++) {
+            let q = clamp(px + offs[k], vec2<i32>(0), size - 1);
+            let back = clamp(px - offs[k], vec2<i32>(0), size - 1);
+            let dq = textureLoad(g_depth, q, 0);
+            let db = textureLoad(g_depth, back, 0);
+            let behind = dq - d > 0.0024;
+            let thick = abs(db - d) < 0.0012 && textureLoad(g_normal, back, 0).w > 0.84;
+            // Screen offset with y up.
+            let o = vec2<f32>(f32(offs[k].x), -f32(offs[k].y));
+            if behind && thick && dot(o, sun2) < 0.1 {
+                dark_edge = true;
+            }
+        }
+        if dark_edge {
+            level = min(level - 1.6, 1.0);
+        }
+    }
+
     if u.hearth.w > 0.5 && u.sun.w < 3200.0 {
         let to_fire = vec3<f32>(u.hearth.x, local_pos.y + 3.5, u.hearth.z) - local_pos;
         level += 0.9 / (1.0 + dot(to_fire, to_fire) / 420.0);

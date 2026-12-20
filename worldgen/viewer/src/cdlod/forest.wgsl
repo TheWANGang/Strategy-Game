@@ -154,8 +154,10 @@ fn trees_field(p: vec3<f32>, px: f32) -> Part {
             if m.w < 0.5 {
                 continue;
             }
-            let kk = floor(m.w / 100.0);
-            let h = m.w - kk * 100.0;
+            let early = m.w >= 25600.0; // AUTUMN_FLAG, forest_map.wgsl
+            let w_code = select(m.w, m.w - 25600.0, early);
+            let kk = floor(w_code / 100.0);
+            let h = w_code - kk * 100.0;
             let code = u32(kk);
             let foot = fu.map.xy + (vec2<f32>(t) + 0.5) * sp_m + m.xz;
             let q = p - vec3<f32>(foot.x, m.y, foot.y);
@@ -170,6 +172,10 @@ fn trees_field(p: vec3<f32>, px: f32) -> Part {
             if td.crown < best {
                 best = td.crown;
                 mat = code % 32u;
+                // Early autumn shows once the crown is big enough to read as a tree.
+                if early && seed_rnd(seed, 9u) < smoothstep(2.5, 5.0, h * 0.6 / px) {
+                    mat = MAT_AUTUMN;
+                }
                 tone = (seed_rnd(seed, 8u) - 0.5) * 0.7;
                 bark = select(MAT_BARK, MAT_BIRCHBARK, form == FORM_NARROW);
             }

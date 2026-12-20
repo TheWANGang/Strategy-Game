@@ -1,11 +1,11 @@
 // Art-pixel selective silhouette & sky composite pass (ADR 0029):
-//   - Foreground-tinted cool silhouette outlines ONLY on standing 2.5D objects (`class > 0.84`:
-//     trees, trunks, boulders, reeds, campfire/structures) — NEVER terrain contour ink.
+//   - Cluster cleanup on standing 2.5D objects (`class > 0.84`); their selective outlines
+//     are drawn in the light pass in palette shades, never terrain contour ink.
 //   - Crisp 1-px sunlit lip highlight on sharp rock crags/cliffs (`0.70 < class < 0.84`).
 //   - Sky gradient. No vignette or colour grading: lit pixels are palette colours (palette.rs).
 
 struct PostParams {
-    // x: outline strength, y: depth threshold, z: cliff lip highlight strength, w: reserved
+    // x, y: unused (outlines moved to the light pass), z: cliff lip highlight strength
     params: vec4<f32>,
 }
 
@@ -41,30 +41,40 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let n = nk.xyz * 2.0 - 1.0;
     let kind = nk.w;
 
-    // Selective outline: ONLY when a standing object (`front_kind > 0.84`) silhouettes over background!
-    var nearer = 0.0;
-    var front = col;
-    var front_kind = 0.0;
+    // Cluster cleanup (pixel-art rule): on standing things, a lone pixel whose four
+    // neighbours are another colour, three or more of them the same one, takes that colour.
+    // Outlines are drawn in the light pass, in palette shades.
     let offs = array<vec2<i32>, 4>(
         vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
     );
-    for (var k = 0; k < 4; k++) {
-        let q = clamp(px + offs[k], vec2<i32>(0), size - 1);
-        let gap = d - depth_at(q, size);
-        if gap > nearer {
-            let qk = textureLoad(scene_norm, q, 0).w;
-            if qk > 0.84 {
-                nearer = gap;
-                front = textureLoad(lit_col, q, 0).rgb;
-                front_kind = qk;
+    if kind > 0.84 {
+        var nc: array<vec3<f32>, 4>;
+        var lone = true;
+        for (var k = 0; k < 4; k++) {
+            let q = clamp(px + offs[k], vec2<i32>(0), size - 1);
+            nc[k] = textureLoad(lit_col, q, 0).rgb;
+            let same_surface = abs(depth_at(q, size) - d) < 0.0012 && textureLoad(scene_norm, q, 0).w > 0.84;
+            if !same_surface || all(abs(nc[k] - col) < vec3<f32>(0.004)) {
+                lone = false;
+            }
+        }
+        if lone {
+            for (var k = 0; k < 4; k++) {
+                var votes = 0;
+                for (var j = 0; j < 4; j++) {
+                    if all(abs(nc[j] - nc[k]) < vec3<f32>(0.004)) {
+                        votes += 1;
+                    }
+                }
+                if votes >= 3 {
+                    col = nc[k];
+                    break;
+                }
             }
         }
     }
 
-    if front_kind > 0.84 && nearer > p.params.y {
-        let outline_col = front * vec3<f32>(0.56, 0.60, 0.76);
-        col = mix(col, outline_col, p.params.x);
-    } else if kind > 0.70 && kind < 0.84 {
+    if kind > 0.70 && kind < 0.84 {
         // Subtle 1-px sunlit crest highlight on exposed rock crags and cliff lips.
         let q = clamp(px + vec2<i32>(0, -1), vec2<i32>(0), size - 1);
         let nq = textureLoad(scene_norm, q, 0);

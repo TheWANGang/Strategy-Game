@@ -44,6 +44,9 @@ fn cleared(local_xz: vec2<f32>) -> bool {
     return hit;
 }
 
+// Added to a tree's code when it turns early (see forest.wgsl).
+const AUTUMN_FLAG: f32 = 25600.0;
+
 fn tree_code(h: f32, mat: u32, form: u32) -> f32 {
     return h + 100.0 * f32(mat + 32u * form);
 }
@@ -122,7 +125,9 @@ fn cs_forest_map(@builtin(global_invocation_id) gid: vec3<u32>) {
         * (0.85 + 0.3 * seed_rnd(seed, 5u));
     // Height: true size times the shared exaggeration (mod.rs SIZE_EXAGGERATION = 2).
     let h = 18.0 * 1.1 * 2.0 * (0.82 + 0.44 * seed_rnd(seed, 6u)) * stature;
+    // A few deciduous trees turn early; flagged, so the trace can keep them green while they
+    // are too small to read as a tree rather than a speck.
     let autumn = species_is_deciduous(sp) && seed_rnd(seed, 7u) > 0.97;
-    let mat = select(foliage_mat(sp), MAT_AUTUMN, autumn);
-    textureStore(forest_out, texel, vec4<f32>(off.x, bed, off.y, tree_code(min(h, 99.0), mat, tree_form(sp))));
+    let code = tree_code(min(h, 99.0), foliage_mat(sp), tree_form(sp)) + select(0.0, AUTUMN_FLAG, autumn);
+    textureStore(forest_out, texel, vec4<f32>(off.x, bed, off.y, code));
 }
