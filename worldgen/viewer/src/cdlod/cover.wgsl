@@ -138,34 +138,6 @@ fn settlement_keep(local_xz: vec2<f32>) -> f32 {
     return smoothstep(150.0, 260.0, r);
 }
 
-// Keep in step with TREE_BASE_SPACING_M and `scatter_trees_topfer` in mod.rs.
-const TREE_SPACING_M: f32 = 24.0;
-
-// Tree sprites and the ground-drawn canopy hand over by zoom, never by place: a spatial
-// boundary shows as a square on screen. Sprites are scattered over the whole synthesized
-// tile, which is what covers the view (mirrors `scatter_trees_topfer`), up to a cap of
-// cells. While the cap is not reached every tree is a sprite; as zooming out nears it,
-// sprites thin out per tree (random threshold) and the canopy drawn by the ground takes
-// over, gone before the cap could leave part of the tile bare. Returns the sprite share.
-const TREE_HALF_CELLS_MAX: f32 = 160.0;
-const TREE_TILE_HALF: f32 = 1.4;
-const TREE_HANDOVER_END: f32 = 0.88; // synth tile half-span, in view half-widths (mod.rs)
-fn tree_sprite_share() -> f32 {
-    let full_until = TREE_HALF_CELLS_MAX * TREE_SPACING_M / TREE_TILE_HALF;
-    // Ends at 0.88 of the cap (about 2.4 km) so it doesn't stack on the art-scale step at
-    // 2.6 km half-width.
-    return 1.0 - smoothstep(full_until * 0.45, full_until * TREE_HANDOVER_END, u.sun.w);
-}
-
-// Whether the tree with random `r` (0..1) is drawn as a sprite here: by zoom share, and
-// inside the loaded tile.
-fn tree_is_sprite(world_xz: vec2<f32>, r: f32) -> bool {
-    let lo = u.tile_rect.xy;
-    let hi = lo + u.tile_rect.zw;
-    let tile = min(min(world_xz.x - lo.x, hi.x - world_xz.x), min(world_xz.y - lo.y, hi.y - world_xz.y));
-    return r < tree_sprite_share() && tile > 0.0;
-}
-
 // Foliage ramp per species (palette rows, id = row + 1; see palette.rs).
 fn foliage_mat(sp: u32) -> u32 {
     switch sp {

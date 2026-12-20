@@ -25,8 +25,14 @@ const NO_WATER: f32 = -1.0e5;
 const TILE_RES: u32 = 1024;
 const SHADOW_RES: u32 = 2048;
 const MAX_RIVER_SEGMENTS: usize = 16_384;
-const TREE_CARDS: u32 = 1; // one impostor quad per tree
-const TREE_BASE_SPACING_M: f64 = 24.0;
+/// Tree lattice spacing (m); keep in step with forest_map.wgsl and cover.wgsl.
+const FOREST_SPACING_M: f64 = 24.0;
+/// Forest map texels per side: 512 x 24 m covers about 12 km round the focus.
+const FOREST_MAP_SIDE: u32 = 512;
+/// The map recentres in steps of this many cells.
+const FOREST_MAP_STEP: i64 = 32;
+/// Top of the forest layer above the ground (forest_common.wgsl FOREST_TOP_M).
+const FOREST_TOP_M: f32 = 60.0;
 /// Prop lattice sites per side (props.wgsl `side`).
 const PROP_SIDE: u32 = 192;
 /// Screen pixels per art pixel, the same at every zoom.
@@ -37,8 +43,6 @@ const TREE_TRUE_SIZE_M: f32 = 18.0;
 /// One size exaggeration shared by houses and trees, the same at every zoom (ADR 0026 §7):
 /// nothing on the ground changes size while zooming.
 const SIZE_EXAGGERATION: f32 = settlement::HOUSE_SCALE as f32;
-/// Reserved tree seed meaning "planted": skips clearing and growth rules (see trees.wgsl).
-const PLANTED_TREE_SEED: u32 = 0xFFFF_FF51;
 /// Smoke puffs per chimney; keep in step with `PUFFS` in houses.wgsl.
 const SMOKE_PUFFS: u32 = 30;
 
@@ -108,11 +112,16 @@ struct DecoUniform {
     plots: [[f32; 4]; MAX_DECO_PLOTS * 2], // [cx, cz, yaw, kind], [half x, half z, 0, 0]
 }
 
+/// Keep in step with `Forest` in forest_common.wgsl.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct TreeInst {
-    local_xz_size: [f32; 3],
-    seed: u32,
+struct ForestUniform {
+    inv_sun_vp: [[f32; 4]; 4],
+    map: [f32; 4],   // xy: corner of texel (0, 0) (local m), z: spacing, w: side
+    cell0: [i32; 4], // xy: global cell of texel (0, 0), z: landmark count
+    view: [f32; 4],  // x: top of the forest layer (m), y: art pixel (m), z: tree share
+    size: [f32; 4],  // xy: G-buffer size, zw: shadow map size
+    landmarks: [[f32; 4]; 8],
 }
 
 pub struct CdlodRenderer {
@@ -128,7 +137,17 @@ pub struct CdlodRenderer {
     voxel_pipeline: wgpu::RenderPipeline,
     voxel_shadow_pipeline: wgpu::RenderPipeline,
     prop_pipeline: wgpu::RenderPipeline,
-    tree_pipeline: wgpu::RenderPipeline,
+    forest_pipeline: wgpu::RenderPipeline,
+    forest_shadow_pipeline: wgpu::RenderPipeline,
+    forest_map_pipeline: wgpu::ComputePipeline,
+    forest_cs_bgl: wgpu::BindGroupLayout,
+    forest_cs_out_bgl: wgpu::BindGroupLayout,
+    forest_bgl: wgpu::BindGroupLayout,
+    forest_buf: wgpu::Buffer,
+    forest_map_view: wgpu::TextureView,
+    cached_forest_key: [f32; 12],
+    /// Ground elevation per world cell (m, before relief scale), for the forest layer's top.
+    elev_cells: Vec<f32>,
     house_pipeline: wgpu::RenderPipeline,
     house_shadow_pipeline: wgpu::RenderPipeline,
     smoke_pipeline: wgpu::RenderPipeline,
@@ -137,7 +156,6 @@ pub struct CdlodRenderer {
     deco_buf: wgpu::Buffer,
     settlements: Vec<settlement::Settlement>,
     clock: web_time::Instant,
-    tree_shadow_pipeline: wgpu::RenderPipeline,
     light_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
     present_pipeline: wgpu::RenderPipeline,
@@ -160,7 +178,6 @@ pub struct CdlodRenderer {
     swatch_view: Option<wgpu::TextureView>,
     /// Land cover per world cell (`cover.wgsl`).
     cover_view: Option<wgpu::TextureView>,
-    tree_views: Option<(wgpu::TextureView, wgpu::TextureView)>,
     river_buf: Option<wgpu::Buffer>,
     river_count: u32,
     world_w_cells: usize,
@@ -286,16 +303,6 @@ impl CdlodRenderer {
                 ),
                 texture_entry(
                     3,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                texture_entry(
-                    4,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                texture_entry(
-                    5,
                     wgpu::ShaderStages::FRAGMENT,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
@@ -475,29 +482,96 @@ impl CdlodRenderer {
             cache: None,
         });
 
-        let tree_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod trees"),
+        // Trees as fields (forest_map.wgsl, forest.wgsl): a compute pass fills the forest map,
+        // one texel per lattice cell; a fullscreen pass traces it per art pixel.
+        let forest_cs_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod forest map bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
+                texture_entry(
+                    1,
+                    wgpu::ShaderStages::COMPUTE,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
+                storage_entry(6, wgpu::ShaderStages::COMPUTE),
+                texture_entry(
+                    7,
+                    wgpu::ShaderStages::COMPUTE,
+                    wgpu::TextureSampleType::Uint,
+                ),
+            ],
+        });
+        let forest_cs_out_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod forest map out bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
+                storage_tex_entry(2),
+            ],
+        });
+        let forest_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod forest bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                texture_entry(
+                    1,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
+            ],
+        });
+        let forest_map_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod forest map"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("cover.wgsl"), include_str!("trees.wgsl")).into(),
+                concat!(
+                    include_str!("cover.wgsl"),
+                    include_str!("forest_common.wgsl"),
+                    include_str!("forest_map.wgsl")
+                )
+                .into(),
             ),
         });
-        let tree_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TreeInst>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
-        })];
-        let tree_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod tree pipeline"),
-            layout: Some(&scene_layout),
+        let forest_map_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod forest map layout"),
+            bind_group_layouts: &[Some(&forest_cs_bgl), Some(&forest_cs_out_bgl)],
+            immediate_size: 0,
+        });
+        let forest_map_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("cdlod forest map pipeline"),
+                layout: Some(&forest_map_layout),
+                module: &forest_map_shader,
+                entry_point: Some("cs_forest_map"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        let forest_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod forest"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("cover.wgsl"),
+                    include_str!("forest_common.wgsl"),
+                    include_str!("forest.wgsl")
+                )
+                .into(),
+            ),
+        });
+        let forest_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod forest layout"),
+            bind_group_layouts: &[Some(&scene_bgl), Some(&forest_bgl)],
+            immediate_size: 0,
+        });
+        let forest_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod forest pipeline"),
+            layout: Some(&forest_layout),
             vertex: wgpu::VertexState {
-                module: &tree_shader,
-                entry_point: Some("vs_tree"),
-                buffers: &tree_buffers,
+                module: &forest_shader,
+                entry_point: Some("vs_forest"),
+                buffers: &[],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: &tree_shader,
-                entry_point: Some("fs_tree"),
+                module: &forest_shader,
+                entry_point: Some("fs_forest"),
                 targets: &[gbuf_target(), gbuf_target()],
                 compilation_options: Default::default(),
             }),
@@ -511,31 +585,54 @@ impl CdlodRenderer {
             multiview_mask: None,
             cache: None,
         });
-        let tree_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod tree shadow pipeline"),
-            layout: Some(&scene_layout),
-            vertex: wgpu::VertexState {
-                module: &tree_shader,
-                entry_point: Some("vs_tree_shadow"),
-                buffers: &tree_buffers,
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &tree_shader,
-                entry_point: Some("fs_tree_shadow"),
-                targets: &[],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(depth_state()),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
+        let forest_shadow_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("cdlod forest shadow pipeline"),
+                layout: Some(&forest_layout),
+                vertex: wgpu::VertexState {
+                    module: &forest_shader,
+                    entry_point: Some("vs_forest"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &forest_shader,
+                    entry_point: Some("fs_forest_shadow"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(depth_state()),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        let forest_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod forest uniform"),
+            size: std::mem::size_of::<ForestUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
+        let forest_map_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("cdlod forest map"),
+                size: wgpu::Extent3d {
+                    width: FOREST_MAP_SIDE,
+                    height: FOREST_MAP_SIDE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
 
         // Settlement houses: an instanced unit mesh.
         let house_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -849,7 +946,16 @@ impl CdlodRenderer {
             voxel_pipeline,
             voxel_shadow_pipeline,
             prop_pipeline,
-            tree_pipeline,
+            forest_pipeline,
+            forest_shadow_pipeline,
+            forest_map_pipeline,
+            forest_cs_bgl,
+            forest_cs_out_bgl,
+            forest_bgl,
+            forest_buf,
+            forest_map_view,
+            cached_forest_key: [f32::NAN; 12],
+            elev_cells: Vec::new(),
             house_pipeline,
             house_shadow_pipeline,
             smoke_pipeline,
@@ -858,7 +964,6 @@ impl CdlodRenderer {
             deco_buf,
             settlements: Vec::new(),
             clock: web_time::Instant::now(),
-            tree_shadow_pipeline,
             light_pipeline,
             post_pipeline,
             present_pipeline,
@@ -880,7 +985,6 @@ impl CdlodRenderer {
             palette_view: None,
             swatch_view: None,
             cover_view: None,
-            tree_views: None,
             river_buf: None,
             river_count: 0,
             world_w_cells: 0,
@@ -910,6 +1014,7 @@ impl CdlodRenderer {
         self.starts_world.clear();
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_forest_key = [f32::NAN; 12];
     }
 
     pub fn world_size_m(&self) -> (f64, f64) {
@@ -923,20 +1028,6 @@ impl CdlodRenderer {
         if self.palette_view.is_none() {
             self.palette_view = Some(palette::create_palette_texture(device, queue));
             self.swatch_view = Some(palette::create_swatch_texture(device, queue));
-            self.tree_views = Some((
-                palette::create_rgba_texture(
-                    device,
-                    queue,
-                    palette::TREE_MAT_PNG,
-                    "tree impostor materials",
-                ),
-                palette::create_rgba_texture(
-                    device,
-                    queue,
-                    palette::TREE_NRM_PNG,
-                    "tree impostor normals",
-                ),
-            ));
         }
         let t = &world.terrain;
         let w = t.width;
@@ -1029,6 +1120,7 @@ impl CdlodRenderer {
         );
         self.macro_view = Some(macro_tex.create_view(&wgpu::TextureViewDescriptor::default()));
         self.cover_view = Some(create_cover_texture(device, queue, world));
+        self.elev_cells = t.elevation_m.clone();
 
         let mut segs = extract_river_segments(world, &self.scale, MAX_RIVER_SEGMENTS);
         self.river_count = segs.len() as u32;
@@ -1069,6 +1161,7 @@ impl CdlodRenderer {
             .collect();
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_forest_key = [f32::NAN; 12];
     }
 
     /// Zero-readback GPU render (shared by interactive `app.rs` and headless snapshots).
@@ -1278,35 +1371,22 @@ impl CdlodRenderer {
             usage: wgpu::BufferUsages::VERTEX,
         });
 
-        // World-fixed Töpfer's Radical Law tree scatter (zero zoom swimming!).
-        let mut trees = scatter_trees_topfer(&origin, target_world, tile_rect, half_width_m);
-        // Landmark trees on settlement greens (marked planted by a reserved seed), grown with
-        // the layout.
         // Settlements keep their true layout at every zoom (they used to spread about the
         // hearth as you zoomed out, so houses slid over the ground).
         let g_settle = 1.0_f32;
+        // Planted landmark trees on settlement greens: the big oak, a little taller.
+        let mut landmarks = [[0.0_f32; 4]; 8];
+        let mut landmark_count = 0usize;
         for st in &self.settlements {
             if let Some(t) = st.landmark_tree {
-                let p = st.hearth + (t - st.hearth) * g_settle as f64;
-                let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
-                let crown = TREE_TRUE_SIZE_M * 1.1 * SIZE_EXAGGERATION;
-                trees.push(TreeInst {
-                    local_xz_size: [l.x, l.z, crown],
-                    seed: PLANTED_TREE_SEED,
-                });
+                if landmark_count < landmarks.len() {
+                    let l = origin.to_local(DVec3::new(t.x, 0.0, t.y));
+                    let h = TREE_TRUE_SIZE_M * 1.1 * 1.1 * SIZE_EXAGGERATION;
+                    landmarks[landmark_count] = [l.x, 0.0, l.z, h];
+                    landmark_count += 1;
+                }
             }
         }
-        let tree_count = trees.len() as u32;
-        let dummy_tree = [TreeInst::zeroed()];
-        let tree_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cdlod trees"),
-            contents: bytemuck::cast_slice(if trees.is_empty() {
-                &dummy_tree[..]
-            } else {
-                &trees
-            }),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
 
         // Settlements in view: ground decoration and house instances, in local metres.
         let mut deco = DecoUniform::zeroed();
@@ -1449,18 +1529,6 @@ impl CdlodRenderer {
                     ),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.tree_views.as_ref().expect("trees").0,
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.tree_views.as_ref().expect("trees").1,
-                    ),
-                },
-                wgpu::BindGroupEntry {
                     binding: 6,
                     resource: self.deco_buf.as_entire_binding(),
                 },
@@ -1475,6 +1543,115 @@ impl CdlodRenderer {
             ],
         });
 
+        // Forest map window: world-fixed lattice cells round the focus, recentred in steps.
+        let cell0 = forest_map_cell0(target_world);
+        let map_corner = origin.to_local(DVec3::new(
+            cell0[0] as f64 * FOREST_SPACING_M,
+            0.0,
+            cell0[1] as f64 * FOREST_SPACING_M,
+        ));
+        // Top of the forest layer: the highest ground in the tile plus the tallest tree.
+        let top_m = self.max_ground_in(tile_rect) + FOREST_TOP_M + 40.0;
+        let forest = ForestUniform {
+            inv_sun_vp: sun_vp.inverse().to_cols_array_2d(),
+            map: [
+                map_corner.x,
+                map_corner.z,
+                FOREST_SPACING_M as f32,
+                FOREST_MAP_SIDE as f32,
+            ],
+            cell0: [cell0[0] as i32, cell0[1] as i32, landmark_count as i32, 0],
+            view: [top_m, art_px_m, tree_share(art_px_m), 0.0],
+            size: [
+                art_w as f32,
+                art_h as f32,
+                SHADOW_RES as f32,
+                SHADOW_RES as f32,
+            ],
+            landmarks,
+        };
+        queue.write_buffer(&self.forest_buf, 0, bytemuck::bytes_of(&forest));
+        let forest_key = [
+            cell0[0] as f32,
+            cell0[1] as f32,
+            tile_rect[0],
+            tile_rect[1],
+            tile_rect[2],
+            hearth[0] + origin.origin_m.x as f32,
+            hearth[2] + origin.origin_m.z as f32,
+            hearth[3],
+            deco.counts[0] as f32,
+            deco.counts[1] as f32,
+            landmark_count as f32,
+            if self.cover_view.is_some() { 1.0 } else { 0.0 },
+        ];
+        let forest_dirty = tile_dirty || self.cached_forest_key != forest_key;
+        if forest_dirty && !use_voxel {
+            let cs_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cdlod forest map bg"),
+                layout: &self.forest_cs_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.frame_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.tile_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: self.deco_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(
+                            self.cover_view.as_ref().expect("land cover"),
+                        ),
+                    },
+                ],
+            });
+            let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cdlod forest map out bg"),
+                layout: &self.forest_cs_out_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.forest_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.forest_map_view),
+                    },
+                ],
+            });
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cdlod forest map pass"),
+                timestamp_writes: None,
+            });
+            cpass.set_pipeline(&self.forest_map_pipeline);
+            cpass.set_bind_group(0, &cs_bg, &[]);
+            cpass.set_bind_group(1, &out_bg, &[]);
+            let groups = FOREST_MAP_SIDE.div_ceil(8);
+            cpass.dispatch_workgroups(groups, groups, 1);
+            drop(cpass);
+            self.cached_forest_key = forest_key;
+        }
+        let forest_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod forest bg"),
+            layout: &self.forest_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.forest_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.forest_map_view),
+                },
+            ],
+        });
+
         // Pass 1: Shadow map (cached across stationary camera frames!).
         let shadow_key = [
             origin.origin_m.x as f32,
@@ -1484,7 +1661,7 @@ impl CdlodRenderer {
             half_width_m.round(),
             if use_voxel { 1.0 } else { 0.0 },
         ];
-        if tile_dirty || self.cached_shadow_key != shadow_key {
+        if forest_dirty || self.cached_shadow_key != shadow_key {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
                 color_attachments: &[],
@@ -1511,10 +1688,10 @@ impl CdlodRenderer {
                 spass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
                 spass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
             }
-            if tree_count > 0 {
-                spass.set_pipeline(&self.tree_shadow_pipeline);
-                spass.set_vertex_buffer(0, tree_buf.slice(..));
-                spass.draw(0..TREE_CARDS * 6, 0..tree_count);
+            if !use_voxel {
+                spass.set_pipeline(&self.forest_shadow_pipeline);
+                spass.set_bind_group(1, &forest_bg, &[]);
+                spass.draw(0..3, 0..1);
             }
             if house_count > 0 {
                 spass.set_pipeline(&self.house_shadow_pipeline);
@@ -1584,10 +1761,10 @@ impl CdlodRenderer {
                 rpass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
                 rpass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
             }
-            if tree_count > 0 {
-                rpass.set_pipeline(&self.tree_pipeline);
-                rpass.set_vertex_buffer(0, tree_buf.slice(..));
-                rpass.draw(0..TREE_CARDS * 6, 0..tree_count);
+            if !use_voxel {
+                rpass.set_pipeline(&self.forest_pipeline);
+                rpass.set_bind_group(1, &forest_bg, &[]);
+                rpass.draw(0..3, 0..1);
             }
             if house_count > 0 {
                 rpass.set_pipeline(&self.house_pipeline);
@@ -1908,83 +2085,46 @@ impl CdlodRenderer {
     }
 }
 
-/// World-fixed hierarchical scatter obeying Töpfer's Radical Law (`n_f = n_a * sqrt(M_a / M_f)`).
-/// Every candidate tree sits at a permanent canonical world coordinate `(wx, wz)` on a `34.0 m`
-/// base lattice; coarse zoom octaves (`step = 2` or `4`) visit exact subsets `(gx % step == 0)`
-/// whose hierarchical priority ranks lie in `[0, 1 / step²)`, eliminating zoom swimming completely.
-/// Tree scatter extent (see cover.wgsl `tree_sprite_share`).
-const TREE_HALF_CELLS_MAX: i32 = 160;
-/// The synth tile's half-span in view half-widths (`span = half_width * 2.8` above).
-const TREE_TILE_HALF: f64 = 1.4;
-
-fn scatter_trees_topfer(
-    origin: &FloatingOrigin,
-    target_world: DVec3,
-    tile_rect: [f32; 4],
-    half_width_m: f32,
-) -> Vec<TreeInst> {
-    // Every tree on the lattice, at its true size, until the sprites hand over to the
-    // ground-drawn canopy (cover.wgsl): no thinning or growing with zoom, so no tree pops
-    // in or out while scrolling.
-    let step: i32 = 1;
-
-    let step_spacing = TREE_BASE_SPACING_M * step as f64;
-    // Keep in step with cover.wgsl (`tree_sprite_share`): trees fill the whole synth tile
-    // (which covers the view) while sprites are shown, so no edge appears on screen.
-    let full_until = TREE_HALF_CELLS_MAX as f64 * TREE_BASE_SPACING_M / TREE_TILE_HALF;
-    if half_width_m as f64 >= full_until * 0.88 {
-        // Zoomed out past the handover (cover.wgsl TREE_HANDOVER_END): the ground draws all canopy.
-        return Vec::new();
-    }
-    let view_span = tile_rect[2] as f64;
-    let half_cells = ((view_span * 0.5 / step_spacing).ceil() as i32).clamp(8, TREE_HALF_CELLS_MAX);
-    let anchor_gx = ((target_world.x / step_spacing).floor() as i32) * step;
-    let anchor_gz = ((target_world.z / step_spacing).floor() as i32) * step;
-
-    let tile_min_x = tile_rect[0] as f64;
-    let tile_min_z = tile_rect[1] as f64;
-    let tile_max_x = tile_min_x + tile_rect[2] as f64;
-    let tile_max_z = tile_min_z + tile_rect[3] as f64;
-
-    let mut out = Vec::with_capacity(((half_cells * 2 + 1) * (half_cells * 2 + 1)) as usize);
-
-    for dz in -half_cells..=half_cells {
-        let gz = anchor_gz + dz * step;
-        for dx in -half_cells..=half_cells {
-            let gx = anchor_gx + dx * step;
-            let seed = hash2(gx, gz);
-            let jx = ((seed & 0xFF) as f64) / 255.0 - 0.5;
-            let jz = (((seed >> 8) & 0xFF) as f64) / 255.0 - 0.5;
-            let js = (((seed >> 16) & 0x0F) as f32) / 15.0;
-
-            let wx = (gx as f64 + 0.5 + jx * 0.82) * TREE_BASE_SPACING_M;
-            let wz = (gz as f64 + 0.5 + jz * 0.82) * TREE_BASE_SPACING_M;
-            if wx < tile_min_x || wx > tile_max_x || wz < tile_min_z || wz > tile_max_z {
-                continue;
-            }
-
-            let crown_m = TREE_TRUE_SIZE_M * (0.82 + js * 0.44) * SIZE_EXAGGERATION;
-
-            out.push(TreeInst {
-                local_xz_size: [
-                    (wx - origin.origin_m.x) as f32,
-                    (wz - origin.origin_m.z) as f32,
-                    crown_m,
-                ],
-                seed,
-            });
-        }
-    }
-    out
+/// Global lattice cell of the forest map's texel (0, 0): the map is centred on the focus and
+/// recentres in whole steps, so its texels stay world-fixed between steps.
+fn forest_map_cell0(target_world: DVec3) -> [i64; 2] {
+    let half = FOREST_MAP_SIDE as i64 / 2;
+    let snap = |v: f64| {
+        let c = (v / FOREST_SPACING_M).floor() as i64;
+        c.div_euclid(FOREST_MAP_STEP) * FOREST_MAP_STEP - half
+    };
+    [snap(target_world.x), snap(target_world.z)]
 }
 
-#[inline]
-fn hash2(x: i32, z: i32) -> u32 {
-    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (z as u32).wrapping_mul(0x85EB_CA77);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x2C1B_3C6D);
-    h ^= h >> 12;
-    h
+/// Share of the forest drawn as single trees rather than as a canopy height field, by the
+/// art pixel's size (forest.wgsl): every tree while the lattice spans 2.6 art pixels or more,
+/// the canopy alone once it spans 1.3 or less, blended in between.
+fn tree_share(art_px_m: f32) -> f32 {
+    let x = ((FOREST_SPACING_M as f32 / art_px_m.max(1e-3) - 1.3) / 1.3).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+impl CdlodRenderer {
+    /// Highest ground (m, with relief) over the world cells under `tile_rect`, plus a margin
+    /// for the synthesized crag relief.
+    fn max_ground_in(&self, tile_rect: [f32; 4]) -> f32 {
+        let cell = self.scale.cell_m as f32;
+        let (w, h) = (self.world_w_cells, self.world_h_cells);
+        if self.elev_cells.len() != w * h || w == 0 {
+            return 9_000.0;
+        }
+        let x0 = ((tile_rect[0] / cell).floor().max(0.0) as usize).min(w - 1);
+        let z0 = ((tile_rect[1] / cell).floor().max(0.0) as usize).min(h - 1);
+        let x1 = (((tile_rect[0] + tile_rect[2]) / cell).ceil() as usize).clamp(x0 + 1, w);
+        let z1 = (((tile_rect[1] + tile_rect[3]) / cell).ceil() as usize).clamp(z0 + 1, h);
+        let mut top = f32::MIN;
+        for z in z0..z1 {
+            for e in &self.elev_cells[z * w + x0..z * w + x1] {
+                top = top.max(*e);
+            }
+        }
+        top.max(self.sea_level_m) * self.scale.relief_scale + 60.0
+    }
 }
 
 fn build_sun_vp(focus_local: Vec3, sun_dir: Vec3, half_m: f32) -> Mat4 {
@@ -2474,44 +2614,27 @@ mod tests {
         }
     }
 
-    /// Zooming never adds, removes, moves or resizes a tree while sprites are shown: the
-    /// same patch of earth holds the same trees at the same size at every zoom.
+    /// The forest map always reaches well past the view round the focus, and its texels
+    /// stay on the same world cells while the camera moves within a step.
     #[test]
-    fn trees_are_identical_at_every_sprite_zoom() {
-        let target = DVec3::new(12_340.0, 0.0, 18_760.0);
-        let origin = FloatingOrigin::snapped(target, 16.0);
-        let tile_rect = [0.0, 0.0, 32_000.0, 32_000.0];
-        let in_patch = |t: &&TreeInst| {
-            let wx = t.local_xz_size[0] as f64 + origin.origin_m.x;
-            let wz = t.local_xz_size[1] as f64 + origin.origin_m.z;
-            (wx - target.x).abs() < 400.0 && (wz - target.z).abs() < 400.0
-        };
-        let patch = |half_w: f32| {
-            let trees = scatter_trees_topfer(&origin, target, tile_rect, half_w);
-            let mut v: Vec<[u32; 4]> = trees
-                .iter()
-                .filter(in_patch)
-                .map(|t| {
-                    [
-                        t.seed,
-                        t.local_xz_size[0].to_bits(),
-                        t.local_xz_size[1].to_bits(),
-                        t.local_xz_size[2].to_bits(),
-                    ]
-                })
-                .collect();
-            v.sort();
-            v
-        };
-        let close = patch(250.0);
-        assert!(close.len() > 500);
-        for half_w in [500.0, 1_200.0, 2_200.0] {
-            assert_eq!(
-                patch(half_w),
-                close,
-                "trees changed at {half_w} m half-width"
-            );
+    fn forest_map_covers_the_view_and_stays_put() {
+        let span = FOREST_MAP_SIDE as f64 * FOREST_SPACING_M;
+        for k in 0..400 {
+            let t = DVec3::new(30_000.0 + k as f64 * 37.3, 0.0, 51_000.0 - k as f64 * 21.7);
+            let c = forest_map_cell0(t);
+            for (v, c0) in [(t.x, c[0]), (t.z, c[1])] {
+                let lo = c0 as f64 * FOREST_SPACING_M;
+                assert!(
+                    v - lo > 5_300.0 && lo + span - v > 5_300.0,
+                    "view off the map at {v}"
+                );
+            }
         }
+        let a = forest_map_cell0(DVec3::new(30_000.0, 0.0, 30_000.0));
+        let b = forest_map_cell0(DVec3::new(30_010.0, 0.0, 29_990.0));
+        assert_eq!(a, b);
+        assert_eq!(tree_share(5.0), 1.0);
+        assert_eq!(tree_share(40.0), 0.0);
     }
 }
 

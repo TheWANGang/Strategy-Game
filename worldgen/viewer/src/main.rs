@@ -190,7 +190,13 @@ mod tests {
             include_str!("cdlod/tile_synth.wgsl"),
             concat!(
                 include_str!("cdlod/cover.wgsl"),
-                include_str!("cdlod/trees.wgsl")
+                include_str!("cdlod/forest_common.wgsl"),
+                include_str!("cdlod/forest_map.wgsl")
+            ),
+            concat!(
+                include_str!("cdlod/cover.wgsl"),
+                include_str!("cdlod/forest_common.wgsl"),
+                include_str!("cdlod/forest.wgsl")
             ),
             include_str!("cdlod/props.wgsl"),
             include_str!("cdlod/voxel.wgsl"),

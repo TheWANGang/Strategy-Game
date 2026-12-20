@@ -80,16 +80,20 @@ separately: what can be drawn depends on what the world holds.
 
 - There are **no hand-drawn sprite sheets**. Buildings and people are simple 3D
   shapes drawn into art pixels with the material palettes, outlines and highlights.
-- **Trees** are the exception (amended 2026-12-19): simple 3D tree models are **baked
-  offline into impostor sprites**, one per 45° camera step (8 angles), at art-pixel size,
-  with normal and depth channels. The renderer lights them with the material palettes and
-  they cast sun shadows, so they still turn with the camera and take the weather. Procedural
-  card trees read as blobs; trees need authored silhouettes (tiered conifers, layered
-  broadleaf crowns) to match the look.
-  The models are **grown, not modelled by hand**: broadleaves by space colonization inside a
-  species crown envelope, conifers as a leader with whorls of drooping branch pads, one
-  model per species. Which species stands where comes from worldgen's land cover (ADR 0023
-  §7), never from the renderer.
+- **Trees** (amended 2026-12-20, replacing the baked impostors of 2026-12-19) are
+  **shape fields traced once per art pixel**, neither meshes pixelated afterwards nor baked
+  sprites. Each tree is a signed distance field (crown envelope, foliage clumps, conifer
+  tiers, bole) standing on a world-fixed lattice; a fullscreen pass sphere-traces the trees
+  around each art pixel's ray and writes material, tone and normal into the G-buffer, and
+  the shadow map is traced from the same fields. Detail is limited by the art pixel in the
+  field itself: clumps and tiers fade as they shrink towards two pixels, neighbouring crowns
+  blend over about a pixel so a closed stand becomes one canopy, boles draw back into the
+  crown, and once the lattice nears two pixels the stand blends into a canopy height field
+  built from world-fixed crown-group octaves that each fade in at about three pixels. One
+  description serves every zoom, so nothing swaps, pops or changes size. Baked sprites
+  snapped between a few sizes and shimmered while zooming, and read as pasted on.
+  Which species stands where, how dense and how old comes from worldgen's land cover (ADR
+  0023 §7), never from the renderer. Buildings are to follow the same path.
 - **Buildings** are made from parts by rules: walls, roof (thatch, turf or shingle by
   climate and era), door, windows and chimney.
 - **People** are small jointed figures with generated movement: walking, carrying,
@@ -158,8 +162,8 @@ The look is soft, layered and calm: volumes drawn in pixels, not flat textures.
 ## Alternatives considered
 
 - **Hand-drawn sprites.** The classic look, but every building, pose and angle needs
-  drawing, and nothing could turn with the camera. (Trees use baked impostors instead,
-  which keep the authored silhouette without hand-drawing every angle; see §4.)
+  drawing, and nothing could turn with the camera. Baked impostor sprites for trees
+  (tried 2026-12-19) avoid hand-drawing but jump between baked sizes while zooming; see §4.
 - **Smooth, high-resolution 3D.** Loses the pixel character and needs far more art.
 - **Noita's full pixel physics everywhere.** Beautiful, but too costly at this world size
   and impossible to keep the same between players. Floods and smoke get the same feel

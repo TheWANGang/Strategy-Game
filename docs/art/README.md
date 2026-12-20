@@ -67,6 +67,7 @@ Judged against the hamlet, river valley and lake-map references.
 | 14   | `snapshots/14-tree-handover.png` (1.5, 2.2, 3, 7 km) | Step 13 switched sprites off at about 0.5 km half-width, not 2.6 km: the scatter was capped by the synth tile (2.8 half-widths), which its coverage rule took for too small (found by the look audit's zoom sweep). Sprites now fill the whole synth tile, which is what covers the view, and hand over to ground crowns between about 1.25 and 2.4 km, ending before the art-scale step at 2.6 km. Ground crowns now follow the sprites' density rule (open woodland stays scattered trees, gaps in closed forest are shaded floor) and a few deciduous crowns turn early, so the handover keeps the forest's look and brightness. |
 | 15   | `snapshots/15-shared-size.png` (300 m, 700 m, 1.5 km, 4.5 km; left before, right after) | Houses and trees share one size exaggeration (Benjamin, ADR 0026 §7 amended): true size up to 300 m half-width, easing to 2× by 1.5 km (was houses 3×, trees about 2× at every zoom). The settlement is laid out once at 2× spacing; houses, yards and gardens scale in place, so nothing slides while zooming. Close up the hamlet is small huts on real-size land and trees read as a real wood. Look audit zoom check still passes (worst step 1.35× the median). |
 | 16   | `snapshots/16-stable-sizes.png` (300 m, 700 m, 1.5 km, 4.5 km; left before, right after) | Stable sizes across zoom (Benjamin: "different elements pop in and out as you zoom… there isn't any consistent sizing"). One art-pixel size (3 screen px) at every zoom instead of 3/2/1 by zoom. Houses and trees a constant 2×; settlements no longer spread about the hearth and crowns no longer grow when zooming out. No Töpfer thinning: every tree and rock stays until its layer hands over in one fade. The camera snaps to whole art pixels and the present pass adds the sub-pixel rest, so pixels no longer crawl while panning. Look audit: worst zoom step 1.18× the median; pan change down 30–50%. |
+| 17   | `snapshots/17-trees-as-fields.png` (300 m, 4.5 km, 14 km; top before, bottom after) | Trees are fields traced per art pixel (ADR 0028 §4 amended; Benjamin: "neither polys post-processed into pixels nor baked sprites"). A compute pass fills a forest map, one texel per 24 m lattice cell round the view, from land cover, clearings and terrain; a fullscreen pass sphere-traces the trees round each art pixel and writes the G-buffer; the shadow map is traced from the same fields. Detail fades in the field as it nears two pixels, and zoomed out the stand blends into a canopy height field of world-fixed crown-group octaves. Tree sprites, the atlases, the bake and the ground-drawn crowns are gone, and with them the handover. Look audit: worst zoom step 1.3× the median, pan change unchanged. |
 
 ## Look audit
 
@@ -97,28 +98,29 @@ oak on the green, contact shade at wall bases and paths to water and fields. Sti
 against the hamlet reference: people, fences, paths to the next village. Smoke at 300 m
 reads as long white streamers at some yaws and should shorten with zoom.
 
-## Tree impostors
+## Trees as fields
 
-`worldgen/viewer/examples/bake_trees.rs` grows one tree per species and ray-casts it with
-the game camera (pitch 36°) into `assets/trees/trees_mat.png` (material, tone, coverage)
-and `trees_nrm.png` (view-space normals). Re-bake with (about 4 s):
+Trees are signed distance fields traced once per art pixel (`forest_common.wgsl`,
+`forest_map.wgsl`, `forest.wgsl` in `worldgen/viewer/src/cdlod/`).
 
-    cargo run --release --manifest-path worldgen/viewer/Cargo.toml --example bake_trees
-
-- **Growth.** Broadleaves: space colonization (Runions et al. 2007) inside the species'
-  crown envelope, pipe-model branch radii, twig tips clustered into 8 to 18 leaf clumps.
-  Conifers: a leader with whorls of drooping branch pads (spruce, fir, larch). Scots pine and
-  umbrella pine are a bare bole under a flat clumped crown.
-- **Shading in the bake.** Normals mix the whole crown's envelope (about 60%) with the
-  clump's own sphere, so a tree lights as one volume that breaks into clusters. Tone holds
-  crown occlusion and a one-step tuck under a nearer clump. Foliage is written as conifer or
-  broadleaf; the shader swaps in the stand's species ramp. Birch has its own pale bark.
-- **Rows** (`atlas_row` in `trees.wgsl`): spruce, fir, pine, larch, oak, beech, birch,
-  willow, umbrella pine, poplar; 7 size tiers (4 to 30 px) × 8 yaw angles in 40 px cells.
-
-Each tree is one quad. The shader picks the size tier nearest the tree's height in art
-pixels, so one sprite texel is one art pixel, and snaps the ground point to the art-pixel
-grid. The angle column is the camera's yaw step plus a per-tree turn.
+- **Forest map.** A compute pass writes one texel per 24 m lattice cell for 512 × 512 cells
+  round the focus (recentred in 32-cell steps): the trunk foot's offset in its cell, the
+  ground height, and height + material + form. It reads the land cover (canopy, species,
+  mix, stand age), keeps trees off water, banks, cliffs, paths, plots and the hearth, and
+  plants the landmark oak. It reruns only when the view's tile, clearings or window change.
+- **Forms.** Broadleaf (ellipsoid crown), conifer (cone with whorled tiers), high crown on
+  a bare bole (pines, umbrella pine, palm), narrow (birch, aspen) and willow. Crowns carry
+  foliage clumps at two scales; each tree is turned its own way.
+- **Trace.** Each art pixel's ray drops to the forest layer (ground to ground + 60 m) and
+  sphere-traces the 4 × 4 nearest lattice cells, crowns blended with a smooth minimum.
+  Normal and occlusion come from the field. `surf_class` 0.92 keeps selective outlines.
+- **Band limit** (`px` = metres per art pixel): clumps and tiers fade as they near 2 px;
+  crowns blend over about 0.9 px; boles draw back into the crown below about 8 px tall.
+  While the lattice spans under 2.6 px the stand blends into a canopy height field
+  (`slab_field`): occupancy from canopy plus world-fixed noise, crown-group domes at 192,
+  96, 48 and 24 m, each fading in once it spans about 3 px; under 1.3 px it is the canopy
+  alone.
+- **Shadows** are traced from the sun camera through the same field into the shadow map.
 
 ## Ground swatches
 
@@ -146,4 +148,4 @@ a crossfade is still to do.
    patches with few pixel clusters, so swatches need a coarser set for this band; hills
    read mostly through shadow, and rock patches look like shade (grey-violet) rather than
    stone; a straight canal-like river segment shows south-west of the plateau start.
-5. Repaint the swatches and tree atlases by hand; per-tier swatch sets for the map zooms.
+5. Repaint the swatches by hand; per-tier swatch sets for the map zooms.
