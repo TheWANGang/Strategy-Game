@@ -8,7 +8,7 @@
 // a pixel or more. A child starts as an exact copy of its parent and moves out to its own
 // place and size as it grows past a pixel, so detail emerges continuously and nothing
 // pops. Every emitted part is a spheroid or a cone, which the draw pass (forest.wgsl) hits
-// in one closed-form step per art pixel: no search along the ray.
+// in one closed-form step per dab: no search along the ray.
 //
 // It reruns only when the view, the zoom or the forest changes (mod.rs `parts_key`).
 

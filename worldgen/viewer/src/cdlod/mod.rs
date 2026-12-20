@@ -30,10 +30,6 @@ const MAX_RIVER_SEGMENTS: usize = 16_384;
 const FOREST_SPACING_M: f64 = 24.0;
 /// Forest map texels per side: 512 x 24 m covers about 12 km round the focus.
 const FOREST_MAP_SIDE: u32 = 512;
-/// Samples per art pixel along each axis: the G-buffer and lighting run at VOTE x VOTE
-/// samples per art pixel and the vote pass (cdlod_vote.wgsl) gives each art pixel the colour
-/// covering most of it. Keep in step with VOTE in cdlod_light/post/vote.wgsl.
-const VOTE: u32 = 3;
 /// Most tree parts drawn at once (tree_parts.wgsl `MAX_PARTS`): 64 bytes each.
 const MAX_TREE_PARTS: u32 = 262_144;
 /// The map recentres in steps of this many cells.
@@ -42,7 +38,10 @@ const FOREST_MAP_STEP: i64 = 32;
 const FOREST_TOP_M: f32 = 60.0;
 /// Prop lattice sites per side (props.wgsl `side`).
 const PROP_SIDE: u32 = 192;
-/// Screen pixels per art pixel, the same at every zoom.
+/// Screen pixels per art pixel, the same at every zoom: the side of a dab. Everything is
+/// rendered at screen pixels; a dab is a crisp art-pixel square that belongs to the world
+/// (a ground lattice point or an object) and is placed at screen-pixel precision. Keep in
+/// step with ART_PX in the shaders.
 pub const ART_SCALE: u32 = 3;
 /// True height of a mid-sized tree, before `SIZE_EXAGGERATION`.
 const TREE_TRUE_SIZE_M: f32 = 18.0;
@@ -76,18 +75,6 @@ struct FrameUniform {
     cam_right: [f32; 4],
     cam_up: [f32; 4],
     hearth: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct PostParams {
-    params: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct PresentParams {
-    scale: [f32; 4],
 }
 
 #[repr(C)]
@@ -132,23 +119,11 @@ struct ForestUniform {
 }
 
 pub struct CdlodRenderer {
-    /// Light decided per art pixel (texture survives the vote) or per sample (voted).
-    pub art_pixel_light: bool,
-    /// Texture moves the light at most one palette step from the surface's broad light.
-    pub contrast_budget: bool,
-    /// Art pixels split between two colours take an in-between palette shade.
-    pub soft_edges: bool,
-    /// Ground drawn as dabs: world-fixed points shown as screen-facing art-pixel squares.
-    pub dabs: bool,
-    /// Pitch 30 and houses squared to 45 degree headings: edges rest on clean 2:1 lines.
-    pub clean_angles: bool,
     scale: ScaleConfig,
     synth_pipeline: wgpu::ComputePipeline,
     synth_bgl: wgpu::BindGroupLayout,
     scene_bgl: wgpu::BindGroupLayout,
     light_bgl: wgpu::BindGroupLayout,
-    post_bgl: wgpu::BindGroupLayout,
-    present_bgl: wgpu::BindGroupLayout,
     terrain_pipeline: wgpu::RenderPipeline,
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     voxel_pipeline: wgpu::RenderPipeline,
@@ -180,20 +155,15 @@ pub struct CdlodRenderer {
     settlements: Vec<settlement::Settlement>,
     clock: web_time::Instant,
     light_pipeline: wgpu::RenderPipeline,
-    post_pipeline: wgpu::RenderPipeline,
-    present_pipeline: wgpu::RenderPipeline,
     grid_vb: wgpu::Buffer,
     grid_ib: wgpu::Buffer,
     grid_index_count: u32,
     tile_view: wgpu::TextureView,
     tile_samp: wgpu::Sampler,
-    linear_samp: wgpu::Sampler,
     shadow_view: wgpu::TextureView,
     shadow_samp: wgpu::Sampler,
     frame_buf: wgpu::Buffer,
     synth_buf: wgpu::Buffer,
-    post_buf: wgpu::Buffer,
-    present_buf: wgpu::Buffer,
     cached_tile_rect: [f32; 4],
     cached_shadow_key: [f32; 6],
     macro_view: Option<wgpu::TextureView>,
@@ -208,30 +178,18 @@ pub struct CdlodRenderer {
     wrap_x: bool,
     sea_level_m: f32,
     starts_world: Vec<DVec3>,
-    art_size: [u32; 2],
+    g_size: [u32; 2],
     out_size: [u32; 2],
     g_albedo_view: Option<wgpu::TextureView>,
     g_norm_view: Option<wgpu::TextureView>,
     g_depth_view: Option<wgpu::TextureView>,
-    lit_view: Option<wgpu::TextureView>,
-    vote_view: Option<wgpu::TextureView>,
-    post_view: Option<wgpu::TextureView>,
-    /// Post output at sample resolution, for dabs (no vote).
-    post_fine_view: Option<wgpu::TextureView>,
-    vote_bgl: wgpu::BindGroupLayout,
-    vote_pipeline: wgpu::RenderPipeline,
+    /// Each sample's dab centre (local m; w = 1 where a dab was drawn).
+    g_dab_view: Option<wgpu::TextureView>,
     present_tex: Option<wgpu::Texture>,
     present_view: Option<wgpu::TextureView>,
 }
 
 impl CdlodRenderer {
-    /// The View tickboxes as bits for the shaders (cam_right.w; cdlod_light.wgsl FLAG_*).
-    fn render_flags(&self) -> u32 {
-        (u32::from(self.art_pixel_light) & u32::from(!self.dabs))
-            | u32::from(self.contrast_budget) << 1
-            | u32::from(self.dabs) << 2
-    }
-
     pub fn new(device: &wgpu::Device, scale: ScaleConfig) -> Self {
         let (grid_vb, grid_ib, grid_index_count) = build_static_grid(device, scale.node_grid_res);
 
@@ -254,14 +212,6 @@ impl CdlodRenderer {
             label: Some("cdlod tile sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            ..Default::default()
-        });
-        let linear_samp = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("cdlod sharp-bilinear sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
@@ -406,7 +356,7 @@ impl CdlodRenderer {
             fragment: Some(wgpu::FragmentState {
                 module: &terrain_shader,
                 entry_point: Some("fs_cdlod"),
-                targets: &[gbuf_target(), gbuf_target()],
+                targets: &gbuf_targets(),
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState {
@@ -457,7 +407,7 @@ impl CdlodRenderer {
             fragment: Some(wgpu::FragmentState {
                 module: &voxel_shader,
                 entry_point: Some("fs_voxel"),
-                targets: &[gbuf_target(), gbuf_target()],
+                targets: &gbuf_targets(),
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState {
@@ -508,7 +458,7 @@ impl CdlodRenderer {
             fragment: Some(wgpu::FragmentState {
                 module: &prop_shader,
                 entry_point: Some("fs_prop"),
-                targets: &[gbuf_target(), gbuf_target()],
+                targets: &gbuf_targets(),
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState {
@@ -660,7 +610,7 @@ impl CdlodRenderer {
                               fs: &str,
                               buffers: &[Option<wgpu::VertexBufferLayout>],
                               shadow: bool| {
-            let gbuf = [gbuf_target(), gbuf_target()];
+            let gbuf = gbuf_targets();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&forest_layout),
@@ -777,7 +727,7 @@ impl CdlodRenderer {
             fragment: Some(wgpu::FragmentState {
                 module: &house_shader,
                 entry_point: Some("fs_smoke"),
-                targets: &[gbuf_target(), gbuf_target()],
+                targets: &gbuf_targets(),
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState {
@@ -832,6 +782,11 @@ impl CdlodRenderer {
                     wgpu::ShaderStages::FRAGMENT,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
+                texture_entry(
+                    7,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
             ],
         });
         let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -865,153 +820,6 @@ impl CdlodRenderer {
             cache: None,
         });
 
-        let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod post bgl"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
-                texture_entry(
-                    1,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                texture_entry(
-                    2,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                texture_entry(
-                    3,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::TextureSampleType::Depth,
-                ),
-            ],
-        });
-        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod post"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod_post.wgsl").into()),
-        });
-        let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cdlod post layout"),
-            bind_group_layouts: &[Some(&post_bgl)],
-            immediate_size: 0,
-        });
-        let post_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod post pipeline"),
-            layout: Some(&post_layout),
-            vertex: wgpu::VertexState {
-                module: &post_shader,
-                entry_point: Some("vs_post"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &post_shader,
-                entry_point: Some("fs_post"),
-                targets: &[gbuf_target()],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let vote_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod vote bgl"),
-            entries: &[
-                texture_entry(
-                    0,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                texture_entry(
-                    1,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                uniform_entry(2, wgpu::ShaderStages::FRAGMENT),
-            ],
-        });
-        let vote_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod vote"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod_vote.wgsl").into()),
-        });
-        let vote_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cdlod vote layout"),
-            bind_group_layouts: &[Some(&vote_bgl)],
-            immediate_size: 0,
-        });
-        let vote_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod vote pipeline"),
-            layout: Some(&vote_layout),
-            vertex: wgpu::VertexState {
-                module: &vote_shader,
-                entry_point: Some("vs_vote"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &vote_shader,
-                entry_point: Some("fs_vote"),
-                targets: &[gbuf_target()],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // GPU Sharp-Bilinear Present pass.
-        let present_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod present bgl"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
-                texture_entry(
-                    1,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::TextureSampleType::Float { filterable: true },
-                ),
-                sampler_entry(
-                    2,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::SamplerBindingType::Filtering,
-                ),
-            ],
-        });
-        let present_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod present"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cdlod_present.wgsl").into()),
-        });
-        let present_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cdlod present layout"),
-            bind_group_layouts: &[Some(&present_bgl)],
-            immediate_size: 0,
-        });
-        let present_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod present pipeline"),
-            layout: Some(&present_layout),
-            vertex: wgpu::VertexState {
-                module: &present_shader,
-                entry_point: Some("vs_present"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &present_shader,
-                entry_point: Some("fs_present"),
-                targets: &[gbuf_target()],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod frame uniform"),
             size: std::mem::size_of::<FrameUniform>() as u64,
@@ -1024,32 +832,13 @@ impl CdlodRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let post_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cdlod post uniform"),
-            size: std::mem::size_of::<PostParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let present_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cdlod present uniform"),
-            size: std::mem::size_of::<PresentParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
         Self {
-            art_pixel_light: std::env::var("CDLOD_LIGHT").map_or(true, |v| v != "sample"),
-            contrast_budget: env_flag("CDLOD_BUDGET"),
-            soft_edges: env_flag("CDLOD_SOFT"),
-            dabs: env_flag("CDLOD_DABS"),
-            clean_angles: std::env::var("CDLOD_CLEAN").is_ok_and(|v| v == "1"),
             scale,
             synth_pipeline,
             synth_bgl,
             scene_bgl,
             light_bgl,
-            post_bgl,
-            present_bgl,
             terrain_pipeline,
             terrain_shadow_pipeline,
             voxel_pipeline,
@@ -1079,20 +868,15 @@ impl CdlodRenderer {
             settlements: Vec::new(),
             clock: web_time::Instant::now(),
             light_pipeline,
-            post_pipeline,
-            present_pipeline,
             grid_vb,
             grid_ib,
             grid_index_count,
             tile_view,
             tile_samp,
-            linear_samp,
             shadow_view,
             shadow_samp,
             frame_buf,
             synth_buf,
-            post_buf,
-            present_buf,
             cached_tile_rect: [f32::NAN; 4],
             cached_shadow_key: [f32::NAN; 6],
             macro_view: None,
@@ -1106,17 +890,12 @@ impl CdlodRenderer {
             wrap_x: false,
             sea_level_m: 0.0,
             starts_world: Vec::new(),
-            art_size: [0, 0],
+            g_size: [0, 0],
             out_size: [0, 0],
             g_albedo_view: None,
             g_norm_view: None,
             g_depth_view: None,
-            lit_view: None,
-            vote_view: None,
-            post_view: None,
-            post_fine_view: None,
-            vote_bgl,
-            vote_pipeline,
+            g_dab_view: None,
             present_tex: None,
             present_view: None,
         }
@@ -1301,72 +1080,39 @@ impl CdlodRenderer {
     ) -> (&wgpu::TextureView, [u32; 2], bool) {
         let out_w = out_w.max(64);
         let out_h = out_h.max(64);
-        // Clean angles: at 30 degrees pitch a world axis 45 degrees off the view steps exactly
-        // two pixels across per pixel down (2:1), and turning already settles on 45 degree
-        // steps, so walls and roofs squared to 45 degrees rest on clean pixel lines.
-        let pitch_deg = if self.clean_angles {
-            CLEAN_PITCH_DEG
-        } else {
-            pitch_deg
-        };
-        // One art-pixel size at every zoom: switching it by zoom made the whole picture's
-        // grain jump twice while scrolling (look audit, check 3).
-        let art_scale: u32 = ART_SCALE;
-        let art_w = (out_w / art_scale).max(64);
-        let art_h = (out_h / art_scale).max(64);
-
-        let (fine_w, fine_h) = (art_w * VOTE, art_h * VOTE);
-        if self.art_size != [art_w, art_h] || self.post_view.is_none() {
-            let mk_tex = |label, w, h| {
-                device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: w,
-                        height: h,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
+        // Everything is rendered at screen pixels: a dab is ART_SCALE pixels wide.
+        let (g_w, g_h) = (out_w, out_h);
+        if self.g_size != [g_w, g_h] || self.g_albedo_view.is_none() {
+            let mk_tex = |label, format| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d {
+                            width: g_w,
+                            height: g_h,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
             };
-            // G-buffer and lighting at VOTE x VOTE samples per art pixel; vote and post at art
-            // pixels.
-            let fine = |label| mk_tex(label, fine_w, fine_h).create_view(&Default::default());
-            let art = |label| mk_tex(label, art_w, art_h).create_view(&Default::default());
-            self.g_albedo_view = Some(fine("cdlod g_albedo"));
-            self.g_norm_view = Some(fine("cdlod g_normal"));
-            self.lit_view = Some(fine("cdlod lit"));
-            self.vote_view = Some(art("cdlod vote"));
-            self.post_view = Some(art("cdlod post"));
-            self.post_fine_view = Some(fine("cdlod post fine"));
-            let dtex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("cdlod g_depth"),
-                size: wgpu::Extent3d {
-                    width: fine_w,
-                    height: fine_h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Depth32Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            self.g_depth_view = Some(dtex.create_view(&Default::default()));
-            self.art_size = [art_w, art_h];
+            self.g_albedo_view = Some(mk_tex("cdlod g_albedo", wgpu::TextureFormat::Rgba8Unorm));
+            self.g_norm_view = Some(mk_tex("cdlod g_normal", wgpu::TextureFormat::Rgba8Unorm));
+            self.g_dab_view = Some(mk_tex("cdlod g_dab", wgpu::TextureFormat::Rgba32Float));
+            self.g_depth_view = Some(mk_tex("cdlod g_depth", wgpu::TextureFormat::Depth32Float));
+            self.g_size = [g_w, g_h];
         }
 
         let mut recreated = false;
         if self.out_size != [out_w, out_h] || self.present_view.is_none() {
             let ptex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("cdlod sharp-bilinear present"),
+                label: Some("cdlod frame"),
                 size: wgpu::Extent3d {
                     width: out_w,
                     height: out_h,
@@ -1390,19 +1136,10 @@ impl CdlodRenderer {
         let (ww_m, wh_m) = self
             .scale
             .world_size_m(self.world_w_cells, self.world_h_cells);
-        // Snap the camera to whole art pixels, so the world never slides under the pixel grid
-        // (which made every texture crawl and shimmer while panning). The sub-pixel rest is
-        // put back in the present pass as a screen-pixel shift, so motion stays smooth.
-        let (target_world, art_rest) = snap_to_art_grid(
-            target_world,
-            yaw_deg,
-            pitch_deg,
-            half_width_m,
-            out_w,
-            out_h,
-            art_w,
-            art_h,
-        );
+        // Snap the camera to whole screen pixels, so the world never slides under the pixel
+        // grid while panning. Dabs keep their own place in the world at pixel precision.
+        let target_world =
+            snap_to_pixels(target_world, yaw_deg, pitch_deg, half_width_m, out_w, out_h);
         let origin = FloatingOrigin::snapped(target_world, 16.0);
         let aspect = out_w as f32 / out_h.max(1) as f32;
         let (view_proj, eye_dir, cam_right, cam_up) =
@@ -1524,14 +1261,6 @@ impl CdlodRenderer {
         let mut landmarks = [[0.0_f32; 4]; 8];
         let mut landmark_count = 0usize;
         // Clean angles square each house (and its yard) to the nearest 45 degrees.
-        let clean = self.clean_angles;
-        let square = |yaw: f32| {
-            if clean {
-                (yaw / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4
-            } else {
-                yaw
-            }
-        };
         for st in &self.settlements {
             if let Some(t) = st.landmark_tree {
                 if landmark_count < landmarks.len() {
@@ -1577,7 +1306,7 @@ impl CdlodRenderer {
                 let n = deco.counts[1] as usize;
                 if n < MAX_DECO_PLOTS {
                     let c = loc(pl.pos);
-                    deco.plots[n * 2] = [c[0], c[1], square(pl.yaw), pl.kind as u32 as f32];
+                    deco.plots[n * 2] = [c[0], c[1], pl.yaw, pl.kind as u32 as f32];
                     // Yards and gardens shrink with their houses, in place.
                     let k = g * SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
                     deco.plots[n * 2 + 1] = [pl.half[0] * k, pl.half[1] * k, g, 0.0];
@@ -1590,7 +1319,7 @@ impl CdlodRenderer {
                     // Laid out at HOUSE_SCALE; drawn at the shared exaggeration, in place.
                     let k = g * SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
                     houses.push(HouseInst {
-                        pos_yaw: [c[0], c[1], square(h.yaw), h.length * k],
+                        pos_yaw: [c[0], c[1], h.yaw, h.length * k],
                         dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
                         seed: [h.seed, 0, 0, 0],
                     });
@@ -1613,7 +1342,7 @@ impl CdlodRenderer {
         let voxel_side: u32 = 176;
         let col_m = (half_width_m * 2.4 / voxel_side as f32).clamp(2.2, 16.0);
         let vert_step_m = (col_m * 0.26).clamp(0.8, 3.8);
-        let art_px_m = (half_width_m * 2.0) / art_w.max(1) as f32;
+        let art_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * ART_SCALE as f32;
 
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
@@ -1652,12 +1381,7 @@ impl CdlodRenderer {
                 },
             ],
             world: [TILE_RES as f32, ww_m as f32, wh_m as f32, self.sea_level_m],
-            cam_right: [
-                cam_right.x,
-                cam_right.y,
-                cam_right.z,
-                self.render_flags() as f32,
-            ],
+            cam_right: [cam_right.x, cam_right.y, cam_right.z, 0.0],
             cam_up: [cam_up.x, cam_up.y, cam_up.z, 1.0 / SHADOW_RES as f32],
             hearth,
         };
@@ -1722,8 +1446,8 @@ impl CdlodRenderer {
             cell0: [cell0[0] as i32, cell0[1] as i32, landmark_count as i32, 0],
             view: [top_m, art_px_m, tree_share(art_px_m), house_count as f32],
             size: [
-                fine_w as f32,
-                fine_h as f32,
+                out_w as f32,
+                out_h as f32,
                 SHADOW_RES as f32,
                 SHADOW_RES as f32,
             ],
@@ -1964,17 +1688,11 @@ impl CdlodRenderer {
             self.cached_shadow_key = shadow_key;
         }
 
-        // Pass 2: Demodulated Art-Pixel G-Buffer.
+        // Pass 2: G-buffer of dabs: material, tone, normal, depth, and each pixel's dab centre.
         let g_albedo_view = self.g_albedo_view.as_ref().unwrap();
         let g_norm_view = self.g_norm_view.as_ref().unwrap();
         let g_depth_view = self.g_depth_view.as_ref().unwrap();
-        let lit_view = self.lit_view.as_ref().unwrap();
-        // Dabs are placed at sample precision: post and present work on the samples directly.
-        let post_view = if self.dabs {
-            self.post_fine_view.as_ref().unwrap()
-        } else {
-            self.post_view.as_ref().unwrap()
-        };
+        let g_dab_view = self.g_dab_view.as_ref().unwrap();
         let present_view = self.present_view.as_ref().unwrap();
 
         {
@@ -2001,6 +1719,15 @@ impl CdlodRenderer {
                                 b: 0.5,
                                 a: 0.0,
                             }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: g_dab_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                             store: wgpu::StoreOp::Store,
                         },
                     }),
@@ -2088,13 +1815,17 @@ impl CdlodRenderer {
                             .expect("load_world uploads the palette"),
                     ),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(g_dab_view),
+                },
             ],
         });
         {
             let mut lpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod light pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: lit_view,
+                    view: present_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -2112,164 +1843,6 @@ impl CdlodRenderer {
             lpass.draw(0..3, 0..1);
         }
 
-        // Pass 3b: each art pixel takes the colour covering most of its samples. The vote
-        // reads soft_edges from the post params' w.
-        let post_params = PostParams {
-            params: [f32::from(u8::from(self.dabs)), 0.0024, 0.38, f32::from(u8::from(self.soft_edges))],
-        };
-        queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_params));
-        let vote_view = self.vote_view.as_ref().unwrap();
-        let vote_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod vote bg"),
-            layout: &self.vote_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(lit_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(
-                        self.palette_view.as_ref().unwrap(),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.post_buf.as_entire_binding(),
-                },
-            ],
-        });
-        {
-            let mut vpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cdlod vote pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: vote_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            vpass.set_pipeline(&self.vote_pipeline);
-            vpass.set_bind_group(0, &vote_bg, &[]);
-            vpass.draw(0..3, 0..1);
-        }
-
-        // Pass 4: Selective object-only silhouette outlines + sky composite.
-        let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod post bg"),
-            layout: &self.post_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.post_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(if self.dabs {
-                        lit_view
-                    } else {
-                        vote_view
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(g_norm_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(g_depth_view),
-                },
-            ],
-        });
-        {
-            let mut ppass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cdlod post pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: post_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            ppass.set_pipeline(&self.post_pipeline);
-            ppass.set_bind_group(0, &post_bg, &[]);
-            ppass.draw(0..3, 0..1);
-        }
-
-        // Pass 5: GPU Sharp-Bilinear Present to full viewport resolution.
-        let present_params = PresentParams {
-            scale: if self.dabs {
-                // Whole samples only: a fractional shift would blur the crisp dab squares.
-                [
-                    out_w as f32 / fine_w as f32,
-                    out_h as f32 / fine_h as f32,
-                    (art_rest[0] * VOTE as f32).round(),
-                    (art_rest[1] * VOTE as f32).round(),
-                ]
-            } else {
-                [
-                    out_w as f32 / art_w as f32,
-                    out_h as f32 / art_h as f32,
-                    art_rest[0],
-                    art_rest[1],
-                ]
-            },
-        };
-        queue.write_buffer(&self.present_buf, 0, bytemuck::bytes_of(&present_params));
-        let present_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod present bg"),
-            layout: &self.present_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.present_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(post_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.linear_samp),
-                },
-            ],
-        });
-        {
-            let mut prpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cdlod present pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: present_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            prpass.set_pipeline(&self.present_pipeline);
-            prpass.set_bind_group(0, &present_bg, &[]);
-            prpass.draw(0..3, 0..1);
-        }
-
         queue.submit([encoder.finish()]);
         (
             self.present_view.as_ref().unwrap(),
@@ -2278,7 +1851,7 @@ impl CdlodRenderer {
         )
     }
 
-    /// Render one snapshot frame to an RGBA8 image via GPU sharp-bilinear present + readback.
+    /// Render one snapshot frame to an RGBA8 image (GPU render + readback).
     #[allow(clippy::too_many_arguments)]
     pub fn render_snapshot(
         &mut self,
@@ -2543,6 +2116,20 @@ fn build_static_grid(device: &wgpu::Device, res: u32) -> (wgpu::Buffer, wgpu::Bu
     (vb, ib, indices.len() as u32)
 }
 
+/// The G-buffer's colour targets: albedo (material, tone), normal (+ surface class), and
+/// the dab centre each pixel belongs to (local m).
+fn gbuf_targets() -> [Option<wgpu::ColorTargetState>; 3] {
+    [
+        gbuf_target(),
+        gbuf_target(),
+        Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::Rgba32Float,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        }),
+    ]
+}
+
 fn gbuf_target() -> Option<wgpu::ColorTargetState> {
     Some(wgpu::ColorTargetState {
         format: wgpu::TextureFormat::Rgba8Unorm,
@@ -2559,14 +2146,6 @@ fn depth_state() -> wgpu::DepthStencilState {
         stencil: Default::default(),
         bias: Default::default(),
     }
-}
-
-/// Pitch used when `clean_angles` is on (2:1 dimetric).
-const CLEAN_PITCH_DEG: f32 = 30.0;
-
-/// Snapshot switches: `CDLOD_SOFT=1` turns a tickbox on, `=0` off (default on).
-fn env_flag(name: &str) -> bool {
-    std::env::var(name).map_or(true, |v| v != "0")
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -2942,48 +2521,42 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
 }
 
 /// Moves `target` (ground plane, canonical metres) to the nearest position whose view puts
-/// every world point at the same place within its art pixel, and returns it with the rest:
-/// how far (in art pixels, x right and y down) the picture must shift to show the true
-/// target. Orthographic, so a whole-art-pixel camera move is a whole-art-pixel image move.
-#[allow(clippy::too_many_arguments)]
-fn snap_to_art_grid(
+/// every world point at the same place within its screen pixel. Orthographic, so a
+/// whole-pixel camera move is a whole-pixel image move: panning never resamples the world.
+fn snap_to_pixels(
     target: DVec3,
     yaw_deg: f32,
     pitch_deg: f32,
     half_width_m: f32,
     out_w: u32,
     out_h: u32,
-    art_w: u32,
-    art_h: u32,
-) -> (DVec3, [f32; 2]) {
+) -> DVec3 {
     let (sy, cy) = (yaw_deg as f64).to_radians().sin_cos();
     let sp = (pitch_deg as f64).to_radians().sin();
     let half_h = half_width_m as f64 * out_h as f64 / out_w.max(1) as f64;
-    let ax = 2.0 * half_width_m as f64 / art_w.max(1) as f64; // metres per art pixel across
-    let ay = 2.0 * half_h / art_h.max(1) as f64 / sp.max(0.05); // ground metres per art pixel up
+    let ax = 2.0 * half_width_m as f64 / out_w.max(1) as f64; // metres per pixel across
+    let ay = 2.0 * half_h / out_h.max(1) as f64 / sp.max(0.05); // ground metres per pixel up
     let right = DVec3::new(cy, 0.0, -sy);
     let fwd = DVec3::new(-sy, 0.0, -cy);
     let (r, f) = (target.dot(right), target.dot(fwd));
     let (rs, fs) = ((r / ax).round() * ax, (f / ay).round() * ay);
-    let snapped = target + right * (rs - r) + fwd * (fs - f);
-    // True target right of the snapped one: content sits further left; further (up): lower.
-    let rest = [((r - rs) / ax) as f32, (-(f - fs) / ay) as f32];
-    (snapped, rest)
+    target + right * (rs - r) + fwd * (fs - f)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// After snapping, a world point lands at the same place within its art pixel whatever
-    /// the target, and snapped target plus the rest gives back the true view.
+    /// After snapping, a world point lands at the same place within its pixel whatever the
+    /// target.
     #[test]
-    fn art_grid_snap_is_stable_and_exact() {
-        let (w, h, aw, ah) = (1280_u32, 720_u32, 426_u32, 240_u32);
+    fn pixel_snap_is_stable() {
+        let (w, h) = (1280_u32, 720_u32);
+        let (aw, ah) = (w, h);
         let half_w = 1_700.0_f32;
         let p = DVec3::new(20_123.4, 0.0, 15_876.5);
         let frac = |target: DVec3| {
-            let (t, _) = snap_to_art_grid(target, 45.0, 36.0, half_w, w, h, aw, ah);
+            let t = snap_to_pixels(target, 45.0, 36.0, half_w, w, h);
             let o = FloatingOrigin::snapped(t, 16.0);
             let (vp, ..) = o.ortho_view_proj(t, 45.0, 36.0, half_w, w as f32 / h as f32);
             let c = vp * o.to_local(p).extend(1.0);

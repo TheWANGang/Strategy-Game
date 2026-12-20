@@ -3,12 +3,28 @@
 //
 // Trees: the expansion pass (tree_parts.wgsl) refines each visible tree into simple solids
 // (spheroids, cones, a bole) no finer than about a pixel. Each part is drawn as one screen
-// box, and each art pixel in it hits the part in one closed-form step: where its ray meets
+// box, and each dab in it hits the part in one closed-form step: where its ray meets
 // the solid, the surface normal there, then material, tone, normal and depth into the
 // G-buffer. Below 2 px of lattice the trees hand over cell by cell to the canopy the ground
 // draws (canopy.wgsl). The shadow entries draw the same parts from the sun.
 //
 // Houses are still traced fields (house_fields.wgsl), one box each.
+//
+// Both are drawn as dabs: each object lays a grid of art-pixel squares over the screen,
+// anchored at its own centre (so the grid moves with the object, at pixel precision), and
+// each dab is the object as seen along the ray through the dab's centre. A dab is one
+// depth, one normal, one colour; the light pass shades it once (g_dab: its centre).
+
+// Screen pixels per art pixel: the side of a dab (ART_SCALE in mod.rs).
+const ART_PX: f32 = 3.0;
+
+// The centre (in pixels) of the dab holding pixel `frag`, on the dab grid anchored at the
+// local point `anchor`.
+fn dab_centre(frag: vec2<f32>, anchor: vec3<f32>) -> vec2<f32> {
+    let c = u.view_proj * vec4<f32>(anchor, 1.0);
+    let a = round(vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * fu.size.xy);
+    return a + (floor((frag - a) / ART_PX) + 0.5) * ART_PX;
+}
 
 @group(1) @binding(1) var forest_map: texture_2d<f32>;
 
@@ -29,6 +45,7 @@ fn ray_from(inv: mat4x4<f32>, frag: vec2<f32>, size: vec2<f32>) -> array<vec3<f3
 struct GOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
+    @location(2) dab: vec4<f32>, // the dab's centre (local m), w = 1
     @builtin(frag_depth) depth: f32,
 }
 
@@ -54,6 +71,7 @@ fn shade_house(p: vec3<f32>, h: HouseF) -> GOut {
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+    o.dab = vec4<f32>(p, 1.0);
     return o;
 }
 
@@ -68,7 +86,8 @@ fn box_corner(k: u32) -> vec2<f32> {
     return c[k];
 }
 
-// A screen box round the world box `lo..hi` under `vp`, padded by a pixel of `size`.
+// A screen box round the world box `lo..hi` under `vp`, padded by a dab and a pixel of
+// `size` (a dab whose centre is inside the object can reach past its outline).
 fn screen_box(vp: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>, k: u32, size: vec2<f32>) -> vec4<f32> {
     var mn = vec3<f32>(1e9);
     var mx = vec3<f32>(-1e9);
@@ -83,7 +102,7 @@ fn screen_box(vp: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>, k: u32, size: vec2<
         mn = min(mn, n);
         mx = max(mx, n);
     }
-    let pad = 2.0 / size;
+    let pad = 2.0 * (ART_PX + 1.0) / size;
     mn = vec3<f32>(mn.xy - pad, mn.z);
     mx = vec3<f32>(mx.xy + pad, mx.z);
     if any(mx.xy < vec2<f32>(-1.0)) || any(mn.xy > vec2<f32>(1.0)) || mx.z < 0.0 || mn.z > 1.0 {
@@ -227,7 +246,8 @@ fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32) -> PartHit {
 
 @fragment
 fn fs_part(i: PartV) -> GOut {
-    let ray = ray_from(u.inv_view_proj, i.clip.xy, fu.size.xy);
+    // One dab grid per tree, anchored at its crown.
+    let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, i.c.xyz), fu.size.xy);
     let kind = part_kind(i.b);
     let hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x);
     if !hit.ok {
@@ -257,6 +277,7 @@ fn fs_part(i: PartV) -> GOut {
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+    o.dab = vec4<f32>(p, 1.0);
     return o;
 }
 

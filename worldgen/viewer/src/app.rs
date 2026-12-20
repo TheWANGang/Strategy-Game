@@ -484,32 +484,6 @@ impl ViewerApp {
                     ui.checkbox(&mut w.shadows, "Shadows");
                     ui.checkbox(&mut w.outlines, "Outlines");
                 });
-                ui.checkbox(&mut self.cdlod.art_pixel_light, "Light per art pixel")
-                    .on_hover_text(
-                        "On: shading texture (grass bumps, tone, sky shade) is decided once per art \
-                         pixel, so it survives the 3x3 vote. Off: every sample lights itself and the \
-                         vote keeps the majority (calmer, loses fine texture).",
-                    );
-                ui.checkbox(&mut self.cdlod.contrast_budget, "Contrast budget")
-                    .on_hover_text(
-                        "Texture moves the light at most one palette shade from the surface's \
-                         broad light; only shadows and outlines step further.",
-                    );
-                ui.checkbox(&mut self.cdlod.dabs, "Dabs")
-                    .on_hover_text(
-                        "Ground as world-fixed dabs: art-pixel squares that face you but belong to \
-                         the world, placed at screen precision, so they glide instead of flipping.",
-                    );
-                ui.checkbox(&mut self.cdlod.clean_angles, "Clean angles")
-                    .on_hover_text(
-                        "Pitch 30 and houses squared to 45 degrees, so at each resting turn their \
-                         walls and roofs fall on clean 2:1 pixel lines.",
-                    );
-                ui.checkbox(&mut self.cdlod.soft_edges, "Soft edges")
-                    .on_hover_text(
-                        "Art pixels split between two colours take an in-between palette shade \
-                         (hand anti-aliasing), so stair corners soften and flip less hard.",
-                    );
                 if ui
                     .button("Home")
                     .on_hover_text("Back to the start (R)")

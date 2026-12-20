@@ -1,11 +1,12 @@
 // Unified CDLOD carrier + Orthographic View-Ray Micro-Relief Surfacer (ADR 0029).
-// Outputs a DEMODULATED art-pixel G-buffer:
+// Outputs a DEMODULATED G-buffer of ground dabs (see `dab_at`):
 //   g_albedo: r = material id, g = tone offset, b = emissive, a = micro-pocket self-shade (see `gbuf`)
 //   g_normal: xyz = encoded world + micro-relief normal, w = surface class (0.20 water, 0.50 land, 0.76 cliff/crag)
+//   g_dab: xyz = the dab's centre (local m), w = 1
 //
 // Close views march a 6-step orthographic view ray through an analytical world-anchored 2.5D
 // micro-volume field (overlapping rounded grass clumps, sedge tussocks, crag bedrock ribs, and
-// river/ford cobbles), resolving every art pixel to ONE discrete MaterialId. As `art_px_m` widens,
+// river/ford cobbles), resolving every dab to ONE discrete MaterialId. As `art_px_m` widens,
 // micro-relief attenuates smoothly by Imhof/Töpfer generalization into a calm painted relief map.
 
 const NO_WATER: f32 = -1.0e5;
@@ -46,7 +47,7 @@ struct Frame {
     sun: vec4<f32>,       // xyz: sun dir, w: half_width_m
     eye: vec4<f32>,       // xyz: eye dir (target -> camera), w: art_px_m
     world: vec4<f32>,     // x: tile_res, y: world_w_m, z: world_h_m, w: sea_level_m
-    cam_right: vec4<f32>, // xyz: camera right, w: flag bits (cdlod_light.wgsl FLAG_*; 4 = dabs)
+    cam_right: vec4<f32>, // xyz: camera right
     cam_up: vec4<f32>,    // xyz: camera up, w: shadow_texel
     hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active (0/1)
 }
@@ -54,8 +55,6 @@ struct Frame {
 @group(0) @binding(0) var<uniform> u: Frame;
 @group(0) @binding(1) var tile_tex: texture_2d<f32>;
 @group(0) @binding(2) var tile_samp: sampler;
-// Samples per art pixel along each axis (cdlod_vote.wgsl; keep in step with mod.rs).
-const VOTE: i32 = 3;
 
 @group(0) @binding(3) var swatches: texture_2d<f32>; // 32-texel band per material row (palette.rs)
 
@@ -178,6 +177,7 @@ struct VOut {
 struct GOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
+    @location(2) dab: vec4<f32>, // the dab's centre (local m), w = 1
 }
 
 fn hash2(c: vec2<i32>, salt: u32) -> f32 {
@@ -321,64 +321,60 @@ fn eval_micro_clumps(xz: vec2<f32>, cell_m: f32, stone_prob: f32) -> MicroSample
     return MicroSample(best_h, best_g, best_seed, best_tone, best_stone);
 }
 
-// Dabs (art pixels that belong to the world). The ground is a lattice of world-fixed points,
-// spaced by the power of two at or above one art pixel (so the lattices of different zooms
-// nest: every point stays when the spacing halves). Each point is drawn as a crisp
-// screen-facing square one lattice step wide, placed at screen-sample precision; the nearest
-// square to the camera wins where they overlap. A pixel shows the ground evaluated at the
-// centre of the dab covering it, so when the camera turns or zooms the dabs glide with the
-// world instead of every pixel being decided again.
-const FLAG_DABS: u32 = 4u;
-// Experiment: a pixel takes the dab whose centre is nearest (square metric) instead of the
-// front-most square covering it.
-const DAB_NEAREST: bool = true;
-
-fn dab_at(i: VOut, ndc_f: vec2<f32>, pix_per_ndc: vec2<f32>, art_px_m: f32) -> vec2<f32> {
-    let s = exp2(ceil(log2(max(art_px_m, 0.05))));
-    let half_px = 0.5 * s / art_px_m * f32(VOTE);
-    let base = vec2<i32>(round(i.world_xz / s));
-    var best_z = 2.0;
-    var best = i.world_xz;
-    var near_d = 1e9;
-    var near = i.world_xz;
-    for (var k = 0; k < 25; k++) {
-        let c = base + vec2<i32>(k % 5 - 2, k / 5 - 2);
-        let cxz = vec2<f32>(c) * s;
-        let st = sample_tile(cxz);
-        let y = select(st.r, max(st.r, st.g), st.g > NO_WATER * 0.5);
-        let clip = u.view_proj * vec4<f32>(cxz.x - u.origin.x, y, cxz.y - u.origin.z, 1.0);
-        let off = abs((clip.xy - ndc_f) * pix_per_ndc);
-        let cheb = max(off.x, off.y);
-        if cheb <= half_px && clip.z < best_z {
-            best_z = clip.z;
+// Dabs: the ground is drawn as art pixels that belong to the world. It is a lattice of
+// world-fixed points, about one art pixel apart, and each point is a dab: a crisp square that
+// faces the camera, placed at screen-pixel precision. A pixel shows the ground as it is at
+// the centre of its dab (the lattice point whose screen position is nearest, square
+// metric), so turning and zooming move dabs with the world instead of deciding every pixel
+// again.
+//
+// Zoom: the lattice spacing is a power of two (so lattices nest: every point stays when the
+// spacing halves). Between two powers, the points of the finer lattice that are new grow in
+// one by one, each over a short stretch of the zoom with its cell widening from nothing, so
+// density changes without a pop.
+//
+// `to_px` maps a ground offset (m) to a screen offset (pixels) on the fragment's tangent
+// plane: the inverse of the screen-space derivative of the ground position.
+fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>, art_px_m: f32) -> vec2<f32> {
+    let f = log2(max(art_px_m, 0.05));
+    let k = ceil(f);
+    let fine = exp2(k - 1.0);
+    let grow = k - f; // 0: only the coarse lattice; 1: the whole fine lattice
+    let base = vec2<i32>(round(xz / fine));
+    var best = xz;
+    var best_d = 1e9;
+    for (var j = 0; j < 49; j++) {
+        let c = base + vec2<i32>(j % 7 - 3, j / 7 - 3);
+        let cxz = vec2<f32>(c) * fine;
+        let off = abs(to_px * (cxz - xz));
+        // Points on the coarse lattice (both indices even) are full. New ones each grow in
+        // over a short stretch of the zoom at their own (world-fixed, random) moment, so at
+        // any zoom almost every dab is whole and only a few are growing.
+        let coarse = (c.x & 1) == 0 && (c.y & 1) == 0;
+        let r = hash2(c, 131u + u32(k + 64.0)) * 0.8 + 0.1;
+        let w = select(max(smoothstep(r - 0.1, r + 0.1, grow), 1e-3), 1.0, coarse);
+        let dd = max(off.x, off.y) / w;
+        if dd < best_d {
+            best_d = dd;
             best = cxz;
         }
-        if cheb < near_d {
-            near_d = cheb;
-            near = cxz;
-        }
     }
-    if DAB_NEAREST {
-        return near;
-    }
-    return select(best, near, best_z > 1.5);
+    return best;
 }
 
 @fragment
 fn fs_cdlod(i: VOut) -> GOut {
-    // Texture marks are decided once per art pixel, at its centre, so a mark fills whole art
-    // pixels; shapes and edges are decided per sample and settled by the coverage vote
-    // (cdlod_vote.wgsl). The ground under the art pixel's centre, from the screen-space rate
-    // of change of the ground position (taken here, in uniform control flow).
-    let fine_to_centre = (floor(i.clip.xy / f32(VOTE)) + 0.5) * f32(VOTE) - i.clip.xy;
-    var art_centre_xz = i.world_xz + dpdx(i.world_xz) * fine_to_centre.x + dpdy(i.world_xz) * fine_to_centre.y;
-    let ndc_f = (u.view_proj * vec4<f32>(i.local_pos, 1.0)).xy;
-    let pix_per_ndc = vec2<f32>(1.0 / dpdx(ndc_f.x), 1.0 / dpdy(ndc_f.y));
-    var xz = i.world_xz;
-    if (u32(u.cam_right.w) & FLAG_DABS) != 0u {
-        xz = dab_at(i, ndc_f, pix_per_ndc, max(u.eye.w, 0.25));
-        art_centre_xz = xz;
-    }
+    // Everything below is the ground at this pixel's dab centre (`xz`), so a dab is one
+    // decision. The screen-space rate of change of the ground position maps ground offsets
+    // to pixels (taken here, in uniform control flow).
+    let jx = dpdx(i.world_xz);
+    let jy = dpdy(i.world_xz);
+    let det = jx.x * jy.y - jy.x * jx.y;
+    let to_px = mat2x2<f32>(vec2<f32>(jy.y, -jx.y), vec2<f32>(-jy.x, jx.x)) * (1.0 / select(det, 1e-6, abs(det) < 1e-9));
+    let xz = dab_at(i.world_xz, to_px, max(u.eye.w, 0.25));
+    let dab_tile = sample_tile(xz);
+    let dab_y = select(dab_tile.r, max(dab_tile.r, dab_tile.g), dab_tile.g > NO_WATER * 0.5);
+    let dab = vec4<f32>(xz.x - u.origin.x, dab_y, xz.y - u.origin.z, 1.0);
     let s = sample_tile(xz);
     let bed = s.r;
     let bank_dist = s.b;
@@ -433,6 +429,7 @@ fn fs_cdlod(i: VOut) -> GOut {
                 if cob.is_stone && cob.h > 0.38 && micro_vis > 0.5 {
                     out.albedo = gbuf(MAT_ROCK, (cob.cell_tone - 0.5), 0.0);
                     out.normal = vec4<f32>(normalize(vec3<f32>(-cob.grad.x * 0.35, 1.0, -cob.grad.y * 0.35)) * 0.5 + 0.5, 0.76);
+                    out.dab = dab;
                     return out;
                 }
                 band = select(4.0, 5.0, cob.cell_tone > 0.86 && micro_vis > 0.5);
@@ -464,6 +461,7 @@ fn fs_cdlod(i: VOut) -> GOut {
         }
         out.albedo = vec4<f32>(f32(MAT_WATER) / 255.0, band / 5.0, 0.0, 0.0);
         out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.20);
+        out.dab = dab;
         return out;
     }
 
@@ -675,9 +673,10 @@ fn fs_cdlod(i: VOut) -> GOut {
 
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
-    let tone = ground_marks(mat, art_centre_xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + crown_tone;
+    let tone = ground_marks(mat, xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + crown_tone;
 
     out.albedo = gbuf(mat, tone, micro_pocket_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, surf_class);
+    out.dab = dab;
     return out;
 }

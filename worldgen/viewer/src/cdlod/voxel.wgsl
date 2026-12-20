@@ -26,7 +26,7 @@ struct Frame {
     sun: vec4<f32>,       // xyz: sun dir, w: half_width_m
     eye: vec4<f32>,       // xyz: eye dir, w: grid_side
     world: vec4<f32>,     // x: tile_res, y: world_w_m, z: world_h_m, w: sea_level_m
-    cam_right: vec4<f32>, // xyz: camera right, w: 1 = light per art pixel
+    cam_right: vec4<f32>, // xyz: camera right
     cam_up: vec4<f32>,    // xyz: camera up, w: shadow_texel
     hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active
 }
@@ -50,6 +50,7 @@ struct VOut {
 struct GOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
+    @location(2) dab: vec4<f32>, // w = 0: not dabbed, the light pass uses the pixel itself
 }
 
 fn hash2(c: vec2<i32>, salt: u32) -> f32 {

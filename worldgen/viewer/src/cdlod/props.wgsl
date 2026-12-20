@@ -26,7 +26,7 @@ struct Frame {
     sun: vec4<f32>,       // xyz: sun dir, w: half_width_m
     eye: vec4<f32>,       // xyz: eye dir, w: art_px_m
     world: vec4<f32>,     // x: tile_res, y: world_w_m, z: world_h_m, w: sea_level_m
-    cam_right: vec4<f32>, // xyz: camera right, w: 1 = light per art pixel
+    cam_right: vec4<f32>, // xyz: camera right
     cam_up: vec4<f32>,    // xyz: camera up, w: shadow_texel
     hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active
 }
@@ -41,12 +41,17 @@ struct POut {
     @location(1) @interpolate(flat) albedo: vec3<f32>, // x: material id, y: tone
     @location(2) @interpolate(flat) kind: f32, // 0 = boulder/cobble, 1 = reed, 2 = shrub, 3 = hearth fire
     @location(3) @interpolate(flat) seed: f32,
+    @location(4) local: vec3<f32>, // the card point (local m)
 }
 
 struct GOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
+    @location(2) dab: vec4<f32>, // the dab's centre (local m), w = 1
 }
+
+// Screen pixels per art pixel: the side of a dab (ART_SCALE in mod.rs).
+const ART_PX: f32 = 3.0;
 
 fn hash_u(x: u32) -> u32 {
     var h = x * 747796405u + 2891336453u;
@@ -106,6 +111,7 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         o.albedo = vec3<f32>(f32(MAT_EMBER), 0.0, 0.0);
         o.kind = 3.0;
         o.seed = 0.5;
+        o.local = pos;
         o.clip = u.view_proj * vec4<f32>(pos, 1.0);
         return o;
     }
@@ -206,21 +212,31 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     o.albedo = albedo;
     o.kind = kind;
     o.seed = r0 + r1;
+    o.local = pos;
     o.clip = u.view_proj * vec4<f32>(pos, 1.0);
     return o;
 }
 
 @fragment
 fn fs_prop(i: POut) -> GOut {
-    let x = abs(i.uv.x);
-    let y = i.uv.y;
+    // Drawn as dabs: a grid of art-pixel squares anchored at the card's foot (uv 0), each
+    // the card as it is at the dab's centre.
+    let duv = vec2<f32>(dpdx(i.uv.x), dpdy(i.uv.y));
+    let dlx = dpdx(i.local);
+    let dly = dpdy(i.local);
+    let a = round(i.clip.xy - i.uv / duv);
+    let to_c = a + (floor((i.clip.xy - a) / ART_PX) + 0.5) * ART_PX - i.clip.xy;
+    let uv = i.uv + to_c * duv;
+    let x = abs(uv.x);
+    let y = uv.y;
     var out: GOut;
+    out.dab = vec4<f32>(i.local + dlx * to_c.x + dly * to_c.y, 1.0);
 
     if i.kind > 2.5 {
         // Settlement campfire: dark stone ring at base + glowing golden-amber flame core (`albedo.a = 0.95`).
         if y < 0.24 {
             if x > 0.88 { discard; }
-            let stone_n = normalize(vec3<f32>(i.uv.x * 0.5, 0.6, 0.5));
+            let stone_n = normalize(vec3<f32>(uv.x * 0.5, 0.6, 0.5));
             out.albedo = gbuf(MAT_ROCK, -1.0, 0.15);
             out.normal = vec4<f32>(stone_n * 0.5 + 0.5, 0.92);
             return out;
@@ -237,18 +253,18 @@ fn fs_prop(i: POut) -> GOut {
 
     if i.kind < 0.5 {
         let r = length(vec2<f32>(x, (y - 0.42) * 1.15));
-        if r > 0.82 - 0.10 * sin(i.uv.x * 5.0 + i.seed * 6.0) { discard; }
+        if r > 0.82 - 0.10 * sin(uv.x * 5.0 + i.seed * 6.0) { discard; }
     } else if i.kind < 1.5 {
-        let blade = sin((i.uv.x + (i.seed - 1.0) * 0.15) * 10.5) * 0.5 + 0.5;
+        let blade = sin((uv.x + (i.seed - 1.0) * 0.15) * 10.5) * 0.5 + 0.5;
         let tip = 1.0 - x * 0.55;
         if y > tip || blade < 0.48 * y + 0.18 { discard; }
     } else {
         let r = length(vec2<f32>(x, (y - 0.36) * 1.25));
-        let lump = 0.72 + 0.24 * sin(i.uv.x * 4.5 + i.seed * 7.0) * cos(y * 5.0 + i.seed * 5.0);
+        let lump = 0.72 + 0.24 * sin(uv.x * 4.5 + i.seed * 7.0) * cos(y * 5.0 + i.seed * 5.0);
         if r > lump { discard; }
     }
 
-    let n = normalize(vec3<f32>(i.uv.x * 0.45, 0.42 + y * 0.58, 0.35));
+    let n = normalize(vec3<f32>(uv.x * 0.45, 0.42 + y * 0.58, 0.35));
     let base_ao = (1.0 - smoothstep(0.0, 0.35, y)) * 0.20;
     out.albedo = gbuf(u32(i.albedo.x), i.albedo.y, base_ao);
     out.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);

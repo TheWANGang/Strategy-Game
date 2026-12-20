@@ -1,4 +1,4 @@
-// Houses as fields, traced per art pixel like the trees (ADR 0028 §4). Prepended to
+// Houses as fields, traced per dab like the trees (ADR 0028 §4). Prepended to
 // forest.wgsl after forest_common.wgsl (mod.rs).
 //
 // Each house is a signed distance field in its own frame (x along its length, y up from the
@@ -205,7 +205,10 @@ fn trace_house(ro: vec3<f32>, rd: vec3<f32>, h: HouseF) -> f32 {
 @fragment
 fn fs_house(i: HouseV) -> GOut {
     let h = house_of(i);
-    let ray = ray_from(u.inv_view_proj, i.clip.xy, fu.size.xy);
+    // One dab grid per house, anchored at its middle.
+    let f = house_frame(h);
+    let anchor = vec3<f32>(f.c.x, f.floor_y, f.c.y);
+    let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, anchor), fu.size.xy);
     let t = trace_house(ray[0], ray[1], h);
     if t < 0.0 {
         discard;
