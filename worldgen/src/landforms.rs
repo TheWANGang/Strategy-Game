@@ -264,7 +264,9 @@ pub fn evolve(
     }
 
     // 2b. Stripping: on flat-lying beds, soft rock is worn off the hard bed beneath,
-    //    leaving flat benches and plateau tops edged by scarps.
+    //    leaving organic broken benches and plateau edges (noise-modulated so bedding
+    //    planes never stamp ruler-straight diagonal lines across hillsides).
+    let strip_noise = GradientNoise::new(rng.derive_seed(3));
     for &i in &drainage.order {
         if is_sea[i] || !geology.flat_lying(i) {
             continue;
@@ -276,7 +278,12 @@ pub fn evolve(
             } else {
                 h[r].max(0.0) + 0.05
             };
-            let stripped = top + (h[i] - top) * 0.2;
+            let u = ((i % w) as f32 + 0.5) / w as f32;
+            let v = ((i / w) as f32 + 0.5) / h_rows as f32;
+            let sn = strip_noise.fbm_map(u, v, 16.0, aspect, 3, 2.0, 0.5, grid.wrap()) * 0.5 + 0.5;
+            // Vary residual thickness organically between 25% and 88% so benches fray naturally.
+            let keep = 0.25 + 0.63 * sn * sn;
+            let stripped = top + (h[i] - top) * keep;
             h[i] = stripped.max(floor).min(h[i]);
         }
     }

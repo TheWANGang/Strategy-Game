@@ -75,7 +75,7 @@ pub fn shape_coasts(grid: &mut WorldGrid, params: &WorldParams, seed: u64) -> Ve
     cut_coasts(grid, cell_m, rng.derive_seed(1));
     shape_sea_floor(grid, params, cell_m, rng.derive_seed(2));
     let mut places = Vec::new();
-    make_harbours(grid, cell_m, &mut places);
+    make_harbours(grid, cell_m, &mut rng, &mut places);
     make_lagoons(grid, cell_m, &mut rng, &mut places);
     make_archipelagos(grid, cell_m, &mut rng, &mut places);
     places
@@ -295,10 +295,15 @@ fn land_km2(grid: &WorldGrid, cell_m: f32) -> f32 {
     cells as f32 * cell_m * cell_m / 1e6
 }
 
-/// Drown the lower valley of the best big rivers: a ria harbour.
-fn make_harbours(grid: &mut WorldGrid, cell_m: f32, places: &mut Vec<Place>) {
+/// Drown the lower valley of the best big rivers: an organic ria harbour.
+/// Width, floor depth, and shoreline edges are noise-warped and smoothly blended into the
+/// surrounding valley sides — no overlapping geometric circles or abrupt cliff shelves.
+fn make_harbours(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &mut Vec<Place>) {
     let n = grid.len();
     let w = grid.width;
+    let h_rows = grid.height;
+    let aspect = w as f32 / h_rows as f32;
+    let warp_noise = GradientNoise::new(rng.derive_seed(11));
     let outlet: Vec<bool> = (0..n).map(|i| !land(grid, i)).collect();
     let dr = landforms::route(grid, &grid.elevation_m, &outlet);
     // The main donor of each cell, to walk a river upstream.
@@ -312,8 +317,6 @@ fn make_harbours(grid: &mut WorldGrid, cell_m: f32, places: &mut Vec<Place>) {
     let want = ((land_km2(grid, cell_m) / 1500.0).round() as usize).clamp(1, 4);
     let min_area = ((20e6 / (cell_m * cell_m)) as u32).max(6);
     let len_cells = (5000.0 / cell_m).clamp(2.0, 40.0) as usize;
-    // Mouths: land cells draining straight into the sea, scored by catchment and by how deep
-    // the valley sits in the land behind it.
     let mut mouths: Vec<(f32, usize)> = (0..n)
         .filter(|&i| {
             land(grid, i) && dr.receiver[i] != usize::MAX && !land(grid, dr.receiver[i])
@@ -336,6 +339,7 @@ fn make_harbours(grid: &mut WorldGrid, cell_m: f32, places: &mut Vec<Place>) {
         .collect();
     mouths.sort_by(|a, b| b.0.total_cmp(&a.0));
     let spacing = (15_000.0 / cell_m).max(4.0);
+    let wrap = grid.wrap();
     for &(_, mouth) in &mouths {
         if places.iter().filter(|p| p.kind == PlaceKind::Harbour).count() >= want {
             break;
@@ -344,8 +348,6 @@ fn make_harbours(grid: &mut WorldGrid, cell_m: f32, places: &mut Vec<Place>) {
         if !far_from(grid, places, mx, my, spacing) {
             continue;
         }
-        // Walk upstream and drown the valley: narrow at the mouth, widest a third of the way
-        // in, tapering to the river at the head.
         let mut path = vec![mouth];
         while path.len() < len_cells {
             let d = donor[*path.last().unwrap()];
@@ -360,16 +362,31 @@ fn make_harbours(grid: &mut WorldGrid, cell_m: f32, places: &mut Vec<Place>) {
         let last = (path.len() - 1) as f32;
         for (k, &c) in path.iter().enumerate() {
             let s = k as f32 / last;
-            let bell = (std::f32::consts::PI * s.powf(0.6)).sin();
-            let hw_m = 150.0 + 1000.0 * bell;
-            let depth = 3.0 + 14.0 * (1.0 - s);
+            // Funnel smoothly open at the sea mouth (s = 0), tapering naturally upstream (s -> 1).
+            let bell = (1.0 - s).powf(0.85) * (0.75 + 0.45 * (std::f32::consts::PI * s).sin());
+            let hw_m = 220.0 + 780.0 * bell;
+            let depth = 3.5 + 11.5 * (1.0 - s);
             let (cx, cy) = (c % w, c / w);
-            for (j, d) in disc(grid, cx, cy, (hw_m / cell_m).max(0.75)) {
-                let t = (d * cell_m / hw_m).min(1.0);
-                let floor = -depth * (1.0 - t * t);
-                // Only drown low ground: the valley sides stand as the harbour's shores.
-                if grid.elevation_m[j] < 25.0 + 40.0 * t && floor < grid.elevation_m[j] {
-                    grid.elevation_m[j] = floor.min(-0.5);
+            for (j, d) in disc(grid, cx, cy, (hw_m * 1.45 / cell_m).max(1.0)) {
+                let (jx, jy) = (j % w, j / w);
+                let u = (jx as f32 + 0.5) / w as f32;
+                let v = (jy as f32 + 0.5) / h_rows as f32;
+                let wn = warp_noise.fbm_map(u, v, 14.0, aspect, 3, 2.0, 0.5, wrap);
+                let local_hw = hw_m * (0.70 + 0.55 * (wn * 0.5 + 0.5));
+                let t = (d * cell_m / local_hw).min(1.0);
+                if t >= 1.0 {
+                    continue;
+                }
+                // Smooth cosine trough: zero hard circular cliff cutoff.
+                let smooth_t = 0.5 + 0.5 * (t * std::f32::consts::PI).cos();
+                let target = -depth * smooth_t;
+                // Blend gently into higher valley flanks instead of binary `< 25 + 40*t`.
+                let bank_fade = (1.0 - ((grid.elevation_m[j] - 8.0) / 52.0).clamp(0.0, 1.0)).powf(1.5);
+                if bank_fade > 0.01 {
+                    let blended = grid.elevation_m[j] + (target - grid.elevation_m[j]) * smooth_t * bank_fade;
+                    if blended < grid.elevation_m[j] {
+                        grid.elevation_m[j] = blended;
+                    }
                 }
             }
         }
@@ -481,6 +498,10 @@ fn make_lagoons(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &mut V
                 (j, x, y)
             })
             .collect();
+        let bar_noise = GradientNoise::new(rng.derive_seed(17));
+        let h_rows = grid.height;
+        let aspect = w as f32 / h_rows as f32;
+        let wrap = grid.wrap();
         for (j, x, y) in rels {
             if land(grid, j) {
                 continue;
@@ -491,15 +512,29 @@ fn make_lagoons(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &mut V
             if along.abs() > half_len {
                 continue;
             }
+            let u = ((j % w) as f32 + 0.5) / w as f32;
+            let v = ((j / w) as f32 + 0.5) / h_rows as f32;
+            let wn = bar_noise.fbm_map(u, v, 18.0, aspect, 3, 2.0, 0.5, wrap);
+            let wn2 = bar_noise.fbm_map(u + 0.41, v + 0.19, 36.0, aspect, 2, 2.0, 0.5, wrap);
             let s = along / half_len;
-            let bar = off_cells * (0.7 + 0.6 * (1.0 - s * s)) + (along * 0.9).sin() * 0.4;
-            if out < bar - bar_half {
-                grid.elevation_m[j] = grid.elevation_m[j].max(-1.2); // calm shallow water
-            } else if (out - bar).abs() <= bar_half
-                && (along - inlet_at).abs() > inlet_w
-                && (along - gap2).abs() > inlet_w * 0.6
-            {
-                grid.elevation_m[j] = 1.0 + 0.6 * (1.0 - s * s); // the bar: low sand
+            // Organic wave-curved barrier island line (never a dead-straight parabola).
+            let bar = off_cells * (0.72 + 0.55 * (1.0 - s * s)) + wn * 1.85 + wn2 * 0.65;
+            let local_half = bar_half * (0.75 + 0.55 * (wn2 * 0.5 + 0.5));
+            let d_bar = (out - bar).abs();
+            // Soft cosine gap taper at inlets instead of hard rectangular cutouts.
+            let g1 = ((along - inlet_at).abs() / (inlet_w * 1.35)).clamp(0.0, 1.0);
+            let g2 = ((along - gap2).abs() / (inlet_w * 0.9)).clamp(0.0, 1.0);
+            let inlet_keep = (g1 * g1 * (3.0 - 2.0 * g1)).min(g2 * g2 * (3.0 - 2.0 * g2));
+            let end_taper = (1.0 - s * s).max(0.0).sqrt();
+            if out < bar - local_half {
+                let calm_floor = -1.6 - 0.8 * (wn * 0.5 + 0.5);
+                grid.elevation_m[j] = grid.elevation_m[j].max(calm_floor);
+            } else if d_bar <= local_half * 1.4 && inlet_keep > 0.05 {
+                let prof = 1.0 - (d_bar / (local_half * 1.4)).clamp(0.0, 1.0);
+                let crest = (prof * prof) * (1.2 + 0.9 * end_taper) * inlet_keep;
+                if crest > 0.35 {
+                    grid.elevation_m[j] = grid.elevation_m[j].max(crest * 1.4 - 0.35);
+                }
             }
         }
         places.push(Place {
