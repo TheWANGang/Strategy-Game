@@ -121,29 +121,12 @@ fn water_look(g: GroundSite) -> GOut {
         );
         let ribbon = vnoise(streak_q, 73u) * 0.65 + vnoise(streak_q * vec2<f32>(1.8, 2.2) + vec2<f32>(-drift * 0.3, 4.1), 79u) * 0.35;
 
-        // Water <-> in-stream boulders: emergent rocks get white splash collars and downstream wakes.
-        let wake_vis = micro_vis > 0.15 && f_spd > 0.08;
         let is_steep_drop = g.bed_grad_m > 0.22;
 
-        if depth < 1.15 && micro_vis > 0.05 {
-            let cob = eval_micro_clumps(g.xz, 3.4, 0.72);
-            if cob.is_stone && cob.h > 0.42 && micro_vis > 0.45 {
-                // Wet emergent boulder sitting directly inside the stream (darkened rim at waterline).
-                out.albedo = gbuf(MAT_ROCK, (cob.cell_tone - 0.5) * 0.5 - 0.25, 0.22);
-                out.normal = vec4<f32>(normalize(vec3<f32>(-cob.grad.x * 0.35, 1.0, -cob.grad.y * 0.35)) * 0.5 + 0.5, 0.76);
-                return out;
-            }
-            // Check slightly upstream for a boulder so water parts around it with a foam collar & wake.
-            var wake = false;
-            if wake_vis {
-                let up1 = eval_micro_clumps(g.xz - f_dir * 2.2, 3.4, 0.72);
-                let up2 = eval_micro_clumps(g.xz - f_dir * 5.0, 3.4, 0.72);
-                let collar = up1.is_stone && up1.h > 0.42;
-                let tail = up2.is_stone && up2.h > 0.44 && ribbon > 0.48;
-                wake = collar || tail;
-            }
-            // Shallow gravel ford riffles: serene teal with boulder wakes & flowing white streaks.
-            band = select(4.0, 5.0, wake || (ribbon > 0.72 && micro_vis > 0.35));
+        if depth < 0.68 {
+            // Shallow gravel ford margin: clean luminous teal with gentle flowing white streaks
+            // (no speckled grey cobble confetti along the banks).
+            band = select(4.0, 5.0, ribbon > 0.78 && micro_vis > 0.35);
         } else {
             // Thalweg depth banding: deeper royal blue along outside cut bank & centre,
             // luminous shallow teal hugging inside point bars and gentle margins.
@@ -395,24 +378,15 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     var surf_class = look.surf_class;
     var ao = look.ao;
 
-    // Wet margins along streams & coasts: water visibly darkens adjacent rock/sand/bank
-    // (damp splash rim), and calm marsh/lush patches border slower streams.
-    let wet_rim = (g.bank_dist < 4.5 && g.bank_dist >= 0.0) || (g.bed < g.sea + 1.2 && g.wet_depth <= 0.0);
-    if wet_rim && micro_vis > 0.12 {
-        ao = max(ao, 0.22);
+    // Subtle damp waterline darkening only right at bare rock/sand/mud edges (never muddy grey grass).
+    let is_bare_shore = mat == MAT_ROCK || mat == MAT_SAND || mat == MAT_MUD;
+    let wet_rim = is_bare_shore && ((g.bank_dist < 2.2 && g.bank_dist >= 0.0) || (g.bed < g.sea + 0.9 && g.wet_depth <= 0.0));
+    if wet_rim && micro_vis > 0.18 {
+        ao = max(ao, 0.09);
     }
     if look.from_cover && !on_canopy && g.bank_dist + macro_patch * 14.0 < 20.0 && micro_vis > 0.2 {
         let marsh_patch = vnoise(xz / 42.0, 67u) + (cell_seed - 0.5) * 0.25;
         mat = select(MAT_LUSH, MAT_MARSH, marsh_patch > 0.60);
-    }
-
-    // Drifting mist / spray wisps rising off steep mountain cascades & whitewater banks.
-    if g.bank_dist >= 0.0 && g.bank_dist < 8.5 && g.white_plume > 0.45 && micro_vis > 0.25 {
-        let spray_q = vec2<f32>(xz.x / 5.5 - g.time_s * 0.9, xz.y / 5.5 - g.time_s * 0.5);
-        if vnoise(spray_q, 99u) > 0.80 {
-            mat = MAT_SMOKE;
-            ao = 0.0;
-        }
     }
 
     // Coherent wind waves rippling across open grass, steppe, lush meadow & heather.
