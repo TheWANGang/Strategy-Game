@@ -306,8 +306,8 @@ fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>, art_px_m: f32) -> vec2<f32> {
     let base = vec2<i32>(round(xz / fine));
     var best = xz;
     var best_d = 1e9;
-    for (var j = 0; j < 49; j++) {
-        let c = base + vec2<i32>(j % 7 - 3, j / 7 - 3);
+    for (var j = 0; j < 25; j++) {
+        let c = base + vec2<i32>(j % 5 - 2, j / 5 - 2);
         let cxz = vec2<f32>(c) * fine;
         let off = abs(to_px * (cxz - xz));
         // Points on the coarse lattice (both indices even) are full. New ones each grow in
