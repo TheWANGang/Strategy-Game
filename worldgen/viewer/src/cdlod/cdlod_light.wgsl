@@ -1,9 +1,11 @@
-// Demodulated Deferred Lighting + 2-Interval 2.5D Radiance Cascade Pass (ADR 0029).
-// Operates at zoom-adaptive art-pixel resolution (9x fewer fragments in close playable views):
-//   1. Reconstructs exact camera-local 3D position from `g_depth` via `u.inv_view_proj`.
-//   2. Turns sun, cast shadow, contact shade and sky occlusion into ONE scalar light level.
-//   3. Uses that level as an index into the material's authored ramp (palette.rs). Colours are
-//      never multiplied, lerped or hazed, so every pixel is a palette colour.
+// Lighting of dabs, and the final picture (ADR 0029).
+// Runs at screen pixels. Every pixel belongs to a dab (g_dab: the dab's centre), and every
+// decision is made once per dab, at its centre, so a dab is one crisp palette colour:
+//   1. Sun, cast shadow, contact shade and sky occlusion become ONE scalar light level.
+//   2. That level indexes the material's authored ramp (palette.rs). Colours are never
+//      multiplied, lerped or hazed, so every pixel is a palette colour.
+//   3. Outlines and crag lips are decided at the dab centre, one art pixel out.
+// Sky is the gradient behind everything.
 
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -27,9 +29,12 @@ struct Frame {
 @group(0) @binding(4) var shadow_map: texture_depth_2d;
 @group(0) @binding(5) var shadow_samp: sampler_comparison;
 @group(0) @binding(6) var palette: texture_2d<f32>;
+@group(0) @binding(7) var g_dab: texture_2d<f32>; // xyz: the pixel's dab centre (local m), w: 1
 
 // Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
 const MAT_WATER: u32 = 15u;
+// Screen pixels per art pixel: the side of a dab (ART_SCALE in mod.rs).
+const ART_PX: i32 = 3;
 
 @vertex
 fn vs_light(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
@@ -77,13 +82,26 @@ fn shade(id: u32, idx: i32) -> vec3<f32> {
     return textureLoad(palette, vec2<i32>(clamp(idx, 0, 5), i32(id) - 1), 0).rgb;
 }
 
+fn lit(id: u32, idx: i32) -> vec4<f32> {
+    return vec4<f32>(shade(id, idx), 1.0);
+}
+
+// The screen pixel a local position lands on.
+fn pixel_of(p: vec3<f32>, size: vec2<i32>) -> vec2<i32> {
+    let c = u.view_proj * vec4<f32>(p, 1.0);
+    let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * vec2<f32>(size);
+    return clamp(vec2<i32>(floor(uv)), vec2<i32>(0), size - 1);
+}
+
 @fragment
 fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
     let size = vec2<i32>(textureDimensions(g_albedo));
     let d = textureLoad(g_depth, px, 0);
     if d >= 1.0 {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        let t = clamp(frag.y / max(f32(size.y), 1.0), 0.0, 1.0);
+        let sky = mix(vec3<f32>(0.36, 0.54, 0.80), vec3<f32>(0.75, 0.83, 0.89), pow(t, 0.85));
+        return vec4<f32>(sky, 1.0);
     }
 
     let g = textureLoad(g_albedo, px, 0);
@@ -95,7 +113,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0, 0.0, 1.0, 1.0); // a writer forgot its material: show it loudly
     }
     if g.b > 0.5 {
-        return vec4<f32>(shade(id, i32(round(3.0 + tone))), 1.0); // emissive (embers): unlit
+        return lit(id, i32(round(3.0 + tone))); // emissive (embers): unlit
     }
 
     let local_pos = local_at(px, size, d);
@@ -104,10 +122,17 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // Flat bands, untouched by cast shadow: shade on the bands broke rivers into dark
         // blotches, and the references keep water a calm flat colour under trees.
         let band = i32(round(g.g * 5.0));
-        return vec4<f32>(shade(id, max(band, 0)), 1.0);
+        return lit(id, max(band, 0));
     }
 
+    // The dab this pixel belongs to: its centre, and the pixel that centre lands on. Every
+    // neighbour test below starts there, so all pixels of a dab agree.
+    let dab = textureLoad(g_dab, px, 0);
+    let light_pos = select(local_pos, dab.xyz, dab.w > 0.5);
+    let lp = select(px, pixel_of(dab.xyz, size), dab.w > 0.5);
+    let dl = textureLoad(g_depth, lp, 0);
     let n = normalize(nk.xyz * 2.0 - 1.0);
+    let ltone = tone;
     let contact = clamp(g.a, 0.0, 0.48);
 
     // Directional sky occlusion from the depth buffer (8 taps at 2 and 9 art pixels): used only
@@ -121,19 +146,19 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     var occ_near = 0.0;
     var occ_far = 0.0;
     for (var k = 0; k < 8; k++) {
-        let q0 = clamp(px + dirs[k] * 2, vec2<i32>(0), size - 1);
+        let q0 = clamp(lp + dirs[k] * 2 * ART_PX, vec2<i32>(0), size - 1);
         let d0 = textureLoad(g_depth, q0, 0);
         if d0 < 1.0 {
-            let v0 = local_at(q0, size, d0) - local_pos;
+            let v0 = local_at(q0, size, d0) - light_pos;
             let len0 = length(v0);
             if len0 > 0.15 && len0 < reach_near {
                 occ_near += max(dot(n, v0 / len0) - 0.12, 0.0) * (1.0 - len0 / reach_near);
             }
         }
-        let q1 = clamp(px + dirs[k] * 9, vec2<i32>(0), size - 1);
+        let q1 = clamp(lp + dirs[k] * 9 * ART_PX, vec2<i32>(0), size - 1);
         let d1 = textureLoad(g_depth, q1, 0);
         if d1 < 1.0 {
-            let v1 = local_at(q1, size, d1) - local_pos;
+            let v1 = local_at(q1, size, d1) - light_pos;
             let len1 = length(v1);
             if len1 > 0.5 && len1 < reach_far {
                 let q1_class = textureLoad(g_normal, q1, 0).w;
@@ -147,11 +172,34 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Light as a scalar, measured in palette steps. Flat open ground sits on shade 3; each
     // ~12 degrees of tilt toward or away from the sun moves one step. A cast shadow drops two
     // steps, crisply. Nothing here is a colour: the ramp supplies the colour.
-    let sun_vis = sunlit(local_pos, n);
+    let sun_vis = sunlit(light_pos, n);
     // Slopes turned away from the sun darken at half rate, so big shaded hillsides at middle
     // zooms stay a readable mid-dark instead of pooling into the ramp's darkest shade.
     let turn = (dot(n, u.sun.xyz) - u.sun.y) * 5.0;
-    var level = 3.3 + select(turn, turn * 0.5, turn < 0.0) + tone;
+    var level = 3.3 + select(turn, turn * 0.5, turn < 0.0) + ltone;
+    // Contrast budget: texture (tone marks, grass bumps, small relief) may move the light at
+    // most one palette step from the surface's broad light, measured from the normals of the
+    // neighbouring art pixels on the same surface. Shape (cast shadow, sky shade, outlines)
+    // is applied after and may still step further. Quiets the speckle without removing it.
+    {
+        let step = ART_PX * 2;
+        let nb = array<vec2<i32>, 4>(
+            vec2<i32>(step, 0), vec2<i32>(-step, 0), vec2<i32>(0, step), vec2<i32>(0, -step),
+        );
+        var nsum = n;
+        for (var k = 0; k < 4; k++) {
+            let q = clamp(lp + nb[k], vec2<i32>(0), size - 1);
+            let dq = textureLoad(g_depth, q, 0);
+            let nq = textureLoad(g_normal, q, 0);
+            if dq < 1.0 && abs(dq - dl) < 0.004 && abs(nq.w - surf_class) < 0.01 {
+                nsum += normalize(nq.xyz * 2.0 - 1.0);
+            }
+        }
+        let nb_n = normalize(nsum);
+        let bturn = (dot(nb_n, u.sun.xyz) - u.sun.y) * 5.0;
+        let broad = 3.3 + select(bturn, bturn * 0.5, bturn < 0.0);
+        level = broad + clamp(level - broad, -1.0, 1.0);
+    }
     // Foliage (tree crowns, and canopy drawn as ground) lets light through and is the top of
     // the forest: a cast shadow on it drops one step, and sky occlusion counts for less, so a
     // closed canopy stays as bright as the reference forests instead of pooling into black.
@@ -177,12 +225,12 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         );
         var dark_edge = false;
         for (var k = 0; k < 4; k++) {
-            let q = clamp(px + offs[k], vec2<i32>(0), size - 1);
-            let back = clamp(px - offs[k], vec2<i32>(0), size - 1);
+            let q = clamp(lp + offs[k] * ART_PX, vec2<i32>(0), size - 1);
+            let back = clamp(lp - offs[k] * ART_PX, vec2<i32>(0), size - 1);
             let dq = textureLoad(g_depth, q, 0);
             let db = textureLoad(g_depth, back, 0);
-            let behind = dq - d > 0.0024;
-            let thick = abs(db - d) < 0.0012 && textureLoad(g_normal, back, 0).w > 0.84;
+            let behind = dq - dl > 0.0024;
+            let thick = abs(db - dl) < 0.0012 && textureLoad(g_normal, back, 0).w > 0.84;
             // Screen offset with y up.
             let o = vec2<f32>(f32(offs[k].x), -f32(offs[k].y));
             if behind && thick && dot(o, sun2) < 0.1 {
@@ -194,10 +242,19 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
+    // Crag lip (pixel-art rule): a sunlit rim one dab thick where rock breaks over an edge.
+    if surf_class > 0.70 && surf_class < 0.84 {
+        let nq = textureLoad(g_normal, clamp(lp - vec2<i32>(0, ART_PX), vec2<i32>(0), size - 1), 0);
+        let nn = normalize(nq.xyz * 2.0 - 1.0);
+        if nq.w > 0.45 && dot(n, nn) < 0.86 && n.y > nn.y {
+            level += 0.6;
+        }
+    }
+
     if u.hearth.w > 0.5 && u.sun.w < 3200.0 {
-        let to_fire = vec3<f32>(u.hearth.x, local_pos.y + 3.5, u.hearth.z) - local_pos;
+        let to_fire = vec3<f32>(u.hearth.x, light_pos.y + 3.5, u.hearth.z) - light_pos;
         level += 0.9 / (1.0 + dot(to_fire, to_fire) / 420.0);
     }
 
-    return vec4<f32>(shade(id, i32(floor(level + 0.5))), 1.0);
+    return lit(id, i32(floor(level + 0.5)));
 }

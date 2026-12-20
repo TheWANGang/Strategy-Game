@@ -117,3 +117,17 @@ Instead of choosing between empty smooth triangles and blocky 3D cubes, we use v
 - **WebGPU budget respected:** stays well inside 128 MB storage limits, caches tiles and shadow
   maps across stationary frames, and runs all heavy lighting/GI at `1/9`th screen pixel count
   in close views.
+
+## Amendment (2026-12-20): dabs, one renderer
+
+Decided by Benjamin. The art-pixel frame and its sharp-bilinear present are replaced by dabs:
+every art pixel is a crisp 3-pixel square that faces the camera but belongs to the world (a
+world-fixed ground lattice point, or a grid anchored at each object), placed at screen-pixel
+precision. The G-buffer carries each pixel's dab centre and the light pass decides shade,
+shadow, outline and crag lip once per dab; everything renders at screen pixels. See the art
+log (docs/art/README.md, step 21).
+
+The CDLOD view-ray renderer is now the only renderer. The `--voxel` 2.5D substrate path
+(`voxel.wgsl`) and the separate close renderer (`--close`, `src/close/`) are removed, so there
+are no co-existing drawing paths. Region and parcel borders were drawn only by the close
+renderer and are not drawn until they are rebuilt in the dab renderer.
