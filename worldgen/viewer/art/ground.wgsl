@@ -192,6 +192,7 @@ struct LandSite {
     eff_moist: f32,     // moisture after hollows and aspect
     crag_exposure: f32, // 0..1, how bare and broken the ground is
     is_cliff: bool,
+    is_scree: bool,
     beach_zone: bool,
     stone_prob: f32,    // share of micro clumps that are stones
     clump_cell_m: f32,  // micro clump spacing (m)
@@ -200,17 +201,22 @@ struct LandSite {
 fn land_site(g: GroundSite) -> LandSite {
     var l: LandSite;
     l.eff_moist = clamp(g.moist + g.concav * 0.14 - g.insolation * 0.05, 0.0, 1.0);
-    l.crag_exposure = clamp(-g.concav * 1.35 + g.slope * 1.6 - l.eff_moist * 0.35, 0.0, 1.0);
-    let rock_edge = 0.20 + 0.07 * vnoise(g.xz / 310.0, 85u);
-    l.is_cliff = g.slope > rock_edge;
+    l.crag_exposure = clamp(-g.concav * 1.45 + g.slope * 1.75 - l.eff_moist * 0.35, 0.0, 1.0);
+    let rock_edge = 0.19 + 0.065 * vnoise(g.xz / 290.0, 85u);
+    // Steep faces AND sharp convex ridge crests/arêtes break out into bare crag rock.
+    let ridge_crag = g.concav < -0.14 && g.slope > 0.08 && l.eff_moist < 0.78;
+    l.is_cliff = g.slope > rock_edge || ridge_crag;
+    // Talus / scree aprons skirt the foot of cliffs before transitioning to heath/forest.
+    l.is_scree = !l.is_cliff && g.slope > rock_edge - 0.085 && g.bed > g.sea + 120.0;
     l.clump_cell_m = 3.6;
     l.beach_zone = g.bed < g.sea + 4.0 && l.eff_moist < 0.72;
     l.stone_prob = clamp(
-        l.crag_exposure * 0.42
+        l.crag_exposure * 0.45
+        + select(0.0, 0.28, l.is_scree)
         + select(0.0, 0.22, g.bank_dist < 16.0 && !l.beach_zone)
         + select(0.0, 0.025, l.beach_zone),
         0.005,
-        0.65,
+        0.72,
     );
     return l;
 }
@@ -264,11 +270,28 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
 
     if l.is_cliff {
         o.mat = MAT_ROCK;
-        // Bedding ledges read as a crisp darker line, not as striped colours.
-        let strata_y = g.bed + vnoise(g.xz / 340.0, 86u) * 38.0;
-        if micro_vis > 0.05 && fract(strata_y / 14.0) < 0.16 {
-            o.ao = 0.3;
+        // Zoom-readable crag structure: organically warped strata ledges + recessed fissures
+        // in concave couloirs + crisp lit crests on convex ribs (never flat clay or straight corduroy).
+        let strata_warp = vnoise(g.xz / 260.0, 86u) * 62.0 + vnoise(g.xz / 72.0, 88u) * 18.0;
+        let strata_y = g.bed + strata_warp;
+        let ledge_step = max(18.0, g.art_px_m * 5.0);
+        let in_ledge = fract(strata_y / ledge_step) < 0.18 && vnoise(g.xz / 110.0, 89u) > 0.34;
+        let in_chute = g.concav > 0.16 && g.slope > 0.22;
+        if in_ledge || in_chute {
+            o.ao = select(0.26, 0.34, in_chute && in_ledge);
+        } else if g.concav < -0.18 {
+            o.tone = 0.45; // wind-scoured convex rock rib catches light
         }
+        // Subtle vertical rock-facet breaks keep big shaded walls textured & craggy.
+        let facet = band_noise(g.xz, g.art_px_m, 93u);
+        if facet > 0.74 {
+            o.tone -= 0.4;
+        }
+        o.surf_class = 0.76;
+    } else if l.is_scree && (o.cell_seed > 0.56 - g.slope * 0.65 || (micro.is_stone && micro_vis > 0.15)) {
+        // Broken scree & talus apron at cliff feet: clustered boulders and rubble before meadow/forest.
+        o.mat = MAT_ROCK;
+        o.tone = select(-0.25, 0.15, o.cell_seed > 0.75);
         o.surf_class = 0.76;
     } else if micro.is_stone && micro_vis > 0.15 && micro.h > 0.18 {
         o.mat = MAT_ROCK;
@@ -364,11 +387,14 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
         mat = select(MAT_LUSH, MAT_MARSH, marsh_patch > 0.60);
     }
 
-    // Snow pools first in hollows, before bare ridges.
-    let snow_line = 2080.0 - g.concav * 190.0 + macro_patch * 320.0 + broad_patch * 220.0;
-    if g.bed + look.pick * 180.0 > snow_line && n.y > 0.45 {
+    // Alpine snow: clings in concave couloirs, bowls & upper benches while steep dark rock ribs
+    // and cliff risers poke cleanly through.
+    let snow_line = 1320.0 - g.concav * 380.0 + macro_patch * 280.0 + broad_patch * 180.0;
+    let snow_holds = n.y > 0.54 && !(g.concav < -0.22 && g.slope > 0.28);
+    if g.bed + look.pick * 160.0 > snow_line && snow_holds {
         mat = MAT_SNOW;
         surf_class = 0.50;
+        ao = min(ao, 0.08);
     }
 
     // Settlement ground: worn paths, yards, gardens and the green (ADR 0028 §8). Every

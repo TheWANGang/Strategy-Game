@@ -2300,6 +2300,30 @@ pub(crate) fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &st
                 (y as f64 + 0.5) * scale.cell_m,
             );
         }
+    } else if focus_tag == "peak" {
+        let mut best: Option<(f32, usize, usize)> = None;
+        for y in 12..h.saturating_sub(12) {
+            for x in 12..w.saturating_sub(12) {
+                let i = y * w + x;
+                if !t.is_land(i) {
+                    continue;
+                }
+                let e = t.elevation_m[i];
+                let sl = cell_tan_slope(t, x, y, cell_m);
+                // Prefer tall, dramatic rocky peaks with steep flanking slopes (not flat plateaus).
+                let score = e + sl * 900.0;
+                if best.is_none_or(|b| score > b.0) {
+                    best = Some((score, x, y));
+                }
+            }
+        }
+        if let Some((_, x, y)) = best {
+            return DVec3::new(
+                (x as f64 + 0.5) * scale.cell_m,
+                0.0,
+                (y as f64 + 0.5) * scale.cell_m,
+            );
+        }
     }
 
     if let Some(s) = world.manifest.starts.first() {
@@ -2311,7 +2335,7 @@ pub(crate) fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &st
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless snapshot CLI:
-/// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau]`
+/// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak]`
 pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     let out = args.first().cloned().unwrap_or_else(|| "cdlod.ppm".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());

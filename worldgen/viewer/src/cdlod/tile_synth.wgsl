@@ -229,50 +229,116 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, conve
         lam *= 0.5;
     }
 
-    // Joints: two sets at a slowly turning strike; master joints at 4x the spacing.
+    // Strike frame: rotated coordinates aligned with the bedrock grain.
     let ang = vnoise(xz / 3000.0, 131u) * 3.14159;
     let cs = vec2<f32>(cos(ang), sin(ang));
     let q = vec2<f32>(xz.x * cs.x + xz.y * cs.y, -xz.x * cs.y + xz.y * cs.x);
-    let master = joint * 4.0;
-    let blocks = joint_blocks(q, master, 151u) * master * 0.18 * band(master, texel)
-        + joint_blocks(q, joint, 157u) * joint * 0.35 * band(joint, texel);
-    // The blocks sit in their own weathered debris. Where soil and debris are stripped
-    // (thin soil, convex or steep, in patches) the tallest stand out first: scattered
-    // boulders, then tors, then a whole blockfield as the ground gets barer.
-    let tallest = master * 0.18 + joint * 0.35;
-    let patchy = smoothstep(0.25, 0.75, vnoise(xz / 260.0, 161u) * 0.7 + vnoise(xz / 70.0, 163u) * 0.3);
-    let strip = clamp(bare * (0.2 + 0.95 * patchy), 0.0, 1.0);
-    let bury = tallest * (1.0 - strip);
-    let k = max(joint * 0.15, texel);
-    let stand = max(blocks - bury, 0.0);
-    let proud = stand * stand / (stand + k) * hard;
 
-    // Beds: layered rock steps into ledges where a slope cuts through it. The beds dip
-    // gently (so ledges cross the contours), vary in thickness, and only the harder beds
-    // hold a ledge.
-    let t = joint * 3.0;
-    let dip = (vec2<f32>(vnoise(xz / 4000.0, 141u), vnoise(xz / 4000.0, 143u)) - 0.5) * 0.12;
-    let zr = (base + dot(xz, dip)) / t;
-    let z = zr + (vnoise(vec2<f32>(zr * 0.37, 0.5), 147u) - 0.5) * 0.8;
-    let bed_i = floor(z);
-    let firm = smoothstep(0.35, 0.75, hash2(vec2<i32>(i32(bed_i), 3), 149u));
-    let stair = bed_i + smoothstep(0.55, 1.0, fract(z));
-    let ledge = (stair - z) * t * firm * band(t, texel);
-    let w_bed = bedded * hard * bare * smoothstep(0.12, 0.5, slope);
-
-    // Gullies: runoff cuts grooves straight down the slope, deeper in soft ground and where
-    // more water gathers; hard rock holds them to shallow chutes.
-    let down = -grad / max(slope, 1e-4);
-    let runoff = smoothstep(0.06, 0.45, slope) * (1.0 - 0.6 * hard) * (0.4 + 0.6 * (1.0 - convex));
-    var gully = 0.0;
-    for (var k = 0u; k < 2u; k++) {
-        let lam = select(36.0, 110.0, k == 0u);
-        let n = slope_grooves(xz, down, lam, 171u + k * 11u);
-        gully -= smoothstep(0.2, -0.85, n) * lam * 0.07 * band(lam, texel);
+    // Mountain crags & knife-edge arêtes: domain-warped ridged multifractal noise that ONLY
+    // awakens on steep, bare, or convex mountain ground so lowlands stay calm and rolling.
+    // Hard rock (granite, basalt, schist) carves sharp buttresses, spurs & horn ridges;
+    // soft rock (chalk, shale) stays gentler and rounded.
+    let mtn_slope = smoothstep(0.10, 0.44, slope);
+    let mtn_mask = clamp(max(mtn_slope, convex * smoothstep(0.06, 0.24, slope)), 0.0, 1.0)
+        * (0.28 + 0.72 * bare)
+        * (0.22 + 0.78 * hard);
+    var crag = 0.0;
+    if mtn_mask > 0.01 {
+        let warp = vec2<f32>(
+            vnoise(xz / 420.0 + vec2<f32>(3.1, 8.7), 191u) - 0.5,
+            vnoise(xz / 420.0 + vec2<f32>(11.4, 2.3), 193u) - 0.5,
+        ) * 145.0;
+        let cq = q + warp;
+        var weight = 1.0;
+        var r_amp = 46.0;
+        var r_lam = 480.0;
+        for (var k = 0u; k < 5u; k++) {
+            if r_lam < texel * 1.2 {
+                break;
+            }
+            // Rotate each octave so ribs cross asymmetrically instead of aligning on a grid.
+            let ca = cos(f32(k) * 1.13 + 0.35);
+            let sa = sin(f32(k) * 1.13 + 0.35);
+            let rq = vec2<f32>(cq.x * ca - cq.y * sa, cq.x * sa + cq.y * ca) / r_lam;
+            // Schist / foliated rock stretches ribs along strike for serrated sawtooth fins.
+            let aniso = select(vec2<f32>(1.0, 1.0), vec2<f32>(0.68, 1.38), bedded > 0.2 && bedded < 0.55);
+            let n = vnoise(rq * aniso + vec2<f32>(f32(k) * 5.7, f32(k) * 9.1), 211u + k * 7u);
+            var ridge = 1.0 - abs(n * 2.0 - 1.0);
+            ridge = ridge * ridge * weight;
+            weight = clamp(ridge * 1.75, 0.25, 1.0);
+            crag += (ridge - 0.32) * r_amp * band(r_lam, texel);
+            r_amp *= 0.50;
+            r_lam *= 0.48;
+        }
+        crag *= mtn_mask;
     }
-    gully *= runoff;
 
-    return vec2<f32>(weather + gully + proud + ledge * w_bed, weather / 13.0);
+    // Joints: two sets at a slowly turning strike; master joints at 4x the spacing.
+    // Skip expensive 9-tap Voronoi loops on deeply buried soil/ocean texels.
+    var proud = 0.0;
+    if bare > 0.02 && hard > 0.02 {
+        let master = joint * 4.0;
+        let blocks = joint_blocks(q, master, 151u) * master * 0.26 * band(master, texel)
+            + joint_blocks(q, joint, 157u) * joint * 0.42 * band(joint, texel);
+        // The blocks sit in their own weathered debris. Where soil and debris are stripped
+        // (thin soil, convex or steep, in patches) the tallest stand out first: scattered
+        // boulders, then tors, then a whole blockfield as the ground gets barer.
+        let tallest = master * 0.26 + joint * 0.42;
+        let patchy = smoothstep(0.22, 0.72, vnoise(xz / 260.0, 161u) * 0.7 + vnoise(xz / 70.0, 163u) * 0.3);
+        let strip = clamp(bare * (0.25 + 0.95 * patchy), 0.0, 1.0);
+        let bury = tallest * (1.0 - strip);
+        let k_b = max(joint * 0.14, texel);
+        let stand = max(blocks - bury, 0.0);
+        proud = stand * stand / (stand + k_b) * hard;
+    }
+
+    // Beds: layered rock steps into dramatic broken cliff bands where a slope cuts through it.
+    // Strong organic warp + patchy outcrop mask prevent straight corduroy stripes across hillsides.
+    let bed_str = max(bedded, hard * 0.22);
+    let w_bed = bed_str * hard * bare * smoothstep(0.18, 0.52, slope);
+    var ledge = 0.0;
+    if w_bed > 0.01 {
+        let t = joint * 4.2;
+        let dip = (vec2<f32>(vnoise(xz / 4000.0, 141u), vnoise(xz / 4000.0, 143u)) - 0.5) * 0.14;
+        let bed_warp = (vnoise(xz / 210.0, 145u) - 0.5) * 32.0 + (vnoise(xz / 58.0, 146u) - 0.5) * 9.0;
+        let zr = (base + dot(xz, dip) + bed_warp) / t;
+        let z = zr + (vnoise(vec2<f32>(zr * 0.42, xz.x / 520.0), 147u) - 0.5) * 1.1;
+        let bed_i = floor(z);
+        let outcrop_patch = smoothstep(0.32, 0.74, vnoise(q / 290.0, 155u));
+        let firm = smoothstep(0.32, 0.74, hash2(vec2<i32>(i32(bed_i), 3), 149u))
+            * smoothstep(0.22, 0.68, vnoise(q / 130.0, 153u))
+            * outcrop_patch;
+        let stair = bed_i + smoothstep(0.60, 0.98, fract(z));
+        ledge = (stair - z) * t * 1.35 * firm * band(t, texel);
+    }
+
+    // Couloirs & gullies: runoff and frost-shattering carve organic chutes down steep faces,
+    // domain-warped and broken by rock patches so straight slopes never look plowed.
+    let runoff = smoothstep(0.06, 0.42, slope) * (1.0 - 0.45 * hard) * (0.45 + 0.55 * (1.0 - convex));
+    let chute_mask = smoothstep(0.22, 0.56, slope) * (0.35 + 0.65 * bare);
+    let gully_mask = max(runoff, chute_mask * 0.80);
+    var gully = 0.0;
+    if gully_mask > 0.01 {
+        let down = -grad / max(slope, 1e-4);
+        let g_warp = vec2<f32>(
+            vnoise(xz / 180.0 + vec2<f32>(5.2, 1.9), 183u) - 0.5,
+            vnoise(xz / 180.0 + vec2<f32>(9.4, 6.1), 185u) - 0.5,
+        ) * 58.0;
+        let gxz = xz + g_warp;
+        let chute_break = 0.35 + 0.65 * smoothstep(0.25, 0.75, vnoise(xz / 160.0, 187u));
+        for (var k = 0u; k < 3u; k++) {
+            let lam = select(select(38.0, 96.0, k == 1u), 215.0, k == 0u);
+            if lam < texel * 1.2 {
+                continue;
+            }
+            let depth_k = select(0.075, 0.125, k == 0u);
+            let n = slope_grooves(gxz, down, lam, 171u + k * 11u);
+            gully -= smoothstep(0.22, -0.82, n) * lam * depth_k * band(lam, texel);
+        }
+        gully *= gully_mask * chute_break;
+    }
+
+    return vec2<f32>(weather + crag + gully + proud + ledge * w_bed, weather / 13.0);
 }
 
 // Returns (distance_to_segment, along_segment_param_h in 0..1).
