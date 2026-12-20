@@ -432,8 +432,10 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
             let fade = 1.0 - smoothstep(0.5, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)));
             let c = max(bed0 - profile, 0.0) * fade;
             if c > cut {
+                // Keep confluence water surface continuous instead of stepping up abruptly.
+                let next_surf = select(y, min(surf, y), surf > NO_WATER * 0.5 && abs(y - surf) < 4.5);
                 cut = c;
-                surf = y;
+                surf = next_surf;
             }
 
             // Soft-rock natural levees just outside the bank + floodplain moisture & meander scars.
@@ -511,20 +513,22 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
                 * (1.0 - smoothstep(20.0, 170.0, bank_dist));
             eco_moist = clamp(eco_moist + rip * 0.38 + scar * 0.22, 0.0, 1.0);
         }
-        // Apply soft-rock natural levees and delta/spit mouth bars cleanly.
+        // Apply soft-rock natural levees and delta/spit mouth bars cleanly, ALWAYS keeping
+        // the active river channel open to the sea (never damming a river mouth!).
+        let channel_clear = smoothstep(-2.0, 20.0, bank_dist);
         if levee_lift > 0.0 && bank_dist > 2.0 {
             bed += levee_lift;
         }
         if mouth_delta_lift > 0.0 && bed < sea_y + 2.4 {
-            bed = max(bed, sea_y - 3.5 + mouth_delta_lift * 0.9);
-            if bed > sea_y + 0.2 {
+            bed = max(bed, sea_y - 3.5 + mouth_delta_lift * 0.9 * channel_clear);
+            if bed > sea_y + 0.2 && bank_dist > 4.0 {
                 water = NO_WATER;
                 eco_moist = clamp(eco_moist + 0.35, 0.0, 1.0);
             }
         }
         if mouth_spit_lift > 0.0 && bed < sea_y + 1.8 {
-            bed = max(bed, sea_y - 3.2 + mouth_spit_lift * 0.95);
-            if bed > sea_y + 0.25 {
+            bed = max(bed, sea_y - 3.2 + mouth_spit_lift * 0.95 * channel_clear);
+            if bed > sea_y + 0.25 && bank_dist > 6.0 {
                 water = NO_WATER;
                 eco_moist = 0.25; // dry sandy spit
             }

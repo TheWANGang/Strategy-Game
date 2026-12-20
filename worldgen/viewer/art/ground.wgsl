@@ -152,14 +152,19 @@ fn water_look(g: GroundSite) -> GOut {
         let shelf_w = mix(7.5, 24.0, smoothstep(0.35, -0.35, g.bank_feat));
         let shore_t = exp(-in_m / shelf_w);
         let depth_t = exp(-max(depth, 0.0) / 1.85);
-        let wobble = (flow_n - 0.5) * 0.26 * detail_vis;
+        let wobble = (flow_n - 0.5) * 0.24 * detail_vis;
         let level = 2.0 + clamp(shore_t * 0.68 + depth_t * 0.42 + wobble, 0.0, 1.0) * 2.1;
-        let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.58 * detail_vis;
+        // Fade Bayer feathering gently over deep wide open water so estuaries stay silky-smooth.
+        let dither_fade = detail_vis * (1.0 - smoothstep(2.2, 4.5, depth));
+        let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.40 * dither_fade;
         band = clamp(floor(level + 0.5 + dither), 2.0, 4.0);
 
-        // Shoreline-driven near-white highlight kiss (world-stable, no sub-pixel flicker).
+        // Shoreline-driven near-white highlight kiss: require BOTH proximity to bank_dist==0
+        // AND actual shallow water (`shore_px < 2.6`) so segment end-caps inside open bays
+        // and tributary merges inside wide mainstems never draw fake white arcs across water!
         let bank_rough = clamp(0.35 + g.bank_feat * 0.45 + smoothstep(0.12, 0.34, g.bed_grad_m) * 0.45, 0.15, 1.0);
-        if edge_px < 1.15 + bank_rough * 0.45 && detail_vis > 0.20 {
+        let at_real_shore = shore_px < 2.6 && depth < 1.6;
+        if at_real_shore && edge_px < 1.15 + bank_rough * 0.45 && detail_vis > 0.20 {
             if flow_n > mix(0.64, 0.44, bank_rough) {
                 band = 5.0;
             } else {
@@ -167,8 +172,8 @@ fn water_look(g: GroundSite) -> GOut {
             }
         }
 
-        // Compact bubbling foam strictly on steep rapids/falls/confluences.
-        if detail_vis > 0.10 {
+        // Compact bubbling foam strictly on steep rapids/falls/confluences (never deep bay mouths).
+        if detail_vis > 0.10 && depth < 2.8 {
             let is_steep = g.bed_grad_m > 0.24;
             let rapid_energy = max(g.white_plume, select(0.0, clamp((g.bed_grad_m - 0.20) * 2.6, 0.0, 0.9), is_steep));
             let foam_amt = rapid_energy * detail_vis;
