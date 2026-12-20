@@ -1913,8 +1913,8 @@ fn scatter_trees_topfer(
     // Keep in step with cover.wgsl (`tree_sprite_share`): trees fill the whole synth tile
     // (which covers the view) while sprites are shown, so no edge appears on screen.
     let full_until = TREE_HALF_CELLS_MAX as f64 * TREE_BASE_SPACING_M / TREE_TILE_HALF;
-    if half_width_m as f64 >= full_until {
-        // Zoomed out past the handover: the ground draws all canopy.
+    if half_width_m as f64 >= full_until * 0.88 {
+        // Zoomed out past the handover (cover.wgsl TREE_HANDOVER_END): the ground draws all canopy.
         return Vec::new();
     }
     let view_span = tile_rect[2] as f64;

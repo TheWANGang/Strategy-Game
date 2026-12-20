@@ -148,10 +148,13 @@ const TREE_SPACING_M: f32 = 24.0;
 // sprites thin out per tree (random threshold) and the canopy drawn by the ground takes
 // over, gone before the cap could leave part of the tile bare. Returns the sprite share.
 const TREE_HALF_CELLS_MAX: f32 = 160.0;
-const TREE_TILE_HALF: f32 = 1.4; // synth tile half-span, in view half-widths (mod.rs)
+const TREE_TILE_HALF: f32 = 1.4;
+const TREE_HANDOVER_END: f32 = 0.88; // synth tile half-span, in view half-widths (mod.rs)
 fn tree_sprite_share() -> f32 {
     let full_until = TREE_HALF_CELLS_MAX * TREE_SPACING_M / TREE_TILE_HALF;
-    return 1.0 - smoothstep(full_until * 0.75, full_until, u.sun.w);
+    // Ends at 0.88 of the cap (about 2.4 km) so it doesn't stack on the art-scale step at
+    // 2.6 km half-width.
+    return 1.0 - smoothstep(full_until * 0.64, full_until * TREE_HANDOVER_END, u.sun.w);
 }
 
 // Whether the tree with random `r` (0..1) is drawn as a sprite here: by zoom share, and
