@@ -1,0 +1,42 @@
+# Publish the complete gh-pages tree after a build workflow updates it.
+name: Deploy GitHub Pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Every deployment publishes the latest whole tree.
+    concurrency:
+      group: viewer-deploy
+      cancel-in-progress: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: .
+      # The run's artifact list can lag behind the upload.
+      - name: Wait for the artifact to be listed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 36); do
+            n=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?name=github-pages" --jq .total_count)
+            if [ "$n" -gt 0 ]; then echo "listed after $((i * 5 - 5)) s"; exit 0; fi
+            sleep 5
+          done
+          echo "::warning::github-pages artifact still not listed after 3 minutes"
+      - id: deployment
+        uses: actions/deploy-pages@v5

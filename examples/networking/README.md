@@ -109,6 +109,10 @@ slashes are replaced with hyphens in the published path:
 
 For example, the `netv2` branch is published at
 [`networking-demo-netv2`](https://thewangang.github.io/Strategy-Game/networking-demo-netv2/).
+The networking workflow stores each build on `gh-pages` and asks the separate
+Pages deployment workflow on `main` to publish the complete site. Branch
+deletion cleanup runs from the default branch's workflow, so it only applies
+once the networking workflow is present there.
 The Pages build hosts only the browser app; to connect peers, run or provide a
 signaling server reachable by all browsers and enter its WebSocket URL in the
 Connection panel.
