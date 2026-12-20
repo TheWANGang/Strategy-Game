@@ -27,6 +27,25 @@ impl ElectionGrace {
         true
     }
 
+    pub(crate) fn start_for_unreachable_referee(
+        &mut self,
+        state: &LeadershipState,
+        peer: PeerId,
+        now_ms: u64,
+    ) -> bool {
+        let referee = match state {
+            LeadershipState::Active { referee, .. } | LeadershipState::Paused { referee, .. } => {
+                Some(*referee)
+            }
+            LeadershipState::Voting {
+                previous_referee, ..
+            } => *previous_referee,
+            LeadershipState::AwaitingInitialElection
+            | LeadershipState::ElectedAwaitingActivation { .. } => None,
+        };
+        referee == Some(peer) && self.start(now_ms)
+    }
+
     pub(crate) fn cancel(&mut self) {
         *self = Self::NotStarted;
     }
@@ -165,6 +184,21 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_grace_starts_only_when_mesh_marks_the_referee_unreachable() {
+        let referee = PeerId::from([1; 32]);
+        let other_peer = PeerId::from([2; 32]);
+        let active = LeadershipState::Active { referee, term: 4 };
+        let mut grace = ElectionGrace::default();
+
+        assert!(!grace.start_for_unreachable_referee(&active, other_peer, 1_000));
+        assert_eq!(grace, ElectionGrace::NotStarted);
+        assert!(grace.start_for_unreachable_referee(&active, referee, 2_000));
+        assert_eq!(grace.remaining_seconds(2_000), Some(10));
+        assert!(!grace.start_for_unreachable_referee(&active, referee, 5_000));
+        assert_eq!(grace.remaining_seconds(5_000), Some(7));
+    }
+
+    #[test]
     fn replacement_election_and_votes_wait_for_each_peer_grace() {
         let referee = PeerId::from([1; 32]);
         let paused = LeadershipState::Paused { referee, term: 4 };
@@ -172,6 +206,13 @@ mod tests {
             term: 5,
             previous_referee: Some(referee),
         };
+        assert!(!can_nominate_self(
+            &voting,
+            None,
+            ElectionGrace::NotStarted,
+            0
+        ));
+        assert!(!can_cast_vote(&voting, None, ElectionGrace::NotStarted, 0));
         let mut grace = ElectionGrace::default();
         assert!(grace.start(1_000));
 

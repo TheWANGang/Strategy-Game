@@ -70,11 +70,12 @@ is available, the game remains paused and requires the explicit leadership
 recovery path.
 
 When a current leader becomes unreachable, the demo keeps the game paused and
-shows a 10-second reconnect countdown. Each roster member starts its own timer
-when it detects the loss (or first learns of a replacement vote) and must wait
-for that timer before starting or casting a replacement-election vote. Timer
-expiry only enables the manual election controls; it never elects a successor
-automatically. If the current leader's state is verified and leadership
+shows a 10-second reconnect countdown. Each roster member starts its timer when
+its local mesh emits `PeerUnreachable` for the leader; receiving a replacement
+vote alone does not start the countdown. That member must wait 10 seconds from
+the mesh's stale decision before nominating or voting. Timer expiry only enables
+the manual election controls; it never elects a successor automatically. If
+the current leader's state is verified and leadership
 returns to Active before a replacement vote starts, that member's countdown is
 canceled. Once a replacement vote starts, reconnecting does not cancel it. A
 replacement election automatically restarts in a new term after 15 seconds

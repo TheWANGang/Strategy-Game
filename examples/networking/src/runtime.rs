@@ -1846,6 +1846,20 @@ impl Runtime {
 
     async fn handle_mesh_event(&mut self, mesh: &mut DemoMesh, event: Event) -> Result<(), String> {
         let previous_leadership_state = self.game.as_ref().map(|game| game.machine.state().clone());
+        if let Event::PeerUnreachable(peer) = &event
+            && self.game.as_ref().is_some_and(|game| {
+                self.election_grace.start_for_unreachable_referee(
+                    game.machine.state(),
+                    *peer,
+                    WebClock.now_ms(),
+                )
+            })
+        {
+            self.ui.log(format!(
+                "Mesh marked the current leader unreachable; reconnect grace started: \
+                 {ELECTION_GRACE_SECONDS} seconds."
+            ));
+        }
         let reachable_peer = match &event {
             Event::PeerDirect(peer) | Event::PeerRelayed(peer) => Some(*peer),
             _ => None,
@@ -3477,22 +3491,6 @@ impl Runtime {
             self.replacement_election_timer
                 .sync(state, WebClock.now_ms());
         }
-        let previous_referee = match state {
-            LeadershipState::Paused { referee, .. } => Some(*referee),
-            LeadershipState::Voting {
-                previous_referee: Some(referee),
-                ..
-            } => Some(*referee),
-            _ => None,
-        };
-        if previous_referee.is_some() {
-            if self.election_grace.start(WebClock.now_ms()) {
-                self.ui.log(format!(
-                    "Leader reconnect grace started: {ELECTION_GRACE_SECONDS} seconds."
-                ));
-            }
-            return;
-        }
         match state {
             LeadershipState::Active { .. } => {
                 if !matches!(self.election_grace, ElectionGrace::NotStarted) {
@@ -3678,7 +3676,7 @@ impl Runtime {
                     Some(_) => {
                         "Reconnect grace ended; you can nominate yourself or vote.".to_owned()
                     }
-                    None => "Waiting for the leader reconnect grace timer.".to_owned(),
+                    None => "Waiting for the mesh to mark the leader unreachable.".to_owned(),
                 }
             };
             let timeout = self
@@ -3699,7 +3697,7 @@ impl Runtime {
             ),
             Some(_) => "Reconnect grace ended. Nominate yourself to start a replacement election."
                 .to_owned(),
-            None => "Waiting for the leader reconnect grace timer.".to_owned(),
+            None => "Waiting for the mesh to mark the leader unreachable.".to_owned(),
         }
     }
 
