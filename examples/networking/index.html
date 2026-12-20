@@ -24,6 +24,13 @@
             <input id="room-id" value="networking-demo" autocomplete="off">
           </label>
         </div>
+        <div class="form-row">
+          <label>Player alias
+            <input id="player-alias" autocomplete="nickname" aria-describedby="alias-hint">
+          </label>
+          <button id="save-alias">Save alias</button>
+        </div>
+        <p id="alias-hint" class="muted">Randomly assigned by default; choose any alias from 1 to 31 characters.</p>
         <div class="button-row">
           <button id="connect" class="primary">Connect</button>
           <button id="disconnect" disabled>Disconnect</button>

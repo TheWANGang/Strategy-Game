@@ -17,6 +17,9 @@ peer id survives reloads. Identity slots are selected with the `identity`
 query parameter; use different slots for multiple tabs from the same browser,
 for example `?identity=player-1` and `?identity=player-2`. This is example-only
 key storage, not a secure wallet or production identity system.
+Each identity slot also gets a random default player alias, which is saved in
+local storage and shared with connected peers. Edit it in the Connection panel;
+aliases can contain 1 to 31 characters.
 
 ## Run
 
@@ -79,8 +82,8 @@ Recovery data is held in memory by connected roster peers; it is not durable
 game storage. The full history is sent in one mesh message, whose frame limit
 is 65,536 bytes. The mesh rejects oversized frames, and this prototype does not
 chunk history synchronization, so long-running games may eventually need a
-separate chunked-history protocol. The prototype message shape changes without
-a protocol-version bump; all demo peers must run the same revision.
+separate chunked-history protocol. Application messages are versioned; all demo
+peers must run a compatible revision.
 The `signaling` and `room` query parameters prefill the connection fields, for
 example `?signaling=wss%3A%2F%2Fsignal.example&room=my-room`. Editing either
 field updates the address bar without reloading the page and preserves other

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_arch = "wasm32")]
 use turnstate::{Action, LocationId, StructureTypeId, UnitId, UnitTypeId};
 
-const DEMO_PROTOCOL_VERSION: u8 = 1;
+const DEMO_PROTOCOL_VERSION: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -54,6 +54,9 @@ pub(crate) struct DemoEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum DemoMessage {
+    PlayerAlias {
+        alias: String,
+    },
     GameStarted {
         game_id: String,
         roster: Vec<String>,

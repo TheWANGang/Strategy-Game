@@ -7,6 +7,9 @@ mod wire;
 #[cfg(any(target_arch = "wasm32", test))]
 mod election_grace;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod player_alias;
+
 #[cfg(target_arch = "wasm32")]
 mod clock;
 #[cfg(target_arch = "wasm32")]
@@ -33,6 +36,7 @@ pub(crate) enum Command {
     StartGame,
     StartElection,
     Vote,
+    SetAlias(String),
     SelectElectionCandidate(String),
     ApproveAdmission,
     AddAction(wire::DemoAction),
@@ -63,7 +67,8 @@ pub fn start() -> Result<(), JsValue> {
             return Err(error);
         }
     };
-    ui.set_local_peer(identity.slot(), identity.peer_id());
+    ui.set_alias_input(identity.alias());
+    ui.set_local_peer(identity.slot(), identity.peer_id(), identity.alias());
 
     let (commands_tx, commands_rx) = mpsc::unbounded();
     ui.bind(commands_tx)?;
@@ -105,6 +110,18 @@ mod tests {
         let bytes = encode_message(&message).expect("encode demo message");
         assert_eq!(
             decode_message(&bytes).expect("decode demo message"),
+            message
+        );
+    }
+
+    #[test]
+    fn player_alias_messages_round_trip() {
+        let message = DemoMessage::PlayerAlias {
+            alias: "AmberFox-1234".into(),
+        };
+        let bytes = encode_message(&message).expect("encode player alias");
+        assert_eq!(
+            decode_message(&bytes).expect("decode player alias"),
             message
         );
     }

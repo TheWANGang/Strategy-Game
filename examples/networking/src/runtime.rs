@@ -25,6 +25,7 @@ use crate::election_grace::{
     default_replacement_candidate,
 };
 use crate::identity::{self, Identity};
+use crate::player_alias::normalize_alias;
 use crate::ui::{GameControls, GameView, Ui};
 use crate::wire::{
     AcceptedAction, CheckpointActionOrigin, CheckpointCoordinatorPhase, CheckpointLog,
@@ -531,21 +532,24 @@ impl Game {
         self.start_turn_reducer(local_peer)
     }
 
-    fn leadership_description(&self) -> String {
+    fn leadership_description(&self, aliases: &BTreeMap<PeerId, String>) -> String {
         match self.machine.state() {
             LeadershipState::AwaitingInitialElection => "Waiting for votes".to_owned(),
             LeadershipState::Active { referee, term } => {
-                format!("Leader {} · term {term}", short_peer(*referee))
+                format!("Leader {} · term {term}", display_peer(*referee, aliases))
             }
             LeadershipState::Paused { referee, term } => {
                 format!(
                     "Paused · leader {} unreachable · term {term}",
-                    short_peer(*referee)
+                    display_peer(*referee, aliases)
                 )
             }
             LeadershipState::Voting { term, .. } => format!("Election in progress · term {term}"),
             LeadershipState::ElectedAwaitingActivation { referee, term } => {
-                format!("Elected {} · activating term {term}", short_peer(*referee))
+                format!(
+                    "Elected {} · activating term {term}",
+                    display_peer(*referee, aliases)
+                )
             }
         }
     }
@@ -578,13 +582,21 @@ impl Game {
         }
     }
 
-    fn action_descriptions(&self) -> Vec<String> {
+    fn action_descriptions(&self, aliases: &BTreeMap<PeerId, String>) -> Vec<String> {
         self.actions
             .iter()
             .flat_map(|(seat, actions)| {
+                let player = self
+                    .roster
+                    .iter()
+                    .find(|peer| self.seats.get(peer) == Some(seat))
+                    .map_or_else(
+                        || format!("Player {}", seat.0 + 1),
+                        |peer| display_peer(*peer, aliases),
+                    );
                 actions
                     .iter()
-                    .map(move |action| format!("Player {}: {}", seat.0 + 1, action.describe()))
+                    .map(move |action| format!("{player}: {}", action.describe()))
             })
             .collect()
     }
@@ -597,9 +609,14 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
         ElectionGrace,
     }
 
+    let local_peer = identity.peer_id();
+    let mut aliases = BTreeMap::new();
+    aliases.insert(local_peer, identity.alias().to_owned());
     let mut runtime = Runtime {
         ui,
         identity,
+        aliases,
+        pending_aliases: BTreeSet::new(),
         game: None,
         pending_admission: None,
         requested_game_from: BTreeSet::new(),
@@ -619,6 +636,13 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
             let Some(command) = commands.next().await else {
                 break;
             };
+            if let Command::SetAlias(ref alias) = command {
+                if let Err(error) = runtime.set_local_alias(alias) {
+                    runtime.report_error(error);
+                }
+                runtime.render(None);
+                continue;
+            }
             if let Command::Connect {
                 signaling_url,
                 room_id,
@@ -666,6 +690,11 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
                 if runtime.handle_election_grace_tick() {
                     runtime.render(mesh.as_ref());
                 }
+                if let Some(active_mesh) = mesh.as_mut()
+                    && let Err(error) = runtime.flush_pending_aliases(active_mesh).await
+                {
+                    runtime.report_error(error);
+                }
                 election_grace_timer = Box::pin(
                     WebClock
                         .sleep_until(WebClock.now_ms().saturating_add(ELECTION_GRACE_UPDATE_MS))
@@ -679,6 +708,8 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
 struct Runtime {
     ui: Rc<Ui>,
     identity: Identity,
+    aliases: BTreeMap<PeerId, String>,
+    pending_aliases: BTreeSet<PeerId>,
     game: Option<Game>,
     pending_admission: Option<PendingAdmission>,
     requested_game_from: BTreeSet<PeerId>,
@@ -720,6 +751,7 @@ impl Runtime {
         let Some(command) = command else {
             return true;
         };
+        let alias_only = matches!(&command, Command::SetAlias(_));
         let disconnected = if let Some(active_mesh) = mesh.as_mut() {
             match self.handle_command(active_mesh, command).await {
                 Ok(disconnected) => disconnected,
@@ -737,12 +769,14 @@ impl Runtime {
             self.ui.set_connection(false, "Disconnected");
             self.render(None);
         } else {
-            if let Some(active_mesh) = mesh.as_mut() {
-                if let Err(error) = self.resume_local_turn_work(active_mesh).await {
-                    self.report_error(error);
-                }
-                if let Err(error) = self.publish_game_checkpoint(active_mesh).await {
-                    self.report_error(error);
+            if !alias_only {
+                if let Some(active_mesh) = mesh.as_mut() {
+                    if let Err(error) = self.resume_local_turn_work(active_mesh).await {
+                        self.report_error(error);
+                    }
+                    if let Err(error) = self.publish_game_checkpoint(active_mesh).await {
+                        self.report_error(error);
+                    }
                 }
             }
             self.render(mesh.as_ref());
@@ -756,6 +790,7 @@ impl Runtime {
         self.requested_game_from.clear();
         self.pending_join_requests.clear();
         self.pending_game_checkpoints.clear();
+        self.pending_aliases.clear();
         self.election_grace.cancel();
     }
 
@@ -817,6 +852,11 @@ impl Runtime {
                 self.cast_vote(mesh).await?;
                 Ok(false)
             }
+            Command::SetAlias(alias) => {
+                self.set_local_alias(&alias)?;
+                self.broadcast_alias(mesh).await?;
+                Ok(false)
+            }
             Command::SelectElectionCandidate(candidate) => {
                 self.select_election_candidate(&candidate)?;
                 Ok(false)
@@ -833,6 +873,69 @@ impl Runtime {
                 self.toggle_ready(mesh).await?;
                 Ok(false)
             }
+        }
+    }
+
+    fn set_local_alias(&mut self, alias: &str) -> Result<(), String> {
+        self.identity
+            .set_alias(alias)
+            .map_err(|error| format!("Could not save player alias: {error:?}"))?;
+        let alias = self.identity.alias().to_owned();
+        self.aliases.insert(self.identity.peer_id(), alias.clone());
+        self.ui.set_alias_input(&alias);
+        self.ui
+            .set_local_peer(self.identity.slot(), self.identity.peer_id(), &alias);
+        self.ui.log(format!("Player alias set to {alias}."));
+        Ok(())
+    }
+
+    async fn broadcast_alias(&mut self, mesh: &mut DemoMesh) -> Result<(), String> {
+        for (peer, _) in mesh.peers() {
+            if peer != self.identity.peer_id() {
+                self.pending_aliases.insert(peer);
+            }
+        }
+        self.flush_pending_aliases(mesh).await
+    }
+
+    async fn flush_pending_aliases(&mut self, mesh: &mut DemoMesh) -> Result<(), String> {
+        let known_peers: BTreeSet<_> = mesh.peers().map(|(peer, _)| peer).collect();
+        self.pending_aliases
+            .retain(|peer| known_peers.contains(peer));
+        if self.pending_aliases.is_empty() {
+            return Ok(());
+        }
+        let bytes = encode_message(&DemoMessage::PlayerAlias {
+            alias: self.identity.alias().to_owned(),
+        })
+        .map_err(|error| error.to_string())?;
+        let pending: Vec<_> = self.pending_aliases.iter().copied().collect();
+        let mut failed = Vec::new();
+        for peer in pending {
+            if !mesh
+                .peers()
+                .any(|(known_peer, status)| known_peer == peer && status.can_send())
+            {
+                continue;
+            }
+            match mesh.send(peer, &bytes).await {
+                Ok(()) => {
+                    self.pending_aliases.remove(&peer);
+                }
+                Err(mesh::Error::NotReady(_) | mesh::Error::Unreachable(_)) => {}
+                Err(error) => {
+                    self.pending_aliases.remove(&peer);
+                    failed.push(format!("{}: {error}", display_peer(peer, &self.aliases)));
+                }
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Could not announce player alias to: {}",
+                failed.join("; ")
+            ))
         }
     }
 
@@ -880,7 +983,7 @@ impl Runtime {
         self.ui.log(format!(
             "Locked a {}-peer game roster; proposing {} as leader.",
             roster.len(),
-            short_peer(local_peer)
+            display_peer(local_peer, &self.aliases)
         ));
         let effects = self.leadership_input(LeadershipInput::StartElection {
             candidate: local_peer,
@@ -923,7 +1026,7 @@ impl Runtime {
         let effects = self.leadership_input(LeadershipInput::CastVote { term, candidate })?;
         self.ui.log(format!(
             "Cast a vote for {} in term {term}.",
-            short_peer(candidate)
+            display_peer(candidate, &self.aliases)
         ));
         self.apply_leadership_effects(mesh, effects).await?;
         Ok(())
@@ -950,7 +1053,7 @@ impl Runtime {
         let effects = self.leadership_input(LeadershipInput::StartElection { candidate })?;
         self.ui.log(format!(
             "Started a replacement election, nominating {}.",
-            short_peer(candidate)
+            display_peer(candidate, &self.aliases)
         ));
         self.apply_leadership_effects(mesh, effects).await?;
         Ok(())
@@ -1066,6 +1169,12 @@ impl Runtime {
         mesh: &mut DemoMesh,
         peer: PeerId,
     ) -> Result<(), String> {
+        if peer != self.identity.peer_id() {
+            self.pending_aliases.insert(peer);
+            if let Err(error) = self.flush_pending_aliases(mesh).await {
+                self.ui.log(error);
+            }
+        }
         let Some(game) = self.game.as_ref() else {
             return self.request_game_state(mesh, peer).await;
         };
@@ -1232,7 +1341,7 @@ impl Runtime {
             if !already_pending {
                 self.ui.log(format!(
                     "Queued a recovery checkpoint for {}; waiting for a reachable link.",
-                    short_peer(peer)
+                    display_peer(peer, &self.aliases)
                 ));
             }
             return Ok(());
@@ -1249,7 +1358,7 @@ impl Runtime {
                 if !already_pending {
                     self.ui.log(format!(
                         "Queued a recovery checkpoint for {}; waiting for a reachable link.",
-                        short_peer(peer)
+                        display_peer(peer, &self.aliases)
                     ));
                 }
                 Ok(())
@@ -1284,7 +1393,7 @@ impl Runtime {
         if !self.pending_game_checkpoints.contains_key(&peer) {
             self.ui.log(format!(
                 "Sent the queued recovery checkpoint to {}.",
-                short_peer(peer)
+                display_peer(peer, &self.aliases)
             ));
         }
         Ok(())
@@ -1424,7 +1533,7 @@ impl Runtime {
         }
         self.ui.log(format!(
             "No recovery checkpoint is available for {} yet.",
-            short_peer(requester)
+            display_peer(requester, &self.aliases)
         ));
         Ok(())
     }
@@ -1476,7 +1585,7 @@ impl Runtime {
             self.pending_join_requests.remove(&added_peer);
             self.ui.log(format!(
                 "Cannot admit {}: the mesh roster limit has been reached.",
-                short_peer(added_peer)
+                display_peer(added_peer, &self.aliases)
             ));
             return Ok(());
         }
@@ -1521,7 +1630,7 @@ impl Runtime {
         .await?;
         self.ui.log(format!(
             "Proposed admitting {} at roster epoch {}; old roster approval required.",
-            short_peer(added_peer),
+            display_peer(added_peer, &self.aliases),
             proposal.new_epoch
         ));
         Ok(())
@@ -1592,7 +1701,7 @@ impl Runtime {
         .await?;
         self.ui.log(format!(
             "The new leader resumed the pending admission proposal for {}.",
-            short_peer(added_peer)
+            display_peer(added_peer, &self.aliases)
         ));
         Ok(())
     }
@@ -1614,27 +1723,31 @@ impl Runtime {
             Event::PeerDirect(peer) => {
                 self.ui.log(format!(
                     "Direct WebRTC link established: {}.",
-                    short_peer(*peer)
+                    display_peer(*peer, &self.aliases)
                 ));
                 self.peer_became_reachable(mesh, *peer).await?;
             }
             Event::PeerRelayed(peer) => {
                 self.ui.log(format!(
                     "Peer is reachable through the mesh: {}.",
-                    short_peer(*peer)
+                    display_peer(*peer, &self.aliases)
                 ));
                 self.peer_became_reachable(mesh, *peer).await?;
             }
-            Event::PeerUnreachable(peer) => self
-                .ui
-                .log(format!("Peer is unreachable: {}.", short_peer(*peer))),
+            Event::PeerUnreachable(peer) => {
+                self.pending_aliases.remove(peer);
+                self.ui.log(format!(
+                    "Peer is unreachable: {}.",
+                    display_peer(*peer, &self.aliases)
+                ));
+            }
             Event::TopologyUpdated(peer) => self.ui.log(format!(
                 "Signed topology updated for {}.",
-                short_peer(*peer)
+                display_peer(*peer, &self.aliases)
             )),
             Event::TopologyStale(peer) => self.ui.log(format!(
                 "Topology report expired for {}.",
-                short_peer(*peer)
+                display_peer(*peer, &self.aliases)
             )),
             Event::JoinRejected(reason) => {
                 self.ui
@@ -1679,6 +1792,10 @@ impl Runtime {
         message: DemoMessage,
     ) -> Result<(), String> {
         let result = match message {
+            DemoMessage::PlayerAlias { alias } => {
+                self.receive_player_alias(from, &alias)?;
+                return Ok(());
+            }
             DemoMessage::GameStarted {
                 game_id,
                 roster,
@@ -1779,6 +1896,21 @@ impl Runtime {
         self.publish_game_checkpoint(mesh).await
     }
 
+    fn receive_player_alias(&mut self, peer: PeerId, value: &str) -> Result<(), String> {
+        if peer == self.identity.peer_id() {
+            return Ok(());
+        }
+        let alias = normalize_alias(value)?;
+        if self.aliases.get(&peer) != Some(&alias) {
+            self.aliases.insert(peer, alias.clone());
+            self.ui.log(format!(
+                "Player {} is now known as {alias}.",
+                short_peer(peer)
+            ));
+        }
+        Ok(())
+    }
+
     fn receive_game_start(
         &mut self,
         from: PeerId,
@@ -1830,7 +1962,7 @@ impl Runtime {
         self.ui.log(format!(
             "Game started with a locked {}-peer roster; candidate {}.",
             roster_text.len(),
-            short_peer(candidate)
+            display_peer(candidate, &self.aliases)
         ));
         Ok(())
     }
@@ -1930,7 +2062,7 @@ impl Runtime {
         self.requested_game_from.remove(&from);
         self.ui.log(format!(
             "Received active game state from leader {}; waiting for roster admission.",
-            short_peer(from)
+            display_peer(from, &self.aliases)
         ));
         Ok(())
     }
@@ -1980,7 +2112,7 @@ impl Runtime {
             }
             self.ui.log(format!(
                 "Roster proposal received: admit {} at epoch {}.",
-                short_peer(parse_peer(&proposal.added_peer)?),
+                display_peer(parse_peer(&proposal.added_peer)?, &self.aliases),
                 proposal.new_epoch
             ));
             return Ok(());
@@ -3250,10 +3382,14 @@ impl Runtime {
                     .filter_map(|(peer, _)| mesh.route_to(*peer).map(|path| (*peer, path))),
             );
         }
-        if let Err(error) =
-            self.ui
-                .render_network(self.identity.peer_id(), &peers, &edges, &routes, &topology)
-        {
+        if let Err(error) = self.ui.render_network(
+            self.identity.peer_id(),
+            &peers,
+            &self.aliases,
+            &edges,
+            &routes,
+            &topology,
+        ) {
             self.report_error(format!("Could not render mesh topology: {error:?}"));
         }
     }
@@ -3278,12 +3414,12 @@ impl Runtime {
         );
         let leadership = format!(
             "Pending admission · leader {} · term {}",
-            snapshot.leader.chars().take(8).collect::<String>(),
+            display_peer_text(&snapshot.leader, &self.aliases),
             snapshot.term
         );
         let candidate = format!(
             "Candidate: {}",
-            snapshot.candidate.chars().take(8).collect::<String>()
+            display_peer_text(&snapshot.candidate, &self.aliases)
         );
         let roster = format!(
             "{} players · roster epoch {}",
@@ -3298,6 +3434,7 @@ impl Runtime {
         if let Err(error) = self.ui.render_game(&GameView {
             leadership: &leadership,
             candidate: &candidate,
+            aliases: &self.aliases,
             candidates: &[],
             selected_candidate: None,
             can_select_candidate: false,
@@ -3324,6 +3461,7 @@ impl Runtime {
         if let Err(error) = self.ui.render_game(&GameView {
             leadership: "No game started",
             candidate: "Candidate: —",
+            aliases: &self.aliases,
             candidates: &[],
             selected_candidate: None,
             can_select_candidate: false,
@@ -3385,7 +3523,7 @@ impl Runtime {
         let is_active = game.active_leader().is_some();
         let candidate = format!(
             "Selected candidate: {}",
-            short_peer(game.selected_candidate)
+            display_peer(game.selected_candidate, &self.aliases)
         );
         let election_grace = self.election_grace_description(game, now_ms);
         let roster = format!(
@@ -3432,11 +3570,12 @@ impl Runtime {
         } else {
             GameControls::Disabled
         };
-        let leadership = game.leadership_description();
-        let actions = game.action_descriptions();
+        let leadership = game.leadership_description(&self.aliases);
+        let actions = game.action_descriptions(&self.aliases);
         if let Err(error) = self.ui.render_game(&GameView {
             leadership: &leadership,
             candidate: &candidate,
+            aliases: &self.aliases,
             candidates: &game.roster,
             selected_candidate: Some(game.selected_candidate),
             can_select_candidate,
@@ -4117,6 +4256,19 @@ fn demo_action(action: &Action) -> DemoAction {
 
 fn short_peer(peer: PeerId) -> String {
     peer.to_string().chars().take(8).collect()
+}
+
+fn display_peer(peer: PeerId, aliases: &BTreeMap<PeerId, String>) -> String {
+    aliases
+        .get(&peer)
+        .cloned()
+        .unwrap_or_else(|| short_peer(peer))
+}
+
+fn display_peer_text(peer: &str, aliases: &BTreeMap<PeerId, String>) -> String {
+    identity::parse_peer_id(peer)
+        .map(|peer| display_peer(peer, aliases))
+        .unwrap_or_else(|_| short_peer_text(peer))
 }
 
 fn short_peer_text(peer: &str) -> String {

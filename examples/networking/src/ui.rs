@@ -31,6 +31,7 @@ pub(crate) enum GameControls {
 pub(crate) struct GameView<'a> {
     pub(crate) leadership: &'a str,
     pub(crate) candidate: &'a str,
+    pub(crate) aliases: &'a BTreeMap<PeerId, String>,
     pub(crate) candidates: &'a [PeerId],
     pub(crate) selected_candidate: Option<PeerId>,
     pub(crate) can_select_candidate: bool,
@@ -85,6 +86,11 @@ impl Ui {
         bind_click(&self.document, "disconnect", sender.clone(), |_| {
             Ok(Some(Command::Disconnect))
         })?;
+        bind_click(&self.document, "save-alias", sender.clone(), |document| {
+            let alias = input_value(document, "player-alias")
+                .ok_or_else(|| "Player alias field is missing.".to_owned())?;
+            Ok(Some(Command::SetAlias(alias)))
+        })?;
         bind_click(&self.document, "start-game", sender.clone(), |_| {
             Ok(Some(Command::StartGame))
         })?;
@@ -115,8 +121,22 @@ impl Ui {
         Ok(())
     }
 
-    pub(crate) fn set_local_peer(&self, slot: &str, peer: PeerId) {
-        set_text(&self.document, "local-peer", &format!("{slot} · {peer}"));
+    pub(crate) fn set_local_peer(&self, slot: &str, peer: PeerId, alias: &str) {
+        set_text(
+            &self.document,
+            "local-peer",
+            &format!("{alias} · {slot} · {peer}"),
+        );
+    }
+
+    pub(crate) fn set_alias_input(&self, alias: &str) {
+        if let Some(input) = self
+            .document
+            .get_element_by_id("player-alias")
+            .and_then(|element| element.dyn_into::<HtmlInputElement>().ok())
+        {
+            input.set_value(alias);
+        }
     }
 
     pub(crate) fn set_connection(&self, connected: bool, message: &str) {
@@ -149,6 +169,7 @@ impl Ui {
         &self,
         local_id: PeerId,
         peers: &BTreeMap<PeerId, PeerStatus>,
+        aliases: &BTreeMap<PeerId, String>,
         edges: &[(PeerId, PeerId)],
         routes: &BTreeMap<PeerId, Vec<PeerId>>,
         topology: &[PeerTopology],
@@ -194,8 +215,8 @@ impl Ui {
         svg.set_inner_html("");
         self.render_edges(&svg, local_id, peers, edges, topology, &positions)?;
         self.render_routes(&svg, routes, &positions)?;
-        self.render_nodes(&svg, local_id, &nodes, &positions)?;
-        self.render_peer_list(peers, routes, topology)?;
+        self.render_nodes(&svg, local_id, &nodes, &positions, aliases)?;
+        self.render_peer_list(peers, routes, topology, aliases)?;
         set_text(
             &self.document,
             "peer-count",
@@ -281,6 +302,7 @@ impl Ui {
         local_id: PeerId,
         nodes: &[PeerId],
         positions: &BTreeMap<PeerId, (f64, f64)>,
+        aliases: &BTreeMap<PeerId, String>,
     ) -> Result<(), wasm_bindgen::JsValue> {
         for peer in nodes {
             let Some(&(x, y)) = positions.get(peer) else {
@@ -298,13 +320,21 @@ impl Ui {
                     "node-circle"
                 },
             )?;
+            let name = aliases
+                .get(peer)
+                .map_or_else(|| short_id(*peer), Clone::clone);
+            let title = self.svg_element("title")?;
+            title.set_text_content(Some(&format!("{name} · {peer}")));
+            circle.append_child(&title)?;
             svg.append_child(&circle)?;
 
             let label = self.svg_element("text")?;
             label.set_attribute("x", &format!("{x:.1}"))?;
             label.set_attribute("y", &format!("{:.1}", y + 4.0))?;
             label.set_attribute("class", "node-text")?;
-            let text = if *peer == local_id {
+            let text = if aliases.contains_key(peer) {
+                abbreviated_name(&name)
+            } else if *peer == local_id {
                 "You".to_owned()
             } else {
                 short_id(*peer)
@@ -320,6 +350,7 @@ impl Ui {
         peers: &BTreeMap<PeerId, PeerStatus>,
         routes: &BTreeMap<PeerId, Vec<PeerId>>,
         topology: &[PeerTopology],
+        aliases: &BTreeMap<PeerId, String>,
     ) -> Result<(), wasm_bindgen::JsValue> {
         let peer_list = self.element("peer-list")?;
         peer_list.set_inner_html("");
@@ -336,7 +367,7 @@ impl Ui {
             let route = routes.get(peer).and_then(|path| path.get(1)).copied();
             let detail = route.map_or_else(
                 || format!("{status:?}"),
-                |via| format!("Relayed via {}", short_id(via)),
+                |via| format!("Relayed via {}", display_peer(via, aliases)),
             );
             let topology_detail = snapshots.get(peer).map_or_else(String::new, |snapshot| {
                 if snapshot.stale {
@@ -349,9 +380,10 @@ impl Ui {
                     )
                 }
             });
+            let player = display_peer(*peer, aliases);
             chip.set_text_content(Some(&format!(
-                "{} · {detail}{topology_detail}",
-                short_id(*peer)
+                "{player} · {} · {detail}{topology_detail}",
+                short_id(*peer),
             )));
             peer_list.append_child(&chip)?;
         }
@@ -398,7 +430,11 @@ impl Ui {
             let option = self.document.create_element("option")?;
             let value = candidate.to_string();
             option.set_attribute("value", &value)?;
-            option.set_text_content(Some(&format!("{} · {value}", short_id(*candidate))));
+            option.set_text_content(Some(&format!(
+                "{} · {}",
+                display_peer(*candidate, view.aliases),
+                short_id(*candidate)
+            )));
             candidate_select.append_child(&option)?;
         }
         if let Some(selected) = view.selected_candidate {
@@ -660,6 +696,23 @@ fn set_button_disabled(document: &Document, id: &str, disabled: bool) {
 
 fn short_id(peer: PeerId) -> String {
     peer.to_string().chars().take(8).collect()
+}
+
+fn display_peer(peer: PeerId, aliases: &BTreeMap<PeerId, String>) -> String {
+    aliases
+        .get(&peer)
+        .cloned()
+        .unwrap_or_else(|| short_id(peer))
+}
+
+fn abbreviated_name(name: &str) -> String {
+    let mut chars = name.chars();
+    let short: String = chars.by_ref().take(7).collect();
+    if chars.next().is_some() {
+        format!("{short}…")
+    } else {
+        short
+    }
 }
 
 fn ordered(a: PeerId, b: PeerId) -> (PeerId, PeerId) {

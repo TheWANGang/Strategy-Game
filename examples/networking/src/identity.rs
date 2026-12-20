@@ -5,7 +5,10 @@ use leadership::{SignatureError as LeadershipSignatureError, Signer as Leadershi
 use mesh::{PeerId, SignatureError as MeshSignatureError};
 use wasm_bindgen::JsValue;
 
+use crate::player_alias::normalize_alias;
+
 const IDENTITY_STORAGE_PREFIX: &str = "strategy-game.networking-demo.identity.v1";
+const PLAYER_ALIAS_STORAGE_PREFIX: &str = "strategy-game.networking-demo.alias.v1";
 const VOTE_STORAGE_PREFIX: &str = "strategy-game.networking-demo.vote.v1";
 const ROSTER_CHANGE_VOTE_STORAGE_PREFIX: &str =
     "strategy-game.networking-demo.roster-change-vote.v1";
@@ -14,6 +17,7 @@ const ROSTER_CHANGE_VOTE_STORAGE_PREFIX: &str =
 pub(crate) struct Identity {
     key: Rc<SigningKey>,
     slot: String,
+    alias: String,
 }
 
 impl Identity {
@@ -43,9 +47,18 @@ impl Identity {
             storage.set_item(&storage_key, &encode_hex(&secret))?;
             key
         };
+        let alias_storage_key = player_alias_storage_key(&slot);
+        let alias = if let Some(alias) = storage.get_item(&alias_storage_key)? {
+            normalize_alias(&alias).map_err(|error| JsValue::from_str(&error))?
+        } else {
+            let alias = random_player_alias()?;
+            storage.set_item(&alias_storage_key, &alias)?;
+            alias
+        };
         Ok(Self {
             key: Rc::new(key),
             slot,
+            alias,
         })
     }
 
@@ -55,6 +68,17 @@ impl Identity {
 
     pub(crate) fn slot(&self) -> &str {
         &self.slot
+    }
+
+    pub(crate) fn alias(&self) -> &str {
+        &self.alias
+    }
+
+    pub(crate) fn set_alias(&mut self, value: &str) -> Result<(), JsValue> {
+        let alias = normalize_alias(value).map_err(|error| JsValue::from_str(&error))?;
+        local_storage()?.set_item(&player_alias_storage_key(&self.slot), &alias)?;
+        self.alias = alias;
+        Ok(())
     }
 
     pub(crate) fn load_vote(
@@ -209,6 +233,20 @@ fn roster_change_vote_storage_key(slot: &str, game_id: &[u8], old_epoch: u64) ->
         encode_hex(game_id),
         old_epoch
     )
+}
+
+fn player_alias_storage_key(slot: &str) -> String {
+    format!("{PLAYER_ALIAS_STORAGE_PREFIX}.{slot}")
+}
+
+fn random_player_alias() -> Result<String, JsValue> {
+    const ADJECTIVES: &[&str] = &["Amber", "Brisk", "Clever", "Merry", "Quiet", "Swift"];
+    const ANIMALS: &[&str] = &["Badger", "Falcon", "Fox", "Lynx", "Otter", "Raven"];
+
+    let random = random_bytes::<4>()?;
+    let adjective = ADJECTIVES[usize::from(random[0]) % ADJECTIVES.len()];
+    let animal = ANIMALS[usize::from(random[1]) % ANIMALS.len()];
+    Ok(format!("{adjective}{animal}-{}", encode_hex(&random[2..])))
 }
 
 pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], JsValue> {
