@@ -6,6 +6,9 @@
 //   a: eco_twi_moisture   (0..1 physical eco-moisture combining rainfall, TWI drainage, regolith concavity & riparian water table)
 
 const NO_WATER: f32 = -1.0e5;
+// Valley wall slope (rise per metre away from the bank) and how far a cut can reach.
+const WALL_SLOPE: f32 = 0.35;
+const VALLEY_M: f32 = 70.0;
 
 struct SynthParams {
     // xy: canonical world min corner (m), zw: tile span in metres
@@ -19,10 +22,9 @@ struct SynthParams {
 struct RiverSeg {
     p0: vec2<f32>,
     p1: vec2<f32>,
-    half_width_m: f32,
-    depth_m: f32,
-    water_y_m: f32,
-    taper_ford: f32, // taper_p0 + (is_ford ? 2.0 : 0.0)
+    half_width_m: vec2<f32>, // at p0, p1
+    depth_m: vec2<f32>,
+    water_y_m: vec2<f32>,
 }
 
 @group(0) @binding(0) var<uniform> p: SynthParams;
@@ -318,55 +320,52 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
     let meso_swale_wet = clamp(-swale * 0.3, -0.22, 0.24);
     var eco_moist = clamp(clim_moist * 0.56 + twi_reg * 0.44 + meso_swale_wet, 0.0, 1.0);
 
-    // Analytical river SDF carving with upstream spring tapering and natural gravel riffle fords.
+    // Rivers: smooth reaches (river_sdf.rs). The terrain is cut down to each reach's water
+    // surface: a channel whose banks rise along a valley wall, so a river always sits in a
+    // valley and meets the sea exactly. Carving also runs under existing water, which is what
+    // lets a mouth open into the sea or a lake.
     var bank_dist = 1.0e4;
     let rcount = u32(p.misc.y);
-    if water <= NO_WATER * 0.5 && rcount > 0u {
+    if rcount > 0u {
         let rw = vec2<f32>(
             vnoise(world_xz / 230.0, 51u) - 0.5,
             vnoise(world_xz / 230.0 + vec2<f32>(13.7, 7.3), 53u) - 0.5,
-        ) * 70.0;
+        ) * 30.0;
         let river_xz = world_xz + rw;
-        var carve = 0.0;
-        var river_water = NO_WATER;
-        var ford_blend = 0.0;
+        var cut = 0.0;
+        var surf = NO_WATER;
+        let bed0 = bed;
         for (var i = 0u; i < rcount; i++) {
             let seg = rivers[i];
-            let pad = seg.half_width_m * 3.0 + 90.0;
-            let min_p = min(seg.p0, seg.p1) - pad;
-            let max_p = max(seg.p0, seg.p1) + pad;
+            let hmax = max(seg.half_width_m.x, seg.half_width_m.y);
+            let reach = hmax * 2.0 + VALLEY_M;
+            let min_p = min(seg.p0, seg.p1) - reach;
+            let max_p = max(seg.p0, seg.p1) + reach;
             if any(river_xz < min_p) || any(river_xz > max_p) {
                 continue;
             }
-            let is_ford = seg.taper_ford >= 1.5;
-            let taper_p0 = seg.taper_ford - select(0.0, 2.0, is_ford);
             let dh = sd_segment_h(river_xz, seg.p0, seg.p1);
             let d = dh.x;
-            // Fords widen slightly over gravel bars; springs taper gracefully down to ~2 m.
-            let ford_bell = select(0.0, sin(dh.y * 3.14159265), is_ford);
-            let hw = max(seg.half_width_m * 0.60 * mix(taper_p0, 1.0, dh.y) * (1.0 + 0.25 * ford_bell), 2.0);
-            let sd = d - hw;
-            bank_dist = smin(bank_dist, sd, 14.0);
-            if d < hw * 2.35 {
-                let t = clamp(d / hw, 0.0, 2.35);
-                // Natural pool-and-riffle bathymetry: shallow gravel bar on fords, deep pools elsewhere.
-                let eff_depth = seg.depth_m * mix(taper_p0, 1.0, dh.y) * (1.0 - 0.58 * ford_bell);
-                let channel = (1.0 - smoothstep(0.0, 1.0, t)) * eff_depth;
-                let valley = (1.0 - smoothstep(0.55, 2.35, t)) * (seg.depth_m * 0.44);
-                let c = channel + valley;
-                if c > carve {
-                    carve = c;
-                    river_water = min(bed, seg.water_y_m) + eff_depth * 0.12;
-                    ford_blend = ford_bell;
-                }
+            let hw = mix(seg.half_width_m.x, seg.half_width_m.y, dh.y);
+            let depth = mix(seg.depth_m.x, seg.depth_m.y, dh.y);
+            let y = mix(seg.water_y_m.x, seg.water_y_m.y, dh.y);
+            bank_dist = smin(bank_dist, d - hw, 14.0);
+            // Bed profile: round channel up to the surface at the bank, then a valley wall.
+            let t = clamp(d / hw, 0.0, 1.0);
+            let wall = max(d - hw, 0.0) * WALL_SLOPE;
+            let profile = y - depth * (1.0 - smoothstep(0.0, 1.0, t)) + wall;
+            // The cut fades to nothing at the edge of the valley, so it never leaves a step.
+            let fade = 1.0 - smoothstep(0.5, 1.0, (d - hw) / (hw + VALLEY_M));
+            let c = max(bed0 - profile, 0.0) * fade;
+            if c > cut {
+                cut = c;
+                surf = y;
             }
         }
-        if carve > 0.0 {
-            bed -= carve;
-            if bank_dist < 0.0 && river_water > NO_WATER * 0.5 {
-                // Shallow wading depth (0.45..0.85 m) across gravel fords; deeper across pools.
-                let min_depth = mix(1.25, 0.48, ford_blend);
-                water = max(bed + min_depth, min(bed + carve * mix(0.44, 0.26, ford_blend), river_water));
+        if cut > 0.0 {
+            bed = bed0 - cut;
+            if bank_dist < 0.0 && water <= NO_WATER * 0.5 {
+                water = max(surf, bed + 0.6);
             }
             let rip = 1.0 - smoothstep(-6.0, 92.0, bank_dist);
             eco_moist = clamp(eco_moist + rip * 0.38, 0.0, 1.0);

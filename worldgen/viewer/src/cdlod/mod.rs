@@ -26,7 +26,7 @@ const NO_WATER: f32 = -1.0e5;
 const TILE_RES: u32 = 1024;
 /// Shadow map texels per side: about 0.85 m at 300 m half-width, finer than an art pixel.
 const SHADOW_RES: u32 = 1024;
-const MAX_RIVER_SEGMENTS: usize = 16_384;
+const MAX_RIVER_SEGMENTS: usize = 49_152;
 /// Tree lattice spacing (m); keep in step with forest_map.wgsl and cover.wgsl.
 const FOREST_SPACING_M: f64 = 24.0;
 /// Forest map texels per side: 512 x 24 m covers about 12 km round the focus.
