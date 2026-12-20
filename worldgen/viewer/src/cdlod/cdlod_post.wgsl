@@ -5,7 +5,8 @@
 //   - Sky gradient. No vignette or colour grading: lit pixels are palette colours (palette.rs).
 
 struct PostParams {
-    // x, y: unused (outlines moved to the light pass), z: cliff lip highlight strength
+    // x: 1 = dabs (input at sample resolution), y: unused, z: cliff lip highlight strength,
+    // w: soft edges (read by the vote)
     params: vec4<f32>,
 }
 
@@ -24,7 +25,15 @@ fn vs_post(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
 // of an art pixel are read at its centre sample.
 const VOTE: i32 = 3;
 
+// params.x = 1: dabs, the input is already at sample resolution (no vote).
+fn fine() -> bool {
+    return p.params.x > 0.5;
+}
+
 fn centre(px: vec2<i32>, size: vec2<i32>) -> vec2<i32> {
+    if fine() {
+        return clamp(px, vec2<i32>(0), size - 1);
+    }
     return clamp(px, vec2<i32>(0), size - 1) * VOTE + VOTE / 2;
 }
 
@@ -60,7 +69,7 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let offs = array<vec2<i32>, 4>(
         vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
     );
-    if kind > 0.84 {
+    if kind > 0.84 && !fine() {
         var nc: array<vec3<f32>, 4>;
         var lone = true;
         for (var k = 0; k < 4; k++) {
@@ -89,7 +98,7 @@ fn fs_post(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     if kind > 0.70 && kind < 0.84 {
         // Subtle 1-px sunlit crest highlight on exposed rock crags and cliff lips.
-        let q = clamp(px + vec2<i32>(0, -1), vec2<i32>(0), size - 1);
+        let q = clamp(px + vec2<i32>(0, -select(1, VOTE, fine())), vec2<i32>(0), size - 1);
         let nq = norm_at(q, size);
         let nn = nq.xyz * 2.0 - 1.0;
         if nq.w > 0.45 && dot(n, nn) < 0.86 && n.y > nn.y {

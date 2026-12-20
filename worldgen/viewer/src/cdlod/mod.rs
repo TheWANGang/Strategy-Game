@@ -138,6 +138,8 @@ pub struct CdlodRenderer {
     pub contrast_budget: bool,
     /// Art pixels split between two colours take an in-between palette shade.
     pub soft_edges: bool,
+    /// Ground drawn as dabs: world-fixed points shown as screen-facing art-pixel squares.
+    pub dabs: bool,
     /// Pitch 30 and houses squared to 45 degree headings: edges rest on clean 2:1 lines.
     pub clean_angles: bool,
     scale: ScaleConfig,
@@ -214,6 +216,8 @@ pub struct CdlodRenderer {
     lit_view: Option<wgpu::TextureView>,
     vote_view: Option<wgpu::TextureView>,
     post_view: Option<wgpu::TextureView>,
+    /// Post output at sample resolution, for dabs (no vote).
+    post_fine_view: Option<wgpu::TextureView>,
     vote_bgl: wgpu::BindGroupLayout,
     vote_pipeline: wgpu::RenderPipeline,
     present_tex: Option<wgpu::Texture>,
@@ -223,7 +227,9 @@ pub struct CdlodRenderer {
 impl CdlodRenderer {
     /// The View tickboxes as bits for the shaders (cam_right.w; cdlod_light.wgsl FLAG_*).
     fn render_flags(&self) -> u32 {
-        u32::from(self.art_pixel_light) | u32::from(self.contrast_budget) << 1
+        (u32::from(self.art_pixel_light) & u32::from(!self.dabs))
+            | u32::from(self.contrast_budget) << 1
+            | u32::from(self.dabs) << 2
     }
 
     pub fn new(device: &wgpu::Device, scale: ScaleConfig) -> Self {
@@ -1035,6 +1041,7 @@ impl CdlodRenderer {
             art_pixel_light: std::env::var("CDLOD_LIGHT").map_or(true, |v| v != "sample"),
             contrast_budget: env_flag("CDLOD_BUDGET"),
             soft_edges: env_flag("CDLOD_SOFT"),
+            dabs: env_flag("CDLOD_DABS"),
             clean_angles: std::env::var("CDLOD_CLEAN").is_ok_and(|v| v == "1"),
             scale,
             synth_pipeline,
@@ -1107,6 +1114,7 @@ impl CdlodRenderer {
             lit_view: None,
             vote_view: None,
             post_view: None,
+            post_fine_view: None,
             vote_bgl,
             vote_pipeline,
             present_tex: None,
@@ -1335,6 +1343,7 @@ impl CdlodRenderer {
             self.lit_view = Some(fine("cdlod lit"));
             self.vote_view = Some(art("cdlod vote"));
             self.post_view = Some(art("cdlod post"));
+            self.post_fine_view = Some(fine("cdlod post fine"));
             let dtex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("cdlod g_depth"),
                 size: wgpu::Extent3d {
@@ -1960,7 +1969,12 @@ impl CdlodRenderer {
         let g_norm_view = self.g_norm_view.as_ref().unwrap();
         let g_depth_view = self.g_depth_view.as_ref().unwrap();
         let lit_view = self.lit_view.as_ref().unwrap();
-        let post_view = self.post_view.as_ref().unwrap();
+        // Dabs are placed at sample precision: post and present work on the samples directly.
+        let post_view = if self.dabs {
+            self.post_fine_view.as_ref().unwrap()
+        } else {
+            self.post_view.as_ref().unwrap()
+        };
         let present_view = self.present_view.as_ref().unwrap();
 
         {
@@ -2101,7 +2115,7 @@ impl CdlodRenderer {
         // Pass 3b: each art pixel takes the colour covering most of its samples. The vote
         // reads soft_edges from the post params' w.
         let post_params = PostParams {
-            params: [0.34, 0.0024, 0.38, f32::from(u8::from(self.soft_edges))],
+            params: [f32::from(u8::from(self.dabs)), 0.0024, 0.38, f32::from(u8::from(self.soft_edges))],
         };
         queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_params));
         let vote_view = self.vote_view.as_ref().unwrap();
@@ -2158,7 +2172,11 @@ impl CdlodRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(vote_view),
+                    resource: wgpu::BindingResource::TextureView(if self.dabs {
+                        lit_view
+                    } else {
+                        vote_view
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -2194,12 +2212,22 @@ impl CdlodRenderer {
 
         // Pass 5: GPU Sharp-Bilinear Present to full viewport resolution.
         let present_params = PresentParams {
-            scale: [
-                out_w as f32 / art_w as f32,
-                out_h as f32 / art_h as f32,
-                art_rest[0],
-                art_rest[1],
-            ],
+            scale: if self.dabs {
+                // Whole samples only: a fractional shift would blur the crisp dab squares.
+                [
+                    out_w as f32 / fine_w as f32,
+                    out_h as f32 / fine_h as f32,
+                    (art_rest[0] * VOTE as f32).round(),
+                    (art_rest[1] * VOTE as f32).round(),
+                ]
+            } else {
+                [
+                    out_w as f32 / art_w as f32,
+                    out_h as f32 / art_h as f32,
+                    art_rest[0],
+                    art_rest[1],
+                ]
+            },
         };
         queue.write_buffer(&self.present_buf, 0, bytemuck::bytes_of(&present_params));
         let present_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {

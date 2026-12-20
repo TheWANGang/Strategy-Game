@@ -495,6 +495,11 @@ impl ViewerApp {
                         "Texture moves the light at most one palette shade from the surface's \
                          broad light; only shadows and outlines step further.",
                     );
+                ui.checkbox(&mut self.cdlod.dabs, "Dabs")
+                    .on_hover_text(
+                        "Ground as world-fixed dabs: art-pixel squares that face you but belong to \
+                         the world, placed at screen precision, so they glide instead of flipping.",
+                    );
                 ui.checkbox(&mut self.cdlod.clean_angles, "Clean angles")
                     .on_hover_text(
                         "Pitch 30 and houses squared to 45 degrees, so at each resting turn their \
