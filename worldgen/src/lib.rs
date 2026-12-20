@@ -84,7 +84,7 @@ pub fn generate_once(params: &WorldParams, seed: u64, attempt: u32) -> Generated
     let summary_width = (width / div).max(32) as u32;
     let summary_height = (height / div).max(32) as u32;
 
-    let mut grid = WorldGrid::new(width, height, params.wrap_x);
+    let mut grid = WorldGrid::new(width, height, params.wrap_x, params.wrap_y);
     terrain::generate_terrain(&mut grid, params, seed);
     let (river_pct, lake_count) = hydrology::run_hydrology(&mut grid, params);
     climate::run_climate(&mut grid, params, seed);

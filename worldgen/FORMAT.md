@@ -25,7 +25,7 @@ true, column `width - 1` connects seamlessly to column `0`.
 | `8..12` | `u32` LE | `generator_version` | `3` |
 | `12..16` | `u32` LE | `width` | Pixels |
 | `16..20` | `u32` LE | `height` | Pixels |
-| `20..24` | `u32` LE | `flags` | Bit `0`: `wrap_x` |
+| `20..24` | `u32` LE | `flags` | Bit `0`: `wrap_x`, bit `1`: `wrap_y` |
 | `24..28` | `f32` LE | `sea_level_m` | Currently `0.0` |
 | `28..32` | `u32` LE | `reserved` | `0` |
 
@@ -186,7 +186,7 @@ working.
 | `8..12` | `u32` LE | `generator_version` | `3` |
 | `12..16` | `u32` LE | `summary_width` | Pixels |
 | `16..20` | `u32` LE | `summary_height` | Pixels |
-| `20..24` | `u32` LE | `flags` | Bit `0`: `wrap_x` |
+| `20..24` | `u32` LE | `flags` | Bit `0`: `wrap_x`, bit `1`: `wrap_y` |
 
 ### Planar arrays (from offset `24`, each length `summary_width * summary_height`)
 

@@ -595,7 +595,7 @@ fn deposits_and_soils(grid: &mut WorldGrid, params: &WorldParams, s: &Site, seed
         let (x, y) = (i % w, i / w);
         let u = (x as f32 + 0.5) / w as f32;
         let v = (y as f32 + 0.5) / h as f32;
-        let noise = patch.fbm_map(u, v, freq, aspect, 3, 2.0, 0.5, grid.wrap_x);
+        let noise = patch.fbm_map(u, v, freq, aspect, 3, 2.0, 0.5, grid.wrap());
         let rock = Rock::from_u8(grid.rock[i]);
         let t = s.tan[i];
         let lf = Landform::from_u8(grid.landform[i]);
@@ -774,7 +774,7 @@ fn classify_habitats(grid: &mut WorldGrid, params: &WorldParams, s: &Site, seed:
             let (x, y) = (i % w, i / w);
             let u = (x as f32 + 0.5) / w as f32;
             let v = (y as f32 + 0.5) / h as f32;
-            let noise = patch.fbm_map(u, v, freq, aspect, 3, 2.0, 0.5, grid.wrap_x);
+            let noise = patch.fbm_map(u, v, freq, aspect, 3, 2.0, 0.5, grid.wrap());
             habitat_at(grid, params, s, i, noise)
         })
         .collect();

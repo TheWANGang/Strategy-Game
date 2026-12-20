@@ -65,6 +65,31 @@ impl Rng {
 
 /// Deterministic 3D gradient noise (Perlin-style improved fade/hash), used directly
 /// or evaluated on a cylinder for horizontally wrapping worlds.
+/// Which axes a map wraps on. A bool means x only (a cylinder), as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wrap {
+    pub x: bool,
+    pub y: bool,
+}
+
+impl From<bool> for Wrap {
+    fn from(x: bool) -> Self {
+        Wrap { x, y: false }
+    }
+}
+
+/// Cross-fade a sample over a period in v so a map wraps in y: at v=0 and v=1 it gives the
+/// same value. The weights are renormalised so the variance stays even across the map.
+#[inline]
+fn wrap_v(v: f32, wrap_y: bool, f: impl Fn(f32) -> f32) -> f32 {
+    if !wrap_y {
+        return f(v);
+    }
+    let t = v.rem_euclid(1.0);
+    let (a, b) = (f(t), f(t - 1.0));
+    (a * (1.0 - t) + b * t) / ((1.0 - t) * (1.0 - t) + t * t).sqrt()
+}
+
 #[derive(Debug, Clone)]
 pub struct GradientNoise {
     perm: [u8; 512],
@@ -164,15 +189,29 @@ impl GradientNoise {
         Self::lerp(y1, y2, w)
     }
 
-    /// Samples seamlessly in `u in [0, 1)` when `wrap_x` is true by mapping `u` onto a cylinder.
-    pub fn sample_map(&self, u: f32, v: f32, freq: f32, aspect: f32, wrap_x: bool) -> f32 {
-        if wrap_x {
-            let radius = freq * aspect / TAU;
-            let angle = u * TAU;
-            self.sample3(angle.cos() * radius, angle.sin() * radius, v * freq)
-        } else {
-            self.sample3(u * freq * aspect, v * freq, 0.37)
-        }
+    /// One sample of the map at (u, v): `u` wraps onto a cylinder when `wrap.x`, and `v` is
+    /// cross-faded over its period when `wrap.y`, so the map tiles as a torus.
+    #[inline]
+    fn map3(&self, u: f32, v: f32, freq: f32, aspect: f32, off: [f32; 3], wrap: Wrap) -> f32 {
+        wrap_v(v, wrap.y, |v| {
+            if wrap.x {
+                let radius = freq * aspect / TAU;
+                let angle = u * TAU;
+                self.sample3(
+                    angle.cos() * radius + off[0],
+                    angle.sin() * radius + off[1],
+                    v * freq + off[2],
+                )
+            } else {
+                self.sample3(u * freq * aspect + off[0], v * freq + off[1], off[2])
+            }
+        })
+    }
+
+    pub fn sample_map(&self, u: f32, v: f32, freq: f32, aspect: f32, wrap: impl Into<Wrap>) -> f32 {
+        let wrap = wrap.into();
+        let off = if wrap.x { [0.0; 3] } else { [0.0, 0.0, 0.37] };
+        self.map3(u, v, freq, aspect, off, wrap)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -185,30 +224,21 @@ impl GradientNoise {
         octaves: u32,
         lacunarity: f32,
         gain: f32,
-        wrap_x: bool,
+        wrap: impl Into<Wrap>,
     ) -> f32 {
+        let wrap = wrap.into();
         let mut amp = 1.0_f32;
         let mut freq = base_freq;
         let mut sum = 0.0_f32;
         let mut norm = 0.0_f32;
         for i in 0..octaves {
-            let offset = i as f32 * 13.71;
-            let val = if wrap_x {
-                let radius = freq * aspect / TAU;
-                let angle = u * TAU;
-                self.sample3(
-                    angle.cos() * radius + offset,
-                    angle.sin() * radius + offset * 0.5,
-                    v * freq + offset * 0.25,
-                )
+            let o = i as f32 * 13.71;
+            let off = if wrap.x {
+                [o, o * 0.5, o * 0.25]
             } else {
-                self.sample3(
-                    u * freq * aspect + offset,
-                    v * freq + offset * 0.5,
-                    offset * 0.25 + 0.37,
-                )
+                [o, o * 0.5, o * 0.25 + 0.37]
             };
-            sum += val * amp;
+            sum += self.map3(u, v, freq, aspect, off, wrap) * amp;
             norm += amp;
             freq *= lacunarity;
             amp *= gain;
@@ -224,30 +254,18 @@ impl GradientNoise {
         base_freq: f32,
         aspect: f32,
         octaves: u32,
-        wrap_x: bool,
+        wrap: impl Into<Wrap>,
     ) -> f32 {
+        let wrap = wrap.into();
         let mut amp = 0.5_f32;
         let mut freq = base_freq;
         let mut sum = 0.0_f32;
         let mut weight = 1.0_f32;
         let mut norm = 0.0_f32;
         for i in 0..octaves {
-            let offset = i as f32 * 19.37 + 5.1;
-            let n = if wrap_x {
-                let radius = freq * aspect / TAU;
-                let angle = u * TAU;
-                self.sample3(
-                    angle.cos() * radius + offset,
-                    angle.sin() * radius + offset * 0.3,
-                    v * freq + offset * 0.7,
-                )
-            } else {
-                self.sample3(
-                    u * freq * aspect + offset,
-                    v * freq + offset * 0.3,
-                    offset * 0.7,
-                )
-            };
+            let o = i as f32 * 19.37 + 5.1;
+            let off = if wrap.x { [o, o * 0.3, o * 0.7] } else { [o, o * 0.3, o * 0.7] };
+            let n = self.map3(u, v, freq, aspect, off, wrap);
             let mut ridge = 1.0 - n.abs();
             ridge *= ridge;
             ridge *= weight;

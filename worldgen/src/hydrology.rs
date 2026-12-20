@@ -66,7 +66,7 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
     // Add map edges that are land so water can always drain off non-wrapping edges.
     for y in 0..h {
         for x in 0..w {
-            let on_edge = y == 0 || y == h - 1 || (!grid.wrap_x && (x == 0 || x == w - 1));
+            let on_edge = grid.on_open_edge(x, y);
             let i = y * w + x;
             if on_edge && !visited[i] {
                 visited[i] = true;
@@ -138,7 +138,7 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
         while let Some(cur) = q.pop_front() {
             cell_count += 1;
             let (cx, cy) = grid.coords(cur);
-            if cy == 0 || cy == h - 1 || (!grid.wrap_x && (cx == 0 || cx == w - 1)) {
+            if grid.on_open_edge(cx, cy) {
                 touch_border = true;
             }
             for d in 0..4 {
@@ -271,7 +271,7 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
             let d = grid.flow_dir[cur];
             if d == 255 {
                 let (cx, cy) = grid.coords(cur);
-                reached = cy == 0 || cy == h - 1 || (!grid.wrap_x && (cx == 0 || cx == w - 1));
+                reached = grid.on_open_edge(cx, cy);
                 break;
             }
             let (cx, cy) = grid.coords(cur);
