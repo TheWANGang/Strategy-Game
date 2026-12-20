@@ -199,6 +199,12 @@ mod tests {
                 include_str!("cdlod/cover.wgsl"),
                 include_str!("cdlod/canopy.wgsl"),
                 include_str!("cdlod/forest_common.wgsl"),
+                include_str!("cdlod/tree_parts.wgsl")
+            ),
+            concat!(
+                include_str!("cdlod/cover.wgsl"),
+                include_str!("cdlod/canopy.wgsl"),
+                include_str!("cdlod/forest_common.wgsl"),
                 include_str!("cdlod/house_fields.wgsl"),
                 include_str!("cdlod/forest.wgsl")
             ),

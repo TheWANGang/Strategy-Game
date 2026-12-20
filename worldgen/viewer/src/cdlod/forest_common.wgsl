@@ -101,3 +101,20 @@ fn in_tile(world_xz: vec2<f32>) -> bool {
     let hi = lo + u.tile_rect.zw;
     return all(world_xz >= lo) && all(world_xz <= hi);
 }
+
+// One solid of a tree's part hierarchy (tree_parts.wgsl writes them, forest.wgsl draws them).
+// a: centre (local m), radius across; b: half height, kind + 16 * material, tone, detail;
+// c: crown centre (local m), foot height; d: ground slope normal, tree height.
+struct Part {
+    a: vec4<f32>,
+    b: vec4<f32>,
+    c: vec4<f32>,
+    d: vec4<f32>,
+}
+
+const PART_SPHEROID: u32 = 0u;
+const PART_CONE: u32 = 1u;  // base at centre - half height, apex at centre + half height
+const PART_TRUNK: u32 = 2u; // upright cylinder, open at both ends
+// Keep in step with MAX_TREE_PARTS and FOREST_MAP_SIDE in mod.rs.
+const MAX_PARTS: u32 = 262144u;
+const FOREST_CELLS: u32 = 262144u;
