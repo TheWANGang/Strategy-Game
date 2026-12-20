@@ -187,25 +187,7 @@ fn joint_blocks(q: vec2<f32>, s: f32, salt: u32) -> f32 {
     return smoothstep(0.0, 0.18, edge) * (0.15 + 0.85 * top * top * top);
 }
 
-// Parallel grooves running down the slope `dir`, about one per `lam`: a sum of short
-// stripes, each in its own jittered cell and laid in that cell's local frame (so the
-// pattern follows the slope as it turns). Returns -1..1, low in the grooves.
-fn slope_grooves(xz: vec2<f32>, dir: vec2<f32>, lam: f32, salt: u32) -> f32 {
-    let g = xz / lam;
-    let c0 = vec2<i32>(floor(g));
-    let across = vec2<f32>(-dir.y, dir.x);
-    var acc = 0.0;
-    var wsum = 0.0;
-    for (var j = 0; j < 9; j++) {
-        let c = c0 + vec2<i32>(j % 3 - 1, j / 3 - 1);
-        let o = vec2<f32>(c) + vec2<f32>(hash2(c, salt), hash2(c, salt + 3u));
-        let d = g - o;
-        let w = exp(-dot(d, d) * 1.6);
-        acc += cos(dot(d, across) * 6.2832 + hash2(c, salt + 5u) * 6.2832) * w;
-        wsum += w;
-    }
-    return acc / max(wsum, 1e-4);
-}
+// --- Fine relief from the bedrock ---
 
 fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, convex: f32, texel: f32) -> vec2<f32> {
     let slope = length(grad);
@@ -229,47 +211,62 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, conve
         lam *= 0.5;
     }
 
-    // Strike frame: rotated coordinates aligned with the bedrock grain.
-    let ang = vnoise(xz / 3000.0, 131u) * 3.14159;
+    // Strike frame: constant rotation so coordinates are NEVER sheared/swirled around (0, 0).
+    // (Multiplying world `xz` by a spatially varying `R(ang(xz))` amplifies noise frequency by
+    // |xz| * |grad(ang)| ~ 20x, creating concentric circular rings and parallel zebra stripes!)
+    let ang = 0.42;
     let cs = vec2<f32>(cos(ang), sin(ang));
     let q = vec2<f32>(xz.x * cs.x + xz.y * cs.y, -xz.x * cs.y + xz.y * cs.x);
 
-    // Mountain crags & knife-edge arêtes: domain-warped ridged multifractal noise that ONLY
-    // awakens on steep, bare, or convex mountain ground so lowlands stay calm and rolling.
-    // Hard rock (granite, basalt, schist) carves sharp buttresses, spurs & horn ridges;
-    // soft rock (chalk, shale) stays gentler and rounded.
-    let mtn_slope = smoothstep(0.10, 0.44, slope);
+    // Mountain crags & knife-edge arêtes: non-periodic domain-warped ridged noise + cellular
+    // rock facets (Voronoi bisectors) that ONLY awaken on steep, bare, or convex mountain
+    // ground. Zero periodic cos()/sin() waves or contour-map rings, so every mountain has
+    // unique, asymmetrical buttresses, angular cliff facets, and branching ridge spurs.
+    let mtn_slope = smoothstep(0.10, 0.42, slope);
     let mtn_mask = clamp(max(mtn_slope, convex * smoothstep(0.06, 0.24, slope)), 0.0, 1.0)
         * (0.28 + 0.72 * bare)
-        * (0.22 + 0.78 * hard);
+        * (0.20 + 0.80 * hard);
     var crag = 0.0;
     if mtn_mask > 0.01 {
-        let warp = vec2<f32>(
-            vnoise(xz / 420.0 + vec2<f32>(3.1, 8.7), 191u) - 0.5,
-            vnoise(xz / 420.0 + vec2<f32>(11.4, 2.3), 193u) - 0.5,
-        ) * 145.0;
-        let cq = q + warp;
+        // Two-stage domain warp breaks any directional or radial symmetry across flanks.
+        let warp1 = vec2<f32>(
+            vnoise(xz / 520.0 + vec2<f32>(3.1, 8.7), 191u) - 0.5,
+            vnoise(xz / 520.0 + vec2<f32>(11.4, 2.3), 193u) - 0.5,
+        ) * 210.0;
+        let warp2 = vec2<f32>(
+            vnoise((xz + warp1) / 190.0 + vec2<f32>(17.2, 4.9), 197u) - 0.5,
+            vnoise((xz + warp1) / 190.0 + vec2<f32>(6.3, 19.1), 199u) - 0.5,
+        ) * 68.0;
+        let cq = q + warp1 + warp2;
+
+        // Sharp angular cliff facets & branching ribs via rotated multi-octave ridged noise.
         var weight = 1.0;
-        var r_amp = 46.0;
-        var r_lam = 480.0;
+        var r_amp = 54.0;
+        var r_lam = 560.0;
         for (var k = 0u; k < 5u; k++) {
             if r_lam < texel * 1.2 {
                 break;
             }
-            // Rotate each octave so ribs cross asymmetrically instead of aligning on a grid.
-            let ca = cos(f32(k) * 1.13 + 0.35);
-            let sa = sin(f32(k) * 1.13 + 0.35);
+            let ca = cos(f32(k) * 1.37 + 0.42);
+            let sa = sin(f32(k) * 1.37 + 0.42);
             let rq = vec2<f32>(cq.x * ca - cq.y * sa, cq.x * sa + cq.y * ca) / r_lam;
-            // Schist / foliated rock stretches ribs along strike for serrated sawtooth fins.
-            let aniso = select(vec2<f32>(1.0, 1.0), vec2<f32>(0.68, 1.38), bedded > 0.2 && bedded < 0.55);
+            let aniso = select(vec2<f32>(1.0, 1.0), vec2<f32>(0.72, 1.32), bedded > 0.2 && bedded < 0.55);
             let n = vnoise(rq * aniso + vec2<f32>(f32(k) * 5.7, f32(k) * 9.1), 211u + k * 7u);
             var ridge = 1.0 - abs(n * 2.0 - 1.0);
             ridge = ridge * ridge * weight;
-            weight = clamp(ridge * 1.75, 0.25, 1.0);
-            crag += (ridge - 0.32) * r_amp * band(r_lam, texel);
-            r_amp *= 0.50;
-            r_lam *= 0.48;
+            weight = clamp(ridge * 1.85, 0.20, 1.0);
+            crag += (ridge - 0.30) * r_amp * band(r_lam, texel);
+            r_amp *= 0.48;
+            r_lam *= 0.46;
         }
+
+        // Irregular crag pinnacles & blocky shoulders from Voronoi bisectors (no regular period).
+        if bare > 0.12 {
+            let v1 = joint_blocks(cq, 140.0, 241u) * 34.0 * band(140.0, texel);
+            let v2 = joint_blocks(cq * 0.9 + vec2<f32>(43.0, -71.0), 58.0, 251u) * 15.0 * band(58.0, texel);
+            crag += (v1 + v2) * (0.25 + 0.75 * bare) * smoothstep(0.16, 0.48, slope);
+        }
+
         crag *= mtn_mask;
     }
 
@@ -292,53 +289,23 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, conve
         proud = stand * stand / (stand + k_b) * hard;
     }
 
-    // Beds: layered rock steps into dramatic broken cliff bands where a slope cuts through it.
-    // Strong organic warp + patchy outcrop mask prevent straight corduroy stripes across hillsides.
-    let bed_str = max(bedded, hard * 0.22);
-    let w_bed = bed_str * hard * bare * smoothstep(0.18, 0.52, slope);
-    var ledge = 0.0;
-    if w_bed > 0.01 {
-        let t = joint * 4.2;
-        let dip = (vec2<f32>(vnoise(xz / 4000.0, 141u), vnoise(xz / 4000.0, 143u)) - 0.5) * 0.14;
-        let bed_warp = (vnoise(xz / 210.0, 145u) - 0.5) * 32.0 + (vnoise(xz / 58.0, 146u) - 0.5) * 9.0;
-        let zr = (base + dot(xz, dip) + bed_warp) / t;
-        let z = zr + (vnoise(vec2<f32>(zr * 0.42, xz.x / 520.0), 147u) - 0.5) * 1.1;
-        let bed_i = floor(z);
-        let outcrop_patch = smoothstep(0.32, 0.74, vnoise(q / 290.0, 155u));
-        let firm = smoothstep(0.32, 0.74, hash2(vec2<i32>(i32(bed_i), 3), 149u))
-            * smoothstep(0.22, 0.68, vnoise(q / 130.0, 153u))
-            * outcrop_patch;
-        let stair = bed_i + smoothstep(0.60, 0.98, fract(z));
-        ledge = (stair - z) * t * 1.35 * firm * band(t, texel);
-    }
-
-    // Couloirs & gullies: runoff and frost-shattering carve organic chutes down steep faces,
-    // domain-warped and broken by rock patches so straight slopes never look plowed.
-    let runoff = smoothstep(0.06, 0.42, slope) * (1.0 - 0.45 * hard) * (0.45 + 0.55 * (1.0 - convex));
-    let chute_mask = smoothstep(0.22, 0.56, slope) * (0.35 + 0.65 * bare);
-    let gully_mask = max(runoff, chute_mask * 0.80);
+    // Natural non-periodic drainage hollows on softer slopes (replaces periodic cos() stripes).
+    let gully_mask = smoothstep(0.08, 0.42, slope) * (1.0 - 0.55 * hard) * (0.45 + 0.55 * (1.0 - convex));
     var gully = 0.0;
     if gully_mask > 0.01 {
-        let down = -grad / max(slope, 1e-4);
-        let g_warp = vec2<f32>(
-            vnoise(xz / 180.0 + vec2<f32>(5.2, 1.9), 183u) - 0.5,
-            vnoise(xz / 180.0 + vec2<f32>(9.4, 6.1), 185u) - 0.5,
-        ) * 58.0;
-        let gxz = xz + g_warp;
-        let chute_break = 0.35 + 0.65 * smoothstep(0.25, 0.75, vnoise(xz / 160.0, 187u));
-        for (var k = 0u; k < 3u; k++) {
-            let lam = select(select(38.0, 96.0, k == 1u), 215.0, k == 0u);
-            if lam < texel * 1.2 {
-                continue;
-            }
-            let depth_k = select(0.075, 0.125, k == 0u);
-            let n = slope_grooves(gxz, down, lam, 171u + k * 11u);
-            gully -= smoothstep(0.22, -0.82, n) * lam * depth_k * band(lam, texel);
-        }
-        gully *= gully_mask * chute_break;
+        let gw = vec2<f32>(
+            vnoise(xz / 210.0, 183u) - 0.5,
+            vnoise(xz / 210.0 + vec2<f32>(9.4, 6.1), 185u) - 0.5,
+        ) * 75.0;
+        let gp = xz + gw;
+        let r0 = 1.0 - abs(vnoise(gp / 170.0, 171u) * 2.0 - 1.0);
+        let r1 = 1.0 - abs(vnoise(gp / 68.0 + vec2<f32>(7.3, 13.1), 179u) * 2.0 - 1.0);
+        gully = -(pow(r0, 3.0) * 14.0 * band(170.0, texel) + pow(r1, 3.0) * 6.0 * band(68.0, texel)) * gully_mask;
     }
 
-    return vec2<f32>(weather + crag + gully + proud + ledge * w_bed, weather / 13.0);
+    // No periodic elevation-based `fract(base / t)` terrace rings: they wrap around peaks as
+    // concentric circular contours and turn straight flanks into zebra stripes.
+    return vec2<f32>(weather + crag + gully + proud, weather / 13.0);
 }
 
 // Returns (distance_to_segment, along_segment_param_h in 0..1).

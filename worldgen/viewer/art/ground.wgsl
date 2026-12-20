@@ -270,22 +270,18 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
 
     if l.is_cliff {
         o.mat = MAT_ROCK;
-        // Zoom-readable crag structure: organically warped strata ledges + recessed fissures
-        // in concave couloirs + crisp lit crests on convex ribs (never flat clay or straight corduroy).
-        let strata_warp = vnoise(g.xz / 260.0, 86u) * 62.0 + vnoise(g.xz / 72.0, 88u) * 18.0;
-        let strata_y = g.bed + strata_warp;
-        let ledge_step = max(18.0, g.art_px_m * 5.0);
-        let in_ledge = fract(strata_y / ledge_step) < 0.18 && vnoise(g.xz / 110.0, 89u) > 0.34;
+        // Organic crag shading from physical curvature & irregular rock-mass noise
+        // (no fract(bed) contour rings!).
         let in_chute = g.concav > 0.16 && g.slope > 0.22;
-        if in_ledge || in_chute {
-            o.ao = select(0.26, 0.34, in_chute && in_ledge);
+        let fissure = vnoise(g.xz / 145.0, 89u) * 0.6 + vnoise(g.xz / 48.0, 91u) * 0.4;
+        if in_chute || fissure < 0.22 {
+            o.ao = select(0.20, 0.32, in_chute);
         } else if g.concav < -0.18 {
             o.tone = 0.45; // wind-scoured convex rock rib catches light
         }
-        // Subtle vertical rock-facet breaks keep big shaded walls textured & craggy.
         let facet = band_noise(g.xz, g.art_px_m, 93u);
-        if facet > 0.74 {
-            o.tone -= 0.4;
+        if facet > 0.72 {
+            o.tone -= 0.35;
         }
         o.surf_class = 0.76;
     } else if l.is_scree && (o.cell_seed > 0.56 - g.slope * 0.65 || (micro.is_stone && micro_vis > 0.15)) {
