@@ -281,7 +281,7 @@ impl CdlodRenderer {
         });
         let synth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod tile_synth"),
-            source: wgpu::ShaderSource::Wgsl(shaders::TILE_SYNTH.into()),
+            source: wgpu::ShaderSource::Wgsl(shaders::source(2)),
         });
         let synth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod synth layout"),
@@ -349,7 +349,7 @@ impl CdlodRenderer {
 
         let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod render"),
-            source: wgpu::ShaderSource::Wgsl(shaders::TERRAIN.into()),
+            source: wgpu::ShaderSource::Wgsl(shaders::source(0)),
         });
         let terrain_buffers = [
             Some(wgpu::VertexBufferLayout {
@@ -473,7 +473,7 @@ impl CdlodRenderer {
         });
         let forest_map_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod forest map"),
-            source: wgpu::ShaderSource::Wgsl(shaders::FOREST_MAP.into()),
+            source: wgpu::ShaderSource::Wgsl(shaders::source(3)),
         });
         let forest_map_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod forest map layout"),
@@ -493,7 +493,7 @@ impl CdlodRenderer {
         // pixel (tree_parts.wgsl), drawn by the forest pipelines below.
         let tree_parts_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod tree parts"),
-            source: wgpu::ShaderSource::Wgsl(shaders::TREE_PARTS.into()),
+            source: wgpu::ShaderSource::Wgsl(shaders::source(4)),
         });
         let tree_parts_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod tree parts layout"),
@@ -511,7 +511,7 @@ impl CdlodRenderer {
             });
         let forest_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod forest"),
-            source: wgpu::ShaderSource::Wgsl(shaders::FOREST.into()),
+            source: wgpu::ShaderSource::Wgsl(shaders::source(5)),
         });
         let forest_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod forest layout"),
@@ -702,7 +702,7 @@ impl CdlodRenderer {
         });
         let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod light"),
-            source: wgpu::ShaderSource::Wgsl(shaders::LIGHT.into()),
+            source: wgpu::ShaderSource::Wgsl(shaders::source(1)),
         });
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod light layout"),
@@ -2772,6 +2772,9 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
     // (label, half width m, pitch deg)
     let zooms: [(&str, f32, f32); 4] =
         [("close", 350.0, 36.0), ("mid", 1400.0, 36.0), ("far", 5000.0, 36.0), ("plan", 2500.0, 80.0)];
+    // COAST_ZOOMS=mid,plan renders only those zooms (quicker iterations).
+    let only: Option<Vec<String>> =
+        std::env::var("COAST_ZOOMS").ok().map(|s| s.split(',').map(|z| z.trim().to_string()).collect());
     for seed in first_seed..first_seed + count {
         let t0 = std::time::Instant::now();
         let world = world::generate(&preset, seed, 6, 1, &world::Shape::default())
@@ -2836,6 +2839,9 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
                 cell_tan_slope(t, x, y, scale.cell_m as f32)
             );
             for (zl, half_w, pitch) in zooms {
+                if only.as_ref().is_some_and(|o| !o.iter().any(|z| z == zl)) {
+                    continue;
+                }
                 let rgba = renderer.render_snapshot(&device, &queue, target, half_w, 45.0, pitch, w, h)?;
                 let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
                 for px in rgba.chunks_exact(4) {
