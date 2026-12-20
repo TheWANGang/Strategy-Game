@@ -77,11 +77,14 @@ fn cover_cell_m() -> f32 {
     return u.world.y / f32(textureDimensions(cover_tex).x);
 }
 
-// Organic offset of the lookup point (metres): two octaves, up to about 60 m.
+// Organic offset of the lookup point (metres): three octaves, reaching a whole cell, so a
+// stand edge never follows a 100 m grid line for long (half a cell still left straight runs
+// with right-angle corners).
 fn cover_warp(world_xz: vec2<f32>) -> vec2<f32> {
-    let a = vec2<f32>(cv_noise(world_xz / 140.0, 301u), cv_noise(world_xz / 140.0, 302u)) - 0.5;
-    let b = vec2<f32>(cv_noise(world_xz / 37.0, 303u), cv_noise(world_xz / 37.0, 304u)) - 0.5;
-    return a * 95.0 + b * 30.0;
+    let a = vec2<f32>(cv_noise(world_xz / 230.0, 301u), cv_noise(world_xz / 230.0, 302u)) - 0.5;
+    let b = vec2<f32>(cv_noise(world_xz / 83.0, 303u), cv_noise(world_xz / 83.0, 304u)) - 0.5;
+    let c = vec2<f32>(cv_noise(world_xz / 29.0, 305u), cv_noise(world_xz / 29.0, 306u)) - 0.5;
+    return a * 170.0 + b * 70.0 + c * 22.0;
 }
 
 fn canopy_raw(uv: vec2<f32>) -> f32 {

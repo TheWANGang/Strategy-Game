@@ -173,7 +173,14 @@ fn band(lambda: f32, texel: f32) -> f32 {
 // strike (q.x), so blocks are irregular but share a grain. Each block has a rounded top
 // at its own height and a groove where it meets the next. Returns height / s.
 fn joint_blocks(q: vec2<f32>, s: f32, salt: u32) -> f32 {
-    let g = q / vec2<f32>(s * 1.6, s);
+    // Joints wander: the lattice is warped by a third of a block, so block edges bend and
+    // no straight bisector runs on for hundreds of metres.
+    let wq = q / s;
+    let warp = vec2<f32>(
+        vnoise(wq * 0.55 + vec2<f32>(1.7, 9.2), salt + 3u) - 0.5,
+        vnoise(wq * 0.55 + vec2<f32>(8.1, 2.6), salt + 5u) - 0.5,
+    ) * 0.75;
+    let g = (q + warp * s) / vec2<f32>(s * 1.6, s);
     let c0 = vec2<i32>(floor(g));
     var d1 = 1e9;
     var d2 = 1e9;
@@ -192,7 +199,9 @@ fn joint_blocks(q: vec2<f32>, s: f32, salt: u32) -> f32 {
     }
     // Distance to the joint (the bisector between the two nearest centres), in cell units.
     let edge = (d2 - d1) * 0.5;
-    return smoothstep(0.0, 0.18, edge) * (0.15 + 0.85 * top * top * top);
+    // Weathered blocks: shoulders round off over a third of the block (no flat-topped
+    // terraces with knife-cut walls).
+    return smoothstep(0.0, 0.34, edge) * (0.15 + 0.85 * top * top * top);
 }
 
 // --- Fine relief from the bedrock ---
@@ -215,7 +224,11 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, conve
             break;
         }
         let amp = 13.0 * pow(lam / 640.0, hurst);
-        weather += (vnoise(xz / lam + vec2<f32>(f32(k) * 7.31, f32(k) * 3.17), 101u + k) * 2.0 - 1.0) * amp * band(lam, texel);
+        // Each octave on its own rotated lattice: value noise creases along its lattice
+        // lines, and octaves sharing one axis add up to square terraces and right angles.
+        let ra = f32(k) * 1.23 + 0.31;
+        let rq = vec2<f32>(xz.x * cos(ra) - xz.y * sin(ra), xz.x * sin(ra) + xz.y * cos(ra));
+        weather += (vnoise(rq / lam + vec2<f32>(f32(k) * 7.31, f32(k) * 3.17), 101u + k) * 2.0 - 1.0) * amp * band(lam, texel);
         lam *= 0.5;
     }
 
@@ -371,7 +384,10 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
         let convex = clamp(1.0 - twi_reg * 1.4, 0.0, 1.0);
     let rr = rock_relief(world_xz, bed, sample_rock(world_xz), vec2<f32>(gx, gz) / gstep, convex, texel);
     let swale = rr.y;
-    let water_fade = select(1.0, 0.15, water > NO_WATER * 0.5);
+    // Relief calms toward sea level, smoothly by height. (A switch on "this cell is next to
+    // water" cut a 100 m-cell outline through the relief: a step of several metres along
+    // straight edges and right-angle corners.)
+    let water_fade = 0.15 + 0.85 * smoothstep(p.misc.w * relief + 0.5, p.misc.w * relief + 8.0, bed);
     bed += rr.x * water_fade;
 
     // Combine climatic rainfall, Beven & Kirkby TWI, and meso-swale concavity so flat plateaus

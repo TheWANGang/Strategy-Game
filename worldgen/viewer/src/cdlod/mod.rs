@@ -2794,6 +2794,30 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
                 .collect(),
             Err(_) => pick_coast_sites(&world, &scale, seed, per_kind),
         };
+        if std::env::var_os("COAST_DUMP").is_some() {
+            // Raw world layers per cell: hillshade (elevation) and rock id, for spotting
+            // artefacts that come from generation rather than drawing.
+            let t = &world.terrain;
+            let (w, h) = (t.width, t.height);
+            let mut shade = format!("P5\n{w} {h}\n255\n").into_bytes();
+            let mut rock = format!("P6\n{w} {h}\n255\n").into_bytes();
+            let pal: [[u8; 3]; 8] = [
+                [200, 80, 80], [80, 200, 80], [80, 80, 200], [200, 200, 80],
+                [200, 80, 200], [80, 200, 200], [240, 240, 240], [60, 60, 60],
+            ];
+            for y in 0..h {
+                for x in 0..w {
+                    let e = |dx: i64, dy: i64| t.index(x as i64 + dx, y as i64 + dy).map_or(t.elevation_m[y * w + x], |j| t.elevation_m[j]);
+                    let gx = e(1, 0) - e(-1, 0);
+                    let gy = e(0, 1) - e(0, -1);
+                    let v = if t.elevation_m[y * w + x] < 0.0 { 40.0 } else { 150.0 + (gx * 0.7 + gy * 0.7) * 1.5 };
+                    shade.push(v.clamp(0.0, 255.0) as u8);
+                    rock.extend_from_slice(&pal[(t.rock[y * w + x] as usize) % 8]);
+                }
+            }
+            std::fs::write(format!("{out_dir}/{seed}-shade.pgm"), shade).map_err(|e| e.to_string())?;
+            std::fs::write(format!("{out_dir}/{seed}-rock.ppm"), rock).map_err(|e| e.to_string())?;
+        }
         let stats = coast_stats(&world);
         println!("seed {seed}: {stats}");
         stats_tsv += &format!("{seed}\t{stats}\n");
