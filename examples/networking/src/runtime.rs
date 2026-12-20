@@ -3098,6 +3098,7 @@ impl Runtime {
         effects: Vec<LeadershipEffect>,
     ) -> Result<(), String> {
         let mut pending = VecDeque::from(effects);
+        let mut send_failures = Vec::new();
         while let Some(effect) = pending.pop_front() {
             match effect {
                 LeadershipEffect::PersistState(state) => {
@@ -3120,9 +3121,9 @@ impl Runtime {
                     pending.extend(more);
                 }
                 LeadershipEffect::SendTo { peer, payload } => {
-                    mesh.send(peer, &payload).await.map_err(|error| {
-                        format!("Could not send election message to {peer}: {error}")
-                    })?;
+                    if let Err(error) = mesh.send(peer, &payload).await {
+                        send_failures.push(format!("{peer}: {error}"));
+                    }
                 }
                 LeadershipEffect::StateChanged(state) => {
                     self.ui.log(format!("Leadership state: {state:?}."));
@@ -3194,7 +3195,14 @@ impl Runtime {
                 }
             }
         }
-        Ok(())
+        if send_failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Could not send election messages to every roster peer: {}",
+                send_failures.join("; ")
+            ))
+        }
     }
 
     async fn apply_turn_effects(
