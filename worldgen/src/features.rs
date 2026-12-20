@@ -60,9 +60,8 @@ pub fn extract_features(
     // 1. Harbours & River Mouths.
     let mut harbour_candidates: Vec<(f32, usize, bool)> = Vec::new();
     let w = grid.width;
-    let h = grid.height;
 
-    for y in 6..(h.saturating_sub(6)) {
+    for y in margin_rows(grid, 6) {
         for x in 0..w {
             let i = y * w + x;
             if (grid.flags[i] & cell_flags::IS_COAST) == 0 {
@@ -128,7 +127,7 @@ pub fn extract_features(
 
     // 2. Straits (water pinch points separating broader water bodies).
     let mut strait_candidates: Vec<(f32, usize)> = Vec::new();
-    for y in 8..(h.saturating_sub(8)) {
+    for y in margin_rows(grid, 8) {
         for x in 0..w {
             let i = y * w + x;
             if grid.is_land(i) || grid.bathymetry_m[i] <= 0.0 || grid.temperature_c[i] < -1.5 {
@@ -168,7 +167,7 @@ pub fn extract_features(
 
     // 3. Mountain passes (saddle points between lowland flanks).
     let mut pass_candidates: Vec<(f32, usize)> = Vec::new();
-    for y in 8..(h.saturating_sub(8)) {
+    for y in margin_rows(grid, 8) {
         for x in 0..w {
             let i = y * w + x;
             if !grid.is_land(i) || grid.elevation_m[i] < 450.0 || grid.elevation_m[i] > 2400.0 {
@@ -213,7 +212,7 @@ pub fn extract_features(
         .map(|p| (p.x as usize, p.y as usize))
         .collect();
     let mut inland_candidates: Vec<(f32, usize)> = Vec::new();
-    for y in 8..(h.saturating_sub(8)) {
+    for y in margin_rows(grid, 8) {
         for x in 0..w {
             let i = y * w + x;
             if !grid.is_land(i) || grid.bathymetry_m[i] > 0.0 || grid.elevation_m[i] > 1400.0 {
@@ -277,7 +276,7 @@ pub fn extract_features(
     // 5. Open sea zone anchors for readable ocean lanes.
     let mut sea_pts: Vec<(usize, usize)> = strait_pts.clone();
     let min_sea_dist = (w as f32 / 9.0).max(40.0);
-    for y in (20..h.saturating_sub(20)).step_by(12) {
+    for y in margin_rows(grid, 20).step_by(12) {
         for x in (16..w.saturating_sub(16)).step_by(16) {
             let i = y * w + x;
             if grid.is_land(i) || grid.temperature_c[i] < -1.0 || grid.bathymetry_m[i] < 180.0 {
@@ -357,9 +356,13 @@ fn harbour_shelter_score(grid: &WorldGrid, x: usize, y: usize) -> f32 {
         for dist in 2..=10 {
             let sx = (x as f32 + dx * dist as f32).round() as i32;
             let sy = (y as f32 + dy * dist as f32).round() as i32;
-            if sy < 0 || sy >= grid.height as i32 {
+            let sy = if grid.wrap_y {
+                sy.rem_euclid(grid.height as i32)
+            } else if sy < 0 || sy >= grid.height as i32 {
                 break;
-            }
+            } else {
+                sy
+            };
             let wx = if grid.wrap_x {
                 sx.rem_euclid(grid.width as i32)
             } else if sx < 0 || sx >= grid.width as i32 {
@@ -478,9 +481,13 @@ fn pass_score(grid: &WorldGrid, x: usize, y: usize) -> Option<f32> {
 fn hits_land(grid: &WorldGrid, x: usize, y: usize, dx: f32, dy: f32) -> bool {
     let sx = (x as f32 + dx).round() as i32;
     let sy = (y as f32 + dy).round() as i32;
-    if sy < 0 || sy >= grid.height as i32 {
+    let sy = if grid.wrap_y {
+        sy.rem_euclid(grid.height as i32)
+    } else if sy < 0 || sy >= grid.height as i32 {
         return false;
-    }
+    } else {
+        sy
+    };
     let wx = if grid.wrap_x {
         sx.rem_euclid(grid.width as i32)
     } else if sx < 0 || sx >= grid.width as i32 {
@@ -494,9 +501,13 @@ fn hits_land(grid: &WorldGrid, x: usize, y: usize, dx: f32, dy: f32) -> bool {
 fn sample_offset_elev(grid: &WorldGrid, x: usize, y: usize, dx: f32, dy: f32) -> Option<f32> {
     let sx = (x as f32 + dx).round() as i32;
     let sy = (y as f32 + dy).round() as i32;
-    if sy < 0 || sy >= grid.height as i32 {
+    let sy = if grid.wrap_y {
+        sy.rem_euclid(grid.height as i32)
+    } else if sy < 0 || sy >= grid.height as i32 {
         return None;
-    }
+    } else {
+        sy
+    };
     let wx = if grid.wrap_x {
         sx.rem_euclid(grid.width as i32)
     } else if sx < 0 || sx >= grid.width as i32 {
@@ -867,7 +878,6 @@ fn astar_route(
 /// Detect narrow low-lying isthmuses that make compelling candidate canal shortcuts.
 fn detect_candidate_canals(grid: &WorldGrid) -> Vec<CandidateCanal> {
     let w = grid.width;
-    let h = grid.height;
     let significant_basins: HashSet<u32> = grid
         .basins
         .iter()
@@ -875,7 +885,7 @@ fn detect_candidate_canals(grid: &WorldGrid) -> Vec<CandidateCanal> {
         .map(|b| b.id)
         .collect();
     let mut coast_cells: Vec<(usize, usize, u32)> = Vec::new();
-    for y in (6..h.saturating_sub(6)).step_by(3) {
+    for y in margin_rows(grid, 6).step_by(3) {
         for x in (0..w).step_by(3) {
             let i = y * w + x;
             if (grid.flags[i] & cell_flags::IS_COAST) != 0 && grid.elevation_m[i] < 480.0 {
@@ -1266,4 +1276,14 @@ fn select_and_validate_starts(
             warnings,
         },
     )
+}
+
+/// Rows to scan for features: all of them on a world that wraps in y, otherwise all but
+/// `margin` at each edge.
+fn margin_rows(grid: &WorldGrid, margin: usize) -> std::ops::Range<usize> {
+    if grid.wrap_y {
+        0..grid.height
+    } else {
+        margin..grid.height.saturating_sub(margin)
+    }
 }

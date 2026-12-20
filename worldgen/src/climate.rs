@@ -28,13 +28,12 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     let mut rng = Rng::from_seed(seed ^ 0xC11A_7E01);
     let temp_noise = GradientNoise::new(rng.derive_seed(1));
     let moisture_noise = GradientNoise::new(rng.derive_seed(2));
-    let spec = params.climate.spec();
     let w = grid.width;
     let h = grid.height;
     let n = grid.len();
     let aspect = w as f32 / h as f32;
     let cell_m = params.metres_per_cell.max(1.0);
-    let (wx, wy) = {
+    let wind_of = |spec: &crate::types::RegimeSpec| {
         let l = (spec.wind.0 * spec.wind.0 + spec.wind.1 * spec.wind.1)
             .sqrt()
             .max(1e-4);
@@ -54,12 +53,30 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     let step = 2.0_f32;
     for y in 0..h {
         let v = (y as f32 + 0.5) / h as f32;
-        // Small latitude gradient across the map (zero for a regional map's centre).
+        let spec = params.spec_at(y, h);
+        let (wx, wy) = wind_of(&spec);
+        // Small latitude gradient across a regional map (zero for its centre). A world that
+        // wraps in y takes everything from its zonal climate instead.
         let lat = (params.latitude_centre + (v - 0.5) * 2.0 * params.climate_span.clamp(0.0, 1.0))
             .clamp(-1.0, 1.0)
             .abs();
         let lat0 = params.latitude_centre.abs().clamp(0.0, 1.0);
-        let lat_offset = -(lat.powf(1.48) - lat0.powf(1.48)) * 45.0;
+        let lat_offset = if params.wrap_y {
+            0.0
+        } else {
+            -(lat.powf(1.48) - lat0.powf(1.48)) * 45.0
+        };
+        // Which way the midday sun lies: toward the equator. On a torus that flips with the
+        // hemisphere (the sign of the periodic latitude's slope).
+        let sun_toward_y = if params.wrap_y {
+            let vv = v * std::f32::consts::TAU;
+            // d|lat|/dv has the sign of sin * cos; the equator lies the other way.
+            -(vv.sin() * vv.cos()).signum()
+        } else if params.latitude_centre >= 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
         for x in 0..w {
             let u = (x as f32 + 0.5) / w as f32;
             let i = y * w + x;
@@ -80,11 +97,7 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 / (2.0 * cell_m);
             let gy = (sample(grid, &land_e, x, y, 0, 1) - sample(grid, &land_e, x, y, 0, -1))
                 / (2.0 * cell_m);
-            let sun_y = if params.latitude_centre >= 0.0 {
-                -1.0
-            } else {
-                1.0
-            };
+            let sun_y = sun_toward_y;
             // Downhill direction is -grad; a slope facing the sun descends toward it.
             let facing = (-gy * sun_y).clamp(-1.0, 1.0);
             let heat =
@@ -115,7 +128,9 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             for k in 1..=(trace_cells as f32 / step) as usize {
                 cx -= wx * step;
                 cy -= wy * step;
-                if cy < 0.0 || cy >= h as f32 {
+                if grid.wrap_y {
+                    cy = cy.rem_euclid(h as f32);
+                } else if cy < 0.0 || cy >= h as f32 {
                     break;
                 }
                 let sx = if grid.wrap_x {
@@ -154,7 +169,7 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
         let t = grid.temperature_c[i];
         let warm = grid.warm_month_c[i];
         let pet = (350.0 + 32.0 * t.max(-5.0) + 12.0 * warm.max(0.0)).max(150.0)
-            * (1.0 + spec.summer_drought * 0.6);
+            * (1.0 + params.spec_at(i / w, h).summer_drought * 0.6);
         let ratio = grid.precip_mm[i] / pet;
         grid.moisture[i] = ((ratio - 0.15) / 1.9).clamp(0.0, 1.0);
     }

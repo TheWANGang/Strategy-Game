@@ -31,6 +31,12 @@ fn main() {
         params.height = s;
     }
     params.wrap_x = false;
+    // TORUS=<metres per cell>: a world that wraps both ways, with planet-like climate bands.
+    if let Some(m) = std::env::var("TORUS").ok().and_then(|m| m.parse::<f32>().ok()) {
+        params.wrap_x = true;
+        params.wrap_y = true;
+        params.metres_per_cell = m;
+    }
     if let Some(c) = args.get(4) {
         params.climate = worldgen::types::ClimateRegime::parse(c).unwrap_or(params.climate);
     }
