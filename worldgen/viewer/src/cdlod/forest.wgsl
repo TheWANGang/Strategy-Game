@@ -360,10 +360,40 @@ struct GOut {
     @builtin(frag_depth) depth: f32,
 }
 
+// A house hit: normal from its field, material from its painted parts.
+fn shade_house(p: vec3<f32>, h: HouseF) -> GOut {
+    let px = fu.view.y;
+    let f = house_frame(h);
+    let q = to_house(p, f);
+    let e = max(0.05, 0.3 * px);
+    let ex = vec3<f32>(e, 0.0, 0.0);
+    let ey = vec3<f32>(0.0, e, 0.0);
+    let ez = vec3<f32>(0.0, 0.0, e);
+    let nl = normalize(vec3<f32>(
+        house_sdf(q + ex, h, px).x - house_sdf(q - ex, h, px).x,
+        house_sdf(q + ey, h, px).x - house_sdf(q - ey, h, px).x,
+        house_sdf(q + ez, h, px).x - house_sdf(q - ez, h, px).x,
+    ));
+    let part = u32(house_sdf(q, h, px).y);
+    let look = house_paint(q, nl, part, h, px);
+    let n = normalize(vec3<f32>(nl.x * f.along.x + nl.z * f.across.x, nl.y, nl.x * f.along.y + nl.z * f.across.y));
+    var o: GOut;
+    o.albedo = gbuf(u32(look.x), look.y, 0.0);
+    o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
+    let clip = u.view_proj * vec4<f32>(p, 1.0);
+    o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+    return o;
+}
+
 @fragment
 fn fs_forest(@builtin(position) frag: vec4<f32>) -> GOut {
     let ray = ray_from(u.inv_view_proj, frag.xy, fu.size.xy);
     let hit = trace(ray[0], ray[1]);
+    let t_tree = select(1e9, dot(hit.p - ray[0], ray[1]), hit.ok);
+    let hh = trace_houses(ray[0], ray[1], t_tree);
+    if hh.k >= 0 {
+        return shade_house(ray[0] + ray[1] * hh.t, houses[hh.k]);
+    }
     if !hit.ok {
         discard;
     }
@@ -413,9 +443,12 @@ fn fs_forest(@builtin(position) frag: vec4<f32>) -> GOut {
 fn fs_forest_shadow(@builtin(position) frag: vec4<f32>) -> @builtin(frag_depth) f32 {
     let ray = ray_from(fu.inv_sun_vp, frag.xy, fu.size.zw);
     let hit = trace(ray[0], ray[1]);
-    if !hit.ok {
+    let t_tree = select(1e9, dot(hit.p - ray[0], ray[1]), hit.ok);
+    let hh = trace_houses(ray[0], ray[1], t_tree);
+    if hh.k < 0 && !hit.ok {
         discard;
     }
-    let clip = u.sun_view_proj * vec4<f32>(hit.p, 1.0);
+    let p = select(hit.p, ray[0] + ray[1] * hh.t, hh.k >= 0);
+    let clip = u.sun_view_proj * vec4<f32>(p, 1.0);
     return clamp(clip.z / clip.w, 0.0, 1.0);
 }

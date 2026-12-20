@@ -93,9 +93,11 @@ separately: what can be drawn depends on what the world holds.
   description serves every zoom, so nothing swaps, pops or changes size. Baked sprites
   snapped between a few sizes and shimmered while zooming, and read as pasted on.
   Which species stands where, how dense and how old comes from worldgen's land cover (ADR
-  0023 §7), never from the renderer. Buildings are to follow the same path.
+  0023 §7), never from the renderer.
 - **Buildings** are made from parts by rules: walls, roof (thatch, turf or shingle by
-  climate and era), door, windows and chimney.
+  climate and era), door, windows and chimney. They are fields too, traced in the same pass
+  as the trees (2026-12-20): parts sink away as they near two pixels and painted details
+  appear only where they span one.
 - **People** are small jointed figures with generated movement: walking, carrying,
   working, sitting by a fire. Each looks different.
 - So everything shares one style, turns with the camera, is lit by the sun and takes the

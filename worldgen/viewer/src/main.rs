@@ -196,6 +196,7 @@ mod tests {
             concat!(
                 include_str!("cdlod/cover.wgsl"),
                 include_str!("cdlod/forest_common.wgsl"),
+                include_str!("cdlod/house_fields.wgsl"),
                 include_str!("cdlod/forest.wgsl")
             ),
             include_str!("cdlod/props.wgsl"),

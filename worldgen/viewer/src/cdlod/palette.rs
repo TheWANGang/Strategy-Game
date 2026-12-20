@@ -256,6 +256,7 @@ mod tests {
             include_str!("cdlod.wgsl"),
             include_str!("cdlod_light.wgsl"),
             include_str!("forest_common.wgsl"),
+            include_str!("house_fields.wgsl"),
             include_str!("props.wgsl"),
             include_str!("voxel.wgsl"),
             include_str!("houses.wgsl"),
