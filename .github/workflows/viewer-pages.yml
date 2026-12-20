@@ -13,8 +13,7 @@
 # branch removes its folder (that part runs from the default branch's copy).
 # Run the workflow by hand with a branch name to (re)publish any branch.
 #
-# Deploying always runs from main (the branch the Pages environment
-# allows): other branches store their build, then ask it to deploy.
+# Builds ask the separate deployment workflow on main to publish gh-pages.
 name: World viewer (GitHub Pages)
 
 on:
@@ -27,10 +26,6 @@ on:
       branch:
         description: "Branch to publish (empty: the branch this runs on)"
         required: false
-      deploy_only:
-        description: "Only deploy what gh-pages holds"
-        type: boolean
-        default: false
 
 env:
   FRONT_BRANCH: main
@@ -38,13 +33,11 @@ env:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
   actions: write
 
 jobs:
   build:
-    if: github.event_name != 'delete' && !inputs.deploy_only
+    if: github.event_name != 'delete'
     runs-on: ubuntu-latest
     # A newer push to the same branch supersedes this one; other branches are not touched.
     concurrency:
@@ -89,51 +82,14 @@ jobs:
           git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
           .github/scripts/pages-store.sh remove "${BRANCH//\//-}"
 
-  # Built or removed on another branch: ask main to deploy.
-  poke:
+  deploy:
     needs: [build, remove]
     if: >-
-      always() && github.ref_name != 'main' &&
+      always() &&
       (needs.build.result == 'success' || needs.remove.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Ask main to deploy
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run viewer-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$FRONT_BRANCH" -f deploy_only=true
-
-  deploy:
-    needs: [build, remove]
-    if: >-
-      always() && github.ref_name == 'main' &&
-      (needs.build.result == 'success' || needs.remove.result == 'success' || inputs.deploy_only)
-    runs-on: ubuntu-latest
-    # Each deploy publishes all of gh-pages as it is then, so a newer one may replace
-    # an older one that is waiting: nothing is lost.
-    concurrency:
-      group: viewer-deploy
-      cancel-in-progress: true
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: gh-pages
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: .
-      # Since 2026-12-19 the run's artifact list has lagged behind the upload, so
-      # deploy-pages found "0 artifacts" and failed. Wait until it is listed.
-      - name: Wait for the artifact to be listed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for i in $(seq 1 36); do
-            n=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?name=github-pages" --jq .total_count)
-            if [ "$n" -gt 0 ]; then echo "listed after $((i * 5 - 5)) s"; exit 0; fi
-            sleep 5
-          done
-          echo "::warning::github-pages artifact still not listed after 3 minutes"
-      - id: deployment
-        uses: actions/deploy-pages@v5
+        run: gh workflow run pages-deploy.yml --repo "$GITHUB_REPOSITORY" --ref "$FRONT_BRANCH"
