@@ -27,16 +27,16 @@ const SHADOW_RES: u32 = 2048;
 const MAX_RIVER_SEGMENTS: usize = 16_384;
 const TREE_CARDS: u32 = 1; // one impostor quad per tree
 const TREE_BASE_SPACING_M: f64 = 24.0;
-/// True height of a mid-sized tree, before `size_exaggeration`.
+/// Prop lattice sites per side (props.wgsl `side`).
+const PROP_SIDE: u32 = 192;
+/// Screen pixels per art pixel, the same at every zoom.
+pub const ART_SCALE: u32 = 3;
+/// True height of a mid-sized tree, before `SIZE_EXAGGERATION`.
 const TREE_TRUE_SIZE_M: f32 = 18.0;
 
-/// One size exaggeration shared by houses and trees (ADR 0026 §7, Benjamin 2026-12-20):
-/// true size up to 300 m view half-width, easing to `HOUSE_SCALE` by 1.5 km, so close up the
-/// hamlet sits on the land at its real size and from further out it still reads.
-fn size_exaggeration(half_width_m: f32) -> f32 {
-    let t = ((half_width_m - 300.0) / 1_200.0).clamp(0.0, 1.0);
-    1.0 + (settlement::HOUSE_SCALE as f32 - 1.0) * t * t * (3.0 - 2.0 * t)
-}
+/// One size exaggeration shared by houses and trees, the same at every zoom (ADR 0026 §7):
+/// nothing on the ground changes size while zooming.
+const SIZE_EXAGGERATION: f32 = settlement::HOUSE_SCALE as f32;
 /// Reserved tree seed meaning "planted": skips clearing and growth rules (see trees.wgsl).
 const PLANTED_TREE_SEED: u32 = 0xFFFF_FF51;
 /// Smoke puffs per chimney; keep in step with `PUFFS` in houses.wgsl.
@@ -1088,13 +1088,9 @@ impl CdlodRenderer {
     ) -> (&wgpu::TextureView, [u32; 2], bool) {
         let out_w = out_w.max(64);
         let out_h = out_h.max(64);
-        let art_scale: u32 = if half_width_m <= 2_600.0 {
-            3
-        } else if half_width_m <= 6_500.0 {
-            2
-        } else {
-            1
-        };
+        // One art-pixel size at every zoom: switching it by zoom made the whole picture's
+        // grain jump twice while scrolling (look audit, check 3).
+        let art_scale: u32 = ART_SCALE;
         let art_w = (out_w / art_scale).max(64);
         let art_h = (out_h / art_scale).max(64);
 
@@ -1166,6 +1162,19 @@ impl CdlodRenderer {
         let (ww_m, wh_m) = self
             .scale
             .world_size_m(self.world_w_cells, self.world_h_cells);
+        // Snap the camera to whole art pixels, so the world never slides under the pixel grid
+        // (which made every texture crawl and shimmer while panning). The sub-pixel rest is
+        // put back in the present pass as a screen-pixel shift, so motion stays smooth.
+        let (target_world, art_rest) = snap_to_art_grid(
+            target_world,
+            yaw_deg,
+            pitch_deg,
+            half_width_m,
+            out_w,
+            out_h,
+            art_w,
+            art_h,
+        );
         let origin = FloatingOrigin::snapped(target_world, 16.0);
         let aspect = out_w as f32 / out_h.max(1) as f32;
         let (view_proj, eye_dir, cam_right, cam_up) =
@@ -1273,16 +1282,14 @@ impl CdlodRenderer {
         let mut trees = scatter_trees_topfer(&origin, target_world, tile_rect, half_width_m);
         // Landmark trees on settlement greens (marked planted by a reserved seed), grown with
         // the layout.
-        let g_settle = (half_width_m / 650.0).max(1.0).powf(0.55);
+        // Settlements keep their true layout at every zoom (they used to spread about the
+        // hearth as you zoomed out, so houses slid over the ground).
+        let g_settle = 1.0_f32;
         for st in &self.settlements {
             if let Some(t) = st.landmark_tree {
                 let p = st.hearth + (t - st.hearth) * g_settle as f64;
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
-                let crown = (TREE_TRUE_SIZE_M
-                    * 1.1
-                    * size_exaggeration(half_width_m)
-                    * (half_width_m / 650.0).max(1.0).powf(0.34))
-                .min(290.0);
+                let crown = TREE_TRUE_SIZE_M * 1.1 * SIZE_EXAGGERATION;
                 trees.push(TreeInst {
                     local_xz_size: [l.x, l.z, crown],
                     seed: PLANTED_TREE_SEED,
@@ -1337,7 +1344,7 @@ impl CdlodRenderer {
                     let c = loc(pl.pos);
                     deco.plots[n * 2] = [c[0], c[1], pl.yaw, pl.kind as u32 as f32];
                     // Yards and gardens shrink with their houses, in place.
-                    let k = g * size_exaggeration(half_width_m) / settlement::HOUSE_SCALE as f32;
+                    let k = g * SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
                     deco.plots[n * 2 + 1] = [pl.half[0] * k, pl.half[1] * k, g, 0.0];
                     deco.counts[1] += 1;
                 }
@@ -1346,7 +1353,7 @@ impl CdlodRenderer {
                 if houses.len() < MAX_HOUSES {
                     let c = loc(h.pos);
                     // Laid out at HOUSE_SCALE; drawn at the shared exaggeration, in place.
-                    let k = g * size_exaggeration(half_width_m) / settlement::HOUSE_SCALE as f32;
+                    let k = g * SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
                     houses.push(HouseInst {
                         pos_yaw: [c[0], c[1], h.yaw, h.length * k],
                         dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
@@ -1593,7 +1600,7 @@ impl CdlodRenderer {
             }
             if half_width_m <= 2_800.0 {
                 rpass.set_pipeline(&self.prop_pipeline);
-                rpass.draw(0..6, 0..(1 + 128 * 128));
+                rpass.draw(0..6, 0..(1 + PROP_SIDE * PROP_SIDE));
             }
         }
 
@@ -1712,8 +1719,8 @@ impl CdlodRenderer {
             scale: [
                 out_w as f32 / art_w as f32,
                 out_h as f32 / art_h as f32,
-                out_w as f32,
-                out_h as f32,
+                art_rest[0],
+                art_rest[1],
             ],
         };
         queue.write_buffer(&self.present_buf, 0, bytemuck::bytes_of(&present_params));
@@ -1916,16 +1923,10 @@ fn scatter_trees_topfer(
     tile_rect: [f32; 4],
     half_width_m: f32,
 ) -> Vec<TreeInst> {
-    let keep = (650.0 / half_width_m.max(650.0))
-        .powf(0.72)
-        .clamp(0.03, 1.0);
-    let step: i32 = if keep < 0.0625 {
-        4
-    } else if keep < 0.25 {
-        2
-    } else {
-        1
-    };
+    // Every tree on the lattice, at its true size, until the sprites hand over to the
+    // ground-drawn canopy (cover.wgsl): no thinning or growing with zoom, so no tree pops
+    // in or out while scrolling.
+    let step: i32 = 1;
 
     let step_spacing = TREE_BASE_SPACING_M * step as f64;
     // Keep in step with cover.wgsl (`tree_sprite_share`): trees fill the whole synth tile
@@ -1945,8 +1946,6 @@ fn scatter_trees_topfer(
     let tile_max_x = tile_min_x + tile_rect[2] as f64;
     let tile_max_z = tile_min_z + tile_rect[3] as f64;
 
-    let gen_crown_mult = (half_width_m / 650.0).max(1.0).powf(0.34);
-    let exaggeration = size_exaggeration(half_width_m);
     let mut out = Vec::with_capacity(((half_cells * 2 + 1) * (half_cells * 2 + 1)) as usize);
 
     for dz in -half_cells..=half_cells {
@@ -1954,20 +1953,6 @@ fn scatter_trees_topfer(
         for dx in -half_cells..=half_cells {
             let gx = anchor_gx + dx * step;
             let seed = hash2(gx, gz);
-            let sub_rnd = ((seed >> 20) as f32) / 4095.0;
-
-            // Hierarchical priority rank so 4x4 super-sites survive longest, then 2x2, then 1x1.
-            let p_rank = if gx.rem_euclid(4) == 0 && gz.rem_euclid(4) == 0 {
-                sub_rnd * 0.0625
-            } else if gx.rem_euclid(2) == 0 && gz.rem_euclid(2) == 0 {
-                0.0625 + sub_rnd * 0.1875
-            } else {
-                0.25 + sub_rnd * 0.75
-            };
-            if p_rank > keep {
-                continue;
-            }
-
             let jx = ((seed & 0xFF) as f64) / 255.0 - 0.5;
             let jz = (((seed >> 8) & 0xFF) as f64) / 255.0 - 0.5;
             let js = (((seed >> 16) & 0x0F) as f32) / 15.0;
@@ -1978,10 +1963,7 @@ fn scatter_trees_topfer(
                 continue;
             }
 
-            // Smooth crown ease-in near Töpfer threshold so symbols never pop abruptly.
-            let fade = ((keep - p_rank) / (keep * 0.24).max(0.01)).clamp(0.25, 1.0);
-            let base_crown = TREE_TRUE_SIZE_M * (0.82 + js * 0.44) * exaggeration;
-            let crown_m = (base_crown * gen_crown_mult * fade).clamp(7.0, 290.0);
+            let crown_m = TREE_TRUE_SIZE_M * (0.82 + js * 0.44) * SIZE_EXAGGERATION;
 
             out.push(TreeInst {
                 local_xz_size: [
@@ -2425,39 +2407,110 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Moves `target` (ground plane, canonical metres) to the nearest position whose view puts
+/// every world point at the same place within its art pixel, and returns it with the rest:
+/// how far (in art pixels, x right and y down) the picture must shift to show the true
+/// target. Orthographic, so a whole-art-pixel camera move is a whole-art-pixel image move.
+#[allow(clippy::too_many_arguments)]
+fn snap_to_art_grid(
+    target: DVec3,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    half_width_m: f32,
+    out_w: u32,
+    out_h: u32,
+    art_w: u32,
+    art_h: u32,
+) -> (DVec3, [f32; 2]) {
+    let (sy, cy) = (yaw_deg as f64).to_radians().sin_cos();
+    let sp = (pitch_deg as f64).to_radians().sin();
+    let half_h = half_width_m as f64 * out_h as f64 / out_w.max(1) as f64;
+    let ax = 2.0 * half_width_m as f64 / art_w.max(1) as f64; // metres per art pixel across
+    let ay = 2.0 * half_h / art_h.max(1) as f64 / sp.max(0.05); // ground metres per art pixel up
+    let right = DVec3::new(cy, 0.0, -sy);
+    let fwd = DVec3::new(-sy, 0.0, -cy);
+    let (r, f) = (target.dot(right), target.dot(fwd));
+    let (rs, fs) = ((r / ax).round() * ax, (f / ay).round() * ay);
+    let snapped = target + right * (rs - r) + fwd * (fs - f);
+    // True target right of the snapped one: content sits further left; further (up): lower.
+    let rest = [((r - rs) / ax) as f32, (-(f - fs) / ay) as f32];
+    (snapped, rest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// After snapping, a world point lands at the same place within its art pixel whatever
+    /// the target, and snapped target plus the rest gives back the true view.
     #[test]
-    fn topfer_scatter_keeps_surviving_trees_at_identical_world_coords() {
+    fn art_grid_snap_is_stable_and_exact() {
+        let (w, h, aw, ah) = (1280_u32, 720_u32, 426_u32, 240_u32);
+        let half_w = 1_700.0_f32;
+        let p = DVec3::new(20_123.4, 0.0, 15_876.5);
+        let frac = |target: DVec3| {
+            let (t, _) = snap_to_art_grid(target, 45.0, 36.0, half_w, w, h, aw, ah);
+            let o = FloatingOrigin::snapped(t, 16.0);
+            let (vp, ..) = o.ortho_view_proj(t, 45.0, 36.0, half_w, w as f32 / h as f32);
+            let c = vp * o.to_local(p).extend(1.0);
+            let (x, y) = ((c.x + 1.0) * 0.5 * aw as f32, (1.0 - c.y) * 0.5 * ah as f32);
+            (x - x.floor(), y - y.floor())
+        };
+        let a = frac(DVec3::new(20_000.0, 0.0, 16_000.0));
+        for k in 1..20 {
+            let b = frac(DVec3::new(
+                20_000.0 + k as f64 * 3.37,
+                0.0,
+                16_000.0 - k as f64 * 2.11,
+            ));
+            let d = (
+                (a.0 - b.0).abs().min(1.0 - (a.0 - b.0).abs()),
+                (a.1 - b.1).abs().min(1.0 - (a.1 - b.1).abs()),
+            );
+            assert!(
+                d.0 < 0.02 && d.1 < 0.02,
+                "step {k}: within-pixel place moved {d:?}"
+            );
+        }
+    }
+
+    /// Zooming never adds, removes, moves or resizes a tree while sprites are shown: the
+    /// same patch of earth holds the same trees at the same size at every zoom.
+    #[test]
+    fn trees_are_identical_at_every_sprite_zoom() {
         let target = DVec3::new(12_340.0, 0.0, 18_760.0);
         let origin = FloatingOrigin::snapped(target, 16.0);
         let tile_rect = [0.0, 0.0, 32_000.0, 32_000.0];
-
-        let close_trees = scatter_trees_topfer(&origin, target, tile_rect, 500.0);
-        let valley_trees = scatter_trees_topfer(&origin, target, tile_rect, 2_200.0);
-        assert!(!valley_trees.is_empty());
-
-        // Inside the same 800x800 m patch of earth, Töpfer's Radical Law thins density per km²,
-        // and every surviving valley tree sits at the EXACT canonical XZ coordinate of a close tree!
-        let in_patch = |t: &TreeInst| {
+        let in_patch = |t: &&TreeInst| {
             let wx = t.local_xz_size[0] as f64 + origin.origin_m.x;
             let wz = t.local_xz_size[1] as f64 + origin.origin_m.z;
             (wx - target.x).abs() < 400.0 && (wz - target.z).abs() < 400.0
         };
-        let close_patch: Vec<&TreeInst> = close_trees.iter().filter(|t| in_patch(t)).collect();
-        let valley_patch: Vec<&TreeInst> = valley_trees.iter().filter(|t| in_patch(t)).collect();
-        assert!(close_patch.len() > valley_patch.len() * 2);
-        assert!(!valley_patch.is_empty());
-
-        for vt in &valley_patch {
-            let hit = close_patch.iter().any(|ct| {
-                ct.seed == vt.seed
-                    && (ct.local_xz_size[0] - vt.local_xz_size[0]).abs() < 1e-4
-                    && (ct.local_xz_size[1] - vt.local_xz_size[1]).abs() < 1e-4
-            });
-            assert!(hit, "surviving tree swam during zoom!");
+        let patch = |half_w: f32| {
+            let trees = scatter_trees_topfer(&origin, target, tile_rect, half_w);
+            let mut v: Vec<[u32; 4]> = trees
+                .iter()
+                .filter(in_patch)
+                .map(|t| {
+                    [
+                        t.seed,
+                        t.local_xz_size[0].to_bits(),
+                        t.local_xz_size[1].to_bits(),
+                        t.local_xz_size[2].to_bits(),
+                    ]
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let close = patch(250.0);
+        assert!(close.len() > 500);
+        for half_w in [500.0, 1_200.0, 2_200.0] {
+            assert_eq!(
+                patch(half_w),
+                close,
+                "trees changed at {half_w} m half-width"
+            );
         }
     }
 }

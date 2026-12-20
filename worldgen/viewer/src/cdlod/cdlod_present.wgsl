@@ -4,7 +4,8 @@
 // razor-clean pixel-art silhouettes in both live interactive `app.rs` and headless snapshots.
 
 struct PresentParams {
-    // xy: out_size / art_size, zw: out_size
+    // xy: out_size / art_size, zw: sub-art-pixel shift of the picture (art pixels, y down),
+    // the rest left over when the camera was snapped to whole art pixels
     scale: vec4<f32>,
 }
 
@@ -22,7 +23,7 @@ fn vs_present(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
 fn fs_present(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let art_size = vec2<f32>(textureDimensions(art_tex));
     let scale = max(p.scale.xy, vec2<f32>(1.0));
-    let t = frag.xy / scale;
+    let t = frag.xy / scale + p.scale.zw;
     let base = floor(t);
     let d = (t - base) - 0.5;
     let edge = max(abs(d) - (0.5 - 0.5 / scale), vec2<f32>(0.0)) * scale;

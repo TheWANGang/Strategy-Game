@@ -110,11 +110,12 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         return o;
     }
 
-    // World-fixed canonical lattice (`12.0 m` base spacing, stepped by 2 above 950 m half-width).
-    let side = 128u;
+    // World-fixed lattice (12 m spacing), every site at its true size at every zoom. Keep
+    // `side` in step with PROP_SIDE in mod.rs.
+    let side = 192u;
     let ix = i32((ii - 1u) % side) - i32(side / 2u);
     let iz = i32((ii - 1u) / side) - i32(side / 2u);
-    let step_mult = select(1, 2, u.sun.w > 950.0);
+    let step_mult = 1;
     let base_spacing = 12.0;
     let focus_world = u.origin.xz + u.focus.xz;
     let anchor_cell = vec2<i32>(floor(focus_world / (base_spacing * f32(step_mult)))) * step_mult;
@@ -126,15 +127,14 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let r2 = rnd(bitcast<u32>(gx), bitcast<u32>(gz), 37u);
     let r3 = rnd(bitcast<u32>(gx), bitcast<u32>(gz), 53u);
 
-    // Hierarchical Töpfer priority rank so even-lattice sites survive seamlessly as scale widens.
-    let is_coarse = (gx % 2 == 0) && (gz % 2 == 0);
-    let p_rank = select(0.25 + r0 * 0.75, r0 * 0.25, is_coarse);
-    let keep = clamp(sqrt(420.0 / max(u.sun.w, 420.0)), 0.08, 1.0);
-    if p_rank > keep {
+    // Zooming out, props hand over as a layer (per prop, by a random threshold) before the
+    // lattice's edge (96 sites = 1.15 km from the focus) could come into view, instead of
+    // thinning and growing with zoom.
+    let share = 1.0 - smoothstep(450.0, 700.0, u.sun.w);
+    if r0 * 0.999 >= share {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
-    let fade = smoothstep(keep, keep * 0.72, p_rank);
 
     let world_xz = vec2<f32>(
         (f32(gx) + 0.5 + (r0 - 0.5) * 0.82) * base_spacing,
@@ -166,8 +166,7 @@ fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     var w = 0.0;
     var h = 0.0;
     var albedo = vec3<f32>(f32(MAT_ROCK), 0.0, 0.0);
-    let gen_scale = pow(max(u.sun.w / 420.0, 1.0), 0.28) * fade;
-    let unit_m = base_spacing * gen_scale;
+    let unit_m = base_spacing;
 
     if is_water && bank_dist < 8.0 && depth < 0.90 && r2 > 0.52 {
         // Stepping-stone ford cobble emerging slightly in shallow wading riffles!
