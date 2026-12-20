@@ -427,12 +427,12 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
             let bend_wall = mix(0.45, 1.65, bend_out * 0.5 + 0.5);
             let wall = max(d - hw, 0.0) * WALL_SLOPE * hard_wall * bend_wall * land_above_sea;
 
-            // Round channel up to surface at the bank; blend smoothly into sea/lake bathymetry
-            // instead of punching a capsule trench to a dead stop near the waterline.
-            let t = clamp(d / max(hw, 0.5), 0.0, 1.0);
+            // Round channel up to surface at the bank; on low coastal sand, flare the rim
+            // smoothly outward so beaches slope gently into the water (no dark 1-dab scarp line).
+            let t = clamp(d / max(hw * mix(1.55, 1.0, land_above_sea), 0.5), 0.0, 1.0);
             let profile = y - depth * (1.0 - smoothstep(0.0, 1.0, t)) + wall;
             let open_fade = select(1.0, smoothstep(-4.5, 2.0, bed0 - sea_y), is_open_water);
-            let fade = (1.0 - smoothstep(0.5, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)))) * open_fade;
+            let fade = (1.0 - smoothstep(0.35, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)))) * open_fade;
             let c = max(bed0 - profile, 0.0) * fade;
             if c > cut {
                 let next_surf = select(y, min(surf, y), surf > NO_WATER * 0.5 && abs(y - surf) < 4.5);

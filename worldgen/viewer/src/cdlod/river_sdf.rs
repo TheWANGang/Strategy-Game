@@ -389,14 +389,20 @@ pub fn extract_river_network(
             node(ni, below_of[i], t.flow_accum[i], arc_s[i] + edge_len, curv_b)
         };
         b.p = pb;
-        // Extend terminal mouths gently toward the actual water cell (never shooting straight
-        // past a curving bay like a canal).
+        // Extend terminal mouths gently toward the actual water cell with subtle organic curve
+        // (never leaving a dead-straight diagonal bank across the mouth).
         if !in_network(ni) {
+            let dx = pb[0] - pa[0];
+            let dz = pb[1] - pa[1];
+            let l = (dx * dx + dz * dz).sqrt().max(1.0);
+            let perp_x = -dz / l;
+            let perp_z = dx / l;
+            let sway = ((i as f32 * 0.73 + 1.2).sin() * 0.22) * cell;
             if !t.is_land(ni) {
-                let dx = pb[0] - pa[0];
-                let dz = pb[1] - pa[1];
-                let l = (dx * dx + dz * dz).sqrt().max(1.0);
-                b.p = [pb[0] + dx / l * cell * 0.55, pb[1] + dz / l * cell * 0.55];
+                b.p = [
+                    pb[0] + dx / l * cell * 0.50 + perp_x * sway,
+                    pb[1] + dz / l * cell * 0.50 + perp_z * sway,
+                ];
                 b.y = sea;
             } else {
                 // Find the lowest water neighbour right next to `ni` so the channel curves into the sea.
@@ -412,7 +418,7 @@ pub fn extract_river_network(
                         }
                     }
                 }
-                b.p = best_p;
+                b.p = [best_p[0] + perp_x * sway * 0.5, best_p[1] + perp_z * sway * 0.5];
                 b.y = sea;
             }
         }

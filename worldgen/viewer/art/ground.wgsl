@@ -149,8 +149,8 @@ fn water_look(g: GroundSite) -> GOut {
         let depth_t = exp(-depth / 18.0) * 0.42 + exp(-depth / 2.9) * 0.58;
         let wobble = (flow_n - 0.5) * 0.22 * detail_vis;
         let level = 1.0 + clamp(depth_t + wobble, 0.0, 1.0) * 3.0;
-        let dither_fade = detail_vis * (1.0 - smoothstep(2.2, 5.0, depth));
-        let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.36 * dither_fade;
+        let dither_fade = detail_vis * (1.0 - smoothstep(1.2, 2.8, depth));
+        let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.34 * dither_fade;
         band = clamp(floor(level + 0.5 + dither), 1.0, 4.0);
 
         // Shoreline-driven near-white highlight kiss strictly where real water meets real land.
