@@ -92,6 +92,18 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
         strait_angles.push((i as f32 / strait_n as f32) * TAU + rng.range_f32(-0.35, 0.35));
     }
 
+    // Mountain spines (worlds that wrap in y): a few long meandering ranges laid down on
+    // purpose, each with gaps that become passes. Regional maps keep plate-only mountains.
+    let spines: Vec<Spine> = if grid.wrap_y {
+        let count = 2 + (params.ruggedness * 4.0).round() as usize;
+        (0..count)
+            .map(|k| Spine::new(&mut rng, w as f32, h as f32, k as u64))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let pass_noise = GradientNoise::new(if grid.wrap_y { rng.derive_seed(6) } else { 0 });
+
     let detail_amp = 0.22 + params.coastline_detail * 0.32;
     let ridge_amp = 0.28 + params.ruggedness * 0.58;
     let warp_strength = 0.06 + params.coastline_detail * 0.09;
@@ -301,7 +313,12 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 ((lat_edge - 0.84) / 0.16).clamp(0.0, 1.0).powi(2) * 0.32
             };
 
+            let spine_uplift = spines
+                .iter()
+                .map(|sp| sp.uplift(grid, x as f32, y as f32, &pass_noise))
+                .fold(0.0_f32, f32::max);
             let mut elev = plate_blend
+                + spine_uplift * 0.8
                 + macro_bias * 0.72
                 + base_fbm * detail_amp
                 + tectonic_effect * 0.65
@@ -512,5 +529,70 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
                 break;
             }
         }
+    }
+}
+
+/// A long, meandering mountain range: a polyline that wanders across the wrapped map.
+struct Spine {
+    points: Vec<(f32, f32)>,
+    /// Half-width of the range (cells).
+    sigma: f32,
+    /// Which range this is, to decorrelate pass noise.
+    id: u64,
+}
+
+impl Spine {
+    fn new(rng: &mut Rng, w: f32, h: f32, id: u64) -> Self {
+        let n = 28;
+        let step = w.min(h) * 0.045;
+        let mut x = rng.range_f32(0.0, w);
+        let mut y = rng.range_f32(0.0, h);
+        let mut heading = rng.range_f32(0.0, TAU);
+        let mut points = Vec::with_capacity(n);
+        for _ in 0..n {
+            points.push((x, y));
+            heading += rng.range_f32(-0.35, 0.35);
+            x += heading.cos() * step;
+            y += heading.sin() * step;
+        }
+        Spine {
+            points,
+            sigma: w.min(h) * rng.range_f32(0.025, 0.045),
+            id,
+        }
+    }
+
+    /// Uplift in 0..1 at a cell: a ridge profile across the range, thinned along it by noise
+    /// so low saddles (passes) cut the crest.
+    fn uplift(&self, grid: &WorldGrid, x: f32, y: f32, noise: &GradientNoise) -> f32 {
+        let mut best_d2 = f32::MAX;
+        let mut best_t = 0.0;
+        for k in 0..self.points.len() - 1 {
+            let (ax, ay) = self.points[k];
+            let (bx, by) = self.points[k + 1];
+            let bax = grid.delta_x(ax, bx);
+            let bay = grid.delta_y(ay, by);
+            let pax = grid.delta_x(ax, x);
+            let pay = grid.delta_y(ay, y);
+            let len2 = (bax * bax + bay * bay).max(1e-4);
+            let t = ((pax * bax + pay * bay) / len2).clamp(0.0, 1.0);
+            let dx = pax - bax * t;
+            let dy = pay - bay * t;
+            let d2 = dx * dx + dy * dy;
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_t = k as f32 + t;
+            }
+        }
+        let across = (-best_d2 / (2.0 * self.sigma * self.sigma)).exp();
+        if across < 0.01 {
+            return 0.0;
+        }
+        // Along the range: tall stretches with saddles, and tapered ends.
+        let along = noise.sample3(best_t * 0.35, self.id as f32 * 7.3, 0.5) * 0.5 + 0.5;
+        let saddle = 0.35 + 0.65 * smoothstep(0.25, 0.6, along);
+        let n = self.points.len() as f32 - 1.0;
+        let taper = smoothstep(0.0, 2.0, best_t) * smoothstep(0.0, 2.0, n - best_t);
+        across * saddle * taper
     }
 }
