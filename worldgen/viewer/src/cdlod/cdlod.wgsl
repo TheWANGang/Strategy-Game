@@ -373,10 +373,9 @@ fn fs_cdlod(i: VOut) -> GOut {
     g.sea = u.world.w;
     g.time_s = u.focus.w;
 
-    // Rivers take their outline from the bank SDF (smooth at any tile size); lakes and sea
-    // from the interpolated wet depth.
-    let near_river = bank_dist < 40.0;
-    let is_water = select(g.wet_depth > 0.0, bank_dist < 0.0, near_river && g.wet_depth < 1.5);
+    // Physical depth (`wet_depth > 0`) is the single source of truth for water; `bank_dist < 0`
+    // only fills sub-texel dry-land rills so narrow mountain creeks stay continuous when zoomed out.
+    let is_water = g.wet_depth > 0.0 || (bank_dist < 0.0 && g.bed > u.world.w + 0.5);
     if is_water {
         var w = water_look(g);
         w.dab = dab;
