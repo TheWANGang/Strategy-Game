@@ -74,6 +74,9 @@ fn wrap_coord(ix: i32, w: i32, do_wrap: bool) -> i32 {
     return select(clamp(ix, 0, w - 1), ((ix % w) + w) % w, do_wrap);
 }
 
+// Share of wet corners (0..1, continuous) at the last `sample_macro` point.
+var<private> g_wet_share: f32;
+
 fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     let w = i32(p.dims.y);
     let h = i32(p.dims.z);
@@ -90,6 +93,8 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     var elev = 0.0;
     var moist = 0.0;
     var twi_reg = 0.0;
+    var wet_b = 0.0; // B-spline share of wet cells: a smooth, rounded field
+    var lvl_b = 0.0;
     for (var dy = -1; dy <= 2; dy++) {
         let yy = clamp(i0.y + dy, 0, h - 1);
         let wy_k = wy[dy + 1];
@@ -98,33 +103,40 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
             let m = textureLoad(macro_tex, vec2<i32>(xx, yy), 0);
             let wt = wx[dx + 1] * wy_k;
             elev += m.r * wt;
+            // Lakes only: the sea is handled below, by the bed alone.
+            if m.g > NO_WATER * 0.5 && abs(m.g - p.misc.w) >= 0.05 {
+                wet_b += wt;
+                lvl_b += m.g * wt;
+            }
             moist += m.b * wt;
             twi_reg += m.a * wt;
         }
     }
 
-    // Water surface blends strictly over the immediate 2x2 wet cell neighbourhood so dry banks never pull water down.
-    let s = f * f * (3.0 - 2.0 * f);
     let x0 = wrap_coord(i0.x, w, do_wrap);
     let x1 = wrap_coord(i0.x + 1, w, do_wrap);
     let y0 = clamp(i0.y, 0, h - 1);
     let y1 = clamp(i0.y + 1, 0, h - 1);
+    // The four nearest cells, to tell whether the sea is next to this point.
     let a = textureLoad(macro_tex, vec2<i32>(x0, y0), 0);
     let b = textureLoad(macro_tex, vec2<i32>(x1, y0), 0);
     let c = textureLoad(macro_tex, vec2<i32>(x0, y1), 0);
     let d = textureLoad(macro_tex, vec2<i32>(x1, y1), 0);
 
-    var wsum = 0.0;
-    var wlev = 0.0;
-    let wt00 = (1.0 - s.x) * (1.0 - s.y);
-    let wt10 = s.x * (1.0 - s.y);
-    let wt01 = (1.0 - s.x) * s.y;
-    let wt11 = s.x * s.y;
-    if a.g > NO_WATER * 0.5 { wsum += wt00; wlev += a.g * wt00; }
-    if b.g > NO_WATER * 0.5 { wsum += wt10; wlev += b.g * wt10; }
-    if c.g > NO_WATER * 0.5 { wsum += wt01; wlev += c.g * wt01; }
-    if d.g > NO_WATER * 0.5 { wsum += wt11; wlev += d.g * wt11; }
-    var water = select(NO_WATER, wlev / max(wsum, 1e-4), wsum > 0.25);
+    // Lakes and rivers: the water plane reaches as far as the smooth (B-spline) wet share
+    // does, at the wet cells' level, and the shore is wherever the smooth bed crosses it.
+    // Where the share fades out, the bed is lifted a few metres above the water so it cannot
+    // spill over low ground nearby; the lift follows the smooth share, never the 100 m grid.
+    // (A threshold on the 2x2 nearest cells outlined lakes in squares.)
+    var water = NO_WATER;
+    if wet_b > 0.02 {
+        water = lvl_b / max(wet_b, 1e-4);
+        elev = mix(max(elev, water + 4.0), elev, smoothstep(0.05, 0.4, wet_b));
+        // Well inside the wet share the bed eases under the water, so dry banks blended in by
+        // the B-spline don't poke islands and foam rings up through the lake.
+        elev = mix(elev, min(elev, water - 3.0), smoothstep(0.4, 0.8, wet_b));
+    }
+    g_wet_share = smoothstep(0.1, 0.4, wet_b);
     // The sea is one level everywhere: wherever a neighbouring cell is sea, the sea surface
     // stands at sea level and the shoreline is simply where the smooth bed crosses it. (The
     // weighted 2x2 mask above would otherwise cut the coast into 100 m stair steps.)
@@ -366,6 +378,7 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
     let uv = (vec2<f32>(gid.xy) + 0.5) / p.dims.x;
     let world_xz = p.tile_rect.xy + uv * p.tile_rect.zw;
     let macro_s = sample_macro(world_xz);
+    let wet_share = g_wet_share;
 
     let relief = p.misc.x;
     var bed = macro_s.r * relief;
@@ -387,7 +400,13 @@ fn cs_synth(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Relief calms toward sea level, smoothly by height. (A switch on "this cell is next to
     // water" cut a 100 m-cell outline through the relief: a step of several metres along
     // straight edges and right-angle corners.)
-    let water_fade = 0.15 + 0.85 * smoothstep(p.misc.w * relief + 0.5, p.misc.w * relief + 8.0, bed);
+    var water_fade = 0.15 + 0.85 * smoothstep(p.misc.w * relief + 0.5, p.misc.w * relief + 8.0, bed);
+    if water > NO_WATER * 0.5 {
+        // Lake beds and shores calm the same way toward the lake's level, faded in with the
+        // (continuous) share of wet corners so no cell edge shows.
+        let lake_fade = 0.15 + 0.85 * smoothstep(water + 0.5, water + 8.0, bed);
+        water_fade = min(water_fade, mix(1.0, lake_fade, smoothstep(0.0, 0.5, wet_share)));
+    }
     bed += rr.x * water_fade;
 
     // Combine climatic rainfall, Beven & Kirkby TWI, and meso-swale concavity so flat plateaus
