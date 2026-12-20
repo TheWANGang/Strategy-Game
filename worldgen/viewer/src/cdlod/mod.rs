@@ -1315,13 +1315,24 @@ impl CdlodRenderer {
         let (sb, sh) = (215.0_f32.to_radians(), 30.0_f32.to_radians());
         let sun = Vec3::new(sh.cos() * sb.sin(), sh.sin(), -sh.cos() * sb.cos()).normalize();
         let focus_local = origin.to_local(target_world);
-        let sun_vp = build_sun_vp(focus_local, sun, half_width_m * 1.45);
+        // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
+        // stay pinned to the world while panning (stable shadow maps): a window centred
+        // exactly on the focus slid its texels under the ground and every shadow edge crawled.
+        let shadow_half_m = half_width_m * 1.45;
+        let shadow_focus = origin.to_local(snap_to_shadow_texels(target_world, sun, shadow_half_m));
+        let sun_vp = build_sun_vp(shadow_focus, sun, shadow_half_m);
 
+        // The terrain tile likewise moves in whole steps of 8 tile texels, so its texels stay
+        // pinned to the world (heights, water depth and coastlines are read from them) and it
+        // is rebuilt only when the view crosses a step, not every frame of a pan.
         let span = (half_width_m * 2.8).clamp(1_600.0, ww_m.max(wh_m) as f32);
-        let min_x =
-            ((target_world.x as f32) - span * 0.5).clamp(0.0, (ww_m as f32 - span).max(0.0));
-        let min_z =
-            ((target_world.z as f32) - span * 0.5).clamp(0.0, (wh_m as f32 - span).max(0.0));
+        let tile_step = span / TILE_RES as f32 * 8.0;
+        let tile_min = |c: f64, size_m: f64| {
+            let lo = ((c as f32) - span * 0.5).clamp(0.0, (size_m as f32 - span).max(0.0));
+            ((lo / tile_step).round() * tile_step).clamp(0.0, (size_m as f32 - span).max(0.0))
+        };
+        let min_x = tile_min(target_world.x, ww_m);
+        let min_z = tile_min(target_world.z, wh_m);
         let tile_rect = [min_x, min_z, span, span];
 
         // Nearest settlement hearth campfire within view range.
@@ -1796,8 +1807,8 @@ impl CdlodRenderer {
         let shadow_key = [
             origin.origin_m.x as f32,
             origin.origin_m.z as f32,
-            (focus_local.x * 2.0).round(),
-            (focus_local.z * 2.0).round(),
+            shadow_focus.x,
+            shadow_focus.z,
             half_width_m.round(),
             if use_voxel { 1.0 } else { 0.0 },
         ];
@@ -2288,6 +2299,18 @@ impl CdlodRenderer {
         }
         top.max(self.sea_level_m) * self.scale.relief_scale + 60.0
     }
+}
+
+/// `target` moved to the nearest whole shadow texel across the sun's view (its right and up
+/// axes, as in `build_sun_vp`), in world metres so the lattice is world-fixed.
+fn snap_to_shadow_texels(target: DVec3, sun_dir: Vec3, half_m: f32) -> DVec3 {
+    let f = (-sun_dir).normalize();
+    let right = f.cross(Vec3::Y).normalize_or(Vec3::X).as_dvec3();
+    let up = right.cross(f.as_dvec3()).normalize_or(DVec3::Y);
+    let texel = 2.0 * half_m as f64 / SHADOW_RES as f64;
+    let (r, u) = (target.dot(right), target.dot(up));
+    let snap = |v: f64| (v / texel).round() * texel;
+    target + right * (snap(r) - r) + up * (snap(u) - u)
 }
 
 fn build_sun_vp(focus_local: Vec3, sun_dir: Vec3, half_m: f32) -> Mat4 {
