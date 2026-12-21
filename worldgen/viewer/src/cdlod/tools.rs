@@ -4,6 +4,8 @@
 use glam::DVec3;
 
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::world;
 
 pub(super) fn cell_tan_slope(t: &crate::world::Terrain, x: usize, y: usize, cell_m: f32) -> f32 {
     let e = t.elevation_m[y * t.width + x];
