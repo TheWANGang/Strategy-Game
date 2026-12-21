@@ -166,8 +166,10 @@ fn valve_flow(xz: vec2<f32>, flow_vel: vec2<f32>, scale_m: f32, time_s: f32, sal
     let p1 = fract(time_s * cycle_hz + 0.5);
     let w = abs(p0 * 2.0 - 1.0); // 0 -> 1 -> 0 smooth cross-fade
     let adv = flow_vel * (scale_m * 0.42);
-    let s0 = vnoise((xz - adv * p0) / scale_m, salt);
-    let s1 = vnoise((xz - adv * p1) / scale_m + vec2<f32>(11.3, 5.7), salt);
+    // Gradient noise: value noise has flat runs along its lattice lines, which read as
+    // straight stripes (zebra) once stretched along the flow.
+    let s0 = gnoise((xz - adv * p0) / scale_m, salt);
+    let s1 = gnoise((xz - adv * p1) / scale_m + vec2<f32>(11.3, 5.7), salt);
     return mix(s0, s1, w);
 }
 

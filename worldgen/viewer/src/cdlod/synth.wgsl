@@ -132,10 +132,13 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     var water = NO_WATER;
     if wet_b > 0.02 {
         water = lvl_b / max(wet_b, 1e-4);
-        elev = mix(max(elev, water + 4.0), elev, smoothstep(0.05, 0.4, wet_b));
+        // The rim holds out to a share of 0.6: where the lake's downhill neighbour drops
+        // away (a lake on a bench), a lower rim let the flat water reach over the drop and
+        // hang down it as a wall.
+        elev = mix(max(elev, water + 4.0), elev, smoothstep(0.3, 0.6, wet_b));
         // Well inside the wet share the bed eases under the water, so dry banks blended in by
         // the B-spline don't poke islands and foam rings up through the lake.
-        elev = mix(elev, min(elev, water - 3.0), smoothstep(0.4, 0.8, wet_b));
+        elev = mix(elev, min(elev, water - 3.0), smoothstep(0.55, 0.85, wet_b));
     }
     g_wet_share = smoothstep(0.1, 0.4, wet_b);
     // The sea is one level everywhere: wherever a neighbouring cell is sea, the sea surface
@@ -743,6 +746,11 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             bed = bed0 - cut;
             if bank_dist < 0.0 && water <= NO_WATER * 0.5 {
                 water = max(surf, bed + 0.45);
+            } else if water > NO_WATER * 0.5 && bed0 > water - 0.05 {
+                // A channel cut through a lake's dry rim is its outlet: it runs at the river's
+                // level, and the lake does not pour into the cut (that drew a wall of water
+                // hanging down the slope below the lake).
+                water = select(NO_WATER, max(surf, bed + 0.45), bank_dist < 0.0 && surf > NO_WATER * 0.5);
             }
             // Riparian moisture + wider floodplain / meander-scar wet swales on soft ground.
             let rip = 1.0 - smoothstep(-6.0, 92.0, bank_dist);
