@@ -471,7 +471,7 @@ fn soil_relief(xz: vec2<f32>, grad: vec2<f32>, texel: f32) -> f32 {
         dsum += dn;
         // Rougher below 8 m (amplitude ~ lam^0.6, not lam): tussocks and stones tilt the
         // ground more steeply than hills do, so small bumps catch the sun.
-        let amp = 0.06 * select(lam, 8.0 * pow(lam / 8.0, 0.6), lam < 8.0);
+        let amp = 0.11 * select(lam, 8.0 * pow(lam / 8.0, 0.6), lam < 8.0);
         h += w * amp * n0 / (1.0 + 0.6 * dot(dsum, dsum));
         lam *= 0.5;
     }
@@ -690,13 +690,22 @@ fn ground_base(world_xz: vec2<f32>, texel: f32, soil_texel: f32) -> GroundBase {
     return GroundBase(bed, water, rr.y, macro_s.b, twi_reg);
 }
 
-// Streams are drawn through a slow warp of up to 19 m, so their lines wander off the
-// smoothed cell path: a point `xz` is tested against the network at `xz + river_warp(xz)`.
+// Streams are drawn through a warp, so their lines wander off the smoothed cell path: a point
+// `xz` is tested against the network at `xz + river_warp(xz)`. They wander at every scale, each
+// bend a like share of its length (a single slow warp left the network's straight segments
+// showing: ruled banks for 50 m, then a corner). The shares add to well under 1, so the warp
+// never folds over itself.
 fn river_warp(xz: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(
+    var w = vec2<f32>(
         vnoise(xz / 230.0, 51u) - 0.5,
         vnoise(xz / 230.0 + vec2<f32>(13.7, 7.3), 53u) - 0.5,
     ) * 38.0;
+    var lam = 80.0;
+    for (var k = 0u; k < 3u; k++) {
+        w += vec2<f32>(gnoise(xz / lam, 55u + k * 2u) - 0.5, gnoise(xz / lam, 56u + k * 2u) - 0.5) * lam * 0.22;
+        lam *= 0.36;
+    }
+    return w;
 }
 
 // River levels (river_sdf.rs `RiverLevels`): the ground under each probe on a stream's line.
@@ -717,8 +726,9 @@ fn cs_river_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let q = rg_probe[i];
     var x = q.xz - river_warp(q.xz);
-    x = q.xz - river_warp(x);
-    x = q.xz - river_warp(x);
+    for (var k = 0; k < 4; k++) {
+        x = q.xz - river_warp(x);
+    }
     // Through a lake the stream runs at the lake's level, not along its bed.
     let g = ground_base(x, q.texel, q.texel);
     rg_ground[i] = select(g.bed, max(g.bed, g.water), g.water > NO_WATER * 0.5);
@@ -783,6 +793,13 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var flow_sum = vec2<f32>(0.0);
         var flow_den = 0.0;
         let bed0 = bed;
+        // The bank's own roughness: roots, slumps and stones push the water's edge in and out
+        // at every scale from 16 m down to a dab.
+        var edge_n = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for (var k = 0; k < 6; k++) {
+            let lam = 16.0 * exp2(-f32(k));
+            edge_n[k] = (gnoise(world_xz / lam, 471u + u32(k)) - 0.5) * 2.0 * band(lam, fine);
+        }
         // The nearest reach, for the river rules below, and the blend of all profiles.
         var r_w = 0.0;
         var prof_num = 0.0;
@@ -815,9 +832,14 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 continue;
             }
             let dh = sd_segment_h(river_xz, seg.p0, seg.p1);
-            let d = dh.x;
             let hw_true = mix(seg.half_width_m.x, seg.half_width_m.y, dh.y);
             let hw = river_drawn_hw(hw_true);
+            // (None on the middle line; no bite deeper than a share of the stream's width.)
+            var rough = 0.0;
+            for (var k = 0; k < 6; k++) {
+                rough += edge_n[k] * min(16.0 * exp2(-f32(k)) * 0.16, hw_true * 0.22);
+            }
+            let d = max(dh.x + rough * smoothstep(0.0, hw, dh.x), 0.0);
             if hw < hw_true * 0.5 {
                 // Too small to show from here: only its green valley.
                 bank_dist = smin(bank_dist, max(d - hw_true, 1.0), 3.0);
@@ -873,20 +895,21 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             if w_step > 0.0 {
                 // Mean spacing in octaves, so it holds along a stream: `s_along` runs to
                 // kilometres, and a spacing that drifted with the width would slide every step.
-                // Above ~6.5% stones no longer line up into steps across the channel: a cascade
-                // tumbles through small pools less than a width apart, each only part of the
-                // stream wide.
+                // Above ~6.5% (a cascade) pools are about a width long, and the falls between
+                // them lie skewed and staggered rather than square across.
                 let casc = smoothstep(0.05, 0.10, reach_slope);
-                let spacing = mix(hw_true * 2.0 * mix(1.0, 3.5, hard), hw_true * 1.2, casc);
+                let spacing = mix(hw_true * 2.0 * mix(1.0, 3.5, hard), hw_true * 2.0, casc);
                 let step_l = exp2(round(log2(max(spacing, mix(2.0, 1.0, casc)))));
                 // A step stands where big stones happened to jam, so each lip has its own place:
                 // pools are long and short, and a fall is as high as the pools beside it are
                 // long. (Lips at even spacing drew a corrugated stream.)
-                let across = cross_s / max(hw, 1.0) * mix(1.3, 2.2, casc);
-                // In a cascade each part of the width keeps its own count of pools: the count
-                // drifts by up to two steps from one side to the other and wanders downstream,
-                // so no row of falls lines up across the stream.
-                let drift = (vnoise(vec2<f32>(across * 1.1, s_along / (step_l * 9.0)), 67u) - 0.5) * 6.0 * casc;
+                // Beyond the water's edge a pool keeps the level it has at the edge, so it meets
+                // its bank along one line. (Each strip carrying on at its own level laid slivers
+                // of water over the banks.)
+                let across = clamp(cross_s / max(hw, 1.0), -1.0, 1.0) * mix(1.3, 1.7, casc);
+                // In a cascade the falls run aslant: one side is up to a pool ahead of the other,
+                // and which side leads wanders downstream, so falls never stack up in even rows.
+                let drift = (vnoise(vec2<f32>(across * 1.1, s_along / (step_l * 9.0)), 67u) - 0.5) * 2.4 * casc;
                 let u = s_along / step_l + drift;
                 var k = floor(u);
                 if step_lip(k, across, casc) > u {
@@ -1072,7 +1095,8 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let rr2 = river_rules(river_xz, bed, water, r_hw, r_depth, r_slope, r_hard, r_tang, r_lip, r_drop, r_s, texel, r_xtop, r_ytop);
             bed = rr2.x;
             if water > NO_WATER * 0.5 {
-                water = g_rr_water;
+                // Jets, boils and run-up belong to the stream: they sink to its level at the edge.
+                water = mix(water, g_rr_water, 1.0 - smoothstep(-0.3 * r_hw, 0.0, edge));
             }
             if bed > water + 0.02 && bank_dist < 0.0 && rr2.x > bed0 - cut + 0.05 {
                 bank_dist = 0.05; // a boulder top: dry rock in the stream

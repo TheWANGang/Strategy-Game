@@ -385,7 +385,10 @@ fn water_look(g: GroundSite) -> GOut {
     // Foam covers a share of the water that grows with the white amount: even full white
     // leaves the troughs of the carried pattern showing, so it reads as streaming foam.
     // Where the air is decides, the pattern only breaks it up.
-    let carry = lines * 0.6 + foam * 0.9;
+    // White water hangs together in tongues and rafts: only the pattern's broad shapes cut it
+    // (down to single dabs it was confetti).
+    let froth = flow_fbm(q, v, g.time_s, 83u, 4.0, px * 1.4);
+    let carry = froth * 0.6 + foam * 0.9;
     if carry > 1.0 && foam > 0.03 {
         level = 5.0;
     } else if carry > 0.85 && foam > 0.03 {

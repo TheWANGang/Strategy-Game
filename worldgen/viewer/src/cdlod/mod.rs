@@ -34,7 +34,6 @@ pub use tools::pick_focus_site;
 #[allow(unused_imports)]
 pub use ground::LatPointCpu;
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg(not(target_arch = "wasm32"))]
 pub use anim_ab::run_anim_ab;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tools::{run_anim, run_coast_eval, run_snapshot, run_sweep};

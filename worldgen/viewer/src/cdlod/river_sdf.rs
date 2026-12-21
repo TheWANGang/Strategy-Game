@@ -736,7 +736,7 @@ pub fn extract_river_network(
 }
 
 /// Where the stream through network point `p` is drawn: the CPU mirror of `river_warp` in
-/// synth.wgsl (streams run through a slow warp of up to 19 m).
+/// synth.wgsl (streams wander at every scale from 230 m down).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn drawn_at(p: [f32; 2]) -> [f32; 2] {
     fn hash2(x: i32, y: i32, salt: u32) -> f32 {
@@ -758,13 +758,33 @@ pub fn drawn_at(p: [f32; 2]) -> [f32; 2] {
         };
         row(iy) + (row(iy + 1) - row(iy)) * sy
     }
-    let mut x = p;
-    for _ in 0..3 {
+    fn gnoise(x: f32, y: f32, salt: u32) -> f32 {
+        let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+        let (fx, fy) = (x - x.floor(), y - y.floor());
+        let sm = |f: f32| f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        let at = |i: i32, j: i32| {
+            let a = hash2(ix + i, iy + j, salt) * std::f32::consts::TAU;
+            a.cos() * (fx - i as f32) + a.sin() * (fy - j as f32)
+        };
+        let row = |j: i32| at(0, j) + (at(1, j) - at(0, j)) * sm(fx);
+        (0.5 + 0.75 * (row(0) + (row(1) - row(0)) * sm(fy))).clamp(0.0, 1.0)
+    }
+    let warp = |x: [f32; 2]| {
         let (u, v) = (x[0] / 230.0, x[1] / 230.0);
-        x = [
-            p[0] - (vnoise(u, v, 51) - 0.5) * 38.0,
-            p[1] - (vnoise(u + 13.7, v + 7.3, 53) - 0.5) * 38.0,
-        ];
+        let mut w = [(vnoise(u, v, 51) - 0.5) * 38.0, (vnoise(u + 13.7, v + 7.3, 53) - 0.5) * 38.0];
+        let mut lam = 80.0;
+        for k in 0..3 {
+            for (i, w) in w.iter_mut().enumerate() {
+                *w += (gnoise(x[0] / lam, x[1] / lam, 55 + k * 2 + i as u32) - 0.5) * lam * 0.22;
+            }
+            lam *= 0.36;
+        }
+        w
+    };
+    let mut x = p;
+    for _ in 0..5 {
+        let w = warp(x);
+        x = [p[0] - w[0], p[1] - w[1]];
     }
     x
 }
