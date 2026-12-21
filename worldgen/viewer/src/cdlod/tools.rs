@@ -37,7 +37,29 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
     let cell_m = scale.cell_m as f32;
     let (ww_m, wh_m) = scale.world_size_m(w, h);
 
-    if focus_tag == "ford" {
+    if focus_tag == "wood" {
+        // Open broadleaf woodland (oak, beech, lime) nearest the start: single trees with
+        // ground between them, for judging trees close up.
+        let (sx, sy) = world.manifest.starts.first().map_or((w / 2, h / 2), |s| (s.x as usize, s.y as usize));
+        let top = t.canopy.iter().copied().max().unwrap_or(1).max(1) as f32;
+        let mut best: Option<(i64, usize, usize)> = None;
+        for y in 6..h.saturating_sub(6) {
+            for x in 6..w.saturating_sub(6) {
+                let i = y * w + x;
+                let c = t.canopy[i] as f32 / top;
+                if !(7..=9).contains(&t.species_a[i]) || !(0.35..=0.7).contains(&c) {
+                    continue;
+                }
+                let d = (x as i64 - sx as i64).pow(2) + (y as i64 - sy as i64).pow(2);
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, x, y));
+                }
+            }
+        }
+        if let Some((_, x, y)) = best {
+            return DVec3::new((x as f64 + 0.5) * scale.cell_m, 0.0, (y as f64 + 0.5) * scale.cell_m);
+        }
+    } else if focus_tag == "ford" {
         let mut best: Option<(f32, usize, usize)> = None;
         for y in 6..h.saturating_sub(6) {
             for x in 6..w.saturating_sub(6) {
@@ -180,7 +202,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless snapshot CLI:
-/// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak|source|mouth]`
+/// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|wood|ford|plateau|peak|source|mouth]`
 pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     let out = args.first().cloned().unwrap_or_else(|| "cdlod.ppm".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());

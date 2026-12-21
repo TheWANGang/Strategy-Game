@@ -28,7 +28,7 @@ pub(super) struct Forest {
     pub(super) part_args_buf: wgpu::Buffer,
     parts_buf: wgpu::Buffer,
     forest_buf: wgpu::Buffer,
-    cached_parts_key: [f32; 16],
+    cached_parts_key: [f32; 17],
     cached_cell0: [i64; 2],
 }
 
@@ -238,14 +238,14 @@ impl Forest {
             part_args_buf,
             parts_buf,
             forest_buf,
-            cached_parts_key: [f32::NAN; 16],
+            cached_parts_key: [f32::NAN; 17],
             cached_cell0: [0; 2],
         }
     }
 
     /// Forget the cached parts (a new world, or a reset).
     pub fn invalidate(&mut self) {
-        self.cached_parts_key = [f32::NAN; 16];
+        self.cached_parts_key = [f32::NAN; 17];
     }
 
     /// The frame's compute work; returns the draw bindings and whether the trees changed.
@@ -300,7 +300,7 @@ impl Forest {
                 FOREST_SPACING_M as f32,
                 side as f32,
             ],
-            cell0: [cell0[0] as i32, cell0[1] as i32, landmark_count as i32, 0],
+            cell0: [cell0[0] as i32, cell0[1] as i32, landmark_count as i32, season()],
             view: [top_m, art_px_m, tree_share(art_px_m), house_count as f32],
             size: [
                 out_w as f32,
@@ -348,6 +348,7 @@ impl Forest {
             landmark_count as f32,
             if v.has_cover { 1.0 } else { 0.0 },
             side as f32,
+            season() as f32,
         ];
         let sites_changed = self.cached_parts_key[7..] != parts_key[7..]
             || self.cached_cell0 != cell0;
@@ -439,4 +440,16 @@ impl Forest {
             pass.draw(0..6, 0..(1 + PROP_SIDE * PROP_SIDE));
         }
     }
+}
+
+/// The season the trees show (tree_parts.wgsl): 0 summer, 1 autumn, 2 winter, 3 spring.
+/// From TREE_SEASON for now; the game's calendar will set it.
+fn season() -> i32 {
+    static SEASON: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *SEASON.get_or_init(|| match std::env::var("TREE_SEASON").as_deref() {
+        Ok("autumn") => 1,
+        Ok("winter") => 2,
+        Ok("spring") => 3,
+        _ => 0,
+    })
 }

@@ -30,6 +30,12 @@ struct TreeCtx {
     detail: f32,
     tone: f32,
     seed: u32,
+    // Leaf amount, 0 (bare) to 1 (full): the season, per tree.
+    leaf: f32,
+    // Where the trunk forks into limbs, the trunk's radius and the bark.
+    fork: vec3<f32>,
+    limb_r: f32,
+    bark: u32,
 }
 
 fn emit(t: TreeCtx, c: vec3<f32>, r: f32, ry: f32, kind: u32, mat: u32, tone: f32) {
@@ -37,9 +43,24 @@ fn emit(t: TreeCtx, c: vec3<f32>, r: f32, ry: f32, kind: u32, mat: u32, tone: f3
     if i < MAX_PARTS {
         var p: Part;
         p.a = vec4<f32>(c, r);
-        p.b = vec4<f32>(ry, f32(kind + 16u * mat), tone, t.detail);
+        p.b = vec4<f32>(ry, f32(part_code(kind, mat, t.leaf)), tone, t.detail);
         p.c = vec4<f32>(t.crown_c, t.foot.y);
         p.d = vec4<f32>(t.slope_n, t.h);
+        parts_out[i] = p;
+    }
+}
+
+// A branch: a capsule from `p0` to `p1` of radius `r`, stored by its middle, radius, half
+// length and axis (in place of the slope normal, which a branch does not use).
+fn emit_limb(t: TreeCtx, p0: vec3<f32>, p1: vec3<f32>, r: f32, tone: f32) {
+    let i = atomicAdd(&part_args.instance_count, 1u);
+    let len = length(p1 - p0);
+    if i < MAX_PARTS && len > 1e-3 {
+        var p: Part;
+        p.a = vec4<f32>((p0 + p1) * 0.5, max(r, 0.55 * fu.view.y));
+        p.b = vec4<f32>(0.5 * len, f32(part_code(PART_LIMB, t.bark, t.leaf)), tone, 1.0);
+        p.c = vec4<f32>(t.crown_c, t.foot.y);
+        p.d = vec4<f32>((p1 - p0) / len, t.h);
         parts_out[i] = p;
     }
 }
@@ -130,6 +151,24 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
         mat = MAT_AUTUMN;
     }
 
+    // The season: deciduous crowns (broadleaf, narrow, willow) thin out and turn; evergreens
+    // keep their leaves.
+    t.leaf = 1.0;
+    if form != FORM_CONIFER && form != FORM_HIGH {
+        let jit = seed_rnd(seed, 10u) - 0.5;
+        switch fu.cell0.w {
+            case 1: { // autumn
+                t.leaf = clamp(0.75 + 0.4 * jit, 0.0, 1.0);
+                mat = MAT_AUTUMN;
+            }
+            case 2: { t.leaf = 0.0; } // winter
+            case 3: { t.leaf = clamp(0.5 + 0.5 * jit, 0.05, 1.0); } // spring
+            default: {}
+        }
+    }
+    t.bark = select(MAT_BARK, MAT_BIRCHBARK, form == FORM_NARROW);
+    t.limb_r = max(0.03 * h, 0.5 * px);
+
     let r1 = seed_rnd(seed, 11u);
     let width = 0.88 + 0.24 * r1;
     let ang = seed_rnd(seed, 12u) * 6.2831853;
@@ -169,6 +208,7 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
             default: {}
         }
         t.crown_c = foot + vec3<f32>(0.0, cy, 0.0);
+        t.fork = foot + vec3<f32>(0.0, min(trunk_top, cy), 0.0);
         broadleaf(t, t.crown_c, r, ry, mat, ang, px);
     }
 
@@ -176,8 +216,6 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
     let show = smoothstep(4.0, 8.0, h / px);
     if show > 0.0 {
         let yb = mix(crown_low, -2.0, show);
-        let rt = max(0.03 * h, 0.5 * px);
-        let bark = select(MAT_BARK, MAT_BIRCHBARK, form == FORM_NARROW);
-        emit(t, foot + vec3<f32>(0.0, (yb + trunk_top) * 0.5, 0.0), rt, (trunk_top - yb) * 0.5, PART_TRUNK, bark, -0.3);
+        emit(t, foot + vec3<f32>(0.0, (yb + trunk_top) * 0.5, 0.0), t.limb_r, (trunk_top - yb) * 0.5, PART_TRUNK, t.bark, -0.3);
     }
 }

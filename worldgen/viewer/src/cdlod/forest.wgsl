@@ -143,7 +143,10 @@ fn part_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PartV {
     o.b = p.b;
     o.c = p.c;
     o.d = p.d;
-    let ext = vec3<f32>(p.a.w, p.b.x, p.a.w);
+    var ext = vec3<f32>(p.a.w, p.b.x, p.a.w);
+    if part_kind(p.b) == PART_LIMB {
+        ext = abs(p.d.xyz) * p.b.x + vec3<f32>(p.a.w);
+    }
     if p.a.w <= 0.0 {
         o.clip = NO_CLIP;
         return o;
@@ -170,11 +173,44 @@ struct PartHit {
 
 // Where a ray first meets a part, solved in closed form (no stepping), and the outward
 // normal there. `o` is the ray origin relative to the part's centre.
-fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32) -> PartHit {
+fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: vec3<f32>) -> PartHit {
     var h: PartHit;
     h.ok = false;
     h.t = 1e30;
-    if kind == PART_SPHEROID {
+    if kind == PART_LIMB {
+        // Capsule from -axis*ry to +axis*ry: the body, else the nearer end's sphere.
+        let pa = -axis * ry;
+        let ba = 2.0 * ry * axis;
+        let oa = o - pa;
+        let baba = dot(ba, ba);
+        let bard = dot(ba, d);
+        let baoa = dot(ba, oa);
+        let a = baba - bard * bard;
+        let b = baba * dot(d, oa) - baoa * bard;
+        let c = baba * dot(oa, oa) - baoa * baoa - r * r * baba;
+        let disc = b * b - a * c;
+        if disc >= 0.0 && a > 1e-8 {
+            var t = (-b - sqrt(disc)) / a;
+            let y = baoa + t * bard;
+            var ok = y > 0.0 && y < baba;
+            if !ok {
+                let oc = select(o - axis * ry, oa, y <= 0.0);
+                let bb = dot(d, oc);
+                let h2 = bb * bb - (dot(oc, oc) - r * r);
+                if h2 > 0.0 {
+                    t = -bb - sqrt(h2);
+                    ok = true;
+                }
+            }
+            if ok && t > 0.0 {
+                let q = o + d * t - pa;
+                let s = clamp(dot(q, ba) / baba, 0.0, 1.0);
+                h.t = t;
+                h.n = normalize(q - ba * s);
+                h.ok = true;
+            }
+        }
+    } else if kind == PART_SPHEROID {
         let s = vec3<f32>(1.0 / r, 1.0 / ry, 1.0 / r);
         let os = o * s;
         let ds = d * s;
@@ -243,24 +279,51 @@ fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32) -> PartHit {
     return h;
 }
 
+// Close up, a leafy part is clusters of leaves with gaps between: the hit point's leaf
+// cluster (cells of LEAF_CELL_M, gently warped so they don't read as cubes) is a gap, or a
+// cluster with its own facing and shade. x: 1 for a gap, yzw: the cluster's random values.
+fn leaf_gap(p: vec3<f32>, leaf: f32, px: f32) -> vec4<f32> {
+    let g = leaf_gaps(px);
+    if g <= 0.0 {
+        return vec4<f32>(0.0, 0.5, 0.5, 0.5);
+    }
+    let w = p / LEAF_CELL_M;
+    let q = w + 0.35 * sin(w.yzx * 1.7 + w.zxy * 0.9);
+    let c = vec3<i32>(floor(q));
+    let cz = c.z * 73856093;
+    let k = vec2<i32>(c.x ^ cz, c.y);
+    let r = vec3<f32>(hash2(k, 71u), hash2(k, 72u), hash2(k, 73u));
+    let share = mix(0.9, 0.42, leaf) * g;
+    return vec4<f32>(select(0.0, 1.0, hash2(k, 70u) < share), r);
+}
+
 @fragment
 fn fs_part(i: PartV) -> GOut {
     // One dab grid per tree, anchored at its crown.
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, i.c.xyz), fu.size.xy);
     let kind = part_kind(i.b);
-    let hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x);
+    let hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x, i.d.xyz);
     if !hit.ok {
         discard;
     }
     let p = ray[0] + ray[1] * hit.t;
-    let mat = u32(i.b.y + 0.5) / 16u;
+    let mat = part_mat(i.b.y);
     let detail = i.b.w;
     let h = i.d.w;
     var n = hit.n;
     var tone = i.b.z;
-    if kind == PART_TRUNK {
+    if kind == PART_TRUNK || kind == PART_LIMB {
         tone -= 0.3;
     } else {
+        if kind == PART_SPHEROID {
+            let lg = leaf_gap(p + u.origin.xyz, part_leaf(i.b.y), fu.view.y);
+            if lg.x > 0.5 {
+                discard;
+            }
+            let gg = leaf_gaps(fu.view.y);
+            n = normalize(n + (lg.yzw - 0.5) * 1.2 * gg);
+            tone += (lg.y - 0.5) * 0.6 * gg;
+        }
         // Facing into the crown (its underside and the gaps between clumps) is shaded,
         // facing out is open; the lower crown sits in the stand's shade.
         let out = dot(n, normalize(p - i.c.xyz + vec3<f32>(0.0, 1e-3, 0.0)));
@@ -283,10 +346,15 @@ fn fs_part(i: PartV) -> GOut {
 @fragment
 fn fs_part_shadow(i: PartV) -> @builtin(frag_depth) f32 {
     let ray = ray_from(fu.inv_sun_vp, i.clip.xy, fu.size.zw);
-    let hit = hit_part(ray[0] - i.a.xyz, ray[1], part_kind(i.b), i.a.w, i.b.x);
+    let kind = part_kind(i.b);
+    let hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x, i.d.xyz);
     if !hit.ok {
         discard;
     }
-    let clip = u.sun_view_proj * vec4<f32>(ray[0] + ray[1] * hit.t, 1.0);
+    let p = ray[0] + ray[1] * hit.t;
+    if kind == PART_SPHEROID && leaf_gap(p + u.origin.xyz, part_leaf(i.b.y), fu.view.y).x > 0.5 {
+        discard;
+    }
+    let clip = u.sun_view_proj * vec4<f32>(p, 1.0);
     return clamp(clip.z / clip.w, 0.0, 1.0);
 }

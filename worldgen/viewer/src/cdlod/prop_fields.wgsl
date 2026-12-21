@@ -209,7 +209,7 @@ fn hit_prop(s: Site, ro: vec3<f32>, rd: vec3<f32>, shadow: bool) -> PropHit {
         if p.r <= 0.0 || (shadow && p.mat == MAT_EMBER) {
             continue;
         }
-        let h = hit_part(ro - p.c, rd, p.kind, p.r, p.ry);
+        let h = hit_part(ro - p.c, rd, p.kind, p.r, p.ry, vec3<f32>(0.0, 1.0, 0.0));
         if h.ok && h.t < best.t {
             best.t = h.t;
             best.n = h.n;
@@ -301,7 +301,7 @@ fn fs_smoke(i: SmokeV) -> GOut {
     let c = i.centre.xyz;
     let r = i.centre.w;
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, c), fu.size.xy);
-    let h = hit_part(ray[0] - c, ray[1], PART_SPHEROID, r, r);
+    let h = hit_part(ray[0] - c, ray[1], PART_SPHEROID, r, r, vec3<f32>(0.0, 1.0, 0.0));
     if !h.ok {
         discard;
     }

@@ -57,6 +57,18 @@ struct Part {
 const PART_SPHEROID: u32 = 0u;
 const PART_CONE: u32 = 1u;  // base at centre - half height, apex at centre + half height
 const PART_TRUNK: u32 = 2u; // upright cylinder, open at both ends
+const PART_LIMB: u32 = 3u;  // capsule along d.xyz, half length b.x
+
+// A part's kind, material and its tree's leaf amount (0..1, in 16 steps), in one float.
+fn part_code(kind: u32, mat: u32, leaf: f32) -> u32 {
+    return kind + 16u * mat + 1024u * u32(round(clamp(leaf, 0.0, 1.0) * 15.0));
+}
+fn part_mat(code: f32) -> u32 {
+    return (u32(code + 0.5) / 16u) % 64u;
+}
+fn part_leaf(code: f32) -> f32 {
+    return f32(u32(code + 0.5) / 1024u) / 15.0;
+}
 // Keep in step with MAX_TREE_PARTS in mod.rs.
 const MAX_PARTS: u32 = 524288u;
 const FOREST_CELLS: u32 = 262144u;
