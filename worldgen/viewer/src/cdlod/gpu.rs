@@ -165,11 +165,7 @@ impl CdlodRenderer {
     }
 
     pub(super) fn prof_c(&self, i: usize) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
-        self.prof.as_ref().map(|p| wgpu::ComputePassTimestampWrites {
-            query_set: &p.set,
-            beginning_of_pass_write_index: Some(2 * i as u32),
-            end_of_pass_write_index: Some(2 * i as u32 + 1),
-        })
+        compute_times(&self.prof, i)
     }
 
     pub(super) fn prof_r(&self, i: usize) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
@@ -202,4 +198,13 @@ impl CdlodRenderer {
         p.read.unmap();
         Some(out)
     }
+}
+
+/// Timestamp writes for compute pass `i` of `PROF_PASSES`, when timing is on.
+pub(super) fn compute_times(prof: &Option<GpuTimes>, i: usize) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+    prof.as_ref().map(|p| wgpu::ComputePassTimestampWrites {
+        query_set: &p.set,
+        beginning_of_pass_write_index: Some(2 * i as u32),
+        end_of_pass_write_index: Some(2 * i as u32 + 1),
+    })
 }
