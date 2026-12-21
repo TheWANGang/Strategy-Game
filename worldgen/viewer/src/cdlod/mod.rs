@@ -13,7 +13,7 @@ pub mod settlement;
 pub mod shaders;
 
 use bytemuck::{Pod, Zeroable};
-use eframe::egui_wgpu::wgpu::{self, util::DeviceExt};
+use wgpu::{self, util::DeviceExt};
 use glam::{DVec3, Mat4, Vec3, Vec4};
 
 use crate::world::{self, World, flags};
@@ -198,6 +198,8 @@ pub struct CdlodRenderer {
     /// Land cover per world cell (`cover.wgsl`).
     cover_view: Option<wgpu::TextureView>,
     river_buf: Option<wgpu::Buffer>,
+    /// River segment bins (synth.wgsl `river_bin`): offsets, then segment indices.
+    river_bins_buf: Option<wgpu::Buffer>,
     river_count: u32,
     world_w_cells: usize,
     world_h_cells: usize,
@@ -305,6 +307,7 @@ impl CdlodRenderer {
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
                 storage_tex_entry(5),
+                storage_entry(6, wgpu::ShaderStages::COMPUTE),
             ],
         });
         let synth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -367,6 +370,21 @@ impl CdlodRenderer {
                     wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     wgpu::TextureSampleType::Uint,
                 ),
+                // The world for `synth_at` (synth.wgsl): params, macro fields, rock, river
+                // segments and their bins.
+                uniform_entry(8, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
+                texture_entry(
+                    9,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
+                texture_entry(
+                    10,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
+                storage_entry(11, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
+                storage_entry(12, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
             ],
         });
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -996,6 +1014,7 @@ impl CdlodRenderer {
             swatch_view: None,
             cover_view: None,
             river_buf: None,
+            river_bins_buf: None,
             river_count: 0,
             world_w_cells: 0,
             world_h_cells: 0,
@@ -1024,6 +1043,7 @@ impl CdlodRenderer {
     pub fn reset(&mut self) {
         self.macro_view = None;
         self.river_buf = None;
+        self.river_bins_buf = None;
         self.starts_world.clear();
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
@@ -1156,6 +1176,49 @@ impl CdlodRenderer {
             usage: wgpu::BufferUsages::STORAGE,
         });
         self.river_buf = Some(river_buf);
+        // Bin the segments on a coarse grid by the reach of their cut (synth.wgsl), so a point
+        // tests only the segments near it.
+        {
+            const BIN_M: f32 = 1024.0;
+            let span_x = w as f32 * self.scale.cell_m as f32;
+            let span_z = h as f32 * self.scale.cell_m as f32;
+            let nx = (span_x / BIN_M).ceil().max(1.0) as usize;
+            let nz = (span_z / BIN_M).ceil().max(1.0) as usize;
+            let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nx * nz];
+            for (i, sg) in segs.iter().enumerate().take(self.river_count as usize) {
+                let hmax = sg.half_width_m[0].max(sg.half_width_m[1]);
+                // Mouth reach (5.5 widths), valley (70 m), the river warp (19 m), a margin.
+                let reach = hmax * 5.5 + 70.0 + 19.0 + 4.0;
+                let lo = [sg.p0[0].min(sg.p1[0]) - reach, sg.p0[1].min(sg.p1[1]) - reach];
+                let hi = [sg.p0[0].max(sg.p1[0]) + reach, sg.p0[1].max(sg.p1[1]) + reach];
+                let bx0 = ((lo[0] / BIN_M).floor().max(0.0) as usize).min(nx - 1);
+                let bx1 = ((hi[0] / BIN_M).floor().max(0.0) as usize).min(nx - 1);
+                let bz0 = ((lo[1] / BIN_M).floor().max(0.0) as usize).min(nz - 1);
+                let bz1 = ((hi[1] / BIN_M).floor().max(0.0) as usize).min(nz - 1);
+                for bz in bz0..=bz1 {
+                    for bx in bx0..=bx1 {
+                        bins[bz * nx + bx].push(i as u32);
+                    }
+                }
+            }
+            let mut flat: Vec<u32> = Vec::with_capacity(nx * nz + 1);
+            let mut at = (nx * nz + 1) as u32;
+            for b in &bins {
+                flat.push(at);
+                at += b.len() as u32;
+            }
+            flat.push(at);
+            for b in &bins {
+                flat.extend_from_slice(b);
+            }
+            let max_bin = bins.iter().map(Vec::len).max().unwrap_or(0);
+            log::info!("cdlod river bins: {nx}x{nz}, most segments in a bin {max_bin}");
+            self.river_bins_buf = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cdlod river bins"),
+                contents: bytemuck::cast_slice(&flat),
+                usage: wgpu::BufferUsages::STORAGE,
+            }));
+        }
         self.world_w_cells = w;
         self.world_h_cells = h;
         self.wrap_x = t.wrap_x;
@@ -1424,6 +1487,10 @@ impl CdlodRenderer {
                             binding: 5,
                             resource: wgpu::BindingResource::TextureView(&self.river_tex_view),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
+                        },
                     ],
                 });
                 let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1657,6 +1724,20 @@ impl CdlodRenderer {
                             .as_ref()
                             .expect("load_world uploads the land cover"),
                     ),
+                },
+                wgpu::BindGroupEntry { binding: 8, resource: self.synth_buf.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(self.macro_view.as_ref().unwrap()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(self.rock_view.as_ref().unwrap()),
+                },
+                wgpu::BindGroupEntry { binding: 11, resource: self.river_buf.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
                 },
             ],
         });

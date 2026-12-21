@@ -5,7 +5,7 @@
 //! The G-buffer carries a material id and a tone offset, not a colour; the light pass turns
 //! light into a ramp index and reads the colour from this table. Colours are never multiplied.
 
-use eframe::egui_wgpu::wgpu;
+use wgpu;
 
 /// Shades per ramp, darkest (cool) to lightest (warm).
 pub const SHADES: usize = 6;

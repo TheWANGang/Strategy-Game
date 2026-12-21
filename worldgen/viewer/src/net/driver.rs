@@ -214,8 +214,19 @@ async fn run<T, C>(
     }
 }
 
+/// Without the `net` feature the viewer builds no transport (most of the dependency tree):
+/// joining reports that and closes.
+#[cfg(not(feature = "net"))]
+pub fn start(_signaling_url: String, _room: String) -> NetHandle {
+    let (cmd, _cmds) = unbounded();
+    let (tx, events) = unbounded();
+    let _ = tx.unbounded_send(NetEvent::Failed("built without networking (feature \"net\")".into()));
+    let _ = tx.unbounded_send(NetEvent::Closed);
+    NetHandle { me: random_peer_id(), cmd, events }
+}
+
 /// Start a mesh natively on its own thread.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "net", not(target_arch = "wasm32")))]
 pub fn start(signaling_url: String, room: String) -> NetHandle {
     let (tx, rx) = std::sync::mpsc::channel();
     // The mesh's futures are not `Send`, so build and run them on the thread itself.
@@ -237,7 +248,7 @@ pub fn start(signaling_url: String, room: String) -> NetHandle {
 }
 
 /// Start a mesh in the browser on the page's event loop.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(feature = "net", target_arch = "wasm32"))]
 pub fn start(signaling_url: String, room: String) -> NetHandle {
     let (handle, fut) = prepare(transport_web::WebTransport, WebClock, signaling_url, room);
     wasm_bindgen_futures::spawn_local(fut);

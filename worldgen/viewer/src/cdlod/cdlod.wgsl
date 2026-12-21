@@ -52,6 +52,13 @@ struct Deco {
 }
 @group(0) @binding(6) var<storage, read> deco: Deco;
 
+// The world, for `synth_at` (synth.wgsl).
+@group(0) @binding(8) var<uniform> p: SynthParams;
+@group(0) @binding(9) var macro_tex: texture_2d<f32>;
+@group(0) @binding(10) var rock_tex: texture_2d<f32>;
+@group(0) @binding(11) var<storage, read> rivers: array<RiverSeg>;
+@group(0) @binding(12) var<storage, read> river_bins: array<u32>;
+
 fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let ba = b - a;
     let h = clamp(dot(p - a, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
@@ -244,6 +251,30 @@ fn vs_cdlod(v: VertIn, n: NodeIn) -> VOut {
     o.f2 = f[2];
     o.f3 = f[3];
     return o;
+}
+
+// The same fields straight from the world (synth.wgsl), with no tile between: the ground's
+// synthesis runs at the point itself and at four neighbours one tile texel away (the scale the
+// look's normal and concavity were tuned at).
+fn fields_synth(xz: vec2<f32>) -> array<vec4<f32>, 4> {
+    let texel = u.tile_rect.z / max(u.world.x, 1.0);
+    let step_m = max(texel, 1.0);
+    let c = synth_at(xz, texel);
+    let e = synth_at(xz + vec2<f32>(step_m, 0.0), texel)[0];
+    let w = synth_at(xz - vec2<f32>(step_m, 0.0), texel)[0];
+    let nn = synth_at(xz + vec2<f32>(0.0, step_m), texel)[0];
+    let s = synth_at(xz - vec2<f32>(0.0, step_m), texel)[0];
+    let s0 = c[0];
+    let n = normalize(vec3<f32>(w.x - e.x, 2.0 * step_m, s.x - nn.x));
+    let lap = (e.x + w.x + nn.x + s.x - 4.0 * s0.x) / max(step_m * 0.35, 1.0);
+    let grad = length(vec2<f32>(e.x - w.x, nn.x - s.x)) / (2.0 * step_m);
+    let wet = select(-0.6, s0.y - s0.x, s0.y > NO_WATER * 0.5);
+    return array<vec4<f32>, 4>(
+        vec4<f32>(s0.x, s0.z, s0.w, wet),
+        vec4<f32>(n.x, n.z, lap, grad),
+        vec4<f32>(e.z - w.z, nn.z - s.z, 0.0, 0.0),
+        c[1],
+    );
 }
 
 // The ground's smooth fields at a world point (m): everything the look reads from the world.
@@ -607,27 +638,36 @@ fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) 
     // tile tap, stands in for its relief).
     let t0 = vec2<f32>(vec2<i32>(lat.a.x + i32((ti % tpr) * 8u), lat.a.y + i32((ti / tpr) * 8u)));
     let tc = (t0 + 4.0) * fine;
-    let tcl = vec3<f32>(tc.x - u.origin.x, sample_tile(tc).r, tc.y - u.origin.z);
+    let tcl = vec3<f32>(tc.x - u.origin.x, sample_macro(tc).r * p.misc.x, tc.y - u.origin.z);
     let tclip = u.view_proj * vec4<f32>(tcl, 1.0);
     let reach = (6.0 * fine) / max(u.sun.w, 1.0) * 2.0;
     if any(abs(tclip.xy) > vec2<f32>(1.0 + reach)) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
-    let xz = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
-    let f = fields_at(xz);
-    let local = vec3<f32>(xz.x - u.origin.x, f[0].x + max(f[0].w, 0.0), xz.y - u.origin.z);
-    o.clip = u.view_proj * vec4<f32>(local, 1.0);
-
     let coarse = (c.x & 1) == 0 && (c.y & 1) == 0;
     let r = hash2(c, 131u + u32(lat.b.y + 64.0)) * 0.8 + 0.1;
-    let w = select(max(smoothstep(r - 0.1, r + 0.1, lat.b.z), 1e-3), 1.0, coarse);
+    var w = select(max(smoothstep(r - 0.1, r + 0.1, lat.b.z), 1e-3), 1.0, coarse);
+    // A fine point that hasn't grown in yet stands in for a coarse neighbour (its dab, look
+    // and centre), so every triangle offers the dabs that actually cover it. The mesh keeps
+    // its own place.
+    var dc = c;
+    if w <= 0.01 {
+        dc = vec2<i32>(c.x & ~1, c.y & ~1);
+        w = 1.0;
+    }
+    let own = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
+    let xz = clamp(vec2<f32>(dc) * fine, vec2<f32>(0.0), u.world.yz);
+    let f = fields_synth(xz);
+    let y = f[0].x + max(f[0].w, 0.0);
+    let local = vec3<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z);
+    o.clip = u.view_proj * vec4<f32>(own.x - u.origin.x, y, own.y - u.origin.z, 1.0);
 
-    // Off screen, or not grown in yet: never shown, so not shaded.
+    // Off screen: never shown, so not shaded.
     var g: GOut;
     g.albedo = gbuf(MAT_GRASS, 0.0, 0.0);
     g.normal = vec4<f32>(0.5, 1.0, 0.5, 0.5);
-    if all(abs(o.clip.xy) < vec2<f32>(1.05)) && w > 0.01 {
+    if all(abs(o.clip.xy) < vec2<f32>(1.05)) {
         g = ground_from(xz, f[0], f[1], f[2], f[3]);
     }
     let cen = vec4<f32>(local, w);

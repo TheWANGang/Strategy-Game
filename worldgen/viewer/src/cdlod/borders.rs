@@ -12,7 +12,7 @@
 //! (cdlod_light.wgsl `parcel_at_m`) and the CPU (`smooth_parcel`, used for picking) run the
 //! same rule, so a click lands in the parcel that is drawn under the pointer.
 
-use eframe::egui_wgpu::wgpu::{self, util::DeviceExt};
+use wgpu::{self, util::DeviceExt};
 use sim::{GameState, ParcelId, RegionId};
 
 use crate::world::World;

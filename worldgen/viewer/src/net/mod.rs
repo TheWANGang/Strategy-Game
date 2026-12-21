@@ -3,5 +3,5 @@
 pub mod client;
 pub mod driver;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "net", not(target_arch = "wasm32")))]
 mod tests;
