@@ -699,7 +699,7 @@ impl CdlodRenderer {
             origin.ortho_view_proj(target_world, yaw_deg, pitch_deg, half_width_m, aspect);
         let inv_view_proj = view_proj.inverse();
 
-        let (sb, sh) = (215.0_f32.to_radians(), 30.0_f32.to_radians());
+        let (sb, sh) = std::env::var("CDLOD_SUN").ok().and_then(|v| { let mut it = v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()); Some((it.next()?.to_radians(), it.next()?.to_radians())) }).unwrap_or((215.0_f32.to_radians(), 30.0_f32.to_radians()));
         let sun = Vec3::new(sh.cos() * sb.sin(), sh.sin(), -sh.cos() * sb.cos()).normalize();
         let focus_local = origin.to_local(target_world);
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
