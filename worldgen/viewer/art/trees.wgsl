@@ -146,6 +146,10 @@ fn broadleaf(t: TreeCtx, cc_in: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, 
         if bare || k < 2u {
             emit_path(t, j1, 4u, r0, 0.3 * r0, px);
         }
+        // A bare tree too far for its branches to show needs nothing finer than this limb.
+        if !has_leaves && !branch_shows(0.45 * r0, px) {
+            continue;
+        }
         // The limb's leaf mass: towards the crown's outline along the limb.
         let dl = normalize((j1[4] - cc) / vec3<f32>(r, ry, r) + vec3<f32>(0.0, 1e-4, 0.0));
         let c1 = cc + (envelope(cc, r, ry, dl) - cc) * 0.55;
@@ -168,6 +172,9 @@ fn broadleaf(t: TreeCtx, cc_in: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, 
             let j2 = branch_path(base, normalize(d - 0.2 * up), aim, 3u, 0.3, sm, 10u);
             if bare {
                 emit_path(t, j2, 3u, rb, 0.35 * rb, px);
+            }
+            if !has_leaves && !branch_shows(0.3 * rb, px) {
+                continue;
             }
             let c2 = mix(base, aim, 0.65);
             let tone2 = tone1 + (seed_rnd(sm, 3u) - 0.5) * 0.4 * t2;
