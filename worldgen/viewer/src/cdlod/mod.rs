@@ -140,6 +140,9 @@ pub struct CdlodRenderer {
     lat_store: Option<(wgpu::Buffer, i32)>,
     lattice_shadow_pipeline: wgpu::RenderPipeline,
     prop_pipeline: wgpu::RenderPipeline,
+    prop_cs_bgl: wgpu::BindGroupLayout,
+    prop_sites_pipeline: wgpu::ComputePipeline,
+    prop_sites_buf: wgpu::Buffer,
     prop_shadow_pipeline: wgpu::RenderPipeline,
     tree_pipeline: wgpu::RenderPipeline,
     tree_shadow_pipeline: wgpu::RenderPipeline,
@@ -457,6 +460,7 @@ impl CdlodRenderer {
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
                 storage_entry(2, wgpu::ShaderStages::VERTEX),
+                storage_entry(3, wgpu::ShaderStages::VERTEX),
             ],
         });
         let parts_cs_out_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -590,6 +594,29 @@ impl CdlodRenderer {
             &[],
             true,
         );
+        // Prop sites, found once a frame (prop_fields.wgsl `cs_prop_sites`).
+        let prop_cs_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod prop sites bgl"),
+            entries: &[storage_rw_entry(4)],
+        });
+        let prop_sites_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cdlod prop sites pipeline"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("cdlod prop sites layout"),
+                bind_group_layouts: &[Some(&forest_cs_bgl), Some(&prop_cs_bgl)],
+                immediate_size: 0,
+            })),
+            module: &forest_shader,
+            entry_point: Some("cs_prop_sites"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let prop_sites_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod prop sites"),
+            size: (1 + PROP_SIDE * PROP_SIDE) as u64 * 32,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let smoke_pipeline = field_pipeline(
             "cdlod chimney smoke pipeline",
             "vs_smoke",
@@ -769,6 +796,9 @@ impl CdlodRenderer {
             lat_store: None,
             lattice_shadow_pipeline,
             prop_pipeline,
+            prop_cs_bgl,
+            prop_sites_pipeline,
+            prop_sites_buf,
             prop_shadow_pipeline,
             tree_pipeline,
             tree_shadow_pipeline,
@@ -1464,8 +1494,8 @@ impl CdlodRenderer {
         let forest_key = [
             cell0[0] as f32,
             cell0[1] as f32,
-            tile_rect[0],
-            tile_rect[1],
+            0.0,
+            0.0,
             tile_rect[2],
             hearth[0] + origin.origin_m.x as f32,
             hearth[2] + origin.origin_m.z as f32,
@@ -1475,42 +1505,43 @@ impl CdlodRenderer {
             landmark_count as f32,
             if self.cover_view.is_some() { 1.0 } else { 0.0 },
         ];
+        // The world as the forest's compute passes read it (forest map, tree parts, prop sites).
+        let cs_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod forest compute bg"),
+            layout: &self.forest_cs_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.frame_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry { binding: 8, resource: self.synth_buf.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(self.macro_view.as_ref().unwrap()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(self.rock_view.as_ref().unwrap()),
+                },
+                wgpu::BindGroupEntry { binding: 11, resource: self.river_buf.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: self.deco_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(
+                        self.cover_view.as_ref().expect("land cover"),
+                    ),
+                },
+            ],
+        });
         let forest_dirty = tile_dirty || self.cached_forest_key != forest_key;
         if forest_dirty {
-            let cs_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cdlod forest map bg"),
-                layout: &self.forest_cs_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.frame_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry { binding: 8, resource: self.synth_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: wgpu::BindingResource::TextureView(self.macro_view.as_ref().unwrap()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: wgpu::BindingResource::TextureView(self.rock_view.as_ref().unwrap()),
-                    },
-                    wgpu::BindGroupEntry { binding: 11, resource: self.river_buf.as_ref().unwrap().as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 12,
-                        resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: self.deco_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::TextureView(
-                            self.cover_view.as_ref().expect("land cover"),
-                        ),
-                    },
-                ],
-            });
             let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cdlod forest map out bg"),
                 layout: &self.forest_cs_out_bgl,
@@ -1567,6 +1598,10 @@ impl CdlodRenderer {
                     binding: 2,
                     resource: self.parts_buf.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.prop_sites_buf.as_entire_binding(),
+                },
             ],
         });
 
@@ -1583,40 +1618,6 @@ impl CdlodRenderer {
         ];
         let parts_dirty = forest_dirty || self.cached_parts_key != parts_key;
         if parts_dirty {
-            let cs_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cdlod tree parts in bg"),
-                layout: &self.forest_cs_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.frame_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry { binding: 8, resource: self.synth_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: wgpu::BindingResource::TextureView(self.macro_view.as_ref().unwrap()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: wgpu::BindingResource::TextureView(self.rock_view.as_ref().unwrap()),
-                    },
-                    wgpu::BindGroupEntry { binding: 11, resource: self.river_buf.as_ref().unwrap().as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 12,
-                        resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: self.deco_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::TextureView(
-                            self.cover_view.as_ref().expect("land cover"),
-                        ),
-                    },
-                ],
-            });
             let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cdlod tree parts out bg"),
                 layout: &self.parts_cs_out_bgl,
@@ -1662,6 +1663,22 @@ impl CdlodRenderer {
             cpass.dispatch_workgroups((FOREST_MAP_SIDE * FOREST_MAP_SIDE).div_ceil(64), 1, 1);
             drop(cpass);
             self.cached_parts_key = parts_key;
+        }
+
+        if half_width_m <= 2_800.0 {
+            let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cdlod prop sites bg"),
+                layout: &self.prop_cs_bgl,
+                entries: &[wgpu::BindGroupEntry { binding: 4, resource: self.prop_sites_buf.as_entire_binding() }],
+            });
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cdlod prop sites pass"),
+                timestamp_writes: self.prof_c(7),
+            });
+            cpass.set_pipeline(&self.prop_sites_pipeline);
+            cpass.set_bind_group(0, &cs_bg, &[]);
+            cpass.set_bind_group(1, &out_bg, &[]);
+            cpass.dispatch_workgroups((1 + PROP_SIDE * PROP_SIDE).div_ceil(64), 1, 1);
         }
 
         // Ground stages 1-2: lattice points that newly entered the window (`cs_expand`), then
@@ -3127,7 +3144,7 @@ fn coast_stats(world: &World) -> String {
 
 /// The passes `GpuTimes` measures, in query order (begin, end per pass).
 const PROF_PASSES: [&str; 9] =
-    ["unused", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "unused2", "light"];
+    ["unused", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light"];
 
 /// Timestamp queries round each pass, read back by the snapshot tool.
 struct GpuTimes {

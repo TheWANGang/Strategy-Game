@@ -123,6 +123,34 @@ fn prop_site(ii: u32) -> Site {
     return s;
 }
 
+// Sites are found once a frame by `cs_prop_sites` (two vec4 each: base + size, kind + seed;
+// kind < 0 for none), so the six corners of a prop's box and its shadow box read them.
+@group(1) @binding(3) var<storage, read> prop_sites: array<vec4<f32>>;
+@group(1) @binding(4) var<storage, read_write> prop_sites_out: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let ii = gid.x;
+    if ii >= 1u + PROP_SIDE * PROP_SIDE {
+        return;
+    }
+    let s = prop_site(ii);
+    prop_sites_out[ii * 2u] = vec4<f32>(s.base, s.size);
+    prop_sites_out[ii * 2u + 1u] = vec4<f32>(select(-1.0, f32(s.kind), s.ok), s.seed, 0.0, 0.0);
+}
+
+fn stored_site(ii: u32) -> Site {
+    let a = prop_sites[ii * 2u];
+    let b = prop_sites[ii * 2u + 1u];
+    var s: Site;
+    s.ok = b.x >= 0.0;
+    s.kind = u32(max(b.x, 0.0));
+    s.base = a.xyz;
+    s.size = a.w;
+    s.seed = b.y;
+    return s;
+}
+
 // The site rides to the fragment, so the ground is evaluated once per prop corner.
 struct PropV {
     @builtin(position) clip: vec4<f32>,
@@ -142,7 +170,7 @@ fn site_of(i: PropV) -> Site {
 
 fn prop_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PropV {
     var o: PropV;
-    let s = prop_site(ii);
+    let s = stored_site(ii);
     if !s.ok {
         o.clip = NO_CLIP;
         return o;
