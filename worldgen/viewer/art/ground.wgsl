@@ -419,7 +419,13 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
     o.from_cover = false;
     let pick = o.pick;
 
-    if l.is_cliff {
+    if g.bank_dist < -0.35 && g.bed > g.sea + 1.5 {
+        // Emergent mid-stream boulder or cobble bar inside an active river channel: wet dark river stone!
+        o.mat = MAT_ROCK;
+        o.tone = select(-0.45, 0.10, g.concav < -0.18);
+        o.ao = 0.18;
+        o.surf_class = 0.76;
+    } else if l.is_cliff {
         o.mat = MAT_ROCK;
         // Organic crag shading from physical curvature & irregular rock-mass noise
         // (no fract(bed) contour rings!).

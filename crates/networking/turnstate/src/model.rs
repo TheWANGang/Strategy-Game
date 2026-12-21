@@ -83,7 +83,7 @@ pub struct StructureTypeId(
 /// These variants define message data only. They are separate from
 /// `sim::Action` and are not executable game rules.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Action {
+pub enum Action<A = std::convert::Infallible> {
     /// Request creation of a unit at a location.
     CreateUnit {
         /// Type of unit to create.
@@ -105,33 +105,35 @@ pub enum Action {
         /// Intended construction location.
         at: LocationId,
     },
+    /// Application-defined action.
+    Custom(A),
 }
 
 /// One action in a turn log.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogEntry {
+pub struct LogEntry<A = std::convert::Infallible> {
     /// Action data.
-    pub action: Action,
+    pub action: Action<A>,
 }
 
 /// A player's ordered set of proposed actions for one turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnLog {
+pub struct TurnLog<A = std::convert::Infallible> {
     /// Game, turn, and leadership context for this log.
     pub context: TurnContext,
     /// Seat whose actions are recorded.
     pub seat: SeatId,
     /// Actions in player-selected order.
-    pub entries: Vec<LogEntry>,
+    pub entries: Vec<LogEntry<A>>,
 }
 
-impl TurnLog {
+impl<A> TurnLog<A> {
     /// Create a turn log from its context, seat, and ordered actions.
     #[must_use]
     pub fn new(
         context: TurnContext,
         seat: SeatId,
-        actions: impl IntoIterator<Item = Action>,
+        actions: impl IntoIterator<Item = Action<A>>,
     ) -> Self {
         Self {
             context,
@@ -168,17 +170,17 @@ pub enum ActionOrigin {
 
 /// A collected log with explicit source attribution.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttributedLog {
+pub struct AttributedLog<A = std::convert::Infallible> {
     /// The seat whose actions the log describes.
     pub seat: SeatId,
     /// How the log was produced.
     pub origin: ActionOrigin,
     /// Ordered action records.
-    pub entries: Vec<LogEntry>,
+    pub entries: Vec<LogEntry<A>>,
 }
 
-impl AttributedLog {
-    pub(crate) fn from_turn_log(log: TurnLog, origin: ActionOrigin) -> Self {
+impl<A> AttributedLog<A> {
+    pub(crate) fn from_turn_log(log: TurnLog<A>, origin: ActionOrigin) -> Self {
         Self {
             seat: log.seat,
             origin,
@@ -189,44 +191,44 @@ impl AttributedLog {
 
 /// One action accepted by the referee's game-rule resolution.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ResolvedAction {
+pub struct ResolvedAction<A = std::convert::Infallible> {
     /// Seat whose log contained this action.
     pub seat: SeatId,
     /// Source of the seat's log.
     pub origin: ActionOrigin,
     /// Accepted network action.
-    pub action: Action,
+    pub action: Action<A>,
 }
 
 /// Caller-supplied result of rule validation and turn resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnResolution<R> {
+pub struct TurnResolution<R, A = std::convert::Infallible> {
     /// Context of the resolved turn.
     pub context: TurnContext,
     /// Actions accepted by the game rules, in resolution order.
-    pub accepted_actions: Vec<ResolvedAction>,
+    pub accepted_actions: Vec<ResolvedAction<A>>,
     /// Caller-defined resolved result payload.
     pub result: R,
 }
 
 /// Unsigned semantic contents of a whole-turn certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CertificateBody<R> {
+pub struct CertificateBody<R, A = std::convert::Infallible> {
     /// Game, turn, and leadership context.
     pub context: TurnContext,
     /// Previous turn in the game history, if any.
     pub previous_turn: Option<TurnId>,
     /// Actions accepted by the referee.
-    pub accepted_actions: Vec<ResolvedAction>,
+    pub accepted_actions: Vec<ResolvedAction<A>>,
     /// Caller-defined resolved result payload.
     pub result: R,
 }
 
 /// Certificate body accompanied by signature bytes from the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedCertificate<R> {
+pub struct SignedCertificate<R, A = std::convert::Infallible> {
     /// Unsigned semantic contents that were signed.
-    pub body: CertificateBody<R>,
+    pub body: CertificateBody<R, A>,
     /// Signature bytes; algorithm and canonical encoding are caller-defined.
     pub signature: Vec<u8>,
 }

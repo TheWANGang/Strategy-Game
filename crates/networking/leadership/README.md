@@ -56,12 +56,15 @@ provided by the caller; this crate does not select a cryptographic algorithm.
 The roster epoch is supplied by the game/lobby layer. A
 [`RosterChangeCertificate`](src/membership.rs) validates domain-separated
 signatures from a strict majority of the old roster for adding one peer in
-exactly the next epoch. It does not sequence or apply the transition: the
-application must finish the current turn, install a new `Roster`, and create
-a new `LeadershipMachine`. Persisted election state carries and validates both
-the game id and roster epoch, so storage must return the record for that exact
-scope. Applications should persist one approval decision per game and old
-epoch before publishing a signature, as the browser demo does.
+exactly the next epoch. `LeadershipMachine::install_roster` applies an
+already-certified one-peer expansion while preserving the active referee and
+term; its caller must durably save the vote-free baseline for the new epoch
+before installation. The generic reducer does not sequence the transition or
+know about turn boundaries. The `client` crate owns that sequencing and the
+durable roster-approval contract. Standalone callers must persist one approval
+decision per game and old epoch before publishing a signature, as the browser
+demo does. Persisted election state carries and validates both the game id and
+roster epoch, so storage must return the record for that exact scope.
 
 Elections can be started only before initial leadership or while locally
 paused. `StartElection` and `RestartElection` require the local peer as the

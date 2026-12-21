@@ -1,6 +1,6 @@
 [package]
 name = "networking-demo"
-description = "Browser demo of the WebRTC peer mesh and game networking reducers."
+description = "Browser demo of the WebRTC peer mesh and client networking facade."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,10 +14,10 @@ workspace = true
 
 [dependencies]
 ed25519-dalek = "2.2.0"
+netclient.workspace = true
 leadership.workspace = true
 mesh.workspace = true
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+prost.workspace = true
 transport-web.workspace = true
 turnstate.workspace = true
 
@@ -41,3 +41,7 @@ web-sys = { version = "0.3.107", features = [
     "UrlSearchParams",
     "Window",
 ] }
+
+[build-dependencies]
+prost-build.workspace = true
+protox.workspace = true

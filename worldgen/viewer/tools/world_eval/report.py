@@ -126,11 +126,14 @@ def build_seed_sheet(out_dir: Path, preset: str, s: dict) -> Path:
         if sc
         else "subcell: n/a"
     )
+    rings_str = f"rings={c.get('local_ring_anomalies', 0)}({c.get('max_local_ring_score', 0.0):.2f})"
+    spikes_str = f"spikes={c.get('isolated_sea_spikes', 0)}"
+    riv_dens_str = f"riv_km={c.get('major_river_km_per_100km2', 0.0):.1f}"
     draw.text(
         (pad, 30),
         f"CORRECTNESS: riv_ok={c['river_reach_water_pct']:.1f}%  uphill={c['uphill_river_segments']}  "
-        f"stranded={c['stranded_mouths']}  pinch={c['mouth_pinch_inversions']}  "
-        f"d8_bias(terr/riv)={c['terrain_d8_bias']:.2f}/{c['river_d8_bias']:.2f}  |  {sc_line}",
+        f"d8(terr/riv)={c['terrain_d8_bias']:.2f}/{c['river_d8_bias']:.2f}  "
+        f"{rings_str}  {spikes_str}  {riv_dens_str}  |  {sc_line}",
         fill=(212, 218, 226),
         font=font_sm,
     )

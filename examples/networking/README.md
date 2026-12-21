@@ -1,27 +1,17 @@
-# Networking browser demo
+# Networking demo
 
-This example runs the browser WebRTC transport and peer mesh, then layers the
-quorum leadership and turn-state reducers over mesh application messages. The
-topology is the local peer's current view; it is not a globally authoritative
-graph. Mesh membership is independent of the game roster: new mesh peers are
-not game participants until the current roster approves an epoch transition.
+This browser example is a hands-on demo of the `netclient` Rust library. The
+library owns peer networking, leadership, turn coordination, signed action
+batches, readiness, and roster admission. The example supplies browser
+transport and identity adapters, an example-local protobuf codec, game
+actions, turn resolution, and application state.
 
-Topology snapshots are origin-signed and versioned by process incarnation and
-revision. The graph distinguishes locally verified or reciprocally reported
-direct links from peer-reported reachability and local relay routes. Reports
-expire after three gossip intervals and remain visible as stale claims; this
-eventual view is not consensus.
+There is one runtime: the `netclient`-backed protobuf client. The game-specific
+protocol lives in `proto/client.proto`; the shared mesh transport remains
+game-agnostic. This is a prototype protocol and does not provide compatibility
+with older demo builds.
 
-The browser stores an Ed25519 demo identity in origin-local storage so the
-peer id survives reloads. Identity slots are selected with the `identity`
-query parameter; use different slots for multiple tabs from the same browser,
-for example `?identity=player-1` and `?identity=player-2`. This is example-only
-key storage, not a secure wallet or production identity system.
-Each identity slot also gets a random default player alias, which is saved in
-local storage and shared with connected peers. Edit it in the Connection panel;
-aliases can contain 1 to 31 characters.
-
-## Run
+## Run it
 
 Start the signaling service:
 
@@ -29,113 +19,78 @@ Start the signaling service:
 cargo run -p signaling -- --bind 127.0.0.1:9000
 ```
 
-Build the browser package and serve this directory from localhost:
+Build the browser package and serve this directory:
 
 ```sh
 wasm-pack build examples/networking --target web --out-dir pkg
 python3 -m http.server 8080 --directory examples/networking
 ```
 
-Open `http://127.0.0.1:8080` in two or more browser tabs. Use the same signaling
-URL and room in each tab, but give each tab a different identity slot, such as
-`http://127.0.0.1:8080/?identity=player-1` and
-`http://127.0.0.1:8080/?identity=player-2`. Connect the peers, then start a
-game from one tab. Each peer can nominate themselves; only self-nominated peers
-appear as candidates for other roster members to vote for. Candidates also
-cast their own ballot. The elected peer coordinates referee-signed action
-bundles, readiness, and turn certificates. Added actions stay in the player's
-local ordered buffer during the turn. At turn close, each player submits the
-complete bundle to the referee for signature, then broadcasts that signed
-bundle; individual actions are never broadcast. The referee-signed turn
-certificate also carries the complete signed bundle set, so a certificate
-arriving before a bundle broadcast still commits the exact signed actions; a
-later matching broadcast is treated as an idempotent duplicate. Peers commit
-accepted actions only after verifying the signed turn certificate and checking
-its accepted actions against the signed bundles.
-To join an already-running game, connect another peer to the same room. The
-current leader sends it the signed turn history and a read-only
-leadership/turn snapshot, then proposes admission. Each existing member must
-explicitly approve; approvals are signed and saved with the browser identity.
-Quorum approval does not interrupt the current turn: the roster expands at its
-signed turn boundary, carrying the established leader and term into the new
-roster. Peers verify the old-roster leadership proof, quorum-certified
-admission, and leader-signed turn boundary before accepting that continuity.
-Until activated, the joiner cannot act or vote. A missing quorum leaves the
-game roster unchanged. A conflicting newer persisted election vote is not
-overridden; that peer rejects the leadership state instead.
+Open the page in two or more tabs. Each tab gets its own identity slot by
+default, retained across reloads in that tab. To select a persistent named key,
+set the `key` query parameter:
 
-An identity already in the roster follows a separate recovery path. Roster
-peers replicate the leader-signed checkpoint after game-state or leadership
-changes. Topology-only events do not advance the checkpoint sequence. The
-checkpoint contains the signed completed-turn and roster-transition history,
-referee-signed bundles already published for the current turn, readiness, and
-the turn-reducer phase. Unsubmitted local action drafts are not part of shared
-checkpoints. Transient sends to
-unreachable or not-yet-ready peers are coalesced to the latest checkpoint and
-retried when the peer becomes reachable. On reconnect, the peer requests a
-checkpoint; it restores only after checking the leadership proof, history
-chain, roster certificates, checkpoint signature, and its persisted election
-vote. This supports mid-turn recovery, including a restarted current leader. A
-returning leader publishes a newly signed checkpoint after restore; cached
-checkpoints from other peers do not by themselves unpause a game while the
-leader is still unreachable. If recovery cannot be verified or no checkpoint
-is available, the game remains paused and requires the explicit leadership
-recovery path.
+```text
+http://127.0.0.1:8080/?key=1
+http://127.0.0.1:8080/?key=2
+```
 
-When a current leader becomes unreachable, the demo keeps the game paused and
-shows a 10-second reconnect countdown. Each roster member starts its timer when
-its local mesh emits `PeerUnreachable` for the leader; receiving a replacement
-vote alone does not start the countdown. That member must wait 10 seconds from
-the mesh's stale decision before nominating or voting. Timer expiry only enables
-the manual election controls; it never elects a successor automatically. If
-the current leader's state is verified and leadership
-returns to Active before a replacement vote starts, that member's countdown is
-canceled. Once a replacement vote starts, reconnecting does not cancel it. A
-replacement election automatically restarts in a new term after 15 seconds
-without quorum. Any election immediately retries when every roster member has
-voted but no candidate has a strict majority. Retries rotate to a deterministic
-roster member, who self-nominates in the next term; if they do not reconnect,
-any roster member can self-nominate to start that retry. Other peers see only
-self-nominated candidates and vote for one of them. Every replacement still
-needs a strict-majority vote and state recovery before it can resume turns.
+Enter the same signaling URL and room in each tab, then select **Connect**.
+The `signaling` and `room` query parameters can prefill those fields. The
+older `identity` query parameter remains an alias for `key`. The browser
+creates and stores an Ed25519 demo identity per key; this storage is for
+demonstration only, not a secure wallet or production identity system.
 
-Recovery data is held in memory by connected roster peers; it is not durable
-game storage. The full history is sent in one mesh message, whose frame limit
-is 65,536 bytes. The mesh rejects oversized frames, and this prototype does not
-chunk history synchronization, so long-running games may eventually need a
-separate chunked-history protocol. Application messages are versioned; all demo
-peers must run a compatible revision.
-The `signaling` and `room` query parameters prefill the connection fields, for
-example `?signaling=wss%3A%2F%2Fsignal.example&room=my-room`. Editing either
-field updates the address bar without reloading the page and preserves other
-query parameters such as `identity`.
+## Walkthrough
 
-The demo's action resolver accepts every submitted action; it demonstrates
-network and reducer flow, not game-rule validation or AI log generation.
+1. **Connect peers.** The mesh view shows this browser's local topology.
+   Solid lines are direct links, dotted lines are peer-reported reachability,
+   dashed amber lines are relay routes, and faded dashed lines are stale
+   reports. Mesh peers are not automatically members of a game.
+2. **Start a game and elect a referee.** Select **Lock roster & start
+   election** to start with the currently connected peers. Players nominate
+   themselves and vote for a nominated candidate. The library requires a
+   quorum to activate a referee and reports leadership and election timing
+   through client events.
+3. **Play a turn.** Add ordered actions to your local draft, then set readiness.
+   When the turn closes, each player submits the complete action batch to the
+   referee. The referee signs and broadcasts the batch, resolves the turn, and
+   publishes a signed turn certificate.
+4. **Admit a late player.** Connect another identity in the same room. The
+   active referee sends an application snapshot and proposes a roster change.
+   Existing roster members approve it; activation occurs at the signed turn
+   boundary, so the new player joins the next turn.
 
-## GitHub Pages
+The demo resolver accepts every submitted action and supplies no game rules.
+The referee's example turn timer is 60 seconds; missing-log collection has a
+2-second fallback for peers that do not submit. Turns resolve as soon as all
+player batches arrive. These are application-level choices, not networking
+library policy.
 
-CI publishes this demo for each branch that changes its networking code. Branch
-slashes are replaced with hyphens in the published path:
+## Recovery and ownership
 
-`https://thewangang.github.io/Strategy-Game/networking-demo-<branch-slug>/`
+The application signs protobuf snapshots containing its action history and the
+client's restorable game state, including signed turn history, pending signed
+batches, leadership proofs, and the generic turn-reducer checkpoint. Roster
+peers relay the latest snapshot to reconnecting peers. A newly elected referee
+collects peer snapshots for up to two seconds, validates the selected state
+with `netclient`, restores the turn reducer, and only then confirms activation.
+The client also validates restored leadership against its persisted election
+vote.
 
-For example, the `netv2` branch is published at
-[`networking-demo-netv2`](https://thewangang.github.io/Strategy-Game/networking-demo-netv2/).
-The networking workflow stores each build on `gh-pages` and asks the separate
-Pages deployment workflow on `main` to publish the complete site. Branch
-deletion cleanup runs from the default branch's workflow, so it only applies
-once the networking workflow is present there.
-The Pages build hosts only the browser app; to connect peers, run or provide a
-signaling server reachable by all browsers and enter its WebSocket URL in the
-Connection panel.
+The browser example owns snapshot format, snapshot signing, and application
+history validation. `netclient` owns the networking and turn-state rules and
+exposes explicit restore/validation operations; the demo does not duplicate
+the library's election or turn coordination logic.
+
+Snapshots are cached in memory by connected peers, not persisted as durable
+game storage. Recovery may lose changes newer than the latest replicated
+snapshot. The mesh frame limit is 65,536 bytes; this prototype sends history
+in a single snapshot and does not chunk large histories.
 
 ## Checks
 
 ```sh
-cargo test -p leadership
-cargo test -p mesh
-cargo test -p turnstate
 cargo test -p networking-demo
 cargo check -p networking-demo
 cargo check -p networking-demo --target wasm32-unknown-unknown

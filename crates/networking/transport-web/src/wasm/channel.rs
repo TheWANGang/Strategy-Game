@@ -132,7 +132,20 @@ impl WebChannel {
 
     /// Whether the channel is open and not closed.
     pub(crate) fn is_open(&self) -> bool {
-        self.state.open.get() && !self.state.closed.get()
+        match self.inner.ready_state() {
+            RtcDataChannelState::Open => self.state.open.get() && !self.state.closed.get(),
+            RtcDataChannelState::Closing | RtcDataChannelState::Closed => {
+                self.mark_closed();
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Mark the channel closed and wake tasks waiting for it to open.
+    fn mark_closed(&self) {
+        self.state.closed.set(true);
+        self.state.notify();
     }
 
     /// Wait until the channel opens, or return [`Error::Closed`].
@@ -168,7 +181,14 @@ impl MessageChannel for WebChannel {
         if !self.is_open() {
             return Err(Error::Closed);
         }
-        self.inner.send_with_u8_array(bytes).map_err(js_error)
+        match self.inner.send_with_u8_array(bytes) {
+            Ok(()) => Ok(()),
+            Err(_error) if self.inner.ready_state() != RtcDataChannelState::Open => {
+                self.mark_closed();
+                Err(Error::Closed)
+            }
+            Err(error) => Err(js_error(error)),
+        }
     }
 
     /// Receive one binary message, or `None` if the channel closed.

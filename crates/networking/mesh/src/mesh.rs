@@ -441,7 +441,8 @@ where
     /// [`PeerStatus::Direct`] or [`PeerStatus::Relayed`]. Returns
     /// [`Error::PayloadTooLarge`] if the encoded frame exceeds
     /// [`protocol::MAX_FRAME_BYTES`], or [`Error::Authentication`] if local
-    /// signing fails.
+    /// signing fails. If an established channel reports closed, the mesh
+    /// updates that peer's reachability and schedules a connection retry.
     pub async fn send(&mut self, dest: PeerId, payload: &[u8]) -> Result<()> {
         if self.closed {
             return Err(Error::Closed);
@@ -451,12 +452,22 @@ where
             .get(&dest)
             .map(|link| link.status)
             .ok_or(Error::Unreachable(dest))?;
-        match status {
-            PeerStatus::Direct => self.send_app(dest, dest, payload).await,
-            PeerStatus::Relayed => self.send_relayed(dest, payload).await,
-            PeerStatus::Unreachable => Err(Error::Unreachable(dest)),
-            _ => Err(Error::NotReady(dest)),
+        let (hop, result) = match status {
+            PeerStatus::Direct => (dest, self.send_app(dest, dest, payload).await),
+            PeerStatus::Relayed => {
+                let hop = self
+                    .graph
+                    .next_hop(self.config.peer_id, dest)
+                    .ok_or(Error::Unreachable(dest))?;
+                (hop, self.send_relayed(dest, payload).await)
+            }
+            PeerStatus::Unreachable => return Err(Error::Unreachable(dest)),
+            _ => return Err(Error::NotReady(dest)),
+        };
+        if matches!(&result, Err(Error::Transport(transport::Error::Closed))) {
+            self.fail_peer(hop, true).await?;
         }
+        result
     }
 
     /// Leave the room, close signaling, and close every session.
@@ -1871,25 +1882,20 @@ where
             }
         }
         let was_direct = self.direct.remove(&peer);
-        self.close_link(peer).await?;
+        let retry_at = self.clock.now_ms().saturating_add(ICE_RETRY_MS);
         if let Some(link) = self.links.get_mut(&peer) {
-            link.status = PeerStatus::Unreachable;
             link.ice_deadline = None;
             link.hello_deadline = None;
             link.local_hello = false;
             link.remote_hello = false;
+            link.retry_at = Some(retry_at);
         }
+        self.close_link(peer).await?;
+        self.rebuild_graph();
+        self.recompute_reachability();
         if was_direct {
-            self.rebuild_graph();
-            self.recompute_reachability();
             self.publish_peer_gone(peer).await?;
             self.publish_local_topology(true).await?;
-        } else {
-            self.rebuild_graph();
-            self.recompute_reachability();
-        }
-        if let Some(link) = self.links.get_mut(&peer) {
-            link.retry_at = Some(self.clock.now_ms().saturating_add(ICE_RETRY_MS));
         }
         Ok(())
     }

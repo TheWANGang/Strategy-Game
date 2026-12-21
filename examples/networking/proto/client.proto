@@ -1,0 +1,244 @@
+syntax = "proto3";
+
+package networking_demo;
+
+message ClientEnvelope {
+  oneof message {
+    GameStarted game_started = 1;
+    JoinGameRequest join_game_request = 2;
+    RosterChange roster_change_proposal = 3;
+    RosterChangeApproval roster_change_approval = 4;
+    RosterChange roster_change_certificate = 5;
+    RefereeRestored referee_restored = 6;
+    SignedActionBatch action_batch_broadcast = 7;
+    ReadyUpdate ready = 8;
+    TurnClosing turn_closing = 9;
+    TurnCertificate turn_certificate = 10;
+    ApplicationEvent non_logged = 11;
+  }
+}
+
+message GameStarted {
+  bytes game_id = 1;
+  uint64 roster_epoch = 2;
+  repeated bytes roster = 3;
+}
+
+message JoinGameRequest {
+  bytes game_id = 1;
+}
+
+message RosterChange {
+  bytes game_id = 1;
+  bytes proposer = 2;
+  bytes added_peer = 3;
+  uint64 old_epoch = 4;
+  repeated bytes old_roster = 5;
+  uint64 new_epoch = 6;
+  repeated bytes new_roster = 7;
+  repeated SeatAssignment seat_assignments = 8;
+  uint64 leadership_term = 9;
+  bytes proposer_signature = 10;
+  repeated RosterApproval approvals = 11;
+}
+
+message SeatAssignment {
+  bytes peer = 1;
+  uint32 seat = 2;
+}
+
+message RosterApproval {
+  bytes voter = 1;
+  bytes signature = 2;
+}
+
+message RosterChangeApproval {
+  RosterChange proposal = 1;
+  bytes voter = 2;
+  bytes signature = 3;
+}
+
+message RefereeRestored {
+  bytes game_id = 1;
+  uint64 term = 2;
+  bytes signature = 3;
+}
+
+message ActionBatch {
+  TurnContext context = 1;
+  uint32 seat = 2;
+  repeated DemoAction actions = 3;
+}
+
+message SignedActionBatch {
+  ActionBatch batch = 1;
+  bytes signature = 2;
+}
+
+message TurnContext {
+  bytes game_id = 1;
+  uint64 turn = 2;
+  uint64 term = 3;
+}
+
+message ReadyUpdate {
+  TurnContext context = 1;
+  uint32 seat = 2;
+  uint64 revision = 3;
+  bool ready = 4;
+}
+
+enum TurnClosingReason {
+  TURN_CLOSING_REASON_UNSPECIFIED = 0;
+  TURN_CLOSING_REASON_ALL_READY = 1;
+  TURN_CLOSING_REASON_TIMER_EXPIRED = 2;
+}
+
+message TurnClosing {
+  TurnContext context = 1;
+  TurnClosingReason reason = 2;
+}
+
+message TurnCertificate {
+  Certificate certificate = 1;
+  RosterChange roster_change = 2;
+  optional bytes roster_change_signature = 3;
+  repeated SignedActionBatch signed_batches = 4;
+}
+
+message Certificate {
+  TurnContext context = 1;
+  optional uint64 previous_turn = 2;
+  repeated ResolvedAction accepted_actions = 3;
+  string result = 4;
+  bytes signature = 5;
+}
+
+message ResolvedAction {
+  uint32 seat = 1;
+  ActionOrigin origin = 2;
+  DemoAction action = 3;
+}
+
+enum ActionOrigin {
+  ACTION_ORIGIN_UNSPECIFIED = 0;
+  ACTION_ORIGIN_PLAYER = 1;
+  ACTION_ORIGIN_REFEREE_AI = 2;
+}
+
+message DemoAction {
+  oneof action {
+    CreateUnit create_unit = 1;
+    MoveUnit move_unit = 2;
+    Construct construct = 3;
+  }
+}
+
+message CreateUnit {
+  uint32 unit_type = 1;
+  uint64 at = 2;
+}
+
+message MoveUnit {
+  uint64 unit = 1;
+  uint64 to = 2;
+}
+
+message Construct {
+  uint32 structure = 1;
+  uint64 at = 2;
+}
+
+message ApplicationEvent {
+  oneof event {
+    PlayerAlias player_alias = 1;
+    ClientStateRequest client_state_request = 2;
+    ClientStateSnapshot client_state_snapshot = 3;
+    NoActiveGame no_active_game = 4;
+  }
+}
+
+message PlayerAlias {
+  string alias = 1;
+}
+
+message ClientStateRequest {
+}
+
+message NoActiveGame {
+}
+
+message ClientStateSnapshot {
+  bytes game_id = 1;
+  optional uint64 last_completed_turn = 2;
+  repeated ActionTurn history = 3;
+  ClientNetworkCheckpoint network_checkpoint = 4;
+  bytes signature = 5;
+  uint64 sequence = 6;
+}
+
+message ClientNetworkCheckpoint {
+  bytes game_id = 1;
+  uint64 roster_epoch = 2;
+  repeated bytes roster = 3;
+  repeated SeatAssignment seat_assignments = 4;
+  bytes referee = 5;
+  uint64 term = 6;
+  uint64 turn_id = 7;
+  optional uint64 previous_turn = 8;
+  uint64 initial_roster_epoch = 9;
+  repeated bytes initial_roster = 10;
+  bytes initial_leadership_proof = 11;
+  repeated ClientHistoryRecord history = 12;
+  optional bytes current_leadership_proof = 13;
+  TurnReducerCheckpoint turn_checkpoint = 14;
+  repeated SignedActionBatch pending_signed_batches = 15;
+}
+
+message ClientHistoryRecord {
+  TurnCertificate turn = 1;
+  optional bytes leadership_proof = 2;
+}
+
+message ActionTurn {
+  uint64 turn = 1;
+  repeated ActionBundle bundles = 2;
+}
+
+message ActionBundle {
+  uint32 seat = 1;
+  repeated DemoAction actions = 2;
+}
+
+message TurnReducerCheckpoint {
+  TurnContext context = 1;
+  optional uint64 previous_turn = 2;
+  repeated uint32 participants = 3;
+  repeated Readiness readiness = 4;
+  repeated AttributedLog logs = 5;
+  repeated uint32 missing_ai_logs = 6;
+  TurnReducerPhase phase = 7;
+  Certificate pending_certificate = 8;
+}
+
+message Readiness {
+  uint32 seat = 1;
+  uint64 revision = 2;
+  bool ready = 3;
+}
+
+message AttributedLog {
+  uint32 seat = 1;
+  ActionOrigin origin = 2;
+  repeated DemoAction actions = 3;
+}
+
+enum TurnReducerPhase {
+  TURN_REDUCER_PHASE_UNSPECIFIED = 0;
+  TURN_REDUCER_PHASE_OPEN = 1;
+  TURN_REDUCER_PHASE_COLLECTING_LOGS = 2;
+  TURN_REDUCER_PHASE_WAITING_FOR_AI_LOGS = 3;
+  TURN_REDUCER_PHASE_AWAITING_RESOLUTION = 4;
+  TURN_REDUCER_PHASE_AWAITING_SIGNATURE = 5;
+  TURN_REDUCER_PHASE_CERTIFIED = 6;
+}

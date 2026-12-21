@@ -59,6 +59,10 @@ pub struct CorrectnessReport {
     pub lake_count: u32,
     pub terrain_d8_bias: f32,
     pub river_d8_bias: f32,
+    pub local_ring_anomalies: usize,
+    pub max_local_ring_score: f32,
+    pub isolated_sea_spikes: usize,
+    pub major_river_km_per_100km2: f32,
     pub slope_bands: Vec<SlopeBandStats>,
     pub routes_total: usize,
     pub land_road_max_slope_deg: f32,
@@ -233,6 +237,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
     let mut sites_tsv = String::from("seed\tsite\tx_m\tz_m\telev_m\tslope\n");
     let mut summary_tsv = String::from(
         "seed\tstatus\twarns\triver_ok%\tuphill\tstranded\tpinch\td8_terr\td8_riv\t\
+         rings\tring_max\tspikes\triv_km_100km2\t\
          beach_cliff%\twater_step\tdeep_speckle%\tpsd_beta\tring_db\tpeaks350\t\
          strahler_max\tstrahler_rb\tcoast_fd\tjsd_500m\tjsd_6km\tnovelty\n",
     );
@@ -334,7 +339,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                 let slope_tan = cell_tan_slope(t, *cx, *cy, scale.cell_m as f32);
                 let target = DVec3::new(
                     (*cx as f64 + 0.5) * scale.cell_m,
-                    0.0,
+                    (elev_m.max(t.sea_level_m) * scale.relief_scale) as f64,
                     (*cy as f64 + 0.5) * scale.cell_m,
                 );
                 sites_tsv += &format!(
@@ -413,7 +418,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                 let slope_tan = cell_tan_slope(t, *cx, *cy, scale.cell_m as f32);
                 let target = DVec3::new(
                     (*cx as f64 + 0.5) * scale.cell_m,
-                    0.0,
+                    (elev_m.max(t.sea_level_m) * scale.relief_scale) as f64,
                     (*cy as f64 + 0.5) * scale.cell_m,
                 );
                 sites_tsv += &format!(
@@ -453,7 +458,9 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
         };
 
         summary_tsv += &format!(
-            "{seed}\t{status}\t{}\t{:.1}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{bc}\t{ws}\t{ds}\t\
+            "{seed}\t{status}\t{}\t{:.1}\t{}\t{}\t{}\t{:.2}\t{:.2}\t\
+             {}\t{:.2}\t{}\t{:.1}\t\
+             {bc}\t{ws}\t{ds}\t\
              {:.2}\t{:.2}\t{:.2}\t{}\t{:.2}\t{:.2}\t{:.3}\t{:.3}\t{:.2}\n",
             warnings.len(),
             correctness.river_reach_water_pct,
@@ -462,6 +469,10 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
             correctness.mouth_pinch_inversions,
             correctness.terrain_d8_bias,
             correctness.river_d8_bias,
+            correctness.local_ring_anomalies,
+            correctness.max_local_ring_score,
+            correctness.isolated_sea_spikes,
+            correctness.major_river_km_per_100km2,
             intrigue.psd_beta,
             intrigue.psd_ring_spike_db,
             intrigue.prominent_peaks_350m_per_100km2,
@@ -475,19 +486,21 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
 
         println!(
             "seed {seed} [{status}] gen={gen_ms}ms eval={eval_ms}ms | \
-             riv={:.0}% uphill={} stranded={} d8={:.2}/{:.2} | \
+             riv={:.0}% uphill={} d8={:.2}/{:.2} rings={}({:.2}) spikes={} riv_dens={:.1} | \
              beach_cliff={bc}% wstep={ws} dspeck={ds}% | \
-             psd={:.2} ring={:.1}dB pk350={:.1} Rb={:.2} fd={:.2} nov={:.2}x",
+             psd={:.2} ring={:.1}dB pk350={:.1} Rb={:.2} nov={:.2}x",
             correctness.river_reach_water_pct,
             correctness.uphill_river_segments,
-            correctness.stranded_mouths,
             correctness.terrain_d8_bias,
             correctness.river_d8_bias,
+            correctness.local_ring_anomalies,
+            correctness.max_local_ring_score,
+            correctness.isolated_sea_spikes,
+            correctness.major_river_km_per_100km2,
             intrigue.psd_beta,
             intrigue.psd_ring_spike_db,
             intrigue.prominent_peaks_350m_per_100km2,
             intrigue.mean_strahler_rb,
-            intrigue.coast_fractal_dim,
             intrigue.novelty_ratio_6km_500m,
         );
         for wmsg in &warnings {
@@ -541,6 +554,18 @@ fn collect_warnings(c: &CorrectnessReport, i: &IntrigueReport) -> Vec<String> {
     }
     if c.river_d8_bias > 1.45 {
         w.push(format!("river D8 grid bias {:.2} > 1.45", c.river_d8_bias));
+    }
+    if c.local_ring_anomalies > 0 {
+        w.push(format!(
+            "{} circular ring landform anomalies (max {:.2} > 0.76)",
+            c.local_ring_anomalies, c.max_local_ring_score
+        ));
+    }
+    if c.isolated_sea_spikes > 0 {
+        w.push(format!(
+            "{} isolated 1-cell sea spikes (causes 200m B-spline surf boxes)",
+            c.isolated_sea_spikes
+        ));
     }
     if let Some(sc) = &c.subcell {
         if sc.subcell_beach_cliff_pct > 4.0 {
@@ -705,6 +730,17 @@ fn evaluate_correctness(
         }
     }
 
+    let (local_ring_anomalies, max_local_ring_score) = detect_local_ring_anomalies(t, cell_m);
+    let isolated_sea_spikes = detect_isolated_sea_spikes(t);
+    let land_cells = (0..w * h).filter(|&i| t.is_land(i)).count();
+    let land_100km2 = ((land_cells as f32 * cell_m * cell_m) / 1.0e8).max(0.01);
+    let major_river_m: f32 = river_segs
+        .iter()
+        .filter(|s| 0.5 * (s.half_width_m[0] + s.half_width_m[1]) >= 8.0)
+        .map(|s| ((s.p1[0] - s.p0[0]).powi(2) + (s.p1[1] - s.p0[1]).powi(2)).sqrt())
+        .sum();
+    let major_river_km_per_100km2 = (major_river_m / 1000.0) / land_100km2;
+
     CorrectnessReport {
         river_reach_water_pct: world.manifest.stats.river_drains_to_ocean_pct,
         river_segment_count: river_segs.len(),
@@ -714,12 +750,117 @@ fn evaluate_correctness(
         lake_count: world.manifest.stats.lake_count,
         terrain_d8_bias,
         river_d8_bias,
+        local_ring_anomalies,
+        max_local_ring_score,
+        isolated_sea_spikes,
+        major_river_km_per_100km2,
         slope_bands,
         routes_total: world.manifest.routes.len(),
         land_road_max_slope_deg,
         pass_max_slope_deg,
         subcell: None,
     }
+}
+
+/// Scans sliding land windows for cookie-cutter circular scarps/craters/domes by measuring
+/// radial gradient alignment `|<|grad e · r_hat|>|` across 360° around candidate centres.
+fn detect_local_ring_anomalies(t: &Terrain, cell_m: f32) -> (usize, f32) {
+    let (w, h) = (t.width, t.height);
+    if w < 24 || h < 24 {
+        return (0, 0.0);
+    }
+    let mut gx = vec![0.0f32; w * h];
+    let mut gy = vec![0.0f32; w * h];
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let i = y * w + x;
+            gx[i] = (t.elevation_m[i + 1] - t.elevation_m[i - 1]) / (2.0 * cell_m);
+            gy[i] = (t.elevation_m[i + w] - t.elevation_m[i - w]) / (2.0 * cell_m);
+        }
+    }
+    let mut hits: Vec<(usize, usize, f32)> = Vec::new();
+    let mut max_score = 0.0f32;
+    for cy in (10..h - 10).step_by(2) {
+        for cx in (10..w - 10).step_by(2) {
+            if !t.is_land(cy * w + cx) && t.water_level_m[cy * w + cx] <= t.sea_level_m + 1.0 {
+                continue;
+            }
+            for &rad in &[4.5f32, 6.5, 8.5] {
+                let ri = (rad + 1.5).ceil() as isize;
+                let mut rad_sum = 0.0f32;
+                let mut mag_sum = 0.0f32;
+                let mut octants = 0u8;
+                let mut steep_pts = 0usize;
+                for dy in -ri..=ri {
+                    for dx in -ri..=ri {
+                        let r = ((dx * dx + dy * dy) as f32).sqrt();
+                        if (r - rad).abs() > 1.35 || r < 1.0 {
+                            continue;
+                        }
+                        let i = (cy as isize + dy) as usize * w + (cx as isize + dx) as usize;
+                        let g_x = gx[i];
+                        let g_y = gy[i];
+                        let mag = (g_x * g_x + g_y * g_y).sqrt();
+                        if mag < 0.14 {
+                            continue;
+                        }
+                        steep_pts += 1;
+                        let rx = dx as f32 / r;
+                        let ry = dy as f32 / r;
+                        let align = ((g_x * rx + g_y * ry) / mag).abs();
+                        rad_sum += align * mag;
+                        mag_sum += mag;
+                        if align > 0.78 {
+                            let ang = (dy as f32).atan2(dx as f32).rem_euclid(2.0 * PI);
+                            let oct = ((ang / (2.0 * PI)) * 8.0).floor() as u8 % 8;
+                            octants |= 1 << oct;
+                        }
+                    }
+                }
+                // A true cookie-cutter circle has steep radial slopes surrounding at least 7 of 8 octants!
+                if steep_pts >= 14 && octants.count_ones() >= 7 && mag_sum > 1e-3 {
+                    let score = rad_sum / mag_sum;
+                    max_score = max_score.max(score);
+                    if score > 0.76 {
+                        if hits.iter().all(|&(hx, hy, _)| {
+                            let d2 = (hx as isize - cx as isize).pow(2) + (hy as isize - cy as isize).pow(2);
+                            d2 > 144
+                        }) {
+                            hits.push((cx, cy, score));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (hits.len(), max_score)
+}
+
+/// Counts isolated 1-cell land spikes surrounded by open sea (`>= 7` of 8 neighbours underwater),
+/// which B-spline macro interpolation turns into 200 m rectangular white surf boxes!
+fn detect_isolated_sea_spikes(t: &Terrain) -> usize {
+    let (w, h) = (t.width, t.height);
+    let mut spikes = 0usize;
+    for y in 2..h.saturating_sub(2) {
+        for x in 2..w.saturating_sub(2) {
+            let i = y * w + x;
+            if !t.is_land(i) || t.elevation_m[i] < t.sea_level_m + 4.0 {
+                continue;
+            }
+            let sea_nbs = D8_DX
+                .iter()
+                .zip(D8_DY.iter())
+                .filter(|&(&dx, &dy)| {
+                    let j = (y as i64 + dy) as usize * w + (x as i64 + dx) as usize;
+                    !t.is_land(j) && t.elevation_m[j] < t.sea_level_m - 0.5
+                })
+                .count();
+            if sea_nbs >= 7 {
+                spikes += 1;
+            }
+        }
+    }
+    spikes
 }
 
 fn orientation_bias(bins: &[f64; 8]) -> f32 {
@@ -966,11 +1107,17 @@ impl SubcellAccum {
                         self.water_step_glitches += 1;
                     }
                 }
-                // Deep calm water checkerboard/speckle check on lit dab color.
+                // Deep calm water checkerboard/speckle check using perceptual luminance delta > 0.06.
                 if water - bed > 3.0 && p.pk[2] != 0 {
                     self.deep_water_dabs += 1;
-                    let c = p.pk[2];
-                    if pw.pk[2] != c && pe.pk[2] != c && pn.pk[2] != c && ps.pk[2] != c {
+                    let lum_pk = |pk: u32| -> f32 {
+                        let r = (pk & 0xFF) as f32 / 255.0;
+                        let g = ((pk >> 8) & 0xFF) as f32 / 255.0;
+                        let b = ((pk >> 16) & 0xFF) as f32 / 255.0;
+                        0.2126 * r + 0.7152 * g + 0.0722 * b
+                    };
+                    let lc = lum_pk(p.pk[2]);
+                    if [pw, pe, pn, ps].iter().all(|q| (lum_pk(q.pk[2]) - lc).abs() > 0.06) {
                         self.deep_water_speckle += 1;
                     }
                 }

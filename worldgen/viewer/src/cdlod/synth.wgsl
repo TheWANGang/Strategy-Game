@@ -802,14 +802,16 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let seg_len = max(length(ba), 0.1);
             let tang = ba / seg_len;
             let rel = river_xz - (seg.p0 + ba * dh.y);
-            // Signed side: `+` is left of downstream direction, `-` is right.
+            // Smooth signed cross-channel position (`0` at centerline, `+1` left bank, `-1` right bank):
+            // avoids a discontinuous step cliff in `depth` down the river centerline `cross_s == 0`!
             let cross_s = tang.x * rel.y - tang.y * rel.x;
-            let side_sign = select(-1.0, 1.0, cross_s >= 0.0);
-            // Outside of bend -> `bend_out > 0` (cut bank); inside -> `bend_out < 0` (point bar).
-            let bend_out = clamp(-side_sign * curv * 2.2, -1.0, 1.0);
+            let side_smooth = clamp(cross_s / max(hw * 0.45, 2.0), -1.0, 1.0);
+            // Outside of bend -> `bend_out > 0` (deeper thalweg + cut bank); inside -> `bend_out < 0` (point bar).
+            let bend_out = clamp(-side_smooth * curv * 2.2, -1.0, 1.0);
 
             bank_dist = smin(bank_dist, d - hw, max(min(hw * 0.6, 14.0), 3.0));
 
+            let seg_slope = max((seg.water_y_m.x - seg.water_y_m.y) / seg_len, 0.0005);
             // Alternating pools (deep, calm) & riffles (shallow, bright whitewater) every ~6 channel widths.
             let pool_wave = sin(s_along / max(hw * 6.0, 18.0));
             let riffle = clamp(pool_wave * 0.5 + 0.5, 0.0, 1.0);
@@ -873,11 +875,12 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             }
 
             // Asymmetric valley wall: fade smoothly to zero across flat sandy beaches near sea level
-            // so rivers never carve a razor-thin dark scarp crack across the sand.
+            // and soften dry upper-meadow rills (`hw < 1.4 m`) so village greens don't get sharp V-ditches.
             let land_above_sea = smoothstep(0.0, 14.0, bed0 - sea_y);
+            let rill_soft = smoothstep(0.45, 1.4, hw);
             let hard_wall = mix(0.62, 1.65, hard);
             let bend_wall = mix(0.45, 1.65, bend_out * 0.5 + 0.5);
-            let wall = max(d - hw, 0.0) * WALL_SLOPE * hard_wall * bend_wall * land_above_sea;
+            let wall = max(d - hw, 0.0) * WALL_SLOPE * hard_wall * bend_wall * land_above_sea * mix(0.32, 1.0, rill_soft);
 
             // Round channel up to surface at the bank; on low coastal sand, flare the rim
             // smoothly outward so beaches slope gently into the water (no dark 1-dab scarp line).
@@ -927,8 +930,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
 
             // Flow speed & direction inside channel (slope + discharge driven), blended smoothly
             // across segments so bends and confluences have zero Voronoi velocity seams.
-            let seg_slope = max((seg.water_y_m.x - seg.water_y_m.y) / seg_len, 0.0005);
-            let speed = clamp(sqrt(seg_slope * 180.0) * (0.55 + 0.45 * (1.0 - 0.35 * pool_wave)) * (0.6 + 0.7 * hard), 0.25, 3.8);
+            let speed = clamp(sqrt(seg_slope * 180.0) * (0.55 + 0.45 * (1.0 - 0.35 * pool_wave)) * (0.6 + 0.7 * hard), 0.25, 4.2);
             let f_w = 1.0 - smoothstep(hw * 0.65, hw * 1.45, d);
             if f_w > 0.001 {
                 let wf = f_w * f_w;

@@ -13,6 +13,7 @@ members = [
     "crates/networking/transport",
     "crates/networking/transport-native",
     "crates/networking/transport-web",
+    "crates/networking/netclient",
     "examples/networking",
 ]
 
@@ -36,6 +37,7 @@ signaling = { path = "apps/signaling" }
 lobby = { path = "crates/lobby" }
 host = { path = "crates/host" }
 client = { path = "crates/client" }
+netclient = { path = "crates/networking/netclient" }
 prost = "0.14.6"
 prost-build = "0.14.6"
 protox = "0.10.0"
@@ -56,12 +58,13 @@ transport-web = { deps = ["transport"] }
 mesh = { deps = ["transport", "protocol"] }
 leadership = { deps = ["mesh"] }
 turnstate = { deps = [] }
-networking-demo = { deps = ["leadership", "mesh", "transport-web", "turnstate"] }
+networking-demo = { deps = ["netclient", "leadership", "mesh", "transport-web", "turnstate"] }
 lobby = { deps = ["protocol", "mesh"] }
 host = { deps = ["sim", "protocol", "mesh"] }
-client = { deps = ["sim", "protocol", "mesh", "leadership", "turnstate"] }
-web = { deps = ["sim", "protocol", "mesh", "transport", "transport-web", "lobby", "host", "client"] }
-native = { deps = ["sim", "protocol", "mesh", "transport", "transport-native", "lobby", "host", "client"] }
+netclient = { deps = ["mesh", "leadership", "turnstate"] }
+client = { deps = ["netclient"] }
+web = { deps = ["sim", "transport-web", "client"] }
+native = { deps = ["sim", "transport-native", "client"] }
 signaling = { deps = ["protocol"] }
 
 [workspace.lints.rust]
