@@ -34,6 +34,8 @@ struct TreeCtx {
     leaf: f32,
     // Where the trunk forks into limbs, the trunk's radius and the bark.
     fork: vec3<f32>,
+    // The bole's lowest drawn point (it draws back into the crown as the tree shrinks).
+    bole0: vec3<f32>,
     limb_r: f32,
     bark: u32,
 }
@@ -203,7 +205,10 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         t.crown_c = foot + vec3<f32>(0.0, cy, 0.0);
         t.fork = foot + vec3<f32>(0.0, min(trunk_top, cy), 0.0);
-        broadleaf(t, t.crown_c, r, ry, mat, ang, px);
+        let show_b = smoothstep(4.0, 8.0, h / px);
+        t.bole0 = foot + vec3<f32>(0.0, mix(crown_low, -2.0, show_b), 0.0);
+        broadleaf(t, t.crown_c, r, ry, mat, ang, px, show_b > 0.0);
+        return;
     }
 
     // The bole draws back up into the crown as the tree shrinks below about 8 px tall.

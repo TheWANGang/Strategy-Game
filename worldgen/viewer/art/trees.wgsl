@@ -19,88 +19,173 @@ fn branch_shows(r: f32, px: f32) -> bool {
     return 2.0 * r >= 0.7 * px;
 }
 
-// A broadleaf crown (spheroid at `cc`, radii r, ry), refined to the pixel. Seen from afar it
-// is one leafy mass; finer, seven clumps; finer, each four clumps; finer still, each of those
-// four. Every clump hangs on a branch from its parent's centre (the first from the fork of
-// the trunk), so the skeleton is there at every level: it shows where the leaves thin out
-// (close up, forest.wgsl `leaf_gap`, and in winter), and is drawn only then and only while
-// a branch is a third of a pixel wide or more. A clump's leaves shrink with the season
-// (`t.leaf`); bare, only the branches remain.
-fn broadleaf(t: TreeCtx, cc: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, px: f32) {
-    // Branches only matter where the leaves let them show: thin leaves or gaps close up.
+fn rnd3(seed: u32, salt: u32) -> vec3<f32> {
+    return vec3<f32>(seed_rnd(seed, salt), seed_rnd(seed, salt + 1u), seed_rnd(seed, salt + 2u)) - 0.5;
+}
+
+// The crown's outline (spheroid at `cc`, radii r, ry) in the unit direction `d`.
+fn envelope(cc: vec3<f32>, r: f32, ry: f32, d: vec3<f32>) -> vec3<f32> {
+    return cc + vec3<f32>(d.x * r, d.y * ry, d.z * r);
+}
+
+// A branch grows from `p0` towards `aim` in `n` (<= 4) bent steps: it sets off along its
+// first heading (`dir0`: sagging or leaning), then each step turns partly towards the aim
+// and partly by a seeded knot, so it bends, kinks and still ends near its aim. Returns the
+// joints 0..n.
+fn branch_path(p0: vec3<f32>, dir0: vec3<f32>, aim: vec3<f32>, n: u32, knot: f32, seed: u32, salt: u32) -> array<vec3<f32>, 5> {
+    var j: array<vec3<f32>, 5>;
+    j[0] = p0;
+    let step = length(aim - p0) / f32(n);
+    var d = dir0;
+    var p = p0;
+    for (var i = 1u; i <= 4u; i++) {
+        if i <= n {
+            let want = normalize(aim - p + vec3<f32>(0.0, 1e-4, 0.0));
+            d = normalize(mix(d, want, 0.5) + knot * rnd3(seed, salt + 3u * i));
+            p += d * step;
+        }
+        j[i] = p;
+    }
+    return j;
+}
+
+// Draws a branch's path as capsules, tapering from r0 to r1; a branch under about 10 px long
+// shows as one straight capsule (its bends are finer than a pixel can show).
+fn emit_path(t: TreeCtx, j: array<vec3<f32>, 5>, n: u32, r0: f32, r1: f32, px: f32) {
+    if !branch_shows(r0, px) {
+        return;
+    }
+    if length(j[n] - j[0]) < 10.0 * px {
+        emit_limb(t, j[0], j[n], 0.5 * (r0 + r1), -0.3);
+        return;
+    }
+    for (var i = 0u; i < 4u; i++) {
+        if i < n {
+            let r = mix(r0, r1, (f32(i) + 0.5) / f32(n));
+            if branch_shows(r, px) {
+                emit_limb(t, j[i], j[i + 1u], r, -0.3);
+            }
+        }
+    }
+}
+
+// A broadleaf tree, grown rather than assembled. The bole leans and bends up to the fork,
+// where it splits into two uneven leaders; four limbs leave the leaders on a spiral (the
+// golden angle), lower ones flatter. Every leader and limb carries four branches from its
+// joints, every branch three twigs, and each reaches out to the crown's outline (spheroid at
+// `cc`, radii r, ry) along a bent, knotted path; radii thin by the pipe rule.
+// Leaves: from afar one mass; finer, one clump per limb; then per branch; then per twig tip.
+// A child clump starts as an exact copy of its parent and moves out as it passes a pixel,
+// so detail emerges without popping. Wood is drawn only where it can show (thin leaves in
+// the season, or the gaps close up), and only while a branch is wide enough to see.
+fn broadleaf(t: TreeCtx, cc: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, px: f32, bole: bool) {
     let bare = t.leaf < 0.97 || leaf_gaps(px) > 0.0;
-    let ls = mix(0.25, 1.0, t.leaf); // clump size by leaf amount
+    let ls = mix(0.25, 1.0, t.leaf);
     let has_leaves = t.leaf > 0.02;
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let s = t.seed;
+    let R = t.limb_r;
+
+    // The bole: leaning, with a bend, from its foot to the fork.
+    let lean = rnd3(s, 100u) * vec3<f32>(0.1, 0.0, 0.1) * t.h;
+    let fork = t.fork + lean - vec3<f32>(0.0, 0.12 * t.h, 0.0);
+    if bole {
+        let bj = branch_path(t.bole0, normalize(up + 0.15 * rnd3(s, 104u)), fork, 3u, 0.12, s, 106u);
+        emit_path(t, bj, 3u, R, 0.85 * R, px);
+    }
+
     let rc = 0.55 * r;
     let rcy = 0.6 * ry;
     let t1 = select(emergence(2.0 * rc, px), 1.0, !has_leaves);
-    if t1 <= 0.0 {
-        emit(t, cc, r, ry, PART_SPHEROID, mat, t.tone);
+    if t1 <= 0.0 && !bare {
+        if has_leaves {
+            emit(t, cc, r * ls, ry * ls, PART_SPHEROID, mat, t.tone);
+        }
         return;
     }
     let r2 = 0.6 * rc;
     let r2y = 0.6 * rcy;
     let t2 = select(emergence(2.0 * r2, px), 1.0, !has_leaves);
-    let r3 = 0.55 * r2;
-    let r3y = 0.55 * r2y;
+    let r3 = 0.62 * r2;
+    let r3y = 0.62 * r2y;
     let t3 = select(emergence(2.0 * r3, px), 1.0, !has_leaves);
-    // Branches thin by about half a level, and reach past the clump centres to the crown's
-    // edge, where the twigs carry the leaves.
-    let b1 = 0.45 * t.limb_r;
-    let b2 = 0.22 * t.limb_r;
-    let b3 = 0.1 * t.limb_r;
-    for (var k = 0u; k < 7u; k++) {
-        // Six round the crown, alternately high and low, and one on top.
-        let jit = seed_rnd(t.seed, 20u + k);
-        let a = ang + f32(k) * 1.0471976 + (jit - 0.5) * 0.6;
-        var off = vec3<f32>(cos(a) * 0.5 * r, select(-0.22, 0.24, (k & 1u) == 0u) * ry, sin(a) * 0.5 * r);
-        if k == 6u {
-            off = vec3<f32>(0.0, 0.46 * ry, 0.0);
+
+    // The two leaders, then the four limbs that leave them.
+    var lead: array<array<vec3<f32>, 5>, 2>;
+    for (var li = 0u; li < 2u; li++) {
+        let a = ang + f32(li) * 3.14159 + (seed_rnd(s, 110u + li) - 0.5) * 1.2;
+        let pol = 0.35 + 0.35 * seed_rnd(s, 112u + li);
+        let d = vec3<f32>(cos(a) * sin(pol), cos(pol), sin(a) * sin(pol));
+        let aim = envelope(cc, r, ry, d) - (envelope(cc, r, ry, d) - cc) * 0.12;
+        lead[li] = branch_path(fork, normalize(up + 0.5 * d), aim, 4u, 0.18, s, 120u + 20u * li);
+    }
+    for (var k = 0u; k < 6u; k++) {
+        let sk = s ^ (k * 0x632BE5ABu + 0x1234567u);
+        var j1: array<vec3<f32>, 5>;
+        var r0 = 0.0;
+        if k < 2u {
+            j1 = lead[k];
+            r0 = select(0.62, 0.48, k == 1u) * R;
+        } else {
+            // A limb leaves a leader's joint: lower ones flatter, all on the golden spiral.
+            let li = k % 2u;
+            let base = lead[li][(k - 2u) / 2u + 1u];
+            let a = ang + f32(k) * 2.39996 + (seed_rnd(sk, 1u) - 0.5) * 0.7;
+            let pol = mix(1.45, 1.05, f32((k - 2u) / 2u)) + (seed_rnd(sk, 2u) - 0.5) * 0.3;
+            let d = vec3<f32>(cos(a) * sin(pol), cos(pol), sin(a) * sin(pol));
+            let aim = envelope(cc, r, ry, d) - (envelope(cc, r, ry, d) - cc) * 0.12;
+            // Set off sagging a little, then rise towards the light.
+            let d0 = normalize(vec3<f32>(d.x, -0.15, d.z));
+            j1 = branch_path(base, d0, aim, 4u, 0.22, sk, 10u);
+            r0 = 0.4 * R;
         }
-        let c1 = cc + off * t1;
-        let s1 = mix(r, rc, t1);
-        let s1y = mix(ry, rcy, t1);
-        // Clumps differ a little in shade, so they read once they show.
-        let tone1 = t.tone + (jit - 0.5) * 0.5 * t1;
-        if bare && branch_shows(b1, px) {
-            emit_limb(t, t.fork, cc + off * 1.3, b1, -0.3);
+        if bare {
+            emit_path(t, j1, 4u, r0, 0.3 * r0, px);
         }
+        // The limb's leaf mass: towards the crown's outline along the limb.
+        let dl = normalize((j1[4] - cc) / vec3<f32>(r, ry, r) + vec3<f32>(0.0, 1e-4, 0.0));
+        let c1 = cc + (envelope(cc, r, ry, dl) - cc) * 0.55;
+        let tone1 = t.tone + (seed_rnd(sk, 3u) - 0.5) * 0.5 * t1;
         if t2 <= 0.0 {
-            if has_leaves {
-                emit(t, c1, s1 * ls, s1y * ls, PART_SPHEROID, mat, tone1);
+            if has_leaves && t1 > 0.0 {
+                emit(t, mix(cc, c1, t1), mix(r, rc, t1) * ls, mix(ry, rcy, t1) * ls, PART_SPHEROID, mat, tone1);
+            } else if has_leaves && k == 0u {
+                emit(t, cc, r * ls, ry * ls, PART_SPHEROID, mat, t.tone);
             }
             continue;
         }
-        for (var j = 0u; j < 4u; j++) {
-            let jit2 = seed_rnd(t.seed, 40u + k * 4u + j);
-            let a2 = a + f32(j) * 1.5707963 + (jit2 - 0.5) * 0.8;
-            let off2 = vec3<f32>(cos(a2) * 0.45 * rc, select(-0.1, 0.3, (j & 1u) == 0u) * rcy, sin(a2) * 0.45 * rc);
-            let c2 = c1 + off2 * t2;
-            let s2 = mix(s1, r2, t2);
-            let s2y = mix(s1y, r2y, t2);
-            let tone2 = tone1 + (jit2 - 0.5) * 0.4 * t2;
-            if bare && branch_shows(b2, px) {
-                emit_limb(t, cc + off * 0.9, cc + off * 1.3 + off2 * 1.4, b2, -0.3);
+        for (var m = 0u; m < 4u; m++) {
+            let sm = sk ^ (m * 0x2545F491u + 0x9E37u);
+            let base = j1[m + 1u];
+            let rb = r0 * mix(0.45, 0.3, f32(m) / 3.0);
+            // Branches spread round their limb and out to the crown's outline.
+            let d = normalize(dl + 0.9 * rnd3(sm, 4u) + vec3<f32>(0.0, 0.15, 0.0));
+            let aim = envelope(cc, r, ry, d);
+            let j2 = branch_path(base, normalize(d - 0.2 * up), aim, 3u, 0.3, sm, 10u);
+            if bare {
+                emit_path(t, j2, 3u, rb, 0.35 * rb, px);
             }
+            let c2 = mix(base, aim, 0.65);
+            let tone2 = tone1 + (seed_rnd(sm, 3u) - 0.5) * 0.4 * t2;
             if t3 <= 0.0 {
                 if has_leaves {
-                    emit(t, c2, s2 * ls, s2y * ls, PART_SPHEROID, mat, tone2);
+                    emit(t, mix(c1, c2, t2), mix(rc, r2, t2) * ls, mix(rcy, r2y, t2) * ls, PART_SPHEROID, mat, tone2);
                 }
                 continue;
             }
-            // The finest clumps lean outward and up, away from the crown's middle.
-            let out2 = normalize(off + off2 + vec3<f32>(0.0, 0.3 * ry, 0.0));
-            for (var m = 0u; m < 4u; m++) {
-                let jit3 = seed_rnd(t.seed, 80u + (k * 4u + j) * 4u + m);
-                let a3 = a2 + f32(m) * 1.5707963 + (jit3 - 0.5) * 1.2;
-                let off3 = 0.5 * r2 * normalize(vec3<f32>(cos(a3), select(-0.3, 0.5, (m & 1u) == 0u), sin(a3)) + 0.8 * out2);
-                if bare && branch_shows(b3, px) {
-                    let base = cc + off * 1.3 + off2 * 1.0;
-                    emit_limb(t, base, base + off2 * 0.4 + off3 * 1.6, b3, -0.3);
+            for (var q = 0u; q < 3u; q++) {
+                let sq = sm ^ (q * 0x68E31DA4u + 0x51u);
+                let tb = j2[q + 1u];
+                // A twig: a short kinked spray outward and up from its branch.
+                let dt = normalize(normalize(tb - cc + vec3<f32>(0.0, 1e-4, 0.0)) + 0.8 * rnd3(sq, 4u) + vec3<f32>(0.0, 0.3, 0.0));
+                let tip_aim = tb + dt * 0.3 * r;
+                let j3 = branch_path(tb, dt, tip_aim, 2u, 0.35, sq, 10u);
+                if bare {
+                    emit_path(t, j3, 2u, 0.3 * rb, 0.15 * rb, px);
                 }
                 if has_leaves {
-                    emit(t, c2 + off3 * t3, mix(s2, r3, t3) * ls, mix(s2y, r3y, t3) * ls, PART_SPHEROID, mat,
-                        tone2 + (jit3 - 0.5) * 0.3 * t3);
+                    emit(t, mix(c2, j3[2], t3), mix(r2, r3, t3) * ls, mix(r2y, r3y, t3) * ls, PART_SPHEROID, mat,
+                        tone2 + (seed_rnd(sq, 3u) - 0.5) * 0.3 * t3);
                 }
             }
         }
