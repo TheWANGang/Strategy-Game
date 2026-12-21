@@ -50,14 +50,25 @@ pub(super) struct GroundFrame {
 }
 
 impl Ground {
-    pub fn new(device: &wgpu::Device, scene_bgl: &wgpu::BindGroupLayout, terrain_shader: &wgpu::ShaderModule) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        scene_bgl: &wgpu::BindGroupLayout,
+        terrain_shader: &wgpu::ShaderModule,
+    ) -> Self {
         let lattice_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod lattice bgl"),
             entries: &[
-                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
+                uniform_entry(
+                    0,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                ),
                 storage_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 // The palette, for dabs split along steep faces (ground_surface.wgsl).
-                texture_entry(5, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(
+                    5,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
             ],
         });
         let expand_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -80,7 +91,11 @@ impl Ground {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
-                texture_entry(5, wgpu::ShaderStages::COMPUTE, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(
+                    5,
+                    wgpu::ShaderStages::COMPUTE,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -95,11 +110,13 @@ impl Ground {
         });
         let expand_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("cdlod lattice expand"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("cdlod lattice expand layout"),
-                bind_group_layouts: &[Some(scene_bgl), Some(&expand_bgl)],
-                immediate_size: 0,
-            })),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("cdlod lattice expand layout"),
+                    bind_group_layouts: &[Some(scene_bgl), Some(&expand_bgl)],
+                    immediate_size: 0,
+                }),
+            ),
             module: terrain_shader,
             entry_point: Some("cs_expand"),
             compilation_options: Default::default(),
@@ -107,11 +124,13 @@ impl Ground {
         });
         let look_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("cdlod lattice look"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("cdlod lattice look layout"),
-                bind_group_layouts: &[Some(scene_bgl), Some(&expand_bgl)],
-                immediate_size: 0,
-            })),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("cdlod lattice look layout"),
+                    bind_group_layouts: &[Some(scene_bgl), Some(&expand_bgl)],
+                    immediate_size: 0,
+                }),
+            ),
             module: terrain_shader,
             entry_point: Some("cs_look"),
             compilation_options: Default::default(),
@@ -119,11 +138,13 @@ impl Ground {
         });
         let light_dab_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("cdlod lattice light"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("cdlod lattice light layout"),
-                bind_group_layouts: &[Some(scene_bgl), Some(&expand_bgl)],
-                immediate_size: 0,
-            })),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("cdlod lattice light layout"),
+                    bind_group_layouts: &[Some(scene_bgl), Some(&expand_bgl)],
+                    immediate_size: 0,
+                }),
+            ),
             module: terrain_shader,
             entry_point: Some("cs_light_dab"),
             compilation_options: Default::default(),
@@ -160,22 +181,27 @@ impl Ground {
             cache: None,
         });
         // The ground in the shadow map: the same lattice mesh, seen from the sun.
-        let lattice_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod lattice shadow pipeline"),
-            layout: Some(&lattice_layout),
-            vertex: wgpu::VertexState {
-                module: terrain_shader,
-                entry_point: Some("vs_lattice_shadow"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: None,
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(depth_state()),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let lattice_shadow_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("cdlod lattice shadow pipeline"),
+                layout: Some(&lattice_layout),
+                vertex: wgpu::VertexState {
+                    module: terrain_shader,
+                    entry_point: Some("vs_lattice_shadow"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: None,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(depth_state()),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
         let lattice_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod lattice"),
             size: 48,
@@ -234,14 +260,16 @@ impl Ground {
         let fine = (k - 1.0).exp2();
         let grow = k - f;
         let hh = v.half_width_m * v.out[1] as f32 / v.out[0].max(1) as f32;
-        let base_r = (v.half_width_m.powi(2) + (hh / v.eye_up.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
+        let base_r =
+            (v.half_width_m.powi(2) + (hh / v.eye_up.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
         let tile_m = 8.0 * fine;
         // Cap the lattice side `n <= 1604` (~164 MB) so extreme close-ups on 1.5 km cliffs never
         // blow up storage memory while covering normal valleys and peaks completely.
         let max_r = (99.0 * tile_m).max(base_r);
         let r = (base_r + v.relief_margin_m).min(max_r);
         // Never past what one storage binding holds (64 B a point, n = tiles * 8 + 4 a side).
-        let n_max = ((device.limits().max_storage_buffer_binding_size as f64 / 64.0).sqrt() as i32 - 4) / 8;
+        let n_max =
+            ((device.limits().max_storage_buffer_binding_size as f64 / 64.0).sqrt() as i32 - 4) / 8;
         let r = r.min((n_max - 1) as f32 * tile_m * 0.5);
         let i0 = ((v.focus_world[0] - r) / tile_m).floor() as i32 * 8;
         let j0 = ((v.focus_world[1] - r) / tile_m).floor() as i32 * 8;
@@ -263,26 +291,55 @@ impl Ground {
         let mut bytes = [0u8; 48];
         bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[i0 - 2, j0 - 2, mesh_tiles, n]));
         bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[fine, k, grow, MESH_STEP as f32]));
-        bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[v.out[0] as f32, v.out[1] as f32, 0.0, 0.0f32]));
+        bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[
+            v.out[0] as f32,
+            v.out[1] as f32,
+            0.0,
+            0.0f32,
+        ]));
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
             layout: &self.surface_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: store.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(palette_view) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: store.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(palette_view),
+                },
             ],
         });
         let store_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice expand bg"),
             layout: &self.store_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: store.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(shadow_view) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(shadow_samp) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(palette_view) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: store.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(shadow_samp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(palette_view),
+                },
             ],
         });
         GroundFrame {

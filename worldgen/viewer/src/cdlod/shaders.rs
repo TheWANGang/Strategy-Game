@@ -40,6 +40,7 @@ pub const TREE_PARTS: &str = concat!(
     include_str!("synth.wgsl"),
     include_str!("forest_common.wgsl"),
     include_str!("forest_map.wgsl"),
+    art!("conifers.wgsl"),
     art!("trees.wgsl"),
     include_str!("tree_parts.wgsl")
 );
@@ -52,6 +53,7 @@ pub const FOREST: &str = concat!(
     include_str!("noise.wgsl"),
     include_str!("synth.wgsl"),
     include_str!("forest_common.wgsl"),
+    art!("conifers.wgsl"),
     art!("houses.wgsl"),
     art!("props.wgsl"),
     include_str!("house_fields.wgsl"),
@@ -63,16 +65,38 @@ pub const ALL: [&str; 4] = [TERRAIN, LIGHT, TREE_PARTS, FOREST];
 
 /// The files of each module, relative to the viewer crate, in the order of the consts above.
 const FILES: [&[&str]; 4] = [
-    &["art/materials.wgsl", "art/light.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/cdlod.wgsl", "src/cdlod/ground_expand.wgsl", "src/cdlod/ground_material.wgsl", "src/cdlod/ground_light.wgsl", "src/cdlod/ground_surface.wgsl"],
-    &["art/materials.wgsl", "art/light.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/cdlod_light.wgsl"],
+    &[
+        "art/materials.wgsl",
+        "art/light.wgsl",
+        "art/ground.wgsl",
+        "src/cdlod/cover.wgsl",
+        "src/cdlod/canopy.wgsl",
+        "src/cdlod/frame.wgsl",
+        "src/cdlod/noise.wgsl",
+        "src/cdlod/synth.wgsl",
+        "src/cdlod/cdlod.wgsl",
+        "src/cdlod/ground_expand.wgsl",
+        "src/cdlod/ground_material.wgsl",
+        "src/cdlod/ground_light.wgsl",
+        "src/cdlod/ground_surface.wgsl",
+    ],
+    &[
+        "art/materials.wgsl",
+        "art/light.wgsl",
+        "src/cdlod/frame.wgsl",
+        "src/cdlod/noise.wgsl",
+        "src/cdlod/cdlod_light.wgsl",
+    ],
     &[
         "art/materials.wgsl",
         "src/cdlod/cover.wgsl",
         "src/cdlod/canopy.wgsl",
-        "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl",
+        "src/cdlod/frame.wgsl",
+        "src/cdlod/noise.wgsl",
         "src/cdlod/synth.wgsl",
         "src/cdlod/forest_common.wgsl",
         "src/cdlod/forest_map.wgsl",
+        "art/conifers.wgsl",
         "art/trees.wgsl",
         "src/cdlod/tree_parts.wgsl",
     ],
@@ -80,9 +104,11 @@ const FILES: [&[&str]; 4] = [
         "art/materials.wgsl",
         "src/cdlod/cover.wgsl",
         "src/cdlod/canopy.wgsl",
-        "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl",
+        "src/cdlod/frame.wgsl",
+        "src/cdlod/noise.wgsl",
         "src/cdlod/synth.wgsl",
         "src/cdlod/forest_common.wgsl",
+        "art/conifers.wgsl",
         "art/houses.wgsl",
         "art/props.wgsl",
         "src/cdlod/house_fields.wgsl",
@@ -102,7 +128,10 @@ pub fn source(i: usize) -> std::borrow::Cow<'static, str> {
             match std::fs::read_to_string(&path) {
                 Ok(t) => s.push_str(&t),
                 Err(e) => {
-                    eprintln!("VIEWER_SHADER_DIR: {}: {e}; using built-in shaders", path.display());
+                    eprintln!(
+                        "VIEWER_SHADER_DIR: {}: {e}; using built-in shaders",
+                        path.display()
+                    );
                     return ALL[i].into();
                 }
             }
@@ -118,8 +147,10 @@ mod tests {
     fn file_lists_match_the_built_in_modules() {
         let dir = env!("CARGO_MANIFEST_DIR");
         for (i, files) in super::FILES.iter().enumerate() {
-            let s: String =
-                files.iter().map(|f| std::fs::read_to_string(std::path::Path::new(dir).join(f)).unwrap()).collect();
+            let s: String = files
+                .iter()
+                .map(|f| std::fs::read_to_string(std::path::Path::new(dir).join(f)).unwrap())
+                .collect();
             assert_eq!(s, super::ALL[i], "module {i}");
         }
     }

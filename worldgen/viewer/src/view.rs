@@ -95,9 +95,7 @@ impl Camera {
         let (nx, ny) = (at[0] as f64 / w * 2.0 - 1.0, 1.0 - at[1] as f64 / h * 2.0);
         let half_w = self.half_m as f64;
         let half_h = half_w * h / w;
-        let p0 = self.target
-            + right * (nx * half_w)
-            + up * (ny * half_h);
+        let p0 = self.target + right * (nx * half_w) + up * (ny * half_h);
         let mut t = p0.y / d.y;
         for _ in 0..8 {
             let q = p0 - d * t;
@@ -115,8 +113,14 @@ pub fn ground_goal(target: DVec3, half_m: f32, ground: impl Fn(f64, f64) -> f64)
     let mut sum = 0.0;
     for (dx, dz, w) in [
         (0.0, 0.0, 2.0),
-        (r, 0.0, 1.0), (-r, 0.0, 1.0), (0.0, r, 1.0), (0.0, -r, 1.0),
-        (r * 0.5, 0.0, 1.0), (-r * 0.5, 0.0, 1.0), (0.0, r * 0.5, 1.0), (0.0, -r * 0.5, 1.0),
+        (r, 0.0, 1.0),
+        (-r, 0.0, 1.0),
+        (0.0, r, 1.0),
+        (0.0, -r, 1.0),
+        (r * 0.5, 0.0, 1.0),
+        (-r * 0.5, 0.0, 1.0),
+        (0.0, r * 0.5, 1.0),
+        (0.0, -r * 0.5, 1.0),
     ] {
         sum += ground(target.x + dx, target.z + dz).max(0.0) * w;
     }

@@ -10,27 +10,27 @@
 
 pub mod borders;
 pub mod config;
+mod forest;
+mod gpu;
+mod ground;
 pub mod palette;
+mod river_level;
 pub mod river_sdf;
 pub mod settlement;
 pub mod shaders;
-mod gpu;
-mod forest;
-mod ground;
 mod tools;
 pub mod view_dump;
-mod river_level;
 #[cfg(not(target_arch = "wasm32"))]
 mod visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
 mod world_eval;
 
 use gpu::*;
-#[allow(unused_imports)]
-pub use tools::pick_focus_site;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
 pub use ground::LatPointCpu;
+#[allow(unused_imports)]
+pub use tools::pick_focus_site;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tools::{run_anim, run_coast_eval, run_snapshot, run_sweep};
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,8 +39,8 @@ pub use visual_eval::run_visual_eval;
 pub use world_eval::run_world_eval;
 
 use bytemuck::{Pod, Zeroable};
-use wgpu::{self, util::DeviceExt};
 use glam::{DVec3, Mat4, Vec3, Vec4};
+use wgpu::{self, util::DeviceExt};
 
 use crate::world::{World, flags};
 
@@ -224,7 +224,6 @@ pub struct CdlodRenderer {
 
 impl CdlodRenderer {
     pub fn new(device: &wgpu::Device, scale: ScaleConfig) -> Self {
-
         let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("cdlod shadow map"),
             size: wgpu::Extent3d {
@@ -252,7 +251,10 @@ impl CdlodRenderer {
         let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod scene bgl"),
             entries: &[
-                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
+                uniform_entry(
+                    0,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                ),
                 texture_entry(
                     3,
                     wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
@@ -276,7 +278,10 @@ impl CdlodRenderer {
                 ),
                 // The world for `synth_at` (synth.wgsl): params, macro fields, rock, river
                 // segments and their bins.
-                uniform_entry(8, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
+                uniform_entry(
+                    8,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                ),
                 texture_entry(
                     9,
                     wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
@@ -287,8 +292,14 @@ impl CdlodRenderer {
                     wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
-                storage_entry(11, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
-                storage_entry(12, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
+                storage_entry(
+                    11,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                ),
+                storage_entry(
+                    12,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                ),
                 // Cells that carry a stream.
                 texture_entry(
                     13,
@@ -322,12 +333,28 @@ impl CdlodRenderer {
                 uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
                 texture_entry(1, wgpu::ShaderStages::FRAGMENT, nf),
                 texture_entry(2, wgpu::ShaderStages::FRAGMENT, nf),
-                texture_entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Depth),
-                texture_entry(4, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Depth),
-                sampler_entry(5, wgpu::ShaderStages::FRAGMENT, wgpu::SamplerBindingType::Comparison),
+                texture_entry(
+                    3,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::TextureSampleType::Depth,
+                ),
+                texture_entry(
+                    4,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::TextureSampleType::Depth,
+                ),
+                sampler_entry(
+                    5,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::SamplerBindingType::Comparison,
+                ),
                 texture_entry(6, wgpu::ShaderStages::FRAGMENT, nf),
                 texture_entry(7, wgpu::ShaderStages::FRAGMENT, nf),
-                texture_entry(8, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Uint),
+                texture_entry(
+                    8,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::TextureSampleType::Uint,
+                ),
                 storage_entry(9, wgpu::ShaderStages::FRAGMENT),
             ],
         });
@@ -545,11 +572,26 @@ impl CdlodRenderer {
         self.elev_cells = t.elevation_m.clone();
 
         let (segs, mouths, levels) = extract_river_network(world, &self.scale, MAX_RIVER_SEGMENTS);
-        self.drain_view = Some(drain_texture(device, queue, world, &levels, self.scale.cell_m as f32));
+        self.drain_view = Some(drain_texture(
+            device,
+            queue,
+            world,
+            &levels,
+            self.scale.cell_m as f32,
+        ));
         self.river_count = segs.len() as u32;
-        let deltas = mouths.iter().filter(|m| m.kind == RiverMouthKind::Delta).count();
-        let estuaries = mouths.iter().filter(|m| m.kind == RiverMouthKind::Estuary).count();
-        let barred = mouths.iter().filter(|m| m.kind == RiverMouthKind::Barred).count();
+        let deltas = mouths
+            .iter()
+            .filter(|m| m.kind == RiverMouthKind::Delta)
+            .count();
+        let estuaries = mouths
+            .iter()
+            .filter(|m| m.kind == RiverMouthKind::Estuary)
+            .count();
+        let barred = mouths
+            .iter()
+            .filter(|m| m.kind == RiverMouthKind::Barred)
+            .count();
         log::info!(
             "cdlod rivers: {} segments, {} mouths ({deltas} delta, {estuaries} estuary, {barred} barred)",
             self.river_count,
@@ -594,7 +636,9 @@ impl CdlodRenderer {
         if self.river_count > 0 {
             self.write_synth_params(queue, [0.0; 4]);
             let scene_bg = self.scene_bind_group(device);
-            let pending = self.river_ground.start(device, queue, &scene_bg, &levels.probe_points());
+            let pending = self
+                .river_ground
+                .start(device, queue, &scene_bg, &levels.probe_points());
             self.river_pending = Some((levels, pending));
             // Natively the read is back at once, so the first frame already has it.
             #[cfg(not(target_arch = "wasm32"))]
@@ -637,8 +681,14 @@ impl CdlodRenderer {
                 let hmax = sg.half_width_m[0].max(sg.half_width_m[1]);
                 // Mouth reach (5.5 widths), valley (70 m), the river warp (19 m), a margin.
                 let reach = hmax * 5.5 + 70.0 + 19.0 + 4.0;
-                let lo = [sg.p0[0].min(sg.p1[0]) - reach, sg.p0[1].min(sg.p1[1]) - reach];
-                let hi = [sg.p0[0].max(sg.p1[0]) + reach, sg.p0[1].max(sg.p1[1]) + reach];
+                let lo = [
+                    sg.p0[0].min(sg.p1[0]) - reach,
+                    sg.p0[1].min(sg.p1[1]) - reach,
+                ];
+                let hi = [
+                    sg.p0[0].max(sg.p1[0]) + reach,
+                    sg.p0[1].max(sg.p1[1]) + reach,
+                ];
                 let bx0 = ((lo[0] / BIN_M).floor().max(0.0) as usize).min(nx - 1);
                 let bx1 = ((hi[0] / BIN_M).floor().max(0.0) as usize).min(nx - 1);
                 let bz0 = ((lo[1] / BIN_M).floor().max(0.0) as usize).min(nz - 1);
@@ -661,11 +711,13 @@ impl CdlodRenderer {
             }
             let max_bin = bins.iter().map(Vec::len).max().unwrap_or(0);
             log::info!("cdlod river bins: {nx}x{nz}, most segments in a bin {max_bin}");
-            self.river_bins_buf = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cdlod river bins"),
-                contents: bytemuck::cast_slice(&flat),
-                usage: wgpu::BufferUsages::STORAGE,
-            }));
+            self.river_bins_buf = Some(device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("cdlod river bins"),
+                    contents: bytemuck::cast_slice(&flat),
+                    usage: wgpu::BufferUsages::STORAGE,
+                },
+            ));
         }
         self.river_segs = segs;
     }
@@ -713,7 +765,9 @@ impl CdlodRenderer {
                 self.upload_rivers(device, segs);
                 self.dump.world.river_segments = self.river_count;
             }
-            Err(e) => log::warn!("cdlod river levels: the ground read failed ({e}); streams keep their cell levels"),
+            Err(e) => log::warn!(
+                "cdlod river levels: the ground read failed ({e}); streams keep their cell levels"
+            ),
         }
         self.river_pending = None;
         self.cached_tile_rect = [f32::NAN; 4];
@@ -753,7 +807,10 @@ impl CdlodRenderer {
                             .expect("load_world uploads the land cover"),
                     ),
                 },
-                wgpu::BindGroupEntry { binding: 8, resource: self.synth_buf.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: self.synth_buf.as_entire_binding(),
+                },
                 wgpu::BindGroupEntry {
                     binding: 9,
                     resource: wgpu::BindingResource::TextureView(self.macro_view.as_ref().unwrap()),
@@ -762,7 +819,10 @@ impl CdlodRenderer {
                     binding: 10,
                     resource: wgpu::BindingResource::TextureView(self.rock_view.as_ref().unwrap()),
                 },
-                wgpu::BindGroupEntry { binding: 11, resource: self.river_buf.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: self.river_buf.as_ref().unwrap().as_entire_binding(),
+                },
                 wgpu::BindGroupEntry {
                     binding: 12,
                     resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
@@ -886,7 +946,8 @@ impl CdlodRenderer {
         // exactly on the focus slid its texels under the ground and every shadow edge crawled.
         let shadow_core_half_m = half_width_m * 1.45;
         let shadow_half_m = shadow_core_half_m * SHADOW_RES as f32 / SHADOW_CORE_RES as f32;
-        let (shadow_world, shadow_cell) = snap_to_shadow_texels(target_world, sun, shadow_core_half_m);
+        let (shadow_world, shadow_cell) =
+            snap_to_shadow_texels(target_world, sun, shadow_core_half_m);
         let shadow_focus = origin.to_local(shadow_world);
         let sun_vp = build_sun_vp(shadow_focus, sun, shadow_half_m);
 
@@ -1002,8 +1063,18 @@ impl CdlodRenderer {
             }
             let ng = deco.counts[2] as usize;
             if (deco.counts[0] > seg0 || deco.counts[1] > plot0) && ng < MAX_DECO_GROUPS {
-                deco.groups[ng * 2] = [lo[0] - deco_margin, lo[1] - deco_margin, hi[0] + deco_margin, hi[1] + deco_margin];
-                deco.groups[ng * 2 + 1] = [seg0 as f32, deco.counts[0] as f32, plot0 as f32, deco.counts[1] as f32];
+                deco.groups[ng * 2] = [
+                    lo[0] - deco_margin,
+                    lo[1] - deco_margin,
+                    hi[0] + deco_margin,
+                    hi[1] + deco_margin,
+                ];
+                deco.groups[ng * 2 + 1] = [
+                    seg0 as f32,
+                    deco.counts[0] as f32,
+                    plot0 as f32,
+                    deco.counts[1] as f32,
+                ];
                 deco.counts[2] += 1;
             } else {
                 // No group to find them by: drop this settlement's ground marks.
@@ -1052,12 +1123,7 @@ impl CdlodRenderer {
                 season() as f32,
             ],
             tile_rect,
-            focus: [
-                focus_local.x,
-                focus_local.y,
-                focus_local.z,
-                time_s,
-            ],
+            focus: [focus_local.x, focus_local.y, focus_local.z, time_s],
             sun: [sun.x, sun.y, sun.z, half_width_m],
             eye: [eye_dir.x, eye_dir.y, eye_dir.z, art_px_m],
             world: [TILE_RES as f32, ww_m as f32, wh_m as f32, self.sea_level_m],
@@ -1089,7 +1155,6 @@ impl CdlodRenderer {
             &self.shadow_samp,
             self.palette_view.as_ref().unwrap(),
         );
-
 
         let scene_bg = self.scene_bind_group(device);
 
@@ -1125,7 +1190,8 @@ impl CdlodRenderer {
         // Ground stages 1-2: lattice points that newly entered the window (`cs_expand`), then
         // the look of each dab that can show (`cs_look`). Before the shadow pass, which draws
         // the ground from the same store.
-        self.ground.expand(&mut encoder, &scene_bg, &gf, self.prof_c(4));
+        self.ground
+            .expand(&mut encoder, &scene_bg, &gf, self.prof_c(4));
 
         // Pass 1: Shadow map (cached across stationary camera frames!).
         // Keyed on the window's step, the zoom and the part refinement (yaw, art pixel): the
@@ -1158,12 +1224,20 @@ impl CdlodRenderer {
             });
             spass.set_bind_group(0, &scene_bg, &[]);
             self.ground.draw_shadow(&mut spass, &gf);
-            self.forest.draw(&mut spass, &forest_bg, &house_buf, house_count, half_width_m, true);
+            self.forest.draw(
+                &mut spass,
+                &forest_bg,
+                &house_buf,
+                house_count,
+                half_width_m,
+                true,
+            );
             self.cached_shadow_key = shadow_key;
         }
 
         // Ground stage 3: light each dab (after the shadow map).
-        self.ground.light(&mut encoder, &scene_bg, &gf, self.prof_c(6));
+        self.ground
+            .light(&mut encoder, &scene_bg, &gf, self.prof_c(6));
 
         // Pass 2: G-buffer of dabs: material, tone, normal, depth, and each pixel's dab centre.
         let g_albedo_view = self.g_albedo_view.as_ref().unwrap();
@@ -1223,7 +1297,14 @@ impl CdlodRenderer {
             });
             rpass.set_bind_group(0, &scene_bg, &[]);
             self.ground.draw(&mut rpass, &gf);
-            self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
+            self.forest.draw(
+                &mut rpass,
+                &forest_bg,
+                &house_buf,
+                house_count,
+                half_width_m,
+                false,
+            );
         }
 
         // Pass 3: compose the picture from the G-buffer.
@@ -1231,19 +1312,50 @@ impl CdlodRenderer {
             label: Some("cdlod light bg"),
             layout: &self.light_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(g_albedo_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(g_norm_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(g_depth_view) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.shadow_samp) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.frame_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(g_albedo_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(g_norm_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(g_depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&self.shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&self.shadow_samp),
+                },
                 wgpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(self.palette_view.as_ref().expect("load_world uploads the palette")),
+                    resource: wgpu::BindingResource::TextureView(
+                        self.palette_view
+                            .as_ref()
+                            .expect("load_world uploads the palette"),
+                    ),
                 },
-                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(g_dab_view) },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.borders.parcel_view) },
-                wgpu::BindGroupEntry { binding: 9, resource: self.borders.buf.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(g_dab_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(&self.borders.parcel_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: self.borders.buf.as_entire_binding(),
+                },
             ],
         });
         {
@@ -1462,7 +1574,12 @@ impl CdlodRenderer {
 /// The tree sites round the view: the first lattice cell and the side in cells. A square
 /// that holds the view's ground footprint at any turn, plus room for trees standing just
 /// outside it whose crowns or shadows reach in; it moves in whole steps.
-fn tree_window(target_world: DVec3, half_width_m: f32, aspect: f32, pitch_deg: f32) -> ([i64; 2], u32) {
+fn tree_window(
+    target_world: DVec3,
+    half_width_m: f32,
+    aspect: f32,
+    pitch_deg: f32,
+) -> ([i64; 2], u32) {
     let hw = half_width_m as f64;
     let hd = hw / aspect.max(0.1) as f64 / (pitch_deg as f64).to_radians().sin().max(0.2);
     let r = (hw * hw + hd * hd).sqrt() + 150.0;
@@ -1559,8 +1676,15 @@ fn snap_to_shadow_texels(target: DVec3, sun_dir: Vec3, core_half_m: f32) -> (DVe
     let fd = f.as_dvec3();
     let (r, u, d) = (target.dot(right), target.dot(up), target.dot(fd));
     let snap = |v: f64| (v / step).round() * step;
-    let cell = [(r / step).round() as f32, (u / step).round() as f32, (d / step).round() as f32];
-    (target + right * (snap(r) - r) + up * (snap(u) - u) + fd * (snap(d) - d), cell)
+    let cell = [
+        (r / step).round() as f32,
+        (u / step).round() as f32,
+        (d / step).round() as f32,
+    ];
+    (
+        target + right * (snap(r) - r) + up * (snap(u) - u) + fd * (snap(d) - d),
+        cell,
+    )
 }
 
 fn build_sun_vp(focus_local: Vec3, sun_dir: Vec3, half_m: f32) -> Mat4 {
@@ -1607,7 +1731,11 @@ fn drain_texture(
         queue,
         &wgpu::TextureDescriptor {
             label: Some("cdlod drainage"),
-            size: wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: w as u32,
+                height: h as u32,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -1640,7 +1768,11 @@ fn rock_texture(device: &wgpu::Device, queue: &wgpu::Queue, world: &World) -> wg
     }
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("cdlod rock"),
-        size: wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w as u32,
+            height: h as u32,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -1661,7 +1793,11 @@ fn rock_texture(device: &wgpu::Device, queue: &wgpu::Queue, world: &World) -> wg
             bytes_per_row: Some((w * 16) as u32),
             rows_per_image: Some(h as u32),
         },
-        wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: w as u32,
+            height: h as u32,
+            depth_or_array_layers: 1,
+        },
     );
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
@@ -1773,7 +1909,10 @@ mod tests {
                 let span = s as f64 * FOREST_SPACING_M;
                 for (v, c0) in [(t.x, c[0]), (t.z, c[1])] {
                     let lo = c0 as f64 * FOREST_SPACING_M;
-                    assert!(v - lo > reach && lo + span - v > reach, "view off the window at {v}");
+                    assert!(
+                        v - lo > reach && lo + span - v > reach,
+                        "view off the window at {v}"
+                    );
                 }
             }
         }

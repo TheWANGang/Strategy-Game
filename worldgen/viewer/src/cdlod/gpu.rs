@@ -35,7 +35,10 @@ pub(super) fn depth_state() -> wgpu::DepthStencilState {
     }
 }
 
-pub(super) fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn uniform_entry(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
@@ -48,7 +51,10 @@ pub(super) fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgp
     }
 }
 
-pub(super) fn storage_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn storage_entry(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
@@ -105,8 +111,17 @@ pub(super) fn sampler_entry(
 }
 
 /// The passes `GpuTimes` measures, in query order (begin, end per pass).
-pub(super) const PROF_PASSES: [&str; 9] =
-    ["unused", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light"];
+pub(super) const PROF_PASSES: [&str; 9] = [
+    "unused",
+    "forest map",
+    "tree parts",
+    "shadow",
+    "lattice expand",
+    "gbuf",
+    "ground light",
+    "prop sites",
+    "light",
+];
 
 /// Timestamp queries round each pass, read back by the snapshot tool.
 pub(super) struct GpuTimes {
@@ -125,7 +140,11 @@ impl CdlodRenderer {
         let n = 2 * PROF_PASSES.len() as u32;
         let size = 8 * n as u64;
         self.prof = Some(GpuTimes {
-            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("cdlod gpu times"), ty: wgpu::QueryType::Timestamp, count: n }),
+            set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("cdlod gpu times"),
+                ty: wgpu::QueryType::Timestamp,
+                count: n,
+            }),
             resolve: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cdlod gpu times resolve"),
                 size,
@@ -177,7 +196,11 @@ impl CdlodRenderer {
                 .enumerate()
                 .map(|(i, n)| {
                     let (a, b) = (t[2 * i], t[2 * i + 1]);
-                    let ms = if b > a { (b - a) as f64 * p.period_ns as f64 / 1e6 } else { 0.0 };
+                    let ms = if b > a {
+                        (b - a) as f64 * p.period_ns as f64 / 1e6
+                    } else {
+                        0.0
+                    };
                     (*n, ms)
                 })
                 .collect()
@@ -188,7 +211,10 @@ impl CdlodRenderer {
 }
 
 /// Timestamp writes for compute pass `i` of `PROF_PASSES`, when timing is on.
-pub(super) fn compute_times(prof: &Option<GpuTimes>, i: usize) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+pub(super) fn compute_times(
+    prof: &Option<GpuTimes>,
+    i: usize,
+) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
     prof.as_ref().map(|p| wgpu::ComputePassTimestampWrites {
         query_set: &p.set,
         beginning_of_pass_write_index: Some(2 * i as u32),

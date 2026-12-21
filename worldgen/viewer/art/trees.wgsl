@@ -3,7 +3,7 @@
 //
 // A tree is a hierarchy of simple solids: a crown, which seen more finely is clumps, which
 // seen more finely are smaller clumps; a conifer is a cone, which seen more finely is its
-// whorled tiers. These functions decide the shape, proportions and tone of the parts and
+// whorls of boughs (conifers.wgsl). These functions decide the shape, proportions and tone of the parts and
 // when each child grows out of its parent; the engine (tree_parts.wgsl) walks the forest,
 // culls, and calls them. `emit`, `TreeCtx`, `seed_rnd` and `PART_*` come from the engine.
 
@@ -157,27 +157,38 @@ fn broadleaf(t: TreeCtx, cc_in: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, 
     }
 }
 
-// A conifer: one cone from y0 to the top, refined to the pixel into whorled tiers, each a
-// flatter cone widest at its foot. A cone part is stored by its middle, base radius and half
-// height.
-fn conifer(t: TreeCtx, y0: f32, rb: f32, nt: u32, mat: u32, px: f32) {
-    let h = t.h;
-    let th = (h - y0) / f32(nt);
-    let tt = smoothstep(1.5, 4.0, th / px);
-    if tt <= 0.0 {
-        emit(t, t.foot + vec3<f32>(0.0, (y0 + h) * 0.5, 0.0), rb, (h - y0) * 0.5, PART_CONE, mat, t.tone);
-        return;
+// A conifer: a straight leader through a crown of boughs (art/conifers.wgsl). The needles are
+// one part, like a broadleaf's crown; the wood shows where they leave gaps.
+fn conifer(t: TreeCtx, y0: f32, rb: f32, mat: u32, px: f32) {
+    let c = conifer_of(rb, t.h - y0, t.seed % 512u);
+    let base = t.foot + vec3<f32>(0.0, y0, 0.0);
+    emit_needles(t, base + vec3<f32>(0.0, 0.5 * c.h, 0.0), rb, 0.5 * c.h, mat);
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    // The leader, tapering to the tip; its foot draws back into the crown as the tree shrinks.
+    let low = t.bole0.y - t.foot.y;
+    for (var i = 0u; i < 4u; i++) {
+        let r = t.limb_r * (1.0 - 0.24 * f32(i));
+        if low < y0 && (i == 0u || branch_shows(r, px)) {
+            let a = mix(low, 0.94 * t.h, f32(i) * 0.25);
+            let b = mix(low, 0.94 * t.h, f32(i + 1u) * 0.25);
+            emit_limb(t, t.foot + up * a, t.foot + up * b, r, -0.3);
+        }
     }
-    for (var i = 0u; i < nt; i++) {
-        let base = y0 + f32(i) * th;
-        let apex = min(base + 1.9 * th, h);
-        let rad = rb * (1.0 - f32(i) * th / (h - y0)) * 1.08;
-        let b = mix(y0, base, tt);
-        let a = mix(h, apex, tt);
-        let rr = mix(rb, rad, tt);
-        // Lower tiers sit in the shade of those above.
-        let tone_i = t.tone - (1.0 - f32(i) / f32(nt)) * 0.3 * tt;
-        emit(t, t.foot + vec3<f32>(0.0, (a + b) * 0.5, 0.0), rr, (a - b) * 0.5, PART_CONE, mat, tone_i);
+    for (var i = 0; i < i32(c.whorls); i++) {
+        for (var k = 0; k < BOUGHS; k++) {
+            let b = bough_of(c, i, k);
+            let r = 0.016 * b.len;
+            if !branch_shows(r, px) {
+                continue;
+            }
+            // Just under the spray it carries.
+            var p0 = base + up * (b.y0 - r);
+            for (var m = 1; m <= 2; m++) {
+                let d = 0.35 * f32(m) * b.len;
+                let p1 = base + vec3<f32>(b.dir.x * d, b.y0 + bough_rise(b, d) - 2.0 * r, b.dir.y * d);
+                emit_limb(t, p0, p1, r * (1.3 - 0.4 * f32(m)), -0.6);
+                p0 = p1;
+            }
+        }
     }
 }
-

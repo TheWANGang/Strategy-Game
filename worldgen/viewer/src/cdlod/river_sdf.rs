@@ -149,7 +149,10 @@ impl RiverLevels {
     /// The cells the streams' lines run through (with repeats).
     pub fn cells<'a>(&'a self, world: &'a World, cell_m: f32) -> impl Iterator<Item = usize> + 'a {
         self.nodes.iter().filter_map(move |n| {
-            world.terrain.index((n.p[0] / cell_m).floor() as i64, (n.p[1] / cell_m).floor() as i64)
+            world.terrain.index(
+                (n.p[0] / cell_m).floor() as i64,
+                (n.p[1] / cell_m).floor() as i64,
+            )
         })
     }
 
@@ -175,7 +178,11 @@ impl RiverLevels {
         let outlet: Vec<f32> = (0..n)
             .map(|i| {
                 let level = self.nodes[i].outlet;
-                if ground[i * PROBES_PER_NODE] <= level + 0.05 { level } else { f32::NAN }
+                if ground[i * PROBES_PER_NODE] <= level + 0.05 {
+                    level
+                } else {
+                    f32::NAN
+                }
             })
             .collect();
         // On the ground: the lowest of the cross-section, less a hand's breadth (at bankfull
@@ -186,7 +193,11 @@ impl RiverLevels {
                     .iter()
                     .copied()
                     .fold(f32::INFINITY, f32::min);
-                if outlet[i].is_finite() { outlet[i] } else { g - 0.1 }
+                if outlet[i].is_finite() {
+                    outlet[i]
+                } else {
+                    g - 0.1
+                }
             })
             .collect();
         // Downhill all the way: upstream first, each point lowers the next one down to its
@@ -260,13 +271,24 @@ impl RiverLevels {
             for w in cuts.windows(2) {
                 let (i0, i1) = (w[0], w[1]);
                 let (u0, u1) = (i0 as f32 / k as f32, i1 as f32 / k as f32);
-                let (n0, n1) = (&self.nodes[e.nodes[i0] as usize], &self.nodes[e.nodes[i1] as usize]);
+                let (n0, n1) = (
+                    &self.nodes[e.nodes[i0] as usize],
+                    &self.nodes[e.nodes[i1] as usize],
+                );
                 let (water, depth) = match levels {
                     Some(y) => {
                         let (y0, y1) = (y[e.nodes[i0] as usize], y[e.nodes[i1] as usize]);
-                        let len = ((n1.p[0] - n0.p[0]).powi(2) + (n1.p[1] - n0.p[1]).powi(2)).sqrt().max(0.5);
+                        let len = ((n1.p[0] - n0.p[0]).powi(2) + (n1.p[1] - n0.p[1]).powi(2))
+                            .sqrt()
+                            .max(0.5);
                         let slope = (y0 - y1).max(0.0) / len;
-                        ([y0, y1], [flow_depth(n0.q, 2.0 * n0.hw, slope), flow_depth(n1.q, 2.0 * n1.hw, slope)])
+                        (
+                            [y0, y1],
+                            [
+                                flow_depth(n0.q, 2.0 * n0.hw, slope),
+                                flow_depth(n1.q, 2.0 * n1.hw, slope),
+                            ],
+                        )
                     }
                     None => (
                         [lerp(a.y, b.y, u0), lerp(a.y, b.y, u1)],
@@ -298,7 +320,11 @@ fn simplify(s: &[f32], y: &[f32], i0: usize, i1: usize, tol: f32, out: &mut Vec<
     let (s0, s1, y0, y1) = (s[i0], s[i1], y[i0], y[i1]);
     let mut best = (i0, 0.0_f32);
     for i in i0 + 1..i1 {
-        let t = if s1 > s0 { (s[i] - s0) / (s1 - s0) } else { 0.5 };
+        let t = if s1 > s0 {
+            (s[i] - s0) / (s1 - s0)
+        } else {
+            0.5
+        };
         let d = (y[i] - (y0 + (y1 - y0) * t)).abs();
         if d > best.1 {
             best = (i, d);
@@ -353,7 +379,9 @@ fn catmull_rom(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -
     let t2 = t * t;
     let t3 = t2 * t;
     let f = |a: f32, b: f32, c: f32, d: f32| {
-        0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+        0.5 * (2.0 * b
+            + (c - a) * t
+            + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
             + (3.0 * b - a - 3.0 * c + d) * t3)
     };
     [f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]
@@ -440,7 +468,11 @@ pub fn extract_river_network(
     let mut upstream_first: Vec<usize> = (0..w * h).filter(|&i| t.is_land(i)).collect();
     upstream_first.sort_by_key(|&i| t.flow_accum[i]);
     for &i in &upstream_first {
-        let start = if (t.flags[i] & flags::IS_RIVER) != 0 { SPRING_DISCHARGE * 0.65 } else { SPRING_DISCHARGE };
+        let start = if (t.flags[i] & flags::IS_RIVER) != 0 {
+            SPRING_DISCHARGE * 0.65
+        } else {
+            SPRING_DISCHARGE
+        };
         network[i] |= carried[i] >= start;
         let d = t.flow_dir[i] as usize;
         if d >= 8 {
@@ -570,7 +602,8 @@ pub fn extract_river_network(
         }
         let mx = i % w;
         let my = i / w;
-        let sed_n = ((sed_accum[i] / (t.flow_accum[i].max(1) as f32 * 0.35 + 1.0)) * 0.85).clamp(0.05, 0.95);
+        let sed_n = ((sed_accum[i] / (t.flow_accum[i].max(1) as f32 * 0.35 + 1.0)) * 0.85)
+            .clamp(0.05, 0.95);
         let exp = coastal_exposure(world, mx, my);
         let slope_near = (surface[i] - below_of[i]).max(0.0) / cell;
         let kind = classify_mouth(sed_n, exp, t.flow_accum[i], slope_near);
@@ -594,10 +627,18 @@ pub fn extract_river_network(
         let rock_w = 1.18 - 0.48 * hard;
         let flare = (-(y - sea).max(0.0) / 10.0).exp();
         let mouth_u = mouth_kind_of[i];
-        let flare_gain = if mouth_u == RiverMouthKind::Estuary as u8 { 0.24 } else { 0.12 };
+        let flare_gain = if mouth_u == RiverMouthKind::Estuary as u8 {
+            0.24
+        } else {
+            0.12
+        };
         let width = bankfull_width(q) * rock_w;
         let half_w = 0.5 * width * (1.0 + flare_gain * flare);
-        let slope = if surface[i].is_finite() { (surface[i] - below_of[i]).max(0.0) / cell } else { 0.0 };
+        let slope = if surface[i].is_finite() {
+            (surface[i] - below_of[i]).max(0.0) / cell
+        } else {
+            0.0
+        };
         let depth = flow_depth(q, width, slope);
         let sed_n = ((sed_accum[i] / (accum.max(1) as f32 * 0.35 + 1.0)) * 0.85).clamp(0.0, 0.92);
         Node {
@@ -640,9 +681,21 @@ pub fn extract_river_network(
         a.p = pa;
         let edge_len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
         let mut b = if in_network(ni) && !surface[ni].is_nan() {
-            node(ni, surface[ni], t.flow_accum[ni], arc_s[i] + edge_len, curv_b)
+            node(
+                ni,
+                surface[ni],
+                t.flow_accum[ni],
+                arc_s[i] + edge_len,
+                curv_b,
+            )
         } else {
-            node(ni, below_of[i], t.flow_accum[i], arc_s[i] + edge_len, curv_b)
+            node(
+                ni,
+                below_of[i],
+                t.flow_accum[i],
+                arc_s[i] + edge_len,
+                curv_b,
+            )
         };
         b.p = pb;
         // Extend terminal mouths gently toward the actual water cell with subtle organic curve
@@ -669,7 +722,13 @@ pub fn extract_river_network(
         // The edge's points: the cell's own (shared with the edge coming in), points every few
         // metres along the curve, then the next cell's (or, at a lake or the sea, an outlet
         // at that water's level).
-        let curve = |u: f32| if u >= 1.0 { b.p } else { catmull_rom(before, a.p, b.p, after, u) };
+        let curve = |u: f32| {
+            if u >= 1.0 {
+                b.p
+            } else {
+                catmull_rom(before, a.p, b.p, after, u)
+            }
+        };
         let mut len_est = 0.0;
         for j in 0..8 {
             let (p, q) = (curve(j as f32 / 8.0), curve((j + 1) as f32 / 8.0));
@@ -699,7 +758,12 @@ pub fn extract_river_network(
         }
         let mut nodes = vec![cell_node[i]];
         for j in 1..k {
-            nodes.push(level_node(&mut levels, j as f32 / k as f32, rank(i, j), f32::NAN));
+            nodes.push(level_node(
+                &mut levels,
+                j as f32 / k as f32,
+                rank(i, j),
+                f32::NAN,
+            ));
         }
         let end_node = if in_network(ni) && !surface[ni].is_nan() {
             if cell_node[ni] == u32::MAX {
@@ -715,7 +779,12 @@ pub fn extract_river_network(
         for w in nodes.windows(2) {
             levels.nodes[w[0] as usize].down = w[1];
         }
-        levels.edges.push(Edge { a, b, meta: [hard_edge, sed_packed], nodes });
+        levels.edges.push(Edge {
+            a,
+            b,
+            meta: [hard_edge, sed_packed],
+            nodes,
+        });
     }
     let out = levels.segments(None, max_segments);
     (out, mouths, levels)
@@ -762,24 +831,48 @@ mod tests {
     #[test]
     fn mouth_classifier_separates_delta_estuary_and_barred() {
         assert_eq!(classify_mouth(0.85, 0.30, 500, 0.01), RiverMouthKind::Delta);
-        assert_eq!(classify_mouth(0.20, 0.15, 220, 0.01), RiverMouthKind::Estuary);
-        assert_eq!(classify_mouth(0.20, 0.88, 120, 0.03), RiverMouthKind::Barred);
+        assert_eq!(
+            classify_mouth(0.20, 0.15, 220, 0.01),
+            RiverMouthKind::Estuary
+        );
+        assert_eq!(
+            classify_mouth(0.20, 0.88, 120, 0.03),
+            RiverMouthKind::Barred
+        );
     }
 
     #[test]
     fn levels_lie_on_the_ground_and_fall_downstream() {
         // Four points down one stream: a dip, a rise across the line, then a drawn outlet.
         let node = |x: f32, down: u32, rank: u64, outlet: f32| LevelNode {
-            p: [x, 0.0], dir: [1.0, 0.0], hw: 1.0, q: 1.0, down, rank, outlet,
+            p: [x, 0.0],
+            dir: [1.0, 0.0],
+            hw: 1.0,
+            q: 1.0,
+            down,
+            rank,
+            outlet,
         };
         let lv = RiverLevels {
             edges: Vec::new(),
-            nodes: vec![node(0.0, 1, 0, f32::NAN), node(4.0, 2, 1, f32::NAN), node(8.0, 3, 2, f32::NAN), node(12.0, u32::MAX, 3, 0.0)],
+            nodes: vec![
+                node(0.0, 1, 0, f32::NAN),
+                node(4.0, 2, 1, f32::NAN),
+                node(8.0, 3, 2, f32::NAN),
+                node(12.0, u32::MAX, 3, 0.0),
+            ],
         };
-        let across = |g: [f32; 4]| g.iter().flat_map(|&v| [v + 1.0, v, v + 2.0]).collect::<Vec<f32>>();
+        let across = |g: [f32; 4]| {
+            g.iter()
+                .flat_map(|&v| [v + 1.0, v, v + 2.0])
+                .collect::<Vec<f32>>()
+        };
         let y = lv.settle(&across([10.0, 5.0, 7.0, -3.0]));
         assert!((y[0] - 9.9).abs() < 1e-3 && (y[1] - 4.9).abs() < 1e-3);
-        assert!(y[2] < y[1] && y[3] == 0.0, "cuts through the rise, ends at the sea: {y:?}");
+        assert!(
+            y[2] < y[1] && y[3] == 0.0,
+            "cuts through the rise, ends at the sea: {y:?}"
+        );
         // The same outlet where the drawn ground stands far above its water: no plunge to it.
         let y = lv.settle(&across([80.0, 78.0, 76.0, 75.0]));
         assert!((y[3] - 74.9).abs() < 1e-3, "{y:?}");
@@ -787,8 +880,14 @@ mod tests {
 
     #[test]
     fn streams_widen_with_discharge_and_run_shallow_when_steep() {
-        let (small, big) = (bankfull_width(bankfull_q(0.14, 1.0)), bankfull_width(bankfull_q(24.0, 1.0)));
-        assert!((1.5..3.5).contains(&small) && (12.0..20.0).contains(&big), "{small} {big}");
+        let (small, big) = (
+            bankfull_width(bankfull_q(0.14, 1.0)),
+            bankfull_width(bankfull_q(24.0, 1.0)),
+        );
+        assert!(
+            (1.5..3.5).contains(&small) && (12.0..20.0).contains(&big),
+            "{small} {big}"
+        );
         assert!(flow_depth(1.0, 4.0, 0.5) < flow_depth(1.0, 4.0, 0.001));
     }
 
