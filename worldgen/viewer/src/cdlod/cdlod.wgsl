@@ -325,11 +325,13 @@ fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>, art_px_m: f32) -> vec2<f32> {
     return best;
 }
 
+// The ground pass only finds each pixel's dab; the ground itself is shaded once per dab by
+// `cs_ground` below (every pixel of a dab would compute the same answer). Ground dabs carry
+// w = 2 in g_dab so the compute and light passes can tell them from objects (w = 1).
 @fragment
 fn fs_cdlod(i: VOut) -> GOut {
-    // Everything below is the ground at this pixel's dab centre (`xz`), so a dab is one
-    // decision. The screen-space rate of change of the ground position maps ground offsets
-    // to pixels (taken here, in uniform control flow).
+    // The screen-space rate of change of the ground position maps ground offsets to pixels
+    // (taken here, in uniform control flow).
     let jx = dpdx(i.world_xz);
     let jy = dpdy(i.world_xz);
     let det = jx.x * jy.y - jy.x * jx.y;
@@ -337,7 +339,83 @@ fn fs_cdlod(i: VOut) -> GOut {
     let xz = dab_at(i.world_xz, to_px, max(u.eye.w, 0.25));
     let dab_tile = sample_tile(xz);
     let dab_y = select(dab_tile.r, max(dab_tile.r, dab_tile.g), dab_tile.g > NO_WATER * 0.5);
-    let dab = vec4<f32>(xz.x - u.origin.x, dab_y, xz.y - u.origin.z, 1.0);
+    var o: GOut;
+    o.dab = vec4<f32>(xz.x - u.origin.x, dab_y, xz.y - u.origin.z, 2.0);
+    return o;
+}
+
+@group(1) @binding(0) var cs_dab: texture_2d<f32>;
+@group(1) @binding(1) var shade_albedo: texture_storage_2d<rgba8unorm, write>;
+@group(1) @binding(2) var shade_normal: texture_storage_2d<rgba8unorm, write>;
+
+// The pixel a point (local m) lands on; the same rule as `pixel_of` in cdlod_light.wgsl.
+fn dab_pixel(p: vec3<f32>, size: vec2<i32>) -> vec2<i32> {
+    let c = u.view_proj * vec4<f32>(p, 1.0);
+    let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * vec2<f32>(size);
+    return clamp(vec2<i32>(floor(uv)), vec2<i32>(0), size - 1);
+}
+
+// The pixels to shade, packed so the shading pass runs dense (no idle lanes on skipped
+// pixels). x, y, z: the indirect dispatch of `cs_ground`, 64 pixels per workgroup.
+struct GroundWork {
+    groups: atomic<u32>,
+    gy: u32,
+    gz: u32,
+    count: atomic<u32>,
+    px: array<u32>,
+}
+@group(1) @binding(3) var<storage, read_write> work: GroundWork;
+// The same buffer, read by the shading pass (which it also drives as an indirect dispatch).
+struct GroundList {
+    groups: u32,
+    gy: u32,
+    gz: u32,
+    count: u32,
+    px: array<u32>,
+}
+@group(1) @binding(4) var<storage, read> list: GroundList;
+
+// Lists each ground dab once, at the pixel its centre lands on. A pixel whose dab doesn't
+// show at that pixel (hidden, or off screen) is listed itself. The light pass reads the
+// shading back by the same rule.
+@compute @workgroup_size(8, 8)
+fn cs_ground_list(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = vec2<i32>(textureDimensions(cs_dab));
+    let px = vec2<i32>(gid.xy);
+    if px.x >= size.x || px.y >= size.y {
+        return;
+    }
+    let dab = textureLoad(cs_dab, px, 0);
+    if dab.w < 1.5 {
+        return;
+    }
+    let q = dab_pixel(dab.xyz, size);
+    if any(q != px) && all(textureLoad(cs_dab, q, 0) == dab) {
+        return;
+    }
+    let k = atomicAdd(&work.count, 1u);
+    work.px[k] = (u32(px.y) << 16u) | u32(px.x);
+    if k % 64u == 0u {
+        atomicAdd(&work.groups, 1u);
+    }
+}
+
+// Shades the listed dabs.
+@compute @workgroup_size(64)
+fn cs_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= list.count {
+        return;
+    }
+    let w = list.px[gid.x];
+    let px = vec2<i32>(i32(w & 0xffffu), i32(w >> 16u));
+    let dab = textureLoad(cs_dab, px, 0);
+    let o = ground_at(vec2<f32>(dab.x + u.origin.x, dab.z + u.origin.z));
+    textureStore(shade_albedo, px, o.albedo);
+    textureStore(shade_normal, px, o.normal);
+}
+
+// Everything below is the ground at a dab centre (`xz`, world m), so a dab is one decision.
+fn ground_at(xz: vec2<f32>) -> GOut {
     let s = sample_tile(xz);
     let bed = s.r;
     let bank_dist = s.b;
@@ -379,7 +457,6 @@ fn fs_cdlod(i: VOut) -> GOut {
     let is_water = g.wet_depth > 0.0 || (bank_dist < 0.0 && g.bed > u.world.w + 0.5);
     if is_water {
         var w = water_look(g);
-        w.dab = dab;
         return w;
     }
 
@@ -440,6 +517,5 @@ fn fs_cdlod(i: VOut) -> GOut {
     }
 
     var out = ground_finish(g, look, n, on_canopy);
-    out.dab = dab;
     return out;
 }

@@ -37,6 +37,9 @@ struct Frame {
 //   then per parcel: region slot | water << 8.
 @group(0) @binding(8) var parcel_map: texture_2d<u32>;
 @group(0) @binding(9) var<storage, read> borders: array<u32>;
+// Ground shading, one per dab (cdlod.wgsl `cs_ground`), at the pixel `gpix` names.
+@group(0) @binding(10) var shade_albedo: texture_2d<f32>;
+@group(0) @binding(11) var shade_normal: texture_2d<f32>;
 const B_HEADER: u32 = 8u;
 const B_REGIONS: u32 = 256u;
 
@@ -99,6 +102,29 @@ fn pixel_of(p: vec3<f32>, size: vec2<i32>) -> vec2<i32> {
     let c = u.view_proj * vec4<f32>(p, 1.0);
     let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * vec2<f32>(size);
     return clamp(vec2<i32>(floor(uv)), vec2<i32>(0), size - 1);
+}
+
+// G-buffer reads. Ground dabs (g_dab.w = 2) are shaded once, at the pixel their centre lands
+// on when that pixel shows the same dab, else at their own pixel (as `cs_ground` decides).
+fn gpix(x: vec2<i32>, d: vec4<f32>, size: vec2<i32>) -> vec2<i32> {
+    let q = pixel_of(d.xyz, size);
+    return select(x, q, all(q == x) || all(textureLoad(g_dab, q, 0) == d));
+}
+
+fn albedo_at(x: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
+    let d = textureLoad(g_dab, x, 0);
+    if d.w > 1.5 {
+        return textureLoad(shade_albedo, gpix(x, d, size), 0);
+    }
+    return textureLoad(g_albedo, x, 0);
+}
+
+fn normal_at(x: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
+    let d = textureLoad(g_dab, x, 0);
+    if d.w > 1.5 {
+        return textureLoad(shade_normal, gpix(x, d, size), 0);
+    }
+    return textureLoad(g_normal, x, 0);
 }
 
 
@@ -252,8 +278,8 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(sky_colour(t), 1.0);
     }
 
-    let g = textureLoad(g_albedo, px, 0);
-    let nk = textureLoad(g_normal, px, 0);
+    let g = albedo_at(px, size);
+    let nk = normal_at(px, size);
     let id = u32(round(g.r * 255.0));
     let tone = (g.g - 0.5) * 8.0;
     let surf_class = nk.w;
@@ -309,7 +335,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let v1 = local_at(q1, size, d1) - light_pos;
             let len1 = length(v1);
             if len1 > 0.5 && len1 < reach_far {
-                let q1_class = textureLoad(g_normal, q1, 0).w;
+                let q1_class = normal_at(q1, size).w;
                 let canopy_boost = select(1.0, 1.45, q1_class > 0.85 && surf_class < 0.85);
                 occ_far += max(v1.y / len1, 0.0) * (1.0 - len1 / reach_far) * canopy_boost;
             }
@@ -341,7 +367,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         for (var k = 0; k < 4; k++) {
             let q = clamp(lp + nb[k], vec2<i32>(0), size - 1);
             let dq = textureLoad(g_depth, q, 0);
-            let nq = textureLoad(g_normal, q, 0);
+            let nq = normal_at(q, size);
             if dq < 1.0 && abs(dq - dl) < 0.004 && abs(nq.w - surf_class) < 0.01 {
                 nsum += normalize(nq.xyz * 2.0 - 1.0);
             }
@@ -363,7 +389,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let dq = textureLoad(g_depth, q, 0);
             let db = textureLoad(g_depth, back, 0);
             let behind = dq - dl > 0.0024;
-            let thick = abs(db - dl) < 0.0012 && textureLoad(g_normal, back, 0).w > 0.84;
+            let thick = abs(db - dl) < 0.0012 && normal_at(back, size).w > 0.84;
             // Screen offset with y up.
             let o = vec2<f32>(f32(offs[k].x), -f32(offs[k].y));
             if behind && thick && dot(o, sun2) < OUTLINE_SUN_SIDE {
@@ -375,7 +401,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Crag lip: rock breaking over an edge, lit side up.
     li.crag_lip = false;
     if surf_class > 0.70 && surf_class < 0.84 {
-        let nq = textureLoad(g_normal, clamp(lp - vec2<i32>(0, ART_PX), vec2<i32>(0), size - 1), 0);
+        let nq = normal_at(clamp(lp - vec2<i32>(0, ART_PX), vec2<i32>(0), size - 1), size);
         let nn = normalize(nq.xyz * 2.0 - 1.0);
         li.crag_lip = nq.w > 0.45 && dot(n, nn) < CRAG_LIP_COS && n.y > nn.y;
     }
