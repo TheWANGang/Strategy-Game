@@ -62,7 +62,7 @@ fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
     let s = vec2<i32>(gid.xy);
     let c = lat_point_of(s);
     let idx = u32(s.y * n + s.x);
-    let key = vec4<i32>(c, bitcast<i32>(lat.b.x), 1);
+    let key = vec4<i32>(c, bitcast<i32>(lat.b.x), 1000 + river_zoom_step());
     if all(lat_out[idx].key == key) {
         return;
     }

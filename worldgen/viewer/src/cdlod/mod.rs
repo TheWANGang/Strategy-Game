@@ -627,7 +627,7 @@ impl CdlodRenderer {
         // Bin the segments on a coarse grid by the reach of their cut (synth.wgsl), so a point
         // tests only the segments near it.
         {
-            const BIN_M: f32 = 1024.0;
+            const BIN_M: f32 = 256.0;
             let span_x = w as f32 * self.scale.cell_m as f32;
             let span_z = h as f32 * self.scale.cell_m as f32;
             let nx = (span_x / BIN_M).ceil().max(1.0) as usize;

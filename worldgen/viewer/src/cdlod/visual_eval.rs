@@ -858,7 +858,7 @@ fn analyze_lattice_physics(zoom: &str, n: i32, pts: &[LatPointCpu], sun: glam::V
     let mut spacing = 0.0f32;
     let mut map: HashMap<(i32, i32), usize> = HashMap::with_capacity(pts.len() / 2);
     for (idx, p) in pts.iter().enumerate() {
-        if p.key[3] != 1 || p.pk[2] == 0 {
+        if p.key[3] == 0 || p.pk[2] == 0 {
             continue;
         }
         let sp = f32::from_bits(p.key[2] as u32);
@@ -1067,7 +1067,7 @@ fn analyze_lattice_physics(zoom: &str, n: i32, pts: &[LatPointCpu], sun: glam::V
 fn unheld_water(pts: &[LatPointCpu]) -> (usize, usize) {
     let map: HashMap<(i32, i32, i32), &LatPointCpu> = pts
         .iter()
-        .filter(|p| p.key[3] == 1 && p.pk[2] != 0)
+        .filter(|p| p.key[3] != 0 && p.pk[2] != 0)
         .map(|p| ((p.key[0], p.key[1], p.key[2]), p))
         .collect();
     let wet = |p: &LatPointCpu| p.f0[1] > NO_WATER * 0.5 && p.f0[1] > p.f0[0];

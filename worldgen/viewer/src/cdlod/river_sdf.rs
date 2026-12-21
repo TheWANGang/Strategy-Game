@@ -123,6 +123,8 @@ pub struct LevelNode {
     pub hw: f32,
     /// Bankfull discharge (m^3/s), for the depth at the settled fall.
     pub q: f32,
+    /// Rock hardness (0..1): how steep a fall can stand.
+    pub hard: f32,
     /// The next point downstream, or `u32::MAX` at an outlet.
     pub down: u32,
     /// Upstream-first rank: a point's donors all rank below it.
@@ -217,6 +219,17 @@ impl RiverLevels {
         for i in 0..n {
             if base[i].is_finite() {
                 y[i] = y[i].max(base[i]);
+            }
+        }
+        // A fall wears back upstream until its face can stand: about 2:1 in hard rock, a ramp
+        // in soft. From the bottom up, so the whole reach above grades down to it.
+        for &i in order.iter().rev() {
+            let nd = &self.nodes[i as usize];
+            if nd.down != u32::MAX && !outlet[i as usize].is_finite() {
+                let dn = &self.nodes[nd.down as usize];
+                let len = ((dn.p[0] - nd.p[0]).powi(2) + (dn.p[1] - nd.p[1]).powi(2)).sqrt();
+                let steepest = 0.4 + 2.0 * nd.hard;
+                y[i as usize] = y[i as usize].min(y[nd.down as usize] + steepest * len);
             }
         }
         y
@@ -688,6 +701,7 @@ pub fn extract_river_network(
                 dir: [dx / l, dz / l],
                 hw: lerp(a.hw, b.hw),
                 q: lerp(a.q, b.q),
+                hard: lerp(a.hard, b.hard),
                 down: u32::MAX,
                 rank,
                 outlet,
@@ -770,7 +784,7 @@ mod tests {
     fn levels_lie_on_the_ground_and_fall_downstream() {
         // Four points down one stream: a dip, a rise across the line, then a drawn outlet.
         let node = |x: f32, down: u32, rank: u64, outlet: f32| LevelNode {
-            p: [x, 0.0], dir: [1.0, 0.0], hw: 1.0, q: 1.0, down, rank, outlet,
+            p: [x, 0.0], dir: [1.0, 0.0], hw: 1.0, q: 1.0, hard: 0.8, down, rank, outlet,
         };
         let lv = RiverLevels {
             edges: Vec::new(),

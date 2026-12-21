@@ -126,14 +126,16 @@ fn fs_lattice(i: GridOut) -> GOut {
     // 3D world-anchored vertical dab subdivision on sheer cliffs & waterfalls:
     // Measure steepness from the smooth stored lattice neighbours (NEVER `dpdx(world_y)`, which
     // spikes along coarse 4x4 mesh triangle seams and draws 1-px white wires on flat rivers!).
-    let hy_e = surface_y(lat_pts[lat_slot(c + vec2<i32>(1, 0))].f0);
-    let hy_w = surface_y(lat_pts[lat_slot(c - vec2<i32>(1, 0))].f0);
-    let hy_s = surface_y(lat_pts[lat_slot(c + vec2<i32>(0, 1))].f0);
-    let hy_n = surface_y(lat_pts[lat_slot(c - vec2<i32>(0, 1))].f0);
-    let slope_m = length(vec2<f32>(hy_e - hy_w, hy_s - hy_n)) / max(2.0 * fine, 0.25);
-
+    // Water is read over a metre each way: a small step in a stream is no waterfall.
     let raw_g = unpack4x8unorm(pt.pk.x);
     var mat_id = u32(round(raw_g.r * 255.0));
+    let k = select(1, max(i32(round(1.0 / fine)), 1), mat_id == MAT_WATER);
+    let hy_e = surface_y(lat_pts[lat_slot(c + vec2<i32>(k, 0))].f0);
+    let hy_w = surface_y(lat_pts[lat_slot(c - vec2<i32>(k, 0))].f0);
+    let hy_s = surface_y(lat_pts[lat_slot(c + vec2<i32>(0, k))].f0);
+    let hy_n = surface_y(lat_pts[lat_slot(c - vec2<i32>(0, k))].f0);
+    let slope_m = length(vec2<f32>(hy_e - hy_w, hy_s - hy_n)) / max(2.0 * f32(k) * fine, 0.25);
+
     if pt.pk.z == 0u && mat_id == 0u {
         mat_id = MAT_ROCK;
         albedo = vec4<f32>(lt_shade(MAT_ROCK, 2), 2.0 / 8.0);
@@ -158,7 +160,7 @@ fn fs_lattice(i: GridOut) -> GOut {
             let h_drop = hash2(vec2<i32>(braid_col * 3 + y_cell % 5, yc_fine), 509u);
             let h_rock = hash2(vec2<i32>(braid_col, i32(floor(i.world_y / (fine * 2.2)))), 517u);
             let bank_d = pt.f0.z;
-            if fall_k > 0.48 && bank_d > -2.4 && h_rock < 0.25 {
+            if fall_k > 0.48 && bank_d > -0.4 && h_rock < 0.25 {
                 albedo = vec4<f32>(lt_shade(MAT_ROCK, select(1, 2, h_rock > 0.12)), 2.0 / 8.0);
             } else {
                 let brink_boost = lip_k * (1.0 - fall_k * 0.55) * 0.42;

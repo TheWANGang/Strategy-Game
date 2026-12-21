@@ -298,10 +298,11 @@ fn water_look(g: GroundSite) -> GOut {
     }
     // Foam covers a share of the water that grows with the white amount: even full white
     // leaves the troughs of the carried pattern showing, so it reads as streaming foam.
-    let carry = lines + foam * 0.55;
-    if carry > 1.08 && foam > 0.03 {
+    // Where the air is decides, the pattern only breaks it up.
+    let carry = lines * 0.6 + foam * 0.9;
+    if carry > 1.0 && foam > 0.03 {
         level = 5.0;
-    } else if carry > 0.95 && foam > 0.03 {
+    } else if carry > 0.85 && foam > 0.03 {
         level = max(level, 4.0);
     } else if lines > 0.9 && f_spd > 0.3 {
         level += 0.6;
