@@ -208,6 +208,7 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
         ui,
         identity,
         aliases: BTreeMap::from([(local_peer, String::new())]),
+        ready_peers: BTreeSet::new(),
         client: None,
         events: None,
         candidates: BTreeSet::new(),
@@ -310,6 +311,7 @@ struct Runtime {
     ui: Rc<Ui>,
     identity: Identity,
     aliases: BTreeMap<PeerId, String>,
+    ready_peers: BTreeSet<PeerId>,
     client: Option<DemoClient>,
     events: Option<netclient::ClientEvents<DemoCodec>>,
     candidates: BTreeSet<PeerId>,
@@ -356,6 +358,7 @@ impl Runtime {
             .join_network(config)
             .await
             .map_err(|error| error.to_string())?;
+        self.ready_peers.clear();
         let events = client
             .take_events()
             .ok_or_else(|| "The client event stream was already taken.".to_owned())?;
@@ -438,12 +441,16 @@ impl Runtime {
                     .map_err(|error| format!("Could not save player alias: {error:?}"))?;
                 self.aliases
                     .insert(self.identity.peer_id(), self.identity.alias().to_owned());
-                self.client_ref()?
-                    .broadcast_non_logged(ClientAppEvent::PlayerAlias(
-                        self.identity.alias().to_owned(),
-                    ))
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let client = self.client_ref()?;
+                for peer in self.ready_peers.iter().copied() {
+                    client
+                        .send_non_logged(
+                            peer,
+                            ClientAppEvent::PlayerAlias(self.identity.alias().to_owned()),
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
                 self.ui.set_alias_input(self.identity.alias());
                 self.ui
                     .log(format!("Player alias set to {}.", self.identity.alias()));
@@ -506,35 +513,34 @@ impl Runtime {
                     "Joined the room; {} peers are visible.",
                     peers.len()
                 ));
-                let client = self.client_ref()?;
-                client
-                    .broadcast_non_logged(ClientAppEvent::ClientStateRequest)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                client
-                    .broadcast_non_logged(ClientAppEvent::PlayerAlias(
-                        self.identity.alias().to_owned(),
-                    ))
-                    .await
-                    .map_err(|error| error.to_string())?;
             }
             ClientEvent::NetworkLeft => {
                 self.ui.log("Left the network room.");
             }
             ClientEvent::PeerStatusChanged { peer, status } => match status {
-                Some(_) if peer != self.identity.peer_id() => {
-                    self.client_ref()?
-                        .send_non_logged(
-                            peer,
-                            ClientAppEvent::PlayerAlias(self.identity.alias().to_owned()),
-                        )
-                        .await
-                        .map_err(|error| error.to_string())?;
+                Some(status) if peer != self.identity.peer_id() && status.can_send() => {
+                    if self.ready_peers.insert(peer) {
+                        let client = self.client_ref()?;
+                        client
+                            .send_non_logged(peer, ClientAppEvent::ClientStateRequest)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        client
+                            .send_non_logged(
+                                peer,
+                                ClientAppEvent::PlayerAlias(self.identity.alias().to_owned()),
+                            )
+                            .await
+                            .map_err(|error| error.to_string())?;
+                    }
                 }
                 None => {
+                    self.ready_peers.remove(&peer);
                     self.aliases.remove(&peer);
                 }
-                Some(_) => {}
+                Some(_) => {
+                    self.ready_peers.remove(&peer);
+                }
             },
             ClientEvent::TopologyChanged(_) => {}
             ClientEvent::LeadershipChanged(state) => {
@@ -871,11 +877,13 @@ impl Runtime {
     ) -> Result<(), String> {
         match event {
             ClientAppEvent::PlayerAlias(alias) => {
-                self.aliases.insert(from, alias.clone());
-                self.ui.log(format!(
-                    "{} is known as {alias}.",
-                    display_peer(from, &self.aliases)
-                ));
+                if self.aliases.get(&from) != Some(&alias) {
+                    self.aliases.insert(from, alias.clone());
+                    self.ui.log(format!(
+                        "{} is known as {alias}.",
+                        display_peer(from, &self.aliases)
+                    ));
+                }
             }
             ClientAppEvent::ClientStateRequest => {
                 if let Some(snapshot) = self

@@ -26,8 +26,9 @@ wasm-pack build examples/networking --target web --out-dir pkg
 python3 -m http.server 8080 --directory examples/networking
 ```
 
-Open the page in two or more tabs. Give each tab a different identity slot,
-for example:
+Open the page in two or more tabs. Each tab gets its own identity slot by
+default, retained across reloads in that tab. To reuse a named identity, set
+the `identity` query parameter explicitly:
 
 ```text
 http://127.0.0.1:8080/?identity=player-1

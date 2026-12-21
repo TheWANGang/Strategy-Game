@@ -83,12 +83,30 @@ pub fn start() -> Result<(), JsValue> {
 
 #[cfg(target_arch = "wasm32")]
 fn identity_slot() -> Result<String, JsValue> {
+    const TAB_IDENTITY_KEY: &str = "strategy-game.networking-demo.tab-identity.v1";
+
     let search = web_sys::window()
         .ok_or_else(|| JsValue::from_str("browser window is unavailable"))?
         .location()
         .search()?;
     let params = web_sys::UrlSearchParams::new_with_str(&search)?;
-    Ok(params
-        .get("identity")
-        .unwrap_or_else(|| "player-1".to_owned()))
+    if let Some(slot) = params.get("identity") {
+        return Ok(slot);
+    }
+
+    let window =
+        web_sys::window().ok_or_else(|| JsValue::from_str("browser window is unavailable"))?;
+    let storage = window
+        .session_storage()?
+        .ok_or_else(|| JsValue::from_str("browser session storage is unavailable"))?;
+    if let Some(slot) = storage.get_item(TAB_IDENTITY_KEY)? {
+        return Ok(slot);
+    }
+
+    let slot = format!(
+        "tab-{}",
+        identity::encode_hex(&identity::random_bytes::<16>()?)
+    );
+    storage.set_item(TAB_IDENTITY_KEY, &slot)?;
+    Ok(slot)
 }
