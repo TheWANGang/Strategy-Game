@@ -37,9 +37,10 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
     let cell_m = scale.cell_m as f32;
     let (ww_m, wh_m) = scale.world_size_m(w, h);
 
-    if focus_tag == "wood" {
-        // Open broadleaf woodland (oak, beech, lime) nearest the start: single trees with
-        // ground between them, for judging trees close up.
+    if focus_tag == "wood" || focus_tag == "spruce" {
+        // Open woodland nearest the start, broadleaf (oak, beech, lime) or spruce and fir:
+        // single trees with ground between them, for judging trees close up.
+        let kinds = if focus_tag == "wood" { 7..=9 } else { 1..=2 };
         let (sx, sy) = world.manifest.starts.first().map_or((w / 2, h / 2), |s| (s.x as usize, s.y as usize));
         let top = t.canopy.iter().copied().max().unwrap_or(1).max(1) as f32;
         let mut best: Option<(i64, usize, usize)> = None;
@@ -47,10 +48,16 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
             for x in 6..w.saturating_sub(6) {
                 let i = y * w + x;
                 let c = t.canopy[i] as f32 / top;
-                if !(7..=9).contains(&t.species_a[i]) || !(0.35..=0.7).contains(&c) {
+                if !kinds.contains(&t.species_a[i]) || c < 0.35 || (focus_tag == "wood" && c > 0.7) {
                     continue;
                 }
                 let d = (x as i64 - sx as i64).pow(2) + (y as i64 - sy as i64).pow(2);
+                // Spruce also stands on crags and round the settlement's clearing: judge it on
+                // gentle ground away from both.
+                let steep = |k: usize| cell_tan_slope(t, x + k % 3 - 1, y + k / 3 - 1, scale.cell_m as f32) > 0.3;
+                if focus_tag == "spruce" && (d < 64 || (0..9).any(steep)) {
+                    continue;
+                }
                 if best.is_none_or(|b| d < b.0) {
                     best = Some((d, x, y));
                 }
