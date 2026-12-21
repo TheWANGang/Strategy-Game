@@ -233,22 +233,37 @@ fn water_look(g: GroundSite) -> GOut {
     let absorb = exp(-depth / WATER_ABSORB_M);
     var level = 1.0 + 2.3 * absorb;
 
-    // The surface moves: ripples carried by the current (two-phase flow map, Vlachos 2010)
-    // at two sizes, never under 3 art pixels, stretched along the flow the faster it runs.
-    // They tilt the surface toward or away from the sky's reflection: at most half a shade.
+    // The flow's frame: along (s) and across (n) the current.
     let fd = select(vec2<f32>(0.8, 0.6), g.flow / max(f_spd, 1e-4), f_spd > 0.05);
     let speed = max(f_spd, 0.12);
-    let stretch = 1.0 + min(speed, 3.0) * 0.7;
-    let q = vec2<f32>(dot(g.xz, fd) / stretch, g.xz.x * fd.y - g.xz.y * fd.x);
+    let s_m = dot(g.xz, fd);
+    let n_m = g.xz.x * fd.y - g.xz.y * fd.x;
+    // Two kinds of motion make water read as flowing (not noise undulating in place):
+    // 1. Things carried by the current - foam lines, slicks - are long and thin along the
+    //    flow (Perlin & Neyret flow noise: stretched 3-10x, more when faster) and slide
+    //    downstream at its speed.
+    let stretch = 3.0 + min(speed, 3.5) * 2.0;
+    let q = vec2<f32>(s_m / stretch, n_m);
     let v = vec2<f32>(speed / stretch, 0.0);
-    let r = flow_fbm(q, v, g.time_s, 73u, 8.0, px);
-    level += (r - 0.5) * 0.6;
-    // Crests catch the sky and troughs hold shade: whole steps that ride the current, so
-    // the water visibly moves with the flow.
-    if r > 0.8 {
+    let lines = flow_fbm(q, v, g.time_s, 73u, 4.0, px);
+    // 2. Standing waves stay put while the water runs through them: crests across the flow
+    //    at the wavelength the speed sets (deep-water waves standing in a current of speed v:
+    //    lambda = 2 pi v^2 / g), broken and bent by a slow noise so crests are short arcs,
+    //    strongest in fast water. Their crests catch the sky, their troughs hold shade.
+    let lam = clamp(6.2832 * speed * speed / 9.81, 0.5, 9.0);
+    let bend = (gnoise(vec2<f32>(s_m / (lam * 3.0), n_m / (lam * 1.5)), 75u) - 0.5) * 5.0;
+    let crest = cos(6.2832 * s_m / lam + bend + 0.6 * sin(g.time_s * 1.3));
+    let break_up = gnoise(vec2<f32>(s_m / (lam * 2.0), n_m / lam), 77u);
+    let wave_amp = smoothstep(0.7, 2.2, f_spd) * smoothstep(0.35, 0.6, break_up)
+        * smoothstep(0.5 * px, 1.5 * px, lam * 0.25);
+    if crest * wave_amp > 0.55 {
         level += 1.0;
-    } else if r < 0.15 {
-        level -= 0.7;
+    } else if crest * wave_amp < -0.6 {
+        level -= 0.8;
+    }
+    // Slicks: faint lighter lines riding the current, on all moving water.
+    if lines > 0.78 && f_spd > 0.05 {
+        level += 0.6;
     }
 
     // A pale rim where water thins onto land.
