@@ -68,7 +68,11 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else if id == MAT_WATER {
         col = lt_shade(id, water_shade(i32(round(g.g * 5.0))));
     } else {
-        let n = normalize(nk.xyz * 2.0 - 1.0);
+        let n0 = normalize(nk.xyz * 2.0 - 1.0);
+        // Facets: the ground is lit as world-fixed cells (never under an art pixel), each
+        // tilted its own way at three nested sizes, the way a crown's leaf cells each face
+        // the sun their own way. How faceted a material is is art's (art/ground.wgsl).
+        let n = ground_facet(id, n0, xz, art);
         let top0 = y0 + select(0.0, CANOPY_TOP_M, sclass > 0.85);
         // Sky: the horizon over the stored ground in eight directions, near (2 art px) and
         // far (9 art px), as the depth taps measured it.

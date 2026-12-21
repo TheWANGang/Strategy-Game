@@ -49,6 +49,28 @@ fn relief_look(id: u32, g: GroundSite) -> vec2<f32> {
     return vec2<f32>(f32(mat), clamp(round(-cav * RELIEF_TONE), -2.0, 2.0) * amp);
 }
 
+// --- Facets ------------------------------------------------------------------------------
+
+// The ground's lit grain, read the way the tree crowns read: world-fixed cells, never under an
+// art pixel, each tilted its own way (three nested sizes, so tilts gather into clusters and
+// the pattern is the same at every zoom). The light pass shades each cell as one facet.
+fn ground_facet(id: u32, n: vec3<f32>, xz: vec2<f32>, px: f32) -> vec3<f32> {
+    var amp = GROUND_FACET_TILT;
+    switch id { case 4u, 6u: { amp = 0.0; } case 2u, 10u: { amp *= 0.6; } case 15u: { amp = 0.0; } default: {} }
+    if amp <= 0.0 || id >= MAT_CONIFER && id != MAT_FLOOR {
+        return n;
+    }
+    let cs = max(LEAF_CELL_M, px);
+    var t = vec2<f32>(0.0);
+    var w = 1.0;
+    for (var k = 0; k < 3; k++) {
+        let c = vec2<i32>(floor(xz / (cs * exp2(f32(k)))));
+        t += (vec2<f32>(hash2(c, 780u + u32(k)), hash2(c, 790u + u32(k))) - 0.5) * w;
+        w *= 0.6;
+    }
+    return normalize(n + vec3<f32>(t.x, 0.0, t.y) * amp);
+}
+
 // --- Grain ---------------------------------------------------------------------------------
 
 // The ground's grain, read the way the tree crowns read: world-fixed cells, never under an
@@ -549,8 +571,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     // Land stays completely still (no time-varying tone shimmer/crawling).
     let rl = relief_look(mat, g);
     mat = u32(rl.x);
-    let tone = ground_marks(mat, xz, art_px_m) + rl.y + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone
-        + ground_grain(mat, xz, art_px_m);
+    let tone = ground_marks(mat, xz, art_px_m) + rl.y + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone;
 
     var out: GOut;
     out.albedo = gbuf(mat, tone, ao);
