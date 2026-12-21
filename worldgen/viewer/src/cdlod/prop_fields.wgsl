@@ -1,4 +1,4 @@
-// Props as solids: boulders, river cobbles, reed beds, shrubs, the hearth and chimney smoke
+// Props as solids: reed beds, shrubs, the hearth and chimney smoke
 // (ADR 0028 §4). Prepended to forest.wgsl after house_fields.wgsl (mod.rs).
 //
 // Each prop is a few simple solids standing in the world (spheroids sunk into the ground,
@@ -7,8 +7,9 @@
 // each dab is hit in closed form (`hit_part`, forest.wgsl).
 //
 // Sites lie on a world-fixed 12 m lattice round the focus. What grows at a site follows the
-// ground there (water, banks, crags, moist meadow); the layer hands over to bare ground as
-// the view widens, per prop at its own moment.
+// ground there (water, banks, moist meadow); the layer hands over to bare ground as the view
+// widens, per prop at its own moment. Loose stones are not props: the ground draws its own
+// (synth.wgsl), where the rock and the current put them.
 
 // Sites per side of the lattice round the focus (PROP_SIDE in mod.rs) and their spacing (m).
 const PROP_SIDE: u32 = 192u;
@@ -18,11 +19,9 @@ const PROP_SCALE: f32 = 2.0;
 // Most solids in one prop.
 const PROP_PRIMS: u32 = 6u;
 
-const PROP_BOULDER: u32 = 0u;
-const PROP_COBBLE: u32 = 1u;
-const PROP_REEDS: u32 = 2u;
-const PROP_SHRUB: u32 = 3u;
-const PROP_HEARTH: u32 = 4u;
+const PROP_REEDS: u32 = 0u;
+const PROP_SHRUB: u32 = 1u;
+const PROP_HEARTH: u32 = 2u;
 
 struct Site {
     ok: bool,
@@ -73,8 +72,8 @@ fn prop_site(ii: u32) -> Site {
         return s;
     }
     let world_xz = (vec2<f32>(f32(gx), f32(gz)) + 0.5 + (vec2<f32>(r0, r1) - 0.5) * 0.82) * PROP_SPACING_M;
-    // Every kind needs r2 above 0.52: most sites end here, before the ground is evaluated.
-    if !in_tile(world_xz) || r2 <= 0.52 {
+    // Every kind needs r2 above 0.58: most sites end here, before the ground is evaluated.
+    if !in_tile(world_xz) || r2 <= 0.58 {
         return s;
     }
     let t = sample_tile(world_xz);
@@ -85,9 +84,9 @@ fn prop_site(ii: u32) -> Site {
     let wet = water > NO_WATER * 0.5 && water >= bed - 0.1;
     let depth = max(water - bed, 0.0);
     let step_m = max(ground_band(), 1.0);
-    // Concavity only decides crag boulders (r2 > 0.74 on dry ground).
+    // Curvature only decides shrubs (r2 > 0.82 on dry ground).
     var concav = 0.0;
-    if !wet && r2 > 0.74 {
+    if !wet && r2 > 0.82 {
         concav = clamp((ground_at(world_xz + vec2<f32>(step_m, 0.0)) + ground_at(world_xz - vec2<f32>(step_m, 0.0))
         + ground_at(world_xz + vec2<f32>(0.0, step_m)) + ground_at(world_xz - vec2<f32>(0.0, step_m))
         - 4.0 * bed) / max(step_m * 0.35, 1.0), -1.0, 1.0);
@@ -95,18 +94,12 @@ fn prop_site(ii: u32) -> Site {
 
     var kind = 99u;
     var size = 0.0;
-    if wet && bank < 8.0 && depth < 0.9 && r2 > 0.52 {
-        kind = PROP_COBBLE; // stepping stones in a shallow ford
-        size = 0.6 + r3 * 0.5;
-    } else if bank > -3.5 && bank < 15.0 && (!wet || depth < 0.7) && r2 > 0.58 {
+    // Reeds line the margins; the open water of a shallow ford stays clear.
+    if bank > -3.5 && bank < 15.0 && (!wet || (bank >= 8.0 && depth < 0.7)) {
         kind = PROP_REEDS;
         size = 1.4 + r3 * 0.8;
-    } else if !wet && ((concav < -0.10 && r2 > 0.74) || (bed < 18.0 && r2 > 0.86)
-        || (bank < 26.0 && r2 > 0.83) || (moist < 0.38 && r2 > 0.90)) {
-        kind = PROP_BOULDER; // crag outcrops, coastal stones, river boulders
-        size = 1.4 + r3 * 1.8;
-    } else if !wet && bed >= 16.0 && bed < 1450.0 && moist > 0.40 && r2 > 0.82 {
-        kind = PROP_SHRUB; // meadow and glade scrub
+    } else if !wet && bank >= 26.0 && bed >= 18.0 && bed < 1450.0 && moist > 0.40 && concav >= -0.10 && r2 > 0.82 {
+        kind = PROP_SHRUB; // meadow and glade scrub, off the banks and exposed crests
         size = 1.3 + r3 * 1.0;
     }
     size *= PROP_SCALE;
