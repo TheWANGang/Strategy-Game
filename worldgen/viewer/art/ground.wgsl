@@ -57,7 +57,7 @@ fn relief_look(id: u32, g: GroundSite) -> vec2<f32> {
 fn ground_facet(id: u32, n: vec3<f32>, xz: vec2<f32>, px: f32) -> vec3<f32> {
     var amp = GROUND_FACET_TILT;
     switch id { case 4u, 6u: { amp = 0.0; } case 2u, 10u: { amp *= 0.6; } case 15u: { amp = 0.0; } default: {} }
-    if amp <= 0.0 || id >= MAT_CONIFER && id != MAT_FLOOR {
+    if amp <= 0.0 || (id >= MAT_CONIFER && id != MAT_FLOOR) {
         return n;
     }
     let cs = max(LEAF_CELL_M, px);
