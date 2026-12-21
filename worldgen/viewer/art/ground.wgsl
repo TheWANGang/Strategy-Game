@@ -208,7 +208,8 @@ fn flow_fbm(q: vec2<f32>, v: vec2<f32>, t: f32, salt: u32, l0: f32, px: f32) -> 
     var lam = l0;
     var a = 1.0;
     for (var i = 0u; i < 5u; i++) {
-        let w = smoothstep(1.5 * px, 3.0 * px, lam);
+        // Octaves under ~2 art px would only add single-dab speckle.
+        let w = smoothstep(2.0 * px, 4.0 * px, lam);
         if w <= 0.0 {
             break;
         }
@@ -253,6 +254,11 @@ fn water_look(g: GroundSite) -> GOut {
     let q = vec2<f32>(s_m / stretch, n_m);
     let v = vec2<f32>(speed / stretch, 0.0);
     let lines = flow_fbm(q, v, g.time_s, 73u, 4.0, px);
+    // Depth shades meet along the current, not at fixed contours: the same carried pattern
+    // pushes each band edge up- or down-stream, so edges fray into streaks that drift.
+    // (Broad streaks only: fine ones turn band edges into speckle.)
+    let streaks = flow_fbm(q, v, g.time_s, 79u, 24.0, px * 3.0);
+    level += (streaks - 0.5) * 0.5 * smoothstep(0.05, 0.4, f_spd);
     // 2. Standing waves stay put while the water runs through them: crests across the flow
     //    at the wavelength the speed sets (deep-water waves standing in a current of speed v:
     //    lambda = 2 pi v^2 / g), broken and bent by a slow noise so crests are short arcs,
