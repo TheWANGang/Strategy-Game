@@ -235,7 +235,7 @@ impl Ground {
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cdlod lattice points"),
                 size: (n as u64) * (n as u64) * 64,
-                usage: wgpu::BufferUsages::STORAGE,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             self.store = Some((buf, n));
@@ -330,4 +330,63 @@ impl Ground {
         pass.set_index_buffer(self.tile_ib.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..TILE_INDICES, 0, 0..f.instances);
     }
+
+    /// Reads back the current GPU lattice point store (`ground_expand.wgsl` `LatPoint`) for
+    /// sub-cell evaluation tools. Zero overhead when unused.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn read_store(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Option<(i32, Vec<LatPointCpu>)>, String> {
+        let Some((store_buf, n)) = &self.store else {
+            return Ok(None);
+        };
+        let n = *n;
+        let byte_size = store_buf.size();
+        let read_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod lattice readback"),
+            size: byte_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("cdlod lattice readback copy"),
+        });
+        encoder.copy_buffer_to_buffer(store_buf, 0, &read_buf, 0, byte_size);
+        queue.submit([encoder.finish()]);
+
+        let slice = read_buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv()
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("lattice map failed: {e}"))?;
+
+        let data = slice
+            .get_mapped_range()
+            .map_err(|e| format!("lattice map range failed: {e}"))?;
+        let pts: Vec<LatPointCpu> = bytemuck::cast_slice(&data).to_vec();
+        drop(data);
+        read_buf.unmap();
+        Ok(Some((n, pts)))
+    }
+}
+
+/// CPU mirror of `ground_expand.wgsl` `LatPoint` (64 bytes, 16-byte aligned).
+#[cfg(not(target_arch = "wasm32"))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct LatPointCpu {
+    /// `(bed_m, water_surface_m, signed_bank_dist_m, moisture)`
+    pub f0: [f32; 4],
+    /// `(flow_x, flow_z, bank_feat, white_plume)`
+    pub f1: [f32; 4],
+    /// `(cx, cz, spacing_f32_bits, valid_1)`
+    pub key: [i32; 4],
+    /// Packed rgba8: `pk[0]` = material/albedo, `pk[1]` = normal/surfclass, `pk[2]` = lit colour.
+    pub pk: [u32; 4],
 }

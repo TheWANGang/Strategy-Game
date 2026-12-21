@@ -18,12 +18,19 @@ mod gpu;
 mod forest;
 mod ground;
 mod tools;
+#[cfg(not(target_arch = "wasm32"))]
+mod world_eval;
 
 use gpu::*;
 #[allow(unused_imports)]
 pub use tools::pick_focus_site;
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(unused_imports)]
+pub use ground::LatPointCpu;
+#[cfg(not(target_arch = "wasm32"))]
 pub use tools::{run_anim, run_coast_eval, run_snapshot, run_sweep};
+#[cfg(not(target_arch = "wasm32"))]
+pub use world_eval::run_world_eval;
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::{self, util::DeviceExt};
@@ -1259,6 +1266,16 @@ impl CdlodRenderer {
         drop(data);
         read_buf.unmap();
         Ok(out)
+    }
+
+    /// Reads back the ground lattice point store written by the last render.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_ground_lattice(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Option<(i32, Vec<ground::LatPointCpu>)>, String> {
+        self.ground.read_store(device, queue)
     }
 }
 
