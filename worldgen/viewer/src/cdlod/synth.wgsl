@@ -651,7 +651,6 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var cut = 0.0;
         var levee_lift = 0.0;
         var mouth_delta_lift = 0.0;
-        var mouth_spit_lift = 0.0;
         var mouth_scour = 0.0;
         var surf_num = 0.0;
         var surf_den = 0.0;
@@ -849,13 +848,6 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                         let fan = (1.0 - smoothstep(hw * 0.3, mouth_r * 0.65, length(seaward)))
                             * smoothstep(0.45, 0.82, lobe) * (0.45 + 0.45 * sed);
                         mouth_delta_lift = max(mouth_delta_lift, fan * 3.6);
-                    } else if mouth_kind == 3 && is_open_water {
-                        // Barred / Spit: longshore sand bar pushed across the outer mouth.
-                        let along_bar = fwd - hw * 2.2;
-                        let spit_env = exp(-pow(along_bar / max(hw * 0.65, 14.0), 2.0))
-                            * smoothstep(hw * 0.55, hw * 1.4, lat)
-                            * (1.0 - smoothstep(hw * 2.8, hw * 4.4, lat));
-                        mouth_spit_lift = max(mouth_spit_lift, spit_env * 6.5);
                     }
                 }
             }
@@ -917,13 +909,6 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             if bed > sea_y + 0.2 && bank_dist > 4.0 {
                 water = NO_WATER;
                 eco_moist = clamp(eco_moist + 0.35, 0.0, 1.0);
-            }
-        }
-        if mouth_spit_lift > 0.0 && bed < sea_y + 1.8 {
-            bed = max(bed, sea_y - 3.2 + mouth_spit_lift * 0.95 * channel_clear);
-            if bed > sea_y + 0.25 && bank_dist > 6.0 {
-                water = NO_WATER;
-                eco_moist = 0.25; // dry sandy spit
             }
         }
     }
