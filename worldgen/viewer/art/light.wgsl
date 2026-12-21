@@ -28,6 +28,8 @@ const LIGHT_TEXTURE_BUDGET: f32 = 1.0;
 // A cast shadow drops this many steps, crisply; foliage lets light through and drops less.
 const SHADOW_DROP: f32 = 2.0;
 const SHADOW_DROP_FOLIAGE: f32 = 1.0;
+// Rock's darkest shades read black, so its shadow stops a half step higher.
+const SHADOW_DROP_ROCK: f32 = 1.5;
 // Sky occlusion (gorges, under canopies) and contact shade, in steps at full strength.
 const SKY_SHADE: f32 = 2.2;
 const SKY_SHADE_FOLIAGE: f32 = 1.0;
@@ -86,7 +88,7 @@ fn light_level(l: LightIn) -> f32 {
     var shadow = 0.0;
     if l.sun_vis < 0.5 {
         level = min(level, LIGHT_FLAT);
-        shadow = select(SHADOW_DROP, SHADOW_DROP_FOLIAGE, foliage);
+        shadow = select(select(SHADOW_DROP, SHADOW_DROP_ROCK, l.id == MAT_ROCK), SHADOW_DROP_FOLIAGE, foliage);
     }
     let sky = (1.0 - l.sky_vis) * select(SKY_SHADE, SKY_SHADE_FOLIAGE, foliage);
     level -= max(shadow, sky) + 0.35 * min(shadow, sky) + l.contact * CONTACT_SHADE;
