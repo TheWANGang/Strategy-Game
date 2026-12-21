@@ -156,7 +156,6 @@ pub struct CdlodRenderer {
     parts_cs_out_bgl: wgpu::BindGroupLayout,
     cached_parts_key: [f32; 8],
     forest_map_pipeline: wgpu::ComputePipeline,
-    forest_cs_bgl: wgpu::BindGroupLayout,
     forest_cs_out_bgl: wgpu::BindGroupLayout,
     forest_bgl: wgpu::BindGroupLayout,
     forest_buf: wgpu::Buffer,
@@ -280,24 +279,6 @@ impl CdlodRenderer {
 
         // Trees as fields (forest_map.wgsl, forest.wgsl): a compute pass fills the forest map,
         // one texel per lattice cell; a fullscreen pass traces it per art pixel.
-        let forest_cs_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod forest map bgl"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
-                // The world for `synth_at`, as in the scene group.
-                uniform_entry(8, wgpu::ShaderStages::COMPUTE),
-                texture_entry(9, wgpu::ShaderStages::COMPUTE, wgpu::TextureSampleType::Float { filterable: false }),
-                texture_entry(10, wgpu::ShaderStages::COMPUTE, wgpu::TextureSampleType::Float { filterable: false }),
-                storage_entry(11, wgpu::ShaderStages::COMPUTE),
-                storage_entry(12, wgpu::ShaderStages::COMPUTE),
-                storage_entry(6, wgpu::ShaderStages::COMPUTE),
-                texture_entry(
-                    7,
-                    wgpu::ShaderStages::COMPUTE,
-                    wgpu::TextureSampleType::Uint,
-                ),
-            ],
-        });
         let forest_cs_out_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod forest map out bgl"),
             entries: &[
@@ -341,7 +322,7 @@ impl CdlodRenderer {
         });
         let forest_map_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod forest map layout"),
-            bind_group_layouts: &[Some(&forest_cs_bgl), Some(&forest_cs_out_bgl)],
+            bind_group_layouts: &[Some(&scene_bgl), Some(&forest_cs_out_bgl)],
             immediate_size: 0,
         });
         let forest_map_pipeline =
@@ -361,7 +342,7 @@ impl CdlodRenderer {
         });
         let tree_parts_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod tree parts layout"),
-            bind_group_layouts: &[Some(&forest_cs_bgl), Some(&parts_cs_out_bgl)],
+            bind_group_layouts: &[Some(&scene_bgl), Some(&parts_cs_out_bgl)],
             immediate_size: 0,
         });
         let tree_parts_pipeline =
@@ -460,7 +441,7 @@ impl CdlodRenderer {
             label: Some("cdlod prop sites pipeline"),
             layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("cdlod prop sites layout"),
-                bind_group_layouts: &[Some(&forest_cs_bgl), Some(&prop_cs_bgl)],
+                bind_group_layouts: &[Some(&scene_bgl), Some(&prop_cs_bgl)],
                 immediate_size: 0,
             })),
             module: &forest_shader,
@@ -660,7 +641,6 @@ impl CdlodRenderer {
             parts_cs_out_bgl,
             cached_parts_key: [f32::NAN; 8],
             forest_map_pipeline,
-            forest_cs_bgl,
             forest_cs_out_bgl,
             forest_bgl,
             forest_buf,
@@ -1325,41 +1305,6 @@ impl CdlodRenderer {
             landmark_count as f32,
             if self.cover_view.is_some() { 1.0 } else { 0.0 },
         ];
-        // The world as the forest's compute passes read it (forest map, tree parts, prop sites).
-        let cs_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod forest compute bg"),
-            layout: &self.forest_cs_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.frame_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry { binding: 8, resource: self.synth_buf.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(self.macro_view.as_ref().unwrap()),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::TextureView(self.rock_view.as_ref().unwrap()),
-                },
-                wgpu::BindGroupEntry { binding: 11, resource: self.river_buf.as_ref().unwrap().as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 12,
-                    resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: self.deco_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(
-                        self.cover_view.as_ref().expect("land cover"),
-                    ),
-                },
-            ],
-        });
         let forest_dirty = self.cached_forest_key != forest_key;
         if forest_dirty {
             let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1395,7 +1340,7 @@ impl CdlodRenderer {
                 timestamp_writes: self.prof_c(1),
             });
             cpass.set_pipeline(&self.forest_map_pipeline);
-            cpass.set_bind_group(0, &cs_bg, &[]);
+            cpass.set_bind_group(0, &scene_bg, &[]);
             cpass.set_bind_group(1, &out_bg, &[]);
             let groups = FOREST_MAP_SIDE.div_ceil(8);
             cpass.dispatch_workgroups(groups, groups, 1);
@@ -1478,7 +1423,7 @@ impl CdlodRenderer {
                 timestamp_writes: self.prof_c(2),
             });
             cpass.set_pipeline(&self.tree_parts_pipeline);
-            cpass.set_bind_group(0, &cs_bg, &[]);
+            cpass.set_bind_group(0, &scene_bg, &[]);
             cpass.set_bind_group(1, &out_bg, &[]);
             cpass.dispatch_workgroups((FOREST_MAP_SIDE * FOREST_MAP_SIDE).div_ceil(64), 1, 1);
             drop(cpass);
@@ -1496,7 +1441,7 @@ impl CdlodRenderer {
                 timestamp_writes: self.prof_c(7),
             });
             cpass.set_pipeline(&self.prop_sites_pipeline);
-            cpass.set_bind_group(0, &cs_bg, &[]);
+            cpass.set_bind_group(0, &scene_bg, &[]);
             cpass.set_bind_group(1, &out_bg, &[]);
             cpass.dispatch_workgroups((1 + PROP_SIDE * PROP_SIDE).div_ceil(64), 1, 1);
         }
