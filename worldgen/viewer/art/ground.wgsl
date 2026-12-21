@@ -196,85 +196,54 @@ fn bayer4_world(xz: vec2<f32>, art_px_m: f32) -> f32 {
 fn water_look(g: GroundSite) -> GOut {
     var out: GOut;
     let depth = max(g.wet_depth, 0.0);
-    let shore_px = depth / max(g.bed_grad_m, 1e-3) / max(g.art_px_m, 0.25);
+    let px = max(g.art_px_m, 0.25);
+    let shore_px = depth / max(g.bed_grad_m, 1e-3) / px;
     let detail_vis = 1.0 - smoothstep(1.8, 5.5, g.art_px_m);
     let f_spd = length(g.flow);
-    var band = 1.0;
+    let is_open_coast = g.bank_dist > 12.0;
 
-    if depth > 35.0 && shore_px > 4.0 && f_spd < 0.08 && g.white_plume >= -0.06 {
-        band = select(2.0, 1.0, depth >= 110.0);
-    } else {
-        var flow_n = 0.5;
-        if detail_vis > 0.02 {
-            let flow_vel = select(
-                vec2<f32>(0.45, 0.20),
-                g.flow / max(f_spd, 1e-4) * clamp(f_spd, 0.35, 2.6),
-                f_spd > 0.08,
-            );
-            let scale_m = max(g.art_px_m * mix(6.8, 5.6, clamp(f_spd * 0.5, 0.0, 1.0)), 14.0);
-            flow_n = valve_flow(g.xz, flow_vel, scale_m, g.time_s, 73u);
+    // Colour holds still: light is absorbed with depth (Beer-Lambert), so shallows show the
+    // bed and deep water goes dark, smoothly. The light pass steps it into the palette with
+    // a world-fixed dither, so a level never flickers between shades.
+    let absorb = exp(-depth / WATER_ABSORB_M);
+    var level = 1.0 + 2.3 * absorb;
+
+    // The surface moves: ripples carried by the current (two-phase flow map, Vlachos 2010)
+    // at two sizes, never under 3 art pixels, stretched along the flow the faster it runs.
+    // They tilt the surface toward or away from the sky's reflection: at most half a shade.
+    let fd = select(vec2<f32>(0.8, 0.6), g.flow / max(f_spd, 1e-4), f_spd > 0.05);
+    let speed = max(f_spd, 0.12);
+    let stretch = 1.0 + min(speed, 3.0) * 0.7;
+    let q = vec2<f32>(dot(g.xz, fd) / stretch, g.xz.x * fd.y - g.xz.y * fd.x);
+    let v = vec2<f32>(speed / stretch, 0.0);
+    let r = valve_flow(q, v, max(px * 7.0, 2.5), g.time_s, 73u) * 0.6
+        + valve_flow(q, v * 1.3, max(px * 3.5, 1.2), g.time_s, 79u) * 0.4;
+    level += (r - 0.5) * 0.9 * detail_vis;
+
+    // A pale rim where water thins onto land.
+    if shore_px < 0.9 {
+        level = max(level, 3.6);
+    }
+
+    // Foam: how much comes from the rules (synth.wgsl river_rules: Froude, collars, wakes,
+    // falls) and from the surf zone (waves break where depth < H / 0.78). Its shape is the
+    // same carried noise at foam sizes (2 and 4 art px), so clumps form, drift and thin out.
+    var foam = max(g.white_plume, 0.0);
+    if is_open_coast {
+        let zone = SEA_WAVE_H_M / 0.78;
+        if depth < zone {
+            let x = depth / zone;
+            let roll = fract(x * 3.0 + g.time_s * 0.12);
+            foam = max(foam, select(0.25, 0.8, roll < mix(0.45, 0.15, x)) * (1.0 - x * 0.6));
         }
-
-        let depth_t = exp(-depth / 18.0) * 0.42 + exp(-depth / 2.9) * 0.58;
-        let wobble = (flow_n - 0.5) * 0.22 * detail_vis;
-        let level = 1.0 + clamp(depth_t + wobble, 0.0, 1.0) * 3.0;
-        let dither_fade = detail_vis * (1.0 - smoothstep(1.2, 2.8, depth));
-        let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.34 * dither_fade;
-        band = clamp(floor(level + 0.5 + dither), 1.0, 4.0);
-
-        // Shoreline-driven near-white highlight kiss strictly where real water meets real land.
-        // At far zooms, keep thin inland streams blue (`band 2..3`) instead of turning them solid white;
-        // open coasts/lakes keep their crisp 1-px surf rim at every zoom.
-        let shore_rough = clamp(0.25 + smoothstep(0.06, 0.28, g.bed_grad_m) * 0.75, 0.20, 1.0);
-        let lap = (flow_n - 0.5) * 0.42 * detail_vis;
-        let is_open_coast = g.bank_dist > 12.0;
-        if (detail_vis > 0.20 || is_open_coast) && shore_px + lap < 0.90 + shore_rough * 0.35 {
-            if is_open_coast && detail_vis < 0.20 {
-                band = 5.0;
-            } else if is_open_coast && flow_n > mix(0.58, 0.38, shore_rough) {
-                // Surf breaks only on open shores; river banks get a pale rim, never a white
-                // one (white along both banks read as snow).
-                band = 5.0;
-            } else {
-                band = max(band, 4.0);
-            }
-        }
-
-        // Surf: waves break where the water is shallower than wave height / 0.78 (the
-        // breaker index), so the surf zone is as wide as the beach is gentle. Breakers are
-        // lines along the depth contours (parallel to the shore), rolling in with time and
-        // crumbling into cells, denser toward the swash.
-        if is_open_coast && detail_vis > 0.05 {
-            let wave_h = SEA_WAVE_H_M;
-            let zone = wave_h / 0.78;
-            if depth < zone {
-                let x = depth / zone;
-                let roll = fract(x * 3.0 + g.time_s * 0.12);
-                let crumble = hash2(vec2<i32>(floor(g.xz / max(g.art_px_m, 0.25))), 941u);
-                let line = roll < mix(0.45, 0.15, x);
-                if line && crumble < mix(0.95, 0.5, x) {
-                    band = 5.0;
-                } else if line || crumble < (1.0 - x) * 0.25 {
-                    band = max(band, 4.0);
-                }
-            }
-        }
-
-        // White water (synth.wgsl river_rules: Froude, collars, wakes, plunges) drawn as
-        // streaks: world cells one art pixel across and four along the flow, drifting with
-        // it, each white or pale by its own hash against the white amount.
-        if g.white_plume > 0.05 && f_spd > 0.05 {
-            let fd = g.flow / f_spd;
-            let px = max(g.art_px_m, 0.25);
-            let q = vec2<f32>(dot(g.xz, fd) - g.time_s * min(f_spd, 3.0), g.xz.x * fd.y - g.xz.y * fd.x);
-            let cell = vec2<i32>(floor(q / vec2<f32>(px * 4.0, px)));
-            let hs = hash2(cell, 931u);
-            let w = g.white_plume;
-            if hs < w * 0.6 {
-                band = 5.0;
-            } else if hs < w * 0.9 {
-                band = max(band, 4.0);
-            }
+    }
+    if foam > 0.03 {
+        let fo = valve_flow(q, v, max(px * 4.0, 1.0), g.time_s, 91u) * 0.6
+            + valve_flow(q, v * 1.2, max(px * 2.0, 0.6), g.time_s, 97u) * 0.4;
+        if fo < foam * 0.75 {
+            level = 5.0;
+        } else if fo < foam {
+            level = max(level, 4.0);
         }
     }
 
@@ -282,12 +251,12 @@ fn water_look(g: GroundSite) -> GOut {
         let plume = -g.white_plume;
         let p_noise = band_noise(g.xz, g.art_px_m, 97u);
         if plume + (p_noise - 0.5) * 0.35 > 0.48 {
-            band = max(band, 4.0);
+            level = max(level, 3.5);
         } else if plume + (p_noise - 0.5) * 0.35 > 0.20 {
-            band = max(band, 3.0);
+            level = max(level, 2.8);
         }
     }
-    out.albedo = vec4<f32>(f32(MAT_WATER) / 255.0, band / 5.0, 0.0, 0.0);
+    out.albedo = vec4<f32>(f32(MAT_WATER) / 255.0, clamp(level, 0.0, 5.0) / 5.0, 0.0, 0.0);
     out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.20);
     return out;
 }

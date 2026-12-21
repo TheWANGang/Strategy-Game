@@ -66,7 +66,13 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     if g.b > 0.5 {
         col = lt_shade(id, emissive_shade(tone));
     } else if id == MAT_WATER {
-        col = lt_shade(id, water_shade(i32(round(g.g * 5.0))));
+        // Water's level (art/ground.wgsl water_look) steps into the palette with a narrow,
+        // world-fixed dither (2 art px cells) that only frays the band edges, and cast shadow takes a shade off it (foam stays white).
+        var wl = g.g * 5.0;
+        if wl < 4.5 && lt_sunlit(pos, vec3<f32>(0.0, 1.0, 0.0)) < 0.5 {
+            wl -= 1.0;
+        }
+        col = lt_shade(id, clamp(water_shade(i32(floor(wl + 0.5 + (bayer4_world(xz, art * 2.0) - 0.5) * 0.4))), 0, 5));
     } else {
         let n0 = normalize(nk.xyz * 2.0 - 1.0);
         // Facets: the ground is lit as world-fixed cells (never under an art pixel), each

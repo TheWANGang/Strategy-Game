@@ -29,6 +29,8 @@ const MAT_FLOOR: u32 = 20u; // forest floor under canopy
 
 // Height of the sea's breaking waves (m): the surf zone reaches out to depth H / 0.78.
 const SEA_WAVE_H_M: f32 = 1.2;
+// Depth over which water absorbs light (m): shallows show the bed, deeper goes dark.
+const WATER_ABSORB_M: f32 = 2.5;
 
 // Fine relief (art/ground.wgsl relief_look): shade steps per unit of cavity, and the cavity
 // at which turf crests break to stones / damp hollows go lush.
