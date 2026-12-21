@@ -175,21 +175,18 @@ impl Forest {
             label: Some("cdlod prop sites bgl"),
             entries: &[storage_rw_entry(4)],
         });
-        let prop_sites_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("cdlod prop sites pipeline"),
-                layout: Some(
-                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("cdlod prop sites layout"),
-                        bind_group_layouts: &[Some(&scene_bgl), Some(&prop_cs_bgl)],
-                        immediate_size: 0,
-                    }),
-                ),
-                module: &forest_shader,
-                entry_point: Some("cs_prop_sites"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+        let prop_sites_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cdlod prop sites pipeline"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("cdlod prop sites layout"),
+                bind_group_layouts: &[Some(&scene_bgl), Some(&prop_cs_bgl)],
+                immediate_size: 0,
+            })),
+            module: &forest_shader,
+            entry_point: Some("cs_prop_sites"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let prop_sites_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod prop sites"),
             size: (1 + PROP_SIDE * PROP_SIDE) as u64 * 32,
@@ -293,8 +290,7 @@ impl Forest {
             target_world.y,
             (target_world.z / snap_m).round() * snap_m,
         );
-        let (cull_vp, ..) =
-            origin.ortho_view_proj(snapped, yaw_deg, v.pitch_deg, half_width_m * 1.15, aspect);
+        let (cull_vp, ..) = origin.ortho_view_proj(snapped, yaw_deg, v.pitch_deg, half_width_m * 1.15, aspect);
         let forest = ForestUniform {
             inv_sun_vp: sun_vp.inverse().to_cols_array_2d(),
             cull_vp: cull_vp.to_cols_array_2d(),
@@ -354,8 +350,8 @@ impl Forest {
             side as f32,
             season() as f32,
         ];
-        let sites_changed =
-            self.cached_parts_key[7..] != parts_key[7..] || self.cached_cell0 != cell0;
+        let sites_changed = self.cached_parts_key[7..] != parts_key[7..]
+            || self.cached_cell0 != cell0;
         self.cached_cell0 = cell0;
         let parts_dirty = sites_changed || self.cached_parts_key[..7] != parts_key[..7];
         if parts_dirty {
@@ -400,10 +396,7 @@ impl Forest {
             let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cdlod prop sites bg"),
                 layout: &self.prop_cs_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: self.prop_sites_buf.as_entire_binding(),
-                }],
+                entries: &[wgpu::BindGroupEntry { binding: 4, resource: self.prop_sites_buf.as_entire_binding() }],
             });
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cdlod prop sites pass"),
@@ -430,19 +423,11 @@ impl Forest {
     ) {
         pass.set_bind_group(1, forest_bg, &[]);
         if std::env::var_os("CDLOD_NO_TREES").is_none() {
-            pass.set_pipeline(if shadow {
-                &self.tree_shadow_pipeline
-            } else {
-                &self.tree_pipeline
-            });
+            pass.set_pipeline(if shadow { &self.tree_shadow_pipeline } else { &self.tree_pipeline });
             pass.draw_indirect(&self.part_args_buf, 0);
         }
         if house_count > 0 {
-            pass.set_pipeline(if shadow {
-                &self.house_shadow_pipeline
-            } else {
-                &self.house_pipeline
-            });
+            pass.set_pipeline(if shadow { &self.house_shadow_pipeline } else { &self.house_pipeline });
             pass.set_vertex_buffer(0, house_buf.slice(..));
             pass.draw(0..6, 0..house_count);
             if !shadow {
@@ -451,11 +436,7 @@ impl Forest {
             }
         }
         if half_width_m <= 2_800.0 {
-            pass.set_pipeline(if shadow {
-                &self.prop_shadow_pipeline
-            } else {
-                &self.prop_pipeline
-            });
+            pass.set_pipeline(if shadow { &self.prop_shadow_pipeline } else { &self.prop_pipeline });
             pass.draw(0..6, 0..(1 + PROP_SIDE * PROP_SIDE));
         }
     }

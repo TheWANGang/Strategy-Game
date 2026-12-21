@@ -146,9 +146,7 @@ async fn run<T, C>(
     // TEMPORARY BYPASS: `Mesh::join` now also takes a signer and a verifier (net-v2); the
     // viewer has neither yet, so multiplayer is off until it does. Keeps the viewer building.
     let _ = (transport, config);
-    emit(NetEvent::Failed(
-        "multiplayer disabled: viewer not yet updated to the net-v2 Mesh::join".into(),
-    ));
+    emit(NetEvent::Failed("multiplayer disabled: viewer not yet updated to the net-v2 Mesh::join".into()));
     #[allow(unreachable_code)]
     let mut mesh: Mesh<T, C> = return;
     // Messages for peers that are not reachable yet.
@@ -222,15 +220,9 @@ async fn run<T, C>(
 pub fn start(_signaling_url: String, _room: String) -> NetHandle {
     let (cmd, _cmds) = unbounded();
     let (tx, events) = unbounded();
-    let _ = tx.unbounded_send(NetEvent::Failed(
-        "built without networking (feature \"net\")".into(),
-    ));
+    let _ = tx.unbounded_send(NetEvent::Failed("built without networking (feature \"net\")".into()));
     let _ = tx.unbounded_send(NetEvent::Closed);
-    NetHandle {
-        me: random_peer_id(),
-        cmd,
-        events,
-    }
+    NetHandle { me: random_peer_id(), cmd, events }
 }
 
 /// Start a mesh natively on its own thread.

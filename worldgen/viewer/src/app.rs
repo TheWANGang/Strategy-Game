@@ -545,12 +545,7 @@ impl ViewerApp {
                     view_dump::write_png(&dir.join(&png), size, &rgba)?;
                     let d = self
                         .cdlod
-                        .view_dump(
-                            "app",
-                            self.game.as_ref(),
-                            Some(app),
-                            Some((&rgba, size, Some(png.clone()))),
-                        )
+                        .view_dump("app", self.game.as_ref(), Some(app), Some((&rgba, size, Some(png.clone()))))
                         .ok_or("no frame drawn yet")?;
                     let path = dir.join(format!("view-{stamp}.view.json"));
                     view_dump::write_dump(&path, &d)?;
@@ -559,8 +554,7 @@ impl ViewerApp {
             match res {
                 Ok(path) => {
                     log::info!("view dump: {}", path.display());
-                    self.notes
-                        .push(format!("View dumped to {}", path.display()));
+                    self.notes.push(format!("View dumped to {}", path.display()));
                 }
                 Err(e) => self.notes.push(format!("View dump failed: {e}")),
             }
@@ -576,8 +570,7 @@ impl ViewerApp {
                 Some(json) => {
                     log::info!("view dump:\n{json}");
                     ctx.copy_text(json);
-                    self.notes
-                        .push("View dump copied to the clipboard (and the console)".into());
+                    self.notes.push("View dump copied to the clipboard (and the console)".into());
                 }
                 None => self.notes.push("View dump: no frame drawn yet".into()),
             }
@@ -770,9 +763,7 @@ impl ViewerApp {
         }
         // The cell under the pointer.
         let cell_m = ScaleConfig::default().cell_m;
-        cam.settle(dt, self.cdlod.world_size_m(), |x, z| {
-            view::ground_m(world, cell_m, x, z)
-        });
+        cam.settle(dt, self.cdlod.world_size_m(), |x, z| view::ground_m(world, cell_m, x, z));
         let hit = response.hover_pos().map(|p| {
             let at = (p - avail.min) * ppp;
             cam.pick(screen, [at.x, at.y], |x, z| {

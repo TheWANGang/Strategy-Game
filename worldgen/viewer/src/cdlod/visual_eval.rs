@@ -131,19 +131,12 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
     let no_gifs = std::env::var_os("VISUAL_NO_GIFS").is_some();
     let tags: Vec<String> = std::env::var("VISUAL_TAGS")
         .ok()
-        .map(|s| {
-            s.split(',')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect()
-        })
+        .map(|s| s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
         .unwrap_or_else(|| {
-            vec![
-                "ford", "mouth", "outlet", "source", "peak", "wood", "plateau",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect()
+            vec!["ford", "mouth", "outlet", "source", "peak", "wood", "plateau"]
+                .into_iter()
+                .map(String::from)
+                .collect()
         });
 
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
@@ -164,10 +157,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
     }))
     .map_err(|e| format!("no adapter: {e}"))?;
     let info = adapter.get_info();
-    println!(
-        "visual-eval GPU: {} ({:?}, {:?})",
-        info.name, info.backend, info.device_type
-    );
+    println!("visual-eval GPU: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("visual eval"),
         required_limits: big_buffers(&adapter),
@@ -208,10 +198,8 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
     for tag in &tags {
         let mut target = pick_focus_site(&world, &scale, tag);
         if target.y == 0.0 {
-            let cx =
-                ((target.x / scale.cell_m) as usize).min(world.terrain.width.saturating_sub(1));
-            let cz =
-                ((target.z / scale.cell_m) as usize).min(world.terrain.height.saturating_sub(1));
+            let cx = ((target.x / scale.cell_m) as usize).min(world.terrain.width.saturating_sub(1));
+            let cz = ((target.z / scale.cell_m) as usize).min(world.terrain.height.saturating_sub(1));
             target.y = world.terrain.surface_m(cz * world.terrain.width + cx) as f64;
         }
 
@@ -226,8 +214,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
 
         renderer.time_override_s = Some(0.0);
         for (zl, half_w, pitch) in zooms {
-            let rgba =
-                renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
+            let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
             if matches!(zl, "superclose" | "vclose" | "close") {
                 if let Some((_, pts)) = renderer.read_ground_lattice(&device, &queue)? {
                     let (n, edges) = unheld_water(&pts);
@@ -235,17 +222,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
                 }
             }
             if zl == "superclose" {
-                if matches!(
-                    tag.as_str(),
-                    "ford"
-                        | "mouth"
-                        | "outlet"
-                        | "beach"
-                        | "peak"
-                        | "source"
-                        | "stony"
-                        | "waterfall"
-                ) {
+                if matches!(tag.as_str(), "ford" | "mouth" | "outlet" | "beach" | "peak" | "source" | "stony" | "waterfall") {
                     if let Some((n, pts)) = renderer.read_ground_lattice(&device, &queue)? {
                         // The sun this frame was lit by (the view dump's frame record), not a
                         // copy of it that can drift from the renderer's.
@@ -274,8 +251,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         // Per-site rotation matrix: 4 compass angles x (superclose, close, mid).
         for (zl, half_w, pitch) in rot_zooms {
             for &ry in &rot_yaws {
-                let rgba =
-                    renderer.render_snapshot(&device, &queue, target, half_w, ry, pitch, w, h)?;
+                let rgba = renderer.render_snapshot(&device, &queue, target, half_w, ry, pitch, w, h)?;
                 let file = format!("{seed}-{tag}-rot-{zl}-{ry:.0}.png");
                 if !no_images {
                     write_png(&Path::new(&out_dir).join(&file), w, h, &rgba)?;
@@ -299,10 +275,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         };
 
         // Static-land pan invariance + pan GIF burst on ford/mouth/wood/stony/waterfall.
-        let pan_diff_pct = if matches!(
-            tag.as_str(),
-            "wood" | "mouth" | "ford" | "stony" | "waterfall"
-        ) {
+        let pan_diff_pct = if matches!(tag.as_str(), "wood" | "mouth" | "ford" | "stony" | "waterfall") {
             let half_w = 400.0_f32;
             let shift_art_px = 4_i32;
             let shift_px = shift_art_px * ART_SCALE as i32;
@@ -315,11 +288,8 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
                 target.y,
                 target.z + right_z * (shift_px as f64 * px_m as f64),
             );
-            let panned_rgba =
-                renderer.render_snapshot(&device, &queue, panned, half_w, yaw, 36.0, w, h)?;
-            let diff = close_rgba
-                .as_ref()
-                .map(|base| pan_diff(base, &panned_rgba, w, h, shift_px));
+            let panned_rgba = renderer.render_snapshot(&device, &queue, panned, half_w, yaw, 36.0, w, h)?;
+            let diff = close_rgba.as_ref().map(|base| pan_diff(base, &panned_rgba, w, h, shift_px));
 
             if !no_images && !no_gifs {
                 for step in 0..10i32 {
@@ -329,8 +299,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
                         target.y,
                         target.z + right_z * (off as f64 * px_m as f64),
                     );
-                    let rgba =
-                        renderer.render_snapshot(&device, &queue, pt, half_w, yaw, 36.0, w, h)?;
+                    let rgba = renderer.render_snapshot(&device, &queue, pt, half_w, yaw, 36.0, w, h)?;
                     let rel = format!("bursts/{seed}-{tag}-pan-{step:02}.png");
                     write_png(&Path::new(&out_dir).join(&rel), w, h, &rgba)?;
                     pan_gif_frames.push(rel);
@@ -347,8 +316,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
             let mut seq = Vec::with_capacity(4);
             for k in 0..n_frames {
                 renderer.time_override_s = Some(k as f32 * 0.2);
-                let rgba =
-                    renderer.render_snapshot(&device, &queue, target, 400.0, yaw, 36.0, w, h)?;
+                let rgba = renderer.render_snapshot(&device, &queue, target, 400.0, yaw, 36.0, w, h)?;
                 if !no_images && !no_gifs {
                     let rel = format!("bursts/{seed}-{tag}-anim-{k:02}.png");
                     write_png(&Path::new(&out_dir).join(&rel), w, h, &rgba)?;
@@ -398,10 +366,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         );
 
         if unheld.1 > 0 {
-            println!(
-                "  {tag}: unheld water at {} of {} shore edges",
-                unheld.0, unheld.1
-            );
+            println!("  {tag}: unheld water at {} of {} shore edges", unheld.0, unheld.1);
         }
         println!(
             "site {tag:7} | macro_t2f={:.2} close_t2f={:.2} sky={:.1}% pan={}% flick={}% | \
@@ -439,12 +404,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         });
     }
 
-    let status = if all_warnings.is_empty() {
-        "PASS"
-    } else {
-        "WARN"
-    }
-    .to_string();
+    let status = if all_warnings.is_empty() { "PASS" } else { "WARN" }.to_string();
     let elapsed_ms = t_start.elapsed().as_millis() as u64;
     let report = VisualSuiteReport {
         preset,
@@ -464,10 +424,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     std::fs::write(Path::new(&out_dir).join("visual_summary.tsv"), summary_tsv)
         .map_err(|e| e.to_string())?;
-    println!(
-        "visual-eval done in {elapsed_ms} ms [{0}] -> {out_dir}",
-        report.status
-    );
+    println!("visual-eval done in {elapsed_ms} ms [{0}] -> {out_dir}", report.status);
     Ok(())
 }
 
@@ -481,22 +438,13 @@ fn collect_site_warnings(
     let mut w = Vec::new();
     for f in frames {
         if f.sky_hole_pct > 0.5 {
-            w.push(format!(
-                "{}: sky/clipping hole {:.1}% > 0.5%",
-                f.zoom, f.sky_hole_pct
-            ));
+            w.push(format!("{}: sky/clipping hole {:.1}% > 0.5%", f.zoom, f.sky_hole_pct));
         }
         if f.orphan_dab_pct > 5.0 {
-            w.push(format!(
-                "{}: orphan dabs {:.1}% > 5%",
-                f.zoom, f.orphan_dab_pct
-            ));
+            w.push(format!("{}: orphan dabs {:.1}% > 5%", f.zoom, f.orphan_dab_pct));
         }
         if f.checkerboard_pct > 4.0 {
-            w.push(format!(
-                "{}: checkerboard dither {:.1}% > 4%",
-                f.zoom, f.checkerboard_pct
-            ));
+            w.push(format!("{}: checkerboard dither {:.1}% > 4%", f.zoom, f.checkerboard_pct));
         }
     }
     if let Some(pd) = pan_diff_pct {
@@ -514,40 +462,22 @@ fn collect_site_warnings(
     }
     if let Some(p) = phys {
         if p.wet_dabs > 100 && p.water_depth_lum_rho > -0.25 {
-            w.push(format!(
-                "weak depth-lum monotonicity rho={:.2}",
-                p.water_depth_lum_rho
-            ));
+            w.push(format!("weak depth-lum monotonicity rho={:.2}", p.water_depth_lum_rho));
         }
         if p.pure_white_water_pct > 6.0 {
-            w.push(format!(
-                "pure-white water {:.1}% > 6%",
-                p.pure_white_water_pct
-            ));
+            w.push(format!("pure-white water {:.1}% > 6%", p.pure_white_water_pct));
         }
         if p.shallow_patchiness_ratio > 2.5 {
-            w.push(format!(
-                "patchy shallows {:.2}x mid > 2.5x",
-                p.shallow_patchiness_ratio
-            ));
+            w.push(format!("patchy shallows {:.2}x mid > 2.5x", p.shallow_patchiness_ratio));
         }
         if p.water_center_doming_m > 0.15 {
-            w.push(format!(
-                "raised river middle +{:.2}m above edge",
-                p.water_center_doming_m
-            ));
+            w.push(format!("raised river middle +{:.2}m above edge", p.water_center_doming_m));
         }
         if p.bank_grey_rim_pct > 18.0 {
-            w.push(format!(
-                "desaturated grey bank rim {:.1}% > 18%",
-                p.bank_grey_rim_pct
-            ));
+            w.push(format!("desaturated grey bank rim {:.1}% > 18%", p.bank_grey_rim_pct));
         }
         if p.false_white_collar_pct > 8.0 {
-            w.push(format!(
-                "false white collar {:.1}% > 8%",
-                p.false_white_collar_pct
-            ));
+            w.push(format!("false white collar {:.1}% > 8%", p.false_white_collar_pct));
         }
     }
     w
@@ -629,10 +559,7 @@ fn analyze_frame(rgba: &[u8], w: u32, h: u32) -> VisualFrameReport {
     }
 
     sats.sort_by(f32::total_cmp);
-    let sat_p95 = sats
-        .get(((n.saturating_sub(1)) as f32 * 0.95) as usize)
-        .copied()
-        .unwrap_or(0.0);
+    let sat_p95 = sats.get(((n.saturating_sub(1)) as f32 * 0.95) as usize).copied().unwrap_or(0.0);
     let hue_total: f64 = hue_bins.iter().sum();
     let hue_clusters = if hue_total > 1e-4 {
         hue_bins.iter().filter(|&&v| v / hue_total > 0.04).count()
@@ -643,11 +570,7 @@ fn analyze_frame(rgba: &[u8], w: u32, h: u32) -> VisualFrameReport {
     // Texture-to-form contrast ratio via separable box blur (radius 8 -> ~sigma 5-7 px).
     let blurred = box_blur(&lum, uw, uh, 8);
     let mean_form = blurred.iter().map(|&v| v as f64).sum::<f64>() / n.max(1) as f64;
-    let var_form = blurred
-        .iter()
-        .map(|&v| (v as f64 - mean_form).powi(2))
-        .sum::<f64>()
-        / n.max(1) as f64;
+    let var_form = blurred.iter().map(|&v| (v as f64 - mean_form).powi(2)).sum::<f64>() / n.max(1) as f64;
     let var_tex = lum
         .iter()
         .zip(blurred.iter())
@@ -712,8 +635,7 @@ fn analyze_frame(rgba: &[u8], w: u32, h: u32) -> VisualFrameReport {
         }
     }
     let q_mean = q_dens.iter().sum::<f64>() / q_dens.len().max(1) as f64;
-    let q_var =
-        q_dens.iter().map(|&v| (v - q_mean).powi(2)).sum::<f64>() / q_dens.len().max(1) as f64;
+    let q_var = q_dens.iter().map(|&v| (v - q_mean).powi(2)).sum::<f64>() / q_dens.len().max(1) as f64;
     let quadrant_saliency_cv = (q_var.sqrt() / q_mean.max(1e-4)) as f32;
 
     let nf = n.max(1) as f32;
@@ -822,24 +744,14 @@ fn structure_tensor_stats(lum: &[f32], w: usize, h: usize) -> (f32, f32) {
         }
         y += 2;
     }
-    let mean_c = if coh_cnt > 0 {
-        (coh_sum / coh_cnt as f64) as f32
-    } else {
-        0.0
-    };
-    let noise_pct = if coh_cnt > 0 {
-        noise_cnt as f32 * 100.0 / coh_cnt as f32
-    } else {
-        0.0
-    };
+    let mean_c = if coh_cnt > 0 { (coh_sum / coh_cnt as f64) as f32 } else { 0.0 };
+    let noise_pct = if coh_cnt > 0 { noise_cnt as f32 * 100.0 / coh_cnt as f32 } else { 0.0 };
     (mean_c, noise_pct)
 }
 
 fn mean_lum_full(rgba: &[u8], w: u32, h: u32) -> f32 {
     let n = (w as usize) * (h as usize);
-    let s: f64 = (0..n)
-        .map(|i| lum_of(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]) as f64)
-        .sum();
+    let s: f64 = (0..n).map(|i| lum_of(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]) as f64).sum();
     (s / n.max(1) as f64) as f32
 }
 
@@ -887,11 +799,7 @@ fn analyze_temporal(seq: &[Vec<u8>], w: u32, h: u32) -> TemporalReport {
     let n = (w as usize) * (h as usize);
     let lums: Vec<Vec<f32>> = seq
         .iter()
-        .map(|rgba| {
-            (0..n)
-                .map(|i| lum_of(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]))
-                .collect()
-        })
+        .map(|rgba| (0..n).map(|i| lum_of(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2])).collect())
         .collect();
     let mut stds = Vec::with_capacity(lums.len());
     for l in &lums {
@@ -901,11 +809,7 @@ fn analyze_temporal(seq: &[Vec<u8>], w: u32, h: u32) -> TemporalReport {
     }
     let min_s = stds.iter().copied().fold(f32::INFINITY, f32::min);
     let max_s = stds.iter().copied().fold(0.0f32, f32::max);
-    let dip = if max_s > 1e-5 {
-        (max_s - min_s) * 100.0 / max_s
-    } else {
-        0.0
-    };
+    let dip = if max_s > 1e-5 { (max_s - min_s) * 100.0 / max_s } else { 0.0 };
 
     let mut changed = 0usize;
     let mut flicker = 0usize;
@@ -924,11 +828,7 @@ fn analyze_temporal(seq: &[Vec<u8>], w: u32, h: u32) -> TemporalReport {
     TemporalReport {
         frames: seq.len(),
         changed_pct: changed as f32 * 100.0 / n.max(1) as f32,
-        flicker_pct: if changed > 0 {
-            flicker as f32 * 100.0 / changed as f32
-        } else {
-            0.0
-        },
+        flicker_pct: if changed > 0 { flicker as f32 * 100.0 / changed as f32 } else { 0.0 },
         lum_std_min: min_s,
         lum_std_max: max_s,
         contrast_dip_pct: dip,
@@ -937,12 +837,7 @@ fn analyze_temporal(seq: &[Vec<u8>], w: u32, h: u32) -> TemporalReport {
 
 // --- Physics-to-pixel alignment on GPU LatPoint ---
 
-fn analyze_lattice_physics(
-    zoom: &str,
-    n: i32,
-    pts: &[LatPointCpu],
-    sun: glam::Vec3,
-) -> PhysicsAlignmentReport {
+fn analyze_lattice_physics(zoom: &str, n: i32, pts: &[LatPointCpu], sun: glam::Vec3) -> PhysicsAlignmentReport {
     use std::collections::VecDeque;
     if n <= 2 || pts.len() != (n as usize) * (n as usize) {
         return PhysicsAlignmentReport {
@@ -979,11 +874,7 @@ fn analyze_lattice_physics(
     }
 
     let unpack_rgb = |pk: u32| -> (u8, u8, u8) {
-        (
-            (pk & 0xFF) as u8,
-            ((pk >> 8) & 0xFF) as u8,
-            ((pk >> 16) & 0xFF) as u8,
-        )
+        ((pk & 0xFF) as u8, ((pk >> 8) & 0xFF) as u8, ((pk >> 16) & 0xFF) as u8)
     };
     let unpack_lum = |pk: u32| -> f32 {
         let (r, g, b) = unpack_rgb(pk);
@@ -1062,10 +953,7 @@ fn analyze_lattice_physics(
                         let oz = (cz as f32 + side * pz * step_m / spacing).round() as i32;
                         if let Some(&q_idx) = map.get(&(ox, oz)) {
                             let q = &pts[q_idx];
-                            if q.f0[1] > NO_WATER * 0.5
-                                && q.f0[1] - q.f0[0] > 0.15
-                                && q.f0[2] > bank_d + 1.5
-                            {
+                            if q.f0[1] > NO_WATER * 0.5 && q.f0[1] - q.f0[0] > 0.15 && q.f0[2] > bank_d + 1.5 {
                                 doming_sum += (water - q.f0[1]) as f64;
                                 doming_cnt += 1;
                                 break;
@@ -1162,29 +1050,13 @@ fn analyze_lattice_physics(
         wet_dabs,
         dry_dabs,
         water_depth_lum_rho: spearman_rho(&depth_pairs),
-        river_flow_alignment: if align_cnt > 0 {
-            (align_sum / align_cnt as f64) as f32
-        } else {
-            0.0
-        },
-        pure_white_water_pct: if wet_dabs > 0 {
-            pure_white_wet as f32 * 100.0 / wet_dabs as f32
-        } else {
-            0.0
-        },
+        river_flow_alignment: if align_cnt > 0 { (align_sum / align_cnt as f64) as f32 } else { 0.0 },
+        pure_white_water_pct: if wet_dabs > 0 { pure_white_wet as f32 * 100.0 / wet_dabs as f32 } else { 0.0 },
         shallow_patchiness_ratio,
         water_center_doming_m,
-        bank_grey_rim_pct: if bank_rim_tot > 0 {
-            bank_grey_rim as f32 * 100.0 / bank_rim_tot as f32
-        } else {
-            0.0
-        },
+        bank_grey_rim_pct: if bank_rim_tot > 0 { bank_grey_rim as f32 * 100.0 / bank_rim_tot as f32 } else { 0.0 },
         river_components,
-        false_white_collar_pct: if bank_wet > 0 {
-            false_white as f32 * 100.0 / bank_wet as f32
-        } else {
-            0.0
-        },
+        false_white_collar_pct: if bank_wet > 0 { false_white as f32 * 100.0 / bank_wet as f32 } else { 0.0 },
         normal_light_rho: spearman_rho(&norm_pairs),
     }
 }
@@ -1205,9 +1077,7 @@ fn unheld_water(pts: &[LatPointCpu]) -> (usize, usize) {
             continue;
         }
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            let Some(q) = map.get(&(x + dx, z + dz, sp)) else {
-                continue;
-            };
+            let Some(q) = map.get(&(x + dx, z + dz, sp)) else { continue };
             if !wet(q) {
                 edges += 1;
                 unheld += usize::from(p.f0[1] - q.f0[0] > 0.3);
@@ -1245,11 +1115,7 @@ fn spearman_rho(pairs: &[(f32, f32)]) -> f32 {
         dy2 += b * b;
     }
     let denom = (dx2 * dy2).sqrt();
-    if denom < 1e-6 {
-        0.0
-    } else {
-        (num / denom) as f32
-    }
+    if denom < 1e-6 { 0.0 } else { (num / denom) as f32 }
 }
 
 fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
@@ -1286,9 +1152,7 @@ mod tests {
 
     #[test]
     fn spearman_detects_negative_monotonicity() {
-        let pairs: Vec<(f32, f32)> = (0..20)
-            .map(|i| (i as f32, 100.0 - i as f32 * 3.0))
-            .collect();
+        let pairs: Vec<(f32, f32)> = (0..20).map(|i| (i as f32, 100.0 - i as f32 * 3.0)).collect();
         let rho = spearman_rho(&pairs);
         assert!(rho < -0.99, "got {rho}");
     }

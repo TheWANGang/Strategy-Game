@@ -26,11 +26,7 @@ pub(super) struct Pending {
 }
 
 impl RiverGround {
-    pub fn new(
-        device: &wgpu::Device,
-        scene_bgl: &wgpu::BindGroupLayout,
-        terrain_shader: &wgpu::ShaderModule,
-    ) -> Self {
+    pub fn new(device: &wgpu::Device, scene_bgl: &wgpu::BindGroupLayout, terrain_shader: &wgpu::ShaderModule) -> Self {
         let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -51,13 +47,11 @@ impl RiverGround {
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("cdlod river ground"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("cdlod river ground layout"),
-                    bind_group_layouts: &[Some(scene_bgl), Some(&empty), Some(&bgl)],
-                    immediate_size: 0,
-                }),
-            ),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("cdlod river ground layout"),
+                bind_group_layouts: &[Some(scene_bgl), Some(&empty), Some(&bgl)],
+                immediate_size: 0,
+            })),
             module: terrain_shader,
             entry_point: Some("cs_river_ground"),
             compilation_options: Default::default(),
@@ -104,14 +98,8 @@ impl RiverGround {
             label: Some("cdlod river probes"),
             layout: &self.bgl,
             entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: probe_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: out.as_entire_binding(),
-                },
+                wgpu::BindGroupEntry { binding: 0, resource: probe_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: out.as_entire_binding() },
             ],
         });
         let empty = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -150,11 +138,7 @@ impl RiverGround {
 impl Pending {
     /// The ground read, once it is back (`wait` blocks until it is; not in the browser).
     pub fn take(&self, device: &wgpu::Device, wait: bool) -> Option<Result<Vec<f32>, String>> {
-        let poll = if wait {
-            wgpu::PollType::wait_indefinitely()
-        } else {
-            wgpu::PollType::Poll
-        };
+        let poll = if wait { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
         let _ = device.poll(poll);
         let res = self.done.lock().unwrap().take()?;
         Some(res.and_then(|()| {

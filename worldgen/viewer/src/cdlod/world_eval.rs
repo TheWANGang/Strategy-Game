@@ -181,8 +181,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
     let reuse_sites_path = std::env::var("EVAL_SITES").ok();
     let dump: Option<super::view_dump::ViewDump> = match std::env::var("EVAL_DUMP") {
         Ok(path) => {
-            let text =
-                std::fs::read_to_string(&path).map_err(|e| format!("EVAL_DUMP {path}: {e}"))?;
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("EVAL_DUMP {path}: {e}"))?;
             let d: super::view_dump::ViewDump =
                 serde_json::from_str(&text).map_err(|e| format!("EVAL_DUMP {path}: {e}"))?;
             if d.recipe.is_none() {
@@ -217,10 +216,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
         }))
         .map_err(|e| format!("no adapter: {e}"))?;
         let info = adapter.get_info();
-        println!(
-            "world-eval GPU: {} ({:?}, {:?})",
-            info.name, info.backend, info.device_type
-        );
+        println!("world-eval GPU: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("world eval"),
             required_limits: big_buffers(&adapter),
@@ -299,30 +295,16 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
             correctness = evaluate_correctness(&world, &scale, renderer.drawn_rivers());
 
             if rivers.is_some() {
-                let near = dump
-                    .as_ref()
-                    .map(|d| [d.frame.target_m[0] as f32, d.frame.target_m[2] as f32]);
+                let near = dump.as_ref().map(|d| [d.frame.target_m[0] as f32, d.frame.target_m[2] as f32]);
                 for site in river_closeups(renderer.drawn_rivers(), near) {
                     let mut frames = Vec::new();
                     let mut note = String::new();
                     for (zl, half_w) in [("60m", 60.0_f32), ("20m", 20.0), ("8m", 8.0)] {
-                        let rgba = renderer.render_snapshot(
-                            device,
-                            queue,
-                            site.target,
-                            half_w,
-                            site.yaw_deg,
-                            36.0,
-                            w,
-                            h,
-                        )?;
+                        let rgba = renderer.render_snapshot(device, queue, site.target, half_w, site.yaw_deg, 36.0, w, h)?;
                         if zl == "20m" {
                             if let Some((_, pts)) = renderer.read_ground_lattice(device, queue)? {
                                 let sh = audit_shore(&pts);
-                                note = format!(
-                                    "walls {:.1}% of {} shore points, worst {:.1} m",
-                                    sh.wall_pct, sh.points, sh.worst_m
-                                );
+                                note = format!("walls {:.1}% of {} shore points, worst {:.1} m", sh.wall_pct, sh.points, sh.worst_m);
                                 shores.push((site.name, sh));
                             }
                         }
@@ -337,13 +319,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                     }
                     println!(
                         "  river {:<11} at {:.0},{:.0} y {:.0} | {:.1} m wide, {:.2} m deep, falls {:.0}% | {note}",
-                        site.name,
-                        site.target.x,
-                        site.target.z,
-                        site.target.y,
-                        site.width_m,
-                        site.depth_m,
-                        site.slope * 100.0
+                        site.name, site.target.x, site.target.z, site.target.y, site.width_m, site.depth_m, site.slope * 100.0
                     );
                     site_reports.push(SiteReport {
                         name: format!("river-{}", site.name),
@@ -407,8 +383,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                     if !in_zooms && !run_for_subcell {
                         continue;
                     }
-                    let rgba = renderer
-                        .render_snapshot(device, queue, target, half_w, 45.0, pitch, w, h)?;
+                    let rgba = renderer.render_snapshot(device, queue, target, half_w, 45.0, pitch, w, h)?;
                     if run_for_subcell {
                         if let Some((n, pts)) = renderer.read_ground_lattice(device, queue)? {
                             subcell_acc.audit_lattice(n, &pts, t.sea_level_m);
@@ -555,8 +530,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
     std::fs::write(Path::new(&out_dir).join("report.json"), json).map_err(|e| e.to_string())?;
     std::fs::write(Path::new(&out_dir).join("sites.tsv"), sites_tsv).map_err(|e| e.to_string())?;
-    std::fs::write(Path::new(&out_dir).join("summary.tsv"), summary_tsv)
-        .map_err(|e| e.to_string())?;
+    std::fs::write(Path::new(&out_dir).join("summary.tsv"), summary_tsv).map_err(|e| e.to_string())?;
     println!("world-eval done in {elapsed_ms} ms -> {out_dir}");
     Ok(())
 }
@@ -564,10 +538,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
 fn collect_warnings(c: &CorrectnessReport, i: &IntrigueReport) -> Vec<String> {
     let mut w = Vec::new();
     if c.river_reach_water_pct < 98.0 {
-        w.push(format!(
-            "river continuity {:.1}% < 98%",
-            c.river_reach_water_pct
-        ));
+        w.push(format!("river continuity {:.1}% < 98%", c.river_reach_water_pct));
     }
     if c.uphill_river_segments > 0 {
         w.push(format!("{} uphill river segments", c.uphill_river_segments));
@@ -576,16 +547,10 @@ fn collect_warnings(c: &CorrectnessReport, i: &IntrigueReport) -> Vec<String> {
         w.push(format!("{} stranded river mouths", c.stranded_mouths));
     }
     if c.mouth_pinch_inversions > 2 {
-        w.push(format!(
-            "{} mouth pinch inversions",
-            c.mouth_pinch_inversions
-        ));
+        w.push(format!("{} mouth pinch inversions", c.mouth_pinch_inversions));
     }
     if c.terrain_d8_bias > 1.45 {
-        w.push(format!(
-            "terrain D8 grid bias {:.2} > 1.45",
-            c.terrain_d8_bias
-        ));
+        w.push(format!("terrain D8 grid bias {:.2} > 1.45", c.terrain_d8_bias));
     }
     if c.river_d8_bias > 1.45 {
         w.push(format!("river D8 grid bias {:.2} > 1.45", c.river_d8_bias));
@@ -604,22 +569,13 @@ fn collect_warnings(c: &CorrectnessReport, i: &IntrigueReport) -> Vec<String> {
     }
     if let Some(sc) = &c.subcell {
         if sc.subcell_beach_cliff_pct > 4.0 {
-            w.push(format!(
-                "subcell beach cliffs {:.1}% > 4%",
-                sc.subcell_beach_cliff_pct
-            ));
+            w.push(format!("subcell beach cliffs {:.1}% > 4%", sc.subcell_beach_cliff_pct));
         }
         if sc.subcell_water_step_glitches > 5 {
-            w.push(format!(
-                "subcell water step glitches {} > 5",
-                sc.subcell_water_step_glitches
-            ));
+            w.push(format!("subcell water step glitches {} > 5", sc.subcell_water_step_glitches));
         }
         if sc.subcell_deep_water_speckle_pct > 1.5 {
-            w.push(format!(
-                "subcell deep water speckle {:.2}% > 1.5%",
-                sc.subcell_deep_water_speckle_pct
-            ));
+            w.push(format!("subcell deep water speckle {:.2}% > 1.5%", sc.subcell_deep_water_speckle_pct));
         }
     }
     if i.psd_ring_spike_db > 6.5 {
@@ -632,10 +588,7 @@ fn collect_warnings(c: &CorrectnessReport, i: &IntrigueReport) -> Vec<String> {
         w.push(format!("PSD beta {:.2} outside [1.3, 3.6]", i.psd_beta));
     }
     if i.novelty_ratio_6km_500m < 1.15 {
-        w.push(format!(
-            "low spatial novelty ratio {:.2}x < 1.15x",
-            i.novelty_ratio_6km_500m
-        ));
+        w.push(format!("low spatial novelty ratio {:.2}x < 1.15x", i.novelty_ratio_6km_500m));
     }
     w
 }
@@ -659,8 +612,7 @@ fn evaluate_correctness(
             uphill += 1;
         }
         let near_sea = seg.water_y_m[0].min(seg.water_y_m[1]) < t.sea_level_m + 12.0;
-        if near_sea && seg.half_width_m[0] > 6.0 && seg.half_width_m[1] < seg.half_width_m[0] * 0.65
-        {
+        if near_sea && seg.half_width_m[0] > 6.0 && seg.half_width_m[1] < seg.half_width_m[0] * 0.65 {
             pinch_inversions += 1;
         }
     }
@@ -871,8 +823,7 @@ fn detect_local_ring_anomalies(t: &Terrain, cell_m: f32) -> (usize, f32) {
                     max_score = max_score.max(score);
                     if score > 0.76 {
                         if hits.iter().all(|&(hx, hy, _)| {
-                            let d2 = (hx as isize - cx as isize).pow(2)
-                                + (hy as isize - cy as isize).pow(2);
+                            let d2 = (hx as isize - cx as isize).pow(2) + (hy as isize - cy as isize).pow(2);
                             d2 > 144
                         }) {
                             hits.push((cx, cy, score));
@@ -969,11 +920,7 @@ struct RiverSite {
 /// a gentle one, a channel head, the tightest bend, the biggest confluence, the widest river
 /// and a mouth; and the reach nearest `near`.
 fn river_closeups(segs: &[RiverSegment], near: Option<[f32; 2]>) -> Vec<RiverSite> {
-    let len = |s: &RiverSegment| {
-        ((s.p1[0] - s.p0[0]).powi(2) + (s.p1[1] - s.p0[1]).powi(2))
-            .sqrt()
-            .max(0.5)
-    };
+    let len = |s: &RiverSegment| ((s.p1[0] - s.p0[0]).powi(2) + (s.p1[1] - s.p0[1]).powi(2)).sqrt().max(0.5);
     let slope = |s: &RiverSegment| (s.water_y_m[0] - s.water_y_m[1]).max(0.0) / len(s);
     let hw = |s: &RiverSegment| 0.5 * (s.half_width_m[0] + s.half_width_m[1]);
     let mouth = |s: &RiverSegment| s.meta[1] >= 1.0;
@@ -990,11 +937,7 @@ fn river_closeups(segs: &[RiverSegment], near: Option<[f32; 2]>) -> Vec<RiverSit
     };
     let head = |s: &RiverSegment| !donors.contains_key(&key(s.p0));
     let pick = |score: &dyn Fn(&RiverSegment) -> f32| {
-        segs.iter()
-            .map(|s| (score(s), s))
-            .filter(|x| x.0.is_finite())
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|x| x.1)
+        segs.iter().map(|s| (score(s), s)).filter(|x| x.0.is_finite()).max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
     };
     let only = |ok: bool, v: f32| if ok { v } else { f32::NEG_INFINITY };
     let mut found: Vec<(&'static str, Option<&RiverSegment>)> = Vec::new();
@@ -1008,29 +951,14 @@ fn river_closeups(segs: &[RiverSegment], near: Option<[f32; 2]>) -> Vec<RiverSit
         ));
     }
     found.push(("steepest", pick(&|s| only(!mouth(s), slope(s)))));
-    found.push((
-        "cascade",
-        pick(&|s| only(!mouth(s) && hw(s) > 1.5, -(slope(s) - 0.15).abs())),
-    ));
-    found.push((
-        "gentle",
-        pick(&|s| only(!mouth(s) && hw(s) > 1.5, -(slope(s) - 0.01).abs())),
-    ));
+    found.push(("cascade", pick(&|s| only(!mouth(s) && hw(s) > 1.5, -(slope(s) - 0.15).abs()))));
+    found.push(("gentle", pick(&|s| only(!mouth(s) && hw(s) > 1.5, -(slope(s) - 0.01).abs()))));
     found.push(("head", pick(&|s| only(head(s), -(slope(s) - 0.2).abs()))));
-    found.push((
-        "bend",
-        pick(&|s| only(!mouth(s) && slope(s) < 0.1, s.curv[0].abs() * hw(s).sqrt())),
-    ));
+    found.push(("bend", pick(&|s| only(!mouth(s) && slope(s) < 0.1, s.curv[0].abs() * hw(s).sqrt()))));
     // Another place than the bend: the sharpest bend is often a big confluence itself.
-    let bend = found
-        .last()
-        .and_then(|f| f.1)
-        .map_or([f32::MAX; 2], |s| s.p0);
+    let bend = found.last().and_then(|f| f.1).map_or([f32::MAX; 2], |s| s.p0);
     let apart = |s: &RiverSegment| (s.p0[0] - bend[0]).hypot(s.p0[1] - bend[1]) > 300.0;
-    found.push((
-        "confluence",
-        pick(&|s| only(!mouth(s) && apart(s), joins(s))),
-    ));
+    found.push(("confluence", pick(&|s| only(!mouth(s) && apart(s), joins(s)))));
     found.push(("widest", pick(&|s| only(!mouth(s), hw(s)))));
     found.push(("mouth", pick(&|s| only(mouth(s), hw(s)))));
     found
@@ -1087,11 +1015,7 @@ fn audit_shore(pts: &[LatPointCpu]) -> ShoreAudit {
             }
         }
     }
-    ShoreAudit {
-        points,
-        wall_pct: 100.0 * walls as f32 / points.max(1) as f32,
-        worst_m: worst,
-    }
+    ShoreAudit { points, wall_pct: 100.0 * walls as f32 / points.max(1) as f32, worst_m: worst }
 }
 
 // --- Sub-cell GPU LatPoint audit ---
@@ -1193,10 +1117,7 @@ impl SubcellAccum {
                         0.2126 * r + 0.7152 * g + 0.0722 * b
                     };
                     let lc = lum_pk(p.pk[2]);
-                    if [pw, pe, pn, ps]
-                        .iter()
-                        .all(|q| (lum_pk(q.pk[2]) - lc).abs() > 0.06)
-                    {
+                    if [pw, pe, pn, ps].iter().all(|q| (lum_pk(q.pk[2]) - lc).abs() > 0.06) {
                         self.deep_water_speckle += 1;
                     }
                 }
@@ -1305,11 +1226,7 @@ fn compute_radial_psd(t: &Terrain, n: usize) -> (f32, f32, usize, Vec<[f32; 2]>)
     let w = t.width;
     let h = t.height;
     let block = n.min(w).min(h).next_power_of_two();
-    let block = if block > w || block > h {
-        block / 2
-    } else {
-        block
-    };
+    let block = if block > w || block > h { block / 2 } else { block };
     if block < 32 {
         return (0.0, 0.0, 0, Vec::new());
     }
@@ -1362,17 +1279,9 @@ fn psd_from_grid(re: &mut [f32], im: &mut [f32], n: usize) -> (f32, f32, usize, 
     let mut cnt_p = vec![0usize; k_max];
     let half = n as isize / 2;
     for y in 0..n {
-        let ky = if y as isize <= half {
-            y as isize
-        } else {
-            y as isize - n as isize
-        };
+        let ky = if y as isize <= half { y as isize } else { y as isize - n as isize };
         for x in 0..n {
-            let kx = if x as isize <= half {
-                x as isize
-            } else {
-                x as isize - n as isize
-            };
+            let kx = if x as isize <= half { x as isize } else { x as isize - n as isize };
             let r = ((kx * kx + ky * ky) as f64).sqrt().round() as usize;
             if r >= 1 && r < k_max {
                 let rr = re[y * n + x] as f64;
@@ -1401,11 +1310,7 @@ fn psd_from_grid(re: &mut [f32], im: &mut [f32], n: usize) -> (f32, f32, usize, 
     let sxx: f64 = pts.iter().map(|p| p.0 * p.0).sum();
     let sxy: f64 = pts.iter().map(|p| p.0 * p.1).sum();
     let denom = m * sxx - sx * sx;
-    let slope = if denom.abs() > 1e-9 {
-        (m * sxy - sx * sy) / denom
-    } else {
-        0.0
-    };
+    let slope = if denom.abs() > 1e-9 { (m * sxy - sx * sy) / denom } else { 0.0 };
     let intercept = (sy - slope * sx) / m;
     let beta = (-slope) as f32;
 
@@ -1634,13 +1539,7 @@ fn compute_spatial_novelty(t: &Terrain, cell_m: f32) -> (f32, f32, f32) {
                 3
             };
             let deg = cell_tan_slope(t, x, y, cell_m).atan().to_degrees();
-            let sb = if deg < 8.0 {
-                0
-            } else if deg < 22.0 {
-                1
-            } else {
-                2
-            };
+            let sb = if deg < 8.0 { 0 } else if deg < 22.0 { 1 } else { 2 };
             let rb = (t.rock[i] as usize) % 4;
             let cb = (t.cover[i] as usize) % 4;
             bin_of[i] = (eb * 48 + sb * 16 + rb * 4 + cb) as u8;
@@ -1687,11 +1586,7 @@ fn compute_spatial_novelty(t: &Terrain, cell_m: f32) -> (f32, f32, f32) {
             }
             y += step;
         }
-        if cnt == 0 {
-            0.0
-        } else {
-            (sum / cnt as f64) as f32
-        }
+        if cnt == 0 { 0.0 } else { (sum / cnt as f64) as f32 }
     };
 
     (sample_jsd(500.0), sample_jsd(2000.0), sample_jsd(6000.0))
@@ -1743,11 +1638,7 @@ fn compute_frame_metrics(rgba: &[u8], w: u32, h: u32) -> FrameMetrics {
     }
     let n = (uw * uh).max(1) as f64;
     let mean_l = lum.iter().map(|&v| v as f64).sum::<f64>() / n;
-    let var_l = lum
-        .iter()
-        .map(|&v| (v as f64 - mean_l).powi(2))
-        .sum::<f64>()
-        / n;
+    let var_l = lum.iter().map(|&v| (v as f64 - mean_l).powi(2)).sum::<f64>() / n;
     let mut edges = 0usize;
     for y in 0..uh.saturating_sub(1) {
         for x in 0..uw.saturating_sub(1) {
@@ -1795,8 +1686,7 @@ fn pick_world_sites(world: &World, scale: &ScaleConfig, seed: u64) -> Vec<(Strin
 
     // Beach & cliff from coast.
     let hash = |i: usize| {
-        let mut z = (i as u64 ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-            .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mut z = (i as u64 ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z ^= z >> 31;
         (z >> 40) as f32 / (1u64 << 24) as f32
     };
@@ -1843,11 +1733,7 @@ fn pick_world_sites(world: &World, scale: &ScaleConfig, seed: u64) -> Vec<(Strin
     out
 }
 
-fn load_sites_tsv(
-    path: &str,
-    seed: u64,
-    scale: &ScaleConfig,
-) -> Result<Vec<(String, usize, usize)>, String> {
+fn load_sites_tsv(path: &str, seed: u64, scale: &ScaleConfig) -> Result<Vec<(String, usize, usize)>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     Ok(text
         .lines()
@@ -1874,12 +1760,7 @@ fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
     writer.write_image_data(rgba).map_err(|e| e.to_string())
 }
 
-fn write_diagnostic_maps(
-    out_dir: &str,
-    seed: u64,
-    world: &World,
-    scale: &ScaleConfig,
-) -> Result<(), String> {
+fn write_diagnostic_maps(out_dir: &str, seed: u64, world: &World, scale: &ScaleConfig) -> Result<(), String> {
     let t = &world.terrain;
     let (w, h) = (t.width, t.height);
     let cell_m = scale.cell_m as f32;
@@ -1904,18 +1785,10 @@ fn write_diagnostic_maps(
             let o = i * 4;
             let is_land = t.is_land(i);
             let rel = t.elevation_m[i] - t.sea_level_m;
-            let ew = t
-                .index(x as i64 - 1, y as i64)
-                .map_or(t.elevation_m[i], |j| t.elevation_m[j]);
-            let ee = t
-                .index(x as i64 + 1, y as i64)
-                .map_or(t.elevation_m[i], |j| t.elevation_m[j]);
-            let en = t
-                .index(x as i64, y as i64 - 1)
-                .map_or(t.elevation_m[i], |j| t.elevation_m[j]);
-            let es = t
-                .index(x as i64, y as i64 + 1)
-                .map_or(t.elevation_m[i], |j| t.elevation_m[j]);
+            let ew = t.index(x as i64 - 1, y as i64).map_or(t.elevation_m[i], |j| t.elevation_m[j]);
+            let ee = t.index(x as i64 + 1, y as i64).map_or(t.elevation_m[i], |j| t.elevation_m[j]);
+            let en = t.index(x as i64, y as i64 - 1).map_or(t.elevation_m[i], |j| t.elevation_m[j]);
+            let es = t.index(x as i64, y as i64 + 1).map_or(t.elevation_m[i], |j| t.elevation_m[j]);
             let gx = (ee - ew) / (2.0 * cell_m);
             let gy = (es - en) / (2.0 * cell_m);
             let shade = (0.72 + (-gx * 0.65 - gy * 0.65) * 2.2).clamp(0.32, 1.25);
@@ -1975,24 +1848,9 @@ fn write_diagnostic_maps(
         }
     }
 
-    write_png(
-        &Path::new(out_dir).join(format!("{seed}-diag-elev.png")),
-        w as u32,
-        h as u32,
-        &elev_rgba,
-    )?;
-    write_png(
-        &Path::new(out_dir).join(format!("{seed}-diag-slope.png")),
-        w as u32,
-        h as u32,
-        &slope_rgba,
-    )?;
-    write_png(
-        &Path::new(out_dir).join(format!("{seed}-diag-cover.png")),
-        w as u32,
-        h as u32,
-        &cover_rgba,
-    )?;
+    write_png(&Path::new(out_dir).join(format!("{seed}-diag-elev.png")), w as u32, h as u32, &elev_rgba)?;
+    write_png(&Path::new(out_dir).join(format!("{seed}-diag-slope.png")), w as u32, h as u32, &slope_rgba)?;
+    write_png(&Path::new(out_dir).join(format!("{seed}-diag-cover.png")), w as u32, h as u32, &cover_rgba)?;
     Ok(())
 }
 
@@ -2016,14 +1874,8 @@ mod tests {
         }
         let (_beta, spike_db, spike_k, curve) = psd_from_grid(&mut re, &mut im, n);
         assert!(!curve.is_empty());
-        assert!(
-            spike_db > 10.0,
-            "expected strong ring spike, got {spike_db} dB"
-        );
-        assert!(
-            (spike_k as isize - k_ring as isize).abs() <= 2,
-            "expected k~10, got {spike_k}"
-        );
+        assert!(spike_db > 10.0, "expected strong ring spike, got {spike_db} dB");
+        assert!((spike_k as isize - k_ring as isize).abs() <= 2, "expected k~10, got {spike_k}");
     }
 
     #[test]

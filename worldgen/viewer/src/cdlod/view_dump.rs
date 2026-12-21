@@ -399,22 +399,14 @@ fn build_record() -> BuildRecord {
     #[cfg(not(target_arch = "wasm32"))]
     let palette = std::env::var("VIEWER_SHADER_DIR")
         .ok()
-        .and_then(|d| {
-            std::fs::read_to_string(std::path::Path::new(&d).join("art/palettes/materials.gpl"))
-                .ok()
-        })
+        .and_then(|d| std::fs::read_to_string(std::path::Path::new(&d).join("art/palettes/materials.gpl")).ok())
         .unwrap_or_else(|| palette::MATERIALS_GPL.to_string());
     #[cfg(target_arch = "wasm32")]
     let palette = palette::MATERIALS_GPL.to_string();
     BuildRecord {
         crate_version: env!("CARGO_PKG_VERSION").to_string(),
         git: option_env!("VIEWER_GIT").unwrap_or("unknown").to_string(),
-        target: if cfg!(target_arch = "wasm32") {
-            "wasm32"
-        } else {
-            std::env::consts::ARCH
-        }
-        .to_string(),
+        target: if cfg!(target_arch = "wasm32") { "wasm32" } else { std::env::consts::ARCH }.to_string(),
         debug_assertions: cfg!(debug_assertions),
         shaders_fnv: shaders.iter().map(|s| fnv_hex(s.as_bytes())).collect(),
         palette_fnv: fnv_hex(palette.as_bytes()),
@@ -472,9 +464,7 @@ pub fn rebuild_game(world: &World, regions: &[RegionRecord]) -> sim::GameState {
     let mut sorted: Vec<&RegionRecord> = regions.iter().collect();
     sorted.sort_by_key(|r| r.id);
     for r in sorted {
-        let Some(&first) = r.parcels.first() else {
-            continue;
-        };
+        let Some(&first) = r.parcels.first() else { continue };
         let Ok(id) = game.add_region(
             r.label.clone(),
             sim::Colour(r.colour),
@@ -568,9 +558,7 @@ impl CdlodRenderer {
     /// `NNNN.png` with its `NNNN.view.json`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn auto_dump(&mut self, rgba: &[u8], size: [u32; 2]) {
-        let Some(dir) = std::env::var_os("VIEW_DUMP_DIR") else {
-            return;
-        };
+        let Some(dir) = std::env::var_os("VIEW_DUMP_DIR") else { return };
         let dir = std::path::PathBuf::from(dir);
         let n = self.dump.written;
         self.dump.written += 1;
@@ -580,12 +568,7 @@ impl CdlodRenderer {
             .and_then(|_| write_png(&dir.join(&png), size, rgba))
             .and_then(|_| {
                 let d = self
-                    .view_dump(
-                        "VIEW_DUMP_DIR",
-                        None,
-                        None,
-                        Some((rgba, size, Some(png.clone()))),
-                    )
+                    .view_dump("VIEW_DUMP_DIR", None, None, Some((rgba, size, Some(png.clone()))))
                     .ok_or("no frame")?;
                 write_dump(&dir.join(format!("{n:04}.view.json")), &d)
             });
@@ -625,12 +608,10 @@ pub(super) fn record_frame(
     let (cam_dist_m, near_m, far_m) = config::ortho_depth(asked.half_width_m);
     let focus_local = origin.to_local(target_snapped);
     let eye_local = focus_local + eye_dir * cam_dist_m;
-    let eye_m =
-        origin.origin_m + DVec3::new(eye_local.x as f64, eye_local.y as f64, eye_local.z as f64);
+    let eye_m = origin.origin_m + DVec3::new(eye_local.x as f64, eye_local.y as f64, eye_local.z as f64);
     let m_across = 2.0 * asked.half_width_m / out_w.max(1) as f32;
     let m_up = m_across / asked.pitch_deg.to_radians().sin().max(0.05);
-    let (tree_cell0, tree_side) =
-        tree_window(target_snapped, asked.half_width_m, aspect, asked.pitch_deg);
+    let (tree_cell0, tree_side) = tree_window(target_snapped, asked.half_width_m, aspect, asked.pitch_deg);
     let (ww, wh) = r.world_size_m();
     let frame = FrameRecord {
         target_m: asked.target_m,
@@ -733,18 +714,11 @@ fn read_image(path: &std::path::Path) -> Result<(Vec<u8>, [u32; 2]), String> {
             fields.push(String::from_utf8_lossy(&b[s..i]).into_owned());
         }
         let num = |k: usize| fields.get(k).and_then(|f| f.parse::<u32>().ok());
-        let (Some("P6"), Some(w), Some(h), Some(255)) =
-            (fields.first().map(String::as_str), num(1), num(2), num(3))
-        else {
+        let (Some("P6"), Some(w), Some(h), Some(255)) = (fields.first().map(String::as_str), num(1), num(2), num(3)) else {
             return Err(format!("{}: not a binary 8-bit ppm", path.display()));
         };
-        let rgb = b
-            .get(i + 1..i + 1 + (w * h * 3) as usize)
-            .ok_or("ppm too short")?;
-        let rgba = rgb
-            .chunks_exact(3)
-            .flat_map(|p| [p[0], p[1], p[2], 255])
-            .collect();
+        let rgb = b.get(i + 1..i + 1 + (w * h * 3) as usize).ok_or("ppm too short")?;
+        let rgba = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
         return Ok((rgba, [w, h]));
     }
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -783,10 +757,7 @@ pub fn json_diffs(path: &str, a: &Value, b: &Value, tol: f64, out: &mut Vec<Stri
             }
         }
         (Value::Number(x), Value::Number(y)) => {
-            let (x, y) = (
-                x.as_f64().unwrap_or(f64::NAN),
-                y.as_f64().unwrap_or(f64::NAN),
-            );
+            let (x, y) = (x.as_f64().unwrap_or(f64::NAN), y.as_f64().unwrap_or(f64::NAN));
             if (x - y).abs() > tol * x.abs().max(y.abs()).max(1.0) {
                 out.push(format!("{path}: {x} vs {y}"));
             }
@@ -800,14 +771,9 @@ pub fn json_diffs(path: &str, a: &Value, b: &Value, tol: f64, out: &mut Vec<Stri
 /// report every way it differs. Exit code 3 when there is a gap.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_replay(args: &[String]) -> Result<(), String> {
-    let dump_path = std::path::PathBuf::from(
-        args.first()
-            .ok_or("usage: --view-replay dump.view.json [out.png]")?,
-    );
-    let text =
-        std::fs::read_to_string(&dump_path).map_err(|e| format!("{}: {e}", dump_path.display()))?;
-    let dump: ViewDump =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", dump_path.display()))?;
+    let dump_path = std::path::PathBuf::from(args.first().ok_or("usage: --view-replay dump.view.json [out.png]")?);
+    let text = std::fs::read_to_string(&dump_path).map_err(|e| format!("{}: {e}", dump_path.display()))?;
+    let dump: ViewDump = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", dump_path.display()))?;
     if dump.format != DUMP_FORMAT || dump.version != DUMP_VERSION {
         return Err(format!(
             "{} is {} v{}, this build reads {DUMP_FORMAT} v{DUMP_VERSION}",
@@ -837,49 +803,26 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
 
     let build = build_record();
     if build.git != dump.build.git {
-        notes.push(format!(
-            "code: dump from {}, replaying on {}",
-            dump.build.git, build.git
-        ));
+        notes.push(format!("code: dump from {}, replaying on {}", dump.build.git, build.git));
     }
     let mut code = Vec::new();
-    json_diffs(
-        "constants",
-        &serde_json::to_value(&dump.constants).unwrap(),
-        &serde_json::to_value(constants()).unwrap(),
-        0.0,
-        &mut code,
-    );
+    json_diffs("constants", &serde_json::to_value(&dump.constants).unwrap(), &serde_json::to_value(constants()).unwrap(), 0.0, &mut code);
     if build.shaders_fnv != dump.build.shaders_fnv {
-        code.push(format!(
-            "shaders: {:?} vs {:?}",
-            dump.build.shaders_fnv, build.shaders_fnv
-        ));
+        code.push(format!("shaders: {:?} vs {:?}", dump.build.shaders_fnv, build.shaders_fnv));
     }
     if build.palette_fnv != dump.build.palette_fnv {
-        code.push(format!(
-            "palette: {} vs {}",
-            dump.build.palette_fnv, build.palette_fnv
-        ));
+        code.push(format!("palette: {} vs {}", dump.build.palette_fnv, build.palette_fnv));
     }
     if dump.build.shaders_from_disk {
-        notes.push(
-            "the dump's shaders came from VIEWER_SHADER_DIR; it is set again from the dump".into(),
-        );
+        notes.push("the dump's shaders came from VIEWER_SHADER_DIR; it is set again from the dump".into());
     }
 
     let recipe = dump.recipe.clone().ok_or(
         "the dump has no world recipe (the tool that wrote it didn't call set_recipe): can't regenerate the world",
     )?;
     let t0 = std::time::Instant::now();
-    let world = crate::world::generate(
-        &recipe.preset,
-        recipe.seed,
-        recipe.players,
-        recipe.room,
-        &recipe.shape,
-    )
-    .map_err(|e| e.to_string())?;
+    let world = crate::world::generate(&recipe.preset, recipe.seed, recipe.players, recipe.room, &recipe.shape)
+        .map_err(|e| e.to_string())?;
     println!(
         "world {} seed {} room {}: {} ms",
         recipe.preset,
@@ -929,11 +872,7 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
             gaps.push(format!(
                 "borders: ownership {} vs {fnv} (regions {})",
                 b.ownership_fnv.as_deref().unwrap_or("-"),
-                if b.regions.is_empty() {
-                    "not recorded"
-                } else {
-                    "rebuilt"
-                }
+                if b.regions.is_empty() { "not recorded" } else { "rebuilt" }
             ));
         }
         game
@@ -943,9 +882,7 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
             &queue,
             game.as_ref(),
             b.selected.map(sim::RegionId),
-            b.hover
-                .as_ref()
-                .map(|(p, k)| (sim::ParcelId(*p), hover_kind(k))),
+            b.hover.as_ref().map(|(p, k)| (sim::ParcelId(*p), hover_kind(k))),
             b.show_parcels,
         );
     }
@@ -959,48 +896,24 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
             f.time_s
         ));
     }
-    let rgba = renderer.render_snapshot(
-        &device,
-        &queue,
-        target,
-        f.half_width_m,
-        f.yaw_deg,
-        f.pitch_deg,
-        f.out_px[0],
-        f.out_px[1],
-    )?;
+    let rgba = renderer.render_snapshot(&device, &queue, target, f.half_width_m, f.yaw_deg, f.pitch_deg, f.out_px[0], f.out_px[1])?;
     let mut again = renderer.last_frame().cloned().ok_or("no frame recorded")?;
     // The replay fixes the time by design; compare everything else.
     again.time_fixed = f.time_fixed;
     let mut frame_diffs = Vec::new();
-    json_diffs(
-        "frame",
-        &serde_json::to_value(f).unwrap(),
-        &serde_json::to_value(&again).unwrap(),
-        1e-6,
-        &mut frame_diffs,
-    );
+    json_diffs("frame", &serde_json::to_value(f).unwrap(), &serde_json::to_value(&again).unwrap(), 1e-6, &mut frame_diffs);
     gaps.extend(frame_diffs);
 
     // The ground lattice behind the frame, one point a row, for measuring what was drawn.
     if let Ok(csv) = std::env::var("VIEW_LATTICE") {
         if let Some((_, pts)) = renderer.read_ground_lattice(&device, &queue)? {
-            let mut text =
-                String::from("x_m,z_m,bed_m,water_m,bank_m,moist,flow_x,flow_z,bank_feat,white\n");
+            let mut text = String::from("x_m,z_m,bed_m,water_m,bank_m,moist,flow_x,flow_z,bank_feat,white\n");
             for p in pts.iter().filter(|p| p.key[3] != 0) {
                 let sp = f32::from_bits(p.key[2] as u32);
                 text += &format!(
                     "{},{},{},{},{},{},{},{},{},{}\n",
-                    p.key[0] as f32 * sp,
-                    p.key[1] as f32 * sp,
-                    p.f0[0],
-                    p.f0[1],
-                    p.f0[2],
-                    p.f0[3],
-                    p.f1[0],
-                    p.f1[1],
-                    p.f1[2],
-                    p.f1[3]
+                    p.key[0] as f32 * sp, p.key[1] as f32 * sp,
+                    p.f0[0], p.f0[1], p.f0[2], p.f0[3], p.f1[0], p.f1[1], p.f1[2], p.f1[3]
                 );
             }
             std::fs::write(&csv, text).map_err(|e| format!("{csv}: {e}"))?;
@@ -1017,12 +930,7 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
             println!("picture: identical ({fnv})");
         } else {
             let mut msg = format!("picture: {} vs {fnv}", img.rgba_fnv);
-            let orig = img.file.as_ref().map(|f| {
-                dump_path
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join(f)
-            });
+            let orig = img.file.as_ref().map(|f| dump_path.parent().unwrap_or(std::path::Path::new(".")).join(f));
             match orig.as_deref().map(read_image) {
                 Some(Ok((o, osize))) if osize == size => {
                     let (mut n, mut max) = (0usize, 0u8);
@@ -1036,8 +944,7 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
                         let v = (d as u32 * 8).min(255) as u8;
                         diff[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, 255]);
                     }
-                    let diff_path =
-                        format!("{}.diff.png", out.strip_suffix(".png").unwrap_or(&out));
+                    let diff_path = format!("{}.diff.png", out.strip_suffix(".png").unwrap_or(&out));
                     write_png(std::path::Path::new(&diff_path), size, &diff)?;
                     msg += &format!(
                         "; {n} of {} pixels differ ({:.3}%), by up to {max}; diff x8 in {diff_path}",
@@ -1068,10 +975,7 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
         println!("REPRODUCED: every recorded value and the picture match");
         Ok(())
     } else {
-        println!(
-            "GAP: {} difference(s) the dump doesn't explain:",
-            gaps.len()
-        );
+        println!("GAP: {} difference(s) the dump doesn't explain:", gaps.len());
         for g in &gaps {
             println!("  {g}");
         }
@@ -1098,8 +1002,7 @@ mod tests {
     /// Regions recorded from a game rebuild to the same ownership.
     #[test]
     fn rebuilt_game_has_the_same_owners() {
-        let w =
-            crate::world::generate("continents", 7, 4, 1, &crate::world::Shape::default()).unwrap();
+        let w = crate::world::generate("continents", 7, 4, 1, &crate::world::Shape::default()).unwrap();
         let (game, sel) = crate::regions::dummy_game(&w);
         let rec = borders_record(Some(&game), sel, None, false, true);
         assert!(!rec.regions.is_empty());
@@ -1110,22 +1013,11 @@ mod tests {
     /// A dump survives a JSON round trip unchanged.
     #[test]
     fn frame_record_round_trips() {
-        let f = FrameRecord {
-            target_m: [1.5, 2.25, 3.125],
-            time_s: 0.1,
-            season: 2,
-            ..Default::default()
-        };
+        let f = FrameRecord { target_m: [1.5, 2.25, 3.125], time_s: 0.1, season: 2, ..Default::default() };
         let v = serde_json::to_value(&f).unwrap();
         let back: FrameRecord = serde_json::from_value(v.clone()).unwrap();
         let mut d = Vec::new();
-        json_diffs(
-            "frame",
-            &v,
-            &serde_json::to_value(&back).unwrap(),
-            0.0,
-            &mut d,
-        );
+        json_diffs("frame", &v, &serde_json::to_value(&back).unwrap(), 0.0, &mut d);
         assert!(d.is_empty(), "{d:?}");
     }
 }

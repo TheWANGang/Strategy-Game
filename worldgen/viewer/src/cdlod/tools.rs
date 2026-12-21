@@ -41,11 +41,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
         // Open woodland nearest the start, broadleaf (oak, beech, lime) or spruce and fir:
         // single trees with ground between them, for judging trees close up.
         let kinds = if focus_tag == "wood" { 7..=9 } else { 1..=2 };
-        let (sx, sy) = world
-            .manifest
-            .starts
-            .first()
-            .map_or((w / 2, h / 2), |s| (s.x as usize, s.y as usize));
+        let (sx, sy) = world.manifest.starts.first().map_or((w / 2, h / 2), |s| (s.x as usize, s.y as usize));
         let top = t.canopy.iter().copied().max().unwrap_or(1).max(1) as f32;
         let mut best: Option<(i64, usize, usize)> = None;
         for y in 6..h.saturating_sub(6) {
@@ -55,16 +51,11 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
                 if !kinds.contains(&t.species_a[i]) || !(0.35..=0.7).contains(&c) {
                     continue;
                 }
-                // Spruce also stands on crags; judge it on gentle ground.
-                let steep = |dx: usize, dy: usize| {
-                    cell_tan_slope(t, x + dx - 2, y + dy - 2, scale.cell_m as f32) > 0.15
-                };
-                if focus_tag == "spruce" && (0..5).any(|dy| (0..5).any(|dx| steep(dx, dy))) {
-                    continue;
-                }
                 let d = (x as i64 - sx as i64).pow(2) + (y as i64 - sy as i64).pow(2);
-                // Out of the settlement's own clearing.
-                if focus_tag == "spruce" && d < 64 {
+                // Spruce also stands on crags and round the settlement's clearing: judge it on
+                // gentle ground away from both.
+                let steep = |k: usize| cell_tan_slope(t, x + k % 5 - 2, y + k / 5 - 2, scale.cell_m as f32) > 0.15;
+                if focus_tag == "spruce" && (d < 64 || (0..25).any(steep)) {
                     continue;
                 }
                 if best.is_none_or(|b| d < b.0) {
@@ -73,11 +64,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
             }
         }
         if let Some((_, x, y)) = best {
-            return DVec3::new(
-                (x as f64 + 0.5) * scale.cell_m,
-                t.surface_m(y * w + x) as f64,
-                (y as f64 + 0.5) * scale.cell_m,
-            );
+            return DVec3::new((x as f64 + 0.5) * scale.cell_m, t.surface_m(y * w + x) as f64, (y as f64 + 0.5) * scale.cell_m);
         }
     } else if focus_tag == "ford" {
         let mut best: Option<(f32, usize, usize)> = None;
@@ -111,26 +98,19 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
         use super::river_sdf::{D8_DX, D8_DY};
         let downstream = |i: usize| {
             let d = t.flow_dir[i] as usize;
-            (d < 8)
-                .then(|| t.index((i % w) as i64 + D8_DX[d], (i / w) as i64 + D8_DY[d]))
-                .flatten()
+            (d < 8).then(|| t.index((i % w) as i64 + D8_DX[d], (i / w) as i64 + D8_DY[d])).flatten()
         };
         let lake = |i: usize| t.is_land(i) && t.bathymetry_m[i] > 0.0;
         let best = (0..w * h)
             .filter(|&i| lake(i))
             .filter_map(|i| {
-                let out =
-                    downstream(i).filter(|&o| !lake(o) && (t.flags[o] & flags::IS_RIVER) != 0)?;
+                let out = downstream(i).filter(|&o| !lake(o) && (t.flags[o] & flags::IS_RIVER) != 0)?;
                 let below = downstream(out)?;
                 Some((t.water_level_m[i] - t.elevation_m[below], out))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, i)) = best {
-            return DVec3::new(
-                ((i % w) as f64 + 0.5) * scale.cell_m,
-                0.0,
-                ((i / w) as f64 + 0.5) * scale.cell_m,
-            );
+            return DVec3::new(((i % w) as f64 + 0.5) * scale.cell_m, 0.0, ((i / w) as f64 + 0.5) * scale.cell_m);
         }
     } else if focus_tag == "rapid" {
         // The steepest river reach on low ground (the close camera looks at y = 0).
@@ -151,11 +131,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
             }
         }
         if let Some((_, x, y)) = best {
-            return DVec3::new(
-                (x as f64 + 0.5) * scale.cell_m,
-                0.0,
-                (y as f64 + 0.5) * scale.cell_m,
-            );
+            return DVec3::new((x as f64 + 0.5) * scale.cell_m, 0.0, (y as f64 + 0.5) * scale.cell_m);
         }
     } else if focus_tag == "plateau" {
         let mut best: Option<(f32, usize, usize)> = None;
@@ -244,8 +220,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
         for seg in &segs {
             let mx = 0.5 * (seg.p0[0] + seg.p1[0]);
             let mz = 0.5 * (seg.p0[1] + seg.p1[1]);
-            if mx < margin || mz < margin || mx > ww_m as f32 - margin || mz > wh_m as f32 - margin
-            {
+            if mx < margin || mz < margin || mx > ww_m as f32 - margin || mz > wh_m as f32 - margin {
                 continue;
             }
             let hw = 0.5 * (seg.half_width_m[0] + seg.half_width_m[1]);
@@ -361,11 +336,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     let ts = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("cdlod snapshot"),
-        required_features: if want_times {
-            ts
-        } else {
-            wgpu::Features::empty()
-        },
+        required_features: if want_times { ts } else { wgpu::Features::empty() },
         required_limits: big_buffers(&adapter),
         ..Default::default()
     }))
@@ -381,13 +352,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     renderer.set_recipe(recipe(&preset, seed));
     if std::env::var_os("CDLOD_REGIONS").is_some() {
         let (game, sel) = crate::regions::dummy_game(&world);
-        renderer.set_borders(
-            &queue,
-            Some(&game),
-            sel,
-            None,
-            std::env::var_os("SHOW_PARCELS").is_some(),
-        );
+        renderer.set_borders(&queue, Some(&game), sel, None, std::env::var_os("SHOW_PARCELS").is_some());
     }
     let pitch = 36.0_f32;
     let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
@@ -397,12 +362,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
         .map_or_else(|| out.clone(), |f| f.to_string_lossy().into_owned());
     let game = std::env::var_os("CDLOD_REGIONS").map(|_| crate::regions::dummy_game(&world).0);
     let dump = renderer
-        .view_dump(
-            "cdlod",
-            game.as_ref(),
-            None,
-            Some((&rgba, [w, h], Some(out_name))),
-        )
+        .view_dump("cdlod", game.as_ref(), None, Some((&rgba, [w, h], Some(out_name))))
         .ok_or("no frame to dump")?;
     let dump_path = format!("{out}.view.json");
     view_dump::write_dump(std::path::Path::new(&dump_path), &dump)?;
@@ -455,10 +415,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
 /// Headless animated sequence renderer on the hardware GPU (Vulkan HighPerformance):
 /// `worldgen-viewer --cdlod-anim out_dir [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak] [frames] [fps]`
 pub fn run_anim(args: &[String]) -> Result<(), String> {
-    let out_dir = args
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "anim_frames".into());
+    let out_dir = args.first().cloned().unwrap_or_else(|| "anim_frames".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(42);
     let w: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(960);
@@ -487,10 +444,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
     }))
     .map_err(|e| format!("no adapter: {e}"))?;
     let info = adapter.get_info();
-    println!(
-        "adapter: {} ({:?}, {:?})",
-        info.name, info.backend, info.device_type
-    );
+    println!("adapter: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("cdlod anim"),
         required_limits: big_buffers(&adapter),
@@ -605,10 +559,7 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
     let count: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(3);
     let w: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(960);
     let h: u32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(540);
-    let per_kind: usize = std::env::var("COAST_PER_KIND")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(2);
+    let per_kind: usize = std::env::var("COAST_PER_KIND").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -632,16 +583,11 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
     let mut tsv = String::from("seed\tsite\tx_m\tz_m\telev_m\tslope\n");
     let mut stats_tsv = String::new();
     // (label, half width m, pitch deg)
-    let zooms: [(&str, f32, f32); 4] = [
-        ("close", 350.0, 36.0),
-        ("mid", 1400.0, 36.0),
-        ("far", 5000.0, 36.0),
-        ("plan", 2500.0, 80.0),
-    ];
+    let zooms: [(&str, f32, f32); 4] =
+        [("close", 350.0, 36.0), ("mid", 1400.0, 36.0), ("far", 5000.0, 36.0), ("plan", 2500.0, 80.0)];
     // COAST_ZOOMS=mid,plan renders only those zooms (quicker iterations).
-    let only: Option<Vec<String>> = std::env::var("COAST_ZOOMS")
-        .ok()
-        .map(|s| s.split(',').map(|z| z.trim().to_string()).collect());
+    let only: Option<Vec<String>> =
+        std::env::var("COAST_ZOOMS").ok().map(|s| s.split(',').map(|z| z.trim().to_string()).collect());
     for seed in first_seed..first_seed + count {
         let t0 = std::time::Instant::now();
         let world = world::generate(&preset, seed, 6, 1, &world::Shape::default())
@@ -672,56 +618,33 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
             let mut shade = format!("P5\n{w} {h}\n255\n").into_bytes();
             let mut rock = format!("P6\n{w} {h}\n255\n").into_bytes();
             let pal: [[u8; 3]; 8] = [
-                [200, 80, 80],
-                [80, 200, 80],
-                [80, 80, 200],
-                [200, 200, 80],
-                [200, 80, 200],
-                [80, 200, 200],
-                [240, 240, 240],
-                [60, 60, 60],
+                [200, 80, 80], [80, 200, 80], [80, 80, 200], [200, 200, 80],
+                [200, 80, 200], [80, 200, 200], [240, 240, 240], [60, 60, 60],
             ];
             for y in 0..h {
                 for x in 0..w {
-                    let e = |dx: i64, dy: i64| {
-                        t.index(x as i64 + dx, y as i64 + dy)
-                            .map_or(t.elevation_m[y * w + x], |j| t.elevation_m[j])
-                    };
+                    let e = |dx: i64, dy: i64| t.index(x as i64 + dx, y as i64 + dy).map_or(t.elevation_m[y * w + x], |j| t.elevation_m[j]);
                     let gx = e(1, 0) - e(-1, 0);
                     let gy = e(0, 1) - e(0, -1);
-                    let v = if t.elevation_m[y * w + x] < 0.0 {
-                        40.0
-                    } else {
-                        150.0 + (gx * 0.7 + gy * 0.7) * 1.5
-                    };
+                    let v = if t.elevation_m[y * w + x] < 0.0 { 40.0 } else { 150.0 + (gx * 0.7 + gy * 0.7) * 1.5 };
                     shade.push(v.clamp(0.0, 255.0) as u8);
                     rock.extend_from_slice(&pal[(t.rock[y * w + x] as usize) % 8]);
                 }
             }
-            std::fs::write(format!("{out_dir}/{seed}-shade.pgm"), shade)
-                .map_err(|e| e.to_string())?;
-            std::fs::write(format!("{out_dir}/{seed}-rock.ppm"), rock)
-                .map_err(|e| e.to_string())?;
+            std::fs::write(format!("{out_dir}/{seed}-shade.pgm"), shade).map_err(|e| e.to_string())?;
+            std::fs::write(format!("{out_dir}/{seed}-rock.ppm"), rock).map_err(|e| e.to_string())?;
         }
         let stats = coast_stats(&world);
         println!("seed {seed}: {stats}");
         stats_tsv += &format!("{seed}\t{stats}\n");
-        println!(
-            "seed {seed}: world {} ms, {} sites",
-            t0.elapsed().as_millis(),
-            sites.len()
-        );
+        println!("seed {seed}: world {} ms, {} sites", t0.elapsed().as_millis(), sites.len());
         let mut renderer = CdlodRenderer::new(&device, scale);
         renderer.load_world(&device, &queue, &world);
         renderer.set_recipe(recipe(&preset, seed));
         for (name, x, y) in sites {
             let t = &world.terrain;
             let i = y * t.width + x;
-            let target = DVec3::new(
-                (x as f64 + 0.5) * scale.cell_m,
-                0.0,
-                (y as f64 + 0.5) * scale.cell_m,
-            );
+            let target = DVec3::new((x as f64 + 0.5) * scale.cell_m, 0.0, (y as f64 + 0.5) * scale.cell_m);
             tsv += &format!(
                 "{seed}\t{name}\t{:.0}\t{:.0}\t{:.1}\t{:.3}\n",
                 target.x,
@@ -733,8 +656,7 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
                 if only.as_ref().is_some_and(|o| !o.iter().any(|z| z == zl)) {
                     continue;
                 }
-                let rgba =
-                    renderer.render_snapshot(&device, &queue, target, half_w, 45.0, pitch, w, h)?;
+                let rgba = renderer.render_snapshot(&device, &queue, target, half_w, 45.0, pitch, w, h)?;
                 let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
                 for px in rgba.chunks_exact(4) {
                     ppm.extend_from_slice(&px[..3]);
@@ -751,34 +673,22 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
 
 /// Coastal sites of each kind, spread apart: `beach` (low gentle shore), `cliff` (high steep
 /// shore), `mouth` (big river meeting the sea), `shore` (any shore cell). Deterministic per seed.
-pub(super) fn pick_coast_sites(
-    world: &World,
-    scale: &ScaleConfig,
-    seed: u64,
-    per_kind: usize,
-) -> Vec<(String, usize, usize)> {
+pub(super) fn pick_coast_sites(world: &World, scale: &ScaleConfig, seed: u64, per_kind: usize) -> Vec<(String, usize, usize)> {
     let t = &world.terrain;
     let (w, h) = (t.width, t.height);
     let cell_m = scale.cell_m as f32;
     let hash = |i: usize| {
-        let mut z = (i as u64 ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-            .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mut z = (i as u64 ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z ^= z >> 31;
         (z >> 40) as f32 / (1u64 << 24) as f32
     };
     let shore = |x: usize, y: usize| {
         let i = y * w + x;
         t.is_land(i)
-            && [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)]
-                .iter()
-                .any(|&(dx, dy)| {
-                    t.index(x as i64 + dx, y as i64 + dy).is_some_and(|j| {
-                        !t.is_land(j)
-                            && t.elevation_m[j] < -0.1
-                            && t.water_level_m[j].abs() < 0.5
-                            && (t.flags[j] & flags::IS_RIVER) == 0
-                    })
-                })
+            && [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
+                t.index(x as i64 + dx, y as i64 + dy)
+                    .is_some_and(|j| !t.is_land(j) && t.elevation_m[j] < -0.1 && t.water_level_m[j].abs() < 0.5 && (t.flags[j] & flags::IS_RIVER) == 0)
+            })
     };
     // Max elevation within r cells: how high the land rises behind the shore.
     let rise = |x: usize, y: usize, r: i64| {
@@ -870,11 +780,7 @@ pub(super) fn coast_stats(world: &World) -> String {
     }
     let pct = |v: &mut Vec<f32>, p: f32| {
         v.sort_by(f32::total_cmp);
-        if v.is_empty() {
-            0.0
-        } else {
-            v[((v.len() - 1) as f32 * p) as usize]
-        }
+        if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f32 * p) as usize] }
     };
     let n = e0.len().max(1) as f32;
     let high = e0.iter().filter(|&&e| e > 10.0).count() as f32 / n;

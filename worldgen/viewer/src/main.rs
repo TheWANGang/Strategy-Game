@@ -109,9 +109,7 @@ fn main() {
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
     if !run_tool(&args) {
-        eprintln!(
-            "headless build: use --cdlod, --cdlod-anim, --coast-eval, --cdlod-sweep, --world-eval, --visual-eval or --view-replay"
-        );
+        eprintln!("headless build: use --cdlod, --cdlod-anim, --coast-eval, --cdlod-sweep, --world-eval, --visual-eval or --view-replay");
         std::process::exit(2);
     }
 }
