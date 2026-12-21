@@ -101,15 +101,17 @@ fn cs_forest_map(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let s = sample_tile(world_xz);
+    // The ground at the foot and four neighbours, in one loop so `synth_at` is inlined once.
+    let step_m = max(synth_texel(), 1.0);
+    var dirs = array<vec2<f32>, 5>(vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, -1.0));
+    var g: array<vec4<f32>, 5>;
+    for (var k = 0; k < 5; k++) {
+        g[k] = sample_tile(world_xz + dirs[k] * step_m);
+    }
+    let s = g[0];
     let bed = s.r;
     let is_water = s.g > NO_WATER * 0.5 && s.g >= bed - 0.5;
-    let step_m = max(u.tile_rect.z / max(u.world.x, 1.0), 1.0);
-    let e = ground_at(world_xz + vec2<f32>(step_m, 0.0));
-    let w = ground_at(world_xz - vec2<f32>(step_m, 0.0));
-    let n = ground_at(world_xz + vec2<f32>(0.0, step_m));
-    let so = ground_at(world_xz - vec2<f32>(0.0, step_m));
-    let slope = 1.0 - normalize(vec3<f32>(w - e, 2.0 * step_m, so - n)).y;
+    let slope = 1.0 - normalize(vec3<f32>(g[3].r - g[1].r, 2.0 * step_m, g[4].r - g[2].r)).y;
 
     let cv = cover_at(world_xz);
     if is_water || s.b < 14.0 || slope > 0.3 || cv.sp_a == SP_NONE {

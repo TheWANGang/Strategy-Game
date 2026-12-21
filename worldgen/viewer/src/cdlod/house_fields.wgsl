@@ -31,8 +31,14 @@ fn house_frame(h: HouseF) -> HouseFrame {
     let hx = f.along * h.pos_yaw.w * 0.5;
     let hz = f.across * h.dims.x * 0.5;
     let o = u.origin.xz;
-    f.floor_y = (ground_at(f.c + hx + hz + o) + ground_at(f.c + hx - hz + o)
-        + ground_at(f.c - hx + hz + o) + ground_at(f.c - hx - hz + o)) * 0.25;
+    // A fragment gets the floor from its vertex (seed.w = 1), so the ground is evaluated once
+    // per house corner, not per pixel.
+    if h.seed.w == 1u {
+        f.floor_y = bitcast<f32>(h.seed.y);
+    } else {
+        f.floor_y = (ground_at(f.c + hx + hz + o) + ground_at(f.c + hx - hz + o)
+            + ground_at(f.c - hx + hz + o) + ground_at(f.c - hx - hz + o)) * 0.25;
+    }
     return f;
 }
 
@@ -50,10 +56,11 @@ struct HouseV {
     @builtin(position) clip: vec4<f32>,
     @location(0) @interpolate(flat) pos_yaw: vec4<f32>,
     @location(1) @interpolate(flat) dims: vec4<f32>,
+    @location(2) @interpolate(flat) floor_y: f32,
 }
 
 fn house_of(i: HouseV) -> HouseF {
-    return HouseF(i.pos_yaw, i.dims, vec4<u32>(0u));
+    return HouseF(i.pos_yaw, i.dims, vec4<u32>(0u, bitcast<u32>(i.floor_y), 0u, 1u));
 }
 
 // The house's bounds in its own frame (with eaves and chimney).
@@ -69,6 +76,7 @@ fn house_vertex(vi: u32, h: HouseF, vp: mat4x4<f32>, size: vec2<f32>) -> HouseV 
     o.pos_yaw = h.pos_yaw;
     o.dims = h.dims;
     let f = house_frame(h);
+    o.floor_y = f.floor_y;
     // A world box round the turned house box.
     let lo = house_lo(h);
     let hi = house_hi(h);

@@ -25,7 +25,12 @@ struct Frame {
 }
 
 @group(0) @binding(0) var<uniform> u: Frame;
-@group(0) @binding(1) var tile_tex: texture_2d<f32>;
+// The world, for `synth_at` (synth.wgsl): the ground is evaluated where a tree or house needs it.
+@group(0) @binding(8) var<uniform> p: SynthParams;
+@group(0) @binding(9) var macro_tex: texture_2d<f32>;
+@group(0) @binding(10) var rock_tex: texture_2d<f32>;
+@group(0) @binding(11) var<storage, read> rivers: array<RiverSeg>;
+@group(0) @binding(12) var<storage, read> river_bins: array<u32>;
 
 // Keep in step with `ForestUniform` in mod.rs.
 struct Forest {
@@ -44,43 +49,22 @@ const FOREST_TOP_M: f32 = 60.0;
 
 // Materials, tree forms and `tree_form`: art/materials.wgsl.
 
-fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
-    let res = i32(u.world.x);
-    let max_i = res - 1;
-    let uv = clamp((world_xz - u.tile_rect.xy) / u.tile_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
-    let fc = uv * (u.world.x - 1.0);
-    let i0 = vec2<i32>(floor(fc));
-    let t = fc - vec2<f32>(i0);
-    let a = textureLoad(tile_tex, clamp(i0, vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let b = textureLoad(tile_tex, clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let c = textureLoad(tile_tex, clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let d = textureLoad(tile_tex, clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let elev = mix(mix(a.r, b.r, t.x), mix(c.r, d.r, t.x), t.y);
-    let bdist = mix(mix(a.b, b.b, t.x), mix(c.b, d.b, t.x), t.y);
-    let moist = mix(mix(a.a, b.a, t.x), mix(c.a, d.a, t.x), t.y);
-    let nearest = select(select(a.g, b.g, t.x > 0.5), select(c.g, d.g, t.x > 0.5), t.y > 0.5);
-    return vec4<f32>(elev, nearest, bdist, moist);
+// The ground's band limit (m): as fine as the tile the ground used to be baked into.
+fn synth_texel() -> f32 {
+    return clamp(u.sun.w * 2.8, 1600.0, max(u.world.y, u.world.z)) / 1024.0;
 }
 
-// Ground height only (bilinear, as the terrain mesh samples it).
+// r: bed height, g: water surface (or NO_WATER), b: signed bank distance, a: moisture.
+fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
+    return synth_at(world_xz, synth_texel())[0];
+}
+
 fn ground_at(world_xz: vec2<f32>) -> f32 {
-    let res = i32(u.world.x);
-    let max_i = res - 1;
-    let uv = clamp((world_xz - u.tile_rect.xy) / u.tile_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
-    let fc = uv * (u.world.x - 1.0);
-    let i0 = vec2<i32>(floor(fc));
-    let t = fc - vec2<f32>(i0);
-    let a = textureLoad(tile_tex, clamp(i0, vec2<i32>(0), vec2<i32>(max_i)), 0).r;
-    let b = textureLoad(tile_tex, clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), vec2<i32>(max_i)), 0).r;
-    let c = textureLoad(tile_tex, clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), vec2<i32>(max_i)), 0).r;
-    let d = textureLoad(tile_tex, clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), vec2<i32>(max_i)), 0).r;
-    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+    return synth_at(world_xz, synth_texel())[0].x;
 }
 
 fn in_tile(world_xz: vec2<f32>) -> bool {
-    let lo = u.tile_rect.xy;
-    let hi = lo + u.tile_rect.zw;
-    return all(world_xz >= lo) && all(world_xz <= hi);
+    return all(world_xz >= vec2<f32>(0.0)) && all(world_xz <= u.world.yz);
 }
 
 // One solid of a tree's part hierarchy (tree_parts.wgsl writes them, forest.wgsl draws them).

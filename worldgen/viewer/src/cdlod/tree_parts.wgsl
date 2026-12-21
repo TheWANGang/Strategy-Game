@@ -111,11 +111,15 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
     // A crown under a few pixels has no lit and shaded sides of its own to show: it takes the
     // ground's slope and the stand's mean shade (forest.wgsl blends by `detail`).
     t.detail = smoothstep(1.5, 4.0, h * 0.6 / px);
-    let gw = foot_xz + u.origin.xz;
-    let st = max(fu.map.z, 2.0 * px);
-    let dx = ground_at(gw + vec2<f32>(st, 0.0)) - ground_at(gw - vec2<f32>(st, 0.0));
-    let dz = ground_at(gw + vec2<f32>(0.0, st)) - ground_at(gw - vec2<f32>(0.0, st));
-    t.slope_n = normalize(vec3<f32>(-dx, st, -dz));
+    // Only those small crowns read the slope, so only they evaluate the ground.
+    t.slope_n = vec3<f32>(0.0, 1.0, 0.0);
+    if t.detail < 1.0 {
+        let gw = foot_xz + u.origin.xz;
+        let st = max(fu.map.z, 2.0 * px);
+        let dx = ground_at(gw + vec2<f32>(st, 0.0)) - ground_at(gw - vec2<f32>(st, 0.0));
+        let dz = ground_at(gw + vec2<f32>(0.0, st)) - ground_at(gw - vec2<f32>(0.0, st));
+        t.slope_n = normalize(vec3<f32>(-dx, st, -dz));
+    }
     t.tone = (seed_rnd(seed, 8u) - 0.5) * mix(0.35, 0.7, t.detail) - 0.9;
     // Early autumn shows once the crown is big enough to read as a tree.
     if early && seed_rnd(seed, 9u) < smoothstep(2.5, 5.0, h * 0.6 / px) {

@@ -73,7 +73,8 @@ fn prop_site(ii: u32) -> Site {
         return s;
     }
     let world_xz = (vec2<f32>(f32(gx), f32(gz)) + 0.5 + (vec2<f32>(r0, r1) - 0.5) * 0.82) * PROP_SPACING_M;
-    if !in_tile(world_xz) {
+    // Every kind needs r2 above 0.52: most sites end here, before the ground is evaluated.
+    if !in_tile(world_xz) || r2 <= 0.52 {
         return s;
     }
     let t = sample_tile(world_xz);
@@ -83,10 +84,14 @@ fn prop_site(ii: u32) -> Site {
     let moist = t.a;
     let wet = water > NO_WATER * 0.5 && water >= bed - 0.1;
     let depth = max(water - bed, 0.0);
-    let step_m = max(u.tile_rect.z / max(u.world.x, 1.0), 1.0);
-    let concav = clamp((ground_at(world_xz + vec2<f32>(step_m, 0.0)) + ground_at(world_xz - vec2<f32>(step_m, 0.0))
+    let step_m = max(synth_texel(), 1.0);
+    // Concavity only decides crag boulders (r2 > 0.74 on dry ground).
+    var concav = 0.0;
+    if !wet && r2 > 0.74 {
+        concav = clamp((ground_at(world_xz + vec2<f32>(step_m, 0.0)) + ground_at(world_xz - vec2<f32>(step_m, 0.0))
         + ground_at(world_xz + vec2<f32>(0.0, step_m)) + ground_at(world_xz - vec2<f32>(0.0, step_m))
         - 4.0 * bed) / max(step_m * 0.35, 1.0), -1.0, 1.0);
+    }
 
     var kind = 99u;
     var size = 0.0;
@@ -118,19 +123,32 @@ fn prop_site(ii: u32) -> Site {
     return s;
 }
 
+// The site rides to the fragment, so the ground is evaluated once per prop corner.
 struct PropV {
     @builtin(position) clip: vec4<f32>,
-    @location(0) @interpolate(flat) site: u32,
+    @location(0) @interpolate(flat) base_size: vec4<f32>,
+    @location(1) @interpolate(flat) kind_seed: vec2<f32>,
+}
+
+fn site_of(i: PropV) -> Site {
+    var s: Site;
+    s.ok = true;
+    s.base = i.base_size.xyz;
+    s.size = i.base_size.w;
+    s.kind = u32(i.kind_seed.x);
+    s.seed = i.kind_seed.y;
+    return s;
 }
 
 fn prop_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PropV {
     var o: PropV;
-    o.site = ii;
     let s = prop_site(ii);
     if !s.ok {
         o.clip = NO_CLIP;
         return o;
     }
+    o.base_size = vec4<f32>(s.base, s.size);
+    o.kind_seed = vec2<f32>(f32(s.kind), s.seed);
     let e = s.size * 0.75;
     o.clip = screen_box(vp, s.base - vec3<f32>(e, s.size * 0.3, e), s.base + vec3<f32>(e, s.size * 1.6, e), vi % 6u, size);
     return o;
@@ -176,7 +194,7 @@ fn hit_prop(s: Site, ro: vec3<f32>, rd: vec3<f32>, shadow: bool) -> PropHit {
 
 @fragment
 fn fs_prop(i: PropV) -> GOut {
-    let s = prop_site(i.site);
+    let s = site_of(i);
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, s.base), fu.size.xy);
     let h = hit_prop(s, ray[0], ray[1], false);
     if !h.ok {
@@ -199,7 +217,7 @@ fn fs_prop(i: PropV) -> GOut {
 
 @fragment
 fn fs_prop_shadow(i: PropV) -> @builtin(frag_depth) f32 {
-    let s = prop_site(i.site);
+    let s = site_of(i);
     let ray = ray_from(fu.inv_sun_vp, i.clip.xy, fu.size.zw);
     let h = hit_prop(s, ray[0], ray[1], true);
     if !h.ok {

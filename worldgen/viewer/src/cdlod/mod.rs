@@ -122,8 +122,6 @@ struct ForestUniform {
 
 pub struct CdlodRenderer {
     scale: ScaleConfig,
-    synth_pipeline: wgpu::ComputePipeline,
-    synth_bgl: wgpu::BindGroupLayout,
     scene_bgl: wgpu::BindGroupLayout,
     light_bgl: wgpu::BindGroupLayout,
     borders: borders::Borders,
@@ -170,9 +168,6 @@ pub struct CdlodRenderer {
     clock: web_time::Instant,
     time_override_s: Option<f32>,
     light_pipeline: wgpu::RenderPipeline,
-    tile_view: wgpu::TextureView,
-    river_tex_view: wgpu::TextureView,
-    tile_samp: wgpu::Sampler,
     shadow_view: wgpu::TextureView,
     shadow_samp: wgpu::Sampler,
     frame_buf: wgpu::Buffer,
@@ -209,45 +204,6 @@ pub struct CdlodRenderer {
 impl CdlodRenderer {
     pub fn new(device: &wgpu::Device, scale: ScaleConfig) -> Self {
 
-        let tile_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cdlod tile cache"),
-            size: wgpu::Extent3d {
-                width: TILE_RES,
-                height: TILE_RES,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let tile_view = tile_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let river_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cdlod river field"),
-            size: wgpu::Extent3d {
-                width: TILE_RES,
-                height: TILE_RES,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let river_tex_view = river_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let tile_samp = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("cdlod tile sampler"),
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            ..Default::default()
-        });
-
         let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("cdlod shadow map"),
             size: wgpu::Extent3d {
@@ -271,67 +227,13 @@ impl CdlodRenderer {
             ..Default::default()
         });
 
-        let synth_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod synth bgl"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
-                texture_entry(
-                    1,
-                    wgpu::ShaderStages::COMPUTE,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                storage_entry(2, wgpu::ShaderStages::COMPUTE),
-                storage_tex_entry(3),
-                texture_entry(
-                    4,
-                    wgpu::ShaderStages::COMPUTE,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                storage_tex_entry(5),
-                storage_entry(6, wgpu::ShaderStages::COMPUTE),
-            ],
-        });
-        let synth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cdlod tile_synth"),
-            source: wgpu::ShaderSource::Wgsl(shaders::source(2)),
-        });
-        let synth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cdlod synth layout"),
-            bind_group_layouts: &[Some(&synth_bgl)],
-            immediate_size: 0,
-        });
-        let synth_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("cdlod synth pipeline"),
-            layout: Some(&synth_layout),
-            module: &synth_shader,
-            entry_point: Some("cs_synth"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-
         // Unified demodulated scene layout (shared by shadow pass AND G-buffer pass — zero shadow fetches in G-buffer!).
         let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod scene bgl"),
             entries: &[
                 uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
                 texture_entry(
-                    1,
-                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                sampler_entry(
-                    2,
-                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
-                    wgpu::SamplerBindingType::NonFiltering,
-                ),
-                texture_entry(
                     3,
-                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                // River field (flow vector, cut bank / point bar, whitewater / plume) from tile_synth.wgsl.
-                texture_entry(
-                    4,
                     wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
@@ -522,11 +424,12 @@ impl CdlodRenderer {
             label: Some("cdlod forest map bgl"),
             entries: &[
                 uniform_entry(0, wgpu::ShaderStages::COMPUTE),
-                texture_entry(
-                    1,
-                    wgpu::ShaderStages::COMPUTE,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
+                // The world for `synth_at`, as in the scene group.
+                uniform_entry(8, wgpu::ShaderStages::COMPUTE),
+                texture_entry(9, wgpu::ShaderStages::COMPUTE, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(10, wgpu::ShaderStages::COMPUTE, wgpu::TextureSampleType::Float { filterable: false }),
+                storage_entry(11, wgpu::ShaderStages::COMPUTE),
+                storage_entry(12, wgpu::ShaderStages::COMPUTE),
                 storage_entry(6, wgpu::ShaderStages::COMPUTE),
                 texture_entry(
                     7,
@@ -573,7 +476,7 @@ impl CdlodRenderer {
         });
         let forest_map_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod forest map"),
-            source: wgpu::ShaderSource::Wgsl(shaders::source(3)),
+            source: wgpu::ShaderSource::Wgsl(shaders::source(2)),
         });
         let forest_map_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod forest map layout"),
@@ -593,7 +496,7 @@ impl CdlodRenderer {
         // pixel (tree_parts.wgsl), drawn by the forest pipelines below.
         let tree_parts_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod tree parts"),
-            source: wgpu::ShaderSource::Wgsl(shaders::source(4)),
+            source: wgpu::ShaderSource::Wgsl(shaders::source(3)),
         });
         let tree_parts_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod tree parts layout"),
@@ -611,7 +514,7 @@ impl CdlodRenderer {
             });
         let forest_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod forest"),
-            source: wgpu::ShaderSource::Wgsl(shaders::source(5)),
+            source: wgpu::ShaderSource::Wgsl(shaders::source(4)),
         });
         let forest_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod forest layout"),
@@ -851,8 +754,6 @@ impl CdlodRenderer {
 
         Self {
             scale,
-            synth_pipeline,
-            synth_bgl,
             scene_bgl,
             light_bgl,
             borders: borders::Borders::new(device),
@@ -894,9 +795,6 @@ impl CdlodRenderer {
             clock: web_time::Instant::now(),
             time_override_s: None,
             light_pipeline,
-            tile_view,
-            river_tex_view,
-            tile_samp,
             shadow_view,
             shadow_samp,
             frame_buf,
@@ -1283,9 +1181,8 @@ impl CdlodRenderer {
 
         let mut tile_dirty = false;
         if self.cached_tile_rect != tile_rect {
-            if let (Some(macro_view), Some(river_buf), Some(rock_view)) =
-                (&self.macro_view, &self.river_buf, &self.rock_view)
-            {
+            if self.macro_view.is_some() {
+                // The world's synthesis parameters (`synth_at` reads them in every stage).
                 let synth = SynthParams {
                     tile_rect,
                     dims: [
@@ -1302,49 +1199,6 @@ impl CdlodRenderer {
                     ],
                 };
                 queue.write_buffer(&self.synth_buf, 0, bytemuck::bytes_of(&synth));
-                let synth_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("cdlod synth bg"),
-                    layout: &self.synth_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: self.synth_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(macro_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: river_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::TextureView(&self.tile_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: wgpu::BindingResource::TextureView(rock_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: wgpu::BindingResource::TextureView(&self.river_tex_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 6,
-                            resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
-                        },
-                    ],
-                });
-                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("cdlod synth pass"),
-                    timestamp_writes: self.prof_c(0),
-                });
-                cpass.set_pipeline(&self.synth_pipeline);
-                cpass.set_bind_group(0, &synth_bg, &[]);
-                let groups = TILE_RES.div_ceil(16);
-                cpass.dispatch_workgroups(groups, groups, 1);
-                drop(cpass);
                 self.cached_tile_rect = tile_rect;
                 tile_dirty = true;
             }
@@ -1543,24 +1397,12 @@ impl CdlodRenderer {
                     resource: self.frame_buf.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.tile_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.tile_samp),
-                },
-                wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(
                         self.swatch_view
                             .as_ref()
                             .expect("load_world uploads the swatches"),
                     ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&self.river_tex_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
@@ -1643,9 +1485,19 @@ impl CdlodRenderer {
                         binding: 0,
                         resource: self.frame_buf.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry { binding: 8, resource: self.synth_buf.as_entire_binding() },
                     wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&self.tile_view),
+                        binding: 9,
+                        resource: wgpu::BindingResource::TextureView(self.macro_view.as_ref().unwrap()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::TextureView(self.rock_view.as_ref().unwrap()),
+                    },
+                    wgpu::BindGroupEntry { binding: 11, resource: self.river_buf.as_ref().unwrap().as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -1739,9 +1591,19 @@ impl CdlodRenderer {
                         binding: 0,
                         resource: self.frame_buf.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry { binding: 8, resource: self.synth_buf.as_entire_binding() },
                     wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&self.tile_view),
+                        binding: 9,
+                        resource: wgpu::BindingResource::TextureView(self.macro_view.as_ref().unwrap()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::TextureView(self.rock_view.as_ref().unwrap()),
+                    },
+                    wgpu::BindGroupEntry { binding: 11, resource: self.river_buf.as_ref().unwrap().as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -2394,7 +2256,7 @@ fn sampler_entry(
     }
 }
 
-/// Bedrock per cell, for the tile's fine relief (tile_synth.wgsl `sample_rock`):
+/// Bedrock per cell, for the tile's fine relief (synth.wgsl `sample_rock`):
 /// r hardness 0..1, g soil depth (m), b bedded (0 massive .. 1 layered), a joint spacing (m).
 /// What the rock *is* lives here; the relief it makes is the shader's rule.
 fn rock_texture(device: &wgpu::Device, queue: &wgpu::Queue, world: &World) -> wgpu::TextureView {
@@ -3265,7 +3127,7 @@ fn coast_stats(world: &World) -> String {
 
 /// The passes `GpuTimes` measures, in query order (begin, end per pass).
 const PROF_PASSES: [&str; 9] =
-    ["synth", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "unused", "light"];
+    ["unused", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "unused2", "light"];
 
 /// Timestamp queries round each pass, read back by the snapshot tool.
 struct GpuTimes {

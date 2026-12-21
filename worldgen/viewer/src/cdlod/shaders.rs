@@ -13,6 +13,7 @@ pub const TERRAIN: &str = concat!(
     art!("ground.wgsl"),
     include_str!("cover.wgsl"),
     include_str!("canopy.wgsl"),
+    include_str!("noise.wgsl"),
     include_str!("synth.wgsl"),
     include_str!("cdlod.wgsl"),
     include_str!("ground_expand.wgsl"),
@@ -27,12 +28,12 @@ pub const LIGHT: &str = concat!(
     include_str!("cdlod_light.wgsl")
 );
 
-pub const TILE_SYNTH: &str = concat!(include_str!("synth.wgsl"), include_str!("tile_synth.wgsl"));
-
 pub const FOREST_MAP: &str = concat!(
     art!("materials.wgsl"),
     include_str!("cover.wgsl"),
     include_str!("canopy.wgsl"),
+    include_str!("noise.wgsl"),
+    include_str!("synth.wgsl"),
     include_str!("forest_common.wgsl"),
     include_str!("forest_map.wgsl")
 );
@@ -41,6 +42,8 @@ pub const TREE_PARTS: &str = concat!(
     art!("materials.wgsl"),
     include_str!("cover.wgsl"),
     include_str!("canopy.wgsl"),
+    include_str!("noise.wgsl"),
+    include_str!("synth.wgsl"),
     include_str!("forest_common.wgsl"),
     art!("trees.wgsl"),
     include_str!("tree_parts.wgsl")
@@ -50,6 +53,8 @@ pub const FOREST: &str = concat!(
     art!("materials.wgsl"),
     include_str!("cover.wgsl"),
     include_str!("canopy.wgsl"),
+    include_str!("noise.wgsl"),
+    include_str!("synth.wgsl"),
     include_str!("forest_common.wgsl"),
     art!("houses.wgsl"),
     art!("props.wgsl"),
@@ -58,17 +63,18 @@ pub const FOREST: &str = concat!(
     include_str!("prop_fields.wgsl")
 );
 
-pub const ALL: [&str; 6] = [TERRAIN, LIGHT, TILE_SYNTH, FOREST_MAP, TREE_PARTS, FOREST];
+pub const ALL: [&str; 5] = [TERRAIN, LIGHT, FOREST_MAP, TREE_PARTS, FOREST];
 
 /// The files of each module, relative to the viewer crate, in the order of the consts above.
-const FILES: [&[&str]; 6] = [
-    &["art/materials.wgsl", "art/light.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/cdlod.wgsl", "src/cdlod/ground_expand.wgsl", "src/cdlod/ground_material.wgsl", "src/cdlod/ground_light.wgsl", "src/cdlod/ground_surface.wgsl"],
+const FILES: [&[&str]; 5] = [
+    &["art/materials.wgsl", "art/light.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/cdlod.wgsl", "src/cdlod/ground_expand.wgsl", "src/cdlod/ground_material.wgsl", "src/cdlod/ground_light.wgsl", "src/cdlod/ground_surface.wgsl"],
     &["art/materials.wgsl", "art/light.wgsl", "src/cdlod/cdlod_light.wgsl"],
-    &["src/cdlod/synth.wgsl", "src/cdlod/tile_synth.wgsl"],
     &[
         "art/materials.wgsl",
         "src/cdlod/cover.wgsl",
         "src/cdlod/canopy.wgsl",
+        "src/cdlod/noise.wgsl",
+        "src/cdlod/synth.wgsl",
         "src/cdlod/forest_common.wgsl",
         "src/cdlod/forest_map.wgsl",
     ],
@@ -76,6 +82,8 @@ const FILES: [&[&str]; 6] = [
         "art/materials.wgsl",
         "src/cdlod/cover.wgsl",
         "src/cdlod/canopy.wgsl",
+        "src/cdlod/noise.wgsl",
+        "src/cdlod/synth.wgsl",
         "src/cdlod/forest_common.wgsl",
         "art/trees.wgsl",
         "src/cdlod/tree_parts.wgsl",
@@ -84,6 +92,8 @@ const FILES: [&[&str]; 6] = [
         "art/materials.wgsl",
         "src/cdlod/cover.wgsl",
         "src/cdlod/canopy.wgsl",
+        "src/cdlod/noise.wgsl",
+        "src/cdlod/synth.wgsl",
         "src/cdlod/forest_common.wgsl",
         "art/houses.wgsl",
         "art/props.wgsl",

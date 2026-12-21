@@ -36,12 +36,8 @@ struct Frame {
 }
 
 @group(0) @binding(0) var<uniform> u: Frame;
-@group(0) @binding(1) var tile_tex: texture_2d<f32>;
-@group(0) @binding(2) var tile_samp: sampler;
 
 @group(0) @binding(3) var swatches: texture_2d<f32>; // 32-texel band per material row (palette.rs)
-// r: flow_x (m/s), g: flow_z (m/s), b: bank_feat (-1 bar .. +1 cut bank), a: whitewater (>0) / plume (<0)
-@group(0) @binding(4) var river_tex: texture_2d<f32>;
 
 // Settlement decoration (settlement.rs): path segments and plots in local metres.
 struct Deco {
@@ -118,72 +114,4 @@ struct GOut {
     @location(2) dab: vec4<f32>, // the dab's centre (local m), w = 1
 }
 
-fn hash2(c: vec2<i32>, salt: u32) -> f32 {
-    var h = (bitcast<u32>(c.x) * 0x9E3779B1u) ^ (bitcast<u32>(c.y) * 0x85EBCA77u) ^ (salt * 0x27D4EB2Fu);
-    h ^= h >> 15u;
-    h *= 0x2C1B3C6Du;
-    h ^= h >> 12u;
-    return f32(h >> 8u) / 16777216.0;
-}
-
-fn vnoise(q: vec2<f32>, salt: u32) -> f32 {
-    let i = vec2<i32>(floor(q));
-    let f = fract(q);
-    let s = f * f * (3.0 - 2.0 * f);
-    let a = hash2(i, salt);
-    let b = hash2(i + vec2<i32>(1, 0), salt);
-    let c = hash2(i + vec2<i32>(0, 1), salt);
-    let d = hash2(i + vec2<i32>(1, 1), salt);
-    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
-}
-
-// Water depth interpolated bilinearly over the four nearest tile texels, with dry texels
-// counted as a little below the surface. Its zero crossing is a smooth shoreline at any
-// tile resolution, where the nearest-texel water channel made staircase rivers at middle zooms.
-fn wet_depth(world_xz: vec2<f32>) -> f32 {
-    let res = i32(u.world.x);
-    let max_i = res - 1;
-    let uv = clamp((world_xz - u.tile_rect.xy) / u.tile_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
-    let fcoord = uv * (u.world.x - 1.0);
-    let i0 = vec2<i32>(floor(fcoord));
-    let t = fcoord - vec2<f32>(i0);
-    var d: array<f32, 4>;
-    for (var k = 0; k < 4; k++) {
-        let c = textureLoad(tile_tex, clamp(i0 + vec2<i32>(k & 1, k >> 1), vec2<i32>(0), vec2<i32>(max_i)), 0);
-        d[k] = select(-0.6, c.g - c.r, c.g > NO_WATER * 0.5);
-    }
-    return mix(mix(d[0], d[1], t.x), mix(d[2], d[3], t.x), t.y);
-}
-
-fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
-    let res = i32(u.world.x);
-    let max_i = res - 1;
-    let uv = clamp((world_xz - u.tile_rect.xy) / u.tile_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
-    let fcoord = uv * (u.world.x - 1.0);
-    let i0 = vec2<i32>(floor(fcoord));
-    let t = fcoord - vec2<f32>(i0);
-    let a = textureLoad(tile_tex, clamp(i0, vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let b = textureLoad(tile_tex, clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let c = textureLoad(tile_tex, clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let d = textureLoad(tile_tex, clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let elev = mix(mix(a.r, b.r, t.x), mix(c.r, d.r, t.x), t.y);
-    let bdist = mix(mix(a.b, b.b, t.x), mix(c.b, d.b, t.x), t.y);
-    let moist = mix(mix(a.a, b.a, t.x), mix(c.a, d.a, t.x), t.y);
-    let nearest = select(select(a.g, b.g, t.x > 0.5), select(c.g, d.g, t.x > 0.5), t.y > 0.5);
-    return vec4<f32>(elev, nearest, bdist, moist);
-}
-
-fn sample_river(world_xz: vec2<f32>) -> vec4<f32> {
-    let res = i32(u.world.x);
-    let max_i = res - 1;
-    let uv = clamp((world_xz - u.tile_rect.xy) / u.tile_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
-    let fcoord = uv * (u.world.x - 1.0);
-    let i0 = vec2<i32>(floor(fcoord));
-    let t = fcoord - vec2<f32>(i0);
-    let a = textureLoad(river_tex, clamp(i0, vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let b = textureLoad(river_tex, clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let c = textureLoad(river_tex, clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), vec2<i32>(max_i)), 0);
-    let d = textureLoad(river_tex, clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), vec2<i32>(max_i)), 0);
-    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
-}
 
