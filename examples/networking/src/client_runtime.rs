@@ -18,7 +18,8 @@ use turnstate::{Action, ResolvedAction, SeatId, TurnResolution};
 use crate::Command;
 use crate::client_adapter::{BrowserLeadershipStore, DemoAuth, DemoCodec, snapshot_signing_bytes};
 use crate::client_types::{
-    ClientActionBundle, ClientActionTurn, ClientAppEvent, ClientGameStateSnapshot,
+    ClientActionBundle, ClientActionTurn, ClientAppEvent, ClientGameStateSnapshot, next_turn_id,
+    turn_change_is_current,
 };
 use crate::clock::WebClock;
 use crate::demo_action::DemoAction;
@@ -712,6 +713,13 @@ impl Runtime {
                     .log(format!("Game roster now has {} peers.", roster.len()));
             }
             ClientEvent::TurnChanged(turn) => {
+                if turn
+                    .as_ref()
+                    .is_some_and(|turn| !self.turn_status_is_current(turn))
+                {
+                    return Ok(());
+                }
+                let has_current_turn = turn.is_some();
                 self.app_state.turn_checkpoint = self
                     .client_ref()?
                     .turn_checkpoint()
@@ -750,10 +758,11 @@ impl Runtime {
                         self.log_collection_deadline = None;
                     }
                 }
-                if self
-                    .client
-                    .as_ref()
-                    .is_some_and(|client| client.leader() == Some(client.local_peer()))
+                if has_current_turn
+                    && self
+                        .client
+                        .as_ref()
+                        .is_some_and(|client| client.leader() == Some(client.local_peer()))
                 {
                     self.publish_snapshot().await?;
                 }
@@ -1032,6 +1041,11 @@ impl Runtime {
         ) else {
             return Ok(None);
         };
+        let expected_turn = next_turn_id(self.app_state.last_completed_turn)
+            .ok_or_else(|| "The application turn counter is exhausted.".to_owned())?;
+        if turn_id.0 > expected_turn {
+            return Ok(None);
+        }
         let LeadershipState::Active { referee, term } = leadership else {
             return Ok(None);
         };
@@ -1088,6 +1102,17 @@ impl Runtime {
         self.app_state.last_snapshot = Some(snapshot.clone());
         self.app_state.state_advanced_since_snapshot = false;
         Ok(Some(snapshot))
+    }
+
+    fn turn_status_is_current(&self, turn: &TurnStatus) -> bool {
+        let Some(current_turn_id) = self.client.as_ref().and_then(Client::current_turn_id) else {
+            return false;
+        };
+        turn_change_is_current(
+            self.app_state.last_completed_turn,
+            current_turn_id.0,
+            turn.context.turn_id.0,
+        )
     }
 
     async fn publish_snapshot(&mut self) -> Result<(), String> {

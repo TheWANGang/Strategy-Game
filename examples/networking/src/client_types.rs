@@ -54,11 +54,7 @@ impl ClientGameStateSnapshot {
     /// Check that app history, network state, and reducer checkpoint describe
     /// the same next turn.
     pub(crate) fn turn_state_is_consistent(&self) -> bool {
-        let expected_turn = match self.last_completed_turn {
-            Some(turn) => turn.checked_add(1),
-            None => Some(0),
-        };
-        let Some(expected_turn) = expected_turn else {
+        let Some(expected_turn) = next_turn_id(self.last_completed_turn) else {
             return false;
         };
         if self.network_state.turn_id.0 != expected_turn
@@ -74,5 +70,41 @@ impl ClientGameStateSnapshot {
                     && checkpoint.context.turn_id.0 == expected_turn
                     && checkpoint.previous_turn.map(|turn| turn.0) == self.last_completed_turn
             })
+    }
+}
+
+/// Return the only valid current turn after the application's completed turn.
+pub(crate) fn next_turn_id(last_completed_turn: Option<u64>) -> Option<u64> {
+    match last_completed_turn {
+        Some(turn) => turn.checked_add(1),
+        None => Some(0),
+    }
+}
+
+/// Whether an event and the live client view both describe the app's next turn.
+pub(crate) fn turn_change_is_current(
+    last_completed_turn: Option<u64>,
+    client_turn: u64,
+    event_turn: u64,
+) -> bool {
+    next_turn_id(last_completed_turn) == Some(client_turn) && client_turn == event_turn
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_turn_id, turn_change_is_current};
+
+    #[test]
+    fn computes_the_turn_after_application_history() {
+        assert_eq!(next_turn_id(None), Some(0));
+        assert_eq!(next_turn_id(Some(0)), Some(1));
+        assert_eq!(next_turn_id(Some(u64::MAX)), None);
+    }
+
+    #[test]
+    fn skips_stale_turn_change_events_after_the_client_advances() {
+        assert!(turn_change_is_current(Some(0), 1, 1));
+        assert!(!turn_change_is_current(Some(0), 1, 0));
+        assert!(!turn_change_is_current(None, 1, 1));
     }
 }
