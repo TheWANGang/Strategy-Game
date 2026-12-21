@@ -224,10 +224,11 @@ fn water_look(g: GroundSite) -> GOut {
         }
 
         // Smooth gradual shallow-to-deep profile: long flow-aligned ribbons carry the band
-        // transitions across mid-depths (keeping deep/estuary water calm and free of 4x4 Bayer
-        // screen-door stipple), with a light Bayer feather strictly in the < 2.6 m shore edge.
+        // transitions in active rivers & shallows, while deep slow estuaries/lakes calm down into
+        // bold, quiet pixel-art bands (zero stipple in deep calm middles).
         let depth_t = exp(-depth / 22.0) * 0.46 + exp(-depth / 3.8) * 0.54;
-        let ribbon_vis = detail_vis * mix(0.42, 1.0, smoothstep(0.6, 2.6, depth));
+        let deep_calm = 1.0 - 0.68 * smoothstep(4.2, 10.5, depth) * (1.0 - smoothstep(0.28, 0.78, f_spd));
+        let ribbon_vis = detail_vis * mix(0.42, 1.0, smoothstep(0.6, 2.6, depth)) * deep_calm;
         let wobble = (flow_n - 0.5) * 0.22 * ribbon_vis;
         let level = 1.0 + clamp(depth_t + wobble, 0.0, 1.0) * 3.0;
         let dither_fade = detail_vis * (1.0 - smoothstep(1.2, 2.8, depth));
@@ -252,13 +253,12 @@ fn water_look(g: GroundSite) -> GOut {
             }
         }
 
-        // Bubbling white foam strictly in genuine longitudinal rapids & riffle crests
-        // (`g.white_plume`, never lateral cut-bank side-wall `bed_grad_m`!).
-        if detail_vis > 0.10 && depth < 3.0 && f_spd > 0.35 && g.white_plume > 0.16 {
+        // Bubbling white foam in longitudinal rapids, boulder wakes, & waterfall plunge aprons.
+        if detail_vis > 0.10 && depth < 4.5 && f_spd > 0.28 && g.white_plume > 0.15 {
             let foam_amt = g.white_plume * detail_vis;
-            if foam_amt > 0.52 && flow_n > 0.62 {
+            if foam_amt > 0.48 && flow_n > 0.52 {
                 band = 5.0;
-            } else if foam_amt > 0.22 && flow_n > 0.56 {
+            } else if foam_amt > 0.20 && flow_n > 0.46 {
                 band = max(band, 4.0);
             }
         }
@@ -371,7 +371,13 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
     o.from_cover = false;
     let pick = o.pick;
 
-    if l.is_cliff {
+    if g.bank_dist < -0.35 && g.bed > g.sea + 1.5 {
+        // Emergent mid-stream boulder or cobble bar inside an active river channel: wet dark river stone!
+        o.mat = MAT_ROCK;
+        o.tone = select(-0.45, 0.10, g.concav < -0.18);
+        o.ao = 0.18;
+        o.surf_class = 0.76;
+    } else if l.is_cliff {
         o.mat = MAT_ROCK;
         // Organic crag shading from physical curvature & irregular rock-mass noise
         // (no fract(bed) contour rings!).

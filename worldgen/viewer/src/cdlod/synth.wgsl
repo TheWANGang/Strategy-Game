@@ -386,7 +386,67 @@ fn river_bin(xz: vec2<f32>) -> u32 {
     return u32(c.y * nx + c.x);
 }
 
-// [0]: bed, water surface, signed bank distance, eco moisture; [1]: river flow xz, bank
+// World-anchored cellular riverbed boulders & downstream V-wakes for hard-rock stony rivers.
+// Returns (boulder_height_m, downstream_wake_foam). Band-limited out at coarse zooms so far rivers stay calm.
+fn river_boulders(xz: vec2<f32>, flow_vel: vec2<f32>, hard: f32, depth_m: f32, bank_d: f32, texel: f32) -> vec2<f32> {
+    let vis = 1.0 - smoothstep(1.8, 4.2, texel);
+    let rock_k = smoothstep(0.46, 0.78, hard);
+    if vis <= 0.01 || rock_k <= 0.01 || depth_m <= 0.05 || depth_m > 4.2 {
+        return vec2<f32>(0.0);
+    }
+    let spd = length(flow_vel);
+    let fdir = select(vec2<f32>(0.707, 0.707), flow_vel / max(spd, 1e-4), spd > 0.05);
+    let fperp = vec2<f32>(-fdir.y, fdir.x);
+
+    let cell_m = 9.5;
+    let q = xz / cell_m;
+    let base = vec2<i32>(floor(q));
+    var best_h = 0.0;
+    var wake = 0.0;
+    // Boulders cluster naturally in shallow riffles and rocky margins while leaving deeper navigation threads open.
+    let shallow_pref = 1.0 - smoothstep(1.2, 3.8, depth_m);
+    let prob = clamp((0.14 + 0.22 * shallow_pref) * rock_k, 0.0, 0.36);
+
+    for (var dz = -1; dz <= 1; dz++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let c = base + vec2<i32>(dx, dz);
+            let h_spawn = hash2(c, 601u);
+            if h_spawn >= prob {
+                continue;
+            }
+            let h_size = hash2(c, 607u);
+            let h_jx = hash2(c, 613u);
+            let h_jz = hash2(c, 617u);
+            let centre = (vec2<f32>(c) + vec2<f32>(0.18 + h_jx * 0.64, 0.18 + h_jz * 0.64)) * cell_m;
+            let diff = xz - centre;
+            let rad = mix(1.35, 2.75, h_size);
+            let r2 = dot(diff, diff) / (rad * rad);
+            // Peak height: tallest ~40% of boulders poke 0.25..0.85 m above the water surface!
+            let peak = depth_m * mix(0.62, 1.38, h_size * h_size) + 0.22 * h_size;
+            if r2 < 1.0 {
+                let dome = (1.0 - r2 * r2) * peak;
+                best_h = max(best_h, dome);
+            }
+            // Crisp downstream V-wake & bow cushion around emergent/near-surface boulders when flow is brisk.
+            if spd > 0.28 && peak > depth_m * 0.72 {
+                let along = dot(diff, fdir);
+                let across = abs(dot(diff, fperp));
+                let wake_len = rad * mix(2.2, 4.4, clamp(spd * 0.45, 0.0, 1.0));
+                if along > -rad * 0.65 && along < wake_len {
+                    let spread = rad * (0.72 + 0.34 * max(along, 0.0) / rad);
+                    if across < spread {
+                        let u_a = clamp((along + rad * 0.65) / (wake_len + rad * 0.65), 0.0, 1.0);
+                        let v_edge = 1.0 - smoothstep(spread * 0.25, spread, across);
+                        // Brightest along the V-arms and right behind the stone.
+                        let w_val = (1.0 - u_a) * v_edge * smoothstep(0.28, 0.85, spd);
+                        wake = max(wake, w_val * 0.88);
+                    }
+                }
+            }
+        }
+    }
+    return vec2<f32>(best_h * vis, wake * vis);
+}
 // feature, whitewater/plume. `texel` (m) band-limits the fine relief.
 // Soil relief: the ground between the rock, as fine as the view resolves. Real ground is
 // rough at every scale, so each octave's height is a fixed share of its wavelength
@@ -523,17 +583,23 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
 
             bank_dist = smin(bank_dist, d - hw, max(min(hw * 0.6, 14.0), 3.0));
 
+            let seg_slope = max((seg.water_y_m.x - seg.water_y_m.y) / seg_len, 0.0005);
+            // Hydraulic continuity thinning over steep cascades & waterfalls (`h ~ 1/v`): prevents
+            // deep dark-navy ocean pools from hanging mid-air on waterfall brinks!
+            let fall_thin = mix(1.0, 0.24, smoothstep(0.11, 0.34, seg_slope));
+
             // Alternating pools (deep, calm) & riffles (shallow, bright whitewater) every ~6 channel widths.
             let pool_wave = sin(s_along / max(hw * 6.0, 18.0));
             let riffle = clamp(pool_wave * 0.5 + 0.5, 0.0, 1.0);
-            let depth = depth_base * (1.0 + 0.22 * pool_wave) * (1.0 + 0.20 * bend_out);
+            let depth = depth_base * fall_thin * (1.0 + 0.22 * pool_wave) * (1.0 + 0.20 * bend_out);
 
             // Asymmetric valley wall: fade smoothly to zero across flat sandy beaches near sea level
-            // so rivers never carve a razor-thin dark scarp crack across the sand.
+            // and soften dry upper-meadow rills (`hw < 5 m`) so village greens don't get sharp V-ditches.
             let land_above_sea = smoothstep(0.0, 14.0, bed0 - sea_y);
+            let rill_soft = smoothstep(1.8, 5.5, hw);
             let hard_wall = mix(0.62, 1.65, hard);
             let bend_wall = mix(0.45, 1.65, bend_out * 0.5 + 0.5);
-            let wall = max(d - hw, 0.0) * WALL_SLOPE * hard_wall * bend_wall * land_above_sea;
+            let wall = max(d - hw, 0.0) * WALL_SLOPE * hard_wall * bend_wall * land_above_sea * mix(0.32, 1.0, rill_soft);
 
             // Round channel up to surface at the bank; on low coastal sand, flare the rim
             // smoothly outward so beaches slope gently into the water (no dark 1-dab scarp line).
@@ -562,20 +628,19 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
 
             // Flow speed & direction inside channel (slope + discharge driven), blended smoothly
             // across segments so bends and confluences have zero Voronoi velocity seams.
-            let seg_slope = max((seg.water_y_m.x - seg.water_y_m.y) / seg_len, 0.0005);
-            let speed = clamp(sqrt(seg_slope * 180.0) * (0.55 + 0.45 * (1.0 - 0.35 * pool_wave)) * (0.6 + 0.7 * hard), 0.25, 3.8);
+            let speed = clamp(sqrt(seg_slope * 180.0) * (0.55 + 0.45 * (1.0 - 0.35 * pool_wave)) * (0.6 + 0.7 * hard), 0.25, 4.2);
             let f_w = 1.0 - smoothstep(hw * 0.65, hw * 1.45, d);
             if f_w > 0.001 {
                 let wf = f_w * f_w;
                 flow_sum += tang * (speed * wf);
                 flow_den += wf;
             }
-            // Whitewater appears gracefully on steep rapids/falls (>= 10% grade) and gentle riffle crests.
-            let slope_rapid = smoothstep(0.10, 0.28, seg_slope) * (0.30 + 0.70 * hard);
-            let riffle_foam = smoothstep(0.72, 0.99, pool_wave) * (0.20 + 0.40 * hard) * smoothstep(0.02, 0.08, seg_slope);
-            let seg_white = clamp(slope_rapid * 0.80 + riffle_foam * 0.45, 0.0, 1.0) * f_w;
-            // Smooth cosine taper at segment ends so rapids flow seamlessly across joins.
-            let end_env = sin(dh.y * 3.14159265);
+            // Whitewater on steep rapids/waterfalls (>= 8% grade), plunge aprons at segment feet, & riffle crests.
+            let slope_rapid = smoothstep(0.08, 0.24, seg_slope) * (0.38 + 0.62 * hard);
+            let riffle_foam = smoothstep(0.70, 0.98, pool_wave) * (0.22 + 0.42 * hard) * smoothstep(0.02, 0.07, seg_slope);
+            let seg_white = clamp(slope_rapid * 0.92 + riffle_foam * 0.48, 0.0, 1.0) * f_w;
+            // Plunge-pool carry: keep foam energized past the lower end (`dh.y -> 1`) of steep waterfall segments!
+            let end_env = select(sin(dh.y * 3.14159265), mix(0.78, 1.0, sin(dh.y * 3.14159265)), seg_slope > 0.16);
             white_plume = max(white_plume, seg_white * mix(0.55, 1.0, end_env));
 
             // Bank geomorphology feature near the banks (`+`: cut bank, `-`: inside gravel/sand bar).
@@ -625,8 +690,16 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             bed = bed0 - cut;
             if surf_den > 1e-4 {
                 let surf = surf_num / surf_den;
-                // Flat cross-sectional river plane: never drape a 3D `+0.45 m` water dome uphill
-                // over raised gravel bars or banks; points where `bed >= surf` stay dry bars!
+                // Emergent mid-stream boulders & submerged riffle cobbles in hard-rock upland rivers.
+                let rock_here = sample_rock(world_xz).r;
+                let pre_depth = surf - bed;
+                if bank_dist < 0.5 && pre_depth > 0.05 && rock_here > 0.46 {
+                    let bw = river_boulders(world_xz, flow_vec, rock_here, pre_depth, bank_dist, texel);
+                    bed += bw.x;
+                    white_plume = max(white_plume, bw.y);
+                }
+                // Flat cross-sectional river plane: points where a boulder or gravel bar rises above
+                // `surf` (`bed >= surf`) stay dry stone/shingle!
                 if water <= NO_WATER * 0.5 {
                     if surf > bed + 0.02 {
                         water = surf;

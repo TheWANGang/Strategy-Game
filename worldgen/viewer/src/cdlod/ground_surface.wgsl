@@ -45,6 +45,7 @@ fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>, art_px_m: f32) -> vec2<f32> {
 struct GridOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_xz: vec2<f32>,
+    @location(1) world_y: f32,
 }
 
 @vertex
@@ -82,6 +83,7 @@ fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) 
     let y = surface_y(lat_pts[lat_slot(c)].f0);
     o.clip = u.view_proj * vec4<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z, 1.0);
     o.world_xz = xz;
+    o.world_y = y;
     return o;
 }
 
@@ -91,14 +93,81 @@ fn fs_lattice(i: GridOut) -> GOut {
     let jy = dpdy(i.world_xz);
     let det = jx.x * jy.y - jy.x * jx.y;
     let to_px = mat2x2<f32>(vec2<f32>(jy.y, -jx.y), vec2<f32>(-jy.x, jx.x)) * (1.0 / select(det, 1e-6, abs(det) < 1e-9));
-    let xz = dab_at(i.world_xz, to_px, max(u.eye.w, 0.25));
-    let c = vec2<i32>(round(xz / lat.b.x));
-    let pt = lat_pts[lat_slot(c)];
+    let art = max(u.eye.w, 0.25);
+    let xz = dab_at(i.world_xz, to_px, art);
+    let fine = lat.b.x;
+    let c = vec2<i32>(round(xz / fine));
+    var pt = lat_pts[lat_slot(c)];
+    if pt.pk.z == 0u {
+        // Fallback to nearest coarse even lattice point so extreme cliff edges never flash black.
+        pt = lat_pts[lat_slot(vec2<i32>(c.x & ~1, c.y & ~1))];
+    }
+
+    var albedo = unpack4x8unorm(pt.pk.z);
+    let normal = unpack4x8unorm(pt.pk.y);
+    var dab_y = surface_y(pt.f0);
+
+    // 3D world-anchored vertical dab subdivision on sheer cliffs & waterfalls:
+    // Whenever a horizontal (X, Z) lattice step stretches across multiple art pixels vertically on
+    // screen (`dy_art > art * 1.25`), subdivide along world Y at `fine` spacing so cliffs show
+    // square-pixel rock strata and waterfalls stream downward in crisp square art pixels instead
+    // of 40-px-tall vertical "barcode icicles".
+    let dy_art = (abs(dpdx(i.world_y)) + abs(dpdy(i.world_y))) * 3.0;
+    let raw_g = unpack4x8unorm(pt.pk.x);
+    var mat_id = u32(round(raw_g.r * 255.0));
+    if pt.pk.z == 0u && mat_id == 0u {
+        mat_id = MAT_ROCK;
+        albedo = vec4<f32>(lt_shade(MAT_ROCK, 2), 2.0 / 8.0);
+    }
+
+    if dy_art > art * 1.25 && mat_id > 0u {
+        let y_cell = i32(floor(i.world_y / fine));
+        dab_y = (f32(y_cell) + 0.5) * fine;
+        if mat_id == MAT_WATER {
+            let fall_k = clamp((dy_art / art - 1.15) * 0.70, 0.0, 1.0);
+            // Downward-streaming 3D waterfall dabs (world-pinned laterally, advecting down `-Y`).
+            let fall_spd = 4.5 + 4.0 * fall_k;
+            let y_flow = i.world_y + u.focus.w * fall_spd;
+            let yc_fine = i32(floor(y_flow / fine));
+            let yc_jet = i32(floor(y_flow / (fine * 3.0)));
+            let col_seed = c.x * 7 + c.y * 13;
+            let h_jet = hash2(vec2<i32>(col_seed, yc_jet), 503u);
+            let h_drop = hash2(vec2<i32>(c.x * 11 - c.y * 5, yc_fine), 509u);
+            let h_rock = hash2(vec2<i32>(col_seed, i32(floor(i.world_y / (fine * 2.0)))), 517u);
+            let bank_d = pt.f0.z;
+            if fall_k > 0.45 && bank_d > -2.6 && h_rock < 0.28 {
+                // Wet dark rock ledges peeking through the outer spray of a sheer waterfall.
+                albedo = vec4<f32>(lt_shade(MAT_ROCK, select(1, 2, h_rock > 0.14)), 2.0 / 8.0);
+            } else {
+                let energy = fall_k * 0.62 + h_jet * 0.48 + (h_drop - 0.5) * 0.28 + pt.f1.w * 0.35;
+                var w_band = 3;
+                if energy > 0.92 {
+                    w_band = 5;
+                } else if energy > 0.58 {
+                    w_band = 4;
+                } else if energy < 0.32 {
+                    w_band = 2;
+                }
+                albedo = vec4<f32>(lt_shade(MAT_WATER, w_band), f32(w_band) / 8.0);
+            }
+        } else if dy_art > art * 1.45 {
+            // Crisp horizontal rock strata & blocky cliff facets on steep mountain walls.
+            let cliff_k = clamp((dy_art / art - 1.45) * 0.55, 0.0, 1.0);
+            let strata_y = i32(floor((i.world_y + (hash2(c, 521u) - 0.5) * fine * 1.6) / (fine * 2.0)));
+            let h_strata = hash2(vec2<i32>(strata_y, (c.x + c.y) / 4), 523u);
+            let h_block = hash2(vec2<i32>(c.x * 3 + c.y * 5, y_cell), 529u);
+            let base_lvl = albedo.a * 8.0;
+            let delta = ((h_strata - 0.5) * 1.1 + (h_block - 0.5) * 0.65) * cliff_k;
+            let idx = clamp(i32(floor(base_lvl + delta + 0.5)), 0, 5);
+            albedo = vec4<f32>(lt_shade(mat_id, idx), clamp((base_lvl + delta) / 8.0, 0.0, 1.0));
+        }
+    }
+
     // Ground dabs arrive lit (w = 3): albedo holds the colour, a the light level / 8.
     var o: GOut;
-    o.albedo = unpack4x8unorm(pt.pk.z);
-    o.normal = unpack4x8unorm(pt.pk.y);
-    o.dab = vec4<f32>(xz.x - u.origin.x, surface_y(pt.f0), xz.y - u.origin.z, 3.0);
+    o.albedo = albedo;
+    o.normal = normal;
+    o.dab = vec4<f32>(xz.x - u.origin.x, dab_y, xz.y - u.origin.z, 3.0);
     return o;
 }
 

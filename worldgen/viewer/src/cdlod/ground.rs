@@ -56,6 +56,7 @@ impl Ground {
             entries: &[
                 uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
                 storage_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                texture_entry(5, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let expand_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -260,6 +261,7 @@ impl Ground {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: store.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(palette_view) },
             ],
         });
         let store_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
