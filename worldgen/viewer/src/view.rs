@@ -7,7 +7,7 @@ use glam::DVec3;
 use crate::world::World;
 
 /// Zoom range: half the picture's width, metres.
-pub const MIN_HALF_W_M: f32 = 120.0;
+pub const MIN_HALF_W_M: f32 = 40.0;
 pub const MAX_HALF_W_M: f32 = 20_000.0;
 /// The camera's tilt above the horizon, degrees: the same at every zoom.
 pub const PITCH_DEG: f32 = 36.0;
