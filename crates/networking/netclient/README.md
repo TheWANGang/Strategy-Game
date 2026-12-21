@@ -5,8 +5,8 @@ The transport-generic networking session facade. Applications hold a
 client owns the mesh event loop and adapts leadership and turn-state reducers,
 keeping game logic and presentation independent of those runtime details.
 
-The public API is defined in `src/lib.rs`; its runtime implementation is in
-`src/runtime.rs`.
+The public API is defined in `src/lib.rs`; the runtime is divided into
+responsibility-specific modules under `src/runtime/`.
 
 ## Responsibilities
 
