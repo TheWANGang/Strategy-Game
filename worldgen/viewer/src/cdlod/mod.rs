@@ -343,7 +343,7 @@ impl CdlodRenderer {
                 // River field (flow vector, cut bank / point bar, whitewater / plume) from tile_synth.wgsl.
                 texture_entry(
                     4,
-                    wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
                 wgpu::BindGroupLayoutEntry {

@@ -121,6 +121,13 @@ struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) local_pos: vec3<f32>,
     @location(1) world_xz: vec2<f32>,
+    // The ground's smooth fields, read from the world once per vertex (`fields_at`). The
+    // fragment carries them to its dab's centre along their screen gradient, so every pixel
+    // of a dab sees the same values without any pass between.
+    @location(2) f0: vec4<f32>, // bed, bank_dist, moist, wet_depth
+    @location(3) f1: vec4<f32>, // normal x, normal z, concavity, bed gradient
+    @location(4) f2: vec4<f32>, // bank gradient xz
+    @location(5) f3: vec4<f32>, // river: flow xz, bank feature, whitewater/plume
 }
 
 struct GOut {
@@ -231,7 +238,31 @@ fn vs_cdlod(v: VertIn, n: NodeIn) -> VOut {
     o.local_pos = vec3<f32>(clamped_local.x, y, clamped_local.y);
     o.world_xz = world_xz;
     o.clip = u.view_proj * vec4<f32>(o.local_pos, 1.0);
+    let f = fields_at(world_xz);
+    o.f0 = f[0];
+    o.f1 = f[1];
+    o.f2 = f[2];
+    o.f3 = f[3];
     return o;
+}
+
+// The ground's smooth fields at a world point (m): everything the look reads from the world.
+fn fields_at(xz: vec2<f32>) -> array<vec4<f32>, 4> {
+    let s = sample_tile(xz);
+    let step_m = max(u.tile_rect.z / max(u.world.x, 1.0), 1.0);
+    let s_e = sample_tile(xz + vec2<f32>(step_m, 0.0));
+    let s_w = sample_tile(xz - vec2<f32>(step_m, 0.0));
+    let s_n = sample_tile(xz + vec2<f32>(0.0, step_m));
+    let s_s = sample_tile(xz - vec2<f32>(0.0, step_m));
+    let n = normalize(vec3<f32>(s_w.r - s_e.r, 2.0 * step_m, s_s.r - s_n.r));
+    let lap = (s_e.r + s_w.r + s_n.r + s_s.r - 4.0 * s.r) / max(step_m * 0.35, 1.0);
+    let grad = length(vec2<f32>(s_e.r - s_w.r, s_n.r - s_s.r)) / (2.0 * step_m);
+    return array<vec4<f32>, 4>(
+        vec4<f32>(s.r, s.b, s.a, wet_depth(xz)),
+        vec4<f32>(n.x, n.z, lap, grad),
+        vec4<f32>(s_e.b - s_w.b, s_n.b - s_s.b, 0.0, 0.0),
+        sample_river(xz),
+    );
 }
 
 struct MicroSample {
@@ -306,8 +337,8 @@ fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>, art_px_m: f32) -> vec2<f32> {
     let base = vec2<i32>(round(xz / fine));
     var best = xz;
     var best_d = 1e9;
-    for (var j = 0; j < 25; j++) {
-        let c = base + vec2<i32>(j % 5 - 2, j / 5 - 2);
+    for (var j = 0; j < 9; j++) {
+        let c = base + vec2<i32>(j % 3 - 1, j / 3 - 1);
         let cxz = vec2<f32>(c) * fine;
         let off = abs(to_px * (cxz - xz));
         // Points on the coarse lattice (both indices even) are full. New ones each grow in
@@ -325,22 +356,30 @@ fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>, art_px_m: f32) -> vec2<f32> {
     return best;
 }
 
-// The ground pass only finds each pixel's dab; the ground itself is shaded once per dab by
-// `cs_ground` below (every pixel of a dab would compute the same answer). Ground dabs carry
-// w = 2 in g_dab so the compute and light passes can tell them from objects (w = 1).
+// The ground in one pass: each pixel finds its dab (the lattice point nearest on screen,
+// from the 3x3 round its own ground point), carries the smooth fields to the dab's centre
+// along their screen gradient, and shades the ground there. Every pixel of a dab makes the
+// same decision; nothing is stored between passes.
 @fragment
 fn fs_cdlod(i: VOut) -> GOut {
-    // The screen-space rate of change of the ground position maps ground offsets to pixels
-    // (taken here, in uniform control flow).
+    // Screen-space rates of change, taken here in uniform control flow.
     let jx = dpdx(i.world_xz);
     let jy = dpdy(i.world_xz);
+    let d0 = mat2x4<f32>(dpdx(i.f0), dpdy(i.f0));
+    let d1 = mat2x4<f32>(dpdx(i.f1), dpdy(i.f1));
+    let d2 = mat2x4<f32>(dpdx(i.f2), dpdy(i.f2));
+    let d3 = mat2x4<f32>(dpdx(i.f3), dpdy(i.f3));
     let det = jx.x * jy.y - jy.x * jx.y;
     let to_px = mat2x2<f32>(vec2<f32>(jy.y, -jx.y), vec2<f32>(-jy.x, jx.x)) * (1.0 / select(det, 1e-6, abs(det) < 1e-9));
     let xz = dab_at(i.world_xz, to_px, max(u.eye.w, 0.25));
-    let dab_tile = sample_tile(xz);
-    let dab_y = select(dab_tile.r, max(dab_tile.r, dab_tile.g), dab_tile.g > NO_WATER * 0.5);
-    var o: GOut;
-    o.dab = vec4<f32>(xz.x - u.origin.x, dab_y, xz.y - u.origin.z, 2.0);
+    // The dab centre's offset from this pixel, in pixels (clamped: a dab is a few pixels).
+    let sp = clamp(to_px * (xz - i.world_xz), vec2<f32>(-8.0), vec2<f32>(8.0));
+    let f0 = i.f0 + d0 * sp;
+    let f1 = i.f1 + d1 * sp;
+    let f2 = i.f2 + d2 * sp;
+    let f3 = i.f3 + d3 * sp;
+    var o = ground_from(xz, f0, f1, f2, f3);
+    o.dab = vec4<f32>(xz.x - u.origin.x, f0.x + max(f0.w, 0.0), xz.y - u.origin.z, 1.0);
     return o;
 }
 
@@ -426,45 +465,34 @@ fn cs_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = list.px[gid.x];
     let px = vec2<i32>(i32(w & 0xffffu), i32(w >> 16u));
     let dab = textureLoad(cs_dab, px, 0);
-    let o = ground_at(vec2<f32>(dab.x + u.origin.x, dab.z + u.origin.z));
+    let xz = vec2<f32>(dab.x + u.origin.x, dab.z + u.origin.z);
+    let f = fields_at(xz);
+    let o = ground_from(xz, f[0], f[1], f[2], f[3]);
     textureStore(shade_albedo, px, o.albedo);
     textureStore(shade_normal, px, o.normal);
 }
 
-// Everything below is the ground at a dab centre (`xz`, world m), so a dab is one decision.
-fn ground_at(xz: vec2<f32>) -> GOut {
-    let s = sample_tile(xz);
-    let bed = s.r;
-    let bank_dist = s.b;
-
-    // 5-tap stencil on cached `tile_tex`: gives both surface normal AND Laplacian concavity
-    // (`concav > 0` = soil-collecting swale/hollow; `concav < 0` = thin-soil rocky knoll/crag).
-    let step_m = max(u.tile_rect.z / max(u.world.x, 1.0), 1.0);
-    let s_e = sample_tile(xz + vec2<f32>(step_m, 0.0));
-    let s_w = sample_tile(xz - vec2<f32>(step_m, 0.0));
-    let s_n = sample_tile(xz + vec2<f32>(0.0, step_m));
-    let s_s = sample_tile(xz - vec2<f32>(0.0, step_m));
-
-    var n = normalize(vec3<f32>(s_w.r - s_e.r, 2.0 * step_m, s_s.r - s_n.r));
-    let laplacian = (s_e.r + s_w.r + s_n.r + s_s.r - 4.0 * bed) / max(step_m * 0.35, 1.0);
+// The ground at a dab centre (`xz`, world m) from its smooth fields, so a dab is one decision.
+fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: vec4<f32>) -> GOut {
+    let bank_dist = f0.y;
+    var n = normalize(vec3<f32>(f1.x, sqrt(max(1.0 - f1.x * f1.x - f1.y * f1.y, 0.01)), f1.y));
 
     // What the ground is at this dab, in physical terms; art/ground.wgsl decides its look.
     var g: GroundSite;
     g.xz = xz;
-    g.bed = bed;
+    g.bed = f0.x;
     g.bank_dist = bank_dist;
-    g.moist = s.a;
+    g.moist = f0.z;
     g.slope = 1.0 - n.y;
-    g.concav = clamp(laplacian, -1.0, 1.0);
+    g.concav = clamp(f1.z, -1.0, 1.0);
     // Annual solar insolation aspect (south-west sunny slopes warmer/drier; north-east cooler/mossy).
     g.insolation = dot(n.xz, normalize(vec2<f32>(-0.55, 0.83)));
-    g.wet_depth = wet_depth(xz);
-    g.bed_grad_m = length(vec2<f32>(s_e.r - s_w.r, s_n.r - s_s.r)) / (2.0 * step_m);
-    g.bank_grad = vec2<f32>(s_e.b - s_w.b, s_n.b - s_s.b);
-    let rf = sample_river(xz);
-    g.flow = rf.xy;
-    g.bank_feat = rf.z;
-    g.white_plume = rf.w;
+    g.wet_depth = f0.w;
+    g.bed_grad_m = f1.w;
+    g.bank_grad = f2.xy;
+    g.flow = f3.xy;
+    g.bank_feat = f3.z;
+    g.white_plume = f3.w;
     g.art_px_m = max(u.eye.w, 0.25);
     g.sea = u.world.w;
     g.time_s = u.focus.w;
