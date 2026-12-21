@@ -418,6 +418,95 @@ fn soil_relief(xz: vec2<f32>, grad: vec2<f32>, texel: f32) -> f32 {
     return h;
 }
 
+// --- River rules --------------------------------------------------------------------------
+// Boulders (Shields): the current moves every stone under ~13 x depth x slope, so the stones
+// that stay are at least that big. They are jointed blocks (cut by five joint planes, edges
+// worn rounder the further downstream), on a world-fixed cell lattice sized by that stone, and
+// sit on the bed. Flow speed from Manning, bent round each block (no flow into it), and white
+// water where the local Froude number passes 1: collars round blocks near the surface, standing
+// waves over ones just under it, wakes behind, and the plunge under each step lip.
+// Returns (bed, flow xz, white).
+fn river_rules(xz: vec2<f32>, bed_in: f32, water: f32, hw: f32, depth: f32, slope: f32, hard: f32,
+               tang: vec2<f32>, lip: f32, drop: f32, s_along: f32, texel: f32) -> vec4<f32> {
+    var bed = bed_in;
+    let d_stay = clamp(13.0 * depth * slope, 0.03, 2.5);
+    // Boulder share by channel type: few in pool-riffle, many in step-pool and cascade.
+    let share = mix(0.03, 0.55, smoothstep(0.008, 0.09, slope)) * mix(0.6, 1.2, hard);
+    let cell = exp2(ceil(log2(max(d_stay * 3.0, 0.4))));
+    let wear = 1.0 - exp(-s_along / 4000.0);
+    var top = 0.0;
+    var near_sd = 1.0e4;
+    var near_n = vec2<f32>(0.0);
+    var near_r = 1.0;
+    var wake = 0.0;
+    let ci = vec2<i32>(floor(xz / cell));
+    for (var oy = -1; oy <= 1; oy++) {
+        for (var ox = -1; ox <= 1; ox++) {
+            let c = ci + vec2<i32>(ox, oy);
+            if hash2(c, 801u) > share {
+                continue;
+            }
+            let ctr = (vec2<f32>(c) + 0.2 + 0.6 * vec2<f32>(hash2(c, 802u), hash2(c, 803u))) * cell;
+            let r = min(d_stay * 0.5 * (1.0 + 1.6 * pow(hash2(c, 804u), 3.0)), cell * 0.48);
+            let q = xz - ctr;
+            let a0 = hash2(c, 805u) * 6.2831853;
+            var sd = -1.0e4;
+            var sn = vec2<f32>(1.0, 0.0);
+            for (var j = 0; j < 5; j++) {
+                let a = a0 + f32(j) * 1.2566371 + (hash2(c, 806u + u32(j)) - 0.5) * 0.7;
+                let nj = vec2<f32>(cos(a), sin(a));
+                let dj = dot(q, nj) - r * (0.7 + 0.35 * hash2(c, 811u + u32(j)));
+                if dj > sd {
+                    sd = dj;
+                    sn = nj;
+                }
+            }
+            let bevel = max(r * mix(0.2, 0.75, wear), texel * 0.5);
+            let tilt = (vec2<f32>(hash2(c, 817u), hash2(c, 818u)) - 0.5) * 0.5;
+            let h = r * (1.1 + 0.6 * hash2(c, 819u)) * smoothstep(0.0, bevel, -sd) * (1.0 + dot(q, tilt) / max(r, 0.01) * 0.4);
+            top = max(top, h);
+            if sd < near_sd {
+                near_sd = sd;
+                near_n = sn;
+                near_r = r;
+            }
+            // Wake: a narrowing streak downstream of a block that reaches near the surface.
+            let along = dot(q, tang);
+            let lat = abs(q.x * tang.y - q.y * tang.x);
+            let reach_top = smoothstep(0.5, 0.9, r * 1.3 / max(depth, 0.05));
+            if along > 0.0 && along < r * 5.0 && lat < r * (0.9 - 0.12 * along / r) {
+                wake = max(wake, (1.0 - along / (r * 5.0)) * reach_top);
+            }
+        }
+    }
+    bed += top;
+    // Manning, v = h^(2/3) S^(1/2) / n, with the roughness of mountain streams measured by
+    // Jarrett (1984): n = 0.39 S^0.38 R^-0.16, so steep boulder beds stay sub-critical
+    // (Fr < 1) on average and white water comes from the boulders and steps themselves.
+    let h_loc0 = max(water - bed, 0.05);
+    let n_man = max(0.39 * pow(slope, 0.38) * pow(h_loc0, -0.16), 0.025);
+    let v = clamp(pow(h_loc0, 0.6667) * sqrt(slope) / n_man, 0.1, 7.0);
+    // Bend the flow round the nearest block (remove the part into it) and speed it past.
+    var fv = tang * v;
+    let grip = 1.0 - smoothstep(0.0, near_r * 1.2, near_sd);
+    let into = min(dot(fv, -near_n), 0.0);
+    fv = fv + near_n * into * grip;
+    fv *= 1.0 + 0.5 * grip;
+    let h_loc = max(water - bed, 0.02);
+    let fr = length(fv) / sqrt(9.81 * h_loc);
+    var white = smoothstep(0.9, 1.5, fr);
+    white = max(white, wake * smoothstep(0.35, 0.8, fr));
+    // Collar: the ring of water round a block standing near or above the surface.
+    if near_sd > 0.0 && near_sd < near_r * 0.45 && top + bed_in > water - 0.25 {
+        white = max(white, 0.9);
+    }
+    // Plunge: white below each step lip, as long as the fall is high.
+    if drop > 0.05 && lip < max(drop * 2.5, 1.0) {
+        white = max(white, mix(1.0, 0.6, lip / max(drop * 2.5, 1.0)));
+    }
+    return vec4<f32>(bed, fv, white);
+}
+
 fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
     let macro_s = sample_macro(world_xz);
     let wet_share = g_wet_share;
@@ -480,6 +569,15 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var surf = NO_WATER;
         var best_flow_w = 0.0;
         let bed0 = bed;
+        // The reach that shapes this point (the deepest cut), for the river rules below.
+        var r_hw = 0.0;
+        var r_depth = 0.0;
+        var r_slope = 0.0;
+        var r_hard = 0.0;
+        var r_tang = vec2<f32>(1.0, 0.0);
+        var r_lip = 1.0e4;
+        var r_drop = 0.0;
+        var r_s = 0.0;
         // Only the segments binned under this point can reach it (mod.rs `river_bins`).
         let bin = river_bin(river_xz);
         let b0 = river_bins[bin];
@@ -499,7 +597,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let d = dh.x;
             let hw = mix(seg.half_width_m.x, seg.half_width_m.y, dh.y);
             let depth_base = mix(seg.depth_m.x, seg.depth_m.y, dh.y);
-            let y = mix(seg.water_y_m.x, seg.water_y_m.y, dh.y);
+            var y = mix(seg.water_y_m.x, seg.water_y_m.y, dh.y);
             let s_along = mix(seg.s_m.x, seg.s_m.y, dh.y);
             let curv = mix(seg.curv.x, seg.curv.y, dh.y);
             let hard = seg.rock_sed.x;
@@ -522,6 +620,26 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let riffle = clamp(pool_wave * 0.5 + 0.5, 0.0, 1.0);
             let depth = depth_base * (1.0 + 0.22 * pool_wave) * (1.0 + 0.20 * bend_out);
 
+            // Channel type from the reach slope (Montgomery & Buffington 1997): below ~3% the
+            // water slopes evenly (plane bed, pool-riffle); steeper reaches fall in steps
+            // (step-pool, cascade) one to four widths apart, longer in hard rock. Each pool is
+            // flat and drops at a jagged lip, so the step height is slope x spacing: steep
+            // hard-rock reaches make waterfalls, steep soft ones make cascades.
+            let reach_slope = max((seg.water_y_m.x - seg.water_y_m.y) / seg_len, 0.0005);
+            let w_step = smoothstep(0.025, 0.045, reach_slope);
+            var lip = 1.0e4;
+            var drop = 0.0;
+            if w_step > 0.0 {
+                let step_l = max(hw * 2.0 * mix(1.0, 3.5, hard), 2.0);
+                let k0 = floor(s_along / step_l);
+                let jag = (vnoise(vec2<f32>(cross_s / max(hw, 1.0) * 1.3, k0 * 3.7), 61u) - 0.5) * step_l * 0.45;
+                let sf = (s_along + jag) / step_l;
+                let f = sf - floor(sf);
+                drop = reach_slope * step_l * w_step;
+                y += drop * (f - 0.5);
+                lip = f * step_l;
+            }
+
             // Asymmetric valley wall: fade smoothly to zero across flat sandy beaches near sea level
             // so rivers never carve a razor-thin dark scarp crack across the sand.
             let land_above_sea = smoothstep(0.0, 14.0, bed0 - sea_y);
@@ -537,6 +655,14 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let fade = (1.0 - smoothstep(0.35, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)))) * open_fade;
             let c = smax_zero(bed0 - profile, 2.8) * fade;
             if c > cut {
+                r_hw = hw;
+                r_depth = depth;
+                r_slope = reach_slope;
+                r_hard = hard;
+                r_tang = tang;
+                r_lip = lip;
+                r_drop = drop;
+                r_s = s_along;
                 let next_surf = select(y, min(surf, y), surf > NO_WATER * 0.5 && abs(y - surf) < 4.5);
                 cut = c;
                 surf = next_surf;
@@ -559,7 +685,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 flow_vec = tang * speed;
             }
             // Whitewater appears gracefully on steep rapids/falls (>= 10% grade) and gentle riffle crests.
-            let slope_rapid = smoothstep(0.10, 0.28, seg_slope) * (0.30 + 0.70 * hard);
+            let slope_rapid = 0.0; // rapids come from the Froude rule after the loop
             let riffle_foam = smoothstep(0.72, 0.99, pool_wave) * (0.20 + 0.40 * hard) * smoothstep(0.02, 0.08, seg_slope);
             let seg_white = clamp(slope_rapid * 0.80 + riffle_foam * 0.45, 0.0, 1.0) * f_w;
             // Smooth cosine taper at segment ends so rapids flow seamlessly across joins.
@@ -616,6 +742,17 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let scar = smoothstep(0.58, 0.85, vnoise(world_xz / 95.0, 181u))
                 * (1.0 - smoothstep(20.0, 170.0, bank_dist));
             eco_moist = clamp(eco_moist + rip * 0.38 + scar * 0.22, 0.0, 1.0);
+        }
+        // River rules after the reach is known: boulders, flow round them, white water.
+        if r_hw > 0.0 && bank_dist < r_hw * 0.5 + 1.0 {
+            let rr2 = river_rules(river_xz, bed, water, r_hw, r_depth, r_slope, r_hard, r_tang, r_lip, r_drop, r_s, texel);
+            bed = rr2.x;
+            if bed > water - 0.02 && bank_dist < 0.0 {
+                bank_dist = 0.05; // a boulder top: dry rock in the stream
+                bank_feat = 2.0;
+            }
+            flow_vec = rr2.yz;
+            white_plume = max(white_plume, rr2.w);
         }
         // Apply soft-rock natural levees and delta/spit mouth bars cleanly, ALWAYS keeping
         // the active river channel open to the sea (never damming a river mouth!).

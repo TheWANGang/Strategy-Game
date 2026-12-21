@@ -85,6 +85,27 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
                 (y as f64 + 0.5) * scale.cell_m,
             );
         }
+    } else if focus_tag == "rapid" {
+        // The steepest river reach on low ground (the close camera looks at y = 0).
+        let mut best: Option<(f32, usize, usize)> = None;
+        for y in 6..h.saturating_sub(6) {
+            for x in 6..w.saturating_sub(6) {
+                let i = y * w + x;
+                if (t.flags[i] & flags::IS_RIVER) == 0 || (t.flags[i] & flags::IS_COAST) != 0 {
+                    continue;
+                }
+                let e = t.elevation_m[i];
+                let sl = cell_tan_slope(t, x, y, cell_m);
+                if e > 20.0 && e < 300.0 && t.flow_accum[i] >= 10 {
+                    if best.is_none_or(|b| sl > b.0) {
+                        best = Some((sl, x, y));
+                    }
+                }
+            }
+        }
+        if let Some((_, x, y)) = best {
+            return DVec3::new((x as f64 + 0.5) * scale.cell_m, 0.0, (y as f64 + 0.5) * scale.cell_m);
+        }
     } else if focus_tag == "plateau" {
         let mut best: Option<(f32, usize, usize)> = None;
         for y in 8..h.saturating_sub(8) {
@@ -225,7 +246,13 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
         wh_m / 1000.0
     );
 
-    let target = pick_focus_site(&world, &scale, focus_tag);
+    let mut target = pick_focus_site(&world, &scale, focus_tag);
+    if std::env::var_os("CDLOD_GROUND_Y").is_some() {
+        let t = &world.terrain;
+        let cx = ((target.x / scale.cell_m) as usize).min(t.width - 1);
+        let cz = ((target.z / scale.cell_m) as usize).min(t.height - 1);
+        target.y = (t.elevation_m[cz * t.width + cx].max(0.0) * scale.relief_scale) as f64;
+    }
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,

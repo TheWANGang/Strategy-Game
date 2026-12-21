@@ -240,17 +240,20 @@ fn water_look(g: GroundSite) -> GOut {
             }
         }
 
-        // Bubbling white foam strictly in shallow steep moving water.
-        if detail_vis > 0.10 && depth < 2.8 && f_spd > 0.25 {
-            let is_steep = g.bed_grad_m > 0.24;
-            let rapid_energy = max(g.white_plume, select(0.0, clamp((g.bed_grad_m - 0.20) * 2.6, 0.0, 0.9), is_steep));
-            let foam_amt = rapid_energy * detail_vis;
-            if foam_amt > 0.32 {
-                if foam_amt > 0.62 && flow_n > 0.60 {
-                    band = 5.0;
-                } else if flow_n > 0.70 - foam_amt * 0.24 {
-                    band = max(band, 4.0);
-                }
+        // White water (synth.wgsl river_rules: Froude, collars, wakes, plunges) drawn as
+        // streaks: world cells one art pixel across and four along the flow, drifting with
+        // it, each white or pale by its own hash against the white amount.
+        if g.white_plume > 0.05 && f_spd > 0.05 {
+            let fd = g.flow / f_spd;
+            let px = max(g.art_px_m, 0.25);
+            let q = vec2<f32>(dot(g.xz, fd) - g.time_s * min(f_spd, 3.0), g.xz.x * fd.y - g.xz.y * fd.x);
+            let cell = vec2<i32>(floor(q / vec2<f32>(px * 4.0, px)));
+            let hs = hash2(cell, 931u);
+            let w = g.white_plume;
+            if hs < w * 0.85 {
+                band = 5.0;
+            } else if hs < w * 1.3 {
+                band = max(band, 4.0);
             }
         }
     }
@@ -382,6 +385,10 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
         // Broken scree & talus apron at cliff feet: clustered boulders and rubble before meadow/forest.
         o.mat = MAT_ROCK;
         o.tone = select(-0.25, 0.15, o.cell_seed > 0.75);
+        o.surf_class = 0.76;
+    } else if g.bank_feat > 1.5 {
+        // A boulder standing out of the stream (synth.wgsl river_rules).
+        o.mat = MAT_ROCK;
         o.surf_class = 0.76;
     } else if micro.is_stone && micro_vis > 0.15 && micro.h > 0.18 {
         o.mat = MAT_ROCK;
