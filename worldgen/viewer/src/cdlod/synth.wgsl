@@ -429,9 +429,19 @@ fn soil_relief(xz: vec2<f32>, grad: vec2<f32>, texel: f32) -> f32 {
 // water where the local Froude number passes 1: collars round blocks near the surface, standing
 // waves over ones just under it, wakes behind, and the plunge under each step lip.
 // Returns (bed, flow xz, white).
-fn river_rules(xz: vec2<f32>, bed_in: f32, water: f32, hw: f32, depth: f32, slope: f32, hard: f32,
-               tang: vec2<f32>, lip: f32, drop: f32, s_along: f32, texel: f32) -> vec4<f32> {
+// How much water the rivers carry, x the usual (1). Depth goes as flow^0.6 and speed as
+// flow^0.4 (Manning at fixed width); jets, run-up and white water follow. (Later: rain.)
+const RIVER_FLOW_SCALE: f32 = 1.0;
+
+// The water surface river_rules leaves (jets and run-up lift it off the bed's level).
+var<private> g_rr_water: f32;
+
+fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32, slope: f32, hard: f32,
+               tang: vec2<f32>, lip: f32, drop: f32, s_along: f32, texel: f32, x_top: f32, y_top: f32) -> vec4<f32> {
     var bed = bed_in;
+    let depth = depth_in * pow(RIVER_FLOW_SCALE, 0.6);
+    let water = water_in + depth - depth_in;
+    var surf = water;
     let d_stay = clamp(13.0 * depth * slope, 0.03, 2.5);
     // Boulder share by channel type: few in pool-riffle, many in step-pool and cascade.
     // Rills (shallow, narrow) carry gravel, not boulders.
@@ -490,7 +500,7 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water: f32, hw: f32, depth: f32, slop
     // (Fr < 1) on average and white water comes from the boulders and steps themselves.
     let h_loc0 = max(water - bed, 0.05);
     let n_man = max(0.39 * pow(slope, 0.38) * pow(h_loc0, -0.16), 0.025);
-    let v = clamp(pow(h_loc0, 0.6667) * sqrt(slope) / n_man, 0.1, 7.0);
+    let v = clamp(pow(h_loc0, 0.6667) * sqrt(slope) / n_man, 0.1, 7.0) * pow(RIVER_FLOW_SCALE, 0.4);
     // Bend the flow round the nearest block (remove the part into it) and speed it past.
     var fv = tang * v;
     let grip = 1.0 - smoothstep(0.0, near_r * 1.2, near_sd);
@@ -505,10 +515,46 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water: f32, hw: f32, depth: f32, slop
     if near_sd > 0.0 && near_sd < near_r * 0.45 && top + bed_in > water - 0.25 {
         white = max(white, 0.9);
     }
-    // The fall itself and the plunge below it, as long as the fall is high.
-    if drop > 0.05 && lip < drop * 1.5 {
+    // Run-up: water striking a block climbs its upstream face by its speed head v^2/2g.
+    let along_n = dot(fv, near_n);
+    if near_sd < near_r * 0.6 && along_n < 0.0 {
+        let head = dot(fv, fv) / 19.62;
+        let rise = head * (1.0 - max(near_sd, 0.0) / (near_r * 0.6)) * smoothstep(0.0, 0.5, -along_n / max(length(fv), 0.01));
+        surf = max(surf, water + rise);
+        white = max(white, smoothstep(0.05, 0.3, rise));
+    }
+    // Falls: water leaves the top of each step at its speed (at least the critical speed
+    // sqrt(g h) a free overfall reaches) and falls on a parabola, y = y_top - g x^2 / 2v^2,
+    // so it lands v sqrt(2 drop / g) out from the lip: faster water throws further. Where it
+    // lands, the impact (speed sqrt(v^2 + 2 g drop)) makes a hydraulic jump (Belanger:
+    // h2 / h1 = (sqrt(1 + 8 Fr^2) - 1) / 2) that boils up out of the pool, white with the
+    // energy it loses. A higher flow (RIVER_FLOW_SCALE) throws further and boils higher.
+    if drop > 0.05 && x_top < 1.0e3 {
+        let v_lip = max(v, sqrt(9.81 * max(depth, 0.05)));
+        let x_land = v_lip * sqrt(2.0 * drop / 9.81);
+        let y_jet = y_top - 9.81 * x_top * x_top / (2.0 * v_lip * v_lip);
+        let y_low = y_top - drop;
+        if x_top < x_land {
+            surf = max(surf, y_jet);
+            white = max(white, 0.65);
+        }
+        let v_imp = sqrt(v_lip * v_lip + 19.62 * drop);
+        let h1 = max(v_lip * max(depth, 0.05) / v_imp, 0.02);
+        let fr1 = v_imp / sqrt(9.81 * h1);
+        let h2 = h1 * (sqrt(1.0 + 8.0 * fr1 * fr1) - 1.0) * 0.5;
+        let boil_w = max(h2 * 2.0, 0.6);
+        let dx = x_top - x_land;
+        let boil = min(h2 * 0.35, drop * 0.4) * exp(-dx * dx / (boil_w * boil_w));
+        surf = max(surf, y_low + boil);
+        // White from where it lands, fading over a few jump heights downstream.
+        let spread = boil_w * 3.0;
+        if dx > -boil_w && dx < spread {
+            white = max(white, mix(1.0, 0.25, clamp(dx / spread, 0.0, 1.0)));
+        }
+    } else if drop > 0.05 && lip < drop * 1.5 {
         white = max(white, select(mix(0.75, 0.3, lip / (drop * 1.5)), 0.85, lip < 0.0));
     }
+    g_rr_water = surf;
     return vec4<f32>(bed, fv, white);
 }
 
@@ -582,6 +628,8 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var r_tang = vec2<f32>(1.0, 0.0);
         var r_lip = 1.0e4;
         var r_drop = 0.0;
+        var r_xtop = 1.0e4;
+        var r_ytop = 0.0;
         var r_s = 0.0;
         // Only the segments binned under this point can reach it (mod.rs `river_bins`).
         let bin = river_bin(river_xz);
@@ -634,6 +682,8 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let w_step = smoothstep(0.025, 0.045, reach_slope);
             var lip = 1.0e4;
             var drop = 0.0;
+            var x_top = 1.0e4; // m past the top of the last fall
+            var y_top = 0.0;   // the water level at that top
             if w_step > 0.0 {
                 let step_l = max(hw * 2.0 * mix(1.0, 3.5, hard), 2.0);
                 let k0 = floor(s_along / step_l);
@@ -645,7 +695,11 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 // the face is never vertical (the dab lattice is a heightfield: a vertical
                 // face stretches one dab into a fin).
                 let rf = clamp(drop / step_l, 0.08, 0.5);
-                y += drop * (f - 0.5) - drop * smoothstep(1.0 - rf, 1.0, f);
+                let y_flat = y + drop * (f - 0.5);
+                y = y_flat - drop * smoothstep(1.0 - rf, 1.0, f);
+                let on_fall = f > 1.0 - rf;
+                x_top = select((f + rf) * step_l, (f - (1.0 - rf)) * step_l, on_fall);
+                y_top = y_flat + select(drop, 0.0, on_fall);
                 // Distance below the top of the fall (negative on the fall itself).
                 lip = select(f * step_l, (f - 1.0) * step_l, f > 1.0 - rf);
             }
@@ -672,6 +726,8 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 r_tang = tang;
                 r_lip = lip;
                 r_drop = drop;
+                r_xtop = x_top;
+                r_ytop = y_top;
                 r_s = s_along;
                 let next_surf = select(y, min(surf, y), surf > NO_WATER * 0.5 && abs(y - surf) < 4.5);
                 cut = c;
@@ -761,8 +817,11 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         // River rules after the reach is known: boulders, flow round them, white water.
         // Not in lakes or the sea a river runs through: there the open water rules.
         if r_hw > 0.0 && bank_dist < r_hw * 0.5 + 1.0 && !is_open_water {
-            let rr2 = river_rules(river_xz, bed, water, r_hw, r_depth, r_slope, r_hard, r_tang, r_lip, r_drop, r_s, texel);
+            let rr2 = river_rules(river_xz, bed, water, r_hw, r_depth, r_slope, r_hard, r_tang, r_lip, r_drop, r_s, texel, r_xtop, r_ytop);
             bed = rr2.x;
+            if water > NO_WATER * 0.5 {
+                water = g_rr_water;
+            }
             if bed > water + 0.02 && bank_dist < 0.0 && rr2.x > bed0 - cut + 0.05 {
                 bank_dist = 0.05; // a boulder top: dry rock in the stream
                 bank_feat = 2.0;
