@@ -18,8 +18,8 @@ use crate::world::{World, flags};
 use super::config::ScaleConfig;
 
 /// D8 offsets matching `worldgen/src/hydrology.rs`: E, SE, S, SW, W, NW, N, NE.
-const D8_DX: [i64; 8] = [1, 1, 0, -1, -1, -1, 0, 1];
-const D8_DY: [i64; 8] = [0, 1, 1, 1, 0, -1, -1, -1];
+pub(super) const D8_DX: [i64; 8] = [1, 1, 0, -1, -1, -1, 0, 1];
+pub(super) const D8_DY: [i64; 8] = [0, 1, 1, 1, 0, -1, -1, -1];
 
 /// Straight pieces per cell-to-cell edge.
 const SUBDIV: usize = 3;

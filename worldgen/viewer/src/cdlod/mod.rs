@@ -51,6 +51,16 @@ const NO_WATER: f32 = -1.0e5;
 /// horizon.
 const SUN_BEARING_DEG: f32 = 215.0;
 const SUN_HEIGHT_DEG: f32 = 30.0;
+
+/// The sun's bearing and height for this frame (degrees). `CDLOD_SUN="bearing,height"`
+/// overrides the fixed sun, to judge a view at other times of day.
+fn sun_angles_deg() -> (f32, f32) {
+    let asked = std::env::var("CDLOD_SUN").ok().and_then(|v| {
+        let (b, h) = v.split_once(',')?;
+        Some((b.trim().parse().ok()?, h.trim().parse().ok()?))
+    });
+    asked.unwrap_or((SUN_BEARING_DEG, SUN_HEIGHT_DEG))
+}
 const TILE_RES: u32 = 1024;
 /// Shadow map texels across the view's shadow window: about 0.85 m at 300 m half-width,
 /// finer than an art pixel.
@@ -712,7 +722,8 @@ impl CdlodRenderer {
         let inv_view_proj = view_proj.inverse();
 
         let asked_target = target_world;
-        let (sb, sh) = (SUN_BEARING_DEG.to_radians(), SUN_HEIGHT_DEG.to_radians());
+        let (sb, sh) = sun_angles_deg();
+        let (sb, sh) = (sb.to_radians(), sh.to_radians());
         let sun = Vec3::new(sh.cos() * sb.sin(), sh.sin(), -sh.cos() * sb.cos()).normalize();
         let focus_local = origin.to_local(target_world);
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels

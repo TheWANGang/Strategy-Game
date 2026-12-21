@@ -85,6 +85,26 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
                 (y as f64 + 0.5) * scale.cell_m,
             );
         }
+    } else if focus_tag == "outlet" {
+        // The lake outlet whose river falls furthest over its first two cells. (Lakes are land
+        // cells holding water.)
+        use super::river_sdf::{D8_DX, D8_DY};
+        let downstream = |i: usize| {
+            let d = t.flow_dir[i] as usize;
+            (d < 8).then(|| t.index((i % w) as i64 + D8_DX[d], (i / w) as i64 + D8_DY[d])).flatten()
+        };
+        let lake = |i: usize| t.is_land(i) && t.bathymetry_m[i] > 0.0;
+        let best = (0..w * h)
+            .filter(|&i| lake(i))
+            .filter_map(|i| {
+                let out = downstream(i).filter(|&o| !lake(o) && (t.flags[o] & flags::IS_RIVER) != 0)?;
+                let below = downstream(out)?;
+                Some((t.water_level_m[i] - t.elevation_m[below], out))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, i)) = best {
+            return DVec3::new(((i % w) as f64 + 0.5) * scale.cell_m, 0.0, ((i / w) as f64 + 0.5) * scale.cell_m);
+        }
     } else if focus_tag == "rapid" {
         // The steepest river reach on low ground (the close camera looks at y = 0).
         let mut best: Option<(f32, usize, usize)> = None;

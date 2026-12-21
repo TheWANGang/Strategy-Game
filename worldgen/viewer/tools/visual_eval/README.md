@@ -18,3 +18,4 @@ python worldgen/viewer/tools/visual_eval/report.py <out_dir>
 - **Projection Integrity:** `sky_hole_pct` (detects ortho ground clipping).
 - **Physics-to-Pixel (GPU `LatPoint`):** `water_depth_lum_rho`, `river_flow_alignment`, `false_white_collar_pct`, `normal_light_rho`.
 - **Zoom & Temporal:** `zoom_lum_drift` (`close` vs `mid` crop), `pan_diff_pct` (exact integer-art-pixel pan), `flicker_pct` & Valve `contrast_dip_pct`.
+- **Water that nothing holds:** `unheld water at N of M shore edges`: a wet dab beside dry ground more than 0.3 m below its surface (a wall of water, or ground left dry under the waterline). Still counts rivers standing above their banks on very steep ground.
