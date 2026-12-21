@@ -38,6 +38,7 @@ pub const DUMP_FORMAT: &str = "worldgen-viewer/view-dump";
 /// (TREE_SEASON is read once per process, so before anything renders).
 pub const RENDER_ENV: &[&str] = &[
     "TREE_SEASON",
+    "CDLOD_SUN",
     "CDLOD_NO_TREES",
     "CDLOD_REGIONS",
     "SHOW_PARCELS",
@@ -634,8 +635,8 @@ pub(super) fn record_frame(
         m_per_px: [m_across, m_up],
         art_scale_px: ART_SCALE,
         art_px_m,
-        sun_bearing_deg: SUN_BEARING_DEG,
-        sun_height_deg: SUN_HEIGHT_DEG,
+        sun_bearing_deg: sun_angles_deg().0,
+        sun_height_deg: sun_angles_deg().1,
         sun_dir: v3(sun),
         shadow_core_half_m: shadow.0,
         shadow_half_m: shadow.1,
