@@ -240,6 +240,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
         if let Some((device, queue)) = &gpu {
             let mut renderer = CdlodRenderer::new(device, scale);
             renderer.load_world(device, queue, &world);
+            renderer.set_recipe(super::tools::recipe(&preset, seed));
 
             for (name, cx, cy) in &sites {
                 let t = &world.terrain;

@@ -84,7 +84,7 @@ impl FloatingOrigin {
             pitch.cos() * yaw.cos(),
         )
         .normalize();
-        let cam_dist = (half_width_m * 4.5).max(800.0);
+        let (cam_dist, near, far) = ortho_depth(half_width_m);
         let eye_pos = target_local + eye_dir * cam_dist;
         // Build right-handed look-at and orthographic matrices directly (glam 0.34).
         let f = (target_local - eye_pos).normalize();
@@ -97,8 +97,6 @@ impl FloatingOrigin {
             glam::Vec4::new(-right.dot(eye_pos), -up.dot(eye_pos), f.dot(eye_pos), 1.0),
         );
         let half_h = half_width_m / aspect.max(0.1);
-        let near = 1.0;
-        let far = cam_dist * 3.5 + 12_000.0;
         let proj = Mat4::from_cols(
             glam::Vec4::new(1.0 / half_width_m, 0.0, 0.0, 0.0),
             glam::Vec4::new(0.0, 1.0 / half_h, 0.0, 0.0),
@@ -107,6 +105,12 @@ impl FloatingOrigin {
         );
         (proj * view, eye_dir, right, up)
     }
+}
+
+/// The orthographic camera's distance from its target and its clip planes (metres), by zoom.
+pub fn ortho_depth(half_width_m: f32) -> (f32, f32, f32) {
+    let cam_dist = (half_width_m * 4.5).max(800.0);
+    (cam_dist, 1.0, cam_dist * 3.5 + 12_000.0)
 }
 
 #[cfg(test)]

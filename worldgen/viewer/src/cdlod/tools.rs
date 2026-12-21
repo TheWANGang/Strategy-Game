@@ -322,12 +322,24 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
         println!("gpu times: adapter has no timestamp queries");
     }
     renderer.load_world(&device, &queue, &world);
+    renderer.set_recipe(recipe(&preset, seed));
     if std::env::var_os("CDLOD_REGIONS").is_some() {
         let (game, sel) = crate::regions::dummy_game(&world);
         renderer.set_borders(&queue, Some(&game), sel, None, std::env::var_os("SHOW_PARCELS").is_some());
     }
     let pitch = 36.0_f32;
     let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
+    // Everything needed to draw this frame again (`--view-replay`), before the timing frames.
+    let out_name = std::path::Path::new(&out)
+        .file_name()
+        .map_or_else(|| out.clone(), |f| f.to_string_lossy().into_owned());
+    let game = std::env::var_os("CDLOD_REGIONS").map(|_| crate::regions::dummy_game(&world).0);
+    let dump = renderer
+        .view_dump("cdlod", game.as_ref(), None, Some((&rgba, [w, h], Some(out_name))))
+        .ok_or("no frame to dump")?;
+    let dump_path = format!("{out}.view.json");
+    view_dump::write_dump(std::path::Path::new(&dump_path), &dump)?;
+    println!("wrote {dump_path}");
     println!(
         "cdlod ({focus_tag}) render {} ms (rivers: {})",
         t1.elapsed().as_millis(),
@@ -415,6 +427,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 
     let mut renderer = CdlodRenderer::new(&device, scale);
     renderer.load_world(&device, &queue, &world);
+    renderer.set_recipe(recipe(&preset, seed));
     let pitch = 36.0_f32;
     let t0 = std::time::Instant::now();
     for f in 0..frames {
@@ -476,6 +489,7 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
     .map_err(|e| format!("no device: {e}"))?;
     let mut renderer = CdlodRenderer::new(&device, scale);
     renderer.load_world(&device, &queue, &world);
+    renderer.set_recipe(recipe(&preset, seed));
 
     for line in shots
         .lines()
@@ -599,6 +613,7 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
         println!("seed {seed}: world {} ms, {} sites", t0.elapsed().as_millis(), sites.len());
         let mut renderer = CdlodRenderer::new(&device, scale);
         renderer.load_world(&device, &queue, &world);
+        renderer.set_recipe(recipe(&preset, seed));
         for (name, x, y) in sites {
             let t = &world.terrain;
             let i = y * t.width + x;
@@ -756,9 +771,21 @@ pub(super) fn coast_stats(world: &World) -> String {
     )
 }
 
+/// The recipe of a world the headless tools generate (`world::generate(preset, seed, 6, 1,
+/// default shape)`), for view dumps.
+pub(super) fn recipe(preset: &str, seed: u64) -> view_dump::WorldRecipe {
+    view_dump::WorldRecipe {
+        preset: preset.to_string(),
+        seed,
+        players: 6,
+        room: 1,
+        shape: crate::world::Shape::default(),
+    }
+}
+
 /// The adapter's own buffer limits (as the app asks for, main.rs): the ground's lattice store
 /// outgrows the defaults at 1080p and above.
-fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
+pub(super) fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
     let a = adapter.limits();
     wgpu::Limits {
         max_storage_buffer_binding_size: a.max_storage_buffer_binding_size,

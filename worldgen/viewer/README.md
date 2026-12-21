@@ -43,6 +43,32 @@ Tests (shader validation, and reading a generated world through the format):
 cargo test --release --manifest-path worldgen/viewer/Cargo.toml
 ```
 
+## View dumps
+
+A view dump (`*.view.json`) holds everything the renderer needs to draw one frame again: the
+world's recipe and a fingerprint of it, the camera as asked for and every value derived from
+it (pixel-snapped target, floating origin, view and sun matrices, shadow, tile and tree
+windows, art pixel, animation time, season), borders and the regions behind them, the
+environment switches the renderer reads, the build, shader and palette hashes, and the
+picture's hash.
+
+- Window: **F9** or View > Dump view (native: `view-dumps/view-<ms>.view.json` + `.png`; in
+  the browser the json goes to the clipboard and the console).
+- `--cdlod out.ppm ...` writes `out.ppm.view.json` beside the picture.
+- Any headless tool with `VIEW_DUMP_DIR=dir` writes every frame it renders as `dir/NNNN.png` +
+  `dir/NNNN.view.json` (visual and world evals, sweeps, animations).
+
+Replay one, cold:
+
+```bash
+cargo run --release --no-default-features --manifest-path worldgen/viewer/Cargo.toml -- --view-replay dump.view.json [out.png]
+```
+
+It regenerates the world, draws the frame and compares the world fingerprint, every derived
+value and the picture (with a diff image when the original is beside the dump). It prints
+`REPRODUCED`, or `GAP:` and each difference the dump doesn't explain (exit code 3): state the
+frame depends on that the dump doesn't hold yet.
+
 ## How it works
 
 - `world.rs` reads `terrain.bin` and `world.json` exactly as

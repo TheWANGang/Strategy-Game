@@ -167,6 +167,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
 
     let mut renderer = CdlodRenderer::new(&device, scale);
     renderer.load_world(&device, &queue, &world);
+    renderer.set_recipe(super::tools::recipe(&preset, seed));
 
     let zooms: [(&str, f32, f32); 5] = [
         ("superclose", 70.0, 36.0), // exact MIN_HALF_W_M max viewer zoom
@@ -182,7 +183,6 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
     ];
     let rot_yaws: [f32; 4] = [45.0, 135.0, 225.0, 315.0];
     let yaw = 45.0_f32;
-    let sun_dir = glam::Vec3::new(-0.55, 0.72, 0.42).normalize();
     let bursts_dir = Path::new(&out_dir).join("bursts");
     if !no_images && !no_gifs {
         std::fs::create_dir_all(&bursts_dir).map_err(|e| e.to_string())?;
@@ -217,6 +217,12 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
             if zl == "superclose" {
                 if matches!(tag.as_str(), "ford" | "mouth" | "beach" | "peak" | "source" | "stony" | "waterfall") {
                     if let Some((n, pts)) = renderer.read_ground_lattice(&device, &queue)? {
+                        // The sun this frame was lit by (the view dump's frame record), not a
+                        // copy of it that can drift from the renderer's.
+                        let sun_dir = renderer
+                            .last_frame()
+                            .map(|f| glam::Vec3::from_array(f.sun_dir))
+                            .ok_or("no frame record")?;
                         phys_align = Some(analyze_lattice_physics(zl, n, &pts, sun_dir));
                     }
                 }

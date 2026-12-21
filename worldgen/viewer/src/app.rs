@@ -56,6 +56,8 @@ pub struct ViewerApp {
     grow_key: bool,
     /// Smoothed seconds per frame, for the FPS counter.
     frame_time: f32,
+    /// F9 or View > Dump view: write the next frame's view dump (cdlod/view_dump.rs).
+    dump_view: bool,
 }
 
 /// Signaling server used unless the page URL gives `?signal=`.
@@ -143,6 +145,7 @@ impl ViewerApp {
             auto_connect: query_param("room").is_some(),
             grow_key: false,
             frame_time: 0.0,
+            dump_view: false,
         }
     }
 
@@ -457,6 +460,16 @@ impl ViewerApp {
                 {
                     self.go_home();
                 }
+                if ui
+                    .button("Dump view")
+                    .on_hover_text(
+                        "Everything needed to draw this frame again: camera, derived matrices, \
+                         world recipe, borders, time (F9). Replay with --view-replay",
+                    )
+                    .clicked()
+                {
+                    self.dump_view = true;
+                }
             });
 
         if let Some(w) = &self.world {
@@ -495,8 +508,73 @@ impl ViewerApp {
 
         ui.separator();
         ui.label(egui::RichText::new(
-            "Drag: pan · Right-drag or Q/E: turn · Scroll: zoom\nClick: add parcel · Right-click: remove · G: grow\nWASD: pan · R: home · Tab: hide this panel",
+            "Drag: pan · Right-drag or Q/E: turn · Scroll: zoom\nClick: add parcel · Right-click: remove · G: grow\nWASD: pan · R: home · Tab: hide this panel · F9: dump view",
         ).weak().small());
+    }
+
+    /// Writes the frame just rendered as a view dump. Natively: `view-dumps/view-<time>.json`
+    /// with the frame as a png beside it; in the browser the json goes to the clipboard and
+    /// the console (no blocking readback there, so no picture hash).
+    fn write_view_dump(
+        &mut self,
+        ctx: &egui::Context,
+        rs: &eframe::egui_wgpu::RenderState,
+        cam: Camera,
+        ppp: f32,
+    ) {
+        use cdlod::view_dump;
+        let app = view_dump::AppRecord {
+            yaw_goal_deg: cam.yaw_goal,
+            grounded: cam.grounded,
+            pixels_per_point: ppp,
+            hover_cell: self.hover,
+            status: self.status.clone(),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = ctx;
+            let dir = std::path::Path::new("view-dumps");
+            let stamp = web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis());
+            let png = format!("view-{stamp}.png");
+            let res = std::fs::create_dir_all(dir)
+                .map_err(|e| e.to_string())
+                .and_then(|_| self.cdlod.read_present(&rs.device, &rs.queue))
+                .and_then(|(rgba, size)| {
+                    view_dump::write_png(&dir.join(&png), size, &rgba)?;
+                    let d = self
+                        .cdlod
+                        .view_dump("app", self.game.as_ref(), Some(app), Some((&rgba, size, Some(png.clone()))))
+                        .ok_or("no frame drawn yet")?;
+                    let path = dir.join(format!("view-{stamp}.view.json"));
+                    view_dump::write_dump(&path, &d)?;
+                    Ok(path)
+                });
+            match res {
+                Ok(path) => {
+                    log::info!("view dump: {}", path.display());
+                    self.notes.push(format!("View dumped to {}", path.display()));
+                }
+                Err(e) => self.notes.push(format!("View dump failed: {e}")),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = rs;
+            match self
+                .cdlod
+                .view_dump("app", self.game.as_ref(), Some(app), None)
+                .and_then(|d| serde_json::to_string_pretty(&d).ok())
+            {
+                Some(json) => {
+                    log::info!("view dump:\n{json}");
+                    ctx.copy_text(json);
+                    self.notes.push("View dump copied to the clipboard (and the console)".into());
+                }
+                None => self.notes.push("View dump: no frame drawn yet".into()),
+            }
+        }
     }
 
     fn go_home(&mut self) {
@@ -581,6 +659,15 @@ impl ViewerApp {
         if !self.cdlod_loaded {
             if let Some(w) = &self.world {
                 self.cdlod.load_world(&rs.device, &rs.queue, w);
+                if let Some(spec) = &self.spec {
+                    self.cdlod.set_recipe(cdlod::view_dump::WorldRecipe {
+                        preset: spec.preset.clone(),
+                        seed: spec.seed,
+                        players: spec.players,
+                        room: spec.size,
+                        shape: spec.shape.clone(),
+                    });
+                }
                 self.cdlod_loaded = true;
             }
         }
@@ -665,6 +752,7 @@ impl ViewerApp {
                 }
                 home |= i.key_pressed(egui::Key::R);
                 self.grow_key |= i.key_pressed(egui::Key::G);
+                self.dump_view |= i.key_pressed(egui::Key::F9);
                 if i.key_pressed(egui::Key::Tab) {
                     self.show_panel = !self.show_panel;
                 }
@@ -749,6 +837,9 @@ impl ViewerApp {
                 }
             }
             drop(egui_renderer);
+            if std::mem::take(&mut self.dump_view) {
+                self.write_view_dump(ui.ctx(), rs, cam, ppp);
+            }
             if let Some(id) = self.cdlod_texture {
                 ui.painter_at(avail).image(
                     id,

@@ -18,6 +18,7 @@ mod gpu;
 mod forest;
 mod ground;
 mod tools;
+pub mod view_dump;
 #[cfg(not(target_arch = "wasm32"))]
 mod visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,6 +47,10 @@ use config::{FloatingOrigin, ScaleConfig};
 use river_sdf::{RiverMouthKind, RiverSegment, extract_river_network};
 
 const NO_WATER: f32 = -1.0e5;
+/// Where the sun stands: compass bearing (degrees clockwise from north) and height above the
+/// horizon.
+const SUN_BEARING_DEG: f32 = 215.0;
+const SUN_HEIGHT_DEG: f32 = 30.0;
 const TILE_RES: u32 = 1024;
 /// Shadow map texels across the view's shadow window: about 0.85 m at 300 m half-width,
 /// finer than an art pixel.
@@ -196,6 +201,8 @@ pub struct CdlodRenderer {
     g_dab_view: Option<wgpu::TextureView>,
     present_tex: Option<wgpu::Texture>,
     present_view: Option<wgpu::TextureView>,
+    /// What the last frame was drawn from, for view dumps (view_dump.rs).
+    dump: view_dump::DumpState,
 }
 
 impl CdlodRenderer {
@@ -385,6 +392,7 @@ impl CdlodRenderer {
             g_dab_view: None,
             present_tex: None,
             present_view: None,
+            dump: Default::default(),
         }
     }
 
@@ -601,6 +609,9 @@ impl CdlodRenderer {
         self.forest.invalidate();
         self.borders
             .load_world(device, queue, world, self.scale.cell_m as f32);
+        self.dump.world = view_dump::WorldPrint::of(world, self.river_count);
+        self.dump.last = None;
+        self.dump.frames = 0;
     }
 
     /// Region and parcel borders from game state (see borders.rs). Cheap to call every
@@ -615,6 +626,7 @@ impl CdlodRenderer {
     ) {
         self.borders
             .update(queue, game, selected, hover, show_parcels);
+        self.note_borders(game, selected, hover, show_parcels);
     }
 
     /// Zero-readback GPU render (shared by interactive `app.rs` and headless snapshots).
@@ -699,7 +711,8 @@ impl CdlodRenderer {
             origin.ortho_view_proj(target_world, yaw_deg, pitch_deg, half_width_m, aspect);
         let inv_view_proj = view_proj.inverse();
 
-        let (sb, sh) = (215.0_f32.to_radians(), 30.0_f32.to_radians());
+        let asked_target = target_world;
+        let (sb, sh) = (SUN_BEARING_DEG.to_radians(), SUN_HEIGHT_DEG.to_radians());
         let sun = Vec3::new(sh.cos() * sb.sin(), sh.sin(), -sh.cos() * sb.cos()).normalize();
         let focus_local = origin.to_local(target_world);
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
@@ -740,7 +753,8 @@ impl CdlodRenderer {
             label: Some("cdlod frame"),
         });
 
-        if self.cached_tile_rect != tile_rect {
+        let tile_rebuilt = self.cached_tile_rect != tile_rect;
+        if tile_rebuilt {
             if self.macro_view.is_some() {
                 // The world's synthesis parameters (`synth_at` reads them in every stage).
                 let synth = SynthParams {
@@ -873,6 +887,9 @@ impl CdlodRenderer {
         });
 
         let art_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * ART_SCALE as f32;
+        let time_s = self
+            .time_override_s
+            .unwrap_or_else(|| self.clock.elapsed().as_secs_f32());
 
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
@@ -889,8 +906,7 @@ impl CdlodRenderer {
                 focus_local.x,
                 focus_local.y,
                 focus_local.z,
-                self.time_override_s
-                    .unwrap_or_else(|| self.clock.elapsed().as_secs_f32()),
+                time_s,
             ],
             sun: [sun.x, sun.y, sun.z, half_width_m],
             eye: [eye_dir.x, eye_dir.y, eye_dir.z, art_px_m],
@@ -971,6 +987,7 @@ impl CdlodRenderer {
         });
 
         // Trees, houses and props: tree parts round the view and prop sites (forest.rs).
+        let forest_top_m = self.max_ground_in(tile_rect) + FOREST_TOP_M + 40.0;
         let (forest_bg, trees_changed) = self.forest.update(
             device,
             queue,
@@ -993,7 +1010,7 @@ impl CdlodRenderer {
                 deco_counts: [deco.counts[0], deco.counts[1]],
                 has_cover: self.cover_view.is_some(),
                 focus_local,
-                top_m: self.max_ground_in(tile_rect) + FOREST_TOP_M + 40.0,
+                top_m: forest_top_m,
             },
             &self.prof,
         );
@@ -1015,7 +1032,8 @@ impl CdlodRenderer {
             art_px_m,
             shadow_cell[2],
         ];
-        if trees_changed || self.cached_shadow_key != shadow_key {
+        let shadow_redrawn = trees_changed || self.cached_shadow_key != shadow_key;
+        if shadow_redrawn {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
                 color_attachments: &[],
@@ -1145,6 +1163,36 @@ impl CdlodRenderer {
 
         self.resolve_gpu_times(&mut encoder);
         queue.submit([encoder.finish()]);
+        view_dump::record_frame(
+            self,
+            view_dump::CameraRecord {
+                target_m: asked_target.to_array(),
+                half_width_m,
+                yaw_deg,
+                pitch_deg,
+                out_px: [out_w, out_h],
+                time_s,
+            },
+            target_world,
+            origin,
+            view_proj,
+            eye_dir,
+            cam_right,
+            cam_up,
+            sun,
+            (shadow_core_half_m, shadow_half_m, shadow_world, shadow_cell),
+            sun_vp,
+            (tile_rect, tile_step),
+            art_px_m,
+            hearth,
+            landmark_count,
+            house_count,
+            [deco.counts[0], deco.counts[1], deco.counts[2]],
+            relief_margin_m,
+            forest_top_m,
+            self.time_override_s.is_some(),
+            (tile_rebuilt, shadow_redrawn, trees_changed),
+        );
         (
             self.present_view.as_ref().unwrap(),
             [out_w, out_h],
@@ -1199,8 +1247,42 @@ impl CdlodRenderer {
             out_w,
             out_h,
         );
-        let present_tex = self.present_tex.as_ref().ok_or("present texture missing")?;
+        // Tree and part counts, for the snapshot log (CDLOD_COUNTS=1).
+        if std::env::var_os("CDLOD_COUNTS").is_some() {
+            let counts_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cdlod counts readback"),
+                size: 32,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("cdlod counts copy"),
+            });
+            encoder.copy_buffer_to_buffer(&self.forest.part_args_buf, 0, &counts_buf, 16, 16);
+            queue.submit([encoder.finish()]);
+            let cs = counts_buf.slice(..);
+            cs.map_async(wgpu::MapMode::Read, |_| {});
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            if let Ok(d) = cs.get_mapped_range() {
+                let v: &[u32] = bytemuck::cast_slice(&d);
+                eprintln!("tree parts {}", v[5]);
+            }
+        }
+        let (out, _) = self.read_present(device, queue)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.auto_dump(&out, [w, h]);
+        Ok(out)
+    }
 
+    /// The last rendered frame's pixels (RGBA8, rows unpadded) and size. Blocks on the GPU,
+    /// so native only in practice (the app's view dump, snapshots).
+    pub fn read_present(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(Vec<u8>, [u32; 2]), String> {
+        let present_tex = self.present_tex.as_ref().ok_or("present texture missing")?;
+        let [w, h] = self.out_size;
         let unpadded = w * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded = unpadded.div_ceil(align) * align;
@@ -1234,24 +1316,7 @@ impl CdlodRenderer {
                 depth_or_array_layers: 1,
             },
         );
-        // Tree and part counts, for the snapshot log (CDLOD_COUNTS=1).
-        let counts_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cdlod counts readback"),
-            size: 32,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_buffer_to_buffer(&self.forest.part_args_buf, 0, &counts_buf, 16, 16);
         queue.submit([encoder.finish()]);
-        if std::env::var_os("CDLOD_COUNTS").is_some() {
-            let cs = counts_buf.slice(..);
-            cs.map_async(wgpu::MapMode::Read, |_| {});
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
-            if let Ok(d) = cs.get_mapped_range() {
-                let v: &[u32] = bytemuck::cast_slice(&d);
-                eprintln!("tree parts {}", v[5]);
-            }
-        }
 
         let slice = read_buf.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1273,7 +1338,7 @@ impl CdlodRenderer {
         }
         drop(data);
         read_buf.unmap();
-        Ok(out)
+        Ok((out, [w, h]))
     }
 
     /// Reads back the ground lattice point store written by the last render.
