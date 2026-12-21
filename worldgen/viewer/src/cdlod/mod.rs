@@ -1,8 +1,12 @@
-//! Unified multi-scale CDLOD + 2.5D volume substrate + orthographic view-ray art-pixel surfacer
-//! + demodulated 2.5D Radiance Cascade renderer (ADR 0029).
-//!
-//! Headless snapshot CLIs:
-//! - `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau]`
+//! The world renderer: an orthographic, fixed-pitch view drawn as dabs (art pixels fixed to
+//! world spots). Each frame:
+//!   1. ground (ground.rs): expand new lattice points with `synth_at`, decide their look;
+//!   2. forest (forest.rs): forest map, tree parts, prop sites;
+//!   3. shadow map: ground mesh, trees, houses, props seen from the sun;
+//!   4. ground light: every dab lit once against the stored world and the shadow map;
+//!   5. G-buffer: the ground mesh reads its lit dabs; trees, houses, props are traced;
+//!   6. compose (cdlod_light.wgsl): standing things lit per pixel, borders, sky.
+//! Headless tools (snapshots, sweeps, coast evaluation) are in tools.rs.
 
 pub mod borders;
 pub mod config;
@@ -265,58 +269,23 @@ impl CdlodRenderer {
             mapped_at_creation: false,
         });
 
-        // Demodulated Deferred Lighting + 2.5D Radiance Cascade pass.
-        // Light pass bindings 0-11; the fragment pass adds the lit ground (12).
-        let light_entries = |vis: wgpu::ShaderStages| -> Vec<wgpu::BindGroupLayoutEntry> {
-            vec![
-                uniform_entry(0, vis),
-                texture_entry(
-                    1,
-                    vis,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                texture_entry(
-                    2,
-                    vis,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                texture_entry(
-                    3,
-                    vis,
-                    wgpu::TextureSampleType::Depth,
-                ),
-                texture_entry(
-                    4,
-                    vis,
-                    wgpu::TextureSampleType::Depth,
-                ),
-                sampler_entry(
-                    5,
-                    vis,
-                    wgpu::SamplerBindingType::Comparison,
-                ),
-                texture_entry(
-                    6,
-                    vis,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                texture_entry(
-                    7,
-                    vis,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                texture_entry(
-                    8,
-                    vis,
-                    wgpu::TextureSampleType::Uint,
-                ),
-                storage_entry(9, vis),
-            ]
-        };
-        let light_frag_entries = light_entries(wgpu::ShaderStages::FRAGMENT);
+        // Compose: the G-buffer -> the picture (cdlod_light.wgsl). Ground pixels arrive lit;
+        // things standing on it are lit here; borders and the sky are drawn over.
+        let nf = wgpu::TextureSampleType::Float { filterable: false };
         let light_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod light bgl"),
-            entries: &light_frag_entries,
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(1, wgpu::ShaderStages::FRAGMENT, nf),
+                texture_entry(2, wgpu::ShaderStages::FRAGMENT, nf),
+                texture_entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Depth),
+                texture_entry(4, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Depth),
+                sampler_entry(5, wgpu::ShaderStages::FRAGMENT, wgpu::SamplerBindingType::Comparison),
+                texture_entry(6, wgpu::ShaderStages::FRAGMENT, nf),
+                texture_entry(7, wgpu::ShaderStages::FRAGMENT, nf),
+                texture_entry(8, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Uint),
+                storage_entry(9, wgpu::ShaderStages::FRAGMENT),
+            ],
         });
         let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod light"),
@@ -1114,60 +1083,25 @@ impl CdlodRenderer {
             self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
         }
 
-        // Pass 3: Demodulated Deferred Lighting + 2-Interval 2.5D Radiance Cascade.
-        let light_entries = || -> Vec<wgpu::BindGroupEntry> {
-            vec![
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.frame_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(g_albedo_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(g_norm_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(g_depth_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&self.shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self.shadow_samp),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(
-                        self.palette_view
-                            .as_ref()
-                            .expect("load_world uploads the palette"),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(g_dab_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&self.borders.parcel_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: self.borders.buf.as_entire_binding(),
-                },
-            ]
-        };
-        let light_frag_entries = light_entries();
+        // Pass 3: compose the picture from the G-buffer.
         let light_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod light bg"),
             layout: &self.light_bgl,
-            entries: &light_frag_entries,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(g_albedo_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(g_norm_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(g_depth_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.shadow_samp) },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(self.palette_view.as_ref().expect("load_world uploads the palette")),
+                },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(g_dab_view) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.borders.parcel_view) },
+                wgpu::BindGroupEntry { binding: 9, resource: self.borders.buf.as_entire_binding() },
+            ],
         });
         {
             let mut lpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
