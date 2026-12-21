@@ -724,7 +724,23 @@ fn cs_river_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
     rg_ground[i] = select(g.bed, max(g.bed, g.water), g.water > NO_WATER * 0.5);
 }
 
+// Where the last `synth_at` point lies along its stream (m from the source) and across it (m,
+// + left of the current), packed; 0 where there is none. The water's pattern is laid out in
+// these, so it follows every bend (`stream_coords` reads them back).
+var<private> g_stream: u32;
+
+fn pack_stream(s: f32, n: f32) -> u32 {
+    let su = u32(clamp(round(s * 32.0), 0.0, 1048575.0));
+    let nu = u32(clamp(round(n * 16.0) + 2048.0, 1.0, 4095.0));
+    return (su << 12u) | nu;
+}
+
+fn stream_coords(k: u32) -> vec2<f32> {
+    return vec2<f32>(f32(k >> 12u) / 32.0, (f32(k & 4095u) - 2048.0) / 16.0);
+}
+
 fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
+    g_stream = 0u;
     // The scale drawn on screen (`texel` is the coarser one the look was tuned at).
     let fine = min(texel, max(u.eye.w, 0.25));
     let gb = ground_base(world_xz, texel, fine);
@@ -782,6 +798,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var r_xtop = 1.0e4;
         var r_ytop = 0.0;
         var r_s = 0.0;
+        var r_n = 0.0;
         // Only the segments binned under this point can reach it (mod.rs `river_bins`).
         let bin = river_bin(river_xz);
         let b0 = river_bins[bin];
@@ -942,6 +959,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 r_xtop = x_top;
                 r_ytop = y_top;
                 r_s = s_along;
+                r_n = cross_s;
             }
             // How far its water may spread: as far as its level was read (river_sdf.rs `water_reach`).
             in_reach = in_reach || d < hw * 1.5 + 0.5;
@@ -1012,6 +1030,9 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         }
         if flow_den > 1e-4 {
             flow_vec = flow_sum / flow_den;
+        }
+        if r_hw > 0.0 && bank_dist < r_hw * 0.5 + 1.0 && !in_body {
+            g_stream = pack_stream(r_s, r_n);
         }
         if prof_den > 0.0 {
             cut = smax_zero(bed0 - prof_num / prof_den, 2.8) * (prof_fade / prof_den);

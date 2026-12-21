@@ -76,6 +76,7 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
     g.art_px_m = max(u.eye.w, 0.25);
     g.sea = u.world.w;
     g.time_s = u.focus.w;
+    g.stream = lat_out[lat_slot(vec2<i32>(round(xz / lat.b.x)))].pk.w;
 
     // Physical depth (`wet_depth > 0`) is the single source of truth for water; `bank_dist < 0`
     // only keeps sub-texel inland rills continuous when zoomed out.

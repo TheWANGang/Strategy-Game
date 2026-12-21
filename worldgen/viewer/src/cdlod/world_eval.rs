@@ -131,7 +131,7 @@ pub struct FrameMetrics {
     pub shadow_share: f32,
 }
 
-fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
+pub(super) fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
     let a = adapter.limits();
     wgpu::Limits {
         max_storage_buffer_binding_size: a.max_storage_buffer_binding_size,
@@ -907,10 +907,10 @@ fn summarize_slope_band(name: &str, v: &mut Vec<f32>) -> SlopeBandStats {
 
 // --- River close-ups ---
 
-struct RiverSite {
-    name: &'static str,
-    target: DVec3,
-    yaw_deg: f32,
+pub(super) struct RiverSite {
+    pub(super) name: &'static str,
+    pub(super) target: DVec3,
+    pub(super) yaw_deg: f32,
     width_m: f32,
     depth_m: f32,
     slope: f32,
@@ -919,7 +919,7 @@ struct RiverSite {
 /// One stream reach of each kind, from the drawn segments: the steepest, a typical steep one,
 /// a gentle one, a channel head, the tightest bend, the biggest confluence, the widest river
 /// and a mouth; and the reach nearest `near`.
-fn river_closeups(segs: &[RiverSegment], near: Option<[f32; 2]>) -> Vec<RiverSite> {
+pub(super) fn river_closeups(segs: &[RiverSegment], near: Option<[f32; 2]>) -> Vec<RiverSite> {
     let len = |s: &RiverSegment| ((s.p1[0] - s.p0[0]).powi(2) + (s.p1[1] - s.p0[1]).powi(2)).sqrt().max(0.5);
     let slope = |s: &RiverSegment| (s.water_y_m[0] - s.water_y_m[1]).max(0.0) / len(s);
     let hw = |s: &RiverSegment| 0.5 * (s.half_width_m[0] + s.half_width_m[1]);

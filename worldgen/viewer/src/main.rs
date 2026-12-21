@@ -65,6 +65,13 @@ fn run_tool(args: &[String]) -> bool {
         }
         return true;
     }
+    if args.get(1).map(String::as_str) == Some("--anim-ab") {
+        if let Err(e) = cdlod::run_anim_ab(&args[2..]) {
+            eprintln!("anim a/b failed: {e}");
+            std::process::exit(1);
+        }
+        return true;
+    }
     if args.get(1).map(String::as_str) == Some("--coast-eval") {
         if let Err(e) = cdlod::run_coast_eval(&args[2..]) {
             eprintln!("coast eval failed: {e}");
@@ -109,7 +116,7 @@ fn main() {
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
     if !run_tool(&args) {
-        eprintln!("headless build: use --cdlod, --cdlod-anim, --coast-eval, --cdlod-sweep, --world-eval, --visual-eval or --view-replay");
+        eprintln!("headless build: use --cdlod, --cdlod-anim, --anim-ab, --coast-eval, --cdlod-sweep, --world-eval, --visual-eval or --view-replay");
         std::process::exit(2);
     }
 }

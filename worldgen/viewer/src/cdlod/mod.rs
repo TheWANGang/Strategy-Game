@@ -19,6 +19,8 @@ mod forest;
 mod ground;
 mod tools;
 pub mod view_dump;
+#[cfg(not(target_arch = "wasm32"))]
+mod anim_ab;
 mod river_level;
 #[cfg(not(target_arch = "wasm32"))]
 mod visual_eval;
@@ -31,6 +33,9 @@ pub use tools::pick_focus_site;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
 pub use ground::LatPointCpu;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_arch = "wasm32"))]
+pub use anim_ab::run_anim_ab;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tools::{run_anim, run_coast_eval, run_snapshot, run_sweep};
 #[cfg(not(target_arch = "wasm32"))]

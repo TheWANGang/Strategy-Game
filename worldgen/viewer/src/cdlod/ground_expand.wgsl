@@ -69,7 +69,7 @@ fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
     let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
     let texel = ground_band();
     let f = synth_at(xz, texel);
-    lat_out[idx] = LatPoint(f[0], f[1], key, vec4<u32>(0u));
+    lat_out[idx] = LatPoint(f[0], f[1], key, vec4<u32>(0u, 0u, 0u, g_stream));
 }
 
 // Bed and bank distance at a world point, bilinear over the stored lattice points.
