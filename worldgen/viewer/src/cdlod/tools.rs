@@ -221,6 +221,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("cdlod snapshot"),
         required_features: if want_times { ts } else { wgpu::Features::empty() },
+        required_limits: big_buffers(&adapter),
         ..Default::default()
     }))
     .map_err(|e| format!("no device: {e}"))?;
@@ -318,6 +319,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
     println!("adapter: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("cdlod anim"),
+        required_limits: big_buffers(&adapter),
         ..Default::default()
     }))
     .map_err(|e| format!("no device: {e}"))?;
@@ -379,6 +381,7 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
     .map_err(|e| format!("no adapter: {e}"))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("cdlod sweep"),
+        required_limits: big_buffers(&adapter),
         ..Default::default()
     }))
     .map_err(|e| format!("no device: {e}"))?;
@@ -442,6 +445,7 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
     .map_err(|e| format!("no adapter: {e}"))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("coast eval"),
+        required_limits: big_buffers(&adapter),
         ..Default::default()
     }))
     .map_err(|e| format!("no device: {e}"))?;
@@ -661,4 +665,15 @@ pub(super) fn coast_stats(world: &World) -> String {
         high * 100.0,
         low * 100.0
     )
+}
+
+/// The adapter's own buffer limits (as the app asks for, main.rs): the ground's lattice store
+/// outgrows the defaults at 1080p and above.
+fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let a = adapter.limits();
+    wgpu::Limits {
+        max_storage_buffer_binding_size: a.max_storage_buffer_binding_size,
+        max_buffer_size: a.max_buffer_size,
+        ..wgpu::Limits::default()
+    }
 }
