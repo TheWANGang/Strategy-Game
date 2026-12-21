@@ -864,7 +864,8 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                     if surf > bed + 0.02 {
                         water = surf;
                     }
-                } else if bed0 > water - 0.05 {
+                } else if bed0 > water - 0.05 && water > sea_y + 0.3 {
+                    // (Lakes only: at the sea it dried a strip of shore along each channel.)
                     // A channel cut through a lake's dry rim is its outlet: it runs at the
                     // river's level, and the lake does not pour down the cut.
                     water = select(NO_WATER, surf, bank_dist < 0.0 && surf > bed + 0.02);
