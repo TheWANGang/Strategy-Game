@@ -3,25 +3,14 @@
 //
 // A tree is a hierarchy of simple solids: a crown, which seen more finely is clumps, which
 // seen more finely are smaller clumps; a conifer is a cone, which seen more finely is its
-// whorled tiers; and a bole. This pass walks each tree in the forest map that the view or
-// the sun can see and splits a part into its children only while the children span about
+// whorled tiers; and a bole. This pass walks each tree site (forest_map.wgsl `tree_at`) round
+// the view that the view or the sun can see and splits a part into its children only while the children span about
 // a pixel or more. A child starts as an exact copy of its parent and moves out to its own
 // place and size as it grows past a pixel, so detail emerges continuously and nothing
 // pops. Every emitted part is a spheroid or a cone, which the draw pass (forest.wgsl) hits
 // in one closed-form step per dab: no search along the ray.
 //
 // It reruns only when the view, the zoom or the forest changes (mod.rs `parts_key`).
-
-@group(1) @binding(1) var forest_map_in: texture_2d<f32>;
-@group(1) @binding(2) var<storage, read> tree_cells_in: array<u32>;
-
-struct TreeCount {
-    vertex_count: u32,
-    instance_count: u32,
-    first_vertex: u32,
-    first_instance: u32,
-}
-@group(1) @binding(3) var<storage, read> tree_count: TreeCount;
 
 struct PartArgs {
     vertex_count: u32,
@@ -75,19 +64,21 @@ fn box_seen(vp: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool {
 
 @compute @workgroup_size(64)
 fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let ii = gid.x;
-    if ii >= min(tree_count.instance_count, FOREST_CELLS) {
-        return;
-    }
     let side = u32(fu.map.w);
-    let idx = tree_cells_in[ii];
-    let cell = vec2<i32>(i32(idx % side), i32(idx / side));
-    let m = textureLoad(forest_map_in, cell, 0);
-    let seed = tree_seed(fu.cell0.xy + cell);
-    if m.w < 0.5 || !cell_shows_tree(seed, fu.view.z) {
+    let ii = gid.x;
+    if ii >= side * side {
         return;
     }
-    let early = m.w >= 25600.0; // AUTUMN_FLAG, forest_map.wgsl
+    let cell = vec2<i32>(i32(ii % side), i32(ii / side));
+    let seed = tree_seed(fu.cell0.xy + cell);
+    if !cell_shows_tree(seed, fu.view.z) {
+        return;
+    }
+    let m = tree_at(cell);
+    if m.w < 0.5 {
+        return;
+    }
+    let early = m.w >= AUTUMN_FLAG;
     let code = select(m.w, m.w - 25600.0, early);
     let kk = floor(code / 100.0);
     let h = code - kk * 100.0;

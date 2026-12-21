@@ -91,19 +91,6 @@ pub(super) fn storage_rw_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-pub(super) fn storage_tex_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::StorageTexture {
-            access: wgpu::StorageTextureAccess::WriteOnly,
-            format: wgpu::TextureFormat::Rgba32Float,
-            view_dimension: wgpu::TextureViewDimension::D2,
-        },
-        count: None,
-    }
-}
-
 pub(super) fn sampler_entry(
     binding: u32,
     visibility: wgpu::ShaderStages,

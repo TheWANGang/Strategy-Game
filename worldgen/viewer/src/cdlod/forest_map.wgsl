@@ -1,9 +1,10 @@
-// Forest map: one texel per 24 m lattice cell around the view, written once per view change.
-// Each texel says whether a tree stands in the cell and what it is:
+// Where trees stand: one site per cell of a world-fixed 24 m lattice. `tree_at` decides, as a
+// pure function of the site and the world, whether a tree stands there and what it is:
 //   x, z: the trunk foot's offset from the cell centre (m), y: ground height under it (m),
 //   w: 0 for no tree, else height_m + 100 * (foliage material + 32 * form).
-// What grows here is a worldgen fact (land cover, cover.wgsl); this pass only places each tree
-// and keeps it off water, channels, cliffs, paths and plots.
+// What grows here is a worldgen fact (land cover, cover.wgsl); this only places each tree
+// and keeps it off water, channels, cliffs, paths and plots. The tree stage (tree_parts.wgsl)
+// calls it for the sites round the view; nothing is stored.
 
 // Settlement decoration (settlement.rs): path segments and plots in local metres.
 struct Deco {
@@ -12,23 +13,6 @@ struct Deco {
     plots: array<vec4<f32>, 128>,      // [cx, cz, yaw, kind], [half x, half z, 0, 0]
 }
 @group(0) @binding(6) var<storage, read> deco: Deco;
-@group(1) @binding(2) var forest_out: texture_storage_2d<rgba32float, write>;
-
-// The cells holding a tree, appended as the map is written, with the indirect draw's
-// arguments (6 vertices per tree box).
-struct TreeList {
-    vertex_count: u32,
-    instance_count: atomic<u32>,
-    first_vertex: u32,
-    first_instance: u32,
-}
-@group(1) @binding(3) var<storage, read_write> tree_args: TreeList;
-@group(1) @binding(4) var<storage, read_write> tree_cells: array<u32>;
-
-fn list_tree(texel: vec2<i32>) {
-    let k = atomicAdd(&tree_args.instance_count, 1u);
-    tree_cells[k] = u32(texel.y) * u32(fu.map.w) + u32(texel.x);
-}
 
 fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let ba = b - a;
@@ -67,15 +51,10 @@ fn tree_code(h: f32, mat: u32, form: u32) -> f32 {
     return h + 100.0 * f32(mat + 32u * form);
 }
 
-@compute @workgroup_size(8, 8)
-fn cs_forest_map(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let side = u32(fu.map.w);
-    if gid.x >= side || gid.y >= side {
-        return;
-    }
+// `texel`: the site's cell relative to the window's first cell (fu.cell0, fu.map).
+fn tree_at(texel: vec2<i32>) -> vec4<f32> {
     let sp_m = fu.map.z;
-    let texel = vec2<i32>(gid.xy);
-    let centre = fu.map.xy + (vec2<f32>(gid.xy) + 0.5) * sp_m;
+    let centre = fu.map.xy + (vec2<f32>(texel) + 0.5) * sp_m;
     let seed = tree_seed(fu.cell0.xy + texel);
 
     // A planted landmark (the big oak on a settlement green) takes over its cell.
@@ -84,9 +63,7 @@ fn cs_forest_map(@builtin(global_invocation_id) gid: vec3<u32>) {
         if all(vec2<i32>(floor((lm.xz - fu.map.xy) / sp_m)) == texel) {
             let off = lm.xz - centre;
             let bed = ground_at(lm.xz + u.origin.xz);
-            textureStore(forest_out, texel, vec4<f32>(off.x, bed, off.y, tree_code(lm.w, foliage_mat(SP_OAK), FORM_BROADLEAF)));
-            list_tree(texel);
-            return;
+            return vec4<f32>(off.x, bed, off.y, tree_code(lm.w, foliage_mat(SP_OAK), FORM_BROADLEAF));
         }
     }
 
@@ -97,8 +74,7 @@ fn cs_forest_map(@builtin(global_invocation_id) gid: vec3<u32>) {
     let none = vec4<f32>(0.0);
 
     if !in_tile(world_xz) || cleared(local_xz) {
-        textureStore(forest_out, texel, none);
-        return;
+        return none;
     }
 
     // The ground at the foot and four neighbours, in one loop so `synth_at` is inlined once.
@@ -115,16 +91,14 @@ fn cs_forest_map(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let cv = cover_at(world_xz);
     if is_water || s.b < 14.0 || slope > 0.3 || cv.sp_a == SP_NONE {
-        textureStore(forest_out, texel, none);
-        return;
+        return none;
     }
 
     // Canopy decides how many lattice sites hold a tree: closed stands keep them all, open
     // woodland and scrub thin out.
     let canopy = cv.canopy * settlement_keep(local_xz);
     if seed_rnd(seed, 3u) > smoothstep(0.03, 0.72, canopy) {
-        textureStore(forest_out, texel, none);
-        return;
+        return none;
     }
 
     // Forest edge: a mantle of lower trees where the canopy falls away within about 60 m.
@@ -148,6 +122,5 @@ fn cs_forest_map(@builtin(global_invocation_id) gid: vec3<u32>) {
     // are too small to read as a tree rather than a speck.
     let autumn = species_is_deciduous(sp) && seed_rnd(seed, 7u) > 0.97;
     let code = tree_code(min(h, 99.0), foliage_mat(sp), tree_form(sp)) + select(0.0, AUTUMN_FLAG, autumn);
-    textureStore(forest_out, texel, vec4<f32>(off.x, bed, off.y, code));
-    list_tree(texel);
+    return vec4<f32>(off.x, bed, off.y, code);
 }

@@ -26,7 +26,6 @@ fn dab_centre(frag: vec2<f32>, anchor: vec3<f32>) -> vec2<f32> {
     return a + (floor((frag - a) / ART_PX) + 0.5) * ART_PX;
 }
 
-@group(1) @binding(1) var forest_map: texture_2d<f32>;
 
 fn gbuf(id: u32, tone: f32, ao: f32) -> vec4<f32> {
     return vec4<f32>(f32(id) / 255.0, clamp(0.5 + tone * 0.125, 0.0, 1.0), 0.0, clamp(ao, 0.0, 0.45));

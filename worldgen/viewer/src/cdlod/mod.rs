@@ -44,14 +44,15 @@ const SHADOW_CORE_RES: u32 = 1024;
 const SHADOW_STEP: u32 = 64;
 const SHADOW_RES: u32 = SHADOW_CORE_RES + SHADOW_STEP;
 const MAX_RIVER_SEGMENTS: usize = 65_536;
-/// Tree lattice spacing (m); keep in step with forest_map.wgsl and cover.wgsl.
+/// Tree lattice spacing (m); keep in step with cover.wgsl.
 const FOREST_SPACING_M: f64 = 24.0;
-/// Forest map texels per side: 512 x 24 m covers about 12 km round the focus.
-const FOREST_MAP_SIDE: u32 = 512;
+/// Most tree sites considered per side (tree_window): 512 x 24 m, about 12 km.
+const TREE_WINDOW_MAX: u32 = 512;
 /// Most tree parts drawn at once (tree_parts.wgsl `MAX_PARTS`): 64 bytes each.
 const MAX_TREE_PARTS: u32 = 262_144;
-/// The map recentres in steps of this many cells.
-const FOREST_MAP_STEP: i64 = 32;
+/// The tree window moves in steps of this many cells, so a pan keeps the same sites (and the
+/// shadow map its trees) between steps.
+const TREE_WINDOW_STEP: i64 = 8;
 /// Top of the forest layer above the ground (forest_common.wgsl FOREST_TOP_M).
 const FOREST_TOP_M: f32 = 60.0;
 /// Prop lattice sites per side (prop_fields.wgsl PROP_SIDE).
@@ -953,8 +954,8 @@ impl CdlodRenderer {
             ],
         });
 
-        // Trees, houses and props: the forest map, tree parts and prop sites (forest.rs).
-        let (forest_bg, forest_dirty) = self.forest.update(
+        // Trees, houses and props: tree parts round the view and prop sites (forest.rs).
+        let (forest_bg, trees_changed) = self.forest.update(
             device,
             queue,
             &mut encoder,
@@ -969,6 +970,7 @@ impl CdlodRenderer {
                 art_px_m,
                 half_width_m,
                 yaw_deg,
+                pitch_deg,
                 house_count,
                 out: [out_w, out_h],
                 hearth,
@@ -997,7 +999,7 @@ impl CdlodRenderer {
             art_px_m,
             shadow_cell[2],
         ];
-        if forest_dirty || self.cached_shadow_key != shadow_key {
+        if trees_changed || self.cached_shadow_key != shadow_key {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
                 color_attachments: &[],
@@ -1223,7 +1225,6 @@ impl CdlodRenderer {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        encoder.copy_buffer_to_buffer(&self.forest.tree_args_buf, 0, &counts_buf, 0, 16);
         encoder.copy_buffer_to_buffer(&self.forest.part_args_buf, 0, &counts_buf, 16, 16);
         queue.submit([encoder.finish()]);
         if std::env::var_os("CDLOD_COUNTS").is_some() {
@@ -1232,7 +1233,7 @@ impl CdlodRenderer {
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
             if let Ok(d) = cs.get_mapped_range() {
                 let v: &[u32] = bytemuck::cast_slice(&d);
-                eprintln!("trees listed {}, tree parts {}", v[1], v[5]);
+                eprintln!("tree parts {}", v[5]);
             }
         }
 
@@ -1260,15 +1261,22 @@ impl CdlodRenderer {
     }
 }
 
-/// Global lattice cell of the forest map's texel (0, 0): the map is centred on the focus and
-/// recentres in whole steps, so its texels stay world-fixed between steps.
-fn forest_map_cell0(target_world: DVec3) -> [i64; 2] {
-    let half = FOREST_MAP_SIDE as i64 / 2;
+/// The tree sites round the view: the first lattice cell and the side in cells. A square
+/// that holds the view's ground footprint at any turn, plus room for trees standing just
+/// outside it whose crowns or shadows reach in; it moves in whole steps.
+fn tree_window(target_world: DVec3, half_width_m: f32, aspect: f32, pitch_deg: f32) -> ([i64; 2], u32) {
+    let hw = half_width_m as f64;
+    let hd = hw / aspect.max(0.1) as f64 / (pitch_deg as f64).to_radians().sin().max(0.2);
+    let r = (hw * hw + hd * hd).sqrt() + 150.0;
+    let step = TREE_WINDOW_STEP as f64 * FOREST_SPACING_M;
+    let side_cells = ((2.0 * r + step) / FOREST_SPACING_M).ceil() as i64;
+    let side = (side_cells.div_euclid(TREE_WINDOW_STEP) + 1) * TREE_WINDOW_STEP;
+    let side = side.min(TREE_WINDOW_MAX as i64);
     let snap = |v: f64| {
         let c = (v / FOREST_SPACING_M).floor() as i64;
-        c.div_euclid(FOREST_MAP_STEP) * FOREST_MAP_STEP - half
+        c.div_euclid(TREE_WINDOW_STEP) * TREE_WINDOW_STEP - side / 2
     };
-    [snap(target_world.x), snap(target_world.z)]
+    ([snap(target_world.x), snap(target_world.z)], side as u32)
 }
 
 /// Share of the forest drawn as single trees rather than as a canopy height field, by the
@@ -1482,24 +1490,27 @@ mod tests {
         }
     }
 
-    /// The forest map always reaches well past the view round the focus, and its texels
-    /// stay on the same world cells while the camera moves within a step.
+    /// The tree window holds the view's footprint at every turn and keeps its cells while
+    /// the camera moves within a step.
     #[test]
-    fn forest_map_covers_the_view_and_stays_put() {
-        let span = FOREST_MAP_SIDE as f64 * FOREST_SPACING_M;
-        for k in 0..400 {
-            let t = DVec3::new(30_000.0 + k as f64 * 37.3, 0.0, 51_000.0 - k as f64 * 21.7);
-            let c = forest_map_cell0(t);
-            for (v, c0) in [(t.x, c[0]), (t.z, c[1])] {
-                let lo = c0 as f64 * FOREST_SPACING_M;
-                assert!(
-                    v - lo > 5_300.0 && lo + span - v > 5_300.0,
-                    "view off the map at {v}"
-                );
+    fn tree_window_covers_the_view_and_stays_put() {
+        for hw in [150.0f32, 1_500.0, 2_800.0] {
+            let (_, side) = tree_window(DVec3::ZERO, hw, 16.0 / 9.0, 36.0);
+            let hd = hw as f64 / (16.0 / 9.0) / 36f64.to_radians().sin();
+            let reach = (hw as f64).hypot(hd);
+            for k in 0..400 {
+                let t = DVec3::new(30_000.0 + k as f64 * 37.3, 0.0, 51_000.0 - k as f64 * 21.7);
+                let (c, s) = tree_window(t, hw, 16.0 / 9.0, 36.0);
+                assert_eq!(s, side);
+                let span = s as f64 * FOREST_SPACING_M;
+                for (v, c0) in [(t.x, c[0]), (t.z, c[1])] {
+                    let lo = c0 as f64 * FOREST_SPACING_M;
+                    assert!(v - lo > reach && lo + span - v > reach, "view off the window at {v}");
+                }
             }
         }
-        let a = forest_map_cell0(DVec3::new(30_000.0, 0.0, 30_000.0));
-        let b = forest_map_cell0(DVec3::new(30_010.0, 0.0, 29_990.0));
+        let a = tree_window(DVec3::new(30_000.0, 0.0, 30_000.0), 1_500.0, 1.5, 36.0);
+        let b = tree_window(DVec3::new(30_010.0, 0.0, 29_990.0), 1_500.0, 1.5, 36.0);
         assert_eq!(a, b);
         assert_eq!(tree_share(5.0), 1.0);
         assert_eq!(tree_share(40.0), 0.0);
