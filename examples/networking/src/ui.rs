@@ -179,7 +179,8 @@ impl Ui {
     pub(crate) fn log(&self, message: impl Into<String>) {
         let count = self.log_count.get().saturating_add(1);
         self.log_count.set(count);
-        self.render_log(message.into(), count);
+        let message = message.into();
+        self.render_log(&message, count);
     }
 
     pub(crate) fn render_network(
@@ -526,14 +527,14 @@ impl Ui {
         Ok(())
     }
 
-    fn render_log(&self, message: String, count: usize) {
+    fn render_log(&self, message: &str, count: usize) {
         let Ok(list) = self.element("network-log") else {
             return;
         };
         let Ok(row) = self.document.create_element("li") else {
             return;
         };
-        row.set_text_content(Some(&message));
+        row.set_text_content(Some(message));
         let first = list.first_child();
         let _ = list.insert_before(&row, first.as_ref());
         set_text(&self.document, "log-count", &format!("{count} events"));
