@@ -49,7 +49,7 @@ const FOREST_SPACING_M: f64 = 24.0;
 /// Most tree sites considered per side (tree_window): 512 x 24 m, about 12 km.
 const TREE_WINDOW_MAX: u32 = 512;
 /// Most tree parts drawn at once (tree_parts.wgsl `MAX_PARTS`): 64 bytes each.
-const MAX_TREE_PARTS: u32 = 262_144;
+const MAX_TREE_PARTS: u32 = 524_288;
 /// The tree window moves in steps of this many cells, so a pan keeps the same sites (and the
 /// shadow map its trees) between steps.
 const TREE_WINDOW_STEP: i64 = 8;
@@ -128,6 +128,7 @@ struct DecoUniform {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct ForestUniform {
     inv_sun_vp: [[f32; 4]; 4],
+    cull_vp: [[f32; 4]; 4],
     map: [f32; 4],   // xy: corner of texel (0, 0) (local m), z: spacing, w: side
     cell0: [i32; 4], // xy: global cell of texel (0, 0), z: landmark count
     view: [f32; 4],  // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses

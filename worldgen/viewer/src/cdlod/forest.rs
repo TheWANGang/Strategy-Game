@@ -270,7 +270,6 @@ impl Forest {
             yaw_deg,
             house_count,
             hearth,
-            focus_local,
             ..
         } = *v;
         let [out_w, out_h] = v.out;
@@ -283,8 +282,18 @@ impl Forest {
             cell0[1] as f64 * FOREST_SPACING_M,
         ));
         let top_m = v.top_m;
+        // Trees are expanded for a view a margin wider than the screen, centred on the focus
+        // snapped to a twentieth of the view: a pan re-expands them only every such step.
+        let snap_m = (half_width_m as f64 * 0.05).max(1.0);
+        let snapped = DVec3::new(
+            (target_world.x / snap_m).round() * snap_m,
+            target_world.y,
+            (target_world.z / snap_m).round() * snap_m,
+        );
+        let (cull_vp, ..) = origin.ortho_view_proj(snapped, yaw_deg, v.pitch_deg, half_width_m * 1.15, aspect);
         let forest = ForestUniform {
             inv_sun_vp: sun_vp.inverse().to_cols_array_2d(),
+            cull_vp: cull_vp.to_cols_array_2d(),
             map: [
                 map_corner.x,
                 map_corner.z,
@@ -325,8 +334,8 @@ impl Forest {
         let parts_key = [
             origin.origin_m.x as f32,
             origin.origin_m.z as f32,
-            (focus_local.x * 2.0).round(),
-            (focus_local.z * 2.0).round(),
+            (snapped.x / snap_m) as f32,
+            (snapped.z / snap_m) as f32,
             half_width_m.round(),
             yaw_deg,
             art_px_m,

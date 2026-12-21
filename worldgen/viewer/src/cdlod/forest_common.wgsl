@@ -14,6 +14,9 @@
 // Keep in step with `ForestUniform` in mod.rs.
 struct Forest {
     inv_sun_vp: mat4x4<f32>,
+    // The view the trees were expanded for, a margin wider than the screen (forest.rs), so a
+    // short pan needs no new expansion.
+    cull_vp: mat4x4<f32>,
     map: vec4<f32>,       // xy: corner of texel (0, 0) (local m), z: lattice spacing (m), w: side
     cell0: vec4<i32>,     // xy: global lattice cell of texel (0, 0), z: landmark count
     view: vec4<f32>,      // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses
@@ -54,6 +57,6 @@ struct Part {
 const PART_SPHEROID: u32 = 0u;
 const PART_CONE: u32 = 1u;  // base at centre - half height, apex at centre + half height
 const PART_TRUNK: u32 = 2u; // upright cylinder, open at both ends
-// Keep in step with MAX_TREE_PARTS and FOREST_MAP_SIDE in mod.rs.
-const MAX_PARTS: u32 = 262144u;
+// Keep in step with MAX_TREE_PARTS in mod.rs.
+const MAX_PARTS: u32 = 524288u;
 const FOREST_CELLS: u32 = 262144u;

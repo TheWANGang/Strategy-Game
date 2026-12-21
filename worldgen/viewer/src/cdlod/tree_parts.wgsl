@@ -78,10 +78,11 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
     // ground and the tallest tree. The window is square round the view; most of it is off screen.
     let cc = fu.map.xy + (vec2<f32>(cell) + 0.5) * fu.map.z;
     let gh = sample_macro(cc + u.origin.xz).r * p.misc.x;
-    let reach = vec3<f32>(fu.map.z + 40.0, 0.0, fu.map.z + 40.0);
+    // Reach: the cell, its tree's crown and the shadow it casts.
+    let reach = vec3<f32>(fu.map.z + 120.0, 0.0, fu.map.z + 120.0);
     let clo = vec3<f32>(cc.x, gh - 80.0, cc.y) - reach;
     let chi = vec3<f32>(cc.x, gh + 140.0, cc.y) + reach;
-    if !box_seen(u.view_proj, clo, chi) && !box_seen(u.sun_view_proj, clo, chi) {
+    if !box_seen(fu.cull_vp, clo, chi) {
         return;
     }
     let m = tree_at(cell);
@@ -101,7 +102,8 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rmax = 0.62 * h;
     let lo = foot - vec3<f32>(rmax, 4.0, rmax);
     let hi = foot + vec3<f32>(rmax, 1.05 * h, rmax);
-    if !box_seen(u.view_proj, lo, hi) && !box_seen(u.sun_view_proj, lo, hi) {
+    let shade = vec3<f32>(1.5 * h, 0.0, 1.5 * h);
+    if !box_seen(fu.cull_vp, lo - shade, hi + shade) {
         return;
     }
 
