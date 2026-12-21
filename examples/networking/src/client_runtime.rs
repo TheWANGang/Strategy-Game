@@ -17,11 +17,13 @@ use turnstate::{Action, ResolvedAction, SeatId, TurnResolution};
 
 use crate::Command;
 use crate::client_adapter::{BrowserLeadershipStore, DemoAuth, DemoCodec, snapshot_signing_bytes};
-use crate::client_types::{ClientAppEvent, ClientGameStateSnapshot};
+use crate::client_types::{
+    ClientActionBundle, ClientActionTurn, ClientAppEvent, ClientGameStateSnapshot,
+};
 use crate::clock::WebClock;
+use crate::demo_action::DemoAction;
 use crate::identity::{self, Identity};
 use crate::ui::{GameActionTurn, GameControls, GameView, Ui};
-use crate::wire::{ClientActionBundle, ClientActionTurn, DemoAction};
 
 type DemoClient = Client<DemoCodec>;
 type DemoEventResult =

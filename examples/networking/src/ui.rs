@@ -10,7 +10,8 @@ use web_sys::{
     UrlSearchParams,
 };
 
-use crate::{Command, wire::DemoAction};
+use crate::Command;
+use crate::demo_action::DemoAction;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const MAX_LOG_ENTRIES: usize = 80;
@@ -149,6 +150,16 @@ impl Ui {
 
     pub(crate) fn set_connection(&self, connected: bool, message: &str) {
         set_text(&self.document, "connection-state", message);
+        if let Some(status) = self.document.get_element_by_id("connection-state") {
+            let state_class = if connected {
+                "is-connected"
+            } else if message.starts_with("Connecting") {
+                "is-connecting"
+            } else {
+                "is-disconnected"
+            };
+            status.set_class_name(&format!("connection-status {state_class}"));
+        }
         set_button_disabled(
             &self.document,
             "connect",

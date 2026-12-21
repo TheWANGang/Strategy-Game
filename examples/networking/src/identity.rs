@@ -10,8 +10,6 @@ use crate::player_alias::normalize_alias;
 const IDENTITY_STORAGE_PREFIX: &str = "strategy-game.networking-demo.identity.v1";
 const PLAYER_ALIAS_STORAGE_PREFIX: &str = "strategy-game.networking-demo.alias.v1";
 const VOTE_STORAGE_PREFIX: &str = "strategy-game.networking-demo.vote.v1";
-const ROSTER_CHANGE_VOTE_STORAGE_PREFIX: &str =
-    "strategy-game.networking-demo.roster-change-vote.v1";
 const CLIENT_ROSTER_APPROVAL_STORAGE_PREFIX: &str =
     "strategy-game.networking-demo.client-roster-approval.v1";
 
@@ -170,35 +168,6 @@ impl Identity {
         storage.set_item(&key, &value)
     }
 
-    pub(crate) fn sign_roster_change(
-        &self,
-        game_id: &leadership::GameId,
-        old_epoch: u64,
-        statement: &[u8],
-    ) -> Result<Vec<u8>, JsValue> {
-        let storage_key = roster_change_vote_storage_key(&self.slot, game_id.as_bytes(), old_epoch);
-        let storage = local_storage()?;
-        let statement_hex = encode_hex(statement);
-        if let Some(value) = storage.get_item(&storage_key)? {
-            let (stored_statement, signature) = value.split_once('|').ok_or_else(|| {
-                JsValue::from_str("stored roster-change approval has an invalid format")
-            })?;
-            if stored_statement != statement_hex {
-                return Err(JsValue::from_str(
-                    "this identity already approved a different roster change in this epoch",
-                ));
-            }
-            return decode_hex_vec(signature);
-        }
-
-        let signature = self.sign_bytes(statement);
-        storage.set_item(
-            &storage_key,
-            &format!("{statement_hex}|{}", encode_hex(&signature)),
-        )?;
-        Ok(signature)
-    }
-
     pub(crate) fn sign_bytes(&self, message: &[u8]) -> Vec<u8> {
         self.key.sign(message).to_bytes().to_vec()
     }
@@ -268,14 +237,6 @@ fn vote_storage_key(slot: &str, game_id: &[u8], roster_epoch: u64) -> String {
         "{VOTE_STORAGE_PREFIX}.{slot}.{}.{}",
         encode_hex(game_id),
         roster_epoch
-    )
-}
-
-fn roster_change_vote_storage_key(slot: &str, game_id: &[u8], old_epoch: u64) -> String {
-    format!(
-        "{ROSTER_CHANGE_VOTE_STORAGE_PREFIX}.{slot}.{}.{}",
-        encode_hex(game_id),
-        old_epoch
     )
 }
 

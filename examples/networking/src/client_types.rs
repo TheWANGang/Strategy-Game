@@ -1,6 +1,24 @@
 use netclient::RestoredGameState;
 
-use crate::wire::{ClientActionTurn, DemoAction};
+use crate::demo_action::DemoAction;
+
+/// A completed turn's action bundles for the example's history display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClientActionTurn {
+    /// Zero-based turn number.
+    pub(crate) turn: u64,
+    /// Actions grouped by the player seat that submitted them.
+    pub(crate) bundles: Vec<ClientActionBundle>,
+}
+
+/// One player's ordered actions in a completed turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClientActionBundle {
+    /// Zero-based player seat.
+    pub(crate) seat: u32,
+    /// Actions in submission order.
+    pub(crate) actions: Vec<DemoAction>,
+}
 
 /// Application event payloads used by the protobuf-backed demo client.
 #[derive(Debug, Clone, PartialEq, Eq)]

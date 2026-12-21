@@ -16,11 +16,13 @@ use turnstate::{
     SeatId, SignedCertificate, TurnContext, TurnId, TurnPhase,
 };
 
-use crate::client_types::{ClientAppEvent, ClientGameStateSnapshot};
+use crate::client_types::{
+    ClientActionBundle, ClientActionTurn, ClientAppEvent, ClientGameStateSnapshot,
+};
+use crate::demo_action::DemoAction;
 #[cfg(target_arch = "wasm32")]
 use crate::identity::Identity;
 use crate::proto;
-use crate::wire::{ClientActionBundle, ClientActionTurn, DemoAction};
 
 const ACTION_BATCH_DOMAIN: &[u8] = b"strategy-game.networking-demo.client-action-batch.v1\0";
 const TURN_CERTIFICATE_DOMAIN: &[u8] =
