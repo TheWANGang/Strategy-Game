@@ -19,6 +19,8 @@ mod forest;
 mod ground;
 mod tools;
 #[cfg(not(target_arch = "wasm32"))]
+mod visual_eval;
+#[cfg(not(target_arch = "wasm32"))]
 mod world_eval;
 
 use gpu::*;
@@ -29,6 +31,8 @@ pub use tools::pick_focus_site;
 pub use ground::LatPointCpu;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tools::{run_anim, run_coast_eval, run_snapshot, run_sweep};
+#[cfg(not(target_arch = "wasm32"))]
+pub use visual_eval::run_visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
 pub use world_eval::run_world_eval;
 

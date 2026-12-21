@@ -85,6 +85,13 @@ fn run_tool(args: &[String]) -> bool {
         }
         return true;
     }
+    if args.get(1).map(String::as_str) == Some("--visual-eval") {
+        if let Err(e) = cdlod::run_visual_eval(&args[2..]) {
+            eprintln!("visual eval failed: {e}");
+            std::process::exit(1);
+        }
+        return true;
+    }
     false
 }
 
@@ -94,7 +101,7 @@ fn main() {
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
     if !run_tool(&args) {
-        eprintln!("headless build: use --cdlod, --cdlod-anim, --coast-eval, --cdlod-sweep or --world-eval");
+        eprintln!("headless build: use --cdlod, --cdlod-anim, --coast-eval, --cdlod-sweep, --world-eval or --visual-eval");
         std::process::exit(2);
     }
 }
