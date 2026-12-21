@@ -228,13 +228,17 @@ fn water_look(g: GroundSite) -> GOut {
     let shore_px = depth / max(g.bed_grad_m, 1e-3) / px;
     let detail_vis = 1.0 - smoothstep(1.8, 5.5, g.art_px_m);
     let f_spd = length(g.flow);
-    let is_open_coast = g.bank_dist > 12.0;
+    // Waves break on open water only: a wide shallow ford is far from its banks too, but its
+    // water runs (rivers carry flow; the sea and lakes don't here).
+    let is_open_coast = g.bank_dist > 12.0 && f_spd < 0.05;
 
     // Colour holds still: light is absorbed with depth (Beer-Lambert), so shallows show the
     // bed and deep water goes dark, smoothly. The light pass steps it into the palette with
     // a world-fixed dither, so a level never flickers between shades.
-    let absorb = exp(-depth / WATER_ABSORB_M);
-    var level = 1.0 + 2.3 * absorb;
+    // Two absorption lengths (red/green light goes within metres, blue carries tens), so
+    // water keeps darkening into deep pools and estuaries instead of flattening past ~7 m.
+    let absorb = 0.55 * exp(-depth / WATER_ABSORB_M) + 0.45 * exp(-depth / (WATER_ABSORB_M * 9.0));
+    var level = 0.6 + 2.7 * absorb;
 
     // The flow's frame: along (s) and across (n) the current.
     let fd = select(vec2<f32>(0.8, 0.6), g.flow / max(f_spd, 1e-4), f_spd > 0.05);
@@ -257,12 +261,16 @@ fn water_look(g: GroundSite) -> GOut {
     let bend = (gnoise(vec2<f32>(s_m / (lam * 3.0), n_m / (lam * 1.5)), 75u) - 0.5) * 5.0;
     let crest = cos(6.2832 * s_m / lam + bend + 0.6 * sin(g.time_s * 1.3));
     let break_up = gnoise(vec2<f32>(s_m / (lam * 2.0), n_m / lam), 77u);
-    let wave_amp = smoothstep(0.7, 2.2, f_spd) * smoothstep(0.35, 0.6, break_up)
+    // They stand only near critical flow (Froude ~ 1: undular waves); slower water is glassy,
+    // faster water tears into white instead (synth.wgsl river_rules).
+    let fr = f_spd / sqrt(9.81 * max(depth, 0.05));
+    let wave_amp = smoothstep(0.6, 0.95, fr) * (1.0 - smoothstep(1.5, 2.2, fr))
+        * smoothstep(0.35, 0.6, break_up)
         * smoothstep(0.5 * px, 1.5 * px, lam * 0.25);
     // Only crests show (one shade up); troughs stay the water's own colour, so calm water
     // is calm and the eye reads a few bright arcs instead of a checkerboard of shades.
     if crest * wave_amp > 0.75 {
-        level += 1.0;
+        level = min(level + 0.8, 3.4);
     }
     // Foam (white_plume: synth.wgsl river_rules - Froude, collars, wakes, falls - and the
     // surf zone, where waves break at depth < H / 0.78) is the same carried pattern pushed
@@ -277,8 +285,10 @@ fn water_look(g: GroundSite) -> GOut {
             foam = max(foam, select(0.25, 0.8, roll < mix(0.45, 0.15, x)) * (1.0 - x * 0.6));
         }
     }
-    let carry = lines + foam * 0.9;
-    if carry > 1.25 && foam > 0.03 {
+    // Foam covers a share of the water that grows with the white amount: even full white
+    // leaves the troughs of the carried pattern showing, so it reads as streaming foam.
+    let carry = lines + foam * 0.55;
+    if carry > 1.08 && foam > 0.03 {
         level = 5.0;
     } else if carry > 0.95 && foam > 0.03 {
         level = max(level, 4.0);

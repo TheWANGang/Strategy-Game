@@ -244,7 +244,9 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, conve
         // lines, and octaves sharing one axis add up to square terraces and right angles.
         let ra = f32(k) * 1.23 + 0.31;
         let rq = vec2<f32>(xz.x * cos(ra) - xz.y * sin(ra), xz.x * sin(ra) + xz.y * cos(ra));
-        weather += (vnoise(rq / lam + vec2<f32>(f32(k) * 7.31, f32(k) * 3.17), 101u + k) * 2.0 - 1.0) * amp * band(lam, texel);
+        // Gradient noise: value noise is flat along its lattice lines, and those flats line
+        // up into evenly spaced parallel ribs down a slope.
+        weather += (gnoise(rq / lam + vec2<f32>(f32(k) * 7.31, f32(k) * 3.17), 101u + k) * 2.0 - 1.0) * amp * band(lam, texel);
         lam *= 0.5;
     }
 
@@ -449,7 +451,7 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
     let d_stay = clamp(13.0 * depth * slope, 0.03, 2.5);
     // Boulder share by channel type: few in pool-riffle, many in step-pool and cascade.
     // Rills (shallow, narrow) carry gravel, not boulders.
-    let share = mix(0.03, 0.45, smoothstep(0.008, 0.09, slope)) * mix(0.6, 1.2, hard)
+    let share = mix(0.02, 0.28, smoothstep(0.01, 0.09, slope)) * mix(0.6, 1.1, hard)
         * smoothstep(0.25, 0.6, depth) * smoothstep(1.0, 2.5, hw);
     let cell = exp2(ceil(log2(max(d_stay * 3.0, 0.4))));
     let wear = 1.0 - exp(-s_along / 4000.0);
@@ -493,8 +495,8 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
             let along = dot(q, tang);
             let lat = abs(q.x * tang.y - q.y * tang.x);
             let reach_top = smoothstep(0.5, 0.9, r * 1.3 / max(depth, 0.05));
-            if along > 0.0 && along < r * 5.0 && lat < r * (0.9 - 0.12 * along / r) {
-                wake = max(wake, (1.0 - along / (r * 5.0)) * reach_top);
+            if along > 0.0 && along < r * 3.0 && lat < r * (0.8 - 0.2 * along / r) {
+                wake = max(wake, (1.0 - along / (r * 3.0)) * reach_top);
             }
         }
     }
@@ -511,9 +513,16 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
     let into = min(dot(fv, -near_n), 0.0);
     fv = fv + near_n * into * grip;
     fv *= 1.0 + 0.5 * grip;
-    let h_loc = max(water - bed, 0.02);
-    let fr = length(fv) / sqrt(9.81 * h_loc);
-    var white = smoothstep(0.9, 1.5, fr);
+    // Over a rock just awash the film is too thin to make a wave: it slides over wet stone
+    // (its white comes from the collar rule round the block, not from Froude).
+    let h_loc = max(water - bed, 0.12);
+    // White needs the whole flow to be supercritical (Froude on the reach depth): a shallow
+    // bar in a calm ford gives local Fr > 1 too, but there the water only ripples (those
+    // standing ripples are drawn in water_look), it doesn't tear into foam.
+    let fr = length(fv) / sqrt(9.81 * max(depth, 0.12)) * sqrt(clamp(depth / h_loc, 1.0, 2.0));
+    // Supercritical flow alone is smooth (a glassy chute); it tears into white only well past
+    // Fr = 1, where the surface can no longer hold the waves the bed throws up.
+    var white = smoothstep(1.4, 2.4, fr);
     white = max(white, wake * smoothstep(0.35, 0.8, fr));
     // Collar: the ring of water round a block standing near or above the surface.
     if near_sd > 0.0 && near_sd < near_r * 0.45 && top + bed_in > water - 0.25 {
@@ -538,9 +547,11 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
         let x_land = v_lip * sqrt(2.0 * drop / 9.81);
         let y_jet = y_top - 9.81 * x_top * x_top / (2.0 * v_lip * v_lip);
         let y_low = y_top - drop;
+        // A low step only ripples over its lip; the jet aerates once it falls freely.
+        let fall_white = smoothstep(0.15, 0.6, drop);
         if x_top < x_land {
             surf = max(surf, y_jet);
-            white = max(white, 0.65);
+            white = max(white, 0.65 * fall_white);
         }
         let v_imp = sqrt(v_lip * v_lip + 19.62 * drop);
         let h1 = max(v_lip * max(depth, 0.05) / v_imp, 0.02);
@@ -553,7 +564,7 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
         // White from where it lands, fading over a few jump heights downstream.
         // It rises over the boil and fades to nothing downstream (no hard band ends).
         let spread = boil_w * 3.0;
-        white = max(white, smoothstep(-boil_w, 0.0, dx) * (1.0 - smoothstep(0.0, spread, dx)));
+        white = max(white, smoothstep(-boil_w, 0.0, dx) * (1.0 - smoothstep(0.0, spread, dx)) * fall_white);
     } else if drop > 0.05 {
         white = max(white, 0.85 * (1.0 - smoothstep(-drop * 0.3, drop * 1.5, lip)));
     }
@@ -685,11 +696,14 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             // flat and drops at a jagged lip, so the step height is slope x spacing: steep
             // hard-rock reaches make waterfalls, steep soft ones make cascades.
             let reach_slope = max((seg.water_y_m.x - seg.water_y_m.y) / seg_len, 0.0005);
-            let w_step = smoothstep(0.025, 0.045, reach_slope);
+            // Steps need stones that span the channel, so only narrow streams step; a wide
+            // river at the same slope runs as a rapid over a plane bed.
+            let w_step = smoothstep(0.025, 0.045, reach_slope) * (1.0 - smoothstep(4.0, 8.0, hw));
             var lip = 1.0e4;
             var drop = 0.0;
             var x_top = 1.0e4; // m past the top of the last fall
             var y_top = 0.0;   // the water level at that top
+            let y_even = y; // the water line before steps: banks follow this, not the steps
             if w_step > 0.0 {
                 let step_l = max(hw * 2.0 * mix(1.0, 3.5, hard), 2.0);
                 let k0 = floor(s_along / step_l);
@@ -720,7 +734,10 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             // Round channel up to surface at the bank; on low coastal sand, flare the rim
             // smoothly outward so beaches slope gently into the water (no dark 1-dab scarp line).
             let t = clamp(d / max(hw * mix(1.55, 1.0, land_above_sea), 0.5), 0.0, 1.0);
-            let profile = y - depth * (1.0 - smoothstep(0.0, 1.0, t)) + wall;
+            // Steps are cut in the bed only; the banks and valley walls follow the even fall
+            // line (carrying the steps up the walls drew evenly spaced ribs on every bank).
+            let y_bank = mix(y, y_even, smoothstep(0.85, 1.3, d / max(hw, 0.5)));
+            let profile = y_bank - depth * (1.0 - smoothstep(0.0, 1.0, t)) + wall;
             let open_fade = select(1.0, smoothstep(-4.5, 2.0, bed0 - sea_y), is_open_water);
             let fade = (1.0 - smoothstep(0.35, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)))) * open_fade;
             let c = smax_zero(bed0 - profile, 2.8) * fade;
