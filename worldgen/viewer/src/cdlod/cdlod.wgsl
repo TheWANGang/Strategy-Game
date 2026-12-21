@@ -463,7 +463,7 @@ fn cs_ground_list(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_
     var listed = false;
     if px.x < size.x && px.y < size.y {
         let dab = textureLoad(cs_dab, px, 0);
-        if dab.w > 1.5 {
+        if dab.w > 1.5 && dab.w < 2.5 {
             let q = dab_pixel(dab.xyz, size);
             listed = all(q == px) || any(textureLoad(cs_dab, q, 0) != dab);
         }
