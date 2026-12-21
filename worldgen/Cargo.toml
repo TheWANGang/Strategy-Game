@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Platform-independent sin/exp/pow (src/fmath.rs): one seed, one world, native or browser.
+libm = "0.2"
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -25,6 +25,7 @@ use std::collections::BinaryHeap;
 use crate::geology::Geology;
 use crate::grid::{D8_DIST, D8_DX, D8_DY, WorldGrid};
 use crate::noise::{GradientNoise, Rng};
+use crate::fmath::DetMath;
 
 /// Drainage area exponent `m` of the stream power law (`n` = 1).
 const M_EXP: f32 = 0.45;
@@ -176,7 +177,7 @@ pub fn evolve(
         *u = if *sea {
             0.0
         } else {
-            0.08 + (*u / max_u).powf(1.35)
+            0.08 + (*u / max_u).dpowf(1.35)
         };
     }
 
@@ -218,7 +219,7 @@ pub fn evolve(
             };
             let rock = geology.rock_at(i, h[i]);
             let a = drainage.area[i] as f32 * cell_area;
-            let s_channel = scale * uplift[i] / rock.erodibility() * a.powf(-M_EXP);
+            let s_channel = scale * uplift[i] / rock.erodibility() * a.dpowf(-M_EXP);
             let s = s_channel.min(rock.critical_slope());
             next[i] = base + s * drainage.dist[i] * cell_m + 0.05;
         }
@@ -235,12 +236,12 @@ pub fn evolve(
             land.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
             let p = land[k].max(1.0);
             let ratio = (target_peak_m / p).clamp(0.25, 4.0);
-            scale *= ratio.powf(0.8);
+            scale *= ratio.dpowf(0.8);
             if it + 1 < iterations {
                 // Blend toward the new surface; settles the drainage tree.
                 for i in 0..n {
                     if !is_sea[i] {
-                        h[i] = 0.5 * h[i] + 0.5 * next[i] * ratio.powf(0.8);
+                        h[i] = 0.5 * h[i] + 0.5 * next[i] * ratio.dpowf(0.8);
                     }
                 }
                 continue;

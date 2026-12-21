@@ -28,6 +28,7 @@ use crate::grid::{D4_DX, D4_DY, D8_DX, D8_DY, WorldGrid};
 use crate::landforms;
 use crate::noise::{GradientNoise, Rng};
 use crate::types::WorldParams;
+use crate::fmath::DetMath;
 
 /// A place the generator made on purpose, for play.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -219,8 +220,8 @@ fn exposure(grid: &WorldGrid, i: usize, cell_m: f32) -> f32 {
     for a in 0..16 {
         let ang = a as f32 / 16.0 * std::f32::consts::TAU;
         for r in [0.25_f32, 0.5, 1.0] {
-            let dx = (ang.cos() * reach * r).round() as i32;
-            let dy = (ang.sin() * reach * r).round() as i32;
+            let dx = (ang.dcos() * reach * r).round() as i32;
+            let dy = (ang.dsin() * reach * r).round() as i32;
             total += 1;
             match grid.step(x, y, dx, dy) {
                 Some((nx, ny)) => {
@@ -342,7 +343,7 @@ fn shape_sea_floor(grid: &mut WorldGrid, params: &WorldParams, cell_m: f32, seed
         let depth = if dm < shelf_m {
             // Start the shallow shelf smoothly at 0.2 m (never a 2.0 m vertical cliff step at dm=0
             // that creates a dark 1-dab pencil line along flat sandy beaches!).
-            0.2 + (shelf_depth - 0.2) * (dm / shelf_m).powf(0.85)
+            0.2 + (shelf_depth - 0.2) * (dm / shelf_m).dpowf(0.85)
         } else {
             let t = ((dm - shelf_m) / slope_m).clamp(0.0, 1.0);
             shelf_depth + (abyss - shelf_depth) * t * t * (3.0 - 2.0 * t)
@@ -449,7 +450,7 @@ fn make_harbours(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &mut 
         for (k, &c) in path.iter().enumerate() {
             let s = k as f32 / last;
             // Funnel smoothly open at the sea mouth (s = 0), tapering naturally upstream (s -> 1).
-            let bell = (1.0 - s).powf(0.85) * (0.75 + 0.45 * (std::f32::consts::PI * s).sin());
+            let bell = (1.0 - s).dpowf(0.85) * (0.75 + 0.45 * (std::f32::consts::PI * s).dsin());
             let hw_m = 220.0 + 780.0 * bell;
             let depth = 3.5 + 11.5 * (1.0 - s);
             let (cx, cy) = (c % w, c / w);
@@ -464,10 +465,10 @@ fn make_harbours(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &mut 
                     continue;
                 }
                 // Smooth cosine trough: zero hard circular cliff cutoff.
-                let smooth_t = 0.5 + 0.5 * (t * std::f32::consts::PI).cos();
+                let smooth_t = 0.5 + 0.5 * (t * std::f32::consts::PI).dcos();
                 let target = -depth * smooth_t;
                 // Blend gently into higher valley flanks instead of binary `< 25 + 40*t`.
-                let bank_fade = (1.0 - ((grid.elevation_m[j] - 8.0) / 52.0).clamp(0.0, 1.0)).powf(1.5);
+                let bank_fade = (1.0 - ((grid.elevation_m[j] - 8.0) / 52.0).clamp(0.0, 1.0)).dpowf(1.5);
                 if bank_fade > 0.01 {
                     let blended = grid.elevation_m[j] + (target - grid.elevation_m[j]) * smooth_t * bank_fade;
                     if blended < grid.elevation_m[j] {
@@ -557,8 +558,8 @@ fn make_lagoons(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &mut V
             sxy += (x - mx) * (y - my);
             syy += (y - my) * (y - my);
         }
-        let theta = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-        let t = (theta.cos(), theta.sin());
+        let theta = 0.5 * (2.0 * sxy).datan2(sxx - syy);
+        let t = (theta.dcos(), theta.dsin());
         let mut nrm = (-t.1, t.0);
         let (mut ox, mut oy) = (0.0, 0.0);
         for &(j, _) in &area {
@@ -685,14 +686,14 @@ fn make_archipelagos(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &
         let mut r_m = rng.range_f32(700.0, 1300.0);
         let mut peak = rng.range_f32(40.0, 110.0);
         let (mut px, mut py) = (sx as f32, sy as f32);
-        let mut heading = dy0.atan2(dx0);
+        let mut heading = dy0.datan2(dx0);
         let mut placed = 0;
         for k in 0..count {
             heading += rng.range_f32(-0.3, 0.3);
             // Uneven spacing and size: chains bunch and thin out.
             let s = step_m / cell_m * rng.range_f32(0.6, 1.4) * if k == 0 { 0.8 } else { 1.0 };
-            px += heading.cos() * s;
-            py += heading.sin() * s;
+            px += heading.dcos() * s;
+            py += heading.dsin() * s;
             // On a bounded map the chain ends at the frame.
             let margin = 0.06;
             let (fw, fh) = (w as f32, grid.height as f32);
@@ -713,7 +714,7 @@ fn make_archipelagos(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &
             for _ in 0..rng.range_usize(0, 4) {
                 let a = rng.range_f32(0.0, std::f32::consts::TAU);
                 let d = r_m * size * rng.range_f32(1.2, 2.2) / cell_m;
-                bits.push((px + a.cos() * d, py + a.sin() * d, r_m * size * rng.range_f32(0.2, 0.4), peak * 0.3, 1.2));
+                bits.push((px + a.dcos() * d, py + a.dsin() * d, r_m * size * rng.range_f32(0.2, 0.4), peak * 0.3, 1.2));
             }
             for (bx, by, rr_m, pk, stretch) in bits {
                 let (bxi, byi) = (
@@ -722,7 +723,7 @@ fn make_archipelagos(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &
                 );
                 let r = (rr_m / cell_m).max(0.7);
                 let wob = rng.range_f32(0.0, 100.0);
-                let (ca, sa) = (heading.cos(), heading.sin());
+                let (ca, sa) = (heading.dcos(), heading.dsin());
                 for (j, _) in disc(grid, bxi, byi, r * stretch * 2.2) {
                     let dx = grid.delta_x(bx, (j % w) as f32);
                     let dy = grid.delta_y(by, (j / w) as f32);
@@ -730,8 +731,8 @@ fn make_archipelagos(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &
                     let al = (dx * ca + dy * sa) / stretch;
                     let ac = -dx * sa + dy * ca;
                     let d = (al * al + ac * ac).sqrt();
-                    let ang = ac.atan2(al);
-                    let edge = r * (1.0 + 0.22 * (ang * 3.0 + wob).sin() + 0.1 * (ang * 7.0 + wob * 1.7).sin());
+                    let ang = ac.datan2(al);
+                    let edge = r * (1.0 + 0.22 * (ang * 3.0 + wob).dsin() + 0.1 * (ang * 7.0 + wob * 1.7).dsin());
                     let t = d / edge;
                     // Low shores on a shallow bank: a broad rise to a modest summit.
                     let z = if t < 1.0 {

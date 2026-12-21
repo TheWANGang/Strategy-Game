@@ -18,6 +18,7 @@ use crate::grid::{D8_DX, D8_DY, WorldGrid};
 use crate::landforms::CHANNEL_CELLS;
 use crate::noise::{GradientNoise, Rng};
 use crate::types::{BiomeId, ClimateRegime, MaterialId, WorldParams, cell_flags};
+use crate::fmath::DetMath;
 
 /// Landform element of a cell (`u8`).
 #[repr(u8)]
@@ -414,7 +415,7 @@ fn site_factors(grid: &WorldGrid, params: &WorldParams) -> Site {
     let twi: Vec<f32> = (0..n)
         .map(|i| {
             let a = grid.flow_accum[i].max(1) as f32 * cell_m;
-            (a / tan[i].max(0.008)).ln()
+            (a / tan[i].max(0.008)).dln()
         })
         .collect();
 
@@ -523,7 +524,7 @@ fn classify_landforms(grid: &mut WorldGrid, s: &Site) {
         let t = s.tan[i];
         let ca = s.channel_area[i];
         let fp_depth = if ca >= CHANNEL_CELLS * 4 {
-            1.5 + (ca as f32 / CHANNEL_CELLS as f32).log2() * 0.9
+            1.5 + (ca as f32 / CHANNEL_CELLS as f32).dlog2() * 0.9
         } else {
             0.0
         };

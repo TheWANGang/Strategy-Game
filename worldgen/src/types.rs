@@ -2,6 +2,7 @@
 //! matching ADR 0019, ADR 0020, ADR 0022, and ADR 0023.
 
 use serde::{Deserialize, Serialize};
+use crate::fmath::DetMath;
 
 /// Incremented whenever the generation algorithm or output schema changes materially.
 pub const GENERATOR_VERSION: u32 = 3;
@@ -257,7 +258,7 @@ impl ClimateRegime {
 /// across the wrap.
 pub fn zonal_latitude(y: usize, h: usize) -> f32 {
     let v = (y as f32 + 0.5) / h as f32;
-    (v * std::f32::consts::TAU).sin().abs()
+    (v * std::f32::consts::TAU).dsin().abs()
 }
 
 /// The zonal ladder from equator to pole: the baseline climate at each latitude, as the

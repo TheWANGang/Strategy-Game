@@ -8,6 +8,7 @@ use crate::grid::WorldGrid;
 use crate::landforms;
 use crate::noise::{GradientNoise, Rng};
 use crate::types::{PlateInfo, WorldParams, WorldPreset};
+use crate::fmath::DetMath;
 
 /// Builds the base heightfield, tectonic plates, calibrated sea level, and light erosion.
 pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
@@ -53,8 +54,8 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             oceanic,
             center_x: cx,
             center_y: cy,
-            vel_x: angle.cos() * speed,
-            vel_y: angle.sin() * speed,
+            vel_x: angle.dcos() * speed,
+            vel_y: angle.dsin() * speed,
             base_elevation,
             cell_count: 0,
         });
@@ -261,7 +262,7 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                         * (1.0 - ring_outer)
                         + outer * ring_outer;
                     // Carve a few natural strait corridors out of the ring.
-                    let ang = dv.atan2(du);
+                    let ang = dv.datan2(du);
                     for &sa in &strait_angles {
                         let mut da = (ang - sa).rem_euclid(TAU);
                         if da > std::f32::consts::PI {
@@ -367,10 +368,10 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
         let rel = val - sea_raw;
         grid.elevation_m[i] = if rel >= 0.0 {
             // Concave curve gives broad fertile plains with dramatic alpine peaks.
-            (rel / max_above).powf(1.28) * (3600.0 + params.ruggedness * 1800.0) * params.relief
+            (rel / max_above).dpowf(1.28) * (3600.0 + params.ruggedness * 1800.0) * params.relief
         } else {
             // Shallow coastal shelves dropping down to abyssal plains.
-            -(((-rel) / max_below).powf(0.95) * 4400.0 * params.relief)
+            -(((-rel) / max_below).dpowf(0.95) * 4400.0 * params.relief)
         };
     }
     grid.sea_level_m = 0.0;
@@ -493,8 +494,8 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
             let len = (dir_x * dir_x + dir_y * dir_y).sqrt();
             if len < 1e-4 {
                 let a = rng.range_f32(0.0, TAU);
-                dir_x = a.cos();
-                dir_y = a.sin();
+                dir_x = a.dcos();
+                dir_y = a.dsin();
             } else {
                 dir_x /= len;
                 dir_y /= len;
@@ -578,8 +579,8 @@ impl Spine {
         for _ in 0..n {
             points.push((x, y));
             heading += rng.range_f32(-0.35, 0.35);
-            x += heading.cos() * step;
-            y += heading.sin() * step;
+            x += heading.dcos() * step;
+            y += heading.dsin() * step;
         }
         Spine {
             points,
@@ -610,7 +611,7 @@ impl Spine {
                 best_t = k as f32 + t;
             }
         }
-        let across = (-best_d2 / (2.0 * self.sigma * self.sigma)).exp();
+        let across = (-best_d2 / (2.0 * self.sigma * self.sigma)).dexp();
         if across < 0.01 {
             return 0.0;
         }
@@ -638,7 +639,7 @@ impl Fault {
         let side = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
         Fault {
             centre: (rng.range_f32(0.0, w), rng.range_f32(0.0, h)),
-            dir: (a.cos(), a.sin()),
+            dir: (a.dcos(), a.dsin()),
             half_len: w.min(h) * rng.range_f32(0.2, 0.45),
             throw: side * rng.range_f32(0.05, 0.13),
             width: rng.range_f32(0.8, 1.8),
@@ -657,7 +658,7 @@ impl Fault {
             return 0.0;
         }
         let step = smoothstep(-self.width, self.width, across) - 0.5;
-        let trough = (-(across / (self.width * 2.5)).powi(2)).exp() * 0.008;
+        let trough = (-(across / (self.width * 2.5)).powi(2)).dexp() * 0.008;
         (self.throw * step - trough) * ends
     }
 }

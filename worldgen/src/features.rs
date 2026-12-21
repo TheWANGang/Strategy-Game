@@ -12,6 +12,7 @@ use crate::types::{
     CandidateCanal, Place, PlaceKind, ResourceSummary, Route, RouteKind, StartSite,
     ValidationReport, WorldParams, cell_flags, resource_bits,
 };
+use crate::fmath::DetMath;
 
 #[derive(Debug, Clone)]
 pub struct ExtractedWorld {
@@ -239,7 +240,7 @@ pub fn extract_features(
                 val += 14.0;
             }
             if (grid.flags[i] & cell_flags::IS_RIVER) != 0 {
-                val += 20.0 + (grid.flow_accum[i] as f32).ln().min(8.0) * 2.5;
+                val += 20.0 + (grid.flow_accum[i] as f32).dln().min(8.0) * 2.5;
             }
             if val >= 28.0 {
                 inland_candidates.push((val, i));
@@ -350,8 +351,8 @@ fn harbour_shelter_score(grid: &WorldGrid, x: usize, y: usize) -> f32 {
     let rays = 16usize;
     for r in 0..rays {
         let ang = (r as f32 / rays as f32) * TAU;
-        let dx = ang.cos();
-        let dy = ang.sin();
+        let dx = ang.dcos();
+        let dy = ang.dsin();
         let mut hit = false;
         for dist in 2..=10 {
             let sx = (x as f32 + dx * dist as f32).round() as i32;

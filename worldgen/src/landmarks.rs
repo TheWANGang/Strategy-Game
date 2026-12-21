@@ -13,6 +13,7 @@ use crate::geology::Rock;
 use crate::grid::{D8_DX, D8_DY, WorldGrid};
 use crate::noise::Rng;
 use crate::types::{WorldParams, cell_flags};
+use crate::fmath::DetMath;
 
 /// Shape landmarks into the terrain (call after coasts, before hydrology).
 pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
@@ -40,16 +41,16 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 .map(|k| {
                     let off = if k == 0 { 0.0 } else { (k as f32 * 2.0 - 3.0) * r * rng.range_f32(0.45, 0.7) };
                     let size = if k == 0 { 1.0 } else { rng.range_f32(0.5, 0.8) };
-                    (off * dir.cos(), off * dir.sin(), size, size.powf(1.5), Outline::new(&mut rng, 1.5, 1.4, (0, 2)))
+                    (off * dir.dcos(), off * dir.dsin(), size, size.dpowf(1.5), Outline::new(&mut rng, 1.5, 1.4, (0, 2)))
                 })
                 .collect();
             stamp(grid, x, y, r * 2.4, |d, a| {
-                let (px, py) = (d * a.cos(), d * a.sin());
+                let (px, py) = (d * a.dcos(), d * a.dsin());
                 let mut best = (0.0f32, false);
                 for (ox, oy, size, tall, outline) in &domes {
                     let (qx, qy) = (px - ox, py - oy);
                     let dq = (qx * qx + qy * qy).sqrt();
-                    let q = dq / (r * size * outline.at(qy.atan2(qx)));
+                    let q = dq / (r * size * outline.at(qy.datan2(qx)));
                     // Steep flanks, rounded crown, short apron.
                     let crown = (1.0 - q * q).max(0.0).sqrt();
                     let apron = 0.12 * (1.0 - smoothstep(1.0, 1.3, q));
@@ -89,7 +90,7 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 let scree = 0.35 * (1.0 - smoothstep(rr, rr * 1.7, d));
                 (table.max(scree), d < rr + edge)
             }, Some(rock))
-            .flat_to(grid, |dx, dy| top + dip * (dx * dip_dir.cos() + dy * dip_dir.sin()));
+            .flat_to(grid, |dx, dy| top + dip * (dx * dip_dir.dcos() + dy * dip_dir.dsin()));
             grid.places.push(Place { kind: PlaceKind::Mesa, x, y });
         }
     }
@@ -110,8 +111,8 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             let wall = (r * 0.25).max(1.0);
             stamp(grid, x, y, r * 2.2, |d, a| {
                 let rr = r * outline.at(a);
-                let ring = (-((d - rr) / wall).powi(2)).exp();
-                let outer = (-((d - rr).max(0.0) / (r * 0.6)).powi(2)).exp();
+                let ring = (-((d - rr) / wall).powi(2)).dexp();
+                let outer = (-((d - rr).max(0.0) / (r * 0.6)).powi(2)).dexp();
                 (rim_h * ring.max(outer * 0.6), false)
             }, Some(Rock::Basalt))
             .raise(grid);
@@ -237,14 +238,14 @@ impl Outline {
     fn at(&self, angle: f32) -> f32 {
         let mut r = 1.0;
         for (k, (a, p)) in self.terms.iter().enumerate() {
-            r += a * ((k as f32 + 1.0) * angle + p).cos();
+            r += a * ((k as f32 + 1.0) * angle + p).dcos();
         }
         for &(a0, w, depth) in &self.notches {
             let da = (angle - a0 + 3.1416).rem_euclid(6.2832) - 3.1416;
-            r *= 1.0 - depth * (-(da / w).powi(2)).exp();
+            r *= 1.0 - depth * (-(da / w).powi(2)).dexp();
         }
         // Ellipse of equal area: semi-axes sqrt(s) and 1/sqrt(s).
-        let (c, s) = ((angle - self.turn).cos(), (angle - self.turn).sin());
+        let (c, s) = ((angle - self.turn).dcos(), (angle - self.turn).dsin());
         let s2 = self.stretch;
         r / ((c * c / s2) + (s * s * s2)).sqrt()
     }
@@ -284,7 +285,7 @@ fn stamp(
     for (j, d) in disc(grid, x, y, radius) {
         let (cx, cy) = grid.coords(j);
         let (dx, dy) = (grid.delta_x(x as f32, cx as f32), grid.delta_y(y as f32, cy as f32));
-        let (v, core) = f(d, dy.atan2(dx));
+        let (v, core) = f(d, dy.datan2(dx));
         out.push((j, v, dx, dy));
         if core {
             if let Some(r) = rock {

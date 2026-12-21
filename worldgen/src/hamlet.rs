@@ -6,6 +6,7 @@
 use std::collections::BinaryHeap;
 
 use crate::detail::{DetailChunk, hash01, mat};
+use crate::fmath::DetMath;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Roof {
@@ -240,7 +241,7 @@ fn texels_in_rect(
     pad: f32,
     mut f: impl FnMut(usize, usize, f32),
 ) {
-    let (s, co) = yaw.sin_cos();
+    let (s, co) = yaw.dsin_cos();
     let r = (len * len + wid * wid).sqrt() * 0.5 + pad;
     texels_near(ch, c[0], c[1], r, |i, j, _| {
         let px = ch.origin_m[0] + (i as f32 + 0.5) * ch.texel_m - c[0];
@@ -271,7 +272,7 @@ pub fn grow(
     }
     // To the woods (or just out to the fields): a point some way off in a seeded direction.
     let a = hash01(seed, 1, 11) * std::f32::consts::TAU;
-    let far = [centre[0] + a.cos() * 260.0, centre[1] + a.sin() * 260.0];
+    let far = [centre[0] + a.dcos() * 260.0, centre[1] + a.dsin() * 260.0];
     let to_woods = route(
         ch,
         centre,
@@ -309,13 +310,13 @@ pub fn grow(
                 let off = 9.0 + hash01(seed, n as u32 * 2 + (side > 0.0) as u32, 12) * 4.0;
                 let q = [p[0] - dir[1] * side * off, p[1] + dir[0] * side * off];
                 // Door towards the path: the path lies on -side across the house.
-                cands.push((q, dir[1].atan2(dir[0]), -side, n as f32 * 8.0));
+                cands.push((q, dir[1].datan2(dir[0]), -side, n as f32 * 8.0));
             }
         }
     }
     for k in 0..10 {
         let a = k as f32 / 10.0 * std::f32::consts::TAU + hash01(seed, k, 13) * 0.4;
-        let q = [centre[0] + a.cos() * 17.0, centre[1] + a.sin() * 17.0];
+        let q = [centre[0] + a.dcos() * 17.0, centre[1] + a.dsin() * 17.0];
         // Long side tangent to the ring, door facing the fire.
         cands.push((q, a + std::f32::consts::FRAC_PI_2, -1.0, 0.0));
     }
@@ -412,7 +413,7 @@ pub fn grow(
                 }
             },
         );
-        let (s, c) = h.yaw.sin_cos();
+        let (s, c) = h.yaw.dsin_cos();
         let across = [-s, c];
         let door = [
             h.x + across[0] * h.door_side * (h.width * 0.5 + 1.5),

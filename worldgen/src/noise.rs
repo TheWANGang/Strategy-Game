@@ -4,6 +4,7 @@
 //! seamlessly around the globe without a vertical seam.
 
 use std::f32::consts::TAU;
+use crate::fmath::DetMath;
 
 /// Fast, deterministic, reproducible 64-bit PRNG (Xoshiro256** seeded via SplitMix64).
 #[derive(Debug, Clone)]
@@ -52,7 +53,10 @@ impl Rng {
         if hi <= lo {
             return lo;
         }
-        lo + (self.next_u64() as usize) % (hi - lo)
+        // The low 32 bits of the draw on every platform: `as usize` alone kept 32 in the
+        // browser and 64 natively, so the same draw picked another index (another permutation,
+        // another world). 32 keeps the worlds the browser has always made.
+        lo + (self.next_u64() as u32 as usize) % (hi - lo)
     }
 
     pub fn derive_seed(&mut self, salt: u64) -> u64 {
@@ -198,8 +202,8 @@ impl GradientNoise {
                 let radius = freq * aspect / TAU;
                 let angle = u * TAU;
                 self.sample3(
-                    angle.cos() * radius + off[0],
-                    angle.sin() * radius + off[1],
+                    angle.dcos() * radius + off[0],
+                    angle.dsin() * radius + off[1],
                     v * freq + off[2],
                 )
             } else {

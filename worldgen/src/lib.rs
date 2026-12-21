@@ -15,6 +15,7 @@ pub mod cover;
 pub mod detail;
 pub mod export;
 pub mod features;
+pub mod fmath;
 pub mod geology;
 pub mod grid;
 pub mod hamlet;

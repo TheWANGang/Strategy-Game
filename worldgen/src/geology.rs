@@ -18,6 +18,7 @@
 
 use crate::grid::WorldGrid;
 use crate::noise::{GradientNoise, Rng};
+use crate::fmath::DetMath;
 
 /// Bedrock type at the surface (`u8` in `terrain.bin`).
 #[repr(u8)]
@@ -284,7 +285,7 @@ impl Geology {
                 total,
                 offset_m,
                 dip,
-                dip_dir: (ang.cos(), ang.sin()),
+                dip_dir: (ang.dcos(), ang.dsin()),
                 fold_amp,
                 fold_wavelength,
             });
@@ -412,7 +413,7 @@ impl Geology {
         let along = x * t.dip_dir.0 + y * t.dip_dir.1 + self.bend[i] * 0.5;
         let across = -x * t.dip_dir.1 + y * t.dip_dir.0 + self.bend[i];
         let fold = if t.fold_amp > 0.0 {
-            (across / t.fold_wavelength * std::f32::consts::TAU).sin() * t.fold_amp * self.plunge[i]
+            (across / t.fold_wavelength * std::f32::consts::TAU).dsin() * t.fold_amp * self.plunge[i]
         } else {
             0.0
         };

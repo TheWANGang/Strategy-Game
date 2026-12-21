@@ -25,6 +25,7 @@ use crate::grid::WorldGrid;
 use crate::landscape::Habitat;
 use crate::noise::{GradientNoise, Rng};
 use crate::types::WorldParams;
+use crate::fmath::DetMath;
 
 /// What covers a cell. Stored as `u8` in `terrain.bin`.
 #[repr(u8)]
@@ -508,7 +509,7 @@ pub fn run_land_cover(grid: &WorldGrid, params: &WorldParams, seed: u64) -> Land
                 if t.abs() > 2.2 {
                     continue;
                 }
-                let mut s = (-0.5 * t * t).exp();
+                let mut s = (-0.5 * t * t).dexp();
                 s *= window(moist, nc.m_min, nc.m_max, 0.08);
                 s *= (1.0 + nc.wet * (wet - 0.4) * 1.8).clamp(0.05, 2.0);
                 s *= (1.0 + nc.soil * (soil - 0.5) * 1.4).clamp(0.05, 2.0);

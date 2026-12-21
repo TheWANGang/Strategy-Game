@@ -20,6 +20,7 @@
 use crate::grid::{D4_DX, D4_DY, WorldGrid};
 use crate::noise::{GradientNoise, Rng};
 use crate::types::{MaterialId, WorldParams, resource_bits};
+use crate::fmath::DetMath;
 
 /// Lapse rate, °C per metre.
 pub const LAPSE_C_PER_M: f32 = 0.0062;
@@ -61,7 +62,7 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                 let u = (x as f32 + 0.5) / w as f32;
                 let v = (y as f32 + 0.5) / h as f32;
                 let wobble = front.fbm_map(u, v, 3.0, aspect, 3, 2.0, 0.5, grid.wrap()) * 0.05;
-                ((v + wobble) * std::f32::consts::TAU).sin().abs()
+                ((v + wobble) * std::f32::consts::TAU).dsin().abs()
             })
             .collect();
     }
@@ -76,14 +77,14 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
         let lat_offset = if params.wrap_y {
             0.0
         } else {
-            -(lat.powf(1.48) - lat0.powf(1.48)) * 45.0
+            -(lat.dpowf(1.48) - lat0.dpowf(1.48)) * 45.0
         };
         // Which way the midday sun lies: toward the equator. On a torus that flips with the
         // hemisphere (the sign of the periodic latitude's slope).
         let sun_toward_y = if params.wrap_y {
             let vv = v * std::f32::consts::TAU;
             // d|lat|/dv has the sign of sin * cos; the equator lies the other way.
-            -(vv.sin() * vv.cos()).signum()
+            -(vv.dsin() * vv.dcos()).signum()
         } else if params.latitude_centre >= 0.0 {
             -1.0
         } else {
@@ -103,7 +104,7 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             let mean = spec.mean_c + lat_offset - z * LAPSE_C_PER_M + noise_c;
             // Continentality widens the seasonal range inland.
             let inland_km = sea_dist[i] * cell_m / 1000.0;
-            let range = spec.range_c * (0.85 + 0.25 * (1.0 - (-inland_km / 20.0).exp()));
+            let range = spec.range_c * (0.85 + 0.25 * (1.0 - (-inland_km / 20.0).dexp()));
 
             // Aspect: heat load from slope facing the sun. Latitude grows with y, so in
             // the northern hemisphere the equator, and the midday sun, lie toward -y.
@@ -161,7 +162,7 @@ pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                     sea_upwind += fade;
                 }
             }
-            let shadow = 1.0 - 0.5 * (1.0 - (-barrier.max(0.0) / 450.0).exp());
+            let shadow = 1.0 - 0.5 * (1.0 - (-barrier.max(0.0) / 450.0).dexp());
             // Orographic uplift on windward slopes of the broad relief.
             let sgx = (sample(grid, &smooth_e, x, y, 1, 0) - sample(grid, &smooth_e, x, y, -1, 0))
                 / (2.0 * cell_m);

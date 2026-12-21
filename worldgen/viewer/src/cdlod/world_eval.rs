@@ -145,6 +145,9 @@ fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
 /// - `EVAL_NO_GPU=1` (macro CPU-only mode; skips rendering and sub-cell GPU lattice audit)
 /// - `EVAL_NO_DIAG=1` (skips writing diagnostic elevation/slope/cover PNGs)
 /// - `EVAL_SITES=<sites.tsv>` (reuses exact site coordinates for A/B comparison)
+/// - `EVAL_DUMP=<dump.view.json>` (evaluates the dump's world instead of the seed list: its
+///   preset, seed, players, room and shape; adds a `dump` site at the frame's target and
+///   renders the dumped frame itself as `<seed>-dump-view.png`)
 pub fn run_world_eval(args: &[String]) -> Result<(), String> {
     let t_suite = std::time::Instant::now();
     let out_dir = args.first().ok_or("missing out_dir")?.clone();
@@ -167,6 +170,25 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
         })
         .unwrap_or_else(|| vec!["close".into(), "mid".into(), "far".into()]);
     let reuse_sites_path = std::env::var("EVAL_SITES").ok();
+    let dump: Option<super::view_dump::ViewDump> = match std::env::var("EVAL_DUMP") {
+        Ok(path) => {
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("EVAL_DUMP {path}: {e}"))?;
+            let d: super::view_dump::ViewDump =
+                serde_json::from_str(&text).map_err(|e| format!("EVAL_DUMP {path}: {e}"))?;
+            if d.recipe.is_none() {
+                return Err(format!("EVAL_DUMP {path}: the dump has no world recipe"));
+            }
+            Some(d)
+        }
+        Err(_) => None,
+    };
+    // The worlds to evaluate: the dump's, or `count` seeds from `first_seed` (6 players, Normal room).
+    let recipes: Vec<super::view_dump::WorldRecipe> = match &dump {
+        Some(d) => vec![d.recipe.clone().expect("checked above")],
+        None => (first_seed..first_seed + count)
+            .map(|seed| super::tools::recipe(&preset, seed))
+            .collect(),
+    };
 
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
 
@@ -211,10 +233,21 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
     );
     let mut seed_reports = Vec::new();
 
-    for seed in first_seed..first_seed + count {
+    for recipe in &recipes {
+        let seed = recipe.seed;
+        let preset = &recipe.preset;
         let t_gen = std::time::Instant::now();
-        let world = world::generate(&preset, seed, 6, 1, &world::Shape::default())
+        let world = world::generate(preset, seed, recipe.players, recipe.room, &recipe.shape)
             .map_err(|e| e.to_string())?;
+        if let Some(d) = &dump {
+            let print = super::view_dump::WorldPrint::of(&world, d.world.river_segments);
+            if print.terrain_fnv != d.world.terrain_fnv {
+                println!(
+                    "EVAL_DUMP: this world's terrain differs from the dump's ({} vs {}): the generator changed since",
+                    print.terrain_fnv, d.world.terrain_fnv
+                );
+            }
+        }
         let gen_ms = t_gen.elapsed().as_millis() as u64;
         let t_eval = std::time::Instant::now();
         let scale = ScaleConfig::default();
@@ -229,10 +262,16 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
             write_diagnostic_maps(&out_dir, seed, &world, &scale)?;
         }
 
-        let sites = match &reuse_sites_path {
+        let mut sites = match &reuse_sites_path {
             Some(path) => load_sites_tsv(path, seed, &scale)?,
             None => pick_world_sites(&world, &scale, seed),
         };
+        if let Some(d) = &dump {
+            let t = &world.terrain;
+            let cx = ((d.frame.target_m[0] / scale.cell_m) as usize).min(t.width - 1);
+            let cy = ((d.frame.target_m[2] / scale.cell_m) as usize).min(t.height - 1);
+            sites.insert(0, ("dump".to_string(), cx, cy));
+        }
 
         let mut site_reports = Vec::new();
         let mut subcell_acc = SubcellAccum::default();
@@ -240,7 +279,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
         if let Some((device, queue)) = &gpu {
             let mut renderer = CdlodRenderer::new(device, scale);
             renderer.load_world(device, queue, &world);
-            renderer.set_recipe(super::tools::recipe(&preset, seed));
+            renderer.set_recipe(recipe.clone());
 
             for (name, cx, cy) in &sites {
                 let t = &world.terrain;
@@ -258,6 +297,34 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                 );
 
                 let mut frames = Vec::new();
+                if let (Some(d), "dump") = (&dump, name.as_str()) {
+                    // The dumped frame itself: its camera, size and time.
+                    let f = &d.frame;
+                    renderer.time_override_s = Some(f.time_s);
+                    let rgba = renderer.render_snapshot(
+                        device,
+                        queue,
+                        DVec3::from_array(f.target_m),
+                        f.half_width_m,
+                        f.yaw_deg,
+                        f.pitch_deg,
+                        f.out_px[0],
+                        f.out_px[1],
+                    )?;
+                    renderer.time_override_s = None;
+                    let (fw, fh) = (f.out_px[0].max(64), f.out_px[1].max(64));
+                    if let Some((n, pts)) = renderer.read_ground_lattice(device, queue)? {
+                        subcell_acc.audit_lattice(n, &pts, t.sea_level_m);
+                    }
+                    let file = format!("{seed}-dump-view.png");
+                    if !no_images {
+                        write_png(&Path::new(&out_dir).join(&file), fw, fh, &rgba)?;
+                    }
+                    let mut fm = compute_frame_metrics(&rgba, fw, fh);
+                    fm.zoom = "view".to_string();
+                    fm.file = file;
+                    frames.push(fm);
+                }
                 let need_subcell = subcell_sites.contains(name.as_str());
                 for (zl, half_w, pitch) in zooms {
                     let in_zooms = only_zooms.iter().any(|z| z == zl);
