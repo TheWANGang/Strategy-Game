@@ -74,7 +74,7 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         if wl < 4.5 && lt_sunlit(pos, u.sun.xyz) < 0.5 {
             wl -= 1.0;
         }
-        col = lt_shade(id, clamp(water_shade(i32(floor(wl + 0.5 + (bayer4_world(xz, art * 2.0) - 0.5) * 0.25))), 0, 5));
+        col = lt_shade(id, clamp(water_shade(i32(floor(wl + 0.5))), 0, 5));
     } else {
         let n0 = normalize(nk.xyz * 2.0 - 1.0);
         // Facets: the ground is lit as world-fixed cells (never under an art pixel), each

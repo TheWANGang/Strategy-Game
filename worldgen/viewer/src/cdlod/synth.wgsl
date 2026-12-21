@@ -547,12 +547,11 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
         let boil = min(h2 * 0.35, drop * 0.4) * exp(-dx * dx / (boil_w * boil_w));
         surf = max(surf, y_low + boil);
         // White from where it lands, fading over a few jump heights downstream.
+        // It rises over the boil and fades to nothing downstream (no hard band ends).
         let spread = boil_w * 3.0;
-        if dx > -boil_w && dx < spread {
-            white = max(white, mix(1.0, 0.25, clamp(dx / spread, 0.0, 1.0)));
-        }
-    } else if drop > 0.05 && lip < drop * 1.5 {
-        white = max(white, select(mix(0.75, 0.3, lip / (drop * 1.5)), 0.85, lip < 0.0));
+        white = max(white, smoothstep(-boil_w, 0.0, dx) * (1.0 - smoothstep(0.0, spread, dx)));
+    } else if drop > 0.05 {
+        white = max(white, 0.85 * (1.0 - smoothstep(-drop * 0.3, drop * 1.5, lip)));
     }
     g_rr_water = surf;
     return vec4<f32>(bed, fv, white);

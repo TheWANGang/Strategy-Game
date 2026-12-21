@@ -256,24 +256,15 @@ fn water_look(g: GroundSite) -> GOut {
     let break_up = gnoise(vec2<f32>(s_m / (lam * 2.0), n_m / lam), 77u);
     let wave_amp = smoothstep(0.7, 2.2, f_spd) * smoothstep(0.35, 0.6, break_up)
         * smoothstep(0.5 * px, 1.5 * px, lam * 0.25);
-    if crest * wave_amp > 0.55 {
+    // Only crests show (one shade up); troughs stay the water's own colour, so calm water
+    // is calm and the eye reads a few bright arcs instead of a checkerboard of shades.
+    if crest * wave_amp > 0.75 {
         level += 1.0;
-    } else if crest * wave_amp < -0.6 {
-        level -= 0.8;
     }
-    // Slicks: faint lighter lines riding the current, on all moving water.
-    if lines > 0.78 && f_spd > 0.05 {
-        level += 0.6;
-    }
-
-    // A pale rim where water thins onto land.
-    if shore_px < 0.9 {
-        level = max(level, 3.6);
-    }
-
-    // Foam: how much comes from the rules (synth.wgsl river_rules: Froude, collars, wakes,
-    // falls) and from the surf zone (waves break where depth < H / 0.78). Its shape is the
-    // same carried noise at foam sizes (2 and 4 art px), so clumps form, drift and thin out.
+    // Foam (white_plume: synth.wgsl river_rules - Froude, collars, wakes, falls - and the
+    // surf zone, where waves break at depth < H / 0.78) is the same carried pattern pushed
+    // past a lower threshold: slicks thicken into foam lines, then into sheets, so white
+    // drifts, clumps and thins with the current and its edges are never straight.
     var foam = max(g.white_plume, 0.0);
     if is_open_coast {
         let zone = SEA_WAVE_H_M / 0.78;
@@ -283,13 +274,18 @@ fn water_look(g: GroundSite) -> GOut {
             foam = max(foam, select(0.25, 0.8, roll < mix(0.45, 0.15, x)) * (1.0 - x * 0.6));
         }
     }
-    if foam > 0.03 {
-        let fo = flow_fbm(q, v, g.time_s, 91u, 4.0, px);
-        if fo < foam * 0.75 {
-            level = 5.0;
-        } else if fo < foam {
-            level = max(level, 4.0);
-        }
+    let carry = lines + foam * 0.9;
+    if carry > 1.25 && foam > 0.03 {
+        level = 5.0;
+    } else if carry > 0.95 && foam > 0.03 {
+        level = max(level, 4.0);
+    } else if lines > 0.9 && f_spd > 0.3 {
+        level += 0.6;
+    }
+
+    // A pale rim where water thins onto land.
+    if shore_px < 0.9 {
+        level = max(level, 3.6);
     }
 
     if g.white_plume < -0.06 {
