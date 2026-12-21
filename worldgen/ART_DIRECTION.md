@@ -79,6 +79,10 @@ world format and the renderer to read as what they are.
 
 ## Next
 
+The target for rock, slopes and running water, with its formal basis, is in
+[docs/art/target-look.md](../docs/art/target-look.md).
+
+
 - Feature curves (breaklines) for coasts and cliffs, so a cliff is a true face at any zoom.
 - Sediment: beaches and spits fed by rivers and longshore drift instead of rules.
 - Basins and rifts between ranges on the torus; fewer, longer rivers with floodplains.
