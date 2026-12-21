@@ -189,7 +189,7 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
         t.crown_c = foot + vec3<f32>(0.0, (y0 + h) * 0.5, 0.0);
         let show_c = smoothstep(4.0, 8.0, h / px);
         t.bole0 = foot + vec3<f32>(0.0, mix(crown_low, -2.0, show_c), 0.0);
-        conifer(t, y0, 0.23 * h * width, mat, px);
+        conifer(t, y0, 0.26 * h * width, mat, px);
         return;
     }
     var cy = 0.6 * h;

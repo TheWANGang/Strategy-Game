@@ -167,10 +167,10 @@ fn conifer(t: TreeCtx, y0: f32, rb: f32, mat: u32, px: f32) {
     // The leader, tapering to the tip; its foot draws back into the crown as the tree shrinks.
     let low = t.bole0.y - t.foot.y;
     for (var i = 0u; i < 4u; i++) {
-        let r = t.limb_r * (1.0 - 0.24 * f32(i));
+        let r = t.limb_r * (1.0 - 0.28 * f32(i));
         if low < y0 && (i == 0u || branch_shows(r, px)) {
-            let a = mix(low, 0.94 * t.h, f32(i) * 0.25);
-            let b = mix(low, 0.94 * t.h, f32(i + 1u) * 0.25);
+            let a = mix(low, 0.8 * t.h, f32(i) * 0.25);
+            let b = mix(low, 0.8 * t.h, f32(i + 1u) * 0.25);
             emit_limb(t, t.foot + up * a, t.foot + up * b, r, -0.3);
         }
     }
@@ -184,8 +184,8 @@ fn conifer(t: TreeCtx, y0: f32, rb: f32, mat: u32, px: f32) {
             // Just under the spray it carries.
             var p0 = base + up * (b.y0 - r);
             for (var m = 1; m <= 2; m++) {
-                let d = 0.35 * f32(m) * b.len;
-                let p1 = base + vec3<f32>(b.dir.x * d, b.y0 + bough_rise(b, d) - 2.0 * r, b.dir.y * d);
+                let d = 0.25 * f32(m) * b.len;
+                let p1 = base + vec3<f32>(b.dir.x * d, b.y0 + bough_rise(b, d) - 0.05 * b.len, b.dir.y * d);
                 emit_limb(t, p0, p1, r * (1.3 - 0.4 * f32(m)), -0.6);
                 p0 = p1;
             }

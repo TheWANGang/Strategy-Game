@@ -403,6 +403,7 @@ struct NeedleHit {
     t: f32,
     n: vec3<f32>,
     tone: f32,
+    shade: f32,
     ok: bool,
 }
 
@@ -439,7 +440,7 @@ fn needle_hit(o_far: vec3<f32>, d: vec3<f32>, r: f32, ry: f32, seed: u32, px: f3
     let td = cs * inv;
     var t = 0.0;
     var face = -dl;
-    for (var i = 0; i < 220; i++) {
+    for (var i = 0; i < 320; i++) {
         if t0 + t > span.y {
             break;
         }
@@ -452,6 +453,7 @@ fn needle_hit(o_far: vec3<f32>, d: vec3<f32>, r: f32, ry: f32, seed: u32, px: f3
             h.t = t_near + t0 + t;
             h.n = normalize(f.n + 0.3 * (rot_t * face) + (rnd - 0.5) * vec3<f32>(0.5, 0.3, -0.5));
             h.tone = f.tone + (rnd - 0.5) * 0.6;
+            h.shade = f.shade;
             h.ok = true;
             return h;
         }
@@ -483,6 +485,7 @@ fn fs_part(i: PartV) -> GOut {
     var hit: PartHit;
     var cell_rnd = 0.5;
     var needle_tone = 0.0;
+    var shade = 0.0;
     if kind == PART_CROWN {
         let ch = crown_hit(ray[0] - i.a.xyz, ray[1], i.a.xyz + u.origin.xyz, i.a.w, i.b.x, part_leaf(i.b.y), fu.view.y);
         hit.t = ch.t;
@@ -498,6 +501,7 @@ fn fs_part(i: PartV) -> GOut {
         hit.ok = nh.ok;
         hit.n = nh.n;
         needle_tone = nh.tone;
+        shade = 0.22 * nh.shade;
     } else {
         hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x, i.d.xyz);
     }
@@ -516,7 +520,8 @@ fn fs_part(i: PartV) -> GOut {
         // Its boughs say what is lit and what is inside; under a few pixels, the stand's mean.
         n = normalize(mix(i.d.xyz, n, detail));
         let low = 1.0 - clamp((p.y - i.c.w) / h, 0.0, 1.0);
-        tone += mix(-0.67, needle_tone - 0.35 - 0.4 * low, detail);
+        tone += mix(-0.67, needle_tone + 0.3 - 0.4 * low, detail);
+        shade *= detail;
     } else {
         if kind == PART_CROWN {
             tone += (cell_rnd - 0.5) * 0.6;
@@ -532,7 +537,7 @@ fn fs_part(i: PartV) -> GOut {
         tone -= mix(0.3, 1.0 - clamp((p.y - i.c.w) / h, 0.0, 1.0), detail) * 0.6;
     }
     var o: GOut;
-    o.albedo = gbuf(mat, tone, 0.0);
+    o.albedo = gbuf(mat, tone, shade);
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);

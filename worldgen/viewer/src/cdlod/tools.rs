@@ -48,14 +48,14 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
             for x in 6..w.saturating_sub(6) {
                 let i = y * w + x;
                 let c = t.canopy[i] as f32 / top;
-                if !kinds.contains(&t.species_a[i]) || !(0.35..=0.7).contains(&c) {
+                if !kinds.contains(&t.species_a[i]) || c < 0.35 || (focus_tag == "wood" && c > 0.7) {
                     continue;
                 }
                 let d = (x as i64 - sx as i64).pow(2) + (y as i64 - sy as i64).pow(2);
                 // Spruce also stands on crags and round the settlement's clearing: judge it on
                 // gentle ground away from both.
-                let steep = |k: usize| cell_tan_slope(t, x + k % 5 - 2, y + k / 5 - 2, scale.cell_m as f32) > 0.15;
-                if focus_tag == "spruce" && (d < 64 || (0..25).any(steep)) {
+                let steep = |k: usize| cell_tan_slope(t, x + k % 3 - 1, y + k / 3 - 1, scale.cell_m as f32) > 0.3;
+                if focus_tag == "spruce" && (d < 64 || (0..9).any(steep)) {
                     continue;
                 }
                 if best.is_none_or(|b| d < b.0) {

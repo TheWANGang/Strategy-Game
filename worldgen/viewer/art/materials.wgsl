@@ -91,4 +91,4 @@ fn tree_form(sp: u32) -> u32 {
 // than a pixel.
 const LEAF_CELL_M: f32 = 0.9;
 // The same for needles: a spray is finer than a leaf cluster.
-const NEEDLE_CELL_M: f32 = 0.45;
+const NEEDLE_CELL_M: f32 = 0.28;
