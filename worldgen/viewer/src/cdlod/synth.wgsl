@@ -641,6 +641,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
     var white_plume = 0.0;
     let sea_y = p.misc.w * relief;
     let is_open_water = water > NO_WATER * 0.5;
+    let in_body = is_open_water && bed < water; // under the lake or sea itself
     let rcount = u32(p.misc.y);
     if rcount > 0u {
         let rw = vec2<f32>(
@@ -660,6 +661,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         // The reach that shapes this point (the deepest cut), for the river rules below.
         var r_cut = 0.0;
         var r_hw = 0.0;
+        var r_level = 0.0;
         var r_depth = 0.0;
         var r_slope = 0.0;
         var r_hard = 0.0;
@@ -767,6 +769,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 if c > r_cut {
                     r_cut = c;
                     r_hw = hw;
+                    r_level = y;
                     r_depth = depth;
                     r_slope = reach_slope;
                     r_hard = hard;
@@ -857,22 +860,16 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         }
         if cut > 0.0 {
             bed = bed0 - cut;
-            if surf_den > 1e-4 {
-                let surf = surf_num / surf_den;
-                // Flat cross-sectional river plane; where bed >= surf the bars stay dry.
-                if water <= NO_WATER * 0.5 {
-                    if surf > bed + 0.02 {
-                        water = surf;
-                    }
-                } else if bed0 > water - 0.05 && water > sea_y + 0.3 {
-                    // (Lakes only: at the sea it dried a strip of shore along each channel.)
-                    // A channel cut through a lake's dry rim is its outlet: it runs at the
-                    // river's level, and the lake does not pour down the cut.
-                    water = select(NO_WATER, surf, bank_dist < 0.0 && surf > bed + 0.02);
-                } else if surf > water && bank_dist < 4.0 && surf > bed + 0.02 {
-                    let join_t = 1.0 - smoothstep(-6.0, 4.0, bank_dist);
-                    water = mix(water, surf, join_t);
-                }
+            // Whose water stands here. A lake or the sea covers the ground that lay below its
+            // level before any channel was dug; ground a channel dug out carries the channel's
+            // water, at the channel's level. So a river leaving a lake runs down from it, one
+            // entering it backs up to it, and at the coast, where the river has come down to
+            // sea level, the two are the same.
+            let channel = select(r_level, surf_num / surf_den, surf_den > 1e-4);
+            if is_open_water {
+                water = mix(water, channel, smoothstep(-0.5, 0.5, bed0 - water));
+            } else if surf_den > 1e-4 && channel > bed + 0.02 {
+                water = channel;
             }
             // Riparian moisture + wider floodplain / meander-scar wet swales on soft ground.
             let rip = 1.0 - smoothstep(-6.0, 92.0, bank_dist);
@@ -881,8 +878,8 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             eco_moist = clamp(eco_moist + rip * 0.38 + scar * 0.22, 0.0, 1.0);
         }
         // River rules after the reach is known: boulders, flow round them, white water.
-        // Not in lakes or the sea a river runs through: there the open water rules.
-        if r_hw > 0.0 && bank_dist < r_hw * 0.5 + 1.0 && !is_open_water {
+        // Not under a lake or the sea: there the open water rules.
+        if r_hw > 0.0 && bank_dist < r_hw * 0.5 + 1.0 && !in_body {
             let rr2 = river_rules(river_xz, bed, water, r_hw, r_depth, r_slope, r_hard, r_tang, r_lip, r_drop, r_s, texel, r_xtop, r_ytop);
             bed = rr2.x;
             if water > NO_WATER * 0.5 {

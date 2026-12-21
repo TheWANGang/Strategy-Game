@@ -4,7 +4,7 @@
 //! evaluates the *rendered picture* and *motion* on a fixed set of golden sites, supporting fast
 //! shader iteration with `VIEWER_SHADER_DIR`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -133,7 +133,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         .ok()
         .map(|s| s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
         .unwrap_or_else(|| {
-            vec!["ford", "mouth", "source", "peak", "wood", "plateau"]
+            vec!["ford", "mouth", "outlet", "source", "peak", "wood", "plateau"]
                 .into_iter()
                 .map(String::from)
                 .collect()
@@ -210,12 +210,19 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         let mut close_rgba: Option<Vec<u8>> = None;
         let mut mid_rgba: Option<Vec<u8>> = None;
         let mut phys_align: Option<PhysicsAlignmentReport> = None;
+        let mut unheld = (0usize, 0usize);
 
         renderer.time_override_s = Some(0.0);
         for (zl, half_w, pitch) in zooms {
             let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
+            if matches!(zl, "superclose" | "vclose" | "close") {
+                if let Some((_, pts)) = renderer.read_ground_lattice(&device, &queue)? {
+                    let (n, edges) = unheld_water(&pts);
+                    unheld = (unheld.0 + n, unheld.1 + edges);
+                }
+            }
             if zl == "superclose" {
-                if matches!(tag.as_str(), "ford" | "mouth" | "beach" | "peak" | "source" | "stony" | "waterfall") {
+                if matches!(tag.as_str(), "ford" | "mouth" | "outlet" | "beach" | "peak" | "source" | "stony" | "waterfall") {
                     if let Some((n, pts)) = renderer.read_ground_lattice(&device, &queue)? {
                         // The sun this frame was lit by (the view dump's frame record), not a
                         // copy of it that can drift from the renderer's.
@@ -358,6 +365,9 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
             fmt_opt(phys_align.as_ref().map(|p| p.normal_light_rho), 2),
         );
 
+        if unheld.1 > 0 {
+            println!("  {tag}: unheld water at {} of {} shore edges", unheld.0, unheld.1);
+        }
         println!(
             "site {tag:7} | macro_t2f={:.2} close_t2f={:.2} sky={:.1}% pan={}% flick={}% | \
              white={}% patchy={}x dome={}m grey_rim={}% frags={} drho={} flow={}",
@@ -828,7 +838,7 @@ fn analyze_temporal(seq: &[Vec<u8>], w: u32, h: u32) -> TemporalReport {
 // --- Physics-to-pixel alignment on GPU LatPoint ---
 
 fn analyze_lattice_physics(zoom: &str, n: i32, pts: &[LatPointCpu], sun: glam::Vec3) -> PhysicsAlignmentReport {
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::VecDeque;
     if n <= 2 || pts.len() != (n as usize) * (n as usize) {
         return PhysicsAlignmentReport {
             zoom: zoom.to_string(),
@@ -1049,6 +1059,32 @@ fn analyze_lattice_physics(zoom: &str, n: i32, pts: &[LatPointCpu], sun: glam::V
         false_white_collar_pct: if bank_wet > 0 { false_white as f32 * 100.0 / bank_wet as f32 } else { 0.0 },
         normal_light_rho: spearman_rho(&norm_pairs),
     }
+}
+
+/// Water that nothing holds: a wet dab beside a dry one whose ground lies more than 0.3 m
+/// under the water's surface. Water would run there, so it is a wall of water standing in the
+/// air or ground left dry below the waterline. Returns (such edges, all wet-dry edges).
+fn unheld_water(pts: &[LatPointCpu]) -> (usize, usize) {
+    let map: HashMap<(i32, i32, i32), &LatPointCpu> = pts
+        .iter()
+        .filter(|p| p.key[3] == 1 && p.pk[2] != 0)
+        .map(|p| ((p.key[0], p.key[1], p.key[2]), p))
+        .collect();
+    let wet = |p: &LatPointCpu| p.f0[1] > NO_WATER * 0.5 && p.f0[1] > p.f0[0];
+    let (mut unheld, mut edges) = (0, 0);
+    for (&(x, z, sp), p) in &map {
+        if !wet(p) {
+            continue;
+        }
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let Some(q) = map.get(&(x + dx, z + dz, sp)) else { continue };
+            if !wet(q) {
+                edges += 1;
+                unheld += usize::from(p.f0[1] - q.f0[0] > 0.3);
+            }
+        }
+    }
+    (unheld, edges)
 }
 
 fn spearman_rho(pairs: &[(f32, f32)]) -> f32 {
