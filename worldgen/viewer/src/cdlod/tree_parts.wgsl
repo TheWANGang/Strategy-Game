@@ -116,8 +116,9 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
     if t.detail < 1.0 {
         let gw = foot_xz + u.origin.xz;
         let st = max(fu.map.z, 2.0 * px);
-        let dx = ground_at(gw + vec2<f32>(st, 0.0)) - ground_at(gw - vec2<f32>(st, 0.0));
-        let dz = ground_at(gw + vec2<f32>(0.0, st)) - ground_at(gw - vec2<f32>(0.0, st));
+        // The broad slope from the world's macro height: a crown this small shows no finer one.
+        let dx = (sample_macro(gw + vec2<f32>(st, 0.0)).r - sample_macro(gw - vec2<f32>(st, 0.0)).r) * p.misc.x;
+        let dz = (sample_macro(gw + vec2<f32>(0.0, st)).r - sample_macro(gw - vec2<f32>(0.0, st)).r) * p.misc.x;
         t.slope_n = normalize(vec3<f32>(-dx, st, -dz));
     }
     t.tone = (seed_rnd(seed, 8u) - 0.5) * mix(0.35, 0.7, t.detail) - 0.9;

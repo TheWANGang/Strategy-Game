@@ -1209,7 +1209,6 @@ impl CdlodRenderer {
             label: Some("cdlod frame"),
         });
 
-        let mut tile_dirty = false;
         if self.cached_tile_rect != tile_rect {
             if self.macro_view.is_some() {
                 // The world's synthesis parameters (`synth_at` reads them in every stage).
@@ -1230,7 +1229,6 @@ impl CdlodRenderer {
                 };
                 queue.write_buffer(&self.synth_buf, 0, bytemuck::bytes_of(&synth));
                 self.cached_tile_rect = tile_rect;
-                tile_dirty = true;
             }
         }
 
@@ -1540,7 +1538,7 @@ impl CdlodRenderer {
                 },
             ],
         });
-        let forest_dirty = tile_dirty || self.cached_forest_key != forest_key;
+        let forest_dirty = self.cached_forest_key != forest_key;
         if forest_dirty {
             let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cdlod forest map out bg"),
