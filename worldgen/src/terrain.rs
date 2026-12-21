@@ -3,7 +3,9 @@
 
 use std::f32::consts::TAU;
 
+use crate::geology::Geology;
 use crate::grid::WorldGrid;
+use crate::landforms;
 use crate::noise::{GradientNoise, Rng};
 use crate::types::{PlateInfo, WorldParams, WorldPreset};
 
@@ -27,7 +29,11 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     for i in 0..plate_count {
         // Jittered stratified seeding so plates stay nicely proportioned.
         let cx = rng.range_f32(0.0, w as f32);
-        let cy = rng.range_f32(h as f32 * 0.08, h as f32 * 0.92);
+        let cy = if grid.wrap_y {
+            rng.range_f32(0.0, h as f32)
+        } else {
+            rng.range_f32(h as f32 * 0.08, h as f32 * 0.92)
+        };
         let angle = rng.range_f32(0.0, TAU);
         let speed = rng.range_f32(0.35, 1.0);
         let oceanic_prob = match params.preset {
@@ -65,7 +71,11 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     };
     for _ in 0..num_conts {
         let cx = rng.range_f32(w as f32 * 0.12, w as f32 * 0.88);
-        let cy = rng.range_f32(h as f32 * 0.22, h as f32 * 0.78);
+        let cy = if grid.wrap_y {
+            rng.range_f32(0.0, h as f32)
+        } else {
+            rng.range_f32(h as f32 * 0.22, h as f32 * 0.78)
+        };
         let rad = match params.preset {
             WorldPreset::Archipelago => rng.range_f32(0.10, 0.22),
             WorldPreset::Continents => rng.range_f32(0.24, 0.38),
@@ -82,9 +92,30 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
         strait_angles.push((i as f32 / strait_n as f32) * TAU + rng.range_f32(-0.35, 0.35));
     }
 
-    let detail_amp = 0.22 + params.coastline_detail * 0.32;
+    // Mountain spines (worlds that wrap in y): a few long meandering ranges laid down on
+    // purpose, each with gaps that become passes. Regional maps keep plate-only mountains.
+    let spines: Vec<Spine> = if grid.wrap_y {
+        let count = 2 + (params.ruggedness * 4.0).round() as usize;
+        (0..count)
+            .map(|k| Spine::new(&mut rng, w as f32, h as f32, k as u64))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // Faults: a few long, straight breaks across the map. One side stands higher, with a
+    // scarp along the line and a weak, eroded strip that guides a straight valley. They are
+    // what gives land its straight lines: escarpments, fault coasts, aligned valleys.
+    let faults: Vec<Fault> = {
+        let count = 2 + (params.ruggedness * 3.0).round() as usize;
+        (0..count).map(|_| Fault::new(&mut rng, w as f32, h as f32)).collect()
+    };
+    let pass_noise = GradientNoise::new(if grid.wrap_y { rng.derive_seed(6) } else { 0 });
+
+    // Calm: broad shapes carry the land; fine wiggle is kept small so straight and flat
+    // structure (faults, plateaus, valley floors) can read.
+    let detail_amp = (0.22 + params.coastline_detail * 0.32) * 0.6;
     let ridge_amp = 0.28 + params.ruggedness * 0.58;
-    let warp_strength = 0.06 + params.coastline_detail * 0.09;
+    let warp_strength = (0.06 + params.coastline_detail * 0.09) * 0.5;
     let plate_blend_width = (h as f32 * 0.14).max(1.0);
     let boundary_width = (h as f32 * 0.14).max(1.0);
     let subduct_ramp = (h as f32 * 0.04).max(1.0);
@@ -102,11 +133,15 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
 
             // Domain warp coordinates for organic plate borders and coastlines.
             let wu =
-                warp_noise.fbm_map(u, v, 2.2, aspect, 3, 2.0, 0.5, grid.wrap_x) * warp_strength;
-            let wv = warp_noise.fbm_map(u + 0.31, v + 0.17, 2.2, aspect, 3, 2.0, 0.5, grid.wrap_x)
+                warp_noise.fbm_map(u, v, 2.2, aspect, 3, 2.0, 0.5, grid.wrap()) * warp_strength;
+            let wv = warp_noise.fbm_map(u + 0.31, v + 0.17, 2.2, aspect, 3, 2.0, 0.5, grid.wrap())
                 * warp_strength;
             let px = (u + wu) * w as f32;
-            let py = ((v + wv).clamp(0.0, 1.0)) * h as f32;
+            let py = if grid.wrap_y {
+                (v + wv).rem_euclid(1.0)
+            } else {
+                (v + wv).clamp(0.0, 1.0)
+            } * h as f32;
 
             // Find the closest plates (Voronoi) and retain distances for blended boundaries.
             let mut d1 = f32::MAX;
@@ -162,7 +197,7 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                     tect_weight += b_sharp;
 
                     let nx = grid.delta_x(plates[a].center_x, plates[b].center_x);
-                    let ny = plates[b].center_y - plates[a].center_y;
+                    let ny = grid.delta_y(plates[a].center_y, plates[b].center_y);
                     let nlen = (nx * nx + ny * ny).sqrt().max(1e-4);
                     let dvx = plates[a].vel_x - plates[b].vel_x;
                     let dvy = plates[a].vel_y - plates[b].vel_y;
@@ -249,7 +284,7 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                         blob = blob.max((1.0 - d / rad).clamp(0.0, 1.0));
                     }
                     let island_noise =
-                        macro_noise.fbm_map(u, v, 4.6, aspect, 4, 2.1, 0.52, grid.wrap_x);
+                        macro_noise.fbm_map(u, v, 4.6, aspect, 4, 2.1, 0.52, grid.wrap());
                     -0.25 + blob * 0.48 + island_noise * 0.62
                 }
                 WorldPreset::Continents => {
@@ -260,7 +295,7 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                         blob = blob.max(falloff * falloff * (3.0 - 2.0 * falloff));
                     }
                     let frag = (1.0 - params.fragmentation) * 0.55;
-                    let low_freq = macro_noise.fbm_map(u, v, 1.6, aspect, 3, 2.0, 0.5, grid.wrap_x);
+                    let low_freq = macro_noise.fbm_map(u, v, 1.6, aspect, 3, 2.0, 0.5, grid.wrap());
                     -0.38 + blob * (0.58 + frag * 0.35) + low_freq * 0.38
                 }
                 WorldPreset::Frontier => {
@@ -269,30 +304,46 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                         let d = grid.dist_sq(x as f32, y as f32, cx, cy).sqrt() / h as f32;
                         blob = blob.max((1.0 - d / rad).clamp(0.0, 1.0));
                     }
-                    let broad = macro_noise.fbm_map(u, v, 2.2, aspect, 4, 2.0, 0.5, grid.wrap_x);
+                    let broad = macro_noise.fbm_map(u, v, 2.2, aspect, 4, 2.0, 0.5, grid.wrap());
                     -0.30 + blob * 0.62 + broad * 0.48
                 }
             };
 
             let base_fbm =
-                base_noise.fbm_map(u, v, 3.2 * landform, aspect, 5, 2.05, 0.5, grid.wrap_x);
-            let ridged = ridge_noise.ridged_map(u, v, 4.4 * landform, aspect, 4, grid.wrap_x);
+                base_noise.fbm_map(u, v, 3.2 * landform, aspect, 3, 2.05, 0.5, grid.wrap());
+            let ridged = ridge_noise.ridged_map(u, v, 4.4 * landform, aspect, 4, grid.wrap());
             let fine =
-                detail_noise.fbm_map(u, v, 11.0 * landform, aspect, 3, 2.0, 0.45, grid.wrap_x);
+                detail_noise.fbm_map(u, v, 11.0 * landform, aspect, 3, 2.0, 0.45, grid.wrap());
 
             // Soft polar taper so extreme top/bottom edges form sea/ice unless inland sea.
-            let polar_taper = if params.preset == WorldPreset::InlandSea {
+            // A bounded map fades to sea at its frame, so no coast is cut by the map edge.
+            let frame = |t: f32| ((0.06 - t) / 0.06).clamp(0.0, 1.0);
+            let edge_taper = if grid.wrap_x {
+                0.0
+            } else {
+                let e = frame(u.min(1.0 - u)).max(if grid.wrap_y { 0.0 } else { frame(v.min(1.0 - v)) });
+                e * e * 0.6
+            };
+            let polar_taper = if params.preset == WorldPreset::InlandSea || grid.wrap_y {
                 0.0
             } else {
                 ((lat_edge - 0.84) / 0.16).clamp(0.0, 1.0).powi(2) * 0.32
             };
 
+            let fault_effect: f32 = faults.iter().map(|f| f.offset(grid, x as f32, y as f32)).sum();
+            let spine_uplift = spines
+                .iter()
+                .map(|sp| sp.uplift(grid, x as f32, y as f32, &pass_noise))
+                .fold(0.0_f32, f32::max);
             let mut elev = plate_blend
+                + spine_uplift * 0.5
                 + macro_bias * 0.72
                 + base_fbm * detail_amp
                 + tectonic_effect * 0.65
-                + fine * 0.07
-                - polar_taper;
+                + fine * 0.035
+                + fault_effect
+                - polar_taper
+                - edge_taper;
 
             // Add ridged mountains primarily on elevated land and convergent belts.
             let mountain_mask = ((elev + 0.05) * 2.1).clamp(0.0, 1.0);
@@ -325,8 +376,23 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     grid.sea_level_m = 0.0;
     grid.plates = plates;
 
-    // 2. Light particle hydraulic erosion pass for realistic carved valleys and fans.
-    hydraulic_erosion(grid, params.erosion_droplets, rng.derive_seed(99));
+    // 2. Geology and landform evolution: rivers carve the land into drainage networks,
+    //    and rock hardness shapes scarps, plateaus and vales (see `landforms.rs`).
+    let peak_m = (3600.0 + params.ruggedness * 1800.0) * params.relief * 0.8;
+    let geology = Geology::new(grid, rng.derive_seed(98), peak_m, params.metres_per_cell);
+    landforms::evolve(
+        grid,
+        &geology,
+        peak_m,
+        params.metres_per_cell,
+        params.glacial_legacy(h),
+        rng.derive_seed(97),
+    );
+    for i in 0..grid.len() {
+        grid.rock[i] = geology.rock_at(i, grid.elevation_m[i]) as u8;
+    }
+    // A light droplet pass adds gullies and small fans on top.
+    hydraulic_erosion(grid, params.erosion_droplets / 4, rng.derive_seed(99));
 
     // Re-nudge sea level by tiny median shift so erosion doesn't drift land fraction much.
     let mut e_sorted = grid.elevation_m.clone();
@@ -337,6 +403,12 @@ pub fn generate_terrain(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     for e in &mut grid.elevation_m {
         *e -= shift;
     }
+
+    // 3. The sea finishes the coast: rock-cut bays and headlands, a shelf, and places made
+    //    where the land nearly offers them (see `coast.rs`).
+    grid.places = crate::coast::shape_coasts(grid, params, rng.derive_seed(96));
+    // 4. Landmarks: the few local features that make a place itself (see `landmarks.rs`).
+    crate::landmarks::shape_landmarks(grid, params, rng.derive_seed(97));
 
     grid.compute_slope();
 }
@@ -368,7 +440,11 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
 
     for _ in 0..droplets {
         let mut x = rng.range_f32(1.0, wf - 2.0);
-        let mut y = rng.range_f32(1.0, hf - 2.0);
+        let mut y = if grid.wrap_y {
+            rng.range_f32(0.0, hf)
+        } else {
+            rng.range_f32(1.0, hf - 2.0)
+        };
         // Only spawn droplets on land so we spend budget carving continents.
         if grid.sample_elevation_bilinear(x, y) < 20.0 {
             continue;
@@ -382,7 +458,9 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
         for _ in 0..max_steps {
             let nx = x.floor() as i32;
             let ny = y.floor() as i32;
-            if ny < 1 || ny >= (h as i32 - 1) || (!grid.wrap_x && (nx < 1 || nx >= w as i32 - 1)) {
+            if (!grid.wrap_y && (ny < 1 || ny >= (h as i32 - 1)))
+                || (!grid.wrap_x && (nx < 1 || nx >= w as i32 - 1))
+            {
                 break;
             }
             let cx = if grid.wrap_x {
@@ -395,14 +473,15 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
             } else {
                 (nx + 1) as usize
             };
-            let cy = ny as usize;
+            let cy = ny.rem_euclid(h as i32) as usize;
+            let ry = (cy + 1) % h;
             let tx = x - x.floor();
             let ty = y - y.floor();
 
             let e00 = grid.elevation_m[cy * w + cx];
             let e10 = grid.elevation_m[cy * w + rx];
-            let e01 = grid.elevation_m[(cy + 1) * w + cx];
-            let e11 = grid.elevation_m[(cy + 1) * w + rx];
+            let e01 = grid.elevation_m[ry * w + cx];
+            let e11 = grid.elevation_m[ry * w + rx];
 
             let grad_x = (e10 - e00) * (1.0 - ty) + (e11 - e01) * ty;
             let grad_y = (e01 - e00) * (1.0 - tx) + (e11 - e10) * tx;
@@ -423,8 +502,7 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
 
             let new_x = x + dir_x;
             let new_y = y + dir_y;
-            if new_y < 1.0
-                || new_y >= hf - 2.0
+            if (!grid.wrap_y && (new_y < 1.0 || new_y >= hf - 2.0))
                 || (!grid.wrap_x && (new_x < 1.0 || new_x >= wf - 2.0))
             {
                 break;
@@ -444,8 +522,8 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
                 sediment -= amount;
                 grid.elevation_m[cy * w + cx] += amount * (1.0 - tx) * (1.0 - ty);
                 grid.elevation_m[cy * w + rx] += amount * tx * (1.0 - ty);
-                grid.elevation_m[(cy + 1) * w + cx] += amount * (1.0 - tx) * ty;
-                grid.elevation_m[(cy + 1) * w + rx] += amount * tx * ty;
+                grid.elevation_m[ry * w + cx] += amount * (1.0 - tx) * ty;
+                grid.elevation_m[ry * w + rx] += amount * tx * ty;
             } else {
                 let amount = ((capacity - sediment) * erode_speed)
                     .min(-delta_h)
@@ -453,8 +531,8 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
                 sediment += amount;
                 grid.elevation_m[cy * w + cx] -= amount * (1.0 - tx) * (1.0 - ty);
                 grid.elevation_m[cy * w + rx] -= amount * tx * (1.0 - ty);
-                grid.elevation_m[(cy + 1) * w + cx] -= amount * (1.0 - tx) * ty;
-                grid.elevation_m[(cy + 1) * w + rx] -= amount * tx * ty;
+                grid.elevation_m[ry * w + cx] -= amount * (1.0 - tx) * ty;
+                grid.elevation_m[ry * w + rx] -= amount * tx * ty;
             }
 
             // Stop once droplet enters the ocean (deposit delta sediment softly).
@@ -472,10 +550,114 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
             } else {
                 new_x
             };
-            y = new_y;
+            y = if grid.wrap_y { new_y.rem_euclid(hf) } else { new_y };
             if water < 0.08 {
                 break;
             }
         }
+    }
+}
+
+/// A long, meandering mountain range: a polyline that wanders across the wrapped map.
+struct Spine {
+    points: Vec<(f32, f32)>,
+    /// Half-width of the range (cells).
+    sigma: f32,
+    /// Which range this is, to decorrelate pass noise.
+    id: u64,
+}
+
+impl Spine {
+    fn new(rng: &mut Rng, w: f32, h: f32, id: u64) -> Self {
+        let n = 28;
+        let step = w.min(h) * 0.045;
+        let mut x = rng.range_f32(0.0, w);
+        let mut y = rng.range_f32(0.0, h);
+        let mut heading = rng.range_f32(0.0, TAU);
+        let mut points = Vec::with_capacity(n);
+        for _ in 0..n {
+            points.push((x, y));
+            heading += rng.range_f32(-0.35, 0.35);
+            x += heading.cos() * step;
+            y += heading.sin() * step;
+        }
+        Spine {
+            points,
+            sigma: w.min(h) * rng.range_f32(0.04, 0.07),
+            id,
+        }
+    }
+
+    /// Uplift in 0..1 at a cell: a ridge profile across the range, thinned along it by noise
+    /// so low saddles (passes) cut the crest.
+    fn uplift(&self, grid: &WorldGrid, x: f32, y: f32, noise: &GradientNoise) -> f32 {
+        let mut best_d2 = f32::MAX;
+        let mut best_t = 0.0;
+        for k in 0..self.points.len() - 1 {
+            let (ax, ay) = self.points[k];
+            let (bx, by) = self.points[k + 1];
+            let bax = grid.delta_x(ax, bx);
+            let bay = grid.delta_y(ay, by);
+            let pax = grid.delta_x(ax, x);
+            let pay = grid.delta_y(ay, y);
+            let len2 = (bax * bax + bay * bay).max(1e-4);
+            let t = ((pax * bax + pay * bay) / len2).clamp(0.0, 1.0);
+            let dx = pax - bax * t;
+            let dy = pay - bay * t;
+            let d2 = dx * dx + dy * dy;
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_t = k as f32 + t;
+            }
+        }
+        let across = (-best_d2 / (2.0 * self.sigma * self.sigma)).exp();
+        if across < 0.01 {
+            return 0.0;
+        }
+        // Along the range: tall stretches with saddles, and tapered ends.
+        let along = noise.sample3(best_t * 0.35, self.id as f32 * 7.3, 0.5) * 0.5 + 0.5;
+        let saddle = 0.35 + 0.65 * smoothstep(0.25, 0.6, along);
+        let n = self.points.len() as f32 - 1.0;
+        let taper = smoothstep(0.0, 2.0, best_t) * smoothstep(0.0, 2.0, n - best_t);
+        across * saddle * taper
+    }
+}
+
+/// A straight fault: a long segment with one side thrown up.
+struct Fault {
+    centre: (f32, f32),
+    dir: (f32, f32),
+    half_len: f32,
+    throw: f32,
+    width: f32,
+}
+
+impl Fault {
+    fn new(rng: &mut Rng, w: f32, h: f32) -> Self {
+        let a = rng.range_f32(0.0, TAU);
+        let side = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
+        Fault {
+            centre: (rng.range_f32(0.0, w), rng.range_f32(0.0, h)),
+            dir: (a.cos(), a.sin()),
+            half_len: w.min(h) * rng.range_f32(0.2, 0.45),
+            throw: side * rng.range_f32(0.05, 0.13),
+            width: rng.range_f32(0.8, 1.8),
+        }
+    }
+
+    /// Height offset (normalised units) at a cell: half the throw up on one side, half
+    /// down on the other, a scarp between, and a shallow trough along the line.
+    fn offset(&self, grid: &WorldGrid, x: f32, y: f32) -> f32 {
+        let dx = grid.delta_x(self.centre.0, x);
+        let dy = grid.delta_y(self.centre.1, y);
+        let along = dx * self.dir.0 + dy * self.dir.1;
+        let across = -dx * self.dir.1 + dy * self.dir.0;
+        let ends = 1.0 - smoothstep(self.half_len * 0.75, self.half_len, along.abs());
+        if ends <= 0.0 {
+            return 0.0;
+        }
+        let step = smoothstep(-self.width, self.width, across) - 0.5;
+        let trough = (-(across / (self.width * 2.5)).powi(2)).exp() * 0.008;
+        (self.throw * step - trough) * ends
     }
 }

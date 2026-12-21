@@ -89,7 +89,7 @@ fn tectonic_boundaries_have_no_cliff_like_height_steps() {
     params.width = 192;
     params.height = 96;
     params.erosion_droplets = 0;
-    let mut grid = WorldGrid::new(params.width as usize, params.height as usize, params.wrap_x);
+    let mut grid = WorldGrid::new(params.width as usize, params.height as usize, params.wrap_x, params.wrap_y);
     generate_terrain(&mut grid, &params, params.seed);
 
     let mut boundary_diffs = Vec::new();
@@ -128,7 +128,7 @@ fn inland_sea_transitions_have_no_cliff_like_height_steps() {
     params.width = 192;
     params.height = 96;
     params.erosion_droplets = 0;
-    let mut grid = WorldGrid::new(params.width as usize, params.height as usize, params.wrap_x);
+    let mut grid = WorldGrid::new(params.width as usize, params.height as usize, params.wrap_x, params.wrap_y);
     generate_terrain(&mut grid, &params, params.seed);
 
     let mut max_diff = 0.0_f32;
@@ -186,8 +186,9 @@ fn binary_export_headers_and_exact_sizes() {
     );
     assert_eq!(u32::from_le_bytes(terr[12..16].try_into().expect("w")), 128);
     assert_eq!(u32::from_le_bytes(terr[16..20].try_into().expect("h")), 64);
-    // Header (32) + 8*f32(32) + 2*u32(8) + 1*u16(2) + 6*u8(6) + 1*u32(4) = 52 bytes per cell.
-    assert_eq!(terr.len(), 32 + 128 * 64 * 52);
+    // Header (32) + 8*f32(32) + 2*u32(8) + 1*u16(2) + 6*u8(6) + 1*u32(4)
+    // + land cover 6*u8(6) = 58, + landscape 3*f32(12) + 12*u8(12) = 82 bytes per cell.
+    assert_eq!(terr.len(), 32 + 128 * 64 * 82);
 
     let summ = fs::read(tmp.join("terrain_summary.bin")).expect("read terrain_summary.bin");
     assert_eq!(&summ[0..8], SUMMARY_BIN_MAGIC);

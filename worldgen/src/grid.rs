@@ -8,6 +8,13 @@ pub struct WorldGrid {
     pub width: usize,
     pub height: usize,
     pub wrap_x: bool,
+    /// The world also wraps top to bottom (a torus).
+    pub wrap_y: bool,
+    /// On a world that wraps in y: each cell's latitude (0 equator .. 1 pole), with the
+    /// climate belts' edges wandering so no boundary is a straight row. Empty otherwise.
+    pub zonal_lat: Vec<f32>,
+    /// Places made on purpose for play (coast.rs).
+    pub places: Vec<crate::coast::Place>,
     pub sea_level_m: f32,
 
     /// Physical terrain height in metres (roughly -5000..+5500).
@@ -40,6 +47,38 @@ pub struct WorldGrid {
     pub shade_seed: Vec<u8>,
     /// Parcel each cell belongs to (see `parcels.rs`).
     pub parcel_id: Vec<u32>,
+    /// What grows on each cell (see `cover.rs`).
+    pub land_cover: crate::cover::LandCover,
+    /// Bedrock at the surface (`geology::Rock`).
+    pub rock: Vec<u8>,
+    /// Annual precipitation (mm).
+    pub precip_mm: Vec<f32>,
+    /// Mean temperature of the warmest month (°C), with aspect.
+    pub warm_month_c: Vec<f32>,
+    /// Mean temperature of the coldest month (°C), with frost pockets and exposure.
+    pub cold_month_c: Vec<f32>,
+    /// Sun exposure from aspect and slope: 0 shaded, 128 flat, 255 sun-facing.
+    pub heat_load: Vec<u8>,
+    /// Wind exposure: 0 sheltered hollow, 255 bare summit.
+    pub exposure: Vec<u8>,
+    /// Cold-air pooling (frost pocket strength), 0..255.
+    pub cold_pool: Vec<u8>,
+    /// Surficial deposit over bedrock (`landscape::Deposit`).
+    pub deposit: Vec<u8>,
+    /// Soil texture (`geology::Texture`).
+    pub soil_texture: Vec<u8>,
+    /// Soil base status: 0 strongly acid .. 255 lime-rich.
+    pub soil_base: Vec<u8>,
+    /// Soil depth in decimetres (0 = bare rock).
+    pub soil_depth: Vec<u8>,
+    /// Soil drainage: 0 excessive, 1 free, 2 moderate, 3 poor, 4 waterlogged.
+    pub drainage: Vec<u8>,
+    /// Flooding: 0 never, 1 occasional, 2 frequent, 3 tidal.
+    pub flood: Vec<u8>,
+    /// Landform element (`landscape::Landform`).
+    pub landform: Vec<u8>,
+    /// Potential natural habitat (`landscape::Habitat`).
+    pub habitat: Vec<u8>,
 
     pub plates: Vec<PlateInfo>,
     pub basins: Vec<BasinInfo>,
@@ -64,12 +103,15 @@ pub const D4_DX: [i32; 4] = [1, 0, -1, 0];
 pub const D4_DY: [i32; 4] = [0, 1, 0, -1];
 
 impl WorldGrid {
-    pub fn new(width: usize, height: usize, wrap_x: bool) -> Self {
+    pub fn new(width: usize, height: usize, wrap_x: bool, wrap_y: bool) -> Self {
         let len = width * height;
         Self {
             width,
             height,
             wrap_x,
+            wrap_y,
+            zonal_lat: Vec::new(),
+            places: Vec::new(),
             sea_level_m: 0.0,
             elevation_m: vec![0.0; len],
             water_level_m: vec![0.0; len],
@@ -89,6 +131,22 @@ impl WorldGrid {
             flags: vec![0; len],
             shade_seed: vec![0; len],
             parcel_id: vec![0; len],
+            land_cover: crate::cover::LandCover::new(len),
+            rock: vec![0; len],
+            precip_mm: vec![0.0; len],
+            warm_month_c: vec![0.0; len],
+            cold_month_c: vec![0.0; len],
+            heat_load: vec![128; len],
+            exposure: vec![0; len],
+            cold_pool: vec![0; len],
+            deposit: vec![0; len],
+            soil_texture: vec![0; len],
+            soil_base: vec![0; len],
+            soil_depth: vec![0; len],
+            drainage: vec![0; len],
+            flood: vec![0; len],
+            landform: vec![0; len],
+            habitat: vec![0; len],
             plates: Vec::new(),
             basins: Vec::new(),
         }
@@ -116,8 +174,10 @@ impl WorldGrid {
 
     #[inline]
     pub fn step(&self, x: usize, y: usize, dx: i32, dy: i32) -> Option<(usize, usize)> {
-        let ny = y as i32 + dy;
-        if ny < 0 || ny >= self.height as i32 {
+        let mut ny = y as i32 + dy;
+        if self.wrap_y {
+            ny = ny.rem_euclid(self.height as i32);
+        } else if ny < 0 || ny >= self.height as i32 {
             return None;
         }
         let mut nx = x as i32 + dx;
@@ -144,10 +204,41 @@ impl WorldGrid {
         dx
     }
 
+    /// Shortest vertical signed delta from `y0` to `y1` (respecting `wrap_y`).
+    #[inline]
+    pub fn delta_y(&self, y0: f32, y1: f32) -> f32 {
+        let mut dy = y1 - y0;
+        if self.wrap_y {
+            let h = self.height as f32;
+            if dy > h * 0.5 {
+                dy -= h;
+            } else if dy < -h * 0.5 {
+                dy += h;
+            }
+        }
+        dy
+    }
+
+    /// Whether `(x, y)` is on a map edge that does not wrap (water drains off it).
+    #[inline]
+    pub fn on_open_edge(&self, x: usize, y: usize) -> bool {
+        (!self.wrap_y && (y == 0 || y == self.height - 1))
+            || (!self.wrap_x && (x == 0 || x == self.width - 1))
+    }
+
+    /// The wrapped axes, for noise.
+    #[inline]
+    pub fn wrap(&self) -> crate::noise::Wrap {
+        crate::noise::Wrap {
+            x: self.wrap_x,
+            y: self.wrap_y,
+        }
+    }
+
     #[inline]
     pub fn dist_sq(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
         let dx = self.delta_x(x0, x1);
-        let dy = y1 - y0;
+        let dy = self.delta_y(y0, y1);
         dx * dx + dy * dy
     }
 
@@ -160,7 +251,11 @@ impl WorldGrid {
     pub fn sample_elevation_bilinear(&self, x: f32, y: f32) -> f32 {
         let w = self.width as i32;
         let h = self.height as i32;
-        let fy = y.clamp(0.0, (h - 1) as f32);
+        let fy = if self.wrap_y {
+            y.rem_euclid(h as f32)
+        } else {
+            y.clamp(0.0, (h - 1) as f32)
+        };
         let fx = if self.wrap_x {
             x.rem_euclid(w as f32)
         } else {
@@ -175,7 +270,11 @@ impl WorldGrid {
         } else {
             (x0 + 1).min(w - 1)
         };
-        let y1 = (y0 + 1).min(h - 1);
+        let y1 = if self.wrap_y {
+            (y0 + 1).rem_euclid(h)
+        } else {
+            (y0 + 1).min(h - 1)
+        };
 
         let e00 = self.elevation_m[y0 as usize * self.width + x0 as usize];
         let e10 = self.elevation_m[y0 as usize * self.width + x1 as usize];
@@ -203,8 +302,8 @@ impl WorldGrid {
                 } else {
                     (x + 1).min(w - 1)
                 };
-                let yu = y.saturating_sub(1);
-                let yd = (y + 1).min(h - 1);
+                let yu = if self.wrap_y { (y + h - 1) % h } else { y.saturating_sub(1) };
+                let yd = if self.wrap_y { (y + 1) % h } else { (y + 1).min(h - 1) };
                 let dx = (self.elevation_m[y * w + xr] - self.elevation_m[y * w + xl]) * 0.5;
                 let dy = (self.elevation_m[yd * w + x] - self.elevation_m[yu * w + x]) * 0.5;
                 self.slope[y * w + x] = (dx * dx + dy * dy).sqrt();

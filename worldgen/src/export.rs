@@ -36,6 +36,27 @@ pub fn terrain_bin_fields() -> Vec<String> {
         "flags:u8".into(),
         "shade_seed:u8".into(),
         "parcel_id:u32".into(),
+        "cover:u8".into(),
+        "canopy:u8".into(),
+        "species_a:u8".into(),
+        "species_b:u8".into(),
+        "species_mix:u8".into(),
+        "stand_age:u8".into(),
+        "precip_mm:f32".into(),
+        "warm_month_c:f32".into(),
+        "cold_month_c:f32".into(),
+        "rock:u8".into(),
+        "deposit:u8".into(),
+        "soil_texture:u8".into(),
+        "soil_base:u8".into(),
+        "soil_depth:u8".into(),
+        "drainage:u8".into(),
+        "flood:u8".into(),
+        "landform:u8".into(),
+        "habitat:u8".into(),
+        "heat_load:u8".into(),
+        "exposure:u8".into(),
+        "cold_pool:u8".into(),
     ]
 }
 
@@ -93,7 +114,7 @@ pub fn encode_world(grid: &WorldGrid, manifest: &WorldManifest) -> std::io::Resu
 /// - `[8..12]`  generator_version (`u32` LE)
 /// - `[12..16]` width (`u32` LE)
 /// - `[16..20]` height (`u32` LE)
-/// - `[20..24]` flags (`u32` LE; bit 0 = `wrap_x`)
+/// - `[20..24]` flags (`u32` LE; bit 0 = `wrap_x`, bit 1 = `wrap_y`)
 /// - `[24..28]` sea_level_m (`f32` LE)
 /// - `[28..32]` reserved (`u32` LE = 0)
 /// - `[32..]`   contiguous planar arrays in the order given by `terrain_bin_fields()`,
@@ -111,7 +132,7 @@ pub fn encode_terrain_bin(w: &mut impl Write, grid: &WorldGrid) -> std::io::Resu
     w.write_all(&GENERATOR_VERSION.to_le_bytes())?;
     w.write_all(&(grid.width as u32).to_le_bytes())?;
     w.write_all(&(grid.height as u32).to_le_bytes())?;
-    let header_flags: u32 = u32::from(grid.wrap_x);
+    let header_flags: u32 = u32::from(grid.wrap_x) | u32::from(grid.wrap_y) << 1;
     w.write_all(&header_flags.to_le_bytes())?;
     w.write_all(&grid.sea_level_m.to_le_bytes())?;
     w.write_all(&0u32.to_le_bytes())?;
@@ -145,6 +166,37 @@ pub fn encode_terrain_bin(w: &mut impl Write, grid: &WorldGrid) -> std::io::Resu
     for &v in &grid.parcel_id {
         w.write_all(&v.to_le_bytes())?;
     }
+    let lc = &grid.land_cover;
+    for layer in [
+        &lc.cover,
+        &lc.canopy,
+        &lc.species_a,
+        &lc.species_b,
+        &lc.species_mix,
+        &lc.stand_age,
+    ] {
+        w.write_all(layer)?;
+    }
+    // Version 3: landscape layers (geology, soils, topoclimate, habitats).
+    write_f32_slice(w, &grid.precip_mm)?;
+    write_f32_slice(w, &grid.warm_month_c)?;
+    write_f32_slice(w, &grid.cold_month_c)?;
+    for layer in [
+        &grid.rock,
+        &grid.deposit,
+        &grid.soil_texture,
+        &grid.soil_base,
+        &grid.soil_depth,
+        &grid.drainage,
+        &grid.flood,
+        &grid.landform,
+        &grid.habitat,
+        &grid.heat_load,
+        &grid.exposure,
+        &grid.cold_pool,
+    ] {
+        w.write_all(layer)?;
+    }
     Ok(())
 }
 
@@ -153,7 +205,7 @@ pub fn encode_terrain_bin(w: &mut impl Write, grid: &WorldGrid) -> std::io::Resu
 /// - `[8..12]`  generator_version (`u32` LE)
 /// - `[12..16]` summary_width (`u32` LE)
 /// - `[16..20]` summary_height (`u32` LE)
-/// - `[20..24]` flags (`u32` LE; bit 0 = `wrap_x`)
+/// - `[20..24]` flags (`u32` LE; bit 0 = `wrap_x`, bit 1 = `wrap_y`)
 /// - `[24..]`   planar arrays of length `summary_width * summary_height`:
 ///   - `elevation_u8` (`0` = sea level or below, `1..=255` = land height scaled over 0..5500m)
 ///   - `terrain_class` (`TerrainClass` as `u8`)
@@ -180,7 +232,7 @@ pub fn encode_summary_bin(
     w.write_all(&GENERATOR_VERSION.to_le_bytes())?;
     w.write_all(&(sw as u32).to_le_bytes())?;
     w.write_all(&(sh as u32).to_le_bytes())?;
-    w.write_all(&u32::from(grid.wrap_x).to_le_bytes())?;
+    w.write_all(&(u32::from(grid.wrap_x) | u32::from(grid.wrap_y) << 1).to_le_bytes())?;
 
     let div_x = (grid.width / sw.max(1)).max(1);
     let div_y = (grid.height / sh.max(1)).max(1);
@@ -207,11 +259,10 @@ pub fn encode_summary_bin(
                 MaterialId::SeaIce | MaterialId::GlacierIce => TerrainClass::Ice,
                 MaterialId::Marsh => TerrainClass::Marsh,
                 MaterialId::Desert => TerrainClass::Desert,
-                MaterialId::TemperateForest
-                | MaterialId::TropicalRainforest
-                | MaterialId::BorealForest => TerrainClass::Forest,
                 MaterialId::HighlandRock => TerrainClass::Hills,
                 MaterialId::MountainPeak | MaterialId::AlpineSnow => TerrainClass::Mountains,
+                // Forest is a land-cover fact (`cover.rs`), whatever the biome material says.
+                _ if crate::cover::is_forest(grid.land_cover.canopy[i]) => TerrainClass::Forest,
                 _ => TerrainClass::Plains,
             };
             elev_u8.push(eu);

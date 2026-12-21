@@ -1,0 +1,174 @@
+GIMP Palette
+Name: Strategy-Game materials
+Columns: 6
+# One 6-shade ramp per material, darkest (cool, violet-leaning) to lightest (warm, cream-leaning).
+# Lighting picks a shade by index; it never multiplies these colours.
+# Edit in Aseprite or any editor that reads .gpl; keep the entry names ("<material> <0-5>").
+ 42  59  64	grass 0
+ 61  89  64	grass 1
+ 93 124  58	grass 2
+135 160  74	grass 3
+170 181 101	grass 4
+207 208 138	grass 5
+ 62  56  72	steppe 0
+ 95  84  88	steppe 1
+133 116  98	steppe 2
+165 141 112	steppe 3
+190 165 129	steppe 4
+215 194 154	steppe 5
+ 62  52  70	soil 0
+ 94  77  79	soil 1
+132 112  95	soil 2
+168 146 111	soil 3
+194 173 132	soil 4
+217 199 158	soil 5
+ 77  70  86	sand 0
+122 106  98	sand 1
+179 157 120	sand 2
+209 188 142	sand 3
+230 212 164	sand 4
+246 235 196	sand 5
+ 38  39  63	rock 0
+ 51  52  79	rock 1
+ 76  75  94	rock 2
+110 103  95	rock 3
+143 133 113	rock 4
+176 165 135	rock 5
+ 58  61  99	snow 0
+ 90  95 140	snow 1
+140 154 204	snow 2
+195 205 230	snow 3
+232 238 244	snow 4
+251 253 248	snow 5
+ 31  47  56	lush 0
+ 44  70  54	lush 1
+ 61  98  52	lush 2
+ 78 125  51	lush 3
+100 150  57	lush 4
+128 172  72	lush 5
+ 36  48  56	marsh 0
+ 52  69  58	marsh 1
+ 74  93  60	marsh 2
+ 99 117  69	marsh 3
+124 138  82	marsh 4
+152 162 102	marsh 5
+ 58  48  70	heather 0
+ 89  70  89	heather 1
+122  95  98	heather 2
+150 121 106	heather 3
+173 146 119	heather 4
+198 173 140	heather 5
+ 35  31  42	mud 0
+ 53  45  49	mud 1
+ 74  62  58	mud 2
+ 94  79  68	mud 3
+116  98  79	mud 4
+140 122  96	mud 5
+ 17  31  46	conifer 0
+ 24  48  58	conifer 1
+ 34  69  64	conifer 2
+ 47  91  69	conifer 3
+ 67 114  74	conifer 4
+ 94 138  85	conifer 5
+ 19  40  48	broadleaf 0
+ 29  66  54	broadleaf 1
+ 42  93  56	broadleaf 2
+ 53 122  53	broadleaf 3
+ 74 143  58	broadleaf 4
+102 163  70	broadleaf 5
+ 58  38  48	autumn 0
+106  58  44	autumn 1
+154  90  44	autumn 2
+196 124  50	autumn 3
+222 160  70	autumn 4
+240 196 106	autumn 5
+ 30  24  32	bark 0
+ 46  34  38	bark 1
+ 69  50  44	bark 2
+ 92  68  52	bark 3
+116  90  64	bark 4
+140 114  80	bark 5
+ 20  47 106	water 0
+ 27  64 126	water 1
+ 36 102 164	water 2
+ 50 134 186	water 3
+ 74 162 198	water 4
+232 244 246	water 5
+ 74  62  58	thatch 0
+122 100  64	thatch 1
+176 151  79	thatch 2
+216 192 112	thatch 3
+230 212 138	thatch 4
+244 232 176	thatch 5
+ 92  88 102	plaster 0
+138 132 128	plaster 1
+176 167 150	plaster 2
+210 200 178	plaster 3
+232 222 198	plaster 4
+246 240 224	plaster 5
+106  42  26	ember 0
+168  68  28	ember 1
+216 112  30	ember 2
+240 160  48	ember 3
+248 200  88	ember 4
+255 240 176	ember 5
+ 90  95 120	smoke 0
+125 130 150	smoke 1
+163 168 182	smoke 2
+198 200 204	smoke 3
+226 224 216	smoke 4
+246 242 230	smoke 5
+ 24  36  40	floor 0
+ 31  50  44	floor 1
+ 42  65  46	floor 2
+ 56  82  50	floor 3
+ 72  99  56	floor 4
+ 92 118  66	floor 5
+ 22  38  48	pine 0
+ 34  58  60	pine 1
+ 52  82  70	pine 2
+ 76 106  82	pine 3
+104 130  96	pine 4
+140 156 116	pine 5
+ 22  44  44	beech 0
+ 32  70  48	beech 1
+ 48 100  48	beech 2
+ 70 130  50	beech 3
+102 158  60	beech 4
+146 188  84	beech 5
+ 24  40  44	oak 0
+ 36  62  48	oak 1
+ 54  88  50	oak 2
+ 76 114  54	oak 3
+104 140  64	oak 4
+142 168  86	oak 5
+ 30  52  46	birch 0
+ 48  80  50	birch 1
+ 78 116  52	birch 2
+116 152  58	birch 3
+156 182  74	birch 4
+200 210 110	birch 5
+ 34  48  54	willow 0
+ 54  74  64	willow 1
+ 82 104  76	willow 2
+114 134  92	willow 3
+146 162 112	willow 4
+184 194 146	willow 5
+ 22  34  38	holm 0
+ 32  50  44	holm 1
+ 46  68  48	holm 2
+ 62  88  54	holm 3
+ 84 108  62	holm 4
+112 132  78	holm 5
+ 26  46  46	larch 0
+ 40  72  54	larch 1
+ 62 104  60	larch 2
+ 90 136  66	larch 3
+124 164  78	larch 4
+166 192 104	larch 5
+ 52  48  62	birchbark 0
+ 96  92 104	birchbark 1
+150 146 146	birchbark 2
+196 192 182	birchbark 3
+222 218 204	birchbark 4
+240 238 226	birchbark 5

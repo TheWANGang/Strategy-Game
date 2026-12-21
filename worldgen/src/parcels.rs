@@ -25,6 +25,11 @@ fn hash(mut v: u64) -> u64 {
     v ^ (v >> 33)
 }
 
+/// Accumulation below which a cell holds no stream (hydrology's smallest river threshold).
+const SPRING_ACCUM: f32 = 28.0;
+/// Cost per square root of discharge to enter a wet cell.
+const WADE_COST: f32 = 14.0;
+
 fn land(grid: &WorldGrid, i: usize) -> bool {
     grid.flags[i] & cell_flags::IS_LAND != 0
 }
@@ -43,14 +48,13 @@ fn step_cost(grid: &WorldGrid, i: usize, j: usize, diagonal: bool, salt: u64) ->
     if !land(grid, i) {
         return Some(base);
     }
+    // One rule for every border: stepping costs what it takes to climb, plus what it takes to
+    // wade through the water in the cell entered. Water in a cell is the discharge above a
+    // spring (its width goes as the square root), so a stream is nearly free to cross and a
+    // big river is a wall; borders settle along ridges and big rivers with no case for either.
     let climb = (grid.elevation_m[j] - grid.elevation_m[i]).abs() / 15.0;
-    let mut cost = base + climb.min(400.0) as u32;
-    match (river(grid, i), river(grid, j)) {
-        (true, false) => cost += 300, // leaving a river: the far bank is another parcel
-        (true, true) => cost += 30,   // don't run far along one
-        _ => {}
-    }
-    Some(cost)
+    let water = (grid.flow_accum[j] as f32 - SPRING_ACCUM).max(0.0).sqrt() * WADE_COST;
+    Some(base + climb.min(400.0) as u32 + water as u32)
 }
 
 fn neighbours(grid: &WorldGrid, i: usize) -> impl Iterator<Item = usize> + '_ {

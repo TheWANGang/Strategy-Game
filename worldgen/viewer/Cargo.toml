@@ -11,11 +11,13 @@ publish = false
 [dependencies]
 worldgen = { path = ".." }
 sim = { path = "../../crates/sim" }
-mesh = { path = "../../crates/networking/mesh" }
-futures-channel = "0.3"
-futures-util = "0.3"
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
-egui = "0.38"
+mesh = { path = "../../crates/networking/mesh", optional = true }
+futures-channel = { version = "0.3", optional = true }
+futures-util = { version = "0.3", optional = true }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"], optional = true }
+egui = { version = "0.38", optional = true }
+# The same wgpu eframe renders with; the headless tools use it directly.
+wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.34", features = ["bytemuck"] }
 serde = { version = "1", features = ["derive"] }
@@ -29,14 +31,23 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Element", "Location"] }
 js-sys = "0.3"
-transport-web = { path = "../../crates/networking/transport-web" }
+transport-web = { path = "../../crates/networking/transport-web", optional = true }
 console_error_panic_hook = "0.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = "0.11"
 pollster = "0.4"
-transport-native = { path = "../../crates/networking/transport-native" }
-tokio = { version = "1", features = ["rt", "time", "net", "macros"] }
+transport-native = { path = "../../crates/networking/transport-native", optional = true }
+tokio = { version = "1", features = ["rt", "time", "net", "macros"], optional = true }
+
+# Multiplayer transport (WebRTC) is most of the dependency tree; worldgen and rendering
+# experiments build without it. `--features net` for multiplayer.
+[features]
+# `ui`: the window (eframe/egui) and the multiplayer protocol. Headless experiments:
+# `cargo build --profile fast --no-default-features` (snapshot/eval tools only).
+default = ["ui"]
+ui = ["dep:eframe", "dep:egui", "dep:mesh", "dep:futures-channel", "dep:futures-util"]
+net = ["ui", "dep:transport-native", "dep:transport-web", "dep:tokio"]
 
 [dev-dependencies]
 signaling = { path = "../../apps/signaling" }
@@ -47,3 +58,11 @@ lto = "thin"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# Quick native iteration: release speed without LTO, built incrementally.
+# `cargo build --profile fast` -> target/fast/worldgen-viewer
+[profile.fast]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 256

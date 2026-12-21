@@ -143,13 +143,12 @@ async fn run<T, C>(
     let emit = |e: NetEvent| {
         let _ = events.unbounded_send(e);
     };
-    let mut mesh = match Mesh::join(transport, clock.clone(), config).await {
-        Ok(m) => m,
-        Err(e) => {
-            emit(NetEvent::Failed(format!("could not join: {e}")));
-            return;
-        }
-    };
+    // TEMPORARY BYPASS: `Mesh::join` now also takes a signer and a verifier (net-v2); the
+    // viewer has neither yet, so multiplayer is off until it does. Keeps the viewer building.
+    let _ = (transport, config);
+    emit(NetEvent::Failed("multiplayer disabled: viewer not yet updated to the net-v2 Mesh::join".into()));
+    #[allow(unreachable_code)]
+    let mut mesh: Mesh<T, C> = return;
     // Messages for peers that are not reachable yet.
     let mut waiting: VecDeque<(PeerId, Vec<u8>)> = VecDeque::new();
     let mut stalled_since: Option<u64> = None;
@@ -202,6 +201,7 @@ async fn run<T, C>(
                     Event::Payload { from, bytes } => emit(NetEvent::Payload(from, bytes)),
                     Event::JoinRejected(r) => emit(NetEvent::Failed(format!("rejected: {r:?}"))),
                     Event::SignalingClosed => {}
+                    _ => {} // net-v2 topology events: not used by the viewer yet
                 }
             }
             Either::Left((Err(e), _)) => {
@@ -214,8 +214,19 @@ async fn run<T, C>(
     }
 }
 
+/// Without the `net` feature the viewer builds no transport (most of the dependency tree):
+/// joining reports that and closes.
+#[cfg(not(feature = "net"))]
+pub fn start(_signaling_url: String, _room: String) -> NetHandle {
+    let (cmd, _cmds) = unbounded();
+    let (tx, events) = unbounded();
+    let _ = tx.unbounded_send(NetEvent::Failed("built without networking (feature \"net\")".into()));
+    let _ = tx.unbounded_send(NetEvent::Closed);
+    NetHandle { me: random_peer_id(), cmd, events }
+}
+
 /// Start a mesh natively on its own thread.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "net", not(target_arch = "wasm32")))]
 pub fn start(signaling_url: String, room: String) -> NetHandle {
     let (tx, rx) = std::sync::mpsc::channel();
     // The mesh's futures are not `Send`, so build and run them on the thread itself.
@@ -237,7 +248,7 @@ pub fn start(signaling_url: String, room: String) -> NetHandle {
 }
 
 /// Start a mesh in the browser on the page's event loop.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(feature = "net", target_arch = "wasm32"))]
 pub fn start(signaling_url: String, room: String) -> NetHandle {
     let (handle, fut) = prepare(transport_web::WebTransport, WebClock, signaling_url, room);
     wasm_bindgen_futures::spawn_local(fut);

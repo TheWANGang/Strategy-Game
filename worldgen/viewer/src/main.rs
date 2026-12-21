@@ -1,18 +1,23 @@
 //! Interactive 2.5D isometric viewer for generated worlds (ADR 0024).
 //! Runs in the browser (WebGPU) and natively, from the same code.
 
+#[cfg(feature = "ui")]
 mod app;
 mod cdlod;
-mod close;
+#[cfg(feature = "ui")]
 mod net;
 mod regions;
+mod view;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
 mod world;
 
+#[cfg(feature = "ui")]
 use std::sync::Arc;
 
+#[cfg(feature = "ui")]
 use eframe::egui_wgpu::{self, wgpu};
 
+#[cfg(feature = "ui")]
 fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     // WebGPU only in the browser (ADR 0024); native backends otherwise.
@@ -41,29 +46,71 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
     }
 }
 
+/// The headless tools (`--cdlod`, `--cdlod-anim`, `--coast-eval`, `--cdlod-sweep`). Returns
+/// false when `args` names none of them.
 #[cfg(not(target_arch = "wasm32"))]
-fn main() -> eframe::Result {
-    env_logger::init();
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--close") {
-        if let Err(e) = close::snapshot::run(&args[2..]) {
-            eprintln!("close snapshot failed: {e}");
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
+fn run_tool(args: &[String]) -> bool {
     if args.get(1).map(String::as_str) == Some("--cdlod") {
         if let Err(e) = cdlod::run_snapshot(&args[2..]) {
             eprintln!("cdlod snapshot failed: {e}");
             std::process::exit(1);
         }
-        return Ok(());
+        return true;
     }
-    if args.get(1).map(String::as_str) == Some("--voxel") {
-        if let Err(e) = cdlod::run_voxel_snapshot(&args[2..]) {
-            eprintln!("voxel snapshot failed: {e}");
+    if args.get(1).map(String::as_str) == Some("--cdlod-anim") {
+        if let Err(e) = cdlod::run_anim(&args[2..]) {
+            eprintln!("cdlod anim failed: {e}");
             std::process::exit(1);
         }
+        return true;
+    }
+    if args.get(1).map(String::as_str) == Some("--coast-eval") {
+        if let Err(e) = cdlod::run_coast_eval(&args[2..]) {
+            eprintln!("coast eval failed: {e}");
+            std::process::exit(1);
+        }
+        return true;
+    }
+    if args.get(1).map(String::as_str) == Some("--cdlod-sweep") {
+        if let Err(e) = cdlod::run_sweep(&args[2..]) {
+            eprintln!("cdlod sweep failed: {e}");
+            std::process::exit(1);
+        }
+        return true;
+    }
+    if args.get(1).map(String::as_str) == Some("--world-eval") {
+        if let Err(e) = cdlod::run_world_eval(&args[2..]) {
+            eprintln!("world eval failed: {e}");
+            std::process::exit(1);
+        }
+        return true;
+    }
+    if args.get(1).map(String::as_str) == Some("--visual-eval") {
+        if let Err(e) = cdlod::run_visual_eval(&args[2..]) {
+            eprintln!("visual eval failed: {e}");
+            std::process::exit(1);
+        }
+        return true;
+    }
+    false
+}
+
+/// Built without the window (`--no-default-features`): the headless tools only.
+#[cfg(all(not(feature = "ui"), not(target_arch = "wasm32")))]
+fn main() {
+    env_logger::init();
+    let args: Vec<String> = std::env::args().collect();
+    if !run_tool(&args) {
+        eprintln!("headless build: use --cdlod, --cdlod-anim, --coast-eval, --cdlod-sweep, --world-eval or --visual-eval");
+        std::process::exit(2);
+    }
+}
+
+#[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+fn main() -> eframe::Result {
+    env_logger::init();
+    let args: Vec<String> = std::env::args().collect();
+    if run_tool(&args) {
         return Ok(());
     }
     let initial = args.get(1).map(|preset| {
@@ -147,7 +194,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui_wgpu::wgpu::naga;
+    use wgpu::naga;
 
     fn validate(src: &str) {
         let module = naga::front::wgsl::parse_str(src)
@@ -161,27 +208,8 @@ mod tests {
     }
 
     #[test]
-    fn shaders_validate() {
-        use crate::close::render as r;
-        validate(r::SCENE_WGSL);
-        validate(r::LIGHT_WGSL);
-        validate(r::POST_WGSL);
-        validate(r::PRESENT_WGSL);
-    }
-
-    #[test]
     fn cdlod_shaders_validate() {
-        for src in [
-            include_str!("cdlod/cdlod.wgsl"),
-            include_str!("cdlod/cdlod_light.wgsl"),
-            include_str!("cdlod/cdlod_post.wgsl"),
-            include_str!("cdlod/cdlod_present.wgsl"),
-            include_str!("cdlod/tile_synth.wgsl"),
-            include_str!("cdlod/trees.wgsl"),
-            include_str!("cdlod/props.wgsl"),
-            include_str!("cdlod/voxel.wgsl"),
-            include_str!("cdlod/houses.wgsl"),
-        ] {
+        for src in crate::cdlod::shaders::ALL {
             validate(src);
         }
     }

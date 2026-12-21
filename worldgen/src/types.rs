@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Incremented whenever the generation algorithm or output schema changes materially.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 3;
 
 /// Magic bytes at the start of `terrain.bin`.
 pub const TERRAIN_BIN_MAGIC: &[u8; 8] = b"SGWTERR1";
@@ -63,6 +63,9 @@ pub struct WorldParams {
     pub summary_divisor: u32,
     /// Horizontal globe wrapping.
     pub wrap_x: bool,
+    /// Vertical wrapping too: a torus, with latitude a periodic function of y.
+    #[serde(default)]
+    pub wrap_y: bool,
     /// Expected number of starting nations for fairness checks.
     pub players: u32,
     /// Target share of land cells (roughly 0.18..0.68).
@@ -101,6 +104,266 @@ pub struct WorldParams {
     /// span around a temperate centre.
     #[serde(default)]
     pub latitude_centre: f32,
+    /// Regional climate the map sits in (see `ClimateRegime`).
+    #[serde(default)]
+    pub climate: ClimateRegime,
+}
+
+/// The regional climate a map sits in. A 50 km map lies inside one climate, so the
+/// regime sets the baseline (warmth, seasons, rainfall, wind, ice-age legacy) and local
+/// variety comes from the land itself: height, aspect, shelter, rock, soil and water.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClimateRegime {
+    /// Mild, wet, windy; westerly rain. Atlantic Europe. Oak, ash, beech, moor and bog.
+    #[default]
+    Oceanic,
+    /// Cool and very wet; glaciated fjords and rainforest. Pacific north-west, Norway.
+    Fjordland,
+    /// Warm summers, cold winters, moderate rain. Central Europe, Great Lakes.
+    Continental,
+    /// Long cold winters, short summers, glacial lakes. Taiga.
+    Boreal,
+    /// Mild wet winters, hot dry summers. Maquis, holm oak, pine, terraces.
+    Mediterranean,
+    /// Dry grassland and scrub with cold winters. Steppe, prairie edge.
+    SemiArid,
+    /// Hot, humid, rainy summers. Evergreen broadleaf, swamps.
+    Subtropical,
+    /// Cold, treeless lowlands, permafrost bogs and ice.
+    Subarctic,
+}
+
+/// Baseline numbers for a `ClimateRegime`.
+#[derive(Debug, Clone, Copy)]
+pub struct RegimeSpec {
+    /// Mean annual temperature at sea level (°C).
+    pub mean_c: f32,
+    /// Warmest month minus coldest month (°C) on the coast.
+    pub range_c: f32,
+    /// Annual precipitation at sea level on open ground (mm).
+    pub precip_mm: f32,
+    /// 0 = rain all year, 1 = summers bone dry.
+    pub summer_drought: f32,
+    /// How strongly ice-age glaciers shaped the land (0..1): troughs, tarns, till.
+    pub glacial_legacy: f32,
+    /// Direction the prevailing wind blows *towards* (unit vector, y = south).
+    pub wind: (f32, f32),
+}
+
+impl ClimateRegime {
+    pub const ALL: [Self; 8] = [
+        Self::Oceanic,
+        Self::Fjordland,
+        Self::Continental,
+        Self::Boreal,
+        Self::Mediterranean,
+        Self::SemiArid,
+        Self::Subtropical,
+        Self::Subarctic,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Oceanic => "oceanic",
+            Self::Fjordland => "fjordland",
+            Self::Continental => "continental",
+            Self::Boreal => "boreal",
+            Self::Mediterranean => "mediterranean",
+            Self::SemiArid => "semi-arid",
+            Self::Subtropical => "subtropical",
+            Self::Subarctic => "subarctic",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.to_ascii_lowercase().replace('_', "-");
+        Self::ALL.into_iter().find(|r| r.as_str() == s)
+    }
+
+    pub fn spec(self) -> RegimeSpec {
+        let w = (1.0, 0.12); // westerly, a little south of east
+        match self {
+            Self::Oceanic => RegimeSpec {
+                mean_c: 10.5,
+                range_c: 10.0,
+                precip_mm: 1100.0,
+                summer_drought: 0.1,
+                glacial_legacy: 0.4,
+                wind: w,
+            },
+            Self::Fjordland => RegimeSpec {
+                mean_c: 8.0,
+                range_c: 10.0,
+                precip_mm: 2200.0,
+                summer_drought: 0.0,
+                glacial_legacy: 1.0,
+                wind: w,
+            },
+            Self::Continental => RegimeSpec {
+                mean_c: 8.5,
+                range_c: 22.0,
+                precip_mm: 700.0,
+                summer_drought: 0.0,
+                glacial_legacy: 0.3,
+                wind: w,
+            },
+            Self::Boreal => RegimeSpec {
+                mean_c: 2.0,
+                range_c: 30.0,
+                precip_mm: 550.0,
+                summer_drought: 0.0,
+                glacial_legacy: 1.0,
+                wind: w,
+            },
+            Self::Mediterranean => RegimeSpec {
+                mean_c: 15.5,
+                range_c: 15.0,
+                precip_mm: 650.0,
+                summer_drought: 0.85,
+                glacial_legacy: 0.0,
+                wind: w,
+            },
+            Self::SemiArid => RegimeSpec {
+                mean_c: 11.0,
+                range_c: 26.0,
+                precip_mm: 380.0,
+                summer_drought: 0.4,
+                glacial_legacy: 0.0,
+                wind: w,
+            },
+            Self::Subtropical => RegimeSpec {
+                mean_c: 18.5,
+                range_c: 12.0,
+                precip_mm: 1500.0,
+                summer_drought: 0.0,
+                glacial_legacy: 0.0,
+                wind: (0.3, -1.0),
+            },
+            Self::Subarctic => RegimeSpec {
+                mean_c: -3.0,
+                range_c: 22.0,
+                precip_mm: 420.0,
+                summer_drought: 0.0,
+                glacial_legacy: 1.0,
+                wind: w,
+            },
+        }
+    }
+}
+
+/// Latitude of row `y` as a fraction of the way from equator (0) to pole (1) on a world that
+/// wraps in y: one equator band and one polar band per cycle, so the climate is continuous
+/// across the wrap.
+pub fn zonal_latitude(y: usize, h: usize) -> f32 {
+    let v = (y as f32 + 0.5) / h as f32;
+    (v * std::f32::consts::TAU).sin().abs()
+}
+
+/// The zonal ladder from equator to pole: the baseline climate at each latitude, as the
+/// planet's circulation cells give it (wet tropics, dry subtropical belt, wet westerly
+/// mid-latitudes, cold dry poles).
+fn zonal_ladder() -> [(f32, RegimeSpec); 8] {
+    let sp = |m, r, p, d, g, wind| RegimeSpec {
+        mean_c: m,
+        range_c: r,
+        precip_mm: p,
+        summer_drought: d,
+        glacial_legacy: g,
+        wind,
+    };
+    [
+        (0.00, sp(26.5, 4.0, 2400.0, 0.0, 0.0, (-1.0, 0.0))),
+        (0.15, sp(25.0, 6.0, 1700.0, 0.1, 0.0, (-1.0, 0.1))),
+        (0.30, sp(21.0, 13.0, 300.0, 0.7, 0.0, (0.0, 0.0))),
+        (0.42, ClimateRegime::Mediterranean.spec()),
+        (0.55, ClimateRegime::Oceanic.spec()),
+        (0.68, ClimateRegime::Boreal.spec()),
+        (0.85, ClimateRegime::Subarctic.spec()),
+        (1.00, sp(-14.0, 26.0, 220.0, 0.0, 0.6, (-1.0, 0.0))),
+    ]
+}
+
+fn lerp_spec(a: &RegimeSpec, b: &RegimeSpec, t: f32) -> RegimeSpec {
+    let l = |x: f32, y: f32| x + (y - x) * t;
+    RegimeSpec {
+        mean_c: l(a.mean_c, b.mean_c),
+        range_c: l(a.range_c, b.range_c),
+        precip_mm: l(a.precip_mm, b.precip_mm),
+        summer_drought: l(a.summer_drought, b.summer_drought),
+        glacial_legacy: l(a.glacial_legacy, b.glacial_legacy),
+        wind: (l(a.wind.0, b.wind.0), l(a.wind.1, b.wind.1)),
+    }
+}
+
+/// Baseline climate at a latitude (0 equator .. 1 pole) on a planet-like world.
+pub fn zonal_spec(lat: f32) -> RegimeSpec {
+    let ladder = zonal_ladder();
+    let lat = lat.clamp(0.0, 1.0);
+    for k in 1..ladder.len() {
+        if lat <= ladder[k].0 {
+            let (l0, a) = &ladder[k - 1];
+            let (l1, b) = &ladder[k];
+            return lerp_spec(a, b, (lat - l0) / (l1 - l0));
+        }
+    }
+    ladder[ladder.len() - 1].1
+}
+
+/// The regime nearest a latitude, for the tables (habitats, soils) keyed on regimes.
+pub fn zonal_regime(lat: f32) -> ClimateRegime {
+    match lat {
+        l if l < 0.22 => ClimateRegime::Subtropical,
+        l if l < 0.36 => ClimateRegime::SemiArid,
+        l if l < 0.48 => ClimateRegime::Mediterranean,
+        l if l < 0.62 => ClimateRegime::Oceanic,
+        l if l < 0.76 => ClimateRegime::Boreal,
+        _ => ClimateRegime::Subarctic,
+    }
+}
+
+impl WorldParams {
+    /// The climate regime at row `y`: the chosen regime on a regional map, the zonal one on
+    /// a world that wraps in y.
+    pub fn regime_at(&self, y: usize, h: usize) -> ClimateRegime {
+        if self.wrap_y {
+            zonal_regime(zonal_latitude(y, h))
+        } else {
+            self.climate
+        }
+    }
+
+    /// Glacial legacy averaged over the map, for passes that take one number.
+    pub fn glacial_legacy(&self, h: usize) -> f32 {
+        if self.wrap_y {
+            (0..h).map(|y| self.spec_at(y, h).glacial_legacy).sum::<f32>() / h as f32
+        } else {
+            self.climate.spec().glacial_legacy
+        }
+    }
+
+    /// The climate regime at cell `i`, from its wandering latitude on a world that wraps in y.
+    pub fn regime_cell(&self, zonal_lat: &[f32], i: usize) -> ClimateRegime {
+        match zonal_lat.get(i) {
+            Some(&lat) if self.wrap_y => zonal_regime(lat),
+            _ => self.climate,
+        }
+    }
+
+    pub fn spec_cell(&self, zonal_lat: &[f32], i: usize) -> RegimeSpec {
+        match zonal_lat.get(i) {
+            Some(&lat) if self.wrap_y => zonal_spec(lat),
+            _ => self.climate.spec(),
+        }
+    }
+
+    pub fn spec_at(&self, y: usize, h: usize) -> RegimeSpec {
+        if self.wrap_y {
+            zonal_spec(zonal_latitude(y, h))
+        } else {
+            self.climate.spec()
+        }
+    }
 }
 
 /// Scale for the first stage of play (ADR 0026, 0027): a band of people working a
@@ -132,6 +395,7 @@ impl WorldParams {
                 height: 256,
                 summary_divisor: 2,
                 wrap_x: true,
+                wrap_y: false,
                 players,
                 land_fraction: 0.27,
                 fragmentation: 0.88,
@@ -147,6 +411,7 @@ impl WorldParams {
                 relief: band::RELIEF,
                 latitude_centre: band::LATITUDE_CENTRE,
                 climate_span: band::CLIMATE_SPAN,
+                climate: ClimateRegime::default(),
             },
             WorldPreset::Continents => Self {
                 preset,
@@ -155,6 +420,7 @@ impl WorldParams {
                 height: 256,
                 summary_divisor: 2,
                 wrap_x: true,
+                wrap_y: false,
                 players,
                 land_fraction: 0.42,
                 fragmentation: 0.32,
@@ -170,6 +436,7 @@ impl WorldParams {
                 relief: band::RELIEF,
                 latitude_centre: band::LATITUDE_CENTRE,
                 climate_span: band::CLIMATE_SPAN,
+                climate: ClimateRegime::default(),
             },
             WorldPreset::InlandSea => Self {
                 preset,
@@ -178,6 +445,7 @@ impl WorldParams {
                 height: 256,
                 summary_divisor: 2,
                 wrap_x: false,
+                wrap_y: false,
                 players,
                 land_fraction: 0.56,
                 fragmentation: 0.22,
@@ -193,6 +461,7 @@ impl WorldParams {
                 relief: band::RELIEF,
                 latitude_centre: band::LATITUDE_CENTRE,
                 climate_span: band::CLIMATE_SPAN,
+                climate: ClimateRegime::default(),
             },
             WorldPreset::Frontier => Self {
                 preset,
@@ -201,6 +470,7 @@ impl WorldParams {
                 height: 256,
                 summary_divisor: 2,
                 wrap_x: true,
+                wrap_y: false,
                 players,
                 land_fraction: 0.46,
                 fragmentation: 0.48,
@@ -216,6 +486,7 @@ impl WorldParams {
                 relief: band::RELIEF,
                 latitude_centre: band::LATITUDE_CENTRE,
                 climate_span: band::CLIMATE_SPAN,
+                climate: ClimateRegime::default(),
             },
         }
     }

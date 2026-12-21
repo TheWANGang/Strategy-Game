@@ -1,298 +1,275 @@
-//! Climate (temperature, prevailing winds, moisture/rain shadows), Whittaker biomes,
-//! Noita-style painted surface materials, seasonal ice, and causal resource placement.
+//! Regional climate and topoclimate.
+//!
+//! A map is about 50 km across, so it sits inside one regional climate
+//! (`ClimateRegime`). Variety within it comes from the land, as it does in real
+//! country of that size:
+//!
+//! - **Height**: about 6 °C cooler per 1,000 m, and wetter with height.
+//! - **Orographic rain and rain shadow**: air forced up windward slopes drops rain;
+//!   the lee of a ridge is drier (traced upwind over ~15 km).
+//! - **Continentality**: winters colder and summers warmer away from the sea.
+//! - **Aspect (heat load)**: sun-facing slopes are warmer and drier than shaded ones
+//!   (McCune & Keon 2002).
+//! - **Cold-air pooling**: still nights drain cold air into hollows and valley floors,
+//!   making frost pockets.
+//! - **Exposure**: ridges and summits catch the wind.
+//!
+//! Surface habitats, soils and materials are decided afterwards in `landscape.rs`;
+//! resources in [`assign_resources`].
 
 use crate::grid::{D4_DX, D4_DY, WorldGrid};
-use crate::noise::{GradientNoise, Rng, shade_hash};
-use crate::types::{BiomeId, MaterialId, WorldParams, cell_flags, resource_bits};
+use crate::noise::{GradientNoise, Rng};
+use crate::types::{MaterialId, WorldParams, resource_bits};
 
-pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
+/// Lapse rate, °C per metre.
+pub const LAPSE_C_PER_M: f32 = 0.0062;
+
+pub fn run_climate(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     let mut rng = Rng::from_seed(seed ^ 0xC11A_7E01);
     let temp_noise = GradientNoise::new(rng.derive_seed(1));
     let moisture_noise = GradientNoise::new(rng.derive_seed(2));
-    let deposit_noise = GradientNoise::new(rng.derive_seed(3));
-
     let w = grid.width;
     let h = grid.height;
+    let n = grid.len();
     let aspect = w as f32 / h as f32;
+    let cell_m = params.metres_per_cell.max(1.0);
+    let wind_of = |spec: &crate::types::RegimeSpec| {
+        let l = (spec.wind.0 * spec.wind.0 + spec.wind.1 * spec.wind.1)
+            .sqrt()
+            .max(1e-4);
+        (spec.wind.0 / l, spec.wind.1 / l)
+    };
 
-    // 1. Prevailing wind bands (trade winds, westerlies, polar easterlies) + temperature.
-    for y in 0..h {
-        let v = (y as f32 + 0.5) / h as f32;
-        // Signed latitude in [-1, 1] around `latitude_centre`; narrow if climate_span < 1.
-        let lat = (params.latitude_centre + (v - 0.5) * 2.0 * params.climate_span.clamp(0.02, 1.0))
-            .clamp(-1.0, 1.0);
-        let abs_lat = lat.abs();
+    // Distance to the sea (cells), for continentality.
+    let sea_dist = distance_to_sea(grid);
+    // Broad relief, for orographic effects (air flows over hills, not every hummock).
+    let land_e: Vec<f32> = grid.elevation_m.iter().map(|e| e.max(0.0)).collect();
+    let smooth_e = blur(grid, &blur(grid, &land_e, 3), 3);
+    // Local relief, for exposure and cold-air pooling.
+    let local_mean = blur(grid, &land_e, 4);
 
-        // Zonal prevailing winds (classic 3-cell approximation).
-        let base_wx = if abs_lat < 0.34 {
-            -0.88 // Tropical trade winds blow west
-        } else if abs_lat < 0.68 {
-            0.92 // Mid-latitude westerlies blow east
-        } else {
-            -0.55 // Polar easterlies blow west
-        };
-        let base_wy = if abs_lat < 0.34 {
-            if lat >= 0.0 { -0.25 } else { 0.25 } // Toward ITCZ equator
-        } else if abs_lat < 0.68 {
-            if lat >= 0.0 { 0.20 } else { -0.20 }
-        } else if lat >= 0.0 {
-            -0.20
-        } else {
-            0.20
-        };
-
-        for x in 0..w {
-            let u = (x as f32 + 0.5) / w as f32;
-            let i = y * w + x;
-
-            let wind_jitter =
-                temp_noise.fbm_map(u, v, 2.4, aspect, 2, 2.0, 0.5, grid.wrap_x) * 0.32;
-            let wx = base_wx;
-            let wy = (base_wy + wind_jitter).clamp(-0.65, 0.65);
-            let wlen = (wx * wx + wy * wy).sqrt().max(1e-4);
-            grid.wind_x[i] = wx / wlen;
-            grid.wind_y[i] = wy / wlen;
-
-            // Latitude curve + elevation lapse rate (~6.8°C per 1000m).
-            // Kept temperate-friendly so polar ice caps stay scenic without freezing half the map.
-            let lat_temp = 33.0 - abs_lat.powf(1.48) * 45.0;
-            let elev_m = grid.elevation_m[i].max(0.0);
-            let lapse = (elev_m / 1000.0) * 6.8;
-            let noise_c = temp_noise.fbm_map(u, v, 3.0, aspect, 3, 2.0, 0.5, grid.wrap_x) * 3.5;
-            grid.temperature_c[i] = lat_temp - lapse + noise_c;
-        }
+    let mut precip = vec![0.0_f32; n];
+    let trace_cells = (15_000.0 / cell_m).clamp(10.0, 400.0) as usize;
+    let step = 2.0_f32;
+    // Latitude per cell: the belts' edges wander by a few degrees with broad noise, so a
+    // climate boundary is a meandering front, never a straight row.
+    if grid.wrap_y {
+        let front = GradientNoise::new(rng.derive_seed(3));
+        grid.zonal_lat = (0..n)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let u = (x as f32 + 0.5) / w as f32;
+                let v = (y as f32 + 0.5) / h as f32;
+                let wobble = front.fbm_map(u, v, 3.0, aspect, 3, 2.0, 0.5, grid.wrap()) * 0.05;
+                ((v + wobble) * std::f32::consts::TAU).sin().abs()
+            })
+            .collect();
     }
-
-    // 2. Moisture transport along prevailing wind with orographic rain & rain shadows!
-    // Trace upwind from each cell along `-wind` for up to 34 steps (fast, exact, no iteration bias).
-    let mut precip = vec![0.0_f32; grid.len()];
-    let max_trace = 36usize;
     for y in 0..h {
         let v = (y as f32 + 0.5) / h as f32;
-        let lat = (params.latitude_centre + (v - 0.5) * 2.0 * params.climate_span)
+        // Small latitude gradient across a regional map (zero for its centre). A world that
+        // wraps in y takes everything from its zonal climate instead.
+        let lat = (params.latitude_centre + (v - 0.5) * 2.0 * params.climate_span.clamp(0.0, 1.0))
             .clamp(-1.0, 1.0)
             .abs();
-        // ITCZ wet belt near equator, subtropical dry belt around 0.25-0.38.
-        let itcz = (-(lat * lat) / 0.045).exp() * 0.32;
-        let sub_dry = (-((lat - 0.30).powi(2)) / 0.015).exp() * 0.24;
-
+        let lat0 = params.latitude_centre.abs().clamp(0.0, 1.0);
+        let lat_offset = if params.wrap_y {
+            0.0
+        } else {
+            -(lat.powf(1.48) - lat0.powf(1.48)) * 45.0
+        };
+        // Which way the midday sun lies: toward the equator. On a torus that flips with the
+        // hemisphere (the sign of the periodic latitude's slope).
+        let sun_toward_y = if params.wrap_y {
+            let vv = v * std::f32::consts::TAU;
+            // d|lat|/dv has the sign of sin * cos; the equator lies the other way.
+            -(vv.sin() * vv.cos()).signum()
+        } else if params.latitude_centre >= 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
         for x in 0..w {
             let u = (x as f32 + 0.5) / w as f32;
             let i = y * w + x;
-            let wx = grid.wind_x[i];
-            let wy = grid.wind_y[i];
+            let spec = params.spec_cell(&grid.zonal_lat, i);
+            let (wx, wy) = wind_of(&spec);
+            grid.wind_x[i] = wx;
+            grid.wind_y[i] = wy;
+            let z = land_e[i];
 
-            let mut humidity = 0.28_f32;
-            let mut prev_elev = grid.elevation_m[i].max(0.0);
+            // --- Temperature -------------------------------------------------------
+            let noise_c = temp_noise.fbm_map(u, v, 2.0, aspect, 2, 2.0, 0.5, grid.wrap()) * 0.6;
+            let mean = spec.mean_c + lat_offset - z * LAPSE_C_PER_M + noise_c;
+            // Continentality widens the seasonal range inland.
+            let inland_km = sea_dist[i] * cell_m / 1000.0;
+            let range = spec.range_c * (0.85 + 0.25 * (1.0 - (-inland_km / 20.0).exp()));
 
-            // Walk backward upwind, then replay forward conceptually using accumulated attenuation.
-            let mut water_seen = 0.0_f32;
-            let mut shadow = 0.0_f32;
-            let mut cur_x = x as f32 + 0.5;
-            let mut cur_y = y as f32 + 0.5;
-            let mut local_rise = 0.0_f32;
+            // Aspect: heat load from slope facing the sun. Latitude grows with y, so in
+            // the northern hemisphere the equator, and the midday sun, lie toward -y.
+            let gx = (sample(grid, &land_e, x, y, 1, 0) - sample(grid, &land_e, x, y, -1, 0))
+                / (2.0 * cell_m);
+            let gy = (sample(grid, &land_e, x, y, 0, 1) - sample(grid, &land_e, x, y, 0, -1))
+                / (2.0 * cell_m);
+            let sun_y = sun_toward_y;
+            // Downhill direction is -grad; a slope facing the sun descends toward it.
+            let facing = (-gy * sun_y).clamp(-1.0, 1.0);
+            let heat =
+                (facing * 3.0).clamp(-1.0, 1.0) * ((gx * gx + gy * gy).sqrt() * 4.0).min(1.0);
+            grid.heat_load[i] = (128.0 + heat * 127.0) as u8;
 
-            for step in 1..=max_trace {
-                cur_x -= wx * 1.4;
-                cur_y -= wy * 1.4;
-                if cur_y < 0.0 || cur_y >= h as f32 {
+            // Exposure (ridges, summits) and cold-air pooling (hollows, valley floors).
+            let tpi = z - local_mean[i];
+            let expo =
+                ((tpi / 40.0).clamp(-1.0, 1.0) * 0.5 + 0.5) * (0.6 + 0.4 * (z / 800.0).min(1.0));
+            grid.exposure[i] = (expo.clamp(0.0, 1.0) * 255.0) as u8;
+            let slope_frac = (gx * gx + gy * gy).sqrt();
+            let pool = ((-tpi / 30.0).clamp(0.0, 1.0) * (1.0 - (slope_frac * 8.0).min(1.0)))
+                .clamp(0.0, 1.0);
+            grid.cold_pool[i] = (pool * 255.0) as u8;
+
+            // Mean annual air temperature at this height; local sun and frost effects are kept
+            // in the monthly fields and `heat_load` / `cold_pool`.
+            grid.temperature_c[i] = mean;
+            grid.warm_month_c[i] = mean + range * 0.5 + heat * 1.5;
+            grid.cold_month_c[i] = mean - range * 0.5 - pool * 3.0 - expo * 1.0;
+
+            // --- Precipitation -----------------------------------------------------
+            // Rain shadow: highest broad relief upwind within the trace distance.
+            let mut barrier = 0.0_f32;
+            let mut sea_upwind = 0.0_f32;
+            let (mut cx, mut cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            for k in 1..=(trace_cells as f32 / step) as usize {
+                cx -= wx * step;
+                cy -= wy * step;
+                if grid.wrap_y {
+                    cy = cy.rem_euclid(h as f32);
+                } else if cy < 0.0 || cy >= h as f32 {
                     break;
                 }
                 let sx = if grid.wrap_x {
-                    (cur_x.floor() as i32).rem_euclid(w as i32) as usize
-                } else if cur_x < 0.0 || cur_x >= w as f32 {
-                    water_seen += 0.08 * (1.0 - step as f32 / (max_trace + 1) as f32);
+                    (cx.floor() as i32).rem_euclid(w as i32) as usize
+                } else if cx < 0.0 || cx >= w as f32 {
                     break;
                 } else {
-                    cur_x.floor() as usize
+                    cx.floor() as usize
                 };
-                let sy = cur_y.floor() as usize;
-                let si = sy * w + sx;
-                let weight = 1.0 - step as f32 / (max_trace + 1) as f32;
-                let e = grid.elevation_m[si].max(0.0);
-
-                if !grid.is_land(si) || grid.bathymetry_m[si] > 0.0 {
-                    water_seen += 0.095 * weight;
-                } else if e > prev_elev + 120.0 {
-                    // Upwind mountain barrier steals moisture (rain shadow on leeward side).
-                    shadow += ((e - prev_elev) / 1400.0).min(0.42) * weight;
+                let si = cy.floor() as usize * w + sx;
+                let fade = 1.0 - k as f32 * step / trace_cells as f32;
+                barrier = barrier.max((smooth_e[si] - smooth_e[i]) * fade);
+                if !grid.is_land(si) {
+                    sea_upwind += fade;
                 }
-                if step == 1 && grid.is_land(i) && grid.elevation_m[i] > e + 40.0 {
-                    // Orographic uplift right at our windward slope.
-                    local_rise = ((grid.elevation_m[i] - e) / 480.0).clamp(0.0, 0.28);
-                }
-                prev_elev = prev_elev.max(e * 0.85);
             }
-
-            // Rivers keep adjacent valleys slightly greener.
-            let river_boost = if (grid.flags[i] & cell_flags::IS_RIVER) != 0 {
-                0.24
-            } else {
-                0.0
-            };
-
-            let n = moisture_noise.fbm_map(u, v, 3.8, aspect, 3, 2.0, 0.5, grid.wrap_x) * 0.14;
-            humidity +=
-                water_seen.min(0.62) + local_rise + itcz + river_boost + n - shadow - sub_dry;
-            precip[i] = humidity.clamp(0.0, 1.0);
+            let shadow = 1.0 - 0.5 * (1.0 - (-barrier.max(0.0) / 450.0).exp());
+            // Orographic uplift on windward slopes of the broad relief.
+            let sgx = (sample(grid, &smooth_e, x, y, 1, 0) - sample(grid, &smooth_e, x, y, -1, 0))
+                / (2.0 * cell_m);
+            let sgy = (sample(grid, &smooth_e, x, y, 0, 1) - sample(grid, &smooth_e, x, y, 0, -1))
+                / (2.0 * cell_m);
+            let upslope = (sgx * wx + sgy * wy).max(0.0);
+            let oro = (upslope * 12.0).min(0.6);
+            let height_gain = 1.0 + z * 0.0009;
+            let sea_air = 1.0 + (sea_upwind / (trace_cells as f32 / step)).min(1.0) * 0.12;
+            let nz = moisture_noise.fbm_map(u, v, 2.5, aspect, 3, 2.0, 0.5, grid.wrap()) * 0.08;
+            precip[i] = spec.precip_mm * shadow * (1.0 + oro) * height_gain * sea_air * (1.0 + nz);
         }
     }
+    grid.precip_mm = blur(grid, &precip, 1);
 
-    // Light box blur for smooth natural climate transitions.
+    // Water balance: precipitation against evaporative demand (a Thornthwaite-like
+    // estimate from warmth), with summer drought biting harder. 0 = arid, 1 = sodden.
+    for i in 0..n {
+        let t = grid.temperature_c[i];
+        let warm = grid.warm_month_c[i];
+        let pet = (350.0 + 32.0 * t.max(-5.0) + 12.0 * warm.max(0.0)).max(150.0)
+            * (1.0 + params.spec_cell(&grid.zonal_lat, i).summer_drought * 0.6);
+        let ratio = grid.precip_mm[i] / pet;
+        grid.moisture[i] = ((ratio - 0.15) / 1.9).clamp(0.0, 1.0);
+    }
+}
+
+fn distance_to_sea(grid: &WorldGrid) -> Vec<f32> {
+    let w = grid.width;
+    let n = grid.len();
+    let mut d = vec![f32::MAX; n];
+    let mut q = std::collections::VecDeque::new();
+    for (i, di) in d.iter_mut().enumerate() {
+        if !grid.is_land(i) && grid.bathymetry_m[i] > 0.0 {
+            *di = 0.0;
+            q.push_back(i);
+        }
+    }
+    while let Some(i) = q.pop_front() {
+        let (x, y) = (i % w, i / w);
+        for k in 0..4 {
+            if let Some((nx, ny)) = grid.step(x, y, D4_DX[k], D4_DY[k]) {
+                let ni = ny * w + nx;
+                if d[ni] > d[i] + 1.0 {
+                    d[ni] = d[i] + 1.0;
+                    q.push_back(ni);
+                }
+            }
+        }
+    }
+    for v in &mut d {
+        if *v == f32::MAX {
+            *v = 1e4;
+        }
+    }
+    d
+}
+
+#[inline]
+fn sample(grid: &WorldGrid, f: &[f32], x: usize, y: usize, dx: i32, dy: i32) -> f32 {
+    match grid.step(x, y, dx, dy) {
+        Some((nx, ny)) => f[ny * grid.width + nx],
+        None => f[y * grid.width + x],
+    }
+}
+
+/// Separable box blur of radius `r` cells.
+pub fn blur(grid: &WorldGrid, src: &[f32], r: i32) -> Vec<f32> {
+    let w = grid.width;
+    let h = grid.height;
+    let mut tmp = vec![0.0; src.len()];
     for y in 0..h {
         for x in 0..w {
-            let mut sum = precip[y * w + x] * 2.0;
-            let mut wt = 2.0_f32;
-            for d in 0..4 {
-                if let Some((nx, ny)) = grid.step(x, y, D4_DX[d], D4_DY[d]) {
-                    sum += precip[ny * w + nx];
-                    wt += 1.0;
+            let (mut s, mut c) = (0.0, 0.0);
+            for dx in -r..=r {
+                if let Some((nx, _)) = grid.step(x, y, dx, 0) {
+                    s += src[y * w + nx];
+                    c += 1.0;
                 }
             }
-            grid.moisture[y * w + x] = (sum / wt).clamp(0.0, 1.0);
+            tmp[y * w + x] = s / c;
         }
     }
-
-    // Reweight river moisture by accumulation so major rivers visibly support fertile valleys.
-    for i in 0..grid.len() {
-        if (grid.flags[i] & cell_flags::IS_RIVER) != 0 {
-            let boost = ((grid.flow_accum[i] as f32).ln() * 0.04).clamp(0.05, 0.28);
-            grid.moisture[i] = (grid.moisture[i] + boost).min(1.0);
-        }
-    }
-
-    // 3. Assign BiomeId, MaterialId (Noita-style palette layer), seasonal ice, and shade seed.
-    let seed_shade = rng.derive_seed(77);
+    let mut out = vec![0.0; src.len()];
     for y in 0..h {
         for x in 0..w {
-            let i = y * w + x;
-            let e = grid.elevation_m[i];
-            let temp = grid.temperature_c[i];
-            let moist = grid.moisture[i];
-            let slope = grid.slope[i];
-            let flags = grid.flags[i];
-            grid.shade_seed[i] = shade_hash(seed_shade, x as u32, y as u32);
-
-            if !grid.is_land(i) {
-                let depth = grid.bathymetry_m[i];
-                if temp < -2.8 {
-                    grid.biome_id[i] = BiomeId::PolarIce;
-                    grid.material_id[i] = MaterialId::SeaIce;
-                    grid.flags[i] |= cell_flags::SEASONAL_ICE;
-                } else {
-                    if temp < 1.8 {
-                        grid.flags[i] |= cell_flags::SEASONAL_ICE;
-                    }
-                    grid.biome_id[i] = BiomeId::Ocean;
-                    grid.material_id[i] = if depth < 240.0 {
-                        MaterialId::CoastalShelf
-                    } else if depth < 1650.0 {
-                        MaterialId::Ocean
-                    } else {
-                        MaterialId::DeepOcean
-                    };
+            let (mut s, mut c) = (0.0, 0.0);
+            for dy in -r..=r {
+                if let Some((_, ny)) = grid.step(x, y, 0, dy) {
+                    s += tmp[ny * w + x];
+                    c += 1.0;
                 }
-                continue;
             }
-
-            if grid.bathymetry_m[i] > 0.0 {
-                grid.biome_id[i] = BiomeId::Lake;
-                grid.material_id[i] = if temp < -1.5 {
-                    MaterialId::SeaIce
-                } else {
-                    MaterialId::InlandLake
-                };
-                continue;
-            }
-
-            if (flags & cell_flags::IS_RIVER) != 0 {
-                grid.biome_id[i] = BiomeId::Wetland;
-                grid.material_id[i] = MaterialId::River;
-                continue;
-            }
-
-            // Alpine peaks / permanent glaciers.
-            if e > 2550.0 || (e > 1950.0 && temp < -4.0) {
-                grid.biome_id[i] = BiomeId::Alpine;
-                grid.material_id[i] = if temp < -10.0 {
-                    MaterialId::GlacierIce
-                } else if temp < 1.5 || e > 2950.0 {
-                    MaterialId::AlpineSnow
-                } else {
-                    MaterialId::MountainPeak
-                };
-                continue;
-            }
-            if e > 1650.0 || slope > 290.0 {
-                grid.biome_id[i] = BiomeId::Alpine;
-                grid.material_id[i] = if temp < -3.0 {
-                    MaterialId::AlpineSnow
-                } else {
-                    MaterialId::HighlandRock
-                };
-                continue;
-            }
-
-            // Coastal beaches and marshy deltas.
-            if (flags & cell_flags::IS_COAST) != 0 && e < 130.0 && temp > -1.0 {
-                if moist > 0.68 || grid.flow_accum[i] > 28 {
-                    grid.biome_id[i] = BiomeId::Wetland;
-                    grid.material_id[i] = MaterialId::Marsh;
-                } else {
-                    grid.biome_id[i] = BiomeId::Grassland;
-                    grid.material_id[i] = MaterialId::Sand;
-                }
-                continue;
-            }
-
-            // Alluvial fertile valleys near mid/large rivers.
-            if grid.flow_accum[i] > 18 && e < 620.0 && temp > 4.0 && moist > 0.25 {
-                grid.biome_id[i] = BiomeId::Grassland;
-                grid.material_id[i] = MaterialId::Alluvium;
-                continue;
-            }
-
-            // Whittaker-style biome & surface material classification.
-            let (biome, mat) = if temp < -6.0 {
-                (BiomeId::PolarIce, MaterialId::GlacierIce)
-            } else if temp < 1.5 {
-                (BiomeId::Tundra, MaterialId::Tundra)
-            } else if temp < 9.5 {
-                if moist > 0.44 {
-                    (BiomeId::BorealForest, MaterialId::BorealForest)
-                } else if moist > 0.26 {
-                    (BiomeId::Steppe, MaterialId::Steppe)
-                } else {
-                    (BiomeId::Tundra, MaterialId::Tundra)
-                }
-            } else if temp < 20.5 {
-                if moist > 0.56 {
-                    (BiomeId::TemperateForest, MaterialId::TemperateForest)
-                } else if moist > 0.36 {
-                    if e < 520.0 && slope < 95.0 {
-                        (BiomeId::Grassland, MaterialId::FarmlandPlain)
-                    } else {
-                        (BiomeId::Grassland, MaterialId::Grassland)
-                    }
-                } else if moist > 0.20 {
-                    (BiomeId::Steppe, MaterialId::Steppe)
-                } else {
-                    (BiomeId::Desert, MaterialId::Desert)
-                }
-            } else if moist > 0.64 {
-                (BiomeId::TropicalRainforest, MaterialId::TropicalRainforest)
-            } else if moist > 0.38 {
-                (BiomeId::Savanna, MaterialId::Savanna)
-            } else if moist > 0.22 {
-                (BiomeId::Steppe, MaterialId::Steppe)
-            } else {
-                (BiomeId::Desert, MaterialId::Desert)
-            };
-
-            grid.biome_id[i] = biome;
-            grid.material_id[i] = mat;
+            out[y * w + x] = s / c;
         }
     }
+    out
+}
+
+/// Causal resource deposits, from geology, surface material and climate.
+pub fn assign_resources(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
+    let mut rng = Rng::from_seed(seed ^ 0xC11A_7E01);
+    let _ = rng.derive_seed(1);
+    let _ = rng.derive_seed(2);
+    let deposit_noise = GradientNoise::new(rng.derive_seed(3));
+    let w = grid.width;
+    let h = grid.height;
+    let aspect = w as f32 / h as f32;
 
     // 4. Causal geological resource deposits (including dormant Industrial Coal & Modern Oil).
     grid.resource_mask.fill(0);
@@ -310,11 +287,11 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
             let slope = grid.slope[i];
             let mut mask = 0u8;
 
-            let n_coal = deposit_noise.fbm_map(u, v, 7.5, aspect, 3, 2.0, 0.5, grid.wrap_x);
+            let n_coal = deposit_noise.fbm_map(u, v, 7.5, aspect, 3, 2.0, 0.5, grid.wrap());
             let n_oil =
-                deposit_noise.fbm_map(u + 0.41, v + 0.29, 6.8, aspect, 3, 2.0, 0.5, grid.wrap_x);
+                deposit_noise.fbm_map(u + 0.41, v + 0.29, 6.8, aspect, 3, 2.0, 0.5, grid.wrap());
             let n_iron =
-                deposit_noise.fbm_map(u + 0.73, v + 0.11, 8.2, aspect, 3, 2.0, 0.5, grid.wrap_x);
+                deposit_noise.fbm_map(u + 0.73, v + 0.11, 8.2, aspect, 3, 2.0, 0.5, grid.wrap());
 
             if grid.is_land(i) && grid.bathymetry_m[i] <= 0.0 {
                 // Food: river alluvium, fertile farmland plains, wet savannas.
@@ -323,15 +300,7 @@ pub fn run_climate_and_biomes(grid: &mut WorldGrid, params: &WorldParams, seed: 
                 {
                     mask |= resource_bits::FOOD;
                 }
-                // Timber: forests.
-                if matches!(
-                    mat,
-                    MaterialId::TemperateForest
-                        | MaterialId::BorealForest
-                        | MaterialId::TropicalRainforest
-                ) {
-                    mask |= resource_bits::TIMBER;
-                }
+                // Timber is set from the land cover (`cover::apply_timber`).
                 // Stone: uplands / moderate rock slopes.
                 if matches!(mat, MaterialId::HighlandRock | MaterialId::MountainPeak)
                     || (e > 900.0 && slope > 160.0)

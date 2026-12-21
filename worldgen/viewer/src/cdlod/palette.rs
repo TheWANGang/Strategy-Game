@@ -1,11 +1,11 @@
 //! Authored material palettes (ADR 0028 §3, onboarding brief 5.1).
 //!
 //! Every lit pixel comes from a small hand-picked ramp per material, stored as data in
-//! `assets/palettes/materials.gpl` (GIMP/Aseprite palette format, editable by an artist).
+//! `art/palettes/materials.gpl` (GIMP/Aseprite palette format, editable by an artist).
 //! The G-buffer carries a material id and a tone offset, not a colour; the light pass turns
 //! light into a ramp index and reads the colour from this table. Colours are never multiplied.
 
-use eframe::egui_wgpu::wgpu;
+use wgpu;
 
 /// Shades per ramp, darkest (cool) to lightest (warm).
 pub const SHADES: usize = 6;
@@ -31,9 +31,21 @@ pub const MATERIALS: &[&str] = &[
     "thatch",
     "plaster",
     "ember",
+    "smoke",
+    "floor",
+    // Foliage by species (cover.wgsl `foliage_mat`); conifer and broadleaf cover the rest.
+    "pine",
+    "beech",
+    "oak",
+    "birch",
+    "willow",
+    "holm",
+    "larch",
+    // Pale, dark-banded birch bark (baked into the tree atlas).
+    "birchbark",
 ];
 
-pub const MATERIALS_GPL: &str = include_str!("../../assets/palettes/materials.gpl");
+pub const MATERIALS_GPL: &str = include_str!("../../art/palettes/materials.gpl");
 
 /// Parses a `.gpl` palette into `MATERIALS.len()` rows of `SHADES` RGBA colours.
 /// Entries are matched by name (`"<material> <shade>"`), so their order in the file is free.
@@ -83,7 +95,14 @@ pub fn parse_gpl(src: &str) -> Result<Vec<[[u8; 4]; SHADES]>, String> {
 
 /// Uploads the palette as a `SHADES × materials` Rgba8Unorm texture (read with `textureLoad`).
 pub fn create_palette_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
-    let rows = parse_gpl(MATERIALS_GPL).expect("assets/palettes/materials.gpl");
+    #[cfg(not(target_arch = "wasm32"))]
+    let disk_gpl = std::env::var("VIEWER_SHADER_DIR")
+        .ok()
+        .and_then(|d| std::fs::read_to_string(std::path::Path::new(&d).join("art/palettes/materials.gpl")).ok());
+    #[cfg(target_arch = "wasm32")]
+    let disk_gpl: Option<String> = None;
+    let gpl_src = disk_gpl.as_deref().unwrap_or(MATERIALS_GPL);
+    let rows = parse_gpl(gpl_src).expect("art/palettes/materials.gpl");
     let size = wgpu::Extent3d {
         width: SHADES as u32,
         height: rows.len() as u32,
@@ -127,19 +146,18 @@ pub const SWATCH: usize = 32;
 /// Ground swatches (brief 5.2): 32×32 greyscale PNGs, one per ground material, drawn at
 /// art-pixel size. Grey encodes a shade offset: 0 = −2, 64 = −1, 128 = base, 192 = +1, 255 = +2.
 pub const SWATCH_PNGS: &[(&str, &[u8])] = &[
-    ("grass", include_bytes!("../../assets/swatches/grass.png")),
-    ("steppe", include_bytes!("../../assets/swatches/steppe.png")),
-    ("soil", include_bytes!("../../assets/swatches/soil.png")),
-    ("sand", include_bytes!("../../assets/swatches/sand.png")),
-    ("rock", include_bytes!("../../assets/swatches/rock.png")),
-    ("snow", include_bytes!("../../assets/swatches/snow.png")),
-    ("lush", include_bytes!("../../assets/swatches/lush.png")),
-    ("marsh", include_bytes!("../../assets/swatches/marsh.png")),
-    (
-        "heather",
-        include_bytes!("../../assets/swatches/heather.png"),
-    ),
-    ("mud", include_bytes!("../../assets/swatches/mud.png")),
+    ("grass", include_bytes!("../../art/swatches/grass.png")),
+    ("steppe", include_bytes!("../../art/swatches/steppe.png")),
+    ("soil", include_bytes!("../../art/swatches/soil.png")),
+    ("sand", include_bytes!("../../art/swatches/sand.png")),
+    ("rock", include_bytes!("../../art/swatches/rock.png")),
+    ("snow", include_bytes!("../../art/swatches/snow.png")),
+    ("lush", include_bytes!("../../art/swatches/lush.png")),
+    ("marsh", include_bytes!("../../art/swatches/marsh.png")),
+    ("heather", include_bytes!("../../art/swatches/heather.png")),
+    ("mud", include_bytes!("../../art/swatches/mud.png")),
+    // Forest floor shares the lush clusters (moss and leaf litter) until it gets its own.
+    ("floor", include_bytes!("../../art/swatches/lush.png")),
 ];
 
 /// Decodes one swatch to `SWATCH²` grey bytes (8-bit greyscale or RGB(A); red is used).
@@ -204,62 +222,6 @@ pub fn create_swatch_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu
     tex.create_view(&Default::default())
 }
 
-/// Baked tree impostor atlases (examples/bake_trees.rs): material + tone, and view normals.
-pub const TREE_MAT_PNG: &[u8] = include_bytes!("../../assets/trees/trees_mat.png");
-pub const TREE_NRM_PNG: &[u8] = include_bytes!("../../assets/trees/trees_nrm.png");
-
-/// Decodes an 8-bit RGBA PNG and uploads it as an Rgba8Unorm texture (read with `textureLoad`).
-pub fn create_rgba_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    bytes: &[u8],
-    label: &str,
-) -> wgpu::TextureView {
-    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
-    dec.set_transformations(
-        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
-    );
-    let mut reader = dec.read_info().expect(label);
-    let mut buf = vec![0; reader.output_buffer_size().expect(label)];
-    let info = reader.next_frame(&mut buf).expect(label);
-    assert_eq!(
-        info.color_type,
-        png::ColorType::Rgba,
-        "{label}: expected RGBA"
-    );
-    let size = wgpu::Extent3d {
-        width: info.width,
-        height: info.height,
-        depth_or_array_layers: 1,
-    };
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &tex,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        &buf[..info.buffer_size()],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * info.width),
-            rows_per_image: Some(info.height),
-        },
-        size,
-    );
-    tex.create_view(&Default::default())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,20 +256,10 @@ mod tests {
 
     #[test]
     fn wgsl_material_ids_match_the_palette_rows() {
-        for src in [
-            include_str!("cdlod.wgsl"),
-            include_str!("cdlod_light.wgsl"),
-            include_str!("trees.wgsl"),
-            include_str!("props.wgsl"),
-            include_str!("voxel.wgsl"),
-            include_str!("houses.wgsl"),
-        ] {
-            for (row, name) in MATERIALS.iter().enumerate() {
-                let decl = format!("const MAT_{}: u32 = {}u;", name.to_uppercase(), row + 1);
-                if src.contains(&format!("const MAT_{}:", name.to_uppercase())) {
-                    assert!(src.contains(&decl), "expected `{decl}`");
-                }
-            }
+        let src = include_str!("../../art/materials.wgsl");
+        for (row, name) in MATERIALS.iter().enumerate() {
+            let decl = format!("const MAT_{}: u32 = {}u;", name.to_uppercase(), row + 1);
+            assert!(src.contains(&decl), "expected `{decl}`");
         }
     }
 }

@@ -39,6 +39,9 @@ impl Ord for HeapNode {
 
 /// Runs Priority-Flood sink filling, assigns `water_level_m`, labels connected water basins
 /// (ocean vs inland sea vs lake), computes D8 flow directions/accumulation, and flags rivers/coasts.
+/// Closed hollows deeper than this hold a lake (shallower ones become wet ground).
+pub const LAKE_MIN_DEPTH_M: f32 = 3.0;
+
 pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
     let w = grid.width;
     let h = grid.height;
@@ -63,7 +66,7 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
     // Add map edges that are land so water can always drain off non-wrapping edges.
     for y in 0..h {
         for x in 0..w {
-            let on_edge = y == 0 || y == h - 1 || (!grid.wrap_x && (x == 0 || x == w - 1));
+            let on_edge = grid.on_open_edge(x, y);
             let i = y * w + x;
             if on_edge && !visited[i] {
                 visited[i] = true;
@@ -104,7 +107,7 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
         if !is_land {
             grid.water_level_m[i] = grid.sea_level_m;
             grid.bathymetry_m[i] = (grid.sea_level_m - grid.elevation_m[i]).max(0.0);
-        } else if depth > 140.0 {
+        } else if depth > LAKE_MIN_DEPTH_M {
             grid.water_level_m[i] = filled_elev;
             grid.bathymetry_m[i] = depth;
         } else {
@@ -135,7 +138,7 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
         while let Some(cur) = q.pop_front() {
             cell_count += 1;
             let (cx, cy) = grid.coords(cur);
-            if cy == 0 || cy == h - 1 || (!grid.wrap_x && (cx == 0 || cx == w - 1)) {
+            if grid.on_open_edge(cx, cy) {
                 touch_border = true;
             }
             for d in 0..4 {
@@ -268,7 +271,7 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
             let d = grid.flow_dir[cur];
             if d == 255 {
                 let (cx, cy) = grid.coords(cur);
-                reached = cy == 0 || cy == h - 1 || (!grid.wrap_x && (cx == 0 || cx == w - 1));
+                reached = grid.on_open_edge(cx, cy);
                 break;
             }
             let (cx, cy) = grid.coords(cur);

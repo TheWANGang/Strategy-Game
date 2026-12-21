@@ -6,15 +6,17 @@
 //! stopping at water), then plots along the paths, then a house on each plot, long side to the
 //! path, with a worn yard and a garden behind.
 //!
-//! Scale note (ADR 0026 §7): buildings are drawn at `HOUSE_SCALE` × true size, like the
-//! trees, so a cottage reads as a shape at village zoom instead of a 3-pixel speck.
+//! Scale note (ADR 0026 §7, amended 2026-12-20): houses and trees share one size
+//! exaggeration that eases from true size close up to `HOUSE_SCALE` at village zoom
+//! (`size_exaggeration` in mod.rs). The layout is made once at `HOUSE_SCALE` spacing, so
+//! houses grow and shrink in place and never slide over the ground while zooming.
 
 use glam::DVec2;
 
 use crate::world::{World, flags};
 
-/// Exaggeration applied to buildings, paths and plots (stated per ADR 0026 §7).
-pub const HOUSE_SCALE: f64 = 3.0;
+/// Largest size exaggeration of houses and trees, and the spacing the layout is made at.
+pub const HOUSE_SCALE: f64 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct House {
@@ -36,6 +38,10 @@ pub enum PlotKind {
     Yard = 1,
     Garden = 2,
     Green = 3,
+    /// A house's exact footprint, for contact shade on the ground around its walls.
+    Footprint = 4,
+    /// A field strip out along a path.
+    Field = 5,
 }
 
 /// An oriented rectangle painted onto the ground.
@@ -53,6 +59,8 @@ pub struct Settlement {
     pub paths: Vec<Vec<DVec2>>,
     pub houses: Vec<House>,
     pub plots: Vec<Plot>,
+    /// The big tree on the green.
+    pub landmark_tree: Option<DVec2>,
 }
 
 impl Settlement {
@@ -105,21 +113,40 @@ pub fn layout(
     max_houses: usize,
 ) -> Settlement {
     let s = HOUSE_SCALE;
+    let tau = std::f64::consts::TAU;
     let mut paths: Vec<Vec<DVec2>> = Vec::new();
     let n_paths = 3 + (seed % 2) as usize;
-    let base = hash01(seed, 0, 1) as f64 * std::f64::consts::TAU;
+    // The first path goes to water: the nearest river or shore within ~800 m.
+    let water = nearest_water(world, cell_m, hearth, 8);
+    let base = match water {
+        Some(w) => (w - hearth).y.atan2((w - hearth).x),
+        None => hash01(seed, 0, 1) as f64 * tau,
+    };
     for k in 0..n_paths {
-        let mut heading = base
-            + k as f64 / n_paths as f64 * std::f64::consts::TAU
-            + (hash01(seed, k as u32, 2) as f64 - 0.5) * 0.7;
-        let len = (90.0 + hash01(seed, k as u32, 3) as f64 * 70.0) * s;
+        let to_water = if k == 0 { water } else { None };
+        let mut heading = if to_water.is_some() {
+            base
+        } else {
+            base + k as f64 / n_paths as f64 * tau + (hash01(seed, k as u32, 2) as f64 - 0.5) * 0.7
+        };
         let step = 6.0 * s;
+        let mut len = (90.0 + hash01(seed, k as u32, 3) as f64 * 70.0) * s;
+        if let Some(w) = to_water {
+            len = len.max(w.distance(hearth) + step);
+        }
         let mut p = hearth + DVec2::new(heading.cos(), heading.sin()) * 8.0 * s;
         let mut path = vec![p];
         let mut walked = 0.0;
         let mut j = 0u32;
         while walked < len {
             heading += (hash01(seed ^ 0xa5a5, k as u32 * 97 + j, 4) as f64 - 0.5) * 0.45;
+            if let Some(w) = to_water {
+                // Steer back toward the water so the path arrives somewhere.
+                let want = (w - p).y.atan2((w - p).x);
+                let d =
+                    (want - heading + std::f64::consts::PI).rem_euclid(tau) - std::f64::consts::PI;
+                heading += d * 0.35;
+            }
             let next = p + DVec2::new(heading.cos(), heading.sin()) * step;
             if !walkable(world, cell_m, next) {
                 break;
@@ -186,6 +213,12 @@ pub fn layout(
             seed: seed ^ h.wrapping_mul(0x9E37_79B9),
         });
         plots.push(Plot {
+            pos,
+            yaw,
+            half: [length * 0.5, width * 0.5],
+            kind: PlotKind::Footprint,
+        });
+        plots.push(Plot {
             pos: pos - normal * 0.6 * s,
             yaw,
             half: [
@@ -206,95 +239,69 @@ pub fn layout(
         }
     }
 
+    // Fields: strips along the outer half of the paths that don't lead to water.
+    for (k, path) in paths.iter().enumerate() {
+        if k == 0 && water.is_some() {
+            continue;
+        }
+        for (i, w) in path.windows(2).enumerate().skip(path.len() / 2) {
+            if i % 3 != 0 {
+                continue;
+            }
+            let dir = (w[1] - w[0]).normalize();
+            let heading = dir.y.atan2(dir.x);
+            for (n, side) in [-1.0, 1.0].into_iter().enumerate() {
+                let normal = DVec2::new(-dir.y, dir.x) * side;
+                let pos = w[0] + normal * 9.0 * s;
+                let roll = hash01(seed, (k * 64 + i) as u32, 10 + n as u32);
+                if roll > 0.3 && buildable(world, cell_m, pos) && clear(&houses, pos, 10.0 * s) {
+                    plots.push(Plot {
+                        pos,
+                        yaw: heading as f32,
+                        half: [(8.0 * s) as f32, (5.0 * s) as f32],
+                        kind: PlotKind::Field,
+                    });
+                }
+            }
+        }
+    }
+
+    // The big tree: on the edge of the green, away from the path to water.
+    let a = base + std::f64::consts::PI + (hash01(seed, 3, 12) as f64 - 0.5) * 1.2;
+    let tree = hearth + DVec2::new(a.cos(), a.sin()) * 12.0 * s;
+    let landmark_tree =
+        (buildable(world, cell_m, tree) && clear(&houses, tree, 8.0 * s)).then_some(tree);
+
     Settlement {
         hearth,
         paths,
         houses,
         plots,
+        landmark_tree,
     }
 }
 
-/// One vertex of the unit house mesh (see `houses.wgsl`).
-#[repr(C)]
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct HouseVertex {
-    /// x along the length, z across, and height as `yw * wall + yr * roof`.
-    pub unit: [f32; 4],
-    /// 0 wall, 1 roof, 2 chimney.
-    pub part: u32,
-}
-
-/// The unit house: walls (with a foundation below the floor), gable ends, a two-slope roof
-/// with eaves, and a chimney. Triangle list.
-pub fn house_mesh() -> Vec<HouseVertex> {
-    let mut v = Vec::new();
-    let mut quad = |a: [f32; 4], b: [f32; 4], c: [f32; 4], d: [f32; 4], part: u32| {
-        for p in [a, b, c, a, c, d] {
-            v.push(HouseVertex { unit: p, part });
+/// The nearest river or shore cell centre within `max_cells` of `p`.
+fn nearest_water(world: &World, cell_m: f64, p: DVec2, max_cells: i64) -> Option<DVec2> {
+    let t = &world.terrain;
+    let (cx, cy) = ((p.x / cell_m).floor() as i64, (p.y / cell_m).floor() as i64);
+    let mut best: Option<(f64, DVec2)> = None;
+    for dy in -max_cells..=max_cells {
+        for dx in -max_cells..=max_cells {
+            let Some(i) = t.index(cx + dx, cy + dy) else {
+                continue;
+            };
+            if t.is_land(i) && (t.flags[i] & flags::IS_RIVER) == 0 {
+                continue;
+            }
+            let c = DVec2::new((cx + dx) as f64 + 0.5, (cy + dy) as f64 + 0.5) * cell_m;
+            let d = c.distance(p);
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, c));
+            }
         }
-    };
-    let (lo, hi) = (-0.5_f32, 1.0_f32); // wall height range in wall units (below floor = footing)
-    // Four walls.
-    for (x0, z0, x1, z1) in [
-        (-0.5, -0.5, 0.5, -0.5),
-        (0.5, -0.5, 0.5, 0.5),
-        (0.5, 0.5, -0.5, 0.5),
-        (-0.5, 0.5, -0.5, -0.5),
-    ] {
-        quad(
-            [x0, z0, lo, 0.0],
-            [x1, z1, lo, 0.0],
-            [x1, z1, hi, 0.0],
-            [x0, z0, hi, 0.0],
-            0,
-        );
     }
-    // Gable triangles (as degenerate quads) on both ends.
-    for x in [-0.5_f32, 0.5] {
-        quad(
-            [x, -0.5, 1.0, 0.0],
-            [x, 0.5, 1.0, 0.0],
-            [x, 0.0, 1.0, 1.0],
-            [x, 0.0, 1.0, 1.0],
-            0,
-        );
-    }
-    // Roof slopes with eaves: past the wall line the slope carries on down.
-    let (ex, ez, drop) = (0.56_f32, 0.62_f32, -0.24_f32);
-    for z in [-ez, ez] {
-        quad(
-            [-ex, z, 1.0, drop],
-            [ex, z, 1.0, drop],
-            [ex, 0.0, 1.0, 1.0],
-            [-ex, 0.0, 1.0, 1.0],
-            1,
-        );
-    }
-    // Chimney: a small box near one gable, rising through the roof.
-    let (cx0, cx1, cz0, cz1) = (0.30_f32, 0.38_f32, 0.06_f32, 0.18_f32);
-    let (b, t) = (0.45_f32, 1.30_f32);
-    for (x0, z0, x1, z1) in [
-        (cx0, cz0, cx1, cz0),
-        (cx1, cz0, cx1, cz1),
-        (cx1, cz1, cx0, cz1),
-        (cx0, cz1, cx0, cz0),
-    ] {
-        quad(
-            [x0, z0, 1.0, b],
-            [x1, z1, 1.0, b],
-            [x1, z1, 1.0, t],
-            [x0, z0, 1.0, t],
-            2,
-        );
-    }
-    quad(
-        [cx0, cz0, 1.0, t],
-        [cx1, cz0, 1.0, t],
-        [cx1, cz1, 1.0, t],
-        [cx0, cz1, 1.0, t],
-        2,
-    );
-    v
+    best.map(|b| b.1)
 }
 
 #[cfg(test)]

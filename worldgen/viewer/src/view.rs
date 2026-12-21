@@ -1,0 +1,162 @@
+//! The world view's camera: an orthographic look at a point of the world from a fixed
+//! pitch, in the renderer's world metres (cdlod: x east, z south, cells of
+//! `ScaleConfig::cell_m`). The renderer draws whatever this camera shows.
+
+use glam::DVec3;
+
+use crate::world::World;
+
+/// Zoom range: half the picture's width, metres.
+pub const MIN_HALF_W_M: f32 = 70.0;
+pub const MAX_HALF_W_M: f32 = 20_000.0;
+/// The camera's tilt above the horizon, degrees: the same at every zoom.
+pub const PITCH_DEG: f32 = 36.0;
+/// Where a new world opens: the settlement, this close.
+pub const HOME_HALF_W_M: f32 = 300.0;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Camera {
+    /// The point looked at (ground plane; height is ignored).
+    pub target: DVec3,
+    pub yaw_deg: f32,
+    /// Where the camera is turning to: a multiple of the turn step.
+    pub yaw_goal: f32,
+    /// Half the picture's width, metres.
+    pub half_m: f32,
+}
+
+impl Camera {
+    /// The camera turns in steps of this many degrees.
+    pub const TURN_STEP: f32 = 45.0;
+
+    pub fn looking_at(target: DVec3) -> Self {
+        Self {
+            target: DVec3::new(target.x, 0.0, target.z),
+            yaw_deg: 45.0,
+            yaw_goal: 45.0,
+            half_m: HOME_HALF_W_M,
+        }
+    }
+
+    /// Turn the goal to the nearest step from where the camera points now.
+    pub fn snap_turn(&mut self) {
+        self.yaw_goal = (self.yaw_deg / Self::TURN_STEP).round() * Self::TURN_STEP;
+    }
+
+    /// Keep the zoom in range and the target over the world, and ease the turn.
+    pub fn settle(&mut self, dt: f32, world_m: (f64, f64)) {
+        self.half_m = self.half_m.clamp(MIN_HALF_W_M, MAX_HALF_W_M);
+        self.target.x = self.target.x.clamp(0.0, world_m.0);
+        self.target.z = self.target.z.clamp(0.0, world_m.1);
+        self.yaw_deg += (self.yaw_goal - self.yaw_deg) * (dt * 12.0).min(1.0);
+        if (self.yaw_goal - self.yaw_deg).abs() < 0.05 {
+            self.yaw_deg = self.yaw_goal;
+        }
+    }
+
+    /// The camera's right and forward axes on the ground (`FloatingOrigin::ortho_view_proj`:
+    /// the eye looks from `(sin yaw, cos yaw)`).
+    fn axes(&self) -> (DVec3, DVec3) {
+        let (sy, cy) = (self.yaw_deg as f64).to_radians().sin_cos();
+        (DVec3::new(cy, 0.0, -sy), DVec3::new(-sy, 0.0, -cy))
+    }
+
+    /// Pan by a drag of `dx, dy` screen pixels of `m` metres each: the ground under the
+    /// pointer moves with it.
+    pub fn pan_pixels(&mut self, dx: f32, dy: f32, m: f32) {
+        let (right, fwd) = self.axes();
+        let pitch = (PITCH_DEG as f64).to_radians().sin();
+        self.target += right * (-dx * m) as f64 + fwd * (dy as f64 * m as f64 / pitch);
+    }
+
+    /// The ground point under screen pixel `at` (world metres): a ray from the camera,
+    /// stepped onto the ground a few times.
+    pub fn pick(&self, screen: [u32; 2], at: [f32; 2], ground: impl Fn(f64, f64) -> f64) -> DVec3 {
+        let (w, h) = (screen[0].max(1) as f64, screen[1].max(1) as f64);
+        let (sy, cy) = (self.yaw_deg as f64).to_radians().sin_cos();
+        let (sp, cp) = (PITCH_DEG as f64).to_radians().sin_cos();
+        let d = DVec3::new(cp * sy, sp, cp * cy);
+        let right = DVec3::new(cy, 0.0, -sy);
+        let up = right.cross(-d);
+        let (nx, ny) = (at[0] as f64 / w * 2.0 - 1.0, 1.0 - at[1] as f64 / h * 2.0);
+        let half_w = self.half_m as f64;
+        let half_h = half_w * h / w;
+        let p0 = DVec3::new(self.target.x, 0.0, self.target.z)
+            + right * (nx * half_w)
+            + up * (ny * half_h);
+        let mut t = p0.y / d.y;
+        for _ in 0..8 {
+            let q = p0 - d * t;
+            t = (p0.y - ground(q.x, q.z)) / d.y;
+        }
+        p0 - d * t
+    }
+}
+
+/// The world's ground height (m) at world metres, bilinear over its cells: enough to
+/// find the cell under the pointer.
+pub fn ground_m(world: &World, cell_m: f64, x: f64, z: f64) -> f64 {
+    let t = &world.terrain;
+    let (fx, fz) = (x / cell_m - 0.5, z / cell_m - 0.5);
+    let (x0, z0) = (fx.floor(), fz.floor());
+    let (tx, tz) = (fx - x0, fz - z0);
+    let at = |cx: f64, cz: f64| {
+        let cx = (cx as i64).clamp(0, t.width as i64 - 1);
+        let cz = (cz as i64).clamp(0, t.height as i64 - 1);
+        t.index(cx, cz).map_or(0.0, |i| t.elevation_m[i] as f64)
+    };
+    let a = at(x0, z0) + (at(x0 + 1.0, z0) - at(x0, z0)) * tx;
+    let b = at(x0, z0 + 1.0) + (at(x0 + 1.0, z0 + 1.0) - at(x0, z0 + 1.0)) * tx;
+    a + (b - a) * tz
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cdlod::config::FloatingOrigin;
+
+    fn screen_of(cam: &Camera, p: DVec3, w: f32, h: f32) -> glam::Vec2 {
+        let o = FloatingOrigin::snapped(cam.target, 16.0);
+        let (vp, ..) = o.ortho_view_proj(cam.target, cam.yaw_deg, PITCH_DEG, cam.half_m, w / h);
+        let c = vp * o.to_local(p).extend(1.0);
+        glam::Vec2::new((c.x + 1.0) * 0.5 * w, (1.0 - c.y) * 0.5 * h)
+    }
+
+    /// A drag moves the ground under the pointer with it, at every turn.
+    #[test]
+    fn pan_keeps_ground_under_pointer() {
+        let (w, h) = (1280.0_f32, 720.0_f32);
+        for yaw in [0.0_f32, 45.0, 90.0, 135.0, 180.0, 270.0, 315.0] {
+            let mut cam = Camera::looking_at(DVec3::new(5_000.0, 0.0, 7_000.0));
+            cam.yaw_deg = yaw;
+            cam.half_m = 900.0;
+            let ground = DVec3::new(5_130.0, 0.0, 6_940.0);
+            let before = screen_of(&cam, ground, w, h);
+            cam.pan_pixels(37.0, -21.0, 2.0 * cam.half_m / w);
+            let moved = screen_of(&cam, ground, w, h) - before;
+            assert!(
+                (moved - glam::Vec2::new(37.0, -21.0)).length() < 0.5,
+                "yaw {yaw}: ground moved {moved:?} for a drag of (37, -21)"
+            );
+        }
+    }
+
+    /// Picking a pixel finds the ground point drawn there.
+    #[test]
+    fn pick_finds_the_drawn_point() {
+        let (w, h) = (1280.0_f32, 720.0_f32);
+        let ground = |x: f64, z: f64| 120.0 + 0.05 * x - 0.03 * z;
+        for yaw in [0.0_f32, 45.0, 135.0, 270.0] {
+            let mut cam = Camera::looking_at(DVec3::new(4_000.0, 0.0, 3_000.0));
+            cam.yaw_deg = yaw;
+            cam.half_m = 1_500.0;
+            let p = DVec3::new(4_400.0, ground(4_400.0, 2_700.0), 2_700.0);
+            let s = screen_of(&cam, p, w, h);
+            let hit = cam.pick([w as u32, h as u32], [s.x, s.y], ground);
+            assert!(
+                (hit - p).length() < 1.0,
+                "yaw {yaw}: picked {hit:?}, drawn at {p:?}"
+            );
+        }
+    }
+}

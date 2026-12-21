@@ -5,16 +5,23 @@
 //! 2. Sea-level calibration + light particle hydraulic erosion.
 //! 3. Priority-Flood depression filling + basin labeling + D8 flow/river extraction.
 //! 4. Temperature + prevailing-wind moisture/rain shadows + Whittaker biomes/materials + resources.
+//!    Then land cover: cover class, canopy, stand species and age per cell (`cover.rs`).
 //! 5. Feature recognition (harbours, river mouths, straits, passes, inland hubs, sea zones,
 //!    pruned A* routes, candidate canal isthmuses) + start fairness validation.
 
 pub mod climate;
+pub mod coast;
+pub mod cover;
 pub mod detail;
 pub mod export;
 pub mod features;
+pub mod geology;
 pub mod grid;
 pub mod hamlet;
 pub mod hydrology;
+pub mod landforms;
+pub mod landmarks;
+pub mod landscape;
 pub mod noise;
 pub mod parcels;
 pub mod terrain;
@@ -79,10 +86,15 @@ pub fn generate_once(params: &WorldParams, seed: u64, attempt: u32) -> Generated
     let summary_width = (width / div).max(32) as u32;
     let summary_height = (height / div).max(32) as u32;
 
-    let mut grid = WorldGrid::new(width, height, params.wrap_x);
+    let mut grid = WorldGrid::new(width, height, params.wrap_x, params.wrap_y);
     terrain::generate_terrain(&mut grid, params, seed);
     let (river_pct, lake_count) = hydrology::run_hydrology(&mut grid, params);
-    climate::run_climate_and_biomes(&mut grid, params, seed);
+    climate::run_climate(&mut grid, params, seed);
+    landscape::run_landscape(&mut grid, params, seed);
+    landmarks::find_landmarks(&mut grid, params);
+    climate::assign_resources(&mut grid, params, seed);
+    grid.land_cover = cover::run_land_cover(&grid, params, seed);
+    cover::apply_timber(&mut grid);
     let extracted = features::extract_features(&mut grid, params, attempt);
     let (parcels, parcel_edges) = parcels::build_parcels(&mut grid, seed);
 
