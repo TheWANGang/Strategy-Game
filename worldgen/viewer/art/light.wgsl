@@ -80,10 +80,16 @@ fn light_level(l: LightIn) -> f32 {
     var level = l.sun + l.tone;
     level = l.broad + clamp(level - l.broad, -LIGHT_TEXTURE_BUDGET, LIGHT_TEXTURE_BUDGET);
     let foliage = is_foliage(l.id);
+    // Shadow and a closed-in sky don't stack: in a gorge the walls that hide the sky are
+    // themselves lit and throw light back in. The deeper of the two shades counts in full,
+    // the other only a third.
+    var shadow = 0.0;
     if l.sun_vis < 0.5 {
-        level = min(level, LIGHT_FLAT) - select(SHADOW_DROP, SHADOW_DROP_FOLIAGE, foliage);
+        level = min(level, LIGHT_FLAT);
+        shadow = select(SHADOW_DROP, SHADOW_DROP_FOLIAGE, foliage);
     }
-    level -= l.contact * CONTACT_SHADE + (1.0 - l.sky_vis) * select(SKY_SHADE, SKY_SHADE_FOLIAGE, foliage);
+    let sky = (1.0 - l.sky_vis) * select(SKY_SHADE, SKY_SHADE_FOLIAGE, foliage);
+    level -= max(shadow, sky) + 0.35 * min(shadow, sky) + l.contact * CONTACT_SHADE;
     if l.ground {
         level = max(level, GROUND_FLOOR_LEVEL);
     }
