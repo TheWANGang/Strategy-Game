@@ -197,10 +197,11 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
 
     for tag in &tags {
         let mut target = pick_focus_site(&world, &scale, tag);
-        // Aim at the actual terrain surface height so high ground doesn't clip at superclose zoom.
-        let cx = ((target.x / scale.cell_m) as usize).min(world.terrain.width.saturating_sub(1));
-        let cz = ((target.z / scale.cell_m) as usize).min(world.terrain.height.saturating_sub(1));
-        target.y = world.terrain.surface_m(cz * world.terrain.width + cx) as f64;
+        if target.y == 0.0 {
+            let cx = ((target.x / scale.cell_m) as usize).min(world.terrain.width.saturating_sub(1));
+            let cz = ((target.z / scale.cell_m) as usize).min(world.terrain.height.saturating_sub(1));
+            target.y = world.terrain.surface_m(cz * world.terrain.width + cx) as f64;
+        }
 
         let mut frames = Vec::new();
         let mut rot_frames = Vec::new();
@@ -214,7 +215,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         for (zl, half_w, pitch) in zooms {
             let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
             if zl == "superclose" {
-                if matches!(tag.as_str(), "ford" | "mouth" | "beach" | "peak" | "source") {
+                if matches!(tag.as_str(), "ford" | "mouth" | "beach" | "peak" | "source" | "stony" | "waterfall") {
                     if let Some((n, pts)) = renderer.read_ground_lattice(&device, &queue)? {
                         phys_align = Some(analyze_lattice_physics(zl, n, &pts, sun_dir));
                     }
@@ -260,8 +261,8 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
             _ => None,
         };
 
-        // Static-land pan invariance + pan GIF burst on ford/mouth/wood.
-        let pan_diff_pct = if matches!(tag.as_str(), "wood" | "mouth" | "ford") {
+        // Static-land pan invariance + pan GIF burst on ford/mouth/wood/stony/waterfall.
+        let pan_diff_pct = if matches!(tag.as_str(), "wood" | "mouth" | "ford" | "stony" | "waterfall") {
             let half_w = 400.0_f32;
             let shift_art_px = 4_i32;
             let shift_px = shift_art_px * ART_SCALE as i32;
@@ -297,7 +298,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         };
 
         // Temporal burst & animation GIF on water sites (flicker & Valve dual-phase contrast dip).
-        let temporal = if matches!(tag.as_str(), "ford" | "mouth") {
+        let temporal = if matches!(tag.as_str(), "ford" | "mouth" | "stony" | "waterfall") {
             let n_frames = if !no_images && !no_gifs { 10 } else { 4 };
             let mut seq = Vec::with_capacity(4);
             for k in 0..n_frames {
@@ -888,10 +889,8 @@ fn analyze_lattice_physics(zoom: &str, n: i32, pts: &[LatPointCpu], sun: glam::V
     let mut bank_grey_rim = 0usize;
     let mut shallow_lums: Vec<f32> = Vec::new();
     let mut mid_lums: Vec<f32> = Vec::new();
-    let mut center_y_sum = 0.0f64;
-    let mut center_y_cnt = 0usize;
-    let mut edge_y_sum = 0.0f64;
-    let mut edge_y_cnt = 0usize;
+    let mut doming_sum = 0.0f64;
+    let mut doming_cnt = 0usize;
     let mut wet_set: HashSet<(i32, i32)> = HashSet::new();
     let mut wet_dabs = 0usize;
     let mut dry_dabs = 0usize;
@@ -924,13 +923,28 @@ fn analyze_lattice_physics(zoom: &str, n: i32, pts: &[LatPointCpu], sun: glam::V
             } else {
                 mid_lums.push(lum);
             }
-            // Check whether the river middle is raised above its edges in Y.
-            if bank_d < -4.0 && bank_d > -14.0 {
-                center_y_sum += water as f64;
-                center_y_cnt += 1;
-            } else if bank_d > -3.0 && bank_d < -0.2 {
-                edge_y_sum += water as f64;
-                edge_y_cnt += 1;
+            // Cross-sectional 3D water doming: compare a mid-channel dab against a wet dab
+            // perpendicular to the flow vector (never conflating longitudinal downstream drop!).
+            let fx_d = p.f1[0];
+            let fz_d = p.f1[1];
+            let f_len_d = (fx_d * fx_d + fz_d * fz_d).sqrt();
+            if bank_d < -4.0 && f_len_d > 0.08 && spacing > 0.1 {
+                let px = -fz_d / f_len_d;
+                let pz = fx_d / f_len_d;
+                for side in [-1.0f32, 1.0f32] {
+                    for step_m in [4.0f32, 8.0, 12.0] {
+                        let ox = (cx as f32 + side * px * step_m / spacing).round() as i32;
+                        let oz = (cz as f32 + side * pz * step_m / spacing).round() as i32;
+                        if let Some(&q_idx) = map.get(&(ox, oz)) {
+                            let q = &pts[q_idx];
+                            if q.f0[1] > NO_WATER * 0.5 && q.f0[1] - q.f0[0] > 0.15 && q.f0[2] > bank_d + 1.5 {
+                                doming_sum += (water - q.f0[1]) as f64;
+                                doming_cnt += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
             }
 
             if p.f1[3] < 0.2 && depth_pairs.len() < 4000 {
@@ -985,8 +999,8 @@ fn analyze_lattice_physics(zoom: &str, n: i32, pts: &[LatPointCpu], sun: glam::V
     let s_std = variance(&shallow_lums);
     let m_std = variance(&mid_lums);
     let shallow_patchiness_ratio = if m_std > 1e-4 { s_std / m_std } else { 0.0 };
-    let water_center_doming_m = if center_y_cnt > 10 && edge_y_cnt > 10 {
-        ((center_y_sum / center_y_cnt as f64) - (edge_y_sum / edge_y_cnt as f64)) as f32
+    let water_center_doming_m = if doming_cnt > 8 {
+        (doming_sum / doming_cnt as f64) as f32
     } else {
         0.0
     };

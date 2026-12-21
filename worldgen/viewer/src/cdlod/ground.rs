@@ -36,6 +36,9 @@ pub(super) struct GroundView {
     pub eye_up: f32,
     /// The focus in world metres (x, z).
     pub focus_world: [f32; 2],
+    /// Extra XZ reach (m) needed when steep mountains/valleys round the focus sit far above or
+    /// below the focus plane along the oblique camera ray.
+    pub relief_margin_m: f32,
 }
 
 /// One frame's bindings for the ground passes.
@@ -223,8 +226,12 @@ impl Ground {
         let fine = (k - 1.0).exp2();
         let grow = k - f;
         let hh = v.half_width_m * v.out[1] as f32 / v.out[0].max(1) as f32;
-        let r = (v.half_width_m.powi(2) + (hh / v.eye_up.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
+        let base_r = (v.half_width_m.powi(2) + (hh / v.eye_up.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
         let tile_m = 8.0 * fine;
+        // Cap the lattice side `n <= 1604` (~164 MB) so extreme close-ups on 1.5 km cliffs never
+        // blow up storage memory while covering normal valleys and peaks completely.
+        let max_r = (99.0 * tile_m).max(base_r);
+        let r = (base_r + v.relief_margin_m).min(max_r);
         let i0 = ((v.focus_world[0] - r) / tile_m).floor() as i32 * 8;
         let j0 = ((v.focus_world[1] - r) / tile_m).floor() as i32 * 8;
         let tiles = (2.0 * r / tile_m).ceil() as i32 + 1;

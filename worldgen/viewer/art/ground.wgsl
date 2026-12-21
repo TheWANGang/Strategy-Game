@@ -157,18 +157,25 @@ fn broad_patch_at(xz: vec2<f32>) -> f32 {
     return vnoise(xz / 1200.0, 9u) - 0.5;
 }
 
-// Valve-style dual-phase flow advection (Vlachos 2010): two single-octave half-cycle
-// lookups cross-faded with a triangle wave — half the ALU cost while staying organic,
-// rounded, and free of conveyor-belt stretching.
-fn valve_flow(xz: vec2<f32>, flow_vel: vec2<f32>, scale_m: f32, time_s: f32, salt: u32) -> f32 {
-    let cycle_hz = 0.22;
+// Flow-aligned dual-phase advection (Vlachos 2010): stretches coordinates along the flow
+// vector so moving water forms long, peaceful current ribbons instead of isotropic blotches.
+fn valve_flow_aniso(xz: vec2<f32>, flow_vel: vec2<f32>, scale_m: f32, aniso: f32, time_s: f32, salt: u32) -> f32 {
+    let cycle_hz = 0.20;
     let p0 = fract(time_s * cycle_hz);
     let p1 = fract(time_s * cycle_hz + 0.5);
-    let w = abs(p0 * 2.0 - 1.0); // 0 -> 1 -> 0 smooth cross-fade
-    let adv = flow_vel * (scale_m * 0.42);
-    let s0 = vnoise((xz - adv * p0) / scale_m, salt);
-    let s1 = vnoise((xz - adv * p1) / scale_m + vec2<f32>(11.3, 5.7), salt);
+    let w = abs(p0 * 2.0 - 1.0);
+    let spd = length(flow_vel);
+    let dir = select(vec2<f32>(0.894, 0.447), flow_vel / max(spd, 1e-4), spd > 0.05);
+    let perp = vec2<f32>(-dir.y, dir.x);
+    let to_flow = fn_proj(xz, dir, perp, scale_m, aniso);
+    let adv_along = spd * 0.40;
+    let s0 = vnoise(to_flow - vec2<f32>(adv_along * p0, 0.0), salt);
+    let s1 = vnoise(to_flow - vec2<f32>(adv_along * p1, 0.0) + vec2<f32>(11.3, 5.7), salt);
     return mix(s0, s1, w);
+}
+
+fn fn_proj(xz: vec2<f32>, dir: vec2<f32>, perp: vec2<f32>, scale_m: f32, aniso: f32) -> vec2<f32> {
+    return vec2<f32>(dot(xz, dir) / (scale_m * aniso), dot(xz, perp) / (scale_m / max(sqrt(aniso), 1.0)));
 }
 
 // World-pinned 4x4 Bayer threshold snapped to the same power-of-two spacing as `dab_at`
@@ -201,56 +208,58 @@ fn water_look(g: GroundSite) -> GOut {
     let f_spd = length(g.flow);
     var band = 1.0;
 
-    if depth > 35.0 && shore_px > 4.0 && f_spd < 0.08 && g.white_plume >= -0.06 {
+    if depth > 42.0 && shore_px > 4.5 && f_spd < 0.08 && g.white_plume >= -0.06 {
         band = select(2.0, 1.0, depth >= 110.0);
     } else {
         var flow_n = 0.5;
         if detail_vis > 0.02 {
             let flow_vel = select(
-                vec2<f32>(0.45, 0.20),
-                g.flow / max(f_spd, 1e-4) * clamp(f_spd, 0.35, 2.6),
+                vec2<f32>(0.38, 0.18),
+                g.flow / max(f_spd, 1e-4) * clamp(f_spd, 0.35, 2.5),
                 f_spd > 0.08,
             );
-            let scale_m = max(g.art_px_m * mix(6.8, 5.6, clamp(f_spd * 0.5, 0.0, 1.0)), 14.0);
-            flow_n = valve_flow(g.xz, flow_vel, scale_m, g.time_s, 73u);
+            let aniso = mix(1.25, 2.45, clamp(f_spd * 0.75, 0.0, 1.0));
+            let scale_m = max(g.art_px_m * mix(7.2, 5.8, clamp(f_spd * 0.5, 0.0, 1.0)), 12.0);
+            flow_n = valve_flow_aniso(g.xz, flow_vel, scale_m, aniso, g.time_s, 73u);
         }
 
-        let depth_t = exp(-depth / 18.0) * 0.42 + exp(-depth / 2.9) * 0.58;
-        let wobble = (flow_n - 0.5) * 0.22 * detail_vis;
+        // Smooth gradual shallow-to-deep profile: long flow-aligned ribbons carry the band
+        // transitions across mid-depths (keeping deep/estuary water calm and free of 4x4 Bayer
+        // screen-door stipple), with a light Bayer feather strictly in the < 2.6 m shore edge.
+        let depth_t = exp(-depth / 22.0) * 0.46 + exp(-depth / 3.8) * 0.54;
+        let ribbon_vis = detail_vis * mix(0.42, 1.0, smoothstep(0.6, 2.6, depth));
+        let wobble = (flow_n - 0.5) * 0.22 * ribbon_vis;
         let level = 1.0 + clamp(depth_t + wobble, 0.0, 1.0) * 3.0;
         let dither_fade = detail_vis * (1.0 - smoothstep(1.2, 2.8, depth));
-        let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.34 * dither_fade;
+        let dither = (bayer4_world(g.xz, g.art_px_m) - 0.5) * 0.18 * dither_fade;
         band = clamp(floor(level + 0.5 + dither), 1.0, 4.0);
 
-        // Shoreline-driven near-white highlight kiss strictly where real water meets real land.
-        // At far zooms, keep thin inland streams blue (`band 2..3`) instead of turning them solid white;
-        // open coasts/lakes keep their crisp 1-px surf rim at every zoom.
-        let shore_rough = clamp(0.25 + smoothstep(0.06, 0.28, g.bed_grad_m) * 0.75, 0.20, 1.0);
-        let lap = (flow_n - 0.5) * 0.42 * detail_vis;
+        // Shoreline-driven edge interaction: open coasts/lakes get surf; rough/rocky riverbanks
+        // catch delicate 1-dab near-white highlights strictly right against the bank (`bank_dist > -1.8`),
+        // never scattering loose white flecks across mid-stream shallow bars.
+        let shore_rough = clamp(0.20 + smoothstep(0.08, 0.34, g.bed_grad_m) * 0.80, 0.18, 1.0);
+        let lap = (flow_n - 0.5) * 0.34 * detail_vis;
         let is_open_coast = g.bank_dist > 12.0;
-        if (detail_vis > 0.20 || is_open_coast) && shore_px + lap < 0.90 + shore_rough * 0.35 {
+        if (detail_vis > 0.20 || is_open_coast) && shore_px + lap < 0.82 + shore_rough * 0.30 {
             if is_open_coast && detail_vis < 0.20 {
                 band = 5.0;
             } else if is_open_coast && flow_n > mix(0.58, 0.38, shore_rough) {
-                // Surf breaks only on open shores; river banks get a pale rim, never a white
-                // one (white along both banks read as snow).
+                band = 5.0;
+            } else if !is_open_coast && detail_vis > 0.40 && g.bank_dist > -1.8 && shore_px < 0.58 && shore_rough > 0.62 && f_spd > 0.38 && flow_n > 0.72 {
                 band = 5.0;
             } else {
                 band = max(band, 4.0);
             }
         }
 
-        // Bubbling white foam strictly in shallow steep moving water.
-        if detail_vis > 0.10 && depth < 2.8 && f_spd > 0.25 {
-            let is_steep = g.bed_grad_m > 0.24;
-            let rapid_energy = max(g.white_plume, select(0.0, clamp((g.bed_grad_m - 0.20) * 2.6, 0.0, 0.9), is_steep));
-            let foam_amt = rapid_energy * detail_vis;
-            if foam_amt > 0.32 {
-                if foam_amt > 0.62 && flow_n > 0.60 {
-                    band = 5.0;
-                } else if flow_n > 0.70 - foam_amt * 0.24 {
-                    band = max(band, 4.0);
-                }
+        // Bubbling white foam strictly in genuine longitudinal rapids & riffle crests
+        // (`g.white_plume`, never lateral cut-bank side-wall `bed_grad_m`!).
+        if detail_vis > 0.10 && depth < 3.0 && f_spd > 0.35 && g.white_plume > 0.16 {
+            let foam_amt = g.white_plume * detail_vis;
+            if foam_amt > 0.52 && flow_n > 0.62 {
+                band = 5.0;
+            } else if foam_amt > 0.22 && flow_n > 0.56 {
+                band = max(band, 4.0);
             }
         }
     }
@@ -393,17 +402,19 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
         o.mat = MAT_ROCK;
         o.surf_class = 0.76;
         o.tone = select(-0.2, 0.2, o.cell_seed > 0.6);
-    } else if g.bank_dist + pick * 6.0 < 9.0 && g.bank_feat > 0.24 && micro_vis > 0.15 {
-        // Cut bank on the outside of a bend: cohesive dark earth ribbon with grouped rock outcrops.
-        let outcrop = vnoise(g.xz / 18.0, 113u) > 0.68 || g.slope > 0.22;
-        o.mat = select(MAT_MUD, MAT_ROCK, outcrop);
-        o.ao = 0.16;
+    } else if g.bank_dist + pick * 6.0 < 8.5 && g.bank_feat > 0.26 && micro_vis > 0.15 {
+        // Cut bank on the outside of a bend: warm eroded earth ribbon with grouped rock outcrops
+        // (avoids cold purple-grey MAT_MUD asphalt collars framing inland streams).
+        let outcrop = vnoise(g.xz / 18.0, 113u) > 0.68 || g.slope > 0.24;
+        o.mat = select(MAT_SOIL, MAT_ROCK, outcrop);
+        o.ao = 0.12;
     } else if g.bank_dist + pick * 6.0 < 12.0 && g.bank_feat < -0.20 && micro_vis > 0.15 {
         // Point bar on the inside of a bend: calm warm sand/shingle crescent with occasional pebbles.
         let pebble = micro.is_stone && micro.h > 0.42;
         o.mat = select(MAT_SAND, MAT_ROCK, pebble);
-    } else if g.bank_dist + pick * 8.0 < 3.5 && micro_vis > 0.2 {
-        o.mat = MAT_MUD; // a thin wet margin along streams, only where it can be seen
+    } else if g.bank_dist + pick * 7.0 < 2.8 && micro_vis > 0.22 {
+        // Gentle stream margin: warm sandy soil on drier banks, lush turf/marsh only where wet.
+        o.mat = select(MAT_SAND, MAT_SOIL, l.eff_moist > 0.58);
     } else {
         // Ground follows worldgen's land cover; moisture only varies the shade of grass within
         // a meadow. Under a forest canopy the ground is dark forest floor, so gaps between
@@ -546,9 +557,13 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                         deco_tone = select(-0.5, 0.0, row % 2 == 0);
                     } else if kind == PLOT_YARD {
                         mat = select(MAT_GRASS, MAT_SOIL, cell_seed < 0.55 || out_d < -half.y * 0.4);
+                        if mat == MAT_SOIL {
+                            deco_tone = 0.55;
+                        }
                     } else if kind == PLOT_GREEN {
                         if length(q) < 4.0 * deco.plots[k * 2u + 1u].z + fray {
-                            mat = MAT_SOIL; // trodden ground round the hearth
+                            mat = MAT_SOIL; // warm sun-baked trodden ground round the hearth
+                            deco_tone = 0.75;
                         }
                     }
                 }
@@ -557,10 +572,11 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
             for (var k = rng.x; k < rng.y; k++) {
                 let sg = deco.segs[k];
                 let d = seg_dist(lp, sg.xy, sg.zw);
-                let hw = max(1.4 * 3.0 * max(deco.plots[1].z, 1.0), art_px_m * 0.75);
+                let hw = max(1.15 * 3.0 * max(deco.plots[1].z, 1.0), art_px_m * 0.75);
                 if d + fray < hw {
-                    mat = MAT_SOIL;
-                    deco_tone = select(0.0, 0.6, d < hw * 0.45);
+                    let centre_wear = d + fray * 0.45 < hw * 0.48;
+                    mat = select(MAT_SOIL, MAT_SAND, centre_wear && cell_seed > 0.35);
+                    deco_tone = select(0.65, 0.95, centre_wear);
                 }
             }
         }

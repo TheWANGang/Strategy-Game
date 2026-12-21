@@ -358,6 +358,10 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
     return min(a, b) - h * h * k * 0.25;
 }
 
+fn smax(a: f32, b: f32, k: f32) -> f32 {
+    return -smin(-a, -b, k);
+}
+
 // Smooth C1 clamp to >= 0 with exact zero for x <= -k and exact x for x >= k.
 // Removes the razor-thin dark crease line where a river cut intersects flat coastal sand.
 fn smax_zero(x: f32, k: f32) -> f32 {
@@ -477,8 +481,10 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var levee_lift = 0.0;
         var mouth_delta_lift = 0.0;
         var mouth_spit_lift = 0.0;
-        var surf = NO_WATER;
-        var best_flow_w = 0.0;
+        var surf_num = 0.0;
+        var surf_den = 0.0;
+        var flow_sum = vec2<f32>(0.0);
+        var flow_den = 0.0;
         let bed0 = bed;
         // Only the segments binned under this point can reach it (mod.rs `river_bins`).
         let bin = river_bin(river_xz);
@@ -536,10 +542,15 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let open_fade = select(1.0, smoothstep(-4.5, 2.0, bed0 - sea_y), is_open_water);
             let fade = (1.0 - smoothstep(0.35, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)))) * open_fade;
             let c = smax_zero(bed0 - profile, 2.8) * fade;
-            if c > cut {
-                let next_surf = select(y, min(surf, y), surf > NO_WATER * 0.5 && abs(y - surf) < 4.5);
-                cut = c;
-                surf = next_surf;
+            if c > 0.0 {
+                cut = select(smax(cut, c, 0.9), c, cut <= 0.0);
+            }
+            let surf_reach = hw + max(min(hw * 0.75, 18.0), 5.0);
+            if d < surf_reach {
+                let u_s = 1.0 - d / surf_reach;
+                let w_s = u_s * u_s * (0.25 + hw * 0.15);
+                surf_num += w_s * y;
+                surf_den += w_s;
             }
 
             // Soft-rock natural levees only well inland above the coastal plain.
@@ -549,14 +560,15 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 levee_lift = max(levee_lift, lev_bell * (0.65 + 0.55 * sed) * soft_k);
             }
 
-            // Flow speed & direction inside channel (slope + discharge driven), plus subtle whitewater/rapids.
-            // Weighted smooth max avoids hard oval boundaries between neighbouring segments.
+            // Flow speed & direction inside channel (slope + discharge driven), blended smoothly
+            // across segments so bends and confluences have zero Voronoi velocity seams.
             let seg_slope = max((seg.water_y_m.x - seg.water_y_m.y) / seg_len, 0.0005);
             let speed = clamp(sqrt(seg_slope * 180.0) * (0.55 + 0.45 * (1.0 - 0.35 * pool_wave)) * (0.6 + 0.7 * hard), 0.25, 3.8);
-            let f_w = 1.0 - smoothstep(hw * 0.75, hw * 1.45, d);
-            if f_w > best_flow_w {
-                best_flow_w = f_w;
-                flow_vec = tang * speed;
+            let f_w = 1.0 - smoothstep(hw * 0.65, hw * 1.45, d);
+            if f_w > 0.001 {
+                let wf = f_w * f_w;
+                flow_sum += tang * (speed * wf);
+                flow_den += wf;
             }
             // Whitewater appears gracefully on steep rapids/falls (>= 10% grade) and gentle riffle crests.
             let slope_rapid = smoothstep(0.10, 0.28, seg_slope) * (0.30 + 0.70 * hard);
@@ -606,10 +618,23 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 }
             }
         }
+        if flow_den > 1e-4 {
+            flow_vec = flow_sum / flow_den;
+        }
         if cut > 0.0 {
             bed = bed0 - cut;
-            if bank_dist < 0.0 && water <= NO_WATER * 0.5 {
-                water = max(surf, bed + 0.45);
+            if surf_den > 1e-4 {
+                let surf = surf_num / surf_den;
+                // Flat cross-sectional river plane: never drape a 3D `+0.45 m` water dome uphill
+                // over raised gravel bars or banks; points where `bed >= surf` stay dry bars!
+                if water <= NO_WATER * 0.5 {
+                    if surf > bed + 0.02 {
+                        water = surf;
+                    }
+                } else if surf > water && bank_dist < 4.0 && surf > bed + 0.02 {
+                    let join_t = 1.0 - smoothstep(-6.0, 4.0, bank_dist);
+                    water = mix(water, surf, join_t);
+                }
             }
             // Riparian moisture + wider floodplain / meander-scar wet swales on soft ground.
             let rip = 1.0 - smoothstep(-6.0, 92.0, bank_dist);

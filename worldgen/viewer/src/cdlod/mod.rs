@@ -902,6 +902,12 @@ impl CdlodRenderer {
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
         // The ground's lattice window over the view (ground.rs).
+        let focus_world = [
+            focus_local.x + origin.origin_m.x as f32,
+            focus_local.z + origin.origin_m.z as f32,
+        ];
+        let relief_margin_m =
+            self.ground_relief_margin(target_world, half_width_m, out_w, out_h, eye_dir.y);
         let gf = self.ground.prepare(
             device,
             queue,
@@ -910,10 +916,8 @@ impl CdlodRenderer {
                 half_width_m,
                 out: [out_w, out_h],
                 eye_up: eye_dir.y,
-                focus_world: [
-                    focus_local.x + origin.origin_m.x as f32,
-                    focus_local.z + origin.origin_m.z as f32,
-                ],
+                focus_world,
+                relief_margin_m,
             },
             &self.shadow_view,
             &self.shadow_samp,
@@ -1330,6 +1334,44 @@ impl CdlodRenderer {
             }
         }
         top.max(self.sea_level_m) * self.scale.relief_scale + 60.0
+    }
+
+    /// Extra horizontal lattice reach (m) required so valleys far below or peaks far above
+    /// `target_world.y` stay covered under the oblique orthographic projection.
+    fn ground_relief_margin(
+        &self,
+        target_world: DVec3,
+        half_width_m: f32,
+        out_w: u32,
+        out_h: u32,
+        eye_up: f32,
+    ) -> f32 {
+        let cell = self.scale.cell_m as f32;
+        let (w, h) = (self.world_w_cells, self.world_h_cells);
+        if self.elev_cells.len() != w * h || w == 0 {
+            return 120.0;
+        }
+        let hh = half_width_m * out_h as f32 / out_w.max(1) as f32;
+        let scan_r = (half_width_m.hypot(hh / eye_up.max(0.2)) * 1.4 + 900.0).min(3_600.0);
+        let cx = target_world.x as f32;
+        let cz = target_world.z as f32;
+        let x0 = (((cx - scan_r) / cell).floor().max(0.0) as usize).min(w - 1);
+        let z0 = (((cz - scan_r) / cell).floor().max(0.0) as usize).min(h - 1);
+        let x1 = (((cx + scan_r) / cell).ceil() as usize).clamp(x0 + 1, w);
+        let z1 = (((cz + scan_r) / cell).ceil() as usize).clamp(z0 + 1, h);
+        let mut lo = f32::MAX;
+        let mut hi = f32::MIN;
+        for z in z0..z1 {
+            for &e in &self.elev_cells[z * w + x0..z * w + x1] {
+                let s = e.max(self.sea_level_m) * self.scale.relief_scale;
+                lo = lo.min(s);
+                hi = hi.max(s);
+            }
+        }
+        let fy = target_world.y as f32;
+        let dy = (fy - lo).abs().max((hi + 95.0 - fy).abs());
+        let cot = (1.0 - eye_up * eye_up).max(0.0).sqrt() / eye_up.max(0.2);
+        dy * cot + 40.0
     }
 }
 
