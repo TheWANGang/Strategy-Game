@@ -144,6 +144,10 @@ pub struct CdlodRenderer {
     lattice_bgl: wgpu::BindGroupLayout,
     lattice_buf: wgpu::Buffer,
     lattice_ib: wgpu::Buffer,
+    expand_bgl: wgpu::BindGroupLayout,
+    expand_pipeline: wgpu::ComputePipeline,
+    /// The lattice point store (cdlod.wgsl `LatPoint`) and its side.
+    lat_store: Option<(wgpu::Buffer, i32)>,
     ground_bgl: wgpu::BindGroupLayout,
     ground_pipeline: wgpu::ComputePipeline,
     ground_list_pipeline: wgpu::ComputePipeline,
@@ -442,7 +446,38 @@ impl CdlodRenderer {
         });
         let lattice_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod lattice bgl"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
+                storage_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            ],
+        });
+        let expand_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod lattice expand bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let expand_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cdlod lattice expand"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("cdlod lattice expand layout"),
+                bind_group_layouts: &[Some(&scene_bgl), Some(&expand_bgl)],
+                immediate_size: 0,
+            })),
+            module: &terrain_shader,
+            entry_point: Some("cs_expand"),
+            compilation_options: Default::default(),
+            cache: None,
         });
         let lattice_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod lattice layout"),
@@ -964,6 +999,9 @@ impl CdlodRenderer {
             lattice_bgl,
             lattice_buf,
             lattice_ib,
+            expand_bgl,
+            expand_pipeline,
+            lat_store: None,
             ground_bgl,
             ground_pipeline,
             ground_list_pipeline,
@@ -1673,17 +1711,34 @@ impl CdlodRenderer {
         let lat_i0 = ((fx - lat_r) / tile_m).floor() as i32 * 8;
         let lat_j0 = ((fz - lat_r) / tile_m).floor() as i32 * 8;
         let lat_tiles = (2.0 * lat_r / tile_m).ceil() as i32 + 1;
+        // The point store covers the window plus a lattice point of neighbours each side; it
+        // only grows (a new side re-keys every slot, so everything is synthesised again).
+        let lat_n = lat_tiles * 8 + 4;
+        if self.lat_store.as_ref().is_none_or(|(_, n)| *n != lat_n) {
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cdlod lattice points"),
+                size: (lat_n as u64) * (lat_n as u64) * 48,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            self.lat_store = Some((buf, lat_n));
+        }
+        let lat_buf = &self.lat_store.as_ref().unwrap().0;
         let mut lat_bytes = [0u8; 48];
-        lat_bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[lat_i0, lat_j0, lat_tiles, 0]));
+        lat_bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[lat_i0 - 2, lat_j0 - 2, lat_tiles, lat_n]));
         lat_bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[lat_fine, lat_k, lat_grow, 0.0f32]));
         lat_bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[out_w as f32, out_h as f32, 0.0, 0.0f32]));
         queue.write_buffer(&self.lattice_buf, 0, &lat_bytes);
         let lattice_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
             layout: &self.lattice_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.lattice_buf.as_entire_binding() }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.lattice_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: lat_buf.as_entire_binding() },
+            ],
         });
         let lat_instances = (lat_tiles * lat_tiles) as u32;
+
 
         let scene_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod scene bg"),
@@ -2006,6 +2061,27 @@ impl CdlodRenderer {
                 }
             }
             self.cached_shadow_key = shadow_key;
+        }
+
+        // Ground lattice points that newly entered the window (cdlod.wgsl `cs_expand`).
+        {
+            let expand_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cdlod lattice expand bg"),
+                layout: &self.expand_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.lattice_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.lat_store.as_ref().unwrap().0.as_entire_binding() },
+                ],
+            });
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cdlod lattice expand"),
+                timestamp_writes: None,
+            });
+            cpass.set_pipeline(&self.expand_pipeline);
+            cpass.set_bind_group(0, &scene_bg, &[]);
+            cpass.set_bind_group(1, &expand_bg, &[]);
+            let g = (self.lat_store.as_ref().unwrap().1 as u32).div_ceil(8);
+            cpass.dispatch_workgroups(g, g, 1);
         }
 
         // Pass 2: G-buffer of dabs: material, tone, normal, depth, and each pixel's dab centre.

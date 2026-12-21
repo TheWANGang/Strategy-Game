@@ -605,11 +605,84 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
 // only its colour's slot, so the interpolated slot is barycentric weight x look) and takes
 // the vertex whose centre is nearest on screen (square metric, weighted while growing in).
 struct Lattice {
-    a: vec4<i32>, // first lattice index x, z; tiles per row; 0
+    a: vec4<i32>, // first lattice index x, z; tiles per row; side of the point store (n)
     b: vec4<f32>, // fine spacing (m), k, grow (0..1), 0
     s: vec4<f32>, // target size (px)
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
+
+// The ground's synthesis at each lattice point (`cs_expand`), kept in a world-anchored ring:
+// point c lives in slot c mod n, keyed by c and the spacing, so a frame synthesises only the
+// points that newly came into the window (a strip when panning; everything after a zoom step).
+struct LatPoint {
+    f0: vec4<f32>,  // bed, water surface, signed bank distance, moisture
+    f1: vec4<f32>,  // river flow xz, bank feature, whitewater/plume
+    key: vec4<i32>, // lattice index xz, spacing (f32 bits), 1 when written
+}
+@group(1) @binding(1) var<storage, read> lat_pts: array<LatPoint>;
+@group(1) @binding(2) var<storage, read_write> lat_out: array<LatPoint>;
+
+fn lat_slot(c: vec2<i32>) -> u32 {
+    let n = lat.a.w;
+    let s = ((c % n) + n) % n;
+    return u32(s.y * n + s.x);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let n = lat.a.w;
+    if i32(gid.x) >= n || i32(gid.y) >= n {
+        return;
+    }
+    let s = vec2<i32>(gid.xy);
+    let lo = lat.a.xy;
+    let c = lo + (((s - lo) % n) + n) % n;
+    let idx = u32(s.y * n + s.x);
+    let key = vec4<i32>(c, bitcast<i32>(lat.b.x), 1);
+    if all(lat_out[idx].key == key) {
+        return;
+    }
+    let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
+    let texel = u.tile_rect.z / max(u.world.x, 1.0);
+    let f = synth_at(xz, texel);
+    lat_out[idx] = LatPoint(f[0], f[1], key);
+}
+
+// Bed and bank distance at a world point, bilinear over the stored lattice points.
+fn lat_bed_bank(xz: vec2<f32>) -> vec2<f32> {
+    let q = xz / lat.b.x;
+    let i = vec2<i32>(floor(q));
+    let t = q - vec2<f32>(i);
+    let a = lat_pts[lat_slot(i)].f0;
+    let b = lat_pts[lat_slot(i + vec2<i32>(1, 0))].f0;
+    let c = lat_pts[lat_slot(i + vec2<i32>(0, 1))].f0;
+    let d = lat_pts[lat_slot(i + vec2<i32>(1, 1))].f0;
+    let v = mix(mix(a.xz, b.xz, t.x), mix(c.xz, d.xz, t.x), t.y);
+    return v;
+}
+
+// The look's fields at lattice point c (world xz), from the store: the point itself and its
+// bed/bank one tile texel away (the scale the look's normal and concavity were tuned at).
+fn fields_lat(c: vec2<i32>, xz: vec2<f32>) -> array<vec4<f32>, 4> {
+    let texel = u.tile_rect.z / max(u.world.x, 1.0);
+    let step_m = max(texel, 1.0);
+    let pt = lat_pts[lat_slot(c)];
+    let s0 = pt.f0;
+    let e = lat_bed_bank(xz + vec2<f32>(step_m, 0.0));
+    let w = lat_bed_bank(xz - vec2<f32>(step_m, 0.0));
+    let nn = lat_bed_bank(xz + vec2<f32>(0.0, step_m));
+    let s = lat_bed_bank(xz - vec2<f32>(0.0, step_m));
+    let n = normalize(vec3<f32>(w.x - e.x, 2.0 * step_m, s.x - nn.x));
+    let lap = (e.x + w.x + nn.x + s.x - 4.0 * s0.x) / max(step_m * 0.35, 1.0);
+    let grad = length(vec2<f32>(e.x - w.x, nn.x - s.x)) / (2.0 * step_m);
+    let wet = select(-0.6, s0.y - s0.x, s0.y > NO_WATER * 0.5);
+    return array<vec4<f32>, 4>(
+        vec4<f32>(s0.x, s0.z, s0.w, wet),
+        vec4<f32>(n.x, n.z, lap, grad),
+        vec4<f32>(e.y - w.y, nn.y - s.y, 0.0, 0.0),
+        pt.f1,
+    );
+}
 
 struct LatOut {
     @builtin(position) clip: vec4<f32>,
@@ -658,7 +731,7 @@ fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) 
     }
     let own = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
     let xz = clamp(vec2<f32>(dc) * fine, vec2<f32>(0.0), u.world.yz);
-    let f = fields_synth(xz);
+    let f = fields_lat(dc, xz);
     let y = f[0].x + max(f[0].w, 0.0);
     let local = vec3<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z);
     o.clip = u.view_proj * vec4<f32>(own.x - u.origin.x, y, own.y - u.origin.z, 1.0);
