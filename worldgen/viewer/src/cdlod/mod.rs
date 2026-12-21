@@ -149,6 +149,7 @@ pub struct CdlodRenderer {
     expand_bgl: wgpu::BindGroupLayout,
     expand_pipeline: wgpu::ComputePipeline,
     look_pipeline: wgpu::ComputePipeline,
+    light_dab_pipeline: wgpu::ComputePipeline,
     /// The lattice point store (cdlod.wgsl `LatPoint`) and its side.
     lat_store: Option<(wgpu::Buffer, i32)>,
     ground_bgl: wgpu::BindGroupLayout,
@@ -459,6 +460,23 @@ impl CdlodRenderer {
             entries: &[
                 uniform_entry(0, wgpu::ShaderStages::COMPUTE),
                 wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                texture_entry(5, wgpu::ShaderStages::COMPUTE, wgpu::TextureSampleType::Float { filterable: false }),
+                wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Buffer {
@@ -491,6 +509,18 @@ impl CdlodRenderer {
             })),
             module: &terrain_shader,
             entry_point: Some("cs_look"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let light_dab_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cdlod lattice light"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("cdlod lattice light layout"),
+                bind_group_layouts: &[Some(&scene_bgl), Some(&expand_bgl)],
+                immediate_size: 0,
+            })),
+            module: &terrain_shader,
+            entry_point: Some("cs_light_dab"),
             compilation_options: Default::default(),
             cache: None,
         });
@@ -1018,6 +1048,7 @@ impl CdlodRenderer {
             expand_bgl,
             expand_pipeline,
             look_pipeline,
+            light_dab_pipeline,
             lat_store: None,
             ground_bgl,
             ground_pipeline,
@@ -1734,7 +1765,7 @@ impl CdlodRenderer {
         if self.lat_store.as_ref().is_none_or(|(_, n)| *n != lat_n) {
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cdlod lattice points"),
-                size: (lat_n as u64) * (lat_n as u64) * 80,
+                size: (lat_n as u64) * (lat_n as u64) * 64,
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             });
@@ -2091,6 +2122,12 @@ impl CdlodRenderer {
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: self.lattice_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 2, resource: self.lat_store.as_ref().unwrap().0.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.shadow_samp) },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(self.palette_view.as_ref().unwrap()),
+                    },
                 ],
             });
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -2103,6 +2140,8 @@ impl CdlodRenderer {
             let g = (self.lat_store.as_ref().unwrap().1 as u32).div_ceil(8);
             cpass.dispatch_workgroups(g, g, 1);
             cpass.set_pipeline(&self.look_pipeline);
+            cpass.dispatch_workgroups(g, g, 1);
+            cpass.set_pipeline(&self.light_dab_pipeline);
             cpass.dispatch_workgroups(g, g, 1);
         }
 

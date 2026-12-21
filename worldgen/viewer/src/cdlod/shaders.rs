@@ -9,6 +9,7 @@ macro_rules! art {
 
 pub const TERRAIN: &str = concat!(
     art!("materials.wgsl"),
+    art!("light.wgsl"),
     art!("ground.wgsl"),
     include_str!("cover.wgsl"),
     include_str!("canopy.wgsl"),
@@ -57,7 +58,7 @@ pub const ALL: [&str; 6] = [TERRAIN, LIGHT, TILE_SYNTH, FOREST_MAP, TREE_PARTS, 
 
 /// The files of each module, relative to the viewer crate, in the order of the consts above.
 const FILES: [&[&str]; 6] = [
-    &["art/materials.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/cdlod.wgsl"],
+    &["art/materials.wgsl", "art/light.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/cdlod.wgsl"],
     &["art/materials.wgsl", "art/light.wgsl", "src/cdlod/cdlod_light.wgsl"],
     &["src/cdlod/synth.wgsl", "src/cdlod/tile_synth.wgsl"],
     &[

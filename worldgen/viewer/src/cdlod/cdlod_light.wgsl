@@ -113,7 +113,7 @@ fn gpix(x: vec2<i32>, d: vec4<f32>, size: vec2<i32>) -> vec2<i32> {
 
 fn albedo_at(x: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let d = textureLoad(g_dab, x, 0);
-    if d.w > 1.5 {
+    if d.w > 1.5 && d.w < 2.5 {
         return textureLoad(shade_albedo, gpix(x, d, size), 0);
     }
     return textureLoad(g_albedo, x, 0);
@@ -121,7 +121,7 @@ fn albedo_at(x: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
 
 fn normal_at(x: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let d = textureLoad(g_dab, x, 0);
-    if d.w > 1.5 {
+    if d.w > 1.5 && d.w < 2.5 {
         return textureLoad(shade_normal, gpix(x, d, size), 0);
     }
     return textureLoad(g_normal, x, 0);
@@ -277,6 +277,14 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
     let size = vec2<i32>(textureDimensions(g_albedo));
     let dab = textureLoad(g_dab, px, 0);
+    if dab.w > 2.5 && textureLoad(g_depth, px, 0) < 1.0 {
+        // Ground lit once per dab by the lattice (cdlod.wgsl `cs_light_dab`).
+        let g = textureLoad(g_albedo, px, 0);
+        if textureLoad(g_normal, px, 0).w > 0.84 {
+            return vec4<f32>(g.rgb, 1.0);
+        }
+        return vec4<f32>(border_overlay(g.rgb, pixel_of(dab.xyz, size), size, g.a * 8.0), 1.0);
+    }
     if dab.w > 1.5 && textureLoad(g_depth, px, 0) < 1.0 {
         return textureLoad(ground_lit, gpix(px, dab, size), 0);
     }
