@@ -2138,6 +2138,9 @@ impl Runtime {
             DemoMessage::GameStateSnapshot { snapshot } => {
                 self.receive_game_state_snapshot(from, snapshot)
             }
+            DemoMessage::ClientStateRequest { .. } | DemoMessage::ClientStateSnapshot { .. } => {
+                Ok(())
+            }
             DemoMessage::NoActiveGame { requester } => {
                 self.receive_no_active_game(from, &requester)
             }
@@ -5155,6 +5158,7 @@ fn demo_action(action: &Action) -> DemoAction {
             structure: structure.0,
             at: at.0,
         },
+        Action::Custom(never) => match *never {},
     }
 }
 

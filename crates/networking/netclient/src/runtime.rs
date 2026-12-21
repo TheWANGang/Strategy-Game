@@ -134,7 +134,9 @@ where
             local_peer,
             graph: Some(graph),
             roster: None,
+            local_seat: None,
             leadership: None,
+            turn_id: None,
             turn: None,
             election_timing: crate::ElectionTimingStatus::default(),
         }));
@@ -437,7 +439,7 @@ where
                 .as_ref()
                 .is_some_and(|game| game.pending_restart_term.is_some())
             {
-                self.retry_replacement_election().await?;
+                Box::pin(self.retry_replacement_election()).await?;
             }
         }
         if election_expired {
@@ -1139,6 +1141,11 @@ where
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             view.roster = Some(roster.clone());
+            view.local_seat = self
+                .game
+                .as_ref()
+                .and_then(|game| game.seat(self.mesh.local_id()));
+            view.turn_id = Some(TurnId(0));
             view.leadership = Some(LeadershipState::AwaitingInitialElection);
             view.turn = None;
         }
@@ -1219,6 +1226,11 @@ where
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             view.roster = Some(proposal.new_roster.clone());
+            view.local_seat = self
+                .game
+                .as_ref()
+                .and_then(|game| game.seat(self.mesh.local_id()));
+            view.turn_id = Some(TurnId(next_turn));
             view.leadership = Some(LeadershipState::Active {
                 referee: proposal.proposer,
                 term,
@@ -1879,7 +1891,7 @@ where
                 }
                 LeadershipEffect::ElectionSplit { term } => {
                     self.emit(ClientEvent::ElectionSplit { term }).await?;
-                    self.retry_replacement_election().await?;
+                    Box::pin(self.retry_replacement_election()).await?;
                     self.refresh_timing_status().await?;
                 }
             }
@@ -2166,6 +2178,10 @@ where
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             view.roster = Some(proposal.new_roster.clone());
+            view.local_seat = self
+                .game
+                .as_ref()
+                .and_then(|game| game.seat(self.mesh.local_id()));
             view.leadership = Some(LeadershipState::Active {
                 referee: proposal.proposer,
                 term: current_term,
@@ -2301,11 +2317,14 @@ where
                 submitted_seats: checkpoint.logs.iter().map(|log| log.seat).collect(),
             })
         });
-        self.view
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .turn
-            .clone_from(&status);
+        {
+            let mut view = self
+                .view
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            view.turn_id = self.game.as_ref().map(|game| TurnId(game.turn_id));
+            view.turn.clone_from(&status);
+        }
         self.emit(ClientEvent::TurnChanged(status)).await
     }
 

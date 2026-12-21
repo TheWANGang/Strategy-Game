@@ -5,6 +5,26 @@ state machines. The mesh moves signed application messages; the game logic
 decides which peer is leader, which turn is open, and whether a roster change
 is allowed.
 
+The original prototype remains the default. Add `?client=1` to the URL to run
+the same browser shell through the generic `client` crate instead. For example:
+
+```text
+http://127.0.0.1:8080/?identity=player-1&client=1
+```
+
+In client mode, the library owns mesh processing, leadership, action signing
+and relay, readiness, turn certificates, roster admission, and election
+timers. The example supplies the browser identity, codec, durable vote store,
+turn resolution, and a small application-level action-history snapshot. Its
+60-second turn timer and 10-second missing-log timer demonstrate the
+application-owned turn timers expected by the client API.
+
+The client mode is an integration path, not a replacement for the prototype's
+full checkpoint/reconnect demonstration. Its action-history snapshot is
+in-memory app data and does not restore the client's internal turn reducer
+after a page reload. Use the default mode for the existing signed checkpoint,
+history-chain verification, and restart-recovery walkthrough.
+
 Use this demo to observe peer discovery and mesh topology, explicit quorum
 leadership, ordered player action bundles, referee-signed turns, late-player
 admission, leader reconnect grace and replacement elections, and leader-signed
@@ -256,6 +276,10 @@ synchronization, so long-running games can eventually exceed the limit.
 Application messages are versioned. All demo peers must run a compatible
 revision. Identity, election, action, admission, and checkpoint messages use
 the browser demo protocol; this is not a production wire schema.
+
+The client-backed path uses its own versioned client-message envelope
+(`client=1`). Do not mix client-mode tabs with prototype-mode tabs in the same
+room; they speak different game protocols even though both use the same mesh.
 
 ## Query parameters
 

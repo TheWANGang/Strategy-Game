@@ -12,6 +12,8 @@ const PLAYER_ALIAS_STORAGE_PREFIX: &str = "strategy-game.networking-demo.alias.v
 const VOTE_STORAGE_PREFIX: &str = "strategy-game.networking-demo.vote.v1";
 const ROSTER_CHANGE_VOTE_STORAGE_PREFIX: &str =
     "strategy-game.networking-demo.roster-change-vote.v1";
+const CLIENT_ROSTER_APPROVAL_STORAGE_PREFIX: &str =
+    "strategy-game.networking-demo.client-roster-approval.v1";
 
 #[derive(Clone)]
 pub(crate) struct Identity {
@@ -126,6 +128,48 @@ impl Identity {
         )
     }
 
+    pub(crate) fn load_client_roster_approval(
+        &self,
+        game_id: &leadership::GameId,
+        old_epoch: u64,
+    ) -> Result<Option<(PeerId, Vec<u8>)>, JsValue> {
+        let key = client_roster_approval_storage_key(&self.slot, game_id.as_bytes(), old_epoch);
+        let Some(value) = local_storage()?.get_item(&key)? else {
+            return Ok(None);
+        };
+        let (peer, signature) = value.split_once('|').ok_or_else(|| {
+            JsValue::from_str("stored client roster approval has an invalid format")
+        })?;
+        let peer = PeerId::from_slice(&decode_hex_vec(peer)?)
+            .map_err(|error| JsValue::from_str(&format!("stored approval peer id: {error}")))?;
+        Ok(Some((peer, decode_hex_vec(signature)?)))
+    }
+
+    pub(crate) fn save_client_roster_approval(
+        &self,
+        game_id: &leadership::GameId,
+        old_epoch: u64,
+        added_peer: PeerId,
+        signature: &[u8],
+    ) -> Result<(), JsValue> {
+        let key = client_roster_approval_storage_key(&self.slot, game_id.as_bytes(), old_epoch);
+        let storage = local_storage()?;
+        let value = format!(
+            "{}|{}",
+            encode_hex(added_peer.as_bytes()),
+            encode_hex(signature)
+        );
+        if let Some(existing) = storage.get_item(&key)? {
+            if existing != value {
+                return Err(JsValue::from_str(
+                    "this identity already approved a different roster change in this epoch",
+                ));
+            }
+            return Ok(());
+        }
+        storage.set_item(&key, &value)
+    }
+
     pub(crate) fn sign_roster_change(
         &self,
         game_id: &leadership::GameId,
@@ -230,6 +274,14 @@ fn vote_storage_key(slot: &str, game_id: &[u8], roster_epoch: u64) -> String {
 fn roster_change_vote_storage_key(slot: &str, game_id: &[u8], old_epoch: u64) -> String {
     format!(
         "{ROSTER_CHANGE_VOTE_STORAGE_PREFIX}.{slot}.{}.{}",
+        encode_hex(game_id),
+        old_epoch
+    )
+}
+
+fn client_roster_approval_storage_key(slot: &str, game_id: &[u8], old_epoch: u64) -> String {
+    format!(
+        "{CLIENT_ROSTER_APPROVAL_STORAGE_PREFIX}.{slot}.{}.{}",
         encode_hex(game_id),
         old_epoch
     )

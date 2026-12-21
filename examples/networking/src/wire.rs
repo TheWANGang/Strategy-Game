@@ -2,12 +2,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_arch = "wasm32")]
 use turnstate::{Action, LocationId, StructureTypeId, UnitId, UnitTypeId};
 
-const DEMO_PROTOCOL_VERSION: u8 = 6;
+const DEMO_PROTOCOL_VERSION: u8 = 7;
 const LEADERSHIP_CONTINUITY_PROOF_PREFIX: &[u8] =
     b"strategy-game.networking-demo.leadership-continuity.v1\0";
 const ACTION_BUNDLE_SIGNATURE_PREFIX: &[u8] = b"strategy-game.networking-demo.action-bundle.v1\0";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub(crate) enum DemoAction {
     CreateUnit { unit_type: u32, at: u64 },
@@ -75,6 +75,12 @@ pub(crate) enum DemoMessage {
     GameStateSnapshot {
         snapshot: GameStateSnapshot,
     },
+    ClientStateRequest {
+        requester: String,
+    },
+    ClientStateSnapshot {
+        snapshot: ClientGameStateSnapshot,
+    },
     GameCheckpoint {
         checkpoint: Box<SignedGameCheckpoint>,
     },
@@ -119,6 +125,25 @@ pub(crate) enum DemoMessage {
         body: UnsignedCertificate,
         signature: Vec<u8>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ClientGameStateSnapshot {
+    pub(crate) game_id: Vec<u8>,
+    pub(crate) last_completed_turn: Option<u64>,
+    pub(crate) history: Vec<ClientActionTurn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ClientActionTurn {
+    pub(crate) turn: u64,
+    pub(crate) bundles: Vec<ClientActionBundle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ClientActionBundle {
+    pub(crate) seat: u32,
+    pub(crate) actions: Vec<DemoAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

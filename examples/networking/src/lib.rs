@@ -16,6 +16,10 @@ mod leadership_continuity;
 #[cfg(any(target_arch = "wasm32", test))]
 mod player_alias;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod client_adapter;
+#[cfg(target_arch = "wasm32")]
+mod client_runtime;
 #[cfg(target_arch = "wasm32")]
 mod clock;
 #[cfg(target_arch = "wasm32")]
@@ -78,8 +82,22 @@ pub fn start() -> Result<(), JsValue> {
 
     let (commands_tx, commands_rx) = mpsc::unbounded();
     ui.bind(commands_tx)?;
-    wasm_bindgen_futures::spawn_local(runtime::run(ui, identity, commands_rx));
+    if client_mode()? {
+        wasm_bindgen_futures::spawn_local(client_runtime::run(ui, identity, commands_rx));
+    } else {
+        wasm_bindgen_futures::spawn_local(runtime::run(ui, identity, commands_rx));
+    }
     Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn client_mode() -> Result<bool, JsValue> {
+    let search = web_sys::window()
+        .ok_or_else(|| JsValue::from_str("browser window is unavailable"))?
+        .location()
+        .search()?;
+    let params = web_sys::UrlSearchParams::new_with_str(&search)?;
+    Ok(params.get("client").as_deref() == Some("1"))
 }
 
 #[cfg(target_arch = "wasm32")]

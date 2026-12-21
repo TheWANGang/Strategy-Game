@@ -303,11 +303,7 @@ dependencies = [
 name = "client"
 version = "0.1.0"
 dependencies = [
- "futures-channel",
- "futures-util",
- "leadership",
- "mesh",
- "turnstate",
+ "netclient",
 ]
 
 [[package]]
@@ -1151,6 +1147,17 @@ name = "native"
 version = "0.1.0"
 
 [[package]]
+name = "netclient"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
+ "futures-util",
+ "leadership",
+ "mesh",
+ "turnstate",
+]
+
+[[package]]
 name = "networking-demo"
 version = "0.1.0"
 dependencies = [
@@ -1160,6 +1167,7 @@ dependencies = [
  "js-sys",
  "leadership",
  "mesh",
+ "netclient",
  "serde",
  "serde_json",
  "transport-web",
