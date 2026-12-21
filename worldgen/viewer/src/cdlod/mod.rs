@@ -148,6 +148,7 @@ pub struct CdlodRenderer {
     prof: Option<GpuTimes>,
     expand_bgl: wgpu::BindGroupLayout,
     expand_pipeline: wgpu::ComputePipeline,
+    look_pipeline: wgpu::ComputePipeline,
     /// The lattice point store (cdlod.wgsl `LatPoint`) and its side.
     lat_store: Option<(wgpu::Buffer, i32)>,
     ground_bgl: wgpu::BindGroupLayout,
@@ -478,6 +479,18 @@ impl CdlodRenderer {
             })),
             module: &terrain_shader,
             entry_point: Some("cs_expand"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let look_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cdlod lattice look"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("cdlod lattice look layout"),
+                bind_group_layouts: &[Some(&scene_bgl), Some(&expand_bgl)],
+                immediate_size: 0,
+            })),
+            module: &terrain_shader,
+            entry_point: Some("cs_look"),
             compilation_options: Default::default(),
             cache: None,
         });
@@ -1004,6 +1017,7 @@ impl CdlodRenderer {
             prof: None,
             expand_bgl,
             expand_pipeline,
+            look_pipeline,
             lat_store: None,
             ground_bgl,
             ground_pipeline,
@@ -1720,7 +1734,7 @@ impl CdlodRenderer {
         if self.lat_store.as_ref().is_none_or(|(_, n)| *n != lat_n) {
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cdlod lattice points"),
-                size: (lat_n as u64) * (lat_n as u64) * 48,
+                size: (lat_n as u64) * (lat_n as u64) * 80,
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             });
@@ -1728,8 +1742,11 @@ impl CdlodRenderer {
         }
         let lat_buf = &self.lat_store.as_ref().unwrap().0;
         let mut lat_bytes = [0u8; 48];
-        lat_bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[lat_i0 - 2, lat_j0 - 2, lat_tiles, lat_n]));
-        lat_bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[lat_fine, lat_k, lat_grow, 0.0f32]));
+        // The surface mesh: a vertex every LAT_MESH_STEP lattice points, 8x8-quad tiles.
+        const LAT_MESH_STEP: i32 = 4;
+        let mesh_tiles = (lat_tiles + LAT_MESH_STEP - 1) / LAT_MESH_STEP;
+        lat_bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[lat_i0 - 2, lat_j0 - 2, mesh_tiles, lat_n]));
+        lat_bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[lat_fine, lat_k, lat_grow, LAT_MESH_STEP as f32]));
         lat_bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[out_w as f32, out_h as f32, 0.0, 0.0f32]));
         queue.write_buffer(&self.lattice_buf, 0, &lat_bytes);
         let lattice_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1740,7 +1757,7 @@ impl CdlodRenderer {
                 wgpu::BindGroupEntry { binding: 1, resource: lat_buf.as_entire_binding() },
             ],
         });
-        let lat_instances = (lat_tiles * lat_tiles) as u32;
+        let lat_instances = (mesh_tiles * mesh_tiles) as u32;
 
 
         let scene_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2084,6 +2101,8 @@ impl CdlodRenderer {
             cpass.set_bind_group(0, &scene_bg, &[]);
             cpass.set_bind_group(1, &expand_bg, &[]);
             let g = (self.lat_store.as_ref().unwrap().1 as u32).div_ceil(8);
+            cpass.dispatch_workgroups(g, g, 1);
+            cpass.set_pipeline(&self.look_pipeline);
             cpass.dispatch_workgroups(g, g, 1);
         }
 

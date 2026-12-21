@@ -597,27 +597,28 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
 }
 
 // ---------------------------------------------------------------------------------------
-// The ground as its own dab lattice (no CDLOD). The mesh's vertices ARE the dab centres:
-// a world-fixed square lattice (spacing `fine`, nested by zoom as in `dab_at`), drawn as
-// 8x8-quad tiles over the view. Each vertex reads the world and decides the ground's look
-// once, for its dab. A pixel gets the three looks of its triangle through 3 slots (the
-// lattice is 3-coloured so every triangle holds one vertex of each colour; a vertex writes
-// only its colour's slot, so the interpolated slot is barycentric weight x look) and takes
-// the vertex whose centre is nearest on screen (square metric, weighted while growing in).
+// The ground in three layers.
+//   Expand (`cs_expand`): the world's synthesis at every point of a world-fixed square lattice
+//     (spacing `fine`, nested by zoom as in `dab_at`), kept in a world-anchored ring: point c
+//     lives in slot c mod n, keyed by c and the spacing, so a frame synthesises only the points
+//     that newly came into the window (a strip when panning; everything after a zoom step).
+//   Look (`cs_look`): each lattice point that can show this frame decides its look once.
+//   Surface (`vs_lattice`/`fs_lattice`): a coarse grid on the same lattice (a vertex every
+//     `m` points) gives each pixel its ground point; the pixel takes the dab nearest on screen
+//     (`dab_at`) and reads that dab's look. No pixel shades the ground.
 struct Lattice {
-    a: vec4<i32>, // first lattice index x, z; tiles per row; side of the point store (n)
-    b: vec4<f32>, // fine spacing (m), k, grow (0..1), 0
+    a: vec4<i32>, // store window's first lattice index x, z; mesh tiles per row; store side n
+    b: vec4<f32>, // fine spacing (m), k, grow (0..1), mesh step m (lattice points)
     s: vec4<f32>, // target size (px)
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
-// The ground's synthesis at each lattice point (`cs_expand`), kept in a world-anchored ring:
-// point c lives in slot c mod n, keyed by c and the spacing, so a frame synthesises only the
-// points that newly came into the window (a strip when panning; everything after a zoom step).
 struct LatPoint {
     f0: vec4<f32>,  // bed, water surface, signed bank distance, moisture
     f1: vec4<f32>,  // river flow xz, bank feature, whitewater/plume
     key: vec4<i32>, // lattice index xz, spacing (f32 bits), 1 when written
+    alb: vec4<f32>, // the dab's look (G-buffer albedo)
+    nrm: vec4<f32>, // and normal + surface class
 }
 @group(1) @binding(1) var<storage, read> lat_pts: array<LatPoint>;
 @group(1) @binding(2) var<storage, read_write> lat_out: array<LatPoint>;
@@ -628,6 +629,24 @@ fn lat_slot(c: vec2<i32>) -> u32 {
     return u32(s.y * n + s.x);
 }
 
+// The lattice point held by store slot `s`.
+fn lat_point_of(s: vec2<i32>) -> vec2<i32> {
+    let n = lat.a.w;
+    let lo = lat.a.xy;
+    return lo + (((s - lo) % n) + n) % n;
+}
+
+// A point's weight in `dab_at` (coarse points 1; finer ones grow in over the zoom).
+fn lat_weight(c: vec2<i32>) -> f32 {
+    let coarse = (c.x & 1) == 0 && (c.y & 1) == 0;
+    let r = hash2(c, 131u + u32(lat.b.y + 64.0)) * 0.8 + 0.1;
+    return select(max(smoothstep(r - 0.1, r + 0.1, lat.b.z), 1e-3), 1.0, coarse);
+}
+
+fn surface_y(f0: vec4<f32>) -> f32 {
+    return select(f0.x, max(f0.x, f0.y), f0.y > NO_WATER * 0.5);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = lat.a.w;
@@ -635,8 +654,7 @@ fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let s = vec2<i32>(gid.xy);
-    let lo = lat.a.xy;
-    let c = lo + (((s - lo) % n) + n) % n;
+    let c = lat_point_of(s);
     let idx = u32(s.y * n + s.x);
     let key = vec4<i32>(c, bitcast<i32>(lat.b.x), 1);
     if all(lat_out[idx].key == key) {
@@ -645,7 +663,7 @@ fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
     let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
     let texel = u.tile_rect.z / max(u.world.x, 1.0);
     let f = synth_at(xz, texel);
-    lat_out[idx] = LatPoint(f[0], f[1], key);
+    lat_out[idx] = LatPoint(f[0], f[1], key, vec4<f32>(0.0), vec4<f32>(0.0));
 }
 
 // Bed and bank distance at a world point, bilinear over the stored lattice points.
@@ -653,12 +671,11 @@ fn lat_bed_bank(xz: vec2<f32>) -> vec2<f32> {
     let q = xz / lat.b.x;
     let i = vec2<i32>(floor(q));
     let t = q - vec2<f32>(i);
-    let a = lat_pts[lat_slot(i)].f0;
-    let b = lat_pts[lat_slot(i + vec2<i32>(1, 0))].f0;
-    let c = lat_pts[lat_slot(i + vec2<i32>(0, 1))].f0;
-    let d = lat_pts[lat_slot(i + vec2<i32>(1, 1))].f0;
-    let v = mix(mix(a.xz, b.xz, t.x), mix(c.xz, d.xz, t.x), t.y);
-    return v;
+    let a = lat_out[lat_slot(i)].f0;
+    let b = lat_out[lat_slot(i + vec2<i32>(1, 0))].f0;
+    let c = lat_out[lat_slot(i + vec2<i32>(0, 1))].f0;
+    let d = lat_out[lat_slot(i + vec2<i32>(1, 1))].f0;
+    return mix(mix(a.xz, b.xz, t.x), mix(c.xz, d.xz, t.x), t.y);
 }
 
 // The look's fields at lattice point c (world xz), from the store: the point itself and its
@@ -666,8 +683,8 @@ fn lat_bed_bank(xz: vec2<f32>) -> vec2<f32> {
 fn fields_lat(c: vec2<i32>, xz: vec2<f32>) -> array<vec4<f32>, 4> {
     let texel = u.tile_rect.z / max(u.world.x, 1.0);
     let step_m = max(texel, 1.0);
-    let pt = lat_pts[lat_slot(c)];
-    let s0 = pt.f0;
+    let s0 = lat_out[lat_slot(c)].f0;
+    let r = lat_out[lat_slot(c)].f1;
     let e = lat_bed_bank(xz + vec2<f32>(step_m, 0.0));
     let w = lat_bed_bank(xz - vec2<f32>(step_m, 0.0));
     let nn = lat_bed_bank(xz + vec2<f32>(0.0, step_m));
@@ -680,113 +697,78 @@ fn fields_lat(c: vec2<i32>, xz: vec2<f32>) -> array<vec4<f32>, 4> {
         vec4<f32>(s0.x, s0.z, s0.w, wet),
         vec4<f32>(n.x, n.z, lap, grad),
         vec4<f32>(e.y - w.y, nn.y - s.y, 0.0, 0.0),
-        pt.f1,
+        r,
     );
 }
 
-struct LatOut {
+// Each lattice point that can show this frame (on screen, grown in) decides its look once.
+@compute @workgroup_size(8, 8)
+fn cs_look(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let n = lat.a.w;
+    if i32(gid.x) >= n || i32(gid.y) >= n {
+        return;
+    }
+    let s = vec2<i32>(gid.xy);
+    let c = lat_point_of(s);
+    let idx = u32(s.y * n + s.x);
+    if lat_weight(c) <= 0.01 {
+        return;
+    }
+    let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
+    let f0 = lat_out[idx].f0;
+    let clip = u.view_proj * vec4<f32>(xz.x - u.origin.x, surface_y(f0), xz.y - u.origin.z, 1.0);
+    if any(abs(clip.xy) > vec2<f32>(1.05)) {
+        return;
+    }
+    let f = fields_lat(c, xz);
+    let g = ground_from(xz, f[0], f[1], f[2], f[3]);
+    lat_out[idx].alb = g.albedo;
+    lat_out[idx].nrm = g.normal;
+}
+
+struct GridOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) b: vec3<f32>,
-    @location(1) a0: vec4<f32>,
-    @location(2) a1: vec4<f32>,
-    @location(3) a2: vec4<f32>,
-    @location(4) n0: vec4<f32>,
-    @location(5) n1: vec4<f32>,
-    @location(6) n2: vec4<f32>,
-    @location(7) c0: vec4<f32>,
-    @location(8) c1: vec4<f32>,
-    @location(9) c2: vec4<f32>,
+    @location(0) world_xz: vec2<f32>,
 }
 
 @vertex
-fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) -> LatOut {
+fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) -> GridOut {
     let tpr = u32(lat.a.z);
-    let c = vec2<i32>(
-        lat.a.x + i32((ti % tpr) * 8u + vi % 9u),
-        lat.a.y + i32((ti / tpr) * 8u + vi / 9u),
-    );
+    let m = i32(lat.b.w);
     let fine = lat.b.x;
-    var o: LatOut;
-    // A tile wholly off screen draws nothing and reads nothing (its centre's height, one
-    // tile tap, stands in for its relief).
-    let t0 = vec2<f32>(vec2<i32>(lat.a.x + i32((ti % tpr) * 8u), lat.a.y + i32((ti / tpr) * 8u)));
-    let tc = (t0 + 4.0) * fine;
-    let tcl = vec3<f32>(tc.x - u.origin.x, sample_macro(tc).r * p.misc.x, tc.y - u.origin.z);
-    let tclip = u.view_proj * vec4<f32>(tcl, 1.0);
-    let reach = (6.0 * fine) / max(u.sun.w, 1.0) * 2.0;
+    let lo = lat.a.xy;
+    let hi = lo + lat.a.w - 1;
+    let t0 = lo + vec2<i32>(i32((ti % tpr) * 8u), i32((ti / tpr) * 8u)) * m;
+    var o: GridOut;
+    // A tile wholly off screen draws nothing.
+    let tc = clamp(t0 + 4 * m, lo, hi);
+    let tcx = vec2<f32>(tc) * fine;
+    let tclip = u.view_proj * vec4<f32>(tcx.x - u.origin.x, surface_y(lat_pts[lat_slot(tc)].f0), tcx.y - u.origin.z, 1.0);
+    let reach = (6.0 * f32(m) * fine) / max(u.sun.w, 1.0) * 2.0;
     if any(abs(tclip.xy) > vec2<f32>(1.0 + reach)) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
-    let coarse = (c.x & 1) == 0 && (c.y & 1) == 0;
-    let r = hash2(c, 131u + u32(lat.b.y + 64.0)) * 0.8 + 0.1;
-    var w = select(max(smoothstep(r - 0.1, r + 0.1, lat.b.z), 1e-3), 1.0, coarse);
-    // A fine point that hasn't grown in yet stands in for a coarse neighbour (its dab, look
-    // and centre), so every triangle offers the dabs that actually cover it. The mesh keeps
-    // its own place.
-    var dc = c;
-    if w <= 0.01 {
-        dc = vec2<i32>(c.x & ~1, c.y & ~1);
-        w = 1.0;
-    }
-    let own = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
-    let xz = clamp(vec2<f32>(dc) * fine, vec2<f32>(0.0), u.world.yz);
-    let f = fields_lat(dc, xz);
-    let y = f[0].x + max(f[0].w, 0.0);
-    let local = vec3<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z);
-    o.clip = u.view_proj * vec4<f32>(own.x - u.origin.x, y, own.y - u.origin.z, 1.0);
-
-    // Off screen: never shown, so not shaded.
-    var g: GOut;
-    g.albedo = gbuf(MAT_GRASS, 0.0, 0.0);
-    g.normal = vec4<f32>(0.5, 1.0, 0.5, 0.5);
-    if all(abs(o.clip.xy) < vec2<f32>(1.05)) {
-        g = ground_from(xz, f[0], f[1], f[2], f[3]);
-    }
-    let cen = vec4<f32>(local, w);
-    let slot = ((c.x - c.y) % 3 + 3) % 3;
-    let z = vec4<f32>(0.0);
-    o.b = vec3<f32>(f32(slot == 0), f32(slot == 1), f32(slot == 2));
-    o.a0 = select(z, g.albedo, slot == 0);
-    o.a1 = select(z, g.albedo, slot == 1);
-    o.a2 = select(z, g.albedo, slot == 2);
-    o.n0 = select(z, g.normal, slot == 0);
-    o.n1 = select(z, g.normal, slot == 1);
-    o.n2 = select(z, g.normal, slot == 2);
-    o.c0 = select(z, cen, slot == 0);
-    o.c1 = select(z, cen, slot == 1);
-    o.c2 = select(z, cen, slot == 2);
+    let c = clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m, lo, hi);
+    let xz = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
+    let y = surface_y(lat_pts[lat_slot(c)].f0);
+    o.clip = u.view_proj * vec4<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z, 1.0);
+    o.world_xz = xz;
     return o;
 }
 
 @fragment
-fn fs_lattice(i: LatOut) -> GOut {
-    let size = lat.s.xy;
-    let cs = array<vec4<f32>, 3>(i.c0, i.c1, i.c2);
-    // The vertex with the largest weight is a safe default; a vertex whose weight is tiny is
-    // far from the pixel, and dividing by its weight would only amplify rounding.
-    var best = select(select(2, 1, i.b.y >= i.b.z), 0, i.b.x >= max(i.b.y, i.b.z));
-    var best_d = 1e9;
-    for (var k = 0; k < 3; k++) {
-        let bk = i.b[k];
-        if bk > 0.02 {
-            let cen = cs[k] / bk;
-            let p = u.view_proj * vec4<f32>(cen.xyz, 1.0);
-            let sp = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5) * size;
-            let off = abs(sp - i.clip.xy);
-            let d = max(off.x, off.y) / max(cen.w, 1e-3);
-            if d < best_d {
-                best_d = d;
-                best = k;
-            }
-        }
-    }
-    let as_ = array<vec4<f32>, 3>(i.a0, i.a1, i.a2);
-    let ns = array<vec4<f32>, 3>(i.n0, i.n1, i.n2);
-    let bk = max(i.b[best], 1e-5);
+fn fs_lattice(i: GridOut) -> GOut {
+    let jx = dpdx(i.world_xz);
+    let jy = dpdy(i.world_xz);
+    let det = jx.x * jy.y - jy.x * jx.y;
+    let to_px = mat2x2<f32>(vec2<f32>(jy.y, -jx.y), vec2<f32>(-jy.x, jx.x)) * (1.0 / select(det, 1e-6, abs(det) < 1e-9));
+    let xz = dab_at(i.world_xz, to_px, max(u.eye.w, 0.25));
+    let c = vec2<i32>(round(xz / lat.b.x));
+    let pt = lat_pts[lat_slot(c)];
     var o: GOut;
-    o.albedo = as_[best] / bk;
-    o.normal = ns[best] / bk;
-    o.dab = vec4<f32>((cs[best] / bk).xyz, 1.0);
+    o.albedo = pt.alb;
+    o.normal = pt.nrm;
+    o.dab = vec4<f32>(xz.x - u.origin.x, surface_y(pt.f0), xz.y - u.origin.z, 1.0);
     return o;
 }
