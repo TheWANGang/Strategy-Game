@@ -67,10 +67,7 @@ where
                     effects.extend(more);
                 }
                 LeadershipEffect::SendTo { peer, payload } => {
-                    self.mesh
-                        .send(peer, &payload)
-                        .await
-                        .map_err(ClientError::new)?;
+                    self.send_mesh_payload(peer, &payload).await?;
                 }
                 LeadershipEffect::StateChanged(state) => {
                     self.update_timers_for_leadership(&state);

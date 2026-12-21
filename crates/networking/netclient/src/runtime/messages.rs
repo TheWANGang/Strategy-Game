@@ -9,7 +9,7 @@ use super::{
 
 pub(super) const CLIENT_MESSAGE_MAGIC: [u8; 4] = *b"SGC\x02";
 
-/// Transient broadcasts may lose peers while delivery is in progress.
+/// A peer may disconnect while a message is being sent.
 fn is_expected_peer_disconnect(error: &mesh::Error) -> bool {
     matches!(
         error,
@@ -17,29 +17,6 @@ fn is_expected_peer_disconnect(error: &mesh::Error) -> bool {
             | mesh::Error::NotReady(_)
             | mesh::Error::Transport(mesh::transport::Error::Closed)
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_expected_peer_disconnect;
-    use mesh::{Error as MeshError, PeerId};
-
-    #[test]
-    fn non_logged_broadcast_ignores_only_peer_disconnect_errors() {
-        assert!(is_expected_peer_disconnect(&MeshError::Unreachable(
-            PeerId::from([1; 32])
-        )));
-        assert!(is_expected_peer_disconnect(&MeshError::NotReady(
-            PeerId::from([1; 32])
-        )));
-        assert!(is_expected_peer_disconnect(&MeshError::Transport(
-            mesh::transport::Error::Closed
-        )));
-        assert!(!is_expected_peer_disconnect(&MeshError::Closed));
-        assert!(!is_expected_peer_disconnect(&MeshError::Transport(
-            mesh::transport::Error::Backend("send failed".to_owned())
-        )));
-    }
 }
 
 impl<T, C, A, S, K> ClientTask<T, C, A, S, K>
@@ -53,6 +30,24 @@ where
     T::Session: 'static,
     <T::Session as mesh::transport::PeerSession>::Channel: 'static,
 {
+    /// Send a client payload to one peer, tolerating a concurrent disconnect.
+    ///
+    /// A failed send marks closed mesh links unreachable and schedules repair.
+    /// Higher-level protocols handle unavailable peers through their quorum,
+    /// timeout, or retry rules.
+    pub(super) async fn send_mesh_payload(
+        &mut self,
+        peer: PeerId,
+        payload: &[u8],
+    ) -> Result<(), ClientError> {
+        if let Err(error) = self.mesh.send(peer, payload).await
+            && !is_expected_peer_disconnect(&error)
+        {
+            return Err(ClientError::new(error));
+        }
+        Ok(())
+    }
+
     /// Broadcast a transient application event to known mesh peers.
     pub(super) async fn broadcast_non_logged(
         &mut self,
@@ -65,11 +60,7 @@ where
             .filter_map(|(peer, status)| status.can_send().then_some(peer))
             .collect();
         for peer in peers {
-            if let Err(error) = self.mesh.send(peer, &payload).await
-                && !is_expected_peer_disconnect(&error)
-            {
-                return Err(ClientError::new(error));
-            }
+            self.send_mesh_payload(peer, &payload).await?;
         }
         Ok(())
     }
@@ -103,10 +94,7 @@ where
         message: ClientMessageFor<K>,
     ) -> Result<(), ClientError> {
         let payload = self.encode_message(&message)?;
-        self.mesh
-            .send(peer, &payload)
-            .await
-            .map_err(ClientError::new)
+        self.send_mesh_payload(peer, &payload).await
     }
 
     /// Send one client message to every other active roster member.
@@ -124,10 +112,7 @@ where
             .filter(|peer| *peer != self.mesh.local_id())
             .collect::<Vec<_>>();
         for peer in peers {
-            self.mesh
-                .send(peer, &payload)
-                .await
-                .map_err(ClientError::new)?;
+            self.send_mesh_payload(peer, &payload).await?;
         }
         Ok(())
     }
@@ -140,10 +125,7 @@ where
         let payload = self.encode_message(&message)?;
         let peers = self.mesh.peers().map(|(peer, _)| peer).collect::<Vec<_>>();
         for peer in peers {
-            self.mesh
-                .send(peer, &payload)
-                .await
-                .map_err(ClientError::new)?;
+            self.send_mesh_payload(peer, &payload).await?;
         }
         Ok(())
     }
@@ -163,12 +145,10 @@ where
         recipients.insert(committed.proposal.added_peer);
         for peer in recipients {
             if peer != self.mesh.local_id() {
-                self.mesh
-                    .send(peer, &payload)
-                    .await
-                    .map_err(ClientError::new)?;
+                self.send_mesh_payload(peer, &payload).await?;
             }
         }
+
         Ok(())
     }
 
@@ -482,5 +462,28 @@ where
                 .await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_expected_peer_disconnect;
+    use mesh::{Error as MeshError, PeerId};
+
+    #[test]
+    fn peer_sends_ignore_only_disconnect_errors() {
+        assert!(is_expected_peer_disconnect(&MeshError::Unreachable(
+            PeerId::from([1; 32])
+        )));
+        assert!(is_expected_peer_disconnect(&MeshError::NotReady(
+            PeerId::from([1; 32])
+        )));
+        assert!(is_expected_peer_disconnect(&MeshError::Transport(
+            mesh::transport::Error::Closed
+        )));
+        assert!(!is_expected_peer_disconnect(&MeshError::Closed));
+        assert!(!is_expected_peer_disconnect(&MeshError::Transport(
+            mesh::transport::Error::Backend("send failed".to_owned())
+        )));
     }
 }
