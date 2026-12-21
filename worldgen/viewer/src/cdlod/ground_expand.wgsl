@@ -95,7 +95,17 @@ fn fields_lat(c: vec2<i32>, xz: vec2<f32>) -> array<vec4<f32>, 4> {
     let w = lat_bed_bank(xz - vec2<f32>(step_m, 0.0));
     let nn = lat_bed_bank(xz + vec2<f32>(0.0, step_m));
     let s = lat_bed_bank(xz - vec2<f32>(0.0, step_m));
-    let n = normalize(vec3<f32>(w.x - e.x, 2.0 * step_m, s.x - nn.x));
+    var n = normalize(vec3<f32>(w.x - e.x, 2.0 * step_m, s.x - nn.x));
+    // A boulder standing out of a stream (synth.wgsl river_rules) is smaller than the tile
+    // texel: shade it from its own neighbouring lattice points, so its facets show.
+    if r.z > 1.5 {
+        let sp = lat.b.x;
+        let he = lat_out[lat_slot(c + vec2<i32>(1, 0))].f0.x;
+        let hw_ = lat_out[lat_slot(c - vec2<i32>(1, 0))].f0.x;
+        let hn = lat_out[lat_slot(c + vec2<i32>(0, 1))].f0.x;
+        let hs = lat_out[lat_slot(c - vec2<i32>(0, 1))].f0.x;
+        n = normalize(vec3<f32>(hw_ - he, 2.0 * sp, hs - hn));
+    }
     let lap = (e.x + w.x + nn.x + s.x - 4.0 * s0.x) / max(step_m * 0.35, 1.0);
     let grad = length(vec2<f32>(e.x - w.x, nn.x - s.x)) / (2.0 * step_m);
     let wet = select(-0.6, s0.y - s0.x, s0.y > NO_WATER * 0.5);

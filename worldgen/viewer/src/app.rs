@@ -673,10 +673,9 @@ impl ViewerApp {
         if home {
             *cam = home_camera(world);
         }
-        cam.settle(dt, self.cdlod.world_size_m());
-
         // The cell under the pointer.
         let cell_m = ScaleConfig::default().cell_m;
+        cam.settle(dt, self.cdlod.world_size_m(), |x, z| view::ground_m(world, cell_m, x, z));
         let hit = response.hover_pos().map(|p| {
             let at = (p - avail.min) * ppp;
             cam.pick(screen, [at.x, at.y], |x, z| {

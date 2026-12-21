@@ -247,12 +247,10 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     );
 
     let mut target = pick_focus_site(&world, &scale, focus_tag);
-    if std::env::var_os("CDLOD_GROUND_Y").is_some() {
-        let t = &world.terrain;
-        let cx = ((target.x / scale.cell_m) as usize).min(t.width - 1);
-        let cz = ((target.z / scale.cell_m) as usize).min(t.height - 1);
-        target.y = (t.elevation_m[cz * t.width + cx].max(0.0) * scale.relief_scale) as f64;
-    }
+    // As the client's camera settles: on the ground under the view.
+    target.y = crate::view::ground_goal(target, half_w, |x, z| {
+        crate::view::ground_m(&world, scale.cell_m, x, z) * scale.relief_scale as f64
+    });
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,

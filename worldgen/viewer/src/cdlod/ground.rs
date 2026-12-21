@@ -36,6 +36,9 @@ pub(super) struct GroundView {
     pub eye_up: f32,
     /// The focus in world metres (x, z).
     pub focus_world: [f32; 2],
+    /// How far the ground round the view rises above or falls below the focus height (m):
+    /// ground at another height shows up shifted along the view by height / tan(pitch).
+    pub relief_m: f32,
 }
 
 /// One frame's bindings for the ground passes.
@@ -224,7 +227,14 @@ impl Ground {
         let grow = k - f;
         let hh = v.half_width_m * v.out[1] as f32 / v.out[0].max(1) as f32;
         let r = (v.half_width_m.powi(2) + (hh / v.eye_up.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
+        // Ground above or below the focus height shows up shifted along the view; widen the
+        // window for it, up to half again (the store grows with the square of its side).
+        let tan_pitch = v.eye_up / (1.0 - v.eye_up * v.eye_up).max(1e-3).sqrt();
+        let r = r + (v.relief_m / tan_pitch.max(0.2)).min(r * 0.5);
         let tile_m = 8.0 * fine;
+        // Never past what one storage binding holds (64 B a point, n = tiles * 8 + 4 a side).
+        let n_max = ((device.limits().max_storage_buffer_binding_size as f64 / 64.0).sqrt() as i32 - 4) / 8;
+        let r = r.min((n_max - 1) as f32 * tile_m * 0.5);
         let i0 = ((v.focus_world[0] - r) / tile_m).floor() as i32 * 8;
         let j0 = ((v.focus_world[1] - r) / tile_m).floor() as i32 * 8;
         let tiles = (2.0 * r / tile_m).ceil() as i32 + 1;

@@ -57,7 +57,7 @@ fn relief_look(id: u32, g: GroundSite) -> vec2<f32> {
 fn ground_facet(id: u32, n: vec3<f32>, xz: vec2<f32>, px: f32) -> vec3<f32> {
     var amp = GROUND_FACET_TILT;
     switch id { case 4u, 6u: { amp = 0.0; } case 2u, 10u: { amp *= 0.6; } case 15u: { amp = 0.0; } default: {} }
-    if amp <= 0.0 || id >= MAT_CONIFER && id != MAT_FLOOR {
+    if amp <= 0.0 || (id >= MAT_CONIFER && id != MAT_FLOOR) {
         return n;
     }
     let cs = max(LEAF_CELL_M, px);
@@ -237,6 +237,26 @@ fn water_look(g: GroundSite) -> GOut {
                 band = 5.0;
             } else {
                 band = max(band, 4.0);
+            }
+        }
+
+        // Surf: waves break where the water is shallower than wave height / 0.78 (the
+        // breaker index), so the surf zone is as wide as the beach is gentle. Breakers are
+        // lines along the depth contours (parallel to the shore), rolling in with time and
+        // crumbling into cells, denser toward the swash.
+        if is_open_coast && detail_vis > 0.05 {
+            let wave_h = SEA_WAVE_H_M;
+            let zone = wave_h / 0.78;
+            if depth < zone {
+                let x = depth / zone;
+                let roll = fract(x * 3.0 + g.time_s * 0.12);
+                let crumble = hash2(vec2<i32>(floor(g.xz / max(g.art_px_m, 0.25))), 941u);
+                let line = roll < mix(0.45, 0.15, x);
+                if line && crumble < mix(0.95, 0.5, x) {
+                    band = 5.0;
+                } else if line || crumble < (1.0 - x) * 0.25 {
+                    band = max(band, 4.0);
+                }
             }
         }
 

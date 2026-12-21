@@ -903,6 +903,7 @@ impl CdlodRenderer {
                     focus_local.x + origin.origin_m.x as f32,
                     focus_local.z + origin.origin_m.z as f32,
                 ],
+                relief_m: self.relief_round(target_world, half_width_m * 2.5),
             },
             &self.shadow_view,
             &self.shadow_samp,
@@ -1290,6 +1291,31 @@ fn tree_share(art_px_m: f32) -> f32 {
 }
 
 impl CdlodRenderer {
+    /// How far the ground within `rad` of `target` rises above or falls below its height
+    /// (m, with relief; never below sea level).
+    fn relief_round(&self, target: DVec3, rad: f32) -> f32 {
+        let cell = self.scale.cell_m as f32;
+        let (w, h) = (self.world_w_cells, self.world_h_cells);
+        if self.elev_cells.len() != w * h || w == 0 {
+            return 0.0;
+        }
+        let (tx, tz) = (target.x as f32, target.z as f32);
+        let x0 = (((tx - rad) / cell).floor().max(0.0) as usize).min(w - 1);
+        let z0 = (((tz - rad) / cell).floor().max(0.0) as usize).min(h - 1);
+        let x1 = (((tx + rad) / cell).ceil().max(0.0) as usize).clamp(x0 + 1, w);
+        let z1 = (((tz + rad) / cell).ceil().max(0.0) as usize).clamp(z0 + 1, h);
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for z in z0..z1 {
+            for e in &self.elev_cells[z * w + x0..z * w + x1] {
+                let e = e.max(self.sea_level_m) * self.scale.relief_scale;
+                lo = lo.min(e);
+                hi = hi.max(e);
+            }
+        }
+        let y = target.y as f32;
+        (hi - y).max(y - lo).max(0.0)
+    }
+
     /// Highest ground (m, with relief) over the world cells under `tile_rect`, plus a margin
     /// for the synthesized crag relief.
     fn max_ground_in(&self, tile_rect: [f32; 4]) -> f32 {

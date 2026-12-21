@@ -16,8 +16,11 @@ pub const HOME_HALF_W_M: f32 = 300.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Camera {
-    /// The point looked at (ground plane; height is ignored).
+    /// The point looked at. Its height follows the ground under the view, eased (`settle`),
+    /// so a close view over high ground looks at that ground, not at sea level far below.
     pub target: DVec3,
+    /// False until the first `settle` has put the target on the ground (no slide in).
+    pub grounded: bool,
     pub yaw_deg: f32,
     /// Where the camera is turning to: a multiple of the turn step.
     pub yaw_goal: f32,
@@ -32,6 +35,7 @@ impl Camera {
     pub fn looking_at(target: DVec3) -> Self {
         Self {
             target: DVec3::new(target.x, 0.0, target.z),
+            grounded: false,
             yaw_deg: 45.0,
             yaw_goal: 45.0,
             half_m: HOME_HALF_W_M,
@@ -43,11 +47,21 @@ impl Camera {
         self.yaw_goal = (self.yaw_deg / Self::TURN_STEP).round() * Self::TURN_STEP;
     }
 
-    /// Keep the zoom in range and the target over the world, and ease the turn.
-    pub fn settle(&mut self, dt: f32, world_m: (f64, f64)) {
+    /// Keep the zoom in range and the target over the world, ease the turn, and ease the
+    /// target's height toward the ground under the view (`ground_goal`). The ease is slow
+    /// (about half a second) and the goal is a wide average, so panning over a ridge lifts
+    /// the view gently instead of jolting it.
+    pub fn settle(&mut self, dt: f32, world_m: (f64, f64), ground: impl Fn(f64, f64) -> f64) {
         self.half_m = self.half_m.clamp(MIN_HALF_W_M, MAX_HALF_W_M);
         self.target.x = self.target.x.clamp(0.0, world_m.0);
         self.target.z = self.target.z.clamp(0.0, world_m.1);
+        let goal = ground_goal(self.target, self.half_m, ground);
+        if self.grounded {
+            self.target.y += (goal - self.target.y) * (dt as f64 * 2.0).min(1.0);
+        } else {
+            self.target.y = goal;
+            self.grounded = true;
+        }
         self.yaw_deg += (self.yaw_goal - self.yaw_deg) * (dt * 12.0).min(1.0);
         if (self.yaw_goal - self.yaw_deg).abs() < 0.05 {
             self.yaw_deg = self.yaw_goal;
@@ -81,7 +95,7 @@ impl Camera {
         let (nx, ny) = (at[0] as f64 / w * 2.0 - 1.0, 1.0 - at[1] as f64 / h * 2.0);
         let half_w = self.half_m as f64;
         let half_h = half_w * h / w;
-        let p0 = DVec3::new(self.target.x, 0.0, self.target.z)
+        let p0 = self.target
             + right * (nx * half_w)
             + up * (ny * half_h);
         let mut t = p0.y / d.y;
@@ -91,6 +105,22 @@ impl Camera {
         }
         p0 - d * t
     }
+}
+
+/// The height the view settles on: the ground averaged over the middle of the picture
+/// (a cross of 9 points out to 0.6 of the half width, never under sea level), so small
+/// bumps don't move the camera and a ridge lifts it as the ridge fills the view.
+pub fn ground_goal(target: DVec3, half_m: f32, ground: impl Fn(f64, f64) -> f64) -> f64 {
+    let r = half_m as f64 * 0.6;
+    let mut sum = 0.0;
+    for (dx, dz, w) in [
+        (0.0, 0.0, 2.0),
+        (r, 0.0, 1.0), (-r, 0.0, 1.0), (0.0, r, 1.0), (0.0, -r, 1.0),
+        (r * 0.5, 0.0, 1.0), (-r * 0.5, 0.0, 1.0), (0.0, r * 0.5, 1.0), (0.0, -r * 0.5, 1.0),
+    ] {
+        sum += ground(target.x + dx, target.z + dz).max(0.0) * w;
+    }
+    sum / 10.0
 }
 
 /// The world's ground height (m) at world metres, bilinear over its cells: enough to
