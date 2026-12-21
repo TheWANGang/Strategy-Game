@@ -195,6 +195,29 @@ fn bayer4_world(xz: vec2<f32>, art_px_m: f32) -> f32 {
 //   - depth `h = max(wet_depth, 0.0)` -> smooth stepped palette band (1 deep .. 4 shallow)
 //   - flow `g.flow` -> single dual-phase Valve advection (gentle coastal drift when still)
 //   - actual shoreline distance `h / |grad b|` + slope -> broken white edge kiss (band 5)
+// Flow-carried detail as a fractal: octaves of the two-phase flow map from `l0` metres down,
+// each fading in once it spans a few art pixels (as the ground's soil relief does), so
+// zooming in adds finer foam and ripples instead of magnifying the same ones, and far views
+// skip the octaves they can't show. Spread back over 0..1 (gradient noise bunches at 0.5).
+fn flow_fbm(q: vec2<f32>, v: vec2<f32>, t: f32, salt: u32, l0: f32, px: f32) -> f32 {
+    var sum = 0.0;
+    var norm = 0.0;
+    var lam = l0;
+    var a = 1.0;
+    for (var i = 0u; i < 5u; i++) {
+        let w = smoothstep(1.5 * px, 3.0 * px, lam);
+        if w <= 0.0 {
+            break;
+        }
+        // Small eddies turn over faster than big ones: speed grows as the scale shrinks.
+        sum += (valve_flow(q, v * (1.0 + 0.25 * f32(i)), lam, t, salt + i * 13u) - 0.5) * a * w;
+        norm += a * w;
+        lam *= 0.5;
+        a *= 0.62;
+    }
+    return clamp(sum / max(norm, 1e-3) * 2.6 + 0.5, 0.0, 1.0);
+}
+
 fn water_look(g: GroundSite) -> GOut {
     var out: GOut;
     let depth = max(g.wet_depth, 0.0);
@@ -218,9 +241,15 @@ fn water_look(g: GroundSite) -> GOut {
     let stretch = 1.0 + min(speed, 3.0) * 0.7;
     let q = vec2<f32>(dot(g.xz, fd) / stretch, g.xz.x * fd.y - g.xz.y * fd.x);
     let v = vec2<f32>(speed / stretch, 0.0);
-    let r = valve_flow(q, v, max(px * 7.0, 2.5), g.time_s, 73u) * 0.6
-        + valve_flow(q, v * 1.3, max(px * 3.5, 1.2), g.time_s, 79u) * 0.4;
-    level += (r - 0.5) * 0.9 * detail_vis;
+    let r = flow_fbm(q, v, g.time_s, 73u, 8.0, px);
+    level += (r - 0.5) * 0.6;
+    // Crests catch the sky and troughs hold shade: whole steps that ride the current, so
+    // the water visibly moves with the flow.
+    if r > 0.8 {
+        level += 1.0;
+    } else if r < 0.15 {
+        level -= 0.7;
+    }
 
     // A pale rim where water thins onto land.
     if shore_px < 0.9 {
@@ -240,9 +269,7 @@ fn water_look(g: GroundSite) -> GOut {
         }
     }
     if foam > 0.03 {
-        // (Gradient noise bunches round 0.5: spread it back over 0..1.)
-        let fo = clamp((valve_flow(q, v, max(px * 4.0, 1.0), g.time_s, 91u) * 0.6
-            + valve_flow(q, v * 1.2, max(px * 2.0, 0.6), g.time_s, 97u) * 0.4 - 0.5) * 2.6 + 0.5, 0.0, 1.0);
+        let fo = flow_fbm(q, v, g.time_s, 91u, 4.0, px);
         if fo < foam * 0.75 {
             level = 5.0;
         } else if fo < foam {
