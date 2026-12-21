@@ -17,6 +17,7 @@ where
     <T::Session as mesh::transport::PeerSession>::Channel: 'static,
 {
     /// Dispatch one application command to its session operation.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn handle_command(
         &mut self,
         command: Command<K>,
@@ -45,6 +46,35 @@ where
             Command::ConfirmStateRestored { reply } => {
                 let result = self.confirm_state_restored().await;
                 let _ = reply.send(result);
+            }
+            Command::GetTurnCheckpoint { reply } => {
+                let checkpoint = self.game.as_ref().and_then(|game| {
+                    game.coordinator
+                        .as_ref()
+                        .map(turnstate::TurnCoordinator::checkpoint)
+                });
+                let _ = reply.send(Ok(checkpoint));
+            }
+            Command::RestoreTurnCheckpoint {
+                checkpoint,
+                signed_batches,
+                reply,
+            } => {
+                let result = self
+                    .restore_turn_checkpoint(checkpoint, signed_batches)
+                    .await;
+                let _ = reply.send(result);
+            }
+            Command::RestoreGameState { state, reply } => {
+                self.dispatch_restore_game_state(*state, reply).await;
+            }
+            Command::ValidateGameState { state, reply } => {
+                let result = super::game::validate_restored_state(&self.auth, &self.codec, &state)
+                    .map(|_| ());
+                let _ = reply.send(result);
+            }
+            Command::GetLeadershipProof { reply } => {
+                let _ = reply.send(self.active_leadership_proof());
             }
             Command::SignActionBatch { batch, reply } => {
                 let result = self.sign_action_batch(batch);
@@ -105,5 +135,23 @@ where
             }
         }
         Ok(false)
+    }
+
+    async fn dispatch_restore_game_state(
+        &mut self,
+        state: crate::RestoredGameState<K::Action, K::TurnResult>,
+        reply: futures_channel::oneshot::Sender<Result<(), ClientError>>,
+    ) where
+        K::Action: Clone + Ord,
+        K::TurnResult: Clone,
+    {
+        let _ = reply.send(self.restore_game_state(state).await);
+    }
+
+    fn active_leadership_proof(&self) -> Result<Option<Vec<u8>>, ClientError> {
+        self.game
+            .as_ref()
+            .ok_or_else(|| ClientError::message("no game is active"))
+            .and_then(|game| game.machine.active_proof().map_err(ClientError::new))
     }
 }

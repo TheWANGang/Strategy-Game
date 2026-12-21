@@ -18,6 +18,14 @@ mod player_alias;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod client_adapter;
+#[cfg(any(target_arch = "wasm32", test))]
+mod client_types;
+#[cfg(any(target_arch = "wasm32", test))]
+// Protobuf output is generated during the build and should not receive manual lint fixes.
+#[allow(clippy::all, clippy::pedantic, dead_code)]
+mod proto {
+    include!(concat!(env!("OUT_DIR"), "/networking_demo.rs"));
+}
 #[cfg(target_arch = "wasm32")]
 mod client_runtime;
 #[cfg(target_arch = "wasm32")]
@@ -82,22 +90,22 @@ pub fn start() -> Result<(), JsValue> {
 
     let (commands_tx, commands_rx) = mpsc::unbounded();
     ui.bind(commands_tx)?;
-    if client_mode()? {
-        wasm_bindgen_futures::spawn_local(client_runtime::run(ui, identity, commands_rx));
-    } else {
+    if legacy_mode()? {
         wasm_bindgen_futures::spawn_local(runtime::run(ui, identity, commands_rx));
+    } else {
+        wasm_bindgen_futures::spawn_local(client_runtime::run(ui, identity, commands_rx));
     }
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-fn client_mode() -> Result<bool, JsValue> {
+fn legacy_mode() -> Result<bool, JsValue> {
     let search = web_sys::window()
         .ok_or_else(|| JsValue::from_str("browser window is unavailable"))?
         .location()
         .search()?;
     let params = web_sys::UrlSearchParams::new_with_str(&search)?;
-    Ok(params.get("client").as_deref() == Some("1"))
+    Ok(params.get("legacy").as_deref() == Some("1"))
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -6,21 +6,22 @@ use leadership::{GameId, Roster, RosterChangeApproval, RosterChangeCertificate};
 use mesh::PeerId;
 use netclient::{
     ActionBatch, ClientCodec, ClientMessage, ClientMessageFor, CommittedRosterChange,
-    RosterChangeProposal, SignedActionBatch,
+    RestoredGameState, RosterChangeProposal, SignedActionBatch,
 };
 #[cfg(target_arch = "wasm32")]
 use netclient::{ClientAuth, LeadershipStore};
-use serde::{Deserialize, Serialize};
+use prost::Message;
 use turnstate::{
-    Action, ActionOrigin, CertificateBody, LeadershipTerm, ResolvedAction, SeatId,
-    SignedCertificate, TurnContext, TurnId,
+    Action, ActionOrigin, AttributedLog, CertificateBody, LeadershipTerm, LogEntry, ResolvedAction,
+    SeatId, SignedCertificate, TurnContext, TurnId, TurnPhase,
 };
 
+use crate::client_types::{ClientAppEvent, ClientGameStateSnapshot};
 #[cfg(target_arch = "wasm32")]
 use crate::identity::Identity;
-use crate::wire::DemoMessage;
+use crate::proto;
+use crate::wire::{ClientActionBundle, ClientActionTurn, DemoAction};
 
-const CLIENT_WIRE_VERSION: u8 = 1;
 const ACTION_BATCH_DOMAIN: &[u8] = b"strategy-game.networking-demo.client-action-batch.v1\0";
 const TURN_CERTIFICATE_DOMAIN: &[u8] =
     b"strategy-game.networking-demo.client-turn-certificate.v1\0";
@@ -122,147 +123,33 @@ fn js_error(error: &wasm_bindgen::JsValue) -> AdapterError {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DemoCodec;
 
-#[derive(Debug, Serialize, Deserialize)]
-struct Envelope<A, N, R> {
-    version: u8,
-    message: WireMessage<A, N, R>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "type", content = "data", rename_all = "snake_case")]
-enum WireMessage<A, N, R> {
-    GameStarted {
-        game_id: Vec<u8>,
-        roster_epoch: u64,
-        roster: Vec<String>,
-    },
-    JoinGameRequest {
-        game_id: Vec<u8>,
-    },
-    RosterChangeProposal(RosterChangeWire),
-    RosterChangeApproval {
-        proposal: RosterChangeWire,
-        voter: String,
-        signature: Vec<u8>,
-    },
-    RosterChangeCertificate(RosterChangeWire),
-    RefereeRestored {
-        game_id: Vec<u8>,
-        term: u64,
-        signature: Vec<u8>,
-    },
-    ActionBatchBroadcast {
-        batch: BatchWire<A>,
-        signature: Vec<u8>,
-    },
-    Ready {
-        context: ContextWire,
-        seat: u32,
-        revision: u64,
-        ready: bool,
-    },
-    TurnClosing {
-        context: ContextWire,
-        reason: String,
-    },
-    TurnCertificate {
-        certificate: CertificateWire<A, R>,
-        roster_change: Option<RosterChangeWire>,
-        roster_change_signature: Option<Vec<u8>>,
-    },
-    NonLogged(N),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RosterChangeWire {
-    game_id: Vec<u8>,
-    proposer: String,
-    added_peer: String,
-    old_epoch: u64,
-    old_roster: Vec<String>,
-    new_epoch: u64,
-    new_roster: Vec<String>,
-    seat_assignments: Vec<(String, u32)>,
-    leadership_term: u64,
-    proposer_signature: Vec<u8>,
-    approvals: Vec<ApprovalWire>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ApprovalWire {
-    voter: String,
-    signature: Vec<u8>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct BatchWire<A> {
-    context: ContextWire,
-    seat: u32,
-    actions: Vec<A>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct ContextWire {
-    game_id: Vec<u8>,
-    turn: u64,
-    term: u64,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct CertificateWire<A, R> {
-    context: ContextWire,
-    previous_turn: Option<u64>,
-    accepted_actions: Vec<ResolvedActionWire<A>>,
-    result: R,
-    signature: Vec<u8>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct ResolvedActionWire<A> {
-    seat: u32,
-    origin: String,
-    action: A,
-}
-
 impl ClientCodec for DemoCodec {
-    type Action = crate::wire::DemoAction;
-    type NonLoggedEvent = DemoMessage;
+    type Action = DemoAction;
+    type NonLoggedEvent = ClientAppEvent;
     type TurnResult = String;
     type Error = AdapterError;
 
     fn encode(&self, message: &ClientMessageFor<Self>) -> Result<Vec<u8>, Self::Error> {
-        let envelope = Envelope {
-            version: CLIENT_WIRE_VERSION,
-            message: to_wire(message)?,
-        };
-        serde_json::to_vec(&envelope).map_err(|error| AdapterError::new(error.to_string()))
+        Ok(to_wire(message)?.encode_to_vec())
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<ClientMessageFor<Self>, Self::Error> {
-        let envelope: Envelope<Self::Action, Self::NonLoggedEvent, Self::TurnResult> =
-            serde_json::from_slice(bytes).map_err(|error| AdapterError::new(error.to_string()))?;
-        if envelope.version != CLIENT_WIRE_VERSION {
-            return Err(AdapterError::new(format!(
-                "unsupported client demo message version {}",
-                envelope.version
-            )));
-        }
-        from_wire(envelope.message)
+        let envelope = proto::ClientEnvelope::decode(bytes)
+            .map_err(|error| AdapterError::new(error.to_string()))?;
+        from_wire(envelope)
     }
 
     fn action_batch_signing_bytes(
         &self,
         batch: &ActionBatch<Self::Action>,
     ) -> Result<Vec<u8>, Self::Error> {
-        let wire = BatchWire {
-            context: context_to_wire(&batch.context),
+        let wire = proto::ActionBatch {
+            context: Some(context_to_wire(&batch.context)),
             seat: batch.seat.0,
-            actions: batch.actions.clone(),
+            actions: batch.actions.iter().map(action_to_wire).collect(),
         };
         let mut bytes = ACTION_BATCH_DOMAIN.to_vec();
-        bytes.extend(
-            serde_json::to_vec(&wire).map_err(|error| AdapterError::new(error.to_string()))?,
-        );
+        bytes.extend(wire.encode_to_vec());
         Ok(bytes)
     }
 
@@ -272,189 +159,591 @@ impl ClientCodec for DemoCodec {
     ) -> Result<Vec<u8>, Self::Error> {
         let wire = certificate_body_to_wire(body)?;
         let mut bytes = TURN_CERTIFICATE_DOMAIN.to_vec();
-        bytes.extend(
-            serde_json::to_vec(&wire).map_err(|error| AdapterError::new(error.to_string()))?,
-        );
+        bytes.extend(wire.encode_to_vec());
         Ok(bytes)
     }
 }
 
-fn to_wire(
-    message: &ClientMessageFor<DemoCodec>,
-) -> Result<WireMessage<crate::wire::DemoAction, DemoMessage, String>, AdapterError> {
-    Ok(match message {
+fn to_wire(message: &ClientMessageFor<DemoCodec>) -> Result<proto::ClientEnvelope, AdapterError> {
+    use proto::client_envelope::Message;
+
+    let message = match message {
         ClientMessage::GameStarted {
             game_id,
             roster_epoch,
             roster,
-        } => WireMessage::GameStarted {
+        } => Message::GameStarted(proto::GameStarted {
             game_id: game_id.clone(),
             roster_epoch: *roster_epoch,
-            roster: roster.iter().map(ToString::to_string).collect(),
-        },
-        ClientMessage::JoinGameRequest { game_id } => WireMessage::JoinGameRequest {
-            game_id: game_id.clone(),
-        },
+            roster: roster.iter().map(|peer| peer.as_bytes().to_vec()).collect(),
+        }),
+        ClientMessage::JoinGameRequest { game_id } => {
+            Message::JoinGameRequest(proto::JoinGameRequest {
+                game_id: game_id.clone(),
+            })
+        }
         ClientMessage::RosterChangeProposal(proposal) => {
-            WireMessage::RosterChangeProposal(proposal_to_wire(proposal))
+            Message::RosterChangeProposal(proposal_to_wire(proposal))
         }
         ClientMessage::RosterChangeApproval { proposal, approval } => {
-            WireMessage::RosterChangeApproval {
-                proposal: proposal_to_wire(proposal),
-                voter: approval.voter().to_string(),
+            Message::RosterChangeApproval(proto::RosterChangeApproval {
+                proposal: Some(proposal_to_wire(proposal)),
+                voter: approval.voter().as_bytes().to_vec(),
                 signature: approval.signature().to_vec(),
-            }
+            })
         }
         ClientMessage::RosterChangeCertificate(committed) => {
-            WireMessage::RosterChangeCertificate(certificate_to_wire(committed))
+            Message::RosterChangeCertificate(certificate_to_wire(committed))
         }
         ClientMessage::RefereeRestored {
             game_id,
             term,
             signature,
-        } => WireMessage::RefereeRestored {
+        } => Message::RefereeRestored(proto::RefereeRestored {
             game_id: game_id.clone(),
             term: *term,
             signature: signature.clone(),
-        },
-        ClientMessage::ActionBatchBroadcast(SignedActionBatch { batch, signature }) => {
-            WireMessage::ActionBatchBroadcast {
-                batch: BatchWire {
-                    context: context_to_wire(&batch.context),
-                    seat: batch.seat.0,
-                    actions: batch.actions.clone(),
-                },
-                signature: signature.clone(),
-            }
+        }),
+        ClientMessage::ActionBatchBroadcast(signed) => {
+            Message::ActionBatchBroadcast(signed_batch_to_wire(signed))
         }
-        ClientMessage::Ready(update) => WireMessage::Ready {
-            context: context_to_wire(&update.context),
+        ClientMessage::Ready(update) => Message::Ready(proto::ReadyUpdate {
+            context: Some(context_to_wire(&update.context)),
             seat: update.seat.0,
             revision: update.revision,
             ready: update.ready,
-        },
-        ClientMessage::TurnClosing { context, reason } => WireMessage::TurnClosing {
-            context: context_to_wire(context),
-            reason: format!("{reason:?}"),
-        },
-        ClientMessage::TurnCertificate {
-            certificate,
-            roster_change,
-            roster_change_signature,
-        } => WireMessage::TurnCertificate {
-            certificate: signed_certificate_to_wire(certificate)?,
-            roster_change: roster_change.as_ref().map(certificate_to_wire),
-            roster_change_signature: roster_change_signature.clone(),
-        },
-        ClientMessage::NonLogged(event) => WireMessage::NonLogged(event.clone()),
-    })
-}
-
-fn from_wire(
-    message: WireMessage<crate::wire::DemoAction, DemoMessage, String>,
-) -> Result<ClientMessageFor<DemoCodec>, AdapterError> {
-    Ok(match message {
-        WireMessage::GameStarted {
-            game_id,
-            roster_epoch,
-            roster,
-        } => ClientMessage::GameStarted {
-            game_id,
-            roster_epoch,
-            roster: roster
-                .iter()
-                .map(|peer| parse_peer(peer))
-                .collect::<Result<_, _>>()?,
-        },
-        WireMessage::JoinGameRequest { game_id } => ClientMessage::JoinGameRequest { game_id },
-        WireMessage::RosterChangeProposal(proposal) => {
-            ClientMessage::RosterChangeProposal(proposal_from_wire(proposal)?)
-        }
-        WireMessage::RosterChangeApproval {
-            proposal,
-            voter,
-            signature,
-        } => ClientMessage::RosterChangeApproval {
-            proposal: proposal_from_wire(proposal)?,
-            approval: RosterChangeApproval::new(parse_peer(&voter)?, signature),
-        },
-        WireMessage::RosterChangeCertificate(certificate) => {
-            ClientMessage::RosterChangeCertificate(roster_certificate_from_wire(certificate)?)
-        }
-        WireMessage::RefereeRestored {
-            game_id,
-            term,
-            signature,
-        } => ClientMessage::RefereeRestored {
-            game_id,
-            term,
-            signature,
-        },
-        WireMessage::ActionBatchBroadcast { batch, signature } => {
-            ClientMessage::ActionBatchBroadcast(SignedActionBatch {
-                batch: ActionBatch {
-                    context: context_from_wire(batch.context)?,
-                    seat: SeatId(batch.seat),
-                    actions: batch.actions,
-                },
-                signature,
+        }),
+        ClientMessage::TurnClosing { context, reason } => {
+            let reason = match reason {
+                turnstate::TurnClosingReason::AllReady => proto::TurnClosingReason::AllReady as i32,
+                turnstate::TurnClosingReason::TimerExpired => {
+                    proto::TurnClosingReason::TimerExpired as i32
+                }
+            };
+            Message::TurnClosing(proto::TurnClosing {
+                context: Some(context_to_wire(context)),
+                reason,
             })
         }
-        WireMessage::Ready {
-            context,
-            seat,
-            revision,
-            ready,
-        } => ClientMessage::Ready(turnstate::ReadyUpdate {
-            context: context_from_wire(context)?,
-            seat: SeatId(seat),
-            revision,
-            ready,
-        }),
-        WireMessage::TurnClosing { context, reason } => ClientMessage::TurnClosing {
-            context: context_from_wire(context)?,
-            reason: match reason.as_str() {
-                "AllReady" => turnstate::TurnClosingReason::AllReady,
-                "TimerExpired" => turnstate::TurnClosingReason::TimerExpired,
-                _ => return Err(AdapterError::new("unsupported turn-closing reason")),
-            },
-        },
-        WireMessage::TurnCertificate {
+        ClientMessage::TurnCertificate {
             certificate,
+            signed_batches,
             roster_change,
             roster_change_signature,
-        } => ClientMessage::TurnCertificate {
-            certificate: turn_certificate_from_wire(certificate)?,
-            roster_change: roster_change
-                .map(roster_certificate_from_wire)
-                .transpose()?,
-            roster_change_signature,
-        },
-        WireMessage::NonLogged(event) => ClientMessage::NonLogged(event),
+        } => {
+            let mut wire = signed_certificate_to_wire(certificate)?;
+            wire.signature.clone_from(&certificate.signature);
+            Message::TurnCertificate(proto::TurnCertificate {
+                certificate: Some(wire),
+                roster_change: roster_change.as_ref().map(certificate_to_wire),
+                roster_change_signature: roster_change_signature.clone(),
+                signed_batches: signed_batches.iter().map(signed_batch_to_wire).collect(),
+            })
+        }
+        ClientMessage::NonLogged(event) => Message::NonLogged(application_event_to_wire(event)?),
+    };
+    Ok(proto::ClientEnvelope {
+        message: Some(message),
     })
 }
 
-fn proposal_to_wire(proposal: &RosterChangeProposal) -> RosterChangeWire {
-    RosterChangeWire {
+#[allow(clippy::too_many_lines)]
+fn from_wire(envelope: proto::ClientEnvelope) -> Result<ClientMessageFor<DemoCodec>, AdapterError> {
+    use proto::client_envelope::Message;
+
+    Ok(
+        match envelope
+            .message
+            .ok_or_else(|| AdapterError::new("client protobuf message is empty"))?
+        {
+            Message::GameStarted(message) => ClientMessage::GameStarted {
+                game_id: message.game_id,
+                roster_epoch: message.roster_epoch,
+                roster: message
+                    .roster
+                    .iter()
+                    .map(|peer| parse_peer(peer))
+                    .collect::<Result<_, _>>()?,
+            },
+            Message::JoinGameRequest(message) => ClientMessage::JoinGameRequest {
+                game_id: message.game_id,
+            },
+            Message::RosterChangeProposal(proposal) => {
+                ClientMessage::RosterChangeProposal(proposal_from_wire(proposal)?)
+            }
+            Message::RosterChangeApproval(message) => {
+                let proposal = message
+                    .proposal
+                    .ok_or_else(|| AdapterError::new("roster approval has no proposal"))?;
+                ClientMessage::RosterChangeApproval {
+                    proposal: proposal_from_wire(proposal)?,
+                    approval: RosterChangeApproval::new(
+                        parse_peer(&message.voter)?,
+                        message.signature,
+                    ),
+                }
+            }
+            Message::RosterChangeCertificate(certificate) => {
+                ClientMessage::RosterChangeCertificate(roster_certificate_from_wire(certificate)?)
+            }
+            Message::RefereeRestored(message) => ClientMessage::RefereeRestored {
+                game_id: message.game_id,
+                term: message.term,
+                signature: message.signature,
+            },
+            Message::ActionBatchBroadcast(message) => {
+                ClientMessage::ActionBatchBroadcast(signed_batch_from_wire(message)?)
+            }
+            Message::Ready(message) => ClientMessage::Ready(turnstate::ReadyUpdate {
+                context: context_from_wire(
+                    message
+                        .context
+                        .ok_or_else(|| AdapterError::new("ready update has no context"))?,
+                )?,
+                seat: SeatId(message.seat),
+                revision: message.revision,
+                ready: message.ready,
+            }),
+            Message::TurnClosing(message) => ClientMessage::TurnClosing {
+                context: context_from_wire(
+                    message
+                        .context
+                        .ok_or_else(|| AdapterError::new("turn-close message has no context"))?,
+                )?,
+                reason: match proto::TurnClosingReason::try_from(message.reason)
+                    .map_err(|error| AdapterError::new(error.to_string()))?
+                {
+                    proto::TurnClosingReason::AllReady => turnstate::TurnClosingReason::AllReady,
+                    proto::TurnClosingReason::TimerExpired => {
+                        turnstate::TurnClosingReason::TimerExpired
+                    }
+                    proto::TurnClosingReason::Unspecified => {
+                        return Err(AdapterError::new("turn-close message has no reason"));
+                    }
+                },
+            },
+            Message::TurnCertificate(message) => {
+                let certificate = message.certificate.ok_or_else(|| {
+                    AdapterError::new("turn-certificate message has no certificate")
+                })?;
+                ClientMessage::TurnCertificate {
+                    certificate: turn_certificate_from_wire(certificate)?,
+                    signed_batches: message
+                        .signed_batches
+                        .into_iter()
+                        .map(signed_batch_from_wire)
+                        .collect::<Result<_, _>>()?,
+                    roster_change: message
+                        .roster_change
+                        .map(roster_certificate_from_wire)
+                        .transpose()?,
+                    roster_change_signature: message.roster_change_signature,
+                }
+            }
+            Message::NonLogged(event) => {
+                ClientMessage::NonLogged(application_event_from_wire(event)?)
+            }
+        },
+    )
+}
+
+fn application_event_to_wire(
+    event: &ClientAppEvent,
+) -> Result<proto::ApplicationEvent, AdapterError> {
+    use proto::application_event::Event;
+
+    let event = match event {
+        ClientAppEvent::PlayerAlias(alias) => Event::PlayerAlias(proto::PlayerAlias {
+            alias: alias.clone(),
+        }),
+        ClientAppEvent::ClientStateRequest => {
+            Event::ClientStateRequest(proto::ClientStateRequest {})
+        }
+        ClientAppEvent::NoActiveGame => Event::NoActiveGame(proto::NoActiveGame {}),
+        ClientAppEvent::ClientStateSnapshot(snapshot) => {
+            Event::ClientStateSnapshot(snapshot_to_wire(snapshot)?)
+        }
+    };
+    Ok(proto::ApplicationEvent { event: Some(event) })
+}
+
+fn application_event_from_wire(
+    event: proto::ApplicationEvent,
+) -> Result<ClientAppEvent, AdapterError> {
+    use proto::application_event::Event;
+
+    Ok(
+        match event
+            .event
+            .ok_or_else(|| AdapterError::new("client application event is empty"))?
+        {
+            Event::PlayerAlias(message) => ClientAppEvent::PlayerAlias(message.alias),
+            Event::ClientStateRequest(_) => ClientAppEvent::ClientStateRequest,
+            Event::NoActiveGame(_) => ClientAppEvent::NoActiveGame,
+            Event::ClientStateSnapshot(snapshot) => {
+                ClientAppEvent::ClientStateSnapshot(Box::new(snapshot_from_wire(snapshot)?))
+            }
+        },
+    )
+}
+
+fn snapshot_to_wire(
+    snapshot: &ClientGameStateSnapshot,
+) -> Result<proto::ClientStateSnapshot, AdapterError> {
+    Ok(proto::ClientStateSnapshot {
+        game_id: snapshot.game_id.clone(),
+        sequence: snapshot.sequence,
+        last_completed_turn: snapshot.last_completed_turn,
+        history: snapshot
+            .history
+            .iter()
+            .map(|turn| {
+                Ok(proto::ActionTurn {
+                    turn: turn.turn,
+                    bundles: turn
+                        .bundles
+                        .iter()
+                        .map(|bundle| proto::ActionBundle {
+                            seat: bundle.seat,
+                            actions: bundle.actions.iter().map(action_to_wire).collect(),
+                        })
+                        .collect(),
+                })
+            })
+            .collect::<Result<_, AdapterError>>()?,
+        network_checkpoint: Some(network_checkpoint_to_wire(&snapshot.network_state)?),
+        signature: snapshot.signature.clone(),
+    })
+}
+
+pub(crate) fn snapshot_signing_bytes(
+    snapshot: &ClientGameStateSnapshot,
+) -> Result<Vec<u8>, AdapterError> {
+    let mut unsigned = snapshot.clone();
+    unsigned.signature.clear();
+    let mut statement = b"strategy-game.networking-demo.client-state-snapshot.v1\0".to_vec();
+    statement.extend_from_slice(&snapshot_to_wire(&unsigned)?.encode_to_vec());
+    Ok(statement)
+}
+
+fn snapshot_from_wire(
+    snapshot: proto::ClientStateSnapshot,
+) -> Result<ClientGameStateSnapshot, AdapterError> {
+    Ok(ClientGameStateSnapshot {
+        game_id: snapshot.game_id,
+        sequence: snapshot.sequence,
+        last_completed_turn: snapshot.last_completed_turn,
+        history: snapshot
+            .history
+            .into_iter()
+            .map(|turn| {
+                Ok(ClientActionTurn {
+                    turn: turn.turn,
+                    bundles: turn
+                        .bundles
+                        .into_iter()
+                        .map(|bundle| {
+                            Ok(ClientActionBundle {
+                                seat: bundle.seat,
+                                actions: bundle
+                                    .actions
+                                    .iter()
+                                    .map(action_from_wire)
+                                    .collect::<Result<_, _>>()?,
+                            })
+                        })
+                        .collect::<Result<_, AdapterError>>()?,
+                })
+            })
+            .collect::<Result<_, AdapterError>>()?,
+        network_state: network_checkpoint_from_wire(
+            snapshot
+                .network_checkpoint
+                .ok_or_else(|| AdapterError::new("client snapshot has no network checkpoint"))?,
+        )?,
+        signature: snapshot.signature,
+    })
+}
+
+fn network_checkpoint_to_wire(
+    state: &RestoredGameState<DemoAction, String>,
+) -> Result<proto::ClientNetworkCheckpoint, AdapterError> {
+    Ok(proto::ClientNetworkCheckpoint {
+        game_id: state.game_id.clone(),
+        roster_epoch: state.roster.epoch(),
+        roster: state
+            .roster
+            .members()
+            .map(|peer| peer.as_bytes().to_vec())
+            .collect(),
+        seat_assignments: state
+            .seat_assignments
+            .iter()
+            .map(|(peer, seat)| proto::SeatAssignment {
+                peer: peer.as_bytes().to_vec(),
+                seat: seat.0,
+            })
+            .collect(),
+        referee: state.referee.as_bytes().to_vec(),
+        term: state.term,
+        turn_id: state.turn_id.0,
+        previous_turn: state.previous_turn.map(|turn| turn.0),
+        initial_roster_epoch: state.initial_roster.epoch(),
+        initial_roster: state
+            .initial_roster
+            .members()
+            .map(|peer| peer.as_bytes().to_vec())
+            .collect(),
+        initial_leadership_proof: state.initial_leadership_proof.clone(),
+        history: state
+            .history
+            .iter()
+            .map(|record| {
+                Ok(proto::ClientHistoryRecord {
+                    turn: Some(proto::TurnCertificate {
+                        certificate: Some(signed_certificate_to_wire(&record.certificate)?),
+                        roster_change: record.roster_change.as_ref().map(certificate_to_wire),
+                        roster_change_signature: record.roster_change_signature.clone(),
+                        signed_batches: record
+                            .signed_batches
+                            .iter()
+                            .map(signed_batch_to_wire)
+                            .collect(),
+                    }),
+                    leadership_proof: record.leadership_proof.clone(),
+                })
+            })
+            .collect::<Result<_, AdapterError>>()?,
+        current_leadership_proof: state.current_leadership_proof.clone(),
+        pending_signed_batches: state
+            .pending_signed_batches
+            .iter()
+            .map(signed_batch_to_wire)
+            .collect(),
+        turn_checkpoint: state
+            .turn_checkpoint
+            .as_ref()
+            .map(turn_checkpoint_to_wire)
+            .transpose()?,
+    })
+}
+
+fn network_checkpoint_from_wire(
+    state: proto::ClientNetworkCheckpoint,
+) -> Result<RestoredGameState<DemoAction, String>, AdapterError> {
+    let roster = roster_from_wire(state.roster_epoch, &state.roster)?;
+    let initial_roster = roster_from_wire(state.initial_roster_epoch, &state.initial_roster)?;
+    let seat_assignments = state
+        .seat_assignments
+        .iter()
+        .map(|assignment| Ok((parse_peer(&assignment.peer)?, SeatId(assignment.seat))))
+        .collect::<Result<_, AdapterError>>()?;
+    let history = state
+        .history
+        .into_iter()
+        .map(|record| {
+            let turn = record
+                .turn
+                .ok_or_else(|| AdapterError::new("history record has no turn certificate"))?;
+            let certificate = turn
+                .certificate
+                .ok_or_else(|| AdapterError::new("history turn has no certificate"))?;
+            Ok(netclient::RestoredTurnRecord {
+                certificate: turn_certificate_from_wire(certificate)?,
+                signed_batches: turn
+                    .signed_batches
+                    .into_iter()
+                    .map(signed_batch_from_wire)
+                    .collect::<Result<_, _>>()?,
+                roster_change: turn
+                    .roster_change
+                    .map(roster_certificate_from_wire)
+                    .transpose()?,
+                roster_change_signature: turn.roster_change_signature,
+                leadership_proof: record.leadership_proof,
+            })
+        })
+        .collect::<Result<_, AdapterError>>()?;
+    Ok(RestoredGameState {
+        game_id: state.game_id,
+        initial_roster,
+        initial_leadership_proof: state.initial_leadership_proof,
+        history,
+        roster,
+        seat_assignments,
+        referee: parse_peer(&state.referee)?,
+        term: state.term,
+        current_leadership_proof: state.current_leadership_proof,
+        turn_id: TurnId(state.turn_id),
+        previous_turn: state.previous_turn.map(TurnId),
+        pending_signed_batches: state
+            .pending_signed_batches
+            .into_iter()
+            .map(signed_batch_from_wire)
+            .collect::<Result<_, _>>()?,
+        turn_checkpoint: state
+            .turn_checkpoint
+            .map(turn_checkpoint_from_wire)
+            .transpose()?,
+    })
+}
+
+fn turn_checkpoint_to_wire(
+    checkpoint: &netclient::TurnCoordinatorCheckpoint<String, DemoAction>,
+) -> Result<proto::TurnReducerCheckpoint, AdapterError> {
+    let phase = match checkpoint.phase {
+        TurnPhase::Open => proto::TurnReducerPhase::Open,
+        TurnPhase::CollectingLogs => proto::TurnReducerPhase::CollectingLogs,
+        TurnPhase::WaitingForAiLogs => proto::TurnReducerPhase::WaitingForAiLogs,
+        TurnPhase::AwaitingResolution => proto::TurnReducerPhase::AwaitingResolution,
+        TurnPhase::AwaitingSignature => proto::TurnReducerPhase::AwaitingSignature,
+        TurnPhase::Certified => proto::TurnReducerPhase::Certified,
+    };
+    Ok(proto::TurnReducerCheckpoint {
+        context: Some(context_to_wire(&checkpoint.context)),
+        previous_turn: checkpoint.previous_turn.map(|turn| turn.0),
+        participants: checkpoint.participants.iter().map(|seat| seat.0).collect(),
+        readiness: checkpoint
+            .readiness
+            .iter()
+            .map(|(seat, revision, ready)| proto::Readiness {
+                seat: seat.0,
+                revision: *revision,
+                ready: *ready,
+            })
+            .collect(),
+        logs: checkpoint
+            .logs
+            .iter()
+            .map(|log| {
+                Ok(proto::AttributedLog {
+                    seat: log.seat.0,
+                    origin: match log.origin {
+                        ActionOrigin::Player => proto::ActionOrigin::Player as i32,
+                        ActionOrigin::RefereeAi => proto::ActionOrigin::RefereeAi as i32,
+                    },
+                    actions: log
+                        .entries
+                        .iter()
+                        .map(|entry| {
+                            let Action::Custom(action) = &entry.action else {
+                                return Err(AdapterError::new(
+                                    "turn checkpoint contains a non-application action",
+                                ));
+                            };
+                            Ok(action_to_wire(action))
+                        })
+                        .collect::<Result<_, AdapterError>>()?,
+                })
+            })
+            .collect::<Result<_, AdapterError>>()?,
+        missing_ai_logs: checkpoint
+            .missing_ai_logs
+            .iter()
+            .map(|seat| seat.0)
+            .collect(),
+        phase: phase as i32,
+        pending_certificate: checkpoint
+            .pending_certificate
+            .as_ref()
+            .map(certificate_body_to_wire)
+            .transpose()?,
+    })
+}
+
+fn turn_checkpoint_from_wire(
+    checkpoint: proto::TurnReducerCheckpoint,
+) -> Result<netclient::TurnCoordinatorCheckpoint<String, DemoAction>, AdapterError> {
+    let phase = match proto::TurnReducerPhase::try_from(checkpoint.phase)
+        .map_err(|error| AdapterError::new(error.to_string()))?
+    {
+        proto::TurnReducerPhase::Open => TurnPhase::Open,
+        proto::TurnReducerPhase::CollectingLogs => TurnPhase::CollectingLogs,
+        proto::TurnReducerPhase::WaitingForAiLogs => TurnPhase::WaitingForAiLogs,
+        proto::TurnReducerPhase::AwaitingResolution => TurnPhase::AwaitingResolution,
+        proto::TurnReducerPhase::AwaitingSignature => TurnPhase::AwaitingSignature,
+        proto::TurnReducerPhase::Certified => TurnPhase::Certified,
+        proto::TurnReducerPhase::Unspecified => {
+            return Err(AdapterError::new("turn checkpoint has no reducer phase"));
+        }
+    };
+    let logs = checkpoint
+        .logs
+        .iter()
+        .map(|log| {
+            let origin = match proto::ActionOrigin::try_from(log.origin)
+                .map_err(|error| AdapterError::new(error.to_string()))?
+            {
+                proto::ActionOrigin::Player => ActionOrigin::Player,
+                proto::ActionOrigin::RefereeAi => ActionOrigin::RefereeAi,
+                proto::ActionOrigin::Unspecified => {
+                    return Err(AdapterError::new("turn checkpoint log has no origin"));
+                }
+            };
+            Ok(AttributedLog {
+                seat: SeatId(log.seat),
+                origin,
+                entries: log
+                    .actions
+                    .iter()
+                    .map(|action| {
+                        Ok(LogEntry {
+                            action: Action::Custom(action_from_wire(action)?),
+                        })
+                    })
+                    .collect::<Result<_, AdapterError>>()?,
+            })
+        })
+        .collect::<Result<_, AdapterError>>()?;
+    let pending_certificate = checkpoint
+        .pending_certificate
+        .map(turn_certificate_from_wire)
+        .transpose()?
+        .map(|certificate| certificate.body);
+    Ok(netclient::TurnCoordinatorCheckpoint {
+        context: context_from_wire(
+            checkpoint
+                .context
+                .ok_or_else(|| AdapterError::new("turn checkpoint has no context"))?,
+        )?,
+        previous_turn: checkpoint.previous_turn.map(TurnId),
+        participants: checkpoint.participants.into_iter().map(SeatId).collect(),
+        readiness: checkpoint
+            .readiness
+            .into_iter()
+            .map(|entry| (SeatId(entry.seat), entry.revision, entry.ready))
+            .collect(),
+        logs,
+        missing_ai_logs: checkpoint.missing_ai_logs.into_iter().map(SeatId).collect(),
+        phase,
+        pending_certificate,
+    })
+}
+
+fn proposal_to_wire(proposal: &RosterChangeProposal) -> proto::RosterChange {
+    proto::RosterChange {
         game_id: proposal.game_id.clone(),
-        proposer: proposal.proposer.to_string(),
-        added_peer: proposal.added_peer.to_string(),
+        proposer: proposal.proposer.as_bytes().to_vec(),
+        added_peer: proposal.added_peer.as_bytes().to_vec(),
         old_epoch: proposal.old_roster.epoch(),
         old_roster: proposal
             .old_roster
             .members()
-            .map(|peer| peer.to_string())
+            .map(|peer| peer.as_bytes().to_vec())
             .collect(),
         new_epoch: proposal.new_roster.epoch(),
         new_roster: proposal
             .new_roster
             .members()
-            .map(|peer| peer.to_string())
+            .map(|peer| peer.as_bytes().to_vec())
             .collect(),
         seat_assignments: proposal
             .seat_assignments
             .iter()
-            .map(|(peer, seat)| (peer.to_string(), seat.0))
+            .map(|(peer, seat)| proto::SeatAssignment {
+                peer: peer.as_bytes().to_vec(),
+                seat: seat.0,
+            })
             .collect(),
         leadership_term: proposal.leadership_term,
         proposer_signature: proposal.proposer_signature.clone(),
@@ -462,36 +751,41 @@ fn proposal_to_wire(proposal: &RosterChangeProposal) -> RosterChangeWire {
     }
 }
 
-fn certificate_to_wire(committed: &CommittedRosterChange) -> RosterChangeWire {
+fn certificate_to_wire(committed: &CommittedRosterChange) -> proto::RosterChange {
     let certificate = &committed.certificate;
     let mut wire = proposal_to_wire(&committed.proposal);
     wire.game_id = certificate.game_id().as_bytes().to_vec();
-    wire.proposer = certificate.proposer().to_string();
-    wire.added_peer = certificate.added_peer().to_string();
+    wire.proposer = certificate.proposer().as_bytes().to_vec();
+    wire.added_peer = certificate.added_peer().as_bytes().to_vec();
     wire.old_epoch = certificate.old_roster().epoch();
     wire.old_roster = certificate
         .old_roster()
         .members()
-        .map(|peer| peer.to_string())
+        .map(|peer| peer.as_bytes().to_vec())
         .collect();
     wire.new_epoch = certificate.new_roster().epoch();
     wire.new_roster = certificate
         .new_roster()
         .members()
-        .map(|peer| peer.to_string())
+        .map(|peer| peer.as_bytes().to_vec())
         .collect();
     wire.approvals = certificate
         .approvals()
         .iter()
-        .map(|approval| ApprovalWire {
-            voter: approval.voter().to_string(),
+        .map(|approval| proto::RosterApproval {
+            voter: approval.voter().as_bytes().to_vec(),
             signature: approval.signature().to_vec(),
         })
         .collect();
     wire
 }
 
-fn proposal_from_wire(wire: RosterChangeWire) -> Result<RosterChangeProposal, AdapterError> {
+fn proposal_from_wire(wire: proto::RosterChange) -> Result<RosterChangeProposal, AdapterError> {
+    if !wire.approvals.is_empty() {
+        return Err(AdapterError::new(
+            "roster proposal must not include quorum approvals",
+        ));
+    }
     Ok(RosterChangeProposal {
         game_id: wire.game_id,
         proposer: parse_peer(&wire.proposer)?,
@@ -501,7 +795,7 @@ fn proposal_from_wire(wire: RosterChangeWire) -> Result<RosterChangeProposal, Ad
         seat_assignments: wire
             .seat_assignments
             .iter()
-            .map(|(peer, seat)| Ok((parse_peer(peer)?, SeatId(*seat))))
+            .map(|assignment| Ok((parse_peer(&assignment.peer)?, SeatId(assignment.seat))))
             .collect::<Result<_, AdapterError>>()?,
         leadership_term: wire.leadership_term,
         proposer_signature: wire.proposer_signature,
@@ -509,9 +803,9 @@ fn proposal_from_wire(wire: RosterChangeWire) -> Result<RosterChangeProposal, Ad
 }
 
 fn roster_certificate_from_wire(
-    wire: RosterChangeWire,
+    wire: proto::RosterChange,
 ) -> Result<CommittedRosterChange, AdapterError> {
-    let proposal = proposal_from_wire(RosterChangeWire {
+    let proposal = proposal_from_wire(proto::RosterChange {
         approvals: Vec::new(),
         ..wire.clone()
     })?;
@@ -538,7 +832,7 @@ fn roster_certificate_from_wire(
     })
 }
 
-fn roster_from_wire(epoch: u64, peers: &[String]) -> Result<Roster, AdapterError> {
+fn roster_from_wire(epoch: u64, peers: &[Vec<u8>]) -> Result<Roster, AdapterError> {
     Roster::new(
         epoch,
         peers
@@ -549,33 +843,19 @@ fn roster_from_wire(epoch: u64, peers: &[String]) -> Result<Roster, AdapterError
     .map_err(|error| AdapterError::new(error.to_string()))
 }
 
-fn parse_peer(peer: &str) -> Result<PeerId, AdapterError> {
-    if peer.len() != 64 {
-        return Err(AdapterError::new(
-            "peer id must contain 64 hexadecimal characters",
-        ));
-    }
-    let bytes = peer
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| {
-            let pair =
-                std::str::from_utf8(pair).map_err(|error| AdapterError::new(error.to_string()))?;
-            u8::from_str_radix(pair, 16).map_err(|error| AdapterError::new(error.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    PeerId::from_slice(&bytes).map_err(|error| AdapterError::new(error.to_string()))
+fn parse_peer(peer: &[u8]) -> Result<PeerId, AdapterError> {
+    PeerId::from_slice(peer).map_err(|error| AdapterError::new(error.to_string()))
 }
 
-fn context_to_wire(context: &TurnContext) -> ContextWire {
-    ContextWire {
+fn context_to_wire(context: &TurnContext) -> proto::TurnContext {
+    proto::TurnContext {
         game_id: context.game_id.as_bytes().to_vec(),
         turn: context.turn_id.0,
         term: context.leadership_term.0,
     }
 }
 
-fn context_from_wire(context: ContextWire) -> Result<TurnContext, AdapterError> {
+fn context_from_wire(context: proto::TurnContext) -> Result<TurnContext, AdapterError> {
     if context.game_id.is_empty() || context.game_id.len() > 256 {
         return Err(AdapterError::new("invalid game id in client message"));
     }
@@ -586,11 +866,91 @@ fn context_from_wire(context: ContextWire) -> Result<TurnContext, AdapterError> 
     })
 }
 
+fn action_to_wire(action: &DemoAction) -> proto::DemoAction {
+    use proto::demo_action::Action;
+
+    proto::DemoAction {
+        action: Some(match action {
+            DemoAction::CreateUnit { unit_type, at } => Action::CreateUnit(proto::CreateUnit {
+                unit_type: *unit_type,
+                at: *at,
+            }),
+            DemoAction::MoveUnit { unit, to } => Action::MoveUnit(proto::MoveUnit {
+                unit: *unit,
+                to: *to,
+            }),
+            DemoAction::Construct { structure, at } => Action::Construct(proto::Construct {
+                structure: *structure,
+                at: *at,
+            }),
+        }),
+    }
+}
+
+fn action_from_wire(action: &proto::DemoAction) -> Result<DemoAction, AdapterError> {
+    use proto::demo_action::Action;
+
+    Ok(
+        match action
+            .action
+            .ok_or_else(|| AdapterError::new("demo action is empty"))?
+        {
+            Action::CreateUnit(action) => DemoAction::CreateUnit {
+                unit_type: action.unit_type,
+                at: action.at,
+            },
+            Action::MoveUnit(action) => DemoAction::MoveUnit {
+                unit: action.unit,
+                to: action.to,
+            },
+            Action::Construct(action) => DemoAction::Construct {
+                structure: action.structure,
+                at: action.at,
+            },
+        },
+    )
+}
+
+fn signed_batch_to_wire(signed: &SignedActionBatch<DemoAction>) -> proto::SignedActionBatch {
+    proto::SignedActionBatch {
+        batch: Some(proto::ActionBatch {
+            context: Some(context_to_wire(&signed.batch.context)),
+            seat: signed.batch.seat.0,
+            actions: signed.batch.actions.iter().map(action_to_wire).collect(),
+        }),
+        signature: signed.signature.clone(),
+    }
+}
+
+fn signed_batch_from_wire(
+    signed: proto::SignedActionBatch,
+) -> Result<SignedActionBatch<DemoAction>, AdapterError> {
+    let batch = signed
+        .batch
+        .ok_or_else(|| AdapterError::new("signed action batch has no batch"))?;
+    Ok(SignedActionBatch {
+        batch: ActionBatch {
+            context: context_from_wire(
+                batch
+                    .context
+                    .ok_or_else(|| AdapterError::new("action batch has no context"))?,
+            )?,
+            seat: SeatId(batch.seat),
+            actions: batch
+                .actions
+                .iter()
+                .map(action_from_wire)
+                .collect::<Result<_, _>>()?,
+        },
+        signature: signed.signature,
+    })
+}
+
 fn certificate_body_to_wire(
-    body: &CertificateBody<String, crate::wire::DemoAction>,
-) -> Result<CertificateWire<crate::wire::DemoAction, String>, AdapterError> {
-    Ok(CertificateWire {
-        context: context_to_wire(&body.context),
+    body: &CertificateBody<String, DemoAction>,
+) -> Result<proto::Certificate, AdapterError> {
+    Ok(proto::Certificate {
+        context: Some(context_to_wire(&body.context)),
         previous_turn: body.previous_turn.map(|turn| turn.0),
         accepted_actions: body
             .accepted_actions
@@ -601,14 +961,14 @@ fn certificate_body_to_wire(
                         "turn certificate contains a non-application action",
                     ));
                 };
-                Ok(ResolvedActionWire {
+                let origin = match resolved.origin {
+                    ActionOrigin::Player => proto::ActionOrigin::Player as i32,
+                    ActionOrigin::RefereeAi => proto::ActionOrigin::RefereeAi as i32,
+                };
+                Ok(proto::ResolvedAction {
                     seat: resolved.seat.0,
-                    origin: match resolved.origin {
-                        ActionOrigin::Player => "player",
-                        ActionOrigin::RefereeAi => "referee_ai",
-                    }
-                    .to_owned(),
-                    action: action.clone(),
+                    origin,
+                    action: Some(action_to_wire(action)),
                 })
             })
             .collect::<Result<_, AdapterError>>()?,
@@ -618,32 +978,46 @@ fn certificate_body_to_wire(
 }
 
 fn signed_certificate_to_wire(
-    certificate: &SignedCertificate<String, crate::wire::DemoAction>,
-) -> Result<CertificateWire<crate::wire::DemoAction, String>, AdapterError> {
+    certificate: &SignedCertificate<String, DemoAction>,
+) -> Result<proto::Certificate, AdapterError> {
     let mut wire = certificate_body_to_wire(&certificate.body)?;
     wire.signature.clone_from(&certificate.signature);
     Ok(wire)
 }
 
 fn turn_certificate_from_wire(
-    certificate: CertificateWire<crate::wire::DemoAction, String>,
-) -> Result<SignedCertificate<String, crate::wire::DemoAction>, AdapterError> {
+    certificate: proto::Certificate,
+) -> Result<SignedCertificate<String, DemoAction>, AdapterError> {
     Ok(SignedCertificate {
         body: CertificateBody {
-            context: context_from_wire(certificate.context)?,
+            context: context_from_wire(
+                certificate
+                    .context
+                    .ok_or_else(|| AdapterError::new("certificate has no context"))?,
+            )?,
             previous_turn: certificate.previous_turn.map(TurnId),
             accepted_actions: certificate
                 .accepted_actions
-                .into_iter()
+                .iter()
                 .map(|action| {
+                    let origin = match proto::ActionOrigin::try_from(action.origin)
+                        .map_err(|error| AdapterError::new(error.to_string()))?
+                    {
+                        proto::ActionOrigin::Player => ActionOrigin::Player,
+                        proto::ActionOrigin::RefereeAi => ActionOrigin::RefereeAi,
+                        proto::ActionOrigin::Unspecified => {
+                            return Err(AdapterError::new("resolved action has no origin"));
+                        }
+                    };
                     Ok(ResolvedAction {
                         seat: SeatId(action.seat),
-                        origin: match action.origin.as_str() {
-                            "player" => ActionOrigin::Player,
-                            "referee_ai" => ActionOrigin::RefereeAi,
-                            _ => return Err(AdapterError::new("invalid action origin")),
-                        },
-                        action: Action::Custom(action.action),
+                        origin,
+                        action: Action::Custom(action_from_wire(
+                            action
+                                .action
+                                .as_ref()
+                                .ok_or_else(|| AdapterError::new("resolved action is empty"))?,
+                        )?),
                     })
                 })
                 .collect::<Result<_, AdapterError>>()?,
@@ -656,7 +1030,7 @@ fn turn_certificate_from_wire(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::DemoAction;
+    use turnstate::{Input, TurnCoordinator, TurnLog, TurnResolution};
 
     fn peer(value: u8) -> PeerId {
         PeerId::from([value; 32])
@@ -668,6 +1042,38 @@ mod tests {
             turn_id: TurnId(3),
             leadership_term: LeadershipTerm(2),
         }
+    }
+
+    fn turn_checkpoint() -> netclient::TurnCoordinatorCheckpoint<String, DemoAction> {
+        let context = context();
+        let action = DemoAction::CreateUnit {
+            unit_type: 4,
+            at: 8,
+        };
+        let mut coordinator = TurnCoordinator::new(context.clone(), Some(TurnId(2)), [SeatId(1)])
+            .expect("turn coordinator");
+        coordinator
+            .handle(Input::TurnTimerExpired(context.clone()))
+            .expect("close turn");
+        coordinator
+            .handle(Input::FinalLog(TurnLog::new(
+                context.clone(),
+                SeatId(1),
+                [Action::Custom(action.clone())],
+            )))
+            .expect("submit final log");
+        coordinator
+            .handle(Input::Resolved(TurnResolution {
+                context,
+                accepted_actions: vec![ResolvedAction {
+                    seat: SeatId(1),
+                    origin: ActionOrigin::Player,
+                    action: Action::Custom(action),
+                }],
+                result: "accepted".to_owned(),
+            }))
+            .expect("resolve turn");
+        coordinator.checkpoint()
     }
 
     fn proposal() -> RosterChangeProposal {
@@ -707,6 +1113,14 @@ mod tests {
             certificate,
         };
         let action = DemoAction::MoveUnit { unit: 5, to: 8 };
+        let signed_batch = SignedActionBatch {
+            batch: ActionBatch {
+                context: context(),
+                seat: SeatId(1),
+                actions: vec![action.clone()],
+            },
+            signature: vec![3, 2, 1],
+        };
         let body = CertificateBody {
             context: context(),
             previous_turn: Some(TurnId(2)),
@@ -737,14 +1151,7 @@ mod tests {
                 term: 2,
                 signature: vec![1, 2, 3],
             },
-            ClientMessage::ActionBatchBroadcast(SignedActionBatch {
-                batch: ActionBatch {
-                    context: context(),
-                    seat: SeatId(1),
-                    actions: vec![action],
-                },
-                signature: vec![3, 2, 1],
-            }),
+            ClientMessage::ActionBatchBroadcast(signed_batch.clone()),
             ClientMessage::Ready(turnstate::ReadyUpdate {
                 context: context(),
                 seat: SeatId(1),
@@ -760,12 +1167,11 @@ mod tests {
                     body,
                     signature: vec![6, 5, 4],
                 },
+                signed_batches: vec![signed_batch],
                 roster_change: Some(committed),
                 roster_change_signature: Some(vec![7, 8, 9]),
             },
-            ClientMessage::NonLogged(DemoMessage::PlayerAlias {
-                alias: "AmberFox".to_owned(),
-            }),
+            ClientMessage::NonLogged(ClientAppEvent::PlayerAlias("AmberFox".to_owned())),
         ];
 
         for message in messages {
@@ -777,6 +1183,8 @@ mod tests {
 
     #[test]
     fn signing_encodings_bind_action_order_and_certificate_result() {
+        use ed25519_dalek::{Signer, SigningKey, Verifier};
+
         let first = ActionBatch {
             context: context(),
             seat: SeatId(1),
@@ -790,13 +1198,29 @@ mod tests {
         };
         let mut reordered = first.clone();
         reordered.actions.reverse();
-        assert_ne!(
+        let statement = DemoCodec
+            .action_batch_signing_bytes(&first)
+            .expect("signing bytes");
+        let signature = SigningKey::from_bytes(&[19; 32]).sign(&statement);
+        assert_eq!(
+            statement,
             DemoCodec
                 .action_batch_signing_bytes(&first)
-                .expect("signing bytes"),
-            DemoCodec
-                .action_batch_signing_bytes(&reordered)
-                .expect("reordered signing bytes")
+                .expect("repeat signing bytes")
+        );
+        let verifying_key = SigningKey::from_bytes(&[19; 32]).verifying_key();
+        verifying_key
+            .verify(&statement, &signature)
+            .expect("verify batch signature");
+        assert!(
+            verifying_key
+                .verify(
+                    &DemoCodec
+                        .action_batch_signing_bytes(&reordered)
+                        .expect("reordered signing bytes"),
+                    &signature
+                )
+                .is_err()
         );
 
         let mut certificate = CertificateBody {
@@ -818,12 +1242,72 @@ mod tests {
     }
 
     #[test]
-    fn decoder_rejects_an_unsupported_client_wire_version() {
-        let bytes = br#"{"version":99,"message":{"type":"game_started","data":{"game_id":[],"roster_epoch":1,"roster":[]}}}"#;
-        assert!(
-            DemoCodec
-                .decode(bytes)
-                .is_err_and(|error| error.to_string().contains("unsupported client demo"))
+    fn application_snapshot_round_trips_with_protobuf() {
+        let snapshot = ClientGameStateSnapshot {
+            game_id: b"game".to_vec(),
+            sequence: 7,
+            last_completed_turn: Some(2),
+            history: vec![ClientActionTurn {
+                turn: 2,
+                bundles: vec![ClientActionBundle {
+                    seat: 1,
+                    actions: vec![DemoAction::CreateUnit {
+                        unit_type: 4,
+                        at: 8,
+                    }],
+                }],
+            }],
+            network_state: RestoredGameState {
+                game_id: b"game".to_vec(),
+                initial_roster: Roster::new(1, [peer(1), peer(2)]).expect("roster"),
+                initial_leadership_proof: vec![4, 5, 6],
+                history: Vec::new(),
+                roster: Roster::new(1, [peer(1), peer(2)]).expect("roster"),
+                seat_assignments: vec![(peer(1), SeatId(0)), (peer(2), SeatId(1))],
+                referee: peer(1),
+                term: 2,
+                turn_id: TurnId(3),
+                previous_turn: Some(TurnId(2)),
+                pending_signed_batches: vec![SignedActionBatch {
+                    batch: ActionBatch {
+                        context: context(),
+                        seat: SeatId(1),
+                        actions: vec![DemoAction::CreateUnit {
+                            unit_type: 4,
+                            at: 8,
+                        }],
+                    },
+                    signature: vec![5, 6, 7],
+                }],
+                current_leadership_proof: Some(vec![9, 8, 7]),
+                turn_checkpoint: Some(turn_checkpoint()),
+            },
+            signature: vec![1, 2, 3],
+        };
+        let mut changed_signature = snapshot.clone();
+        changed_signature.signature.push(4);
+        assert_eq!(
+            snapshot_signing_bytes(&snapshot).expect("snapshot signing bytes"),
+            snapshot_signing_bytes(&changed_signature).expect("unsigned snapshot signing bytes")
         );
+        let mut changed_content = snapshot.clone();
+        changed_content.network_state.term += 1;
+        assert_ne!(
+            snapshot_signing_bytes(&snapshot).expect("snapshot signing bytes"),
+            snapshot_signing_bytes(&changed_content).expect("changed snapshot signing bytes")
+        );
+        let message =
+            ClientMessage::NonLogged(ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)));
+        let encoded = DemoCodec.encode(&message).expect("encode snapshot");
+        assert_eq!(
+            DemoCodec.decode(&encoded).expect("decode snapshot"),
+            message
+        );
+    }
+
+    #[test]
+    fn decoder_rejects_empty_or_malformed_protobuf() {
+        assert!(DemoCodec.decode(&[]).is_err());
+        assert!(DemoCodec.decode(&[0x0a, 0x80]).is_err());
     }
 }

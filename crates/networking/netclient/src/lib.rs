@@ -28,8 +28,8 @@ pub use mesh::transport::{IceServer, RtcConfig};
 pub use mesh::{MeshConfig as NetworkConfig, PeerId, PeerStatus, PeerTopology};
 pub use runtime::{ClientBuilder, ClientTask};
 pub use turnstate::{
-    Action, ActionOrigin, AttributedLog, ReadyUpdate, SeatId, TurnContext, TurnId, TurnPhase,
-    TurnResolution,
+    Action, ActionOrigin, AttributedLog, ReadyUpdate, SeatId, TurnContext,
+    TurnCoordinatorCheckpoint, TurnId, TurnPhase, TurnResolution,
 };
 
 /// A point-in-time view of the local peer mesh.
@@ -54,6 +54,58 @@ pub struct TurnStatus {
     pub ready_seats: Vec<SeatId>,
     /// Seats whose final action batches have been collected.
     pub submitted_seats: Vec<SeatId>,
+}
+
+/// One verified turn and any roster change committed at its boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredTurnRecord<A, R> {
+    /// Referee-signed semantic record for this completed turn.
+    pub certificate: turnstate::SignedCertificate<R, A>,
+    /// Player-signed batches that contributed to this turn.
+    pub signed_batches: Vec<SignedActionBatch<A>>,
+    /// Quorum-approved roster addition activated at this boundary, if any.
+    pub roster_change: Option<CommittedRosterChange>,
+    /// Referee signature binding the roster change to this turn certificate.
+    pub roster_change_signature: Option<Vec<u8>>,
+    /// A quorum-signed activation proof when this turn began a new term.
+    pub leadership_proof: Option<Vec<u8>>,
+}
+
+/// Authenticated game state needed to restore a client after a restart.
+///
+/// The application must authenticate the containing checkpoint before passing
+/// it to [`Client::restore_game_state`]. The client verifies every turn,
+/// action-batch, election, and roster-transition signature and checks the
+/// history against the current roster and locally persisted election vote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredGameState<A, R> {
+    /// Opaque game identifier.
+    pub game_id: Vec<u8>,
+    /// Initial electorate and membership epoch.
+    pub initial_roster: Roster,
+    /// Quorum-signed activation proof for the initial referee and term.
+    pub initial_leadership_proof: Vec<u8>,
+    /// Complete signed history from the initial roster through the last turn.
+    pub history: Vec<RestoredTurnRecord<A, R>>,
+    /// Current electorate and roster epoch.
+    pub roster: Roster,
+    /// Stable peer-to-seat assignments, covering every roster member once.
+    pub seat_assignments: Vec<(PeerId, SeatId)>,
+    /// Referee named by the signed leadership proof.
+    pub referee: PeerId,
+    /// Active leadership term.
+    pub term: u64,
+    /// Quorum-signed activation proof for the current term, if a new election
+    /// has occurred since the last roster transition.
+    pub current_leadership_proof: Option<Vec<u8>>,
+    /// Identifier of the next turn to be played.
+    pub turn_id: TurnId,
+    /// Most recently completed turn, if one exists.
+    pub previous_turn: Option<TurnId>,
+    /// Player-signed batches already collected for the active turn.
+    pub pending_signed_batches: Vec<SignedActionBatch<A>>,
+    /// In-progress generic turn reducer, if the turn has started.
+    pub turn_checkpoint: Option<TurnCoordinatorCheckpoint<R, A>>,
 }
 
 /// An ordered set of game actions for one seat and turn.
@@ -141,8 +193,8 @@ pub struct CommittedRosterChange {
 
 /// Typed client messages carried as opaque mesh application payloads.
 ///
-/// The application codec must provide a versioned encoding and reject
-/// unsupported versions.
+/// The application codec defines its own wire representation and must reject
+/// malformed messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientMessage<A, N, R> {
     /// A peer started a game with the given fixed roster.
@@ -194,6 +246,8 @@ pub enum ClientMessage<A, N, R> {
     TurnCertificate {
         /// Signed completed-turn record.
         certificate: turnstate::SignedCertificate<R, A>,
+        /// Player-signed action batches accepted into this turn.
+        signed_batches: Vec<SignedActionBatch<A>>,
         /// Roster transition committed at this turn boundary, if any.
         roster_change: Option<CommittedRosterChange>,
         /// Referee signature binding the roster transition to this turn
@@ -517,7 +571,16 @@ pub enum ClientEvent<A, N, R> {
     /// A committed admission is awaiting application-owned state restoration.
     AdmissionStateRestoreRequested(CommittedRosterChange),
     /// The signed turn result that defines the admitted peer's starting state.
-    AdmissionTurnBoundary(turnstate::SignedCertificate<R, A>),
+    AdmissionTurnBoundary {
+        /// Signed completed-turn record.
+        certificate: turnstate::SignedCertificate<R, A>,
+        /// Player-signed batches accepted into this turn.
+        signed_batches: Vec<SignedActionBatch<A>>,
+        /// Roster transition activated at this boundary.
+        roster_change: CommittedRosterChange,
+        /// Referee signature binding the roster transition to the turn.
+        roster_change_signature: Vec<u8>,
+    },
     /// A mesh-only peer's admission became active after state restoration.
     AdmissionActivated {
         /// Newly active roster.
@@ -566,6 +629,14 @@ pub enum ClientEvent<A, N, R> {
         context: TurnContext,
         /// Application-defined result.
         result: R,
+        /// Referee-signed record used to commit the turn.
+        certificate: turnstate::SignedCertificate<R, A>,
+        /// Player-signed batches accepted into this turn.
+        signed_batches: Vec<SignedActionBatch<A>>,
+        /// Roster transition activated at this turn boundary, if any.
+        roster_change: Option<CommittedRosterChange>,
+        /// Referee signature binding the roster transition to the certificate.
+        roster_change_signature: Option<Vec<u8>>,
     },
 }
 
@@ -580,6 +651,9 @@ pub(crate) type ClientEventResult<C> = Result<
 
 /// Ordered event stream for a client.
 pub type ClientEvents<C> = mpsc::Receiver<ClientEventResult<C>>;
+
+type TurnCheckpoint<C> =
+    TurnCoordinatorCheckpoint<<C as ClientCodec>::TurnResult, <C as ClientCodec>::Action>;
 
 /// A handle to a running client runtime.
 ///
@@ -629,6 +703,12 @@ impl<C: ClientCodec> Client<C> {
         self.read_view().roster.clone()
     }
 
+    /// Return the stable peer-to-seat assignments of the current roster.
+    #[must_use]
+    pub fn seat_assignments(&self) -> Vec<(PeerId, SeatId)> {
+        self.read_view().seat_assignments.clone()
+    }
+
     /// Return the local peer's stable seat in the active roster, if any.
     #[must_use]
     pub fn local_seat(&self) -> Option<SeatId> {
@@ -676,6 +756,161 @@ impl<C: ClientCodec> Client<C> {
     #[must_use]
     pub fn election_timing_status(&self) -> ElectionTimingStatus {
         self.read_view().election_timing
+    }
+
+    /// Return a complete snapshot of the active turn reducer, if one exists.
+    ///
+    /// Applications may persist this value in their own authenticated game
+    /// checkpoint. For a full game restore, include it in
+    /// [`RestoredGameState`] and call [`Self::restore_game_state`]. Use
+    /// [`Self::restore_turn_checkpoint`] when leadership and the roster are
+    /// already installed in this client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the client task has stopped.
+    pub async fn turn_checkpoint(&self) -> Result<Option<TurnCheckpoint<C>>, ClientError>
+    where
+        C::Action: Clone,
+        C::TurnResult: Clone,
+    {
+        let (reply, response) = oneshot::channel();
+        self.send(Command::GetTurnCheckpoint { reply }).await?;
+        response
+            .await
+            .map_err(|_| ClientError::message("client task stopped"))?
+    }
+
+    /// Restore the generic turn reducer from application-verified state.
+    ///
+    /// The application remains responsible for authenticating the checkpoint
+    /// and restoring its game state. This method checks that the checkpoint
+    /// belongs to the active game and roster, rebinds its leadership term to
+    /// the current verified leadership state, and restores the reducer before
+    /// resuming any pending reducer effects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no game, leadership is in an election,
+    /// the turn reducer has already advanced locally, the checkpoint does not
+    /// match the game or roster, the checkpoint is internally invalid, or it
+    /// represents a certified turn without the associated signed certificate.
+    /// If the checkpoint contains player logs, use
+    /// [`restore_turn_checkpoint_with_signed_batches`](Self::restore_turn_checkpoint_with_signed_batches).
+    pub async fn restore_turn_checkpoint(
+        &self,
+        checkpoint: TurnCheckpoint<C>,
+    ) -> Result<(), ClientError>
+    where
+        C::Action: Clone + Ord,
+        C::TurnResult: Clone,
+    {
+        self.restore_turn_checkpoint_with_signed_batches(checkpoint, Vec::new())
+            .await
+    }
+
+    /// Restore a turn reducer together with its already-collected signed batches.
+    ///
+    /// Use this during referee recovery when the reducer checkpoint contains
+    /// player logs from an earlier leadership term.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the checkpoint and signed batches do not match the
+    /// active game, roster, or collected player logs.
+    pub async fn restore_turn_checkpoint_with_signed_batches(
+        &self,
+        checkpoint: TurnCheckpoint<C>,
+        signed_batches: Vec<SignedActionBatch<C::Action>>,
+    ) -> Result<(), ClientError>
+    where
+        C::Action: Clone + Ord,
+        C::TurnResult: Clone,
+    {
+        let (reply, response) = oneshot::channel();
+        self.send(Command::RestoreTurnCheckpoint {
+            checkpoint,
+            signed_batches,
+            reply,
+        })
+        .await?;
+        response
+            .await
+            .map_err(|_| ClientError::message("client task stopped"))?
+    }
+
+    /// Restore a complete game roster and leadership state from application-
+    /// verified state, then restore its active turn reducer when supplied.
+    ///
+    /// The application must verify its checkpoint signature and history chain
+    /// before calling this method. The client verifies the leadership proof,
+    /// local membership, seat mapping, turn continuity, and persisted vote.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the checkpoint conflicts with an active game, is
+    /// inconsistent, fails leadership verification, or conflicts with the
+    /// locally persisted election vote.
+    pub async fn restore_game_state(
+        &self,
+        state: RestoredGameState<C::Action, C::TurnResult>,
+    ) -> Result<(), ClientError>
+    where
+        C::Action: Clone + Ord,
+        C::TurnResult: Clone,
+    {
+        let (reply, response) = oneshot::channel();
+        self.send(Command::RestoreGameState {
+            state: Box::new(state),
+            reply,
+        })
+        .await?;
+        response
+            .await
+            .map_err(|_| ClientError::message("client task stopped"))?
+    }
+
+    /// Validate a signed game checkpoint without installing it.
+    ///
+    /// This is useful for applications receiving history for a peer that is
+    /// not yet in the checkpoint's current roster, such as a late joiner.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if checkpoint identity, roster continuity, signatures,
+    /// turn history, or pending action batches are invalid.
+    pub async fn validate_game_state(
+        &self,
+        state: RestoredGameState<C::Action, C::TurnResult>,
+    ) -> Result<(), ClientError>
+    where
+        C::Action: Clone + Ord,
+        C::TurnResult: Clone,
+    {
+        let (reply, response) = oneshot::channel();
+        self.send(Command::ValidateGameState {
+            state: Box::new(state),
+            reply,
+        })
+        .await?;
+        response
+            .await
+            .map_err(|_| ClientError::message("client task stopped"))?
+    }
+
+    /// Return the signed active-leadership proof, if this client has verified
+    /// an active referee.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the client task has stopped or the proof cannot be
+    /// encoded.
+    pub async fn leadership_proof(&self) -> Result<Option<Vec<u8>>, ClientError> {
+        let (reply, response) = oneshot::channel();
+        self.send(Command::GetLeadershipProof { reply }).await?;
+        response
+            .await
+            .map_err(|_| ClientError::message("client task stopped"))?
     }
 
     /// Ask peers in the mesh to consider admitting this peer to an active game.
@@ -1003,6 +1238,7 @@ pub(crate) struct ClientView {
     pub(crate) local_peer: PeerId,
     pub(crate) graph: Option<NetworkGraph>,
     pub(crate) roster: Option<Roster>,
+    pub(crate) seat_assignments: Vec<(PeerId, SeatId)>,
     pub(crate) local_seat: Option<SeatId>,
     pub(crate) leadership: Option<LeadershipState>,
     pub(crate) turn_id: Option<TurnId>,
@@ -1032,6 +1268,25 @@ pub(crate) enum Command<C: ClientCodec> {
     },
     ConfirmStateRestored {
         reply: oneshot::Sender<Result<(), ClientError>>,
+    },
+    GetTurnCheckpoint {
+        reply: oneshot::Sender<Result<Option<TurnCheckpoint<C>>, ClientError>>,
+    },
+    RestoreTurnCheckpoint {
+        checkpoint: TurnCheckpoint<C>,
+        signed_batches: Vec<SignedActionBatch<C::Action>>,
+        reply: oneshot::Sender<Result<(), ClientError>>,
+    },
+    RestoreGameState {
+        state: Box<RestoredGameState<C::Action, C::TurnResult>>,
+        reply: oneshot::Sender<Result<(), ClientError>>,
+    },
+    ValidateGameState {
+        state: Box<RestoredGameState<C::Action, C::TurnResult>>,
+        reply: oneshot::Sender<Result<(), ClientError>>,
+    },
+    GetLeadershipProof {
+        reply: oneshot::Sender<Result<Option<Vec<u8>>, ClientError>>,
     },
     SignActionBatch {
         batch: ActionBatch<C::Action>,

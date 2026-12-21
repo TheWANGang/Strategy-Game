@@ -2,7 +2,8 @@
 
 use super::{
     BTreeMap, ClientCodec, ClientError, LeadershipGameId, LeadershipMachine, LeadershipTerm,
-    PeerId, Roster, SeatId, SignedCertificate, TurnContext, TurnCoordinator, TurnId,
+    PeerId, Roster, SeatId, SignedActionBatch, SignedCertificate, TurnContext, TurnCoordinator,
+    TurnId,
 };
 
 /// The local leadership, roster, and turn state for one active game.
@@ -25,6 +26,8 @@ pub(super) struct Game<K: ClientCodec> {
     pub(super) local_ready_revision: u64,
     /// Most recently applied signed turn certificate.
     pub(super) last_certificate: Option<SignedCertificate<K::TurnResult, K::Action>>,
+    /// Verified player batches collected for the active turn.
+    pub(super) signed_batches: BTreeMap<SeatId, SignedActionBatch<K::Action>>,
     /// Term in which this peer has already voted locally.
     pub(super) local_voted_term: Option<u64>,
     /// Clock deadline before replacement voting is allowed.

@@ -5,25 +5,33 @@ state machines. The mesh moves signed application messages; the game logic
 decides which peer is leader, which turn is open, and whether a roster change
 is allowed.
 
-The original prototype remains the default. Add `?client=1` to the URL to run
-the same browser shell through the generic `client` crate instead. For example:
+The protobuf-backed `netclient` implementation is the default. Add
+`?legacy=1` to run the earlier JSON prototype for comparison. For example:
 
 ```text
-http://127.0.0.1:8080/?identity=player-1&client=1
+http://127.0.0.1:8080/?identity=player-1&legacy=1
 ```
 
-In client mode, the library owns mesh processing, leadership, action signing
+In the default mode, the library owns mesh processing, leadership, action signing
 and relay, readiness, turn certificates, roster admission, and election
-timers. The example supplies the browser identity, codec, durable vote store,
-turn resolution, and a small application-level action-history snapshot. Its
-60-second turn timer and 10-second missing-log timer demonstrate the
-application-owned turn timers expected by the client API.
+timers. The example supplies the browser identity, protobuf codec, durable
+vote store, turn resolution, and application game state. The active referee
+signs a protobuf snapshot containing the current roster and seats, its quorum
+leadership proof, application action history, and generic turn-reducer
+checkpoint. Roster peers cache the latest signed snapshot and can relay it to a
+restarting peer. The client verifies the full signed history and persisted vote;
+it keeps a game paused if the restored referee is unreachable. The 60-second
+turn timer and 10-second missing-log timer demonstrate the application-owned
+turn timers expected by the client API.
 
-The client mode is an integration path, not a replacement for the prototype's
-full checkpoint/reconnect demonstration. Its action-history snapshot is
-in-memory app data and does not restore the client's internal turn reducer
-after a page reload. Use the default mode for the existing signed checkpoint,
-history-chain verification, and restart-recovery walkthrough.
+Snapshots contain a monotonic revision, the signed turn and roster history,
+and any player-signed batches collected for the active turn. Receivers reject
+stale snapshots and validate the history chain before using restored state.
+An elected replacement collects cached snapshots from roster peers for up to
+two seconds and restores from the newest verified revision received.
+The same protobuf protocol is used for turn certificates and admission-boundary
+history, including the signed batches needed to continue recovery after a late
+roster change.
 
 Use this demo to observe peer discovery and mesh topology, explicit quorum
 leadership, ordered player action bundles, referee-signed turns, late-player
@@ -277,9 +285,8 @@ Application messages are versioned. All demo peers must run a compatible
 revision. Identity, election, action, admission, and checkpoint messages use
 the browser demo protocol; this is not a production wire schema.
 
-The client-backed path uses its own versioned client-message envelope
-(`client=1`). Do not mix client-mode tabs with prototype-mode tabs in the same
-room; they speak different game protocols even though both use the same mesh.
+The default path uses a protobuf game-message envelope. `?legacy=1` selects the
+older JSON protocol; do not mix legacy and protobuf tabs in the same room.
 
 ## Query parameters
 

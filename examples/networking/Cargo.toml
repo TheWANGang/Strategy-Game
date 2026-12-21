@@ -17,6 +17,7 @@ ed25519-dalek = "2.2.0"
 netclient.workspace = true
 leadership.workspace = true
 mesh.workspace = true
+prost.workspace = true
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 transport-web.workspace = true
@@ -42,3 +43,7 @@ web-sys = { version = "0.3.107", features = [
     "UrlSearchParams",
     "Window",
 ] }
+
+[build-dependencies]
+prost-build.workspace = true
+protox.workspace = true

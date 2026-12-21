@@ -6,7 +6,8 @@ use super::{
     AdmissionProgress, ClientAuth, ClientCodec, ClientError, ClientEvent, ClientMessage,
     ClientTask, Clock, LeadershipGameId, LeadershipState, LeadershipStore, MeshAuthVerifier,
     PeerId, PendingAdmission, PendingRosterChange, PersistedState, Roster, RosterChangeCertificate,
-    SeatId, SignedCertificate, Transport, TurnContext, TurnId, roster_proposal_signing_bytes,
+    SeatId, SignedActionBatch, SignedCertificate, Transport, TurnContext, TurnId,
+    roster_proposal_signing_bytes,
 };
 
 impl<T, C, A, S, K> ClientTask<T, C, A, S, K>
@@ -455,6 +456,12 @@ where
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             view.roster = Some(proposal.new_roster.clone());
+            view.seat_assignments = self.game.as_ref().map_or_else(Vec::new, |game| {
+                game.seats
+                    .iter()
+                    .map(|(peer, seat)| (*peer, *seat))
+                    .collect()
+            });
             view.local_seat = self
                 .game
                 .as_ref()
@@ -691,6 +698,7 @@ where
         &mut self,
         from: PeerId,
         certificate: SignedCertificate<K::TurnResult, K::Action>,
+        signed_batches: Vec<SignedActionBatch<K::Action>>,
         roster_change: Option<crate::CommittedRosterChange>,
         roster_change_signature: Option<Vec<u8>>,
     ) -> Result<(), ClientError> {
@@ -723,11 +731,28 @@ where
                 "invalid admission turn certificate signature",
             ));
         }
+        let boundary_signature = roster_change_signature.ok_or_else(|| {
+            ClientError::message("admission turn boundary has no roster signature")
+        })?;
         self.verify_roster_boundary_signature(
             from,
             &certificate,
             Some(&committed),
-            roster_change_signature.as_deref(),
+            Some(&boundary_signature),
+        )?;
+        let seats = committed
+            .proposal
+            .seat_assignments
+            .iter()
+            .copied()
+            .collect::<BTreeMap<_, _>>();
+        super::game::validate_history_batches(
+            &self.auth,
+            &self.codec,
+            &signed_batches,
+            &certificate.body.accepted_actions,
+            &seats,
+            &certificate.body.context,
         )?;
         let pending = self.pending_admission.as_mut().ok_or_else(|| {
             ClientError::message("turn boundary has no matching committed admission")
@@ -742,8 +767,13 @@ where
             .record_boundary(certificate.body.context.turn_id.0)?;
         let state_restored = pending.progress.state_restored;
         if is_new_boundary {
-            self.emit(ClientEvent::AdmissionTurnBoundary(certificate))
-                .await?;
+            self.emit(ClientEvent::AdmissionTurnBoundary {
+                certificate,
+                signed_batches,
+                roster_change: committed,
+                roster_change_signature: boundary_signature,
+            })
+            .await?;
         }
         if state_restored {
             self.activate_pending_admission().await?;

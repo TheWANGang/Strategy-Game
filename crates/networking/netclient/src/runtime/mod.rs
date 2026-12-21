@@ -18,8 +18,8 @@ use mesh::{
 };
 use turnstate::{
     Action, ActionOrigin, Effect as TurnEffect, Input as TurnInput, LeadershipTerm, LogEntry,
-    ReadyUpdate, SeatId, SignedCertificate, TurnContext, TurnCoordinator, TurnId, TurnLog,
-    TurnPhase, TurnResolution,
+    ReadyUpdate, SeatId, SignedCertificate, TurnContext, TurnCoordinator,
+    TurnCoordinatorCheckpoint, TurnId, TurnLog, TurnPhase, TurnResolution,
 };
 
 use crate::{
@@ -162,6 +162,7 @@ where
             local_peer,
             graph: Some(graph),
             roster: None,
+            seat_assignments: Vec::new(),
             local_seat: None,
             leadership: None,
             turn_id: None,
@@ -278,7 +279,7 @@ where
             /// An item of work selected by the session event loop.
             enum Tick<K: ClientCodec> {
                 /// A client command, or `None` when the command channel closed.
-                Command(Option<Command<K>>),
+                Command(Option<Box<Command<K>>>),
                 /// A mesh event or a transport failure.
                 Mesh(Result<MeshEvent, mesh::Error>),
                 /// A configured election or status deadline elapsed.
@@ -300,7 +301,7 @@ where
                 .fuse();
                 pin_mut!(command, event, timer);
                 select! {
-                    command = command => Tick::Command(command),
+                    command = command => Tick::Command(command.map(Box::new)),
                     event = event => Tick::Mesh(event),
                     () = timer => Tick::Timer,
                 }
@@ -308,7 +309,7 @@ where
 
             match tick {
                 Tick::Command(Some(command)) => {
-                    if self.handle_command(command).await? {
+                    if self.handle_command(*command).await? {
                         return Ok(());
                     }
                 }

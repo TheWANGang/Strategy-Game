@@ -3,8 +3,8 @@
 use super::{
     ClientAuth, ClientCodec, ClientError, ClientEvent, ClientMessage, ClientMessageFor, ClientTask,
     Clock, LeadershipGameId, LeadershipInput, LeadershipState, LeadershipStore, MeshEvent, PeerId,
-    Roster, SignedCertificate, Transport, TurnInput, TurnPhase, referee_restored_signing_bytes,
-    roster_boundary_signing_bytes,
+    Roster, SignedActionBatch, SignedCertificate, Transport, TurnInput, TurnPhase,
+    referee_restored_signing_bytes, roster_boundary_signing_bytes,
 };
 
 pub(super) const CLIENT_MESSAGE_MAGIC: [u8; 4] = *b"SGC\x02";
@@ -209,12 +209,14 @@ where
             }
             ClientMessage::TurnCertificate {
                 certificate,
+                signed_batches,
                 roster_change,
                 roster_change_signature,
             } => {
                 self.handle_turn_certificate(
                     from,
                     certificate,
+                    signed_batches,
                     roster_change,
                     roster_change_signature,
                 )
@@ -291,6 +293,7 @@ where
         &mut self,
         from: PeerId,
         certificate: SignedCertificate<K::TurnResult, K::Action>,
+        signed_batches: Vec<SignedActionBatch<K::Action>>,
         roster_change: Option<crate::CommittedRosterChange>,
         roster_change_signature: Option<Vec<u8>>,
     ) -> Result<(), ClientError> {
@@ -299,6 +302,7 @@ where
                 .handle_admission_boundary(
                     from,
                     certificate,
+                    signed_batches,
                     roster_change,
                     roster_change_signature,
                 )
@@ -365,7 +369,25 @@ where
             roster_change.as_ref(),
             roster_change_signature.as_deref(),
         )?;
-        self.advance_turn(certificate, roster_change).await
+        let game = self
+            .game
+            .as_ref()
+            .ok_or_else(|| ClientError::message("no game is active"))?;
+        super::game::validate_history_batches(
+            &self.auth,
+            &self.codec,
+            &signed_batches,
+            &certificate.body.accepted_actions,
+            &game.seats,
+            &certificate.body.context,
+        )?;
+        self.advance_turn(
+            certificate,
+            signed_batches,
+            roster_change,
+            roster_change_signature,
+        )
+        .await
     }
 
     /// Verify the referee's signature binding a roster change to a turn certificate.

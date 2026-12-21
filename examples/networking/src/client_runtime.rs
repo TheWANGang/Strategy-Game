@@ -9,40 +9,60 @@ use mesh::transport::{IceServer, RtcConfig};
 use mesh::{Clock, PeerId};
 use netclient::{
     ActionBatch, Client, ClientBuilder, ClientEvent, CommittedRosterChange, ElectionTiming,
-    LeadershipGameId, LeadershipState, NetworkConfig, RosterChangeProposal, TurnStatus,
+    LeadershipGameId, LeadershipState, NetworkConfig, RestoredGameState, RestoredTurnRecord,
+    RosterChangeProposal, TurnStatus,
 };
 use transport_web::WebTransport;
 use turnstate::{Action, ResolvedAction, SeatId, TurnResolution};
 
 use crate::Command;
-use crate::client_adapter::{BrowserLeadershipStore, DemoAuth, DemoCodec};
+use crate::client_adapter::{BrowserLeadershipStore, DemoAuth, DemoCodec, snapshot_signing_bytes};
+use crate::client_types::{ClientAppEvent, ClientGameStateSnapshot};
 use crate::clock::WebClock;
 use crate::identity::{self, Identity};
 use crate::ui::{GameActionTurn, GameControls, GameView, Ui};
-use crate::wire::{
-    ClientActionBundle, ClientActionTurn, ClientGameStateSnapshot, DemoAction, DemoMessage,
-};
+use crate::wire::{ClientActionBundle, ClientActionTurn, DemoAction};
 
 type DemoClient = Client<DemoCodec>;
-type DemoEventResult = Result<ClientEvent<DemoAction, DemoMessage, String>, netclient::ClientError>;
+type DemoEventResult =
+    Result<ClientEvent<DemoAction, ClientAppEvent, String>, netclient::ClientError>;
 
 const TURN_TIMER: Duration = Duration::from_mins(1);
 const LOG_COLLECTION_TIMER: Duration = Duration::from_secs(10);
+const SNAPSHOT_COLLECTION_WINDOW: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct AppState {
     game_id: Option<Vec<u8>>,
     last_completed_turn: Option<u64>,
     action_history: BTreeMap<u64, BTreeMap<SeatId, Vec<DemoAction>>>,
+    pending_signed_batches: BTreeMap<SeatId, netclient::SignedActionBatch<DemoAction>>,
+    initial_roster: Option<Roster>,
+    initial_leadership_proof: Option<Vec<u8>>,
+    current_leadership_proof: Option<Vec<u8>>,
+    history: Vec<RestoredTurnRecord<DemoAction, String>>,
+    snapshot_sequence: u64,
+    state_advanced_since_snapshot: bool,
+    turn_checkpoint: Option<netclient::TurnCoordinatorCheckpoint<String, DemoAction>>,
+    turn_checkpoint_restored: bool,
     received_snapshot: bool,
+    last_snapshot: Option<ClientGameStateSnapshot>,
     admission_restore_requested: bool,
     admission_boundary: Option<u64>,
 }
 
 impl AppState {
-    fn snapshot(&self) -> Option<ClientGameStateSnapshot> {
+    fn snapshot(
+        &self,
+        network_state: RestoredGameState<DemoAction, String>,
+        sequence: u64,
+        signature: Vec<u8>,
+    ) -> Option<ClientGameStateSnapshot> {
+        let game_id = self.game_id.clone()?;
+        (network_state.game_id == game_id).then_some(())?;
         Some(ClientGameStateSnapshot {
-            game_id: self.game_id.clone()?,
+            game_id,
+            sequence,
             last_completed_turn: self.last_completed_turn,
             history: self
                 .action_history
@@ -58,12 +78,37 @@ impl AppState {
                         .collect(),
                 })
                 .collect(),
+            network_state,
+            signature,
         })
     }
 
     fn restore(&mut self, snapshot: ClientGameStateSnapshot) -> Result<(), String> {
-        if snapshot.game_id.is_empty() || snapshot.game_id.len() > 256 {
+        if snapshot.game_id.is_empty() || snapshot.game_id.len() > 256 || snapshot.sequence == 0 {
             return Err("The client game-state snapshot has an invalid game id.".to_owned());
+        }
+        if snapshot.network_state.game_id != snapshot.game_id
+            || snapshot.network_state.turn_id.0
+                != snapshot
+                    .last_completed_turn
+                    .map_or(Some(0), |turn| turn.checked_add(1))
+                    .ok_or_else(|| "The snapshot turn identifier overflowed.".to_owned())?
+        {
+            return Err("The snapshot network state does not match app history.".to_owned());
+        }
+        if snapshot
+            .network_state
+            .turn_checkpoint
+            .as_ref()
+            .is_some_and(|checkpoint| {
+                checkpoint.context.game_id.as_bytes() != snapshot.game_id.as_slice()
+                    || snapshot
+                        .last_completed_turn
+                        .map_or(Some(0), |turn| turn.checked_add(1))
+                        != Some(checkpoint.context.turn_id.0)
+            })
+        {
+            return Err("The snapshot turn reducer does not follow its app history.".to_owned());
         }
         let mut history = BTreeMap::new();
         for turn in snapshot.history {
@@ -80,9 +125,24 @@ impl AppState {
                 return Err("The snapshot repeats a turn.".to_owned());
             }
         }
+        let network_state = snapshot.network_state;
         self.game_id = Some(snapshot.game_id);
         self.last_completed_turn = snapshot.last_completed_turn;
         self.action_history = history;
+        self.pending_signed_batches = network_state
+            .pending_signed_batches
+            .iter()
+            .cloned()
+            .map(|batch| (batch.batch.seat, batch))
+            .collect();
+        self.initial_roster = Some(network_state.initial_roster.clone());
+        self.initial_leadership_proof = Some(network_state.initial_leadership_proof.clone());
+        self.current_leadership_proof = network_state.current_leadership_proof.clone();
+        self.history = network_state.history.clone();
+        self.snapshot_sequence = snapshot.sequence;
+        self.state_advanced_since_snapshot = false;
+        self.turn_checkpoint = network_state.turn_checkpoint;
+        self.turn_checkpoint_restored = false;
         self.received_snapshot = true;
         Ok(())
     }
@@ -98,6 +158,9 @@ impl AppState {
     fn record_admission_boundary(
         &mut self,
         certificate: &turnstate::SignedCertificate<String, DemoAction>,
+        signed_batches: Vec<netclient::SignedActionBatch<DemoAction>>,
+        roster_change: CommittedRosterChange,
+        roster_change_signature: Vec<u8>,
     ) {
         let turn = certificate.body.context.turn_id.0;
         let mut accepted_bundles = BTreeMap::<SeatId, Vec<DemoAction>>::new();
@@ -112,6 +175,16 @@ impl AppState {
         self.action_history.insert(turn, accepted_bundles);
         self.last_completed_turn = Some(turn);
         self.admission_boundary = Some(turn);
+        self.turn_checkpoint = None;
+        self.pending_signed_batches.clear();
+        self.history.push(RestoredTurnRecord {
+            certificate: certificate.clone(),
+            signed_batches,
+            roster_change: Some(roster_change),
+            roster_change_signature: Some(roster_change_signature),
+            leadership_proof: self.current_leadership_proof.clone(),
+        });
+        self.state_advanced_since_snapshot = true;
     }
 
     fn turns_for_ui(&self) -> Vec<GameActionTurn> {
@@ -151,6 +224,9 @@ pub(crate) async fn run(ui: Rc<Ui>, identity: Identity, mut commands: UnboundedR
         turn_timer: None,
         log_collection_deadline: None,
         awaiting_referee_restore: false,
+        snapshot_collection_deadline: None,
+        snapshot_responders: BTreeSet::new(),
+        snapshot_expected_responders: BTreeSet::new(),
         status_text: "Not connected".to_owned(),
     };
     runtime
@@ -250,6 +326,9 @@ struct Runtime {
     turn_timer: Option<(turnstate::TurnContext, u64)>,
     log_collection_deadline: Option<u64>,
     awaiting_referee_restore: bool,
+    snapshot_collection_deadline: Option<u64>,
+    snapshot_responders: BTreeSet<PeerId>,
+    snapshot_expected_responders: BTreeSet<PeerId>,
     status_text: String,
 }
 
@@ -286,6 +365,7 @@ impl Runtime {
         wasm_bindgen_futures::spawn_local(async move {
             let _ = task.run().await;
         });
+        self.app_state.state_advanced_since_snapshot = true;
         self.client = Some(client);
         self.events = Some(events);
         "Connected; checking for an active game".clone_into(&mut self.status_text);
@@ -331,9 +411,11 @@ impl Runtime {
                     .await
                     .map_err(|error| error.to_string())?;
                 self.status_text = format!("Started a {}-peer game.", roster.len());
-                if let Some(snapshot) = self.app_state.snapshot() {
+                if let Some(snapshot) = self.current_snapshot().await? {
                     self.client_ref()?
-                        .broadcast_non_logged(DemoMessage::ClientStateSnapshot { snapshot })
+                        .broadcast_non_logged(ClientAppEvent::ClientStateSnapshot(Box::new(
+                            snapshot,
+                        )))
                         .await
                         .map_err(|error| error.to_string())?;
                 }
@@ -360,9 +442,9 @@ impl Runtime {
                 self.aliases
                     .insert(self.identity.peer_id(), self.identity.alias().to_owned());
                 self.client_ref()?
-                    .broadcast_non_logged(DemoMessage::PlayerAlias {
-                        alias: self.identity.alias().to_owned(),
-                    })
+                    .broadcast_non_logged(ClientAppEvent::PlayerAlias(
+                        self.identity.alias().to_owned(),
+                    ))
                     .await
                     .map_err(|error| error.to_string())?;
                 self.ui.set_alias_input(self.identity.alias());
@@ -419,7 +501,7 @@ impl Runtime {
     #[allow(clippy::too_many_lines)]
     async fn handle_event(
         &mut self,
-        event: ClientEvent<DemoAction, DemoMessage, String>,
+        event: ClientEvent<DemoAction, ClientAppEvent, String>,
     ) -> Result<(), String> {
         match event {
             ClientEvent::NetworkJoined { peers, .. } => {
@@ -429,15 +511,13 @@ impl Runtime {
                 ));
                 let client = self.client_ref()?;
                 client
-                    .broadcast_non_logged(DemoMessage::ClientStateRequest {
-                        requester: client.local_peer().to_string(),
-                    })
+                    .broadcast_non_logged(ClientAppEvent::ClientStateRequest)
                     .await
                     .map_err(|error| error.to_string())?;
                 client
-                    .broadcast_non_logged(DemoMessage::PlayerAlias {
-                        alias: self.identity.alias().to_owned(),
-                    })
+                    .broadcast_non_logged(ClientAppEvent::PlayerAlias(
+                        self.identity.alias().to_owned(),
+                    ))
                     .await
                     .map_err(|error| error.to_string())?;
             }
@@ -449,9 +529,7 @@ impl Runtime {
                     self.client_ref()?
                         .send_non_logged(
                             peer,
-                            DemoMessage::PlayerAlias {
-                                alias: self.identity.alias().to_owned(),
-                            },
+                            ClientAppEvent::PlayerAlias(self.identity.alias().to_owned()),
                         )
                         .await
                         .map_err(|error| error.to_string())?;
@@ -471,23 +549,43 @@ impl Runtime {
                     self.selected_candidate = None;
                 }
                 self.status_text = leadership_description(&state, &self.aliases);
+                if matches!(state, LeadershipState::Active { .. }) {
+                    if let Some(proof) = self
+                        .client_ref()?
+                        .leadership_proof()
+                        .await
+                        .map_err(|error| error.to_string())?
+                    {
+                        if self.app_state.initial_leadership_proof.is_none()
+                            && self.client_ref()?.roster().is_some_and(|roster| {
+                                self.app_state.initial_roster.as_ref() == Some(&roster)
+                            })
+                        {
+                            self.app_state.initial_leadership_proof = Some(proof.clone());
+                        }
+                        self.app_state.current_leadership_proof = Some(proof);
+                    }
+                }
                 if matches!(
                     state,
                     LeadershipState::ElectedAwaitingActivation { referee, .. }
                         if referee == self.identity.peer_id()
                 ) {
                     self.awaiting_referee_restore = true;
-                    if self.app_state.game_id.is_some() {
-                        self.confirm_referee_restore().await?;
-                    } else {
-                        let client = self.client_ref()?;
-                        client
-                            .broadcast_non_logged(DemoMessage::ClientStateRequest {
-                                requester: client.local_peer().to_string(),
-                            })
-                            .await
-                            .map_err(|error| error.to_string())?;
-                    }
+                    self.begin_snapshot_collection()?;
+                    self.client_ref()?
+                        .broadcast_non_logged(ClientAppEvent::ClientStateRequest)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    self.confirm_referee_restore().await?;
+                }
+                if matches!(
+                    state,
+                    LeadershipState::Active { referee, .. }
+                        if referee == self.identity.peer_id()
+                ) {
+                    self.snapshot_collection_deadline = None;
+                    self.publish_snapshot().await?;
                 }
             }
             ClientEvent::CandidateNominated { term, candidate } => {
@@ -533,10 +631,8 @@ impl Runtime {
                 );
             }
             ClientEvent::GameJoinRequested { peer, game_id } => {
-                let snapshot = self.app_state.snapshot().ok_or_else(|| {
-                    "Cannot provide a game snapshot before the app state is initialized.".to_owned()
-                })?;
-                if snapshot.game_id == game_id {
+                let snapshot = self.current_snapshot().await?;
+                if let Some(snapshot) = snapshot.filter(|snapshot| snapshot.game_id == game_id) {
                     let client = self.client_ref()?;
                     if client.leader() == Some(client.local_peer())
                         && matches!(client.leadership(), Some(LeadershipState::Active { .. }))
@@ -551,7 +647,10 @@ impl Runtime {
                             .map_err(|error| error.to_string())?;
                     }
                     client
-                        .send_non_logged(peer, DemoMessage::ClientStateSnapshot { snapshot })
+                        .send_non_logged(
+                            peer,
+                            ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)),
+                        )
                         .await
                         .map_err(|error| error.to_string())?;
                 }
@@ -579,12 +678,20 @@ impl Runtime {
                     display_peer(added_peer, &self.aliases)
                 ));
                 self.proposal = None;
+                if self.app_state.admission_boundary.take().is_some() {
+                    self.app_state.current_leadership_proof = None;
+                }
             }
             ClientEvent::AdmissionStateRestoreRequested(_) => {
                 self.app_state.admission_restore_requested = true;
                 self.confirm_admission_if_ready().await?;
             }
-            ClientEvent::AdmissionTurnBoundary(certificate) => {
+            ClientEvent::AdmissionTurnBoundary {
+                certificate,
+                signed_batches,
+                roster_change,
+                roster_change_signature,
+            } => {
                 if self
                     .app_state
                     .game_id
@@ -593,17 +700,30 @@ impl Runtime {
                 {
                     return Err("Admission boundary belongs to a different app game.".to_owned());
                 }
-                self.app_state.record_admission_boundary(&certificate);
+                self.app_state.record_admission_boundary(
+                    &certificate,
+                    signed_batches,
+                    roster_change,
+                    roster_change_signature,
+                );
                 self.confirm_admission_if_ready().await?;
             }
             ClientEvent::AdmissionActivated { next_turn, .. } => {
                 self.status_text = format!("Joined the game at turn {}.", next_turn + 1);
             }
             ClientEvent::RosterChanged(roster) => {
+                if self.app_state.initial_roster.is_none() {
+                    self.app_state.initial_roster = Some(roster.clone());
+                }
                 self.ui
                     .log(format!("Game roster now has {} peers.", roster.len()));
             }
             ClientEvent::TurnChanged(turn) => {
+                self.app_state.turn_checkpoint = self
+                    .client_ref()?
+                    .turn_checkpoint()
+                    .await
+                    .map_err(|error| error.to_string())?;
                 if let Some(turn) = turn {
                     self.app_state.game_id = Some(turn.context.game_id.as_bytes().to_vec());
                     let is_local_referee = self
@@ -611,6 +731,7 @@ impl Runtime {
                         .as_ref()
                         .is_some_and(|client| client.leader() == Some(client.local_peer()));
                     if is_local_referee && turn.phase == turnstate::TurnPhase::Open {
+                        self.log_collection_deadline = None;
                         if self
                             .turn_timer
                             .as_ref()
@@ -623,9 +744,25 @@ impl Runtime {
                                 ),
                             ));
                         }
+                    } else if is_local_referee && turn.phase == turnstate::TurnPhase::CollectingLogs
+                    {
+                        self.turn_timer = None;
+                        if self.log_collection_deadline.is_none() {
+                            self.log_collection_deadline = Some(WebClock.now_ms().saturating_add(
+                                u64::try_from(LOG_COLLECTION_TIMER.as_millis()).unwrap_or(u64::MAX),
+                            ));
+                        }
                     } else {
                         self.turn_timer = None;
+                        self.log_collection_deadline = None;
                     }
+                }
+                if self
+                    .client
+                    .as_ref()
+                    .is_some_and(|client| client.leader() == Some(client.local_peer()))
+                {
+                    self.publish_snapshot().await?;
                 }
             }
             ClientEvent::TurnClosing { context, .. } => {
@@ -677,16 +814,46 @@ impl Runtime {
                 }
             }
             ClientEvent::SignedActionsReceived(signed) => {
+                self.app_state.state_advanced_since_snapshot = true;
+                self.app_state
+                    .pending_signed_batches
+                    .insert(signed.batch.seat, signed.clone());
                 self.app_state.add_signed_actions(
                     signed.batch.context.turn_id.0,
                     signed.batch.seat,
-                    signed.batch.actions,
+                    signed.batch.actions.clone(),
                 );
+                if self
+                    .client
+                    .as_ref()
+                    .is_some_and(|client| client.leader() == Some(client.local_peer()))
+                {
+                    self.publish_snapshot().await?;
+                }
             }
             ClientEvent::NonLoggedEventReceived { from, event } => {
                 self.handle_app_event(from, event).await?;
             }
-            ClientEvent::TurnResolved { context, result } => {
+            ClientEvent::TurnResolved {
+                context,
+                result,
+                certificate,
+                signed_batches,
+                roster_change,
+                roster_change_signature,
+            } => {
+                let roster_changed = roster_change.is_some();
+                self.app_state.history.push(RestoredTurnRecord {
+                    certificate,
+                    signed_batches,
+                    roster_change,
+                    roster_change_signature,
+                    leadership_proof: self.app_state.current_leadership_proof.clone(),
+                });
+                self.app_state.pending_signed_batches.clear();
+                if roster_changed {
+                    self.app_state.current_leadership_proof = None;
+                }
                 self.app_state.last_completed_turn = Some(context.turn_id.0);
                 self.submitted_turns.remove(&context.turn_id.0);
                 self.log_collection_deadline = None;
@@ -695,33 +862,91 @@ impl Runtime {
                     "Turn {} resolved: {result}.",
                     context.turn_id.0 + 1
                 ));
+                self.publish_snapshot().await?;
             }
         }
         Ok(())
     }
 
-    async fn handle_app_event(&mut self, from: PeerId, event: DemoMessage) -> Result<(), String> {
+    async fn handle_app_event(
+        &mut self,
+        from: PeerId,
+        event: ClientAppEvent,
+    ) -> Result<(), String> {
         match event {
-            DemoMessage::PlayerAlias { alias } => {
+            ClientAppEvent::PlayerAlias(alias) => {
                 self.aliases.insert(from, alias.clone());
                 self.ui.log(format!(
                     "{} is known as {alias}.",
                     display_peer(from, &self.aliases)
                 ));
             }
-            DemoMessage::ClientStateRequest { requester } => {
-                let requester = identity::parse_peer_id(&requester)
-                    .map_err(|error| format!("Invalid state requester: {error:?}"))?;
-                if let Some(snapshot) = self.app_state.snapshot() {
+            ClientAppEvent::ClientStateRequest => {
+                if let Some(snapshot) = self
+                    .current_snapshot()
+                    .await?
+                    .or_else(|| self.app_state.last_snapshot.clone())
+                {
                     self.client_ref()?
-                        .send_non_logged(requester, DemoMessage::ClientStateSnapshot { snapshot })
+                        .send_non_logged(
+                            from,
+                            ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)),
+                        )
                         .await
                         .map_err(|error| error.to_string())?;
                 }
             }
-            DemoMessage::ClientStateSnapshot { snapshot } => {
+            ClientAppEvent::ClientStateSnapshot(snapshot) => {
+                let snapshot = *snapshot;
                 let already_received = self.app_state.received_snapshot;
                 let game_id = snapshot.game_id.clone();
+                let network_state = snapshot.network_state.clone();
+                let (is_roster_member, leadership, local_peer) = {
+                    let client = self.client_ref()?;
+                    (
+                        client
+                            .roster()
+                            .is_some_and(|roster| roster.contains(client.local_peer())),
+                        client.leadership(),
+                        client.local_peer(),
+                    )
+                };
+                let expected_referee = match leadership {
+                    Some(
+                        LeadershipState::Active { referee, .. }
+                        | LeadershipState::Paused { referee, .. }
+                        | LeadershipState::Voting {
+                            previous_referee: Some(referee),
+                            ..
+                        },
+                    ) => Some(referee),
+                    Some(
+                        LeadershipState::AwaitingInitialElection
+                        | LeadershipState::Voting {
+                            previous_referee: None,
+                            ..
+                        }
+                        | LeadershipState::ElectedAwaitingActivation { .. },
+                    )
+                    | None => None,
+                };
+                if is_roster_member
+                    && expected_referee.is_some_and(|referee| network_state.referee != referee)
+                {
+                    return Err("Snapshot does not match the active referee.".to_owned());
+                }
+                if !network_state.roster.contains(from) {
+                    return Err("Snapshot relay is not a member of its signed roster.".to_owned());
+                }
+                let statement =
+                    snapshot_signing_bytes(&snapshot).map_err(|error| error.to_string())?;
+                if !Identity::verify_bytes(network_state.referee, &statement, &snapshot.signature) {
+                    return Err("The game-state snapshot signature is invalid.".to_owned());
+                }
+                self.client_ref()?
+                    .validate_game_state(network_state.clone())
+                    .await
+                    .map_err(|error| error.to_string())?;
                 if self
                     .app_state
                     .game_id
@@ -730,14 +955,44 @@ impl Runtime {
                 {
                     return Err("Received a state snapshot for a different game.".to_owned());
                 }
-                self.app_state.restore(snapshot)?;
+                if self.app_state.last_snapshot.as_ref().is_some_and(|latest| {
+                    snapshot.sequence == latest.sequence && snapshot != *latest
+                }) {
+                    return Err("Received conflicting snapshots with the same revision.".to_owned());
+                }
+                self.note_snapshot_response(from);
+                let local_state_is_newer = self.app_state.state_advanced_since_snapshot
+                    && (snapshot.sequence <= self.app_state.snapshot_sequence
+                        || snapshot
+                            .last_completed_turn
+                            .zip(self.app_state.last_completed_turn)
+                            .is_some_and(|(received, local)| received < local)
+                        || network_state.history.len() < self.app_state.history.len()
+                        || self
+                            .app_state
+                            .pending_signed_batches
+                            .values()
+                            .any(|local_batch| {
+                                !network_state.pending_signed_batches.contains(local_batch)
+                            }));
+                if snapshot.sequence < self.app_state.snapshot_sequence || local_state_is_newer {
+                    self.confirm_referee_restore().await?;
+                    return Ok(());
+                }
+                self.app_state.restore(snapshot.clone())?;
+                self.app_state.last_snapshot = Some(snapshot);
                 self.ui.log("Received application game-state snapshot.");
-                let client = self.client_ref()?;
-                let local_peer = client.local_peer();
-                let in_game_roster = client
-                    .roster()
-                    .is_some_and(|roster| roster.contains(local_peer));
-                if !already_received && !in_game_roster {
+                let included_in_snapshot = network_state
+                    .seat_assignments
+                    .iter()
+                    .any(|(peer, _)| *peer == local_peer);
+                if !already_received && !is_roster_member && included_in_snapshot {
+                    self.client_ref()?
+                        .restore_game_state(network_state)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    self.app_state.turn_checkpoint_restored = true;
+                } else if !already_received && !is_roster_member {
                     let game_id =
                         LeadershipGameId::new(game_id).map_err(|error| error.to_string())?;
                     self.client_ref()?
@@ -750,31 +1005,108 @@ impl Runtime {
                 }
                 self.confirm_admission_if_ready().await?;
             }
-            DemoMessage::NoActiveGame { .. } => {}
-            other => {
-                self.ui.log(format!(
-                    "Ignored legacy application message from {}: {}.",
-                    display_peer(from, &self.aliases),
-                    message_kind(&other)
-                ));
-            }
+            ClientAppEvent::NoActiveGame => {}
         }
         Ok(())
     }
 
     async fn send_game_snapshot(
-        &self,
+        &mut self,
         peer: PeerId,
         committed: &CommittedRosterChange,
     ) -> Result<(), String> {
-        let Some(snapshot) = self.app_state.snapshot() else {
+        let Some(snapshot) = self.current_snapshot().await? else {
             return Err("Cannot send admission snapshot without app game state.".to_owned());
         };
         if snapshot.game_id != committed.proposal.game_id {
             return Err("Admission proposal does not match app snapshot game.".to_owned());
         }
         self.client_ref()?
-            .send_non_logged(peer, DemoMessage::ClientStateSnapshot { snapshot })
+            .send_non_logged(
+                peer,
+                ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)),
+            )
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn current_snapshot(&mut self) -> Result<Option<ClientGameStateSnapshot>, String> {
+        let client = self.client_ref()?;
+        let Some(game_id) = self.app_state.game_id.clone() else {
+            return Ok(None);
+        };
+        let (Some(roster), Some(turn_id), Some(leadership)) = (
+            client.roster(),
+            client.current_turn_id(),
+            client.leadership(),
+        ) else {
+            return Ok(None);
+        };
+        let LeadershipState::Active { referee, term } = leadership else {
+            return Ok(None);
+        };
+        if referee != client.local_peer() {
+            return Ok(None);
+        }
+        let current_leadership_proof = client
+            .leadership_proof()
+            .await
+            .map_err(|error| error.to_string())?;
+        let (Some(initial_roster), Some(initial_leadership_proof)) = (
+            self.app_state.initial_roster.clone(),
+            self.app_state.initial_leadership_proof.clone(),
+        ) else {
+            return Ok(None);
+        };
+        let network_state = RestoredGameState {
+            game_id,
+            initial_roster,
+            initial_leadership_proof,
+            history: self.app_state.history.clone(),
+            roster,
+            seat_assignments: client.seat_assignments(),
+            referee,
+            term,
+            turn_id,
+            previous_turn: self.app_state.last_completed_turn.map(turnstate::TurnId),
+            pending_signed_batches: self
+                .app_state
+                .pending_signed_batches
+                .values()
+                .cloned()
+                .collect(),
+            current_leadership_proof,
+            turn_checkpoint: client
+                .turn_checkpoint()
+                .await
+                .map_err(|error| error.to_string())?,
+        };
+        self.app_state.snapshot_sequence = self
+            .app_state
+            .snapshot_sequence
+            .checked_add(1)
+            .ok_or_else(|| "The game snapshot sequence is exhausted.".to_owned())?;
+        let Some(mut snapshot) =
+            self.app_state
+                .snapshot(network_state, self.app_state.snapshot_sequence, Vec::new())
+        else {
+            return Ok(None);
+        };
+        snapshot.signature = self
+            .identity
+            .sign_bytes(&snapshot_signing_bytes(&snapshot).map_err(|error| error.to_string())?);
+        self.app_state.last_snapshot = Some(snapshot.clone());
+        self.app_state.state_advanced_since_snapshot = false;
+        Ok(Some(snapshot))
+    }
+
+    async fn publish_snapshot(&mut self) -> Result<(), String> {
+        let Some(snapshot) = self.current_snapshot().await? else {
+            return Ok(());
+        };
+        self.app_state.last_snapshot = Some(snapshot.clone());
+        self.client_ref()?
+            .broadcast_non_logged(ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)))
             .await
             .map_err(|error| error.to_string())
     }
@@ -794,26 +1126,53 @@ impl Runtime {
     }
 
     async fn confirm_referee_restore(&mut self) -> Result<(), String> {
-        let client = self.client_ref()?;
-        let local_peer = client.local_peer();
-        let should_restore = matches!(
-            client.leadership(),
-            Some(LeadershipState::ElectedAwaitingActivation { referee, .. })
-                if referee == local_peer
-        );
+        let should_restore = {
+            let client = self.client_ref()?;
+            let local_peer = client.local_peer();
+            matches!(
+                client.leadership(),
+                Some(LeadershipState::ElectedAwaitingActivation { referee, .. })
+                    if referee == local_peer
+            )
+        };
+        if self.snapshot_collection_deadline.is_some_and(|deadline| {
+            deadline > WebClock.now_ms()
+                && !self
+                    .snapshot_expected_responders
+                    .is_subset(&self.snapshot_responders)
+        }) {
+            return Ok(());
+        }
+        self.snapshot_collection_deadline = None;
         if self.awaiting_referee_restore && should_restore && self.app_state.game_id.is_some() {
+            if !self.app_state.turn_checkpoint_restored
+                && let Some(checkpoint) = self.app_state.turn_checkpoint.clone()
+            {
+                self.client_ref()?
+                    .restore_turn_checkpoint_with_signed_batches(
+                        checkpoint,
+                        self.app_state
+                            .pending_signed_batches
+                            .values()
+                            .cloned()
+                            .collect(),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                self.app_state.turn_checkpoint_restored = true;
+            }
             let expected_turn = self
                 .app_state
                 .last_completed_turn
                 .map_or(Some(0), |turn| turn.checked_add(1))
                 .ok_or_else(|| "The restored turn counter is exhausted.".to_owned())?;
-            if client.current_turn_id().map(|turn| turn.0) != Some(expected_turn) {
+            if self.client_ref()?.current_turn_id().map(|turn| turn.0) != Some(expected_turn) {
                 return Err(
                     "The app snapshot does not match the client's current turn; refusing referee activation."
                         .to_owned(),
                 );
             }
-            client
+            self.client_ref()?
                 .confirm_state_restored()
                 .await
                 .map_err(|error| error.to_string())?;
@@ -822,8 +1181,49 @@ impl Runtime {
         Ok(())
     }
 
+    fn begin_snapshot_collection(&mut self) -> Result<(), String> {
+        let client = self.client_ref()?;
+        let local_peer = client.local_peer();
+        let roster_peers = client
+            .roster()
+            .map(|roster| roster.members().collect::<Vec<_>>())
+            .unwrap_or_default();
+        self.snapshot_expected_responders = roster_peers
+            .into_iter()
+            .filter(|peer| *peer != local_peer)
+            .collect();
+        self.snapshot_responders.clear();
+        self.snapshot_collection_deadline = if self.snapshot_expected_responders.is_empty() {
+            None
+        } else {
+            Some(WebClock.now_ms().saturating_add(
+                u64::try_from(SNAPSHOT_COLLECTION_WINDOW.as_millis()).unwrap_or(u64::MAX),
+            ))
+        };
+        Ok(())
+    }
+
+    fn note_snapshot_response(&mut self, peer: PeerId) {
+        if self.snapshot_expected_responders.contains(&peer) {
+            self.snapshot_responders.insert(peer);
+        }
+        if self
+            .snapshot_expected_responders
+            .is_subset(&self.snapshot_responders)
+        {
+            self.snapshot_collection_deadline = None;
+        }
+    }
+
     async fn handle_timer(&mut self) -> Result<(), String> {
         let now = WebClock.now_ms();
+        if self
+            .snapshot_collection_deadline
+            .is_some_and(|deadline| deadline <= now)
+        {
+            self.snapshot_collection_deadline = None;
+            self.confirm_referee_restore().await?;
+        }
         if self
             .log_collection_deadline
             .is_some_and(|deadline| deadline <= now)
@@ -851,6 +1251,7 @@ impl Runtime {
         [
             self.turn_timer.as_ref().map(|(_, deadline)| *deadline),
             self.log_collection_deadline,
+            self.snapshot_collection_deadline,
         ]
         .into_iter()
         .flatten()
@@ -899,6 +1300,9 @@ impl Runtime {
         self.app_state = AppState::default();
         self.turn_timer = None;
         self.log_collection_deadline = None;
+        self.snapshot_collection_deadline = None;
+        self.snapshot_responders.clear();
+        self.snapshot_expected_responders.clear();
         self.awaiting_referee_restore = false;
     }
 
@@ -1101,27 +1505,4 @@ fn display_peer(peer: PeerId, aliases: &BTreeMap<PeerId, String>) -> String {
         .filter(|alias| !alias.is_empty())
         .cloned()
         .unwrap_or_else(|| peer.to_string().chars().take(8).collect())
-}
-
-fn message_kind(message: &DemoMessage) -> &'static str {
-    match message {
-        DemoMessage::PlayerAlias { .. } => "alias",
-        DemoMessage::GameStarted { .. } => "game start",
-        DemoMessage::GameStateRequest { .. } => "legacy state request",
-        DemoMessage::NoActiveGame { .. } => "legacy no-game reply",
-        DemoMessage::GameStateSnapshot { .. } => "legacy game snapshot",
-        DemoMessage::ClientStateRequest { .. } => "client state request",
-        DemoMessage::ClientStateSnapshot { .. } => "client state snapshot",
-        DemoMessage::GameCheckpoint { .. } => "checkpoint",
-        DemoMessage::RosterChangeProposal { .. } => "legacy roster proposal",
-        DemoMessage::RosterChangeApproval { .. } => "legacy roster approval",
-        DemoMessage::RosterChangeCertificate { .. } => "legacy roster certificate",
-        DemoMessage::RosterActivated { .. } => "legacy roster activation",
-        DemoMessage::ActionBundleRequest { .. } => "legacy action request",
-        DemoMessage::ActionBundleSigned { .. } => "legacy signed action",
-        DemoMessage::ActionBundleBroadcast { .. } => "legacy action broadcast",
-        DemoMessage::Ready { .. } => "legacy readiness",
-        DemoMessage::TurnClosing { .. } => "legacy turn close",
-        DemoMessage::TurnCertificate { .. } => "legacy turn certificate",
-    }
 }

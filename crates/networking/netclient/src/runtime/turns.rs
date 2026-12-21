@@ -3,9 +3,9 @@
 use super::{
     Action, ActionBatch, ActionOrigin, ClientAuth, ClientCodec, ClientError, ClientEvent,
     ClientMessage, ClientTask, Clock, LeadershipState, LeadershipStore, LogEntry, PeerId,
-    ReadyUpdate, SignedActionBatch, SignedCertificate, Transport, TurnCoordinator, TurnEffect,
-    TurnId, TurnInput, TurnLog, TurnPhase, TurnResolution, TurnStatus, VecDeque,
-    roster_boundary_signing_bytes,
+    ReadyUpdate, SignedActionBatch, SignedCertificate, Transport, TurnCoordinator,
+    TurnCoordinatorCheckpoint, TurnEffect, TurnId, TurnInput, TurnLog, TurnPhase, TurnResolution,
+    TurnStatus, VecDeque, roster_boundary_signing_bytes,
 };
 
 impl<T, C, A, S, K> ClientTask<T, C, A, S, K>
@@ -182,6 +182,11 @@ where
             self.broadcast_message(ClientMessage::ActionBatchBroadcast(signed.clone()))
                 .await?;
         }
+        self.game
+            .as_mut()
+            .ok_or_else(|| ClientError::message("no game is active"))?
+            .signed_batches
+            .insert(signed.batch.seat, signed.clone());
         self.emit(ClientEvent::SignedActionsReceived(signed.clone()))
             .await?;
         let turn_log = TurnLog::new(
@@ -395,6 +400,142 @@ where
         self.handle_turn_effects(effects).await
     }
 
+    /// Restore application-verified turn reducer state before the local turn
+    /// has accepted any readiness updates or action logs.
+    pub(super) async fn restore_turn_checkpoint(
+        &mut self,
+        mut checkpoint: TurnCoordinatorCheckpoint<K::TurnResult, K::Action>,
+        signed_batches: Vec<SignedActionBatch<K::Action>>,
+    ) -> Result<(), ClientError>
+    where
+        K::Action: Clone + Ord,
+        K::TurnResult: Clone,
+    {
+        let local_peer = self.mesh.local_id();
+        let (game_id, term, participants, local_seat, seats) = {
+            let game = self
+                .game
+                .as_ref()
+                .ok_or_else(|| ClientError::message("no game is active"))?;
+            let term = match game.machine.state() {
+                LeadershipState::Active { term, .. }
+                | LeadershipState::Paused { term, .. }
+                | LeadershipState::ElectedAwaitingActivation { term, .. } => *term,
+                LeadershipState::AwaitingInitialElection | LeadershipState::Voting { .. } => {
+                    return Err(ClientError::message(
+                        "turn state cannot be restored during an election",
+                    ));
+                }
+            };
+            let participants = game.seats.values().copied().collect::<Vec<_>>();
+            let local_seat = game.seat(local_peer);
+            let seats = game.seats.clone();
+            if let Some(coordinator) = &game.coordinator {
+                let current = coordinator.checkpoint();
+                if current.phase != TurnPhase::Open
+                    || !current.readiness.is_empty()
+                    || !current.logs.is_empty()
+                {
+                    return Err(ClientError::message(
+                        "cannot replace a turn reducer that has already advanced",
+                    ));
+                }
+            }
+            (
+                game.id.as_bytes().to_vec(),
+                term,
+                participants,
+                local_seat,
+                seats,
+            )
+        };
+
+        let logged_actions = checkpoint
+            .logs
+            .iter()
+            .flat_map(|log| {
+                log.entries.iter().map(|entry| turnstate::ResolvedAction {
+                    seat: log.seat,
+                    origin: log.origin,
+                    action: entry.action.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+        super::game::validate_history_batches(
+            &self.auth,
+            &self.codec,
+            &signed_batches,
+            &logged_actions,
+            &seats,
+            &checkpoint.context,
+        )?;
+        let logged_player_seats = checkpoint
+            .logs
+            .iter()
+            .filter_map(|log| (log.origin == super::ActionOrigin::Player).then_some(log.seat))
+            .collect::<std::collections::BTreeSet<_>>();
+        let signed_player_seats = signed_batches
+            .iter()
+            .map(|batch| batch.batch.seat)
+            .collect::<std::collections::BTreeSet<_>>();
+        if logged_player_seats != signed_player_seats {
+            return Err(ClientError::message(
+                "restored signed batches do not match the collected player logs",
+            ));
+        }
+        checkpoint = normalize_turn_checkpoint(checkpoint, &game_id, term, &participants)?;
+        let local_ready_revision = local_seat
+            .and_then(|seat| {
+                checkpoint
+                    .readiness
+                    .iter()
+                    .find_map(|(known_seat, revision, _)| {
+                        (*known_seat == seat).then_some(*revision)
+                    })
+            })
+            .unwrap_or_default();
+        let coordinator = TurnCoordinator::restore(checkpoint.clone()).map_err(ClientError::new)?;
+
+        let game = self
+            .game
+            .as_mut()
+            .ok_or_else(|| ClientError::message("no game is active"))?;
+        game.turn_id = checkpoint.context.turn_id.0;
+        game.previous_turn = checkpoint.previous_turn;
+        game.local_ready_revision = local_ready_revision;
+        game.coordinator = Some(coordinator);
+        game.signed_batches = signed_batches
+            .into_iter()
+            .map(|batch| (batch.batch.seat, batch))
+            .collect();
+
+        self.refresh_turn_view().await?;
+        self.resume_restored_turn().await
+    }
+
+    /// Resume reducer effects after a verified local referee becomes active.
+    pub(super) async fn resume_restored_turn(&mut self) -> Result<(), ClientError> {
+        if self
+            .game
+            .as_ref()
+            .and_then(|game| match game.machine.state() {
+                LeadershipState::Active { referee, .. } => Some(*referee),
+                _ => None,
+            })
+            != Some(self.mesh.local_id())
+        {
+            return Ok(());
+        }
+        let effects = self
+            .game
+            .as_ref()
+            .and_then(|game| game.coordinator.as_ref())
+            .ok_or_else(|| ClientError::message("no turn is active"))?
+            .resume_effects()
+            .map_err(ClientError::new)?;
+        self.handle_turn_effects(effects).await
+    }
+
     /// Execute ordered turn effects, including signing and broadcasting certificates.
     pub(super) async fn handle_turn_effects(
         &mut self,
@@ -450,56 +591,81 @@ where
                     effects.extend(more);
                 }
                 TurnEffect::GossipCertificate(certificate) => {
-                    if self.active_referee()? != self.mesh.local_id() {
-                        return Err(ClientError::message(
-                            "only the active referee can broadcast a turn certificate",
-                        ));
-                    }
-                    let roster_change = self
-                        .game
-                        .as_ref()
-                        .and_then(|game| game.pending_roster_change.as_ref())
-                        .and_then(|pending| pending.certificate.clone());
-                    let roster_change_signature = match &roster_change {
-                        Some(committed) => {
-                            let turn_statement = self
-                                .codec
-                                .turn_certificate_signing_bytes(&certificate.body)
-                                .map_err(ClientError::new)?;
-                            let statement = roster_boundary_signing_bytes(
-                                &turn_statement,
-                                &certificate.signature,
-                                committed,
-                            )?;
-                            Some(self.auth.sign(&statement).map_err(ClientError::new)?)
-                        }
-                        None => None,
-                    };
-                    let boundary_message = ClientMessage::TurnCertificate {
-                        certificate: certificate.clone(),
-                        roster_change: roster_change.clone(),
-                        roster_change_signature,
-                    };
-                    if let Some(committed) = &roster_change {
-                        self.persist_roster_baseline(committed)?;
-                    }
-                    self.broadcast_message(boundary_message.clone()).await?;
-                    if let Some(committed) = &roster_change {
-                        self.send_message(committed.proposal.added_peer, boundary_message)
-                            .await?;
-                    }
-                    self.advance_turn(certificate, roster_change).await?;
+                    self.broadcast_turn_certificate(certificate).await?;
                 }
             }
         }
         self.refresh_turn_view().await
     }
 
+    /// Broadcast a certified turn with its signed batches and optional roster boundary.
+    async fn broadcast_turn_certificate(
+        &mut self,
+        certificate: SignedCertificate<K::TurnResult, K::Action>,
+    ) -> Result<(), ClientError> {
+        if self.active_referee()? != self.mesh.local_id() {
+            return Err(ClientError::message(
+                "only the active referee can broadcast a turn certificate",
+            ));
+        }
+        let roster_change = self
+            .game
+            .as_ref()
+            .and_then(|game| game.pending_roster_change.as_ref())
+            .and_then(|pending| pending.certificate.clone());
+        let roster_change_signature = match &roster_change {
+            Some(committed) => {
+                let turn_statement = self
+                    .codec
+                    .turn_certificate_signing_bytes(&certificate.body)
+                    .map_err(ClientError::new)?;
+                let statement = roster_boundary_signing_bytes(
+                    &turn_statement,
+                    &certificate.signature,
+                    committed,
+                )?;
+                Some(self.auth.sign(&statement).map_err(ClientError::new)?)
+            }
+            None => None,
+        };
+        let signed_batches = self
+            .game
+            .as_ref()
+            .ok_or_else(|| ClientError::message("no game is active"))?
+            .signed_batches
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        let boundary_message = ClientMessage::TurnCertificate {
+            certificate: certificate.clone(),
+            signed_batches: signed_batches.clone(),
+            roster_change: roster_change.clone(),
+            roster_change_signature: roster_change_signature.clone(),
+        };
+        if let Some(committed) = &roster_change {
+            self.persist_roster_baseline(committed)?;
+        }
+        self.broadcast_message(boundary_message.clone()).await?;
+        if let Some(committed) = &roster_change {
+            self.send_message(committed.proposal.added_peer, boundary_message)
+                .await?;
+        }
+        self.advance_turn(
+            certificate,
+            signed_batches,
+            roster_change,
+            roster_change_signature,
+        )
+        .await
+    }
+
     /// Validate a completed turn and initialize the following turn.
     pub(super) async fn advance_turn(
         &mut self,
         certificate: SignedCertificate<K::TurnResult, K::Action>,
+        signed_batches: Vec<SignedActionBatch<K::Action>>,
         roster_change: Option<crate::CommittedRosterChange>,
+        roster_change_signature: Option<Vec<u8>>,
     ) -> Result<(), ClientError> {
         let context = certificate.body.context.clone();
         let result = certificate.body.result.clone();
@@ -540,11 +706,19 @@ where
             .ok_or_else(|| ClientError::message("turn identifier exhausted"))?;
         game.previous_turn = Some(context.turn_id);
         game.turn_id = next_turn;
-        game.last_certificate = Some(certificate);
+        game.last_certificate = Some(certificate.clone());
+        game.signed_batches.clear();
         game.coordinator = None;
         self.start_turn_if_needed()?;
-        self.emit(ClientEvent::TurnResolved { context, result })
-            .await?;
+        self.emit(ClientEvent::TurnResolved {
+            context,
+            result,
+            certificate,
+            signed_batches,
+            roster_change,
+            roster_change_signature,
+        })
+        .await?;
         self.refresh_turn_view().await
     }
 
@@ -573,5 +747,80 @@ where
             view.turn.clone_from(&status);
         }
         self.emit(ClientEvent::TurnChanged(status)).await
+    }
+}
+
+pub(super) fn normalize_turn_checkpoint<R, A>(
+    mut checkpoint: TurnCoordinatorCheckpoint<R, A>,
+    game_id: &[u8],
+    term: u64,
+    participants: &[super::SeatId],
+) -> Result<TurnCoordinatorCheckpoint<R, A>, ClientError> {
+    if checkpoint.context.game_id.as_bytes() != game_id {
+        return Err(ClientError::message(
+            "turn checkpoint belongs to a different game",
+        ));
+    }
+    if checkpoint.context.turn_id.0.checked_sub(1) != checkpoint.previous_turn.map(|id| id.0) {
+        return Err(ClientError::message(
+            "turn checkpoint has inconsistent previous-turn state",
+        ));
+    }
+    if checkpoint.phase == TurnPhase::Certified {
+        return Err(ClientError::message(
+            "a certified turn must be recovered from its signed certificate",
+        ));
+    }
+    let mut expected = participants.to_vec();
+    expected.sort_unstable();
+    let mut restored_participants = checkpoint.participants.clone();
+    restored_participants.sort_unstable();
+    if restored_participants != expected {
+        return Err(ClientError::message(
+            "turn checkpoint participants do not match the game roster",
+        ));
+    }
+
+    checkpoint.context.leadership_term = super::LeadershipTerm(term);
+    if let Some(certificate) = &mut checkpoint.pending_certificate {
+        certificate.context.leadership_term = super::LeadershipTerm(term);
+    }
+    Ok(checkpoint)
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+    use crate::TurnContext;
+
+    fn checkpoint() -> TurnCoordinatorCheckpoint<String, String> {
+        let context = TurnContext {
+            game_id: turnstate::GameId::new(b"restore-test".to_vec()),
+            turn_id: TurnId(0),
+            leadership_term: turnstate::LeadershipTerm(3),
+        };
+        TurnCoordinator::new(context, None, [turnstate::SeatId(0)])
+            .expect("turn coordinator")
+            .checkpoint()
+    }
+
+    #[test]
+    fn restore_rebinds_term_after_validating_game_and_roster() {
+        let restored =
+            normalize_turn_checkpoint(checkpoint(), b"restore-test", 4, &[turnstate::SeatId(0)])
+                .expect("valid checkpoint");
+
+        assert_eq!(
+            restored.context.leadership_term,
+            turnstate::LeadershipTerm(4)
+        );
+    }
+
+    #[test]
+    fn restore_rejects_a_checkpoint_for_a_different_roster() {
+        let result =
+            normalize_turn_checkpoint(checkpoint(), b"restore-test", 4, &[turnstate::SeatId(1)]);
+
+        assert!(result.is_err());
     }
 }

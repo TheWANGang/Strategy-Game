@@ -83,6 +83,7 @@ where
                     if matches!(state, LeadershipState::Active { .. }) {
                         self.start_turn_if_needed()?;
                         self.refresh_turn_view().await?;
+                        self.resume_restored_turn().await?;
                     } else {
                         self.refresh_turn_view().await?;
                     }
