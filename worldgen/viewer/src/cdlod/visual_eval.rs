@@ -37,10 +37,23 @@ pub struct VisualSiteReport {
     pub z_m: f32,
     pub warnings: Vec<String>,
     pub frames: Vec<VisualFrameReport>,
+    pub rot_frames: Vec<RotFrameReport>,
+    pub anim_gif_frames: Vec<String>,
+    pub pan_gif_frames: Vec<String>,
     pub zoom_lum_drift: Option<f32>,
     pub pan_diff_pct: Option<f32>,
     pub temporal: Option<TemporalReport>,
     pub physics_alignment: Option<PhysicsAlignmentReport>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RotFrameReport {
+    pub zoom: String,
+    pub yaw_deg: f32,
+    pub file: String,
+    pub tex_to_form_ratio: f32,
+    pub orphan_dab_pct: f32,
+    pub sky_hole_pct: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,6 +128,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
     let w: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(640);
     let h: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(360);
     let no_images = std::env::var_os("VISUAL_NO_IMAGES").is_some();
+    let no_gifs = std::env::var_os("VISUAL_NO_GIFS").is_some();
     let tags: Vec<String> = std::env::var("VISUAL_TAGS")
         .ok()
         .map(|s| s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
@@ -155,25 +169,43 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
     renderer.load_world(&device, &queue, &world);
 
     let zooms: [(&str, f32, f32); 5] = [
-        ("macro", 85.0, 36.0),
+        ("superclose", 70.0, 36.0), // exact MIN_HALF_W_M max viewer zoom
         ("vclose", 180.0, 36.0),
         ("close", 400.0, 36.0),
         ("mid", 1400.0, 36.0),
         ("far", 5000.0, 36.0),
     ];
+    let rot_zooms: [(&str, f32, f32); 3] = [
+        ("superclose", 70.0, 36.0),
+        ("close", 400.0, 36.0),
+        ("mid", 1400.0, 36.0),
+    ];
+    let rot_yaws: [f32; 4] = [45.0, 135.0, 225.0, 315.0];
     let yaw = 45.0_f32;
     let sun_dir = glam::Vec3::new(-0.55, 0.72, 0.42).normalize();
+    let bursts_dir = Path::new(&out_dir).join("bursts");
+    if !no_images && !no_gifs {
+        std::fs::create_dir_all(&bursts_dir).map_err(|e| e.to_string())?;
+    }
 
     let mut site_reports = Vec::new();
     let mut all_warnings = Vec::new();
     let mut summary_tsv = String::from(
-        "site\tmacro_t2f\tclose_t2f\tclose_orphan%\tclose_sky%\tpan_diff%\tflicker%\t\
+        "site\tsuper_t2f\tclose_t2f\tclose_orphan%\tclose_sky%\tpan_diff%\tflicker%\t\
          depth_rho\tflow_align\twhite%\tpatchy_x\tdome_m\tgrey_rim%\tfrags\tnorm_rho\n",
     );
 
     for tag in &tags {
-        let target = pick_focus_site(&world, &scale, tag);
+        let mut target = pick_focus_site(&world, &scale, tag);
+        // Aim at the actual terrain surface height so high ground doesn't clip at superclose zoom.
+        let cx = ((target.x / scale.cell_m) as usize).min(world.terrain.width.saturating_sub(1));
+        let cz = ((target.z / scale.cell_m) as usize).min(world.terrain.height.saturating_sub(1));
+        target.y = world.terrain.surface_m(cz * world.terrain.width + cx) as f64;
+
         let mut frames = Vec::new();
+        let mut rot_frames = Vec::new();
+        let mut anim_gif_frames = Vec::new();
+        let mut pan_gif_frames = Vec::new();
         let mut close_rgba: Option<Vec<u8>> = None;
         let mut mid_rgba: Option<Vec<u8>> = None;
         let mut phys_align: Option<PhysicsAlignmentReport> = None;
@@ -181,7 +213,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         renderer.time_override_s = Some(0.0);
         for (zl, half_w, pitch) in zooms {
             let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
-            if zl == "macro" {
+            if zl == "superclose" {
                 if matches!(tag.as_str(), "ford" | "mouth" | "beach" | "peak" | "source") {
                     if let Some((n, pts)) = renderer.read_ground_lattice(&device, &queue)? {
                         phys_align = Some(analyze_lattice_physics(zl, n, &pts, sun_dir));
@@ -202,39 +234,83 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
             frames.push(m);
         }
 
-        // Zoom mean-luminance conservation: compare close view against central 1/4x1/4 footprint of mid.
+        // Per-site rotation matrix: 4 compass angles x (superclose, close, mid).
+        for (zl, half_w, pitch) in rot_zooms {
+            for &ry in &rot_yaws {
+                let rgba = renderer.render_snapshot(&device, &queue, target, half_w, ry, pitch, w, h)?;
+                let file = format!("{seed}-{tag}-rot-{zl}-{ry:.0}.png");
+                if !no_images {
+                    write_png(&Path::new(&out_dir).join(&file), w, h, &rgba)?;
+                }
+                let fm = analyze_frame(&rgba, w, h);
+                rot_frames.push(RotFrameReport {
+                    zoom: zl.to_string(),
+                    yaw_deg: ry,
+                    file,
+                    tex_to_form_ratio: fm.tex_to_form_ratio,
+                    orphan_dab_pct: fm.orphan_dab_pct,
+                    sky_hole_pct: fm.sky_hole_pct,
+                });
+            }
+        }
+
+        // Zoom mean-luminance conservation: compare close view against central footprint of mid.
         let zoom_lum_drift = match (&close_rgba, &mid_rgba) {
-            (Some(c), Some(m)) => Some(mean_lum_full(c, w, h) - mean_lum_center_crop(m, w, h, 4)),
+            (Some(c), Some(m)) => Some(mean_lum_full(c, w, h) - mean_lum_center_crop(m, w, h, 3)),
             _ => None,
         };
 
-        // Static-land pan invariance: pan horizontally by an exact integer multiple of art pixels.
-        let pan_diff_pct = if matches!(tag.as_str(), "wood" | "beach" | "ford") {
+        // Static-land pan invariance + pan GIF burst on ford/mouth/wood.
+        let pan_diff_pct = if matches!(tag.as_str(), "wood" | "mouth" | "ford") {
             let half_w = 400.0_f32;
             let shift_art_px = 4_i32;
             let shift_px = shift_art_px * ART_SCALE as i32;
             let px_m = (2.0 * half_w) / w as f32;
             let yaw_rad = yaw.to_radians();
-            // Camera right vector in XZ plane (matches ortho camera convention).
             let right_x = yaw_rad.cos() as f64;
             let right_z = -yaw_rad.sin() as f64;
             let panned = DVec3::new(
                 target.x + right_x * (shift_px as f64 * px_m as f64),
-                0.0,
+                target.y,
                 target.z + right_z * (shift_px as f64 * px_m as f64),
             );
             let panned_rgba = renderer.render_snapshot(&device, &queue, panned, half_w, yaw, 36.0, w, h)?;
-            close_rgba.as_ref().map(|base| pan_diff(base, &panned_rgba, w, h, shift_px))
+            let diff = close_rgba.as_ref().map(|base| pan_diff(base, &panned_rgba, w, h, shift_px));
+
+            if !no_images && !no_gifs {
+                for step in 0..10i32 {
+                    let off = (step - 4) * (ART_SCALE as i32 * 2);
+                    let pt = DVec3::new(
+                        target.x + right_x * (off as f64 * px_m as f64),
+                        target.y,
+                        target.z + right_z * (off as f64 * px_m as f64),
+                    );
+                    let rgba = renderer.render_snapshot(&device, &queue, pt, half_w, yaw, 36.0, w, h)?;
+                    let rel = format!("bursts/{seed}-{tag}-pan-{step:02}.png");
+                    write_png(&Path::new(&out_dir).join(&rel), w, h, &rgba)?;
+                    pan_gif_frames.push(rel);
+                }
+            }
+            diff
         } else {
             None
         };
 
-        // Temporal burst on water sites (flicker & Valve dual-phase contrast dip).
+        // Temporal burst & animation GIF on water sites (flicker & Valve dual-phase contrast dip).
         let temporal = if matches!(tag.as_str(), "ford" | "mouth") {
+            let n_frames = if !no_images && !no_gifs { 10 } else { 4 };
             let mut seq = Vec::with_capacity(4);
-            for k in 0..4 {
+            for k in 0..n_frames {
                 renderer.time_override_s = Some(k as f32 * 0.2);
-                seq.push(renderer.render_snapshot(&device, &queue, target, 350.0, yaw, 36.0, w, h)?);
+                let rgba = renderer.render_snapshot(&device, &queue, target, 400.0, yaw, 36.0, w, h)?;
+                if !no_images && !no_gifs {
+                    let rel = format!("bursts/{seed}-{tag}-anim-{k:02}.png");
+                    write_png(&Path::new(&out_dir).join(&rel), w, h, &rgba)?;
+                    anim_gif_frames.push(rel);
+                }
+                if k < 4 {
+                    seq.push(rgba);
+                }
             }
             renderer.time_override_s = Some(0.0);
             Some(analyze_temporal(&seq, w, h))
@@ -301,6 +377,9 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
             z_m: target.z as f32,
             warnings: site_warns,
             frames,
+            rot_frames,
+            anim_gif_frames,
+            pan_gif_frames,
             zoom_lum_drift,
             pan_diff_pct,
             temporal,
