@@ -27,8 +27,6 @@ const SUBDIV: usize = 3;
 const MIN_DROP_M: f32 = 0.06;
 /// Minimum climate-weighted discharge (`flow_accum * runoff`) where a stream enters the network.
 const SPRING_DISCHARGE: f32 = 14.0;
-/// Reference discharge for a full majestic mainstem river (power-law scaling below this).
-const MAINSTEM_DISCHARGE: f32 = 2_400.0;
 
 /// River mouth morphology driven by the balance of sediment, tides/shelter, and waves.
 #[repr(u8)]
@@ -75,9 +73,11 @@ pub struct RiverSegment {
     pub meta: [f32; 2],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Node {
     p: [f32; 2],
+    /// Bankfull discharge (m^3/s).
+    q: f32,
     hw: f32,
     depth: f32,
     y: f32,
@@ -85,6 +85,255 @@ struct Node {
     curv: f32,
     hard: f32,
     sed: f32,
+}
+
+/// The stream network as points along each stream's line, for setting its water level from
+/// the ground the renderer draws there (mod.rs `settle_river_levels`).
+///
+/// A stream's water lies on its own bed: at each point the level is the lowest ground across
+/// the channel, less a little, and it never rises downstream (where the ground along the line
+/// rises, the stream has cut through it, so the level carries on from upstream). It is not
+/// hung from cell elevations: the ground drawn between cell centres can lie tens of metres off
+/// them, and water hung from them stood above its banks. The points are a few metres apart,
+/// and the segments drawn from them break wherever the level bends off a straight run, so the
+/// water follows a long profile that steepens and eases within a cell.
+#[derive(Debug, Clone, Default)]
+pub struct RiverLevels {
+    edges: Vec<Edge>,
+    /// Ground probes along every edge, in edge order.
+    pub nodes: Vec<LevelNode>,
+}
+
+/// One cell-to-cell reach: a Catmull-Rom curve and what its two ends carry.
+#[derive(Debug, Clone)]
+struct Edge {
+    a: Node,
+    b: Node,
+    meta: [f32; 2],
+    /// Its points from `a` (u = 0) to `b` (u = 1), evenly in `u`.
+    nodes: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LevelNode {
+    /// On the stream's line (canonical world metres, XZ).
+    pub p: [f32; 2],
+    /// Downstream unit direction, for probing across the channel.
+    pub dir: [f32; 2],
+    pub hw: f32,
+    /// Bankfull discharge (m^3/s), for the depth at the settled fall.
+    pub q: f32,
+    /// The next point downstream, or `u32::MAX` at an outlet.
+    pub down: u32,
+    /// Upstream-first rank: a point's donors all rank below it.
+    pub rank: u64,
+    /// The level of the lake or sea this point is an outlet into (fixed), else NaN.
+    pub outlet: f32,
+}
+
+/// How far from its line a stream's water may spread (m; `surf_reach` in synth.wgsl). Its
+/// level is read across the same width, so it never stands over ground lower than itself.
+fn water_reach(hw: f32) -> f32 {
+    hw * 1.5 + 0.5
+}
+
+/// Probes per point, across the water's reach: the centre and both edges.
+pub const PROBES_PER_NODE: usize = 3;
+const PROBE_ACROSS: [f32; PROBES_PER_NODE] = [0.0, -1.0, 1.0];
+/// Points along a stream about this far apart (m).
+const PROBE_STEP_M: f32 = 4.0;
+/// A drawn segment breaks where the settled level leaves its straight run by more than this (m).
+const LEVEL_TOL_M: f32 = 0.2;
+
+impl RiverLevels {
+    /// The cells the streams' lines run through (with repeats).
+    pub fn cells<'a>(&'a self, world: &'a World, cell_m: f32) -> impl Iterator<Item = usize> + 'a {
+        self.nodes.iter().filter_map(move |n| {
+            world.terrain.index((n.p[0] / cell_m).floor() as i64, (n.p[1] / cell_m).floor() as i64)
+        })
+    }
+
+    /// Where to read the ground: `PROBES_PER_NODE` points a node, across its channel.
+    pub fn probe_points(&self) -> Vec<[f32; 2]> {
+        let mut out = Vec::with_capacity(self.nodes.len() * PROBES_PER_NODE);
+        for n in &self.nodes {
+            let side = [-n.dir[1], n.dir[0]];
+            for k in PROBE_ACROSS {
+                let r = k * water_reach(n.hw);
+                out.push([n.p[0] + side[0] * r, n.p[1] + side[1] * r]);
+            }
+        }
+        out
+    }
+
+    /// Water level per point from the ground read at `probe_points` (same order).
+    pub fn settle(&self, ground: &[f32]) -> Vec<f32> {
+        let n = self.nodes.len();
+        assert_eq!(ground.len(), n * PROBES_PER_NODE);
+        // An outlet holds its water's level only where that water is drawn. Elsewhere (a
+        // sea cell the smooth ground stands far above) the stream stays on the ground.
+        let outlet: Vec<f32> = (0..n)
+            .map(|i| {
+                let level = self.nodes[i].outlet;
+                if ground[i * PROBES_PER_NODE] <= level + 0.05 { level } else { f32::NAN }
+            })
+            .collect();
+        // On the ground: the lowest of the cross-section, less a hand's breadth (at bankfull
+        // a stream runs just below its banks).
+        let mut y: Vec<f32> = (0..n)
+            .map(|i| {
+                let g = ground[i * PROBES_PER_NODE..(i + 1) * PROBES_PER_NODE]
+                    .iter()
+                    .copied()
+                    .fold(f32::INFINITY, f32::min);
+                if outlet[i].is_finite() { outlet[i] } else { g - 0.1 }
+            })
+            .collect();
+        // Downhill all the way: upstream first, each point lowers the next one down to its
+        // own level less the least fall.
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        order.sort_by_key(|&i| self.nodes[i as usize].rank);
+        for &i in &order {
+            let nd = &self.nodes[i as usize];
+            if nd.down != u32::MAX && !outlet[nd.down as usize].is_finite() {
+                let dn = &self.nodes[nd.down as usize];
+                let len = ((dn.p[0] - nd.p[0]).powi(2) + (dn.p[1] - nd.p[1]).powi(2)).sqrt();
+                let least = MIN_DROP_M * len / 100.0;
+                y[nd.down as usize] = y[nd.down as usize].min(y[i as usize] - least);
+            }
+        }
+        // No lower than the lake or sea the stream runs into: there that water backs up.
+        let mut base = vec![f32::NAN; n];
+        for &i in order.iter().rev() {
+            let nd = &self.nodes[i as usize];
+            base[i as usize] = if outlet[i as usize].is_finite() {
+                outlet[i as usize]
+            } else if nd.down != u32::MAX {
+                base[nd.down as usize]
+            } else {
+                f32::NAN
+            };
+        }
+        for i in 0..n {
+            if base[i].is_finite() {
+                y[i] = y[i].max(base[i]);
+            }
+        }
+        y
+    }
+
+    /// The segments to draw: each edge in `SUBDIV` pieces along its curve, and with settled
+    /// `levels` also broken wherever the level bends off a straight run (Douglas-Peucker on
+    /// the long profile), up to `max_segments` in all (mainstems first).
+    pub fn segments(&self, levels: Option<&[f32]>, max_segments: usize) -> Vec<RiverSegment> {
+        let mut out = Vec::new();
+        let mut budget = max_segments.saturating_sub(self.edges.len() * SUBDIV);
+        for e in &self.edges {
+            let k = e.nodes.len() - 1;
+            let mut cuts: Vec<usize> = (0..=SUBDIV).map(|j| j * k / SUBDIV).collect();
+            if let Some(y) = levels {
+                let s: Vec<f32> = {
+                    let mut acc = 0.0;
+                    let mut v = vec![0.0];
+                    for w in e.nodes.windows(2) {
+                        let (p, q) = (self.nodes[w[0] as usize].p, self.nodes[w[1] as usize].p);
+                        acc += ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+                        v.push(acc);
+                    }
+                    v
+                };
+                let yv: Vec<f32> = e.nodes.iter().map(|&n| y[n as usize]).collect();
+                let mut extra = Vec::new();
+                for j in 0..SUBDIV {
+                    simplify(&s, &yv, cuts[j], cuts[j + 1], LEVEL_TOL_M, &mut extra);
+                }
+                let take = extra.len().min(budget);
+                budget -= take;
+                // Keep the largest departures when the budget runs short.
+                extra.sort_by(|a, b| b.1.total_cmp(&a.1));
+                cuts.extend(extra[..take].iter().map(|x| x.0));
+                cuts.sort_unstable();
+                cuts.dedup();
+            }
+            let lerp = |x: f32, y: f32, k: f32| x + (y - x) * k;
+            let (a, b) = (&e.a, &e.b);
+            for w in cuts.windows(2) {
+                let (i0, i1) = (w[0], w[1]);
+                let (u0, u1) = (i0 as f32 / k as f32, i1 as f32 / k as f32);
+                let (n0, n1) = (&self.nodes[e.nodes[i0] as usize], &self.nodes[e.nodes[i1] as usize]);
+                let (water, depth) = match levels {
+                    Some(y) => {
+                        let (y0, y1) = (y[e.nodes[i0] as usize], y[e.nodes[i1] as usize]);
+                        let len = ((n1.p[0] - n0.p[0]).powi(2) + (n1.p[1] - n0.p[1]).powi(2)).sqrt().max(0.5);
+                        let slope = (y0 - y1).max(0.0) / len;
+                        ([y0, y1], [flow_depth(n0.q, 2.0 * n0.hw, slope), flow_depth(n1.q, 2.0 * n1.hw, slope)])
+                    }
+                    None => (
+                        [lerp(a.y, b.y, u0), lerp(a.y, b.y, u1)],
+                        [lerp(a.depth, b.depth, u0), lerp(a.depth, b.depth, u1)],
+                    ),
+                };
+                out.push(RiverSegment {
+                    p0: n0.p,
+                    p1: n1.p,
+                    half_width_m: [n0.hw, n1.hw],
+                    depth_m: depth,
+                    water_y_m: water,
+                    s_m: [lerp(a.s_m, b.s_m, u0), lerp(a.s_m, b.s_m, u1)],
+                    curv: [lerp(a.curv, b.curv, u0), lerp(a.curv, b.curv, u1)],
+                    meta: e.meta,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Douglas-Peucker on the profile `(s, y)` between `i0` and `i1`: the points where it leaves
+/// the straight run by more than `tol`, with how far.
+fn simplify(s: &[f32], y: &[f32], i0: usize, i1: usize, tol: f32, out: &mut Vec<(usize, f32)>) {
+    if i1 <= i0 + 1 {
+        return;
+    }
+    let (s0, s1, y0, y1) = (s[i0], s[i1], y[i0], y[i1]);
+    let mut best = (i0, 0.0_f32);
+    for i in i0 + 1..i1 {
+        let t = if s1 > s0 { (s[i] - s0) / (s1 - s0) } else { 0.5 };
+        let d = (y[i] - (y0 + (y1 - y0) * t)).abs();
+        if d > best.1 {
+            best = (i, d);
+        }
+    }
+    if best.1 > tol {
+        out.push(best);
+        simplify(s, y, i0, best.0, tol, out);
+        simplify(s, y, best.0, i1, tol, out);
+    }
+}
+
+/// Bankfull discharge (m^3/s) of a catchment of `area_km2`: a regional curve,
+/// `Q = 1.5 r A^0.75` (Dunne and Leopold 1978, humid temperate basins), with `r` the
+/// climate's runoff relative to such a basin (dry basins carry far less).
+pub(super) fn bankfull_q(area_km2: f32, runoff: f32) -> f32 {
+    1.5 * runoff * area_km2.max(1e-4).powf(0.75)
+}
+
+/// Bankfull width (m): `w = 4 Q^0.5` (Leopold and Maddock 1953; Lacey's exponent). No
+/// minimum: a channel head is a rill.
+pub(super) fn bankfull_width(q: f32) -> f32 {
+    4.0 * q.max(0.0).sqrt()
+}
+
+/// Flow depth (m) at bankfull discharge `q` in a channel `width` wide falling at `slope`:
+/// continuity, `Q = w d v`, with Manning's `v = d^(2/3) S^(1/2) / n`. Steep streams are rough
+/// (Jarrett 1984: `n = 0.39 S^0.38 R^-0.16`, with `R ~ d`), so they run shallow and fast;
+/// gentle rivers take `n = 0.03`.
+pub(super) fn flow_depth(q: f32, width: f32, slope: f32) -> f32 {
+    let s = slope.clamp(0.0005, 1.5);
+    let w = width.max(0.1);
+    let jarrett = (0.39 * q / (w * s.powf(0.12))).powf(1.0 / 1.827);
+    let manning = (q * 0.03 / (w * s.sqrt())).powf(0.6);
+    jarrett.max(manning).max(0.02)
 }
 
 /// Relative bedrock hardness in `[0.0, 1.0]` (1.0 = granite/basalt, 0.0 = soft shale/clay).
@@ -169,7 +418,7 @@ pub fn extract_river_network(
     world: &World,
     scale: &ScaleConfig,
     max_segments: usize,
-) -> (Vec<RiverSegment>, Vec<RiverMouth>) {
+) -> (Vec<RiverSegment>, Vec<RiverMouth>, RiverLevels) {
     let t = &world.terrain;
     let w = t.width;
     let h = t.height;
@@ -183,16 +432,26 @@ pub fn extract_river_network(
         let m = t.moisture[i].clamp(0.0, 1.0);
         0.18 + 1.22 * m * m
     };
-    let discharge = |i: usize| -> f32 { t.flow_accum[i] as f32 * runoff(i) };
-
-    // One continuous network weighted by climate runoff: dry rills fall away naturally instead
-    // of turning every valley into a full-size river.
-    let in_network = |i: usize| {
-        if (t.flags[i] & flags::IS_RIVER) != 0 && discharge(i) >= SPRING_DISCHARGE * 0.65 {
-            return true;
+    // A stream carries the runoff of all the land above it, so it only grows downstream and
+    // runs until it meets water. (Taking the whole catchment at the local cell's moisture made
+    // streams shrink and die on entering drier ground.)
+    let mut carried: Vec<f32> = (0..w * h).map(runoff).collect();
+    let mut network: Vec<bool> = vec![false; w * h];
+    let mut upstream_first: Vec<usize> = (0..w * h).filter(|&i| t.is_land(i)).collect();
+    upstream_first.sort_by_key(|&i| t.flow_accum[i]);
+    for &i in &upstream_first {
+        let start = if (t.flags[i] & flags::IS_RIVER) != 0 { SPRING_DISCHARGE * 0.65 } else { SPRING_DISCHARGE };
+        network[i] |= carried[i] >= start;
+        let d = t.flow_dir[i] as usize;
+        if d >= 8 {
+            continue;
         }
-        t.is_land(i) && discharge(i) >= SPRING_DISCHARGE
-    };
+        if let Some(ni) = t.index((i % w) as i64 + D8_DX[d], (i / w) as i64 + D8_DY[d]) {
+            carried[ni] += carried[i];
+            network[ni] |= network[i] && t.is_land(ni);
+        }
+    }
+    let in_network = |i: usize| network[i];
 
     let mut next = vec![usize::MAX; w * h];
     let mut trib = vec![usize::MAX; w * h];
@@ -326,28 +585,24 @@ pub fn extract_river_network(
     }
 
     let node = |i: usize, y: f32, accum: u32, s_m: f32, curv: f32| {
-        // Leopold & Maddock (1953) power-law hydraulic geometry driven by climate-weighted discharge:
-        //   W ~ Q^0.50,  D ~ Q^0.38
-        // Eliminates the "8 Hudsons joining the Hudson" look of logarithmic scaling: a brook with
-        // 1/25th the discharge is genuinely 1/5th as wide!
-        let q = (accum.max(1) as f32 * runoff(i)).max(1.0);
-        let q_norm = (q / MAINSTEM_DISCHARGE).clamp(0.0, 1.8);
-        let w_pow = q_norm.powf(0.50);
-        let d_pow = q_norm.powf(0.38);
-
+        // Bankfull hydraulic geometry from the catchment (see `bankfull_q`): width grows
+        // continuously from the channel head, depth comes from the reach's fall.
+        let area_km2 = accum.max(1) as f32 * cell * cell * 1e-6;
+        let q = bankfull_q(area_km2, carried[i] / t.flow_accum[i].max(1) as f32);
         let hard = rock_hardness(t.rock[i]);
         // Hard rock pinches rivers into narrow gorges; soft rock widens floodplains.
         let rock_w = 1.18 - 0.48 * hard;
         let flare = (-(y - sea).max(0.0) / 10.0).exp();
         let mouth_u = mouth_kind_of[i];
         let flare_gain = if mouth_u == RiverMouthKind::Estuary as u8 { 0.24 } else { 0.12 };
-
-        let max_hw = scale.river_max_half_width_m * 0.72;
-        let half_w = (max_hw * w_pow * rock_w * (1.0 + flare_gain * flare)).max(1.0);
-        let depth = (scale.river_max_depth_m * d_pow * (1.0 - 0.38 * flare)).max(0.35);
+        let width = bankfull_width(q) * rock_w;
+        let half_w = 0.5 * width * (1.0 + flare_gain * flare);
+        let slope = if surface[i].is_finite() { (surface[i] - below_of[i]).max(0.0) / cell } else { 0.0 };
+        let depth = flow_depth(q, width, slope);
         let sed_n = ((sed_accum[i] / (accum.max(1) as f32 * 0.35 + 1.0)) * 0.85).clamp(0.0, 0.92);
         Node {
             p: centre(i),
+            q,
             hw: half_w,
             depth,
             y,
@@ -359,9 +614,10 @@ pub fn extract_river_network(
     };
 
     // Mainstems first so capping trims only the smallest upstream rills without splitting edges.
-    let mut out: Vec<RiverSegment> = Vec::new();
+    let mut levels = RiverLevels::default();
+    let mut cell_node = vec![u32::MAX; w * h];
     for &i in &cells {
-        if out.len() + SUBDIV > max_segments {
+        if (levels.edges.len() + 1) * SUBDIV > max_segments {
             break;
         }
         let ni = next[i];
@@ -398,59 +654,105 @@ pub fn extract_river_network(
             let perp_x = -dz / l;
             let perp_z = dx / l;
             let sway = ((i as f32 * 0.73 + 1.2).sin() * 0.22) * cell;
-            if !t.is_land(ni) {
-                b.p = [
-                    pb[0] + dx / l * cell * 0.50 + perp_x * sway,
-                    pb[1] + dz / l * cell * 0.50 + perp_z * sway,
-                ];
-                b.y = sea;
-            } else {
-                // Find the lowest water neighbour right next to `ni` so the channel curves into the sea.
-                let nx = ni % w;
-                let ny = ni / w;
-                let mut best_p = pb;
-                let mut best_e = t.elevation_m[ni];
-                for d in 0..8 {
-                    if let Some(si) = t.index(nx as i64 + D8_DX[d], ny as i64 + D8_DY[d]) {
-                        if !t.is_land(si) && t.elevation_m[si] < best_e {
-                            best_e = t.elevation_m[si];
-                            best_p = centre(si);
-                        }
-                    }
-                }
-                b.p = [best_p[0] + perp_x * sway * 0.5, best_p[1] + perp_z * sway * 0.5];
-                b.y = sea;
-            }
+            // Only open water ends the network, and `b.y` is already that water's level: a
+            // lake's, or the sea's.
+            b.p = [
+                pb[0] + dx / l * cell * 0.50 + perp_x * sway,
+                pb[1] + dz / l * cell * 0.50 + perp_z * sway,
+            ];
         }
 
         let hard_edge = (a.hard + b.hard) * 0.5;
         let mouth_code = mouth_kind_of[i] as f32;
         let sed_packed = ((a.sed + b.sed) * 0.5).clamp(0.0, 0.95) + mouth_code;
 
-        let mut prev = a.p;
-        for s in 1..=SUBDIV {
-            let u = s as f32 / SUBDIV as f32;
-            let q = if s == SUBDIV {
-                b.p
-            } else {
-                catmull_rom(before, a.p, b.p, after, u)
-            };
-            let u0 = (s - 1) as f32 / SUBDIV as f32;
-            let lerp = |x: f32, y: f32, k: f32| x + (y - x) * k;
-            out.push(RiverSegment {
-                p0: prev,
-                p1: q,
-                half_width_m: [lerp(a.hw, b.hw, u0), lerp(a.hw, b.hw, u)],
-                depth_m: [lerp(a.depth, b.depth, u0), lerp(a.depth, b.depth, u)],
-                water_y_m: [lerp(a.y, b.y, u0), lerp(a.y, b.y, u)],
-                s_m: [lerp(a.s_m, b.s_m, u0), lerp(a.s_m, b.s_m, u)],
-                curv: [lerp(a.curv, b.curv, u0), lerp(a.curv, b.curv, u)],
-                meta: [hard_edge, sed_packed],
-            });
-            prev = q;
+        // The edge's points: the cell's own (shared with the edge coming in), points every few
+        // metres along the curve, then the next cell's (or, at a lake or the sea, an outlet
+        // at that water's level).
+        let curve = |u: f32| if u >= 1.0 { b.p } else { catmull_rom(before, a.p, b.p, after, u) };
+        let mut len_est = 0.0;
+        for j in 0..8 {
+            let (p, q) = (curve(j as f32 / 8.0), curve((j + 1) as f32 / 8.0));
+            len_est += ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
         }
+        let k = ((len_est / PROBE_STEP_M / SUBDIV as f32).ceil() as usize).max(1) * SUBDIV;
+        let rank = |c: usize, j: usize| t.flow_accum[c] as u64 * 4096 + j as u64;
+        let level_node = |lv: &mut RiverLevels, u: f32, rank: u64, outlet: f32| {
+            let p = curve(u);
+            let (p0, p1) = (curve((u - 0.02).max(0.0)), curve((u + 0.02).min(1.0)));
+            let (dx, dz) = (p1[0] - p0[0], p1[1] - p0[1]);
+            let l = (dx * dx + dz * dz).sqrt().max(1e-3);
+            let lerp = |x: f32, y: f32| x + (y - x) * u;
+            lv.nodes.push(LevelNode {
+                p,
+                dir: [dx / l, dz / l],
+                hw: lerp(a.hw, b.hw),
+                q: lerp(a.q, b.q),
+                down: u32::MAX,
+                rank,
+                outlet,
+            });
+            (lv.nodes.len() - 1) as u32
+        };
+        if cell_node[i] == u32::MAX {
+            cell_node[i] = level_node(&mut levels, 0.0, rank(i, 0), f32::NAN);
+        }
+        let mut nodes = vec![cell_node[i]];
+        for j in 1..k {
+            nodes.push(level_node(&mut levels, j as f32 / k as f32, rank(i, j), f32::NAN));
+        }
+        let end_node = if in_network(ni) && !surface[ni].is_nan() {
+            if cell_node[ni] == u32::MAX {
+                cell_node[ni] = level_node(&mut levels, 1.0, rank(ni, 0), f32::NAN);
+            }
+            cell_node[ni]
+        } else {
+            // A sink on dry land has no water to back up from: the stream just ends there.
+            let wet = !t.is_land(ni) || t.bathymetry_m[ni] > 0.0;
+            level_node(&mut levels, 1.0, u64::MAX, if wet { b.y } else { f32::NAN })
+        };
+        nodes.push(end_node);
+        for w in nodes.windows(2) {
+            levels.nodes[w[0] as usize].down = w[1];
+        }
+        levels.edges.push(Edge { a, b, meta: [hard_edge, sed_packed], nodes });
     }
-    (out, mouths)
+    let out = levels.segments(None, max_segments);
+    (out, mouths, levels)
+}
+
+/// Where the stream through network point `p` is drawn: the CPU mirror of `river_warp` in
+/// synth.wgsl (streams run through a slow warp of up to 19 m).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn drawn_at(p: [f32; 2]) -> [f32; 2] {
+    fn hash2(x: i32, y: i32, salt: u32) -> f32 {
+        let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
+            ^ (y as u32).wrapping_mul(0x85EB_CA77)
+            ^ salt.wrapping_mul(0x27D4_EB2F);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 12;
+        (h >> 8) as f32 / 16_777_216.0
+    }
+    fn vnoise(x: f32, y: f32, salt: u32) -> f32 {
+        let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+        let sm = |f: f32| f * f * (3.0 - 2.0 * f);
+        let (sx, sy) = (sm(x - x.floor()), sm(y - y.floor()));
+        let row = |j: i32| {
+            let (a, b) = (hash2(ix, j, salt), hash2(ix + 1, j, salt));
+            a + (b - a) * sx
+        };
+        row(iy) + (row(iy + 1) - row(iy)) * sy
+    }
+    let mut x = p;
+    for _ in 0..3 {
+        let (u, v) = (x[0] / 230.0, x[1] / 230.0);
+        x = [
+            p[0] - (vnoise(u, v, 51) - 0.5) * 38.0,
+            p[1] - (vnoise(u + 13.7, v + 7.3, 53) - 0.5) * 38.0,
+        ];
+    }
+    x
 }
 
 #[cfg(test)]
@@ -462,6 +764,32 @@ mod tests {
         assert_eq!(classify_mouth(0.85, 0.30, 500, 0.01), RiverMouthKind::Delta);
         assert_eq!(classify_mouth(0.20, 0.15, 220, 0.01), RiverMouthKind::Estuary);
         assert_eq!(classify_mouth(0.20, 0.88, 120, 0.03), RiverMouthKind::Barred);
+    }
+
+    #[test]
+    fn levels_lie_on_the_ground_and_fall_downstream() {
+        // Four points down one stream: a dip, a rise across the line, then a drawn outlet.
+        let node = |x: f32, down: u32, rank: u64, outlet: f32| LevelNode {
+            p: [x, 0.0], dir: [1.0, 0.0], hw: 1.0, q: 1.0, down, rank, outlet,
+        };
+        let lv = RiverLevels {
+            edges: Vec::new(),
+            nodes: vec![node(0.0, 1, 0, f32::NAN), node(4.0, 2, 1, f32::NAN), node(8.0, 3, 2, f32::NAN), node(12.0, u32::MAX, 3, 0.0)],
+        };
+        let across = |g: [f32; 4]| g.iter().flat_map(|&v| [v + 1.0, v, v + 2.0]).collect::<Vec<f32>>();
+        let y = lv.settle(&across([10.0, 5.0, 7.0, -3.0]));
+        assert!((y[0] - 9.9).abs() < 1e-3 && (y[1] - 4.9).abs() < 1e-3);
+        assert!(y[2] < y[1] && y[3] == 0.0, "cuts through the rise, ends at the sea: {y:?}");
+        // The same outlet where the drawn ground stands far above its water: no plunge to it.
+        let y = lv.settle(&across([80.0, 78.0, 76.0, 75.0]));
+        assert!((y[3] - 74.9).abs() < 1e-3, "{y:?}");
+    }
+
+    #[test]
+    fn streams_widen_with_discharge_and_run_shallow_when_steep() {
+        let (small, big) = (bankfull_width(bankfull_q(0.14, 1.0)), bankfull_width(bankfull_q(24.0, 1.0)));
+        assert!((1.5..3.5).contains(&small) && (12.0..20.0).contains(&big), "{small} {big}");
+        assert!(flow_depth(1.0, 4.0, 0.5) < flow_depth(1.0, 4.0, 0.001));
     }
 
     #[test]

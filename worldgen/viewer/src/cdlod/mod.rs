@@ -19,6 +19,7 @@ mod forest;
 mod ground;
 mod tools;
 pub mod view_dump;
+mod river_level;
 #[cfg(not(target_arch = "wasm32"))]
 mod visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
@@ -169,6 +170,11 @@ pub struct CdlodRenderer {
     borders: borders::Borders,
     /// The ground's stages (ground.rs).
     ground: ground::Ground,
+    river_ground: river_level::RiverGround,
+    /// The network's level graph and its ground read, until the read is back and applied.
+    river_pending: Option<(river_sdf::RiverLevels, river_level::Pending)>,
+    /// The river segments as uploaded (CPU copy, for the level pass).
+    river_segs: Vec<RiverSegment>,
     /// Trees, houses, props and smoke (forest.rs).
     forest: forest::Forest,
     /// GPU time per pass (CDLOD_GPU_TIMES, where the adapter has timestamps).
@@ -189,6 +195,7 @@ pub struct CdlodRenderer {
     macro_view: Option<wgpu::TextureView>,
     /// Bedrock per cell for the tile's fine relief (`rock_texture`).
     rock_view: Option<wgpu::TextureView>,
+    drain_view: Option<wgpu::TextureView>,
     palette_view: Option<wgpu::TextureView>,
     swatch_view: Option<wgpu::TextureView>,
     /// Land cover per world cell (`cover.wgsl`).
@@ -282,6 +289,12 @@ impl CdlodRenderer {
                 ),
                 storage_entry(11, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
                 storage_entry(12, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
+                // Cells that carry a stream.
+                texture_entry(
+                    13,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
             ],
         });
         let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -289,6 +302,7 @@ impl CdlodRenderer {
             source: wgpu::ShaderSource::Wgsl(shaders::source(0)),
         });
         let ground = ground::Ground::new(device, &scene_bgl, &terrain_shader);
+        let river_ground = river_level::RiverGround::new(device, &scene_bgl, &terrain_shader);
 
         let forest = forest::Forest::new(device, &scene_bgl);
 
@@ -367,6 +381,9 @@ impl CdlodRenderer {
             light_bgl,
             borders: borders::Borders::new(device),
             ground,
+            river_ground,
+            river_pending: None,
+            river_segs: Vec::new(),
             forest,
             prof: None,
             elev_cells: Vec::new(),
@@ -383,6 +400,7 @@ impl CdlodRenderer {
             cached_shadow_key: [f32::NAN; 6],
             macro_view: None,
             rock_view: None,
+            drain_view: None,
             palette_view: None,
             swatch_view: None,
             cover_view: None,
@@ -526,7 +544,8 @@ impl CdlodRenderer {
         self.cover_view = Some(create_cover_texture(device, queue, world));
         self.elev_cells = t.elevation_m.clone();
 
-        let (mut segs, mouths) = extract_river_network(world, &self.scale, MAX_RIVER_SEGMENTS);
+        let (segs, mouths, levels) = extract_river_network(world, &self.scale, MAX_RIVER_SEGMENTS);
+        self.drain_view = Some(drain_texture(device, queue, world, &levels, self.scale.cell_m as f32));
         self.river_count = segs.len() as u32;
         let deltas = mouths.iter().filter(|m| m.kind == RiverMouthKind::Delta).count();
         let estuaries = mouths.iter().filter(|m| m.kind == RiverMouthKind::Estuary).count();
@@ -536,13 +555,73 @@ impl CdlodRenderer {
             self.river_count,
             mouths.len()
         );
+        self.world_w_cells = w;
+        self.world_h_cells = h;
+        self.upload_rivers(device, segs);
+        self.wrap_x = t.wrap_x;
+        self.sea_level_m = t.sea_level_m;
+        self.starts_world = world
+            .manifest
+            .starts
+            .iter()
+            .map(|s| snap_dry_hearth_site(world, &self.scale, s.x as i64, s.y as i64))
+            .collect();
+        self.settlements = self
+            .starts_world
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let seed =
+                    (world.manifest.chosen_seed as u32) ^ (k as u32).wrapping_mul(0x9E37_79B9);
+                settlement::layout(
+                    world,
+                    self.scale.cell_m,
+                    glam::DVec2::new(p.x, p.z),
+                    seed,
+                    12,
+                )
+            })
+            .collect();
+        self.cached_tile_rect = [f32::NAN; 4];
+        self.cached_shadow_key = [f32::NAN; 6];
+        self.forest.invalidate();
+        self.borders
+            .load_world(device, queue, world, self.scale.cell_m as f32);
+
+        // The streams' levels from the ground drawn along them (river_level.rs).
+        self.ground.forget();
+        self.river_pending = None;
+        if self.river_count > 0 {
+            self.write_synth_params(queue, [0.0; 4]);
+            let scene_bg = self.scene_bind_group(device);
+            let pending = self.river_ground.start(device, queue, &scene_bg, &levels.probe_points());
+            self.river_pending = Some((levels, pending));
+            // Natively the read is back at once, so the first frame already has it.
+            #[cfg(not(target_arch = "wasm32"))]
+            self.settle_river_levels(device, true);
+        }
+        self.dump.world = view_dump::WorldPrint::of(world, self.river_count);
+        self.dump.last = None;
+        self.dump.frames = 0;
+    }
+
+    /// The river segments as drawn (levels from the ground, once settled).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn drawn_rivers(&self) -> &[RiverSegment] {
+        &self.river_segs[..self.river_count as usize]
+    }
+
+    /// Uploads the river segments and bins them on a coarse grid (synth.wgsl `river_bin`).
+    fn upload_rivers(&mut self, device: &wgpu::Device, mut segs: Vec<RiverSegment>) {
+        self.river_count = segs.len() as u32;
+        let (w, h) = (self.world_w_cells, self.world_h_cells);
         if segs.is_empty() {
             segs.push(RiverSegment::zeroed());
         }
         let river_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cdlod river segments"),
             contents: bytemuck::cast_slice(&segs),
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
         self.river_buf = Some(river_buf);
         // Bin the segments on a coarse grid by the reach of their cut (synth.wgsl), so a point
@@ -588,40 +667,112 @@ impl CdlodRenderer {
                 usage: wgpu::BufferUsages::STORAGE,
             }));
         }
-        self.world_w_cells = w;
-        self.world_h_cells = h;
-        self.wrap_x = t.wrap_x;
-        self.sea_level_m = t.sea_level_m;
-        self.starts_world = world
-            .manifest
-            .starts
-            .iter()
-            .map(|s| snap_dry_hearth_site(world, &self.scale, s.x as i64, s.y as i64))
-            .collect();
-        self.settlements = self
-            .starts_world
-            .iter()
-            .enumerate()
-            .map(|(k, p)| {
-                let seed =
-                    (world.manifest.chosen_seed as u32) ^ (k as u32).wrapping_mul(0x9E37_79B9);
-                settlement::layout(
-                    world,
-                    self.scale.cell_m,
-                    glam::DVec2::new(p.x, p.z),
-                    seed,
-                    12,
-                )
-            })
-            .collect();
+        self.river_segs = segs;
+    }
+
+    /// The world's synthesis parameters (`synth_at` reads them in every stage).
+    fn write_synth_params(&self, queue: &wgpu::Queue, tile_rect: [f32; 4]) {
+        let synth = SynthParams {
+            tile_rect,
+            dims: [
+                TILE_RES as f32,
+                self.world_w_cells as f32,
+                self.world_h_cells as f32,
+                self.scale.cell_m as f32,
+            ],
+            misc: [
+                self.scale.relief_scale,
+                self.river_count as f32,
+                if self.wrap_x { 1.0 } else { 0.0 },
+                self.sea_level_m,
+            ],
+        };
+        queue.write_buffer(&self.synth_buf, 0, bytemuck::bytes_of(&synth));
+    }
+
+    /// Applies the streams' ground read once it is back: water levels on the drawn bed,
+    /// falling downstream (river_sdf.rs `RiverLevels`). Everything synthesised before is
+    /// dropped, as it was cut to the old levels.
+    fn settle_river_levels(&mut self, device: &wgpu::Device, wait: bool) {
+        let Some((levels, pending)) = &self.river_pending else {
+            return;
+        };
+        let Some(res) = pending.take(device, wait) else {
+            return;
+        };
+        match res {
+            Ok(ground) => {
+                let y = levels.settle(&ground);
+                let segs = levels.segments(Some(&y), MAX_RIVER_SEGMENTS);
+                log::info!(
+                    "cdlod river levels from the drawn ground: {} points along the streams, {} segments (was {})",
+                    levels.nodes.len(),
+                    segs.len(),
+                    self.river_count
+                );
+                self.upload_rivers(device, segs);
+                self.dump.world.river_segments = self.river_count;
+            }
+            Err(e) => log::warn!("cdlod river levels: the ground read failed ({e}); streams keep their cell levels"),
+        }
+        self.river_pending = None;
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
         self.forest.invalidate();
-        self.borders
-            .load_world(device, queue, world, self.scale.cell_m as f32);
-        self.dump.world = view_dump::WorldPrint::of(world, self.river_count);
-        self.dump.last = None;
-        self.dump.frames = 0;
+        self.ground.forget();
+    }
+
+    /// The scene bindings (group 0 of every terrain stage): the frame, the world's fields and
+    /// its rivers.
+    fn scene_bind_group(&self, device: &wgpu::Device) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod scene bg"),
+            layout: &self.scene_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.frame_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(
+                        self.swatch_view
+                            .as_ref()
+                            .expect("load_world uploads the swatches"),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: self.deco_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(
+                        self.cover_view
+                            .as_ref()
+                            .expect("load_world uploads the land cover"),
+                    ),
+                },
+                wgpu::BindGroupEntry { binding: 8, resource: self.synth_buf.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(self.macro_view.as_ref().unwrap()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(self.rock_view.as_ref().unwrap()),
+                },
+                wgpu::BindGroupEntry { binding: 11, resource: self.river_buf.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: wgpu::BindingResource::TextureView(self.drain_view.as_ref().unwrap()),
+                },
+            ],
+        })
     }
 
     /// Region and parcel borders from game state (see borders.rs). Cheap to call every
@@ -657,6 +808,10 @@ impl CdlodRenderer {
         let out_h = out_h.max(64);
         // Everything is rendered at screen pixels: a dab is ART_SCALE pixels wide.
         let (g_w, g_h) = (out_w, out_h);
+        // The streams' levels, once their ground read is back (browser: a frame or two in).
+        if self.river_pending.is_some() {
+            self.settle_river_levels(device, false);
+        }
         if self.g_size != [g_w, g_h] || self.g_albedo_view.is_none() {
             let mk_tex = |label, format| {
                 device
@@ -767,23 +922,7 @@ impl CdlodRenderer {
         let tile_rebuilt = self.cached_tile_rect != tile_rect;
         if tile_rebuilt {
             if self.macro_view.is_some() {
-                // The world's synthesis parameters (`synth_at` reads them in every stage).
-                let synth = SynthParams {
-                    tile_rect,
-                    dims: [
-                        TILE_RES as f32,
-                        self.world_w_cells as f32,
-                        self.world_h_cells as f32,
-                        self.scale.cell_m as f32,
-                    ],
-                    misc: [
-                        self.scale.relief_scale,
-                        self.river_count as f32,
-                        if self.wrap_x { 1.0 } else { 0.0 },
-                        self.sea_level_m,
-                    ],
-                };
-                queue.write_buffer(&self.synth_buf, 0, bytemuck::bytes_of(&synth));
+                self.write_synth_params(queue, tile_rect);
                 self.cached_tile_rect = tile_rect;
             }
         }
@@ -952,50 +1091,7 @@ impl CdlodRenderer {
         );
 
 
-        let scene_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod scene bg"),
-            layout: &self.scene_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.frame_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(
-                        self.swatch_view
-                            .as_ref()
-                            .expect("load_world uploads the swatches"),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: self.deco_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(
-                        self.cover_view
-                            .as_ref()
-                            .expect("load_world uploads the land cover"),
-                    ),
-                },
-                wgpu::BindGroupEntry { binding: 8, resource: self.synth_buf.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(self.macro_view.as_ref().unwrap()),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::TextureView(self.rock_view.as_ref().unwrap()),
-                },
-                wgpu::BindGroupEntry { binding: 11, resource: self.river_buf.as_ref().unwrap().as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 12,
-                    resource: self.river_bins_buf.as_ref().unwrap().as_entire_binding(),
-                },
-            ],
-        });
+        let scene_bg = self.scene_bind_group(device);
 
         // Trees, houses and props: tree parts round the view and prop sites (forest.rs).
         let forest_top_m = self.max_ground_in(tile_rect) + FOREST_TOP_M + 40.0;
@@ -1493,6 +1589,38 @@ fn build_sun_vp(focus_local: Vec3, sun_dir: Vec3, half_m: f32) -> Mat4 {
 /// Bedrock per cell, for the tile's fine relief (synth.wgsl `sample_rock`):
 /// r hardness 0..1, g soil depth (m), b bedded (0 massive .. 1 layered), a joint spacing (m).
 /// What the rock *is* lives here; the relief it makes is the shader's rule.
+/// 1 in every cell a stream's line runs through, 0 elsewhere (`valley_share` in synth.wgsl).
+fn drain_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &World,
+    levels: &river_sdf::RiverLevels,
+    cell_m: f32,
+) -> wgpu::TextureView {
+    use wgpu::util::DeviceExt;
+    let (w, h) = (world.terrain.width, world.terrain.height);
+    let mut px = vec![0u8; w * h];
+    for i in levels.cells(world, cell_m) {
+        px[i] = 255;
+    }
+    let tex = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("cdlod drainage"),
+            size: wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &px,
+    );
+    tex.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
 fn rock_texture(device: &wgpu::Device, queue: &wgpu::Queue, world: &World) -> wgpu::TextureView {
     let t = &world.terrain;
     let (w, h) = (t.width, t.height);

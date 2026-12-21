@@ -904,6 +904,23 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
     json_diffs("frame", &serde_json::to_value(f).unwrap(), &serde_json::to_value(&again).unwrap(), 1e-6, &mut frame_diffs);
     gaps.extend(frame_diffs);
 
+    // The ground lattice behind the frame, one point a row, for measuring what was drawn.
+    if let Ok(csv) = std::env::var("VIEW_LATTICE") {
+        if let Some((_, pts)) = renderer.read_ground_lattice(&device, &queue)? {
+            let mut text = String::from("x_m,z_m,bed_m,water_m,bank_m,moist,flow_x,flow_z,bank_feat,white\n");
+            for p in pts.iter().filter(|p| p.key[3] != 0) {
+                let sp = f32::from_bits(p.key[2] as u32);
+                text += &format!(
+                    "{},{},{},{},{},{},{},{},{},{}\n",
+                    p.key[0] as f32 * sp, p.key[1] as f32 * sp,
+                    p.f0[0], p.f0[1], p.f0[2], p.f0[3], p.f1[0], p.f1[1], p.f1[2], p.f1[3]
+                );
+            }
+            std::fs::write(&csv, text).map_err(|e| format!("{csv}: {e}"))?;
+            println!("wrote the ground lattice to {csv}");
+        }
+    }
+
     let size = [f.out_px[0].max(64), f.out_px[1].max(64)];
     write_png(std::path::Path::new(&out), size, &rgba)?;
     println!("wrote {out}");

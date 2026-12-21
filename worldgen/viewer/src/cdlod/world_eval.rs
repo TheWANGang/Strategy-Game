@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use super::config::ScaleConfig;
 use super::ground::LatPointCpu;
-use super::river_sdf::{RiverSegment, extract_river_network};
+use super::river_sdf::{RiverSegment, drawn_at, extract_river_network};
 use super::tools::{cell_tan_slope, pick_focus_site};
 use super::{CdlodRenderer, MAX_RIVER_SEGMENTS, NO_WATER};
 use crate::world::{self, RouteKind, Terrain, World, flags};
@@ -148,6 +148,9 @@ fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
 /// - `EVAL_DUMP=<dump.view.json>` (evaluates the dump's world instead of the seed list: its
 ///   preset, seed, players, room and shape; adds a `dump` site at the frame's target and
 ///   renders the dumped frame itself as `<seed>-dump-view.png`)
+/// - `EVAL_RIVERS=1` adds close-ups of the streams as drawn (`river_closeups`), looking up
+///   each from below at half-widths of 60, 20 and 8 m, as `<seed>-river-<site>-<zoom>.png`,
+///   and measures their shorelines; `EVAL_RIVERS=only` renders nothing else
 pub fn run_world_eval(args: &[String]) -> Result<(), String> {
     let t_suite = std::time::Instant::now();
     let out_dir = args.first().ok_or("missing out_dir")?.clone();
@@ -169,6 +172,8 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                 .collect()
         })
         .unwrap_or_else(|| vec!["close".into(), "mid".into(), "far".into()]);
+    let rivers = std::env::var("EVAL_RIVERS").ok().filter(|v| v != "0");
+    let rivers_only = rivers.as_deref() == Some("only");
     let reuse_sites_path = std::env::var("EVAL_SITES").ok();
     let dump: Option<super::view_dump::ViewDump> = match std::env::var("EVAL_DUMP") {
         Ok(path) => {
@@ -253,7 +258,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
         let scale = ScaleConfig::default();
         let (ww_m, wh_m) = scale.world_size_m(world.terrain.width, world.terrain.height);
 
-        let (river_segs, _mouths) = extract_river_network(&world, &scale, MAX_RIVER_SEGMENTS);
+        let (river_segs, _mouths, _) = extract_river_network(&world, &scale, MAX_RIVER_SEGMENTS);
 
         let mut correctness = evaluate_correctness(&world, &scale, &river_segs);
         let intrigue = evaluate_intrigue(&world, &scale);
@@ -275,13 +280,54 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
 
         let mut site_reports = Vec::new();
         let mut subcell_acc = SubcellAccum::default();
+        let mut shores: Vec<(&str, ShoreAudit)> = Vec::new();
 
         if let Some((device, queue)) = &gpu {
             let mut renderer = CdlodRenderer::new(device, scale);
             renderer.load_world(device, queue, &world);
             renderer.set_recipe(recipe.clone());
+            // Judge the rivers as they are drawn, not as first extracted.
+            correctness = evaluate_correctness(&world, &scale, renderer.drawn_rivers());
 
-            for (name, cx, cy) in &sites {
+            if rivers.is_some() {
+                let near = dump.as_ref().map(|d| [d.frame.target_m[0] as f32, d.frame.target_m[2] as f32]);
+                for site in river_closeups(renderer.drawn_rivers(), near) {
+                    let mut frames = Vec::new();
+                    let mut note = String::new();
+                    for (zl, half_w) in [("60m", 60.0_f32), ("20m", 20.0), ("8m", 8.0)] {
+                        let rgba = renderer.render_snapshot(device, queue, site.target, half_w, site.yaw_deg, 36.0, w, h)?;
+                        if zl == "20m" {
+                            if let Some((_, pts)) = renderer.read_ground_lattice(device, queue)? {
+                                let sh = audit_shore(&pts);
+                                note = format!("walls {:.1}% of {} shore points, worst {:.1} m", sh.wall_pct, sh.points, sh.worst_m);
+                                shores.push((site.name, sh));
+                            }
+                        }
+                        let file = format!("{seed}-river-{}-{zl}.png", site.name);
+                        if !no_images {
+                            write_png(&Path::new(&out_dir).join(&file), w, h, &rgba)?;
+                        }
+                        let mut fm = compute_frame_metrics(&rgba, w, h);
+                        fm.zoom = zl.to_string();
+                        fm.file = file;
+                        frames.push(fm);
+                    }
+                    println!(
+                        "  river {:<11} at {:.0},{:.0} y {:.0} | {:.1} m wide, {:.2} m deep, falls {:.0}% | {note}",
+                        site.name, site.target.x, site.target.z, site.target.y, site.width_m, site.depth_m, site.slope * 100.0
+                    );
+                    site_reports.push(SiteReport {
+                        name: format!("river-{}", site.name),
+                        x_m: site.target.x as f32,
+                        z_m: site.target.z as f32,
+                        elev_m: site.target.y as f32,
+                        slope_tan: site.slope,
+                        frames,
+                    });
+                }
+            }
+
+            for (name, cx, cy) in sites.iter().filter(|_| !rivers_only) {
                 let t = &world.terrain;
                 let idx = cy * t.width + cx;
                 let elev_m = t.elevation_m[idx];
@@ -385,7 +431,15 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
             }
         }
 
-        let warnings = collect_warnings(&correctness, &intrigue);
+        let mut warnings = collect_warnings(&correctness, &intrigue);
+        for (name, sh) in &shores {
+            if sh.wall_pct > 1.0 {
+                warnings.push(format!(
+                    "river {name}: water stands over lower dry ground along {:.1}% of its shore (worst {:.1} m)",
+                    sh.wall_pct, sh.worst_m
+                ));
+            }
+        }
         let status = if warnings.is_empty() { "PASS" } else { "WARN" }.to_string();
         let eval_ms = t_eval.elapsed().as_millis() as u64;
 
@@ -708,6 +762,119 @@ fn summarize_slope_band(name: &str, v: &mut Vec<f32>) -> SlopeBandStats {
         p50_deg: p50,
         p90_deg: p90,
     }
+}
+
+// --- River close-ups ---
+
+struct RiverSite {
+    name: &'static str,
+    target: DVec3,
+    yaw_deg: f32,
+    width_m: f32,
+    depth_m: f32,
+    slope: f32,
+}
+
+/// One stream reach of each kind, from the drawn segments: the steepest, a typical steep one,
+/// a gentle one, a channel head, the tightest bend, the biggest confluence, the widest river
+/// and a mouth; and the reach nearest `near`.
+fn river_closeups(segs: &[RiverSegment], near: Option<[f32; 2]>) -> Vec<RiverSite> {
+    let len = |s: &RiverSegment| ((s.p1[0] - s.p0[0]).powi(2) + (s.p1[1] - s.p0[1]).powi(2)).sqrt().max(0.5);
+    let slope = |s: &RiverSegment| (s.water_y_m[0] - s.water_y_m[1]).max(0.0) / len(s);
+    let hw = |s: &RiverSegment| 0.5 * (s.half_width_m[0] + s.half_width_m[1]);
+    let mouth = |s: &RiverSegment| s.meta[1] >= 1.0;
+    let key = |p: [f32; 2]| (p[0].to_bits(), p[1].to_bits());
+    let mut donors: HashMap<(u32, u32), Vec<f32>> = HashMap::new();
+    for s in segs {
+        donors.entry(key(s.p1)).or_default().push(s.half_width_m[1]);
+    }
+    // The second widest stream coming into the segment's start: a confluence's size.
+    let joins = |s: &RiverSegment| {
+        let mut v = donors.get(&key(s.p0)).cloned().unwrap_or_default();
+        v.sort_by(|a, b| b.total_cmp(a));
+        v.get(1).copied().unwrap_or(0.0)
+    };
+    let head = |s: &RiverSegment| !donors.contains_key(&key(s.p0));
+    let pick = |score: &dyn Fn(&RiverSegment) -> f32| {
+        segs.iter().map(|s| (score(s), s)).filter(|x| x.0.is_finite()).max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
+    };
+    let only = |ok: bool, v: f32| if ok { v } else { f32::NEG_INFINITY };
+    let mut found: Vec<(&'static str, Option<&RiverSegment>)> = Vec::new();
+    if let Some(n) = near {
+        found.push((
+            "dump",
+            pick(&|s| {
+                let p = drawn_at(s.p0);
+                -((p[0] - n[0]).powi(2) + (p[1] - n[1]).powi(2))
+            }),
+        ));
+    }
+    found.push(("steepest", pick(&|s| only(!mouth(s), slope(s)))));
+    found.push(("cascade", pick(&|s| only(!mouth(s) && hw(s) > 1.5, -(slope(s) - 0.15).abs()))));
+    found.push(("gentle", pick(&|s| only(!mouth(s) && hw(s) > 1.5, -(slope(s) - 0.01).abs()))));
+    found.push(("head", pick(&|s| only(head(s), -(slope(s) - 0.2).abs()))));
+    found.push(("bend", pick(&|s| only(!mouth(s) && slope(s) < 0.1, s.curv[0].abs() * hw(s).sqrt()))));
+    // Another place than the bend: the sharpest bend is often a big confluence itself.
+    let bend = found.last().and_then(|f| f.1).map_or([f32::MAX; 2], |s| s.p0);
+    let apart = |s: &RiverSegment| (s.p0[0] - bend[0]).hypot(s.p0[1] - bend[1]) > 300.0;
+    found.push(("confluence", pick(&|s| only(!mouth(s) && apart(s), joins(s)))));
+    found.push(("widest", pick(&|s| only(!mouth(s), hw(s)))));
+    found.push(("mouth", pick(&|s| only(mouth(s), hw(s)))));
+    found
+        .into_iter()
+        .filter_map(|(name, s)| {
+            let s = s?;
+            let p = drawn_at(s.p0);
+            let d = [s.p1[0] - s.p0[0], s.p1[1] - s.p0[1]];
+            Some(RiverSite {
+                name,
+                target: DVec3::new(p[0] as f64, s.water_y_m[0] as f64, p[1] as f64),
+                // The eye stands downstream, a little to one side.
+                yaw_deg: d[0].atan2(d[1]).to_degrees() + 35.0,
+                width_m: 2.0 * hw(s),
+                depth_m: s.depth_m[0],
+                slope: slope(s),
+            })
+        })
+        .collect()
+}
+
+struct ShoreAudit {
+    points: usize,
+    wall_pct: f32,
+    worst_m: f32,
+}
+
+/// The shoreline in a lattice: wet points with a dry neighbour. Where that dry ground lies
+/// more than 0.5 m under the water, the water stands as a wall.
+fn audit_shore(pts: &[LatPointCpu]) -> ShoreAudit {
+    let map: HashMap<[i32; 3], usize> = pts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.key[3] == 1)
+        .map(|(i, p)| ([p.key[0], p.key[1], p.key[2]], i))
+        .collect();
+    let wet = |p: &LatPointCpu| p.f0[1] > NO_WATER * 0.5 && p.f0[1] > p.f0[0] + 0.02;
+    let (mut points, mut walls, mut worst) = (0usize, 0usize, 0.0_f32);
+    for p in pts.iter().filter(|p| p.key[3] == 1 && wet(p)) {
+        let mut over: Option<f32> = None;
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            if let Some(&j) = map.get(&[p.key[0] + dx, p.key[1] + dz, p.key[2]]) {
+                if !wet(&pts[j]) {
+                    let h = p.f0[1] - pts[j].f0[0];
+                    over = Some(over.map_or(h, |o| o.max(h)));
+                }
+            }
+        }
+        if let Some(h) = over {
+            points += 1;
+            worst = worst.max(h);
+            if h > 0.5 {
+                walls += 1;
+            }
+        }
+    }
+    ShoreAudit { points, wall_pct: 100.0 * walls as f32 / points.max(1) as f32, worst_m: worst }
 }
 
 // --- Sub-cell GPU LatPoint audit ---

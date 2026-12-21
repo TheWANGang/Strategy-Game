@@ -211,6 +211,12 @@ impl Ground {
         }
     }
 
+    /// Drops every synthesised point, so the next frame synthesises the window afresh (a new
+    /// world, or new river levels).
+    pub fn forget(&mut self) {
+        self.store = None;
+    }
+
     /// Places the lattice over the view (spacing and growth as `dab_at`; tiles covering the
     /// ground under the screen, foreshortened by the pitch, with a margin for relief) and
     /// makes the frame's bindings.

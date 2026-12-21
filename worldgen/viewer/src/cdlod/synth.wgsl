@@ -39,6 +39,7 @@ struct RiverSeg {
 @group(0) @binding(8) var<uniform> p: SynthParams;
 @group(0) @binding(9) var macro_tex: texture_2d<f32>;
 @group(0) @binding(10) var rock_tex: texture_2d<f32>;
+@group(0) @binding(13) var drain_tex: texture_2d<f32>; // 1 where the cell carries a stream
 @group(0) @binding(11) var<storage, read> rivers: array<RiverSeg>;
 @group(0) @binding(12) var<storage, read> river_bins: array<u32>;
 
@@ -130,15 +131,19 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     // spill over low ground nearby; the lift follows the smooth share, never the 100 m grid.
     // (A threshold on the 2x2 nearest cells outlined lakes in squares.)
     var water = NO_WATER;
-    if wet_b > 0.02 {
-        water = lvl_b / max(wet_b, 1e-4);
-        // The rim holds out to a share of 0.6: where the lake's downhill neighbour drops
-        // away (a lake on a bench), a lower rim let the flat water reach over the drop and
-        // hang down it as a wall.
-        elev = mix(max(elev, water + 4.0), elev, smoothstep(0.3, 0.6, wet_b));
+    if wet_b > 1e-4 {
+        let level = lvl_b / wet_b;
+        // The bank that holds the lake in: it climbs from the ground outside to a crest above
+        // the water at a share of 0.3, and falls to the lake's own bed by 0.6. The water ends
+        // at the crest, so a lake on a bench has a slope below it, not a wall.
+        let bank = smoothstep(0.0, 0.3, wet_b) * (1.0 - smoothstep(0.3, 0.6, wet_b));
+        elev = mix(elev, max(elev, level + 4.0), bank);
+        if wet_b > 0.3 {
+            water = level;
+        }
         // Well inside the wet share the bed eases under the water, so dry banks blended in by
         // the B-spline don't poke islands and foam rings up through the lake.
-        elev = mix(elev, min(elev, water - 3.0), smoothstep(0.55, 0.85, wet_b));
+        elev = mix(elev, min(elev, level - 3.0), smoothstep(0.55, 0.85, wet_b));
     }
     g_wet_share = smoothstep(0.1, 0.4, wet_b);
     // The sea is one level everywhere: wherever a neighbouring cell is sea, the sea surface
@@ -150,6 +155,15 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
         water = sea;
     }
     return vec4<f32>(elev, water, moist, twi_reg);
+}
+
+// Where the lip of step `k` crosses a stream, in mean step lengths from its source: its own
+// place in its stretch, on an uneven line across the channel; in a cascade (`casc` 1) the line
+// is so uneven that the pools stand staggered side by side. Always within (k, k + 1).
+fn step_lip(k: f32, across: f32, casc: f32) -> f32 {
+    let place = hash2(vec2<i32>(i32(k), 7), 63u) - 0.5;
+    let line = vnoise(vec2<f32>(across, k * 3.7), 61u) - 0.5;
+    return k + 0.5 + place * mix(0.66, 0.08, casc) + line * mix(0.32, 0.9, casc);
 }
 
 // Bedrock at a point, B-spline blended like elevation so rock boundaries are soft.
@@ -220,9 +234,36 @@ fn joint_blocks(q: vec2<f32>, s: f32, salt: u32) -> f32 {
     return smoothstep(0.0, 0.34, edge) * (0.15 + 0.85 * top * top * top);
 }
 
+// How much a point lies in a stream's valley (0..1): the B-spline share of cells that carry
+// a stream, so it is smooth and about two cells wide.
+fn valley_share(world_xz: vec2<f32>) -> f32 {
+    let w = i32(p.dims.y);
+    let h = i32(p.dims.z);
+    let uv = world_xz / p.dims.w - 0.5;
+    let i0 = vec2<i32>(floor(uv));
+    let wx = bspline_w(fract(uv.x));
+    let wy = bspline_w(fract(uv.y));
+    var s = 0.0;
+    for (var dy = -1; dy <= 2; dy++) {
+        let yy = clamp(i0.y + dy, 0, h - 1);
+        for (var dx = -1; dx <= 2; dx++) {
+            let xx = wrap_coord(i0.x + dx, w, p.misc.z > 0.5);
+            s += textureLoad(drain_tex, vec2<i32>(xx, yy), 0).r * (wx[dx + 1] * wy[dy + 1]);
+        }
+    }
+    return smoothstep(0.08, 0.4, s);
+}
+
+// Slopes grade down to the stream that carved them: relief of long wavelength gives way in a
+// valley (it laid ridges tens of metres high across streams, which then had to slot through
+// them), while the rock's small-scale texture stays.
+fn graded(lam: f32, valley: f32) -> f32 {
+    return 1.0 - valley * smoothstep(20.0, 80.0, lam);
+}
+
 // --- Fine relief from the bedrock ---
 
-fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, convex: f32, texel: f32) -> vec2<f32> {
+fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, convex: f32, texel: f32, valley: f32) -> vec2<f32> {
     let slope = length(grad);
     let hard = rock.r;
     let soil = rock.g;
@@ -246,7 +287,7 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, conve
         let rq = vec2<f32>(xz.x * cos(ra) - xz.y * sin(ra), xz.x * sin(ra) + xz.y * cos(ra));
         // Gradient noise: value noise is flat along its lattice lines, and those flats line
         // up into evenly spaced parallel ribs down a slope.
-        weather += (gnoise(rq / lam + vec2<f32>(f32(k) * 7.31, f32(k) * 3.17), 101u + k) * 2.0 - 1.0) * amp * band(lam, texel);
+        weather += (gnoise(rq / lam + vec2<f32>(f32(k) * 7.31, f32(k) * 3.17), 101u + k) * 2.0 - 1.0) * amp * band(lam, texel) * graded(lam, valley);
         lam *= 0.5;
     }
 
@@ -296,15 +337,15 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, conve
             var ridge = 1.2 - sqrt(dv * dv + 0.04);
             ridge = ridge * ridge * weight;
             weight = clamp(ridge * 1.85, 0.20, 1.0);
-            crag += (ridge - 0.30) * r_amp * band(r_lam, texel);
+            crag += (ridge - 0.30) * r_amp * band(r_lam, texel) * graded(r_lam, valley);
             r_amp *= 0.48;
             r_lam *= 0.46;
         }
 
         // Irregular crag pinnacles & blocky shoulders from Voronoi bisectors (no regular period).
         if bare > 0.12 {
-            let v1 = joint_blocks(cq, 140.0, 241u) * 34.0 * band(140.0, texel);
-            let v2 = joint_blocks(cq * 0.9 + vec2<f32>(43.0, -71.0), 58.0, 251u) * 15.0 * band(58.0, texel);
+            let v1 = joint_blocks(cq, 140.0, 241u) * 34.0 * band(140.0, texel) * graded(140.0, valley);
+            let v2 = joint_blocks(cq * 0.9 + vec2<f32>(43.0, -71.0), 58.0, 251u) * 15.0 * band(58.0, texel) * graded(58.0, valley);
             crag += (v1 + v2) * (0.25 + 0.75 * bare) * smoothstep(0.16, 0.48, slope);
         }
 
@@ -568,8 +609,8 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
         let x_land = v_lip * sqrt(2.0 * drop / 9.81);
         let y_jet = y_top - 9.81 * x_top * x_top / (2.0 * v_lip * v_lip);
         let y_low = y_top - drop;
-        // A low step only ripples over its lip; the jet aerates once it falls freely.
-        let fall_white = smoothstep(0.15, 0.6, drop);
+        // Falling water starts to trap air where it lands at about 1 m/s, a drop of 5 cm.
+        let fall_white = smoothstep(0.05, 0.4, drop);
         if x_top < x_land {
             surf = max(surf, y_jet);
             white = max(white, 0.65 * fall_white);
@@ -593,7 +634,18 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
     return vec4<f32>(bed, fv, white);
 }
 
-fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
+// The land before any stream cuts it: the macro surface, the bedrock's fine relief and the
+// soil, band-limited to `texel` (the soil to `soil_texel`). `synth_at` builds on it, and the
+// river levels are read from it (`cs_river_ground`), so a stream's water lies on this ground.
+struct GroundBase {
+    bed: f32,
+    water: f32, // lake or sea level, or NO_WATER
+    swale: f32,
+    clim_moist: f32,
+    twi_reg: f32,
+}
+
+fn ground_base(world_xz: vec2<f32>, texel: f32, soil_texel: f32) -> GroundBase {
     let macro_s = sample_macro(world_xz);
     let wet_share = g_wet_share;
 
@@ -603,16 +655,14 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
     if water > NO_WATER * 0.5 {
         water *= relief;
     }
-    let clim_moist = macro_s.b;
     let twi_reg = macro_s.a;
 
     // Fine relief from the bedrock (see `rock_relief`).
     let gstep = max(texel, 4.0);
     let gx = sample_macro(world_xz + vec2<f32>(gstep, 0.0)).r * relief - bed;
     let gz = sample_macro(world_xz + vec2<f32>(0.0, gstep)).r * relief - bed;
-        let convex = clamp(1.0 - twi_reg * 1.4, 0.0, 1.0);
-    let rr = rock_relief(world_xz, bed, sample_rock(world_xz), vec2<f32>(gx, gz) / gstep, convex, texel);
-    let swale = rr.y;
+    let convex = clamp(1.0 - twi_reg * 1.4, 0.0, 1.0);
+    let rr = rock_relief(world_xz, bed, sample_rock(world_xz), vec2<f32>(gx, gz) / gstep, convex, texel, valley_share(world_xz));
     // Relief calms toward sea level, smoothly by height. (A switch on "this cell is next to
     // water" cut a 100 m-cell outline through the relief: a step of several metres along
     // straight edges and right-angle corners.)
@@ -624,7 +674,54 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         water_fade = min(water_fade, mix(1.0, lake_fade, smoothstep(0.0, 0.5, wet_share)));
     }
     bed += rr.x * water_fade;
-    bed += soil_relief(world_xz, vec2<f32>(gx, gz) / gstep, min(texel, max(u.eye.w, 0.25))) * water_fade;
+    bed += soil_relief(world_xz, vec2<f32>(gx, gz) / gstep, soil_texel) * water_fade;
+    return GroundBase(bed, water, rr.y, macro_s.b, twi_reg);
+}
+
+// Streams are drawn through a slow warp of up to 19 m, so their lines wander off the
+// smoothed cell path: a point `xz` is tested against the network at `xz + river_warp(xz)`.
+fn river_warp(xz: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(
+        vnoise(xz / 230.0, 51u) - 0.5,
+        vnoise(xz / 230.0 + vec2<f32>(13.7, 7.3), 53u) - 0.5,
+    ) * 38.0;
+}
+
+// River levels (river_sdf.rs `RiverLevels`): the ground under each probe on a stream's line.
+// The line drawn at network point q is where x + river_warp(x) = q.
+struct RiverProbe {
+    xz: vec2<f32>,
+    texel: f32,
+    pad: f32,
+}
+@group(2) @binding(0) var<storage, read> rg_probe: array<RiverProbe>;
+@group(2) @binding(1) var<storage, read_write> rg_ground: array<f32>;
+
+@compute @workgroup_size(64)
+fn cs_river_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if i >= arrayLength(&rg_ground) {
+        return;
+    }
+    let q = rg_probe[i];
+    var x = q.xz - river_warp(q.xz);
+    x = q.xz - river_warp(x);
+    x = q.xz - river_warp(x);
+    // Through a lake the stream runs at the lake's level, not along its bed.
+    let g = ground_base(x, q.texel, q.texel);
+    rg_ground[i] = select(g.bed, max(g.bed, g.water), g.water > NO_WATER * 0.5);
+}
+
+fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
+    // The scale drawn on screen (`texel` is the coarser one the look was tuned at).
+    let fine = min(texel, max(u.eye.w, 0.25));
+    let gb = ground_base(world_xz, texel, fine);
+    let relief = p.misc.x;
+    var bed = gb.bed;
+    var water = gb.water;
+    let swale = gb.swale;
+    let clim_moist = gb.clim_moist;
+    let twi_reg = gb.twi_reg;
 
     // Combine climatic rainfall, Beven & Kirkby TWI, and meso-swale concavity so flat plateaus
     // naturally partition into wet sedge hollows, loamy glades, dry heath, and stony knolls.
@@ -644,11 +741,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
     let in_body = is_open_water && bed < water; // under the lake or sea itself
     let rcount = u32(p.misc.y);
     if rcount > 0u {
-        let rw = vec2<f32>(
-            vnoise(world_xz / 230.0, 51u) - 0.5,
-            vnoise(world_xz / 230.0 + vec2<f32>(13.7, 7.3), 53u) - 0.5,
-        ) * 38.0;
-        let river_xz = world_xz + rw;
+        let river_xz = world_xz + river_warp(world_xz);
         var cut = 0.0;
         var levee_lift = 0.0;
         var mouth_delta_lift = 0.0;
@@ -658,10 +751,12 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var flow_sum = vec2<f32>(0.0);
         var flow_den = 0.0;
         let bed0 = bed;
-        // The reach that shapes this point (the deepest cut), for the river rules below.
-        var r_cut = 0.0;
+        // The nearest reach, for the river rules below, and the blend of all profiles.
+        var r_w = 0.0;
+        var prof_num = 0.0;
+        var prof_fade = 0.0;
+        var prof_den = 0.0;
         var r_hw = 0.0;
-        var r_level = 0.0;
         var r_depth = 0.0;
         var r_slope = 0.0;
         var r_hard = 0.0;
@@ -690,8 +785,15 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let d = dh.x;
             let hw = mix(seg.half_width_m.x, seg.half_width_m.y, dh.y);
             let depth_base = mix(seg.depth_m.x, seg.depth_m.y, dh.y);
-            var y = mix(seg.water_y_m.x, seg.water_y_m.y, dh.y);
-            let s_along = mix(seg.s_m.x, seg.s_m.y, dh.y);
+            // The water line is one line down the whole stream: past a segment's ends it
+            // carries on at the segment's fall (held at its end it dug a round pit at every
+            // joint of a steep stream, a fall's height below the line). Bounded to a
+            // segment's length each way, and never past a mouth into the sea.
+            let ab = seg.p1 - seg.p0;
+            let h_raw = dot(river_xz - seg.p0, ab) / max(dot(ab, ab), 1e-4);
+            let h_line = clamp(h_raw, -1.0, select(2.0, 1.0, is_mouth));
+            var y = mix(seg.water_y_m.x, seg.water_y_m.y, h_line);
+            let s_along = mix(seg.s_m.x, seg.s_m.y, h_line);
             let curv = mix(seg.curv.x, seg.curv.y, dh.y);
             let hard = seg.rock_sed.x;
             let sed = fract(seg.rock_sed.y);
@@ -728,23 +830,46 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             var y_top = 0.0;   // the water level at that top
             let y_even = y; // the water line before steps: banks follow this, not the steps
             if w_step > 0.0 {
-                let step_l = max(hw * 2.0 * mix(1.0, 3.5, hard), 2.0);
-                let k0 = floor(s_along / step_l);
-                let jag = (vnoise(vec2<f32>(cross_s / max(hw, 1.0) * 1.3, k0 * 3.7), 61u) - 0.5) * step_l * 0.45;
-                let sf = (s_along + jag) / step_l;
-                let f = sf - floor(sf);
-                drop = reach_slope * step_l * w_step;
+                // Mean spacing in octaves, so it holds along a stream: `s_along` runs to
+                // kilometres, and a spacing that drifted with the width would slide every step.
+                // Above ~6.5% stones no longer line up into steps across the channel: a cascade
+                // tumbles through small pools less than a width apart, each only part of the
+                // stream wide.
+                let casc = smoothstep(0.05, 0.10, reach_slope);
+                let spacing = mix(hw * 2.0 * mix(1.0, 3.5, hard), hw * 1.2, casc);
+                let step_l = exp2(round(log2(max(spacing, mix(2.0, 1.0, casc)))));
+                // A step stands where big stones happened to jam, so each lip has its own place:
+                // pools are long and short, and a fall is as high as the pools beside it are
+                // long. (Lips at even spacing drew a corrugated stream.)
+                let u = s_along / step_l;
+                let across = cross_s / max(hw, 1.0) * mix(1.3, 3.0, casc);
+                var k = floor(u);
+                if step_lip(k, across, casc) > u {
+                    k -= 1.0;
+                }
+                let l0 = step_lip(k - 1.0, across, casc);
+                let l1 = step_lip(k, across, casc);
+                let l2 = step_lip(k + 1.0, across, casc);
+                let l3 = step_lip(k + 2.0, across, casc);
+                let fall_u = reach_slope * step_l * w_step * band(step_l, fine); // the line's fall per unit of `u`
                 // Flat pool, then the fall over the last stretch of the step at about 1:1, so
                 // the face is never vertical (the dab lattice is a heightfield: a vertical
-                // face stretches one dab into a fin).
-                let rf = clamp(drop / step_l, 0.08, 0.5);
-                let y_flat = y + drop * (f - 0.5);
-                y = y_flat - drop * smoothstep(1.0 - rf, 1.0, f);
-                let on_fall = f > 1.0 - rf;
-                x_top = select((f + rf) * step_l, (f - (1.0 - rf)) * step_l, on_fall);
-                y_top = y_flat + select(drop, 0.0, on_fall);
-                // Distance below the top of the fall (negative on the fall itself).
-                lip = select(f * step_l, (f - 1.0) * step_l, f > 1.0 - rf);
+                // face stretches one dab into a fin). The pool is cut into the slope: it
+                // stands at the line's level where its fall begins and lies below the line
+                // upstream of that (a plunge pool), never above it, where the banks are.
+                let rf = clamp(fall_u / step_l, 0.08, 0.5);
+                let t0 = l1 - rf * (l1 - l0); // tops of the falls: the last, this pool's, the next
+                let t1 = l2 - rf * (l2 - l1);
+                let t2 = l3 - rf * (l3 - l2);
+                let y_line = y;
+                let on_fall = u > t1;
+                let top = select(t0, t1, on_fall);
+                drop = fall_u * select(t1 - t0, t2 - t1, on_fall);
+                y = y_line + fall_u * (u - t1) - fall_u * (t2 - t1) * smoothstep(t1, l2, u);
+                x_top = (u - top) * step_l;
+                y_top = y_line + fall_u * (u - top);
+                // Distance below the foot of the last fall (negative on a fall itself).
+                lip = (u - select(l1, l2, on_fall)) * step_l;
             }
 
             // Asymmetric valley wall: fade smoothly to zero across flat sandy beaches near sea level
@@ -757,37 +882,40 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             // Round channel up to surface at the bank; on low coastal sand, flare the rim
             // smoothly outward so beaches slope gently into the water (no dark 1-dab scarp line).
             let t = clamp(d / max(hw * mix(1.55, 1.0, land_above_sea), 0.5), 0.0, 1.0);
-            // Steps are cut in the bed only; the banks and valley walls follow the even fall
-            // line (carrying the steps up the walls drew evenly spaced ribs on every bank).
-            let y_bank = mix(y, y_even, smoothstep(0.85, 1.3, d / max(hw, 0.5)));
+            // The water's edge stands at the pool's own level, so the channel keeps its width
+            // through a step; the bank eases from there back to the even fall line (carrying
+            // the steps up the walls drew ribs on every bank).
+            let y_bank = mix(y, y_even, smoothstep(1.0, 1.7, d / max(hw, 0.5)));
             let profile = y_bank - depth * (1.0 - smoothstep(0.0, 1.0, t)) + wall;
             let open_fade = select(1.0, smoothstep(-4.5, 2.0, bed0 - sea_y), is_open_water);
             let fade = (1.0 - smoothstep(0.35, 1.0, (d - hw) / (hw + VALLEY_M * mix(1.35, 0.72, hard)))) * open_fade;
-            let c = smax_zero(bed0 - profile, 2.8) * fade;
-            if c > 0.0 {
-                // The deepest cut is the reach that shapes this point, for the river rules.
-                if c > r_cut {
-                    r_cut = c;
-                    r_hw = hw;
-                    r_level = y;
-                    r_depth = depth;
-                    r_slope = reach_slope;
-                    r_hard = hard;
-                    r_tang = tang;
-                    r_lip = lip;
-                    r_drop = drop;
-                    r_xtop = x_top;
-                    r_ytop = y_top;
-                    r_s = s_along;
-                }
-                cut = select(smax(cut, c, 0.9), c, cut <= 0.0);
+            // The ground is shaped by the reach it lies along: profiles blend by nearness, the
+            // nearest reach far outweighing the rest. (Taking the deepest cut over all reaches
+            // let the valley of a steep stream's lower reach, whose sides rise more gently
+            // than the stream falls, dig a trench beside its upper reach and leave it perched.)
+            let w_near = pow(1.0 / (d + 0.5), 4.0);
+            prof_num += w_near * profile;
+            prof_fade += w_near * fade;
+            prof_den += w_near;
+            if w_near > r_w {
+                r_w = w_near;
+                r_hw = hw;
+                r_depth = depth;
+                r_slope = reach_slope;
+                r_hard = hard;
+                r_tang = tang;
+                r_lip = lip;
+                r_drop = drop;
+                r_xtop = x_top;
+                r_ytop = y_top;
+                r_s = s_along;
             }
-            let surf_reach = hw + max(min(hw * 0.75, 18.0), 5.0);
+            // How far its water may spread: as far as its level was read (river_sdf.rs `water_reach`).
+            let surf_reach = hw * 1.5 + 0.5;
             if d < surf_reach {
-                let u_s = 1.0 - d / surf_reach;
-                let w_s = u_s * u_s * (0.25 + hw * 0.15);
-                surf_num += w_s * y;
-                surf_den += w_s;
+                // The level by the same nearness as the bed, so water and bed belong together.
+                surf_num += w_near * y;
+                surf_den += w_near;
             }
 
             // Soft-rock natural levees only well inland above the coastal plain.
@@ -858,18 +986,24 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         if flow_den > 1e-4 {
             flow_vec = flow_sum / flow_den;
         }
+        if prof_den > 0.0 {
+            cut = smax_zero(bed0 - prof_num / prof_den, 2.8) * (prof_fade / prof_den);
+        }
         if cut > 0.0 {
             bed = bed0 - cut;
             // Whose water stands here. A lake or the sea covers the ground that lay below its
             // level before any channel was dug; ground a channel dug out carries the channel's
             // water, at the channel's level. So a river leaving a lake runs down from it, one
             // entering it backs up to it, and at the coast, where the river has come down to
-            // sea level, the two are the same.
-            let channel = select(r_level, surf_num / surf_den, surf_den > 1e-4);
-            if is_open_water {
-                water = mix(water, channel, smoothstep(-0.5, 0.5, bed0 - water));
-            } else if surf_den > 1e-4 && channel > bed + 0.02 {
-                water = channel;
+            // sea level, the two are the same. The channel's water stands only within its own
+            // reach, not over all the valley it cut.
+            if surf_den > 1e-4 {
+                let channel = surf_num / surf_den;
+                if is_open_water {
+                    water = mix(water, channel, smoothstep(-0.5, 0.5, bed0 - water));
+                } else if channel > bed + 0.02 {
+                    water = channel;
+                }
             }
             // Riparian moisture + wider floodplain / meander-scar wet swales on soft ground.
             let rip = 1.0 - smoothstep(-6.0, 92.0, bank_dist);

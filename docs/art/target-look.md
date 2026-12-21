@@ -44,9 +44,10 @@ rules below.
   representation renders at varying levels of detail: the model for doing this in a renderer.
 
 **Rules.**
-- Width, depth and speed come from discharge by hydraulic geometry, continuously.
-  `ScaleConfig::river_min_half_width_m` goes: it was set so the land would not look full of
-  water, and it made every stream a 28 m ribbon of fixed width.
+- Width, depth and speed come from discharge by hydraulic geometry, continuously. Discharge
+  is the runoff of all the land upstream in m^3/s, so a stream only grows until it meets
+  water. (Discharge was in units scaled to a 137 m wide mainstem, so a stream already began
+  10 m wide.)
 - Below the grid, the network continues as tributaries placed by the same channel-initiation
   rule at the detail field's resolution, fading in by screen size as trees do.
 - **The water surface follows the channel's own bed**, read from the detail ground along the

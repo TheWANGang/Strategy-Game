@@ -207,7 +207,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
             );
         }
     } else if focus_tag == "stony" || focus_tag == "waterfall" {
-        let (segs, _) = extract_river_network(world, scale, MAX_RIVER_SEGMENTS);
+        let (segs, _, _) = extract_river_network(world, scale, MAX_RIVER_SEGMENTS);
         let margin = 1200.0_f32;
         let mut best: Option<(f32, [f32; 3])> = None;
         for seg in &segs {
@@ -230,16 +230,16 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
             let cz = ((mz as f64 / scale.cell_m) as usize).min(h.saturating_sub(1));
             let terr_sl = cell_tan_slope(t, cx, cz, cell_m);
             let score = if focus_tag == "waterfall" {
-                if hw < 5.5 || seg_slope < 0.16 || terr_sl > 0.95 {
+                if hw < 1.3 || seg_slope < 0.16 || terr_sl > 0.95 {
                     continue;
                 }
-                seg_slope * 120.0 + hw * 1.8 + hard * 20.0
+                seg_slope * 120.0 + hw * 7.0 + hard * 20.0
             } else {
                 // Stony upland river rapids: substantial rocky channel with brisk riffles & boulders.
-                if hw < 8.0 || !(0.045..=0.17).contains(&seg_slope) || terr_sl > 0.55 {
+                if hw < 2.0 || !(0.045..=0.17).contains(&seg_slope) || terr_sl > 0.55 {
                     continue;
                 }
-                hw * 2.4 + seg_slope * 140.0 + hard * 25.0 + seg.curv[0].abs() * 12.0
+                hw * 9.0 + seg_slope * 140.0 + hard * 25.0 + seg.curv[0].abs() * 12.0
             };
             if best.is_none_or(|b| score > b.0) {
                 best = Some((score, [mx, my, mz]));

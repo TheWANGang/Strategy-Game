@@ -69,6 +69,17 @@ value and the picture (with a diff image when the original is beside the dump). 
 `REPRODUCED`, or `GAP:` and each difference the dump doesn't explain (exit code 3): state the
 frame depends on that the dump doesn't hold yet.
 
+With `VIEW_LATTICE=out.csv` a replay also writes the frame's ground points (bed, water level,
+bank distance, flow, white water), to measure what a picture only shows.
+
+## River close-ups
+
+`EVAL_RIVERS=1` adds river close-ups to `--world-eval` (`EVAL_RIVERS=only` skips the rest): one
+reach of each kind (steepest, cascade, gentle, head, bend, confluence, widest, mouth, and the
+reach nearest a view dump's target with `EVAL_DUMP=dump.view.json`) at half-widths of 60, 20
+and 8 m, as `<seed>-river-<kind>-<zoom>.png`. For each it prints the share of the shoreline
+where water stands more than 0.5 m above the dry ground beside it.
+
 ## How it works
 
 - `world.rs` reads `terrain.bin` and `world.json` exactly as
