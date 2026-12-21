@@ -1,0 +1,20 @@
+[package]
+name = "netclient"
+description = "Transport-generic networking session facade for game clients."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+futures-channel = { version = "0.3.34", features = ["sink"] }
+futures-util = { version = "0.3.34", features = ["sink"] }
+leadership.workspace = true
+mesh.workspace = true
+turnstate.workspace = true
+
+[dev-dependencies]
+futures-util = "0.3.34"

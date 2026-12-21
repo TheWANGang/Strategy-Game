@@ -27,26 +27,33 @@ pub enum TurnPhase {
 
 /// Input handled by [`TurnCoordinator`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Input<R> {
+pub enum Input<R, A = std::convert::Infallible> {
     /// A participant's latest ready or unready vote.
     Ready(ReadyUpdate),
     /// The caller reports that the referee's turn timer expired.
     TurnTimerExpired(TurnContext),
+    /// The caller reports that the referee closed action entry.
+    TurnClosed {
+        /// Turn that was closed.
+        context: TurnContext,
+        /// Why the referee closed it.
+        reason: TurnClosingReason,
+    },
     /// A player's final log for the closed turn.
-    FinalLog(TurnLog),
+    FinalLog(TurnLog<A>),
     /// The caller reports that the final-log collection deadline expired.
     LogCollectionDeadline(TurnContext),
     /// A referee-generated log for a seat missing its final log.
-    AiLog(TurnLog),
+    AiLog(TurnLog<A>),
     /// The caller's rule-checked result for all collected logs.
-    Resolved(TurnResolution<R>),
+    Resolved(TurnResolution<R, A>),
     /// Signature bytes returned by the caller's signing adapter.
     CertificateSigned(Vec<u8>),
 }
 
 /// Side effect for the caller to execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Effect<R> {
+pub enum Effect<R, A = std::convert::Infallible> {
     /// Broadcast that players must stop adding actions and submit final logs.
     TurnClosing {
         /// Turn being closed.
@@ -66,12 +73,12 @@ pub enum Effect<R> {
         /// Context of the turn.
         context: TurnContext,
         /// Collected logs in seat order, with their source attribution.
-        logs: Vec<AttributedLog>,
+        logs: Vec<AttributedLog<A>>,
     },
     /// Ask the caller to sign the whole-turn certificate body.
-    SignCertificate(CertificateBody<R>),
+    SignCertificate(CertificateBody<R, A>),
     /// Gossip the signed certificate to authorized participants.
-    GossipCertificate(SignedCertificate<R>),
+    GossipCertificate(SignedCertificate<R, A>),
 }
 
 /// Why the referee closed action entry for a turn.
@@ -155,20 +162,20 @@ impl std::error::Error for TurnstateError {}
 /// The caller owns the timer, event loop, action validation, resolution,
 /// signing, and network effects.
 #[derive(Debug)]
-pub struct TurnCoordinator<R> {
+pub struct TurnCoordinator<R, A = std::convert::Infallible> {
     context: TurnContext,
     previous_turn: Option<TurnId>,
     participants: BTreeSet<SeatId>,
     ready: BTreeMap<SeatId, (u64, bool)>,
-    logs: BTreeMap<SeatId, AttributedLog>,
+    logs: BTreeMap<SeatId, AttributedLog<A>>,
     missing_ai_logs: BTreeSet<SeatId>,
     phase: TurnPhase,
-    pending_certificate: Option<CertificateBody<R>>,
+    pending_certificate: Option<CertificateBody<R, A>>,
 }
 
 /// Complete reducer state needed to resume a turn coordinator.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnCoordinatorCheckpoint<R> {
+pub struct TurnCoordinatorCheckpoint<R, A = std::convert::Infallible> {
     /// Game, turn, and leadership context.
     pub context: TurnContext,
     /// Previous completed turn.
@@ -178,16 +185,16 @@ pub struct TurnCoordinatorCheckpoint<R> {
     /// Latest readiness revision and value per seat.
     pub readiness: Vec<(SeatId, u64, bool)>,
     /// Accepted player/referee logs collected for this turn.
-    pub logs: Vec<AttributedLog>,
+    pub logs: Vec<AttributedLog<A>>,
     /// Seats still awaiting referee-generated logs.
     pub missing_ai_logs: Vec<SeatId>,
     /// Current reducer phase.
     pub phase: TurnPhase,
     /// Certificate body waiting for its signature, if any.
-    pub pending_certificate: Option<CertificateBody<R>>,
+    pub pending_certificate: Option<CertificateBody<R, A>>,
 }
 
-impl<R> TurnCoordinator<R> {
+impl<R, A> TurnCoordinator<R, A> {
     /// Create a coordinator for one turn and its fixed participant set.
     ///
     /// # Errors
@@ -241,9 +248,10 @@ impl<R> TurnCoordinator<R> {
 
     /// Capture the complete current reducer state.
     #[must_use]
-    pub fn checkpoint(&self) -> TurnCoordinatorCheckpoint<R>
+    pub fn checkpoint(&self) -> TurnCoordinatorCheckpoint<R, A>
     where
         R: Clone,
+        A: Clone,
     {
         TurnCoordinatorCheckpoint {
             context: self.context.clone(),
@@ -267,9 +275,10 @@ impl<R> TurnCoordinator<R> {
     /// # Errors
     /// Returns [`TurnstateError::MissingPendingCertificate`] if the
     /// coordinator is awaiting a signature without its certificate body.
-    pub fn resume_effects(&self) -> Result<Vec<Effect<R>>, TurnstateError>
+    pub fn resume_effects(&self) -> Result<Vec<Effect<R, A>>, TurnstateError>
     where
         R: Clone,
+        A: Clone,
     {
         let effects = match self.phase {
             TurnPhase::AwaitingResolution => {
@@ -303,7 +312,7 @@ impl<R> TurnCoordinator<R> {
     /// Returns [`TurnstateError::InvalidCheckpoint`] when the checkpoint's
     /// phase, participant set, logs, readiness, or pending certificate are
     /// inconsistent.
-    pub fn restore(checkpoint: TurnCoordinatorCheckpoint<R>) -> Result<Self, TurnstateError> {
+    pub fn restore(checkpoint: TurnCoordinatorCheckpoint<R, A>) -> Result<Self, TurnstateError> {
         let participants: BTreeSet<_> = checkpoint.participants.iter().copied().collect();
         if participants.is_empty() || participants.len() != checkpoint.participants.len() {
             return Err(TurnstateError::InvalidCheckpoint);
@@ -396,20 +405,18 @@ impl<R> TurnCoordinator<R> {
     /// Returns an error for a wrong context, unknown seat, unexpected phase,
     /// conflicting log, unexpected AI log, or a resolution that contains an
     /// action absent from the submitted logs.
-    pub fn handle(&mut self, input: Input<R>) -> Result<Vec<Effect<R>>, TurnstateError>
+    pub fn handle(&mut self, input: Input<R, A>) -> Result<Vec<Effect<R, A>>, TurnstateError>
     where
         R: Clone,
+        A: Clone + Ord,
     {
         match input {
             Input::Ready(update) => self.handle_ready(&update),
             Input::TurnTimerExpired(context) => {
                 self.check_context(&context)?;
-                if self.phase == TurnPhase::Open {
-                    Ok(self.close_turn(TurnClosingReason::TimerExpired))
-                } else {
-                    Ok(Vec::new())
-                }
+                self.handle_turn_closed(&context, TurnClosingReason::TimerExpired)
             }
+            Input::TurnClosed { context, reason } => self.handle_turn_closed(&context, reason),
             Input::FinalLog(log) => self.handle_log(log, ActionOrigin::Player),
             Input::LogCollectionDeadline(context) => self.handle_collection_deadline(&context),
             Input::AiLog(log) => self.handle_ai_log(log),
@@ -418,7 +425,20 @@ impl<R> TurnCoordinator<R> {
         }
     }
 
-    fn handle_ready(&mut self, update: &ReadyUpdate) -> Result<Vec<Effect<R>>, TurnstateError> {
+    fn handle_turn_closed(
+        &mut self,
+        context: &TurnContext,
+        reason: TurnClosingReason,
+    ) -> Result<Vec<Effect<R, A>>, TurnstateError> {
+        self.check_context(context)?;
+        if self.phase == TurnPhase::Open {
+            Ok(self.close_turn(reason))
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn handle_ready(&mut self, update: &ReadyUpdate) -> Result<Vec<Effect<R, A>>, TurnstateError> {
         self.check_context(&update.context)?;
         self.check_seat(update.seat)?;
         if self.phase != TurnPhase::Open {
@@ -445,7 +465,7 @@ impl<R> TurnCoordinator<R> {
         }
     }
 
-    fn close_turn(&mut self, reason: TurnClosingReason) -> Vec<Effect<R>> {
+    fn close_turn(&mut self, reason: TurnClosingReason) -> Vec<Effect<R, A>> {
         self.phase = TurnPhase::CollectingLogs;
         vec![Effect::TurnClosing {
             context: self.context.clone(),
@@ -455,11 +475,12 @@ impl<R> TurnCoordinator<R> {
 
     fn handle_log(
         &mut self,
-        log: TurnLog,
+        log: TurnLog<A>,
         origin: ActionOrigin,
-    ) -> Result<Vec<Effect<R>>, TurnstateError>
+    ) -> Result<Vec<Effect<R, A>>, TurnstateError>
     where
         R: Clone,
+        A: Clone + PartialEq,
     {
         self.check_context(&log.context)?;
         self.check_seat(log.seat)?;
@@ -503,9 +524,10 @@ impl<R> TurnCoordinator<R> {
     fn handle_collection_deadline(
         &mut self,
         context: &TurnContext,
-    ) -> Result<Vec<Effect<R>>, TurnstateError>
+    ) -> Result<Vec<Effect<R, A>>, TurnstateError>
     where
         R: Clone,
+        A: Clone,
     {
         self.check_context(context)?;
         if self.phase != TurnPhase::CollectingLogs {
@@ -528,9 +550,10 @@ impl<R> TurnCoordinator<R> {
         }])
     }
 
-    fn handle_ai_log(&mut self, log: TurnLog) -> Result<Vec<Effect<R>>, TurnstateError>
+    fn handle_ai_log(&mut self, log: TurnLog<A>) -> Result<Vec<Effect<R, A>>, TurnstateError>
     where
         R: Clone,
+        A: Clone + PartialEq,
     {
         self.check_context(&log.context)?;
         self.check_seat(log.seat)?;
@@ -546,7 +569,10 @@ impl<R> TurnCoordinator<R> {
         self.handle_log(log, ActionOrigin::RefereeAi)
     }
 
-    fn begin_resolution(&mut self) -> Vec<Effect<R>> {
+    fn begin_resolution(&mut self) -> Vec<Effect<R, A>>
+    where
+        A: Clone,
+    {
         self.phase = TurnPhase::AwaitingResolution;
         let logs = self
             .participants
@@ -561,10 +587,11 @@ impl<R> TurnCoordinator<R> {
 
     fn handle_resolution(
         &mut self,
-        resolution: TurnResolution<R>,
-    ) -> Result<Vec<Effect<R>>, TurnstateError>
+        resolution: TurnResolution<R, A>,
+    ) -> Result<Vec<Effect<R, A>>, TurnstateError>
     where
         R: Clone,
+        A: Clone + Ord,
     {
         self.check_context(&resolution.context)?;
         if self.phase != TurnPhase::AwaitingResolution {
@@ -608,7 +635,7 @@ impl<R> TurnCoordinator<R> {
     fn handle_signed_certificate(
         &mut self,
         signature: Vec<u8>,
-    ) -> Result<Vec<Effect<R>>, TurnstateError> {
+    ) -> Result<Vec<Effect<R, A>>, TurnstateError> {
         if self.phase != TurnPhase::AwaitingSignature {
             return Err(TurnstateError::UnexpectedPhase {
                 expected: TurnPhase::AwaitingSignature,
@@ -789,6 +816,70 @@ mod tests {
             }]
         );
         assert_eq!(machine.phase(), TurnPhase::AwaitingResolution);
+    }
+
+    #[test]
+    fn application_actions_flow_through_logs_and_certificates() {
+        let context = context(9);
+        let action = Action::Custom(String::from("build"));
+        let mut machine =
+            TurnCoordinator::<u32, String>::new(context.clone(), Some(TurnId(8)), [A])
+                .expect("valid participants");
+
+        assert_eq!(
+            machine
+                .handle(Input::TurnClosed {
+                    context: context.clone(),
+                    reason: TurnClosingReason::TimerExpired,
+                })
+                .expect("close turn"),
+            vec![Effect::TurnClosing {
+                context: context.clone(),
+                reason: TurnClosingReason::TimerExpired,
+            }]
+        );
+        assert_eq!(
+            machine
+                .handle(Input::FinalLog(TurnLog::new(
+                    context.clone(),
+                    A,
+                    [action.clone()],
+                )))
+                .expect("final log"),
+            vec![Effect::ResolveTurn {
+                context: context.clone(),
+                logs: vec![AttributedLog {
+                    seat: A,
+                    origin: ActionOrigin::Player,
+                    entries: vec![LogEntry {
+                        action: action.clone(),
+                    }],
+                }],
+            }]
+        );
+        assert_eq!(
+            machine
+                .handle(Input::Resolved(TurnResolution {
+                    context: context.clone(),
+                    accepted_actions: vec![ResolvedAction {
+                        seat: A,
+                        origin: ActionOrigin::Player,
+                        action: action.clone(),
+                    }],
+                    result: 42,
+                }))
+                .expect("resolution"),
+            vec![Effect::SignCertificate(CertificateBody {
+                context,
+                previous_turn: Some(TurnId(8)),
+                accepted_actions: vec![ResolvedAction {
+                    seat: A,
+                    origin: ActionOrigin::Player,
+                    action,
+                }],
+                result: 42,
+            })]
+        );
     }
 
     #[test]

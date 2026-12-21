@@ -30,6 +30,7 @@ struct FabricInner {
     next_session: u64,
     rooms: HashMap<String, Room>,
     sessions: HashMap<u64, SessionState>,
+    closed_sessions: BTreeSet<u64>,
     blocked: BTreeSet<(PeerId, PeerId)>,
     reject: Option<AdvertiseRejectReason>,
     signaling_up: bool,
@@ -75,6 +76,7 @@ struct FakeSession {
 
 struct FakeChannel {
     fabric: Fabric,
+    local: u64,
     remote: u64,
     inbox: AsyncMutex<UnboundedReceiver<Option<Vec<u8>>>>,
 }
@@ -86,6 +88,7 @@ impl Fabric {
                 next_session: 1,
                 rooms: HashMap::new(),
                 sessions: HashMap::new(),
+                closed_sessions: BTreeSet::new(),
                 blocked: BTreeSet::new(),
                 reject: None,
                 signaling_up: true,
@@ -114,6 +117,15 @@ impl Fabric {
 
     fn drop_signaling(&self) {
         self.inner.lock().expect("fabric").signaling_up = false;
+    }
+
+    fn disconnect_all_sessions(&self) {
+        let mut inner = self.inner.lock().expect("fabric");
+        let ids = inner.sessions.keys().copied().collect::<Vec<_>>();
+        inner.closed_sessions.extend(ids);
+        for session in inner.sessions.values() {
+            let _ = session.inbox.unbounded_send(None);
+        }
     }
 
     fn session_count(&self) -> u64 {
@@ -219,13 +231,16 @@ impl Fabric {
     }
 
     fn close_session(&self, local: u64) -> TransportResult<()> {
-        let inner = self.fabric_pair_guard()?;
-        if let Some(remote) = inner
+        let mut inner = self.fabric_pair_guard()?;
+        let remote_id = inner
             .sessions
             .get(&local)
             .and_then(|session| session.pair)
-            .and_then(|id| inner.sessions.get(&id))
-        {
+            .filter(|id| inner.sessions.contains_key(id));
+        inner.closed_sessions.insert(local);
+        if let Some(remote_id) = remote_id {
+            inner.closed_sessions.insert(remote_id);
+            let remote = inner.sessions.get(&remote_id).expect("paired session");
             let _ = remote.inbox.unbounded_send(None);
         }
         Ok(())
@@ -474,6 +489,7 @@ impl FakeSession {
             .ok_or_else(|| transport::Error::Backend("session is not paired".into()))?;
         Ok(FakeChannel {
             fabric: self.fabric.clone(),
+            local: self.id,
             remote: pair,
             inbox: AsyncMutex::new(inbox),
         })
@@ -592,6 +608,11 @@ impl MessageChannel for FakeChannel {
                 .inner
                 .lock()
                 .map_err(|_| transport::Error::Backend("fabric poisoned".into()))?;
+            if inner.closed_sessions.contains(&self.local)
+                || inner.closed_sessions.contains(&self.remote)
+            {
+                return Err(transport::Error::Closed);
+            }
             let tamper = inner
                 .tamper_next_body
                 .is_some_and(|body| has_body(bytes, body));
@@ -713,6 +734,44 @@ async fn two_peers_join_and_exchange_payload() {
     };
     assert_eq!(payload.0, peer(1));
     assert_eq!(payload.1, b"hello-b");
+}
+
+#[tokio::test]
+async fn closed_send_marks_peer_unreachable_and_reconnects() {
+    let fabric = Fabric::new();
+    let clock = FakeClock::new();
+    let mut a = join(&fabric, clock.clone(), peer(1)).await;
+    let mut b = join(&fabric, clock.clone(), peer(2)).await;
+    clock.advance(protocol::SIGNALING_LIST_MS);
+
+    drive_until(&mut [&mut a, &mut b], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(1)) == Some(PeerStatus::Direct)
+    })
+    .await;
+
+    fabric.disconnect_all_sessions();
+    assert!(matches!(
+        a.send(peer(2), b"after disconnect").await,
+        Err(mesh::Error::Transport(transport::Error::Closed))
+    ));
+    assert_eq!(a.status(peer(2)), Some(PeerStatus::Unreachable));
+
+    drive_until(&mut [&mut a, &mut b], |meshes| {
+        meshes[0].status(peer(2)) != Some(PeerStatus::Direct)
+            && meshes[1].status(peer(1)) != Some(PeerStatus::Direct)
+    })
+    .await;
+
+    let sessions_before_retry = fabric.session_count();
+    clock.advance(protocol::ICE_RETRY_MS + 1);
+    drive_until(&mut [&mut a, &mut b], |meshes| {
+        meshes[0].status(peer(2)) == Some(PeerStatus::Direct)
+            && meshes[1].status(peer(1)) == Some(PeerStatus::Direct)
+    })
+    .await;
+
+    assert!(fabric.session_count() > sessions_before_retry);
 }
 
 #[tokio::test]
