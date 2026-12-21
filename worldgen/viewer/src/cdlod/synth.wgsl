@@ -806,6 +806,18 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 let fwd = dot(seaward, tang);
                 let lat = abs(tang.x * seaward.y - tang.y * seaward.x);
                 let mouth_r = max(hw * 5.0, 85.0);
+                // Outflow plume: the river runs on into the sea as a plane turbulent jet,
+                // widening ~0.2 per unit run and slowing as 1/sqrt(width), so its streaks
+                // carry on past the coast instead of stopping at the sea's edge.
+                if fwd > 0.0 && is_open_water {
+                    let b = hw + 0.22 * fwd;
+                    let u_c = speed * sqrt(hw / b);
+                    let wj = exp(-lat * lat / (b * b)) * (1.0 - smoothstep(mouth_r, mouth_r * 1.6, length(seaward)));
+                    if wj > 0.001 {
+                        flow_sum += tang * (u_c * wj * wj);
+                        flow_den += wj;
+                    }
+                }
                 if fwd > -hw * 0.5 && length(seaward) < mouth_r * 1.6 {
                     // Cloudy freshwater plume fades smoothly out into the sea (negative channel `a`).
                     let p_fall = (1.0 - smoothstep(0.0, mouth_r * 1.35, length(seaward)))
