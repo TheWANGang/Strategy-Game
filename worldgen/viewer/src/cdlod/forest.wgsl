@@ -144,6 +144,9 @@ fn part_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PartV {
     o.c = p.c;
     o.d = p.d;
     var ext = vec3<f32>(p.a.w, p.b.x, p.a.w);
+    if part_kind(p.b) == PART_CROWN {
+        ext *= CROWN_REACH;
+    }
     if part_kind(p.b) == PART_LIMB {
         ext = abs(p.d.xyz) * p.b.x + vec3<f32>(p.a.w);
     }
@@ -289,24 +292,103 @@ fn hit_part_near(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: v
     return h;
 }
 
-// Close up, a leafy part is clusters of leaves with gaps between: the hit point's leaf
-// cluster (cells of LEAF_CELL_M, gently warped so they don't read as cubes) is a gap, or a
-// cluster with its own facing and shade. x: 1 for a gap, yzw: the cluster's random values.
-fn leaf_gap(p: vec3<f32>, leaf: f32, px: f32, rim: f32) -> vec4<f32> {
-    let g = leaf_gaps(px);
-    if g <= 0.0 {
-        return vec4<f32>(0.0, 0.5, 0.5, 0.5);
+// A tree's leaves (PART_CROWN): world-fixed leaf cells, never smaller than a pixel, filling
+// a lobed spheroid (centre `o`'s origin, radii r, ry). Leaves live in its outer shell, as on
+// a real crown, and a cell holds leaves by its own random draw against the shell's density
+// and the season, so the crown is foliage with holes, not a ball, at every zoom. The ray is
+// walked cell by cell (3D DDA) from where it enters the spheroid. `n`: the face of the cell
+// it entered by; `rnd`: the cell's own random value, for its shade.
+const CROWN_REACH: f32 = 1.4;
+
+struct CrownHit {
+    t: f32,
+    n: vec3<f32>,
+    rnd: f32,
+    ok: bool,
+}
+
+fn crown_hit(o_far: vec3<f32>, d: vec3<f32>, centre_w: vec3<f32>, r: f32, ry: f32, leaf: f32, px: f32) -> CrownHit {
+    var h: CrownHit;
+    h.ok = false;
+    h.t = 1e30;
+    let t_near = -dot(o_far, d);
+    let o = o_far + d * t_near;
+    let sc = vec3<f32>(1.0 / r, 1.0 / ry, 1.0 / r);
+    // The lobes reach past the spheroid: walk within one CROWN_REACH times its size.
+    let os = o * sc / CROWN_REACH;
+    let ds = d * sc / CROWN_REACH;
+    let a = dot(ds, ds);
+    let b = dot(os, ds);
+    let disc = b * b - a * (dot(os, os) - 1.0);
+    if disc < 0.0 {
+        return h;
     }
-    let w = p / LEAF_CELL_M;
-    let q = w + 0.35 * sin(w.yzx * 1.7 + w.zxy * 0.9);
-    let c = vec3<i32>(floor(q));
-    let cz = c.z * 73856093;
-    let k = vec2<i32>(c.x ^ cz, c.y);
-    let r = vec3<f32>(hash2(k, 71u), hash2(k, 72u), hash2(k, 73u));
-    // Gaps gather towards a clump's rim (`rim`: 0 facing the eye, 1 edge-on), so clumps end
-    // in ragged sprays of leaves rather than round outlines.
-    let share = (mix(0.9, 0.42, leaf) + 0.4 * rim * rim) * g;
-    return vec4<f32>(select(0.0, 1.0, hash2(k, 70u) < share), r);
+    let sq = sqrt(disc);
+    let t0 = max((-b - sq) / a, -t_near);
+    let t1 = (-b + sq) / a;
+    let cs = max(LEAF_CELL_M, 1.0 * px);
+    // Lobes: slow waves, turned and shifted per tree, bulge and dent the outline.
+    let ph = fract(centre_w.xz * vec2<f32>(0.0131, 0.0173)) * 6.2831853;
+    let k = 2.6 / r;
+    // The leaf cells lie on a lattice turned and tipped per tree, so no edge lines up with the
+    // screen or with the neighbours'. `rot` takes crown-relative offsets into it.
+    let ca = cos(ph.x);
+    let sa = sin(ph.x);
+    let cb = cos(0.35 + 0.3 * sin(ph.y));
+    let sb = sin(0.35 + 0.3 * sin(ph.y));
+    let rot = mat3x3<f32>(vec3<f32>(ca, sb * sa, cb * sa), vec3<f32>(0.0, cb, -sb), vec3<f32>(-sa, sb * ca, cb * ca));
+    let rot_t = transpose(rot);
+    let dl = rot * d;
+    let shift = fract(centre_w * 0.37) * 50.0;
+    let pw0 = rot * (o + d * t0) + shift;
+    var cell = floor(pw0 / cs);
+    let st = select(vec3<f32>(-1.0), vec3<f32>(1.0), dl > vec3<f32>(0.0));
+    let inv = 1.0 / max(abs(dl), vec3<f32>(1e-6));
+    var tm = ((cell + max(st, vec3<f32>(0.0))) * cs - pw0) * st * inv;
+    let td = cs * inv;
+    var t = 0.0;
+    var face = -dl;
+    let dens_max = mix(0.18, 0.9, leaf);
+    for (var i = 0; i < 96; i++) {
+        if t0 + t > t1 {
+            break;
+        }
+        // The cell's centre back in crown-relative metres.
+        let q = rot_t * ((cell + 0.5) * cs - shift);
+        // Big lobes (the crown's masses) and smaller bumps on them, from crossed waves.
+        let lobe = 0.2 * (sin(q.x * k + ph.x) + sin((q.y + 0.7 * q.z) * k * 0.9 + ph.y) + sin((q.z - 0.6 * q.x) * k * 1.1 + ph.x + ph.y))
+            + 0.1 * (sin((q.x + q.y) * k * 2.3 + ph.y) + sin((q.z - q.y) * k * 2.7 + ph.x));
+        let e = length(q * sc) + lobe;
+        // Leaves thin out towards the outline, so the silhouette frays into sprays.
+        let dens = smoothstep(1.0, 0.72, e) * smoothstep(0.2, 0.5, e) * dens_max;
+        let ci = vec3<i32>(cell);
+        let key = vec2<i32>(ci.x ^ (ci.z * 73856093), ci.y);
+        if hash2(key, 70u) < dens {
+            h.t = t_near + t0 + t;
+            h.n = rot_t * face;
+            h.rnd = hash2(key, 71u);
+            h.ok = true;
+            return h;
+        }
+        // Step into the next cell along the nearest boundary.
+        if tm.x < tm.y && tm.x < tm.z {
+            t = tm.x;
+            tm.x += td.x;
+            cell.x += st.x;
+            face = vec3<f32>(-st.x, 0.0, 0.0);
+        } else if tm.y < tm.z {
+            t = tm.y;
+            tm.y += td.y;
+            cell.y += st.y;
+            face = vec3<f32>(0.0, -st.y, 0.0);
+        } else {
+            t = tm.z;
+            tm.z += td.z;
+            cell.z += st.z;
+            face = vec3<f32>(0.0, 0.0, -st.z);
+        }
+    }
+    return h;
 }
 
 @fragment
@@ -314,7 +396,20 @@ fn fs_part(i: PartV) -> GOut {
     // One dab grid per tree, anchored at its crown.
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, i.c.xyz), fu.size.xy);
     let kind = part_kind(i.b);
-    let hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x, i.d.xyz);
+    var hit: PartHit;
+    var cell_rnd = 0.5;
+    if kind == PART_CROWN {
+        let ch = crown_hit(ray[0] - i.a.xyz, ray[1], i.a.xyz + u.origin.xyz, i.a.w, i.b.x, part_leaf(i.b.y), fu.view.y);
+        hit.t = ch.t;
+        hit.ok = ch.ok;
+        cell_rnd = ch.rnd;
+        // A leaf cluster faces mostly out from the crown, a little towards the cell's side.
+        let p0 = ray[0] + ray[1] * ch.t;
+        let hull = normalize((p0 - i.a.xyz) / vec3<f32>(i.a.w, i.b.x, i.a.w) + vec3<f32>(0.0, 1e-3, 0.0));
+        hit.n = normalize(hull + 0.5 * ch.n + (cell_rnd - 0.5) * vec3<f32>(0.8, 0.4, -0.8));
+    } else {
+        hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x, i.d.xyz);
+    }
     if !hit.ok {
         discard;
     }
@@ -327,14 +422,8 @@ fn fs_part(i: PartV) -> GOut {
     if kind == PART_TRUNK || kind == PART_LIMB {
         tone -= 0.3;
     } else {
-        if kind == PART_SPHEROID {
-            let lg = leaf_gap(p + u.origin.xyz, part_leaf(i.b.y), fu.view.y, 1.0 - abs(dot(hit.n, ray[1])));
-            if lg.x > 0.5 {
-                discard;
-            }
-            let gg = leaf_gaps(fu.view.y);
-            n = normalize(n + (lg.yzw - 0.5) * 1.2 * gg);
-            tone += (lg.y - 0.5) * 0.6 * gg;
+        if kind == PART_CROWN {
+            tone += (cell_rnd - 0.5) * 0.6;
         }
         // Facing into the crown (its underside and the gaps between clumps) is shaded,
         // facing out is open; the lower crown sits in the stand's shade.
@@ -359,14 +448,21 @@ fn fs_part(i: PartV) -> GOut {
 fn fs_part_shadow(i: PartV) -> @builtin(frag_depth) f32 {
     let ray = ray_from(fu.inv_sun_vp, i.clip.xy, fu.size.zw);
     let kind = part_kind(i.b);
-    let hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x, i.d.xyz);
-    if !hit.ok {
-        discard;
+    var t = 0.0;
+    if kind == PART_CROWN {
+        let ch = crown_hit(ray[0] - i.a.xyz, ray[1], i.a.xyz + u.origin.xyz, i.a.w, i.b.x, part_leaf(i.b.y), fu.view.y);
+        if !ch.ok {
+            discard;
+        }
+        t = ch.t;
+    } else {
+        let hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x, i.d.xyz);
+        if !hit.ok {
+            discard;
+        }
+        t = hit.t;
     }
-    let p = ray[0] + ray[1] * hit.t;
-    if kind == PART_SPHEROID && leaf_gap(p + u.origin.xyz, part_leaf(i.b.y), fu.view.y, 0.0).x > 0.5 {
-        discard;
-    }
+    let p = ray[0] + ray[1] * t;
     let clip = u.sun_view_proj * vec4<f32>(p, 1.0);
     return clamp(clip.z / clip.w, 0.0, 1.0);
 }

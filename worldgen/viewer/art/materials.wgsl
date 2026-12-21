@@ -74,13 +74,6 @@ fn tree_form(sp: u32) -> u32 {
     }
 }
 
-// Leaf clusters (m): close up a crown is not a smooth mass but clusters of leaves with gaps
-// between them. Read by the tree parts (art/trees.wgsl) and the
-// trace (forest.wgsl `leaf_gap`).
+// A leaf cell (m): the grain of a crown's foliage (forest.wgsl `crown_hit`), never finer
+// than a pixel.
 const LEAF_CELL_M: f32 = 0.9;
-
-// How far the gaps between leaf clusters have opened, by zoom: none while a cluster is under
-// about 2.5 px (the mid-zoom crowns stay whole), all from 5 px.
-fn leaf_gaps(px: f32) -> f32 {
-    return smoothstep(2.5, 5.0, LEAF_CELL_M / px);
-}

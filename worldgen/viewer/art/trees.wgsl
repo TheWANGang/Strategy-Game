@@ -72,16 +72,12 @@ fn emit_path(t: TreeCtx, j: array<vec3<f32>, 5>, n: u32, r0: f32, r1: f32, px: f
 // A broadleaf tree, grown rather than assembled. The bole leans and bends up to the fork,
 // where it splits into two uneven leaders; four limbs leave the leaders on a spiral (the
 // golden angle), lower ones flatter. Every leader and limb carries four branches from its
-// joints, every branch three twigs, and each reaches out to the crown's outline (spheroid at
-// `cc`, radii r, ry) along a bent, knotted path; radii thin by the pipe rule.
-// Leaves: from afar one mass; finer, one clump per limb; then per branch; then per twig tip.
-// A child clump starts as an exact copy of its parent and moves out as it passes a pixel,
-// so detail emerges without popping. Wood is drawn only where it can show (thin leaves in
-// the season, or the gaps close up), and only while a branch is wide enough to see.
+// joints, every branch three twigs, and each reaches out to the crown's outline (`cc`,
+// radii r, ry) along a bent, knotted path; radii thin by the pipe rule. A branch is drawn
+// while it is wide enough to see. The leaves are one part, the crown (forest.wgsl
+// `crown_hit`): a lobed volume of small leaf cells round the twigs' reach, as dense as the
+// season allows, so the wood shows through wherever the leaves are thin.
 fn broadleaf(t: TreeCtx, cc_in: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, px: f32, bole: bool) {
-    let bare = t.leaf < 0.97 || leaf_gaps(px) > 0.0;
-    let ls = mix(0.25, 1.0, t.leaf);
-    let has_leaves = t.leaf > 0.02;
     let up = vec3<f32>(0.0, 1.0, 0.0);
     let s = t.seed;
     let R = t.limb_r;
@@ -95,22 +91,13 @@ fn broadleaf(t: TreeCtx, cc_in: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, 
         let bj = branch_path(t.bole0, normalize(up + 0.15 * rnd3(s, 104u)), fork, 3u, 0.12, s, 106u);
         emit_path(t, bj, 3u, R, 0.85 * R, px);
     }
-
-    let rc = 0.55 * r;
-    let rcy = 0.6 * ry;
-    let t1 = select(emergence(2.0 * rc, px), 1.0, !has_leaves);
-    if t1 <= 0.0 && !bare {
-        if has_leaves {
-            emit(t, cc, r * ls, ry * ls, PART_SPHEROID, mat, t.tone);
-        }
+    if t.leaf > 0.02 {
+        emit(t, cc, r, ry, PART_CROWN, mat, t.tone);
+    }
+    // Wood finer than a pixel adds nothing: stop at the level that no longer shows.
+    if !branch_shows(0.62 * R, px) {
         return;
     }
-    let r2 = 0.6 * rc;
-    let r2y = 0.6 * rcy;
-    let t2 = select(emergence(2.0 * r2, px), 1.0, !has_leaves);
-    let r3 = 0.62 * r2;
-    let r3y = 0.62 * r2y;
-    let t3 = select(emergence(2.0 * r3, px), 1.0, !has_leaves);
 
     // The two leaders, then the four limbs that leave them.
     var lead: array<array<vec3<f32>, 5>, 2>;
@@ -141,27 +128,11 @@ fn broadleaf(t: TreeCtx, cc_in: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, 
             j1 = branch_path(base, d0, aim, 4u, 0.22, sk, 10u);
             r0 = 0.4 * R;
         }
-        // Leaders always show (they carry the crown over the leaning bole); limbs only where
-        // the leaves let them.
-        if bare || k < 2u {
-            emit_path(t, j1, 4u, r0, 0.3 * r0, px);
-        }
-        // A bare tree too far for its branches to show needs nothing finer than this limb.
-        if !has_leaves && !branch_shows(0.45 * r0, px) {
+        emit_path(t, j1, 4u, r0, 0.3 * r0, px);
+        if !branch_shows(0.45 * r0, px) {
             continue;
         }
-        // The limb's leaf mass: towards the crown's outline along the limb.
         let dl = normalize((j1[4] - cc) / vec3<f32>(r, ry, r) + vec3<f32>(0.0, 1e-4, 0.0));
-        let c1 = cc + (envelope(cc, r, ry, dl) - cc) * 0.55;
-        let tone1 = t.tone + (seed_rnd(sk, 3u) - 0.5) * 0.5 * t1;
-        if t2 <= 0.0 {
-            if has_leaves && t1 > 0.0 {
-                emit(t, mix(cc, c1, t1), mix(r, rc, t1) * ls, mix(ry, rcy, t1) * ls, PART_SPHEROID, mat, tone1);
-            } else if has_leaves && k == 0u {
-                emit(t, cc, r * ls, ry * ls, PART_SPHEROID, mat, t.tone);
-            }
-            continue;
-        }
         for (var m = 0u; m < 4u; m++) {
             let sm = sk ^ (m * 0x2545F491u + 0x9E37u);
             let base = j1[m + 1u];
@@ -170,18 +141,8 @@ fn broadleaf(t: TreeCtx, cc_in: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, 
             let d = normalize(dl + 0.9 * rnd3(sm, 4u) + vec3<f32>(0.0, 0.15, 0.0));
             let aim = envelope(cc, r, ry, d);
             let j2 = branch_path(base, normalize(d - 0.2 * up), aim, 3u, 0.3, sm, 10u);
-            if bare {
-                emit_path(t, j2, 3u, rb, 0.35 * rb, px);
-            }
-            if !has_leaves && !branch_shows(0.3 * rb, px) {
-                continue;
-            }
-            let c2 = mix(base, aim, 0.65);
-            let tone2 = tone1 + (seed_rnd(sm, 3u) - 0.5) * 0.4 * t2;
-            if t3 <= 0.0 {
-                if has_leaves {
-                    emit(t, mix(c1, c2, t2), mix(rc, r2, t2) * ls, mix(rcy, r2y, t2) * ls, PART_SPHEROID, mat, tone2);
-                }
+            emit_path(t, j2, 3u, rb, 0.35 * rb, px);
+            if !branch_shows(0.3 * rb, px) {
                 continue;
             }
             for (var q = 0u; q < 3u; q++) {
@@ -189,15 +150,8 @@ fn broadleaf(t: TreeCtx, cc_in: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, 
                 let tb = j2[q + 1u];
                 // A twig: a short kinked spray outward and up from its branch.
                 let dt = normalize(normalize(tb - cc + vec3<f32>(0.0, 1e-4, 0.0)) + 0.8 * rnd3(sq, 4u) + vec3<f32>(0.0, 0.3, 0.0));
-                let tip_aim = tb + dt * 0.3 * r;
-                let j3 = branch_path(tb, dt, tip_aim, 2u, 0.35, sq, 10u);
-                if bare {
-                    emit_path(t, j3, 2u, 0.3 * rb, 0.15 * rb, px);
-                }
-                if has_leaves {
-                    emit(t, mix(c2, j3[2], t3), mix(r2, r3, t3) * ls, mix(r2y, r3y, t3) * ls, PART_SPHEROID, mat,
-                        tone2 + (seed_rnd(sq, 3u) - 0.5) * 0.3 * t3);
-                }
+                let j3 = branch_path(tb, dt, tb + dt * 0.3 * r, 2u, 0.35, sq, 10u);
+                emit_path(t, j3, 2u, 0.3 * rb, 0.15 * rb, px);
             }
         }
     }

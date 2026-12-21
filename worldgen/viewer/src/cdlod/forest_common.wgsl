@@ -58,6 +58,7 @@ const PART_SPHEROID: u32 = 0u;
 const PART_CONE: u32 = 1u;  // base at centre - half height, apex at centre + half height
 const PART_TRUNK: u32 = 2u; // upright cylinder, open at both ends
 const PART_LIMB: u32 = 3u;  // capsule along d.xyz, half length b.x
+const PART_CROWN: u32 = 4u; // a tree's leaves: leaf cells in a lobed spheroid (forest.wgsl)
 
 // A part's kind, material and its tree's leaf amount (0..1, in 16 steps), in one float.
 fn part_code(kind: u32, mat: u32, leaf: f32) -> u32 {
