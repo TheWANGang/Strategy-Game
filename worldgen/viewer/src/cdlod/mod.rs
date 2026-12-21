@@ -694,6 +694,7 @@ impl CdlodRenderer {
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
         // stay pinned to the world while panning (stable shadow maps): a window centred
         // exactly on the focus slid its texels under the ground and every shadow edge crawled.
+        let relief_m = self.relief_round(target_world, half_width_m * 2.5);
         let shadow_core_half_m = half_width_m * 1.45;
         let shadow_half_m = shadow_core_half_m * SHADOW_RES as f32 / SHADOW_CORE_RES as f32;
         let (shadow_world, shadow_cell) = snap_to_shadow_texels(target_world, sun, shadow_core_half_m);
@@ -903,7 +904,7 @@ impl CdlodRenderer {
                     focus_local.x + origin.origin_m.x as f32,
                     focus_local.z + origin.origin_m.z as f32,
                 ],
-                relief_m: self.relief_round(target_world, half_width_m * 2.5),
+                relief_m,
             },
             &self.shadow_view,
             &self.shadow_samp,

@@ -431,7 +431,9 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water: f32, hw: f32, depth: f32, slop
     var bed = bed_in;
     let d_stay = clamp(13.0 * depth * slope, 0.03, 2.5);
     // Boulder share by channel type: few in pool-riffle, many in step-pool and cascade.
-    let share = mix(0.03, 0.55, smoothstep(0.008, 0.09, slope)) * mix(0.6, 1.2, hard);
+    // Rills (shallow, narrow) carry gravel, not boulders.
+    let share = mix(0.03, 0.45, smoothstep(0.008, 0.09, slope)) * mix(0.6, 1.2, hard)
+        * smoothstep(0.25, 0.6, depth) * smoothstep(1.0, 2.5, hw);
     let cell = exp2(ceil(log2(max(d_stay * 3.0, 0.4))));
     let wear = 1.0 - exp(-s_along / 4000.0);
     var top = 0.0;
@@ -500,9 +502,9 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water: f32, hw: f32, depth: f32, slop
     if near_sd > 0.0 && near_sd < near_r * 0.45 && top + bed_in > water - 0.25 {
         white = max(white, 0.9);
     }
-    // Plunge: white below each step lip, as long as the fall is high.
-    if drop > 0.05 && lip < max(drop * 2.5, 1.0) {
-        white = max(white, mix(1.0, 0.6, lip / max(drop * 2.5, 1.0)));
+    // The fall itself and the plunge below it, as long as the fall is high.
+    if drop > 0.05 && lip < drop * 1.5 {
+        white = max(white, select(mix(0.75, 0.3, lip / (drop * 1.5)), 0.85, lip < 0.0));
     }
     return vec4<f32>(bed, fv, white);
 }
@@ -636,8 +638,13 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 let sf = (s_along + jag) / step_l;
                 let f = sf - floor(sf);
                 drop = reach_slope * step_l * w_step;
-                y += drop * (f - 0.5);
-                lip = f * step_l;
+                // Flat pool, then the fall over the last stretch of the step at about 1:1, so
+                // the face is never vertical (the dab lattice is a heightfield: a vertical
+                // face stretches one dab into a fin).
+                let rf = clamp(drop / step_l, 0.08, 0.5);
+                y += drop * (f - 0.5) - drop * smoothstep(1.0 - rf, 1.0, f);
+                // Distance below the top of the fall (negative on the fall itself).
+                lip = select(f * step_l, (f - 1.0) * step_l, f > 1.0 - rf);
             }
 
             // Asymmetric valley wall: fade smoothly to zero across flat sandy beaches near sea level
@@ -744,10 +751,11 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             eco_moist = clamp(eco_moist + rip * 0.38 + scar * 0.22, 0.0, 1.0);
         }
         // River rules after the reach is known: boulders, flow round them, white water.
-        if r_hw > 0.0 && bank_dist < r_hw * 0.5 + 1.0 {
+        // Not in lakes or the sea a river runs through: there the open water rules.
+        if r_hw > 0.0 && bank_dist < r_hw * 0.5 + 1.0 && !is_open_water {
             let rr2 = river_rules(river_xz, bed, water, r_hw, r_depth, r_slope, r_hard, r_tang, r_lip, r_drop, r_s, texel);
             bed = rr2.x;
-            if bed > water - 0.02 && bank_dist < 0.0 {
+            if bed > water + 0.02 && bank_dist < 0.0 && rr2.x > bed0 - cut + 0.05 {
                 bank_dist = 0.05; // a boulder top: dry rock in the stream
                 bank_feat = 2.0;
             }

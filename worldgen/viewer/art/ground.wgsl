@@ -270,9 +270,9 @@ fn water_look(g: GroundSite) -> GOut {
             let cell = vec2<i32>(floor(q / vec2<f32>(px * 4.0, px)));
             let hs = hash2(cell, 931u);
             let w = g.white_plume;
-            if hs < w * 0.85 {
+            if hs < w * 0.6 {
                 band = 5.0;
-            } else if hs < w * 1.3 {
+            } else if hs < w * 0.9 {
                 band = max(band, 4.0);
             }
         }
