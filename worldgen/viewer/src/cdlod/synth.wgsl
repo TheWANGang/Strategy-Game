@@ -409,7 +409,10 @@ fn soil_relief(xz: vec2<f32>, grad: vec2<f32>, texel: f32) -> f32 {
         let nz = gnoise(q + vec2<f32>(0.0, e), 700u + i) - 0.5;
         let dn = vec2<f32>(nx - n0, nz - n0) / e;
         dsum += dn;
-        h += w * lam * 0.06 * n0 / (1.0 + 0.6 * dot(dsum, dsum));
+        // Rougher below 8 m (amplitude ~ lam^0.6, not lam): tussocks and stones tilt the
+        // ground more steeply than hills do, so small bumps catch the sun.
+        let amp = 0.06 * select(lam, 8.0 * pow(lam / 8.0, 0.6), lam < 8.0);
+        h += w * amp * n0 / (1.0 + 0.6 * dot(dsum, dsum));
         lam *= 0.5;
     }
     return h;
@@ -446,7 +449,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         water_fade = min(water_fade, mix(1.0, lake_fade, smoothstep(0.0, 0.5, wet_share)));
     }
     bed += rr.x * water_fade;
-    bed += soil_relief(world_xz, vec2<f32>(gx, gz) / gstep, texel) * water_fade;
+    bed += soil_relief(world_xz, vec2<f32>(gx, gz) / gstep, min(texel, max(u.eye.w, 0.25))) * water_fade;
 
     // Combine climatic rainfall, Beven & Kirkby TWI, and meso-swale concavity so flat plateaus
     // naturally partition into wet sedge hollows, loamy glades, dry heath, and stony knolls.

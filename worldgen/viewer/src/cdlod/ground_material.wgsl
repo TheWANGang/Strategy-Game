@@ -64,6 +64,7 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
     g.moist = f0.z;
     g.slope = 1.0 - n.y;
     g.concav = clamp(f1.z, -1.0, 1.0);
+    g.cavity = f2.z;
     // Annual solar insolation aspect (south-west sunny slopes warmer/drier; north-east cooler/mossy).
     g.insolation = dot(n.xz, normalize(vec2<f32>(-0.55, 0.83)));
     g.wet_depth = f0.w;

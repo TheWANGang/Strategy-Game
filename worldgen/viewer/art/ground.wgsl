@@ -16,6 +16,7 @@ struct GroundSite {
     moist: f32,           // 0..1, worldgen moisture (TWI)
     slope: f32,           // 1 - n.y of the terrain
     concav: f32,          // -1 (knoll, crag) .. 1 (hollow, swale)
+    cavity: f32,          // fine bend one dab across: < 0 crest, > 0 hollow (~ -1..1)
     insolation: f32,      // -1 (shaded aspect) .. 1 (sunny aspect)
     wet_depth: f32,       // water depth (m), > 0 in water
     bed_grad_m: f32,      // terrain gradient (m per m)
@@ -26,6 +27,26 @@ struct GroundSite {
     art_px_m: f32,        // the art pixel, in metres
     sea: f32,             // sea level (m)
     time_s: f32,
+}
+
+// --- Fine relief -----------------------------------------------------------------------------
+
+// The soil's own bumps, one dab across, shape the ground the way leaf cells shape a crown:
+// crests take a step of light, hollows a step of shade, and on turf the sharpest crests on a
+// slope break to stones while damp hollows go lush. Calm where the material is calm (sand,
+// snow). Returns the material and a tone in whole steps.
+fn relief_look(id: u32, g: GroundSite) -> vec2<f32> {
+    var amp = 1.0;
+    switch id { case 4u, 6u: { amp = 0.0; } case 2u, 10u: { amp = 0.5; } default: {} }
+    let cav = g.cavity;
+    var mat = id;
+    let turf = id == MAT_GRASS || id == MAT_HEATHER || id == MAT_STEPPE;
+    if turf && cav < -RELIEF_STONE_CAV && g.slope > 0.12 {
+        mat = MAT_ROCK;
+    } else if turf && cav > RELIEF_LUSH_CAV && g.moist > 0.45 {
+        mat = MAT_LUSH;
+    }
+    return vec2<f32>(f32(mat), clamp(round(-cav * RELIEF_TONE), -2.0, 2.0) * amp);
 }
 
 // --- Grain ---------------------------------------------------------------------------------
@@ -526,7 +547,9 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
     // Land stays completely still (no time-varying tone shimmer/crawling).
-    let tone = ground_marks(mat, xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone
+    let rl = relief_look(mat, g);
+    mat = u32(rl.x);
+    let tone = ground_marks(mat, xz, art_px_m) + rl.y + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone
         + ground_grain(mat, xz, art_px_m);
 
     var out: GOut;

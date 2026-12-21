@@ -99,10 +99,16 @@ fn fields_lat(c: vec2<i32>, xz: vec2<f32>) -> array<vec4<f32>, 4> {
     let lap = (e.x + w.x + nn.x + s.x - 4.0 * s0.x) / max(step_m * 0.35, 1.0);
     let grad = length(vec2<f32>(e.x - w.x, nn.x - s.x)) / (2.0 * step_m);
     let wet = select(-0.6, s0.y - s0.x, s0.y > NO_WATER * 0.5);
+    // Fine cavity: the bend of the ground over the lattice points two dabs away, so the soil
+    // relief's own bumps read at every zoom as clusters a few art pixels across, not as
+    // one-dab speckle (curvature x spacing, scale-free).
+    let h4 = lat_out[lat_slot(c + vec2<i32>(2, 0))].f0.x + lat_out[lat_slot(c - vec2<i32>(2, 0))].f0.x
+        + lat_out[lat_slot(c + vec2<i32>(0, 2))].f0.x + lat_out[lat_slot(c - vec2<i32>(0, 2))].f0.x;
+    let cav = (h4 - 4.0 * s0.x) / (2.0 * lat.b.x);
     return array<vec4<f32>, 4>(
         vec4<f32>(s0.x, s0.z, s0.w, wet),
         vec4<f32>(n.x, n.z, lap, grad),
-        vec4<f32>(e.y - w.y, nn.y - s.y, 0.0, 0.0),
+        vec4<f32>(e.y - w.y, nn.y - s.y, cav, 0.0),
         r,
     );
 }

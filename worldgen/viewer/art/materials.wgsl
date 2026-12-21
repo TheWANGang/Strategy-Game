@@ -26,6 +26,12 @@ const MAT_PLASTER: u32 = 17u;
 const MAT_EMBER: u32 = 18u;
 const MAT_SMOKE: u32 = 19u;
 const MAT_FLOOR: u32 = 20u; // forest floor under canopy
+
+// Fine relief (art/ground.wgsl relief_look): shade steps per unit of cavity, and the cavity
+// at which turf crests break to stones / damp hollows go lush.
+const RELIEF_TONE: f32 = 4.0;
+const RELIEF_STONE_CAV: f32 = 0.35;
+const RELIEF_LUSH_CAV: f32 = 0.3;
 const MAT_PINE: u32 = 21u;
 const MAT_BEECH: u32 = 22u;
 const MAT_OAK: u32 = 23u;
