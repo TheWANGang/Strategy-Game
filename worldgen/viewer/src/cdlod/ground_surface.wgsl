@@ -89,3 +89,25 @@ fn fs_lattice(i: GridOut) -> GOut {
     o.dab = vec4<f32>(xz.x - u.origin.x, surface_y(pt.f0), xz.y - u.origin.z, 3.0);
     return o;
 }
+
+// The ground in the shadow map: the same coarse lattice mesh, projected from the sun. A tile
+// whose centre lies far outside the sun's window draws nothing.
+@vertex
+fn vs_lattice_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) -> @builtin(position) vec4<f32> {
+    let tpr = u32(lat.a.z);
+    let m = i32(lat.b.w);
+    let fine = lat.b.x;
+    let lo = lat.a.xy;
+    let hi = lo + lat.a.w - 1;
+    let t0 = lo + vec2<i32>(i32((ti % tpr) * 8u), i32((ti / tpr) * 8u)) * m;
+    let tc = clamp(t0 + 4 * m, lo, hi);
+    let tcx = vec2<f32>(tc) * fine;
+    let tclip = u.sun_view_proj * vec4<f32>(tcx.x - u.origin.x, surface_y(lat_pts[lat_slot(tc)].f0), tcx.y - u.origin.z, 1.0);
+    if any(abs(tclip.xy) > vec2<f32>(1.25)) {
+        return vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+    let c = clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m, lo, hi);
+    let xz = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
+    let y = surface_y(lat_pts[lat_slot(c)].f0);
+    return u.sun_view_proj * vec4<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z, 1.0);
+}

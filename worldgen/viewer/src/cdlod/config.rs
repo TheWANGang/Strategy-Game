@@ -5,7 +5,7 @@
 
 use glam::{DVec3, Mat4, Vec3};
 
-/// Explicit, self-contained physical scale table shared by CPU quadtree selection,
+/// Explicit, self-contained physical scale table shared by CPU
 /// river SDF extraction, and GPU tile synthesis.
 #[derive(Debug, Clone, Copy)]
 pub struct ScaleConfig {
@@ -19,12 +19,6 @@ pub struct ScaleConfig {
     pub river_max_half_width_m: f32,
     /// Maximum river bed carve depth in metres.
     pub river_max_depth_m: f32,
-    /// Number of nested CDLOD quadtree levels (0 = finest).
-    pub lod_levels: u32,
-    /// Static grid resolution per CDLOD node (must be even; quads = res × res).
-    pub node_grid_res: u32,
-    /// Multiplier for distance threshold at each coarser LOD level.
-    pub lod_range_base_m: f64,
 }
 
 impl Default for ScaleConfig {
@@ -36,9 +30,6 @@ impl Default for ScaleConfig {
             river_min_half_width_m: 14.0,
             river_max_half_width_m: 95.0,
             river_max_depth_m: 18.0,
-            lod_levels: 7,
-            node_grid_res: 32,
-            lod_range_base_m: 1400.0,
         }
     }
 }
@@ -47,11 +38,6 @@ impl ScaleConfig {
     /// Physical span of a square world with `width × height` cells.
     pub fn world_size_m(&self, width: usize, height: usize) -> (f64, f64) {
         (width as f64 * self.cell_m, height as f64 * self.cell_m)
-    }
-
-    /// Distance at which LOD `level` transitions cleanly into `level + 1`.
-    pub fn lod_range_m(&self, level: u32) -> f64 {
-        self.lod_range_base_m * (2.0_f64).powi(level as i32)
     }
 }
 

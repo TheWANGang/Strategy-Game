@@ -112,18 +112,6 @@ fn band_noise(xz: vec2<f32>, px: f32, salt: u32) -> f32 {
     return clamp(0.5 + (v - 0.5) * 2.2, 0.0, 1.0);
 }
 
-struct VertIn {
-    @location(0) grid_uv: vec2<f32>,
-}
-
-struct NodeIn {
-    @location(1) origin_local_xz: vec2<f32>,
-    @location(2) size_m: f32,
-    @location(3) lod: f32,
-    @location(4) morph_start_m: f32,
-    @location(5) morph_end_m: f32,
-}
-
 struct GOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
@@ -199,17 +187,3 @@ fn sample_river(world_xz: vec2<f32>) -> vec4<f32> {
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
-@vertex
-fn vs_cdlod_shadow(v: VertIn, n: NodeIn) -> @builtin(position) vec4<f32> {
-    let res = u.origin.w;
-    var local_xz = n.origin_local_xz + v.grid_uv * n.size_m;
-    let d = length(local_xz - u.focus.xz);
-    let morph_k = clamp((d - n.morph_start_m) / max(n.morph_end_m - n.morph_start_m, 1.0), 0.0, 1.0);
-    let frac_part = fract(v.grid_uv * res * 0.5) * 2.0 / res;
-    local_xz -= frac_part * n.size_m * morph_k;
-    let world_xz = clamp(local_xz + u.origin.xz, vec2<f32>(0.0), u.world.yz);
-    let clamped_local = world_xz - u.origin.xz;
-    let s = sample_tile(world_xz);
-    let y = select(s.r, max(s.r, s.g), s.g > NO_WATER * 0.5);
-    return u.sun_view_proj * vec4<f32>(clamped_local.x, y, clamped_local.y, 1.0);
-}
