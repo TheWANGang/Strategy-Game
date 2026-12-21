@@ -231,7 +231,7 @@ fn water_look(g: GroundSite) -> GOut {
     let f_spd = length(g.flow);
     // Waves break on open water only: a wide shallow ford is far from its banks too, but its
     // water runs (rivers carry flow; the sea and lakes don't here).
-    let is_open_coast = g.bank_dist > 12.0 && f_spd < 0.05;
+    let is_open_coast = g.bank_dist > 12.0 && g.bed + depth < g.sea + 0.3;
 
     // Colour holds still: light is absorbed with depth (Beer-Lambert), so shallows show the
     // bed and deep water goes dark, smoothly. The light pass steps it into the palette with
@@ -284,7 +284,12 @@ fn water_look(g: GroundSite) -> GOut {
     // drifts, clumps and thins with the current and its edges are never straight.
     var foam = max(g.white_plume, 0.0);
     if is_open_coast {
-        let zone = SEA_WAVE_H_M / 0.78;
+        // Waves running into an outflowing current steepen (wave action is conserved; they
+        // are blocked as the current nears a quarter of their speed), so they break over
+        // deeper water across a river mouth: the white bar line.
+        let c_w = sqrt(9.81 * max(depth, 0.3));
+        let h_eff = SEA_WAVE_H_M * (1.0 + 2.5 * clamp(f_spd / c_w, 0.0, 0.25));
+        let zone = h_eff / 0.78;
         if depth < zone {
             let x = depth / zone;
             let roll = fract(x * 3.0 + g.time_s * 0.12);

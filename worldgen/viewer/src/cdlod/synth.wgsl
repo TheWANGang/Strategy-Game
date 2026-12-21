@@ -427,6 +427,27 @@ fn soil_relief(xz: vec2<f32>, grad: vec2<f32>, texel: f32) -> f32 {
     return h;
 }
 
+// --- Mouth rules ---------------------------------------------------------------------------
+// A river entering the sea leaves as a turbulent plane jet: its width grows ~0.22 per unit run
+// and its centre speed falls as sqrt(b0 / b) (momentum kept, mass entrained). The bed shear,
+// ~speed^2, scours a trough out along the jet until the speed falls to what the shelf's
+// sediment holds; the silt it carries thins as it mixes (exp over a few mouth widths). Fresh
+// water is lighter than the sea, so a slow river (densimetric Froude < 1) spreads thin and
+// wide on top; a fast one stays a jet. Returns (speed, scour m, silt 0..1, weight).
+fn mouth_rules(fwd: f32, lat: f32, hw: f32, depth0: f32, v0: f32, sed: f32, sea_depth: f32) -> vec4<f32> {
+    let v = v0 * pow(RIVER_FLOW_SCALE, 0.4);
+    let fr_d = v / sqrt(9.81 * 0.025 * max(depth0, 0.3));
+    let spread = mix(0.5, 0.22, smoothstep(0.6, 1.4, fr_d)); // buoyant plumes fan wider
+    let b = hw + spread * fwd;
+    let u = v * sqrt(hw / b);
+    let across = exp(-lat * lat / (b * b));
+    let reach = hw * 40.0;
+    let w = across * (1.0 - smoothstep(reach * 0.5, reach, fwd));
+    let scour = depth0 * (u * u) / max(v * v, 1e-3) * across * (1.0 - smoothstep(depth0, depth0 * 4.0, sea_depth));
+    let silt = (0.35 + 0.65 * sed) * exp(-fwd / (hw * 12.0)) * across;
+    return vec4<f32>(u, scour, silt, w);
+}
+
 // --- River rules --------------------------------------------------------------------------
 // Boulders (Shields): the current moves every stone under ~13 x depth x slope, so the stones
 // that stay are at least that big. They are jointed blocks (cut by five joint planes, edges
@@ -630,7 +651,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var cut = 0.0;
         var levee_lift = 0.0;
         var mouth_delta_lift = 0.0;
-        var mouth_spit_lift = 0.0;
+        var mouth_scour = 0.0;
         var surf_num = 0.0;
         var surf_den = 0.0;
         var flow_sum = vec2<f32>(0.0);
@@ -806,25 +827,20 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 let fwd = dot(seaward, tang);
                 let lat = abs(tang.x * seaward.y - tang.y * seaward.x);
                 let mouth_r = max(hw * 5.0, 85.0);
-                // Outflow plume: the river runs on into the sea as a plane turbulent jet,
-                // widening ~0.2 per unit run and slowing as 1/sqrt(width), so its streaks
-                // carry on past the coast instead of stopping at the sea's edge.
+                // Outflow into the sea (mouth_rules): jet flow, scour trough, silt plume.
                 if fwd > 0.0 && is_open_water {
-                    let b = hw + 0.22 * fwd;
-                    let u_c = speed * sqrt(hw / b);
-                    let wj = exp(-lat * lat / (b * b)) * (1.0 - smoothstep(mouth_r, mouth_r * 1.6, length(seaward)));
+                    let m = mouth_rules(fwd, lat, hw, depth_base, speed, sed, max(sea_y - bed0, 0.0));
+                    let wj = m.w;
                     if wj > 0.001 {
-                        flow_sum += tang * (u_c * wj * wj);
+                        flow_sum += tang * (m.x * wj * wj);
                         flow_den += wj;
+                    }
+                    mouth_scour = max(mouth_scour, m.y);
+                    if white_plume <= 0.01 {
+                        white_plume = min(white_plume, -m.z);
                     }
                 }
                 if fwd > -hw * 0.5 && length(seaward) < mouth_r * 1.6 {
-                    // Cloudy freshwater plume fades smoothly out into the sea (negative channel `a`).
-                    let p_fall = (1.0 - smoothstep(0.0, mouth_r * 1.35, length(seaward)))
-                        * (0.45 + 0.55 * sed);
-                    if is_open_water && white_plume <= 0.01 {
-                        white_plume = min(white_plume, -p_fall);
-                    }
                     if mouth_kind == 1 {
                         // Delta: modest branching lobes building low marshy silt/sand islands out into the sea.
                         let ang = atan2(lat, max(fwd, 1.0));
@@ -832,13 +848,6 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                         let fan = (1.0 - smoothstep(hw * 0.3, mouth_r * 0.65, length(seaward)))
                             * smoothstep(0.45, 0.82, lobe) * (0.45 + 0.45 * sed);
                         mouth_delta_lift = max(mouth_delta_lift, fan * 3.6);
-                    } else if mouth_kind == 3 && is_open_water {
-                        // Barred / Spit: longshore sand bar pushed across the outer mouth.
-                        let along_bar = fwd - hw * 2.2;
-                        let spit_env = exp(-pow(along_bar / max(hw * 0.65, 14.0), 2.0))
-                            * smoothstep(hw * 0.55, hw * 1.4, lat)
-                            * (1.0 - smoothstep(hw * 2.8, hw * 4.4, lat));
-                        mouth_spit_lift = max(mouth_spit_lift, spit_env * 6.5);
                     }
                 }
             }
@@ -888,6 +897,10 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         // Apply soft-rock natural levees and delta/spit mouth bars cleanly, ALWAYS keeping
         // the active river channel open to the sea (never damming a river mouth!).
         let channel_clear = smoothstep(-2.0, 20.0, bank_dist);
+        // The outflow jet scours its own trough out over the shelf (mouth_rules).
+        if mouth_scour > 0.0 && water > NO_WATER * 0.5 {
+            bed -= mouth_scour;
+        }
         if levee_lift > 0.0 && bank_dist > 2.0 {
             bed += levee_lift;
         }
@@ -896,13 +909,6 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             if bed > sea_y + 0.2 && bank_dist > 4.0 {
                 water = NO_WATER;
                 eco_moist = clamp(eco_moist + 0.35, 0.0, 1.0);
-            }
-        }
-        if mouth_spit_lift > 0.0 && bed < sea_y + 1.8 {
-            bed = max(bed, sea_y - 3.2 + mouth_spit_lift * 0.95 * channel_clear);
-            if bed > sea_y + 0.25 && bank_dist > 6.0 {
-                water = NO_WATER;
-                eco_moist = 0.25; // dry sandy spit
             }
         }
     }
