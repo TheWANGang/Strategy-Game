@@ -118,5 +118,18 @@ fn canopy_at_px(world: vec2<f32>, local_xz: vec2<f32>, px: f32, ok: bool) -> Can
     let sp = select(cv.sp_b, cv.sp_a, cv_noise(world / 70.0, 406u) < cv.mix || cv.sp_b == SP_NONE);
     o.mat = foliage_mat(sp);
     o.tone = (cv_noise(world / 130.0, 408u) - 0.5) * 0.5 + bump * 2.2 - 2.1;
+    // Deciduous stands follow the season like their trees: turned in autumn, and in winter
+    // bare crowns in the floor's muted tones, as single bare trees over their floor read.
+    if species_is_deciduous(sp) && sp != SP_LARCH {
+        let leaf = leaf_amount(cv_noise(world / 90.0, 409u) - 0.5);
+        if season() == 1 {
+            o.mat = MAT_AUTUMN;
+        }
+        if leaf < 0.3 {
+            // Bare crowns: the same stands, in the muted tones of twigs over the forest floor.
+            o.mat = MAT_FLOOR;
+            o.tone = o.tone * 0.6 + 0.3;
+        }
+    }
     return o;
 }

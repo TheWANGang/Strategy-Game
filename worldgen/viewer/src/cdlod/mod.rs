@@ -871,7 +871,7 @@ impl CdlodRenderer {
                 origin.origin_m.x as f32,
                 0.0,
                 origin.origin_m.z as f32,
-                0.0,
+                season() as f32,
             ],
             tile_rect,
             focus: [
@@ -1565,4 +1565,16 @@ fn create_cover_texture(
         size,
     );
     tex.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// The season the trees and the far canopy show (cover.wgsl `season`): 0 summer, 1 autumn, 2 winter, 3 spring.
+/// From TREE_SEASON for now; the game's calendar will set it.
+pub(super) fn season() -> i32 {
+    static SEASON: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *SEASON.get_or_init(|| match std::env::var("TREE_SEASON").as_deref() {
+        Ok("autumn") => 1,
+        Ok("winter") => 2,
+        Ok("spring") => 3,
+        _ => 0,
+    })
 }

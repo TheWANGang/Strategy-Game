@@ -155,15 +155,9 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
     // keep their leaves.
     t.leaf = 1.0;
     if form != FORM_CONIFER && form != FORM_HIGH {
-        let jit = seed_rnd(seed, 10u) - 0.5;
-        switch fu.cell0.w {
-            case 1: { // autumn
-                t.leaf = clamp(0.75 + 0.4 * jit, 0.0, 1.0);
-                mat = MAT_AUTUMN;
-            }
-            case 2: { t.leaf = 0.0; } // winter
-            case 3: { t.leaf = clamp(0.5 + 0.5 * jit, 0.05, 1.0); } // spring
-            default: {}
+        t.leaf = leaf_amount(seed_rnd(seed, 10u) - 0.5);
+        if season() == 1 {
+            mat = MAT_AUTUMN;
         }
     }
     t.bark = select(MAT_BARK, MAT_BIRCHBARK, form == FORM_NARROW);

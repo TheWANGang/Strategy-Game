@@ -4,7 +4,7 @@ struct Frame {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
     sun_view_proj: mat4x4<f32>,
-    origin: vec4<f32>,    // xyz: floating origin (canonical m)
+    origin: vec4<f32>,    // xyz: floating origin (canonical m), w: season (cover.wgsl)
     tile_rect: vec4<f32>, // xy: min corner (m) of the area round the view, zw: its span (m)
     focus: vec4<f32>,     // xyz: focus local, w: time (s)
     sun: vec4<f32>,       // xyz: sun dir, w: half_width_m

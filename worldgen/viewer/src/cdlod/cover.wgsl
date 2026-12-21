@@ -140,3 +140,19 @@ fn settlement_keep(local_xz: vec2<f32>) -> f32 {
     let r = length(d) / ragged;
     return smoothstep(150.0, 260.0, r);
 }
+
+// The season (mod.rs `season`): 0 summer, 1 autumn, 2 winter, 3 spring.
+fn season() -> i32 {
+    return i32(u.origin.w + 0.5);
+}
+
+// How much leaf a deciduous tree or stand carries this season, 0 (bare) to 1 (full);
+// `jit` (-0.5..0.5) lets trees turn at their own pace.
+fn leaf_amount(jit: f32) -> f32 {
+    switch season() {
+        case 1: { return clamp(0.75 + 0.4 * jit, 0.0, 1.0); }
+        case 2: { return 0.0; }
+        case 3: { return clamp(0.5 + 0.5 * jit, 0.05, 1.0); }
+        default: { return 1.0; }
+    }
+}

@@ -173,7 +173,17 @@ struct PartHit {
 
 // Where a ray first meets a part, solved in closed form (no stepping), and the outward
 // normal there. `o` is the ray origin relative to the part's centre.
-fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: vec3<f32>) -> PartHit {
+fn hit_part(o_far: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: vec3<f32>) -> PartHit {
+    // Solve from the ray's closest approach to the part, not from its far-off origin: with
+    // the origin hundreds of metres away, f32 cancellation swallows a twig a few cm thick.
+    let t0 = -dot(o_far, d);
+    let h0 = hit_part_near(o_far + d * t0, d, kind, r, ry, axis, -t0);
+    var h = h0;
+    h.t = h0.t + t0;
+    return h;
+}
+
+fn hit_part_near(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: vec3<f32>, tmin: f32) -> PartHit {
     var h: PartHit;
     h.ok = false;
     h.t = 1e30;
@@ -202,7 +212,7 @@ fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: vec3<f
                     ok = true;
                 }
             }
-            if ok && t > 0.0 {
+            if ok && t > tmin {
                 let q = o + d * t - pa;
                 let s = clamp(dot(q, ba) / baba, 0.0, 1.0);
                 h.t = t;
@@ -220,7 +230,7 @@ fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: vec3<f
         let disc = b * b - a * c;
         if disc >= 0.0 {
             let t = (-b - sqrt(disc)) / a;
-            if t > 0.0 {
+            if t > tmin {
                 h.t = t;
                 h.n = normalize((os + ds * t) * s);
                 h.ok = true;
@@ -242,7 +252,7 @@ fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: vec3<f
             for (var i = 0; i < 2; i++) {
                 let t = select(tb, ta, i == 0);
                 let y = q.y + d.y * t;
-                if t > 0.0 && t < h.t && y <= 0.0 && y >= -2.0 * ry {
+                if t > tmin && t < h.t && y <= 0.0 && y >= -2.0 * ry {
                     let p = q + d * t;
                     h.t = t;
                     h.n = normalize(vec3<f32>(p.x, -k2 * p.y, p.z));
@@ -254,7 +264,7 @@ fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: vec3<f
         if abs(d.y) > 1e-6 {
             let t = (-ry - o.y) / d.y;
             let p = o + d * t;
-            if t > 0.0 && t < h.t && dot(p.xz, p.xz) <= r * r {
+            if t > tmin && t < h.t && dot(p.xz, p.xz) <= r * r {
                 h.t = t;
                 h.n = vec3<f32>(0.0, -1.0, 0.0);
                 h.ok = true;
@@ -269,7 +279,7 @@ fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: vec3<f
         if disc >= 0.0 && a > 1e-6 {
             let t = (-b - sqrt(disc)) / a;
             let y = o.y + d.y * t;
-            if t > 0.0 && abs(y) <= ry {
+            if t > tmin && abs(y) <= ry {
                 h.t = t;
                 h.n = normalize(vec3<f32>(o.x + d.x * t, 0.0, o.z + d.z * t));
                 h.ok = true;
@@ -282,7 +292,7 @@ fn hit_part(o: vec3<f32>, d: vec3<f32>, kind: u32, r: f32, ry: f32, axis: vec3<f
 // Close up, a leafy part is clusters of leaves with gaps between: the hit point's leaf
 // cluster (cells of LEAF_CELL_M, gently warped so they don't read as cubes) is a gap, or a
 // cluster with its own facing and shade. x: 1 for a gap, yzw: the cluster's random values.
-fn leaf_gap(p: vec3<f32>, leaf: f32, px: f32) -> vec4<f32> {
+fn leaf_gap(p: vec3<f32>, leaf: f32, px: f32, rim: f32) -> vec4<f32> {
     let g = leaf_gaps(px);
     if g <= 0.0 {
         return vec4<f32>(0.0, 0.5, 0.5, 0.5);
@@ -293,7 +303,9 @@ fn leaf_gap(p: vec3<f32>, leaf: f32, px: f32) -> vec4<f32> {
     let cz = c.z * 73856093;
     let k = vec2<i32>(c.x ^ cz, c.y);
     let r = vec3<f32>(hash2(k, 71u), hash2(k, 72u), hash2(k, 73u));
-    let share = mix(0.9, 0.42, leaf) * g;
+    // Gaps gather towards a clump's rim (`rim`: 0 facing the eye, 1 edge-on), so clumps end
+    // in ragged sprays of leaves rather than round outlines.
+    let share = (mix(0.9, 0.42, leaf) + 0.4 * rim * rim) * g;
     return vec4<f32>(select(0.0, 1.0, hash2(k, 70u) < share), r);
 }
 
@@ -316,7 +328,7 @@ fn fs_part(i: PartV) -> GOut {
         tone -= 0.3;
     } else {
         if kind == PART_SPHEROID {
-            let lg = leaf_gap(p + u.origin.xyz, part_leaf(i.b.y), fu.view.y);
+            let lg = leaf_gap(p + u.origin.xyz, part_leaf(i.b.y), fu.view.y, 1.0 - abs(dot(hit.n, ray[1])));
             if lg.x > 0.5 {
                 discard;
             }
@@ -352,7 +364,7 @@ fn fs_part_shadow(i: PartV) -> @builtin(frag_depth) f32 {
         discard;
     }
     let p = ray[0] + ray[1] * hit.t;
-    if kind == PART_SPHEROID && leaf_gap(p + u.origin.xyz, part_leaf(i.b.y), fu.view.y).x > 0.5 {
+    if kind == PART_SPHEROID && leaf_gap(p + u.origin.xyz, part_leaf(i.b.y), fu.view.y, 0.0).x > 0.5 {
         discard;
     }
     let clip = u.sun_view_proj * vec4<f32>(p, 1.0);

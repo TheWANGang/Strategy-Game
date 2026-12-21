@@ -300,7 +300,7 @@ impl Forest {
                 FOREST_SPACING_M as f32,
                 side as f32,
             ],
-            cell0: [cell0[0] as i32, cell0[1] as i32, landmark_count as i32, season()],
+            cell0: [cell0[0] as i32, cell0[1] as i32, landmark_count as i32, 0],
             view: [top_m, art_px_m, tree_share(art_px_m), house_count as f32],
             size: [
                 out_w as f32,
@@ -440,16 +440,4 @@ impl Forest {
             pass.draw(0..6, 0..(1 + PROP_SIDE * PROP_SIDE));
         }
     }
-}
-
-/// The season the trees show (tree_parts.wgsl): 0 summer, 1 autumn, 2 winter, 3 spring.
-/// From TREE_SEASON for now; the game's calendar will set it.
-fn season() -> i32 {
-    static SEASON: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
-    *SEASON.get_or_init(|| match std::env::var("TREE_SEASON").as_deref() {
-        Ok("autumn") => 1,
-        Ok("winter") => 2,
-        Ok("spring") => 3,
-        _ => 0,
-    })
 }

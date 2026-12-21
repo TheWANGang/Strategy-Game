@@ -370,7 +370,12 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
             default: {
                 o.mat = open_mat;
                 let canopy = cv.canopy * settlement_keep(g.xz - u.origin.xz);
-                if canopy + pick * 1.4 > 0.5 {
+                // Under bare deciduous crowns in winter the floor shows only in patches.
+                let bare = species_is_deciduous(cv.sp_a) && cv.sp_a != SP_LARCH && leaf_amount(0.0) < 0.3;
+                if bare {
+                    o.mat = MAT_GRASS;
+                }
+                if canopy + pick * 1.4 > select(0.5, 0.85, bare) {
                     o.mat = MAT_FLOOR;
                 }
                 o.canopy = canopy;
