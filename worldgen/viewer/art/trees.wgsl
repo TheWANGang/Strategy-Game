@@ -78,7 +78,7 @@ fn emit_path(t: TreeCtx, j: array<vec3<f32>, 5>, n: u32, r0: f32, r1: f32, px: f
 // A child clump starts as an exact copy of its parent and moves out as it passes a pixel,
 // so detail emerges without popping. Wood is drawn only where it can show (thin leaves in
 // the season, or the gaps close up), and only while a branch is wide enough to see.
-fn broadleaf(t: TreeCtx, cc: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, px: f32, bole: bool) {
+fn broadleaf(t: TreeCtx, cc_in: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, px: f32, bole: bool) {
     let bare = t.leaf < 0.97 || leaf_gaps(px) > 0.0;
     let ls = mix(0.25, 1.0, t.leaf);
     let has_leaves = t.leaf > 0.02;
@@ -89,6 +89,8 @@ fn broadleaf(t: TreeCtx, cc: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, px:
     // The bole: leaning, with a bend, from its foot to the fork.
     let lean = rnd3(s, 100u) * vec3<f32>(0.1, 0.0, 0.1) * t.h;
     let fork = t.fork + lean - vec3<f32>(0.0, 0.12 * t.h, 0.0);
+    // The crown rides over the lean, so it sits on its bole.
+    let cc = cc_in + lean * 1.4;
     if bole {
         let bj = branch_path(t.bole0, normalize(up + 0.15 * rnd3(s, 104u)), fork, 3u, 0.12, s, 106u);
         emit_path(t, bj, 3u, R, 0.85 * R, px);
@@ -139,7 +141,9 @@ fn broadleaf(t: TreeCtx, cc: vec3<f32>, r: f32, ry: f32, mat: u32, ang: f32, px:
             j1 = branch_path(base, d0, aim, 4u, 0.22, sk, 10u);
             r0 = 0.4 * R;
         }
-        if bare {
+        // Leaders always show (they carry the crown over the leaning bole); limbs only where
+        // the leaves let them.
+        if bare || k < 2u {
             emit_path(t, j1, 4u, r0, 0.3 * r0, px);
         }
         // The limb's leaf mass: towards the crown's outline along the limb.
