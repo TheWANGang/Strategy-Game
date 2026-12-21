@@ -42,6 +42,22 @@ fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>, art_px_m: f32) -> vec2<f32> {
     return best;
 }
 
+// Screen pixels per art pixel: the side of a dab (ART_SCALE in mod.rs).
+const DAB_SIDE_PX: f32 = 3.0;
+
+// The coarse mesh's height at lattice point c: the stored ground averaged over the mesh's own
+// spacing. The store holds detail down to the art pixel; read at every `m`-th point it
+// aliased into spikes and sawtooth ridges (the detail lives in the dabs' light instead).
+fn mesh_y(c: vec2<i32>, m: i32, lo: vec2<i32>, hi: vec2<i32>) -> f32 {
+    let h = max(m / 2, 1);
+    var y = surface_y(lat_pts[lat_slot(c)].f0) * 2.0;
+    y += surface_y(lat_pts[lat_slot(clamp(c + vec2<i32>(h, 0), lo, hi))].f0);
+    y += surface_y(lat_pts[lat_slot(clamp(c - vec2<i32>(h, 0), lo, hi))].f0);
+    y += surface_y(lat_pts[lat_slot(clamp(c + vec2<i32>(0, h), lo, hi))].f0);
+    y += surface_y(lat_pts[lat_slot(clamp(c - vec2<i32>(0, h), lo, hi))].f0);
+    return y / 6.0;
+}
+
 struct GridOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_xz: vec2<f32>,
@@ -67,7 +83,7 @@ fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) 
     }
     let c = clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m, lo, hi);
     let xz = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
-    let y = surface_y(lat_pts[lat_slot(c)].f0);
+    let y = mesh_y(c, m, lo, hi);
     o.clip = u.view_proj * vec4<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z, 1.0);
     o.world_xz = xz;
     return o;
@@ -85,6 +101,21 @@ fn fs_lattice(i: GridOut) -> GOut {
     // Ground dabs arrive lit (w = 3): albedo holds the colour, a the light level / 8.
     var o: GOut;
     o.albedo = unpack4x8unorm(pt.pk.z);
+    // On a steep face the lattice's points lie far apart on screen, and one dab stretched
+    // over the gap read as fins and zebra stripes. A pixel more than half an art pixel from
+    // its dab's centre takes a sub-dab instead: an art-pixel square counted from that centre,
+    // a palette step of its own around the dab's light (in pairs, so steps cluster), and the
+    // face reads as rock-sized squares like everywhere else.
+    let s = vec2<i32>(round(to_px * (i.world_xz - xz) / DAB_SIDE_PX));
+    if any(s != vec2<i32>(0)) {
+        let g = unpack4x8unorm(pt.pk.x);
+        let id = i32(round(g.r * 255.0));
+        if id > 0 && u32(id) != MAT_WATER && g.b <= 0.5 {
+            let lvl = o.albedo.a * 8.0 + (hash2(c * 64 + (s >> vec2<u32>(1u)), 151u) - 0.5) * 1.1;
+            let k = clamp(i32(floor(lvl + 0.5)), 0, 5);
+            o.albedo = vec4<f32>(textureLoad(lt_palette, vec2<i32>(k, id - 1), 0).rgb, f32(k) / 8.0);
+        }
+    }
     o.normal = unpack4x8unorm(pt.pk.y);
     o.dab = vec4<f32>(xz.x - u.origin.x, surface_y(pt.f0), xz.y - u.origin.z, 3.0);
     return o;
@@ -108,6 +139,6 @@ fn vs_lattice_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti
     }
     let c = clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m, lo, hi);
     let xz = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
-    let y = surface_y(lat_pts[lat_slot(c)].f0);
+    let y = mesh_y(c, m, lo, hi);
     return u.sun_view_proj * vec4<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z, 1.0);
 }

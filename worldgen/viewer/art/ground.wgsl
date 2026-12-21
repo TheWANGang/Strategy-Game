@@ -240,8 +240,9 @@ fn water_look(g: GroundSite) -> GOut {
         }
     }
     if foam > 0.03 {
-        let fo = valve_flow(q, v, max(px * 4.0, 1.0), g.time_s, 91u) * 0.6
-            + valve_flow(q, v * 1.2, max(px * 2.0, 0.6), g.time_s, 97u) * 0.4;
+        // (Gradient noise bunches round 0.5: spread it back over 0..1.)
+        let fo = clamp((valve_flow(q, v, max(px * 4.0, 1.0), g.time_s, 91u) * 0.6
+            + valve_flow(q, v * 1.2, max(px * 2.0, 0.6), g.time_s, 97u) * 0.4 - 0.5) * 2.6 + 0.5, 0.0, 1.0);
         if fo < foam * 0.75 {
             level = 5.0;
         } else if fo < foam {
