@@ -89,11 +89,11 @@ Columns: 6
 116  90  64	bark 4
 140 114  80	bark 5
  20  47 106	water 0
- 27  59 122	water 1
- 36 104 166	water 2
- 47 134 189	water 3
- 95 179 176	water 4
-238 246 238	water 5
+ 27  64 126	water 1
+ 36 102 164	water 2
+ 50 134 186	water 3
+ 74 162 198	water 4
+232 244 246	water 5
  74  62  58	thatch 0
 122 100  64	thatch 1
 176 151  79	thatch 2

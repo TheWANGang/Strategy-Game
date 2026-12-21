@@ -95,7 +95,14 @@ pub fn parse_gpl(src: &str) -> Result<Vec<[[u8; 4]; SHADES]>, String> {
 
 /// Uploads the palette as a `SHADES × materials` Rgba8Unorm texture (read with `textureLoad`).
 pub fn create_palette_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
-    let rows = parse_gpl(MATERIALS_GPL).expect("art/palettes/materials.gpl");
+    #[cfg(not(target_arch = "wasm32"))]
+    let disk_gpl = std::env::var("VIEWER_SHADER_DIR")
+        .ok()
+        .and_then(|d| std::fs::read_to_string(std::path::Path::new(&d).join("art/palettes/materials.gpl")).ok());
+    #[cfg(target_arch = "wasm32")]
+    let disk_gpl: Option<String> = None;
+    let gpl_src = disk_gpl.as_deref().unwrap_or(MATERIALS_GPL);
+    let rows = parse_gpl(gpl_src).expect("art/palettes/materials.gpl");
     let size = wgpu::Extent3d {
         width: SHADES as u32,
         height: rows.len() as u32,

@@ -161,7 +161,7 @@ fn cs_look(@builtin(global_invocation_id) gid: vec3<u32>) {
     let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
     let f0 = lat_out[idx].f0;
     let clip = u.view_proj * vec4<f32>(xz.x - u.origin.x, surface_y(f0), xz.y - u.origin.z, 1.0);
-    if any(abs(clip.xy) > vec2<f32>(1.05)) {
+    if any(abs(clip.xy) > vec2<f32>(1.18)) {
         return;
     }
     let f = fields_lat(c, xz);

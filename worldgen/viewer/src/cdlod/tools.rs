@@ -57,7 +57,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
             }
         }
         if let Some((_, x, y)) = best {
-            return DVec3::new((x as f64 + 0.5) * scale.cell_m, 0.0, (y as f64 + 0.5) * scale.cell_m);
+            return DVec3::new((x as f64 + 0.5) * scale.cell_m, t.surface_m(y * w + x) as f64, (y as f64 + 0.5) * scale.cell_m);
         }
     } else if focus_tag == "ford" {
         let mut best: Option<(f32, usize, usize)> = None;
@@ -81,7 +81,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
         if let Some((_, x, y)) = best {
             return DVec3::new(
                 (x as f64 + 0.5) * scale.cell_m,
-                0.0,
+                t.surface_m(y * w + x) as f64,
                 (y as f64 + 0.5) * scale.cell_m,
             );
         }
@@ -132,7 +132,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
         if let Some((_, x, y)) = best {
             return DVec3::new(
                 (x as f64 + 0.5) * scale.cell_m,
-                0.0,
+                t.surface_m(y * w + x) as f64,
                 (y as f64 + 0.5) * scale.cell_m,
             );
         }
@@ -156,7 +156,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
         if let Some((_, x, y)) = best {
             return DVec3::new(
                 (x as f64 + 0.5) * scale.cell_m,
-                0.0,
+                t.surface_m(y * w + x) as f64,
                 (y as f64 + 0.5) * scale.cell_m,
             );
         }
@@ -182,9 +182,51 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
         if let Some((_, x, y)) = best {
             return DVec3::new(
                 (x as f64 + 0.5) * scale.cell_m,
-                0.0,
+                t.surface_m(y * w + x) as f64,
                 (y as f64 + 0.5) * scale.cell_m,
             );
+        }
+    } else if focus_tag == "stony" || focus_tag == "waterfall" {
+        let (segs, _) = extract_river_network(world, scale, MAX_RIVER_SEGMENTS);
+        let margin = 1200.0_f32;
+        let mut best: Option<(f32, [f32; 3])> = None;
+        for seg in &segs {
+            let mx = 0.5 * (seg.p0[0] + seg.p1[0]);
+            let mz = 0.5 * (seg.p0[1] + seg.p1[1]);
+            if mx < margin || mz < margin || mx > ww_m as f32 - margin || mz > wh_m as f32 - margin {
+                continue;
+            }
+            let hw = 0.5 * (seg.half_width_m[0] + seg.half_width_m[1]);
+            let my = 0.5 * (seg.water_y_m[0] + seg.water_y_m[1]);
+            let dx = seg.p1[0] - seg.p0[0];
+            let dz = seg.p1[1] - seg.p0[1];
+            let len = (dx * dx + dz * dz).sqrt().max(1.0);
+            let seg_slope = ((seg.water_y_m[0] - seg.water_y_m[1]) / len).max(0.0);
+            let hard = seg.meta[0];
+            if my < 35.0 || hard < 0.55 {
+                continue;
+            }
+            let cx = ((mx as f64 / scale.cell_m) as usize).min(w.saturating_sub(1));
+            let cz = ((mz as f64 / scale.cell_m) as usize).min(h.saturating_sub(1));
+            let terr_sl = cell_tan_slope(t, cx, cz, cell_m);
+            let score = if focus_tag == "waterfall" {
+                if hw < 5.5 || seg_slope < 0.16 || terr_sl > 0.95 {
+                    continue;
+                }
+                seg_slope * 120.0 + hw * 1.8 + hard * 20.0
+            } else {
+                // Stony upland river rapids: substantial rocky channel with brisk riffles & boulders.
+                if hw < 8.0 || !(0.045..=0.17).contains(&seg_slope) || terr_sl > 0.55 {
+                    continue;
+                }
+                hw * 2.4 + seg_slope * 140.0 + hard * 25.0 + seg.curv[0].abs() * 12.0
+            };
+            if best.is_none_or(|b| score > b.0) {
+                best = Some((score, [mx, my, mz]));
+            }
+        }
+        if let Some((_, [mx, my, mz])) = best {
+            return DVec3::new(mx as f64, my as f64, mz as f64);
         }
     } else if focus_tag == "mouth" {
         let mut best: Option<(f32, usize, usize)> = None;
@@ -208,7 +250,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
         if let Some((_, x, y)) = best {
             return DVec3::new(
                 (x as f64 + 0.5) * scale.cell_m,
-                0.0,
+                t.surface_m(y * w + x) as f64,
                 (y as f64 + 0.5) * scale.cell_m,
             );
         }

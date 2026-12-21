@@ -36,9 +36,9 @@ pub(super) struct GroundView {
     pub eye_up: f32,
     /// The focus in world metres (x, z).
     pub focus_world: [f32; 2],
-    /// How far the ground round the view rises above or falls below the focus height (m):
-    /// ground at another height shows up shifted along the view by height / tan(pitch).
-    pub relief_m: f32,
+    /// Extra XZ reach (m) needed when steep mountains/valleys round the focus sit far above or
+    /// below the focus plane along the oblique camera ray.
+    pub relief_margin_m: f32,
 }
 
 /// One frame's bindings for the ground passes.
@@ -228,12 +228,12 @@ impl Ground {
         let fine = (k - 1.0).exp2();
         let grow = k - f;
         let hh = v.half_width_m * v.out[1] as f32 / v.out[0].max(1) as f32;
-        let r = (v.half_width_m.powi(2) + (hh / v.eye_up.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
-        // Ground above or below the focus height shows up shifted along the view; widen the
-        // window for it, up to half again (the store grows with the square of its side).
-        let tan_pitch = v.eye_up / (1.0 - v.eye_up * v.eye_up).max(1e-3).sqrt();
-        let r = r + (v.relief_m / tan_pitch.max(0.2)).min(r * 0.5);
+        let base_r = (v.half_width_m.powi(2) + (hh / v.eye_up.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
         let tile_m = 8.0 * fine;
+        // Cap the lattice side `n <= 1604` (~164 MB) so extreme close-ups on 1.5 km cliffs never
+        // blow up storage memory while covering normal valleys and peaks completely.
+        let max_r = (99.0 * tile_m).max(base_r);
+        let r = (base_r + v.relief_margin_m).min(max_r);
         // Never past what one storage binding holds (64 B a point, n = tiles * 8 + 4 a side).
         let n_max = ((device.limits().max_storage_buffer_binding_size as f64 / 64.0).sqrt() as i32 - 4) / 8;
         let r = r.min((n_max - 1) as f32 * tile_m * 0.5);
@@ -247,7 +247,7 @@ impl Ground {
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cdlod lattice points"),
                 size: (n as u64) * (n as u64) * 64,
-                usage: wgpu::BufferUsages::STORAGE,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             self.store = Some((buf, n));
@@ -343,4 +343,63 @@ impl Ground {
         pass.set_index_buffer(self.tile_ib.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..TILE_INDICES, 0, 0..f.instances);
     }
+
+    /// Reads back the current GPU lattice point store (`ground_expand.wgsl` `LatPoint`) for
+    /// sub-cell evaluation tools. Zero overhead when unused.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn read_store(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Option<(i32, Vec<LatPointCpu>)>, String> {
+        let Some((store_buf, n)) = &self.store else {
+            return Ok(None);
+        };
+        let n = *n;
+        let byte_size = store_buf.size();
+        let read_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod lattice readback"),
+            size: byte_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("cdlod lattice readback copy"),
+        });
+        encoder.copy_buffer_to_buffer(store_buf, 0, &read_buf, 0, byte_size);
+        queue.submit([encoder.finish()]);
+
+        let slice = read_buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv()
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("lattice map failed: {e}"))?;
+
+        let data = slice
+            .get_mapped_range()
+            .map_err(|e| format!("lattice map range failed: {e}"))?;
+        let pts: Vec<LatPointCpu> = bytemuck::cast_slice(&data).to_vec();
+        drop(data);
+        read_buf.unmap();
+        Ok(Some((n, pts)))
+    }
+}
+
+/// CPU mirror of `ground_expand.wgsl` `LatPoint` (64 bytes, 16-byte aligned).
+#[cfg(not(target_arch = "wasm32"))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct LatPointCpu {
+    /// `(bed_m, water_surface_m, signed_bank_dist_m, moisture)`
+    pub f0: [f32; 4],
+    /// `(flow_x, flow_z, bank_feat, white_plume)`
+    pub f1: [f32; 4],
+    /// `(cx, cz, spacing_f32_bits, valid_1)`
+    pub key: [i32; 4],
+    /// Packed rgba8: `pk[0]` = material/albedo, `pk[1]` = normal/surfclass, `pk[2]` = lit colour.
+    pub pk: [u32; 4],
 }

@@ -72,12 +72,24 @@ fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) 
     let hi = lo + lat.a.w - 1;
     let t0 = lo + vec2<i32>(i32((ti % tpr) * 8u), i32((ti / tpr) * 8u)) * m;
     var o: GridOut;
-    // A tile wholly off screen draws nothing.
+    // A tile wholly off screen draws nothing (check all 4 corners + centre so steep mountain
+    // tiles whose corners sit hundreds of metres above/below the centre are never culled early).
     let tc = clamp(t0 + 4 * m, lo, hi);
-    let tcx = vec2<f32>(tc) * fine;
-    let tclip = u.view_proj * vec4<f32>(tcx.x - u.origin.x, surface_y(lat_pts[lat_slot(tc)].f0), tcx.y - u.origin.z, 1.0);
-    let reach = (6.0 * f32(m) * fine) / max(u.sun.w, 1.0) * 2.0;
-    if any(abs(tclip.xy) > vec2<f32>(1.0 + reach)) {
+    let c00 = clamp(t0, lo, hi);
+    let c10 = clamp(t0 + vec2<i32>(8 * m, 0), lo, hi);
+    let c01 = clamp(t0 + vec2<i32>(0, 8 * m), lo, hi);
+    let c11 = clamp(t0 + vec2<i32>(8 * m, 8 * m), lo, hi);
+    var cmin = vec2<f32>(1e9);
+    var cmax = vec2<f32>(-1e9);
+    for (var k = 0; k < 5; k++) {
+        let p_c = select(select(select(select(tc, c00, k == 1), c10, k == 2), c01, k == 3), c11, k == 4);
+        let pxz = clamp(vec2<f32>(p_c) * fine, vec2<f32>(0.0), u.world.yz);
+        let pclip = (u.view_proj * vec4<f32>(pxz.x - u.origin.x, surface_y(lat_pts[lat_slot(p_c)].f0), pxz.y - u.origin.z, 1.0)).xy;
+        cmin = min(cmin, pclip);
+        cmax = max(cmax, pclip);
+    }
+    let pad = (4.0 * f32(m) * fine + 48.0) / max(u.sun.w, 1.0);
+    if any(cmax < vec2<f32>(-1.0 - pad)) || any(cmin > vec2<f32>(1.0 + pad)) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }

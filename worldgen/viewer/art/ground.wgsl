@@ -157,11 +157,10 @@ fn broad_patch_at(xz: vec2<f32>) -> f32 {
     return vnoise(xz / 1200.0, 9u) - 0.5;
 }
 
-// Valve-style dual-phase flow advection (Vlachos 2010): two single-octave half-cycle
-// lookups cross-faded with a triangle wave — half the ALU cost while staying organic,
-// rounded, and free of conveyor-belt stretching.
+// Valve-style dual-phase flow advection (Vlachos 2010): two half-cycle lookups
+// cross-faded with a triangle wave, so the pattern slides with the flow without stretching.
 fn valve_flow(xz: vec2<f32>, flow_vel: vec2<f32>, scale_m: f32, time_s: f32, salt: u32) -> f32 {
-    let cycle_hz = 0.22;
+    let cycle_hz = 0.20;
     let p0 = fract(time_s * cycle_hz);
     let p1 = fract(time_s * cycle_hz + 0.5);
     let w = abs(p0 * 2.0 - 1.0); // 0 -> 1 -> 0 smooth cross-fade
@@ -171,6 +170,10 @@ fn valve_flow(xz: vec2<f32>, flow_vel: vec2<f32>, scale_m: f32, time_s: f32, sal
     let s0 = gnoise((xz - adv * p0) / scale_m, salt);
     let s1 = gnoise((xz - adv * p1) / scale_m + vec2<f32>(11.3, 5.7), salt);
     return mix(s0, s1, w);
+}
+
+fn fn_proj(xz: vec2<f32>, dir: vec2<f32>, perp: vec2<f32>, scale_m: f32, aniso: f32) -> vec2<f32> {
+    return vec2<f32>(dot(xz, dir) / (scale_m * aniso), dot(xz, perp) / (scale_m / max(sqrt(aniso), 1.0)));
 }
 
 // World-pinned 4x4 Bayer threshold snapped to the same power-of-two spacing as `dab_at`
@@ -430,17 +433,19 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
         o.mat = MAT_ROCK;
         o.surf_class = 0.76;
         o.tone = select(-0.2, 0.2, o.cell_seed > 0.6);
-    } else if g.bank_dist + pick * 6.0 < 9.0 && g.bank_feat > 0.24 && micro_vis > 0.15 {
-        // Cut bank on the outside of a bend: cohesive dark earth ribbon with grouped rock outcrops.
-        let outcrop = vnoise(g.xz / 18.0, 113u) > 0.68 || g.slope > 0.22;
-        o.mat = select(MAT_MUD, MAT_ROCK, outcrop);
-        o.ao = 0.16;
+    } else if g.bank_dist + pick * 6.0 < 8.5 && g.bank_feat > 0.26 && micro_vis > 0.15 {
+        // Cut bank on the outside of a bend: warm eroded earth ribbon with grouped rock outcrops
+        // (avoids cold purple-grey MAT_MUD asphalt collars framing inland streams).
+        let outcrop = vnoise(g.xz / 18.0, 113u) > 0.68 || g.slope > 0.24;
+        o.mat = select(MAT_SOIL, MAT_ROCK, outcrop);
+        o.ao = 0.12;
     } else if g.bank_dist + pick * 6.0 < 12.0 && g.bank_feat < -0.20 && micro_vis > 0.15 {
         // Point bar on the inside of a bend: calm warm sand/shingle crescent with occasional pebbles.
         let pebble = micro.is_stone && micro.h > 0.42;
         o.mat = select(MAT_SAND, MAT_ROCK, pebble);
-    } else if g.bank_dist + pick * 8.0 < 3.5 && micro_vis > 0.2 {
-        o.mat = MAT_MUD; // a thin wet margin along streams, only where it can be seen
+    } else if g.bank_dist + pick * 7.0 < 2.8 && micro_vis > 0.22 {
+        // Gentle stream margin: warm sandy soil on drier banks, lush turf/marsh only where wet.
+        o.mat = select(MAT_SAND, MAT_SOIL, l.eff_moist > 0.58);
     } else {
         // Ground follows worldgen's land cover; moisture only varies the shade of grass within
         // a meadow. Under a forest canopy the ground is dark forest floor, so gaps between
@@ -583,9 +588,13 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                         deco_tone = select(-0.5, 0.0, row % 2 == 0);
                     } else if kind == PLOT_YARD {
                         mat = select(MAT_GRASS, MAT_SOIL, cell_seed < 0.55 || out_d < -half.y * 0.4);
+                        if mat == MAT_SOIL {
+                            deco_tone = 0.55;
+                        }
                     } else if kind == PLOT_GREEN {
                         if length(q) < 4.0 * deco.plots[k * 2u + 1u].z + fray {
-                            mat = MAT_SOIL; // trodden ground round the hearth
+                            mat = MAT_SOIL; // warm sun-baked trodden ground round the hearth
+                            deco_tone = 0.75;
                         }
                     }
                 }
@@ -594,10 +603,11 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
             for (var k = rng.x; k < rng.y; k++) {
                 let sg = deco.segs[k];
                 let d = seg_dist(lp, sg.xy, sg.zw);
-                let hw = max(1.4 * 3.0 * max(deco.plots[1].z, 1.0), art_px_m * 0.75);
+                let hw = max(1.15 * 3.0 * max(deco.plots[1].z, 1.0), art_px_m * 0.75);
                 if d + fray < hw {
-                    mat = MAT_SOIL;
-                    deco_tone = select(0.0, 0.6, d < hw * 0.45);
+                    let centre_wear = d + fray * 0.45 < hw * 0.48;
+                    mat = select(MAT_SOIL, MAT_SAND, centre_wear && cell_seed > 0.35);
+                    deco_tone = select(0.65, 0.95, centre_wear);
                 }
             }
         }

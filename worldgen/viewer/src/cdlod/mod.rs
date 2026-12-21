@@ -18,12 +18,23 @@ mod gpu;
 mod forest;
 mod ground;
 mod tools;
+#[cfg(not(target_arch = "wasm32"))]
+mod visual_eval;
+#[cfg(not(target_arch = "wasm32"))]
+mod world_eval;
 
 use gpu::*;
 #[allow(unused_imports)]
 pub use tools::pick_focus_site;
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(unused_imports)]
+pub use ground::LatPointCpu;
+#[cfg(not(target_arch = "wasm32"))]
 pub use tools::{run_anim, run_coast_eval, run_snapshot, run_sweep};
+#[cfg(not(target_arch = "wasm32"))]
+pub use visual_eval::run_visual_eval;
+#[cfg(not(target_arch = "wasm32"))]
+pub use world_eval::run_world_eval;
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::{self, util::DeviceExt};
@@ -694,7 +705,6 @@ impl CdlodRenderer {
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
         // stay pinned to the world while panning (stable shadow maps): a window centred
         // exactly on the focus slid its texels under the ground and every shadow edge crawled.
-        let relief_m = self.relief_round(target_world, half_width_m * 2.5);
         let shadow_core_half_m = half_width_m * 1.45;
         let shadow_half_m = shadow_core_half_m * SHADOW_RES as f32 / SHADOW_CORE_RES as f32;
         let (shadow_world, shadow_cell) = snap_to_shadow_texels(target_world, sun, shadow_core_half_m);
@@ -892,6 +902,12 @@ impl CdlodRenderer {
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
         // The ground's lattice window over the view (ground.rs).
+        let focus_world = [
+            focus_local.x + origin.origin_m.x as f32,
+            focus_local.z + origin.origin_m.z as f32,
+        ];
+        let relief_margin_m =
+            self.ground_relief_margin(target_world, half_width_m, out_w, out_h, eye_dir.y);
         let gf = self.ground.prepare(
             device,
             queue,
@@ -900,11 +916,8 @@ impl CdlodRenderer {
                 half_width_m,
                 out: [out_w, out_h],
                 eye_up: eye_dir.y,
-                focus_world: [
-                    focus_local.x + origin.origin_m.x as f32,
-                    focus_local.z + origin.origin_m.z as f32,
-                ],
-                relief_m,
+                focus_world,
+                relief_margin_m,
             },
             &self.shadow_view,
             &self.shadow_samp,
@@ -1262,6 +1275,16 @@ impl CdlodRenderer {
         read_buf.unmap();
         Ok(out)
     }
+
+    /// Reads back the ground lattice point store written by the last render.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_ground_lattice(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Option<(i32, Vec<ground::LatPointCpu>)>, String> {
+        self.ground.read_store(device, queue)
+    }
 }
 
 /// The tree sites round the view: the first lattice cell and the side in cells. A square
@@ -1292,31 +1315,6 @@ fn tree_share(art_px_m: f32) -> f32 {
 }
 
 impl CdlodRenderer {
-    /// How far the ground within `rad` of `target` rises above or falls below its height
-    /// (m, with relief; never below sea level).
-    fn relief_round(&self, target: DVec3, rad: f32) -> f32 {
-        let cell = self.scale.cell_m as f32;
-        let (w, h) = (self.world_w_cells, self.world_h_cells);
-        if self.elev_cells.len() != w * h || w == 0 {
-            return 0.0;
-        }
-        let (tx, tz) = (target.x as f32, target.z as f32);
-        let x0 = (((tx - rad) / cell).floor().max(0.0) as usize).min(w - 1);
-        let z0 = (((tz - rad) / cell).floor().max(0.0) as usize).min(h - 1);
-        let x1 = (((tx + rad) / cell).ceil().max(0.0) as usize).clamp(x0 + 1, w);
-        let z1 = (((tz + rad) / cell).ceil().max(0.0) as usize).clamp(z0 + 1, h);
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-        for z in z0..z1 {
-            for e in &self.elev_cells[z * w + x0..z * w + x1] {
-                let e = e.max(self.sea_level_m) * self.scale.relief_scale;
-                lo = lo.min(e);
-                hi = hi.max(e);
-            }
-        }
-        let y = target.y as f32;
-        (hi - y).max(y - lo).max(0.0)
-    }
-
     /// Highest ground (m, with relief) over the world cells under `tile_rect`, plus a margin
     /// for the synthesized crag relief.
     fn max_ground_in(&self, tile_rect: [f32; 4]) -> f32 {
@@ -1336,6 +1334,44 @@ impl CdlodRenderer {
             }
         }
         top.max(self.sea_level_m) * self.scale.relief_scale + 60.0
+    }
+
+    /// Extra horizontal lattice reach (m) required so valleys far below or peaks far above
+    /// `target_world.y` stay covered under the oblique orthographic projection.
+    fn ground_relief_margin(
+        &self,
+        target_world: DVec3,
+        half_width_m: f32,
+        out_w: u32,
+        out_h: u32,
+        eye_up: f32,
+    ) -> f32 {
+        let cell = self.scale.cell_m as f32;
+        let (w, h) = (self.world_w_cells, self.world_h_cells);
+        if self.elev_cells.len() != w * h || w == 0 {
+            return 120.0;
+        }
+        let hh = half_width_m * out_h as f32 / out_w.max(1) as f32;
+        let scan_r = (half_width_m.hypot(hh / eye_up.max(0.2)) * 1.4 + 900.0).min(3_600.0);
+        let cx = target_world.x as f32;
+        let cz = target_world.z as f32;
+        let x0 = (((cx - scan_r) / cell).floor().max(0.0) as usize).min(w - 1);
+        let z0 = (((cz - scan_r) / cell).floor().max(0.0) as usize).min(h - 1);
+        let x1 = (((cx + scan_r) / cell).ceil() as usize).clamp(x0 + 1, w);
+        let z1 = (((cz + scan_r) / cell).ceil() as usize).clamp(z0 + 1, h);
+        let mut lo = f32::MAX;
+        let mut hi = f32::MIN;
+        for z in z0..z1 {
+            for &e in &self.elev_cells[z * w + x0..z * w + x1] {
+                let s = e.max(self.sea_level_m) * self.scale.relief_scale;
+                lo = lo.min(s);
+                hi = hi.max(s);
+            }
+        }
+        let fy = target_world.y as f32;
+        let dy = (fy - lo).abs().max((hi + 95.0 - fy).abs());
+        let cot = (1.0 - eye_up * eye_up).max(0.0).sqrt() / eye_up.max(0.2);
+        dy * cot + 40.0
     }
 }
 

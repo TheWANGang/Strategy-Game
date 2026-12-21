@@ -1,0 +1,1514 @@
+//! Unified fast worldgen + synthesized-surface evaluation suite (`--world-eval`).
+//!
+//! Combines macro geological/hydrological correctness, grid-bias audits, contextual
+//! traversability histograms, sub-cell GPU `LatPoint` (`synth_at`) lattice checks,
+//! and oblique-camera intrigue metrics (2D radial PSD, topographic prominence,
+//! Horton/Strahler drainage hierarchy, shoreline fractal dimension, spatial novelty
+//! JSD, and rendered frame palette/edge richness) into a single fast headless pass.
+
+use std::collections::{HashMap, HashSet};
+use std::f32::consts::PI;
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::Path;
+
+use glam::DVec3;
+use serde::Serialize;
+
+use super::config::ScaleConfig;
+use super::ground::LatPointCpu;
+use super::river_sdf::{RiverSegment, extract_river_network};
+use super::tools::{cell_tan_slope, pick_focus_site};
+use super::{CdlodRenderer, MAX_RIVER_SEGMENTS, NO_WATER};
+use crate::world::{self, RouteKind, Terrain, World, flags};
+
+const D8_DX: [i64; 8] = [1, 1, 0, -1, -1, -1, 0, 1];
+const D8_DY: [i64; 8] = [0, 1, 1, 1, 0, -1, -1, -1];
+
+/// `MAT_ROCK` in `art/materials.wgsl`.
+const MAT_ROCK: u32 = 5;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SuiteReport {
+    pub preset: String,
+    pub seeds: Vec<SeedReport>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SeedReport {
+    pub seed: u64,
+    pub world_w_km: f32,
+    pub world_h_km: f32,
+    pub gen_ms: u64,
+    pub eval_ms: u64,
+    pub status: String,
+    pub warnings: Vec<String>,
+    pub correctness: CorrectnessReport,
+    pub intrigue: IntrigueReport,
+    pub sites: Vec<SiteReport>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CorrectnessReport {
+    pub river_reach_water_pct: f32,
+    pub river_segment_count: usize,
+    pub uphill_river_segments: usize,
+    pub stranded_mouths: usize,
+    pub mouth_pinch_inversions: usize,
+    pub lake_count: u32,
+    pub terrain_d8_bias: f32,
+    pub river_d8_bias: f32,
+    pub slope_bands: Vec<SlopeBandStats>,
+    pub routes_total: usize,
+    pub land_road_max_slope_deg: f32,
+    pub pass_max_slope_deg: f32,
+    pub subcell: Option<SubcellAudit>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SlopeBandStats {
+    pub band: String,
+    pub cells: usize,
+    pub lt_10_pct: f32,
+    pub b10_25_pct: f32,
+    pub b25_40_pct: f32,
+    pub gt_40_pct: f32,
+    pub p50_deg: f32,
+    pub p90_deg: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SubcellAudit {
+    pub lattices_checked: usize,
+    pub dabs_checked: usize,
+    pub beach_dabs: usize,
+    pub subcell_beach_cliff_pct: f32,
+    pub subcell_water_step_glitches: usize,
+    pub subcell_deep_water_speckle_pct: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IntrigueReport {
+    pub psd_beta: f32,
+    pub psd_ring_spike_db: f32,
+    pub psd_ring_spike_k: usize,
+    pub psd_curve: Vec<[f32; 2]>,
+    pub prominent_peaks_180m_per_100km2: f32,
+    pub prominent_peaks_350m_per_100km2: f32,
+    pub max_prominence_m: f32,
+    pub max_strahler_order: u8,
+    pub mean_strahler_rb: f32,
+    pub coast_fractal_dim: f32,
+    pub jsd_500m: f32,
+    pub jsd_2km: f32,
+    pub jsd_6km: f32,
+    pub novelty_ratio_6km_500m: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SiteReport {
+    pub name: String,
+    pub x_m: f32,
+    pub z_m: f32,
+    pub elev_m: f32,
+    pub slope_tan: f32,
+    pub frames: Vec<FrameMetrics>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FrameMetrics {
+    pub zoom: String,
+    pub file: String,
+    pub palette_colours_5bit: usize,
+    pub lum_std: f32,
+    pub sat_mean: f32,
+    pub edge_density: f32,
+    pub shadow_share: f32,
+}
+
+fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let a = adapter.limits();
+    wgpu::Limits {
+        max_storage_buffer_binding_size: a.max_storage_buffer_binding_size,
+        max_buffer_size: a.max_buffer_size,
+        ..wgpu::Limits::default()
+    }
+}
+
+/// CLI:
+/// `worldgen-viewer --world-eval <out_dir> [preset=continents] [first_seed=4001] [count=2] [w=640] [h=360]`
+///
+/// Env knobs:
+/// - `EVAL_ZOOMS=close,mid,far` (default; also supports `plan`)
+/// - `EVAL_NO_IMAGES=1` (skips writing rendered PNG snapshots)
+/// - `EVAL_NO_GPU=1` (macro CPU-only mode; skips rendering and sub-cell GPU lattice audit)
+/// - `EVAL_NO_DIAG=1` (skips writing diagnostic elevation/slope/cover PNGs)
+/// - `EVAL_SITES=<sites.tsv>` (reuses exact site coordinates for A/B comparison)
+pub fn run_world_eval(args: &[String]) -> Result<(), String> {
+    let t_suite = std::time::Instant::now();
+    let out_dir = args.first().ok_or("missing out_dir")?.clone();
+    let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
+    let first_seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4001);
+    let count: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2);
+    let w: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(640);
+    let h: u32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(360);
+
+    let no_images = std::env::var_os("EVAL_NO_IMAGES").is_some();
+    let no_gpu = std::env::var_os("EVAL_NO_GPU").is_some();
+    let no_diag = std::env::var_os("EVAL_NO_DIAG").is_some();
+    let only_zooms: Vec<String> = std::env::var("EVAL_ZOOMS")
+        .ok()
+        .map(|s| {
+            s.split(',')
+                .map(|z| z.trim().to_string())
+                .filter(|z| !z.is_empty())
+                .collect()
+        })
+        .unwrap_or_else(|| vec!["close".into(), "mid".into(), "far".into()]);
+    let reuse_sites_path = std::env::var("EVAL_SITES").ok();
+
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+
+    let gpu = if no_gpu {
+        None
+    } else {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("no adapter: {e}"))?;
+        let info = adapter.get_info();
+        println!("world-eval GPU: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("world eval"),
+            required_limits: big_buffers(&adapter),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("no device: {e}"))?;
+        Some((device, queue))
+    };
+
+    let zooms: [(&str, f32, f32); 4] = [
+        ("close", 350.0, 36.0),
+        ("mid", 1400.0, 36.0),
+        ("far", 5000.0, 36.0),
+        ("plan", 2500.0, 80.0),
+    ];
+    let subcell_sites: HashSet<&str> = ["beach", "mouth", "ford", "peak"].into_iter().collect();
+
+    let mut sites_tsv = String::from("seed\tsite\tx_m\tz_m\telev_m\tslope\n");
+    let mut summary_tsv = String::from(
+        "seed\tstatus\twarns\triver_ok%\tuphill\tstranded\tpinch\td8_terr\td8_riv\t\
+         beach_cliff%\twater_step\tdeep_speckle%\tpsd_beta\tring_db\tpeaks350\t\
+         strahler_max\tstrahler_rb\tcoast_fd\tjsd_500m\tjsd_6km\tnovelty\n",
+    );
+    let mut seed_reports = Vec::new();
+
+    for seed in first_seed..first_seed + count {
+        let t_gen = std::time::Instant::now();
+        let world = world::generate(&preset, seed, 6, 1, &world::Shape::default())
+            .map_err(|e| e.to_string())?;
+        let gen_ms = t_gen.elapsed().as_millis() as u64;
+        let t_eval = std::time::Instant::now();
+        let scale = ScaleConfig::default();
+        let (ww_m, wh_m) = scale.world_size_m(world.terrain.width, world.terrain.height);
+
+        let (river_segs, _mouths) = extract_river_network(&world, &scale, MAX_RIVER_SEGMENTS);
+
+        let mut correctness = evaluate_correctness(&world, &scale, &river_segs);
+        let intrigue = evaluate_intrigue(&world, &scale);
+
+        if !no_diag {
+            write_diagnostic_maps(&out_dir, seed, &world, &scale)?;
+        }
+
+        let sites = match &reuse_sites_path {
+            Some(path) => load_sites_tsv(path, seed, &scale)?,
+            None => pick_world_sites(&world, &scale, seed),
+        };
+
+        let mut site_reports = Vec::new();
+        let mut subcell_acc = SubcellAccum::default();
+
+        if let Some((device, queue)) = &gpu {
+            let mut renderer = CdlodRenderer::new(device, scale);
+            renderer.load_world(device, queue, &world);
+
+            for (name, cx, cy) in &sites {
+                let t = &world.terrain;
+                let idx = cy * t.width + cx;
+                let elev_m = t.elevation_m[idx];
+                let slope_tan = cell_tan_slope(t, *cx, *cy, scale.cell_m as f32);
+                let target = DVec3::new(
+                    (*cx as f64 + 0.5) * scale.cell_m,
+                    0.0,
+                    (*cy as f64 + 0.5) * scale.cell_m,
+                );
+                sites_tsv += &format!(
+                    "{seed}\t{name}\t{:.0}\t{:.0}\t{elev_m:.1}\t{slope_tan:.3}\n",
+                    target.x, target.z
+                );
+
+                let mut frames = Vec::new();
+                let need_subcell = subcell_sites.contains(name.as_str());
+                for (zl, half_w, pitch) in zooms {
+                    let in_zooms = only_zooms.iter().any(|z| z == zl);
+                    let run_for_subcell = need_subcell && zl == "close";
+                    if !in_zooms && !run_for_subcell {
+                        continue;
+                    }
+                    let rgba = renderer.render_snapshot(device, queue, target, half_w, 45.0, pitch, w, h)?;
+                    if run_for_subcell {
+                        if let Some((n, pts)) = renderer.read_ground_lattice(device, queue)? {
+                            subcell_acc.audit_lattice(n, &pts, t.sea_level_m);
+                        }
+                    }
+                    if in_zooms {
+                        let file = format!("{seed}-{name}-{zl}.png");
+                        if !no_images {
+                            write_png(&Path::new(&out_dir).join(&file), w, h, &rgba)?;
+                        }
+                        let mut fm = compute_frame_metrics(&rgba, w, h);
+                        fm.zoom = zl.to_string();
+                        fm.file = file;
+                        frames.push(fm);
+                    }
+                }
+                site_reports.push(SiteReport {
+                    name: name.clone(),
+                    x_m: target.x as f32,
+                    z_m: target.z as f32,
+                    elev_m,
+                    slope_tan,
+                    frames,
+                });
+            }
+            correctness.subcell = subcell_acc.finish();
+        } else {
+            for (name, cx, cy) in &sites {
+                let t = &world.terrain;
+                let idx = cy * t.width + cx;
+                let elev_m = t.elevation_m[idx];
+                let slope_tan = cell_tan_slope(t, *cx, *cy, scale.cell_m as f32);
+                let target = DVec3::new(
+                    (*cx as f64 + 0.5) * scale.cell_m,
+                    0.0,
+                    (*cy as f64 + 0.5) * scale.cell_m,
+                );
+                sites_tsv += &format!(
+                    "{seed}\t{name}\t{:.0}\t{:.0}\t{elev_m:.1}\t{slope_tan:.3}\n",
+                    target.x, target.z
+                );
+                site_reports.push(SiteReport {
+                    name: name.clone(),
+                    x_m: target.x as f32,
+                    z_m: target.z as f32,
+                    elev_m,
+                    slope_tan,
+                    frames: Vec::new(),
+                });
+            }
+        }
+
+        let warnings = collect_warnings(&correctness, &intrigue);
+        let status = if warnings.is_empty() { "PASS" } else { "WARN" }.to_string();
+        let eval_ms = t_eval.elapsed().as_millis() as u64;
+
+        let (bc, ws, ds) = match &correctness.subcell {
+            Some(sc) => (
+                format!("{:.1}", sc.subcell_beach_cliff_pct),
+                format!("{}", sc.subcell_water_step_glitches),
+                format!("{:.2}", sc.subcell_deep_water_speckle_pct),
+            ),
+            None => ("n/a".into(), "n/a".into(), "n/a".into()),
+        };
+
+        summary_tsv += &format!(
+            "{seed}\t{status}\t{}\t{:.1}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{bc}\t{ws}\t{ds}\t\
+             {:.2}\t{:.2}\t{:.2}\t{}\t{:.2}\t{:.2}\t{:.3}\t{:.3}\t{:.2}\n",
+            warnings.len(),
+            correctness.river_reach_water_pct,
+            correctness.uphill_river_segments,
+            correctness.stranded_mouths,
+            correctness.mouth_pinch_inversions,
+            correctness.terrain_d8_bias,
+            correctness.river_d8_bias,
+            intrigue.psd_beta,
+            intrigue.psd_ring_spike_db,
+            intrigue.prominent_peaks_350m_per_100km2,
+            intrigue.max_strahler_order,
+            intrigue.mean_strahler_rb,
+            intrigue.coast_fractal_dim,
+            intrigue.jsd_500m,
+            intrigue.jsd_6km,
+            intrigue.novelty_ratio_6km_500m,
+        );
+
+        println!(
+            "seed {seed} [{status}] gen={gen_ms}ms eval={eval_ms}ms | \
+             riv={:.0}% uphill={} stranded={} d8={:.2}/{:.2} | \
+             beach_cliff={bc}% wstep={ws} dspeck={ds}% | \
+             psd={:.2} ring={:.1}dB pk350={:.1} Rb={:.2} fd={:.2} nov={:.2}x",
+            correctness.river_reach_water_pct,
+            correctness.uphill_river_segments,
+            correctness.stranded_mouths,
+            correctness.terrain_d8_bias,
+            correctness.river_d8_bias,
+            intrigue.psd_beta,
+            intrigue.psd_ring_spike_db,
+            intrigue.prominent_peaks_350m_per_100km2,
+            intrigue.mean_strahler_rb,
+            intrigue.coast_fractal_dim,
+            intrigue.novelty_ratio_6km_500m,
+        );
+        for wmsg in &warnings {
+            println!("  ! {wmsg}");
+        }
+
+        seed_reports.push(SeedReport {
+            seed,
+            world_w_km: (ww_m / 1000.0) as f32,
+            world_h_km: (wh_m / 1000.0) as f32,
+            gen_ms,
+            eval_ms,
+            status,
+            warnings,
+            correctness,
+            intrigue,
+            sites: site_reports,
+        });
+    }
+
+    let elapsed_ms = t_suite.elapsed().as_millis() as u64;
+    let report = SuiteReport {
+        preset,
+        seeds: seed_reports,
+        elapsed_ms,
+    };
+    let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    std::fs::write(Path::new(&out_dir).join("report.json"), json).map_err(|e| e.to_string())?;
+    std::fs::write(Path::new(&out_dir).join("sites.tsv"), sites_tsv).map_err(|e| e.to_string())?;
+    std::fs::write(Path::new(&out_dir).join("summary.tsv"), summary_tsv).map_err(|e| e.to_string())?;
+    println!("world-eval done in {elapsed_ms} ms -> {out_dir}");
+    Ok(())
+}
+
+fn collect_warnings(c: &CorrectnessReport, i: &IntrigueReport) -> Vec<String> {
+    let mut w = Vec::new();
+    if c.river_reach_water_pct < 98.0 {
+        w.push(format!("river continuity {:.1}% < 98%", c.river_reach_water_pct));
+    }
+    if c.uphill_river_segments > 0 {
+        w.push(format!("{} uphill river segments", c.uphill_river_segments));
+    }
+    if c.stranded_mouths > 0 {
+        w.push(format!("{} stranded river mouths", c.stranded_mouths));
+    }
+    if c.mouth_pinch_inversions > 2 {
+        w.push(format!("{} mouth pinch inversions", c.mouth_pinch_inversions));
+    }
+    if c.terrain_d8_bias > 1.45 {
+        w.push(format!("terrain D8 grid bias {:.2} > 1.45", c.terrain_d8_bias));
+    }
+    if c.river_d8_bias > 1.45 {
+        w.push(format!("river D8 grid bias {:.2} > 1.45", c.river_d8_bias));
+    }
+    if let Some(sc) = &c.subcell {
+        if sc.subcell_beach_cliff_pct > 4.0 {
+            w.push(format!("subcell beach cliffs {:.1}% > 4%", sc.subcell_beach_cliff_pct));
+        }
+        if sc.subcell_water_step_glitches > 5 {
+            w.push(format!("subcell water step glitches {} > 5", sc.subcell_water_step_glitches));
+        }
+        if sc.subcell_deep_water_speckle_pct > 1.5 {
+            w.push(format!("subcell deep water speckle {:.2}% > 1.5%", sc.subcell_deep_water_speckle_pct));
+        }
+    }
+    if i.psd_ring_spike_db > 6.5 {
+        w.push(format!(
+            "PSD ring spike {:.1} dB at k={} (> 6.5 dB)",
+            i.psd_ring_spike_db, i.psd_ring_spike_k
+        ));
+    }
+    if i.psd_beta < 1.3 || i.psd_beta > 3.6 {
+        w.push(format!("PSD beta {:.2} outside [1.3, 3.6]", i.psd_beta));
+    }
+    if i.novelty_ratio_6km_500m < 1.15 {
+        w.push(format!("low spatial novelty ratio {:.2}x < 1.15x", i.novelty_ratio_6km_500m));
+    }
+    w
+}
+
+// --- Correctness ---
+
+fn evaluate_correctness(
+    world: &World,
+    scale: &ScaleConfig,
+    river_segs: &[RiverSegment],
+) -> CorrectnessReport {
+    let t = &world.terrain;
+    let (w, h) = (t.width, t.height);
+    let cell_m = scale.cell_m as f32;
+
+    // 1. River SDF continuity & pinch checks.
+    let mut uphill = 0usize;
+    let mut pinch_inversions = 0usize;
+    for seg in river_segs {
+        if seg.water_y_m[1] > seg.water_y_m[0] + 0.05 {
+            uphill += 1;
+        }
+        let near_sea = seg.water_y_m[0].min(seg.water_y_m[1]) < t.sea_level_m + 12.0;
+        if near_sea && seg.half_width_m[0] > 6.0 && seg.half_width_m[1] < seg.half_width_m[0] * 0.65 {
+            pinch_inversions += 1;
+        }
+    }
+
+    // Stranded river mouths: river cells with flow_dir >= 8 or pointing to land that isn't water/edge.
+    let mut stranded_mouths = 0usize;
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = y * w + x;
+            if (t.flags[i] & flags::IS_RIVER) == 0 {
+                continue;
+            }
+            let fd = t.flow_dir[i] as usize;
+            if fd >= 8 {
+                // Terminal cell should be near water or lake.
+                let touches_water = D8_DX.iter().zip(D8_DY.iter()).any(|(&dx, &dy)| {
+                    t.index(x as i64 + dx, y as i64 + dy)
+                        .is_some_and(|j| !t.is_land(j) || t.elevation_m[j] <= t.sea_level_m + 1.0)
+                });
+                if !touches_water {
+                    stranded_mouths += 1;
+                }
+            }
+        }
+    }
+
+    // 2. D8 grid-bias orientation histograms (8 bins over 0..180°: axis/diag vs off-axis).
+    let mut terr_bins = [0.0f64; 8];
+    for y in 2..h.saturating_sub(2) {
+        for x in 2..w.saturating_sub(2) {
+            let i = y * w + x;
+            if !t.is_land(i) {
+                continue;
+            }
+            let ew = t.elevation_m[y * w + (x - 1)];
+            let ee = t.elevation_m[y * w + (x + 1)];
+            let en = t.elevation_m[(y - 1) * w + x];
+            let es = t.elevation_m[(y + 1) * w + x];
+            let gx = (ee - ew) / (2.0 * cell_m);
+            let gy = (es - en) / (2.0 * cell_m);
+            let mag = (gx * gx + gy * gy).sqrt();
+            if mag < 0.04 {
+                continue;
+            }
+            let ang = gy.atan2(gx).rem_euclid(PI);
+            let bin = ((ang / PI) * 8.0).floor() as usize % 8;
+            terr_bins[bin] += mag as f64;
+        }
+    }
+    let terrain_d8_bias = orientation_bias(&terr_bins);
+
+    // For river segments (already folded into 0..π with 8 bins = 22.5° each:
+    // bins 0,2,4,6 are 0°,45°,90°,135°; bins 1,3,5,7 are off-axis).
+    let mut riv_bins = [0.0f64; 8];
+    for seg in river_segs {
+        let dx = seg.p1[0] - seg.p0[0];
+        let dy = seg.p1[1] - seg.p0[1];
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1.0 {
+            continue;
+        }
+        let ang = (dy.atan2(dx) + PI / 16.0).rem_euclid(PI);
+        let bin = ((ang / PI) * 8.0).floor() as usize % 8;
+        riv_bins[bin] += len as f64;
+    }
+    let river_d8_bias = orientation_bias(&riv_bins);
+
+    // 3. Contextual slope & ancient-era traversability histograms.
+    let mut bands: [Vec<f32>; 4] = Default::default();
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = y * w + x;
+            if !t.is_land(i) {
+                continue;
+            }
+            let deg = cell_tan_slope(t, x, y, cell_m).atan().to_degrees();
+            let rel_e = t.elevation_m[i] - t.sea_level_m;
+            let is_coast = (t.flags[i] & flags::IS_COAST) != 0;
+            let b = if is_coast || rel_e < 8.0 {
+                0
+            } else if rel_e < 150.0 {
+                1
+            } else if rel_e < 700.0 {
+                2
+            } else {
+                3
+            };
+            bands[b].push(deg);
+        }
+    }
+    let band_names = ["coastal", "plains", "uplands", "alpine"];
+    let slope_bands = bands
+        .iter_mut()
+        .enumerate()
+        .map(|(k, v)| summarize_slope_band(band_names[k], v))
+        .collect();
+
+    // 4. Route slope sanity.
+    let mut land_road_max_slope_deg = 0.0f32;
+    let mut pass_max_slope_deg = 0.0f32;
+    for r in &world.manifest.routes {
+        if r.kind != RouteKind::LandRoad && r.kind != RouteKind::MountainPass {
+            continue;
+        }
+        for &[px, py] in &r.path {
+            let (ux, uy) = (px as usize, py as usize);
+            if ux < w && uy < h {
+                let deg = cell_tan_slope(t, ux, uy, cell_m).atan().to_degrees();
+                if r.kind == RouteKind::LandRoad {
+                    land_road_max_slope_deg = land_road_max_slope_deg.max(deg);
+                } else {
+                    pass_max_slope_deg = pass_max_slope_deg.max(deg);
+                }
+            }
+        }
+    }
+
+    CorrectnessReport {
+        river_reach_water_pct: world.manifest.stats.river_drains_to_ocean_pct,
+        river_segment_count: river_segs.len(),
+        uphill_river_segments: uphill,
+        stranded_mouths,
+        mouth_pinch_inversions: pinch_inversions,
+        lake_count: world.manifest.stats.lake_count,
+        terrain_d8_bias,
+        river_d8_bias,
+        slope_bands,
+        routes_total: world.manifest.routes.len(),
+        land_road_max_slope_deg,
+        pass_max_slope_deg,
+        subcell: None,
+    }
+}
+
+fn orientation_bias(bins: &[f64; 8]) -> f32 {
+    let on_axis = bins[0] + bins[2] + bins[4] + bins[6];
+    let off_axis = bins[1] + bins[3] + bins[5] + bins[7];
+    if off_axis < 1e-6 {
+        return 1.0;
+    }
+    (on_axis / off_axis) as f32
+}
+
+fn summarize_slope_band(name: &str, v: &mut Vec<f32>) -> SlopeBandStats {
+    if v.is_empty() {
+        return SlopeBandStats {
+            band: name.to_string(),
+            cells: 0,
+            lt_10_pct: 0.0,
+            b10_25_pct: 0.0,
+            b25_40_pct: 0.0,
+            gt_40_pct: 0.0,
+            p50_deg: 0.0,
+            p90_deg: 0.0,
+        };
+    }
+    v.sort_by(f32::total_cmp);
+    let n = v.len() as f32;
+    let lt10 = v.iter().filter(|&&d| d < 10.0).count() as f32 * 100.0 / n;
+    let b10_25 = v.iter().filter(|&&d| (10.0..25.0).contains(&d)).count() as f32 * 100.0 / n;
+    let b25_40 = v.iter().filter(|&&d| (25.0..40.0).contains(&d)).count() as f32 * 100.0 / n;
+    let gt40 = v.iter().filter(|&&d| d >= 40.0).count() as f32 * 100.0 / n;
+    let p50 = v[((v.len() - 1) as f32 * 0.50) as usize];
+    let p90 = v[((v.len() - 1) as f32 * 0.90) as usize];
+    SlopeBandStats {
+        band: name.to_string(),
+        cells: v.len(),
+        lt_10_pct: lt10,
+        b10_25_pct: b10_25,
+        b25_40_pct: b25_40,
+        gt_40_pct: gt40,
+        p50_deg: p50,
+        p90_deg: p90,
+    }
+}
+
+// --- Sub-cell GPU LatPoint audit ---
+
+#[derive(Default)]
+struct SubcellAccum {
+    lattices: usize,
+    dabs: usize,
+    beach_dabs: usize,
+    beach_cliff_dabs: usize,
+    water_step_glitches: usize,
+    deep_water_dabs: usize,
+    deep_water_speckle: usize,
+}
+
+impl SubcellAccum {
+    fn audit_lattice(&mut self, n: i32, pts: &[LatPointCpu], sea_level_m: f32) {
+        if n <= 2 || pts.len() != (n as usize) * (n as usize) {
+            return;
+        }
+        // Build (cx, cz) -> index map for valid points at the active spacing.
+        let mut spacing = 0.0f32;
+        let mut map: HashMap<(i32, i32), usize> = HashMap::with_capacity(pts.len() / 2);
+        for (idx, p) in pts.iter().enumerate() {
+            if p.key[3] != 1 {
+                continue;
+            }
+            let sp = f32::from_bits(p.key[2] as u32);
+            if !sp.is_finite() || sp <= 0.05 {
+                continue;
+            }
+            if spacing == 0.0 {
+                spacing = sp;
+            } else if (sp - spacing).abs() > 0.01 {
+                continue;
+            }
+            map.insert((p.key[0], p.key[1]), idx);
+        }
+        if map.is_empty() || spacing <= 0.0 {
+            return;
+        }
+        self.lattices += 1;
+
+        for (&(cx, cz), &idx) in &map {
+            let p = &pts[idx];
+            if p.pk[0] == 0 && p.pk[2] == 0 {
+                continue; // off-screen / not looked yet
+            }
+            let (Some(&iw), Some(&ie), Some(&in_), Some(&is_)) = (
+                map.get(&(cx - 1, cz)),
+                map.get(&(cx + 1, cz)),
+                map.get(&(cx, cz - 1)),
+                map.get(&(cx, cz + 1)),
+            ) else {
+                continue;
+            };
+            let (pw, pe, pn, ps) = (&pts[iw], &pts[ie], &pts[in_], &pts[is_]);
+            self.dabs += 1;
+
+            let bed = p.f0[0];
+            let water = p.f0[1];
+            let gx = (pe.f0[0] - pw.f0[0]) / (2.0 * spacing);
+            let gz = (ps.f0[0] - pn.f0[0]) / (2.0 * spacing);
+            let bed_grad = (gx * gx + gz * gz).sqrt();
+            let is_wet = water > NO_WATER * 0.5 && water - bed > 0.2;
+
+            if !is_wet {
+                let rel = bed - sea_level_m;
+                if rel > 0.3 && rel < 5.5 {
+                    self.beach_dabs += 1;
+                    let mat_id = p.pk[0] & 0xFF;
+                    if bed_grad > 0.5317 || mat_id == MAT_ROCK {
+                        self.beach_cliff_dabs += 1;
+                    }
+                }
+            } else {
+                // Water-surface step discontinuity on gentle beds.
+                if bed_grad < 0.35 {
+                    let mut stepped = false;
+                    for q in [pw, pe, pn, ps] {
+                        if q.f0[1] > NO_WATER * 0.5 && q.f0[1] - q.f0[0] > 0.2 {
+                            if (water - q.f0[1]).abs() / spacing > 0.8 {
+                                stepped = true;
+                                break;
+                            }
+                        }
+                    }
+                    if stepped {
+                        self.water_step_glitches += 1;
+                    }
+                }
+                // Deep calm water checkerboard/speckle check on lit dab color.
+                if water - bed > 3.0 && p.pk[2] != 0 {
+                    self.deep_water_dabs += 1;
+                    let c = p.pk[2];
+                    if pw.pk[2] != c && pe.pk[2] != c && pn.pk[2] != c && ps.pk[2] != c {
+                        self.deep_water_speckle += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(&self) -> Option<SubcellAudit> {
+        if self.lattices == 0 {
+            return None;
+        }
+        Some(SubcellAudit {
+            lattices_checked: self.lattices,
+            dabs_checked: self.dabs,
+            beach_dabs: self.beach_dabs,
+            subcell_beach_cliff_pct: if self.beach_dabs > 0 {
+                self.beach_cliff_dabs as f32 * 100.0 / self.beach_dabs as f32
+            } else {
+                0.0
+            },
+            subcell_water_step_glitches: self.water_step_glitches,
+            subcell_deep_water_speckle_pct: if self.deep_water_dabs > 0 {
+                self.deep_water_speckle as f32 * 100.0 / self.deep_water_dabs as f32
+            } else {
+                0.0
+            },
+        })
+    }
+}
+
+// --- Intrigue ---
+
+fn evaluate_intrigue(world: &World, scale: &ScaleConfig) -> IntrigueReport {
+    let t = &world.terrain;
+    let cell_m = scale.cell_m as f32;
+    let (psd_beta, psd_ring_spike_db, psd_ring_spike_k, psd_curve) = compute_radial_psd(t, 256);
+    let (p180, p350, max_prom) = compute_prominence(t, cell_m);
+    let (max_strahler_order, mean_strahler_rb) = compute_strahler(t);
+    let coast_fractal_dim = compute_coast_fractal_dim(t);
+    let (jsd_500m, jsd_2km, jsd_6km) = compute_spatial_novelty(t, cell_m);
+    let novelty_ratio_6km_500m = jsd_6km / jsd_500m.max(0.02);
+
+    IntrigueReport {
+        psd_beta,
+        psd_ring_spike_db,
+        psd_ring_spike_k,
+        psd_curve,
+        prominent_peaks_180m_per_100km2: p180,
+        prominent_peaks_350m_per_100km2: p350,
+        max_prominence_m: max_prom,
+        max_strahler_order,
+        mean_strahler_rb,
+        coast_fractal_dim,
+        jsd_500m,
+        jsd_2km,
+        jsd_6km,
+        novelty_ratio_6km_500m,
+    }
+}
+
+/// In-place radix-2 Cooley-Tukey 1D FFT.
+fn fft_1d(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    debug_assert!(n.is_power_of_two() && im.len() == n);
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2usize;
+    while len <= n {
+        let ang = -2.0 * PI / len as f32;
+        let wlen_r = ang.cos();
+        let wlen_i = ang.sin();
+        let half = len >> 1;
+        for i in (0..n).step_by(len) {
+            let mut wr = 1.0f32;
+            let mut wi = 0.0f32;
+            for k in 0..half {
+                let u_r = re[i + k];
+                let u_i = im[i + k];
+                let v_r = re[i + k + half] * wr - im[i + k + half] * wi;
+                let v_i = re[i + k + half] * wi + im[i + k + half] * wr;
+                re[i + k] = u_r + v_r;
+                im[i + k] = u_i + v_i;
+                re[i + k + half] = u_r - v_r;
+                im[i + k + half] = u_i - v_i;
+                let nwr = wr * wlen_r - wi * wlen_i;
+                wi = wr * wlen_i + wi * wlen_r;
+                wr = nwr;
+            }
+        }
+        len <<= 1;
+    }
+}
+
+fn compute_radial_psd(t: &Terrain, n: usize) -> (f32, f32, usize, Vec<[f32; 2]>) {
+    let w = t.width;
+    let h = t.height;
+    let block = n.min(w).min(h).next_power_of_two();
+    let block = if block > w || block > h { block / 2 } else { block };
+    if block < 32 {
+        return (0.0, 0.0, 0, Vec::new());
+    }
+    let ox = (w - block) / 2;
+    let oy = (h - block) / 2;
+
+    let mut mean = 0.0f64;
+    for y in 0..block {
+        for x in 0..block {
+            mean += t.elevation_m[(oy + y) * w + (ox + x)] as f64;
+        }
+    }
+    mean /= (block * block) as f64;
+
+    let mut re = vec![0.0f32; block * block];
+    let mut im = vec![0.0f32; block * block];
+    for y in 0..block {
+        let wy = 0.5 * (1.0 - (2.0 * PI * y as f32 / (block - 1) as f32).cos());
+        for x in 0..block {
+            let wx = 0.5 * (1.0 - (2.0 * PI * x as f32 / (block - 1) as f32).cos());
+            let v = (t.elevation_m[(oy + y) * w + (ox + x)] as f64 - mean) as f32;
+            re[y * block + x] = v * wx * wy;
+        }
+    }
+
+    psd_from_grid(&mut re, &mut im, block)
+}
+
+fn psd_from_grid(re: &mut [f32], im: &mut [f32], n: usize) -> (f32, f32, usize, Vec<[f32; 2]>) {
+    for y in 0..n {
+        let s = y * n;
+        fft_1d(&mut re[s..s + n], &mut im[s..s + n]);
+    }
+    let mut col_r = vec![0.0f32; n];
+    let mut col_i = vec![0.0f32; n];
+    for x in 0..n {
+        for y in 0..n {
+            col_r[y] = re[y * n + x];
+            col_i[y] = im[y * n + x];
+        }
+        fft_1d(&mut col_r, &mut col_i);
+        for y in 0..n {
+            re[y * n + x] = col_r[y];
+            im[y * n + x] = col_i[y];
+        }
+    }
+
+    let k_max = n / 2;
+    let mut sum_p = vec![0.0f64; k_max];
+    let mut cnt_p = vec![0usize; k_max];
+    let half = n as isize / 2;
+    for y in 0..n {
+        let ky = if y as isize <= half { y as isize } else { y as isize - n as isize };
+        for x in 0..n {
+            let kx = if x as isize <= half { x as isize } else { x as isize - n as isize };
+            let r = ((kx * kx + ky * ky) as f64).sqrt().round() as usize;
+            if r >= 1 && r < k_max {
+                let rr = re[y * n + x] as f64;
+                let ii = im[y * n + x] as f64;
+                sum_p[r] += rr * rr + ii * ii;
+                cnt_p[r] += 1;
+            }
+        }
+    }
+
+    // Fit log10(P) = a - beta * log10(k) on k in [3, k_fit_max].
+    let k_fit_max = (k_max * 3 / 4).min(96);
+    let mut pts = Vec::new();
+    for k in 3..=k_fit_max {
+        if cnt_p[k] > 0 && sum_p[k] > 1e-12 {
+            let p = sum_p[k] / cnt_p[k] as f64;
+            pts.push(((k as f64).log10(), p.log10(), k));
+        }
+    }
+    if pts.len() < 4 {
+        return (0.0, 0.0, 0, Vec::new());
+    }
+    let m = pts.len() as f64;
+    let sx: f64 = pts.iter().map(|p| p.0).sum();
+    let sy: f64 = pts.iter().map(|p| p.1).sum();
+    let sxx: f64 = pts.iter().map(|p| p.0 * p.0).sum();
+    let sxy: f64 = pts.iter().map(|p| p.0 * p.1).sum();
+    let denom = m * sxx - sx * sx;
+    let slope = if denom.abs() > 1e-9 { (m * sxy - sx * sy) / denom } else { 0.0 };
+    let intercept = (sy - slope * sx) / m;
+    let beta = (-slope) as f32;
+
+    let mut max_spike_db = 0.0f32;
+    let mut max_spike_k = 0usize;
+    let mut curve = Vec::with_capacity(pts.len());
+    for &(lx, ly, k) in &pts {
+        let fit = intercept + slope * lx;
+        let spike_db = ((ly - fit) * 10.0) as f32;
+        if k >= 5 && spike_db > max_spike_db {
+            max_spike_db = spike_db;
+            max_spike_k = k;
+        }
+        curve.push([k as f32, ly as f32]);
+    }
+    (beta, max_spike_db, max_spike_k, curve)
+}
+
+/// Exact O(N log N) descending-elevation union-find topographic prominence.
+fn compute_prominence(t: &Terrain, cell_m: f32) -> (f32, f32, f32) {
+    let (w, h) = (t.width, t.height);
+    let n = w * h;
+    let mut order: Vec<usize> = (0..n).filter(|&i| t.is_land(i)).collect();
+    if order.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    order.sort_by(|&a, &b| t.elevation_m[b].total_cmp(&t.elevation_m[a]));
+
+    let land_area_100km2 = (order.len() as f32 * cell_m * cell_m) / 1.0e8;
+    let mut parent = vec![usize::MAX; n];
+    let mut peak_elev = vec![0.0f32; n];
+    let mut active = vec![false; n];
+    let mut prominences = Vec::new();
+
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            let p = parent[x];
+            parent[x] = parent[p];
+            x = p;
+        }
+        x
+    }
+
+    for &i in &order {
+        let e = t.elevation_m[i];
+        active[i] = true;
+        parent[i] = i;
+        peak_elev[i] = e;
+        let x = (i % w) as i64;
+        let y = (i / w) as i64;
+
+        let mut roots = Vec::with_capacity(8);
+        for d in 0..8 {
+            if let Some(j) = t.index(x + D8_DX[d], y + D8_DY[d]) {
+                if active[j] {
+                    let r = find(&mut parent, j);
+                    if !roots.contains(&r) {
+                        roots.push(r);
+                    }
+                }
+            }
+        }
+        if roots.is_empty() {
+            continue;
+        }
+        let mut best_root = i;
+        let mut best_peak = peak_elev[i];
+        for &r in &roots {
+            if peak_elev[r] > best_peak {
+                best_peak = peak_elev[r];
+                best_root = r;
+            }
+        }
+        for r in roots {
+            if r == best_root {
+                continue;
+            }
+            prominences.push(peak_elev[r] - e);
+            parent[r] = best_root;
+        }
+        parent[i] = best_root;
+    }
+
+    // The highest peak's prominence equals its elevation above sea level.
+    let top = t.elevation_m[order[0]] - t.sea_level_m;
+    prominences.push(top.max(0.0));
+
+    let c180 = prominences.iter().filter(|&&p| p >= 180.0).count() as f32;
+    let c350 = prominences.iter().filter(|&&p| p >= 350.0).count() as f32;
+    let max_p = prominences.iter().copied().fold(0.0f32, f32::max);
+    let denom = land_area_100km2.max(0.01);
+    (c180 / denom, c350 / denom, max_p)
+}
+
+/// Strahler stream orders & Horton bifurcation ratio on `flow_dir` (`flow_accum >= 10`).
+fn compute_strahler(t: &Terrain) -> (u8, f32) {
+    let (w, h) = (t.width, t.height);
+    let n = w * h;
+    let mut nodes: Vec<usize> = (0..n)
+        .filter(|&i| t.is_land(i) && t.flow_accum[i] >= 10)
+        .collect();
+    if nodes.is_empty() {
+        return (0, 0.0);
+    }
+    // Topological order: ascending flow_accum processes headwaters before confluences.
+    nodes.sort_by_key(|&i| t.flow_accum[i]);
+
+    let mut max_in = vec![0u8; n];
+    let mut count_max = vec![0u8; n];
+    let mut order = vec![0u8; n];
+    let mut stream_counts = vec![0usize; 12];
+
+    for &i in &nodes {
+        let ord = if max_in[i] == 0 {
+            1
+        } else if count_max[i] >= 2 {
+            max_in[i] + 1
+        } else {
+            max_in[i]
+        };
+        order[i] = ord;
+        if (ord as usize) < stream_counts.len() {
+            // Count a stream segment when order changes or at headwater.
+            if max_in[i] == 0 || count_max[i] >= 2 {
+                stream_counts[ord as usize] += 1;
+            }
+        }
+        let fd = t.flow_dir[i] as usize;
+        if fd < 8 {
+            let x = (i % w) as i64;
+            let y = (i / w) as i64;
+            if let Some(j) = t.index(x + D8_DX[fd], y + D8_DY[fd]) {
+                if t.is_land(j) && t.flow_accum[j] >= 10 {
+                    if ord > max_in[j] {
+                        max_in[j] = ord;
+                        count_max[j] = 1;
+                    } else if ord == max_in[j] {
+                        count_max[j] = count_max[j].saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
+
+    let max_ord = stream_counts
+        .iter()
+        .enumerate()
+        .filter(|&(_, &c)| c > 0)
+        .map(|(o, _)| o as u8)
+        .max()
+        .unwrap_or(0);
+
+    let mut ratios = Vec::new();
+    for o in 1..max_ord as usize {
+        if stream_counts[o] > 0 && stream_counts[o + 1] > 0 {
+            ratios.push(stream_counts[o] as f32 / stream_counts[o + 1] as f32);
+        }
+    }
+    let mean_rb = if ratios.is_empty() {
+        0.0
+    } else {
+        ratios.iter().sum::<f32>() / ratios.len() as f32
+    };
+    (max_ord, mean_rb)
+}
+
+/// Box-counting fractal dimension of the coastline across box sizes 1, 2, 4, 8, 16 cells.
+fn compute_coast_fractal_dim(t: &Terrain) -> f32 {
+    let (w, h) = (t.width, t.height);
+    let mut coast = Vec::new();
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = y * w + x;
+            if t.is_land(i) && (t.flags[i] & flags::IS_COAST) != 0 {
+                coast.push((x, y));
+            }
+        }
+    }
+    if coast.len() < 16 {
+        return 1.0;
+    }
+    let sizes = [1usize, 2, 4, 8, 16];
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for &s in &sizes {
+        let mut boxes = HashSet::new();
+        for &(x, y) in &coast {
+            boxes.insert((x / s, y / s));
+        }
+        if !boxes.is_empty() {
+            xs.push((1.0 / s as f64).ln());
+            ys.push((boxes.len() as f64).ln());
+        }
+    }
+    let m = xs.len() as f64;
+    let sx: f64 = xs.iter().sum();
+    let sy: f64 = ys.iter().sum();
+    let sxx: f64 = xs.iter().map(|v| v * v).sum();
+    let sxy: f64 = xs.iter().zip(ys.iter()).map(|(a, b)| a * b).sum();
+    let denom = m * sxx - sx * sx;
+    if denom.abs() < 1e-9 {
+        1.0
+    } else {
+        ((m * sxy - sx * sy) / denom).clamp(1.0, 2.0) as f32
+    }
+}
+
+/// Multi-window Jensen-Shannon divergence of `(elev, slope, rock, cover)` descriptors.
+fn compute_spatial_novelty(t: &Terrain, cell_m: f32) -> (f32, f32, f32) {
+    let (w, h) = (t.width, t.height);
+    let mut bin_of = vec![u8::MAX; w * h];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = y * w + x;
+            if !t.is_land(i) {
+                continue;
+            }
+            let rel = t.elevation_m[i] - t.sea_level_m;
+            let eb = if rel < 40.0 {
+                0
+            } else if rel < 200.0 {
+                1
+            } else if rel < 700.0 {
+                2
+            } else {
+                3
+            };
+            let deg = cell_tan_slope(t, x, y, cell_m).atan().to_degrees();
+            let sb = if deg < 8.0 { 0 } else if deg < 22.0 { 1 } else { 2 };
+            let rb = (t.rock[i] as usize) % 4;
+            let cb = (t.cover[i] as usize) % 4;
+            bin_of[i] = (eb * 48 + sb * 16 + rb * 4 + cb) as u8;
+        }
+    }
+
+    let sample_jsd = |dist_m: f32| -> f32 {
+        let d = (dist_m / cell_m).round().max(3.0) as usize;
+        let win = 5usize;
+        let step = (d / 2).max(6);
+        let mut sum = 0.0f64;
+        let mut cnt = 0usize;
+        let mut y = 2usize;
+        while y + win + 1 < h {
+            let mut x = 2usize;
+            while x + win + d + 1 < w {
+                let mut h1 = [0.0f64; 192];
+                let mut h2 = [0.0f64; 192];
+                let mut n1 = 0.0f64;
+                let mut n2 = 0.0f64;
+                for dy in 0..win {
+                    for dx in 0..win {
+                        let b1 = bin_of[(y + dy) * w + (x + dx)];
+                        if b1 != u8::MAX {
+                            h1[b1 as usize] += 1.0;
+                            n1 += 1.0;
+                        }
+                        let b2 = bin_of[(y + dy) * w + (x + dx + d)];
+                        if b2 != u8::MAX {
+                            h2[b2 as usize] += 1.0;
+                            n2 += 1.0;
+                        }
+                    }
+                }
+                if n1 >= 10.0 && n2 >= 10.0 {
+                    for k in 0..192 {
+                        h1[k] /= n1;
+                        h2[k] /= n2;
+                    }
+                    sum += jensen_shannon(&h1, &h2);
+                    cnt += 1;
+                }
+                x += step;
+            }
+            y += step;
+        }
+        if cnt == 0 { 0.0 } else { (sum / cnt as f64) as f32 }
+    };
+
+    (sample_jsd(500.0), sample_jsd(2000.0), sample_jsd(6000.0))
+}
+
+fn jensen_shannon(p: &[f64], q: &[f64]) -> f64 {
+    let mut kl_pm = 0.0;
+    let mut kl_qm = 0.0;
+    for (&pi, &qi) in p.iter().zip(q.iter()) {
+        let m = 0.5 * (pi + qi);
+        if pi > 1e-12 && m > 1e-12 {
+            kl_pm += pi * (pi / m).ln();
+        }
+        if qi > 1e-12 && m > 1e-12 {
+            kl_qm += qi * (qi / m).ln();
+        }
+    }
+    0.5 * (kl_pm + kl_qm) / 2.0f64.ln()
+}
+
+// --- Frame image metrics ---
+
+fn compute_frame_metrics(rgba: &[u8], w: u32, h: u32) -> FrameMetrics {
+    let (uw, uh) = (w as usize, h as usize);
+    let mut pal = HashSet::with_capacity(512);
+    let mut lum = vec![0.0f32; uw * uh];
+    let mut sat_sum = 0.0f64;
+    let mut shadow_cnt = 0usize;
+
+    for i in 0..uw * uh {
+        let r = rgba[i * 4];
+        let g = rgba[i * 4 + 1];
+        let b = rgba[i * 4 + 2];
+        let key = ((r as u16 >> 3) << 10) | ((g as u16 >> 3) << 5) | (b as u16 >> 3);
+        pal.insert(key);
+        let rf = r as f32 / 255.0;
+        let gf = g as f32 / 255.0;
+        let bf = b as f32 / 255.0;
+        let l = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+        lum[i] = l;
+        if l < 0.22 {
+            shadow_cnt += 1;
+        }
+        let mx = rf.max(gf).max(bf);
+        let mn = rf.min(gf).min(bf);
+        if mx > 1e-4 {
+            sat_sum += ((mx - mn) / mx) as f64;
+        }
+    }
+    let n = (uw * uh).max(1) as f64;
+    let mean_l = lum.iter().map(|&v| v as f64).sum::<f64>() / n;
+    let var_l = lum.iter().map(|&v| (v as f64 - mean_l).powi(2)).sum::<f64>() / n;
+    let mut edges = 0usize;
+    for y in 0..uh.saturating_sub(1) {
+        for x in 0..uw.saturating_sub(1) {
+            let i = y * uw + x;
+            let dx = (lum[i + 1] - lum[i]).abs();
+            let dy = (lum[i + uw] - lum[i]).abs();
+            if dx > 0.08 || dy > 0.08 {
+                edges += 1;
+            }
+        }
+    }
+
+    FrameMetrics {
+        zoom: String::new(),
+        file: String::new(),
+        palette_colours_5bit: pal.len(),
+        lum_std: var_l.sqrt() as f32,
+        sat_mean: (sat_sum / n) as f32,
+        edge_density: edges as f32 / n as f32,
+        shadow_share: shadow_cnt as f32 / n as f32,
+    }
+}
+
+// --- Site picker ---
+
+fn pick_world_sites(world: &World, scale: &ScaleConfig, seed: u64) -> Vec<(String, usize, usize)> {
+    let t = &world.terrain;
+    let (w, h) = (t.width, t.height);
+    let cell_m = scale.cell_m as f32;
+    let margin = ((2000.0 / cell_m) as usize).min(w / 6).min(h / 6).max(6);
+    let min_sep = (4000.0 / cell_m).max(8.0);
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
+
+    let mut push_unique = |label: &str, cx: usize, cy: usize| {
+        if out.iter().any(|(_, ox, oy)| {
+            let dx = *ox as f32 - cx as f32;
+            let dy = *oy as f32 - cy as f32;
+            dx * dx + dy * dy < (min_sep * 0.45).powi(2)
+        }) {
+            return false;
+        }
+        out.push((label.to_string(), cx, cy));
+        true
+    };
+
+    // Beach & cliff from coast.
+    let hash = |i: usize| {
+        let mut z = (i as u64 ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z ^= z >> 31;
+        (z >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let mut best_beach: Option<(f32, usize, usize)> = None;
+    let mut best_cliff: Option<(f32, usize, usize)> = None;
+    for y in margin..h.saturating_sub(margin) {
+        for x in margin..w.saturating_sub(margin) {
+            let i = y * w + x;
+            if !t.is_land(i) || (t.flags[i] & flags::IS_COAST) == 0 {
+                continue;
+            }
+            let e = t.elevation_m[i] - t.sea_level_m;
+            let mut max_near = e;
+            for dy in -3i64..=3 {
+                for dx in -3i64..=3 {
+                    if let Some(j) = t.index(x as i64 + dx, y as i64 + dy) {
+                        max_near = max_near.max(t.elevation_m[j] - t.sea_level_m);
+                    }
+                }
+            }
+            let j = hash(i);
+            if e < 6.0 && max_near < 22.0 && best_beach.is_none_or(|b| j > b.0) {
+                best_beach = Some((j, x, y));
+            }
+            if max_near > 65.0 && best_cliff.is_none_or(|b| max_near + j * 10.0 > b.0) {
+                best_cliff = Some((max_near + j * 10.0, x, y));
+            }
+        }
+    }
+    if let Some((_, x, y)) = best_beach {
+        push_unique("beach", x, y);
+    }
+    if let Some((_, x, y)) = best_cliff {
+        push_unique("cliff", x, y);
+    }
+
+    // Standard land archetypes via existing focus picker.
+    for tag in ["mouth", "source", "ford", "peak", "plateau", "wood"] {
+        let p = pick_focus_site(world, scale, tag);
+        let cx = ((p.x / scale.cell_m) as usize).clamp(1, w.saturating_sub(2));
+        let cy = ((p.z / scale.cell_m) as usize).clamp(1, h.saturating_sub(2));
+        push_unique(tag, cx, cy);
+    }
+    out
+}
+
+fn load_sites_tsv(path: &str, seed: u64, scale: &ScaleConfig) -> Result<Vec<(String, usize, usize)>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Ok(text
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.first()?.parse::<u64>().ok()? == seed).then(|| {
+                let x = (f[2].parse::<f64>().unwrap_or(0.0) / scale.cell_m) as usize;
+                let y = (f[3].parse::<f64>().unwrap_or(0.0) / scale.cell_m) as usize;
+                (f[1].to_string(), x, y)
+            })
+        })
+        .collect())
+}
+
+// --- PNG & Diagnostic Map Writers ---
+
+fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
+    let file = File::create(path).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(BufWriter::new(file), w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(rgba).map_err(|e| e.to_string())
+}
+
+fn write_diagnostic_maps(out_dir: &str, seed: u64, world: &World, scale: &ScaleConfig) -> Result<(), String> {
+    let t = &world.terrain;
+    let (w, h) = (t.width, t.height);
+    let cell_m = scale.cell_m as f32;
+    let mut elev_rgba = vec![0u8; w * h * 4];
+    let mut slope_rgba = vec![0u8; w * h * 4];
+    let mut cover_rgba = vec![0u8; w * h * 4];
+
+    let rock_pal: [[u8; 3]; 8] = [
+        [180, 95, 85],
+        [95, 165, 105],
+        [105, 120, 185],
+        [195, 175, 95],
+        [165, 105, 175],
+        [95, 175, 185],
+        [205, 200, 190],
+        [110, 110, 115],
+    ];
+
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let o = i * 4;
+            let is_land = t.is_land(i);
+            let rel = t.elevation_m[i] - t.sea_level_m;
+            let ew = t.index(x as i64 - 1, y as i64).map_or(t.elevation_m[i], |j| t.elevation_m[j]);
+            let ee = t.index(x as i64 + 1, y as i64).map_or(t.elevation_m[i], |j| t.elevation_m[j]);
+            let en = t.index(x as i64, y as i64 - 1).map_or(t.elevation_m[i], |j| t.elevation_m[j]);
+            let es = t.index(x as i64, y as i64 + 1).map_or(t.elevation_m[i], |j| t.elevation_m[j]);
+            let gx = (ee - ew) / (2.0 * cell_m);
+            let gy = (es - en) / (2.0 * cell_m);
+            let shade = (0.72 + (-gx * 0.65 - gy * 0.65) * 2.2).clamp(0.32, 1.25);
+
+            // Elevation hillshade map.
+            let base_e = if !is_land {
+                [38.0, 78.0, 128.0]
+            } else if (t.flags[i] & flags::IS_RIVER) != 0 {
+                [72.0, 148.0, 210.0]
+            } else if rel < 20.0 {
+                [198.0, 192.0, 140.0]
+            } else if rel < 200.0 {
+                [112.0, 162.0, 92.0]
+            } else if rel < 700.0 {
+                [152.0, 144.0, 96.0]
+            } else if rel < 1500.0 {
+                [132.0, 124.0, 118.0]
+            } else {
+                [232.0, 236.0, 242.0]
+            };
+            elev_rgba[o] = (base_e[0] * shade).clamp(0.0, 255.0) as u8;
+            elev_rgba[o + 1] = (base_e[1] * shade).clamp(0.0, 255.0) as u8;
+            elev_rgba[o + 2] = (base_e[2] * shade).clamp(0.0, 255.0) as u8;
+            elev_rgba[o + 3] = 255;
+
+            // Slope traversability map.
+            let deg = (gx * gx + gy * gy).sqrt().atan().to_degrees();
+            let s_rgb = if !is_land {
+                [42, 74, 116]
+            } else if (t.flags[i] & flags::IS_RIVER) != 0 {
+                [80, 175, 240]
+            } else if deg < 10.0 {
+                [78, 168, 92]
+            } else if deg < 25.0 {
+                [222, 196, 86]
+            } else if deg < 40.0 {
+                [226, 122, 58]
+            } else {
+                [202, 48, 56]
+            };
+            slope_rgba[o] = s_rgb[0];
+            slope_rgba[o + 1] = s_rgb[1];
+            slope_rgba[o + 2] = s_rgb[2];
+            slope_rgba[o + 3] = 255;
+
+            // Rock/cover map.
+            let r_rgb = if !is_land {
+                [34, 62, 102]
+            } else {
+                rock_pal[(t.rock[i] as usize) % 8]
+            };
+            let canopy_tint = (t.canopy[i] as f32 / 255.0) * 0.4;
+            cover_rgba[o] = (r_rgb[0] as f32 * (1.0 - canopy_tint) + 38.0 * canopy_tint) as u8;
+            cover_rgba[o + 1] = (r_rgb[1] as f32 * (1.0 - canopy_tint) + 128.0 * canopy_tint) as u8;
+            cover_rgba[o + 2] = (r_rgb[2] as f32 * (1.0 - canopy_tint) + 46.0 * canopy_tint) as u8;
+            cover_rgba[o + 3] = 255;
+        }
+    }
+
+    write_png(&Path::new(out_dir).join(format!("{seed}-diag-elev.png")), w as u32, h as u32, &elev_rgba)?;
+    write_png(&Path::new(out_dir).join(format!("{seed}-diag-slope.png")), w as u32, h as u32, &slope_rgba)?;
+    write_png(&Path::new(out_dir).join(format!("{seed}-diag-cover.png")), w as u32, h as u32, &cover_rgba)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn psd_detects_periodic_ring_spike() {
+        let n = 64usize;
+        let mut re = vec![0.0f32; n * n];
+        let mut im = vec![0.0f32; n * n];
+        let k_ring = 10.0f32;
+        for y in 0..n {
+            for x in 0..n {
+                let dx = x as f32 - n as f32 * 0.5;
+                let dy = y as f32 - n as f32 * 0.5;
+                let r = (dx * dx + dy * dy).sqrt();
+                re[y * n + x] = (2.0 * PI * k_ring * r / n as f32).cos();
+            }
+        }
+        let (_beta, spike_db, spike_k, curve) = psd_from_grid(&mut re, &mut im, n);
+        assert!(!curve.is_empty());
+        assert!(spike_db > 10.0, "expected strong ring spike, got {spike_db} dB");
+        assert!((spike_k as isize - k_ring as isize).abs() <= 2, "expected k~10, got {spike_k}");
+    }
+
+    #[test]
+    fn jensen_shannon_bounds() {
+        let a = [0.5, 0.5, 0.0, 0.0];
+        let b = [0.0, 0.0, 0.5, 0.5];
+        assert!(jensen_shannon(&a, &a) < 1e-6);
+        assert!((jensen_shannon(&a, &b) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn orientation_bias_detects_axis_alignment() {
+        let iso = [10.0; 8];
+        assert!((orientation_bias(&iso) - 1.0).abs() < 1e-4);
+        let biased = [30.0, 10.0, 30.0, 10.0, 30.0, 10.0, 30.0, 10.0];
+        assert!((orientation_bias(&biased) - 3.0).abs() < 1e-4);
+    }
+}
