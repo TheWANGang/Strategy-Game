@@ -253,6 +253,16 @@ fn water_look(g: GroundSite) -> GOut {
             }
         }
 
+        // Convex spillway brink acceleration strictly on shallow drop-offs (`depth < 2.2 && bed_grad_m > 0.75`),
+        // never over submerged bed relief inside deep lakes or pools!
+        if detail_vis > 0.10 && depth < 2.2 && g.concav < -0.20 && g.bed_grad_m > 0.75 {
+            let brink = clamp((-g.concav - 0.20) * 3.0, 0.0, 1.0) * smoothstep(0.75, 1.25, g.bed_grad_m);
+            if brink > 0.48 && flow_n > 0.45 {
+                band = 5.0;
+            } else if brink > 0.18 {
+                band = max(band, 4.0);
+            }
+        }
         // Bubbling white foam in longitudinal rapids, boulder wakes, & waterfall plunge aprons.
         if detail_vis > 0.10 && depth < 4.5 && f_spd > 0.28 && g.white_plume > 0.15 {
             let foam_amt = g.white_plume * detail_vis;

@@ -389,23 +389,27 @@ fn river_bin(xz: vec2<f32>) -> u32 {
 // World-anchored cellular riverbed boulders & downstream V-wakes for hard-rock stony rivers.
 // Returns (boulder_height_m, downstream_wake_foam). Band-limited out at coarse zooms so far rivers stay calm.
 fn river_boulders(xz: vec2<f32>, flow_vel: vec2<f32>, hard: f32, depth_m: f32, bank_d: f32, texel: f32) -> vec2<f32> {
-    let vis = 1.0 - smoothstep(1.8, 4.2, texel);
-    let rock_k = smoothstep(0.46, 0.78, hard);
-    if vis <= 0.01 || rock_k <= 0.01 || depth_m <= 0.05 || depth_m > 4.2 {
+    let vis = 1.0 - smoothstep(1.8, 4.4, texel);
+    let rock_k = smoothstep(0.42, 0.76, hard);
+    if vis <= 0.01 || rock_k <= 0.01 || depth_m <= 0.05 || depth_m > 5.8 {
         return vec2<f32>(0.0);
     }
     let spd = length(flow_vel);
-    let fdir = select(vec2<f32>(0.707, 0.707), flow_vel / max(spd, 1e-4), spd > 0.05);
+    if spd < 0.32 {
+        return vec2<f32>(0.0);
+    }
+    let fdir = flow_vel / max(spd, 1e-4);
     let fperp = vec2<f32>(-fdir.y, fdir.x);
 
-    let cell_m = 9.5;
+    let cell_m = 10.5;
     let q = xz / cell_m;
     let base = vec2<i32>(floor(q));
     var best_h = 0.0;
     var wake = 0.0;
-    // Boulders cluster naturally in shallow riffles and rocky margins while leaving deeper navigation threads open.
-    let shallow_pref = 1.0 - smoothstep(1.2, 3.8, depth_m);
-    let prob = clamp((0.14 + 0.22 * shallow_pref) * rock_k, 0.0, 0.36);
+    // Boulders cluster naturally in brisk rocky riffles & margins while leaving calm lowland reaches clean.
+    let brisk_k = smoothstep(0.32, 0.95, spd);
+    let shallow_pref = 1.0 - smoothstep(1.4, 5.4, depth_m);
+    let prob = clamp((0.12 + 0.28 * shallow_pref) * rock_k * brisk_k, 0.0, 0.38);
 
     for (var dz = -1; dz <= 1; dz++) {
         for (var dx = -1; dx <= 1; dx++) {
@@ -419,27 +423,25 @@ fn river_boulders(xz: vec2<f32>, flow_vel: vec2<f32>, hard: f32, depth_m: f32, b
             let h_jz = hash2(c, 617u);
             let centre = (vec2<f32>(c) + vec2<f32>(0.18 + h_jx * 0.64, 0.18 + h_jz * 0.64)) * cell_m;
             let diff = xz - centre;
-            let rad = mix(1.35, 2.75, h_size);
+            let rad = mix(1.6, 3.3, h_size);
             let r2 = dot(diff, diff) / (rad * rad);
-            // Peak height: tallest ~40% of boulders poke 0.25..0.85 m above the water surface!
-            let peak = depth_m * mix(0.62, 1.38, h_size * h_size) + 0.22 * h_size;
+            // Tallest ~45% of boulders in rocky rapids poke 0.3..1.0 m above the water surface!
+            let peak = depth_m * mix(0.68, 1.36, h_size) + 0.28 * h_size;
             if r2 < 1.0 {
                 let dome = (1.0 - r2 * r2) * peak;
                 best_h = max(best_h, dome);
             }
-            // Crisp downstream V-wake & bow cushion around emergent/near-surface boulders when flow is brisk.
-            if spd > 0.28 && peak > depth_m * 0.72 {
+            if peak > depth_m * 0.75 {
                 let along = dot(diff, fdir);
                 let across = abs(dot(diff, fperp));
-                let wake_len = rad * mix(2.2, 4.4, clamp(spd * 0.45, 0.0, 1.0));
-                if along > -rad * 0.65 && along < wake_len {
-                    let spread = rad * (0.72 + 0.34 * max(along, 0.0) / rad);
+                let wake_len = rad * mix(2.4, 4.8, clamp(spd * 0.48, 0.0, 1.0));
+                if along > -rad * 0.70 && along < wake_len {
+                    let spread = rad * (0.76 + 0.36 * max(along, 0.0) / rad);
                     if across < spread {
-                        let u_a = clamp((along + rad * 0.65) / (wake_len + rad * 0.65), 0.0, 1.0);
+                        let u_a = clamp((along + rad * 0.70) / (wake_len + rad * 0.70), 0.0, 1.0);
                         let v_edge = 1.0 - smoothstep(spread * 0.25, spread, across);
-                        // Brightest along the V-arms and right behind the stone.
-                        let w_val = (1.0 - u_a) * v_edge * smoothstep(0.28, 0.85, spd);
-                        wake = max(wake, w_val * 0.88);
+                        let w_val = (1.0 - u_a) * v_edge * brisk_k;
+                        wake = max(wake, w_val * 0.92);
                     }
                 }
             }
@@ -575,18 +577,21 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let seg_len = max(length(ba), 0.1);
             let tang = ba / seg_len;
             let rel = river_xz - (seg.p0 + ba * dh.y);
-            // Signed side: `+` is left of downstream direction, `-` is right.
+            // Smooth signed cross-channel position (`0` at centerline, `+1` left bank, `-1` right bank):
+            // avoids a discontinuous step cliff in `depth` down the river centerline `cross_s == 0`!
             let cross_s = tang.x * rel.y - tang.y * rel.x;
-            let side_sign = select(-1.0, 1.0, cross_s >= 0.0);
-            // Outside of bend -> `bend_out > 0` (cut bank); inside -> `bend_out < 0` (point bar).
-            let bend_out = clamp(-side_sign * curv * 2.2, -1.0, 1.0);
+            let side_smooth = clamp(cross_s / max(hw * 0.45, 2.0), -1.0, 1.0);
+            // Outside of bend -> `bend_out > 0` (deeper thalweg + cut bank); inside -> `bend_out < 0` (point bar).
+            let bend_out = clamp(-side_smooth * curv * 2.2, -1.0, 1.0);
 
             bank_dist = smin(bank_dist, d - hw, max(min(hw * 0.6, 14.0), 3.0));
 
             let seg_slope = max((seg.water_y_m.x - seg.water_y_m.y) / seg_len, 0.0005);
-            // Hydraulic continuity thinning over steep cascades & waterfalls (`h ~ 1/v`): prevents
-            // deep dark-navy ocean pools from hanging mid-air on waterfall brinks!
-            let fall_thin = mix(1.0, 0.24, smoothstep(0.11, 0.34, seg_slope));
+            // Stony upland riffle shallowing + continuity thinning over waterfalls (`h ~ 1/v`):
+            // brisk hard-rock reaches run shallower over cobble riffles instead of deep shipping troughs,
+            // and waterfalls thin to an aerated sheet over the brink!
+            let stony_riffle_thin = mix(1.0, 0.56, smoothstep(0.03, 0.11, seg_slope) * hard * clamp(0.4 + 0.6 * (sin(s_along / max(hw * 6.0, 18.0)) * 0.5 + 0.5), 0.0, 1.0));
+            let fall_thin = min(stony_riffle_thin, mix(1.0, 0.22, smoothstep(0.11, 0.34, seg_slope)));
 
             // Alternating pools (deep, calm) & riffles (shallow, bright whitewater) every ~6 channel widths.
             let pool_wave = sin(s_along / max(hw * 6.0, 18.0));
