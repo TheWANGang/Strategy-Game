@@ -67,7 +67,7 @@ fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
-    let texel = u.tile_rect.z / max(u.world.x, 1.0);
+    let texel = ground_band();
     let f = synth_at(xz, texel);
     lat_out[idx] = LatPoint(f[0], f[1], key, vec4<u32>(0u));
 }
@@ -87,7 +87,7 @@ fn lat_bed_bank(xz: vec2<f32>) -> vec2<f32> {
 // The look's fields at lattice point c (world xz), from the store: the point itself and its
 // bed/bank one tile texel away (the scale the look's normal and concavity were tuned at).
 fn fields_lat(c: vec2<i32>, xz: vec2<f32>) -> array<vec4<f32>, 4> {
-    let texel = u.tile_rect.z / max(u.world.x, 1.0);
+    let texel = ground_band();
     let step_m = max(texel, 1.0);
     let s0 = lat_out[lat_slot(c)].f0;
     let r = lat_out[lat_slot(c)].f1;

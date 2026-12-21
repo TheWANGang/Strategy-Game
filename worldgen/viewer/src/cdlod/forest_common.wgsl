@@ -9,28 +9,7 @@
 // one pixel, crowns merge into a canopy, and zoomed far out the canopy is a band-limited
 // height field. One description at every zoom: no baked sizes, no handover, no popping.
 
-struct Frame {
-    view_proj: mat4x4<f32>,
-    inv_view_proj: mat4x4<f32>,
-    sun_view_proj: mat4x4<f32>,
-    origin: vec4<f32>,    // xyz: floating origin, w: grid_res
-    tile_rect: vec4<f32>, // xy: tile min corner (m), zw: tile span (m)
-    focus: vec4<f32>,     // xyz: focus local, w: time (s)
-    sun: vec4<f32>,       // xyz: sun dir, w: half_width_m
-    eye: vec4<f32>,       // xyz: eye dir, w: art_px_m
-    world: vec4<f32>,     // x: tile_res, y: world_w_m, z: world_h_m, w: sea_level_m
-    cam_right: vec4<f32>,
-    cam_up: vec4<f32>,
-    hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active
-}
 
-@group(0) @binding(0) var<uniform> u: Frame;
-// The world, for `synth_at` (synth.wgsl): the ground is evaluated where a tree or house needs it.
-@group(0) @binding(8) var<uniform> p: SynthParams;
-@group(0) @binding(9) var macro_tex: texture_2d<f32>;
-@group(0) @binding(10) var rock_tex: texture_2d<f32>;
-@group(0) @binding(11) var<storage, read> rivers: array<RiverSeg>;
-@group(0) @binding(12) var<storage, read> river_bins: array<u32>;
 
 // Keep in step with `ForestUniform` in mod.rs.
 struct Forest {
@@ -43,24 +22,19 @@ struct Forest {
 }
 @group(1) @binding(0) var<uniform> fu: Forest;
 
-const NO_WATER: f32 = -1.0e5;
 // Tallest tree (m), with the shared size exaggeration: the forest layer's thickness.
 const FOREST_TOP_M: f32 = 60.0;
 
 // Materials, tree forms and `tree_form`: art/materials.wgsl.
 
-// The ground's band limit (m): as fine as the tile the ground used to be baked into.
-fn synth_texel() -> f32 {
-    return clamp(u.sun.w * 2.8, 1600.0, max(u.world.y, u.world.z)) / 1024.0;
-}
 
 // r: bed height, g: water surface (or NO_WATER), b: signed bank distance, a: moisture.
 fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
-    return synth_at(world_xz, synth_texel())[0];
+    return synth_at(world_xz, ground_band())[0];
 }
 
 fn ground_at(world_xz: vec2<f32>) -> f32 {
-    return synth_at(world_xz, synth_texel())[0].x;
+    return synth_at(world_xz, ground_band())[0].x;
 }
 
 fn in_tile(world_xz: vec2<f32>) -> bool {

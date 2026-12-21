@@ -102,7 +102,7 @@ fn cs_forest_map(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // The ground at the foot and four neighbours, in one loop so `synth_at` is inlined once.
-    let step_m = max(synth_texel(), 1.0);
+    let step_m = max(ground_band(), 1.0);
     var dirs = array<vec2<f32>, 5>(vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, -1.0));
     var g: array<vec4<f32>, 5>;
     for (var k = 0; k < 5; k++) {

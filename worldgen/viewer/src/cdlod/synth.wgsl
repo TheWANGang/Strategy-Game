@@ -7,7 +7,9 @@
 
 // The ground's synthesis as one function of a world point: `synth_at` gives everything the
 // tile cache used to hold, so a shader can evaluate the ground where it needs it. Hosts declare
-// `p`, `macro_tex`, `rock_tex`, `rivers`, `river_bins`, `NO_WATER`, `hash2` and `vnoise`.
+// `hash2` and `vnoise` (noise.wgsl); the world's bindings are declared here, in group 0.
+
+const NO_WATER: f32 = -1.0e5;
 
 // Valley wall slope (rise per metre away from the bank) and how far a cut can reach.
 const WALL_SLOPE: f32 = 0.35;
@@ -32,6 +34,13 @@ struct RiverSeg {
     curv: vec2<f32>,         // signed bend curvature (-1..1)
     rock_sed: vec2<f32>,     // x: hardness (0..1), y: sed (0..0.95) + mouth_kind
 }
+
+// The world, for `synth_at` (synth.wgsl): params, macro fields, rock, river segments, bins.
+@group(0) @binding(8) var<uniform> p: SynthParams;
+@group(0) @binding(9) var macro_tex: texture_2d<f32>;
+@group(0) @binding(10) var rock_tex: texture_2d<f32>;
+@group(0) @binding(11) var<storage, read> rivers: array<RiverSeg>;
+@group(0) @binding(12) var<storage, read> river_bins: array<u32>;
 
 fn grad_at(c: vec2<i32>, salt: u32, f: vec2<f32>) -> f32 {
     let a = hash2(c, salt) * 6.2831853;

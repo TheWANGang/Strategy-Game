@@ -84,7 +84,7 @@ fn prop_site(ii: u32) -> Site {
     let moist = t.a;
     let wet = water > NO_WATER * 0.5 && water >= bed - 0.1;
     let depth = max(water - bed, 0.0);
-    let step_m = max(synth_texel(), 1.0);
+    let step_m = max(ground_band(), 1.0);
     // Concavity only decides crag boulders (r2 > 0.74 on dry ground).
     var concav = 0.0;
     if !wet && r2 > 0.74 {

@@ -7,22 +7,7 @@
 //   3. Outlines and crag lips are decided at the dab centre, one art pixel out.
 // Sky is the gradient behind everything.
 
-struct Frame {
-    view_proj: mat4x4<f32>,
-    inv_view_proj: mat4x4<f32>,
-    sun_view_proj: mat4x4<f32>,
-    origin: vec4<f32>,
-    tile_rect: vec4<f32>,
-    focus: vec4<f32>,
-    sun: vec4<f32>,       // xyz: sun dir, w: half_width_m
-    eye: vec4<f32>,       // xyz: eye dir, w: art_px_m
-    world: vec4<f32>,     // x: tile_res, y: world_w_m, z: world_h_m, w: sea_level_m
-    cam_right: vec4<f32>,
-    cam_up: vec4<f32>,    // xyz: camera up, w: shadow_texel
-    hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active
-}
 
-@group(0) @binding(0) var<uniform> u: Frame;
 @group(0) @binding(1) var g_albedo: texture_2d<f32>;
 @group(0) @binding(2) var g_normal: texture_2d<f32>;
 @group(0) @binding(3) var g_depth: texture_depth_2d;
@@ -48,25 +33,6 @@ const ART_PX: i32 = 3;
 fn vs_light(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
     let uv = vec2<f32>(f32((k << 1u) & 2u), f32(k & 2u));
     return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
-}
-
-fn hash2(c: vec2<i32>, salt: u32) -> f32 {
-    var h = (bitcast<u32>(c.x) * 0x9E3779B1u) ^ (bitcast<u32>(c.y) * 0x85EBCA77u) ^ (salt * 0x27D4EB2Fu);
-    h ^= h >> 15u;
-    h *= 0x2C1B3C6Du;
-    h ^= h >> 12u;
-    return f32(h >> 8u) / 16777216.0;
-}
-
-fn vnoise(q: vec2<f32>, salt: u32) -> f32 {
-    let i = vec2<i32>(floor(q));
-    let f = fract(q);
-    let s = f * f * (3.0 - 2.0 * f);
-    let a = hash2(i, salt);
-    let b = hash2(i + vec2<i32>(1, 0), salt);
-    let c = hash2(i + vec2<i32>(0, 1), salt);
-    let d = hash2(i + vec2<i32>(1, 1), salt);
-    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
 fn local_at(px: vec2<i32>, size: vec2<i32>, d: f32) -> vec3<f32> {
@@ -266,6 +232,8 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     return light_px(px, size);
 }
 
+// Things standing on the ground (trees, houses, props, smoke), lit per pixel against the depth
+// buffer. The ground itself arrives lit per dab (ground_light.wgsl).
 fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let d = textureLoad(g_depth, px, 0);
     if d >= 1.0 {
@@ -293,12 +261,6 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let light_pos = select(local_pos, dab.xyz, dab.w > 0.5);
     let lp = select(px, pixel_of(dab.xyz, size), dab.w > 0.5);
 
-    if id == MAT_WATER {
-        // Flat bands, chosen by art/light.wgsl `water_shade`.
-        let band = i32(round(g.g * 5.0));
-        let wc = lit(id, water_shade(band)).rgb;
-        return vec4<f32>(border_overlay(wc, lp, size, 3.0), 1.0);
-    }
     let dl = textureLoad(g_depth, lp, 0);
     let n = normalize(nk.xyz * 2.0 - 1.0);
     let ltone = tone;
@@ -393,13 +355,8 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
         }
     }
 
-    // Crag lip: rock breaking over an edge, lit side up.
+    // Crag lips are ground (ground_light.wgsl); every pixel here is a thing standing on it.
     li.crag_lip = false;
-    if surf_class > 0.70 && surf_class < 0.84 {
-        let nq = normal_at(clamp(lp - vec2<i32>(0, ART_PX), vec2<i32>(0), size - 1), size);
-        let nn = normalize(nq.xyz * 2.0 - 1.0);
-        li.crag_lip = nq.w > 0.45 && dot(n, nn) < CRAG_LIP_COS && n.y > nn.y;
-    }
 
     let level = light_level(li);
     let c = lit(id, i32(floor(level + 0.5))).rgb;

@@ -9,7 +9,6 @@
 // river/ford cobbles), resolving every dab to ONE discrete MaterialId. As `art_px_m` widens,
 // micro-relief attenuates smoothly by Imhof/Töpfer generalization into a calm painted relief map.
 
-const NO_WATER: f32 = -1.0e5;
 
 // Material ids (MAT_*): art/materials.wgsl.
 // Settlement plot kinds (PLOT_*): art/ground.wgsl.
@@ -20,22 +19,7 @@ fn gbuf(id: u32, tone: f32, ao: f32) -> vec4<f32> {
     return vec4<f32>(f32(id) / 255.0, clamp(0.5 + tone * 0.125, 0.0, 1.0), 0.0, clamp(ao, 0.0, 0.45));
 }
 
-struct Frame {
-    view_proj: mat4x4<f32>,
-    inv_view_proj: mat4x4<f32>,
-    sun_view_proj: mat4x4<f32>,
-    origin: vec4<f32>,    // xyz: canonical origin_m, w: grid_res
-    tile_rect: vec4<f32>, // xy: tile canonical min corner (m), zw: tile span (m)
-    focus: vec4<f32>,     // xyz: focus local, w: time (s)
-    sun: vec4<f32>,       // xyz: sun dir, w: half_width_m
-    eye: vec4<f32>,       // xyz: eye dir (target -> camera), w: art_px_m
-    world: vec4<f32>,     // x: tile_res, y: world_w_m, z: world_h_m, w: sea_level_m
-    cam_right: vec4<f32>, // xyz: camera right
-    cam_up: vec4<f32>,    // xyz: camera up, w: shadow_texel
-    hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active (0/1)
-}
 
-@group(0) @binding(0) var<uniform> u: Frame;
 
 @group(0) @binding(3) var swatches: texture_2d<f32>; // 32-texel band per material row (palette.rs)
 
@@ -48,12 +32,6 @@ struct Deco {
 }
 @group(0) @binding(6) var<storage, read> deco: Deco;
 
-// The world, for `synth_at` (synth.wgsl).
-@group(0) @binding(8) var<uniform> p: SynthParams;
-@group(0) @binding(9) var macro_tex: texture_2d<f32>;
-@group(0) @binding(10) var rock_tex: texture_2d<f32>;
-@group(0) @binding(11) var<storage, read> rivers: array<RiverSeg>;
-@group(0) @binding(12) var<storage, read> river_bins: array<u32>;
 
 fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let ba = b - a;
