@@ -377,26 +377,43 @@ struct GroundList {
 
 // Lists each ground dab once, at the pixel its centre lands on. A pixel whose dab doesn't
 // show at that pixel (hidden, or off screen) is listed itself. The light pass reads the
-// shading back by the same rule.
+// shading back by the same rule. Each 8x8 tile reserves one run of the list, so the list
+// stays in tile order (the shading and light passes then read nearby pixels together).
+var<workgroup> tile_count: atomic<u32>;
+var<workgroup> tile_base: u32;
+
 @compute @workgroup_size(8, 8)
-fn cs_ground_list(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn cs_ground_list(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    if li == 0u {
+        atomicStore(&tile_count, 0u);
+    }
+    workgroupBarrier();
     let size = vec2<i32>(textureDimensions(cs_dab));
     let px = vec2<i32>(gid.xy);
-    if px.x >= size.x || px.y >= size.y {
-        return;
+    var listed = false;
+    if px.x < size.x && px.y < size.y {
+        let dab = textureLoad(cs_dab, px, 0);
+        if dab.w > 1.5 {
+            let q = dab_pixel(dab.xyz, size);
+            listed = all(q == px) || any(textureLoad(cs_dab, q, 0) != dab);
+        }
     }
-    let dab = textureLoad(cs_dab, px, 0);
-    if dab.w < 1.5 {
-        return;
+    var slot = 0u;
+    if listed {
+        slot = atomicAdd(&tile_count, 1u);
     }
-    let q = dab_pixel(dab.xyz, size);
-    if any(q != px) && all(textureLoad(cs_dab, q, 0) == dab) {
-        return;
+    workgroupBarrier();
+    if li == 0u {
+        let n = atomicLoad(&tile_count);
+        let base = atomicAdd(&work.count, n);
+        tile_base = base;
+        // Whole 64-wide workgroups for the indirect dispatches.
+        let groups = (base + n + 63u) / 64u;
+        atomicMax(&work.groups, groups);
     }
-    let k = atomicAdd(&work.count, 1u);
-    work.px[k] = (u32(px.y) << 16u) | u32(px.x);
-    if k % 64u == 0u {
-        atomicAdd(&work.groups, 1u);
+    workgroupBarrier();
+    if listed {
+        work.px[tile_base + slot] = (u32(px.y) << 16u) | u32(px.x);
     }
 }
 
