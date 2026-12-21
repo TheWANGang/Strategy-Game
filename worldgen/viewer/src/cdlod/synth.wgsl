@@ -384,6 +384,37 @@ fn river_bin(xz: vec2<f32>) -> u32 {
 
 // [0]: bed, water surface, signed bank distance, eco moisture; [1]: river flow xz, bank
 // feature, whitewater/plume. `texel` (m) band-limits the fine relief.
+// Soil relief: the ground between the rock, as fine as the view resolves. Real ground is
+// rough at every scale, so each octave's height is a fixed share of its wavelength
+// (self-similar), from 64 m down to the tile texel; each fades in as it passes the texel, so
+// detail grows continuously with zoom, as the trees do. Erosion shapes it: an octave is damped
+// where the octaves above it are already steep (derivative-damped fBm, after Quilez), which
+// leaves smooth hollows and sharp crests instead of round lumps.
+fn soil_relief(xz: vec2<f32>, grad: vec2<f32>, texel: f32) -> f32 {
+    // (Turning the lattice to the fall line looked right on paper, but the turn angle times
+    // tens of km of world coordinates swirled into rings wherever the slope bent.)
+    let q0 = xz;
+    var h = 0.0;
+    var dsum = vec2<f32>(0.0);
+    var lam = 64.0;
+    for (var i = 0u; i < 8u; i++) {
+        let w = band(lam, texel);
+        if w <= 0.0 {
+            break;
+        }
+        let q = q0 / lam;
+        let e = 0.08;
+        let n0 = gnoise(q, 700u + i) - 0.5;
+        let nx = gnoise(q + vec2<f32>(e, 0.0), 700u + i) - 0.5;
+        let nz = gnoise(q + vec2<f32>(0.0, e), 700u + i) - 0.5;
+        let dn = vec2<f32>(nx - n0, nz - n0) / e;
+        dsum += dn;
+        h += w * lam * 0.06 * n0 / (1.0 + 0.6 * dot(dsum, dsum));
+        lam *= 0.5;
+    }
+    return h;
+}
+
 fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
     let macro_s = sample_macro(world_xz);
     let wet_share = g_wet_share;
@@ -415,6 +446,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         water_fade = min(water_fade, mix(1.0, lake_fade, smoothstep(0.0, 0.5, wet_share)));
     }
     bed += rr.x * water_fade;
+    bed += soil_relief(world_xz, vec2<f32>(gx, gz) / gstep, texel) * water_fade;
 
     // Combine climatic rainfall, Beven & Kirkby TWI, and meso-swale concavity so flat plateaus
     // naturally partition into wet sedge hollows, loamy glades, dry heath, and stony knolls.

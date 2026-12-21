@@ -76,9 +76,12 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         let reach_far = max(art * 20.0, 34.0);
         var occ_near = 0.0;
         var occ_far = 0.0;
+        // The taps turn and stretch per dab, so a bump's horizon doesn't ring at fixed radii.
+        let jr = hash2(vec2<i32>(floor(xz / art)), 91u);
+        let jk = 1.0 + 0.6 * hash2(vec2<i32>(floor(xz / art)), 92u);
         for (var k = 0; k < 8; k++) {
-            let a = f32(k) * 0.7853982;
-            let d = vec2<f32>(cos(a), sin(a));
+            let a = (f32(k) + jr) * 0.7853982;
+            let d = vec2<f32>(cos(a), sin(a)) * jk;
             let q0 = lt_at(xz + d * art * 2.0);
             let h0 = surface_y(q0.f0) + select(0.0, CANOPY_TOP_M, unpack4x8unorm(q0.pk.y).w > 0.85);
             let v0 = vec3<f32>(d.x * art * 2.0, h0 - top0, d.y * art * 2.0);
