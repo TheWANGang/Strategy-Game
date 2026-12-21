@@ -404,6 +404,57 @@ impl LeadershipMachine {
         &self.roster
     }
 
+    /// Install a certified next-epoch roster while preserving the active
+    /// referee and term.
+    ///
+    /// `persisted` must be the durable, vote-free baseline for the new epoch.
+    /// The caller is responsible for saving it before calling this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the transition is not an exact one-peer expansion,
+    /// the local peer or active referee is missing, or the persisted baseline
+    /// does not match the game, epoch, and active term.
+    pub fn install_roster(&mut self, roster: Roster, persisted: PersistedState) -> Result<()> {
+        let LeadershipState::Active { referee, term } = self.state else {
+            return Err(LeadershipError::InvalidState(
+                "roster changes require an active referee",
+            ));
+        };
+        let is_one_peer_expansion = self.roster.epoch().checked_add(1) == Some(roster.epoch())
+            && roster.len() == self.roster.len() + 1
+            && self.roster.members().all(|member| roster.contains(member));
+        if !is_one_peer_expansion {
+            return Err(LeadershipError::InvalidRosterChange(
+                "new roster must add exactly one peer in the next epoch",
+            ));
+        }
+        if !roster.contains(self.local_peer) || !roster.contains(referee) {
+            return Err(LeadershipError::InvalidRosterChange(
+                "new roster omits the local peer or active referee",
+            ));
+        }
+        if persisted.game_id != self.game_id
+            || persisted.roster_epoch != roster.epoch()
+            || persisted.highest_term != term
+            || persisted.voted_for.is_some()
+        {
+            return Err(LeadershipError::PersistedStateScopeMismatch);
+        }
+
+        self.roster = roster;
+        self.state = LeadershipState::Active { referee, term };
+        self.current_term = term;
+        self.highest_term = term;
+        self.persisted = persisted;
+        self.pending = None;
+        self.votes.clear();
+        self.voter_choices.clear();
+        self.certificate = None;
+        self.activation_signature = None;
+        Ok(())
+    }
+
     /// Candidates that have explicitly nominated themselves in the current
     /// election term.
     #[must_use]
@@ -1449,6 +1500,75 @@ mod tests {
             persisted_state(term, None),
         )
         .expect("valid active machine")
+    }
+
+    #[test]
+    fn installing_next_roster_preserves_active_referee_and_term() {
+        let referee = peer(1);
+        let mut machine = active_machine(referee, &[referee, peer(2)], referee, 4);
+        let new_roster = Roster::new(2, [referee, peer(2), peer(3)]).expect("valid roster");
+        let baseline = PersistedState::new(
+            GameId::new(b"game-1".to_vec()).expect("valid game id"),
+            2,
+            4,
+            None,
+        );
+
+        machine
+            .install_roster(new_roster.clone(), baseline)
+            .expect("install roster");
+
+        assert_eq!(machine.roster(), &new_roster);
+        assert_eq!(
+            machine.state(),
+            &LeadershipState::Active { referee, term: 4 }
+        );
+        assert_eq!(machine.highest_term(), 4);
+    }
+
+    #[test]
+    fn installing_roster_rejects_an_invalid_persisted_epoch() {
+        let referee = peer(1);
+        let mut machine = active_machine(referee, &[referee, peer(2)], referee, 4);
+        let new_roster = Roster::new(2, [referee, peer(2), peer(3)]).expect("valid roster");
+        let wrong_baseline = PersistedState::new(
+            GameId::new(b"game-1".to_vec()).expect("valid game id"),
+            1,
+            4,
+            None,
+        );
+
+        assert!(machine.install_roster(new_roster, wrong_baseline).is_err());
+        assert_eq!(machine.roster().epoch(), 1);
+        assert_eq!(
+            machine.state(),
+            &LeadershipState::Active { referee, term: 4 }
+        );
+    }
+
+    #[test]
+    fn installing_roster_cannot_resume_a_paused_referee() {
+        let referee = peer(1);
+        let mut machine = active_machine(referee, &[referee, peer(2)], referee, 4);
+        let signer = TestSigner::default();
+        let verifier = TestVerifier;
+        machine
+            .handle(
+                Input::MeshEvent(MeshEvent::PeerUnreachable(referee)),
+                &signer,
+                &verifier,
+            )
+            .expect("pause referee");
+        let new_roster = Roster::new(2, [referee, peer(2), peer(3)]).expect("valid roster");
+        let baseline = PersistedState::new(
+            GameId::new(b"game-1".to_vec()).expect("valid game id"),
+            2,
+            4,
+            None,
+        );
+
+        assert!(machine.install_roster(new_roster, baseline).is_err());
+        assert!(matches!(machine.state(), LeadershipState::Paused { .. }));
     }
 
     fn persisted_effect(effects: &[Effect]) -> PersistedState {

@@ -14,11 +14,15 @@ use std::error::Error;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures_channel::{mpsc, oneshot};
 use futures_util::SinkExt;
 
-pub use leadership::{ElectionCertificate, GameId as LeadershipGameId, LeadershipState, Roster};
+pub use leadership::{
+    ElectionCertificate, GameId as LeadershipGameId, LeadershipState, Roster, RosterChangeApproval,
+    RosterChangeCertificate,
+};
 pub use mesh::transport::{IceServer, RtcConfig};
 pub use mesh::{MeshConfig as NetworkConfig, PeerId, PeerStatus, PeerTopology};
 pub use runtime::{ClientBuilder, ClientTask};
@@ -71,6 +75,69 @@ pub struct SignedActionBatch<A> {
     pub signature: Vec<u8>,
 }
 
+/// Timing policy for initial-leader recovery and replacement elections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ElectionTiming {
+    /// Delay after the mesh marks the active referee unreachable before
+    /// replacement nominations and votes are accepted.
+    pub reconnect_grace: Duration,
+    /// Maximum duration of a replacement election before a retry is started.
+    pub replacement_timeout: Duration,
+    /// Interval between timing-status updates while a timer is active.
+    pub status_interval: Duration,
+}
+
+impl Default for ElectionTiming {
+    fn default() -> Self {
+        Self {
+            reconnect_grace: Duration::from_secs(10),
+            replacement_timeout: Duration::from_secs(15),
+            status_interval: Duration::from_secs(1),
+        }
+    }
+}
+
+/// Remaining durations for the local peer's election timers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ElectionTimingStatus {
+    /// Time remaining before a replacement vote may be cast.
+    pub reconnect_grace_remaining: Option<Duration>,
+    /// Time remaining before this replacement election is retried.
+    pub replacement_timeout_remaining: Option<Duration>,
+    /// Election term awaiting a deterministic retry nomination, if any.
+    pub retry_pending_for_term: Option<u64>,
+}
+
+/// Quorum-approved addition of one peer to the next roster epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RosterChangeProposal {
+    /// Game whose roster is changing.
+    pub game_id: Vec<u8>,
+    /// Current referee proposing the change.
+    pub proposer: PeerId,
+    /// Mesh peer proposed for addition.
+    pub added_peer: PeerId,
+    /// Current electorate and epoch.
+    pub old_roster: Roster,
+    /// Expanded electorate at the immediately following epoch.
+    pub new_roster: Roster,
+    /// Stable peer-to-seat assignments, preserving all existing seats.
+    pub seat_assignments: Vec<(PeerId, SeatId)>,
+    /// Leadership term that authorized this proposal.
+    pub leadership_term: u64,
+    /// Proposer's signature over the game, roster, seat assignments, and term.
+    pub proposer_signature: Vec<u8>,
+}
+
+/// A roster proposal accompanied by its old-roster quorum certificate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedRosterChange {
+    /// Proposal certified by the current roster.
+    pub proposal: RosterChangeProposal,
+    /// Strict-majority approvals from the old roster.
+    pub certificate: RosterChangeCertificate,
+}
+
 /// Typed client messages carried as opaque mesh application payloads.
 ///
 /// The application codec must provide a versioned encoding and reject
@@ -86,6 +153,31 @@ pub enum ClientMessage<A, N, R> {
         /// Fixed electorate, in seat-assignment order.
         roster: Vec<PeerId>,
     },
+    /// A mesh-only peer requests admission to an active game.
+    JoinGameRequest {
+        /// Target game identifier.
+        game_id: Vec<u8>,
+    },
+    /// The referee proposes adding one peer to the next roster epoch.
+    RosterChangeProposal(RosterChangeProposal),
+    /// One old-roster member's signed approval of a proposal.
+    RosterChangeApproval {
+        /// Exact proposal being approved.
+        proposal: RosterChangeProposal,
+        /// Voter identity and signature.
+        approval: RosterChangeApproval,
+    },
+    /// The old roster's strict-majority certificate for a proposed addition.
+    RosterChangeCertificate(CommittedRosterChange),
+    /// The active referee has restored its own state after reconnecting.
+    RefereeRestored {
+        /// Game whose referee resumed.
+        game_id: Vec<u8>,
+        /// Leadership term that resumed.
+        term: u64,
+        /// Referee's signature over the restoration statement.
+        signature: Vec<u8>,
+    },
     /// A signed player action batch sent to the referee or relayed by it.
     ActionBatchBroadcast(SignedActionBatch<A>),
     /// A player's latest ready/unready vote.
@@ -97,8 +189,16 @@ pub enum ClientMessage<A, N, R> {
         /// Why the referee closed it.
         reason: turnstate::TurnClosingReason,
     },
-    /// A completed turn certificate.
-    TurnCertificate(turnstate::SignedCertificate<R, A>),
+    /// A completed turn certificate, optionally activating an approved roster.
+    TurnCertificate {
+        /// Signed completed-turn record.
+        certificate: turnstate::SignedCertificate<R, A>,
+        /// Roster transition committed at this turn boundary, if any.
+        roster_change: Option<CommittedRosterChange>,
+        /// Referee signature binding the roster transition to this turn
+        /// certificate.
+        roster_change_signature: Option<Vec<u8>>,
+    },
     /// Application data outside the authoritative turn log.
     NonLogged(N),
 }
@@ -113,9 +213,8 @@ pub type ClientMessageFor<C> = ClientMessage<
 /// Codec for the typed application messages carried by the client.
 ///
 /// Signing encodings must be canonical, deterministic, and domain-separated
-/// from other signed statements. The client owns framing and version
-/// framing; the codec owns encoding the typed message body and version
-/// dispatch.
+/// from other signed statements. The client owns outer framing; the codec
+/// owns the typed message body, including its versioning.
 pub trait ClientCodec: 'static {
     /// Game-specific action type.
     type Action: Clone + fmt::Debug + PartialEq + Eq + Ord + Send + 'static;
@@ -186,7 +285,8 @@ pub trait ClientAuth: 'static {
     -> Result<bool, Self::Error>;
 }
 
-/// Durable storage for one-vote-per-term leadership state.
+/// Durable storage for one-vote-per-term ballots and one roster approval per
+/// game and old-roster epoch.
 pub trait LeadershipStore: 'static {
     /// Storage error.
     type Error: Error + Send + Sync + 'static;
@@ -202,22 +302,57 @@ pub trait LeadershipStore: 'static {
         roster_epoch: u64,
     ) -> Result<Option<leadership::PersistedState>, Self::Error>;
 
-    /// Durably save a term and ballot before it is signed or broadcast.
+    /// Durably save a term and ballot before related leadership state is
+    /// activated or a vote is signed/broadcast.
     ///
     /// # Errors
     ///
     /// Returns an error if the write is not durable.
     fn save(&self, state: &leadership::PersistedState) -> Result<(), Self::Error>;
+
+    /// Load this peer's roster-change decision for one game and old epoch.
+    ///
+    /// At most one added peer may be approved in a given old-roster epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage cannot be read.
+    fn load_roster_approval(
+        &self,
+        game_id: &LeadershipGameId,
+        old_roster_epoch: u64,
+    ) -> Result<Option<(PeerId, Vec<u8>)>, Self::Error>;
+
+    /// Durably record the one roster-change approval for a game and old epoch.
+    ///
+    /// Implementations must not replace an existing decision for another
+    /// added peer or with different signature bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the decision conflicts with a prior approval or
+    /// cannot be durably stored.
+    fn save_roster_approval(
+        &self,
+        game_id: &LeadershipGameId,
+        old_roster_epoch: u64,
+        added_peer: PeerId,
+        signature: &[u8],
+    ) -> Result<(), Self::Error>;
 }
+
+type RosterApprovalKey = (Vec<u8>, u64);
+type StoredRosterApproval = (PeerId, Vec<u8>);
 
 /// In-memory leadership storage, suitable for tests and non-persistent demos.
 #[derive(Debug, Default)]
 pub struct MemoryLeadershipStore {
     states: Mutex<BTreeMap<(Vec<u8>, u64), leadership::PersistedState>>,
+    roster_approvals: Mutex<BTreeMap<RosterApprovalKey, StoredRosterApproval>>,
 }
 
 impl LeadershipStore for MemoryLeadershipStore {
-    type Error = std::convert::Infallible;
+    type Error = std::io::Error;
 
     fn load(
         &self,
@@ -243,6 +378,44 @@ impl LeadershipStore for MemoryLeadershipStore {
             state.clone(),
         );
         Ok(())
+    }
+
+    fn load_roster_approval(
+        &self,
+        game_id: &LeadershipGameId,
+        old_roster_epoch: u64,
+    ) -> Result<Option<(PeerId, Vec<u8>)>, Self::Error> {
+        let approvals = self
+            .roster_approvals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(approvals
+            .get(&(game_id.as_bytes().to_vec(), old_roster_epoch))
+            .cloned())
+    }
+
+    fn save_roster_approval(
+        &self,
+        game_id: &LeadershipGameId,
+        old_roster_epoch: u64,
+        added_peer: PeerId,
+        signature: &[u8],
+    ) -> Result<(), Self::Error> {
+        let mut approvals = self
+            .roster_approvals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (game_id.as_bytes().to_vec(), old_roster_epoch);
+        match approvals.get(&key) {
+            Some(existing) if existing == &(added_peer, signature.to_vec()) => Ok(()),
+            Some(_) => Err(std::io::Error::other(
+                "conflicting roster approval already exists",
+            )),
+            None => {
+                approvals.insert(key, (added_peer, signature.to_vec()));
+                Ok(())
+            }
+        }
     }
 }
 
@@ -312,6 +485,44 @@ pub enum ClientEvent<A, N, R> {
     ElectionSplit {
         /// Election term that ended in a split vote.
         term: u64,
+    },
+    /// Local reconnect-grace or replacement-election timer state changed.
+    ElectionTimingChanged(ElectionTimingStatus),
+    /// A peer asked the active game to consider admitting it.
+    GameJoinRequested {
+        /// Requesting mesh peer.
+        peer: PeerId,
+        /// Game the peer wants to join.
+        game_id: Vec<u8>,
+    },
+    /// The application should prepare a snapshot for a proposed roster peer.
+    RosterChangeProposed(RosterChangeProposal),
+    /// A roster transition reached quorum and awaits a turn boundary.
+    RosterChangeCommitted(CommittedRosterChange),
+    /// One old-roster member approved the pending addition.
+    RosterChangeApprovalReceived {
+        /// Voter that approved the transition.
+        voter: PeerId,
+        /// Peer being added.
+        added_peer: PeerId,
+    },
+    /// The roster changed at a signed turn boundary.
+    RosterChangeActivated {
+        /// Newly active roster.
+        roster: Roster,
+        /// Peer added in this transition.
+        added_peer: PeerId,
+    },
+    /// A committed admission is awaiting application-owned state restoration.
+    AdmissionStateRestoreRequested(CommittedRosterChange),
+    /// The signed turn result that defines the admitted peer's starting state.
+    AdmissionTurnBoundary(turnstate::SignedCertificate<R, A>),
+    /// A mesh-only peer's admission became active after state restoration.
+    AdmissionActivated {
+        /// Newly active roster.
+        roster: Roster,
+        /// Restored turn after which the peer joined.
+        next_turn: u64,
     },
     /// The initial game roster was established.
     RosterChanged(Roster),
@@ -446,6 +657,82 @@ impl<C: ClientCodec> Client<C> {
     #[must_use]
     pub fn current_turn(&self) -> Option<TurnStatus> {
         self.read_view().turn.clone()
+    }
+
+    /// Return the local reconnect-grace and replacement-election timer state.
+    #[must_use]
+    pub fn election_timing_status(&self) -> ElectionTimingStatus {
+        self.read_view().election_timing
+    }
+
+    /// Ask peers in the mesh to consider admitting this peer to an active game.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if encoding fails or any mesh send fails.
+    pub async fn request_game_admission(
+        &self,
+        game_id: LeadershipGameId,
+    ) -> Result<(), ClientError> {
+        let (reply, response) = oneshot::channel();
+        self.send(Command::RequestGameAdmission { game_id, reply })
+            .await?;
+        response
+            .await
+            .map_err(|_| ClientError::message("client task stopped"))?
+    }
+
+    /// Propose that the current active referee add one mesh peer to the next
+    /// roster epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this peer is not the active referee or the
+    /// transition is invalid.
+    pub async fn propose_roster_addition(&self, added_peer: PeerId) -> Result<(), ClientError> {
+        let (reply, response) = oneshot::channel();
+        self.send(Command::ProposeRosterAddition { added_peer, reply })
+            .await?;
+        response
+            .await
+            .map_err(|_| ClientError::message("client task stopped"))?
+    }
+
+    /// Approve a proposed roster addition as a member of its old roster.
+    ///
+    /// Approval is durably recorded before its signature is broadcast.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid proposal, conflicting prior approval,
+    /// persistence failure, or signing/send failure.
+    pub async fn approve_roster_change(
+        &self,
+        proposal: RosterChangeProposal,
+    ) -> Result<(), ClientError> {
+        let (reply, response) = oneshot::channel();
+        self.send(Command::ApproveRosterChange { proposal, reply })
+            .await?;
+        response
+            .await
+            .map_err(|_| ClientError::message("client task stopped"))?
+    }
+
+    /// Confirm that the application restored the snapshot through the signed
+    /// admission turn boundary. The peer joins the active roster only after
+    /// both this confirmation and the boundary certificate are received.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no committed admission is awaiting restoration or
+    /// its turn boundary has not yet been received.
+    pub async fn confirm_admission_state_restored(&self) -> Result<(), ClientError> {
+        let (reply, response) = oneshot::channel();
+        self.send(Command::ConfirmAdmissionStateRestored { reply })
+            .await?;
+        response
+            .await
+            .map_err(|_| ClientError::message("client task stopped"))?
     }
 
     /// Lock currently connected peers into a new roster and self-nominate for
@@ -705,9 +992,25 @@ pub(crate) struct ClientView {
     pub(crate) roster: Option<Roster>,
     pub(crate) leadership: Option<LeadershipState>,
     pub(crate) turn: Option<TurnStatus>,
+    pub(crate) election_timing: ElectionTimingStatus,
 }
 
 pub(crate) enum Command<C: ClientCodec> {
+    RequestGameAdmission {
+        game_id: LeadershipGameId,
+        reply: oneshot::Sender<Result<(), ClientError>>,
+    },
+    ProposeRosterAddition {
+        added_peer: PeerId,
+        reply: oneshot::Sender<Result<(), ClientError>>,
+    },
+    ApproveRosterChange {
+        proposal: RosterChangeProposal,
+        reply: oneshot::Sender<Result<(), ClientError>>,
+    },
+    ConfirmAdmissionStateRestored {
+        reply: oneshot::Sender<Result<(), ClientError>>,
+    },
     StartGame {
         game_id: LeadershipGameId,
         reply: oneshot::Sender<Result<Roster, ClientError>>,
@@ -785,6 +1088,40 @@ mod tests {
                 .expect("other game"),
             None
         );
+    }
+
+    #[test]
+    fn memory_store_rejects_conflicting_roster_approvals() {
+        let store = MemoryLeadershipStore::default();
+        let game_id = LeadershipGameId::new([1, 2, 3]).expect("valid game id");
+        let added_peer = PeerId::from([9; 32]);
+        let signature = [7, 8, 9];
+
+        store
+            .save_roster_approval(&game_id, 4, added_peer, &signature)
+            .expect("save approval");
+        assert_eq!(
+            store
+                .load_roster_approval(&game_id, 4)
+                .expect("load approval"),
+            Some((added_peer, signature.to_vec()))
+        );
+        store
+            .save_roster_approval(&game_id, 4, added_peer, &signature)
+            .expect("idempotent save");
+        assert!(
+            store
+                .save_roster_approval(&game_id, 4, PeerId::from([8; 32]), &signature)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn election_timing_defaults_match_the_networking_prototype() {
+        let timing = ElectionTiming::default();
+        assert_eq!(timing.reconnect_grace, Duration::from_secs(10));
+        assert_eq!(timing.replacement_timeout, Duration::from_secs(15));
+        assert_eq!(timing.status_interval, Duration::from_secs(1));
     }
 
     #[test]

@@ -39,7 +39,7 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `turnstate` | nothing in the workspace | Network-specific action logs, turn readiness and collection reducer, and unsigned turn-certificate contents. The client executes its effects. |
 | `lobby` | `protocol`, `mesh` | Finding peers and handing out the resulting connections. |
 | `host` | `sim`, `protocol`, `mesh` | Retired as a separate role. The elected authority runs within `client`, as described in [ADR 0030](docs/adr/netv2/0030-game-referee-and-leadership-voting.md). |
-| `client` | `mesh`, `leadership`, `turnstate` | The player's session facade: joins a mesh room, owns the mesh loop, adapts leadership and turn reducers, exposes state queries and events, and may serve as the elected referee. Game-specific payload and result types remain generic. |
+| `client` | `mesh`, `leadership`, `turnstate` | The player's session facade: joins a mesh room, owns the mesh loop, adapts leadership and turn reducers, coordinates quorum-certified late roster additions at signed turn boundaries, owns reconnect/election timers, and exposes state queries and events. Game-specific payload, snapshots, and results remain application-owned and generic. |
 | `web` | `sim`, `transport-web`, `client` | Browser presentation and input; selects the browser transport backend and uses the client facade. |
 | `native` | `sim`, `transport-native`, `client` | Native presentation and input; selects the native transport backend and uses the client facade. |
 | `signaling` | `protocol` | In-memory WebSocket signaling server: advertise, list peers, and unicast dial handshake. |
