@@ -144,6 +144,8 @@ pub struct CdlodRenderer {
     lattice_bgl: wgpu::BindGroupLayout,
     lattice_buf: wgpu::Buffer,
     lattice_ib: wgpu::Buffer,
+    /// GPU time per pass (CDLOD_GPU_TIMES, where the adapter has timestamps).
+    prof: Option<GpuTimes>,
     expand_bgl: wgpu::BindGroupLayout,
     expand_pipeline: wgpu::ComputePipeline,
     /// The lattice point store (cdlod.wgsl `LatPoint`) and its side.
@@ -999,6 +1001,7 @@ impl CdlodRenderer {
             lattice_bgl,
             lattice_buf,
             lattice_ib,
+            prof: None,
             expand_bgl,
             expand_pipeline,
             lat_store: None,
@@ -1533,7 +1536,7 @@ impl CdlodRenderer {
                 });
                 let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("cdlod synth pass"),
-                    timestamp_writes: None,
+                    timestamp_writes: self.prof_c(0),
                 });
                 cpass.set_pipeline(&self.synth_pipeline);
                 cpass.set_bind_group(0, &synth_bg, &[]);
@@ -1895,7 +1898,7 @@ impl CdlodRenderer {
             );
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cdlod forest map pass"),
-                timestamp_writes: None,
+                timestamp_writes: self.prof_c(1),
             });
             cpass.set_pipeline(&self.forest_map_pipeline);
             cpass.set_bind_group(0, &cs_bg, &[]);
@@ -1998,7 +2001,7 @@ impl CdlodRenderer {
             );
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cdlod tree parts pass"),
-                timestamp_writes: None,
+                timestamp_writes: self.prof_c(2),
             });
             cpass.set_pipeline(&self.tree_parts_pipeline);
             cpass.set_bind_group(0, &cs_bg, &[]);
@@ -2032,7 +2035,7 @@ impl CdlodRenderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: self.prof_r(3),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2075,7 +2078,7 @@ impl CdlodRenderer {
             });
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cdlod lattice expand"),
-                timestamp_writes: None,
+                timestamp_writes: self.prof_c(4),
             });
             cpass.set_pipeline(&self.expand_pipeline);
             cpass.set_bind_group(0, &scene_bg, &[]);
@@ -2136,7 +2139,7 @@ impl CdlodRenderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: self.prof_r(5),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2201,7 +2204,7 @@ impl CdlodRenderer {
             });
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cdlod ground shade pass"),
-                timestamp_writes: None,
+                timestamp_writes: self.prof_c(6),
             });
             cpass.set_bind_group(0, &scene_bg, &[]);
             cpass.set_bind_group(1, &list_bg, &[]);
@@ -2289,7 +2292,7 @@ impl CdlodRenderer {
             });
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cdlod light ground pass"),
-                timestamp_writes: None,
+                timestamp_writes: self.prof_c(7),
             });
             cpass.set_pipeline(&self.light_ground_pipeline);
             cpass.set_bind_group(0, &cs_bg, &[]);
@@ -2319,7 +2322,7 @@ impl CdlodRenderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self.prof_r(8),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2328,6 +2331,10 @@ impl CdlodRenderer {
             lpass.draw(0..3, 0..1);
         }
 
+        if let Some(p) = &self.prof {
+            encoder.resolve_query_set(&p.set, 0..2 * PROF_PASSES.len() as u32, &p.resolve, 0);
+            encoder.copy_buffer_to_buffer(&p.resolve, 0, &p.read, 0, p.resolve.size());
+        }
         queue.submit([encoder.finish()]);
         (
             self.present_view.as_ref().unwrap(),
@@ -2992,14 +2999,21 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
         ..Default::default()
     }))
     .map_err(|e| format!("no adapter: {e}"))?;
+    let want_times = std::env::var_os("CDLOD_GPU_TIMES").is_some();
+    let ts = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("cdlod snapshot"),
+        required_features: if want_times { ts } else { wgpu::Features::empty() },
         ..Default::default()
     }))
     .map_err(|e| format!("no device: {e}"))?;
+    println!("adapter: {}", adapter.get_info().name);
 
     let t1 = std::time::Instant::now();
     let mut renderer = CdlodRenderer::new(&device, scale);
+    if want_times && !renderer.enable_gpu_times(&device, &queue) {
+        println!("gpu times: adapter has no timestamp queries");
+    }
     renderer.load_world(&device, &queue, &world);
     if std::env::var_os("CDLOD_REGIONS").is_some() {
         let (game, sel) = crate::regions::dummy_game(&world);
@@ -3016,14 +3030,30 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     // depend on the camera (tree parts, shadows) redraw as they do while panning.
     {
         let mut ms = Vec::new();
+        let mut gpu: Vec<Vec<(&str, f64)>> = Vec::new();
         for k in 1..=8 {
             let t = DVec3::new(target.x + 3.0 * k as f64, target.y, target.z);
             let tf = std::time::Instant::now();
             renderer.render_snapshot(&device, &queue, t, half_w, yaw, pitch, w, h)?;
             ms.push(tf.elapsed().as_secs_f64() * 1000.0);
+            if let Some(g) = renderer.gpu_times(&device) {
+                gpu.push(g);
+            }
         }
         ms.sort_by(f64::total_cmp);
         println!("frame {:.0} ms (median of 8 panned frames)", ms[4]);
+        if !gpu.is_empty() {
+            // Median per pass over the panned frames.
+            let mut line = String::from("gpu ms:");
+            let mut total = 0.0;
+            for (i, (name, _)) in gpu[0].iter().enumerate() {
+                let mut v: Vec<f64> = gpu.iter().map(|g| g[i].1).collect();
+                v.sort_by(f64::total_cmp);
+                total += v[v.len() / 2];
+                line += &format!(" {name} {:.2}", v[v.len() / 2]);
+            }
+            println!("{line} | sum {total:.2}");
+        }
     }
 
     let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
@@ -3548,4 +3578,83 @@ fn coast_stats(world: &World) -> String {
         high * 100.0,
         low * 100.0
     )
+}
+
+/// The passes `GpuTimes` measures, in query order (begin, end per pass).
+const PROF_PASSES: [&str; 9] =
+    ["synth", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground shade", "ground light", "light"];
+
+/// Timestamp queries round each pass, read back by the snapshot tool.
+struct GpuTimes {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    period_ns: f32,
+}
+
+impl CdlodRenderer {
+    /// Turns on per-pass GPU times when the device has timestamp queries.
+    pub fn enable_gpu_times(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            return false;
+        }
+        let n = 2 * PROF_PASSES.len() as u32;
+        let size = 8 * n as u64;
+        self.prof = Some(GpuTimes {
+            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("cdlod gpu times"), ty: wgpu::QueryType::Timestamp, count: n }),
+            resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cdlod gpu times resolve"),
+                size,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            read: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cdlod gpu times read"),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+            period_ns: queue.get_timestamp_period(),
+        });
+        true
+    }
+
+    fn prof_c(&self, i: usize) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        self.prof.as_ref().map(|p| wgpu::ComputePassTimestampWrites {
+            query_set: &p.set,
+            beginning_of_pass_write_index: Some(2 * i as u32),
+            end_of_pass_write_index: Some(2 * i as u32 + 1),
+        })
+    }
+
+    fn prof_r(&self, i: usize) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.prof.as_ref().map(|p| wgpu::RenderPassTimestampWrites {
+            query_set: &p.set,
+            beginning_of_pass_write_index: Some(2 * i as u32),
+            end_of_pass_write_index: Some(2 * i as u32 + 1),
+        })
+    }
+
+    /// GPU ms per pass of the last frame (passes that didn't run read as 0).
+    pub fn gpu_times(&self, device: &wgpu::Device) -> Option<Vec<(&'static str, f64)>> {
+        let p = self.prof.as_ref()?;
+        let slice = p.read.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let out = {
+            let d = slice.get_mapped_range().ok()?;
+            let t: &[u64] = bytemuck::cast_slice(&d);
+            PROF_PASSES
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    let (a, b) = (t[2 * i], t[2 * i + 1]);
+                    let ms = if b > a { (b - a) as f64 * p.period_ns as f64 / 1e6 } else { 0.0 };
+                    (*n, ms)
+                })
+                .collect()
+        };
+        p.read.unmap();
+        Some(out)
+    }
 }
