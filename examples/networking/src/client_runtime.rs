@@ -441,15 +441,12 @@ impl Runtime {
                     .map_err(|error| format!("Could not save player alias: {error:?}"))?;
                 self.aliases
                     .insert(self.identity.peer_id(), self.identity.alias().to_owned());
-                let client = self.client_ref()?;
                 for peer in self.ready_peers.iter().copied() {
-                    client
-                        .send_non_logged(
-                            peer,
-                            ClientAppEvent::PlayerAlias(self.identity.alias().to_owned()),
-                        )
-                        .await
-                        .map_err(|error| error.to_string())?;
+                    self.send_non_logged_best_effort(
+                        peer,
+                        ClientAppEvent::PlayerAlias(self.identity.alias().to_owned()),
+                    )
+                    .await?;
                 }
                 self.ui.set_alias_input(self.identity.alias());
                 self.ui
@@ -520,18 +517,13 @@ impl Runtime {
             ClientEvent::PeerStatusChanged { peer, status } => match status {
                 Some(status) if peer != self.identity.peer_id() && status.can_send() => {
                     if self.ready_peers.insert(peer) {
-                        let client = self.client_ref()?;
-                        client
-                            .send_non_logged(peer, ClientAppEvent::ClientStateRequest)
-                            .await
-                            .map_err(|error| error.to_string())?;
-                        client
-                            .send_non_logged(
-                                peer,
-                                ClientAppEvent::PlayerAlias(self.identity.alias().to_owned()),
-                            )
-                            .await
-                            .map_err(|error| error.to_string())?;
+                        self.send_non_logged_best_effort(peer, ClientAppEvent::ClientStateRequest)
+                            .await?;
+                        self.send_non_logged_best_effort(
+                            peer,
+                            ClientAppEvent::PlayerAlias(self.identity.alias().to_owned()),
+                        )
+                        .await?;
                     }
                 }
                 None => {
@@ -649,13 +641,11 @@ impl Runtime {
                             .await
                             .map_err(|error| error.to_string())?;
                     }
-                    client
-                        .send_non_logged(
-                            peer,
-                            ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)),
-                        )
-                        .await
-                        .map_err(|error| error.to_string())?;
+                    self.send_non_logged_best_effort(
+                        peer,
+                        ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)),
+                    )
+                    .await?;
                 }
             }
             ClientEvent::RosterChangeProposed(proposal) => {
@@ -891,13 +881,11 @@ impl Runtime {
                     .await?
                     .or_else(|| self.app_state.last_snapshot.clone())
                 {
-                    self.client_ref()?
-                        .send_non_logged(
-                            from,
-                            ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)),
-                        )
-                        .await
-                        .map_err(|error| error.to_string())?;
+                    self.send_non_logged_best_effort(
+                        from,
+                        ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)),
+                    )
+                    .await?;
                 }
             }
             ClientAppEvent::ClientStateSnapshot(snapshot) => {
@@ -1025,13 +1013,11 @@ impl Runtime {
         if snapshot.game_id != committed.proposal.game_id {
             return Err("Admission proposal does not match app snapshot game.".to_owned());
         }
-        self.client_ref()?
-            .send_non_logged(
-                peer,
-                ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)),
-            )
-            .await
-            .map_err(|error| error.to_string())
+        self.send_non_logged_best_effort(
+            peer,
+            ClientAppEvent::ClientStateSnapshot(Box::new(snapshot)),
+        )
+        .await
     }
 
     async fn current_snapshot(&mut self) -> Result<Option<ClientGameStateSnapshot>, String> {
@@ -1293,6 +1279,18 @@ impl Runtime {
             .ok_or_else(|| "Connect to a network first.".to_owned())
     }
 
+    async fn send_non_logged_best_effort(
+        &self,
+        peer: PeerId,
+        event: ClientAppEvent,
+    ) -> Result<(), String> {
+        match self.client_ref()?.send_non_logged(peer, event).await {
+            Ok(()) => Ok(()),
+            Err(error) if is_expected_peer_disconnect(&error) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     fn clear_game(&mut self) {
         self.candidates.clear();
         self.selected_candidate = None;
@@ -1509,4 +1507,17 @@ fn display_peer(peer: PeerId, aliases: &BTreeMap<PeerId, String>) -> String {
         .filter(|alias| !alias.is_empty())
         .cloned()
         .unwrap_or_else(|| peer.to_string().chars().take(8).collect())
+}
+
+fn is_expected_peer_disconnect(error: &netclient::ClientError) -> bool {
+    std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<mesh::Error>())
+        .is_some_and(|error| {
+            matches!(
+                error,
+                mesh::Error::Unreachable(_)
+                    | mesh::Error::NotReady(_)
+                    | mesh::Error::Transport(mesh::transport::Error::Closed)
+            )
+        })
 }

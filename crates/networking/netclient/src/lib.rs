@@ -1134,9 +1134,13 @@ impl<C: ClientCodec> Client<C> {
 
     /// Broadcast an application event outside the authoritative turn log.
     ///
+    /// Peers that cannot currently receive application bytes are skipped, and
+    /// a peer that disconnects during delivery does not prevent delivery to
+    /// the remaining peers.
+    ///
     /// # Errors
     ///
-    /// Returns an error if encoding fails or any mesh send fails.
+    /// Returns an error if encoding fails or a non-disconnect mesh send fails.
     pub async fn broadcast_non_logged(&self, event: C::NonLoggedEvent) -> Result<(), ClientError> {
         let (reply, response) = oneshot::channel();
         self.send(Command::BroadcastNonLogged { event, reply })

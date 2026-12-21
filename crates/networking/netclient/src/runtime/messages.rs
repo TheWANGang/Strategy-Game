@@ -9,6 +9,39 @@ use super::{
 
 pub(super) const CLIENT_MESSAGE_MAGIC: [u8; 4] = *b"SGC\x02";
 
+/// Transient broadcasts may lose peers while delivery is in progress.
+fn is_expected_peer_disconnect(error: &mesh::Error) -> bool {
+    matches!(
+        error,
+        mesh::Error::Unreachable(_)
+            | mesh::Error::NotReady(_)
+            | mesh::Error::Transport(mesh::transport::Error::Closed)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_expected_peer_disconnect;
+    use mesh::{Error as MeshError, PeerId};
+
+    #[test]
+    fn non_logged_broadcast_ignores_only_peer_disconnect_errors() {
+        assert!(is_expected_peer_disconnect(&MeshError::Unreachable(
+            PeerId::from([1; 32])
+        )));
+        assert!(is_expected_peer_disconnect(&MeshError::NotReady(
+            PeerId::from([1; 32])
+        )));
+        assert!(is_expected_peer_disconnect(&MeshError::Transport(
+            mesh::transport::Error::Closed
+        )));
+        assert!(!is_expected_peer_disconnect(&MeshError::Closed));
+        assert!(!is_expected_peer_disconnect(&MeshError::Transport(
+            mesh::transport::Error::Backend("send failed".to_owned())
+        )));
+    }
+}
+
 impl<T, C, A, S, K> ClientTask<T, C, A, S, K>
 where
     T: Transport + 'static,
@@ -26,12 +59,17 @@ where
         event: K::NonLoggedEvent,
     ) -> Result<(), ClientError> {
         let payload = self.encode_message(&ClientMessage::NonLogged(event))?;
-        let peers: Vec<_> = self.mesh.peers().map(|(peer, _)| peer).collect();
+        let peers: Vec<_> = self
+            .mesh
+            .peers()
+            .filter_map(|(peer, status)| status.can_send().then_some(peer))
+            .collect();
         for peer in peers {
-            self.mesh
-                .send(peer, &payload)
-                .await
-                .map_err(ClientError::new)?;
+            if let Err(error) = self.mesh.send(peer, &payload).await
+                && !is_expected_peer_disconnect(&error)
+            {
+                return Err(ClientError::new(error));
+            }
         }
         Ok(())
     }
