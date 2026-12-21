@@ -28,6 +28,25 @@ struct GroundSite {
     time_s: f32,
 }
 
+// --- Grain ---------------------------------------------------------------------------------
+
+// Dense tone variation at every scale from 64 m down to two art pixels, each octave fading in
+// as it passes them: the ground's own texture (tufts, soil, litter, patches) as fine as the
+// view resolves, the same at every zoom relative to the pixel, like the soil relief under it.
+fn ground_grain(xz: vec2<f32>, px: f32) -> f32 {
+    var t = 0.0;
+    var lam = 64.0;
+    for (var i = 0u; i < 8u; i++) {
+        let w = smoothstep(1.5 * px, 4.0 * px, lam);
+        if w <= 0.0 {
+            break;
+        }
+        t += w * (gnoise(xz / lam, 760u + i) - 0.5);
+        lam *= 0.5;
+    }
+    return t * 1.6;
+}
+
 // --- Tone marks ---------------------------------------------------------------------------
 
 // World-pinned marks at octaves of 1 to 128 m: a dab shows a mark if its centre falls inside
@@ -500,7 +519,8 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
     // Land stays completely still (no time-varying tone shimmer/crawling).
-    let tone = ground_marks(mat, xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone;
+    let tone = ground_marks(mat, xz, art_px_m) + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone
+        + ground_grain(xz, art_px_m) + clamp(g.concav, -1.0, 1.0) * 0.6;
 
     var out: GOut;
     out.albedo = gbuf(mat, tone, ao);
