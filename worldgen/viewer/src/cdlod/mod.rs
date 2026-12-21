@@ -139,6 +139,11 @@ pub struct CdlodRenderer {
     light_ground_pipeline: wgpu::ComputePipeline,
     borders: borders::Borders,
     terrain_pipeline: wgpu::RenderPipeline,
+    /// The ground as its own dab lattice (cdlod.wgsl `vs_lattice`).
+    lattice_pipeline: wgpu::RenderPipeline,
+    lattice_bgl: wgpu::BindGroupLayout,
+    lattice_buf: wgpu::Buffer,
+    lattice_ib: wgpu::Buffer,
     ground_bgl: wgpu::BindGroupLayout,
     ground_pipeline: wgpu::ComputePipeline,
     ground_list_pipeline: wgpu::ComputePipeline,
@@ -337,7 +342,7 @@ impl CdlodRenderer {
                 ),
                 texture_entry(
                     3,
-                    wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
                 // River field (flow vector, cut bank / point bar, whitewater / plume) from tile_synth.wgsl.
@@ -416,6 +421,60 @@ impl CdlodRenderer {
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
+        });
+        let lattice_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod lattice bgl"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
+        });
+        let lattice_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod lattice layout"),
+            bind_group_layouts: &[Some(&scene_bgl), Some(&lattice_bgl)],
+            immediate_size: 0,
+        });
+        let lattice_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod lattice pipeline"),
+            layout: Some(&lattice_layout),
+            vertex: wgpu::VertexState {
+                module: &terrain_shader,
+                entry_point: Some("vs_lattice"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &terrain_shader,
+                entry_point: Some("fs_lattice"),
+                targets: &gbuf_targets(),
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let lattice_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod lattice"),
+            size: 48,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // One tile: 9x9 vertices, 8x8 quads split along the (i+1, j)-(i, j+1) diagonal, so
+        // colour (i - j) mod 3 gives every triangle one vertex of each colour.
+        let mut lat_idx: Vec<u32> = Vec::with_capacity(384);
+        for j in 0..8u32 {
+            for i in 0..8u32 {
+                let v = |a: u32, b: u32| (j + b) * 9 + i + a;
+                lat_idx.extend_from_slice(&[v(0, 0), v(1, 0), v(0, 1), v(1, 0), v(1, 1), v(0, 1)]);
+            }
+        }
+        let lattice_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod lattice tile"),
+            contents: bytemuck::cast_slice(&lat_idx),
+            usage: wgpu::BufferUsages::INDEX,
         });
         // Ground shading once per dab (cdlod.wgsl `cs_ground_list`, then `cs_ground`).
         let work_entry = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -883,6 +942,10 @@ impl CdlodRenderer {
             light_ground_pipeline,
             borders: borders::Borders::new(device),
             terrain_pipeline,
+            lattice_pipeline,
+            lattice_bgl,
+            lattice_buf,
+            lattice_ib,
             ground_bgl,
             ground_pipeline,
             ground_list_pipeline,
@@ -1529,6 +1592,32 @@ impl CdlodRenderer {
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
+        // The ground lattice over the view: spacing and growth as `dab_at`, tiles covering
+        // the ground under the screen (foreshortened by the pitch) with a margin for relief.
+        let lat_f = art_px_m.max(0.25).max(0.05).log2();
+        let lat_k = lat_f.ceil();
+        let lat_fine = (lat_k - 1.0).exp2();
+        let lat_grow = lat_k - lat_f;
+        let hh = half_width_m * out_h as f32 / out_w.max(1) as f32;
+        let lat_r = (half_width_m.powi(2) + (hh / eye_dir.y.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
+        let tile_m = 8.0 * lat_fine;
+        let fx = focus_local.x + origin.origin_m.x as f32;
+        let fz = focus_local.z + origin.origin_m.z as f32;
+        let lat_i0 = ((fx - lat_r) / tile_m).floor() as i32 * 8;
+        let lat_j0 = ((fz - lat_r) / tile_m).floor() as i32 * 8;
+        let lat_tiles = (2.0 * lat_r / tile_m).ceil() as i32 + 1;
+        let mut lat_bytes = [0u8; 48];
+        lat_bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[lat_i0, lat_j0, lat_tiles, 0]));
+        lat_bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[lat_fine, lat_k, lat_grow, 0.0f32]));
+        lat_bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[out_w as f32, out_h as f32, 0.0, 0.0f32]));
+        queue.write_buffer(&self.lattice_buf, 0, &lat_bytes);
+        let lattice_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod lattice bg"),
+            layout: &self.lattice_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.lattice_buf.as_entire_binding() }],
+        });
+        let lat_instances = (lat_tiles * lat_tiles) as u32;
+
         let scene_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod scene bg"),
             layout: &self.scene_bgl,
@@ -1896,11 +1985,10 @@ impl CdlodRenderer {
             });
             rpass.set_bind_group(0, &scene_bg, &[]);
             {
-                rpass.set_pipeline(&self.terrain_pipeline);
-                rpass.set_vertex_buffer(0, self.grid_vb.slice(..));
-                rpass.set_vertex_buffer(1, inst_buf.slice(..));
-                rpass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint32);
-                rpass.draw_indexed(0..self.grid_index_count, 0, 0..nodes.len() as u32);
+                rpass.set_pipeline(&self.lattice_pipeline);
+                rpass.set_bind_group(1, &lattice_bg, &[]);
+                rpass.set_index_buffer(self.lattice_ib.slice(..), wgpu::IndexFormat::Uint32);
+                rpass.draw_indexed(0..384, 0, 0..lat_instances);
             }
             {
                 rpass.set_bind_group(1, &forest_bg, &[]);

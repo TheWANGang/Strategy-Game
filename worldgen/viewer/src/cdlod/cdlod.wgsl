@@ -564,3 +564,116 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
     var out = ground_finish(g, look, n, on_canopy);
     return out;
 }
+
+// ---------------------------------------------------------------------------------------
+// The ground as its own dab lattice (no CDLOD). The mesh's vertices ARE the dab centres:
+// a world-fixed square lattice (spacing `fine`, nested by zoom as in `dab_at`), drawn as
+// 8x8-quad tiles over the view. Each vertex reads the world and decides the ground's look
+// once, for its dab. A pixel gets the three looks of its triangle through 3 slots (the
+// lattice is 3-coloured so every triangle holds one vertex of each colour; a vertex writes
+// only its colour's slot, so the interpolated slot is barycentric weight x look) and takes
+// the vertex whose centre is nearest on screen (square metric, weighted while growing in).
+struct Lattice {
+    a: vec4<i32>, // first lattice index x, z; tiles per row; 0
+    b: vec4<f32>, // fine spacing (m), k, grow (0..1), 0
+    s: vec4<f32>, // target size (px)
+}
+@group(1) @binding(0) var<uniform> lat: Lattice;
+
+struct LatOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) b: vec3<f32>,
+    @location(1) a0: vec4<f32>,
+    @location(2) a1: vec4<f32>,
+    @location(3) a2: vec4<f32>,
+    @location(4) n0: vec4<f32>,
+    @location(5) n1: vec4<f32>,
+    @location(6) n2: vec4<f32>,
+    @location(7) c0: vec4<f32>,
+    @location(8) c1: vec4<f32>,
+    @location(9) c2: vec4<f32>,
+}
+
+@vertex
+fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) -> LatOut {
+    let tpr = u32(lat.a.z);
+    let c = vec2<i32>(
+        lat.a.x + i32((ti % tpr) * 8u + vi % 9u),
+        lat.a.y + i32((ti / tpr) * 8u + vi / 9u),
+    );
+    let fine = lat.b.x;
+    var o: LatOut;
+    // A tile wholly off screen draws nothing and reads nothing (its centre's height, one
+    // tile tap, stands in for its relief).
+    let t0 = vec2<f32>(vec2<i32>(lat.a.x + i32((ti % tpr) * 8u), lat.a.y + i32((ti / tpr) * 8u)));
+    let tc = (t0 + 4.0) * fine;
+    let tcl = vec3<f32>(tc.x - u.origin.x, sample_tile(tc).r, tc.y - u.origin.z);
+    let tclip = u.view_proj * vec4<f32>(tcl, 1.0);
+    let reach = (6.0 * fine) / max(u.sun.w, 1.0) * 2.0;
+    if any(abs(tclip.xy) > vec2<f32>(1.0 + reach)) {
+        o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return o;
+    }
+    let xz = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
+    let f = fields_at(xz);
+    let local = vec3<f32>(xz.x - u.origin.x, f[0].x + max(f[0].w, 0.0), xz.y - u.origin.z);
+    o.clip = u.view_proj * vec4<f32>(local, 1.0);
+
+    let coarse = (c.x & 1) == 0 && (c.y & 1) == 0;
+    let r = hash2(c, 131u + u32(lat.b.y + 64.0)) * 0.8 + 0.1;
+    let w = select(max(smoothstep(r - 0.1, r + 0.1, lat.b.z), 1e-3), 1.0, coarse);
+
+    // Off screen, or not grown in yet: never shown, so not shaded.
+    var g: GOut;
+    g.albedo = gbuf(MAT_GRASS, 0.0, 0.0);
+    g.normal = vec4<f32>(0.5, 1.0, 0.5, 0.5);
+    if all(abs(o.clip.xy) < vec2<f32>(1.05)) && w > 0.01 {
+        g = ground_from(xz, f[0], f[1], f[2], f[3]);
+    }
+    let cen = vec4<f32>(local, w);
+    let slot = ((c.x - c.y) % 3 + 3) % 3;
+    let z = vec4<f32>(0.0);
+    o.b = vec3<f32>(f32(slot == 0), f32(slot == 1), f32(slot == 2));
+    o.a0 = select(z, g.albedo, slot == 0);
+    o.a1 = select(z, g.albedo, slot == 1);
+    o.a2 = select(z, g.albedo, slot == 2);
+    o.n0 = select(z, g.normal, slot == 0);
+    o.n1 = select(z, g.normal, slot == 1);
+    o.n2 = select(z, g.normal, slot == 2);
+    o.c0 = select(z, cen, slot == 0);
+    o.c1 = select(z, cen, slot == 1);
+    o.c2 = select(z, cen, slot == 2);
+    return o;
+}
+
+@fragment
+fn fs_lattice(i: LatOut) -> GOut {
+    let size = lat.s.xy;
+    let cs = array<vec4<f32>, 3>(i.c0, i.c1, i.c2);
+    // The vertex with the largest weight is a safe default; a vertex whose weight is tiny is
+    // far from the pixel, and dividing by its weight would only amplify rounding.
+    var best = select(select(2, 1, i.b.y >= i.b.z), 0, i.b.x >= max(i.b.y, i.b.z));
+    var best_d = 1e9;
+    for (var k = 0; k < 3; k++) {
+        let bk = i.b[k];
+        if bk > 0.02 {
+            let cen = cs[k] / bk;
+            let p = u.view_proj * vec4<f32>(cen.xyz, 1.0);
+            let sp = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5) * size;
+            let off = abs(sp - i.clip.xy);
+            let d = max(off.x, off.y) / max(cen.w, 1e-3);
+            if d < best_d {
+                best_d = d;
+                best = k;
+            }
+        }
+    }
+    let as_ = array<vec4<f32>, 3>(i.a0, i.a1, i.a2);
+    let ns = array<vec4<f32>, 3>(i.n0, i.n1, i.n2);
+    let bk = max(i.b[best], 1e-5);
+    var o: GOut;
+    o.albedo = as_[best] / bk;
+    o.normal = ns[best] / bk;
+    o.dab = vec4<f32>((cs[best] / bk).xyz, 1.0);
+    return o;
+}
