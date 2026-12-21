@@ -90,7 +90,7 @@ fn identity_slot() -> Result<String, JsValue> {
         .location()
         .search()?;
     let params = web_sys::UrlSearchParams::new_with_str(&search)?;
-    if let Some(slot) = params.get("identity") {
+    if let Some(slot) = params.get("key").or_else(|| params.get("identity")) {
         return Ok(slot);
     }
 

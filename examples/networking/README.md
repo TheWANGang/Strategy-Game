@@ -27,18 +27,19 @@ python3 -m http.server 8080 --directory examples/networking
 ```
 
 Open the page in two or more tabs. Each tab gets its own identity slot by
-default, retained across reloads in that tab. To reuse a named identity, set
-the `identity` query parameter explicitly:
+default, retained across reloads in that tab. To select a persistent named key,
+set the `key` query parameter:
 
 ```text
-http://127.0.0.1:8080/?identity=player-1
-http://127.0.0.1:8080/?identity=player-2
+http://127.0.0.1:8080/?key=1
+http://127.0.0.1:8080/?key=2
 ```
 
 Enter the same signaling URL and room in each tab, then select **Connect**.
 The `signaling` and `room` query parameters can prefill those fields. The
-browser creates and stores an Ed25519 demo identity per slot; this storage is
-for demonstration only, not a secure wallet or production identity system.
+older `identity` query parameter remains an alias for `key`. The browser
+creates and stores an Ed25519 demo identity per key; this storage is for
+demonstration only, not a secure wallet or production identity system.
 
 ## Walkthrough
 
