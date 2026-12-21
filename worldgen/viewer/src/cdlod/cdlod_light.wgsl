@@ -37,9 +37,6 @@ struct Frame {
 //   then per parcel: region slot | water << 8.
 @group(0) @binding(8) var parcel_map: texture_2d<u32>;
 @group(0) @binding(9) var<storage, read> borders: array<u32>;
-// Ground shading, one per dab (cdlod.wgsl `cs_ground`), at the pixel `gpix` names.
-@group(0) @binding(10) var shade_albedo: texture_2d<f32>;
-@group(0) @binding(11) var shade_normal: texture_2d<f32>;
 const B_HEADER: u32 = 8u;
 const B_REGIONS: u32 = 256u;
 
@@ -104,29 +101,14 @@ fn pixel_of(p: vec3<f32>, size: vec2<i32>) -> vec2<i32> {
     return clamp(vec2<i32>(floor(uv)), vec2<i32>(0), size - 1);
 }
 
-// G-buffer reads. Ground dabs (g_dab.w = 2) are shaded once, at the pixel their centre lands
-// on when that pixel shows the same dab, else at their own pixel (as `cs_ground` decides).
-fn gpix(x: vec2<i32>, d: vec4<f32>, size: vec2<i32>) -> vec2<i32> {
-    let q = pixel_of(d.xyz, size);
-    return select(x, q, all(q == x) || all(textureLoad(g_dab, q, 0) == d));
-}
-
+// G-buffer reads.
 fn albedo_at(x: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
-    let d = textureLoad(g_dab, x, 0);
-    if d.w > 1.5 && d.w < 2.5 {
-        return textureLoad(shade_albedo, gpix(x, d, size), 0);
-    }
     return textureLoad(g_albedo, x, 0);
 }
 
 fn normal_at(x: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
-    let d = textureLoad(g_dab, x, 0);
-    if d.w > 1.5 && d.w < 2.5 {
-        return textureLoad(shade_normal, gpix(x, d, size), 0);
-    }
     return textureLoad(g_normal, x, 0);
 }
-
 
 // The parcel drawn at a world point (m): the largest quadratic B-spline weight over the 3x3
 // cells round it, so borders round the cell staircase off. Same rule and order as
@@ -268,10 +250,6 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
     return col;
 }
 
-// Ground dabs are lit once, by `cs_light_ground` at the pixel `gpix` names (everything the
-// light of a ground pixel depends on is its dab's); other pixels are lit here.
-@group(0) @binding(12) var ground_lit: texture_2d<f32>;
-
 @fragment
 fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
@@ -285,32 +263,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         }
         return vec4<f32>(border_overlay(g.rgb, pixel_of(dab.xyz, size), size, g.a * 8.0), 1.0);
     }
-    if dab.w > 1.5 && textureLoad(g_depth, px, 0) < 1.0 {
-        return textureLoad(ground_lit, gpix(px, dab, size), 0);
-    }
     return light_px(px, size);
-}
-
-struct GroundList {
-    groups: u32,
-    gy: u32,
-    gz: u32,
-    count: u32,
-    px: array<u32>,
-}
-@group(1) @binding(0) var<storage, read> list: GroundList;
-@group(1) @binding(1) var ground_lit_out: texture_storage_2d<rgba32float, write>;
-
-// Lights the ground dabs listed by cdlod.wgsl `cs_ground_list`, one per dab.
-@compute @workgroup_size(64)
-fn cs_light_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x >= list.count {
-        return;
-    }
-    let w = list.px[gid.x];
-    let px = vec2<i32>(i32(w & 0xffffu), i32(w >> 16u));
-    let size = vec2<i32>(textureDimensions(g_albedo));
-    textureStore(ground_lit_out, px, light_px(px, size));
 }
 
 fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {

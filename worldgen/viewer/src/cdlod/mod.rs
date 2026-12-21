@@ -134,11 +134,7 @@ pub struct CdlodRenderer {
     synth_bgl: wgpu::BindGroupLayout,
     scene_bgl: wgpu::BindGroupLayout,
     light_bgl: wgpu::BindGroupLayout,
-    light_cs_bgl: wgpu::BindGroupLayout,
-    light_list_bgl: wgpu::BindGroupLayout,
-    light_ground_pipeline: wgpu::ComputePipeline,
     borders: borders::Borders,
-    terrain_pipeline: wgpu::RenderPipeline,
     /// The ground as its own dab lattice (cdlod.wgsl `vs_lattice`).
     lattice_pipeline: wgpu::RenderPipeline,
     lattice_bgl: wgpu::BindGroupLayout,
@@ -152,10 +148,6 @@ pub struct CdlodRenderer {
     light_dab_pipeline: wgpu::ComputePipeline,
     /// The lattice point store (cdlod.wgsl `LatPoint`) and its side.
     lat_store: Option<(wgpu::Buffer, i32)>,
-    ground_bgl: wgpu::BindGroupLayout,
-    ground_pipeline: wgpu::ComputePipeline,
-    ground_list_pipeline: wgpu::ComputePipeline,
-    ground_list_bgl: wgpu::BindGroupLayout,
     terrain_shadow_pipeline: wgpu::RenderPipeline,
     prop_pipeline: wgpu::RenderPipeline,
     prop_shadow_pipeline: wgpu::RenderPipeline,
@@ -221,13 +213,6 @@ pub struct CdlodRenderer {
     g_depth_view: Option<wgpu::TextureView>,
     /// Each sample's dab centre (local m; w = 1 where a dab was drawn).
     g_dab_view: Option<wgpu::TextureView>,
-    /// Ground shading per dab, written by `cs_ground` (rgba8: as g_albedo, g_normal).
-    shade_albedo_view: Option<wgpu::TextureView>,
-    shade_normal_view: Option<wgpu::TextureView>,
-    /// Indirect dispatch args, count and packed pixels for the ground shading (`GroundWork`).
-    ground_work: Option<wgpu::Buffer>,
-    /// Lit colour of each ground dab, at its listed pixel (`cs_light_ground`).
-    ground_lit_view: Option<wgpu::TextureView>,
     present_tex: Option<wgpu::Texture>,
     present_view: Option<wgpu::TextureView>,
 }
@@ -423,31 +408,6 @@ impl CdlodRenderer {
                 ],
             }),
         ];
-        let terrain_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod terrain pipeline"),
-            layout: Some(&scene_layout),
-            vertex: wgpu::VertexState {
-                module: &terrain_shader,
-                entry_point: Some("vs_cdlod"),
-                buffers: &terrain_buffers,
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &terrain_shader,
-                entry_point: Some("fs_cdlod"),
-                targets: &gbuf_targets(),
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(depth_state()),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
         let lattice_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod lattice bgl"),
             entries: &[
@@ -574,47 +534,6 @@ impl CdlodRenderer {
             contents: bytemuck::cast_slice(&lat_idx),
             usage: wgpu::BufferUsages::INDEX,
         });
-        // Ground shading once per dab (cdlod.wgsl `cs_ground_list`, then `cs_ground`).
-        let work_entry = |binding, read_only| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let dab_entry = texture_entry(
-            0,
-            wgpu::ShaderStages::COMPUTE,
-            wgpu::TextureSampleType::Float { filterable: false },
-        );
-        let ground_list_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod ground list bgl"),
-            entries: &[dab_entry, work_entry(3, false)],
-        });
-        let ground_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod ground shade bgl"),
-            entries: &[dab_entry, shade_store_entry(1), shade_store_entry(2), work_entry(4, true)],
-        });
-        let ground_pipe = |label, bgl: &wgpu::BindGroupLayout, entry| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(&scene_bgl), Some(bgl)],
-                immediate_size: 0,
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                module: &terrain_shader,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let ground_list_pipeline = ground_pipe("cdlod ground list", &ground_list_bgl, "cs_ground_list");
-        let ground_pipeline = ground_pipe("cdlod ground shade", &ground_bgl, "cs_ground");
         let terrain_shadow_pipeline =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("cdlod terrain shadow pipeline"),
@@ -919,56 +838,12 @@ impl CdlodRenderer {
                     wgpu::TextureSampleType::Uint,
                 ),
                 storage_entry(9, vis),
-                texture_entry(
-                    10,
-                    vis,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
-                texture_entry(
-                    11,
-                    vis,
-                    wgpu::TextureSampleType::Float { filterable: false },
-                ),
             ]
         };
-        let mut light_frag_entries = light_entries(wgpu::ShaderStages::FRAGMENT);
-        light_frag_entries.push(texture_entry(
-            12,
-            wgpu::ShaderStages::FRAGMENT,
-            wgpu::TextureSampleType::Float { filterable: false },
-        ));
+        let light_frag_entries = light_entries(wgpu::ShaderStages::FRAGMENT);
         let light_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod light bgl"),
             entries: &light_frag_entries,
-        });
-        let light_cs_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod light compute bgl"),
-            entries: &light_entries(wgpu::ShaderStages::COMPUTE),
-        });
-        let light_list_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cdlod light list bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba32Float,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-            ],
         });
         let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod light"),
@@ -979,21 +854,6 @@ impl CdlodRenderer {
             bind_group_layouts: &[Some(&light_bgl)],
             immediate_size: 0,
         });
-        let light_ground_pipeline = {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("cdlod light ground layout"),
-                bind_group_layouts: &[Some(&light_cs_bgl), Some(&light_list_bgl)],
-                immediate_size: 0,
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("cdlod light ground pipeline"),
-                layout: Some(&layout),
-                module: &light_shader,
-                entry_point: Some("cs_light_ground"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
         let light_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cdlod light pipeline"),
             layout: Some(&light_layout),
@@ -1035,11 +895,7 @@ impl CdlodRenderer {
             synth_bgl,
             scene_bgl,
             light_bgl,
-            light_cs_bgl,
-            light_list_bgl,
-            light_ground_pipeline,
             borders: borders::Borders::new(device),
-            terrain_pipeline,
             lattice_pipeline,
             lattice_bgl,
             lattice_buf,
@@ -1050,10 +906,6 @@ impl CdlodRenderer {
             look_pipeline,
             light_dab_pipeline,
             lat_store: None,
-            ground_bgl,
-            ground_pipeline,
-            ground_list_pipeline,
-            ground_list_bgl,
             terrain_shadow_pipeline,
             prop_pipeline,
             prop_shadow_pipeline,
@@ -1113,10 +965,6 @@ impl CdlodRenderer {
             g_norm_view: None,
             g_depth_view: None,
             g_dab_view: None,
-            shade_albedo_view: None,
-            shade_normal_view: None,
-            ground_work: None,
-            ground_lit_view: None,
             present_tex: None,
             present_view: None,
         }
@@ -1394,54 +1242,6 @@ impl CdlodRenderer {
             self.g_albedo_view = Some(mk_tex("cdlod g_albedo", wgpu::TextureFormat::Rgba8Unorm));
             self.g_norm_view = Some(mk_tex("cdlod g_normal", wgpu::TextureFormat::Rgba8Unorm));
             self.g_dab_view = Some(mk_tex("cdlod g_dab", wgpu::TextureFormat::Rgba32Float));
-            let mk_shade = |label| {
-                device
-                    .create_texture(&wgpu::TextureDescriptor {
-                        label: Some(label),
-                        size: wgpu::Extent3d {
-                            width: g_w,
-                            height: g_h,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        usage: wgpu::TextureUsages::STORAGE_BINDING
-                            | wgpu::TextureUsages::TEXTURE_BINDING,
-                        view_formats: &[],
-                    })
-                    .create_view(&Default::default())
-            };
-            self.shade_albedo_view = Some(mk_shade("cdlod shade albedo"));
-            self.shade_normal_view = Some(mk_shade("cdlod shade normal"));
-            self.ground_lit_view = Some(
-                device
-                    .create_texture(&wgpu::TextureDescriptor {
-                        label: Some("cdlod ground lit"),
-                        size: wgpu::Extent3d {
-                            width: g_w,
-                            height: g_h,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba32Float,
-                        usage: wgpu::TextureUsages::STORAGE_BINDING
-                            | wgpu::TextureUsages::TEXTURE_BINDING,
-                        view_formats: &[],
-                    })
-                    .create_view(&Default::default()),
-            );
-            self.ground_work = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("cdlod ground work"),
-                size: 16 + 4 * g_w as u64 * g_h as u64,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::INDIRECT
-                    | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
             self.g_depth_view = Some(mk_tex("cdlod g_depth", wgpu::TextureFormat::Depth32Float));
             self.g_size = [g_w, g_h];
         }
@@ -2228,53 +2028,7 @@ impl CdlodRenderer {
             }
         }
 
-        // Ground shading, once per dab.
-        let shade_albedo_view = self.shade_albedo_view.as_ref().unwrap();
-        let shade_normal_view = self.shade_normal_view.as_ref().unwrap();
-        let ground_work = self.ground_work.as_ref().unwrap();
-        // Empty list: no workgroups yet (y = z = 1), count 0.
-        queue.write_buffer(ground_work, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
-        {
-            let dab_res = || wgpu::BindingResource::TextureView(g_dab_view);
-            let list_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cdlod ground list bg"),
-                layout: &self.ground_list_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: dab_res() },
-                    wgpu::BindGroupEntry { binding: 3, resource: ground_work.as_entire_binding() },
-                ],
-            });
-            let ground_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cdlod ground shade bg"),
-                layout: &self.ground_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: dab_res() },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(shade_albedo_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(shade_normal_view),
-                    },
-                    wgpu::BindGroupEntry { binding: 4, resource: ground_work.as_entire_binding() },
-                ],
-            });
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("cdlod ground shade pass"),
-                timestamp_writes: self.prof_c(6),
-            });
-            cpass.set_bind_group(0, &scene_bg, &[]);
-            cpass.set_bind_group(1, &list_bg, &[]);
-            cpass.set_pipeline(&self.ground_list_pipeline);
-            cpass.dispatch_workgroups(g_w.div_ceil(8), g_h.div_ceil(8), 1);
-            cpass.set_bind_group(1, &ground_bg, &[]);
-            cpass.set_pipeline(&self.ground_pipeline);
-            cpass.dispatch_workgroups_indirect(ground_work, 0);
-        }
-
         // Pass 3: Demodulated Deferred Lighting + 2-Interval 2.5D Radiance Cascade.
-        let ground_lit_view = self.ground_lit_view.as_ref().unwrap();
         let light_entries = || -> Vec<wgpu::BindGroupEntry> {
             vec![
                 wgpu::BindGroupEntry {
@@ -2321,47 +2075,9 @@ impl CdlodRenderer {
                     binding: 9,
                     resource: self.borders.buf.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::TextureView(shade_albedo_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 11,
-                    resource: wgpu::BindingResource::TextureView(shade_normal_view),
-                },
             ]
         };
-        {
-            let cs_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cdlod light compute bg"),
-                layout: &self.light_cs_bgl,
-                entries: &light_entries(),
-            });
-            let list_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cdlod light list bg"),
-                layout: &self.light_list_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: ground_work.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(ground_lit_view),
-                    },
-                ],
-            });
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("cdlod light ground pass"),
-                timestamp_writes: self.prof_c(7),
-            });
-            cpass.set_pipeline(&self.light_ground_pipeline);
-            cpass.set_bind_group(0, &cs_bg, &[]);
-            cpass.set_bind_group(1, &list_bg, &[]);
-            cpass.dispatch_workgroups_indirect(ground_work, 0);
-        }
-        let mut light_frag_entries = light_entries();
-        light_frag_entries.push(wgpu::BindGroupEntry {
-            binding: 12,
-            resource: wgpu::BindingResource::TextureView(ground_lit_view),
-        });
+        let light_frag_entries = light_entries();
         let light_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod light bg"),
             layout: &self.light_bgl,
@@ -2695,19 +2411,6 @@ fn storage_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
             ty: wgpu::BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
             min_binding_size: None,
-        },
-        count: None,
-    }
-}
-
-fn shade_store_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::StorageTexture {
-            access: wgpu::StorageTextureAccess::WriteOnly,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            view_dimension: wgpu::TextureViewDimension::D2,
         },
         count: None,
     }
@@ -3640,7 +3343,7 @@ fn coast_stats(world: &World) -> String {
 
 /// The passes `GpuTimes` measures, in query order (begin, end per pass).
 const PROF_PASSES: [&str; 9] =
-    ["synth", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground shade", "ground light", "light"];
+    ["synth", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "unused", "unused", "light"];
 
 /// Timestamp queries round each pass, read back by the snapshot tool.
 struct GpuTimes {

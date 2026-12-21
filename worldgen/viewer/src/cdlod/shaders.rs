@@ -14,7 +14,11 @@ pub const TERRAIN: &str = concat!(
     include_str!("cover.wgsl"),
     include_str!("canopy.wgsl"),
     include_str!("synth.wgsl"),
-    include_str!("cdlod.wgsl")
+    include_str!("cdlod.wgsl"),
+    include_str!("ground_expand.wgsl"),
+    include_str!("ground_material.wgsl"),
+    include_str!("ground_light.wgsl"),
+    include_str!("ground_surface.wgsl")
 );
 
 pub const LIGHT: &str = concat!(
@@ -58,7 +62,7 @@ pub const ALL: [&str; 6] = [TERRAIN, LIGHT, TILE_SYNTH, FOREST_MAP, TREE_PARTS, 
 
 /// The files of each module, relative to the viewer crate, in the order of the consts above.
 const FILES: [&[&str]; 6] = [
-    &["art/materials.wgsl", "art/light.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/cdlod.wgsl"],
+    &["art/materials.wgsl", "art/light.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/cdlod.wgsl", "src/cdlod/ground_expand.wgsl", "src/cdlod/ground_material.wgsl", "src/cdlod/ground_light.wgsl", "src/cdlod/ground_surface.wgsl"],
     &["art/materials.wgsl", "art/light.wgsl", "src/cdlod/cdlod_light.wgsl"],
     &["src/cdlod/synth.wgsl", "src/cdlod/tile_synth.wgsl"],
     &[
