@@ -34,10 +34,10 @@ def main():
     font_sm = load_font(12)
 
     sites = data["sites"]
-    tile_w, tile_h = 360, 202
+    tile_w, tile_h = 310, 174
     pad = 8
     header_h = 68
-    cols = 3
+    cols = 5
     sheet_w = pad + cols * (tile_w + pad)
     sheet_h = header_h + len(sites) * (tile_h + 44 + pad) + pad
     sheet = Image.new("RGB", (sheet_w, sheet_h), (18, 20, 24))
@@ -64,9 +64,8 @@ def main():
                 im = Image.open(p).convert("RGB").resize((tile_w, tile_h), Image.Resampling.LANCZOS)
                 sheet.paste(im, (x, y))
             line = (
-                f"{st['name']} [{fr['zoom']}] t2f={fr['tex_to_form_ratio']:.2f} "
-                f"orph={fr['orphan_dab_pct']:.1f}% chk={fr['checkerboard_pct']:.1f}% "
-                f"sky={fr['sky_hole_pct']:.1f}%"
+                f"{st['name']}[{fr['zoom']}] t2f={fr['tex_to_form_ratio']:.2f} "
+                f"o={fr['orphan_dab_pct']:.1f}% sky={fr['sky_hole_pct']:.1f}%"
             )
             draw.text((x, y + tile_h + 3), line, fill=(212, 218, 226), font=font_sm)
 
@@ -81,8 +80,9 @@ def main():
             parts.append(f"flicker={tm['flicker_pct']:.1f}% dip={tm['contrast_dip_pct']:.1f}%")
         if pa:
             parts.append(
-                f"depth_rho={pa['water_depth_lum_rho']:.2f} flow_align={pa['river_flow_alignment']:.2f} "
-                f"w_collar={pa['false_white_collar_pct']:.1f}% norm_rho={pa['normal_light_rho']:.2f}"
+                f"macro: white={pa['pure_white_water_pct']:.1f}% patchy={pa['shallow_patchiness_ratio']:.2f}x "
+                f"dome={pa['water_center_doming_m']:+.2f}m grey_rim={pa['bank_grey_rim_pct']:.1f}% "
+                f"frags={pa['river_components']} drho={pa['water_depth_lum_rho']:.2f} flow={pa['river_flow_alignment']:.2f}"
             )
         draw.text((pad, y + tile_h + 21), "  |  ".join(parts), fill=(176, 206, 232), font=font_sm)
         y += tile_h + 44 + pad

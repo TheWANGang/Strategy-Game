@@ -78,10 +78,16 @@ pub struct TemporalReport {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PhysicsAlignmentReport {
+    pub zoom: String,
     pub wet_dabs: usize,
     pub dry_dabs: usize,
     pub water_depth_lum_rho: f32,
     pub river_flow_alignment: f32,
+    pub pure_white_water_pct: f32,
+    pub shallow_patchiness_ratio: f32,
+    pub water_center_doming_m: f32,
+    pub bank_grey_rim_pct: f32,
+    pub river_components: usize,
     pub false_white_collar_pct: f32,
     pub normal_light_rho: f32,
 }
@@ -113,7 +119,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         .ok()
         .map(|s| s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
         .unwrap_or_else(|| {
-            vec!["ford", "mouth", "beach", "peak", "wood", "plateau"]
+            vec!["ford", "mouth", "source", "peak", "wood", "plateau"]
                 .into_iter()
                 .map(String::from)
                 .collect()
@@ -148,15 +154,21 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
     let mut renderer = CdlodRenderer::new(&device, scale);
     renderer.load_world(&device, &queue, &world);
 
-    let zooms: [(&str, f32, f32); 3] = [("close", 350.0, 36.0), ("mid", 1400.0, 36.0), ("far", 5000.0, 36.0)];
+    let zooms: [(&str, f32, f32); 5] = [
+        ("macro", 85.0, 36.0),
+        ("vclose", 180.0, 36.0),
+        ("close", 400.0, 36.0),
+        ("mid", 1400.0, 36.0),
+        ("far", 5000.0, 36.0),
+    ];
     let yaw = 45.0_f32;
     let sun_dir = glam::Vec3::new(-0.55, 0.72, 0.42).normalize();
 
     let mut site_reports = Vec::new();
     let mut all_warnings = Vec::new();
     let mut summary_tsv = String::from(
-        "site\tclose_t2f\tclose_orphan%\tclose_chk%\tclose_coh\tclose_noise%\tclose_sky%\t\
-         sat_p95\tzoom_dl\tpan_diff%\tflicker%\tdepth_rho\tflow_align\twhite_collar%\tnorm_rho\n",
+        "site\tmacro_t2f\tclose_t2f\tclose_orphan%\tclose_sky%\tpan_diff%\tflicker%\t\
+         depth_rho\tflow_align\twhite%\tpatchy_x\tdome_m\tgrey_rim%\tfrags\tnorm_rho\n",
     );
 
     for tag in &tags {
@@ -169,13 +181,14 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         renderer.time_override_s = Some(0.0);
         for (zl, half_w, pitch) in zooms {
             let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
-            if zl == "close" {
-                close_rgba = Some(rgba.clone());
-                if matches!(tag.as_str(), "ford" | "mouth" | "beach" | "peak") {
+            if zl == "macro" {
+                if matches!(tag.as_str(), "ford" | "mouth" | "beach" | "peak" | "source") {
                     if let Some((n, pts)) = renderer.read_ground_lattice(&device, &queue)? {
-                        phys_align = Some(analyze_lattice_physics(n, &pts, sun_dir));
+                        phys_align = Some(analyze_lattice_physics(zl, n, &pts, sun_dir));
                     }
                 }
+            } else if zl == "close" {
+                close_rgba = Some(rgba.clone());
             } else if zl == "mid" {
                 mid_rgba = Some(rgba.clone());
             }
@@ -197,7 +210,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
 
         // Static-land pan invariance: pan horizontally by an exact integer multiple of art pixels.
         let pan_diff_pct = if matches!(tag.as_str(), "wood" | "beach" | "ford") {
-            let half_w = 350.0_f32;
+            let half_w = 400.0_f32;
             let shift_art_px = 4_i32;
             let shift_px = shift_art_px * ART_SCALE as i32;
             let px_m = (2.0 * half_w) / w as f32;
@@ -234,45 +247,49 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
             all_warnings.push(format!("{tag}: {sw}"));
         }
 
-        let cf = &frames[0];
+        let mf = &frames[0]; // macro (85m)
+        let cf = &frames[2]; // close (400m)
         let fmt_opt = |o: Option<f32>, prec: usize| match o {
             Some(v) => format!("{v:.prec$}"),
             None => "n/a".into(),
         };
+        let fmt_opt_u = |o: Option<usize>| match o {
+            Some(v) => format!("{v}"),
+            None => "n/a".into(),
+        };
         summary_tsv += &format!(
-            "{tag}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{tag}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            mf.tex_to_form_ratio,
             cf.tex_to_form_ratio,
             cf.orphan_dab_pct,
-            cf.checkerboard_pct,
-            cf.coherence_mean,
-            cf.noise_energy_pct,
             cf.sky_hole_pct,
-            cf.sat_p95,
-            fmt_opt(zoom_lum_drift, 3),
             fmt_opt(pan_diff_pct, 2),
             fmt_opt(temporal.as_ref().map(|t| t.flicker_pct), 1),
             fmt_opt(phys_align.as_ref().map(|p| p.water_depth_lum_rho), 2),
             fmt_opt(phys_align.as_ref().map(|p| p.river_flow_alignment), 2),
-            fmt_opt(phys_align.as_ref().map(|p| p.false_white_collar_pct), 1),
+            fmt_opt(phys_align.as_ref().map(|p| p.pure_white_water_pct), 1),
+            fmt_opt(phys_align.as_ref().map(|p| p.shallow_patchiness_ratio), 2),
+            fmt_opt(phys_align.as_ref().map(|p| p.water_center_doming_m), 2),
+            fmt_opt(phys_align.as_ref().map(|p| p.bank_grey_rim_pct), 1),
+            fmt_opt_u(phys_align.as_ref().map(|p| p.river_components)),
             fmt_opt(phys_align.as_ref().map(|p| p.normal_light_rho), 2),
         );
 
         println!(
-            "site {tag:7} | t2f={:.2} orph={:.2}% chk={:.2}% coh={:.2} noise={:.1}% sky={:.2}% | \
-             zoom_dl={} pan={}% flick={}% | drho={} flow={} wcol={}% nrho={}",
+            "site {tag:7} | macro_t2f={:.2} close_t2f={:.2} sky={:.1}% pan={}% flick={}% | \
+             white={}% patchy={}x dome={}m grey_rim={}% frags={} drho={} flow={}",
+            mf.tex_to_form_ratio,
             cf.tex_to_form_ratio,
-            cf.orphan_dab_pct,
-            cf.checkerboard_pct,
-            cf.coherence_mean,
-            cf.noise_energy_pct,
             cf.sky_hole_pct,
-            fmt_opt(zoom_lum_drift, 3),
             fmt_opt(pan_diff_pct, 1),
             fmt_opt(temporal.as_ref().map(|t| t.flicker_pct), 1),
+            fmt_opt(phys_align.as_ref().map(|p| p.pure_white_water_pct), 1),
+            fmt_opt(phys_align.as_ref().map(|p| p.shallow_patchiness_ratio), 2),
+            fmt_opt(phys_align.as_ref().map(|p| p.water_center_doming_m), 2),
+            fmt_opt(phys_align.as_ref().map(|p| p.bank_grey_rim_pct), 1),
+            fmt_opt_u(phys_align.as_ref().map(|p| p.river_components)),
             fmt_opt(phys_align.as_ref().map(|p| p.water_depth_lum_rho), 2),
             fmt_opt(phys_align.as_ref().map(|p| p.river_flow_alignment), 2),
-            fmt_opt(phys_align.as_ref().map(|p| p.false_white_collar_pct), 1),
-            fmt_opt(phys_align.as_ref().map(|p| p.normal_light_rho), 2),
         );
         for sw in &site_warns {
             println!("  ! {sw}");
@@ -350,6 +367,18 @@ fn collect_site_warnings(
     if let Some(p) = phys {
         if p.wet_dabs > 100 && p.water_depth_lum_rho > -0.25 {
             w.push(format!("weak depth-lum monotonicity rho={:.2}", p.water_depth_lum_rho));
+        }
+        if p.pure_white_water_pct > 6.0 {
+            w.push(format!("pure-white water {:.1}% > 6%", p.pure_white_water_pct));
+        }
+        if p.shallow_patchiness_ratio > 2.5 {
+            w.push(format!("patchy shallows {:.2}x mid > 2.5x", p.shallow_patchiness_ratio));
+        }
+        if p.water_center_doming_m > 0.15 {
+            w.push(format!("raised river middle +{:.2}m above edge", p.water_center_doming_m));
+        }
+        if p.bank_grey_rim_pct > 18.0 {
+            w.push(format!("desaturated grey bank rim {:.1}% > 18%", p.bank_grey_rim_pct));
         }
         if p.false_white_collar_pct > 8.0 {
             w.push(format!("false white collar {:.1}% > 8%", p.false_white_collar_pct));
@@ -712,14 +741,20 @@ fn analyze_temporal(seq: &[Vec<u8>], w: u32, h: u32) -> TemporalReport {
 
 // --- Physics-to-pixel alignment on GPU LatPoint ---
 
-fn analyze_lattice_physics(n: i32, pts: &[LatPointCpu], sun: glam::Vec3) -> PhysicsAlignmentReport {
-    use std::collections::HashMap;
+fn analyze_lattice_physics(zoom: &str, n: i32, pts: &[LatPointCpu], sun: glam::Vec3) -> PhysicsAlignmentReport {
+    use std::collections::{HashMap, VecDeque};
     if n <= 2 || pts.len() != (n as usize) * (n as usize) {
         return PhysicsAlignmentReport {
+            zoom: zoom.to_string(),
             wet_dabs: 0,
             dry_dabs: 0,
             water_depth_lum_rho: 0.0,
             river_flow_alignment: 0.0,
+            pure_white_water_pct: 0.0,
+            shallow_patchiness_ratio: 0.0,
+            water_center_doming_m: 0.0,
+            bank_grey_rim_pct: 0.0,
+            river_components: 0,
             false_white_collar_pct: 0.0,
             normal_light_rho: 0.0,
         };
@@ -742,11 +777,19 @@ fn analyze_lattice_physics(n: i32, pts: &[LatPointCpu], sun: glam::Vec3) -> Phys
         map.insert((p.key[0], p.key[1]), idx);
     }
 
+    let unpack_rgb = |pk: u32| -> (u8, u8, u8) {
+        ((pk & 0xFF) as u8, ((pk >> 8) & 0xFF) as u8, ((pk >> 16) & 0xFF) as u8)
+    };
     let unpack_lum = |pk: u32| -> f32 {
-        let r = (pk & 0xFF) as u8;
-        let g = ((pk >> 8) & 0xFF) as u8;
-        let b = ((pk >> 16) & 0xFF) as u8;
+        let (r, g, b) = unpack_rgb(pk);
         lum_of(r, g, b)
+    };
+    let unpack_sat = |pk: u32| -> f32 {
+        let (r, g, b) = unpack_rgb(pk);
+        let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+        let mx = rf.max(gf).max(bf);
+        let mn = rf.min(gf).min(bf);
+        if mx > 1e-4 { (mx - mn) / mx } else { 0.0 }
     };
     let unpack_normal = |pk: u32| -> glam::Vec3 {
         let nx = ((pk & 0xFF) as f32 / 255.0) * 2.0 - 1.0;
@@ -761,6 +804,16 @@ fn analyze_lattice_physics(n: i32, pts: &[LatPointCpu], sun: glam::Vec3) -> Phys
     let mut align_cnt = 0usize;
     let mut bank_wet = 0usize;
     let mut false_white = 0usize;
+    let mut pure_white_wet = 0usize;
+    let mut bank_rim_tot = 0usize;
+    let mut bank_grey_rim = 0usize;
+    let mut shallow_lums: Vec<f32> = Vec::new();
+    let mut mid_lums: Vec<f32> = Vec::new();
+    let mut center_y_sum = 0.0f64;
+    let mut center_y_cnt = 0usize;
+    let mut edge_y_sum = 0.0f64;
+    let mut edge_y_cnt = 0usize;
+    let mut wet_set: HashSet<(i32, i32)> = HashSet::new();
     let mut wet_dabs = 0usize;
     let mut dry_dabs = 0usize;
 
@@ -770,11 +823,37 @@ fn analyze_lattice_physics(n: i32, pts: &[LatPointCpu], sun: glam::Vec3) -> Phys
         let water = p.f0[1];
         let bank_d = p.f0[2];
         let lum = unpack_lum(p.pk[2]);
+        let sat = unpack_sat(p.pk[2]);
         let is_wet = water > NO_WATER * 0.5 && water - bed > 0.15;
+
+        if bank_d > -3.0 && bank_d < 3.0 {
+            bank_rim_tot += 1;
+            if sat < 0.14 && (0.22..=0.72).contains(&lum) {
+                bank_grey_rim += 1;
+            }
+        }
 
         if is_wet {
             wet_dabs += 1;
+            wet_set.insert((cx, cz));
             let depth = water - bed;
+            if lum > 0.82 && sat < 0.25 {
+                pure_white_wet += 1;
+            }
+            if depth < 2.2 {
+                shallow_lums.push(lum);
+            } else {
+                mid_lums.push(lum);
+            }
+            // Check whether the river middle is raised above its edges in Y.
+            if bank_d < -4.0 && bank_d > -14.0 {
+                center_y_sum += water as f64;
+                center_y_cnt += 1;
+            } else if bank_d > -3.0 && bank_d < -0.2 {
+                edge_y_sum += water as f64;
+                edge_y_cnt += 1;
+            }
+
             if p.f1[3] < 0.2 && depth_pairs.len() < 4000 {
                 depth_pairs.push((depth, lum));
             }
@@ -800,7 +879,6 @@ fn analyze_lattice_physics(n: i32, pts: &[LatPointCpu], sun: glam::Vec3) -> Phys
                     let gz = unpack_lum(pts[is_].pk[2]) - unpack_lum(pts[in_].pk[2]);
                     let g_len = (gx * gx + gz * gz).sqrt();
                     if g_len > 0.03 {
-                        // Streak direction is tangent to iso-luminance: (-gz, gx).
                         let tx = -gz / g_len;
                         let tz = gx / g_len;
                         let cos_a = ((tx * fx + tz * fz) / f_spd).abs();
@@ -818,11 +896,57 @@ fn analyze_lattice_physics(n: i32, pts: &[LatPointCpu], sun: glam::Vec3) -> Phys
         }
     }
 
+    let variance = |v: &[f32]| -> f32 {
+        if v.len() < 4 {
+            return 0.0;
+        }
+        let m = v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64;
+        (v.iter().map(|&x| (x as f64 - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt() as f32
+    };
+    let s_std = variance(&shallow_lums);
+    let m_std = variance(&mid_lums);
+    let shallow_patchiness_ratio = if m_std > 1e-4 { s_std / m_std } else { 0.0 };
+    let water_center_doming_m = if center_y_cnt > 10 && edge_y_cnt > 10 {
+        ((center_y_sum / center_y_cnt as f64) - (edge_y_sum / edge_y_cnt as f64)) as f32
+    } else {
+        0.0
+    };
+
+    // Count connected components of wet dabs (flags rivers breaking apart at close range).
+    let mut visited: HashSet<(i32, i32)> = HashSet::with_capacity(wet_set.len());
+    let mut river_components = 0usize;
+    let mut q = VecDeque::new();
+    for &start in &wet_set {
+        if !visited.insert(start) {
+            continue;
+        }
+        let mut sz = 0usize;
+        q.push_back(start);
+        while let Some((x, z)) = q.pop_front() {
+            sz += 1;
+            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let nb = (x + dx, z + dz);
+                if wet_set.contains(&nb) && visited.insert(nb) {
+                    q.push_back(nb);
+                }
+            }
+        }
+        if sz >= 4 {
+            river_components += 1;
+        }
+    }
+
     PhysicsAlignmentReport {
+        zoom: zoom.to_string(),
         wet_dabs,
         dry_dabs,
         water_depth_lum_rho: spearman_rho(&depth_pairs),
         river_flow_alignment: if align_cnt > 0 { (align_sum / align_cnt as f64) as f32 } else { 0.0 },
+        pure_white_water_pct: if wet_dabs > 0 { pure_white_wet as f32 * 100.0 / wet_dabs as f32 } else { 0.0 },
+        shallow_patchiness_ratio,
+        water_center_doming_m,
+        bank_grey_rim_pct: if bank_rim_tot > 0 { bank_grey_rim as f32 * 100.0 / bank_rim_tot as f32 } else { 0.0 },
+        river_components,
         false_white_collar_pct: if bank_wet > 0 { false_white as f32 * 100.0 / bank_wet as f32 } else { 0.0 },
         normal_light_rho: spearman_rho(&norm_pairs),
     }
