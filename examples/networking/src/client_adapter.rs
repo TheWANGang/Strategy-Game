@@ -1246,7 +1246,7 @@ mod tests {
     #[test]
     fn application_snapshot_round_trips_with_protobuf() {
         let snapshot = ClientGameStateSnapshot {
-            game_id: b"game".to_vec(),
+            game_id: b"client-demo".to_vec(),
             sequence: 7,
             last_completed_turn: Some(2),
             history: vec![ClientActionTurn {
@@ -1260,7 +1260,7 @@ mod tests {
                 }],
             }],
             network_state: RestoredGameState {
-                game_id: b"game".to_vec(),
+                game_id: b"client-demo".to_vec(),
                 initial_roster: Roster::new(1, [peer(1), peer(2)]).expect("roster"),
                 initial_leadership_proof: vec![4, 5, 6],
                 history: Vec::new(),
@@ -1286,6 +1286,14 @@ mod tests {
             },
             signature: vec![1, 2, 3],
         };
+        assert!(snapshot.turn_state_is_consistent());
+        let mut stale_turn = snapshot.clone();
+        stale_turn.last_completed_turn = Some(1);
+        assert!(!stale_turn.turn_state_is_consistent());
+        let mut inconsistent_previous = snapshot.clone();
+        inconsistent_previous.network_state.previous_turn = Some(turnstate::TurnId(1));
+        assert!(!inconsistent_previous.turn_state_is_consistent());
+
         let mut changed_signature = snapshot.clone();
         changed_signature.signature.push(4);
         assert_eq!(

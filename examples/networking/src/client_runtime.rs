@@ -30,7 +30,7 @@ type DemoEventResult =
     Result<ClientEvent<DemoAction, ClientAppEvent, String>, netclient::ClientError>;
 
 const TURN_TIMER: Duration = Duration::from_mins(1);
-const LOG_COLLECTION_TIMER: Duration = Duration::from_secs(10);
+const LOG_COLLECTION_TIMER: Duration = Duration::from_secs(2);
 const SNAPSHOT_COLLECTION_WINDOW: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -59,10 +59,16 @@ impl AppState {
         network_state: RestoredGameState<DemoAction, String>,
         sequence: u64,
         signature: Vec<u8>,
-    ) -> Option<ClientGameStateSnapshot> {
-        let game_id = self.game_id.clone()?;
-        (network_state.game_id == game_id).then_some(())?;
-        Some(ClientGameStateSnapshot {
+    ) -> Result<Option<ClientGameStateSnapshot>, String> {
+        let Some(game_id) = self.game_id.clone() else {
+            return Ok(None);
+        };
+        if network_state.game_id != game_id {
+            return Err(
+                "The client game state belongs to a different application game.".to_owned(),
+            );
+        }
+        let snapshot = ClientGameStateSnapshot {
             game_id,
             sequence,
             last_completed_turn: self.last_completed_turn,
@@ -82,7 +88,14 @@ impl AppState {
                 .collect(),
             network_state,
             signature,
-        })
+        };
+        if !snapshot.turn_state_is_consistent() {
+            return Err(
+                "The application and client turn states disagree; refusing to publish a snapshot."
+                    .to_owned(),
+            );
+        }
+        Ok(Some(snapshot))
     }
 
     fn restore(&mut self, snapshot: ClientGameStateSnapshot) -> Result<(), String> {
@@ -90,27 +103,9 @@ impl AppState {
             return Err("The client game-state snapshot has an invalid game id.".to_owned());
         }
         if snapshot.network_state.game_id != snapshot.game_id
-            || snapshot.network_state.turn_id.0
-                != snapshot
-                    .last_completed_turn
-                    .map_or(Some(0), |turn| turn.checked_add(1))
-                    .ok_or_else(|| "The snapshot turn identifier overflowed.".to_owned())?
+            || !snapshot.turn_state_is_consistent()
         {
             return Err("The snapshot network state does not match app history.".to_owned());
-        }
-        if snapshot
-            .network_state
-            .turn_checkpoint
-            .as_ref()
-            .is_some_and(|checkpoint| {
-                checkpoint.context.game_id.as_bytes() != snapshot.game_id.as_slice()
-                    || snapshot
-                        .last_completed_turn
-                        .map_or(Some(0), |turn| turn.checked_add(1))
-                        != Some(checkpoint.context.turn_id.0)
-            })
-        {
-            return Err("The snapshot turn reducer does not follow its app history.".to_owned());
         }
         let mut history = BTreeMap::new();
         for turn in snapshot.history {
@@ -864,7 +859,6 @@ impl Runtime {
                     "Turn {} resolved: {result}.",
                     context.turn_id.0 + 1
                 ));
-                self.publish_snapshot().await?;
             }
         }
         Ok(())
@@ -1090,7 +1084,7 @@ impl Runtime {
             .ok_or_else(|| "The game snapshot sequence is exhausted.".to_owned())?;
         let Some(mut snapshot) =
             self.app_state
-                .snapshot(network_state, self.app_state.snapshot_sequence, Vec::new())
+                .snapshot(network_state, self.app_state.snapshot_sequence, Vec::new())?
         else {
             return Ok(None);
         };

@@ -1018,7 +1018,8 @@ impl<C: ClientCodec> Client<C> {
     /// # Errors
     ///
     /// Returns an error if the batch does not belong to the local seat or
-    /// current open turn, or if signing fails.
+    /// current turn, if the turn is outside its open/final-log-collection
+    /// phases, or if signing fails.
     pub async fn sign_action_batch(
         &self,
         batch: ActionBatch<C::Action>,

@@ -20,11 +20,14 @@ where
     <T::Session as mesh::transport::PeerSession>::Channel: 'static,
 {
     /// Validate and sign the local player's ordered action batch.
+    ///
+    /// Signing is valid while the turn is open or while the reducer is
+    /// collecting final logs after turn close.
     pub(super) fn sign_action_batch(
         &self,
         batch: ActionBatch<K::Action>,
     ) -> Result<SignedActionBatch<K::Action>, ClientError> {
-        self.validate_action_batch(&batch, false)?;
+        self.validate_action_batch(&batch)?;
         let statement = self
             .codec
             .action_batch_signing_bytes(&batch)
@@ -37,7 +40,6 @@ where
     pub(super) fn validate_action_batch(
         &self,
         batch: &ActionBatch<K::Action>,
-        allow_collecting: bool,
     ) -> Result<(), ClientError> {
         let game = self
             .game
@@ -58,11 +60,9 @@ where
             ));
         }
         let phase = game.coordinator.as_ref().map(TurnCoordinator::phase);
-        if !(matches!(phase, Some(TurnPhase::Open))
-            || allow_collecting && matches!(phase, Some(TurnPhase::CollectingLogs)))
-        {
+        if !action_batch_phase_is_valid(phase) {
             return Err(ClientError::message(
-                "action batches can only be signed during an open turn",
+                "action batches can only be signed during an open turn or final-log collection",
             ));
         }
         Ok(())
@@ -73,7 +73,7 @@ where
         &mut self,
         signed: SignedActionBatch<K::Action>,
     ) -> Result<(), ClientError> {
-        self.validate_action_batch(&signed.batch, true)?;
+        self.validate_action_batch(&signed.batch)?;
         let statement = self
             .codec
             .action_batch_signing_bytes(&signed.batch)
@@ -88,6 +88,7 @@ where
                 "action batch signature does not match the local peer",
             ));
         }
+
         let referee = self.active_referee()?;
         if referee == local {
             self.accept_signed_batch(local, signed, true).await
@@ -748,6 +749,10 @@ where
         }
         self.emit(ClientEvent::TurnChanged(status)).await
     }
+}
+
+pub(super) fn action_batch_phase_is_valid(phase: Option<TurnPhase>) -> bool {
+    matches!(phase, Some(TurnPhase::Open | TurnPhase::CollectingLogs))
 }
 
 pub(super) fn normalize_turn_checkpoint<R, A>(

@@ -49,3 +49,30 @@ pub(crate) struct ClientGameStateSnapshot {
     /// Signature from the checkpoint referee over the complete snapshot.
     pub(crate) signature: Vec<u8>,
 }
+
+impl ClientGameStateSnapshot {
+    /// Check that app history, network state, and reducer checkpoint describe
+    /// the same next turn.
+    pub(crate) fn turn_state_is_consistent(&self) -> bool {
+        let expected_turn = match self.last_completed_turn {
+            Some(turn) => turn.checked_add(1),
+            None => Some(0),
+        };
+        let Some(expected_turn) = expected_turn else {
+            return false;
+        };
+        if self.network_state.turn_id.0 != expected_turn
+            || self.network_state.previous_turn.map(|turn| turn.0) != self.last_completed_turn
+        {
+            return false;
+        }
+        self.network_state
+            .turn_checkpoint
+            .as_ref()
+            .is_none_or(|checkpoint| {
+                checkpoint.context.game_id.as_bytes() == self.game_id
+                    && checkpoint.context.turn_id.0 == expected_turn
+                    && checkpoint.previous_turn.map(|turn| turn.0) == self.last_completed_turn
+            })
+    }
+}

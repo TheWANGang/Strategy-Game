@@ -46,3 +46,23 @@ fn admission_waits_for_boundary_and_application_restore_acknowledgment() {
     );
     assert!(progress.record_boundary(8).is_err());
 }
+
+/// Final action batches remain signable while the reducer collects them.
+#[test]
+fn action_batches_are_signable_until_log_collection_ends() {
+    use turnstate::TurnPhase;
+
+    assert!(super::turns::action_batch_phase_is_valid(Some(
+        TurnPhase::Open
+    )));
+    assert!(super::turns::action_batch_phase_is_valid(Some(
+        TurnPhase::CollectingLogs
+    )));
+    assert!(!super::turns::action_batch_phase_is_valid(Some(
+        TurnPhase::WaitingForAiLogs
+    )));
+    assert!(!super::turns::action_batch_phase_is_valid(Some(
+        TurnPhase::AwaitingResolution
+    )));
+    assert!(!super::turns::action_batch_phase_is_valid(None));
+}

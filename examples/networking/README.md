@@ -60,8 +60,9 @@ for demonstration only, not a secure wallet or production identity system.
    boundary, so the new player joins the next turn.
 
 The demo resolver accepts every submitted action and supplies no game rules.
-The referee's example turn timer is 60 seconds; missing-log collection is
-limited to 10 seconds. These are application-level choices, not networking
+The referee's example turn timer is 60 seconds; missing-log collection has a
+2-second fallback for peers that do not submit. Turns resolve as soon as all
+player batches arrive. These are application-level choices, not networking
 library policy.
 
 ## Recovery and ownership

@@ -1,5 +1,5 @@
-use std::cell::{RefCell, RefMut};
-use std::collections::{BTreeMap, VecDeque};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 
 use futures_channel::mpsc::UnboundedSender;
 use mesh::{PeerId, PeerStatus, PeerTopology};
@@ -14,7 +14,6 @@ use crate::Command;
 use crate::demo_action::DemoAction;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
-const MAX_LOG_ENTRIES: usize = 80;
 
 type EventHandler = Closure<dyn FnMut(Event)>;
 
@@ -54,7 +53,7 @@ pub(crate) struct GameActionTurn {
 
 pub(crate) struct Ui {
     document: Document,
-    logs: RefCell<VecDeque<String>>,
+    log_count: Cell<usize>,
 }
 
 impl Ui {
@@ -65,7 +64,7 @@ impl Ui {
             .ok_or_else(|| wasm_bindgen::JsValue::from_str("browser document is unavailable"))?;
         let ui = Self {
             document,
-            logs: RefCell::new(VecDeque::new()),
+            log_count: Cell::new(0),
         };
         ui.initialize_connection_fields()?;
         Ok(ui)
@@ -178,10 +177,9 @@ impl Ui {
     }
 
     pub(crate) fn log(&self, message: impl Into<String>) {
-        let mut logs = self.logs.borrow_mut();
-        logs.push_front(message.into());
-        logs.truncate(MAX_LOG_ENTRIES);
-        self.render_log(&logs);
+        let count = self.log_count.get().saturating_add(1);
+        self.log_count.set(count);
+        self.render_log(message.into(), count);
     }
 
     pub(crate) fn render_network(
@@ -528,23 +526,17 @@ impl Ui {
         Ok(())
     }
 
-    fn render_log(&self, logs: &RefMut<'_, VecDeque<String>>) {
+    fn render_log(&self, message: String, count: usize) {
         let Ok(list) = self.element("network-log") else {
             return;
         };
-        list.set_inner_html("");
-        for message in logs.iter() {
-            let Ok(row) = self.document.create_element("li") else {
-                continue;
-            };
-            row.set_text_content(Some(message));
-            let _ = list.append_child(&row);
-        }
-        set_text(
-            &self.document,
-            "log-count",
-            &format!("{} events", logs.len()),
-        );
+        let Ok(row) = self.document.create_element("li") else {
+            return;
+        };
+        row.set_text_content(Some(&message));
+        let first = list.first_child();
+        let _ = list.insert_before(&row, first.as_ref());
+        set_text(&self.document, "log-count", &format!("{count} events"));
     }
 
     fn element(&self, id: &str) -> Result<Element, wasm_bindgen::JsValue> {
