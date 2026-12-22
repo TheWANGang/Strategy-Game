@@ -35,7 +35,7 @@ pub(super) struct Forest {
     pub(super) part_args_buf: wgpu::Buffer,
     parts_buf: wgpu::Buffer,
     forest_buf: wgpu::Buffer,
-    cached_parts_key: [f32; 17],
+    cached_parts_key: [f32; 18],
     cached_cell0: [i64; 2],
 }
 
@@ -54,13 +54,27 @@ pub(super) struct ForestView {
     pub house_count: u32,
     pub out: [u32; 2],
     pub hearth: [f32; 4],
-    pub deco_counts: [u32; 2],
+    pub marks: [u32; 3],
     pub has_cover: bool,
     pub focus_local: Vec3,
     /// Top of the forest layer: the highest ground round the view plus the tallest tree.
     pub top_m: f32,
     /// Nothing but the clock changed since the last frame.
     pub still: bool,
+}
+
+/// What `cs_prop_sites` finds: two vec4 for each house, the hearth and each prop site.
+fn prop_sites_size(house_slots: u32) -> u64 {
+    u64::from(house_slots + 1 + PROP_SIDE * PROP_SIDE) * 32
+}
+
+fn prop_sites(device: &wgpu::Device, house_slots: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("cdlod prop sites"),
+        size: prop_sites_size(house_slots),
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    })
 }
 
 impl Forest {
@@ -202,12 +216,7 @@ impl Forest {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let prop_sites_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cdlod prop sites"),
-            size: (MAX_HOUSES as u32 + 1 + PROP_SIDE * PROP_SIDE) as u64 * 32,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
+        let prop_sites_buf = prop_sites(device, 4096);
         let smoke_pipeline = field_pipeline(
             "cdlod chimney smoke pipeline",
             "vs_smoke",
@@ -280,14 +289,14 @@ impl Forest {
             part_args_buf,
             parts_buf,
             forest_buf,
-            cached_parts_key: [f32::NAN; 17],
+            cached_parts_key: [f32::NAN; 18],
             cached_cell0: [0; 2],
         }
     }
 
     /// Forget the cached parts (a new world, or a reset).
     pub fn invalidate(&mut self) {
-        self.cached_parts_key = [f32::NAN; 17];
+        self.cached_parts_key = [f32::NAN; 18];
         self.prop_ground_stale = true;
     }
 
@@ -317,6 +326,11 @@ impl Forest {
             ..
         } = *v;
         let [out_w, out_h] = v.out;
+        // A slot for every house, then the props'. (More houses are never a still view.)
+        let house_slots = house_count.max(1);
+        if self.prop_sites_buf.size() < prop_sites_size(house_slots) {
+            self.prop_sites_buf = prop_sites(device, house_slots.next_power_of_two());
+        }
         // The tree sites to consider: world-fixed lattice cells round the view.
         let aspect = out_w as f32 / out_h.max(1) as f32;
         let (cell0, side) = tree_window(target_world, half_width_m, aspect, v.pitch_deg);
@@ -387,8 +401,9 @@ impl Forest {
             hearth[0] + origin.origin_m.x as f32,
             hearth[2] + origin.origin_m.z as f32,
             hearth[3],
-            v.deco_counts[0] as f32,
-            v.deco_counts[1] as f32,
+            v.marks[0] as f32,
+            v.marks[1] as f32,
+            v.marks[2] as f32,
             landmark_count as f32,
             if v.has_cover { 1.0 } else { 0.0 },
             side as f32,
@@ -443,7 +458,7 @@ impl Forest {
         let props = half_width_m <= 2_800.0;
         // Nothing in them moves with time, so a still view keeps them.
         if !v.still && (props || house_count > 0) {
-            let slots = MAX_HOUSES as u32 + if props { 1 + PROP_SIDE * PROP_SIDE } else { 0 };
+            let slots = house_slots + if props { 1 + PROP_SIDE * PROP_SIDE } else { 0 };
             let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cdlod prop sites bg"),
                 layout: &self.prop_cs_bgl,

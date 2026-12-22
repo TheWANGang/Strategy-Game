@@ -101,9 +101,17 @@ fn bridge_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> f32 {
     let water = hl - BRIDGE_BANK_M; // half the span over water
     // The parapet or rail, thick enough to hold a pixel.
     let thick = max(0.32, px * 0.45);
-    let rail = max(max(abs(abs(q.z) - hw + thick) - thick, q.y - top - PARAPET_M), max(top - 0.6 - q.y, ends));
-    if st.wall == WALL_STONE {
-        let body = max(max(abs(q.z) - hw, q.y - top), max(-BRIDGE_DEEP_M - q.y, ends));
+    // Going up: what stands in the water first, then the roadway, from the near bank to the far.
+    let up = 1.0 - st.undone;
+    let stone = st.wall == WALL_STONE;
+    let laid_to = q.x + hl - 2.0 * hl * turn(up, 0.3, 0.8);
+    let railed_to = q.x + hl - 2.0 * hl * turn(up, select(0.5, 0.85, stone), 1.0);
+    var rail = max(max(abs(abs(q.z) - hw + thick) - thick, q.y - top - PARAPET_M), max(top - 0.6 - q.y, ends));
+    rail = max(rail, select(-1.0, railed_to, st.undone > 0.0));
+    if stone {
+        // Course on course.
+        let high = select(top, min(top, floor(turn(up, 0.0, 0.85) * (top + BRIDGE_DEEP_M) / 0.7) * 0.7 - BRIDGE_DEEP_M), st.undone > 0.0);
+        let body = max(max(abs(q.z) - hw, q.y - high), max(-BRIDGE_DEEP_M - q.y, ends));
         // Round arches between piers, as many as the span needs.
         let n = max(round(water * 2.0 / 11.0), 1.0);
         let bay = water * 2.0 / n;
@@ -115,10 +123,12 @@ fn bridge_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> f32 {
         return min(max(body, -arch), rail) * 0.8;
     }
     // Timber: a deck on pairs of posts, with an open rail.
-    let deck = max(max(abs(q.z) - hw, abs(q.y - top + 0.35) - 0.35), ends);
+    var deck = max(max(abs(q.z) - hw, abs(q.y - top + 0.35) - 0.35), ends);
+    deck = max(deck, select(-1.0, laid_to, st.undone > 0.0));
+    let driven = mix(-BRIDGE_DEEP_M, top, turn(up, 0.0, 0.35));
     let gap = max(water * 2.0 / max(round(water * 2.0 / 6.0), 1.0), 1.0);
     let post_x = abs(fract(q.x / gap) - 0.5) * gap;
-    let post = max(max(gap * 0.5 - 0.35 - post_x, abs(abs(q.z) - hw + 0.4) - 0.35), max(q.y - top, -BRIDGE_DEEP_M - q.y));
+    let post = max(max(gap * 0.5 - 0.35 - post_x, abs(abs(q.z) - hw + 0.4) - 0.35), max(q.y - driven, -BRIDGE_DEEP_M - q.y));
     let bars = max(rail, 0.35 - abs(q.y - top - 0.55));
     return min(min(deck, max(post, abs(q.x) - water)), bars) * 0.8;
 }
@@ -133,7 +143,8 @@ fn awning_sdf(q: vec3<f32>, half: vec2<f32>, eaves: f32, rise: f32, px: f32) -> 
 // A stall: the awning, four posts and a counter on the side it sells from.
 fn stall_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
     let half = vec2<f32>(h.pos_yaw.w, h.dims.x) * 0.5;
-    let wall = h.dims.y;
+    let up = 1.0 - st.undone;
+    let wall = h.dims.y * mix(0.1, 1.0, turn(up, 0.0, 0.3));
     // Posts too thin for a pixel are left out: the awning alone carries the stall from afar.
     let post = select(max(0.15, px * 0.35), -1.0, px > 0.9);
     let corner = abs(q.xz) - half + 0.35;
@@ -145,7 +156,7 @@ fn stall_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
     );
     // The awning goes up last; left out, it tears away strip by strip.
     let strip = house_rnd(h, 20u + u32(clamp(floor(q.x / 0.95 + 8.5), 0.0, 16.0)));
-    let bare = st.undone > 0.4 || (st.ruin > 0.0 && strip < st.ruin * 1.3);
+    let bare = (st.undone > 0.0 && strip > turn(up, 0.3, 0.98)) || (st.ruin > 0.0 && strip < st.ruin * 1.3);
     let awning = awning_sdf(q, half, wall, h.dims.z, px);
     // Where it is missing, no further than the next strip may be.
     var out = vec2<f32>(select(awning, max(awning, 0.4), bare), f32(PART_ROOF));
@@ -164,12 +175,16 @@ fn well_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
     let wall = h.dims.y;
     let r = half.y * 0.8;
     let from_mid = length(q.xz);
-    let ring = max(max(from_mid - r, abs(q.y - 0.1) - 1.5), min(r * 0.66 - from_mid, q.y - 0.7));
-    let posts = max(max(abs(abs(q.x) - r * 0.85), abs(q.z)) - max(0.18, px * 0.4), max(q.y - wall - h.dims.z * 0.5, -q.y));
+    let up = 1.0 - st.undone;
+    let sunk = q.y + 1.6 * (1.0 - turn(up, 0.0, 0.3));
+    let ring = max(max(from_mid - r, abs(sunk - 0.1) - 1.5), min(r * 0.66 - from_mid, sunk - 0.7));
+    let high = (wall + h.dims.z * 0.5) * turn(up, 0.3, 0.6);
+    let posts = max(max(abs(abs(q.x) - r * 0.85), abs(q.z)) - max(0.18, px * 0.4), max(q.y - high, -q.y));
     // The ring is dug and laid first and lasts longest.
-    let roofed = st.undone < 0.3 && st.ruin < 0.45;
-    var out = vec2<f32>(select(1e3, awning_sdf(q, half, wall, h.dims.z, px), roofed), f32(PART_ROOF));
-    if posts < out.x && st.undone < 0.6 && st.ruin < 0.75 {
+    let roofed = up > 0.6 && st.ruin < 0.45;
+    let roof_half = half * max(turn(up, 0.6, 0.95), 0.05);
+    var out = vec2<f32>(select(1e3, awning_sdf(q, roof_half, wall, h.dims.z, px), roofed), f32(PART_ROOF));
+    if posts < out.x && up > 0.3 && st.ruin < 0.75 {
         out = vec2<f32>(posts, f32(PART_WALL));
     }
     if ring < out.x {
@@ -353,7 +368,7 @@ fn works_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
     }
 
     // Beams stacked on the floor, used up as the frame rises.
-    let stack_m = 0.75 * (1.0 - turn(up, 0.1, 0.55));
+    let stack_m = 0.75 * turn(up, 0.0, 0.06) * (1.0 - turn(up, 0.1, 0.55));
     if st.undone > 0.0 && stack_m > 0.05 {
         let p = q - vec3<f32>(hl * 0.3, stack_m, 0.0);
         out = works_add(out, sd_box(p, vec3<f32>(hl * 0.45, stack_m, hw * 0.34)), PART_FRAME);
@@ -367,7 +382,7 @@ fn works_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
         let gap = max(3.2, px * 8.0);
         let upright = abs(fract(along / gap) - 0.5) * gap - pole;
         let ledger = abs(fract(q.y / gap) - 0.5) * gap - pole;
-        let high = (wall + roof * 0.5) * clamp(turn(up, 0.04, 0.6) + 0.12, 0.0, 1.0) * (1.0 - turn(st.ruin, 0.1, 0.4));
+        let high = (wall + roof * 0.5) * clamp(turn(up, 0.0, 0.6) * 1.1, 0.0, 1.0) * (1.0 - turn(up, 0.9, 1.0)) * (1.0 - turn(st.ruin, 0.1, 0.4));
         let poles = max(max(abs(ring) - pole, min(upright, ledger)), max(q.y - high, -foot - q.y));
         out = works_add(out, poles, PART_FRAME);
     }

@@ -138,36 +138,56 @@ struct HouseInst {
     seed: [u32; 4],
 }
 
-const MAX_DECO_SEGS: usize = 512;
-const MAX_DECO_PLOTS: usize = 1280;
-const MAX_DECO_GROUPS: usize = 192;
-const MAX_HOUSES: usize = 4096;
-
-/// Settlement ground decoration for the terrain and tree shaders: path segments and plots
-/// (yards, gardens, greens), in floating-origin local metres.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct DecoUniform {
-    counts: [u32; 4], // x: segments, y: plots, z: groups
-    // Plot entries carry the generalisation scale in [1].z; path widths use it too.
-    segs: [[f32; 4]; MAX_DECO_SEGS],       // p0.xz, p1.xz
-    plots: [[f32; 4]; MAX_DECO_PLOTS * 2], // [cx, cz, yaw, kind], [half x, half z, 0, 0]
-    // One group per street, row of plots or field, so a pixel only tests what it may lie in:
-    // [min x, min z, max x, max z] (local m, with margin), [seg0, seg1, plot0, plot1].
-    groups: [[f32; 4]; MAX_DECO_GROUPS * 2],
+/// Settlement ground marks for the terrain and tree shaders, in floating-origin local metres:
+/// path segments and plots (yards, gardens, greens). There is room for however many are in
+/// view: the buffer grows (deco.wgsl reads it).
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Deco {
+    segs: Vec<[f32; 4]>,       // p0.xz, p1.xz
+    plots: Vec<[[f32; 4]; 2]>, // [cx, cz, yaw, kind], [half x, half z, amount, 0]
+    // One group per street, row of plots or field, and one town per settlement, so a pixel only
+    // tests what it may lie in: [min x, min z, max x, max z] (with margin), then the group's
+    // [seg0, seg1, plot0, plot1] or the town's [group0, group1, 0, 0].
+    groups: Vec<[[f32; 4]; 2]>,
+    towns: Vec<[[f32; 4]; 2]>,
 }
 
-/// Ground marks being added to a `DecoUniform` under one box.
+impl Deco {
+    /// As the shader reads it: the counts, then the segments, plots, groups and towns.
+    fn rows(&self) -> Vec<[u32; 4]> {
+        let mut out = vec![self.counts()];
+        let pairs = self.plots.iter().chain(&self.groups).chain(&self.towns).flatten();
+        out.extend(self.segs.iter().chain(pairs).map(|r| r.map(f32::to_bits)));
+        out
+    }
+
+    fn counts(&self) -> [u32; 4] {
+        [self.segs.len(), self.plots.len(), self.groups.len(), self.towns.len()].map(|n| n as u32)
+    }
+
+    /// Puts the groups from `group0` on under one box.
+    fn close_town(&mut self, group0: usize) {
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for [g, _] in &self.groups[group0..] {
+            b = [b[0].min(g[0]), b[1].min(g[1]), b[2].max(g[2]), b[3].max(g[3])];
+        }
+        if group0 < self.groups.len() {
+            self.towns.push([b, [group0 as f32, self.groups.len() as f32, 0.0, 0.0]]);
+        }
+    }
+}
+
+/// Ground marks being added to a `Deco` under one box.
 struct DecoGroup {
-    seg0: u32,
-    plot0: u32,
+    seg0: usize,
+    plot0: usize,
     lo: [f32; 2],
     hi: [f32; 2],
 }
 
 impl DecoGroup {
-    fn new(deco: &DecoUniform) -> Self {
-        Self { seg0: deco.counts[0], plot0: deco.counts[1], lo: [f32::MAX; 2], hi: [f32::MIN; 2] }
+    fn new(deco: &Deco) -> Self {
+        Self { seg0: deco.segs.len(), plot0: deco.plots.len(), lo: [f32::MAX; 2], hi: [f32::MIN; 2] }
     }
 
     fn grow(&mut self, c: [f32; 2], r: f32) {
@@ -177,39 +197,25 @@ impl DecoGroup {
         }
     }
 
-    fn seg(&mut self, deco: &mut DecoUniform, a: [f32; 2], b: [f32; 2]) {
-        let n = deco.counts[0] as usize;
-        if n < MAX_DECO_SEGS {
-            deco.segs[n] = [a[0], a[1], b[0], b[1]];
-            deco.counts[0] += 1;
-            self.grow(a, 0.0);
-            self.grow(b, 0.0);
-        }
+    fn seg(&mut self, deco: &mut Deco, a: [f32; 2], b: [f32; 2]) {
+        deco.segs.push([a[0], a[1], b[0], b[1]]);
+        self.grow(a, 0.0);
+        self.grow(b, 0.0);
     }
 
-    fn plot(&mut self, deco: &mut DecoUniform, c: [f32; 2], yaw: f32, half: [f32; 2], kind: settlement::PlotKind) {
-        let n = deco.counts[1] as usize;
-        if n < MAX_DECO_PLOTS {
-            deco.plots[n * 2] = [c[0], c[1], yaw, kind as u32 as f32];
-            deco.plots[n * 2 + 1] = [half[0], half[1], 1.0, 0.0];
-            deco.counts[1] += 1;
-            self.grow(c, half[0].hypot(half[1]));
-        }
+    fn plot(&mut self, deco: &mut Deco, c: [f32; 2], half: [f32; 2], p: &settlement::Plot) {
+        deco.plots.push([[c[0], c[1], p.yaw, p.kind as u32 as f32], [half[0], half[1], p.amount, 0.0]]);
+        self.grow(c, half[0].hypot(half[1]));
     }
 
-    /// Files the group, or takes its marks back if there is no room for another box.
-    fn close(self, deco: &mut DecoUniform, margin: f32) {
-        let n = deco.counts[2] as usize;
-        let some = deco.counts[0] > self.seg0 || deco.counts[1] > self.plot0;
-        if some && n < MAX_DECO_GROUPS {
-            deco.groups[n * 2] =
-                [self.lo[0] - margin, self.lo[1] - margin, self.hi[0] + margin, self.hi[1] + margin];
-            deco.groups[n * 2 + 1] =
-                [self.seg0 as f32, deco.counts[0] as f32, self.plot0 as f32, deco.counts[1] as f32];
-            deco.counts[2] += 1;
-        } else {
-            deco.counts[0] = self.seg0;
-            deco.counts[1] = self.plot0;
+    /// Files the group.
+    fn close(self, deco: &mut Deco, margin: f32) {
+        let (segs, plots) = (deco.segs.len(), deco.plots.len());
+        if segs > self.seg0 || plots > self.plot0 {
+            deco.groups.push([
+                [self.lo[0] - margin, self.lo[1] - margin, self.hi[0] + margin, self.hi[1] + margin],
+                [self.seg0 as f32, segs as f32, self.plot0 as f32, plots as f32],
+            ]);
         }
     }
 }
@@ -267,6 +273,8 @@ pub struct CdlodRenderer {
     trains_shadowed: bool,
     /// Goes up whenever a settlement changes: the ground drawn under it is kept till then.
     settlements_rev: u32,
+    /// The second up to which the settlements have been eased.
+    eased_to_s: f32,
     clock: web_time::Instant,
     time_override_s: Option<f32>,
     pub weather: weather::Weather,
@@ -283,7 +291,7 @@ pub struct CdlodRenderer {
     cached_tile_rect: [f32; 4],
     cached_shadow_key: [f32; 6],
     /// What the last frame was drawn from, its clock aside.
-    last_inputs: Option<(FrameUniform, Box<DecoUniform>, Vec<HouseInst>)>,
+    last_inputs: Option<(FrameUniform, Deco, Vec<HouseInst>)>,
     /// The last frame's `look_key`, view_proj and origin (`GroundView::was`).
     last_look: Option<([f32; 17], [[f32; 4]; 4], [f32; 4])>,
     macro_view: Option<wgpu::TextureView>,
@@ -411,7 +419,7 @@ impl CdlodRenderer {
 
         let deco_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod settlement deco"),
-            size: std::mem::size_of::<DecoUniform>() as u64,
+            size: 1 << 16, // grows as needed
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -521,6 +529,7 @@ impl CdlodRenderer {
             last_inputs: None,
             last_look: None,
             settlements_rev: 0,
+            eased_to_s: 0.0,
             macro_view: None,
             rock_view: None,
             drain_view: None,
@@ -572,6 +581,14 @@ impl CdlodRenderer {
         self.settlements_rev += 1;
         for s in &mut self.settlements {
             s.grow(density);
+        }
+    }
+
+    /// Shows every settlement as its parcels are now, instead of easing to it.
+    pub fn settle_villages(&mut self) {
+        self.settlements_rev += 1;
+        for s in &mut self.settlements {
+            s.settle();
         }
     }
 
@@ -723,6 +740,7 @@ impl CdlodRenderer {
             })
             .collect();
         self.grow_villages(self.village_density);
+        self.settle_villages();
         self.upload_rivers(device, segs);
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
@@ -1183,13 +1201,26 @@ impl CdlodRenderer {
             }
         }
 
+        // What has changed in the settlements is worked on as time goes by.
+        let time_s = self
+            .time_override_s
+            .unwrap_or_else(|| self.clock.elapsed().as_secs_f32());
+        let dt = (time_s - self.eased_to_s).clamp(0.0, 0.25);
+        self.eased_to_s = time_s;
+        for st in &mut self.settlements {
+            if st.ease(dt) {
+                self.settlements_rev += 1;
+            }
+        }
+
         // Settlements in view: ground decoration and house instances, in local metres.
-        let mut deco = DecoUniform::zeroed();
+        let mut deco = Deco::default();
         let mut houses: Vec<HouseInst> = Vec::new();
         let view_r = span as f64 * 0.75;
         // Margin round a group's box: widest path half width, worn-edge fray and contact shade.
         let deco_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * ART_SCALE as f32;
-        let deco_margin = 6.0 + 3.0 * deco_px_m + 2.0;
+        // No less than plants keep away (`clearing` in deco.wgsl).
+        let deco_margin = 10.0 + 3.0 * deco_px_m;
         for st in &self.settlements {
             let hd = st
                 .hearth
@@ -1203,6 +1234,7 @@ impl CdlodRenderer {
             };
             // Laid out at HOUSE_SCALE; drawn at the shared exaggeration, in place.
             let k = SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
+            let group0 = deco.groups.len();
             for street in st.worn() {
                 let mut group = DecoGroup::new(&deco);
                 for (a, b) in street {
@@ -1213,24 +1245,22 @@ impl CdlodRenderer {
             for cluster in st.plots() {
                 let mut group = DecoGroup::new(&deco);
                 for pl in cluster {
-                    let half = [pl.half[0] * k, pl.half[1] * k];
-                    group.plot(&mut deco, loc(pl.pos), pl.yaw, half, pl.kind);
+                    group.plot(&mut deco, loc(pl.pos), [pl.half[0] * k, pl.half[1] * k], &pl);
                 }
                 group.close(&mut deco, deco_margin);
             }
+            deco.close_town(group0);
             for h in st.houses() {
-                if houses.len() < MAX_HOUSES {
-                    let c = loc(h.pos);
-                    houses.push(HouseInst {
-                        pos_yaw: [c[0], c[1], h.yaw, h.length * k],
-                        dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
-                        seed: [h.seed & 0xffff, 0, h.style(), 0],
-                    });
-                }
+                let c = loc(h.pos);
+                houses.push(HouseInst {
+                    pos_yaw: [c[0], c[1], h.yaw, h.length * k],
+                    dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
+                    seed: [h.seed & 0xffff, 0, h.style(), 0],
+                });
             }
         }
         for h in &self.stations {
-            if houses.len() < MAX_HOUSES && h.pos.distance(glam::DVec2::new(target_world.x, target_world.z)) < view_r {
+            if h.pos.distance(glam::DVec2::new(target_world.x, target_world.z)) < view_r {
                 let l = origin.to_local(DVec3::new(h.pos.x, 0.0, h.pos.y));
                 houses.push(HouseInst {
                     pos_yaw: [l.x, l.z, h.yaw, h.length],
@@ -1239,7 +1269,17 @@ impl CdlodRenderer {
                 });
             }
         }
-        queue.write_buffer(&self.deco_buf, 0, bytemuck::bytes_of(&deco));
+        let rows = deco.rows();
+        let bytes: &[u8] = bytemuck::cast_slice(&rows);
+        if self.deco_buf.size() < bytes.len() as u64 {
+            self.deco_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cdlod settlement deco"),
+                size: (bytes.len() as u64).next_power_of_two(),
+                usage: self.deco_buf.usage(),
+                mapped_at_creation: false,
+            });
+        }
+        queue.write_buffer(&self.deco_buf, 0, bytes);
         let house_count = houses.len() as u32;
         let dummy_house = [HouseInst::zeroed()];
         let house_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1253,10 +1293,6 @@ impl CdlodRenderer {
         });
 
         let art_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * ART_SCALE as f32;
-        let time_s = self
-            .time_override_s
-            .unwrap_or_else(|| self.clock.elapsed().as_secs_f32());
-
         // Railways in view: what stands, then the trains, then their steam.
         let rail = self.railways.draw(target_world, view_r, art_px_m, time_s as f64, &origin);
         let vertex_buf = |label, bytes: &[u8]| {
@@ -1305,11 +1341,12 @@ impl CdlodRenderer {
         let still = !tile_rebuilt
             && self.last_inputs.as_ref().is_some_and(|(f, d, h)| {
                 bytemuck::bytes_of(f) == bytemuck::bytes_of(&timeless)
-                    && bytemuck::bytes_of(&**d) == bytemuck::bytes_of(&deco)
+                    && *d == deco
                     && bytemuck::cast_slice::<_, u8>(h) == bytemuck::cast_slice::<_, u8>(&houses)
             });
+        let deco_counts = deco.counts();
         if !still {
-            self.last_inputs = Some((timeless, Box::new(deco), houses));
+            self.last_inputs = Some((timeless, deco, houses));
         }
 
         let trains = rail_all > rail_still;
@@ -1381,7 +1418,7 @@ impl CdlodRenderer {
                 house_count,
                 out: [out_w, out_h],
                 hearth,
-                deco_counts: [deco.counts[0], deco.counts[1]],
+                marks: [deco_counts[0], deco_counts[1], self.settlements_rev],
                 has_cover: self.cover_view.is_some(),
                 focus_local,
                 top_m: forest_top_m,
@@ -1595,7 +1632,7 @@ impl CdlodRenderer {
             hearth,
             landmark_count,
             house_count,
-            [deco.counts[0], deco.counts[1], deco.counts[2]],
+            [deco_counts[0], deco_counts[1], deco_counts[2]],
             reach.along,
             forest_top_m,
             self.time_override_s.is_some(),
