@@ -154,16 +154,19 @@ struct Deco {
     plots: Vec<[[f32; 4]; 2]>, // [cx, cz, yaw, kind], [half x, half z, amount, 0]
     // One group per street, row of plots or field, and one town per settlement, so a pixel only
     // tests what it may lie in: [min x, min z, max x, max z] (with margin), then the group's
-    // [seg0, seg1, plot0, plot1] or the town's [group0, group1, 0, 0].
+    // [seg0, seg1, plot0, plot1] or the town's [group0, group1, group2]: marks up to group1,
+    // then roofs, whose groups hold [roof0, roof1, 0, 0].
     groups: Vec<[[f32; 4]; 2]>,
     towns: Vec<[[f32; 4]; 2]>,
+    // Buildings too far off to trace: [cx, cz, yaw, half length], [half width, wall, roof, look].
+    roofs: Vec<[[f32; 4]; 2]>,
 }
 
 impl Deco {
-    /// As the shader reads it: the counts, then the segments, plots, groups and towns.
+    /// As the shader reads it: the counts, then the segments, plots, groups, towns and roofs.
     fn rows(&self) -> Vec<[u32; 4]> {
         let mut out = vec![self.counts()];
-        let pairs = self.plots.iter().chain(&self.groups).chain(&self.towns).flatten();
+        let pairs = self.plots.iter().chain(&self.groups).chain(&self.towns).chain(&self.roofs).flatten();
         out.extend(self.segs.iter().chain(pairs).map(|r| r.map(f32::to_bits)));
         out
     }
@@ -172,14 +175,29 @@ impl Deco {
         [self.segs.len(), self.plots.len(), self.groups.len(), self.towns.len()].map(|n| n as u32)
     }
 
-    /// Puts the groups from `group0` on under one box.
-    fn close_town(&mut self, group0: usize) {
+    /// Files roofs, a few neighbours to a group. `lean`: how far a pixel may lie from what
+    /// it shows, per metre of height; `grown`: the least half size a roof is drawn at.
+    fn add_roofs(&mut self, roofs: &[[[f32; 4]; 2]], lean: f32, grown: f32) {
+        for near in roofs.chunks(6) {
+            let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for [p, d] in near {
+                let r = p[3].max(grown).hypot(d[0].max(grown)) + (d[1] + d[2]) * lean;
+                b = [b[0].min(p[0] - r), b[1].min(p[1] - r), b[2].max(p[0] + r), b[3].max(p[1] + r)];
+            }
+            let first = self.roofs.len();
+            self.roofs.extend(near);
+            self.groups.push([b, [first as f32, self.roofs.len() as f32, 0.0, 0.0]]);
+        }
+    }
+
+    /// Puts the groups from `group0` on under one box; roofs start at `group1`.
+    fn close_town(&mut self, group0: usize, group1: usize) {
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for [g, _] in &self.groups[group0..] {
             b = [b[0].min(g[0]), b[1].min(g[1]), b[2].max(g[2]), b[3].max(g[3])];
         }
         if group0 < self.groups.len() {
-            self.towns.push([b, [group0 as f32, self.groups.len() as f32, 0.0, 0.0]]);
+            self.towns.push([b, [group0 as f32, group1 as f32, self.groups.len() as f32, 0.0]]);
         }
     }
 }
@@ -1279,8 +1297,11 @@ impl CdlodRenderer {
                     seed: [h.seed & 0xffff, 0, h.style(), 0],
                 });
             }
-            deco.close_town(group0);
+            deco.close_town(group0, deco.groups.len());
         }
+        // A roof shows on the ground behind it, and shades the ground turned from the sun.
+        let slant = |d: Vec3| (d.xz().length() / d.y.max(0.25)).min(4.0);
+        let roof_lean = slant(eye_dir).max(slant(sun));
         for st in &self.settlements {
             let hd = st
                 .hearth
@@ -1309,15 +1330,30 @@ impl CdlodRenderer {
                 }
                 group.close(&mut deco, deco_margin);
             }
-            deco.close_town(group0);
+            let group1 = deco.groups.len();
+            let mut roofs = Vec::new();
             for h in st.houses() {
                 let c = loc(h.pos);
+                let far = h.far_px() * k <= deco_px_m;
+                if far && matches!(h.kind, settlement::Kind::Building | settlement::Kind::Arcade) {
+                    roofs.push([
+                        [c[0], c[1], h.yaw, h.length * k * 0.5],
+                        [h.width * k * 0.5, h.wall_m * k, h.roof_m * k, h.far_style()],
+                    ]);
+                    continue;
+                }
+                // Stalls and wells are too small to show from there.
+                if far && matches!(h.kind, settlement::Kind::Stall | settlement::Kind::Well) {
+                    continue;
+                }
                 houses.push(HouseInst {
                     pos_yaw: [c[0], c[1], h.yaw, h.length * k],
                     dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
                     seed: [h.seed & 0xffff, 0, h.style(), 0],
                 });
             }
+            deco.add_roofs(&roofs, roof_lean, deco_px_m);
+            deco.close_town(group0, group1);
         }
         for h in &self.stations {
             if h.pos.distance(glam::DVec2::new(target_world.x, target_world.z)) < view_r {

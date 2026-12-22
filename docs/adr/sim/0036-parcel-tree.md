@@ -112,8 +112,13 @@ every ground mark has an amount as every building has a stage, bridges and stree
 step by step, and the lists of marks and buildings grow with what is in view instead of being cut
 (a full-grown village is about 710 pieces and 457 marks; the third in view used to lose marks).
 
-Still missing: a far form for buildings (rules 4 to 6). They are drawn one by one however small
-they get. A tree beside a new road still goes in one frame, as the road reaches it.
+Buildings have a far form (rules 4 to 6): from about two art pixels wide a building is no
+longer traced, and the ground draws its roof from the same record (`House::far_px`,
+`far_roof`). Each building changes hands at a zoom of its own.
+
+Still missing: a form for whole blocks. Every building in view still has a row of its own that
+the ground looks up, however far off, which a large city would outgrow. A tree beside a new
+road still goes in one frame, as the road reaches it.
 
 ## Alternatives considered
 
