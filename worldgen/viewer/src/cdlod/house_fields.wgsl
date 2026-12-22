@@ -80,7 +80,7 @@ fn house_vertex(vi: u32, ii: u32, h: HouseF, vp: mat4x4<f32>, size: vec2<f32>) -
     let f = house_frame(h, house_ground(ii));
     o.floor_y = f.floor_y;
     o.look = vec2<u32>((h.seed.x & 0xffffu) | (u32((f.slope + 4.0) * SLOPE_STEPS) << 16u), h.seed.z);
-    if is_unknown(f.c) {
+    if unknown_beyond(f.c, BUILT_CUT_M) {
         o.clip = NO_CLIP;
         return o;
     }

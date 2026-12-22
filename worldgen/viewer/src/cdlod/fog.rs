@@ -4,8 +4,9 @@
 //! The renderer is given a `Vision` (each cell unknown, remembered or in sight) and nothing
 //! else; who sees what is the game's to decide. From it this module keeps one texel per cell
 //! (vision.wgsl `vision_map`): signed distances to the edges of the known and of the seen, and
-//! the height the fog lies on. That height is guessed outward from known land only, so the
-//! bank's shape says nothing about what is under it. Changes roll out over a second or two: the
+//! the height the fog lies on. Within `HINT_M` of known land that is the broad lie of the real
+//! ground, so mountain tops stand out of the bank as hints; further out it is guessed from known
+//! land alone, so the bank's shape says nothing about what is under it. Changes roll out over a second or two: the
 //! distances ease towards their new values, which moves the fog's edge across the ground.
 //!
 //! The bank is traced at one sample per art pixel into its own target (fog.wgsl `fs_fog`), and
@@ -112,7 +113,9 @@ const FAR_M: f32 = 6000.0;
 const ROLL_M_S: f32 = 700.0;
 /// The fog's top stands at most this far over the height it lies on (m): the body and every
 /// octave of heaps at its tallest (art/fog.wgsl).
-const FOG_TOP_M: f32 = 1900.0;
+const FOG_TOP_M: f32 = 1100.0;
+/// Land this far into the unknown (m) still hints at itself (vision.wgsl `HINT_M`).
+const HINT_M: f32 = 3000.0;
 /// And its search ends this far under the lowest.
 const FOG_UNDER_M: f32 = 120.0;
 
@@ -391,21 +394,37 @@ fn texels(v: &Vision, ground: &[f32], cell_m: f32) -> Vec<Texel> {
     let seen: Vec<bool> = v.cells.iter().map(|c| *c == Sight::Seen).collect();
     let unknown_d = signed_distance(&known, w, h, cell_m);
     let unseen_d = signed_distance(&seen, w, h, cell_m);
-    let base = guess_heights(&known, ground, w, h);
-    // Fog finds its own level: over known land it lies on the broad ground, so it fills valleys
-    // and parts round peaks. Where the unknown begins it must cover the ground it meets.
-    let broad = blurred(&base, w, h);
-    (0..w * h)
-        .map(|i| {
-            let level = ((-unknown_d[i] - 0.5 * cell_m) / (2.0 * cell_m)).clamp(0.0, 1.0);
-            [unknown_d[i], unseen_d[i], base[i] + (broad[i] - base[i]) * level, 1.0]
-        })
-        .collect()
+    // Fog finds its own level: it lies on the valley floors, so mountain tops stand out of it. Past `HINT_M` the ground is a guess from known land and hints at nothing.
+    let guess = guess_heights(&known, ground, w, h);
+    let hinted: Vec<f32> =
+        (0..w * h).map(|i| if unknown_d[i] < HINT_M { ground[i] } else { guess[i] }).collect();
+    let broad = blurred(&floors(&hinted, w, h), w, h);
+    (0..w * h).map(|i| [unknown_d[i], unseen_d[i], broad[i], 1.0]).collect()
+}
+
+/// The lowest ground within a valley's reach of each cell.
+fn floors(v: &[f32], w: usize, h: usize) -> Vec<f32> {
+    const R: usize = 8;
+    let lowest = |line: &[f32], i: usize| {
+        line[i.saturating_sub(R)..(i + R + 1).min(line.len())].iter().copied().fold(f32::MAX, f32::min)
+    };
+    let mut rows = Vec::with_capacity(w * h);
+    for row in v.chunks_exact(w) {
+        rows.extend((0..w).map(|x| lowest(row, x)));
+    }
+    let mut out = vec![0.0; w * h];
+    for x in 0..w {
+        let col: Vec<f32> = (0..h).map(|y| rows[y * w + x]).collect();
+        for y in 0..h {
+            out[y * w + x] = lowest(&col, y);
+        }
+    }
+    out
 }
 
 /// Each cell's mean over the cells round it, weighted towards it (three box passes).
 fn blurred(v: &[f32], w: usize, h: usize) -> Vec<f32> {
-    const R: usize = 2;
+    const R: usize = 5;
     let mut v = v.to_vec();
     let mut line = Vec::new();
     let mut pass = |v: &mut [f32], start: usize, stride: usize, n: usize| {
@@ -584,33 +603,36 @@ mod tests {
         }
     }
 
-    /// The fog's height must not depend on the ground it hides.
+    /// Ground past the range of hints must not shape the fog.
     #[test]
     fn hidden_ground_does_not_shape_the_fog() {
-        let (w, h) = (40, 40);
+        let (w, h) = (90, 90);
         let mut v = Vision::unknown(w, h);
-        v.reveal(12.0, 12.0, 6.0, Sight::Remembered);
-        v.reveal(12.0, 12.0, 3.0, Sight::Seen);
+        v.reveal(20.0, 20.0, 10.0, Sight::Remembered);
+        v.reveal(20.0, 20.0, 3.0, Sight::Seen);
         let low: Vec<f32> = (0..w * h).map(|i| (i % w) as f32).collect();
-        let peaks: Vec<f32> =
-            low.iter().zip(&v.cells).map(|(g, c)| if *c == Sight::Unknown { g + 2000.0 } else { *g }).collect();
-        assert_eq!(texels(&v, &low, 100.0), texels(&v, &peaks, 100.0));
+        let was = texels(&v, &low, 100.0);
+        let peaks: Vec<f32> = low.iter().zip(&was).map(|(g, t)| if t[0] >= HINT_M { g + 2000.0 } else { *g }).collect();
+        assert_ne!(low, peaks);
+        assert_eq!(was, texels(&v, &peaks, 100.0));
     }
 
     #[test]
-    fn fog_meets_the_edge_of_known_land_at_its_height() {
+    fn distances_change_sign_at_the_edges_of_the_known_and_the_seen() {
         let (w, h) = (33, 20);
         let mut v = Vision::unknown(w, h);
-        v.reveal(8.0, 8.0, 5.0, Sight::Seen);
-        let ground: Vec<f32> = (0..w * h).map(|i| 100.0 + (i % 13) as f32).collect();
-        for (t, (c, g)) in texels(&v, &ground, 100.0).iter().zip(v.cells.iter().zip(&ground)) {
-            assert!((99.0..=113.0).contains(&t[2]));
+        v.reveal(8.0, 8.0, 5.0, Sight::Remembered);
+        v.reveal(8.0, 8.0, 2.0, Sight::Seen);
+        for (t, c) in texels(&v, &vec![7.0; w * h], 100.0).iter().zip(&v.cells) {
             assert_eq!(*c == Sight::Unknown, t[0] > 0.0);
             assert_eq!(*c == Sight::Seen, t[1] < 0.0);
-            if (-50.0..=0.0).contains(&t[0]) {
-                assert_eq!(t[2], *g);
-            }
         }
+    }
+
+    #[test]
+    fn hint_range_matches_the_shader() {
+        let want = format!("const HINT_M: f32 = {HINT_M:.1};");
+        assert!(include_str!("vision.wgsl").contains(&want), "vision.wgsl should have `{want}`");
     }
 
     #[test]

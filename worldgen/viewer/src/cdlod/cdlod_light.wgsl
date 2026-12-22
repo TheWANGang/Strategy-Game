@@ -229,35 +229,54 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 // The picture as the player knows it: remembered land drained, the fog's shade on the land
-// before it, and the bank itself over whatever lies behind its surface.
+// before it, the bank over whatever lies behind its surface, and hints of the land under it.
 fn fogged(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let d = textureLoad(g_depth, px, 0);
     let dab = textureLoad(g_dab, px, 0);
-    let drawn = d < 1.0 && dab.w > 0.5;
+    let f = textureLoad(fog_tex, vec2<i32>(floor((vec2<f32>(px) + 0.5 - fogu.grid.xy) / fogu.grid.z)), 0);
+    let bank = f.x < 1.5;
+    // The bank's own colour here; where it was missed, its darkest fold.
+    let fog = shade(MAT_FOG, select(1, i32(f.y), bank));
+    if d >= 1.0 || dab.w < 0.5 {
+        return vec4<f32>(fog, 1.0);
+    }
+    // Edges fray in clumps a few dabs wide.
+    let art = max(u.eye.w, 0.25);
+    // The whole dab stands before or behind the fog. The trace stops within a few dabs of the
+    // true surface, so ground skimming it is not behind.
+    let slack = (u.view_proj * vec4<f32>(-normalize(u.eye.xyz) * art * 4.0, 0.0)).z;
+    let behind = bank && f.x + slack < (u.view_proj * vec4<f32>(dab.xyz, 1.0)).z;
     let xz = dab.xz + u.origin.xz;
     let v = vision_at(xz);
-    // Ground is drawn a little way into the unknown (UNKNOWN_CUT_M) so the bank has something to
-    // stand against; none of it shows, however steeply it rises there.
-    let seen = drawn && v.x <= 0.0;
-    // The whole dab stands before or behind the fog.
-    let at = select(d, (u.view_proj * vec4<f32>(dab.xyz, 1.0)).z, seen);
-    let f = textureLoad(fog_tex, vec2<i32>(floor((vec2<f32>(px) + 0.5 - fogu.grid.xy) / fogu.grid.z)), 0);
-    if f.x < 1.5 && (!seen || f.x < at) {
-        return lit(MAT_FOG, i32(f.y));
+    let clump = vnoise(xz / (art * 5.0), 842u);
+
+    if v.x > 0.0 {
+        let top = dab.y - hint_sink(v.x);
+        let stands = top - fog_at(xz, art * 9.0).y;
+        let buried = behind || stands < 0.0;
+        // Thinner here, thicker there: the veil closes in drifts, not in rings.
+        let drift = (vnoise(xz / 520.0, 843u) + 0.5 * vnoise(xz / 170.0, 844u) - 0.75) * 700.0;
+        let far = max(v.x + drift * smoothstep(0.0, 500.0, v.x), 0.0);
+        let thick = select(veil_before(v.x) + veil_lap(stands), veil_over(far), buried);
+        if thick >= 1.0 {
+            return vec4<f32>(fog, 1.0);
+        }
+        // Clear of the bank there is only air, of its middle shade.
+        let air = select(shade(MAT_FOG, 3), fog, buried);
+        return vec4<f32>(veiled(scene_px(px, size).rgb, air, thick, clump, buried), 1.0);
     }
-    if !seen {
-        // Nothing known here and the bank missed: its darkest fold.
-        return lit(MAT_FOG, 1);
-    }
+
     var c = scene_px(px, size).rgb;
     if v.x > -900.0 && fog_sun(xz, dab.y) < 0.5 {
         c = under_fog(c);
     }
-    // The edge of sight frays in clumps a few dabs wide.
-    let art = max(u.eye.w, 0.25);
-    let fray = (vnoise(xz / 240.0, 841u) - 0.5) * 120.0 + (vnoise(xz / (art * 5.0), 842u) - 0.5) * art * 14.0;
+    let fray = (vnoise(xz / 240.0, 841u) - 0.5) * 120.0 + (clump - 0.5) * art * 14.0;
     if v.y + fray > 0.0 {
         c = remembered(c);
+    }
+    if behind {
+        // The bank's lip over known land: its thinnest.
+        c = mix(c, fog, floor(VEIL_THIN * VEIL_STEPS + clump) / VEIL_STEPS);
     }
     return vec4<f32>(c, 1.0);
 }

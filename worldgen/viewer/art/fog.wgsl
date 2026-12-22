@@ -5,6 +5,9 @@
 // stays on the lit country. The engine (src/cdlod/fog.wgsl) traces the bank as a height field
 // and measures it; this file shapes it and picks its shades. Every shade is from the `fog` ramp.
 //
+// The fog is thin by known land and closes with distance, so the country just past the edge
+// shows through as a hint of where to go. Mountain tops stand out of it for a way further.
+//
 // Land seen before but out of sight now is drawn from memory: the same shapes with their colour
 // drained towards ink.
 
@@ -23,7 +26,7 @@ fn fog_body(d: f32) -> f32 {
 // of that size stands (m). Big heaps carry smaller ones, as cumulus does.
 const FOG_OCTAVES: i32 = 7;
 const FOG_SIZE: array<f32, 7> = array<f32, 7>(4200.0, 1700.0, 700.0, 300.0, 130.0, 58.0, 26.0);
-const FOG_TALL: array<f32, 7> = array<f32, 7>(720.0, 400.0, 200.0, 105.0, 48.0, 16.0, 5.0);
+const FOG_TALL: array<f32, 7> = array<f32, 7>(300.0, 200.0, 125.0, 85.0, 44.0, 16.0, 5.0);
 // A heap stands only about its own width into the unknown, so the rim is small puffs and the
 // great heaps rise behind it.
 fn fog_stands(size: f32, d: f32) -> f32 {
@@ -72,4 +75,35 @@ fn remembered(c: vec3<f32>) -> vec3<f32> {
 // Ground in the shade of the bank.
 fn under_fog(c: vec3<f32>) -> vec3<f32> {
     return c * vec3<f32>(0.66, 0.69, 0.80);
+}
+
+// How thick the fog over a buried place is to the eye, 0 clear .. 1 shut, by distance into the
+// unknown (m).
+const VEIL_THIN: f32 = 0.3;
+const VEIL_SHUT_M: f32 = 1300.0;
+fn veil_over(d: f32) -> f32 {
+    return mix(VEIL_THIN, 1.0, smoothstep(0.0, VEIL_SHUT_M, d));
+}
+
+// The air before a mountain top that stands clear.
+fn veil_before(d: f32) -> f32 {
+    return mix(0.05, 0.5, smoothstep(0.0, HINT_M, d));
+}
+
+// Mist laps at the foot of a top, by its height over the bank (m).
+fn veil_lap(stands: f32) -> f32 {
+    return 0.55 * (1.0 - smoothstep(0.0, 90.0, stands));
+}
+
+// Tops sink into the fog as they near the end of hinting (m), so none is cut off short.
+fn hint_sink(d: f32) -> f32 {
+    return 1500.0 * smoothstep(0.65 * HINT_M, HINT_M, d);
+}
+
+// Land never visited, seen through fog, or clear over it with more of its own colour. Veils come in fifths, so colours stay few and each step
+// of the veil has an edge, like every other shade.
+const VEIL_STEPS: f32 = 5.0;
+fn veiled(c: vec3<f32>, fog: vec3<f32>, thick: f32, fray: f32, buried: bool) -> vec3<f32> {
+    let k = clamp(floor(thick * VEIL_STEPS + fray) / VEIL_STEPS, 0.0, 1.0);
+    return mix(select(mix(remembered(c), c, 0.55), remembered(c), buried), fog, k);
 }

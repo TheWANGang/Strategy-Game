@@ -3,7 +3,7 @@
 // the world, so a fog dab moves with the land while panning.
 //
 // The bank is a height field over the ground the player can guess: y = base + body * billows.
-// Only the vision map feeds it, never the terrain, so its shape says nothing about what it hides.
+// Only the vision map feeds it, which holds nothing of the land past `HINT_M`.
 
 struct FogU {
     grid: vec4<f32>, // xy: screen pixel of texel (0, 0)'s corner, z: art pixel side, w: time (s)

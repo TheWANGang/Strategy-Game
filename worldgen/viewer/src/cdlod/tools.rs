@@ -6,6 +6,8 @@ use glam::DVec3;
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::world;
+#[cfg(not(target_arch = "wasm32"))]
+use fog::Sight;
 
 pub(super) fn cell_tan_slope(t: &crate::world::Terrain, x: usize, y: usize, cell_m: f32) -> f32 {
     let e = t.elevation_m[y * t.width + x];
@@ -558,7 +560,8 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
 /// Fog of the unknown (fog.rs) on a made-up scouting trip:
 /// `worldgen-viewer --fog-eval out_dir [preset] [seed] [w] [h] [shots]`
 /// `shots` picks among `still` (a zoom ladder), `scout` (the scout walks and the bank rolls
-/// back), `drift` (nothing changes but the wind) and `zoom`; clips are numbered PNGs in their
+/// back), `drift` (nothing changes but the wind), `zoom` and `peak` (known land 1.8 km short of the
+/// highest mountain); clips are numbered PNGs in their
 /// own folders, 12 frames a second. `FOG_OFF=1` draws the same without fog, for comparison;
 /// `FOG_YAW` turns the view.
 pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
@@ -603,8 +606,7 @@ pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
     };
     // Gone 30 cells: past the edge of what home remembers.
     const OUT: f64 = 30.0;
-    let mut shoot = |path: String, gone: f64, target: DVec3, half: f32, t: f32| -> Result<(), String> {
-        let v = on.then(|| crate::regions::scouted(&world, gone));
+    let mut shoot = |path: String, v: Option<fog::Vision>, target: DVec3, half: f32, t: f32| -> Result<(), String> {
         renderer.set_vision(&device, v.as_ref());
         renderer.time_override_s = Some(t);
         let rgba = renderer.render_snapshot(&device, &queue, grounded(target, half), half, yaw, crate::view::PITCH_DEG, w, h)?;
@@ -612,6 +614,7 @@ pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
         view_dump::write_png(&path, [w, h], &rgba)
     };
+    let known = |gone: f64| on.then(|| crate::regions::scouted(&world, gone));
     let scout = |gone: f64| place(crate::regions::scout_at(&world, gone));
     for shot in shots.split(',') {
         match shot {
@@ -619,26 +622,41 @@ pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
                 for half in [300.0, 900.0, 2500.0, 6000.0, 14000.0f32] {
                     // Close views stand at the bank's edge, wide ones take in the known land.
                     let gone = if half < 2000.0 { OUT + 6.0 } else { OUT * 0.5 };
-                    shoot(format!("{out_dir}/still-{half:05.0}.png"), OUT, scout(gone), half, 20.0)?;
+                    shoot(format!("{out_dir}/still-{half:05.0}.png"), known(OUT), scout(gone), half, 20.0)?;
                 }
             }
             "scout" => {
                 for f in 0..72 {
                     let t = f as f32 / FPS;
                     let gone = 22.0 + f64::from(t) * 3.0;
-                    shoot(format!("{out_dir}/scout/{f:04}.png"), gone.floor(), scout(gone), 1500.0, t)?;
+                    shoot(format!("{out_dir}/scout/{f:04}.png"), known(gone.floor()), scout(gone), 1500.0, t)?;
                 }
             }
             "drift" => {
                 for f in 0..48 {
-                    shoot(format!("{out_dir}/drift/{f:04}.png"), OUT, scout(OUT + 5.0), 700.0, f as f32 / FPS)?;
+                    shoot(format!("{out_dir}/drift/{f:04}.png"), known(OUT), scout(OUT + 5.0), 700.0, f as f32 / FPS)?;
                 }
             }
             "zoom" => {
                 for f in 0..60 {
                     let half = 400.0 * (12_000.0f32 / 400.0).powf(f as f32 / 59.0);
-                    shoot(format!("{out_dir}/zoom/{f:04}.png"), OUT, scout(OUT), half, f as f32 / FPS)?;
+                    shoot(format!("{out_dir}/zoom/{f:04}.png"), known(OUT), scout(OUT), half, f as f32 / FPS)?;
                 }
+            }
+            "peak" => {
+                let t = &world.terrain;
+                let top = (0..t.elevation_m.len())
+                    .max_by(|a, b| t.elevation_m[*a].total_cmp(&t.elevation_m[*b]))
+                    .ok_or("empty world")?;
+                let (x, y) = ((top % t.width) as f64 + 0.5, (top / t.width) as f64 + 0.5);
+                let mut v = fog::Vision::unknown(t.width, t.height);
+                // Towards the viewer from the mountain, whose foot is then across the edge.
+                let (ys, yc) = f64::from(yaw).to_radians().sin_cos();
+                let (cx, cy) = (x + ys * 30.0, y + yc * 30.0);
+                v.reveal(cx, cy, 12.0, Sight::Seen);
+                let v = on.then_some(v);
+                shoot(format!("{out_dir}/peak-02000.png"), v.clone(), place((x + ys * 9.0, y + yc * 9.0)), 2000.0, 20.0)?;
+                shoot(format!("{out_dir}/peak-05000.png"), v, place((x + ys * 12.0, y + yc * 12.0)), 5000.0, 20.0)?;
             }
             other => return Err(format!("unknown shot `{other}`")),
         }

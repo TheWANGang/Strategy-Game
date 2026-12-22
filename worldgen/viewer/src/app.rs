@@ -913,7 +913,7 @@ impl ViewerApp {
             let v = self.vision.get_or_insert_with(|| Vision::unknown(t.width, t.height));
             regions::look_from_home(world, self.game.as_ref(), self.client.me_player(), v);
             if let Some((x, y)) = scout {
-                regions::look_from(x as f64 + 0.5, y as f64 + 0.5, v);
+                regions::look_from(world, x as f64 + 0.5, y as f64 + 0.5, v);
             }
             self.vision_key = Some(key);
         }

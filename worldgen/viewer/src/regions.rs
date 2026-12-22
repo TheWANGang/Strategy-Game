@@ -87,9 +87,19 @@ pub fn look_from_home(w: &World, game: Option<&GameState>, player: PlayerId, v: 
     }
 }
 
-/// A scout stands at a cell and looks round.
-pub fn look_from(x: f64, y: f64, v: &mut Vision) {
-    v.reveal(x, y, SCOUT_SIGHT, Sight::Seen);
+/// A scout stands at a cell and looks round: further from high ground, up to a point. A
+/// placeholder too; being seen up there is for the game's rules.
+pub fn look_from(w: &World, x: f64, y: f64, v: &mut Vision) {
+    const ROUND: i64 = 8;
+    const CELLS_PER_M: f64 = 1.0 / 25.0;
+    const MOST: f64 = 10.0;
+    let t = &w.terrain;
+    let at = |dx: i64, dy: i64| t.index(x as i64 + dx, y as i64 + dy).map(|i| f64::from(t.surface_m(i)));
+    let ring = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+    let around: Vec<f64> = ring.iter().filter_map(|(a, b)| at(a * ROUND, b * ROUND)).collect();
+    let mean = around.iter().sum::<f64>() / around.len().max(1) as f64;
+    let above = at(0, 0).map_or(0.0, |h| h - mean);
+    v.reveal(x, y, SCOUT_SIGHT + (above * CELLS_PER_M).clamp(0.0, MOST), Sight::Seen);
 }
 
 /// Where a made-up scout is after walking `gone` cells from the first start towards the second.
@@ -112,10 +122,10 @@ pub fn scouted(w: &World, gone: f64) -> Vision {
     }
     for k in 0..=gone.max(0.0) as u32 {
         let (x, y) = scout_at(w, f64::from(k));
-        look_from(x, y, &mut v);
+        look_from(w, x, y, &mut v);
     }
     look_from_home(w, None, PlayerId(0), &mut v);
     let (x, y) = scout_at(w, gone);
-    look_from(x, y, &mut v);
+    look_from(w, x, y, &mut v);
     v
 }

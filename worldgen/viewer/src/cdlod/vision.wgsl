@@ -31,11 +31,18 @@ fn fog_is_on() -> bool {
     return textureLoad(vision_map, vec2<i32>(0), 0).w > 0.5;
 }
 
-// Ground and things this far into the unknown (m) are never drawn: the fog lies over them, and
-// they must not stand out of it, hide known land behind them or shade it.
-const UNKNOWN_CUT_M: f32 = 40.0;
+// How far into the unknown (m) land still hints at itself: faintly through thin fog close by,
+// and as mountain tops standing out of it. Nothing further out is ever drawn. Keep in step with
+// fog.rs `HINT_M`.
+const HINT_M: f32 = 3000.0;
+// What people built is no hint: it is hidden from here on.
+const BUILT_CUT_M: f32 = 40.0;
+
+fn unknown_beyond(local_xz: vec2<f32>, m: f32) -> bool {
+    return fog_is_on() && vision_at(local_xz + u.origin.xz).x > m;
+}
 
 // Is this place (local m) hidden from the player altogether?
 fn is_unknown(local_xz: vec2<f32>) -> bool {
-    return fog_is_on() && vision_at(local_xz + u.origin.xz).x > UNKNOWN_CUT_M;
+    return unknown_beyond(local_xz, HINT_M);
 }
