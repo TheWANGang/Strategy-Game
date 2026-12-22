@@ -21,9 +21,9 @@ struct CitizenV {
     @location(4) @interpolate(flat) who: vec4<u32>,    // id, dress, material, kind + 16 * what
 }
 
-fn citizen_vertex(vi: u32, ii: u32, c: CitizenF, vp: mat4x4<f32>, size: vec2<f32>) -> CitizenV {
+fn citizen_vertex(vi: u32, ii: u32, c: CitizenF, vp: mat4x4<f32>, size: vec2<f32>, lift: f32) -> CitizenV {
     var o: CitizenV;
-    let feet = vec3<f32>(c.pos_yaw.x, prop_sites[ii * 2u].x, c.pos_yaw.z);
+    let feet = vec3<f32>(c.pos_yaw.x, prop_sites[ii * 2u].x + lift, c.pos_yaw.z);
     let h = c.gait.z;
     let what = c.who.y;
     var bones = citizen_figure(c.who.x, what & 15u, (what >> 4u) & 15u, what >> 8u, c.gait.x, c.gait.y, u.focus.w, h / fu.view.y);
@@ -59,12 +59,15 @@ fn citizen_turned(v: vec3<f32>, ahead: vec2<f32>) -> vec3<f32> {
 
 @vertex
 fn vs_citizen(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, c: CitizenF) -> CitizenV {
-    return citizen_vertex(vi, ii, c, u.view_proj, fu.size.xy);
+    return citizen_vertex(vi, ii, c, u.view_proj, fu.size.xy, 0.0);
 }
 
 @vertex
 fn vs_citizen_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, c: CitizenF) -> CitizenV {
-    return citizen_vertex(vi, ii, c, u.sun_view_proj, fu.size.zw);
+    // The ground looks its shadow up from a little above itself (`lt_sunlit`). For anything as
+    // small as a person that would cut the shadow off at the ankles, so they stand as much
+    // higher in the shadow map and it starts at their feet.
+    return citizen_vertex(vi, ii, c, u.sun_view_proj, fu.size.zw, clamp(u.eye.w * 0.8, 0.5, 10.0));
 }
 
 struct CitizenHit {
@@ -162,10 +165,10 @@ fn fs_citizen(i: CitizenV) -> GOut {
     let p = ray[0] + ray[1] * hit.t;
     let bone = Bone(i.middle.xyz, i.middle.w, i.axis.xyz, i.axis.w, i.who.w & 15u, i.who.z, i.paint.x, i.who.w >> 4u, i.paint.z, i.paint.w);
     let look = citizen_paint(bone, hit.q, hit.n, i.who.x, i.who.y, fu.view.y / i.paint.y);
-    let n = citizen_turned(hit.n, vec2<f32>(cos(i.pos_yaw.w), sin(i.pos_yaw.w)));
+    let n = citizen_facing(citizen_turned(hit.n, vec2<f32>(cos(i.pos_yaw.w), sin(i.pos_yaw.w))), u.sun.xyz);
     var o: GOut;
     o.albedo = gbuf(look.mat, look.tone, look.ao);
-    o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
+    o.normal = vec4<f32>(n * 0.5 + 0.5, 0.88); // 0.88: a person (cdlod_light.wgsl)
     // The ground is drawn in dabs a pixel or so proud of its true height.
     let clip = u.view_proj * vec4<f32>(p + u.eye.xyz * 1.2 * fu.view.y, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);

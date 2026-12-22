@@ -14,7 +14,7 @@ use std::cmp::Reverse;
 
 use glam::DVec2;
 
-use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, mix, share};
+use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, mix, own_side, settled, share, stroll, turn, walk_s};
 use super::settlement::{hash_at, House, Kind, Purpose, Settlement};
 
 /// The hearth keeps the middle of the green clear.
@@ -111,6 +111,7 @@ impl Life {
                 dress: Dress::Trader,
                 child: false,
                 walked: 0.0,
+                pace: 1.0,
             }
         });
         let key = st.ways_key();
@@ -148,7 +149,7 @@ impl Resident {
         let t = t - round * self.round_s;
         let e = &self.errands[mix(self.id, round as i64 as u32) as usize % self.errands.len()];
         let length = e.way.length();
-        let walk_s = length / self.speed;
+        let walk_s = walk_s(length, self.speed);
         let indoors_s = 6.0 + 0.1 * self.round_s;
         let back_at = self.round_s - indoors_s - walk_s;
         let base = Citizen {
@@ -161,25 +162,34 @@ impl Resident {
             dress: self.dress,
             child: self.child,
             walked: 0.0,
+            pace: 1.0,
+        };
+        let (end, came) = e.way.walk(length, 0.0);
+        let own = |left_m: f64| match e.task {
+            // (A seat has its one place.)
+            Task::At(Act::Sit, _) | Task::Chase(_) => DVec2::ZERO,
+            Task::At(_, facing) => own_side(self.id, end, facing, 0.0, left_m),
         };
         if t < walk_s {
-            let s = t * self.speed;
+            let (s, pace) = stroll(t, length, self.speed);
             let (pos, ahead) = e.way.walk(s, self.aside);
-            return Some(Citizen { pos, ahead, load: e.out, walked: s, ..base });
+            return Some(Citizen { pos: pos + own(length - s), ahead, load: e.out, walked: s, pace, ..base });
         }
         if t >= back_at {
-            let s = (t - back_at) * self.speed;
-            if s >= length {
+            let (s, pace) = stroll(t - back_at, length, self.speed);
+            if t - back_at >= walk_s {
                 return None;
             }
             let (pos, ahead) = e.way.walk(length - s, -self.aside);
-            return Some(Citizen { pos, ahead: -ahead, load: e.back, walked: s, ..base });
+            return Some(Citizen { pos: pos + own(s), ahead: -ahead, load: e.back, walked: s, pace, ..base });
         }
-        let (end, came) = e.way.walk(length, 0.0);
         let busy = t - walk_s;
         match e.task {
             Task::At(act, facing) => {
-                Some(Citizen { pos: end, ahead: (facing - end).normalize_or(came), act, ..base })
+                let pace = settled(busy, back_at - t);
+                // They came one way, turn to it, and go back the other.
+                let from = if busy < back_at - t { came } else { -came };
+                Some(Citizen { pos: end + own(0.0), ahead: turn(from, (facing - end).normalize_or(came), pace), act, pace, ..base })
             }
             Task::Chase(round) => {
                 // Whole laps, so they are back where they started when it is time to go home.
