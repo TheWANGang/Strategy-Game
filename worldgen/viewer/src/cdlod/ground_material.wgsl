@@ -149,13 +149,13 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
 // Each lattice point that can show this frame (on screen, grown in) decides its look once.
 @compute @workgroup_size(8, 8)
 fn cs_look(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = lat.a.w;
-    if i32(gid.x) >= n || i32(gid.y) >= n {
+    let n = lat.a.zw;
+    if any(vec2<i32>(gid.xy) >= n) {
         return;
     }
     let s = vec2<i32>(gid.xy);
     let c = lat_point_of(s);
-    let idx = u32(s.y * n + s.x);
+    let idx = u32(s.y * n.x + s.x);
     if lat_weight(c) <= 0.01 {
         return;
     }

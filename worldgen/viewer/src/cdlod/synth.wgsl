@@ -738,10 +738,11 @@ fn river_warp(xz: vec2<f32>) -> vec2<f32> {
 
 // River levels (river_sdf.rs `RiverLevels`): the ground under each probe on a stream's line.
 // The line drawn at network point q is where x + river_warp(x) = q.
+// The view's ground heights (river_level.rs `GroundHeights`) are read the same way, on a grid.
 struct RiverProbe {
     xz: vec2<f32>,
     texel: f32,
-    pad: f32,
+    on_stream: f32, // 1: where the stream line through xz is drawn; 0: xz itself
 }
 @group(2) @binding(0) var<storage, read> rg_probe: array<RiverProbe>;
 @group(2) @binding(1) var<storage, read_write> rg_ground: array<f32>;
@@ -753,9 +754,11 @@ fn cs_river_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let q = rg_probe[i];
-    var x = q.xz - river_warp(q.xz);
-    for (var k = 0; k < 4; k++) {
-        x = q.xz - river_warp(x);
+    var x = q.xz;
+    if q.on_stream > 0.5 {
+        for (var k = 0; k < 5; k++) {
+            x = q.xz - river_warp(x);
+        }
     }
     // Through a lake the stream runs at the lake's level, not along its bed.
     let g = ground_base(x, q.texel, q.texel);

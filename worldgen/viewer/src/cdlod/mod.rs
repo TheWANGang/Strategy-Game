@@ -44,7 +44,7 @@ pub use world_eval::run_world_eval;
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::{self, util::DeviceExt};
-use glam::{DVec3, Mat4, Vec3, Vec4};
+use glam::{DVec3, Mat4, Vec3, Vec3Swizzles, Vec4};
 
 use crate::world::{World, flags};
 
@@ -177,6 +177,10 @@ pub struct CdlodRenderer {
     river_ground: river_level::RiverGround,
     /// The network's level graph and its ground read, until the read is back and applied.
     river_pending: Option<(river_sdf::RiverLevels, river_level::Pending)>,
+    /// The finished ground's heights, for how far a view reaches (`ground_reach`), and their
+    /// read until it is back.
+    heights: river_level::GroundHeights,
+    heights_pending: Option<river_level::Pending>,
     /// The river segments as uploaded (CPU copy, for the level pass).
     river_segs: Vec<RiverSegment>,
     /// Trees, houses, props and smoke (forest.rs).
@@ -387,6 +391,8 @@ impl CdlodRenderer {
             ground,
             river_ground,
             river_pending: None,
+            heights: river_level::GroundHeights::over([0.0; 2]),
+            heights_pending: None,
             river_segs: Vec::new(),
             forest,
             prof: None,
@@ -595,10 +601,15 @@ impl CdlodRenderer {
         // The streams' levels from the ground drawn along them (river_level.rs).
         self.ground.forget();
         self.river_pending = None;
+        self.write_synth_params(queue, [0.0; 4]);
+        let scene_bg = self.scene_bind_group(device);
+        let (ww, wh) = self.world_size_m();
+        self.heights = river_level::GroundHeights::over([ww as f32, wh as f32]);
+        self.heights_pending = Some(self.river_ground.start(device, queue, &scene_bg, &self.heights.points(), false));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.take_heights(device, true);
         if self.river_count > 0 {
-            self.write_synth_params(queue, [0.0; 4]);
-            let scene_bg = self.scene_bind_group(device);
-            let pending = self.river_ground.start(device, queue, &scene_bg, &levels.probe_points());
+            let pending = self.river_ground.start(device, queue, &scene_bg, &levels.probe_points(), true);
             self.river_pending = Some((levels, pending));
             // Natively the read is back at once, so the first frame already has it.
             #[cfg(not(target_arch = "wasm32"))]
@@ -692,6 +703,18 @@ impl CdlodRenderer {
             ],
         };
         queue.write_buffer(&self.synth_buf, 0, bytemuck::bytes_of(&synth));
+    }
+
+    /// Keeps the ground heights once their read is back.
+    fn take_heights(&mut self, device: &wgpu::Device, wait: bool) {
+        let Some(res) = self.heights_pending.as_ref().and_then(|p| p.take(device, wait)) else {
+            return;
+        };
+        match res {
+            Ok(y) => self.heights.fill(y),
+            Err(e) => log::warn!("cdlod ground heights: the read failed ({e}); views reach by the world map's heights"),
+        }
+        self.heights_pending = None;
     }
 
     /// Applies the streams' ground read once it is back: water levels on the drawn bed,
@@ -816,6 +839,7 @@ impl CdlodRenderer {
         if self.river_pending.is_some() {
             self.settle_river_levels(device, false);
         }
+        self.take_heights(device, false);
         if self.g_size != [g_w, g_h] || self.g_albedo_view.is_none() {
             let mk_tex = |label, format| {
                 device
@@ -1071,27 +1095,15 @@ impl CdlodRenderer {
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
-        // The ground's lattice window over the view (ground.rs): shifted along the oblique camera
-        // ray when steep peaks/valleys shift the visible ground footprint away from `target_world.xz`.
-        let (focus_world, relief_margin_m) = self.ground_footprint_window(
-            target_world,
-            eye_dir,
-            cam_right,
-            cam_up,
-            half_width_m,
-            out_w,
-            out_h,
-        );
+        // The ground's lattice window over the view (ground.rs).
+        let reach = self.ground_reach(target_world, eye_dir, cam_right, cam_up, half_width_m, out_w, out_h);
         let gf = self.ground.prepare(
             device,
             queue,
             &ground::GroundView {
                 art_px_m,
-                half_width_m,
                 out: [out_w, out_h],
-                eye_up: eye_dir.y,
-                focus_world,
-                relief_margin_m,
+                reach,
             },
             &self.shadow_view,
             &self.shadow_samp,
@@ -1303,7 +1315,7 @@ impl CdlodRenderer {
             landmark_count,
             house_count,
             [deco.counts[0], deco.counts[1], deco.counts[2]],
-            relief_margin_m,
+            reach.along,
             forest_top_m,
             self.time_override_s.is_some(),
             (tile_rebuilt, shadow_redrawn, trees_changed),
@@ -1462,7 +1474,7 @@ impl CdlodRenderer {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<Option<(i32, Vec<ground::LatPointCpu>)>, String> {
+    ) -> Result<Option<Vec<ground::LatPointCpu>>, String> {
         self.ground.read_store(device, queue)
     }
 }
@@ -1516,11 +1528,11 @@ impl CdlodRenderer {
         top.max(self.sea_level_m) * self.scale.relief_scale + 60.0
     }
 
-    /// Finds the world-XZ center and extra half-radius needed to cover the viewport's oblique
-    /// ray intersections with the terrain (preventing sky clipping on 60°+ mountain ravines
-    /// where downslope terrain shifts hundreds of metres horizontally from `target_world.xz`).
+    /// The strip of ground the view can show: each line of sight reaches from where it can
+    /// first meet the ground to where it has passed under it. On steep ground that is a long
+    /// way along the view, however close the zoom.
     #[allow(clippy::too_many_arguments)]
-    fn ground_footprint_window(
+    fn ground_reach(
         &self,
         target_world: DVec3,
         eye_dir: Vec3,
@@ -1529,18 +1541,26 @@ impl CdlodRenderer {
         half_width_m: f32,
         out_w: u32,
         out_h: u32,
-    ) -> ([f32; 2], f32) {
-        let fx = target_world.x as f32;
-        let fy = target_world.y as f32;
-        let fz = target_world.z as f32;
+    ) -> ground::GroundReach {
+        let at = target_world.as_vec3();
+        let hh = half_width_m * out_h as f32 / out_w.max(1) as f32;
+        let toward = glam::Vec2::new(-cam_right.z, cam_right.x);
+        let toward = if toward.dot(eye_dir.xz()) < 0.0 { -toward } else { toward }.normalize();
+        // Level ground under the screen: all there is to go by off the world's edge.
+        let level = hh / eye_dir.y.max(0.2) + 12.0;
+        let mut reach = ground::GroundReach {
+            at: [at.x, at.z],
+            toward_eye: toward.to_array(),
+            along: [f32::MAX, f32::MIN],
+            half_across: half_width_m,
+            margin: 0.25 * half_width_m + 24.0,
+        };
         let cell = self.scale.cell_m as f32;
         let (w, h) = (self.world_w_cells, self.world_h_cells);
         if self.elev_cells.len() != w * h || w == 0 {
-            return ([fx, fz], 120.0);
+            reach.along = [-level, level];
+            return reach;
         }
-        let hh = half_width_m * out_h as f32 / out_w.max(1) as f32;
-        let base_r = (half_width_m.powi(2) + (hh / eye_dir.y.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
-
         let sample_h = |wx: f32, wz: f32| -> f32 {
             let gx = (wx / cell - 0.5).clamp(0.0, (w - 1) as f32);
             let gz = (wz / cell - 0.5).clamp(0.0, (h - 1) as f32);
@@ -1559,42 +1579,51 @@ impl CdlodRenderer {
             (e0 + (e1 - e0) * tz) * self.scale.relief_scale
         };
 
-        let mut min_x = fx - half_width_m * 0.5;
-        let mut max_x = fx + half_width_m * 0.5;
-        let mut min_z = fz - half_width_m * 0.5;
-        let mut max_z = fz + half_width_m * 0.5;
-        let step_t = (half_width_m * 0.25).clamp(16.0, 90.0);
-        let max_t = 2_400.0_f32;
+        // The heights the finished ground may stand at here: as read from the ground itself.
+        // Until that is back (browser: a frame or two), from the world map's: the relief the
+        // synthesis adds (crags, tors, gorges; synth.wgsl) grows with the map's slope.
+        let band = |wx: f32, wz: f32| -> (f32, f32) {
+            if let Some(b) = self.heights.band(wx, wz) {
+                return b;
+            }
+            let g = sample_h(wx, wz);
+            let d = cell;
+            let gx = sample_h(wx + d, wz) - sample_h(wx - d, wz);
+            let gz = sample_h(wx, wz + d) - sample_h(wx, wz - d);
+            let steep = ((gx * gx + gz * gz).sqrt() / (2.0 * d) / 0.4).min(1.0);
+            (g - 30.0 - 60.0 * steep, g + 45.0 + 95.0 * steep)
+        };
 
-        for sy in [-1.0_f32, 0.0, 1.0] {
-            for sx in [-1.0_f32, 0.0, 1.0] {
-                let p0 = Vec3::new(fx, fy, fz)
-                    + cam_right * (sx * half_width_m * 1.08)
-                    + cam_up * (sy * hh * 1.08);
+        let step_t = (half_width_m * 0.1).clamp(8.0, 60.0);
+        let max_t = 2_400.0_f32;
+        for sy in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
+            for sx in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
+                let p0 = at + cam_right * (sx * half_width_m) + cam_up * (sy * hh);
                 let mut t = max_t;
-                let mut hit_first = false;
+                let mut above = (p0 + eye_dir * t).y;
+                let mut met = false;
                 while t >= -max_t {
                     let p = p0 + eye_dir * t;
-                    let gh = sample_h(p.x, p.z);
-                    // Include any segment where the ray is within synthesized crag/valley relief of macro ground.
-                    if p.y <= gh + 75.0 && p.y >= gh - 85.0 {
-                        min_x = min_x.min(p.x);
-                        max_x = max_x.max(p.x);
-                        min_z = min_z.min(p.z);
-                        max_z = max_z.max(p.z);
-                        hit_first = true;
-                    } else if hit_first && p.y < gh - 140.0 {
-                        break;
+                    let (low, high) = band(p.x, p.z);
+                    if met && p.y < low {
+                        break; // under the ground: nothing further shows
                     }
+                    // Does this step of the sight line (from `above` down to here) cross them?
+                    if above >= low && p.y <= high {
+                        met = true;
+                        let a = (p - at).xz().dot(toward);
+                        let pad = step_t * eye_dir.xz().length();
+                        reach.along = [reach.along[0].min(a - pad), reach.along[1].max(a + pad)];
+                    }
+                    above = p.y;
                     t -= step_t;
                 }
             }
         }
-
-        let cx = 0.5 * (min_x + max_x);
-        let cz = 0.5 * (min_z + max_z);
-        let needed_r = 0.5 * (max_x - min_x).max(max_z - min_z) + 55.0;
-        ([cx, cz], (needed_r - base_r).max(20.0))
+        if reach.along[0] > reach.along[1] {
+            reach.along = [-level, level];
+        }
+        reach
     }
 }
 
