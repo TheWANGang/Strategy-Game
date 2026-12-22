@@ -62,6 +62,9 @@ out for each pixel cost some 13 ms at the closest zoom on a GTX 1080.
 | 2 to 3.6 | the same, with people leaving one at a time |
 | under 2 | nobody: no place is asked for people |
 
+**Off until asked for.** People, the roads and the travellers are one tick box (View > People), off
+by default like the railways.
+
 **What the game may ask for.** Ambient people are a picture of a settlement and are never read
 back. When the game follows somebody, it puts a `Citizen` with that id into the crowd itself, and
 the place leaves the id out. When a stage has no use for people, the crowd is not filled.

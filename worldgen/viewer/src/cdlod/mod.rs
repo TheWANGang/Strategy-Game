@@ -268,7 +268,7 @@ pub struct CdlodRenderer {
     village_density: f32,
     /// Railways are shown: stands in for the game's industrial age (`set_railways`).
     railways_on: bool,
-    /// People are shown.
+    /// People are shown, and the roads between the villages that they travel.
     pub citizens_on: bool,
     /// Who lives in each settlement and where they go, and the `settlements_rev` it is for.
     life: Vec<citizens_village::Life>,
@@ -520,7 +520,7 @@ impl CdlodRenderer {
             deco_buf,
             settlements: Vec::new(),
             railways_on: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
-            citizens_on: std::env::var("CITIZENS").map_or(true, |v| v != "0"),
+            citizens_on: std::env::var("CITIZENS").is_ok_and(|v| v != "0"),
             life: Vec::new(),
             life_rev: None,
             roads: Vec::new(),
@@ -764,6 +764,9 @@ impl CdlodRenderer {
             .collect();
         self.roads = roads::plan(world, self.scale.cell_m, &segs, &mut self.settlements);
         log::info!("cdlod roads: {}", roads::summary(&self.roads));
+        for st in &mut self.settlements {
+            st.show_ways_out(self.citizens_on);
+        }
         self.grow_villages(self.village_density);
         self.settle_villages();
         self.upload_rivers(device, segs);
@@ -1234,6 +1237,7 @@ impl CdlodRenderer {
         self.eased_to_s = time_s;
         self.at_work.clear();
         for st in &mut self.settlements {
+            st.show_ways_out(self.citizens_on);
             let moved = st.ease(dt);
             self.at_work.push(moved);
             self.settlements_rev += u32::from(moved);
@@ -1248,7 +1252,8 @@ impl CdlodRenderer {
         // No less than plants keep away (`clearing` in deco.wgsl).
         let deco_margin = 10.0 + 3.0 * deco_px_m;
         let here = glam::DVec2::new(target_world.x, target_world.z);
-        for road in &self.roads {
+        // The roads are there for the people on them.
+        for road in self.roads.iter().filter(|_| self.citizens_on) {
             let group0 = deco.groups.len();
             let loc = |p: glam::DVec2| {
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));

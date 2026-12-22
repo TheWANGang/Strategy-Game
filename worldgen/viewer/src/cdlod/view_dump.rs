@@ -529,8 +529,8 @@ impl CdlodRenderer {
         let mut env = render_env();
         env.remove("RAILWAYS");
         env.remove("CITIZENS");
-        if !self.citizens_on {
-            env.insert("CITIZENS".into(), "0".into());
+        if self.citizens_on {
+            env.insert("CITIZENS".into(), "1".into());
         }
         if self.railways_on {
             env.insert("RAILWAYS".into(), "1".into());

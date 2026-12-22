@@ -391,6 +391,8 @@ pub(super) struct Street {
     over: Vec<bool>,
     /// The point it always reaches: the main street goes to the water, and over it.
     least: usize,
+    /// A road leaves by it.
+    way_out: bool,
     /// The street it leaves, and the point it leaves it at.
     pub(super) leaves: Option<(usize, usize)>,
     /// The trodden bank beside it, with the point each stretch leads to.
@@ -434,6 +436,8 @@ pub struct Settlement {
     size: f32,
     /// `size` as drawn.
     shown_size: f32,
+    /// Roads are shown (`show_ways_out`).
+    ways_out: bool,
     /// The big tree on the green.
     pub landmark_tree: Option<DVec2>,
     /// Points along the streams among it, with their half-widths.
@@ -495,7 +499,8 @@ impl Settlement {
         self.size = FULL_AT * used as f32 / self.rows.max(1) as f32;
         let lived_in = self.parcels.iter().any(Parcel::in_use);
         for s in &mut self.streets {
-            s.reach = if lived_in { s.least } else { 0 };
+            let least = if self.ways_out && s.way_out { s.points.len() - 1 } else { s.least };
+            s.reach = if lived_in { least } else { 0 };
         }
         for (k, at) in self.parcels.iter().filter(|p| p.in_use()).filter_map(|p| p.street) {
             self.streets[k].reach = self.streets[k].reach.max(at);
@@ -556,10 +561,18 @@ impl Settlement {
         ends.map(|(k, s)| (k, s.points[s.points.len() - 1])).collect()
     }
 
-    /// Makes a street a way out: it goes to its end whatever stands along it.
+    /// Makes a street a way out: with roads shown it goes to its end whatever stands along it.
     pub(super) fn open_street(&mut self, street: usize) {
-        self.streets[street].least = self.streets[street].points.len() - 1;
+        self.streets[street].way_out = true;
         self.join_up();
+    }
+
+    /// Whether the ways out are worn to where the roads begin.
+    pub(super) fn show_ways_out(&mut self, on: bool) {
+        if self.ways_out != on {
+            self.ways_out = on;
+            self.join_up();
+        }
     }
 
     /// Changes when something drawn does that people live in, work at or walk round, and not
@@ -1343,6 +1356,7 @@ pub fn layout(
         rows,
         size: 0.0,
         shown_size: 0.0,
+        ways_out: false,
         landmark_tree: None,
         streams: Vec::new(),
     };
@@ -1358,6 +1372,7 @@ pub fn layout(
             points: path.points.clone(),
             over: path.over.clone(),
             least: if k == 0 { path.over.iter().position(|o| *o).unwrap_or(last) } else { 0 },
+            way_out: false,
             leaves: path.leaves,
             banks: banks(&land, path),
             reach: 0,

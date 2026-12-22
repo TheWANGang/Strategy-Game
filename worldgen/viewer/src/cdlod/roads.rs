@@ -384,7 +384,10 @@ mod tests {
         let (segs, ..) = extract_river_network(&world, &scale, 65_536);
         let mut towns = towns_of(&world, &scale, &segs);
         let roads = plan(&world, scale.cell_m, &segs, &mut towns);
-        towns.iter_mut().for_each(Settlement::settle);
+        for st in &mut towns {
+            st.show_ways_out(true);
+            st.settle();
+        }
         assert!(!roads.is_empty(), "no roads between {} settlements", towns.len());
         for r in &roads {
             let land = Land::within(&world, scale.cell_m, &segs, DVec2::NEG_INFINITY, DVec2::INFINITY);
