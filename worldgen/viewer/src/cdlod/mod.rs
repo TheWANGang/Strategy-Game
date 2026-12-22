@@ -87,7 +87,7 @@ const TREE_WINDOW_STEP: i64 = 8;
 /// Top of the forest layer above the ground (forest_common.wgsl FOREST_TOP_M).
 const FOREST_TOP_M: f32 = 60.0;
 /// Prop lattice sites per side (prop_fields.wgsl PROP_SIDE).
-const PROP_SIDE: u32 = 192;
+const PROP_SIDE: u32 = 288;
 /// Screen pixels per art pixel, the same at every zoom: the side of a dab. Everything is
 /// rendered at screen pixels; a dab is a crisp art-pixel square that belongs to the world
 /// (a ground lattice point or an object) and is placed at screen-pixel precision. Keep in

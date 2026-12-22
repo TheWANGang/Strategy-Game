@@ -6,26 +6,23 @@
 // ground and casts a shadow. Like the tree parts it is drawn as dabs in one screen box and
 // each dab is hit in closed form (`hit_part`, forest.wgsl).
 //
-// Sites lie on a world-fixed 12 m lattice round the focus. What grows at a site follows the
-// ground there (water, banks, moist meadow); the layer hands over to bare ground as the view
+// Sites lie on a world-fixed 6 m lattice round the focus. What grows at a site follows its
+// habitat and the ground there (art/props.wgsl `plant_at`); the layer hands over to bare ground as the view
 // widens, per prop at its own moment. Loose stones are not props: the ground draws its own
 // (synth.wgsl), where the rock and the current put them.
 
 // Sites per side of the lattice round the focus (PROP_SIDE in mod.rs) and their spacing (m).
-const PROP_SIDE: u32 = 192u;
-const PROP_SPACING_M: f32 = 12.0;
+const PROP_SIDE: u32 = 288u;
+const PROP_SPACING_M: f32 = 6.0;
 // Props share the size exaggeration of houses and trees (SIZE_EXAGGERATION in mod.rs).
 const PROP_SCALE: f32 = 2.0;
 // Most solids in one prop.
 const PROP_PRIMS: u32 = 6u;
 
-const PROP_REEDS: u32 = 0u;
-const PROP_SHRUB: u32 = 1u;
-const PROP_HEARTH: u32 = 2u;
-
 struct Site {
     ok: bool,
-    kind: u32,
+    kind: u32,       // PROP_* (art/props.wgsl)
+    mat: u32,        // its leading material
     base: vec3<f32>, // local m, on the ground
     size: f32,       // width (m)
     seed: f32,
@@ -50,6 +47,7 @@ fn prop_site(ii: u32) -> Site {
         let g = ground_at(u.hearth.xz + u.origin.xz);
         s.ok = true;
         s.kind = PROP_HEARTH;
+        s.mat = MAT_ROCK;
         s.base = vec3<f32>(u.hearth.x, g, u.hearth.z);
         s.size = 1.6 * PROP_SCALE;
         s.seed = 0.5;
@@ -66,51 +64,44 @@ fn prop_site(ii: u32) -> Site {
     let r2 = prop_hash(gx, gz, 37u);
     let r3 = prop_hash(gx, gz, 53u);
     // The layer hands over to bare ground as the view widens, each prop at its own moment,
-    // before the lattice's edge (1.15 km from the focus) can come into view.
-    let share = 1.0 - smoothstep(450.0, 700.0, u.sun.w);
+    // before the lattice's edge (860 m from the focus) can come into view.
+    let share = 1.0 - smoothstep(330.0, 560.0, u.sun.w);
     if r0 * 0.999 >= share {
         return s;
     }
-    let world_xz = (vec2<f32>(f32(gx), f32(gz)) + 0.5 + (vec2<f32>(r0, r1) - 0.5) * 0.82) * PROP_SPACING_M;
-    // Every kind needs r2 above 0.58: most sites end here, before the ground is evaluated.
-    if !in_tile(world_xz) || r2 <= 0.58 {
+    let world_xz = (vec2<f32>(f32(gx), f32(gz)) + 0.5 + (vec2<f32>(r0, r1) - 0.5) * 0.9) * PROP_SPACING_M;
+    if !in_tile(world_xz) || settlement_keep(world_xz - u.origin.xz) < 0.5 {
+        return s;
+    }
+    // Most sites end here, before the ground is evaluated.
+    var g: PlantSite;
+    g.habitat = habitat_at(world_xz);
+    g.clump = cv_noise(world_xz / 19.0, 341u) * 0.65 + cv_noise(world_xz / 7.0, 342u) * 0.35;
+    if r2 >= PLANT_MOST {
         return s;
     }
     let t = sample_tile(world_xz);
     let bed = t.r;
     let water = t.g;
-    let bank = t.b;
-    let moist = t.a;
-    let wet = water > NO_WATER * 0.5 && water >= bed - 0.1;
-    let depth = max(water - bed, 0.0);
-    let step_m = max(ground_band(), 1.0);
-    // Curvature only decides shrubs (r2 > 0.82 on dry ground).
-    var concav = 0.0;
-    if !wet && r2 > 0.82 {
-        concav = clamp((ground_at(world_xz + vec2<f32>(step_m, 0.0)) + ground_at(world_xz - vec2<f32>(step_m, 0.0))
-        + ground_at(world_xz + vec2<f32>(0.0, step_m)) + ground_at(world_xz - vec2<f32>(0.0, step_m))
-        - 4.0 * bed) / max(step_m * 0.35, 1.0), -1.0, 1.0);
-    }
-
-    var kind = 99u;
-    var size = 0.0;
-    // Reeds line the margins; the open water of a shallow ford stays clear.
-    if bank > -3.5 && bank < 15.0 && (!wet || (bank >= 8.0 && depth < 0.7)) {
-        kind = PROP_REEDS;
-        size = 1.4 + r3 * 0.8;
-    } else if !wet && bank >= 26.0 && bed >= 18.0 && bed < 1450.0 && moist > 0.40 && concav >= -0.10 && r2 > 0.82 {
-        kind = PROP_SHRUB; // meadow and glade scrub, off the banks and exposed crests
-        size = 1.3 + r3 * 1.0;
-    }
-    size *= PROP_SCALE;
+    g.wet = water > NO_WATER * 0.5 && water >= bed - 0.1;
+    g.depth = max(water - bed, 0.0);
+    g.bank = t.b;
+    g.moist = t.a;
+    g.above_sea = bed - u.world.w;
+    let step_m = max(ground_band(), 2.0);
+    let fall = vec2<f32>(ground_at(world_xz + vec2<f32>(step_m, 0.0)) - bed, ground_at(world_xz + vec2<f32>(0.0, step_m)) - bed) / step_m;
+    g.slope = length(fall);
+    let plant = plant_at(g, r2, r3);
+    let size = plant.size * PROP_SCALE;
     // Under half a dab a prop would only flicker.
-    if kind == 99u || size < u.eye.w * 0.5 {
+    if plant.kind == PROP_NONE || size < u.eye.w * 0.5 {
         return s;
     }
     let local = world_xz - u.origin.xz;
     s.ok = true;
-    s.kind = kind;
-    s.base = vec3<f32>(local.x, select(bed, max(bed, water), wet), local.y);
+    s.kind = plant.kind;
+    s.mat = plant.mat;
+    s.base = vec3<f32>(local.x, select(bed, max(bed, water), g.wet), local.y);
     s.size = size;
     s.seed = r3;
     return s;
@@ -129,7 +120,7 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let s = prop_site(ii);
     prop_sites_out[ii * 2u] = vec4<f32>(s.base, s.size);
-    prop_sites_out[ii * 2u + 1u] = vec4<f32>(select(-1.0, f32(s.kind), s.ok), s.seed, 0.0, 0.0);
+    prop_sites_out[ii * 2u + 1u] = vec4<f32>(select(-1.0, f32(s.kind), s.ok), s.seed, f32(s.mat), 0.0);
 }
 
 fn stored_site(ii: u32) -> Site {
@@ -141,6 +132,7 @@ fn stored_site(ii: u32) -> Site {
     s.base = a.xyz;
     s.size = a.w;
     s.seed = b.y;
+    s.mat = u32(b.z);
     return s;
 }
 
@@ -148,7 +140,7 @@ fn stored_site(ii: u32) -> Site {
 struct PropV {
     @builtin(position) clip: vec4<f32>,
     @location(0) @interpolate(flat) base_size: vec4<f32>,
-    @location(1) @interpolate(flat) kind_seed: vec2<f32>,
+    @location(1) @interpolate(flat) kind_seed: vec3<f32>,
 }
 
 fn site_of(i: PropV) -> Site {
@@ -158,6 +150,7 @@ fn site_of(i: PropV) -> Site {
     s.size = i.base_size.w;
     s.kind = u32(i.kind_seed.x);
     s.seed = i.kind_seed.y;
+    s.mat = u32(i.kind_seed.z);
     return s;
 }
 
@@ -169,7 +162,7 @@ fn prop_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PropV {
         return o;
     }
     o.base_size = vec4<f32>(s.base, s.size);
-    o.kind_seed = vec2<f32>(f32(s.kind), s.seed);
+    o.kind_seed = vec3<f32>(f32(s.kind), s.seed, f32(s.mat));
     let e = s.size * 0.75;
     o.clip = screen_box(vp, s.base - vec3<f32>(e, s.size * 0.3, e), s.base + vec3<f32>(e, s.size * 1.6, e), vi % 6u, size);
     return o;
@@ -202,7 +195,7 @@ fn hit_prop(s: Site, ro: vec3<f32>, rd: vec3<f32>, shadow: bool) -> PropHit {
         if p.r <= 0.0 || (shadow && p.mat == MAT_EMBER) {
             continue;
         }
-        let h = hit_part(ro - p.c, rd, p.kind, p.r, p.ry, vec3<f32>(0.0, 1.0, 0.0));
+        let h = hit_part(ro - p.c, rd, p.kind, p.r, p.ry, p.axis);
         if h.ok && h.t < best.t {
             best.t = h.t;
             best.n = h.n;
@@ -222,14 +215,18 @@ fn fs_prop(i: PropV) -> GOut {
         discard;
     }
     let p = ray[0] + ray[1] * h.t;
+    let skin = prop_skin(s, h.prim, h.n, p, dot(h.n, -ray[1]), u.eye.w);
+    if skin.gap {
+        discard;
+    }
     var o: GOut;
     // A little shade where a solid meets the ground.
     let low = clamp(1.0 - (p.y - s.base.y) / max(s.size * 0.25, 0.1), 0.0, 1.0);
-    o.albedo = gbuf(h.prim.mat, h.prim.tone - low * 0.6, 0.0);
+    o.albedo = gbuf(skin.mat, skin.tone - low * 1.6, 0.0);
     if h.prim.mat == MAT_EMBER {
         o.albedo.b = 1.0; // emissive: unlit
     }
-    o.normal = vec4<f32>(h.n * 0.5 + 0.5, 0.92);
+    o.normal = vec4<f32>(skin.n * 0.5 + 0.5, 0.92);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
     o.dab = vec4<f32>(p, 1.0);
