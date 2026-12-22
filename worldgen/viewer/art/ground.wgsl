@@ -801,24 +801,32 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     let fray = (cell_seed - 0.5) * 2.2 * art_px_m;
     var deco_tone = 0.0;
     var paved = false;
-    // Only the settlements whose box holds this pixel (counts.z groups), plots first and
-    // then paths, so later marks win as before.
-    for (var gi = 0u; gi < deco.counts.z * 2u; gi++) {
-        let grp = gi % deco.counts.z;
-        let box = deco.groups[grp * 2u];
-        if lp.x < box.x || lp.y < box.y || lp.x > box.z || lp.y > box.w {
+    // Marks spread, and are lost, in patches: at each spot at its own moment.
+    let moment = clamp((vnoise(xz / 7.0, 99u) * 0.75 + cell_seed * 0.25 - 0.1) / 0.8, 0.0, 0.99);
+    // Only the towns and groups whose box holds this pixel, plots first and then paths, so
+    // later marks win.
+    for (var t = 0u; t < deco.counts.w; t++) {
+    if !in_box(lp, deco_town(t, 0u)) {
+        continue;
+    }
+    let span = vec2<u32>(deco_town(t, 1u).xy);
+    let groups = span.y - span.x;
+    for (var gi = 0u; gi < groups * 2u; gi++) {
+        let grp = span.x + gi % groups;
+        if !in_box(lp, deco_group(grp, 0u)) {
             continue;
         }
-        let rng = vec4<u32>(deco.groups[grp * 2u + 1u]);
-        if gi < deco.counts.z {
+        let rng = vec4<u32>(deco_group(grp, 1u));
+        if gi < groups {
             for (var k = rng.z; k < rng.w; k++) {
                 let q = plot_local(lp, k);
-                let half = deco.plots[k * 2u + 1u].xy;
-                let kind = deco.plots[k * 2u].w;
+                let half = deco_plot(k, 1u).xy;
+                let there = deco_plot(k, 1u).z; // how much of it is there
+                let kind = deco_plot(k, 0u).w;
                 let out_d = max(abs(q.x) - half.x, abs(q.y) - half.y);
                 if kind == PLOT_FOOTPRINT {
                     // Contact shade: a crisp one-to-two pixel dark band hugging the walls.
-                    if out_d > 0.0 && out_d < max(art_px_m * 1.5, 1.2) {
+                    if out_d > 0.0 && out_d < max(art_px_m * 1.5, 1.2) && moment < there {
                         ao = 0.3;
                     }
                     continue;
@@ -832,7 +840,13 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                     let from_balk = (0.5 - abs(v - strip - 0.5)) * STRIP_M;
                     let headland = half.x - abs(q.x) < 5.0;
                     // The plot's own size is as good a name as any, and stays put.
-                    let crop = hash2(vec2<i32>(i32(strip), i32(half.x * 64.0) ^ i32(half.y * 4096.0)), 91u);
+                    let name = vec2<i32>(i32(strip), i32(half.x * 64.0) ^ i32(half.y * 4096.0));
+                    // Broken strip by strip, each from one end to the other.
+                    let furthest = clamp((there * 1.6 - hash2(name, 92u)) / 0.6, 0.0, 1.0);
+                    if q.x + fray > (furthest * 2.0 - 1.0) * (half.x + art_px_m * 3.0) {
+                        continue;
+                    }
+                    let crop = hash2(name, 91u);
                     if headland || from_balk + fray * 0.4 < max(0.9, art_px_m * 0.5) {
                         mat = MAT_GRASS;
                         deco_tone = -0.35;
@@ -856,7 +870,9 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                     }
                     continue;
                 }
-                if out_d + fray < 0.0 {
+                // Beds are dug one by one, a yard wears outwards: the rest comes in patches.
+                let whole = kind == PLOT_GARDEN || kind == PLOT_YARD;
+                if out_d + fray < 0.0 && (whole || moment < there) {
                     if kind == PLOT_PAVED {
                         paved = true;
                         // Setts laid along its length, pale and dark, grass in a few joints.
@@ -883,6 +899,9 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                         let bed = vec2<f32>(4.6, 6.4);
                         let b = (q + half) / bed;
                         let edge = (0.5 - abs(fract(b) - 0.5)) * bed;
+                        if hash2(vec2<i32>(floor(b)) + vec2<i32>(i32(half.x * 64.0), 0), 100u) * 0.99 >= there {
+                            continue;
+                        }
                         let kind_b = hash2(vec2<i32>(floor(b)) + vec2<i32>(i32(half.x * 64.0), 0), 94u);
                         let row = fract(q.y / max(1.3, art_px_m * 2.0)) < 0.5;
                         mat = MAT_SOIL;
@@ -896,7 +915,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                     } else if kind == PLOT_YARD {
                         // Worn from the street to the door, thinning into the grass.
                         let wear = -out_d / max(min(half.x, half.y), 0.1) + (vnoise(xz / 3.5, 95u) - 0.5) * 0.9;
-                        if wear + (cell_seed - 0.5) * 0.5 > 0.42 {
+                        if wear + (cell_seed - 0.5) * 0.5 > 0.42 + 1.6 * (1.0 - there) {
                             mat = MAT_SOIL;
                             deco_tone = 0.35;
                         }
@@ -923,9 +942,9 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
             }
         } else {
             for (var k = rng.x; k < rng.y; k++) {
-                let sg = deco.segs[k];
+                let sg = deco_seg(k);
                 let d = seg_dist(lp, sg.xy, sg.zw);
-                let hw = max(1.15 * 3.0 * max(deco.plots[1].z, 1.0), art_px_m * 0.75);
+                let hw = max(3.45, art_px_m * 0.75);
                 if d + fray < hw && !paved {
                     let centre_wear = d + fray * 0.45 < hw * 0.48;
                     mat = select(MAT_SOIL, MAT_SAND, centre_wear && cell_seed > 0.35);
@@ -933,6 +952,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 }
             }
         }
+    }
     }
 
     // A railway's strip and its earthworks (rail_ground.wgsl): trodden ballast beside the

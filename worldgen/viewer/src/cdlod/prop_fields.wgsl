@@ -40,7 +40,7 @@ fn prop_hash(gx: i32, gz: i32, salt: u32) -> f32 {
 // box and shadow box only read it:
 //   slots 0 .. MAX_CITIZENS: the height each person stands at (x). They come first because
 //   they move: a still view works out these slots only;
-//   then MAX_HOUSES: each house's floor height (x) and the ground's rise along it (y);
+//   then a slot for each house (one if there are none): its floor height (x) and the ground's rise along it (y);
 //   then the props: base + size, kind + seed + material (kind < 0 for none).
 // Prop 0 is the settlement hearth; the rest are lattice sites.
 //
@@ -49,7 +49,6 @@ fn prop_hash(gx: i32, gz: i32, salt: u32) -> f32 {
 // code there is: with a call per corner and per neighbour these pipelines took over a minute to
 // compile on a GTX 1080, and the browser kills a GPU process that hangs that long. So a new
 // ground reading is another point in `at`, never another call (shaders.rs tests this).
-const MAX_HOUSES: u32 = 4096u; // MAX_HOUSES in mod.rs
 const MAX_CITIZENS: u32 = 2048u; // MAX_CITIZENS in citizens.rs
 @group(1) @binding(3) var<storage, read> prop_sites: array<vec4<f32>>;
 @group(1) @binding(4) var<storage, read_write> prop_sites_out: array<vec4<f32>>;
@@ -88,16 +87,14 @@ fn tile_wet(t: vec4<f32>) -> bool {
 @compute @workgroup_size(64)
 fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     let slot = gid.x;
+    let houses = arrayLength(&house_rows);
     let is_citizen = slot < MAX_CITIZENS;
     let house = slot - MAX_CITIZENS;
-    let is_house = !is_citizen && house < MAX_HOUSES;
-    let ii = house - MAX_HOUSES;
+    let is_house = !is_citizen && house < houses;
+    let ii = house - houses;
     let is_prop = !is_citizen && !is_house;
     let is_hearth = is_prop && ii == 0u;
-    if is_prop && ii >= 1u + PROP_SIDE * PROP_SIDE {
-        return;
-    }
-    if (is_house && house >= arrayLength(&house_rows)) || (is_citizen && slot >= arrayLength(&citizen_rows)) {
+    if (is_prop && ii >= 1u + PROP_SIDE * PROP_SIDE) || (is_citizen && slot >= arrayLength(&citizen_rows)) {
         return;
     }
     prop_sites_out[slot * 2u] = vec4<f32>(0.0);
@@ -240,7 +237,7 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // Nor does anything grow wild on paving, under a bridge, in a plot or on a path.
     let local = at[0] - u.origin.xz;
-    if cleared(local, 1.0, 4.5) || on_railway(at[0], 2.0) {
+    if clearing(local, 1.0, 4.5) > r3 * 0.99 || on_railway(at[0], 2.0) {
         return;
     }
     prop_sites_out[slot * 2u] = vec4<f32>(local.x, select(bed, max(bed, water), here.wet), local.y, size);
@@ -253,8 +250,9 @@ fn house_ground(ii: u32) -> vec2<f32> {
 }
 
 fn stored_site(ii: u32) -> Site {
-    let a = prop_sites[(MAX_CITIZENS + MAX_HOUSES + ii) * 2u];
-    let b = prop_sites[(MAX_CITIZENS + MAX_HOUSES + ii) * 2u + 1u];
+    let slot = MAX_CITIZENS + max(u32(fu.view.w), 1u) + ii;
+    let a = prop_sites[slot * 2u];
+    let b = prop_sites[slot * 2u + 1u];
     var s: Site;
     s.ok = b.x >= 0.0;
     s.kind = u32(max(b.x, 0.0));

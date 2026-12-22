@@ -15,7 +15,7 @@ use std::cmp::Reverse;
 use glam::DVec2;
 
 use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, mix, share};
-use super::settlement::{House, Kind, Purpose, Settlement};
+use super::settlement::{hash_at, House, Kind, Purpose, Settlement};
 
 /// The hearth keeps the middle of the green clear.
 const GREEN_RING_M: f64 = 12.0;
@@ -66,6 +66,10 @@ pub struct Gate {
 }
 
 pub struct Life {
+    /// The settlement's `ways_key` it was made for.
+    pub key: u64,
+    /// When.
+    pub made_s: f32,
     pub middle: DVec2,
     pub radius_m: f64,
     residents: Vec<Resident>,
@@ -80,7 +84,7 @@ impl Life {
     pub fn new(st: &Settlement, roads: &[(usize, DVec2)]) -> Self {
         let houses: Vec<House> = st.houses().collect();
         let houses: Vec<&House> = houses.iter().collect();
-        let decks: Vec<Deck> = houses.iter().filter(|h| h.kind == Kind::Bridge).map(|h| deck(h)).collect();
+        let decks: Vec<Deck> = houses.iter().filter(|h| h.kind == Kind::Bridge && h.is_up()).map(|h| deck(h)).collect();
         let town = Town::new(st, &houses, &decks);
         let mut residents = Vec::new();
         for (home, door) in town.homes(st) {
@@ -109,7 +113,8 @@ impl Life {
                 walked: 0.0,
             }
         });
-        Self { middle: st.hearth, radius_m: st.radius(), residents, keepers: keepers.collect(), decks, gates: town.gates(st, roads) }
+        let key = st.ways_key();
+        Self { key, made_s: 0.0, middle: st.hearth, radius_m: st.radius(), residents, keepers: keepers.collect(), decks, gates: town.gates(st, roads) }
     }
 
     pub fn gate(&self, road: usize) -> Option<&Gate> {
@@ -212,6 +217,11 @@ fn doorstep(h: &House) -> (DVec2, DVec2) {
 
 /// Whether the straight way from `a` to `b` keeps `room` metres off a building or hedge.
 fn misses(h: &House, a: DVec2, b: DVec2, room: f64) -> bool {
+    // Most are nowhere near.
+    let round = f64::from(h.length + h.width) * 0.5 + 1.5 * room + a.distance(b) * 0.5;
+    if h.pos.distance_squared((a + b) * 0.5) > round * round {
+        return true;
+    }
     let along = DVec2::from_angle(f64::from(h.yaw));
     let half = DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5;
     let half = half + room;
@@ -256,7 +266,7 @@ enum SpotKind {
 
 /// Put up, and not yet given up.
 fn in_use(h: &House) -> bool {
-    h.built >= 1.0 && h.ruin < 0.45
+    h.is_up() && h.is_sound()
 }
 
 /// The ways through a settlement and the places along them, as its people see it.
@@ -291,17 +301,17 @@ impl<'a> Town<'a> {
         let mut first = Vec::new();
         for s in st.streets() {
             first.push(t.nodes.len());
-            if s.reach == 0 {
+            if s.walked() == 0 {
                 continue;
             }
-            for (j, p) in s.points[..=s.reach].iter().enumerate() {
+            for (j, p) in s.points[..=s.walked()].iter().enumerate() {
                 let n = t.node(*p);
                 if j > 0 && t.clear(t.nodes[n - 1], t.nodes[n]) {
                     t.link(n - 1, n);
                 }
             }
         }
-        for (k, s) in st.streets().iter().enumerate().filter(|(_, s)| s.reach > 0) {
+        for (k, s) in st.streets().iter().enumerate().filter(|(_, s)| s.walked() > 0) {
             let near: Vec<usize> = match s.leaves {
                 Some((parent, at)) => (first[parent] + at.saturating_sub(1)..=first[parent] + at).collect(),
                 None => (0..RING).collect::<Vec<_>>(),
@@ -345,7 +355,7 @@ impl<'a> Town<'a> {
         const ROUGH: f64 = 1.2;
         const ROOM_M: f64 = 1.5;
         let streets = self.nodes.len();
-        for p in st.parcels().iter().filter(|p| p.in_use()) {
+        for p in st.parcels().iter().filter(|p| p.is_shown()) {
             let half = (p.rect.half - 2.0).max(DVec2::ONE);
             let n = (half * 2.0 / APART_M).ceil();
             for i in 0..=n.x as u32 {
@@ -520,7 +530,7 @@ impl<'a> Town<'a> {
             let at = step + out * 2.6 + out.perp() * 1.2;
             found.push((SpotKind::Neighbour, at, Task::At(Act::Talk, step)));
         }
-        for p in st.parcels().iter().filter(|p| p.in_use()) {
+        for p in st.parcels().iter().filter(|p| p.is_shown()) {
             // Somewhere on it that is open.
             let on = |k: u32| p.rect.at(p.rect.half.x * (share(p.seed, 80 + k) * 1.6 - 0.8), p.rect.half.y * (share(p.seed, 90 + k) * 1.6 - 0.8));
             if let Some(at) = (0..6).map(on).find(|at| self.clear_by(*at, *at, ELBOW_M)) {
@@ -534,7 +544,7 @@ impl<'a> Town<'a> {
         }
         // Fields have a way in from a street, found when they were laid out.
         for p in st.parcels().iter().filter(|p| p.state.purpose == Purpose::Farmland && p.state.level > 0 && p.state.condition >= 60) {
-            let Some((street, at)) = p.way_in.filter(|(k, j)| *j <= st.streets()[*k].reach && st.streets()[*k].reach > 0) else {
+            let Some((street, at)) = p.way_in.filter(|(k, j)| *j <= st.streets()[*k].walked() && st.streets()[*k].walked() > 0) else {
                 continue;
             };
             let node = first[street] + at;
@@ -619,7 +629,9 @@ impl<'a> Town<'a> {
                 .filter(|s| s.pos.distance(door.0) > 6.0)
                 .collect();
             for k in 0..n.min(there.len() as u32) {
-                let spot = there[mix(id, 40 + k + 10 * kind as u32) as usize % there.len()];
+                // Each has a liking of their own for every spot, so a new one draws only a few.
+                let liking = mix(id, 40 + k + 10 * kind as u32);
+                let Some(spot) = there.iter().min_by_key(|s| mix(liking, hash_at(s.pos))) else { break };
                 let mut points = vec![spot.pos];
                 let mut at = spot.node;
                 while at != usize::MAX {
@@ -681,6 +693,7 @@ mod tests {
     fn everybody_moves_without_jumps_and_keeps_out_of_houses() {
         let mut st = sample();
         st.grow(0.6);
+        st.settle();
         let life = Life::new(&st, &[]);
         assert!(life.residents.len() > 40, "{} residents", life.residents.len());
         let walls: Vec<House> = st.houses().filter(|h| h.kind == Kind::Building).collect();
@@ -717,12 +730,15 @@ mod tests {
         let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
         for (k, mut st) in towns_of(&world, &scale, &rivers).into_iter().enumerate() {
             st.grow(if k % 2 == 0 { 0.6 } else { 0.9 });
+            st.settle();
             crosses(&st);
         }
     }
 
     fn crosses(st: &Settlement) {
+        let from = std::time::Instant::now();
         let life = Life::new(st, &[]);
+        println!("made in {:.1} ms", from.elapsed().as_secs_f64() * 1e3);
         let hedges: Vec<House> = st.houses().filter(|h| h.kind == Kind::Hedge).collect();
         let (mut steps, mut off, mut hedged, mut wet) = (0, 0, 0, 0);
         for e in life.residents.iter().flat_map(|r| &r.errands) {
@@ -754,5 +770,22 @@ mod tests {
         assert!(life.residents.len() > homes, "{} residents", life.residents.len());
         assert!(off * 12 > steps, "{off} of {steps} steps off the streets");
         assert!(hedged * 100 < steps && wet * 200 < steps, "{hedged} in hedges, {wet} in water, of {steps}");
+    }
+
+    /// One more house does not send everybody somewhere else.
+    #[test]
+    fn a_growing_village_keeps_its_habits() {
+        let mut st = sample();
+        st.grow(0.6);
+        st.settle();
+        let before = Life::new(&st, &[]);
+        st.grow(0.62);
+        st.settle();
+        let after = Life::new(&st, &[]);
+        let ends = |r: &Resident| r.errands.iter().map(|e| e.way.point(1e9)).collect::<Vec<_>>();
+        let kept = before.residents.iter().filter(|r| after.residents.iter().any(|a| a.id == r.id && ends(a) == ends(r)));
+        let (kept, all) = (kept.count(), before.residents.len());
+        println!("{kept} of {all} keep to their errands");
+        assert!(kept * 2 > all, "{kept} of {all} keep to their errands");
     }
 }

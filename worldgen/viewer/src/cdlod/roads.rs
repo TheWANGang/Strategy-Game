@@ -384,6 +384,7 @@ mod tests {
         let (segs, ..) = extract_river_network(&world, &scale, 65_536);
         let mut towns = towns_of(&world, &scale, &segs);
         let roads = plan(&world, scale.cell_m, &segs, &mut towns);
+        towns.iter_mut().for_each(Settlement::settle);
         assert!(!roads.is_empty(), "no roads between {} settlements", towns.len());
         for r in &roads {
             let land = Land::within(&world, scale.cell_m, &segs, DVec2::NEG_INFINITY, DVec2::INFINITY);
@@ -397,7 +398,7 @@ mod tests {
             assert!(steps().all(|(w, _)| w[0].distance(w[1]) < 90.0), "{:?} jumps", r.towns);
             for (k, e) in [(0, r.points[0]), (1, r.points[r.points.len() - 1])] {
                 let st = &towns[r.towns[k]];
-                assert!(st.streets().iter().any(|s| s.points[s.reach].distance(e) < 1.0), "ends at no street");
+                assert!(st.streets().iter().any(|s| s.points[s.walked()].distance(e) < 1.0), "ends at no street");
             }
         }
     }
