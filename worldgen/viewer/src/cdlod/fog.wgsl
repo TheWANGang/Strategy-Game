@@ -52,7 +52,7 @@ fn fog_at(xz: vec2<f32>, finest: f32) -> FogAt {
     var folds = 0.0;
     for (var k = 0; k < FOG_OCTAVES; k++) {
         let size = FOG_SIZE[k];
-        let tall = FOG_TALL[k] * fog_stands(FOG_TALL[k], body);
+        let tall = FOG_TALL[k] * fog_stands(size, d + 40.0);
         let on = smoothstep(1.0, 1.8, size / finest);
         var h = 0.5;
         if on > 0.0 {
@@ -66,7 +66,8 @@ fn fog_at(xz: vec2<f32>, finest: f32) -> FogAt {
     }
     var o: FogAt;
     o.fold = fold / max(folds, 1e-3);
-    o.d = d;
+    // The dark deepens in patches, not in rings round the known land.
+    o.d = d + (vnoise(xz / 2300.0, 815u) + 0.5 * vnoise(xz / 900.0, 816u) - 0.75) * min(max(d, 0.0), 2600.0) * 1.1;
     // Below the ground on known land, and falling away from there.
     o.y = v.z - 14.0 + body + y + min(d + FOG_SPILL_M * 0.5, 0.0) * 1.4;
     return o;

@@ -32,7 +32,8 @@ fn house_frame(h: HouseF, ground: vec2<f32>) -> HouseFrame {
     f.along = vec2<f32>(cos(h.pos_yaw.z), sin(h.pos_yaw.z));
     f.across = vec2<f32>(-f.along.y, f.along.x);
     f.floor_y = ground.x;
-    f.slope = select(0.0, ground.y, house_style(h).kind != KIND_BUILDING);
+    let kind = house_style(h).kind;
+    f.slope = select(0.0, ground.y, kind >= KIND_HEDGE && kind <= KIND_QUAY);
     return f;
 }
 

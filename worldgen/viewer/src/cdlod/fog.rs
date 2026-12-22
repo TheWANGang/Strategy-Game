@@ -112,7 +112,7 @@ const FAR_M: f32 = 6000.0;
 const ROLL_M_S: f32 = 700.0;
 /// The fog's top stands at most this far over the height it lies on (m): the body and every
 /// octave of heaps at its tallest (art/fog.wgsl).
-const FOG_TOP_M: f32 = 1100.0;
+const FOG_TOP_M: f32 = 1900.0;
 /// And its search ends this far under the lowest.
 const FOG_UNDER_M: f32 = 120.0;
 

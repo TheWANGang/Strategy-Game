@@ -23,11 +23,11 @@ fn fog_body(d: f32) -> f32 {
 // of that size stands (m). Big heaps carry smaller ones, as cumulus does.
 const FOG_OCTAVES: i32 = 7;
 const FOG_SIZE: array<f32, 7> = array<f32, 7>(4200.0, 1700.0, 700.0, 300.0, 130.0, 58.0, 26.0);
-const FOG_TALL: array<f32, 7> = array<f32, 7>(330.0, 260.0, 210.0, 120.0, 50.0, 15.0, 4.0);
-// A heap needs a body this share of its own height to stand on, so the rim is small puffs and
-// the great heaps rise behind it.
-fn fog_stands(tall: f32, body: f32) -> f32 {
-    return smoothstep(0.25, 1.1, body / tall);
+const FOG_TALL: array<f32, 7> = array<f32, 7>(720.0, 400.0, 200.0, 105.0, 48.0, 16.0, 5.0);
+// A heap stands only about its own width into the unknown, so the rim is small puffs and the
+// great heaps rise behind it.
+fn fog_stands(size: f32, d: f32) -> f32 {
+    return smoothstep(0.05, 0.9, d / size);
 }
 // How softly heaps run together (higher: harder creases), and the haze between them (0..1).
 const FOG_BLEND: f32 = 12.0;
@@ -35,7 +35,7 @@ const FOG_HAZE: f32 = 0.17;
 // How the billows travel (m/s): the wind the chimney smoke leans on, big heaps faster.
 const FOG_WIND: vec2<f32> = vec2<f32>(0.57, -0.82);
 fn fog_speed(size: f32) -> f32 {
-    return 4.0 + size * 0.03;
+    return 4.0 + size * 0.045;
 }
 
 // Shades, in ramp steps.
