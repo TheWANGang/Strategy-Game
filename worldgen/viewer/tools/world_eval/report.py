@@ -89,24 +89,19 @@ def build_seed_sheet(out_dir: Path, preset: str, s: dict) -> Path:
     font = load_font(14)
     font_sm = load_font(12)
 
-    # Determine available zooms from the first site that has frames.
-    zooms = []
-    for st in sites:
-        for fr in st.get("frames", []):
-            if fr["zoom"] not in zooms:
-                zooms.append(fr["zoom"])
-    if not zooms:
-        zooms = []
+    # Each site places its own frames left-to-right (so mixed `EVAL_RIVERS` 60m/20m/8m rows and
+    # close/mid/far rows stack compactly without empty black quadrants).
+    max_site_frames = max((len(st.get("frames", [])) for st in sites), default=0)
 
     tile_w, tile_h = 360, 202
     pad = 8
     header_h = 112
     diag_h = 210
-    cols = max(len(zooms), 3)
-    rows = len(sites)
+    cols = max(max_site_frames, 3)
+    rows = sum(1 for st in sites if st.get("frames"))
 
     sheet_w = max(pad + cols * (tile_w + pad), 1160)
-    sheet_h = header_h + diag_h + (rows * (tile_h + 22 + pad) if rows > 0 and zooms else 0) + pad
+    sheet_h = header_h + diag_h + (rows * (tile_h + 22 + pad) if rows > 0 else 0) + pad
     sheet = Image.new("RGB", (sheet_w, sheet_h), (18, 20, 24))
     draw = ImageDraw.Draw(sheet)
 
@@ -175,21 +170,21 @@ def build_seed_sheet(out_dir: Path, preset: str, s: dict) -> Path:
     y += diag_h
 
     # Site rows
-    if zooms:
+    if max_site_frames > 0:
         for st in sites:
-            fr_map = {fr["zoom"]: fr for fr in st.get("frames", [])}
-            for col_idx, z in enumerate(zooms):
+            frames = st.get("frames", [])
+            if not frames:
+                continue
+            for col_idx, fr in enumerate(frames):
                 x = pad + col_idx * (tile_w + pad)
-                fr = fr_map.get(z)
-                if fr:
-                    p = out_dir / fr["file"]
-                    if p.exists():
-                        sheet.paste(fit_image(p, (tile_w, tile_h)), (x, y))
-                    label = (
-                        f"{st['name']} [{z}] e={st['elev_m']:.0f}m sl={st['slope_tan']:.2f} "
-                        f"pal={fr['palette_colours_5bit']} edge={fr['edge_density']:.2f}"
-                    )
-                    draw.text((x, y + tile_h + 3), label, fill=(205, 212, 222), font=font_sm)
+                p = out_dir / fr["file"]
+                if p.exists():
+                    sheet.paste(fit_image(p, (tile_w, tile_h)), (x, y))
+                label = (
+                    f"{st['name']} [{fr['zoom']}] e={st['elev_m']:.0f}m sl={st['slope_tan']:.2f} "
+                    f"pal={fr['palette_colours_5bit']} edge={fr['edge_density']:.2f}"
+                )
+                draw.text((x, y + tile_h + 3), label, fill=(205, 212, 222), font=font_sm)
             y += tile_h + 22 + pad
 
     out_path = out_dir / f"{seed}-sheet.png"

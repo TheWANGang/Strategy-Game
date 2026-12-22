@@ -125,17 +125,20 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     var water = NO_WATER;
     if wet_b > 1e-4 {
         let level = lvl_b / wet_b;
-        // The bank that holds the lake in: it climbs from the ground outside to a crest above
-        // the water at a share of 0.3, and falls to the lake's own bed by 0.6. The water ends
-        // at the crest, so a lake on a bench has a slope below it, not a wall.
-        let bank = smoothstep(0.0, 0.3, wet_b) * (1.0 - smoothstep(0.3, 0.6, wet_b));
-        elev = mix(elev, max(elev, level + 4.0), bank);
-        if wet_b > 0.3 {
+        // Perturb the B-spline wet-share contour slightly with smooth world noise so 1-cell
+        // tarns/kettles form organic coves instead of geometric circles, and hold the rim just
+        // 0.30 m above water (flush natural shore, never a 4 m artificial reservoir ring wall!).
+        let shore_wob = (vnoise(world_xz / 52.0, 43u) - 0.5) * 0.14
+            + (vnoise(world_xz / 23.0, 47u) - 0.5) * 0.06;
+        let wet_w = clamp(wet_b + shore_wob * smoothstep(0.04, 0.25, wet_b) * (1.0 - smoothstep(0.55, 0.85, wet_b)), 0.0, 1.0);
+        let bank = smoothstep(0.05, 0.30, wet_w) * (1.0 - smoothstep(0.30, 0.58, wet_w));
+        elev = mix(elev, max(elev, level + 0.30), bank);
+        if wet_w > 0.30 {
             water = level;
         }
         // Well inside the wet share the bed eases under the water, so dry banks blended in by
         // the B-spline don't poke islands and foam rings up through the lake.
-        elev = mix(elev, min(elev, level - 3.0), smoothstep(0.55, 0.85, wet_b));
+        elev = mix(elev, min(elev, level - 2.6), smoothstep(0.52, 0.84, wet_w));
     }
     g_wet_share = smoothstep(0.1, 0.4, wet_b);
     // The sea is one level everywhere: wherever the ground is blended from a sea cell, the sea
@@ -596,9 +599,9 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
     // Fr = 1, where the surface can no longer hold the waves the bed throws up.
     var white = smoothstep(1.4, 2.4, fr);
     white = max(white, wake * smoothstep(0.35, 0.8, fr));
-    // Collar: the ring of water round a block standing near or above the surface.
-    if near_sd > 0.0 && near_sd < near_r * 0.45 && top + bed_in > water - 0.25 {
-        white = max(white, 0.9);
+    // Collar: the ring of water round a block actually skimming or breaking the surface in live current.
+    if near_sd > 0.0 && near_sd < near_r * 0.42 && top + bed_in > water - 0.06 && v > 0.45 {
+        white = max(white, 0.88);
     }
     // Run-up: water striking a block climbs its upstream face by its speed head v^2/2g.
     let along_n = dot(fv, near_n);
@@ -943,8 +946,10 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 r_ytop = y_top;
                 r_s = s_along;
             }
-            // How far its water may spread: as far as its level was read (river_sdf.rs `water_reach`).
-            in_reach = in_reach || d < hw * 1.5 + 0.5;
+            // How far its water may spread: confined tightly to the channel on steep chutes so
+            // water never spills over the outer flank of its own levee onto lower dry cliff slopes.
+            let reach_mult = mix(1.25, 1.0, smoothstep(0.06, 0.30, reach_slope));
+            in_reach = in_reach || d < hw * reach_mult + 0.20;
 
             // Soft-rock natural levees only well inland above the coastal plain.
             if !is_open_water && hard < 0.52 && d > hw * 0.95 && d < hw * 3.8 {
@@ -1039,11 +1044,14 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             eco_moist = clamp(eco_moist + rip * 0.38 + scar * 0.22, 0.0, 1.0);
         }
         // A river builds its banks up to the level it floods to (natural levees), so water never
-        // stands over lower ground beside its channel. The bank rises from the channel's edge to
-        // just above the water and eases back to the land within a width or so.
+        // stands over lower ground beside its channel. The bank rises right at the water's edge to
+        // just above the water surface and eases back to the land outside `in_reach`.
         if prof_den > 0.0 {
-            let lev = (1.0 - under_sea) * smoothstep(0.0, 0.15 * r_hw, edge) * (1.0 - smoothstep(0.6 * r_hw + 0.5, 1.8 * r_hw + 2.0, edge));
-            bed = mix(bed, max(bed, crest_num / prof_den + 0.1), lev);
+            let hold_y = max(crest_num, surf_num) / prof_den + 0.14;
+            let lev = (1.0 - under_sea)
+                * smoothstep(-0.08 * r_hw, 0.04 * r_hw + 0.15, edge)
+                * (1.0 - smoothstep(0.55 * r_hw + 0.6, 2.0 * r_hw + 2.5, edge));
+            bed = mix(bed, max(bed, hold_y), lev);
         }
         // River rules after the reach is known: boulders, flow round them, white water.
         // Not under a lake or the sea: there the open water rules.
@@ -1051,7 +1059,10 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let rr2 = river_rules(river_xz, bed, water, r_hw, r_depth, r_slope, r_hard, r_tang, r_lip, r_drop, r_s, texel, r_xtop, r_ytop);
             bed = rr2.x;
             if water > NO_WATER * 0.5 {
-                water = g_rr_water;
+                // Free-falling waterfall jets & jump boils contract toward the core of the chute
+                // (`bank_dist < 0`), tapering cleanly to the bank water level at the shore.
+                let jet_core = 1.0 - smoothstep(-r_hw * 0.55, -0.05 * r_hw, bank_dist);
+                water = mix(water, g_rr_water, jet_core);
             }
             if bed > water + 0.02 && bank_dist < 0.0 && rr2.x > bed0 - cut + 0.05 {
                 bank_dist = 0.05; // a boulder top: dry rock in the stream

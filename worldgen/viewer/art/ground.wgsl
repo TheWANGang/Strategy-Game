@@ -236,10 +236,13 @@ fn water_look(g: GroundSite) -> GOut {
     // Colour holds still: light is absorbed with depth (Beer-Lambert), so shallows show the
     // bed and deep water goes dark, smoothly. The light pass steps it into the palette with
     // a world-fixed dither, so a level never flickers between shades.
-    // Two absorption lengths (red/green light goes within metres, blue carries tens), so
-    // water keeps darkening into deep pools and estuaries instead of flattening past ~7 m.
-    let absorb = 0.55 * exp(-depth / WATER_ABSORB_M) + 0.45 * exp(-depth / (WATER_ABSORB_M * 9.0));
-    var level = 0.6 + 2.7 * absorb;
+    // Three-band Beer-Lambert transmission: shallow bed reflection over the first 0.55 m
+    // (revealing gravel bars, riffles, and thalweg pools across realistic 0.1..1.2 m river depths),
+    // red/green absorption over ~3 m, and deep blue over ~20 m into estuaries and open sea.
+    let absorb = 0.45 * exp(-depth / 0.52)
+        + 0.32 * exp(-depth / (WATER_ABSORB_M * 1.15))
+        + 0.23 * exp(-depth / (WATER_ABSORB_M * 8.0));
+    var level = 0.55 + 3.35 * absorb;
 
     // The flow's frame: along (s) and across (n) the current.
     let fd = select(vec2<f32>(0.8, 0.6), g.flow / max(f_spd, 1e-4), f_spd > 0.05);
@@ -258,7 +261,7 @@ fn water_look(g: GroundSite) -> GOut {
     // pushes each band edge up- or down-stream, so edges fray into streaks that drift.
     // (Broad streaks only: fine ones turn band edges into speckle.)
     let streaks = flow_fbm(q, v, g.time_s, 79u, 24.0, px * 3.0);
-    level += (streaks - 0.5) * 0.5 * smoothstep(0.05, 0.4, f_spd);
+    level += (streaks - 0.5) * 0.36 * smoothstep(0.05, 0.4, f_spd);
     // 2. Standing waves stay put while the water runs through them: crests across the flow
     //    at the wavelength the speed sets (deep-water waves standing in a current of speed v:
     //    lambda = 2 pi v^2 / g), broken and bent by a slow noise so crests are short arcs,
@@ -299,13 +302,13 @@ fn water_look(g: GroundSite) -> GOut {
     // Foam covers a share of the water that grows with the white amount: even full white
     // leaves the troughs of the carried pattern showing, so it reads as streaming foam.
     // Where the air is decides, the pattern only breaks it up.
-    let carry = lines * 0.6 + foam * 0.9;
-    if carry > 1.0 && foam > 0.03 {
+    let carry = lines * 0.52 + foam * 0.86;
+    if carry > 1.04 && foam > 0.22 {
         level = 5.0;
-    } else if carry > 0.85 && foam > 0.03 {
+    } else if carry > 0.82 && foam > 0.05 {
         level = max(level, 4.0);
-    } else if lines > 0.9 && f_spd > 0.3 {
-        level += 0.6;
+    } else if lines > 0.92 && f_spd > 0.35 {
+        level += 0.5;
     }
 
     // A pale rim where water thins onto land.

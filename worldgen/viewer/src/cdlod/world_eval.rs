@@ -787,41 +787,59 @@ fn detect_local_ring_anomalies(t: &Terrain, cell_m: f32) -> (usize, f32) {
             }
             for &rad in &[4.5f32, 6.5, 8.5] {
                 let ri = (rad + 1.5).ceil() as isize;
-                let mut rad_sum = 0.0f32;
+                let mut signed_rad_sum = 0.0f32;
                 let mut mag_sum = 0.0f32;
-                let mut octants = 0u8;
+                let mut inner_mag_sum = 0.0f32;
+                let mut inner_pts = 0usize;
+                let mut pos_octants = 0u8;
+                let mut neg_octants = 0u8;
                 let mut steep_pts = 0usize;
                 for dy in -ri..=ri {
                     for dx in -ri..=ri {
                         let r = ((dx * dx + dy * dy) as f32).sqrt();
-                        if (r - rad).abs() > 1.35 || r < 1.0 {
-                            continue;
-                        }
                         let i = (cy as isize + dy) as usize * w + (cx as isize + dx) as usize;
                         let g_x = gx[i];
                         let g_y = gy[i];
                         let mag = (g_x * g_x + g_y * g_y).sqrt();
+                        if r < rad * 0.55 {
+                            inner_mag_sum += mag;
+                            inner_pts += 1;
+                            continue;
+                        }
+                        if (r - rad).abs() > 1.35 || r < 1.0 {
+                            continue;
+                        }
                         if mag < 0.14 {
                             continue;
                         }
                         steep_pts += 1;
                         let rx = dx as f32 / r;
                         let ry = dy as f32 / r;
-                        let align = ((g_x * rx + g_y * ry) / mag).abs();
-                        rad_sum += align * mag;
+                        // Signed radial gradient (`> 0` inward crater bowl, `< 0` outward mesa/dome):
+                        // hyperbolic mountain passes/saddles (`z = x^2 - y^2`) cancel out instead of false-firing.
+                        let s_align = (g_x * rx + g_y * ry) / mag;
+                        signed_rad_sum += s_align * mag;
                         mag_sum += mag;
-                        if align > 0.78 {
-                            let ang = (dy as f32).atan2(dx as f32).rem_euclid(2.0 * PI);
-                            let oct = ((ang / (2.0 * PI)) * 8.0).floor() as u8 % 8;
-                            octants |= 1 << oct;
+                        let ang = (dy as f32).atan2(dx as f32).rem_euclid(2.0 * PI);
+                        let oct = ((ang / (2.0 * PI)) * 8.0).floor() as u8 % 8;
+                        if s_align > 0.78 {
+                            pos_octants |= 1 << oct;
+                        } else if s_align < -0.78 {
+                            neg_octants |= 1 << oct;
                         }
                     }
                 }
-                // A true cookie-cutter circle has steep radial slopes surrounding at least 7 of 8 octants!
-                if steep_pts >= 14 && octants.count_ones() >= 7 && mag_sum > 1e-3 {
-                    let score = rad_sum / mag_sum;
+                let ring_mean = mag_sum / steep_pts.max(1) as f32;
+                let inner_mean = inner_mag_sum / inner_pts.max(1) as f32;
+                let same_sign_octs = pos_octants.count_ones().max(neg_octants.count_ones());
+                if steep_pts >= 14
+                    && same_sign_octs >= 7
+                    && mag_sum > 1e-3
+                    && inner_mean < ring_mean * 0.55
+                {
+                    let score = signed_rad_sum.abs() / mag_sum;
                     max_score = max_score.max(score);
-                    if score > 0.76 {
+                    if score > 0.80 {
                         if hits.iter().all(|&(hx, hy, _)| {
                             let d2 = (hx as isize - cx as isize).pow(2) + (hy as isize - cy as isize).pow(2);
                             d2 > 144
@@ -1107,8 +1125,9 @@ impl SubcellAccum {
                         self.water_step_glitches += 1;
                     }
                 }
-                // Deep calm water checkerboard/speckle check using perceptual luminance delta > 0.06.
-                if water - bed > 3.0 && p.pk[2] != 0 {
+                // Deep calm water checkerboard/speckle check using perceptual luminance delta > 0.06
+                // across lit neighbours (odd fine-lattice slots stay unlit `pk[2] == 0` at low `grow`).
+                if water - bed > 3.0 && p.pk[2] != 0 && [pw, pe, pn, ps].iter().all(|q| q.pk[2] != 0) {
                     self.deep_water_dabs += 1;
                     let lum_pk = |pk: u32| -> f32 {
                         let r = (pk & 0xFF) as f32 / 255.0;

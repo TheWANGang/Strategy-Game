@@ -1067,13 +1067,17 @@ impl CdlodRenderer {
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
-        // The ground's lattice window over the view (ground.rs).
-        let focus_world = [
-            focus_local.x + origin.origin_m.x as f32,
-            focus_local.z + origin.origin_m.z as f32,
-        ];
-        let relief_margin_m =
-            self.ground_relief_margin(target_world, half_width_m, out_w, out_h, eye_dir.y);
+        // The ground's lattice window over the view (ground.rs): shifted along the oblique camera
+        // ray when steep peaks/valleys shift the visible ground footprint away from `target_world.xz`.
+        let (focus_world, relief_margin_m) = self.ground_footprint_window(
+            target_world,
+            eye_dir,
+            cam_right,
+            cam_up,
+            half_width_m,
+            out_w,
+            out_h,
+        );
         let gf = self.ground.prepare(
             device,
             queue,
@@ -1508,42 +1512,85 @@ impl CdlodRenderer {
         top.max(self.sea_level_m) * self.scale.relief_scale + 60.0
     }
 
-    /// Extra horizontal lattice reach (m) required so valleys far below or peaks far above
-    /// `target_world.y` stay covered under the oblique orthographic projection.
-    fn ground_relief_margin(
+    /// Finds the world-XZ center and extra half-radius needed to cover the viewport's oblique
+    /// ray intersections with the terrain (preventing sky clipping on 60°+ mountain ravines
+    /// where downslope terrain shifts hundreds of metres horizontally from `target_world.xz`).
+    #[allow(clippy::too_many_arguments)]
+    fn ground_footprint_window(
         &self,
         target_world: DVec3,
+        eye_dir: Vec3,
+        cam_right: Vec3,
+        cam_up: Vec3,
         half_width_m: f32,
         out_w: u32,
         out_h: u32,
-        eye_up: f32,
-    ) -> f32 {
+    ) -> ([f32; 2], f32) {
+        let fx = target_world.x as f32;
+        let fy = target_world.y as f32;
+        let fz = target_world.z as f32;
         let cell = self.scale.cell_m as f32;
         let (w, h) = (self.world_w_cells, self.world_h_cells);
         if self.elev_cells.len() != w * h || w == 0 {
-            return 120.0;
+            return ([fx, fz], 120.0);
         }
         let hh = half_width_m * out_h as f32 / out_w.max(1) as f32;
-        let scan_r = (half_width_m.hypot(hh / eye_up.max(0.2)) * 1.4 + 900.0).min(3_600.0);
-        let cx = target_world.x as f32;
-        let cz = target_world.z as f32;
-        let x0 = (((cx - scan_r) / cell).floor().max(0.0) as usize).min(w - 1);
-        let z0 = (((cz - scan_r) / cell).floor().max(0.0) as usize).min(h - 1);
-        let x1 = (((cx + scan_r) / cell).ceil() as usize).clamp(x0 + 1, w);
-        let z1 = (((cz + scan_r) / cell).ceil() as usize).clamp(z0 + 1, h);
-        let mut lo = f32::MAX;
-        let mut hi = f32::MIN;
-        for z in z0..z1 {
-            for &e in &self.elev_cells[z * w + x0..z * w + x1] {
-                let s = e.max(self.sea_level_m) * self.scale.relief_scale;
-                lo = lo.min(s);
-                hi = hi.max(s);
+        let base_r = (half_width_m.powi(2) + (hh / eye_dir.y.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
+
+        let sample_h = |wx: f32, wz: f32| -> f32 {
+            let gx = (wx / cell - 0.5).clamp(0.0, (w - 1) as f32);
+            let gz = (wz / cell - 0.5).clamp(0.0, (h - 1) as f32);
+            let ix0 = gx.floor() as usize;
+            let iz0 = gz.floor() as usize;
+            let ix1 = (ix0 + 1).min(w - 1);
+            let iz1 = (iz0 + 1).min(h - 1);
+            let tx = gx - ix0 as f32;
+            let tz = gz - iz0 as f32;
+            let e00 = self.elev_cells[iz0 * w + ix0].max(self.sea_level_m);
+            let e10 = self.elev_cells[iz0 * w + ix1].max(self.sea_level_m);
+            let e01 = self.elev_cells[iz1 * w + ix0].max(self.sea_level_m);
+            let e11 = self.elev_cells[iz1 * w + ix1].max(self.sea_level_m);
+            let e0 = e00 + (e10 - e00) * tx;
+            let e1 = e01 + (e11 - e01) * tx;
+            (e0 + (e1 - e0) * tz) * self.scale.relief_scale
+        };
+
+        let mut min_x = fx - half_width_m * 0.5;
+        let mut max_x = fx + half_width_m * 0.5;
+        let mut min_z = fz - half_width_m * 0.5;
+        let mut max_z = fz + half_width_m * 0.5;
+        let step_t = (half_width_m * 0.25).clamp(16.0, 90.0);
+        let max_t = 2_400.0_f32;
+
+        for sy in [-1.0_f32, 0.0, 1.0] {
+            for sx in [-1.0_f32, 0.0, 1.0] {
+                let p0 = Vec3::new(fx, fy, fz)
+                    + cam_right * (sx * half_width_m * 1.08)
+                    + cam_up * (sy * hh * 1.08);
+                let mut t = max_t;
+                let mut hit_first = false;
+                while t >= -max_t {
+                    let p = p0 + eye_dir * t;
+                    let gh = sample_h(p.x, p.z);
+                    // Include any segment where the ray is within synthesized crag/valley relief of macro ground.
+                    if p.y <= gh + 75.0 && p.y >= gh - 85.0 {
+                        min_x = min_x.min(p.x);
+                        max_x = max_x.max(p.x);
+                        min_z = min_z.min(p.z);
+                        max_z = max_z.max(p.z);
+                        hit_first = true;
+                    } else if hit_first && p.y < gh - 140.0 {
+                        break;
+                    }
+                    t -= step_t;
+                }
             }
         }
-        let fy = target_world.y as f32;
-        let dy = (fy - lo).abs().max((hi + 95.0 - fy).abs());
-        let cot = (1.0 - eye_up * eye_up).max(0.0).sqrt() / eye_up.max(0.2);
-        dy * cot + 40.0
+
+        let cx = 0.5 * (min_x + max_x);
+        let cz = 0.5 * (min_z + max_z);
+        let needed_r = 0.5 * (max_x - min_x).max(max_z - min_z) + 55.0;
+        ([cx, cz], (needed_r - base_r).max(20.0))
     }
 }
 

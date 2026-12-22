@@ -504,17 +504,41 @@ pub fn extract_river_network(
             in_deg[ni] = in_deg[ni].saturating_add(1);
         }
     }
-    // Relax high-frequency 45°/90° D8 grid kinks with 2 passes of non-shrinking Taubin smoothing
-    // (lambda > 0 smooths zig-zags, mu < 0 restores broad meanders so rivers never pull taut
-    // into straight strings between anchored confluences, preserving bends & point bars).
-    let mut pos: Vec<[f32; 2]> = (0..w * h).map(centre).collect();
+    // Sub-cell deterministic vertex jitter breaks collinear 0°/45°/90° grid runs before
+    // Taubin relaxation (where `0.5*(a+b) - c` would otherwise vanish on straight grid runs),
+    // while smoothing continues along dominant mainstems across minor rill confluences.
+    let cell_hash = |idx: usize, salt: u32| -> f32 {
+        let x = (idx % w) as u32;
+        let y = (idx / w) as u32;
+        let mut h_u = x
+            .wrapping_mul(0x9E37_79B1)
+            ^ y.wrapping_mul(0x85EB_CA77)
+            ^ salt.wrapping_mul(0xC2B2_AE3D);
+        h_u ^= h_u >> 15;
+        h_u = h_u.wrapping_mul(0x2C1B_3C6D);
+        h_u ^= h_u >> 12;
+        (h_u >> 8) as f32 / 16_777_216.0 - 0.5
+    };
+    let mut pos: Vec<[f32; 2]> = (0..w * h)
+        .map(|idx| {
+            let c = centre(idx);
+            if !t.is_land(idx) || t.bathymetry_m[idx] > 0.0 {
+                c
+            } else {
+                let amp = cell * 0.68;
+                [c[0] + cell_hash(idx, 17) * amp, c[1] + cell_hash(idx, 31) * amp]
+            }
+        })
+        .collect();
     let mut next_pos = pos.clone();
-    for _ in 0..2 {
-        for &w_step in &[0.36_f32, -0.37_f32] {
+    for _ in 0..3 {
+        for &w_step in &[0.40_f32, -0.41_f32] {
             for &i in &cells {
                 let ni = next[i];
                 let pr = trib[i];
-                if pr != usize::MAX && ni != usize::MAX && in_deg[i] == 1 && in_network(ni) {
+                let dominant_trunk = pr != usize::MAX
+                    && (in_deg[i] == 1 || t.flow_accum[pr].saturating_mul(5) >= t.flow_accum[i].saturating_mul(3));
+                if dominant_trunk && ni != usize::MAX && in_network(ni) {
                     let a = pos[pr];
                     let c = pos[i];
                     let b = pos[ni];
@@ -564,8 +588,8 @@ pub fn extract_river_network(
         let ni = next[i];
         if ni != usize::MAX && in_network(ni) {
             sed_accum[ni] += sed_accum[i] * 0.78;
-            let pa = centre(i);
-            let pb = centre(ni);
+            let pa = pos[i];
+            let pb = pos[ni];
             let seg_len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
             let candidate_s = arc_s[i] + seg_len;
             if candidate_s > arc_s[ni] {
@@ -639,7 +663,10 @@ pub fn extract_river_network(
         let before = if trib[i] != usize::MAX {
             pos[trib[i]]
         } else {
-            [2.0 * pa[0] - pb[0], 2.0 * pa[1] - pb[1]]
+            let dx = pb[0] - pa[0];
+            let dz = pb[1] - pa[1];
+            let sway = cell_hash(i, 73) * 0.95;
+            [pa[0] - dx + (-dz) * sway, pa[1] - dz + dx * sway]
         };
         let after = if next[ni] != usize::MAX && in_network(ni) {
             pos[next[ni]]
