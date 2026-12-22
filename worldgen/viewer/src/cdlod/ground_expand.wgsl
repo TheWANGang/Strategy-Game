@@ -21,6 +21,7 @@ struct Lattice {
     s: vec4<f32>, // target size (px); the window's lean (points across per point along); 1: rows run along x
     d: vec4<i32>, // the store's sides (lattice points, whole blocks); the looks' and the light's revision
     e: vec4<i32>, // the store's layout and spacing (`Block` key); the window in blocks, along and across; room of a work list
+    f: vec4<i32>, // a count of frames; how many frames a zoom step's synthesis, looks (with their light) and water are spread over
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
@@ -160,9 +161,22 @@ fn block_whole(b: vec2<i32>) -> bool {
     var whole = true;
     for (var k = 0; k < 9; k++) {
         let q = b + 4 * vec2<i32>(k % 3 - 1, k / 3 - 1);
-        whole = whole && all(blocks[block_slot(q)].key == block_key(q));
+        whole = whole && block_usable(q);
     }
     return whole;
+}
+
+// Whether a block's points can be read: they are its own, at this spacing. Where synthesis is
+// spread over frames they may still be the last zoom step's.
+fn block_usable(b: vec2<i32>) -> bool {
+    let have = blocks[block_slot(b)].key;
+    let want = block_key(b);
+    return all(have.xyw == want.xyw) && (have.z == want.z || (lat.f.y > 1 && have.z != 0));
+}
+
+// Whether it is a block's turn, for work spread over `n` frames (1: always).
+fn block_turn(b: vec2<i32>, n: i32) -> bool {
+    return n <= 1 || (i32(hash2(b, 977u) * 4096.0) + lat.f.x) % n == 0;
 }
 
 fn block_of_group(gid: vec3<u32>) -> vec3<i32> {
@@ -176,7 +190,8 @@ fn block_of_group(gid: vec3<u32>) -> vec3<i32> {
 @compute @workgroup_size(8, 8)
 fn cs_blocks_new(@builtin(global_invocation_id) gid: vec3<u32>) {
     let b = block_of_group(gid);
-    if b.z == 1 && any(blocks[block_slot(b.xy)].key != block_key(b.xy)) {
+    if b.z == 1 && any(blocks[block_slot(b.xy)].key != block_key(b.xy))
+        && (!block_usable(b.xy) || block_turn(b.xy, lat.f.y)) {
         hand_on(TO_EXPAND, b.xy);
     }
 }
@@ -195,7 +210,7 @@ fn cs_blocks_see(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var k = 0; k < 9; k++) {
         let q = b.xy + vec2<i32>(k % 3 - 1, k / 3 - 1);
         let qs = block_slot(q);
-        if all(blocks[qs].key == block_key(q)) {
+        if block_usable(q) {
             y = vec2<f32>(min(y.x, blocks[qs].y.x), max(y.y, blocks[qs].y.y));
         }
     }
@@ -224,17 +239,20 @@ fn cs_blocks_work(@builtin(global_invocation_id) gid: vec3<u32>) {
     let blk = blocks[slot];
     // Clouds, rain and lightning change the light on land even when the view is still.
     let weather_moves = max(u.weather.x, max(u.weather.y, u.weather.w)) > 0.0;
-    if blk.seen == 1u && (blk.water == 1u || blk.rev.y != lat.d.w || weather_moves) {
+    let turn = block_turn(b.xy, lat.f.z);
+    let water = blk.water == 1u && block_turn(b.xy, lat.f.w);
+    let first = any(blk.rev == vec2<i32>(0));
+    if blk.seen == 1u && (first || water || (turn && (blk.rev.y != lat.d.w || weather_moves))) {
         hand_on(TO_LIGHT, b.xy);
     }
-    if blk.water == 0u && blk.rev.x == lat.d.z {
+    if !(blk.rev.x == 0 || water || (turn && blk.rev.x != lat.d.z)) {
         return;
     }
     var near = blk.seen == 1u;
     for (var k = 0; k < 81 && !near; k++) {
         let q = b.xy + vec2<i32>(k % 9 - 4, k / 9 - 4);
         let qs = block_slot(q);
-        near = blocks[qs].seen == 1u && all(blocks[qs].key == block_key(q));
+        near = blocks[qs].seen == 1u && block_usable(q);
     }
     if near {
         hand_on(TO_LOOK, b.xy);

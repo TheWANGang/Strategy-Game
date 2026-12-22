@@ -87,6 +87,7 @@ def run(argv):
     paths = [[], []]
     for n in range(rounds):
         for s, side in enumerate(sides):
+            side, *extra = side.split("+")  # EXE[@SHADERS][+--option+value...]
             exe, _, shaders = side.partition("@")
             env = dict(os.environ)
             env.pop("VIEWER_SHADER_DIR", None)
@@ -96,7 +97,7 @@ def run(argv):
                     sys.exit(f"no viewer shaders in {shaders}")
                 env["VIEWER_SHADER_DIR"] = shaders
             p = os.path.join(out, f"{'ab'[s]}{n}.json")
-            subprocess.run([exe, "--perf", p, *rest], check=True, env=env, stdout=subprocess.DEVNULL)
+            subprocess.run([exe, "--perf", p, *rest, *extra], check=True, env=env, stdout=subprocess.DEVNULL)
             paths[s].append(p)
     ab(*paths)
 

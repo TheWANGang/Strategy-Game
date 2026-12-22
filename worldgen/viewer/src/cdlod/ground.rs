@@ -39,15 +39,38 @@ pub(super) struct Ground {
     /// Go up when every dab's look, or its light, must be worked out again.
     look_rev: i32,
     light_rev: i32,
+    pub spread: GroundSpread,
+    /// Frames drawn, and those since the view last moved.
+    frame: i32,
+    at_rest: i32,
     /// The last frame's window into it.
     window: Option<Window>,
 }
 
 /// The most points a window holds (~300 MB at 64 bytes each).
 const STORE_MAX_POINTS: i64 = 2164 * 2164;
-/// The most points the store grows to (~380 MB): room for a window near the most to change its
+/// The most points the store grows to (~420 MB): room for a window near the most to change its
 /// shape, as it does with every bit of pan and turn, without moving every point's slot.
-const STORE_ROOM_POINTS: i64 = 2440 * 2440;
+const STORE_ROOM_POINTS: i64 = 2560 * 2560;
+
+/// Frames that work on the ground is spread over while the view moves, block by block: 1 does
+/// it all at once, and every frame is then what a still view would show.
+#[derive(Clone, Copy)]
+pub struct GroundSpread {
+    /// A zoom step's synthesis: until its turn a block keeps the last step's points.
+    pub synth: i32,
+    /// Looks and light after a zoom or a turn.
+    pub look: i32,
+    /// Moving water.
+    pub water: i32,
+}
+
+impl Default for GroundSpread {
+    fn default() -> Self {
+        Self { synth: 1, look: 1, water: 1 }
+    }
+}
+
 /// Points a block's side holds.
 const BLOCK: i32 = 8;
 /// ground_expand.wgsl `Block`, and `BlockWork`'s header: three passes' dispatch sizes.
@@ -390,7 +413,7 @@ impl Ground {
         });
         let lattice_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod lattice"),
-            size: 80,
+            size: 96,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -428,6 +451,9 @@ impl Ground {
             layout_rev: 0,
             look_rev: 0,
             light_rev: 0,
+            spread: GroundSpread::default(),
+            frame: 0,
+            at_rest: 0,
             window: None,
         }
     }
@@ -501,7 +527,10 @@ impl Ground {
         if sides != have {
             self.layout_rev += 1;
         }
-        if !v.same_look {
+        self.frame = (self.frame + 1) % (1 << 20);
+        self.at_rest = if v.same_look && v.still { self.at_rest + 1 } else { 0 };
+        // (Once spread synthesis is all in, looks are worked out from the whole of it.)
+        if !v.same_look || self.settles() {
             self.look_rev += 1;
         }
         self.light_rev += 1; // unless `keep_light` takes it back
@@ -512,7 +541,7 @@ impl Ground {
         let args = [[256u32, 0, 1, 0]; 3];
         queue.write_buffer(work, 0, bytemuck::cast_slice(&args));
         let [along, across] = win.blocks();
-        let mut bytes = [0u8; 80];
+        let mut bytes = [0u8; 96];
         bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[win.lo[0], win.lo[1], win.n[0], win.n[1]]));
         bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[fine, k, grow, MESH_STEP as f32]));
         let along_x = if win.along_x { 1.0f32 } else { 0.0 };
@@ -520,6 +549,8 @@ impl Ground {
         bytes[48..64].copy_from_slice(bytemuck::cast_slice(&[sides[0], sides[1], self.look_rev, self.light_rev]));
         let layout = self.layout_rev * 256 + k as i32 + 128;
         bytes[64..80].copy_from_slice(bytemuck::cast_slice(&[layout, along, across, list_room]));
+        let s = self.spread;
+        bytes[80..96].copy_from_slice(bytemuck::cast_slice(&[self.frame, s.synth, s.look, s.water]));
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
@@ -548,12 +579,20 @@ impl Ground {
             store_bg,
             instances: ((win.n[0] / Window::TILE) * (win.n[1] / Window::TILE)) as u32,
             groups: win.blocks().map(|n| (n as u32).div_ceil(8)),
-            still: v.still,
+            still: v.still && (self.spread.synth <= 1 || self.at_rest > self.spread.synth),
         }
+    }
+
+    /// Whether this frame is the first after a move's spread synthesis has all come in.
+    fn settles(&self) -> bool {
+        self.spread.synth > 1 && self.at_rest == self.spread.synth + 1
     }
 
     /// Lets dabs that keep their look keep their light too: the shadow map is the last frame's.
     pub fn keep_light(&mut self, queue: &wgpu::Queue) {
+        if self.settles() {
+            return;
+        }
         self.light_rev -= 1;
         queue.write_buffer(&self.uniform, 60, bytemuck::bytes_of(&self.light_rev));
     }
