@@ -64,7 +64,8 @@ pub struct Life {
 
 impl Life {
     pub fn new(st: &Settlement) -> Self {
-        let houses: Vec<&House> = st.houses().collect();
+        let houses: Vec<House> = st.houses().collect();
+        let houses: Vec<&House> = houses.iter().collect();
         let decks: Vec<Deck> = houses.iter().filter(|h| h.kind == Kind::Bridge).map(|h| deck(h)).collect();
         let town = Town::new(st, &houses, &decks);
         let mut residents = Vec::new();
@@ -80,7 +81,7 @@ impl Life {
                 }
             }
         }
-        let keepers = houses.iter().filter(|h| h.kind == Kind::Stall && share(h.seed, 5) < 0.8).map(|h| {
+        let keepers = houses.iter().filter(|h| h.kind == Kind::Stall && in_use(h) && share(h.seed, 5) < 0.8).map(|h| {
             let out = DVec2::from_angle(f64::from(h.yaw)).perp() * f64::from(h.door_side);
             Citizen {
                 id: mix(h.seed, 9),
@@ -203,6 +204,12 @@ enum SpotKind {
     Neighbour,
     Bridge,
     Play,
+    Site,
+}
+
+/// Put up, and not yet given up.
+fn in_use(h: &House) -> bool {
+    h.built >= 1.0 && h.ruin < 0.45
 }
 
 /// The ways through a settlement and the places along them, as its people see it.
@@ -298,7 +305,7 @@ impl<'a> Town<'a> {
         let mut homes: Vec<&House> = Vec::new();
         let lived_in: Vec<u32> = st.parcels().iter().filter(|p| p.state.purpose == Purpose::Residential).map(|p| p.seed).collect();
         for h in &self.walls {
-            if h.kind == Kind::Building && h.door && h.chimney && lived_in.contains(&h.seed) {
+            if h.kind == Kind::Building && h.door && h.chimney && in_use(h) && lived_in.contains(&h.seed) {
                 homes.push(h);
             }
         }
@@ -344,7 +351,14 @@ impl<'a> Town<'a> {
             let out = along.perp() * f64::from(h.door_side);
             let half = f64::from(h.width) * 0.5;
             match h.kind {
-                Kind::Well => {
+                Kind::Building if h.built < 1.0 => {
+                    // Builders along the walls, facing them.
+                    for (k, side) in [(-0.3, 1.0), (0.05, 1.0), (0.34, 1.0), (-0.15, -1.0), (0.25, -1.0)] {
+                        let at = h.pos + along * k * f64::from(h.length) + out * side * (half + 1.5);
+                        found.push((SpotKind::Site, at, Task::At(Act::Build, at - out * side)));
+                    }
+                }
+                Kind::Well if in_use(h) => {
                     for k in 0..7 {
                         let a = DVec2::from_angle(f64::from(k) / 7.0 * tau + 0.4);
                         // The windlass side is one person's; the others wait and talk.
@@ -353,7 +367,7 @@ impl<'a> Town<'a> {
                         found.push((SpotKind::Well, at, Task::At(act, h.pos)));
                     }
                 }
-                Kind::Stall => {
+                Kind::Stall if in_use(h) => {
                     for k in 0..3 {
                         let x = (f64::from(k) - 1.0) * f64::from(h.length) * 0.3;
                         let at = h.pos + along * x + out * (half + 1.3 + share(h.seed, k as u32) * 1.4);
@@ -393,7 +407,7 @@ impl<'a> Town<'a> {
             }
         }
         // Fields have a way in from a street, found when they were laid out.
-        for p in st.parcels().iter().filter(|p| p.state.purpose == Purpose::Farmland && p.state.level > 0) {
+        for p in st.parcels().iter().filter(|p| p.state.purpose == Purpose::Farmland && p.state.level > 0 && p.state.condition >= 60) {
             let Some((street, at)) = p.way_in.filter(|(k, j)| *j <= st.streets()[*k].reach && st.streets()[*k].reach > 0) else {
                 continue;
             };
@@ -417,10 +431,10 @@ impl<'a> Town<'a> {
             &[(SpotKind::Play, 3), (SpotKind::Fire, 1), (SpotKind::Bridge, 1)]
         } else {
             match mix(id, 30) % 5 {
-                0 | 1 => &[(SpotKind::Field, 4), (SpotKind::Fire, 1), (SpotKind::Well, 1)],
+                0 | 1 => &[(SpotKind::Site, 2), (SpotKind::Field, 4), (SpotKind::Fire, 1), (SpotKind::Well, 1)],
                 2 => &[(SpotKind::Well, 3), (SpotKind::Market, 2), (SpotKind::Neighbour, 1)],
                 3 => &[(SpotKind::Market, 4), (SpotKind::Neighbour, 1), (SpotKind::Fire, 1)],
-                _ => &[(SpotKind::Neighbour, 2), (SpotKind::Bridge, 2), (SpotKind::Fire, 2)],
+                _ => &[(SpotKind::Site, 5), (SpotKind::Neighbour, 2), (SpotKind::Bridge, 2), (SpotKind::Fire, 2)],
             }
         };
         let mut errands = Vec::new();
@@ -480,7 +494,7 @@ mod tests {
         st.grow(0.6);
         let life = Life::new(&st);
         assert!(life.residents.len() > 40, "{} residents", life.residents.len());
-        let walls: Vec<&House> = st.houses().filter(|h| h.kind == Kind::Building).collect();
+        let walls: Vec<House> = st.houses().filter(|h| h.kind == Kind::Building).collect();
         let (mut seen, mut inside) = (0, 0);
         for r in &life.residents {
             let mut last: Option<Citizen> = None;

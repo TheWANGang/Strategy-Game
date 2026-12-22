@@ -19,6 +19,7 @@ const ACT_TALK: u32 = 2u;
 const ACT_HOE: u32 = 3u;
 const ACT_SIT: u32 = 4u;
 const ACT_DRAW: u32 = 5u; // hauling water up a well
+const ACT_BUILD: u32 = 6u; // knocking with a mallet
 const LOAD_NONE: u32 = 0u;
 const LOAD_BUCKET: u32 = 1u;
 const LOAD_BASKET: u32 = 2u;
@@ -145,7 +146,7 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
         let side = select(-1.0, 1.0, s == 0u) * 0.055;
         var a = sin(ph) * 0.5 * walk;
         var bend = max(cos(ph), 0.0) * 0.95 * walk;
-        if act == ACT_HOE || act == ACT_DRAW {
+        if act == ACT_HOE || act == ACT_DRAW || act == ACT_BUILD {
             a = select(-0.28, 0.34, s == 0u);
             bend = 0.16;
         }
@@ -160,7 +161,7 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
     let hip = vec3<f32>(0.0, 0.035 - low, 0.0);
 
     // The trunk leans into a walk and over a hoe; it breathes when it stands.
-    let chop = fract(t * 0.55 + own);
+    let chop = fract(t * select(0.55, 1.3, act == ACT_BUILD) + own);
     let swing = select(1.0 - smoothstep(0.0, 0.62, chop), smoothstep(0.62, 0.8, chop), chop > 0.62); // 1: struck
     let haul = 0.5 + 0.5 * sin(t * 2.6 + own);
     var lean = 0.05 * walk;
@@ -168,6 +169,8 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
         lean = 0.22 + 0.3 * swing;
     } else if act == ACT_DRAW {
         lean = 0.3 + 0.12 * haul;
+    } else if act == ACT_BUILD {
+        lean = 0.02 + 0.14 * swing;
     }
     let sway = select(0.0, 0.012 * sin(t * 0.9 + own), walk == 0.0);
     let spine = vec3<f32>(sin(lean), cos(lean), sway);
@@ -207,7 +210,7 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
     }
 
     // The head turns to look about when standing, nods in talk.
-    let look = select(0.0, sin(t * 0.35 + own) * sin(t * 0.13 + own * 2.0), walk == 0.0 && act != ACT_HOE);
+    let look = select(0.0, sin(t * 0.35 + own) * sin(t * 0.13 + own * 2.0), walk == 0.0 && act != ACT_HOE && act != ACT_BUILD);
     let nod = select(0.0, 0.012 * sin(t * 3.1 + own), act == ACT_TALK);
     let head = neck + spine * (HEAD_R + 0.055) + vec3<f32>(0.012 + nod, 0.0, 0.0);
     b[6] = blob(head, HEAD_R * 0.92, HEAD_R * 1.08, k.skin, 0.25);
@@ -245,6 +248,11 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
                 a = 1.35 - 0.75 * swing;
                 fold = 0.45;
                 out = -side * 0.05;
+            } else if act == ACT_BUILD {
+                // One hand steadies the work, the other knocks.
+                a = select(1.0, 1.75 - 0.8 * swing, s == 0u);
+                fold = select(0.35, 1.0 - 0.6 * swing, s == 0u);
+                out = -side * 0.03;
             } else if act == ACT_DRAW {
                 a = 0.7 + 0.5 * select(haul, 1.0 - haul, s == 0u);
                 fold = 0.5;
@@ -286,6 +294,11 @@ fn sit_forward(sit: bool) -> f32 {
 }
 
 fn citizen_load(load: u32, act: u32, hand: vec3<f32>, neck: vec3<f32>, swing: f32) -> Bone {
+    if act == ACT_BUILD {
+        // The mallet's head, at the end of a haft too thin to draw.
+        let c = hand + mix(vec3<f32>(-0.02, 0.1, 0.0), vec3<f32>(0.1, 0.02, 0.0), swing);
+        return rod(c - vec3<f32>(0.035, 0.0, 0.0), c + vec3<f32>(0.035, 0.0, 0.0), 0.042, MAT_BARK, 1.3);
+    }
     switch load {
         case LOAD_BUCKET: {
             let c = hand - vec3<f32>(0.0, 0.1, 0.0);

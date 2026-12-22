@@ -393,7 +393,7 @@ fn vs_smoke(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, h:
     var o: SmokeV;
     let k = vi / 6u;
     // Not every hearth is lit at once.
-    if !house_style(h).chimney || house_rnd(h, 8u) < 0.4 {
+    if !house_style(h).chimney || house_style(h).undone > 0.0 || house_style(h).ruin > 0.12 || house_rnd(h, 8u) < 0.4 {
         o.clip = NO_CLIP;
         return o;
     }

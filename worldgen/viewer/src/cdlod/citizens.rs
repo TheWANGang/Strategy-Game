@@ -35,6 +35,8 @@ pub enum Act {
     Hoe = 3,
     Sit = 4,
     Draw = 5,
+    /// Working with a mallet on something in front of them.
+    Build = 6,
 }
 
 /// Keep in step with `LOAD_*` in art/citizens.wgsl.
