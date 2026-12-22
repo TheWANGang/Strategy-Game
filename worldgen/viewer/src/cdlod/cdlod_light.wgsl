@@ -220,14 +220,30 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
 fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
     let size = vec2<i32>(textureDimensions(g_albedo));
-    // Rain and snow in front of everything. The camera is orthographic, so any point on the
-    // pixel's ray has the same place across the view, and the pattern stays put in the world.
-    let ray = local_at(px, size, 0.5) + u.origin.xyz;
-    let drop = falling(vec2<f32>(dot(ray, u.cam_right.xyz), dot(ray, u.cam_up.xyz)));
-    if drop.x != 0u {
-        return lit(drop.x, i32(drop.y));
+    // The air between the ground and the camera (art/weather.wgsl): falling rain and snow, then
+    // the cloud layer over them. The camera is orthographic, so a pixel's place across the
+    // view is the same all along its ray, and the pattern stays put in the world.
+    let d = textureLoad(g_depth, px, 0);
+    var ground = local_at(px, size, min(d, 0.9999)) + u.origin.xyz;
+    if d >= 1.0 {
+        ground -= u.eye.xyz * (ground.y - u.world.w) / max(u.eye.y, 0.1); // sky: down to the sea
     }
-    return scene_px(px, size);
+    let air = vec2<f32>(dot(ground, u.cam_right.xyz), dot(ground, u.cam_up.xyz));
+    let cloud = cloud_seen(air, ground.y);
+    let cloud_col = shade(MAT_SNOW, i32(cloud.x));
+    if cloud.y >= 1.0 {
+        return vec4<f32>(cloud_col, 1.0);
+    }
+    var col = vec4<f32>(0.0);
+    let drop = falling(air, ground);
+    if drop.x != 0u {
+        col = lit(drop.x, i32(drop.y));
+    } else {
+        col = scene_px(px, size);
+        let wash = curtain(ground);
+        col = vec4<f32>(mix(col.rgb, shade(MAT_SMOKE, 1), wash), 1.0);
+    }
+    return vec4<f32>(mix(col.rgb, cloud_col, cloud.y), 1.0);
 }
 
 fn scene_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {

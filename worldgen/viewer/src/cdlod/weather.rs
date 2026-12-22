@@ -24,11 +24,11 @@ impl Weather {
 
     pub const PRESETS: [(&'static str, Self); 6] = [
         ("clear", Self::CLEAR),
-        ("cloudy", Self { cloud: 0.45, wind: 8.0, ..Self::CLEAR }),
-        ("overcast", Self { cloud: 0.8, wind: 9.0, ..Self::CLEAR }),
-        ("rain", Self { cloud: 0.9, rain: 0.55, wet: 0.7, wind: 8.0, ..Self::CLEAR }),
-        ("storm", Self { cloud: 1.0, rain: 1.0, lightning: 1.0, wet: 1.0, wind: 16.0, ..Self::CLEAR }),
-        ("snow", Self { cloud: 0.85, snow: 0.8, snow_cover: 0.8, wind: 5.0, ..Self::CLEAR }),
+        ("cloudy", Self { cloud: 0.36, wind: 8.0, ..Self::CLEAR }),
+        ("overcast", Self { cloud: 0.5, wind: 9.0, ..Self::CLEAR }),
+        ("rain", Self { cloud: 0.45, rain: 0.6, wet: 0.7, wind: 8.0, ..Self::CLEAR }),
+        ("storm", Self { cloud: 0.5, rain: 1.0, lightning: 1.0, wet: 1.0, wind: 16.0, ..Self::CLEAR }),
+        ("snow", Self { cloud: 0.4, snow: 0.8, snow_cover: 0.8, wind: 5.0, ..Self::CLEAR }),
     ];
 
     pub fn preset(name: &str) -> Option<Self> {

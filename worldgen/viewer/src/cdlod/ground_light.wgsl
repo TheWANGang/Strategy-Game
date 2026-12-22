@@ -74,9 +74,9 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         if wl < 4.5 && lt_sunlit(pos, u.sun.xyz) < 0.5 {
             wl -= 1.0;
         }
-        // Passing clouds would mottle water (docs/art/README.md): only a closed sky dims it.
+        // A cloud takes one whole shade off water, with no rim, so the shape stays clean.
         if wl < 4.5 {
-            wl += splash(xz, art) + lightning() - select(0.0, 1.0, u.weather.x > 0.85);
+            wl += splash(xz, y0, art) + lightning() - floor(cloud_at(vec3<f32>(xz.x, y0, xz.y)));
         }
         col = lt_shade(id, clamp(water_shade(i32(floor(wl + 0.5))), 0, 5));
     } else {
@@ -136,7 +136,7 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         li.hearth = u.hearth;
         li.half_width_m = u.sun.w;
         li.cloud = cloud_at(vec3<f32>(xz.x, y0, xz.y));
-        li.lift = weather_lift(id, xz, li.cloud, 1.0) + splash(xz, art);
+        li.lift = weather_lift(id, xz, li.cloud, 1.0) + splash(xz, y0, art);
         // Broad light: the normals of the dabs two art pixels round, on the same surface.
         var nsum = n;
         let offs = array<vec2<f32>, 4>(right * 2.0, -right * 2.0, up * 2.0, -up * 2.0);
