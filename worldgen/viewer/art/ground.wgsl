@@ -387,7 +387,7 @@ fn water_look(g: GroundSite) -> GOut {
     // Where the air is decides, the pattern only breaks it up.
     // White water hangs together in tongues and rafts: only the pattern's broad shapes cut it
     // (down to single dabs it was confetti).
-    let froth = flow_fbm(q, v, g.time_s, 83u, 4.0, px * 1.4);
+    let froth = flow_fbm(q, v, g.time_s, 83u, 4.0, px * 2.0);
     let carry = froth * 0.6 + foam * 0.9;
     if carry > 1.0 && foam > 0.03 {
         level = 5.0;
