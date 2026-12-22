@@ -112,6 +112,9 @@ fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) 
 fn fs_lattice(i: GridOut) -> GOut {
     let jx = dpdx(i.world_xz);
     let jy = dpdy(i.world_xz);
+    if is_unknown(i.world_xz - u.origin.xz) {
+        discard;
+    }
     let det = jx.x * jy.y - jy.x * jx.y;
     let to_px = mat2x2<f32>(vec2<f32>(jy.y, -jx.y), vec2<f32>(-jy.x, jx.x)) * (1.0 / select(det, 1e-6, abs(det) < 1e-9));
     let art = max(u.eye.w, 0.25);
@@ -227,6 +230,10 @@ fn vs_lattice_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti
     }
     let c = lat_clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m);
     let xz = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
-    let y = mesh_y(c, m);
+    var y = mesh_y(c, m);
+    if is_unknown(xz - u.origin.xz) {
+        // Unknown ground shades nothing: it drops out from under the sun's view.
+        y = -9000.0;
+    }
     return u.sun_view_proj * vec4<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z, 1.0);
 }

@@ -4,6 +4,7 @@ use eframe::egui;
 use eframe::egui_wgpu::wgpu;
 
 use crate::cdlod::borders::{self, HoverKind};
+use crate::cdlod::fog::{Sight, Vision};
 use crate::cdlod::config::ScaleConfig;
 use crate::cdlod::{self, CdlodRenderer};
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
@@ -39,6 +40,13 @@ pub struct ViewerApp {
     hover_parcel: Option<sim::ParcelId>,
     /// Draw every parcel's border, for judging worldgen's parcels.
     show_parcels: bool,
+    /// Hide what the player hasn't seen. What they know, and what it was last worked out from
+    /// (who owns what, where the scout stands).
+    fog: bool,
+    vision: Option<Vision>,
+    vision_key: Option<(u64, Option<(i64, i64)>)>,
+    /// The pointer looks round as a scout would, to try the fog out.
+    scouting: bool,
     /// Game state, and the region the player is editing.
     game: Option<sim::GameState>,
     selected: Option<sim::RegionId>,
@@ -134,6 +142,10 @@ impl ViewerApp {
             hover: None,
             hover_parcel: None,
             show_parcels: false,
+            fog: query_param("fog").is_some_and(|v| v != "0"),
+            vision: None,
+            vision_key: None,
+            scouting: false,
             game: None,
             selected: None,
             spec: None,
@@ -154,6 +166,8 @@ impl ViewerApp {
         let Some(w) = &self.world else { return };
         self.cdlod.reset();
         self.cdlod_loaded = false;
+        self.vision = None;
+        self.vision_key = None;
         // A new world opens on its own home, unless the old view is wanted.
         if !keep_camera || self.cam.is_none() {
             self.cam = Some(home_camera(w));
@@ -460,6 +474,17 @@ impl ViewerApp {
                 {
                     self.go_home();
                 }
+                ui.checkbox(&mut self.fog, "Fog of the unknown (F)")
+                    .on_hover_text("Cloud over land you haven't seen; land out of sight drawn from memory");
+                ui.add_enabled(self.fog, egui::Checkbox::new(&mut self.scouting, "Scout with the pointer"))
+                    .on_hover_text("Reveals the land round the pointer as it moves");
+                if ui
+                    .add_enabled(self.fog, egui::Button::new("Forget what was scouted"))
+                    .clicked()
+                {
+                    self.vision = None;
+                    self.vision_key = None;
+                }
                 if ui
                     .button("Dump view")
                     .on_hover_text(
@@ -753,6 +778,7 @@ impl ViewerApp {
                 home |= i.key_pressed(egui::Key::R);
                 self.grow_key |= i.key_pressed(egui::Key::G);
                 self.dump_view |= i.key_pressed(egui::Key::F9);
+                self.fog ^= i.key_pressed(egui::Key::F);
                 if i.key_pressed(egui::Key::Tab) {
                     self.show_panel = !self.show_panel;
                 }
@@ -779,6 +805,15 @@ impl ViewerApp {
         self.hover_parcel = hit.and_then(|hit| {
             borders::smooth_parcel(world, cell_m as f32, hit.x as f32, hit.z as f32)
         });
+        self.update_vision(&rs.device);
+        if let (true, Some(v), Some((x, y))) = (self.fog, &self.vision, self.hover) {
+            // Nothing is told about a cell nobody has seen.
+            let at = self.world.as_ref().and_then(|w| w.terrain.index(x, y));
+            if at.is_none_or(|i| v.cells[i] == Sight::Unknown) {
+                self.hover = None;
+                self.hover_parcel = None;
+            }
+        }
         self.act_on_parcels(&response);
         let hover = self.hover_parcel.map(|p| {
             let kind = match &self.game {
@@ -862,6 +897,27 @@ impl ViewerApp {
                 });
         }
         ui.ctx().request_repaint();
+    }
+
+    /// Works out what the player knows when their land or the scout has moved, and hands it to
+    /// the renderer.
+    fn update_vision(&mut self, device: &wgpu::Device) {
+        let Some(world) = self.world.as_ref().filter(|_| self.fog) else {
+            self.cdlod.set_vision(device, None);
+            return;
+        };
+        let scout = self.hover.filter(|_| self.scouting);
+        let key = (self.game.as_ref().map_or(0, sim::GameState::ownership_hash), scout);
+        if self.vision.is_none() || self.vision_key != Some(key) {
+            let t = &world.terrain;
+            let v = self.vision.get_or_insert_with(|| Vision::unknown(t.width, t.height));
+            regions::look_from_home(world, self.game.as_ref(), self.client.me_player(), v);
+            if let Some((x, y)) = scout {
+                regions::look_from(x as f64 + 0.5, y as f64 + 0.5, v);
+            }
+            self.vision_key = Some(key);
+        }
+        self.cdlod.set_vision(device, self.vision.as_ref());
     }
 
     /// Clicks on the hovered parcel (and G) become sim actions; the sim decides whether

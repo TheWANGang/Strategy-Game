@@ -60,6 +60,8 @@ pub const MATERIALS: &[&str] = &[
     "bloom",
     // Fired clay roof tiles.
     "tile",
+    // Cloud over land nobody has seen (art/fog.wgsl).
+    "fog",
 ];
 
 pub const MATERIALS_GPL: &str = include_str!("../../art/palettes/materials.gpl");

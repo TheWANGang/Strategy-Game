@@ -5,11 +5,13 @@
 //!   3. shadow map: ground mesh, trees, houses, props seen from the sun;
 //!   4. ground light: every dab lit once against the stored world and the shadow map;
 //!   5. G-buffer: the ground mesh reads its lit dabs; trees, houses, props are traced;
-//!   6. compose (cdlod_light.wgsl): standing things lit per pixel, borders, sky.
+//!   6. fog (fog.rs): the bank over land nobody has seen, once per art pixel;
+//!   7. compose (cdlod_light.wgsl): standing things lit per pixel, borders, sky, fog.
 //! Headless tools (snapshots, sweeps, coast evaluation) are in tools.rs.
 
 pub mod borders;
 pub mod config;
+pub mod fog;
 pub mod palette;
 pub mod river_sdf;
 pub mod settlement;
@@ -36,7 +38,7 @@ pub use ground::LatPointCpu;
 #[cfg(not(target_arch = "wasm32"))]
 pub use anim_ab::run_anim_ab;
 #[cfg(not(target_arch = "wasm32"))]
-pub use tools::{run_anim, run_coast_eval, run_snapshot, run_sweep};
+pub use tools::{run_anim, run_coast_eval, run_fog_eval, run_snapshot, run_sweep};
 #[cfg(not(target_arch = "wasm32"))]
 pub use visual_eval::run_visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
@@ -229,6 +231,10 @@ pub struct CdlodRenderer {
     scene_bgl: wgpu::BindGroupLayout,
     light_bgl: wgpu::BindGroupLayout,
     borders: borders::Borders,
+    /// What the player knows, and the fog over the rest (fog.rs).
+    fog: fog::Fog,
+    /// Each cell's surface (m, as drawn), for the fog to lie on.
+    surface_cells: Vec<f32>,
     /// The ground's stages (ground.rs).
     ground: ground::Ground,
     river_ground: river_level::RiverGround,
@@ -362,6 +368,12 @@ impl CdlodRenderer {
                     wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     wgpu::TextureSampleType::Float { filterable: false },
                 ),
+                // What the player knows (vision.wgsl).
+                texture_entry(
+                    14,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                ),
             ],
         });
         let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -396,12 +408,16 @@ impl CdlodRenderer {
                 texture_entry(7, wgpu::ShaderStages::FRAGMENT, nf),
                 texture_entry(8, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Uint),
                 storage_entry(9, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(10, wgpu::ShaderStages::FRAGMENT, nf),
+                texture_entry(14, wgpu::ShaderStages::FRAGMENT, nf),
+                uniform_entry(15, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod light"),
             source: wgpu::ShaderSource::Wgsl(shaders::source(1)),
         });
+        let fog = fog::Fog::new(device, &light_shader);
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod light layout"),
             bind_group_layouts: &[Some(&light_bgl)],
@@ -447,6 +463,8 @@ impl CdlodRenderer {
             scene_bgl,
             light_bgl,
             borders: borders::Borders::new(device),
+            fog,
+            surface_cells: Vec::new(),
             ground,
             river_ground,
             river_pending: None,
@@ -616,6 +634,9 @@ impl CdlodRenderer {
         self.rock_view = Some(rock_texture(device, queue, world));
         self.cover_view = Some(create_cover_texture(device, queue, world));
         self.elev_cells = t.elevation_m.clone();
+        self.surface_cells = (0..w * h).map(|i| t.surface_m(i) * self.scale.relief_scale).collect();
+        // A new world: the fog waits for what the player knows of it.
+        self.set_vision(device, None);
 
         let (segs, mouths, levels) = extract_river_network(world, &self.scale, MAX_RIVER_SEGMENTS);
         self.drain_view = Some(drain_texture(device, queue, world, &levels, self.scale.cell_m as f32));
@@ -861,6 +882,10 @@ impl CdlodRenderer {
                     binding: 13,
                     resource: wgpu::BindingResource::TextureView(self.drain_view.as_ref().unwrap()),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: wgpu::BindingResource::TextureView(&self.fog.vision_view),
+                },
             ],
         })
     }
@@ -878,6 +903,15 @@ impl CdlodRenderer {
         self.borders
             .update(queue, game, selected, hover, show_parcels);
         self.note_borders(game, selected, hover, show_parcels);
+    }
+
+    /// What the player knows of the world (fog.rs): fog over the unknown, remembered land
+    /// drained of colour. `None` shows everything. Cheap to call every frame.
+    pub fn set_vision(&mut self, device: &wgpu::Device, vision: Option<&fog::Vision>) {
+        if self.fog.set(device, vision, &self.surface_cells, self.scale.cell_m as f32) {
+            // Hidden things leave the shadow map too.
+            self.cached_shadow_key = [f32::NAN; 6];
+        }
     }
 
     /// Zero-readback GPU render (shared by interactive `app.rs` and headless snapshots).
@@ -1126,6 +1160,12 @@ impl CdlodRenderer {
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
+        // The world origin's place on screen, for the fog's grid of dabs.
+        let m_px = f64::from(half_width_m) * 2.0 / f64::from(out_w);
+        let on = |a: Vec3| target_world.dot(a.as_dvec3()) / m_px;
+        let world_origin_px = [f64::from(out_w) * 0.5 - on(cam_right), f64::from(out_h) * 0.5 + on(cam_up)];
+        let fog_moved = self.fog.prepare(device, queue, &fog::FogFrame { time_s, out: [out_w, out_h], world_origin_px });
+
         // The ground's lattice window over the view (ground.rs).
         let reach = self.ground_reach(target_world, eye_dir, cam_right, cam_up, half_width_m, out_w, out_h);
         let gf = self.ground.prepare(
@@ -1191,7 +1231,7 @@ impl CdlodRenderer {
             art_px_m,
             shadow_cell[2],
         ];
-        let shadow_redrawn = trees_changed || self.cached_shadow_key != shadow_key;
+        let shadow_redrawn = trees_changed || fog_moved || self.cached_shadow_key != shadow_key;
         if shadow_redrawn {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
@@ -1278,6 +1318,8 @@ impl CdlodRenderer {
             self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
         }
 
+        self.fog.draw(device, &mut encoder, &self.frame_buf, self.prof_r(0));
+
         // Pass 3: compose the picture from the G-buffer.
         let light_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod light bg"),
@@ -1296,6 +1338,9 @@ impl CdlodRenderer {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(g_dab_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.borders.parcel_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: self.borders.buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(self.fog.target()) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.fog.vision_view) },
+                wgpu::BindGroupEntry { binding: 15, resource: self.fog.buf.as_entire_binding() },
             ],
         });
         {

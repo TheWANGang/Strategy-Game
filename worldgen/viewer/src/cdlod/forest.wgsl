@@ -157,7 +157,7 @@ fn part_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PartV {
     if part_kind(p.b) == PART_LIMB {
         ext = abs(p.d.xyz) * p.b.x + vec3<f32>(p.a.w);
     }
-    if p.a.w <= 0.0 {
+    if p.a.w <= 0.0 || is_unknown(p.c.xz) {
         o.clip = NO_CLIP;
         return o;
     }

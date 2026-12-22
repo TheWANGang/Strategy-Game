@@ -551,6 +551,98 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// Fog of the unknown (fog.rs) on a made-up scouting trip:
+/// `worldgen-viewer --fog-eval out_dir [preset] [seed] [w] [h] [shots]`
+/// `shots` picks among `still` (a zoom ladder), `scout` (the scout walks and the bank rolls
+/// back), `drift` (nothing changes but the wind) and `zoom`; clips are numbered PNGs in their
+/// own folders, 12 frames a second. `FOG_OFF=1` draws the same without fog, for comparison;
+/// `FOG_YAW` turns the view.
+pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
+    let out_dir = args.first().ok_or("missing out dir")?;
+    let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
+    let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(42);
+    let w: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(960);
+    let h: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(540);
+    let shots = args.get(5).map_or("still", String::as_str);
+    let yaw: f32 = std::env::var("FOG_YAW").ok().and_then(|v| v.parse().ok()).unwrap_or(45.0);
+    let on = std::env::var_os("FOG_OFF").is_none();
+    const FPS: f32 = 12.0;
+
+    let world = world::generate(&preset, seed, 6, 1, &world::Shape::default()).map_err(|e| e.to_string())?;
+    let scale = ScaleConfig::default();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no adapter: {e}"))?;
+    println!("adapter: {}", adapter.get_info().name);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("fog eval"),
+        required_limits: big_buffers(&adapter),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no device: {e}"))?;
+    let mut renderer = CdlodRenderer::new(&device, scale);
+    renderer.load_world(&device, &queue, &world);
+    renderer.set_recipe(recipe(&preset, seed));
+
+    let place = |(x, y): (f64, f64)| DVec3::new(x * scale.cell_m, 0.0, y * scale.cell_m);
+    let grounded = |mut t: DVec3, half: f32| {
+        t.y = crate::view::ground_goal(t, half, |x, z| {
+            crate::view::ground_m(&world, scale.cell_m, x, z) * scale.relief_scale as f64
+        });
+        t
+    };
+    // Gone 30 cells: past the edge of what home remembers.
+    const OUT: f64 = 30.0;
+    let mut shoot = |path: String, gone: f64, target: DVec3, half: f32, t: f32| -> Result<(), String> {
+        let v = on.then(|| crate::regions::scouted(&world, gone));
+        renderer.set_vision(&device, v.as_ref());
+        renderer.time_override_s = Some(t);
+        let rgba = renderer.render_snapshot(&device, &queue, grounded(target, half), half, yaw, crate::view::PITCH_DEG, w, h)?;
+        let path = std::path::PathBuf::from(path);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        view_dump::write_png(&path, [w, h], &rgba)
+    };
+    let scout = |gone: f64| place(crate::regions::scout_at(&world, gone));
+    for shot in shots.split(',') {
+        match shot {
+            "still" => {
+                for half in [300.0, 900.0, 2500.0, 6000.0, 14000.0f32] {
+                    // Close views stand at the bank's edge, wide ones take in the known land.
+                    let gone = if half < 2000.0 { OUT + 6.0 } else { OUT * 0.5 };
+                    shoot(format!("{out_dir}/still-{half:05.0}.png"), OUT, scout(gone), half, 20.0)?;
+                }
+            }
+            "scout" => {
+                for f in 0..72 {
+                    let t = f as f32 / FPS;
+                    let gone = 22.0 + f64::from(t) * 3.0;
+                    shoot(format!("{out_dir}/scout/{f:04}.png"), gone.floor(), scout(gone), 1500.0, t)?;
+                }
+            }
+            "drift" => {
+                for f in 0..48 {
+                    shoot(format!("{out_dir}/drift/{f:04}.png"), OUT, scout(OUT + 5.0), 700.0, f as f32 / FPS)?;
+                }
+            }
+            "zoom" => {
+                for f in 0..60 {
+                    let half = 400.0 * (12_000.0f32 / 400.0).powf(f as f32 / 59.0);
+                    shoot(format!("{out_dir}/zoom/{f:04}.png"), OUT, scout(OUT), half, f as f32 / FPS)?;
+                }
+            }
+            other => return Err(format!("unknown shot `{other}`")),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// Coastline evaluation on fresh worlds:
 /// `worldgen-viewer --coast-eval out_dir [preset] [first_seed] [seed_count] [w] [h]`
 /// For each seed, picks coastal sites by kind (beach, cliff, river mouth, random shore) spread

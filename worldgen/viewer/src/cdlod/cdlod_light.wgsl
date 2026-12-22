@@ -22,6 +22,8 @@
 //   then per parcel: region slot | water << 8.
 @group(0) @binding(8) var parcel_map: texture_2d<u32>;
 @group(0) @binding(9) var<storage, read> borders: array<u32>;
+// The fog of the unknown, one texel per fog dab (fog.wgsl `fs_fog`).
+@group(0) @binding(10) var fog_tex: texture_2d<f32>;
 const B_HEADER: u32 = 8u;
 const B_REGIONS: u32 = 256u;
 
@@ -220,6 +222,47 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
 fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
     let size = vec2<i32>(textureDimensions(g_albedo));
+    if !fog_is_on() {
+        return scene_px(px, size);
+    }
+    return fogged(px, size);
+}
+
+// The picture as the player knows it: remembered land drained, the fog's shade on the land
+// before it, and the bank itself over whatever lies behind its surface.
+fn fogged(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
+    let d = textureLoad(g_depth, px, 0);
+    let dab = textureLoad(g_dab, px, 0);
+    let drawn = d < 1.0 && dab.w > 0.5;
+    let xz = dab.xz + u.origin.xz;
+    let v = vision_at(xz);
+    // Ground is drawn a little way into the unknown (UNKNOWN_CUT_M) so the bank has something to
+    // stand against; none of it shows, however steeply it rises there.
+    let seen = drawn && v.x <= 0.0;
+    // The whole dab stands before or behind the fog.
+    let at = select(d, (u.view_proj * vec4<f32>(dab.xyz, 1.0)).z, seen);
+    let f = textureLoad(fog_tex, vec2<i32>(floor((vec2<f32>(px) + 0.5 - fogu.grid.xy) / fogu.grid.z)), 0);
+    if f.x < 1.5 && (!seen || f.x < at) {
+        return lit(MAT_FOG, i32(f.y));
+    }
+    if !seen {
+        // Nothing known here and the bank missed: its darkest fold.
+        return lit(MAT_FOG, 1);
+    }
+    var c = scene_px(px, size).rgb;
+    if v.x > -900.0 && fog_sun(xz, dab.y) < 0.5 {
+        c = under_fog(c);
+    }
+    // The edge of sight frays in clumps a few dabs wide.
+    let art = max(u.eye.w, 0.25);
+    let fray = (vnoise(xz / 240.0, 841u) - 0.5) * 120.0 + (vnoise(xz / (art * 5.0), 842u) - 0.5) * art * 14.0;
+    if v.y + fray > 0.0 {
+        c = remembered(c);
+    }
+    return vec4<f32>(c, 1.0);
+}
+
+fn scene_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let dab = textureLoad(g_dab, px, 0);
     if dab.w > 2.5 && textureLoad(g_depth, px, 0) < 1.0 {
         // Ground lit once per dab by the lattice (cdlod.wgsl `cs_light_dab`).

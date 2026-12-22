@@ -63,6 +63,7 @@ const MAT_RUBBLE: u32 = 40u;
 const MAT_WRACK: u32 = 41u;
 const MAT_BLOOM: u32 = 42u;
 const MAT_TILE: u32 = 43u;
+const MAT_FOG: u32 = 44u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).

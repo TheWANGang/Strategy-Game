@@ -4,6 +4,7 @@
 
 use sim::{Action, Colour, GameState, ParcelId, Parcels, PlayerId, RegionId};
 
+use crate::cdlod::fog::{Sight, Vision};
 use crate::world::World;
 
 /// A game over the world's parcels, with no regions yet.
@@ -62,4 +63,59 @@ pub fn intent(game: &GameState, selected: Option<RegionId>, p: ParcelId) -> Inte
             remove: None,
         },
     }
+}
+
+/// How far a settlement and a scout see (cells): placeholders until the game decides who sees
+/// what (ADR 0007 pillar 6 is only the principle).
+const TOWN_SIGHT: f64 = 14.0;
+const SCOUT_SIGHT: f64 = 7.0;
+
+/// What a player sees now, added to what they knew: round their home and over their regions.
+pub fn look_from_home(w: &World, game: Option<&GameState>, player: PlayerId, v: &mut Vision) {
+    v.look_away();
+    if let Some(s) = w.manifest.starts.get(usize::from(player.0)) {
+        v.reveal(f64::from(s.x) + 0.5, f64::from(s.y) + 0.5, TOWN_SIGHT, Sight::Seen);
+    }
+    let Some(game) = game else { return };
+    let owners = game.owners();
+    for i in 0..w.terrain.parcel_id.len() {
+        let owner = owners.get(w.terrain.parcel_id[i] as usize).copied().flatten();
+        if owner.and_then(|r| game.region(r)).is_some_and(|r| r.player == player) {
+            let (x, y) = (i % w.terrain.width, i / w.terrain.width);
+            v.reveal(x as f64 + 0.5, y as f64 + 0.5, SCOUT_SIGHT, Sight::Seen);
+        }
+    }
+}
+
+/// A scout stands at a cell and looks round.
+pub fn look_from(x: f64, y: f64, v: &mut Vision) {
+    v.reveal(x, y, SCOUT_SIGHT, Sight::Seen);
+}
+
+/// Where a made-up scout is after walking `gone` cells from the first start towards the second.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scout_at(w: &World, gone: f64) -> (f64, f64) {
+    let at = |k: usize| w.manifest.starts.get(k).map_or((0.0, 0.0), |s| (f64::from(s.x), f64::from(s.y)));
+    let (a, b) = (at(0), at(1));
+    let len = (b.0 - a.0).hypot(b.1 - a.1).max(1.0);
+    let (dx, dy) = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+    let side = 9.0 * (gone / 13.0).sin();
+    (a.0 + dx * gone - dy * side, a.1 + dy * gone + dx * side)
+}
+
+/// What player 0 knows once that scout has walked `gone` cells, for judging the fog.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scouted(w: &World, gone: f64) -> Vision {
+    let mut v = Vision::unknown(w.terrain.width, w.terrain.height);
+    if let Some(s) = w.manifest.starts.first() {
+        v.reveal(f64::from(s.x) + 0.5, f64::from(s.y) + 0.5, TOWN_SIGHT * 1.8, Sight::Remembered);
+    }
+    for k in 0..=gone.max(0.0) as u32 {
+        let (x, y) = scout_at(w, f64::from(k));
+        look_from(x, y, &mut v);
+    }
+    look_from_home(w, None, PlayerId(0), &mut v);
+    let (x, y) = scout_at(w, gone);
+    look_from(x, y, &mut v);
+    v
 }

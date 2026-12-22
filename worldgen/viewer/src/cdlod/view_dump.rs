@@ -206,6 +206,16 @@ pub struct BordersRecord {
     pub regions: Vec<RegionRecord>,
 }
 
+/// What the player knew of each cell (fog.rs), and whether its edges had come to rest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FogRecord {
+    pub width: usize,
+    pub height: usize,
+    /// Run lengths along the rows: `<n>u` unknown, `<n>r` remembered, `<n>s` in sight.
+    pub cells: String,
+    pub at_rest: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegionRecord {
     pub id: u32,
@@ -261,6 +271,9 @@ pub struct ViewDump {
     pub frame: FrameRecord,
     pub history: FrameHistory,
     pub borders: Option<BordersRecord>,
+    /// `None`: no fog.
+    #[serde(default)]
+    pub fog: Option<FogRecord>,
     pub app: Option<AppRecord>,
     pub env: BTreeMap<String, String>,
     pub constants: BTreeMap<String, f64>,
@@ -533,6 +546,12 @@ impl CdlodRenderer {
             frame,
             history,
             borders,
+            fog: self.fog.vision().map(|v| FogRecord {
+                width: v.width,
+                height: v.height,
+                cells: v.to_runs(),
+                at_rest: self.fog.at_rest(),
+            }),
             app,
             env: render_env(),
             constants: constants(),
@@ -888,6 +907,14 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
             b.hover.as_ref().map(|(p, k)| (sim::ParcelId(*p), hover_kind(k))),
             b.show_parcels,
         );
+    }
+
+    if let Some(r) = &dump.fog {
+        let v = fog::Vision::from_runs(r.width, r.height, &r.cells).ok_or("the dump's fog cells don't fill its map")?;
+        renderer.set_vision(&device, Some(&v));
+        if !r.at_rest {
+            gaps.push("fog: its edges were still rolling back; replayed at rest".into());
+        }
     }
 
     let f = &dump.frame;

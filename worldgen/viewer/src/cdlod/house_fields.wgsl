@@ -79,6 +79,10 @@ fn house_vertex(vi: u32, ii: u32, h: HouseF, vp: mat4x4<f32>, size: vec2<f32>) -
     let f = house_frame(h, house_ground(ii));
     o.floor_y = f.floor_y;
     o.look = vec2<u32>((h.seed.x & 0xffffu) | (u32((f.slope + 4.0) * SLOPE_STEPS) << 16u), h.seed.z);
+    if is_unknown(f.c) {
+        o.clip = NO_CLIP;
+        return o;
+    }
     // A hedge hands over to the line its plot draws on the ground, each run at its own moment.
     let kind = house_style(h).kind;
     if (kind == KIND_HEDGE || kind == KIND_QUAY) && h.dims.x < fu.view.y * (0.55 + 0.35 * house_rnd(h, 9u)) {

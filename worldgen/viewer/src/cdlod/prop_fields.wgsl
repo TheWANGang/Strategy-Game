@@ -212,7 +212,7 @@ fn site_of(i: PropV) -> Site {
 fn prop_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PropV {
     var o: PropV;
     let s = stored_site(ii);
-    if !s.ok {
+    if !s.ok || is_unknown(s.base.xz) {
         o.clip = NO_CLIP;
         return o;
     }
@@ -319,7 +319,7 @@ fn vs_smoke(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, h:
     var o: SmokeV;
     let k = vi / 6u;
     // Not every hearth is lit at once.
-    if !house_style(h).chimney || house_rnd(h, 8u) < 0.4 {
+    if !house_style(h).chimney || house_rnd(h, 8u) < 0.4 || is_unknown(h.pos_yaw.xy) {
         o.clip = NO_CLIP;
         return o;
     }
