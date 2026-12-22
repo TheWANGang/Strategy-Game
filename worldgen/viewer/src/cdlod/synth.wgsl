@@ -149,12 +149,11 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
 }
 
 // Where the lip of step `k` crosses a stream, in mean step lengths from its source: its own
-// place in its stretch, on an uneven line across the channel; in a cascade (`casc` 1) the places
-// are more even, as its falls lie aslant already. Always within (k, k + 1).
-fn step_lip(k: f32, across: f32, casc: f32) -> f32 {
+// place in its stretch, on an uneven line across the channel. Always within (k, k + 1).
+fn step_lip(k: f32, across: f32) -> f32 {
     let place = hash2(vec2<i32>(i32(k), 7), 63u) - 0.5;
     let line = vnoise(vec2<f32>(across, k * 3.7), 61u) - 0.5;
-    return k + 0.5 + place * mix(0.66, 0.5, casc) + line * 0.32;
+    return k + 0.5 + place * 0.66 + line * 0.32;
 }
 
 // Bedrock at a point, B-spline blended like elevation so rock boundaries are soft.
@@ -924,13 +923,13 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 let drift = skew * across * hw / step_l;
                 let u = s_along / step_l + drift;
                 var k = floor(u);
-                if step_lip(k, across, casc) > u {
+                if step_lip(k, across) > u {
                     k -= 1.0;
                 }
-                let l0 = step_lip(k - 1.0, across, casc);
-                let l1 = step_lip(k, across, casc);
-                let l2 = step_lip(k + 1.0, across, casc);
-                let l3 = step_lip(k + 2.0, across, casc);
+                let l0 = step_lip(k - 1.0, across);
+                let l1 = step_lip(k, across);
+                let l2 = step_lip(k + 1.0, across);
+                let l3 = step_lip(k + 2.0, across);
                 let fall_u = reach_slope * step_l * w_step * band(step_l, fine); // the line's fall per unit of `u`
                 // Flat pool, then the fall over the last stretch of the step at about 1:1, so
                 // the face is never vertical (the dab lattice is a heightfield: a vertical

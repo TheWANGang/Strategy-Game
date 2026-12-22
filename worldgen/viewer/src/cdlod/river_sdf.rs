@@ -496,37 +496,35 @@ pub fn extract_river_network(
         }
     }
 
-    // Count incoming donors per cell so confluences & springs stay anchored during smoothing.
-    let mut in_deg = vec![0u8; w * h];
-    for &i in &cells {
-        let ni = next[i];
-        if ni != usize::MAX {
-            in_deg[ni] = in_deg[ni].saturating_add(1);
-        }
-    }
-    // Relax high-frequency 45°/90° D8 grid kinks with 2 passes of non-shrinking Taubin smoothing
-    // (lambda > 0 smooths zig-zags, mu < 0 restores broad meanders so rivers never pull taut
-    // into straight strings between anchored confluences, preserving bends & point bars).
+    // A river cell says only that the stream passes somewhere through that cell, so its point
+    // is free within the cell. It settles like a string along the path with some give: drawn
+    // to the middle of its neighbours, and to a resting place of its own in the cell, which
+    // keeps a bend here and there. (Held at the cells' centres it drew the grid: right angles
+    // and staircases.)
+    let rest: Vec<[f32; 2]> = (0..w * h)
+        .map(|i| {
+            let c = centre(i);
+            let r = |salt: u32| {
+                let h = (i as u32).wrapping_mul(0x9E37_79B1) ^ salt.wrapping_mul(0x27D4_EB2F);
+                let h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+                ((h ^ (h >> 12)) >> 8) as f32 / 16_777_216.0 - 0.5
+            };
+            [c[0] + r(1) * 0.8 * cell, c[1] + r(2) * 0.8 * cell]
+        })
+        .collect();
     let mut pos: Vec<[f32; 2]> = (0..w * h).map(centre).collect();
     let mut next_pos = pos.clone();
-    for _ in 0..2 {
-        for &w_step in &[0.36_f32, -0.37_f32] {
-            for &i in &cells {
-                let ni = next[i];
-                let pr = trib[i];
-                if pr != usize::MAX && ni != usize::MAX && in_deg[i] == 1 && in_network(ni) {
-                    let a = pos[pr];
-                    let c = pos[i];
-                    let b = pos[ni];
-                    let mx = 0.5 * (a[0] + b[0]) - c[0];
-                    let mz = 0.5 * (a[1] + b[1]) - c[1];
-                    next_pos[i] = [c[0] + w_step * mx, c[1] + w_step * mz];
-                } else {
-                    next_pos[i] = pos[i];
-                }
+    for _ in 0..24 {
+        for &i in &cells {
+            let (ni, pr) = (next[i], trib[i]);
+            let c = centre(i);
+            for k in 0..2 {
+                let mid = if pr != usize::MAX { 0.5 * (pos[pr][k] + pos[ni][k]) } else { pos[i][k] };
+                let to = mid + (rest[i][k] - mid) * 0.15;
+                next_pos[i][k] = to.clamp(c[k] - 0.48 * cell, c[k] + 0.48 * cell);
             }
-            std::mem::swap(&mut pos, &mut next_pos);
         }
+        std::mem::swap(&mut pos, &mut next_pos);
     }
 
     // Surface height & downstream accumulation order.
@@ -564,8 +562,8 @@ pub fn extract_river_network(
         let ni = next[i];
         if ni != usize::MAX && in_network(ni) {
             sed_accum[ni] += sed_accum[i] * 0.78;
-            let pa = centre(i);
-            let pb = centre(ni);
+            // Along the line as drawn, so the pattern of pools runs on through every cell.
+            let (pa, pb) = (pos[i], pos[ni]);
             let seg_len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
             let candidate_s = arc_s[i] + seg_len;
             if candidate_s > arc_s[ni] {

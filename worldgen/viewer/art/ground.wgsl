@@ -52,6 +52,19 @@ fn relief_look(id: u32, g: GroundSite) -> vec2<f32> {
 
 // --- Facets ------------------------------------------------------------------------------
 
+// The clump of size `sz` (nesting level k) that a point lies in. Turf, litter and stones grow in
+// clumps, not in squares: each level's lattice is turned its own way and its edges wander by
+// about half a clump, down to the art pixel, which stays a square dab.
+fn clump_cell(xz: vec2<f32>, sz: f32, k: i32) -> vec2<i32> {
+    if k == 0 {
+        return vec2<i32>(floor(xz / sz));
+    }
+    let a = 0.5 + f32(k) * 1.1;
+    let q = vec2<f32>(xz.x * cos(a) - xz.y * sin(a), xz.x * sin(a) + xz.y * cos(a)) / sz;
+    let w = vec2<f32>(vnoise(q * 1.3, 760u + u32(k)), vnoise(q * 1.3 + vec2<f32>(31.7, 11.3), 764u + u32(k))) - 0.5;
+    return vec2<i32>(floor(q + w * 1.5));
+}
+
 // The ground's lit grain, read the way the tree crowns read: world-fixed cells, never under an
 // art pixel, each tilted its own way (three nested sizes, so tilts gather into clusters and
 // the pattern is the same at every zoom). The light pass shades each cell as one facet.
@@ -65,7 +78,7 @@ fn ground_facet(id: u32, n: vec3<f32>, xz: vec2<f32>, px: f32) -> vec3<f32> {
     var t = vec2<f32>(0.0);
     var w = 1.0;
     for (var k = 0; k < 3; k++) {
-        let c = vec2<i32>(floor(xz / (cs * exp2(f32(k)))));
+        let c = clump_cell(xz, cs * exp2(f32(k)), k);
         t += (vec2<f32>(hash2(c, 780u + u32(k)), hash2(c, 790u + u32(k))) - 0.5) * w;
         w *= 0.6;
     }
@@ -91,8 +104,7 @@ fn ground_grain(id: u32, xz: vec2<f32>, px: f32) -> f32 {
     let cs = max(LEAF_CELL_M, px);
     var t = 0.0;
     for (var k = 0; k < 3; k++) {
-        let sz = cs * exp2(f32(k));
-        let c = vec2<i32>(floor(xz / sz));
+        let c = clump_cell(xz, cs * exp2(f32(k)), k);
         t += hash2(c, 770u + u32(k)) - 0.5;
     }
     return round(t * 1.2) * amp;
