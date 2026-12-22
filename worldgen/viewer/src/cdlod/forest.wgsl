@@ -49,9 +49,9 @@ struct GOut {
 }
 
 // A house hit: normal from its field, material from its painted parts.
-fn shade_house(p: vec3<f32>, h: HouseF) -> GOut {
+fn shade_house(p: vec3<f32>, h: HouseF, floor_y: f32) -> GOut {
     let px = fu.view.y;
-    let f = house_frame(h);
+    let f = house_frame(h, floor_y);
     let q = to_house(p, f);
     let e = max(0.05, 0.3 * px);
     let ex = vec3<f32>(e, 0.0, 0.0);

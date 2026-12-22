@@ -122,6 +122,55 @@ pub fn source(i: usize) -> std::borrow::Cow<'static, str> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use wgpu::naga;
+
+    /// Calls in a block, nested blocks included.
+    fn calls(b: &naga::Block, out: &mut Vec<naga::Handle<naga::Function>>) {
+        use naga::Statement as S;
+        for s in b {
+            match s {
+                S::Call { function, .. } => out.push(*function),
+                S::Block(b) => calls(b, out),
+                S::If { accept, reject, .. } => {
+                    calls(accept, out);
+                    calls(reject, out);
+                }
+                S::Switch { cases, .. } => cases.iter().for_each(|c| calls(&c.body, out)),
+                S::Loop { body, continuing, .. } => {
+                    calls(body, out);
+                    calls(continuing, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Shader compilers inline every call, so a pipeline holds one copy of `synth_at` per path
+    /// that reaches it. Six copies took 20 s to compile and Chrome killed its GPU process.
+    #[test]
+    fn each_entry_point_holds_the_ground_at_most_once() {
+        for src in super::ALL {
+            let m = naga::front::wgsl::parse_str(src).unwrap();
+            // Functions are stored after the ones they call.
+            let mut copies = HashMap::new();
+            let count = |f: &naga::Function, copies: &HashMap<_, u32>| {
+                let mut c = Vec::new();
+                calls(&f.body, &mut c);
+                c.iter().map(|h| copies[h]).sum::<u32>()
+            };
+            for (h, f) in m.functions.iter() {
+                let n = if f.name.as_deref() == Some("synth_at") { 1 } else { count(f, &copies) };
+                copies.insert(h, n);
+            }
+            for e in &m.entry_points {
+                let n = count(&e.function, &copies);
+                assert!(n <= 1, "{} inlines synth_at {n} times", e.name);
+            }
+        }
+    }
+
     #[test]
     fn file_lists_match_the_built_in_modules() {
         let dir = env!("CARGO_MANIFEST_DIR");

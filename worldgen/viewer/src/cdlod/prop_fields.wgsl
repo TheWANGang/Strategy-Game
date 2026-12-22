@@ -39,57 +39,129 @@ fn prop_hash(gx: i32, gz: i32, salt: u32) -> f32 {
     return f32(h >> 8u) / 16777216.0;
 }
 
-// Instance 0 is the settlement hearth; the rest are lattice sites.
-fn prop_site(ii: u32) -> Site {
-    var s: Site;
-    s.ok = false;
-    if ii == 0u {
-        if u.hearth.w < 0.5 || u.sun.w > 2600.0 {
-            return s;
-        }
-        let g = ground_at(u.hearth.xz + u.origin.xz);
-        s.ok = true;
-        s.kind = PROP_HEARTH;
-        s.base = vec3<f32>(u.hearth.x, g, u.hearth.z);
-        s.size = 1.6 * PROP_SCALE;
-        s.seed = 0.5;
-        return s;
+// What `cs_prop_sites` finds on the ground each frame, two vec4 a slot, so the corners of every
+// box and shadow box only read it:
+//   slots 0 .. MAX_HOUSES: the floor height of each house (x);
+//   then the props: base + size, kind + seed (kind < 0 for none).
+// Prop 0 is the settlement hearth; the rest are lattice sites.
+//
+// Everything here reads the ground through the one `sample_tile` call in `cs_prop_sites`.
+// Shader compilers inline `synth_at` whole at every place it is called, and it is most of the
+// code there is: with a call per corner and per neighbour these pipelines took over a minute to
+// compile on a GTX 1080, and the browser kills a GPU process that hangs that long. So a new
+// ground reading is another point in `at`, never another call (shaders.rs tests this).
+const MAX_HOUSES: u32 = 256u; // MAX_HOUSES in mod.rs
+@group(1) @binding(3) var<storage, read> prop_sites: array<vec4<f32>>;
+@group(1) @binding(4) var<storage, read_write> prop_sites_out: array<vec4<f32>>;
+// `HouseInst` in mod.rs, as `HouseF`.
+struct HouseRow {
+    pos_yaw: vec4<f32>,
+    dims: vec4<f32>,
+    seed: vec4<u32>,
+}
+@group(1) @binding(5) var<storage, read> house_rows: array<HouseRow>;
+
+// Water stands on the ground read as `t` (`sample_tile`).
+fn tile_wet(t: vec4<f32>) -> bool {
+    return t.g > NO_WATER * 0.5 && t.g >= t.r - 0.1;
+}
+
+@compute @workgroup_size(64)
+fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let slot = gid.x;
+    let is_house = slot < MAX_HOUSES;
+    let ii = slot - MAX_HOUSES;
+    let is_hearth = !is_house && ii == 0u;
+    if !is_house && ii >= 1u + PROP_SIDE * PROP_SIDE {
+        return;
     }
-    let ix = i32((ii - 1u) % PROP_SIDE) - i32(PROP_SIDE / 2u);
-    let iz = i32((ii - 1u) / PROP_SIDE) - i32(PROP_SIDE / 2u);
-    let focus_world = u.origin.xz + u.focus.xz;
-    let anchor = vec2<i32>(floor(focus_world / PROP_SPACING_M));
-    let gx = anchor.x + ix;
-    let gz = anchor.y + iz;
-    let r0 = prop_hash(gx, gz, 11u);
-    let r1 = prop_hash(gx, gz, 23u);
-    let r2 = prop_hash(gx, gz, 37u);
-    let r3 = prop_hash(gx, gz, 53u);
-    // The layer hands over to bare ground as the view widens, each prop at its own moment,
-    // before the lattice's edge (1.15 km from the focus) can come into view.
-    let share = 1.0 - smoothstep(450.0, 700.0, u.sun.w);
-    if r0 * 0.999 >= share {
-        return s;
+    if is_house && slot >= arrayLength(&house_rows) {
+        return;
     }
-    let world_xz = (vec2<f32>(f32(gx), f32(gz)) + 0.5 + (vec2<f32>(r0, r1) - 0.5) * 0.82) * PROP_SPACING_M;
-    // Every kind needs r2 above 0.58: most sites end here, before the ground is evaluated.
-    if !in_tile(world_xz) || r2 <= 0.58 {
-        return s;
-    }
-    let t = sample_tile(world_xz);
-    let bed = t.r;
-    let water = t.g;
-    let bank = t.b;
-    let moist = t.a;
-    let wet = water > NO_WATER * 0.5 && water >= bed - 0.1;
-    let depth = max(water - bed, 0.0);
+    prop_sites_out[slot * 2u] = vec4<f32>(0.0);
+    prop_sites_out[slot * 2u + 1u] = vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+
+    // Where to read the ground.
+    var at: array<vec2<f32>, 5>;
+    var reads = 0u;
     let step_m = max(ground_band(), 1.0);
-    // Curvature only decides shrubs (r2 > 0.82 on dry ground).
+    var r2 = 0.0;
+    var r3 = 0.0;
+    if is_house {
+        // The four corners.
+        let h = house_rows[slot];
+        let along = vec2<f32>(cos(h.pos_yaw.z), sin(h.pos_yaw.z));
+        let hx = along * h.pos_yaw.w * 0.5;
+        let hz = vec2<f32>(-along.y, along.x) * h.dims.x * 0.5;
+        let c = h.pos_yaw.xy + u.origin.xz;
+        at[0] = c + hx + hz;
+        at[1] = c + hx - hz;
+        at[2] = c - hx + hz;
+        at[3] = c - hx - hz;
+        reads = 4u;
+    } else if is_hearth {
+        if u.hearth.w < 0.5 || u.sun.w > 2600.0 {
+            return;
+        }
+        at[0] = u.hearth.xz + u.origin.xz;
+        reads = 1u;
+    } else {
+        let ix = i32((ii - 1u) % PROP_SIDE) - i32(PROP_SIDE / 2u);
+        let iz = i32((ii - 1u) / PROP_SIDE) - i32(PROP_SIDE / 2u);
+        let anchor = vec2<i32>(floor((u.origin.xz + u.focus.xz) / PROP_SPACING_M));
+        let gx = anchor.x + ix;
+        let gz = anchor.y + iz;
+        let r0 = prop_hash(gx, gz, 11u);
+        let r1 = prop_hash(gx, gz, 23u);
+        r2 = prop_hash(gx, gz, 37u);
+        r3 = prop_hash(gx, gz, 53u);
+        // The layer hands over to bare ground as the view widens, each prop at its own moment,
+        // before the lattice's edge (1.15 km from the focus) can come into view.
+        let share = 1.0 - smoothstep(450.0, 700.0, u.sun.w);
+        if r0 * 0.999 >= share {
+            return;
+        }
+        let xz = (vec2<f32>(f32(gx), f32(gz)) + 0.5 + (vec2<f32>(r0, r1) - 0.5) * 0.82) * PROP_SPACING_M;
+        // Every kind needs r2 above 0.58: most sites end here, before the ground is evaluated.
+        if !in_tile(xz) || r2 <= 0.58 {
+            return;
+        }
+        at[0] = xz;
+        at[1] = xz + vec2<f32>(step_m, 0.0);
+        at[2] = xz - vec2<f32>(step_m, 0.0);
+        at[3] = xz + vec2<f32>(0.0, step_m);
+        at[4] = xz - vec2<f32>(0.0, step_m);
+        // The neighbours give the curvature, which only decides shrubs (r2 > 0.82, dry ground).
+        reads = select(1u, 5u, r2 > 0.82);
+    }
+
+    var g: array<vec4<f32>, 5>;
+    for (var k = 0u; k < reads; k++) {
+        g[k] = sample_tile(at[k]);
+        if !is_house && tile_wet(g[k]) && k == 0u {
+            break;
+        }
+    }
+
+    if is_house {
+        // Floor level: the mean of the corners, so the house sits into the slope.
+        prop_sites_out[slot * 2u].x = (g[0].r + g[1].r + g[2].r + g[3].r) * 0.25;
+        return;
+    }
+    if is_hearth {
+        prop_sites_out[slot * 2u] = vec4<f32>(u.hearth.x, g[0].r, u.hearth.z, 1.6 * PROP_SCALE);
+        prop_sites_out[slot * 2u + 1u] = vec4<f32>(f32(PROP_HEARTH), 0.5, 0.0, 0.0);
+        return;
+    }
+    let bed = g[0].r;
+    let water = g[0].g;
+    let bank = g[0].b;
+    let moist = g[0].a;
+    let wet = tile_wet(g[0]);
+    let depth = max(water - bed, 0.0);
     var concav = 0.0;
     if !wet && r2 > 0.82 {
-        concav = clamp((ground_at(world_xz + vec2<f32>(step_m, 0.0)) + ground_at(world_xz - vec2<f32>(step_m, 0.0))
-        + ground_at(world_xz + vec2<f32>(0.0, step_m)) + ground_at(world_xz - vec2<f32>(0.0, step_m))
-        - 4.0 * bed) / max(step_m * 0.35, 1.0), -1.0, 1.0);
+        concav = clamp((g[1].r + g[2].r + g[3].r + g[4].r - 4.0 * bed) / max(step_m * 0.35, 1.0), -1.0, 1.0);
     }
 
     var kind = 99u;
@@ -105,36 +177,21 @@ fn prop_site(ii: u32) -> Site {
     size *= PROP_SCALE;
     // Under half a dab a prop would only flicker.
     if kind == 99u || size < u.eye.w * 0.5 {
-        return s;
-    }
-    let local = world_xz - u.origin.xz;
-    s.ok = true;
-    s.kind = kind;
-    s.base = vec3<f32>(local.x, select(bed, max(bed, water), wet), local.y);
-    s.size = size;
-    s.seed = r3;
-    return s;
-}
-
-// Sites are found once a frame by `cs_prop_sites` (two vec4 each: base + size, kind + seed;
-// kind < 0 for none), so the six corners of a prop's box and its shadow box read them.
-@group(1) @binding(3) var<storage, read> prop_sites: array<vec4<f32>>;
-@group(1) @binding(4) var<storage, read_write> prop_sites_out: array<vec4<f32>>;
-
-@compute @workgroup_size(64)
-fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let ii = gid.x;
-    if ii >= 1u + PROP_SIDE * PROP_SIDE {
         return;
     }
-    let s = prop_site(ii);
-    prop_sites_out[ii * 2u] = vec4<f32>(s.base, s.size);
-    prop_sites_out[ii * 2u + 1u] = vec4<f32>(select(-1.0, f32(s.kind), s.ok), s.seed, 0.0, 0.0);
+    let local = at[0] - u.origin.xz;
+    prop_sites_out[slot * 2u] = vec4<f32>(local.x, select(bed, max(bed, water), wet), local.y, size);
+    prop_sites_out[slot * 2u + 1u] = vec4<f32>(f32(kind), r3, 0.0, 0.0);
+}
+
+// Floor height (local m) of house `ii`.
+fn house_floor(ii: u32) -> f32 {
+    return prop_sites[ii * 2u].x;
 }
 
 fn stored_site(ii: u32) -> Site {
-    let a = prop_sites[ii * 2u];
-    let b = prop_sites[ii * 2u + 1u];
+    let a = prop_sites[(MAX_HOUSES + ii) * 2u];
+    let b = prop_sites[(MAX_HOUSES + ii) * 2u + 1u];
     var s: Site;
     s.ok = b.x >= 0.0;
     s.kind = u32(max(b.x, 0.0));
@@ -263,10 +320,10 @@ struct SmokeV {
 }
 
 @vertex
-fn vs_smoke(@builtin(vertex_index) vi: u32, h: HouseF) -> SmokeV {
+fn vs_smoke(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, h: HouseF) -> SmokeV {
     var o: SmokeV;
     let k = vi / 6u;
-    let f = house_frame(h);
+    let f = house_frame(h, house_floor(ii));
     let scale = h.dims.y / 2.4; // house scale relative to a true-size cottage
     let phase = f32(h.seed.x % 997u) / 997.0;
     let age = fract(f32(k) / f32(SMOKE_PUFFS) + u.focus.w * 0.06 + phase);
