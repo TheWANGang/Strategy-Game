@@ -317,7 +317,7 @@ fn wall_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) ->
         let post = bay_w * 0.5 - abs(in_bay) < beam * 0.5 || half - abs(x) < beam;
         // Gables carry a tie beam and a king post up to the ridge.
         let storey = select(wall, wall * 0.5, wall > 7.0);
-        let rail = abs(q.y - storey) < beam * 0.5 || wall - q.y < beam * 0.8 && q.y < wall;
+        let rail = abs(q.y - storey) < beam * 0.5 || (wall - q.y < beam * 0.8 && q.y < wall);
         let king = !long_wall && q.y > wall && abs(x) < beam * 0.5;
         // A brace in each corner bay.
         let corner = bay == 0.0 || bay == bays - 1.0;
