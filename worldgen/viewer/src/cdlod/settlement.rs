@@ -253,6 +253,14 @@ const HEARTH_BACK_M: f64 = 38.0;
 /// The same for a settlement that only touches the water at one edge.
 const SET_BACK_M: f64 = 210.0;
 
+/// The least half-channel that founds a settlement or gets a paved bank (m): a rill is
+/// only stepped over.
+const MIN_STREAM_HALF_M: f64 = 1.6;
+
+/// How far ground must stand above a lake or the sea beside it (m): to walk on, to build on.
+const SHORE_M: f64 = 0.6;
+pub const BUILD_M: f64 = 1.3;
+
 /// The widest half-channel a village can bridge, and the least room between bridges (m).
 const MAX_BRIDGE_HALF_M: f64 = 16.0;
 const BRIDGE_GAP_M: f64 = 150.0;
@@ -317,9 +325,9 @@ pub fn water_pull(world_seed: u64, x: i64, y: i64) -> f64 {
 
 /// The hearth of a settlement founded near `near`. With little `pull` to water that is the
 /// place itself; with more it lies back from a stream, and with a strong one on the bank of the stream there, at the
-/// place easiest to cross (narrow and straight, clear of any fork, with gentle ground on both
-/// sides), or `near` itself where
-/// there is no stream to settle on.
+/// place easiest to cross (narrow and straight, clear of any fork, with room and gentle
+/// ground on both sides), or `near` itself where
+/// there is no stream with room to settle on.
 pub fn river_site(world: &World, cell_m: f64, rivers: &[RiverSegment], near: DVec2, pull: f64) -> DVec2 {
     if pull < 0.3 {
         return near;
@@ -337,11 +345,23 @@ pub fn river_site(world: &World, cell_m: f64, rivers: &[RiverSegment], near: DVe
     };
     land.streams
         .iter()
-        .filter(|c| c.hw < MAX_BRIDGE_HALF_M && c.p.distance(near) < 600.0)
+        .filter(|c| (MIN_STREAM_HALF_M..MAX_BRIDGE_HALF_M).contains(&c.hw) && c.p.distance(near) < 600.0)
         .filter(|c| {
             banks(c).iter().all(|b| land.free_of(*b, flags::IS_COAST) && land.walkable(*b))
         })
-        .map(|c| {
+        .filter_map(|c| {
+            // The share of the ground about it that could be built on.
+            let room = (0..24).filter(|k| {
+                let p = c.p + unit(f64::from(*k) * 0.785) * (75.0 + 65.0 * f64::from(k / 8));
+                land.freeboard(p) > BUILD_M
+                    && land.free_of(p, flags::IS_COAST)
+                    && land.gradient(p).length() < 0.3
+                    && land.streams.iter().all(|o| o.edge(p) > 40.0)
+            });
+            let cramped = 1.0 - room.count() as f64 / 24.0;
+            if cramped > 0.34 {
+                return None; // no room there for a village
+            }
             let [a, b] = banks(c);
             let (ga, gb) = (grade(a, c), grade(b, c));
             // How much of the water about it runs some other way: a fork, or a sharp bend.
@@ -353,8 +373,9 @@ pub fn river_site(world: &World, cell_m: f64, rivers: &[RiverSegment], near: DVe
             let cost = c.p.distance(near) / 250.0
                 + (ga + gb) * 6.0
                 + c.hw / 16.0
-                + 5.0 * askew / about;
-            (cost, if ga <= gb { a } else { b })
+                + 5.0 * askew / about
+                + 4.0 * cramped;
+            Some((cost, if ga <= gb { a } else { b }))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map_or(near, |s| s.1)
@@ -374,16 +395,39 @@ impl Land<'_> {
 
     /// Dry land a street can run over; it takes a bridge to go on past a stream.
     fn walkable(&self, p: DVec2) -> bool {
-        self.free_of(p, 0) && self.streams.iter().all(|c| c.edge(p) > BANK_M)
+        self.freeboard(p) > SHORE_M && self.free_of(p, 0) && self.streams.iter().all(|c| c.edge(p) > BANK_M)
     }
 
     /// Dry land to build on or till, all over a rectangle.
     fn dry(&self, r: &Rect) -> bool {
-        r.corners()
-            .iter()
-            .chain([&r.c])
-            .all(|p| self.free_of(*p, flags::IS_COAST))
+        let steps = (r.half / 10.0).ceil();
+        let (nx, ny) = (steps.x as i32, steps.y as i32);
+        let grid = (-nx..=nx).flat_map(|i| (-ny..=ny).map(move |j| (i, j)));
+        grid.map(|(i, j)| r.at(r.half.x * f64::from(i) / steps.x, r.half.y * f64::from(j) / steps.y))
+            .all(|p| self.free_of(p, flags::IS_COAST) && self.freeboard(p) > BUILD_M)
             && self.streams.iter().all(|c| r.distance(c.p) > c.hw + BANK_M)
+    }
+
+    /// How far the ground at `p`, eased between the cells and the beds of the wet ones, stands
+    /// above the lake beside it, or the sea (m).
+    fn freeboard(&self, p: DVec2) -> f64 {
+        let t = &self.world.terrain;
+        let q = p / self.cell_m - 0.5;
+        let (x, y) = (q.x.floor(), q.y.floor());
+        let (fx, fy) = (q.x - x, q.y - y);
+        let (mut bed, mut water) = (0.0, f64::from(t.sea_level_m));
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let Some(i) = t.index(x as i64 + dx, y as i64 + dy) else { return f64::NEG_INFINITY };
+            let w = (if dx == 0 { 1.0 - fx } else { fx }) * (if dy == 0 { 1.0 - fy } else { fy });
+            let ground = if t.is_land(i) {
+                t.elevation_m[i]
+            } else {
+                water = f64::max(water, f64::from(t.water_level_m[i]));
+                t.water_level_m[i] - t.bathymetry_m[i].max(0.0)
+            };
+            bed += w * f64::from(ground);
+        }
+        bed - water
     }
 
     fn height(&self, p: DVec2) -> f64 {
@@ -1068,18 +1112,23 @@ fn promenade(
         for (j, w) in path.points.windows(2).enumerate() {
             let m = w[0].lerp(w[1], 0.5);
             let d = m.distance(path.points[0]);
-            let Some(c) = land.channel(m, hw).filter(|_| d < reach) else { continue };
+            let Some(c) = land.channel(m, hw.max(MIN_STREAM_HALF_M)).filter(|_| d < reach) else { continue };
             let n = c.side(m);
             let depth = c.edge(m) - STREET_HALF_M - EDGE_M;
             let on_bridge = bridges.iter().any(|b| b.a.lerp(b.b, 0.5).distance(c.p) < 6.0 * s);
             let edge = c.p + n * (c.hw + EDGE_M);
-            // It stops where a side stream comes in.
-            let clear = land.streams.iter().all(|o| o.edge(edge) > EDGE_M - 1.5 && o.edge(m) > BANK_M);
+            // It leaves off where a side stream comes in, or a bend is too sharp for it.
+            let along = angle(w[1] - w[0]);
+            let long = w[0].distance(w[1]);
+            let wall = Rect { c: edge, yaw: along, half: DVec2::new(long * 0.5 + 0.9, 0.55) };
+            let clear = land
+                .streams
+                .iter()
+                .all(|o| wall.distance(o.p) > o.hw + 1.0 && o.edge(m) > BANK_M);
             if path.over[j + 1] || depth < 1.0 || on_bridge || !clear {
                 continue;
             }
-            let yaw = angle(w[1] - w[0]) as f32;
-            let long = w[0].distance(w[1]);
+            let yaw = along as f32;
             let span = Span::from((0.5 + 0.35 * d / reach) as f32);
             out.plots.push(Plot {
                 pos: c.p + n * (c.hw + EDGE_M + depth * 0.5),
@@ -1162,15 +1211,16 @@ mod tests {
         let s = &w.manifest.starts[0];
         let scale = super::super::ScaleConfig::default();
         let rivers = super::super::extract_river_network(&w, &scale, super::super::MAX_RIVER_SEGMENTS).0;
-        let snapped = super::super::snap_dry_hearth_site(
+        // Drawn to water, whatever this start's own pull is: the most to get wrong.
+        let snapped = super::super::hearth_site(
             &w,
             &scale,
             &rivers,
             s.x as i64,
             s.y as i64,
+            1.0,
         );
-        // Drawn to water, whatever this start's own pull is: the most to get wrong.
-        let hearth = river_site(&w, scale.cell_m, &rivers, DVec2::new(snapped.x, snapped.z), 1.0);
+        let hearth = DVec2::new(snapped.x, snapped.z);
         let a = layout(&w, scale.cell_m, &rivers, hearth, 7);
         assert_eq!(a, layout(&w, scale.cell_m, &rivers, hearth, 7), "same seed, same plan");
         assert!(a.houses.iter().any(|h| h.kind == Kind::Bridge), "it stands at a crossing");
@@ -1180,7 +1230,7 @@ mod tests {
                 yaw: f64::from(h.yaw),
                 half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5,
             };
-            assert!(channel_points(&rivers).all(|c| r.distance(c.p) > c.hw), "house in a stream");
+            assert!(channel_points(&rivers).all(|c| r.distance(c.p) > c.hw), "{:?} in a stream", h.kind);
         }
         a
     }

@@ -37,11 +37,12 @@ impl Ord for HeapNode {
     }
 }
 
-/// Runs Priority-Flood sink filling, assigns `water_level_m`, labels connected water basins
-/// (ocean vs inland sea vs lake), computes D8 flow directions/accumulation, and flags rivers/coasts.
-/// Closed hollows deeper than this hold a lake (shallower ones become wet ground).
+/// Closed hollows deeper than this hold a lake; shallower ones have silted up to the level they
+/// spill at, and lie as flat wet ground.
 pub const LAKE_MIN_DEPTH_M: f32 = 3.0;
 
+/// Runs Priority-Flood sink filling, assigns `water_level_m`, labels connected water basins
+/// (ocean vs inland sea vs lake), computes D8 flow directions/accumulation, and flags rivers/coasts.
 pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
     let w = grid.width;
     let h = grid.height;
@@ -126,6 +127,7 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
             grid.bathymetry_m[i] = 0.0;
         }
     }
+    grid.compute_slope();
 
     // 2. Label connected water basins (4-connected so diagonal land pinches don't leak water!).
     grid.basin_id.fill(0);

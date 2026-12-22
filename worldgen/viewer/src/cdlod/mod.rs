@@ -19,6 +19,8 @@ mod forest;
 mod ground;
 mod tools;
 pub mod view_dump;
+#[cfg(not(target_arch = "wasm32"))]
+mod anim_ab;
 mod river_level;
 #[cfg(not(target_arch = "wasm32"))]
 mod visual_eval;
@@ -31,6 +33,8 @@ pub use tools::pick_focus_site;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
 pub use ground::LatPointCpu;
+#[cfg(not(target_arch = "wasm32"))]
+pub use anim_ab::run_anim_ab;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tools::{run_anim, run_coast_eval, run_snapshot, run_sweep};
 #[cfg(not(target_arch = "wasm32"))]
@@ -1755,15 +1759,28 @@ fn snap_dry_hearth_site(
     sx: i64,
     sy: i64,
 ) -> DVec3 {
-    const REACH: i64 = 6;
+    let pull = settlement::water_pull(world.manifest.chosen_seed, sx, sy);
+    hearth_site(world, scale, rivers, sx, sy, pull)
+}
+
+/// `snap_dry_hearth_site` for a people with a given pull to water, 0 to 1.
+fn hearth_site(
+    world: &World,
+    scale: &ScaleConfig,
+    rivers: &[RiverSegment],
+    sx: i64,
+    sy: i64,
+    pull: f64,
+) -> DVec3 {
+    const REACH: i64 = 9;
     const ROOM: i64 = 3;
     let t = &world.terrain;
-    let pull = settlement::water_pull(world.manifest.chosen_seed, sx, sy);
     let channels = settlement::channel_cells(rivers, scale.cell_m);
     let dry = |x: i64, y: i64, i: usize| {
         t.is_land(i)
             && t.flags[i] & (flags::IS_RIVER | flags::IS_COAST) == 0
             && !channels.contains(&(x, y))
+            && t.elevation_m[i] - t.sea_level_m > settlement::BUILD_M as f32
     };
     let interest = |x: i64, y: i64, i: usize| {
         let (mut room, mut n, mut water) = (0.0_f32, 0.0_f32, f32::MAX);

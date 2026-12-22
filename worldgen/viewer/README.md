@@ -74,6 +74,13 @@ bank distance, flow, white water), to measure what a picture only shows.
 
 ## River close-ups
 
+`worldgen-viewer --anim-ab out_dir --a <viewer dir> [--b <viewer dir>] [--sites cascade,bend]
+[--zooms 20,60] [--seconds 4] [--fps 12] [--size 640x360] [--seed 42]` animates river reaches
+with two sets of shaders side by side (A left, B right; the built-in ones where none is given)
+and prints how fast the water's pattern is seen to move against how fast the water flows.
+Open `out_dir/index.html` to watch them. A worktree of another commit serves as a side; both
+sides share this build's engine, so compare shaders, not Rust changes.
+
 `EVAL_RIVERS=1` adds river close-ups to `--world-eval` (`EVAL_RIVERS=only` skips the rest): one
 reach of each kind (steepest, cascade, gentle, head, bend, confluence, widest, mouth, and the
 reach nearest a view dump's target with `EVAL_DUMP=dump.view.json`) at half-widths of 60, 20

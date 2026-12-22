@@ -176,40 +176,57 @@ fn land(grid: &WorldGrid, i: usize) -> bool {
     grid.elevation_m[i] >= 0.0
 }
 
-/// Sink land patches smaller than about a third of a square kilometre (at least 3 cells).
+/// Sink land patches smaller than about a third of a square kilometre (at least 3 cells), and
+/// fill water patches as small to their lowest rim: ground below sea level that the sea does
+/// not reach is a hollow, and hollows that small have long since silted up.
 fn remove_specks(grid: &mut WorldGrid, cell_m: f32) {
-    let n = grid.len();
-    let w = grid.width;
     let min_cells = ((0.3e6 / (cell_m * cell_m)) as usize).max(3);
-    let mut seen = vec![false; n];
-    let mut stack = Vec::new();
-    let mut comp = Vec::new();
-    for s in 0..n {
-        if seen[s] || !land(grid, s) {
+    for (patch, _) in small_patches(grid, min_cells, true) {
+        for i in patch {
+            grid.elevation_m[i] = -3.0;
+        }
+    }
+    for (patch, rim) in small_patches(grid, min_cells, false) {
+        let level = rim.iter().map(|&j| grid.elevation_m[j]).fold(f32::MAX, f32::min);
+        for i in patch {
+            grid.elevation_m[i] = level;
+        }
+    }
+}
+
+/// Patches (4-neighbour) of land, or of water, of fewer than `min_cells`, each with the cells
+/// round it.
+fn small_patches(grid: &WorldGrid, min_cells: usize, of_land: bool) -> Vec<(Vec<usize>, Vec<usize>)> {
+    let w = grid.width;
+    let mut seen = vec![false; grid.len()];
+    let mut found = Vec::new();
+    for s in 0..grid.len() {
+        if seen[s] || land(grid, s) != of_land {
             continue;
         }
-        comp.clear();
         seen[s] = true;
-        stack.push(s);
-        while let Some(i) = stack.pop() {
-            comp.push(i);
-            let (x, y) = (i % w, i / w);
-            for k in 0..4 {
-                if let Some((nx, ny)) = grid.step(x, y, D4_DX[k], D4_DY[k]) {
+        let (mut patch, mut rim) = (vec![s], Vec::new());
+        let mut k = 0;
+        while k < patch.len() {
+            let (x, y) = (patch[k] % w, patch[k] / w);
+            k += 1;
+            for d in 0..4 {
+                if let Some((nx, ny)) = grid.step(x, y, D4_DX[d], D4_DY[d]) {
                     let j = ny * w + nx;
-                    if !seen[j] && land(grid, j) {
+                    if land(grid, j) != of_land {
+                        rim.push(j);
+                    } else if !seen[j] {
                         seen[j] = true;
-                        stack.push(j);
+                        patch.push(j);
                     }
                 }
             }
         }
-        if comp.len() < min_cells {
-            for &i in &comp {
-                grid.elevation_m[i] = -3.0;
-            }
+        if patch.len() < min_cells && !rim.is_empty() {
+            found.push((patch, rim));
         }
     }
+    found
 }
 
 /// Share of open water seen from a coastal cell, out to a few kilometres: a proxy for fetch.
