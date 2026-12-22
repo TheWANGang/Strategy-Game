@@ -89,12 +89,12 @@ impl Road {
     }
 
     /// Leads it square over what it crosses on the step after point `i`: straight for `run`
-    /// either side of a roadway `half` long each way from `at`. `keep`: points from and before
+    /// either side of a roadway that reaches `half` back and on from `at`. `keep`: points from and before
     /// which it is not to be changed. Returns where the changed part begins.
-    pub fn lead_over(&mut self, i: usize, keep: (usize, usize), at: DVec2, ahead: DVec2, half: f64, run: f64) -> usize {
+    pub fn lead_over(&mut self, i: usize, keep: (usize, usize), at: DVec2, ahead: DVec2, half: [f64; 2], run: f64) -> usize {
         let last = self.points.len() - 1;
         // Back and on far enough for an easy bend.
-        let far = self.points[i].distance(at) * 1.4 + half + run + 60.0;
+        let far = self.points[i].distance(at) * 1.4 + half[0] + run + 60.0;
         let (mut lo, mut hi) = (i, (i + 1).min(last));
         let mut gone = 0.0;
         while lo > keep.0.max(1) && gone < far && !self.is_over(lo) {
@@ -119,7 +119,7 @@ impl Road {
             }
             p
         };
-        let (near, on) = (at - ahead * half, at + ahead * half);
+        let (near, on) = (at - ahead * half[0], at + ahead * half[1]);
         let mut way = bend(self.points[lo], near - ahead * run, near);
         let over = way.len();
         let mut back = bend(self.points[hi], on + ahead * run, on);

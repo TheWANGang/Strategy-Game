@@ -505,9 +505,10 @@ impl Canal {
 
     /// For each keeper, the ways on foot from the house over the water and back to the lock's
     /// other side, where each crosses (m along) and the last point before it does: above the
-    /// lock and below it. `more`: roadway beyond the channel, and straight way up to that. None
+    /// lock and below it. `more`: roadway beyond the channel on the first side and
+    /// the other; `run`: straight way up to that. None
     /// over a ship canal, where a keeper goes by the gates.
-    pub fn towpaths(&self, more: (f64, f64)) -> Vec<Vec<Towpath>> {
+    pub fn towpaths(&self, more: [f64; 2], run: f64) -> Vec<Vec<Towpath>> {
         let g = &self.gauge;
         if g.class == Class::Ship {
             return Vec::new();
@@ -524,24 +525,24 @@ impl Canal {
             if self.streams.iter().any(|(s, _)| (lo..hi).contains(s)) {
                 return None;
             }
-            let (reach, end) = (site.half + more.0, site.half + more.0 + more.1);
+            let reach = |side: f64| site.half + more[usize::from(side > 0.0)];
             let over = |out: f64, side: f64| site.pos + DVec2::new(-site.ahead.y, site.ahead.x) * side * out;
             // Along the bank as the canal bends, and out to the foot of the bridge.
             let bank = |s: f64, side: f64| {
                 let d = self.along(s, 4.0);
                 let beside = if (s - l.s).abs() < g.chamber_long { g.inside() + g.wall + 2.5 } else { self.half(s) + g.path * 0.6 };
-                let out = beside + (end - beside) * ease01(((s - l.s).abs() / long - 0.35) / 0.55);
+                let out = beside + (reach(side) + run - beside) * ease01(((s - l.s).abs() / long - 0.35) / 0.55);
                 self.at(s) + DVec2::new(-d.y, d.x) * side * out
             };
             let n = (long / 5.0).ceil() as usize;
             let half = |side: f64| {
                 let mut p: Vec<DVec2> = (0..n).map(|k| bank(l.s + (site.s - l.s) * k as f64 / n as f64, side)).collect();
-                p.push(over(end, side));
+                p.push(over(reach(side) + run, side));
                 for _ in 0..4 {
                     let q = p.clone();
                     (1..n).for_each(|k| p[k] = (q[k - 1] + q[k] * 2.0 + q[k + 1]) * 0.25);
                 }
-                p.push(over(reach, side));
+                p.push(over(reach(side), side));
                 p
             };
             let mut points = half(-1.0);

@@ -15,6 +15,10 @@ const FOOT_RUN_M: f64 = 5.0;
 /// From the water to the end of a footpath's swing bridge, as in crossings.wgsl `swing`: gap,
 /// pivot, tail and approach (m).
 const FOOT_MORE_M: f64 = 0.6 + 2.1 + 4.0 + 4.0;
+/// How much less that is on the bank a swing bridge reaches than on the one it turns on (m;
+/// `swing` in crossings.wgsl): the leaf's half width and its tail.
+const FOOT_LESS_M: f64 = 2.1 + 4.0;
+const CAR_LESS_M: f64 = 4.9 + 6.0;
 /// A road that would cross a line and come back within this stays on its side (m).
 const STRAY_M: f64 = 60.0;
 
@@ -113,7 +117,12 @@ pub fn lead(roads: &mut [Road], rails: &Railways, canals: &Canals) -> Vec<Site> 
                 let along = road.points[(i + 3).min(road.points.len() - 1)] - road.points[i.saturating_sub(2)];
                 let (pos, level, way, half, of, name) = place(of, road.way, rails, canals);
                 let ahead = if way.perp().dot(along) < 0.0 { -way.perp() } else { way.perp() };
-                before = road.lead_over(i, (after, before), pos, ahead, half, RUN_M);
+                let less = match name {
+                    "foot" => FOOT_LESS_M,
+                    "swing" => CAR_LESS_M,
+                    _ => 0.0,
+                };
+                before = road.lead_over(i, (after, before), pos, ahead, [half, half - less], RUN_M);
                 out.push(Site { road: k, pos, level, half, of, name });
             }
         }
@@ -126,7 +135,7 @@ pub fn lead(roads: &mut [Road], rails: &Railways, canals: &Canals) -> Vec<Site> 
 pub fn footpaths(roads: &mut Vec<Road>, sites: &mut Vec<Site>, rails: &Railways, canals: &Canals) {
     let met = roads.len();
     for (c, canal) in canals.canals.iter().enumerate() {
-        for ways in canal.towpaths((FOOT_MORE_M, FOOT_RUN_M)) {
+        for ways in canal.towpaths([FOOT_MORE_M, FOOT_MORE_M - FOOT_LESS_M], FOOT_RUN_M) {
             for way in ways {
                 let (pos, level, _, half, of, name) = place(Of::Canal(c, way.s), Way::Foot, rails, canals);
                 let free = sites.iter().all(|x| x.pos.distance(pos) > x.half + 40.0)
@@ -253,13 +262,15 @@ mod tests {
         let hits = meets(&over.points, &line);
         assert_eq!(hits.len(), 1);
         let at = DVec2::new(hits[0].1 * 16.0, 0.0);
-        over.lead_over(hits[0].0 as usize, (0, usize::MAX), at, DVec2::NEG_Y, 8.0, RUN_M);
+        over.lead_over(hits[0].0 as usize, (0, usize::MAX), at, DVec2::NEG_Y, [8.0, 5.0], RUN_M);
         let hits = meets(&over.points, &line);
         assert_eq!(hits.len(), 1);
         let k = hits[0].0 as usize;
         assert!(over.is_over(k + 1), "not marked as carried over");
         let d = (over.points[k + 1] - over.points[k]).normalize();
         assert!(d.dot(DVec2::NEG_Y) > 0.999, "crosses askew: {d}");
+        let ends = [over.points[k].distance(at), over.points[k + 1].distance(at)];
+        assert!((ends[0] - 8.0).abs() + (ends[1] - 5.0).abs() < 1e-6, "road stops short of the bridge: {ends:?}");
         assert!(over.points.windows(2).all(|w| w[0].distance(w[1]) < 40.0));
     }
 }
