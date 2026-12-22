@@ -935,6 +935,47 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
         }
     }
 
+    // A railway's strip and its earthworks (rail_ground.wgsl): trodden ballast beside the
+    // track, bare beds of earth and stone on a cutting's face, sown grass on a bank. Under
+    // knee height the ground keeps its own cover.
+    let rail = rail_near(xz);
+    if rail.way == WAY_EARTH && rail.d < 1e3 && !on_canopy {
+        let bed = rail.level - RAIL_BED_M;
+        let out = rail.d - rail.hw;
+        let cess = min(rail.hw, 6.2);
+        if rail.d + fray * 0.5 < max(cess, art_px_m * 0.8) {
+            mat = select(MAT_BALLAST, MAT_SOIL, cell_seed > 0.6);
+            deco_tone = -0.1;
+            surf_class = 0.50;
+        } else if g.bed - bed > 0.8 && abs(g.bed - (bed + out * CUT_SLOPE)) < 0.4 {
+            // The face shows what the hill is made of: beds of stone between bands of earth,
+            // level along the cutting. Turf hangs over the top and creeps down the gullies,
+            // and scree gathers along the foot.
+            let creep = out / 11.0 + (vnoise(xz / 9.0, 98u) - 0.5) * 1.1 + (cell_seed - 0.5) * 0.35;
+            let bed_at = (g.bed + (vnoise(xz / 38.0, 99u) - 0.5) * 3.0) / 2.8;
+            let layer = fract(bed_at);
+            let thick = 0.22 + 0.3 * hash2(vec2<i32>(i32(floor(bed_at)), 3), 97u);
+            mat = MAT_SOIL;
+            deco_tone = -0.5 + 0.8 * layer;
+            if layer > 1.0 - thick {
+                mat = MAT_ROCK;
+                deco_tone = 0.5;
+            }
+            if out < 1.8 + fray {
+                mat = select(MAT_SOIL, MAT_RUBBLE, cell_seed > 0.35);
+                deco_tone = -0.3;
+            } else if creep > 0.62 {
+                mat = select(MAT_STEPPE, MAT_GRASS, creep > 0.74);
+                deco_tone = 0.0;
+            }
+            surf_class = 0.50;
+        } else if bed - g.bed > 0.8 && abs(g.bed - (bed - out * BANK_SLOPE)) < 0.4 {
+            mat = select(MAT_GRASS, MAT_STEPPE, cell_seed > 0.62);
+            surf_class = 0.50;
+            ao = 0.0;
+        }
+    }
+
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
     // Land stays completely still (no time-varying tone shimmer/crawling).

@@ -23,6 +23,10 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 - Side panel: preset, seed, size; layer (composite or diagnostic views); relief, terraces,
   grain, sun; strategic overlay (routes, places, starts, shown faintly through terrain).
 
+- View > Railways (or `RAILWAYS=1`): lines between the settlements with trains running on
+  them, off by default
+  ([ADR 0035](../../docs/adr/presentation/0035-railways-as-a-drawn-layer.md)).
+
 ## Run locally
 
 ```bash

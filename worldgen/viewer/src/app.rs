@@ -31,6 +31,8 @@ pub struct ViewerApp {
     /// The world view: its camera and the renderer that draws it.
     cam: Option<Camera>,
     cdlod: CdlodRenderer,
+    /// Lines and trains are shown (View > Railways).
+    railways: bool,
     cdlod_texture: Option<egui::TextureId>,
     cdlod_loaded: bool,
     /// The generated cell under the pointer.
@@ -133,6 +135,7 @@ impl ViewerApp {
             show_panel: true,
             cam: None,
             cdlod: CdlodRenderer::new(&rs.device, ScaleConfig::default()),
+            railways: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
             cdlod_texture: None,
             cdlod_loaded: false,
             hover: None,
@@ -462,6 +465,8 @@ impl ViewerApp {
         egui::CollapsingHeader::new("View")
             .default_open(false)
             .show(ui, |ui| {
+                ui.checkbox(&mut self.railways, "Railways")
+                    .on_hover_text("Lines between the villages, with trains: a stand-in for the industrial age");
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.weather_on, "Weather")
                         .on_hover_text("Clouds, rain, storms and snow over the world");
@@ -828,6 +833,9 @@ impl ViewerApp {
         let Some(cam) = self.cam else { return };
 
         if self.cdlod.is_loaded() {
+            if let Some(w) = &self.world {
+                self.cdlod.set_railways(&rs.device, &rs.queue, w, self.railways);
+            }
             let (view, _size, recreated) = self.cdlod.render_live(
                 &rs.device,
                 &rs.queue,

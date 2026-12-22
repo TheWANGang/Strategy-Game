@@ -38,7 +38,7 @@ fn tree_at(texel: vec2<i32>) -> vec4<f32> {
     let world_xz = local_xz + u.origin.xz;
     let none = vec4<f32>(0.0);
 
-    if planted < 0 && (!in_tile(world_xz) || cleared(local_xz, 6.0, 9.0)) {
+    if planted < 0 && (!in_tile(world_xz) || cleared(local_xz, 6.0, 9.0) || felled(world_xz, seed_rnd(seed, 8u))) {
         return none;
     }
 

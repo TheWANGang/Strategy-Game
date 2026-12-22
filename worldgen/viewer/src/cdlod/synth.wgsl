@@ -829,6 +829,20 @@ fn cs_river_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
     rg_ground[i] = select(g.bed, max(g.bed, g.water), g.water > NO_WATER * 0.5);
 }
 
+// The ground a railway is planned over (railway.rs `Survey`), streams and all: bed, water
+// level, bank distance and moisture under each probe.
+@compute @workgroup_size(64)
+fn cs_rail_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if i >= arrayLength(&rg_ground) / 4u {
+        return;
+    }
+    let g = synth_at(rg_probe[i].xz, rg_probe[i].texel)[0];
+    for (var k = 0u; k < 4u; k++) {
+        rg_ground[i * 4u + k] = g[k];
+    }
+}
+
 // Where the last `synth_at` point lies along its stream (m from the source) and across it (m,
 // + left of the current), packed; 0 where there is none. The water's pattern is laid out in
 // these, so it follows every bend (`stream_coords` reads them back).
@@ -1234,7 +1248,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
     }
 
     return array<vec4<f32>, 2>(
-        vec4<f32>(bed, water, bank_dist, eco_moist),
+        rail_earthworks(world_xz, vec4<f32>(bed, water, bank_dist, eco_moist)),
         vec4<f32>(flow_vec.x, flow_vec.y, bank_feat, white_plume),
     );
 }

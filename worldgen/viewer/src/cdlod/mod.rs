@@ -11,6 +11,7 @@
 pub mod borders;
 pub mod config;
 pub mod palette;
+pub mod railway;
 pub mod river_sdf;
 pub mod settlement;
 pub mod shaders;
@@ -252,13 +253,30 @@ pub struct CdlodRenderer {
     settlements: Vec<settlement::Settlement>,
     /// How far settlements have grown by themselves, 0 to 1, until the game says otherwise.
     village_density: f32,
+    /// Railways are shown: stands in for the game's industrial age (`set_railways`).
+    railways_on: bool,
+    railways: railway::Railways,
+    /// Lines planned, waiting for the streams to settle, then for the ground along them.
+    rail_survey: Option<railway::Survey>,
+    rail_pending: Option<(railway::Survey, river_level::Pending)>,
+    /// The lines' earthworks for `synth_at` (rail_ground.wgsl).
+    rail_ground_buf: wgpu::Buffer,
+    /// The stations' buildings, drawn with the houses.
+    stations: Vec<settlement::House>,
+    /// The shadow map holds trains, so it is made up again next frame.
+    trains_shadowed: bool,
     /// Goes up whenever a settlement changes: the ground drawn under it is kept till then.
     settlements_rev: u32,
     clock: web_time::Instant,
     time_override_s: Option<f32>,
     pub weather: weather::Weather,
     light_pipeline: wgpu::RenderPipeline,
+    shadow_tex: wgpu::Texture,
     shadow_view: wgpu::TextureView,
+    /// The shadow map without what moves by itself: it is kept while the view stands, and
+    /// trains are drawn over a copy of it.
+    still_shadow_tex: wgpu::Texture,
+    still_shadow_view: wgpu::TextureView,
     shadow_samp: wgpu::Sampler,
     frame_buf: wgpu::Buffer,
     synth_buf: wgpu::Buffer,
@@ -301,7 +319,7 @@ pub struct CdlodRenderer {
 impl CdlodRenderer {
     pub fn new(device: &wgpu::Device, scale: ScaleConfig) -> Self {
 
-        let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+        let shadow_desc = wgpu::TextureDescriptor {
             label: Some("cdlod shadow map"),
             size: wgpu::Extent3d {
                 width: SHADOW_RES,
@@ -312,10 +330,17 @@ impl CdlodRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-        });
+        };
+        let shadow_tex = device.create_texture(&shadow_desc);
         let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let still_shadow_tex = device.create_texture(&shadow_desc);
+        let still_shadow_view = still_shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let rail_ground_buf = rail_ground_buffer(device, &[0, 0, 4, 0]);
         let shadow_samp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cdlod shadow sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -365,6 +390,8 @@ impl CdlodRenderer {
                 ),
                 storage_entry(11, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
                 storage_entry(12, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
+                // Railway earthworks (rail_ground.wgsl).
+                storage_entry(14, wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE),
                 // Cells that carry a stream.
                 texture_entry(
                     13,
@@ -467,6 +494,13 @@ impl CdlodRenderer {
             elev_cells: Vec::new(),
             deco_buf,
             settlements: Vec::new(),
+            railways_on: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
+            railways: railway::Railways::default(),
+            rail_survey: None,
+            rail_pending: None,
+            rail_ground_buf,
+            stations: Vec::new(),
+            trains_shadowed: false,
             village_density: std::env::var("VILLAGE_DENSITY")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -475,7 +509,10 @@ impl CdlodRenderer {
             time_override_s: None,
             weather: weather::Weather::from_env(),
             light_pipeline,
+            shadow_tex,
             shadow_view,
+            still_shadow_tex,
+            still_shadow_view,
             shadow_samp,
             frame_buf,
             synth_buf,
@@ -711,8 +748,87 @@ impl CdlodRenderer {
             self.settle_river_levels(device, true);
         }
         self.dump.world = view_dump::WorldPrint::of(world, self.river_count);
+        self.lay_railways(device, queue, world);
         self.dump.last = None;
         self.dump.frames = 0;
+    }
+
+    /// Shows or takes up the railways (`world`: the one loaded).
+    pub fn set_railways(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World, on: bool) {
+        if self.railways_on != on {
+            self.railways_on = on;
+            self.lay_railways(device, queue, world);
+        }
+    }
+
+    /// Plans the lines and asks for the ground along them; none if railways are off.
+    fn lay_railways(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
+        self.rail_pending = None;
+        self.rail_survey = None;
+        self.adopt_railways(device, railway::Railways::default());
+        if !self.railways_on {
+            return;
+        }
+        self.rail_survey = Some(railway::Survey::new(world, self.scale.cell_m, &self.settlements));
+        // Natively the read is back at once, so the first frame already has the lines.
+        self.step_railways(device, queue, cfg!(not(target_arch = "wasm32")));
+    }
+
+    /// Carries planned lines on: once the streams lie at their levels the ground along the
+    /// lines is read, and once that is back they are levelled.
+    fn step_railways(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, wait: bool) {
+        if self.river_pending.is_none() {
+            if let Some(survey) = self.rail_survey.take() {
+                let probes = survey.probes();
+                if !probes.is_empty() {
+                    // The ground at its finest band, whatever view was drawn last.
+                    let mut frame = FrameUniform::zeroed();
+                    let (w_m, h_m) = self.world_size_m();
+                    frame.world = [TILE_RES as f32, w_m as f32, h_m as f32, self.sea_level_m];
+                    queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
+                    self.write_synth_params(queue, [0.0; 4]);
+                    self.cached_tile_rect = [f32::NAN; 4];
+                    let scene_bg = self.scene_bind_group(device);
+                    let pending = self.river_ground.start_rail(device, queue, &scene_bg, &probes);
+                    self.rail_pending = Some((survey, pending));
+                }
+            }
+        }
+        self.settle_railways(device, wait);
+    }
+
+    /// Levels the planned lines once the ground read along them is back.
+    fn settle_railways(&mut self, device: &wgpu::Device, wait: bool) {
+        let Some(res) = self.rail_pending.as_ref().and_then(|(_, p)| p.take(device, wait)) else { return };
+        let Some((survey, _)) = self.rail_pending.take() else { return };
+        match res {
+            Ok(ground) => {
+                let railways = survey.level(bytemuck::cast_slice(&ground));
+                log::info!("cdlod railways: {}", railways.summary());
+                self.adopt_railways(device, railways);
+            }
+            Err(e) => log::warn!("cdlod railways: the ground read failed ({e}); none are laid"),
+        }
+    }
+
+    /// Everything synthesised before is dropped: the earthworks change the ground.
+    fn adopt_railways(&mut self, device: &wgpu::Device, railways: railway::Railways) {
+        if railways.lines.is_empty() && self.railways.lines.is_empty() {
+            return;
+        }
+        self.rail_ground_buf = rail_ground_buffer(device, &railways.ground_words(self.world_size_m()));
+        self.stations = railways.stations();
+        self.railways = railways;
+        self.cached_tile_rect = [f32::NAN; 4];
+        self.cached_shadow_key = [f32::NAN; 6];
+        self.forest.invalidate();
+        self.ground.forget();
+    }
+
+    /// Where a railway view for the headless tools should look (railway.rs `site`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
+        self.railways.site(tag, self.time_override_s.unwrap_or(0.0) as f64)
     }
 
     /// The river segments as drawn (levels from the ground, once settled).
@@ -893,6 +1009,7 @@ impl CdlodRenderer {
                     binding: 13,
                     resource: wgpu::BindingResource::TextureView(self.drain_view.as_ref().unwrap()),
                 },
+                wgpu::BindGroupEntry { binding: 14, resource: self.rail_ground_buf.as_entire_binding() },
             ],
         })
     }
@@ -933,6 +1050,7 @@ impl CdlodRenderer {
         // The streams' levels, once their ground read is back (browser: a frame or two in).
         if self.river_pending.is_some() {
             self.settle_river_levels(device, false);
+            self.step_railways(device, queue, false);
         }
         self.take_heights(device, false);
         if self.g_size != [g_w, g_h] || self.g_albedo_view.is_none() {
@@ -1111,6 +1229,16 @@ impl CdlodRenderer {
                 }
             }
         }
+        for h in &self.stations {
+            if houses.len() < MAX_HOUSES && h.pos.distance(glam::DVec2::new(target_world.x, target_world.z)) < view_r {
+                let l = origin.to_local(DVec3::new(h.pos.x, 0.0, h.pos.y));
+                houses.push(HouseInst {
+                    pos_yaw: [l.x, l.z, h.yaw, h.length],
+                    dims: [h.width, h.wall_m, h.roof_m, h.door_side],
+                    seed: [h.seed & 0xffff, 0, h.style(), 0],
+                });
+            }
+        }
         queue.write_buffer(&self.deco_buf, 0, bytemuck::bytes_of(&deco));
         let house_count = houses.len() as u32;
         let dummy_house = [HouseInst::zeroed()];
@@ -1128,6 +1256,19 @@ impl CdlodRenderer {
         let time_s = self
             .time_override_s
             .unwrap_or_else(|| self.clock.elapsed().as_secs_f32());
+
+        // Railways in view: what stands, then the trains, then their steam.
+        let rail = self.railways.draw(target_world, view_r, art_px_m, time_s as f64, &origin);
+        let vertex_buf = |label, bytes: &[u8]| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: if bytes.is_empty() { &[0; 64] } else { bytes },
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        };
+        let rail_buf = vertex_buf("cdlod rail solids", bytemuck::cast_slice(&rail.solids));
+        let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
+        let (rail_still, rail_all) = (rail.still as u32, rail.solids.len() as u32);
 
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
@@ -1170,6 +1311,8 @@ impl CdlodRenderer {
         if !still {
             self.last_inputs = Some((timeless, Box::new(deco), houses));
         }
+
+        let trains = rail_all > rail_still;
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -1266,7 +1409,8 @@ impl CdlodRenderer {
         ];
         let shadow_redrawn = trees_changed || self.cached_shadow_key != shadow_key;
         debug_assert!(!(still && shadow_redrawn), "the kept light was made with another shadow map");
-        if !shadow_redrawn && was.is_some() {
+        // A train's shadow moves, and leaves the ground lit where it lay in the last frame.
+        if !shadow_redrawn && was.is_some() && !trains && !self.trains_shadowed {
             self.ground.keep_light(queue);
         }
         if shadow_redrawn {
@@ -1274,7 +1418,7 @@ impl CdlodRenderer {
                 label: Some("cdlod shadow pass"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_view,
+                    view: &self.still_shadow_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -1288,8 +1432,34 @@ impl CdlodRenderer {
             spass.set_bind_group(0, &scene_bg, &[]);
             self.ground.draw_shadow(&mut spass, &gf);
             self.forest.draw(&mut spass, &forest_bg, &house_buf, house_count, half_width_m, true);
+            self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, true);
             self.cached_shadow_key = shadow_key;
         }
+        // Trains are drawn over a copy of the kept map.
+        if shadow_redrawn || trains || self.trains_shadowed {
+            encoder.copy_texture_to_texture(
+                self.still_shadow_tex.as_image_copy(),
+                self.shadow_tex.as_image_copy(),
+                self.shadow_tex.size(),
+            );
+        }
+        if trains {
+            let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cdlod train shadow pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            spass.set_bind_group(0, &scene_bg, &[]);
+            self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, rail_still..rail_all, true);
+        }
+        self.trains_shadowed = trains;
 
         // Ground stage 3: light each dab (after the shadow map).
         self.ground.light(&mut encoder, &scene_bg, &gf, self.prof_c(6));
@@ -1353,6 +1523,8 @@ impl CdlodRenderer {
             rpass.set_bind_group(0, &scene_bg, &[]);
             self.ground.draw(&mut rpass, &gf);
             self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
+            self.forest.draw_rail(&mut rpass, &forest_bg, &rail_buf, 0..rail_all, false);
+            self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
         }
 
         // Pass 3: compose the picture from the G-buffer.
@@ -1586,6 +1758,14 @@ impl CdlodRenderer {
     ) -> Result<Option<Vec<ground::LatPointCpu>>, String> {
         self.ground.read_store(device, queue)
     }
+}
+
+fn rail_ground_buffer(device: &wgpu::Device, words: &[u32]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("cdlod railway earthworks"),
+        contents: bytemuck::cast_slice(words),
+        usage: wgpu::BufferUsages::STORAGE,
+    })
 }
 
 /// The tree sites round the view: the first lattice cell and the side in cells. A square

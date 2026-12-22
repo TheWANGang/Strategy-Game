@@ -126,7 +126,7 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
         let cell_seed_t = tree_seed(vec2<i32>(floor(xz / TREE_SPACING_M)));
         if !cell_shows_tree(cell_seed_t, share) {
             let local = xz - u.origin.xz;
-            let ok = bank_dist > 14.0;
+            let ok = bank_dist > 14.0 && !felled(xz, seed_rnd(cell_seed_t, 8u));
             let cg = canopy_at_px(xz, local, art_px_m, ok);
             if cg.occ > 0.0 {
                 let e = max(art_px_m, 3.0);

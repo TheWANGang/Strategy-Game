@@ -60,6 +60,12 @@ pub const MATERIALS: &[&str] = &[
     "bloom",
     // Fired clay roof tiles.
     "tile",
+    // Railways (art/railway.wgsl): blackened iron, worn rail, broken stone, the two liveries.
+    "iron",
+    "steel",
+    "ballast",
+    "crimson",
+    "engine",
 ];
 
 pub const MATERIALS_GPL: &str = include_str!("../../art/palettes/materials.gpl");

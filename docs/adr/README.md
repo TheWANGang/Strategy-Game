@@ -67,6 +67,7 @@ or computed goes in sim.
 | [0032](game-design/0032-core-gameplay-loop.md) | game-design | The core gameplay loop: supply, demand and progress | Proposed | `sim`, presentation |
 | [0033](game-design/0033-civic-life-leisure-and-belief.md) | game-design | Civic life, leisure, and belief | Proposed | `sim`, presentation |
 | [0034](presentation/0034-fog-of-war-and-high-ground.md) | presentation | Soft fog boundaries and exposed high ground | Proposed | presentation, game-design, `sim` |
+| [0035](presentation/0035-railways-as-a-drawn-layer.md) | presentation | Railways as a drawn layer over the world | Proposed | world viewer |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |

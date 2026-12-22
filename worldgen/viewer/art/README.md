@@ -18,5 +18,6 @@ sits across both and lives in [`docs/art/README.md`](../../../docs/art/README.md
 
 
 Files: `materials.wgsl` (materials, tree forms), `light.wgsl`, `weather.wgsl`, `ground.wgsl` (ground and
-water), `trees.wgsl`, `conifers.wgsl`, `houses.wgsl`, `props.wgsl`, plus `palettes/` and `swatches/`.
+water), `trees.wgsl`, `conifers.wgsl`, `houses.wgsl`, `props.wgsl`,
+`railway.wgsl` (track, structures, trains, steam), plus `palettes/` and `swatches/`.
 Not yet moved: far canopy tone (`canopy.wgsl`), region border styling and smoke motion.

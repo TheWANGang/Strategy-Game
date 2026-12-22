@@ -43,6 +43,8 @@ pub const RENDER_ENV: &[&str] = &[
     "CDLOD_NO_TREES",
     "CDLOD_REGIONS",
     "SHOW_PARCELS",
+    "RAILWAYS",
+    "VILLAGE_DENSITY",
     "VIEWER_SHADER_DIR",
 ];
 
@@ -522,6 +524,12 @@ impl CdlodRenderer {
         if let (Some(b), Some(g)) = (borders.as_mut(), game) {
             b.regions = borders_record(Some(g), None, None, false, true).regions;
         }
+        // Railways are switched while running too (View > Railways): what was drawn counts.
+        let mut env = render_env();
+        env.remove("RAILWAYS");
+        if self.railways_on {
+            env.insert("RAILWAYS".into(), "1".into());
+        }
         let unix_time_s = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -537,7 +545,7 @@ impl CdlodRenderer {
             history,
             borders,
             app,
-            env: render_env(),
+            env,
             constants: constants(),
             build: build_record(),
             image: image.map(|(rgba, size, file)| ImageRecord {
