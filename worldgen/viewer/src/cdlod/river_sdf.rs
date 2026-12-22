@@ -324,11 +324,37 @@ fn simplify(s: &[f32], y: &[f32], i0: usize, i1: usize, tol: f32, out: &mut Vec<
     }
 }
 
-/// Bankfull discharge (m^3/s) of a catchment of `area_km2`: a regional curve,
-/// `Q = 1.5 r A^0.75` (Dunne and Leopold 1978, humid temperate basins), with `r` the
-/// climate's runoff relative to such a basin (dry basins carry far less).
+/// Bankfull discharge (m^3/s) of a catchment of `area_km2`: `Q = 1.5 r A`, with `r` the
+/// climate's runoff relative to a humid temperate basin (dry basins carry far less). At 1 km^2
+/// this is Dunne and Leopold's (1978) regional curve. Their curve then grows as `A^0.75`, as a
+/// storm rarely wets a whole great basin at once; these basins are small enough to be wet all
+/// over, so flow keeps step with the land it drains.
 pub(super) fn bankfull_q(area_km2: f32, runoff: f32) -> f32 {
-    1.5 * runoff * area_km2.max(1e-4).powf(0.75)
+    1.5 * runoff * area_km2.max(1e-4)
+}
+
+/// How many times the river's own flow the tide drives through a mouth of `kind`: most in a
+/// sheltered estuary, little past a delta's shoals or a wave-built bar.
+fn tide_at_mouth(kind: u8) -> f32 {
+    if kind == RiverMouthKind::Estuary as u8 {
+        22.0
+    } else if kind == RiverMouthKind::Delta as u8 {
+        5.0
+    } else if kind == RiverMouthKind::Barred as u8 {
+        3.0
+    } else {
+        0.0
+    }
+}
+
+/// The tide's flow (m^3/s) in a river of flow `q`, `dist_m` upstream of its mouth and `rise_m`
+/// above the sea. The channel carries river and tide together, so it widens and deepens
+/// towards the sea for the same reason it does downstream of a confluence. Estuaries narrow
+/// exponentially inland (Savenije 2005), here by a factor e over 15 river widths, and the
+/// tide climbs only a few metres.
+fn tidal_q(q: f32, kind: u8, dist_m: f32, rise_m: f32) -> f32 {
+    let reach = 15.0 * bankfull_width(q).max(0.1);
+    q * tide_at_mouth(kind) * (-2.0 * dist_m / reach - rise_m.max(0.0) / 3.0).exp()
 }
 
 /// Bankfull width (m): `w = 4 Q^0.5` (Leopold and Maddock 1953; Lacey's exponent). No
@@ -595,19 +621,27 @@ pub fn extract_river_network(
         });
     }
 
-    let node = |i: usize, y: f32, accum: u32, s_m: f32, curv: f32| {
+    // The mouth each stream runs out by, and how far off it is along the line (downstream
+    // cells come first in `cells`).
+    let mut to_sea = vec![(0u8, 0.0_f32); w * h];
+    for &i in &cells {
+        let ni = next[i];
+        let d = ((pos[ni][0] - pos[i][0]).powi(2) + (pos[ni][1] - pos[i][1]).powi(2)).sqrt();
+        to_sea[i] = if mouth_kind_of[i] != 0 { (mouth_kind_of[i], d) } else { (to_sea[ni].0, to_sea[ni].1 + d) };
+    }
+
+    let node = |i: usize, y: f32, accum: u32, s_m: f32, curv: f32, (mouth, sea_m): (u8, f32)| {
         // Bankfull hydraulic geometry from the catchment (see `bankfull_q`): width grows
-        // continuously from the channel head, depth comes from the reach's fall.
+        // continuously from the channel head, depth comes from the reach's fall. Near the sea
+        // the tide's flow adds to the river's.
         let area_km2 = accum.max(1) as f32 * cell * cell * 1e-6;
         let q = bankfull_q(area_km2, carried[i] / t.flow_accum[i].max(1) as f32);
+        let q = q + tidal_q(q, mouth, sea_m, y - sea);
         let hard = rock_hardness(t.rock[i]);
         // Hard rock pinches rivers into narrow gorges; soft rock widens floodplains.
         let rock_w = 1.18 - 0.48 * hard;
-        let flare = (-(y - sea).max(0.0) / 10.0).exp();
-        let mouth_u = mouth_kind_of[i];
-        let flare_gain = if mouth_u == RiverMouthKind::Estuary as u8 { 0.24 } else { 0.12 };
         let width = bankfull_width(q) * rock_w;
-        let half_w = 0.5 * width * (1.0 + flare_gain * flare);
+        let half_w = 0.5 * width;
         let slope = if surface[i].is_finite() { (surface[i] - below_of[i]).max(0.0) / cell } else { 0.0 };
         let depth = flow_depth(q, width, slope);
         let sed_n = ((sed_accum[i] / (accum.max(1) as f32 * 0.35 + 1.0)) * 0.85).clamp(0.0, 0.92);
@@ -622,6 +656,28 @@ pub fn extract_river_network(
             hard,
             sed: sed_n,
         }
+    };
+
+    // From the water cell `c`, the nearest cell with water on every side, down the bed.
+    let wet = |i: usize| !t.is_land(i) || t.bathymetry_m[i] > 0.0;
+    let open_water = |mut c: usize| {
+        let round = |c: usize| {
+            (0..8).filter_map(move |d| t.index((c % w) as i64 + D8_DX[d], (c / w) as i64 + D8_DY[d]))
+        };
+        for _ in 0..6 {
+            if !wet(c) || round(c).all(wet) {
+                break;
+            }
+            let Some(lower) = round(c)
+                .filter(|&j| wet(j) && t.elevation_m[j] < t.elevation_m[c])
+                .filter(|&j| ((j % w) as i64 - (c % w) as i64).abs() <= 1)
+                .min_by(|&a, &b| t.elevation_m[a].total_cmp(&t.elevation_m[b]))
+            else {
+                break;
+            };
+            c = lower;
+        }
+        c
     };
 
     // Mainstems first so capping trims only the smallest upstream rills without splitting edges.
@@ -647,29 +703,28 @@ pub fn extract_river_network(
         let curv_a = signed_curvature(before, pa, pb);
         let curv_b = signed_curvature(pa, pb, after);
 
-        let mut a = node(i, surface[i], t.flow_accum[i], arc_s[i], curv_a);
+        let mut a = node(i, surface[i], t.flow_accum[i], arc_s[i], curv_a, to_sea[i]);
         a.p = pa;
         let edge_len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
         let mut b = if in_network(ni) && !surface[ni].is_nan() {
-            node(ni, surface[ni], t.flow_accum[ni], arc_s[i] + edge_len, curv_b)
+            node(ni, surface[ni], t.flow_accum[ni], arc_s[i] + edge_len, curv_b, to_sea[ni])
         } else {
-            node(ni, below_of[i], t.flow_accum[i], arc_s[i] + edge_len, curv_b)
+            node(ni, below_of[i], t.flow_accum[i], arc_s[i] + edge_len, curv_b, (mouth_kind_of[i], 0.0))
         };
         b.p = pb;
-        // Extend terminal mouths gently toward the actual water cell with subtle organic curve
-        // (never leaving a dead-straight diagonal bank across the mouth).
+        // A river runs on until it is in open water: down the bed of the lake or sea it
+        // enters, to a cell with water all round. (The smooth ground can still stand dry at
+        // the first water cell; a river that ended there stopped short of the shore.)
         if !in_network(ni) {
-            let dx = pb[0] - pa[0];
-            let dz = pb[1] - pa[1];
-            let l = (dx * dx + dz * dz).sqrt().max(1.0);
-            let perp_x = -dz / l;
-            let perp_z = dx / l;
             let sway = ((i as f32 * 0.73 + 1.2).sin() * 0.22) * cell;
-            // Only open water ends the network, and `b.y` is already that water's level: a
-            // lake's, or the sea's.
+            let c = open_water(ni);
+            let (dx, dz) = (centre(c)[0] - pa[0], centre(c)[1] - pa[1]);
+            let l = (dx * dx + dz * dz).sqrt().max(1.0);
+            // Only water ends the network, and `b.y` is already that water's level: a lake's,
+            // or the sea's.
             b.p = [
-                pb[0] + dx / l * cell * 0.50 + perp_x * sway,
-                pb[1] + dz / l * cell * 0.50 + perp_z * sway,
+                centre(c)[0] + dx / l * cell * 0.50 - dz / l * sway,
+                centre(c)[1] + dz / l * cell * 0.50 + dx / l * sway,
             ];
         }
 
@@ -720,8 +775,7 @@ pub fn extract_river_network(
             cell_node[ni]
         } else {
             // A sink on dry land has no water to back up from: the stream just ends there.
-            let wet = !t.is_land(ni) || t.bathymetry_m[ni] > 0.0;
-            level_node(&mut levels, 1.0, u64::MAX, if wet { b.y } else { f32::NAN })
+            level_node(&mut levels, 1.0, u64::MAX, if wet(ni) { b.y } else { f32::NAN })
         };
         nodes.push(end_node);
         for w in nodes.windows(2) {
@@ -820,8 +874,23 @@ mod tests {
     #[test]
     fn streams_widen_with_discharge_and_run_shallow_when_steep() {
         let (small, big) = (bankfull_width(bankfull_q(0.14, 1.0)), bankfull_width(bankfull_q(24.0, 1.0)));
-        assert!((1.5..3.5).contains(&small) && (12.0..20.0).contains(&big), "{small} {big}");
+        assert!((1.5..3.5).contains(&small) && (20.0..30.0).contains(&big), "{small} {big}");
         assert!(flow_depth(1.0, 4.0, 0.5) < flow_depth(1.0, 4.0, 0.001));
+    }
+
+    #[test]
+    fn the_tide_widens_and_deepens_a_river_towards_its_mouth() {
+        let q = bankfull_q(40.0, 1.0);
+        let at = |kind: RiverMouthKind, dist: f32| {
+            let q = q + tidal_q(q, kind as u8, dist, 0.0);
+            (bankfull_width(q), flow_depth(q, bankfull_width(q), 0.001))
+        };
+        let (sea, mid, inland) =
+            (at(RiverMouthKind::Estuary, 0.0), at(RiverMouthKind::Estuary, 400.0), at(RiverMouthKind::Estuary, 3000.0));
+        assert!(sea.0 > 1.5 * mid.0 && mid.0 > 1.5 * inland.0, "{sea:?} {mid:?} {inland:?}");
+        assert!(sea.1 > mid.1 && mid.1 > inland.1, "{sea:?} {mid:?} {inland:?}");
+        assert!((inland.0 - bankfull_width(q)).abs() < 0.5);
+        assert!(at(RiverMouthKind::Barred, 0.0).0 < 0.5 * sea.0);
     }
 
     #[test]
