@@ -524,7 +524,7 @@ impl Forest {
             pass.set_bind_group(1, forest_bg, &[]);
             pass.set_pipeline(if shadow { &self.citizen_shadow_pipeline } else { &self.citizen_pipeline });
             pass.set_vertex_buffer(0, buf.slice(..));
-            pass.draw(0..6, 0..count);
+            pass.draw(0..6 * citizens::BONES, 0..count);
         }
     }
 

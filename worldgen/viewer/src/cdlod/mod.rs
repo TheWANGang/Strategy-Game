@@ -14,8 +14,10 @@ pub mod palette;
 pub mod railway;
 mod citizens;
 mod citizens_railway;
+mod citizens_roads;
 mod citizens_village;
 pub mod river_sdf;
+mod roads;
 pub mod settlement;
 pub mod shaders;
 pub mod weather;
@@ -263,6 +265,9 @@ pub struct CdlodRenderer {
     /// Who lives in each settlement and where they go, and the `settlements_rev` it is for.
     life: Vec<citizens_village::Life>,
     life_rev: Option<u32>,
+    /// The roads between the settlements, and who is on them.
+    roads: Vec<roads::Road>,
+    traffic: citizens_roads::Traffic,
     railways: railway::Railways,
     /// Lines planned, waiting for the streams to settle, then for the ground along them.
     rail_survey: Option<railway::Survey>,
@@ -506,6 +511,8 @@ impl CdlodRenderer {
             citizens_on: std::env::var("CITIZENS").map_or(true, |v| v != "0"),
             life: Vec::new(),
             life_rev: None,
+            roads: Vec::new(),
+            traffic: citizens_roads::Traffic::new(&[], &[]),
             railways: railway::Railways::default(),
             rail_survey: None,
             rail_pending: None,
@@ -733,6 +740,8 @@ impl CdlodRenderer {
                 )
             })
             .collect();
+        self.roads = roads::plan(world, self.scale.cell_m, &segs, &mut self.settlements);
+        log::info!("cdlod roads: {}", roads::summary(&self.roads));
         self.grow_villages(self.village_density);
         self.upload_rivers(device, segs);
         self.cached_tile_rect = [f32::NAN; 4];
@@ -1201,6 +1210,33 @@ impl CdlodRenderer {
         // Margin round a group's box: widest path half width, worn-edge fray and contact shade.
         let deco_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * ART_SCALE as f32;
         let deco_margin = 6.0 + 3.0 * deco_px_m + 2.0;
+        let here = glam::DVec2::new(target_world.x, target_world.z);
+        for road in &self.roads {
+            let loc = |p: glam::DVec2| {
+                let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
+                [l.x, l.z]
+            };
+            // Longer pieces as the view widens: a bend shorter than a few art pixels is not seen.
+            for stretch in road.worn(here, view_r, (deco_px_m / 3.0) as usize) {
+                let mut group = DecoGroup::new(&deco);
+                for (a, b) in stretch {
+                    group.seg(&mut deco, loc(a), loc(b));
+                }
+                group.close(&mut deco, deco_margin);
+            }
+            let k = SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
+            for (h, pl) in road.bridges.iter().zip(road.shades()).filter(|(h, _)| h.pos.distance(here) < view_r) {
+                let mut group = DecoGroup::new(&deco);
+                group.plot(&mut deco, loc(pl.pos), pl.yaw, [pl.half[0] * k, pl.half[1] * k], pl.kind);
+                group.close(&mut deco, deco_margin);
+                let c = loc(h.pos);
+                houses.push(HouseInst {
+                    pos_yaw: [c[0], c[1], h.yaw, h.length * k],
+                    dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
+                    seed: [h.seed & 0xffff, 0, h.style(), 0],
+                });
+            }
+        }
         for st in &self.settlements {
             let hd = st
                 .hearth
@@ -1285,12 +1321,17 @@ impl CdlodRenderer {
         let mut crowd = citizens::Crowd::new(target_world, half_width_m, art_px_m, time_s as f64, origin);
         if self.citizens_on && crowd.is_seen() {
             if self.life_rev != Some(self.settlements_rev) {
-                self.life = self.settlements.iter().map(citizens_village::Life::new).collect();
+                let gates = |k| citizens_roads::gates(&self.roads, k);
+                let lives = self.settlements.iter().enumerate();
+                self.life = lives.map(|(k, st)| citizens_village::Life::new(st, &gates(k))).collect();
+                self.traffic = citizens_roads::Traffic::new(&self.roads, &self.life);
+                log::info!("cdlod roads: {} people on the way", self.traffic.count());
                 self.life_rev = Some(self.settlements_rev);
             }
             for life in &self.life {
                 life.people(&mut crowd);
             }
+            self.traffic.people(&mut crowd);
             citizens_railway::people(&self.railways, &mut crowd);
         }
         let citizen_count = crowd.people.len() as u32;

@@ -1,4 +1,4 @@
-//! People: what every place that has them shares (ADR 0036).
+//! People: what every place that has them shares (ADR 0037).
 //!
 //! A place (a village, a railway) owns where its people are and what they are doing, because
 //! only it knows its streets or its timetable. It says so as a [`Citizen`] and draws nothing.
@@ -16,6 +16,8 @@ use super::config::FloatingOrigin;
 
 /// Most people drawn at once. Keep in step with prop_fields.wgsl.
 pub const MAX_CITIZENS: usize = 2048;
+/// Parts to a body, each drawn by itself: `CITIZEN_BONES` in art/citizens.wgsl.
+pub const BONES: u32 = 16;
 /// A grown person, as drawn: twice true size, like the doors they go through (ADR 0026 §7).
 const TALL_M: f64 = 3.4;
 /// Ground covered by a double step, in heights (`LEG` in art/citizens.wgsl).
@@ -48,13 +50,25 @@ pub enum Load {
     Sack = 3,
     Case = 4,
     Hoe = 5,
+    /// A pedlar's pack.
+    Pack = 6,
+    Staff = 7,
 }
 
-/// Keep in step with `DRESS_*` in art/citizens.wgsl.
+/// What somebody wears, by what they are. Keep in step with `DRESS_*` in art/citizens.wgsl.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dress {
+    /// Anybody about the house and village.
     Village = 0,
+    /// A passenger of the railway age.
     Travel = 1,
+    Farmer = 2,
+    Builder = 3,
+    Trader = 4,
+    Pedlar = 5,
+    Wayfarer = 6,
+    Railway = 7,
+    Child = 8,
 }
 
 /// A bridge underfoot: its middle, heading, length, width and hump (m), as its `House`.
@@ -87,7 +101,7 @@ pub enum Footing {
 /// Somebody, somewhere, doing something.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Citizen {
-    /// Who: everything about their looks follows from it, and nothing else does.
+    /// Who: their face and build follow from it, and which clothes of their kind they have.
     pub id: u32,
     pub pos: DVec2,
     /// The way they face.
@@ -211,7 +225,7 @@ impl Route {
         self.at.last().copied().unwrap_or(0.0)
     }
 
-    fn point(&self, s: f64) -> DVec2 {
+    pub fn point(&self, s: f64) -> DVec2 {
         let i = self.at.partition_point(|a| *a <= s).clamp(1, self.points.len() - 1);
         let (a, b) = (self.at[i - 1], self.at[i]);
         let t = if b > a { ((s - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 };

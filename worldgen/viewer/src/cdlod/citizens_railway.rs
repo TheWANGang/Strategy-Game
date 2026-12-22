@@ -7,8 +7,9 @@
 
 use glam::DVec2;
 
-use super::citizens::{Act, Citizen, Crowd, Dress, Footing, Load, Route, share};
-use super::railway::{Call, Railways};
+use super::citizens::{Act, Citizen, Crowd, Dress, Footing, Load, Route, mix, share};
+use super::railway::{BOARDING_S, Call, Railways};
+use super::settlement::hash_at;
 
 /// Across the line (m), as in art/railway.wgsl: the coach's side, the platform and the front
 /// of the station behind it.
@@ -31,6 +32,9 @@ pub fn people(railways: &Railways, crowd: &mut Crowd) {
         if !crowd.sees(DVec2::new(door.x, door.z), 160.0) {
             return;
         }
+        if let Some(c) = master(call, now) {
+            crowd.add(&Citizen { dress: Dress::Railway, load: Load::None, ..place(call, c) });
+        }
         for seat in 0..call.seats() {
             let new = call.rider(call.run, seat).and_then(|id| boarding(call, seat, id, now));
             let old = call.rider(call.run_before, seat).and_then(|id| alighting(call, seat, id, now));
@@ -52,6 +56,33 @@ struct OnPlatform {
 
 fn speed(id: u32) -> f64 {
     2.2 + 0.9 * share(id, 6)
+}
+
+/// Whoever keeps the station comes out to see each train in and away.
+fn master(call: &Call, now: f64) -> Option<OnPlatform> {
+    let id = mix(hash_at(DVec2::new(door_of(call).x, door_of(call).z)), 77);
+    let way = Route::new(vec![
+        DVec2::new(call.exit, STATION_Z),
+        DVec2::new(call.exit, LANE_Z),
+        DVec2::new(call.exit + 3.2, LANE_Z - 0.6),
+        DVec2::new(call.exit + 3.6, 5.6),
+    ]);
+    let walk_s = way.length() / 2.4;
+    let (out_s, in_s) = (call.stops_s - 26.0, call.stops_s + BOARDING_S + 7.0);
+    if now < out_s || now > in_s + walk_s {
+        return None;
+    }
+    let s = ((now - out_s).min(in_s + walk_s - now) * 2.4).min(way.length());
+    let (at, ahead) = way.walk(s, 0.0);
+    if s < way.length() {
+        let ahead = if now > in_s { -ahead } else { ahead };
+        return Some(OnPlatform { id, at, ahead, act: Act::Walk, walked: s });
+    }
+    Some(OnPlatform { id, at, ahead: DVec2::NEG_Y, act: Act::Stand, walked: 0.0 })
+}
+
+fn door_of(call: &Call) -> glam::DVec3 {
+    call.line.at(call.exit)
 }
 
 fn boarding(call: &Call, seat: u32, id: u32, now: f64) -> Option<OnPlatform> {

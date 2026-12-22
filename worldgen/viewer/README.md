@@ -27,7 +27,7 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
   them, off by default
   ([ADR 0035](../../docs/adr/presentation/0035-railways-as-a-drawn-layer.md)).
 - View > People (or `CITIZENS=0` for none): villagers about their errands, and passengers where
-  railways run ([ADR 0036](../../docs/adr/presentation/0036-people-one-look-many-movers.md)).
+  railways run ([ADR 0037](../../docs/adr/presentation/0037-people-one-look-many-movers.md)).
 
 ## Run locally
 

@@ -1,8 +1,8 @@
 // ART DIRECTION: people (see art/README.md). Prepended to the forest shader
 // (src/cdlod/shaders.rs).
 //
-// One look for a person wherever they turn up. `citizen_look` says who somebody is, from their
-// id alone; `citizen_figure` how they hold themselves. Whoever moves them (citizens.rs: a
+// One look for a person wherever they turn up. `citizen_look` says who somebody is: face
+// and build from their id, clothes from what they are (`DRESS_*`); `citizen_figure` how they hold themselves. Whoever moves them (citizens.rs: a
 // village, a railway) only says who, where and doing what, so the same person looks the same
 // in the street, on a platform and through a carriage window (`citizen_bust`).
 //
@@ -26,8 +26,17 @@ const LOAD_BASKET: u32 = 2u;
 const LOAD_SACK: u32 = 3u;
 const LOAD_CASE: u32 = 4u;
 const LOAD_HOE: u32 = 5u;
+const LOAD_PACK: u32 = 6u;
+const LOAD_STAFF: u32 = 7u;
 const DRESS_VILLAGE: u32 = 0u;
 const DRESS_TRAVEL: u32 = 1u; // the railway age: dark coats, hats
+const DRESS_FARMER: u32 = 2u; // straw hat, pale smock, earthy below
+const DRESS_BUILDER: u32 = 3u; // rolled sleeves, leather apron, cap
+const DRESS_TRADER: u32 = 4u; // good red or blue cloth, white apron
+const DRESS_PEDLAR: u32 = 5u; // russet coat, wide hat
+const DRESS_WAYFARER: u32 = 6u; // hooded cloak to the calf
+const DRESS_RAILWAY: u32 = 7u; // navy, peaked cap with a brass band
+const DRESS_CHILD: u32 = 8u; // one bright smock, bare head
 
 const HAT_NONE: u32 = 0u;
 const HAT_STRAW: u32 = 1u;
@@ -35,6 +44,8 @@ const HAT_SCARF: u32 = 2u;
 const HAT_CAP: u32 = 3u;
 const HAT_TALL: u32 = 4u;
 const HAT_BONNET: u32 = 5u;
+const HAT_HOOD: u32 = 6u;
+const HAT_PEAK: u32 = 7u;
 
 struct CitizenLook {
     skin: u32,
@@ -44,7 +55,9 @@ struct CitizenLook {
     hat: u32,
     hat_mat: u32,
     skirt: bool,
-    apron: bool,
+    apron: u32,   // its material, 0 for none
+    coat: bool,   // long sleeves and a skirt to the coat
+    cloak: bool,
     stout: f32,
     tone: f32,
 }
@@ -66,7 +79,9 @@ fn citizen_look(id: u32, dress: u32) -> CitizenLook {
     o.skin = skins[u32(citizen_rnd(id, 1u) * 3.999)];
     o.hair = hairs[u32(citizen_rnd(id, 2u) * 4.999)];
     o.skirt = citizen_rnd(id, 4u) < 0.5;
-    o.apron = o.skirt && dress == DRESS_VILLAGE && citizen_rnd(id, 6u) < 0.55;
+    o.apron = select(0u, MAT_LINEN, o.skirt && dress == DRESS_VILLAGE && citizen_rnd(id, 6u) < 0.55);
+    o.coat = dress == DRESS_TRAVEL || dress == DRESS_PEDLAR || dress == DRESS_RAILWAY;
+    o.cloak = dress == DRESS_WAYFARER;
     o.stout = 0.9 + 0.28 * citizen_rnd(id, 7u);
     o.tone = (citizen_rnd(id, 8u) - 0.5) * 0.7;
     o.hat = HAT_NONE;
@@ -79,6 +94,63 @@ fn citizen_look(id: u32, dress: u32) -> CitizenLook {
             o.hat_mat = select(MAT_IRON, select(MAT_LINEN, MAT_THATCH, hat < 0.4), o.skirt);
         }
         return o;
+    }
+    switch dress {
+        case DRESS_FARMER: {
+            o.top = select(MAT_LINEN, MAT_WELD, pick < 0.25);
+            o.tone -= 0.35;
+            o.lower = select(MAT_BARK, MAT_RUSSET, pick < 0.6);
+            o.hat = HAT_STRAW;
+            return o;
+        }
+        case DRESS_BUILDER: {
+            o.top = select(MAT_LINEN, MAT_WOAD, pick < 0.35);
+            o.lower = select(MAT_BARK, MAT_IRON, pick < 0.4);
+            o.apron = MAT_LITTER;
+            o.hat = select(HAT_CAP, HAT_SCARF, o.skirt);
+            o.hat_mat = select(MAT_RUSSET, MAT_LINEN, o.skirt);
+            return o;
+        }
+        case DRESS_TRADER: {
+            o.top = select(MAT_MADDER, MAT_WOAD, pick < 0.45);
+            o.tone += 0.3;
+            o.lower = select(MAT_IRON, o.top, o.skirt);
+            o.apron = MAT_LINEN;
+            o.hat = select(HAT_CAP, HAT_BONNET, o.skirt);
+            o.hat_mat = select(o.top, MAT_LINEN, o.skirt);
+            return o;
+        }
+        case DRESS_PEDLAR: {
+            o.top = MAT_RUSSET;
+            o.lower = select(MAT_BARK, MAT_WELD, pick < 0.3);
+            o.hat = HAT_STRAW; // its shape, in felt
+            o.hat_mat = MAT_BARK;
+            return o;
+        }
+        case DRESS_WAYFARER: {
+            var cloaks = array<u32, 4>(MAT_WOAD, MAT_MOSS, MAT_IRON, MAT_MADDER);
+            o.top = cloaks[u32(pick * 3.999)];
+            o.lower = o.top;
+            o.hat = HAT_HOOD;
+            o.hat_mat = o.top;
+            return o;
+        }
+        case DRESS_RAILWAY: {
+            o.skirt = false;
+            o.top = MAT_WOAD;
+            o.tone = -1.3;
+            o.lower = MAT_IRON;
+            o.hat = HAT_PEAK;
+            o.hat_mat = MAT_WOAD;
+            return o;
+        }
+        case DRESS_CHILD: {
+            o.top = dyes[u32(pick * 6.999)];
+            o.tone += 0.4;
+            o.lower = o.top;
+            return o;
+        }
+        default: {}
     }
     o.top = dyes[u32(pick * 6.999)];
     // A skirt of the same cloth or of plain stuff; breeches are always plain.
@@ -199,14 +271,18 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
     let trunk = rod(hip + spine * 0.05, neck - spine * 0.05, 0.088 * k.stout, k.top, cloth);
     b[4] = trunk;
     b[4].what = BONE_BODY;
-    if k.skirt {
+    if k.cloak {
+        // From the shoulders to the calf, over everything.
+        let lag = vec3<f32>(-0.05 * walk, 0.0, 0.02 * walk * sin(turn));
+        b[5] = flare(vec3<f32>(0.0, 0.16, 0.0) + lag, 0.17 * k.stout, 0.72 - select(0.0, 0.3, sit), k.lower, cloth - 0.1);
+    } else if k.skirt {
         // To the ankle, swinging a little behind the stride.
         let foot_y = select(0.1, 0.04, sit);
         let lag = vec3<f32>(-0.03 * walk * cos(turn * 2.0) + sit_forward(sit), 0.0, 0.02 * walk * sin(turn));
         b[5] = flare(vec3<f32>(0.0, foot_y, 0.0) + lag, 0.155 * k.stout, 0.78 - select(0.0, 0.3, sit), k.lower, cloth - 0.1);
     } else {
         // A tunic or coat to the thigh.
-        b[5] = flare(hip + vec3<f32>(0.0, select(-0.1, -0.02, sit), 0.0), select(0.118, 0.128, dress == DRESS_TRAVEL) * k.stout, 0.5, k.top, cloth - 0.12);
+        b[5] = flare(hip + vec3<f32>(0.0, select(-0.1, -0.02, sit), 0.0), select(0.118, 0.13, k.coat || dress == DRESS_FARMER) * k.stout, 0.5, k.top, cloth - 0.12);
     }
 
     // The head turns to look about when standing, nods in talk.
@@ -218,7 +294,14 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
     b[6].axis = vec3<f32>(cos(look), 0.0, sin(look)); // where the face is
     if tall > 5.0 {
         let crown = head + vec3<f32>(-0.004, HEAD_R * 0.62, 0.0);
-        if k.hat == HAT_STRAW || k.hat == HAT_BONNET {
+        if k.hat == HAT_HOOD {
+            // Up over the head and down to the shoulders.
+            b[7] = blob(head + vec3<f32>(-0.035, 0.02, 0.0), HEAD_R * 1.12, HEAD_R * 1.25, k.hat_mat, cloth + 0.1);
+            b[8] = blob(neck + vec3<f32>(-0.01, 0.0, 0.0), 0.125, 0.07, k.hat_mat, cloth);
+        } else if k.hat == HAT_PEAK {
+            b[7] = blob(crown + vec3<f32>(0.03, -0.012, 0.0), HEAD_R * 1.12, 0.026, MAT_WELD, 0.6);
+            b[8] = blob(crown + vec3<f32>(0.0, 0.035, 0.0), HEAD_R * 1.05, 0.045, k.hat_mat, -1.0);
+        } else if k.hat == HAT_STRAW || k.hat == HAT_BONNET {
             b[7] = blob(crown, HEAD_R * select(1.35, 1.85, k.hat == HAT_STRAW), 0.024, k.hat_mat, 0.35);
             b[8] = blob(crown + vec3<f32>(0.0, 0.03, 0.0), HEAD_R * 0.92, 0.065, k.hat_mat, 0.1);
         } else if k.hat == HAT_TALL {
@@ -268,6 +351,9 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
             } else if (load == LOAD_SACK || load == LOAD_HOE) && s == 0u {
                 a = 0.4;
                 fold = 2.3;
+            } else if load == LOAD_STAFF && s == 0u {
+                a = 0.55 + 0.2 * sin(turn) * walk;
+                fold = 0.8;
             } else if (load == LOAD_BUCKET || load == LOAD_CASE) && s == 0u {
                 a = a * 0.2;
                 fold = 0.05;
@@ -277,7 +363,7 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
             // One arm in two bones, or in one from afar.
             if tall > 14.0 {
                 b[9u + s] = rod(at, elbow, 0.036, k.top, cloth + 0.15);
-                b[13u + s] = rod(elbow, hand, 0.03, select(k.skin, k.top, dress == DRESS_TRAVEL), 0.1);
+                b[13u + s] = rod(elbow, hand, 0.03, select(k.skin, k.top, k.coat || k.cloak), 0.1);
             } else {
                 b[9u + s] = rod(at, hand, 0.034, k.top, cloth + 0.15);
             }
@@ -306,6 +392,8 @@ fn citizen_load(load: u32, act: u32, hand: vec3<f32>, neck: vec3<f32>, swing: f3
         }
         case LOAD_BASKET: { return blob(vec3<f32>(hand.x + 0.03, hand.y + 0.0, 0.0), 0.12, 0.075, MAT_WELD, -0.4); }
         case LOAD_SACK: { return blob(neck + vec3<f32>(-0.1, -0.02, 0.05), 0.105, 0.14, MAT_LINEN, -0.7); }
+        case LOAD_PACK: { return rod(neck + vec3<f32>(-0.17, -0.2, 0.0), neck + vec3<f32>(-0.15, 0.03, 0.0), 0.105, MAT_LITTER, 0.3); }
+        case LOAD_STAFF: { return rod(hand + vec3<f32>(0.03, 0.26, 0.0), vec3<f32>(hand.x + 0.02, 0.03, hand.z), 0.018, MAT_BARK, 1.2); }
         case LOAD_CASE: {
             let c = hand - vec3<f32>(0.0, 0.09, 0.0);
             return rod(c - vec3<f32>(0.06, 0.0, 0.0), c + vec3<f32>(0.06, 0.0, 0.0), 0.06, MAT_LITTER, 0.0);
@@ -345,11 +433,15 @@ fn citizen_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, da
         return o;
     }
     if bone.what == BONE_SKIRT || bone.what == BONE_BODY {
-        if k.apron && n.x > 0.62 && q.y < 0.66 {
-            return Paint(MAT_LINEN, 0.0, 0.0);
+        if k.apron != 0u && n.x > 0.62 && q.y < 0.66 {
+            return Paint(k.apron, 0.0, 0.0);
         }
-        if dab < 0.07 && !k.skirt && abs(q.y - 0.47) < max(0.016, dab * 0.5) && dress == DRESS_VILLAGE {
+        if dab < 0.07 && !k.skirt && abs(q.y - 0.47) < max(0.016, dab * 0.5) && !k.coat && !k.cloak {
             return Paint(MAT_BARK, 0.0, 0.0); // a belt
+        }
+        // Brass buttons down a uniform.
+        if dress == DRESS_RAILWAY && dab < 0.06 && n.x > 0.9 && fract(q.y * 11.0) < 0.45 {
+            return Paint(MAT_WELD, 0.8, 0.0);
         }
         // Folds, once they span dabs.
         if dab < 0.05 && bone.what == BONE_SKIRT {

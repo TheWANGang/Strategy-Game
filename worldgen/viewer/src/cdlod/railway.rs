@@ -41,7 +41,7 @@ const TOP_SPEED: f64 = 21.0;
 const ACCEL: f64 = 0.55;
 /// How long goods stand at a halt, and passengers, who have to get off and on.
 const DWELL_S: f64 = 9.0;
-const BOARDING_S: f64 = 26.0;
+pub const BOARDING_S: f64 = 26.0;
 /// Steam: seconds between puffs and a puff's life.
 const PUFF_EVERY_S: f64 = 0.075;
 const PUFF_LIFE_S: f64 = 6.5;

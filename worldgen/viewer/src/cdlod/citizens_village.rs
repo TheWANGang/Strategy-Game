@@ -9,7 +9,7 @@
 //! None of this is the game's: it is what a settlement looks like when nobody has asked about
 //! anyone in it. The day is the ambient one (ADR 0026 §4), not the sim's.
 
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::cmp::Reverse;
 
 use glam::DVec2;
@@ -27,7 +27,7 @@ const FAR_M: f64 = 330.0;
 
 /// What is done at the end of a way.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Task {
+pub enum Task {
     /// Something done on the spot, facing a point.
     At(Act, DVec2),
     /// Running round after each other: round this point.
@@ -45,6 +45,7 @@ struct Errand {
 #[derive(Debug, Clone, PartialEq)]
 struct Resident {
     id: u32,
+    dress: Dress,
     child: bool,
     speed: f64,
     aside: f64,
@@ -53,17 +54,30 @@ struct Resident {
     errands: Vec<Errand>,
 }
 
+/// Where a road leaves the village, and the ways between it and the places in it.
+pub struct Gate {
+    road: usize,
+    /// From doors to here.
+    pub homes: Vec<Route>,
+    /// From here to where a visitor stops.
+    pub stops: Vec<(Route, Task)>,
+    /// From here to each gate.
+    through: Vec<(usize, Vec<DVec2>)>,
+}
+
 pub struct Life {
-    middle: DVec2,
-    radius_m: f64,
+    pub middle: DVec2,
+    pub radius_m: f64,
     residents: Vec<Resident>,
     /// Who stays at their post: behind a stall.
     keepers: Vec<Citizen>,
-    decks: Vec<Deck>,
+    pub decks: Vec<Deck>,
+    gates: Vec<Gate>,
 }
 
 impl Life {
-    pub fn new(st: &Settlement) -> Self {
+    /// `roads`: those that come in, and where.
+    pub fn new(st: &Settlement, roads: &[(usize, DVec2)]) -> Self {
         let houses: Vec<House> = st.houses().collect();
         let houses: Vec<&House> = houses.iter().collect();
         let decks: Vec<Deck> = houses.iter().filter(|h| h.kind == Kind::Bridge).map(|h| deck(h)).collect();
@@ -90,12 +104,21 @@ impl Life {
                 footing: Footing::Ground,
                 act: Act::Talk,
                 load: Load::None,
-                dress: Dress::Village,
+                dress: Dress::Trader,
                 child: false,
                 walked: 0.0,
             }
         });
-        Self { middle: st.hearth, radius_m: st.radius(), residents, keepers: keepers.collect(), decks }
+        Self { middle: st.hearth, radius_m: st.radius(), residents, keepers: keepers.collect(), decks, gates: town.gates(st, roads) }
+    }
+
+    pub fn gate(&self, road: usize) -> Option<&Gate> {
+        self.gates.iter().find(|g| g.road == road)
+    }
+
+    /// The way from the end of one road to the end of another.
+    pub fn through(&self, from: usize, to: usize) -> Option<&[DVec2]> {
+        Some(&self.gate(from)?.through.iter().find(|t| t.0 == to)?.1)
     }
 
     pub fn people(&self, crowd: &mut Crowd) {
@@ -130,7 +153,7 @@ impl Resident {
             footing: Footing::Ground,
             act: Act::Walk,
             load: Load::None,
-            dress: Dress::Village,
+            dress: self.dress,
             child: self.child,
             walked: 0.0,
         };
@@ -166,7 +189,7 @@ impl Resident {
     }
 }
 
-fn deck(h: &House) -> Deck {
+pub fn deck(h: &House) -> Deck {
     Deck {
         pos: h.pos,
         yaw: f64::from(h.yaw),
@@ -187,6 +210,28 @@ fn doorstep(h: &House) -> (DVec2, DVec2) {
     (h.pos + along * x + out * (f64::from(h.width) * 0.5 + 0.2), out)
 }
 
+/// Whether the straight way from `a` to `b` keeps `room` metres off a building or hedge.
+fn misses(h: &House, a: DVec2, b: DVec2, room: f64) -> bool {
+    let along = DVec2::from_angle(f64::from(h.yaw));
+    let half = DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5;
+    let half = half + room;
+    let local = |p: DVec2| DVec2::new((p - h.pos).dot(along), (p - h.pos).dot(along.perp()));
+    let (o, d) = (local(a), local(b) - local(a));
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (o, d, half) in [(o.x, d.x, half.x), (o.y, d.y, half.y)] {
+        if d.abs() < 1e-9 {
+            if o.abs() > half {
+                return true;
+            }
+            continue;
+        }
+        let (u, v) = ((-half - o) / d, (half - o) / d);
+        t0 = t0.max(u.min(v));
+        t1 = t1.min(u.max(v));
+    }
+    t0 >= t1
+}
+
 /// A place to do something: which kind, where, and what.
 struct Spot {
     kind: SpotKind,
@@ -205,6 +250,8 @@ enum SpotKind {
     Bridge,
     Play,
     Site,
+    /// Any parcel, on no business in particular.
+    About,
 }
 
 /// Put up, and not yet given up.
@@ -215,7 +262,7 @@ fn in_use(h: &House) -> bool {
 /// The ways through a settlement and the places along them, as its people see it.
 struct Town<'a> {
     nodes: Vec<DVec2>,
-    links: Vec<Vec<usize>>,
+    links: Vec<Vec<(usize, f64)>>,
     walls: Vec<&'a House>,
     spots: Vec<Spot>,
 }
@@ -228,7 +275,13 @@ impl<'a> Town<'a> {
         let ring = |k: usize| st.hearth + DVec2::from_angle(k as f64 / RING as f64 * std::f64::consts::TAU) * GREEN_RING_M;
         for k in 0..RING {
             t.nodes.push(ring(k));
-            t.links.push(vec![(k + 1) % RING, (k + RING - 1) % RING]);
+            t.links.push(Vec::new());
+        }
+        // (Something may have been put up on the green.)
+        for k in 0..RING {
+            if t.clear_by(ring(k), ring(k + 1), ELBOW_M) {
+                t.link(k, (k + 1) % RING);
+            }
         }
         let mut first = Vec::new();
         for s in st.streets() {
@@ -253,6 +306,7 @@ impl<'a> Town<'a> {
                 t.link(first[k], n);
             }
         }
+        t.open_plots(st);
         t.find_spots(st, houses, decks, &first);
         t
     }
@@ -264,33 +318,91 @@ impl<'a> Town<'a> {
     }
 
     fn link(&mut self, a: usize, b: usize) {
-        self.links[a].push(b);
-        self.links[b].push(a);
+        self.tie(a, b, 1.0);
+    }
+
+    fn tie(&mut self, a: usize, b: usize, rough: f64) {
+        let m = self.nodes[a].distance(self.nodes[b]) * rough;
+        self.links[a].push((b, m));
+        self.links[b].push((a, m));
+    }
+
+    /// Opens every parcel in use to every other: points over its ground, each tied to those
+    /// about it, its own or a neighbour's or a street's, that nothing stands between. So people
+    /// cut across where it is shorter, through a gap in a hedge or over a field's edge, and
+    /// keep to the streets where it is not. This is done once for the whole village, however
+    /// many walk about in it.
+    fn open_plots(&mut self, st: &Settlement) {
+        const APART_M: f64 = 17.0;
+        const TIED_M: f64 = 27.0;
+        const ROUGH: f64 = 1.2;
+        const ROOM_M: f64 = 1.5;
+        let streets = self.nodes.len();
+        for p in st.parcels().iter().filter(|p| p.in_use()) {
+            let half = (p.rect.half - 2.0).max(DVec2::ONE);
+            let n = (half * 2.0 / APART_M).ceil();
+            for i in 0..=n.x as u32 {
+                for j in 0..=n.y as u32 {
+                    let at = p.rect.at(half.x * (f64::from(i) / n.x * 2.0 - 1.0), half.y * (f64::from(j) / n.y * 2.0 - 1.0));
+                    if self.clear_by(at, at, ROOM_M) && at.distance(st.hearth) > GREEN_RING_M * 0.8 {
+                        self.node(at);
+                    }
+                }
+            }
+        }
+        // By squares as wide as the longest tie, so only those about a point are tried.
+        let square = |p: DVec2| ((p.x / TIED_M).floor() as i64, (p.y / TIED_M).floor() as i64);
+        let mut squares: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (k, p) in self.nodes.iter().enumerate() {
+            squares.entry(square(*p)).or_default().push(k);
+        }
+        let mut wet: HashMap<(i64, i64), Vec<(DVec2, f64)>> = HashMap::new();
+        for s in st.streams() {
+            wet.entry(square(s.0)).or_default().push(*s);
+        }
+        let mut walls: HashMap<(i64, i64), Vec<&House>> = HashMap::new();
+        for h in &self.walls {
+            let r = f64::from(h.length.hypot(h.width)) * 0.5 + TIED_M;
+            let ((x0, y0), (x1, y1)) = (square(h.pos - r), square(h.pos + r));
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    walls.entry((x, y)).or_default().push(h);
+                }
+            }
+        }
+        for a in streets..self.nodes.len() {
+            let p = self.nodes[a];
+            let (x, y) = square(p);
+            let near = || (-1..=1).flat_map(|i| (-1..=1).map(move |j| (x + i, y + j)));
+            let about = walls.get(&(x, y)).map_or(&[][..], Vec::as_slice);
+            let mut ties = Vec::new();
+            for &b in near().filter_map(|s| squares.get(&s)).flatten() {
+                let q = self.nodes[b];
+                // Each pair once; those between two street points are the streets'.
+                if (b >= streets && b >= a) || p.distance(q) > TIED_M {
+                    continue;
+                }
+                let dry = near().filter_map(|s| wet.get(&s)).flatten().all(|(c, hw)| {
+                    let t = ((*c - p).dot(q - p) / (q - p).length_squared().max(1e-6)).clamp(0.0, 1.0);
+                    p.lerp(q, t).distance(*c) > hw + 2.5
+                });
+                if dry && about.iter().all(|h| misses(h, p, q, ROOM_M)) {
+                    ties.push(b);
+                }
+            }
+            for b in ties {
+                self.tie(a, b, ROUGH);
+            }
+        }
     }
 
     /// Whether one can walk straight from `a` to `b` without meeting a wall or a hedge.
     fn clear(&self, a: DVec2, b: DVec2) -> bool {
-        self.walls.iter().all(|h| {
-            let along = DVec2::from_angle(f64::from(h.yaw));
-            let half = DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5;
-            // A wall is given room; a doorstep right by its own wall is not a collision.
-            let half = half + if h.kind == Kind::Hedge { 0.2 } else { ELBOW_M * 0.2 };
-            let local = |p: DVec2| DVec2::new((p - h.pos).dot(along), (p - h.pos).dot(along.perp()));
-            let (o, d) = (local(a), local(b) - local(a));
-            let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
-            for (o, d, half) in [(o.x, d.x, half.x), (o.y, d.y, half.y)] {
-                if d.abs() < 1e-9 {
-                    if o.abs() > half {
-                        return true;
-                    }
-                    continue;
-                }
-                let (u, v) = ((-half - o) / d, (half - o) / d);
-                t0 = t0.max(u.min(v));
-                t1 = t1.min(u.max(v));
-            }
-            t0 >= t1
-        })
+        self.clear_by(a, b, 0.2)
+    }
+
+    fn clear_by(&self, a: DVec2, b: DVec2, room: f64) -> bool {
+        self.walls.iter().all(|h| misses(h, a, b, room))
     }
 
     /// The nearest node that can be walked to from `p`.
@@ -332,8 +444,8 @@ impl<'a> Town<'a> {
             if d > best[n].1 + 1e-2 {
                 continue;
             }
-            for &m in &self.links[n] {
-                let e = best[n].1 + self.nodes[n].distance(self.nodes[m]);
+            for &(m, l) in &self.links[n] {
+                let e = best[n].1 + l;
                 if e < best[m].1 - 1e-3 {
                     best[m] = (n, e);
                     open.push((Reverse((e * 1e3) as u64), m));
@@ -401,6 +513,13 @@ impl<'a> Town<'a> {
             let at = step + out * 2.6 + out.perp() * 1.2;
             found.push((SpotKind::Neighbour, at, Task::At(Act::Talk, step)));
         }
+        for p in st.parcels().iter().filter(|p| p.in_use()) {
+            // Somewhere on it that is open.
+            let on = |k: u32| p.rect.at(p.rect.half.x * (share(p.seed, 80 + k) * 1.6 - 0.8), p.rect.half.y * (share(p.seed, 90 + k) * 1.6 - 0.8));
+            if let Some(at) = (0..6).map(on).find(|at| self.clear_by(*at, *at, ELBOW_M)) {
+                found.push((SpotKind::About, at, Task::At(Act::Stand, p.rect.c)));
+            }
+        }
         for (kind, pos, task) in found {
             if let Some(node) = self.nearest(pos) {
                 self.spots.push(Spot { kind, node, pos, task });
@@ -425,16 +544,62 @@ impl<'a> Town<'a> {
         }
     }
 
+    /// The nodes from `from` back to where `best` starts, both among them.
+    fn trail(&self, best: &[(usize, f64)], from: usize) -> Vec<DVec2> {
+        let mut points = Vec::new();
+        let mut at = from;
+        while at != usize::MAX {
+            points.push(self.nodes[at]);
+            at = best[at].0;
+        }
+        points
+    }
+
+    fn gates(&self, st: &Settlement, roads: &[(usize, DVec2)]) -> Vec<Gate> {
+        /// The most doors and stops that travellers through one gate use.
+        const MOST: usize = 16;
+        let ends = |p: DVec2| (0..self.nodes.len()).min_by(|a, b| self.nodes[*a].distance(p).total_cmp(&self.nodes[*b].distance(p)));
+        let nodes: Vec<(usize, usize)> = roads.iter().filter_map(|(k, p)| ends(*p).map(|n| (*k, n))).collect();
+        let doors: Vec<(DVec2, DVec2, usize)> =
+            self.homes(st).into_iter().filter_map(|(_, door)| self.reach(door).map(|(yard, n)| (door.0, yard, n))).collect();
+        let gate = |&(road, at): &(usize, usize)| {
+            let (_, _, best) = self.ways_from(&(self.nodes[at], at));
+            let there = |n: usize| best[n].1 < f64::MAX;
+            let homes = doors.iter().filter(|d| there(d.2)).step_by((doors.len() / MOST).max(1));
+            let homes = homes.map(|(door, yard, n)| {
+                Route::new([*door, *yard].into_iter().chain(self.trail(&best, *n)).collect())
+            });
+            let stops = self.spots.iter().filter(|s| {
+                there(s.node) && matches!(s.kind, SpotKind::Market | SpotKind::Well | SpotKind::Fire | SpotKind::Neighbour)
+            });
+            let stops: Vec<&Spot> = stops.collect();
+            let some = stops.iter().step_by((stops.len() / MOST).max(1));
+            let stops = some.map(|s| {
+                let mut way = vec![s.pos];
+                way.extend(self.trail(&best, s.node));
+                way.reverse();
+                (Route::new(way), s.task)
+            });
+            let through = nodes.iter().filter(|(_, n)| there(*n)).map(|(k, n)| {
+                let mut way = self.trail(&best, *n);
+                way.reverse();
+                (*k, way)
+            });
+            Gate { road, homes: homes.collect(), stops: stops.collect(), through: through.collect() }
+        };
+        nodes.iter().map(gate).collect()
+    }
+
     fn resident(&self, id: u32, child: bool, door: (DVec2, DVec2), ways: &(DVec2, usize, Vec<(usize, f64)>)) -> Option<Resident> {
         let (yard, start, best) = ways;
         // What draws them: everybody has a trade of sorts, and the green draws them all.
         let drawn: &[(SpotKind, u32)] = if child {
-            &[(SpotKind::Play, 3), (SpotKind::Fire, 1), (SpotKind::Bridge, 1)]
+            &[(SpotKind::Play, 3), (SpotKind::About, 3), (SpotKind::Fire, 1), (SpotKind::Bridge, 1)]
         } else {
-            match mix(id, 30) % 5 {
-                0 | 1 => &[(SpotKind::Site, 2), (SpotKind::Field, 4), (SpotKind::Fire, 1), (SpotKind::Well, 1)],
-                2 => &[(SpotKind::Well, 3), (SpotKind::Market, 2), (SpotKind::Neighbour, 1)],
-                3 => &[(SpotKind::Market, 4), (SpotKind::Neighbour, 1), (SpotKind::Fire, 1)],
+            match mix(id, 30) % 6 {
+                0 | 1 => &[(SpotKind::Field, 4), (SpotKind::Fire, 1), (SpotKind::Well, 1)],
+                2 => &[(SpotKind::Well, 3), (SpotKind::Market, 2), (SpotKind::Neighbour, 1), (SpotKind::About, 3)],
+                3 => &[(SpotKind::Market, 4), (SpotKind::Neighbour, 1), (SpotKind::Fire, 1), (SpotKind::About, 2)],
                 _ => &[(SpotKind::Site, 5), (SpotKind::Neighbour, 2), (SpotKind::Bridge, 2), (SpotKind::Fire, 2)],
             }
         };
@@ -471,12 +636,26 @@ impl<'a> Town<'a> {
                 errands.push(Errand { way: Route::new(points), task: spot.task, out, back });
             }
         }
+        // They dress for what they do, wherever they are just now.
+        let does = |act| errands.iter().any(|e: &Errand| matches!(e.task, Task::At(a, _) if a == act));
+        let dress = if child {
+            Dress::Child
+        } else if does(Act::Hoe) {
+            Dress::Farmer
+        } else if does(Act::Build) {
+            Dress::Builder
+        } else if mix(id, 30) % 6 == 3 {
+            Dress::Trader
+        } else {
+            Dress::Village
+        };
         // A job of work takes longer than a chat.
         let works = errands.iter().any(|e| matches!(e.task, Task::At(Act::Hoe | Act::Build, _)));
         let far = errands.iter().map(|e| e.way.length()).reduce(f64::max)?;
         let speed = if child { 2.9 } else { 2.1 + 0.8 * share(id, 6) };
         Some(Resident {
             id,
+            dress,
             child,
             speed,
             aside: 0.5 + 1.2 * share(id, 7),
@@ -495,7 +674,7 @@ mod tests {
     fn everybody_moves_without_jumps_and_keeps_out_of_houses() {
         let mut st = sample();
         st.grow(0.6);
-        let life = Life::new(&st);
+        let life = Life::new(&st, &[]);
         assert!(life.residents.len() > 40, "{} residents", life.residents.len());
         let walls: Vec<House> = st.houses().filter(|h| h.kind == Kind::Building).collect();
         let (mut seen, mut inside) = (0, 0);
@@ -521,5 +700,33 @@ mod tests {
         let at_work = |act| (0..40).filter(|k| life.residents.iter().any(|r| r.at(f64::from(*k) * 31.0).is_some_and(|c| c.act == act))).count();
         assert!(at_work(Act::Hoe) > 20, "hoeing at {} of 40 times", at_work(Act::Hoe));
         assert!(seen > 0 && (inside as f64) < seen as f64 * 0.005, "{inside} of {seen} inside walls");
+    }
+
+    /// They cut across plots, and still go through no hedge and no stream.
+    #[test]
+    fn people_cross_from_parcel_to_parcel() {
+        let mut st = sample();
+        st.grow(0.6);
+        let life = Life::new(&st, &[]);
+        let hedges: Vec<House> = st.houses().filter(|h| h.kind == Kind::Hedge).collect();
+        let (mut steps, mut off, mut hedged, mut wet) = (0, 0, 0, 0);
+        for e in life.residents.iter().flat_map(|r| &r.errands) {
+            for k in 1..(e.way.length() / 3.0) as u32 {
+                let p = e.way.point(f64::from(k) * 3.0);
+                steps += 1;
+                let street = |s: &super::super::settlement::Street| s.points.windows(2).any(|w| {
+                    let d = w[1] - w[0];
+                    let t = ((p - w[0]).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                    w[0].lerp(w[1], t).distance(p) < 6.0
+                });
+                off += usize::from(p.distance(st.hearth) > 40.0 && !st.streets().iter().any(street));
+                hedged += usize::from(hedges.iter().any(|h| !misses(h, p, p, 0.0)));
+                let dry = life.decks.iter().any(|d| d.holds(p)) || st.streams().iter().all(|(c, hw)| c.distance(p) > *hw);
+                wet += usize::from(!dry);
+            }
+        }
+        println!("{steps} steps: {off} off the streets, {hedged} in hedges, {wet} in water");
+        assert!(off * 10 > steps, "{off} of {steps} steps off the streets");
+        assert!(hedged * 100 < steps && wet * 200 < steps, "{hedged} in hedges, {wet} in water, of {steps}");
     }
 }

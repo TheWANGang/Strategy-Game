@@ -1,4 +1,4 @@
-# ADR 0036: People: one look, moved by the places they are in
+# ADR 0037: People: one look, moved by the places they are in
 
 Status: Proposed
 
@@ -23,17 +23,34 @@ what.
 
 | Place | Module | What decides |
 |-------|--------|--------------|
-| Settlement | `citizens_village.rs` | who lives in which finished home; errands over the streets to the well, market, fields, fire, neighbours, bridge and building sites |
+| Settlement | `citizens_village.rs` | who lives in which finished home; errands to the well, market, fields, fire, neighbours, bridge and building sites |
+| Roads | `citizens_roads.rs` | trips from a home in one village to the well, market or fire of another and back, over the roads (`roads.rs`) |
 | Railway | `citizens_railway.rs` | the timetable: who has which seat on which run |
 
 A new place (ship, mine, battlefield) adds a module and, if needed, an act. It does not touch the
 look or the draw.
 
-**A person is an id.** Looks follow from the id. Where someone is follows from the id and the
+**Clothes say what somebody does.** Face and build follow from the id; the outfit follows from the
+role the place gives (`Dress`): villager, farmer, builder, trader, pedlar, wayfarer, railway staff,
+passenger, child. A farmer is still dressed as one beside the fire.
+
+**A person is an id.** Where someone is follows from the id and the
 clock, so nothing is stored or sent, and a frame can be drawn again from its view dump. Handing a
 person from one place to another is using the same id: the passenger waiting on the platform is the
 one in the carriage window (drawn there by `coach_paint` with the same look) and the one who gets
 off at the next halt.
+
+**Free to cross from parcel to parcel.** A village has one graph of ways: its streets, and points
+over the open ground of every parcel in use, tied to those near them, on the same parcel or the next,
+that no wall, hedge or stream stands between. Open ground counts a fifth longer than street. It is
+made once each time the village changes; after that a walk costs a look-up.
+
+**Travellers are found by dividing.** People set out on each trip at even times and keep one pace, so
+who is on a stretch of road now is a range of numbers. Only the stretches in view are asked. Nobody
+on the way anywhere else costs anything, and nothing is stored.
+
+**Each part of a body is drawn in its own box.** A pixel tests one solid. Working the whole figure
+out for each pixel cost some 13 ms at the closest zoom on a GTX 1080.
 
 **Detail follows size on screen**, measured in art pixels:
 
