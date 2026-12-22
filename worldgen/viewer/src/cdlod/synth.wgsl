@@ -1255,7 +1255,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
     }
 
     return array<vec4<f32>, 2>(
-        rail_earthworks(world_xz, canal_cut(world_xz, vec4<f32>(bed, water, bank_dist, eco_moist))),
+        rail_earthworks(world_xz, canal_cut(world_xz, road_ramps(world_xz, vec4<f32>(bed, water, bank_dist, eco_moist)))),
         vec4<f32>(flow_vec.x, flow_vec.y, bank_feat, white_plume),
     );
 }

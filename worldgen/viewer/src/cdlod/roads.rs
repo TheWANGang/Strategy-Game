@@ -13,6 +13,8 @@ use glam::DVec2;
 
 use crate::world::World;
 
+use super::waits::Gate;
+use super::works::{Item, Layer};
 use super::river_sdf::RiverSegment;
 use super::settlement::{self, House, Land, Plot, Settlement};
 
@@ -24,6 +26,7 @@ const EASY_GRADE: f64 = 0.09;
 /// Steps to one stretch: what is looked at, and drawn, together.
 const STRETCH: usize = 16;
 
+#[derive(Clone)]
 pub struct Road {
     /// The settlements it joins, in the order of its points.
     pub towns: [usize; 2],
@@ -32,11 +35,68 @@ pub struct Road {
     over: Vec<bool>,
     pub bridges: Vec<House>,
     shades: Vec<Plot>,
+    /// What is shut to walkers at times (crossings.rs).
+    pub gates: Vec<Gate>,
 }
 
 impl Road {
+    #[cfg(test)]
+    pub fn along(points: Vec<DVec2>) -> Self {
+        let over = vec![false; points.len()];
+        Self { towns: [0, 1], points, over, bridges: Vec::new(), shades: Vec::new(), gates: Vec::new() }
+    }
+
     pub fn length(&self) -> f64 {
         self.points.windows(2).map(|w| w[0].distance(w[1])).sum()
+    }
+
+    /// Whether the step to point `k` is a bridge or a crossing.
+    pub fn is_over(&self, k: usize) -> bool {
+        self.over.get(k).copied().unwrap_or(false)
+    }
+
+    /// Leads it square over what it crosses on the step after point `i`: straight for `run`
+    /// either side of a roadway `half` long each way from `at`. `keep`: points from and before
+    /// which it is not to be changed. Returns where the changed part begins.
+    pub fn lead_over(&mut self, i: usize, keep: (usize, usize), at: DVec2, ahead: DVec2, half: f64, run: f64) -> usize {
+        let last = self.points.len() - 1;
+        // Back and on far enough for an easy bend.
+        let far = self.points[i].distance(at) * 1.4 + half + run + 60.0;
+        let (mut lo, mut hi) = (i, (i + 1).min(last));
+        let mut gone = 0.0;
+        while lo > keep.0.max(1) && gone < far && !self.is_over(lo) {
+            gone += self.points[lo].distance(self.points[lo - 1]);
+            lo -= 1;
+        }
+        gone = 0.0;
+        while hi + 1 < last.min(keep.1) && gone < far && !self.is_over(hi + 1) {
+            gone += self.points[hi].distance(self.points[hi + 1]);
+            hi += 1;
+        }
+        let bend = |a: DVec2, b: DVec2, c: DVec2| {
+            let n = (a.distance(b) / FINE_M).ceil().max(2.0) as usize;
+            let mut p: Vec<DVec2> = (0..=n).map(|k| a.lerp(b, k as f64 / n as f64)).collect();
+            p.push(b.lerp(c, 0.6));
+            p.push(c);
+            for _ in 0..24 {
+                let q = p.clone();
+                for k in 1..p.len() - 2 {
+                    p[k] = (q[k - 1] + q[k] * 2.0 + q[k + 1]) * 0.25;
+                }
+            }
+            p
+        };
+        let (near, on) = (at - ahead * half, at + ahead * half);
+        let mut way = bend(self.points[lo], near - ahead * run, near);
+        let over = way.len();
+        let mut back = bend(self.points[hi], on + ahead * run, on);
+        back.reverse();
+        way.extend(back);
+        let marks = (0..way.len()).map(|k| k == over || k == 0 && self.over[lo]);
+        let marks: Vec<bool> = marks.collect();
+        self.over.splice(lo..=hi, marks);
+        self.points.splice(lo..=hi, way);
+        lo
     }
 
     /// The trodden steps of each stretch within `reach_m` of `at`, `every` steps drawn as one.
@@ -61,6 +121,26 @@ impl Road {
             }
             Some(out)
         })
+    }
+
+    /// The road for the shaders that find what it crosses (crossings.wgsl): short stretches with
+    /// how far along they lie, as `ROAD_WORDS` in works_layout.wgsl has them.
+    pub fn stretches(&self, id: usize, out: &mut Vec<Item>) {
+        let mut s = 0.0;
+        for w in self.points.windows(2) {
+            let long = w[0].distance(w[1]);
+            let n = (long / 14.5).ceil().max(1.0);
+            for k in 0..n as usize {
+                let (a, b) = (w[0].lerp(w[1], k as f64 / n), w[0].lerp(w[1], (k + 1) as f64 / n));
+                let (s0, s1) = (s + long * k as f64 / n, s + long * (k + 1) as f64 / n);
+                let words = vec![
+                    a.x as f32, a.y as f32, b.x as f32, b.y as f32, -1e5, 1e5, -1e5, 1e5,
+                    f32::from_bits(id as u32), s0 as f32, s1 as f32, 0.0,
+                ];
+                out.push(Item { layer: Layer::Road, reach_m: 34.0, words });
+            }
+            s += long;
+        }
     }
 
     pub fn shades(&self) -> &[Plot] {
@@ -232,7 +312,7 @@ fn ease(way: &[DVec2], a: DVec2, b: DVec2) -> Vec<DVec2> {
 
 /// The road along `line`, with a bridge square across wherever it comes over a stream.
 fn span(land: &Land, line: &[DVec2], towns: [usize; 2]) -> Road {
-    let mut road = Road { towns, points: Vec::new(), over: Vec::new(), bridges: Vec::new(), shades: Vec::new() };
+    let mut road = Road { towns, points: Vec::new(), over: Vec::new(), bridges: Vec::new(), shades: Vec::new(), gates: Vec::new() };
     let mut put = |p: DVec2, over: bool| {
         road.points.push(p);
         road.over.push(over);

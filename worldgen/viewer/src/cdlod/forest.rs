@@ -541,6 +541,19 @@ impl Forest {
     }
 
     /// Canal solids `which` of `buf` into the bound pass.
+    /// The crossings in view (crossings.rs): those that stand still or those that open.
+    pub fn draw_crossings(&self, pass: &mut wgpu::RenderPass<'_>, forest_bg: &wgpu::BindGroup, x: &super::crossings::Crossings, opening: bool, shadow: bool) {
+        if !x.any {
+            return;
+        }
+        let k = u64::from(opening);
+        let from = k * u64::from(super::crossings::MOST) * std::mem::size_of::<canal::CanalInst>() as u64;
+        pass.set_bind_group(1, forest_bg, &[]);
+        pass.set_pipeline(if shadow { &self.canal_shadow_pipeline } else { &self.canal_pipeline });
+        pass.set_vertex_buffer(0, x.shown.slice(from..));
+        pass.draw_indirect(&x.draws, k * 16);
+    }
+
     pub fn draw_canals(
         &self,
         pass: &mut wgpu::RenderPass<'_>,

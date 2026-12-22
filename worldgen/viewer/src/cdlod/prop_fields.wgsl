@@ -197,7 +197,7 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     if is_citizen {
-        prop_sites_out[slot * 2u] = vec4<f32>(g[0].r, 0.0, 0.0, 0.0);
+        prop_sites_out[slot * 2u] = vec4<f32>(crossing_floor(at[0], g[0].r), 0.0, 0.0, 0.0);
         return;
     }
     if is_house {

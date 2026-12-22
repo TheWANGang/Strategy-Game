@@ -45,7 +45,8 @@ crossing would not fit. Narrowboats pass under a fixed span.
 
 ## Consequences
 
-- The canals' words share the railways' storage buffer, as a shader stage may bind only few.
+- The canals share one index with the railways and roads ([ADR 0039](0039-crossings-worked-out-by-shaders.md)),
+  which also says how roads cross them.
 - A bridge that lets ships by holds trains up, and a train's timetable depends on every bridge it
   crosses. Boats that pass under one keep to rounds of 600 or 900 s, doubled as needed, so the
   whole still repeats and stays a function of time.

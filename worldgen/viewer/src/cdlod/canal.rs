@@ -25,17 +25,17 @@ use super::config::FloatingOrigin;
 use super::railway::{Puff, blur, hash, resample};
 use super::river_sdf::{RiverSegment, drawn_at};
 use super::settlement::{self, Settlement};
+use super::crossings::Mover;
+use super::waits::Openings;
+use super::works::{Item, Layer};
 use crate::world::{World, flags};
 
 /// Spacing of the stored centreline (m), and ground readings per step.
 const STEP_M: f64 = 8.0;
 const READS: usize = 2;
-const BIN_M: f64 = 128.0;
 /// How far beyond its channel a canal's earthworks are looked for (m). Keep in step with
 /// `CANAL_REACH_M` in canal_ground.wgsl.
 const REACH_M: f64 = 60.0;
-/// Words of a stretch of channel on the ground (`ground_words`, canal_ground.wgsl).
-const SEG_WORDS: usize = 14;
 /// Rivers this wide (half, m) take boats.
 const NAVIGABLE_HALF_M: f32 = 7.0;
 /// Building a metre up costs as much as this many metres along.
@@ -415,7 +415,60 @@ impl Boat {
     }
 }
 
+/// Where a road is led over a canal.
+pub struct BridgeSite {
+    pub s: f64,
+    pub pos: DVec2,
+    /// The way the canal runs there.
+    pub ahead: DVec2,
+    /// Half the channel, the bank beside it, and the bank's height (m).
+    pub half: f64,
+    pub path: f64,
+    pub bank: f64,
+}
+
 impl Canal {
+    /// Where `way` crosses it: how far along each (points of `way`; m).
+    pub fn crossed(&self, way: &[DVec2]) -> Vec<(f64, f64)> {
+        // Under an aqueduct a road passes as a stream does.
+        let dug = |s: f64| s > self.from && s < self.to && !self.troughs.iter().any(|t| s > t.0 && s < t.1);
+        let met = super::road_lead::meets(way, &self.points).into_iter().map(|(i, j)| (i, j * STEP_M));
+        met.filter(|(_, s)| dug(*s)).collect()
+    }
+
+    /// When boats are within `near_m` of the place `s` m along.
+    pub fn boats_near(&self, s: f64, near_m: f64) -> Vec<Openings> {
+        let of = |b: &Boat| {
+            let near = |t: f64| (b.sail(t, &self.gauge).s - s).abs() < self.gauge.boat_long + near_m + 4.0;
+            let mut busy: Vec<(f64, f64)> = Vec::new();
+            for t in (0..b.round_s as usize).map(|k| k as f64).filter(|t| near(*t)) {
+                match busy.last_mut() {
+                    Some(r) if t - r.1 < 1.5 => r.1 = t,
+                    _ => busy.push((t, t)),
+                }
+            }
+            (!busy.is_empty()).then(|| Openings::new(&[(b.round_s, busy)], 1.0, 4.0))
+        };
+        self.boats.iter().filter_map(of).collect()
+    }
+
+    /// The best place for a bridge near `s`: on an open reach, clear of locks and of where
+    /// boats lie and turn, so that it need not stand open for long.
+    pub fn bridge_site(&self, s: f64) -> BridgeSite {
+        let g = &self.gauge;
+        let clear = g.lock_reach() + g.boat_long * 1.5 + 12.0;
+        let costs = |x: f64| {
+            let near_lock = self.locks.iter().map(|l| (clear - (l.s - x).abs()).max(0.0)).fold(0.0, f64::max);
+            let ends = (clear * 0.6 - (x - self.from).min(self.to - x)).max(0.0);
+            let trough = self.troughs.iter().any(|t| x > t.0 - 12.0 && x < t.1 + 12.0);
+            (x - s).abs() + 6.0 * near_lock + 4.0 * ends + 8.0 * (self.half(x) - g.half) + if trough { 2000.0 } else { 0.0 }
+        };
+        let places = (0..=((self.to - self.from) / 4.0) as usize).map(|k| self.from + k as f64 * 4.0);
+        let s = places.min_by(|a, b| costs(*a).total_cmp(&costs(*b))).unwrap_or(s);
+        let (half, bank, path) = self.section(s);
+        BridgeSite { s, pos: self.at(s), ahead: self.along(s, STEP_M), half, path, bank }
+    }
+
     fn length(&self) -> f64 {
         (self.points.len() - 1) as f64 * STEP_M
     }
@@ -1256,12 +1309,20 @@ pub struct Drawn {
 }
 
 impl Canals {
-    /// The channels for the ground shaders (canal_ground.wgsl): a coarse grid of bins, then
-    /// the stretches they list, `SEG_WORDS` each: `x0 z0 x1 z1`, water, bank at each end, half
-    /// width at each end, bank's width at each end, way, class, stone (f32 bits).
-    pub fn ground_words(&self, world_m: (f64, f64)) -> Vec<u32> {
-        let mut segs: Vec<[f32; SEG_WORDS]> = Vec::new();
-        for c in &self.canals {
+    /// Where the boats are, for what opens by them.
+    pub fn movers(&self, time_s: f64, out: &mut Vec<Mover>) {
+        for (id, c) in self.canals.iter().enumerate() {
+            for b in &c.boats {
+                let (p, yaw) = c.pose(&b.sail(time_s, &c.gauge));
+                let along = DVec2::from_angle(yaw) * c.gauge.boat_long;
+                out.push(Mover::new(Layer::Canal, id, p - along, p + along));
+            }
+        }
+    }
+
+    /// The channels for the ground shaders (canal_ground.wgsl), stretch by stretch.
+    pub fn stretches(&self, out: &mut Vec<Item>) {
+        for (id, c) in self.canals.iter().enumerate() {
             for (s0, s1, way) in c.stretches() {
                 let e = 0.02;
                 let (a, b) = (c.at(s0), c.at(s1));
@@ -1270,41 +1331,16 @@ impl Canals {
                 // A chamber is dug for its lower pound: its water falls that far.
                 let lock = c.locks.iter().min_by(|a, b| (a.s - mid).abs().total_cmp(&(b.s - mid).abs()));
                 let water = lock.filter(|_| way == Way::Chamber).map_or(c.level(mid), |l| l.lower);
-                segs.push([
+                let words = vec![
                     a.x as f32, a.y as f32, b.x as f32, b.y as f32,
                     water as f32, sa.1 as f32, sb.1 as f32, sa.0 as f32, sb.0 as f32,
                     sa.2 as f32, sb.2 as f32,
-                    way as u32 as f32, c.gauge.class as u32 as f32, c.stone(mid) as u32 as f32,
-                ]);
+                    way as u32 as f32, c.gauge.class as u32 as f32, c.stone(mid) as u32 as f32, id as f32,
+                ];
+                let reach_m = REACH_M + sa.0.max(sb.0) + sa.2.max(sb.2);
+                out.push(Item { layer: Layer::Canal, reach_m, words });
             }
         }
-        if segs.is_empty() {
-            return vec![0, 0, 4, 0];
-        }
-        let nx = (world_m.0 / BIN_M).ceil() as usize;
-        let nz = (world_m.1 / BIN_M).ceil() as usize;
-        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nx * nz];
-        for (i, s) in segs.iter().enumerate() {
-            let reach = REACH_M as f32 + s[7].max(s[8]) + s[9].max(s[10]);
-            let cell = |v: f32, n: usize| ((v as f64 / BIN_M).floor().max(0.0) as usize).min(n - 1);
-            for z in cell(s[1].min(s[3]) - reach, nz)..=cell(s[1].max(s[3]) + reach, nz) {
-                for x in cell(s[0].min(s[2]) - reach, nx)..=cell(s[0].max(s[2]) + reach, nx) {
-                    bins[z * nx + x].push(i as u32);
-                }
-            }
-        }
-        let listed: usize = bins.iter().map(Vec::len).sum();
-        let first = 4 + nx * nz + 1 + listed;
-        let mut out = vec![nx as u32, nz as u32, first as u32, segs.len() as u32];
-        let mut at = (4 + nx * nz + 1) as u32;
-        for b in &bins {
-            out.push(at);
-            at += b.len() as u32;
-        }
-        out.push(at);
-        bins.iter().for_each(|b| out.extend_from_slice(b));
-        segs.iter().for_each(|s| out.extend(s.iter().map(|v| v.to_bits())));
-        out
     }
 
     /// The keepers' houses, drawn with the houses: one to a flight, in the country's own style.

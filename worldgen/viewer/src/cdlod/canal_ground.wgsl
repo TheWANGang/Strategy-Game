@@ -5,13 +5,11 @@
 // level; beside it runs a level bank a little above the water; and beyond that it may lie no
 // higher than a cutting's slope and no lower than a bank's.
 
-// Keep in step with `Way` and `SEG_WORDS` in canal.rs.
+// Keep in step with `Way` in canal.rs.
 const CUT_EARTH: f32 = 0.0;
 const CUT_TROUGH: f32 = 1.0;
 const CUT_CHAMBER: f32 = 2.0;
 const CUT_MOUTH: f32 = 3.0;
-const CANAL_SEG_WORDS: u32 = 14u;
-const CANAL_BIN_M: f32 = 128.0;
 const CANAL_REACH_M: f32 = 60.0;
 const CANAL_CUT_SLOPE: f32 = 0.62;
 const CANAL_BANK_SLOPE: f32 = 0.5;
@@ -21,59 +19,25 @@ fn canal_ease(out: f32) -> f32 {
     return out * out / (out + 5.0);
 }
 
-struct CanalNear {
-    d: f32,     // from the centreline (m); 1e4 where none is in reach
-    water: f32, // the pound's level (m)
-    bank: f32,  // height of the bank there (m)
-    hw: f32,    // half the channel's width (m)
-    path: f32,  // width of the bank beside it (m)
-    way: f32,
-    class_: f32,
-    stone: f32,
-    side: f32,  // + right of the canal's heading, - left
-    s: f32,     // metres along its stretch
-}
-
-// The canals' words (`Canals::ground_words`) follow the railways' in the same buffer; its last
-// word says where they begin.
-fn canal_base() -> u32 {
-    return rail_words[arrayLength(&rail_words) - 1u];
+// The stretch of channel at word `s` (`Canals::stretches`), if it is the nearest yet.
+fn canal_take(s: u32, t: f32, d: f32, side: f32, long: f32) {
+    if d < g_canal.d {
+        g_canal.d = d;
+        g_canal.water = works_f(s + 4u);
+        g_canal.bank = mix(works_f(s + 5u), works_f(s + 6u), t);
+        g_canal.hw = mix(works_f(s + 7u), works_f(s + 8u), t);
+        g_canal.path = mix(works_f(s + 9u), works_f(s + 10u), t);
+        g_canal.way = works_f(s + 11u);
+        g_canal.class_ = works_f(s + 12u);
+        g_canal.stone = works_f(s + 13u);
+        g_canal.side = side;
+        g_canal.s = t * long;
+    }
 }
 
 fn canal_near(xz: vec2<f32>) -> CanalNear {
-    var o = CanalNear(1e4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    let base = canal_base();
-    if rail_words[base + 3u] == 0u {
-        return o;
-    }
-    let dims = vec2<i32>(vec2<u32>(rail_words[base], rail_words[base + 1u]));
-    let b = clamp(vec2<i32>(floor(xz / CANAL_BIN_M)), vec2<i32>(0), dims - 1);
-    let at = base + 4u + u32(b.y * dims.x + b.x);
-    for (var k = rail_words[at]; k < rail_words[at + 1u]; k++) {
-        let s = base + rail_words[base + 2u] + rail_words[base + k] * CANAL_SEG_WORDS;
-        let p0 = vec2<f32>(rail_f(s), rail_f(s + 1u));
-        let ba = vec2<f32>(rail_f(s + 2u), rail_f(s + 3u)) - p0;
-        let len2 = max(dot(ba, ba), 1e-4);
-        let t = clamp(dot(xz - p0, ba) / len2, 0.0, 1.0);
-        let rel = xz - p0 - ba * t;
-        let d = length(rel);
-        if d < o.d {
-            o.d = d;
-            o.water = rail_f(s + 4u);
-            o.bank = mix(rail_f(s + 5u), rail_f(s + 6u), t);
-            o.hw = mix(rail_f(s + 7u), rail_f(s + 8u), t);
-            o.path = mix(rail_f(s + 9u), rail_f(s + 10u), t);
-            o.way = rail_f(s + 11u);
-            o.class_ = rail_f(s + 12u);
-            o.stone = rail_f(s + 13u);
-            o.side = sign(ba.x * rel.y - ba.y * rel.x);
-            o.s = t * sqrt(len2);
-        }
-    }
-    if o.d > CANAL_REACH_M + o.hw + o.path {
-        o.d = 1e4;
-    }
-    return o;
+    works_find(xz);
+    return g_canal;
 }
 
 // The ground with the canals in it: bed, water, bank distance and moisture in and out.

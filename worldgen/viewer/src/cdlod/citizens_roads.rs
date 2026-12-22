@@ -13,6 +13,7 @@ use glam::DVec2;
 use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, mix, share};
 use super::citizens_village::{Life, Task, deck};
 use super::roads::Road;
+use super::waits::Gate;
 
 /// Most roads on one trip.
 const FAR_ROADS: usize = 3;
@@ -38,6 +39,9 @@ struct Trip {
     /// From the street's end there to each place to stop at.
     stops: Vec<(Route, Task)>,
     decks: Vec<Deck>,
+    /// Where they may have to wait, and how far along; the longest that all of it can take (s).
+    gates: Vec<(f64, Gate)>,
+    held_s: f64,
     /// Middle, radius, and how far along it starts and ends.
     stretches: Vec<(DVec2, f64, f64, f64)>,
     /// The two villages: middle and radius.
@@ -102,6 +106,7 @@ impl Trip {
     fn new(roads: &[Road], lives: &[Life], towns: [usize; 2], by: &[usize], pace: u32) -> Option<Self> {
         let mut points: Vec<DVec2> = Vec::new();
         let mut decks: Vec<Deck> = Vec::new();
+        let mut gates: Vec<Gate> = Vec::new();
         let mut at = towns[0];
         let mut came: Option<usize> = None;
         for &k in by {
@@ -117,6 +122,7 @@ impl Trip {
                 at = r.towns[0];
             }
             decks.extend(r.bridges.iter().map(deck));
+            gates.extend(r.gates.iter().cloned());
             decks.extend(&lives[at].decks);
             came = Some(k);
         }
@@ -131,6 +137,9 @@ impl Trip {
         let speed = if pace == 0 { 2.2 } else { 2.75 } + 0.3 * share(seed, 1);
         let way = Route::new(points);
         let length = way.length();
+        let mut gates: Vec<(f64, Gate)> = gates.into_iter().map(|g| (way.nearest(g.pos), g)).collect();
+        gates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let held_s = gates.iter().map(|g| g.1.longest(speed)).sum();
         let n = (length / STRETCH_M).ceil() as u32;
         let stretches = (0..n).map(|k| {
             let (a, b) = (length * f64::from(k) / f64::from(n), length * f64::from(k + 1) / f64::from(n));
@@ -151,13 +160,15 @@ impl Trip {
             homes,
             stops,
             decks,
+            gates,
+            held_s,
             stretches,
         })
     }
 
     /// The longest anybody is away.
     fn away_s(&self) -> f64 {
-        2.0 * (self.lead_s + self.way.length() / self.speed) + self.stay_s
+        2.0 * (self.lead_s + self.held_s + self.way.length() / self.speed) + self.stay_s
     }
 
     fn people(&self, crowd: &mut Crowd) {
@@ -168,17 +179,17 @@ impl Trip {
         let mut ago: Vec<(f64, f64)> = Vec::new();
         for (middle, r, a, b) in &self.stretches {
             if crowd.sees(*middle, *r) {
-                ago.push((a / self.speed, b / self.speed));
-                ago.push((home_s - b / self.speed, home_s - a / self.speed));
+                ago.push((a / self.speed, b / self.speed + self.held_s));
+                ago.push((home_s - b / self.speed, home_s - a / self.speed + 2.0 * self.held_s));
             }
         }
         let [here, there] = self.towns.map(|(middle, r)| crowd.sees(middle, r));
         if here {
             ago.push((-self.lead_s, 0.0));
-            ago.push((home_s, home_s + self.lead_s));
+            ago.push((home_s, home_s + self.lead_s + 2.0 * self.held_s));
         }
         if there {
-            ago.push((walk_s, walk_s + self.stay_s));
+            ago.push((walk_s, walk_s + self.stay_s + self.held_s));
         }
         let mut who: Vec<i64> = Vec::new();
         for (a, b) in ago {
@@ -195,12 +206,44 @@ impl Trip {
         }
     }
 
+    fn waits(&self, id: u32, start_s: f64, time_s: f64, s: f64, back: bool) -> Act {
+        let still = self.walked(id, start_s, time_s + 0.05, back).is_ok_and(|n| n == s);
+        if still { Act::Stand } else { Act::Walk }
+    }
+
+    /// How far somebody is `time_s` after they set out along the way at `start_s` (on the clock),
+    /// or how long the whole of it took them. They wait at what is shut, each a little way
+    /// back from it.
+    fn walked(&self, id: u32, start_s: f64, time_s: f64, back: bool) -> Result<f64, f64> {
+        let length = self.way.length();
+        let (mut t, mut s) = (start_s, 0.0);
+        let now = start_s + time_s;
+        for k in 0..self.gates.len() {
+            let (at, g) = &self.gates[if back { self.gates.len() - 1 - k } else { k }];
+            let at = if back { length - at } else { *at };
+            // (Two close together are one wait.)
+            let stop = (at - g.half - 3.0 * share(id, 63)).max(s);
+            let here = t + (stop - s) / self.speed;
+            if now < here {
+                break;
+            }
+            let on = g.free(here, self.speed);
+            if now < on {
+                return Ok(stop);
+            }
+            (t, s) = (on, stop);
+        }
+        let s_now = s + (now - t) * self.speed;
+        if s_now < length { Ok(s_now) } else { Err(t + (length - s) / self.speed - start_s) }
+    }
+
     /// Where the `k`-th to set out is, unless at home.
     fn at(&self, k: i64, time_s: f64) -> Option<Citizen> {
         // The same people go again once they are back.
         let people = (self.away_s() / self.every_s).ceil() as i64 + 2;
         let id = mix(self.seed, k.rem_euclid(people) as u32);
-        let t = time_s - (k as f64 + 0.8 * share(id, 60)) * self.every_s;
+        let set_out = (k as f64 + 0.8 * share(id, 60)) * self.every_s;
+        let t = time_s - set_out;
         let home = &self.homes[mix(id, 61) as usize % self.homes.len()];
         let (stop, task) = &self.stops[mix(id, k as i32 as u32) as usize % self.stops.len()];
         let (out, back, dress) = match mix(id, 62) % 6 {
@@ -211,7 +254,6 @@ impl Trip {
         };
         let aside = 0.6 + 1.0 * share(id, 7);
         let s = t * self.speed;
-        let length = self.way.length();
         let stay = self.stay_s * self.speed;
         let base = Citizen {
             id,
@@ -236,10 +278,11 @@ impl Trip {
             let s = home.length() + s;
             return if s < 0.0 { None } else { forth(home, s) };
         }
-        if s < length {
-            return forth(&self.way, s);
-        }
-        let s = s - length;
+        let out_s = match self.walked(id, set_out, t, false) {
+            Ok(s) => return forth(&self.way, s).map(|c| Citizen { act: self.waits(id, set_out, t, s, false), walked: s, ..c }),
+            Err(took) => took,
+        };
+        let s = (t - out_s) * self.speed;
         if s < stay {
             if s < stop.length() {
                 return forth(stop, s);
@@ -254,11 +297,13 @@ impl Trip {
             };
             return Some(Citizen { pos, ahead, act, ..base });
         }
-        let s = s - stay;
-        if s < length {
-            return homeward(&self.way, s);
-        }
-        let s = s - length;
+        let from = set_out + out_s + self.stay_s;
+        let t = time_s - from;
+        let back_s = match self.walked(id, from, t, true) {
+            Ok(s) => return homeward(&self.way, s).map(|c| Citizen { act: self.waits(id, from, t, s, true), walked: s, ..c }),
+            Err(took) => took,
+        };
+        let s = (t - back_s) * self.speed;
         if s < home.length() { homeward(home, s) } else { None }
     }
 }
@@ -282,6 +327,8 @@ mod tests {
             homes: vec![Route::new(vec![a + DVec2::new(-60.0, 20.0), a])],
             stops: vec![(Route::new(vec![b, b + DVec2::new(50.0, 0.0)]), Task::At(Act::Talk, b))],
             decks: Vec::new(),
+            gates: Vec::new(),
+            held_s: 0.0,
             stretches: (0..n as u32)
                 .map(|k| {
                     let (s0, s1) = (l * f64::from(k) / n, l * f64::from(k + 1) / n);

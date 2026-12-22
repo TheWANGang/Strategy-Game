@@ -13,6 +13,9 @@
 use glam::{DVec2, DVec3};
 
 use super::config::FloatingOrigin;
+use super::crossings::Mover;
+use super::waits::Openings;
+use super::works::{Item, Layer};
 use super::settlement::{self, Settlement};
 use crate::world::{World, flags};
 
@@ -33,7 +36,6 @@ const MAX_CUT_M: f64 = 13.0;
 const WATER_CLEAR_M: f64 = 5.0;
 /// How far the earthworks reach to either side of the line (m).
 const REACH_M: f32 = 64.0;
-const BIN_M: f64 = 128.0;
 const PLATFORM_M: f64 = 128.0;
 /// Each train works a stretch of about this length between two halts.
 const SECTION_M: f64 = 3_200.0;
@@ -117,10 +119,7 @@ pub struct Lift {
     b: f64,
     /// How far the span rises (m).
     raise: f64,
-    /// All its openings come round again after this long (s).
-    period: f64,
-    /// When it must stand open, within one period, in order.
-    ups: Vec<(f64, f64)>,
+    when: Openings,
 }
 
 /// Seconds the span takes to rise or to come down.
@@ -130,40 +129,29 @@ const HOLD_M: f64 = 22.0;
 
 impl Lift {
     fn new(a: f64, b: f64, deck_m: f64, p: &super::canal::Passage) -> Self {
-        // Rounds are 600 s or 900 s doubled: together they repeat after thrice the longest.
-        let mut period = p.boats.iter().map(|b| b.0).fold(0.0, f64::max);
-        while p.boats.iter().any(|b| (period / b.0).fract() > 1e-6) {
-            period += p.boats.iter().map(|b| b.0).fold(0.0, f64::max);
-        }
-        let mut all: Vec<(f64, f64)> = Vec::new();
-        for (round, busy) in &p.boats {
-            for k in 0..(period / round).round() as u32 {
-                all.extend(busy.iter().map(|(a, b)| (a + k as f64 * round, b + k as f64 * round)));
-            }
-        }
-        all.sort_by(|x, y| x.0.total_cmp(&y.0));
-        // It does not come down for a moment.
-        let mut ups: Vec<(f64, f64)> = Vec::new();
-        for u in all {
-            match ups.last_mut() {
-                Some(l) if u.0 - l.1 < 3.0 * LIFT_S => l.1 = l.1.max(u.1),
-                _ => ups.push(u),
-            }
-        }
-        Self { a, b, raise: (p.top + 5.0 - deck_m).max(6.0), period, ups }
+        let when = Openings::new(&p.boats, LIFT_S, 3.0 * LIFT_S);
+        Self { a, b, raise: (p.top + 5.0 - deck_m).max(6.0), when }
     }
 
     /// How far open it stands: 0 shut, 1 up.
     fn open(&self, time_s: f64) -> f64 {
-        let t = time_s.rem_euclid(self.period);
-        let out = |t: f64| self.ups.iter().map(|u| (u.0 - t).max(t - u.1)).fold(f64::MAX, f64::min);
-        let off = out(t).min(out(t - self.period)).min(out(t + self.period));
-        let x = (1.0 - off / LIFT_S).clamp(0.0, 1.0);
-        x * x * (3.0 - 2.0 * x)
+        self.when.open(time_s)
     }
 }
 
 impl Line {
+    /// Whether the line lies on the ground, cut or banked, at step `j`.
+    pub fn on_earth(&self, j: usize) -> bool {
+        self.way.get(j) == Some(&Way::Earth)
+    }
+
+    /// How far the rails lie over the ground as it was at `s` (m; below 0 in a cutting).
+    pub fn height(&self, s: f64) -> f64 {
+        let i = ((s / self.step) as usize).min(self.level.len() - 2);
+        let mean = |v: &[f64]| (v[i] + v[i + 1]) * 0.5;
+        mean(&self.level) - mean(&self.ground)
+    }
+
     pub fn length(&self) -> f64 {
         (self.points.len().max(1) - 1) as f64 * self.step
     }
@@ -747,9 +735,9 @@ impl Train {
             return;
         }
         // The bridges' openings come round together after this long.
-        let longest = lifts.iter().map(|l| l.period).fold(0.0, f64::max);
+        let longest = lifts.iter().map(|l| l.when.period).fold(0.0, f64::max);
         let mut all = longest;
-        while lifts.iter().any(|l| (all / l.period).fract() > 1e-6) {
+        while lifts.iter().any(|l| (all / l.when.period).fract() > 1e-6) {
             all += longest;
         }
         self.from_s = -phase * all;
@@ -1097,6 +1085,46 @@ impl Railways {
         }
     }
 
+    /// When trains are about the place `s` m along line `l`: what the gates of a level crossing
+    /// there go by. `near_m`: from the train's nearest end.
+    pub fn passing(&self, l: usize, s: f64, near_m: f64) -> Vec<Openings> {
+        let of = |t: &Train| {
+            let half = t.length() * 0.5;
+            if s < t.s0 - near_m || s > t.s1 + near_m {
+                return None;
+            }
+            let near = |time_s: f64| (s - t.motion(t.from_s + time_s).0).abs() < half + near_m + 12.0;
+            let mut busy: Vec<(f64, f64)> = Vec::new();
+            for time_s in (0..t.period as usize).map(|k| k as f64).filter(|k| near(*k)) {
+                match busy.last_mut() {
+                    Some(b) if time_s - b.1 < 1.5 => b.1 = time_s,
+                    _ => busy.push((time_s, time_s)),
+                }
+            }
+            // (By the clock, not the train's own timetable.)
+            let from = t.from_s.rem_euclid(t.period);
+            let clock = busy.iter().flat_map(|b| [(b.0 + from, b.1 + from), (b.0 + from - t.period, b.1 + from - t.period)]);
+            let busy: Vec<(f64, f64)> = clock.filter(|b| b.1 > 0.0 && b.0 < t.period).collect();
+            (!busy.is_empty()).then(|| Openings::new(&[(t.period, busy)], 1.0, 4.0))
+        };
+        self.trains.iter().filter(|(k, _)| *k == l).filter_map(|(_, t)| of(t)).collect()
+    }
+
+    /// Where the trains are, in short parts, for what opens by them.
+    pub fn movers(&self, time_s: f64, out: &mut Vec<Mover>) {
+        for (l, t) in &self.trains {
+            let (mid, half) = (t.motion(time_s).0, t.length() * 0.5);
+            let at = |s: f64| {
+                let p = self.lines[*l].at(s.clamp(0.0, self.lines[*l].length()));
+                DVec2::new(p.x, p.z)
+            };
+            out.extend((-1..=1).map(|k| {
+                let c = mid + f64::from(k) * half * 2.0 / 3.0;
+                Mover::new(Layer::Rail, *l, at(c - half / 3.0), at(c + half / 3.0))
+            }));
+        }
+    }
+
     fn trains(&self) -> impl Iterator<Item = (&Line, &Train)> + '_ {
         self.trains.iter().map(|(i, t)| (&self.lines[*i], t))
     }
@@ -1127,14 +1155,9 @@ impl Railways {
         }
     }
 
-    /// The line's marks on the ground for the shaders (rail_ground.wgsl): a coarse grid of
-    /// bins, then the segments they list.
-    /// `[bins x, bins z, first segment word, segments]`, bin offsets, bin lists, segments
-    /// (`x0 z0 x1 z1 level0 level1 half0 half1 way other-half`: half the strip's width on the
-    /// platform's side at each end and on the other side; f32 bits).
-    pub fn ground_words(&self, world_m: (f64, f64)) -> Vec<u32> {
-        let mut segs: Vec<[f32; 10]> = Vec::new();
-        for line in &self.lines {
+    /// The lines for the ground shaders (rail_ground.wgsl), stretch by stretch.
+    pub fn stretches(&self, out: &mut Vec<Item>) {
+        for (l, line) in self.lines.iter().enumerate() {
             let n = line.points.len();
             // The strip widens toward a station, on the platform's side, over some 60 m.
             let half = |i: usize| {
@@ -1144,39 +1167,15 @@ impl Railways {
             };
             for i in 0..n - 1 {
                 let (a, b) = (line.points[i], line.points[i + 1]);
-                segs.push([
+                let words = vec![
                     a.x as f32, a.y as f32, b.x as f32, b.y as f32,
                     line.level[i] as f32, line.level[i + 1] as f32, half(i), half(i + 1),
                     line.way[i] as u32 as f32, FORMATION_HALF_M,
-                ]);
+                    ((line.ground[i] + line.ground[i + 1]) * 0.5) as f32, l as f32,
+                ];
+                out.push(Item { layer: Layer::Rail, reach_m: f64::from(REACH_M), words });
             }
         }
-        if segs.is_empty() {
-            return vec![0, 0, 4, 0];
-        }
-        let nx = (world_m.0 / BIN_M).ceil() as usize;
-        let nz = (world_m.1 / BIN_M).ceil() as usize;
-        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nx * nz];
-        for (i, s) in segs.iter().enumerate() {
-            let cell = |v: f32, n: usize| ((v as f64 / BIN_M).floor().max(0.0) as usize).min(n - 1);
-            for z in cell(s[1].min(s[3]) - REACH_M, nz)..=cell(s[1].max(s[3]) + REACH_M, nz) {
-                for x in cell(s[0].min(s[2]) - REACH_M, nx)..=cell(s[0].max(s[2]) + REACH_M, nx) {
-                    bins[z * nx + x].push(i as u32);
-                }
-            }
-        }
-        let listed: usize = bins.iter().map(Vec::len).sum();
-        let first = 4 + nx * nz + 1 + listed;
-        let mut out = vec![nx as u32, nz as u32, first as u32, segs.len() as u32];
-        let mut at = (4 + nx * nz + 1) as u32;
-        for b in &bins {
-            out.push(at);
-            at += b.len() as u32;
-        }
-        out.push(at);
-        bins.iter().for_each(|b| out.extend_from_slice(b));
-        segs.iter().for_each(|s| out.extend(s.iter().map(|v| v.to_bits())));
-        out
     }
 
     /// The buildings beside the platforms, drawn as houses.
@@ -1379,7 +1378,7 @@ impl Railways {
                     .iter()
                     .map(|x| {
                         let p = l.at((x.a + x.b) * 0.5);
-                        let ups: Vec<String> = x.ups.iter().take(4).map(|u| format!("{:.0}-{:.0}", u.0, u.1)).collect();
+                        let ups: Vec<String> = x.when.ups.iter().take(4).map(|u| format!("{:.0}-{:.0}", u.0, u.1)).collect();
                         let held = self.trains.iter().filter(|(k, _)| *k == i).flat_map(|(_, t)| t.holds(x));
                         let held: Vec<String> = held.take(4).map(|h| format!("{:.0}-{:.0}", h.0, h.1)).collect();
                         format!(
@@ -1387,7 +1386,7 @@ impl Railways {
                             p.x,
                             p.z,
                             ups.join(" "),
-                            x.period,
+                            x.when.period,
                             held.join(" ")
                         )
                     })
@@ -1508,7 +1507,7 @@ mod tests {
     fn trains_wait_for_an_open_bridge() {
         let boats = vec![(1200.0, vec![(100.0, 190.0), (700.0, 800.0)]), (1800.0, vec![(900.0, 960.0)])];
         let lift = Lift::new(2000.0, 2090.0, 10.0, &super::super::canal::Passage { top: 30.0, boats });
-        assert_eq!(lift.period, 3600.0);
+        assert_eq!(lift.when.period, 3600.0);
         for seed in 0..12 {
             let t = Train::new(500.0, 4000.0, seed, std::slice::from_ref(&lift));
             assert!(t.runs.len() > 2, "train {seed} never crosses");

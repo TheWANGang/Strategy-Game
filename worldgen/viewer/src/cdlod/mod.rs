@@ -16,9 +16,13 @@ pub mod railway;
 mod citizens;
 mod citizens_railway;
 mod citizens_roads;
+mod crossings;
 mod citizens_village;
 pub mod river_sdf;
+mod road_lead;
 mod roads;
+mod waits;
+mod works;
 pub mod settlement;
 pub mod shaders;
 pub mod weather;
@@ -294,6 +298,12 @@ pub struct CdlodRenderer {
     life_rev: Option<u32>,
     /// The roads between the settlements, and who is on them.
     roads: Vec<roads::Road>,
+    /// The roads and the lines as planned, before they met; where the
+    /// roads were led across, and whether they are shown.
+    planned: (Vec<roads::Road>, railway::Railways),
+    road_sites: Vec<road_lead::Site>,
+    roads_shown: bool,
+    crossings: crossings::Crossings,
     traffic: citizens_roads::Traffic,
     railways: railway::Railways,
     /// Lines planned, waiting for the streams to settle, then for the ground along them.
@@ -391,7 +401,7 @@ impl CdlodRenderer {
         let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let still_shadow_tex = device.create_texture(&shadow_desc);
         let still_shadow_view = still_shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let rail_ground_buf = works_buffer(device, &[0, 0, 4, 0], &[0, 0, 4, 0]);
+        let rail_ground_buf = works_buffer(device, &works::index(&[], (0.0, 0.0)));
         let shadow_samp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cdlod shadow sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -550,6 +560,10 @@ impl CdlodRenderer {
             life: Vec::new(),
             life_rev: None,
             roads: Vec::new(),
+            planned: Default::default(),
+            road_sites: Vec::new(),
+            roads_shown: false,
+            crossings: crossings::Crossings::new(device),
             traffic: citizens_roads::Traffic::new(&[], &[]),
             railways: railway::Railways::default(),
             rail_survey: None,
@@ -795,6 +809,7 @@ impl CdlodRenderer {
             .collect();
         self.roads = roads::plan(world, self.scale.cell_m, &segs, &mut self.settlements);
         log::info!("cdlod roads: {}", roads::summary(&self.roads));
+        self.planned.0 = self.roads.clone();
         for st in &mut self.settlements {
             st.show_ways_out(self.citizens_on);
         }
@@ -844,8 +859,9 @@ impl CdlodRenderer {
         self.canal_pending = None;
         self.canal_survey = None;
         // Canals are read off the bare ground.
-        self.adopt_railways(device, railway::Railways::default());
-        self.adopt_canals(device, canal::Canals::default());
+        self.planned.1 = railway::Railways::default();
+        self.adopt_canals(device, queue, canal::Canals::default());
+        self.cross(device, queue);
         if self.canals_on {
             let rivers = &self.river_segs[..self.river_count as usize];
             self.canal_survey = Some(canal::Survey::new(world, self.scale.cell_m, rivers, &self.settlements));
@@ -882,7 +898,7 @@ impl CdlodRenderer {
                     Ok(ground) => {
                         let canals = survey.level(bytemuck::cast_slice(&ground));
                         log::info!("cdlod canals: {}", canals.summary());
-                        self.adopt_canals(device, canals);
+                        self.adopt_canals(device, queue, canals);
                     }
                     Err(e) => log::warn!("cdlod canals: the ground read failed ({e}); none are dug"),
                 }
@@ -891,13 +907,13 @@ impl CdlodRenderer {
         self.canal_survey.is_none() && self.canal_pending.is_none()
     }
 
-    fn adopt_canals(&mut self, device: &wgpu::Device, canals: canal::Canals) {
+    fn adopt_canals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, canals: canal::Canals) {
         if canals.canals.is_empty() && self.canals.canals.is_empty() {
             return;
         }
         self.cottages = canals.cottages();
         self.canals = canals;
-        self.ground_reworked(device);
+        self.cross(device, queue);
     }
 
     /// Where a canal view for the headless tools should look (canal.rs `site`).
@@ -918,10 +934,12 @@ impl CdlodRenderer {
     fn lay_railways(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
         self.rail_pending = None;
         self.rail_survey = None;
-        self.adopt_railways(device, railway::Railways::default());
         if self.railways_on {
             self.rail_survey = Some(railway::Survey::new(world, self.scale.cell_m, &self.settlements));
         }
+        // (Read off the ground without the roads' ramps: those wait for the lines.)
+        self.planned.1 = railway::Railways::default();
+        self.cross(device, queue);
         // Natively the read is back at once, so the first frame already has the lines.
         self.step_railways(device, queue, cfg!(not(target_arch = "wasm32")));
     }
@@ -935,42 +953,75 @@ impl CdlodRenderer {
                 if !probes.is_empty() {
                     let pending = self.read_ground(device, queue, &probes);
                     self.rail_pending = Some((survey, pending));
+                } else {
+                    self.cross(device, queue);
                 }
             }
         }
-        self.settle_railways(device, wait);
+        self.settle_railways(device, queue, wait);
     }
 
     /// Levels the planned lines once the ground read along them is back.
-    fn settle_railways(&mut self, device: &wgpu::Device, wait: bool) {
+    fn settle_railways(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, wait: bool) {
         let Some(res) = self.rail_pending.as_ref().and_then(|(_, p)| p.take(device, wait)) else { return };
         let Some((survey, _)) = self.rail_pending.take() else { return };
         match res {
             Ok(ground) => {
                 let railways = survey.level(bytemuck::cast_slice(&ground));
-                self.adopt_railways(device, railways);
+                self.adopt_railways(device, queue, railways);
                 log::info!("cdlod railways: {}", self.railways.summary());
             }
-            Err(e) => log::warn!("cdlod railways: the ground read failed ({e}); none are laid"),
+            Err(e) => {
+                log::warn!("cdlod railways: the ground read failed ({e}); none are laid");
+                self.cross(device, queue);
+            }
         }
     }
 
     /// Everything synthesised before is dropped: the earthworks change the ground.
-    fn adopt_railways(&mut self, device: &wgpu::Device, mut railways: railway::Railways) {
+    fn adopt_railways(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, railways: railway::Railways) {
         if railways.lines.is_empty() && self.railways.lines.is_empty() {
             return;
         }
-        railways.span(|p| self.canals.wants_clear(p));
-        railways.timetable(|deck| self.canals.passage(deck));
-        self.stations = railways.stations();
-        self.railways = railways;
-        self.ground_reworked(device);
+        self.planned.1 = railways;
+        self.cross(device, queue);
     }
 
-    /// Hands the shaders the earthworks as they now are.
-    fn ground_reworked(&mut self, device: &wgpu::Device) {
-        let size = self.world_size_m();
-        self.rail_ground_buf = works_buffer(device, &self.railways.ground_words(size), &self.canals.ground_words(size));
+    /// Lays the lines from their plans, the roads only if they are shown, and times what moves on
+    /// them. (All of it stands in for the game; from here on only the lines count.)
+    fn cross(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let (mut roads, mut railways) = self.planned.clone();
+        railways.span(|p| self.canals.wants_clear(p));
+        railways.timetable(|deck| self.canals.passage(deck));
+        self.roads_shown = self.citizens_on;
+        // While the ground is still to be read for a plan, no road may have changed it.
+        let surveying = self.canal_survey.is_some() || self.canal_pending.is_some() || self.rail_survey.is_some() || self.rail_pending.is_some();
+        self.road_sites.clear();
+        if self.roads_shown && !surveying {
+            self.road_sites = road_lead::lead(&mut roads, &railways, &self.canals);
+            road_lead::waits(&self.road_sites, &mut roads, &railways, &self.canals);
+            log::info!("cdlod roads led over: {}", road_lead::summary(&self.road_sites, &roads));
+        }
+        self.roads = roads;
+        self.stations = railways.stations();
+        self.railways = railways;
+        // Whoever is on the way goes by the roads as they now are.
+        self.life.clear();
+        self.life_rev = None;
+        self.ground_reworked(device, queue, self.roads_shown && !surveying);
+    }
+
+    /// Hands the shaders the lines as they now are; they work out the crossings.
+    fn ground_reworked(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, roads: bool) {
+        let mut items = Vec::new();
+        self.railways.stretches(&mut items);
+        self.canals.stretches(&mut items);
+        let built = items.len();
+        if roads && built > 0 {
+            self.roads.iter().enumerate().for_each(|(k, r)| r.stretches(k, &mut items));
+        }
+        self.rail_ground_buf = works_buffer(device, &works::index(&items, self.world_size_m()));
+        self.crossings.work_out(device, queue, &self.rail_ground_buf, (items.len() - built) as u32);
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
         self.forest.invalidate();
@@ -980,7 +1031,7 @@ impl CdlodRenderer {
     /// Where a railway view for the headless tools should look (railway.rs `site`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
-        self.railways.site(tag, self.time_override_s.unwrap_or(0.0) as f64)
+        road_lead::site(&self.road_sites, tag).or_else(|| self.railways.site(tag, self.time_override_s.unwrap_or(0.0) as f64))
     }
 
     /// The river segments as drawn (levels from the ground, once settled).
@@ -1204,6 +1255,9 @@ impl CdlodRenderer {
             self.settle_river_levels(device, false);
         }
         self.step_railways(device, queue, false);
+        if self.roads_shown != self.citizens_on {
+            self.cross(device, queue);
+        }
         self.take_heights(device, false);
         if self.g_size != [g_w, g_h] || self.g_albedo_view.is_none() {
             let mk_tex = |label, format| {
@@ -1488,6 +1542,12 @@ impl CdlodRenderer {
         };
         let rail_buf = vertex_buf("cdlod rail solids", bytemuck::cast_slice(&rail.solids));
         let canals = self.canals.draw(target_world, view_r, art_px_m, time_s as f64, &origin);
+        let mut movers = Vec::new();
+        self.railways.movers(time_s as f64, &mut movers);
+        self.canals.movers(time_s as f64, &mut movers);
+        self.crossings.show(device, queue, &mut encoder, &self.rail_ground_buf, (here, view_r, art_px_m), &movers, &origin);
+        // Gates seen from close by throw shadows that move with them.
+        let gates_move = self.crossings.any && art_px_m < 1.5;
         let canal_buf = vertex_buf("cdlod canal solids", bytemuck::cast_slice(&canals.solids));
         let (canal_still, canal_all) = (canals.still as u32, canals.solids.len() as u32);
         let puffs = [rail.puffs, canals.puffs].concat();
@@ -1588,7 +1648,7 @@ impl CdlodRenderer {
 
         // Whatever moves by itself and throws a shadow.
         let shadowed_people = if crowd.throws_shadows() { citizen_count } else { 0 };
-        let movers = rail_all > rail_still || canal_all > canal_still || shadowed_people > 0;
+        let movers = rail_all > rail_still || canal_all > canal_still || shadowed_people > 0 || gates_move;
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -1712,6 +1772,10 @@ impl CdlodRenderer {
             self.forest.draw(&mut spass, &forest_bg, &house_buf, house_count, half_width_m, true);
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, true);
             self.forest.draw_canals(&mut spass, &forest_bg, &canal_buf, 0..canal_still, true);
+            self.forest.draw_crossings(&mut spass, &forest_bg, &self.crossings, false, true);
+            if !gates_move {
+                self.forest.draw_crossings(&mut spass, &forest_bg, &self.crossings, true, true);
+            }
             self.cached_shadow_key = shadow_key;
         }
         // What moves is drawn over a copy of the kept map.
@@ -1738,6 +1802,9 @@ impl CdlodRenderer {
             spass.set_bind_group(0, &scene_bg, &[]);
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, rail_still..rail_all, true);
             self.forest.draw_canals(&mut spass, &forest_bg, &canal_buf, canal_still..canal_all, true);
+            if gates_move {
+                self.forest.draw_crossings(&mut spass, &forest_bg, &self.crossings, true, true);
+            }
             self.forest.draw_citizens(&mut spass, &forest_bg, &citizen_buf, shadowed_people, true);
         }
         self.movers_shadowed = movers;
@@ -1806,6 +1873,8 @@ impl CdlodRenderer {
             self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
             self.forest.draw_rail(&mut rpass, &forest_bg, &rail_buf, 0..rail_all, false);
             self.forest.draw_canals(&mut rpass, &forest_bg, &canal_buf, 0..canal_all, false);
+            self.forest.draw_crossings(&mut rpass, &forest_bg, &self.crossings, false, false);
+            self.forest.draw_crossings(&mut rpass, &forest_bg, &self.crossings, true, false);
             self.forest.draw_citizens(&mut rpass, &forest_bg, &citizen_buf, citizen_count, false);
             self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, puffs.len() as u32);
         }
@@ -2043,13 +2112,11 @@ impl CdlodRenderer {
     }
 }
 
-/// The railways' and the canals' words for the ground shaders in one buffer (a stage may bind
-/// few); the last word says where the canals' begin.
-fn works_buffer(device: &wgpu::Device, rail: &[u32], canals: &[u32]) -> wgpu::Buffer {
-    let words = [rail, canals, &[rail.len() as u32]].concat();
+/// The index of all that is built for the ground shaders (works.rs).
+fn works_buffer(device: &wgpu::Device, words: &[u32]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("cdlod earthworks"),
-        contents: bytemuck::cast_slice(&words),
+        contents: bytemuck::cast_slice(words),
         usage: wgpu::BufferUsages::STORAGE,
     })
 }

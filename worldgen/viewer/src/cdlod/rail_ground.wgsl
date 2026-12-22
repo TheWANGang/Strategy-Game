@@ -15,47 +15,20 @@ const EARTH_WORN_M: f32 = 2.4;
 const RAIL_REACH_M: f32 = 64.0;
 const FELLED_M: f32 = 30.0;
 const FELLED_VIADUCT_M: f32 = 46.0;
-const RAIL_BIN_M: f32 = 128.0;
 // The levelled strip lies this far under rail level: ballast, sleepers and rails.
 const RAIL_BED_M: f32 = 1.0;
 
-// `Railways::ground_words`.
-@group(0) @binding(14) var<storage, read> rail_words: array<u32>;
-
-struct RailNear {
-    d: f32,     // from the centreline (m)
-    level: f32, // rail level there (m)
-    hw: f32,    // half the levelled strip on this side (m)
-    way: f32,
+// The stretch of line at word `s` (`Railways::stretches`), if it is the nearest yet.
+fn rail_take(s: u32, t: f32, d: f32, platform_side: bool) {
+    if d < g_rail.d && d < RAIL_REACH_M {
+        let hw = select(works_f(s + 9u), mix(works_f(s + 6u), works_f(s + 7u), t), platform_side);
+        g_rail = RailNear(d, mix(works_f(s + 4u), works_f(s + 5u), t), hw, works_f(s + 8u));
+    }
 }
 
-fn rail_f(i: u32) -> f32 {
-    return bitcast<f32>(rail_words[i]);
-}
-
-// The stretch of line nearest a world point; `d` is 1e4 where none is in reach.
 fn rail_near(xz: vec2<f32>) -> RailNear {
-    var o = RailNear(1e4, 0.0, 0.0, 0.0);
-    if rail_words[3] == 0u {
-        return o;
-    }
-    let dims = vec2<i32>(vec2<u32>(rail_words[0], rail_words[1]));
-    let b = clamp(vec2<i32>(floor(xz / RAIL_BIN_M)), vec2<i32>(0), dims - 1);
-    let at = 4u + u32(b.y * dims.x + b.x);
-    for (var k = rail_words[at]; k < rail_words[at + 1u]; k++) {
-        let s = rail_words[2] + rail_words[k] * 10u;
-        let p0 = vec2<f32>(rail_f(s), rail_f(s + 1u));
-        let ba = vec2<f32>(rail_f(s + 2u), rail_f(s + 3u)) - p0;
-        let t = clamp(dot(xz - p0, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
-        let d = length(xz - p0 - ba * t);
-        if d < o.d && d < RAIL_REACH_M {
-            let rel = xz - p0;
-            let platform_side = ba.x * rel.y - ba.y * rel.x > 0.0;
-            let hw = select(rail_f(s + 9u), mix(rail_f(s + 6u), rail_f(s + 7u), t), platform_side);
-            o = RailNear(d, mix(rail_f(s + 4u), rail_f(s + 5u), t), hw, rail_f(s + 8u));
-        }
-    }
-    return o;
+    works_find(xz);
+    return g_rail;
 }
 
 // The ground after the earthworks: bed, water, bank distance and moisture in and out.
@@ -70,7 +43,8 @@ fn rail_earthworks(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
     // Where a side meets the ground as it was, rain rounds the edge over; the strip stays true.
     let worn = max(EARTH_WORN_M * smoothstep(0.0, 4.0, out), 0.01);
     o.x = smin(o.x, bed + out * CUT_SLOPE, worn);
-    let bank = bed - out * BANK_SLOPE;
+    // A road goes through a high bank by an arch, which holds the earth back either side.
+    let bank = min(bed - out * BANK_SLOPE, select(1e5, g.x + g_under * 1.2, g_under < 1e3));
     if r.way == WAY_EARTH {
         if o.x < bank {
             o.z = max(o.z, 26.0); // made ground is no river bank
@@ -94,6 +68,10 @@ fn felled(xz: vec2<f32>, rnd: f32) -> bool {
         return true;
     }
     let r = rail_near(xz);
+    // Nor in the way of whoever looks out for a train at a crossing.
+    if g_open < 6.0 * rnd {
+        return true;
+    }
     if r.way == WAY_TUNNEL {
         return false;
     }

@@ -70,6 +70,7 @@ or computed goes in sim.
 | [0035](presentation/0035-railways-as-a-drawn-layer.md) | presentation | Railways as a drawn layer over the world | Proposed | world viewer |
 | [0036](sim/0036-parcel-tree.md) | sim | Parcels are stored as a tree, by difference | Proposed | `sim`, presentation, game-design |
 | [0038](presentation/0038-canals-as-a-drawn-layer.md) | presentation | Canals as a drawn layer over the world | Proposed | world viewer |
+| [0039](presentation/0039-crossings-worked-out-by-shaders.md) | presentation | Crossings worked out by shaders from the lines alone | Proposed | world viewer |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |

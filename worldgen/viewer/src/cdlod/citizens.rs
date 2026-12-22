@@ -225,6 +225,16 @@ impl Route {
         self.at.last().copied().unwrap_or(0.0)
     }
 
+    /// How far along it comes nearest to `p`.
+    pub fn nearest(&self, p: DVec2) -> f64 {
+        let on = self.points.windows(2).zip(&self.at).map(|(w, at)| {
+            let d = w[1] - w[0];
+            let t = ((p - w[0]).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            (w[0].lerp(w[1], t).distance_squared(p), at + d.length() * t)
+        });
+        on.min_by(|a, b| a.0.total_cmp(&b.0)).map_or(0.0, |x| x.1)
+    }
+
     pub fn point(&self, s: f64) -> DVec2 {
         let i = self.at.partition_point(|a| *a <= s).clamp(1, self.points.len() - 1);
         let (a, b) = (self.at[i - 1], self.at[i]);
