@@ -39,7 +39,9 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let c = lat_point_of(vec2<i32>(gid.xy));
     let idx = lat_slot(c);
-    if lat_holds(idx) || lat_weight(c) <= 0.01 {
+    // Clouds, rain and lightning change the light on land even when the view is still.
+    let weather_moves = any_weather();
+    if lat_weight(c) <= 0.01 || (light_holds(c, idx) && !weather_moves) {
         return;
     }
     let pt = lat_out[idx];
@@ -47,13 +49,12 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     let y0 = surface_y(pt.f0);
     let pos = vec3<f32>(xz.x - u.origin.x, y0, xz.y - u.origin.z);
     let clip = u.view_proj * vec4<f32>(pos, 1.0);
-    // Taller than wide: a point's height moves it up or down the screen, never sideways.
-    if any(abs(clip.xy) > vec2<f32>(1.18, 1.85)) {
+    if any(abs(clip.xy) > LAT_SEEN) {
         return;
     }
     let g = unpack4x8unorm(pt.pk.x);
     let nk = unpack4x8unorm(pt.pk.y);
-    let id = u32(round(g.r * 255.0));
+    var id = u32(round(g.r * 255.0));
     let tone = (g.g - 0.5) * 8.0;
     let sclass = nk.w;
     var col = vec3<f32>(1.0, 0.0, 1.0);
@@ -74,12 +75,19 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         if wl < 4.5 && lt_sunlit(pos, u.sun.xyz) < 0.5 {
             wl -= 1.0;
         }
+        // A cloud takes one whole shade off water, with no rim, so the shape stays clean.
+        if wl < 4.5 {
+            wl += splash(xz, y0, art) + 3.0 * lightning_at(xz) - storm_gloom(xz) - floor(cloud_at(vec3<f32>(xz.x, y0, xz.y)));
+        }
         col = lt_shade(id, clamp(water_shade(i32(floor(wl + 0.5))), 0, 5));
     } else {
         let n0 = normalize(nk.xyz * 2.0 - 1.0);
         // Facets: the ground is lit as world-fixed cells (never under an art pixel), each
         // tilted its own way at three nested sizes, the way a crown's leaf cells each face
         // the sun their own way. How faceted a material is is art's (art/ground.wgsl).
+        if snow_covers(n0, xz, art) {
+            id = MAT_SNOW;
+        }
         let n = ground_facet(id, n0, xz, art);
         let top0 = y0 + select(0.0, CANOPY_TOP_M, sclass > 0.85);
         // Sky: the horizon over the stored ground in eight directions, near (2 art px) and
@@ -128,6 +136,8 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         li.pos = pos;
         li.hearth = u.hearth;
         li.half_width_m = u.sun.w;
+        li.cloud = cloud_at(vec3<f32>(xz.x, y0, xz.y));
+        li.lift = weather_lift(id, xz, li.cloud, 1.0) + splash(xz, y0, art);
         // Broad light: the normals of the dabs two art pixels round, on the same surface.
         var nsum = n;
         let offs = array<vec2<f32>, 4>(right * 2.0, -right * 2.0, up * 2.0, -up * 2.0);

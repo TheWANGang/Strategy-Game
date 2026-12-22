@@ -64,6 +64,30 @@ fn fog_level(f: FogIn) -> f32 {
     return FOG_FLAT + l * mix(1.0, FOG_FAR_CALM, far) - FOG_FAR_DROP * far;
 }
 
+// --- Where weather and fog meet ---
+// The player knows the weather over the land they know. Going out from there it dissolves into
+// the bank: clouds take the bank's colours, then thin away as the bank closes, rain fades, and
+// the bank near the edge is as dark as the sky over it.
+fn weather_known(d: f32, fray: f32) -> f32 {
+    return 1.0 - smoothstep(-150.0, 1100.0, d + fray * 500.0);
+}
+
+// The bank carries the shade of that sky further out than any cloud, so it never glows beside
+// a storm.
+fn weather_on_fog(d: f32) -> f32 {
+    return 1.0 - smoothstep(300.0, 4200.0, d);
+}
+
+// Whether a dab of cloud takes the bank's palette: more of them the nearer the edge.
+fn cloud_in_fog_ink(d: f32, grain: f32) -> bool {
+    return smoothstep(-900.0, 250.0, d) > grain;
+}
+
+// Shades the weather overhead takes off the bank.
+fn fog_gloom(cloud: f32, storm: f32) -> f32 {
+    return 0.7 * cloud + 1.5 * storm;
+}
+
 // Remembered land: colour drained towards cool ink, darks lifted a little and lights held
 // down. A fixed map of each palette colour, so the picture stays a small palette.
 fn remembered(c: vec3<f32>) -> vec3<f32> {

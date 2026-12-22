@@ -38,10 +38,14 @@ pub const DUMP_FORMAT: &str = "worldgen-viewer/view-dump";
 /// (TREE_SEASON is read once per process, so before anything renders).
 pub const RENDER_ENV: &[&str] = &[
     "TREE_SEASON",
+    "VIEWER_WEATHER",
     "CDLOD_SUN",
     "CDLOD_NO_TREES",
     "CDLOD_REGIONS",
     "SHOW_PARCELS",
+    "RAILWAYS",
+    "CITIZENS",
+    "VILLAGE_DENSITY",
     "VIEWER_SHADER_DIR",
 ];
 
@@ -165,6 +169,8 @@ pub struct FrameRecord {
     pub time_fixed: bool,
     /// 0 summer, 1 autumn, 2 winter, 3 spring.
     pub season: i32,
+    #[serde(default)]
+    pub weather: weather::Weather,
     pub river_count: u32,
     pub world_m: [f64; 2],
     pub sea_level_m: f32,
@@ -532,6 +538,16 @@ impl CdlodRenderer {
         if let (Some(b), Some(g)) = (borders.as_mut(), game) {
             b.regions = borders_record(Some(g), None, None, false, true).regions;
         }
+        // Railways are switched while running too (View > Railways): what was drawn counts.
+        let mut env = render_env();
+        env.remove("RAILWAYS");
+        env.remove("CITIZENS");
+        if self.citizens_on {
+            env.insert("CITIZENS".into(), "1".into());
+        }
+        if self.railways_on {
+            env.insert("RAILWAYS".into(), "1".into());
+        }
         let unix_time_s = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -553,7 +569,7 @@ impl CdlodRenderer {
                 at_rest: self.fog.at_rest(),
             }),
             app,
-            env: render_env(),
+            env,
             constants: constants(),
             build: build_record(),
             image: image.map(|(rgba, size, file)| ImageRecord {
@@ -679,6 +695,7 @@ pub(super) fn record_frame(
         time_s: asked.time_s,
         time_fixed,
         season: season(),
+        weather: r.weather,
         river_count: r.river_count,
         world_m: [ww, wh],
         sea_level_m: r.sea_level_m,
@@ -920,6 +937,7 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
     let f = &dump.frame;
     let target = DVec3::from_array(f.target_m);
     renderer.time_override_s = Some(f.time_s);
+    renderer.weather = f.weather;
     if !f.time_fixed {
         notes.push(format!(
             "the original frame ran on the wall clock; replayed at its recorded time {:.4} s",

@@ -13,6 +13,9 @@ struct Frame {
     cam_right: vec4<f32>, // xyz: camera right
     cam_up: vec4<f32>,    // xyz: camera up, w: shadow_texel
     hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active (0/1)
+    weather: vec4<f32>,   // x: cloud cover, y: rain, z: snowfall, w: lightning (0..1; weather.rs)
+    weather_ground: vec4<f32>, // x: wetness, y: settled snow (0..1), z: wind (m/s)
+    disaster: vec4<f32>,  // xy: middle (world m), z: reach (m), w: strength (0..1; 0: none)
 }
 
 @group(0) @binding(0) var<uniform> u: Frame;

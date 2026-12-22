@@ -39,6 +39,12 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
     let cell_m = scale.cell_m as f32;
     let (ww_m, wh_m) = scale.world_size_m(w, h);
 
+    // A place by its world metres (`at:8638,13176`), the same whatever is drawn there.
+    let place = focus_tag.strip_prefix("at:").and_then(|p| p.split_once(','));
+    if let Some((x, z)) = place.and_then(|(x, z)| Some((x.parse::<f64>().ok()?, z.parse::<f64>().ok()?))) {
+        let cell = |v: f64, n: usize| ((v / scale.cell_m) as usize).min(n - 1);
+        return DVec3::new(x, t.surface_m(cell(z, h) * w + cell(x, w)) as f64, z);
+    }
     if focus_tag == "wood" || focus_tag == "spruce" {
         // Open woodland nearest the start, broadleaf (oak, beech, lime) or spruce and fir:
         // single trees with ground between them, for judging trees close up.
@@ -357,6 +363,9 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
         let (game, sel) = crate::regions::dummy_game(&world);
         renderer.set_borders(&queue, Some(&game), sel, None, std::env::var_os("SHOW_PARCELS").is_some());
     }
+    if let Some(p) = renderer.railway_site(focus_tag) {
+        target = p;
+    }
     let pitch = 36.0_f32;
     let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
     // Everything needed to draw this frame again (`--view-replay`), before the timing frames.
@@ -416,7 +425,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless animated sequence renderer on the hardware GPU (Vulkan HighPerformance):
-/// `worldgen-viewer --cdlod-anim out_dir [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak] [frames] [fps]`
+/// `worldgen-viewer --cdlod-anim out_dir [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak|at:x,z|rail..] [frames] [fps] [from_s]`
 pub fn run_anim(args: &[String]) -> Result<(), String> {
     let out_dir = args.first().cloned().unwrap_or_else(|| "anim_frames".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
@@ -433,7 +442,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
     let world = world::generate(&preset, seed, 6, 1, &world::Shape::default())
         .map_err(|e| e.to_string())?;
     let scale = ScaleConfig::default();
-    let target = pick_focus_site(&world, &scale, focus_tag);
+    let mut target = pick_focus_site(&world, &scale, focus_tag);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
@@ -458,10 +467,17 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
     let mut renderer = CdlodRenderer::new(&device, scale);
     renderer.load_world(&device, &queue, &world);
     renderer.set_recipe(recipe(&preset, seed));
+    let from_s: f32 = args.get(10).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    // The train where it will be half way through.
+    renderer.time_override_s = Some(from_s + frames as f32 * 0.5 / fps.max(1.0));
+    if let Some(p) = renderer.railway_site(focus_tag) {
+        target = p;
+    }
+    println!("focus at:{:.0},{:.0}", target.x, target.z);
     let pitch = 36.0_f32;
     let t0 = std::time::Instant::now();
     for f in 0..frames {
-        renderer.time_override_s = Some(f as f32 / fps.max(1.0));
+        renderer.time_override_s = Some(from_s + f as f32 / fps.max(1.0));
         let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
         let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
         for px in rgba.chunks_exact(4) {
@@ -480,8 +496,10 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless camera sweep for the look audit (`scripts/look_audit.py`), one world, many frames:
 /// `worldgen-viewer --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
-/// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density] [parcel:purpose:level ...]`: a frame centred
-/// `dx, dz` metres from the focus site. Frames are written as `out_dir/name.ppm`, in order, so
+/// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density] [parcel:purpose:level ...]
+/// [rail site] [seconds] [glide]`: a frame centred `dx, dz` metres from the focus site, or from a railway's site
+/// (railway.rs `site`), at that second. Villages are shown as asked, or with `glide` on their way
+/// there from the shot before, by the seconds between. Frames are written as `out_dir/name.ppm`, in order, so
 /// a sweep exercises the same renderer state changes a player's camera does.
 pub fn run_sweep(args: &[String]) -> Result<(), String> {
     let shots_path = args.first().ok_or("missing shots file")?;
@@ -529,14 +547,29 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
         let f: Vec<&str> = line.split_whitespace().collect();
         let num = |i: usize| f.get(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
         let name = f.first().ok_or("empty shot")?;
-        let target = DVec3::new(focus.x + num(4), 0.0, focus.z + num(5));
         if f.len() > 6 {
             renderer.grow_villages(num(6) as f32);
         }
-        for change in f.iter().skip(7) {
-            let (parcel, state) = parcel_change(change).ok_or_else(|| format!("bad parcel: {change}"))?;
-            renderer.set_parcel(0, parcel, state);
+        let mut site = None;
+        let mut glide = false;
+        for word in f.iter().skip(7) {
+            if let Ok(seconds) = word.parse::<f32>() {
+                renderer.time_override_s = Some(seconds);
+            } else if word.starts_with("rail") {
+                site = Some(*word);
+            } else if *word == "glide" {
+                glide = true;
+            } else {
+                let (parcel, state) = parcel_change(word).ok_or_else(|| format!("bad parcel: {word}"))?;
+                renderer.set_parcel(0, parcel, state);
+            }
         }
+        if !glide {
+            renderer.settle_villages();
+        }
+        // Looked up last: a train is where the shot's second has it.
+        let at = site.and_then(|tag| renderer.railway_site(tag)).unwrap_or(DVec3::new(focus.x, 0.0, focus.z));
+        let target = at + DVec3::new(num(4), 0.0, num(5));
         let rgba = renderer.render_snapshot(
             &device,
             &queue,
@@ -560,10 +593,11 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
 /// Fog of the unknown (fog.rs) on a made-up scouting trip:
 /// `worldgen-viewer --fog-eval out_dir [preset] [seed] [w] [h] [shots]`
 /// `shots` picks among `still` (a zoom ladder), `scout` (the scout walks and the bank rolls
-/// back), `drift` (nothing changes but the wind), `zoom` and `peak` (known land 1.8 km short of the
-/// highest mountain); clips are numbered PNGs in their
+/// back), `drift` (nothing changes but the wind), `zoom`, `peak` (known land 1.8 km short of the
+/// highest mountain) and `disaster` (one gathers over the largest village and clears off its ruins);
+/// `VIEWER_WEATHER` sets the general weather; clips are numbered PNGs in their
 /// own folders, 12 frames a second. `FOG_OFF=1` draws the same without fog, for comparison;
-/// `FOG_YAW` turns the view.
+/// `FOG_YAW` turns the view and `FOG_HALF` sets the half-width of `scout` and `disaster` (m).
 pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
     let out_dir = args.first().ok_or("missing out dir")?;
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
@@ -606,7 +640,7 @@ pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
     };
     // Gone 30 cells: past the edge of what home remembers.
     const OUT: f64 = 30.0;
-    let mut shoot = |path: String, v: Option<fog::Vision>, target: DVec3, half: f32, t: f32| -> Result<(), String> {
+    let shoot = |renderer: &mut CdlodRenderer, path: String, v: Option<fog::Vision>, target: DVec3, half: f32, t: f32| -> Result<(), String> {
         renderer.set_vision(&device, v.as_ref());
         renderer.time_override_s = Some(t);
         let rgba = renderer.render_snapshot(&device, &queue, grounded(target, half), half, yaw, crate::view::PITCH_DEG, w, h)?;
@@ -622,25 +656,26 @@ pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
                 for half in [300.0, 900.0, 2500.0, 6000.0, 14000.0f32] {
                     // Close views stand at the bank's edge, wide ones take in the known land.
                     let gone = if half < 2000.0 { OUT + 6.0 } else { OUT * 0.5 };
-                    shoot(format!("{out_dir}/still-{half:05.0}.png"), known(OUT), scout(gone), half, 20.0)?;
+                    shoot(&mut renderer, format!("{out_dir}/still-{half:05.0}.png"), known(OUT), scout(gone), half, 20.0)?;
                 }
             }
             "scout" => {
+                let half: f32 = std::env::var("FOG_HALF").ok().and_then(|v| v.parse().ok()).unwrap_or(1500.0);
                 for f in 0..72 {
                     let t = f as f32 / FPS;
                     let gone = 22.0 + f64::from(t) * 3.0;
-                    shoot(format!("{out_dir}/scout/{f:04}.png"), known(gone.floor()), scout(gone), 1500.0, t)?;
+                    shoot(&mut renderer, format!("{out_dir}/scout/{f:04}.png"), known(gone.floor()), scout(gone), half, t)?;
                 }
             }
             "drift" => {
                 for f in 0..48 {
-                    shoot(format!("{out_dir}/drift/{f:04}.png"), known(OUT), scout(OUT + 5.0), 700.0, f as f32 / FPS)?;
+                    shoot(&mut renderer, format!("{out_dir}/drift/{f:04}.png"), known(OUT), scout(OUT + 5.0), 700.0, f as f32 / FPS)?;
                 }
             }
             "zoom" => {
                 for f in 0..60 {
                     let half = 400.0 * (12_000.0f32 / 400.0).powf(f as f32 / 59.0);
-                    shoot(format!("{out_dir}/zoom/{f:04}.png"), known(OUT), scout(OUT), half, f as f32 / FPS)?;
+                    shoot(&mut renderer, format!("{out_dir}/zoom/{f:04}.png"), known(OUT), scout(OUT), half, f as f32 / FPS)?;
                 }
             }
             "peak" => {
@@ -655,8 +690,31 @@ pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
                 let (cx, cy) = (x + ys * 30.0, y + yc * 30.0);
                 v.reveal(cx, cy, 12.0, Sight::Seen);
                 let v = on.then_some(v);
-                shoot(format!("{out_dir}/peak-02000.png"), v.clone(), place((x + ys * 9.0, y + yc * 9.0)), 2000.0, 20.0)?;
-                shoot(format!("{out_dir}/peak-05000.png"), v, place((x + ys * 12.0, y + yc * 12.0)), 5000.0, 20.0)?;
+                shoot(&mut renderer, format!("{out_dir}/peak-02000.png"), v.clone(), place((x + ys * 9.0, y + yc * 9.0)), 2000.0, 20.0)?;
+                shoot(&mut renderer, format!("{out_dir}/peak-05000.png"), v, place((x + ys * 12.0, y + yc * 12.0)), 5000.0, 20.0)?;
+            }
+            "disaster" => {
+                renderer.grow_villages(1.0);
+                renderer.settle_villages();
+                let at = renderer
+                    .settlements
+                    .iter()
+                    .max_by(|a, b| a.radius().total_cmp(&b.radius()))
+                    .ok_or("no villages here")?
+                    .hearth;
+                let half: f32 = std::env::var("FOG_HALF").ok().and_then(|v| v.parse().ok()).unwrap_or(350.0);
+                let mut standing = true;
+                for f in 0..(weather::Disaster::LASTS_S as usize + 2) * 6 {
+                    let t = f as f32 / 6.0;
+                    renderer.weather.disaster = weather::Disaster::made_up([at.x as f32, at.y as f32], 2200.0, t);
+                    if standing && t >= weather::Disaster::HEIGHT_S {
+                        renderer.wreck(at, 2200.0, 45);
+                        renderer.settle_villages();
+                        standing = false;
+                    }
+                    shoot(&mut renderer, format!("{out_dir}/disaster/{f:04}.png"), None, DVec3::new(at.x, 0.0, at.y), half, t)?;
+                }
+                renderer.weather.disaster = weather::Disaster::default();
             }
             other => return Err(format!("unknown shot `{other}`")),
         }
@@ -953,5 +1011,7 @@ fn parcel_change(text: &str) -> Option<(usize, settlement::ParcelState)> {
         "farmland" => Purpose::Farmland,
         _ => return None,
     };
-    Some((parcel, settlement::ParcelState { purpose, level: f.next()?.parse().ok()? }))
+    let level = f.next()?.parse().ok()?;
+    let condition = f.next().map_or(Some(100), |c| c.parse().ok())?;
+    Some((parcel, settlement::ParcelState { purpose, level, condition }))
 }

@@ -23,6 +23,18 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 - Side panel: preset, seed, size; layer (composite or diagnostic views); relief, terraces,
   grain, sun; strategic overlay (routes, places, starts, shown faintly through terrain).
 
+- View > Railways (or `RAILWAYS=1`): lines between the settlements with trains running on
+  them, off by default
+  ([ADR 0035](../../docs/adr/presentation/0035-railways-as-a-drawn-layer.md)).
+- View > People (or `CITIZENS=1`; off by default): roads between the villages, travellers on
+  them, villagers about their errands, and passengers where
+  railways run ([ADR 0037](../../docs/adr/presentation/0037-people-one-look-many-movers.md)).
+
+- View > Fog of the unknown (F, or `?fog=1`; off by default): cloud over land the player has
+  not seen, land out of sight drawn from memory. "Scout with the pointer" tries it out.
+- View > Weather: general weather, see-through so it never hides the land. "Try a disaster
+  here": a storm that does hide it, and clears off what it wrecked.
+
 ## Run locally
 
 ```bash
@@ -80,6 +92,13 @@ with two sets of shaders side by side (A left, B right; the built-in ones where 
 and prints how fast the water's pattern is seen to move against how fast the water flows.
 Open `out_dir/index.html` to watch them. A worktree of another commit serves as a side; both
 sides share this build's engine, so compare shaders, not Rust changes.
+
+`--weather-a clear --weather-b storm` sets each side's weather: clear, cloudy, overcast, rain,
+storm or snow. Anywhere else, `VIEWER_WEATHER=storm` or the View > Weather tick box does.
+
+`--fog-eval out_dir [preset] [seed] [w] [h] [shots]` draws the fog of the unknown on a made-up
+scouting trip; shots are `still`, `scout`, `drift`, `zoom`, `peak` and `disaster`, comma
+separated. `FOG_OFF=1` draws the same without fog.
 
 `EVAL_RIVERS=1` adds river close-ups to `--world-eval` (`EVAL_RIVERS=only` skips the rest): one
 reach of each kind (steepest, cascade, gentle, head, bend, confluence, widest, mouth, and the

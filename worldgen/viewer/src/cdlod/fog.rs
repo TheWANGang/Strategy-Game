@@ -153,7 +153,7 @@ impl Fog {
             label: Some("cdlod fog bgl"),
             entries: &[
                 uniform_entry(0, frag),
-                texture_entry(14, frag, wgpu::TextureSampleType::Float { filterable: false }),
+                texture_entry(16, frag, wgpu::TextureSampleType::Float { filterable: false }),
                 uniform_entry(15, frag),
             ],
         });
@@ -218,6 +218,14 @@ impl Fog {
     /// True once every revealed edge has finished moving.
     pub fn at_rest(&self) -> bool {
         !self.moving
+    }
+
+    /// Is this place (world m) one the player has never seen?
+    pub fn hides(&self, p: glam::DVec2, cell_m: f64) -> bool {
+        self.vision.as_ref().is_some_and(|v| {
+            let at = |c: f64, n: usize| ((c / cell_m).max(0.0) as usize).min(n - 1);
+            v.cells[at(p.y, v.height) * v.width + at(p.x, v.width)] == Sight::Unknown
+        })
     }
 
     pub fn is_on(&self) -> bool {
@@ -341,7 +349,7 @@ impl Fog {
             layout: &self.bgl,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.vision_view) },
+                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&self.vision_view) },
                 wgpu::BindGroupEntry { binding: 15, resource: self.buf.as_entire_binding() },
             ],
         });

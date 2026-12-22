@@ -10,12 +10,14 @@ macro_rules! art {
 pub const TERRAIN: &str = concat!(
     art!("materials.wgsl"),
     art!("light.wgsl"),
+    art!("weather.wgsl"),
     art!("ground.wgsl"),
     include_str!("cover.wgsl"),
     include_str!("canopy.wgsl"),
     include_str!("frame.wgsl"),
     include_str!("vision.wgsl"),
     include_str!("noise.wgsl"),
+    include_str!("rail_ground.wgsl"),
     include_str!("synth.wgsl"),
     include_str!("deco.wgsl"),
     include_str!("cdlod.wgsl"),
@@ -28,6 +30,7 @@ pub const TERRAIN: &str = concat!(
 pub const LIGHT: &str = concat!(
     art!("materials.wgsl"),
     art!("light.wgsl"),
+    art!("weather.wgsl"),
     include_str!("frame.wgsl"),
     include_str!("vision.wgsl"),
     include_str!("noise.wgsl"),
@@ -42,6 +45,7 @@ pub const TREE_PARTS: &str = concat!(
     include_str!("canopy.wgsl"),
     include_str!("frame.wgsl"),
     include_str!("noise.wgsl"),
+    include_str!("rail_ground.wgsl"),
     include_str!("synth.wgsl"),
     include_str!("deco.wgsl"),
     include_str!("forest_common.wgsl"),
@@ -58,28 +62,34 @@ pub const FOREST: &str = concat!(
     include_str!("frame.wgsl"),
     include_str!("vision.wgsl"),
     include_str!("noise.wgsl"),
+    include_str!("rail_ground.wgsl"),
     include_str!("synth.wgsl"),
     include_str!("deco.wgsl"),
     include_str!("forest_common.wgsl"),
     art!("conifers.wgsl"),
     art!("houses.wgsl"),
+    art!("railway.wgsl"),
     art!("props.wgsl"),
+    art!("citizens.wgsl"),
     include_str!("house_fields.wgsl"),
     include_str!("forest.wgsl"),
-    include_str!("prop_fields.wgsl")
+    include_str!("rail_fields.wgsl"),
+    include_str!("prop_fields.wgsl"),
+    include_str!("citizen_fields.wgsl")
 );
 
 pub const ALL: [&str; 4] = [TERRAIN, LIGHT, TREE_PARTS, FOREST];
 
 /// The files of each module, relative to the viewer crate, in the order of the consts above.
 const FILES: [&[&str]; 4] = [
-    &["art/materials.wgsl", "art/light.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/vision.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/deco.wgsl", "src/cdlod/cdlod.wgsl", "src/cdlod/ground_expand.wgsl", "src/cdlod/ground_material.wgsl", "src/cdlod/ground_light.wgsl", "src/cdlod/ground_surface.wgsl"],
-    &["art/materials.wgsl", "art/light.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/vision.wgsl", "src/cdlod/noise.wgsl", "art/fog.wgsl", "src/cdlod/fog.wgsl", "src/cdlod/cdlod_light.wgsl"],
+    &["art/materials.wgsl", "art/light.wgsl", "art/weather.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/vision.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/rail_ground.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/deco.wgsl", "src/cdlod/cdlod.wgsl", "src/cdlod/ground_expand.wgsl", "src/cdlod/ground_material.wgsl", "src/cdlod/ground_light.wgsl", "src/cdlod/ground_surface.wgsl"],
+    &["art/materials.wgsl", "art/light.wgsl", "art/weather.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/vision.wgsl", "src/cdlod/noise.wgsl", "art/fog.wgsl", "src/cdlod/fog.wgsl", "src/cdlod/cdlod_light.wgsl"],
     &[
         "art/materials.wgsl",
         "src/cdlod/cover.wgsl",
         "src/cdlod/canopy.wgsl",
         "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl",
+        "src/cdlod/rail_ground.wgsl",
         "src/cdlod/synth.wgsl",
         "src/cdlod/deco.wgsl",
         "src/cdlod/forest_common.wgsl",
@@ -93,15 +103,20 @@ const FILES: [&[&str]; 4] = [
         "src/cdlod/cover.wgsl",
         "src/cdlod/canopy.wgsl",
         "src/cdlod/frame.wgsl", "src/cdlod/vision.wgsl", "src/cdlod/noise.wgsl",
+        "src/cdlod/rail_ground.wgsl",
         "src/cdlod/synth.wgsl",
         "src/cdlod/deco.wgsl",
         "src/cdlod/forest_common.wgsl",
         "art/conifers.wgsl",
         "art/houses.wgsl",
+        "art/railway.wgsl",
         "art/props.wgsl",
+        "art/citizens.wgsl",
         "src/cdlod/house_fields.wgsl",
         "src/cdlod/forest.wgsl",
+        "src/cdlod/rail_fields.wgsl",
         "src/cdlod/prop_fields.wgsl",
+        "src/cdlod/citizen_fields.wgsl",
     ],
 ];
 
@@ -137,8 +152,8 @@ mod tests {
     use wgpu::naga;
 
     #[test]
-    fn house_slots_match_the_shader() {
-        let want = format!("const MAX_HOUSES: u32 = {}u;", super::super::MAX_HOUSES);
+    fn citizen_slots_match_the_shader() {
+        let want = format!("const MAX_CITIZENS: u32 = {}u;", super::super::citizens::MAX_CITIZENS);
         assert!(super::FOREST.contains(&want), "prop_fields.wgsl should have `{want}`");
     }
 

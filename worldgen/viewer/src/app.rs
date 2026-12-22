@@ -7,6 +7,7 @@ use crate::cdlod::borders::{self, HoverKind};
 use crate::cdlod::fog::{Sight, Vision};
 use crate::cdlod::config::ScaleConfig;
 use crate::cdlod::{self, CdlodRenderer};
+use crate::cdlod::weather::{Disaster, Weather};
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
 use crate::regions;
@@ -31,6 +32,9 @@ pub struct ViewerApp {
     /// The world view: its camera and the renderer that draws it.
     cam: Option<Camera>,
     cdlod: CdlodRenderer,
+    /// Lines and trains are shown (View > Railways).
+    railways: bool,
+    citizens: bool,
     cdlod_texture: Option<egui::TextureId>,
     cdlod_loaded: bool,
     /// The generated cell under the pointer.
@@ -47,6 +51,11 @@ pub struct ViewerApp {
     vision_key: Option<(u64, Option<(i64, i64)>)>,
     /// The pointer looks round as a scout would, to try the fog out.
     scouting: bool,
+    /// View > Weather: whether it is drawn, and which kind.
+    weather_on: bool,
+    weather: Weather,
+    /// A disaster being tried out: its middle (world m), and how long ago it began (s).
+    disaster: Option<([f32; 2], f32)>,
     /// Game state, and the region the player is editing.
     game: Option<sim::GameState>,
     selected: Option<sim::RegionId>,
@@ -109,6 +118,22 @@ fn random_room() -> String {
 }
 
 impl ViewerApp {
+    /// Moves the disaster being tried out on; at its height it ruins the villages under it.
+    fn disaster_passes(&mut self, dt: f32) {
+        const REACH_M: f32 = 2200.0;
+        let Some((at, age)) = &mut self.disaster else { return };
+        let before = *age;
+        *age += dt;
+        let (at, now) = (*at, *age);
+        if (before..now).contains(&Disaster::HEIGHT_S) {
+            self.cdlod.wreck(glam::DVec2::new(at[0].into(), at[1].into()), REACH_M.into(), 45);
+        }
+        self.cdlod.weather.disaster = Disaster::made_up(at, REACH_M, now);
+        if now >= Disaster::LASTS_S {
+            self.disaster = None;
+        }
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<(String, u64, usize)>) -> Self {
         let rs = cc
             .wgpu_render_state
@@ -137,6 +162,8 @@ impl ViewerApp {
             show_panel: true,
             cam: None,
             cdlod: CdlodRenderer::new(&rs.device, ScaleConfig::default()),
+            railways: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
+            citizens: std::env::var("CITIZENS").is_ok_and(|v| v != "0"),
             cdlod_texture: None,
             cdlod_loaded: false,
             hover: None,
@@ -146,6 +173,12 @@ impl ViewerApp {
             vision: None,
             vision_key: None,
             scouting: false,
+            weather_on: Weather::from_env() != Weather::CLEAR,
+            weather: Some(Weather::from_env())
+                .filter(|w| *w != Weather::CLEAR)
+                .or_else(|| Weather::preset("cloudy"))
+                .unwrap_or_default(),
+            disaster: None,
             game: None,
             selected: None,
             spec: None,
@@ -467,6 +500,31 @@ impl ViewerApp {
         egui::CollapsingHeader::new("View")
             .default_open(false)
             .show(ui, |ui| {
+                ui.checkbox(&mut self.railways, "Railways")
+                    .on_hover_text("Lines between the villages, with trains: a stand-in for the industrial age");
+                ui.checkbox(&mut self.citizens, "People")
+                    .on_hover_text("Roads between the villages, and people on them, in the villages and on the platforms");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.weather_on, "Weather")
+                        .on_hover_text("Clouds, rain, storms and snow over the world");
+                    let now = Weather::PRESETS.iter().find(|(_, w)| *w == self.weather).map_or("custom", |(n, _)| *n);
+                    ui.add_enabled_ui(self.weather_on, |ui| {
+                        egui::ComboBox::from_id_salt("weather kind").selected_text(now).show_ui(ui, |ui| {
+                            for (name, w) in Weather::PRESETS.into_iter().filter(|(_, w)| *w != Weather::CLEAR) {
+                                ui.selectable_value(&mut self.weather, w, name);
+                            }
+                        });
+                    });
+                });
+                if ui
+                    .add_enabled(self.disaster.is_none(), egui::Button::new("Try a disaster here"))
+                    .on_hover_text("A great storm gathers over the middle of the view, and clears off what it wrecked")
+                    .clicked()
+                {
+                    self.disaster = self.cam.as_ref().map(|c| ([c.target.x as f32, c.target.z as f32], 0.0));
+                }
+                self.cdlod.weather = if self.weather_on { self.weather } else { Weather::CLEAR };
+                self.disaster_passes(ui.input(|i| i.stable_dt).min(0.1));
                 if ui
                     .button("Home")
                     .on_hover_text("Back to the start (R)")
@@ -841,6 +899,10 @@ impl ViewerApp {
         let Some(cam) = self.cam else { return };
 
         if self.cdlod.is_loaded() {
+            self.cdlod.citizens_on = self.citizens;
+            if let Some(w) = &self.world {
+                self.cdlod.set_railways(&rs.device, &rs.queue, w, self.railways);
+            }
             let (view, _size, recreated) = self.cdlod.render_live(
                 &rs.device,
                 &rs.queue,

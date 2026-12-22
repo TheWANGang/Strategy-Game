@@ -18,7 +18,9 @@ struct Lattice {
     a: vec4<i32>, // window's first lattice index x, z; its sides nx, nz (lattice points)
     b: vec4<f32>, // fine spacing (m), k, grow (0..1), mesh step m (lattice points)
     s: vec4<f32>, // target size (px); the window's lean (points across per point along); 1: rows run along x
-    d: vec4<i32>, // the store's sides (lattice points, at least the window's); 1 in a still view
+    d: vec4<i32>, // the store's sides (lattice points, at least the window's); 1: looks hold; 1: light holds
+    was: mat4x4<f32>,     // the last frame's view_proj
+    was_origin: vec4<f32>, // and its origin (world m)
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
@@ -75,10 +77,33 @@ fn lat_point_of(i: vec2<i32>) -> vec2<i32> {
     return lat_row_lo(lat.a.xy + i) + i;
 }
 
-// Nothing but the clock moved since the last frame, and it leaves this point as it was: only
-// water's look moves with time (ground_material.wgsl), so all other dabs hold.
-fn lat_holds(idx: u32) -> bool {
-    return lat.d.z == 1 && u32(round(unpack4x8unorm(lat_out[idx].pk.x).r * 255.0)) != MAT_WATER;
+// The part of the view, and of a margin round it, whose dabs are worked out (clip space).
+// Taller than wide: a point's height moves it up or down the screen, never sideways.
+const LAT_SEEN: vec2<f32> = vec2<f32>(1.18, 1.85);
+
+// A dab's look and light belong to its place, whatever the camera's: they change only with the
+// zoom, the turn, the season and the like (`lat.d`), so a dab that had them in the last frame
+// keeps them, and a pan works out only the strip that comes into view. Water alone moves with
+// time (ground_material.wgsl). A point synthesised since has neither yet (`cs_expand`).
+fn lat_held(c: vec2<i32>, idx: u32, inside: vec2<f32>) -> bool {
+    if u32(round(unpack4x8unorm(lat_out[idx].pk.x).r * 255.0)) == MAT_WATER {
+        return false;
+    }
+    let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz) - lat.was_origin.xz;
+    let clip = lat.was * vec4<f32>(xz.x, surface_y(lat_out[idx].f0), xz.y, 1.0);
+    return all(abs(clip.xy) <= inside);
+}
+
+fn look_holds(c: vec2<i32>, idx: u32) -> bool {
+    return lat.d.z == 1 && lat_out[idx].pk.y != 0u && lat_held(c, idx, LAT_SEEN);
+}
+
+// Light also reads the looks round a dab (up to 15 art pixels away, ground_light.wgsl), so it
+// holds only where those had been worked out too.
+fn light_holds(c: vec2<i32>, idx: u32) -> bool {
+    let r = 15.0 * u.eye.w / u.sun.w;
+    return lat.d.w == 1 && lat_out[idx].pk.z != 0u
+        && lat_held(c, idx, LAT_SEEN - vec2<f32>(r, r * lat.s.x / lat.s.y + 0.2));
 }
 
 // A point's weight in `dab_at` (coarse points 1; finer ones grow in over the zoom).

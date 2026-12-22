@@ -16,6 +16,8 @@ pub(super) const PROBE_TEXEL_M: f32 = 1.0;
 
 pub(super) struct RiverGround {
     pipeline: wgpu::ComputePipeline,
+    /// The same probes over the whole drawn ground, for railways (`cs_rail_ground`).
+    rail_pipeline: wgpu::ComputePipeline,
     bgl: wgpu::BindGroupLayout,
 }
 
@@ -45,19 +47,24 @@ impl RiverGround {
             label: Some("cdlod empty"),
             entries: &[],
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("cdlod river ground"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("cdlod river ground layout"),
-                bind_group_layouts: &[Some(scene_bgl), Some(&empty), Some(&bgl)],
-                immediate_size: 0,
-            })),
-            module: terrain_shader,
-            entry_point: Some("cs_river_ground"),
-            compilation_options: Default::default(),
-            cache: None,
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod river ground layout"),
+            bind_group_layouts: &[Some(scene_bgl), Some(&empty), Some(&bgl)],
+            immediate_size: 0,
         });
-        Self { pipeline, bgl }
+        let pipeline_for = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&layout),
+                module: terrain_shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let pipeline = pipeline_for("cs_river_ground");
+        let rail_pipeline = pipeline_for("cs_rail_ground");
+        Self { pipeline, rail_pipeline, bgl }
     }
 
     /// Reads the ground at each of `points`, or with `on_streams` where the stream line
@@ -69,6 +76,32 @@ impl RiverGround {
         scene_bg: &wgpu::BindGroup,
         points: &[[f32; 2]],
         on_streams: bool,
+    ) -> Pending {
+        self.read(device, queue, scene_bg, points, on_streams, &self.pipeline, 1)
+    }
+
+    /// Reads the drawn ground, streams included, at each of `points`: four values a point (bed,
+    /// water level, bank distance, moisture).
+    pub fn start_rail(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene_bg: &wgpu::BindGroup,
+        points: &[[f32; 2]],
+    ) -> Pending {
+        self.read(device, queue, scene_bg, points, false, &self.rail_pipeline, 4)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene_bg: &wgpu::BindGroup,
+        points: &[[f32; 2]],
+        on_streams: bool,
+        pipeline: &wgpu::ComputePipeline,
+        values: usize,
     ) -> Pending {
         let n = points.len().max(1);
         let probes: Vec<[f32; 4]> = (0..n)
@@ -82,7 +115,7 @@ impl RiverGround {
             contents: bytemuck::cast_slice(&probes),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let size = (n * 4) as u64;
+        let size = (n * 4 * values) as u64;
         let out = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod river ground"),
             size,
@@ -105,7 +138,7 @@ impl RiverGround {
         });
         let empty = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod empty"),
-            layout: &self.pipeline.get_bind_group_layout(1),
+            layout: &pipeline.get_bind_group_layout(1),
             entries: &[],
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -116,7 +149,7 @@ impl RiverGround {
                 label: Some("cdlod river ground"),
                 timestamp_writes: None,
             });
-            cpass.set_pipeline(&self.pipeline);
+            cpass.set_pipeline(pipeline);
             cpass.set_bind_group(0, scene_bg, &[]);
             cpass.set_bind_group(1, &empty, &[]);
             cpass.set_bind_group(2, &bg, &[]);

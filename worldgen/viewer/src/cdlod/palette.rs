@@ -60,6 +60,21 @@ pub const MATERIALS: &[&str] = &[
     "bloom",
     // Fired clay roof tiles.
     "tile",
+    // Railways (art/railway.wgsl): blackened iron, worn rail, broken stone, the two liveries.
+    "iron",
+    "steel",
+    "ballast",
+    "crimson",
+    "engine",
+    // People (art/citizens.wgsl): skin, then cloth by its dye.
+    "fair",
+    "olive",
+    "umber",
+    "linen",
+    "madder",
+    "woad",
+    "weld",
+    "russet",
     // Cloud over land nobody has seen (art/fog.wgsl).
     "fog",
 ];

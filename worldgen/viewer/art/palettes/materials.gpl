@@ -262,6 +262,84 @@ Columns: 6
 156  94  68	tile 3
 182 118  84	tile 4
 206 150 112	tile 5
+ 20  20  32	iron 0
+ 31  32  46	iron 1
+ 46  47  61	iron 2
+ 64  65  76	iron 3
+ 92  92  98	iron 4
+136 132 128	iron 5
+ 54  56  74	steel 0
+ 82  86 104	steel 1
+118 122 134	steel 2
+156 158 160	steel 3
+198 196 188	steel 4
+236 232 216	steel 5
+ 56  50  66	ballast 0
+ 84  76  84	ballast 1
+114 104 100	ballast 2
+144 132 118	ballast 3
+170 157 137	ballast 4
+198 185 160	ballast 5
+ 46  22  38	crimson 0
+ 78  30  42	crimson 1
+114  38  44	crimson 2
+150  50  48	crimson 3
+184  76  58	crimson 4
+212 116  82	crimson 5
+ 20  34  42	engine 0
+ 28  52  50	engine 1
+ 38  74  56	engine 2
+ 54  98  62	engine 3
+ 86 126  74	engine 4
+134 160 100	engine 5
+ 94  58  70	fair 0
+143  90  84	fair 1
+189 128 102	fair 2
+220 164 128	fair 3
+239 196 156	fair 4
+250 224 191	fair 5
+ 71  48  62	olive 0
+111  74  70	olive 1
+151 106  82	olive 2
+186 140 102	olive 3
+211 171 128	olive 4
+232 203 162	olive 5
+ 36  28  42	umber 0
+ 59  42  52	umber 1
+ 87  60  60	umber 2
+116  82  70	umber 3
+145 108  86	umber 4
+176 140 112	umber 5
+ 92  88 112	linen 0
+138 132 148	linen 1
+180 172 166	linen 2
+214 204 184	linen 3
+236 228 206	linen 4
+250 245 228	linen 5
+ 66  32  44	madder 0
+112  46  52	madder 1
+156  62  56	madder 2
+192  84  62	madder 3
+216 116  78	madder 4
+236 156 112	madder 5
+ 32  38  74	woad 0
+ 44  60 106	woad 1
+ 62  88 136	woad 2
+ 86 124 164	woad 3
+124 160 186	woad 4
+168 196 204	woad 5
+ 74  54  56	weld 0
+120  86  60	weld 1
+166 124  60	weld 2
+204 160  68	weld 3
+228 190  92	weld 4
+244 218 140	weld 5
+ 48  36  44	russet 0
+ 76  54  52	russet 1
+106  76  62	russet 2
+136 100  80	russet 3
+164 128 104	russet 4
+192 160 136	russet 5
  50  56  86	fog 0
  78  88 122	fog 1
 116 128 158	fog 2

@@ -38,7 +38,13 @@ fn tree_at(texel: vec2<i32>) -> vec4<f32> {
     let world_xz = local_xz + u.origin.xz;
     let none = vec4<f32>(0.0);
 
-    if planted < 0 && (!in_tile(world_xz) || cleared(local_xz, 6.0, 9.0)) {
+    if planted < 0 && (!in_tile(world_xz) || felled(world_xz, seed_rnd(seed, 8u))) {
+        return none;
+    }
+    // Where ground is taken into use the trees go one after another, and come back as saplings.
+    let used = clearing(local_xz, 6.0, 9.0);
+    let left = clamp((seed_rnd(seed, 11u) * 0.7 + 0.3 - used) / 0.3, 0.0, 1.0);
+    if planted < 0 && left <= 0.05 {
         return none;
     }
 
@@ -85,7 +91,8 @@ fn tree_at(texel: vec2<i32>) -> vec4<f32> {
     let stature = (0.5 + 0.5 * smoothstep(0.0, 0.6, cv.age))
         * (1.0 - 0.4 * edge)
         * (0.75 + 0.25 * smoothstep(0.15, 0.8, canopy))
-        * (0.85 + 0.3 * seed_rnd(seed, 5u));
+        * (0.85 + 0.3 * seed_rnd(seed, 5u))
+        * left;
     // Height: true size times the shared exaggeration (mod.rs SIZE_EXAGGERATION = 2).
     let h = 18.0 * 1.1 * 2.0 * (0.82 + 0.44 * seed_rnd(seed, 6u)) * stature;
     // A few deciduous trees turn early; flagged, so the trace can keep them green while they

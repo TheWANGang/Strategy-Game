@@ -17,6 +17,8 @@ The look bible (intent, references, rules such as "nothing pops" and the contras
 sits across both and lives in [`docs/art/README.md`](../../../docs/art/README.md).
 
 
-Files: `materials.wgsl` (materials, tree forms), `light.wgsl`, `ground.wgsl` (ground and
-water), `trees.wgsl`, `conifers.wgsl`, `houses.wgsl`, `props.wgsl`, plus `palettes/` and `swatches/`.
+Files: `materials.wgsl` (materials, tree forms), `light.wgsl`, `weather.wgsl`,
+`fog.wgsl` (fog of the unknown, remembered land, where weather meets them), `ground.wgsl` (ground and
+water), `trees.wgsl`, `conifers.wgsl`, `houses.wgsl`, `props.wgsl`,
+`citizens.wgsl` (people: dress, bodies, acts, loads), `railway.wgsl` (track, structures, trains, steam), plus `palettes/` and `swatches/`.
 Not yet moved: far canopy tone (`canopy.wgsl`), region border styling and smoke motion.

@@ -38,7 +38,9 @@ fn prop_hash(gx: i32, gz: i32, salt: u32) -> f32 {
 
 // What `cs_prop_sites` finds on the ground each frame, two vec4 a slot, so the corners of every
 // box and shadow box only read it:
-//   slots 0 .. MAX_HOUSES: each house's floor height (x) and the ground's rise along it (y);
+//   slots 0 .. MAX_CITIZENS: the height each person stands at (x). They come first because
+//   they move: a still view works out these slots only;
+//   then a slot for each house (one if there are none): its floor height (x) and the ground's rise along it (y);
 //   then the props: base + size, kind + seed + material (kind < 0 for none).
 // Prop 0 is the settlement hearth; the rest are lattice sites.
 //
@@ -47,7 +49,7 @@ fn prop_hash(gx: i32, gz: i32, salt: u32) -> f32 {
 // code there is: with a call per corner and per neighbour these pipelines took over a minute to
 // compile on a GTX 1080, and the browser kills a GPU process that hangs that long. So a new
 // ground reading is another point in `at`, never another call (shaders.rs tests this).
-const MAX_HOUSES: u32 = 4096u; // MAX_HOUSES in mod.rs
+const MAX_CITIZENS: u32 = 2048u; // MAX_CITIZENS in citizens.rs
 @group(1) @binding(3) var<storage, read> prop_sites: array<vec4<f32>>;
 @group(1) @binding(4) var<storage, read_write> prop_sites_out: array<vec4<f32>>;
 // `HouseInst` in mod.rs, as `HouseF`.
@@ -57,6 +59,25 @@ struct HouseRow {
     seed: vec4<u32>,
 }
 @group(1) @binding(5) var<storage, read> house_rows: array<HouseRow>;
+// `CitizenInst` in citizens.rs, as `CitizenF`, with the bridge they are on.
+struct CitizenRow {
+    pos_yaw: vec4<f32>,
+    gait: vec4<f32>, // w: footing: 0 the ground, 1 the height given, 2 a bridge
+    who: vec4<u32>,
+    deck: vec4<f32>, // the bridge: local x, z, heading, length
+    deck_size: vec4<f32>, // its width and hump
+}
+@group(1) @binding(7) var<storage, read> citizen_rows: array<CitizenRow>;
+
+// What a lattice site reads from the ground, kept from frame to frame in a world-anchored ring
+// (site g in slot g mod PROP_SIDE), so only sites new to the lattice, or a zoom step
+// (`ground_band_step`, `river_zoom_step`), read it again.
+struct PropGround {
+    key: vec4<i32>, // site x, z; zoom steps (never 0); unused
+    tile: vec4<f32>, // `sample_tile` at the site
+    more: vec4<f32>, // x: slope
+}
+@group(1) @binding(6) var<storage, read_write> prop_ground: array<PropGround>;
 
 // Water stands on the ground read as `t` (`sample_tile`).
 fn tile_wet(t: vec4<f32>) -> bool {
@@ -66,13 +87,14 @@ fn tile_wet(t: vec4<f32>) -> bool {
 @compute @workgroup_size(64)
 fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     let slot = gid.x;
-    let is_house = slot < MAX_HOUSES;
-    let ii = slot - MAX_HOUSES;
-    let is_hearth = !is_house && ii == 0u;
-    if !is_house && ii >= 1u + PROP_SIDE * PROP_SIDE {
-        return;
-    }
-    if is_house && slot >= arrayLength(&house_rows) {
+    let houses = arrayLength(&house_rows);
+    let is_citizen = slot < MAX_CITIZENS;
+    let house = slot - MAX_CITIZENS;
+    let is_house = !is_citizen && house < houses;
+    let ii = house - houses;
+    let is_prop = !is_citizen && !is_house;
+    let is_hearth = is_prop && ii == 0u;
+    if (is_prop && ii >= 1u + PROP_SIDE * PROP_SIDE) || (is_citizen && slot >= arrayLength(&citizen_rows)) {
         return;
     }
     prop_sites_out[slot * 2u] = vec4<f32>(0.0);
@@ -84,13 +106,37 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     let step_m = max(ground_band(), 1.0);
     var r2 = 0.0;
     var r3 = 0.0;
-    if is_house {
+    var kept = 0u;
+    var key = vec4<i32>(0);
+    let on_bridge = is_citizen && citizen_rows[min(slot, arrayLength(&citizen_rows) - 1u)].gait.w > 1.5;
+    if is_citizen && !on_bridge {
+        let c = citizen_rows[slot];
+        if c.gait.w > 0.5 {
+            prop_sites_out[slot * 2u] = vec4<f32>(c.pos_yaw.y, 0.0, 0.0, 0.0);
+            return;
+        }
+        at[0] = c.pos_yaw.xz + u.origin.xz;
+        reads = 1u;
+    } else if is_house || on_bridge {
         // The four corners.
-        let h = house_rows[slot];
-        let along = vec2<f32>(cos(h.pos_yaw.z), sin(h.pos_yaw.z));
-        let hx = along * h.pos_yaw.w * 0.5;
-        let hz = vec2<f32>(-along.y, along.x) * h.dims.x * 0.5;
-        let c = h.pos_yaw.xy + u.origin.xz;
+        var c: vec2<f32>;
+        var yaw: f32;
+        var size: vec2<f32>;
+        if on_bridge {
+            let r = citizen_rows[slot];
+            c = r.deck.xy;
+            yaw = r.deck.z;
+            size = vec2<f32>(r.deck.w, r.deck_size.x);
+        } else {
+            let h = house_rows[house];
+            c = h.pos_yaw.xy;
+            yaw = h.pos_yaw.z;
+            size = vec2<f32>(h.pos_yaw.w, h.dims.x);
+        }
+        let along = vec2<f32>(cos(yaw), sin(yaw));
+        let hx = along * size.x * 0.5;
+        let hz = vec2<f32>(-along.y, along.x) * size.y * 0.5;
+        c += u.origin.xz;
         at[0] = c + hx + hz;
         at[1] = c + hx - hz;
         at[2] = c - hx + hz;
@@ -126,7 +172,12 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
         at[0] = xz;
         at[1] = xz + vec2<f32>(max(step_m, 2.0), 0.0);
         at[2] = xz + vec2<f32>(0.0, max(step_m, 2.0));
-        reads = 3u; // the neighbours give the slope
+        let side = i32(PROP_SIDE);
+        kept = u32((((gz % side) + side) % side) * side + ((gx % side) + side) % side);
+        key = vec4<i32>(gx, gz, (1000 + ground_band_step()) * 4096 + 1000 + river_zoom_step(), 0);
+        if any(prop_ground[kept].key != key) {
+            reads = 3u; // the neighbours give the slope
+        }
     }
 
     var g: array<vec4<f32>, 5>;
@@ -134,11 +185,26 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
         g[k] = sample_tile(at[k]);
     }
 
+    if on_bridge {
+        // The deck stands on the banks as the bridge does (`house_frame`, `bridge_top`).
+        let r = citizen_rows[slot];
+        let x = dot(r.pos_yaw.xz - r.deck.xy, vec2<f32>(cos(r.deck.z), sin(r.deck.z)));
+        let ahead = g[0].r + g[1].r;
+        let behind = g[2].r + g[3].r;
+        let deck = (ahead + behind) * 0.25 + (ahead - behind) * 0.5 / max(r.deck.w, 0.1) * x;
+        let e = x / (r.deck.w * 0.5);
+        prop_sites_out[slot * 2u] = vec4<f32>(deck + 0.15 + r.deck_size.y * (1.0 - e * e), 0.0, 0.0, 0.0);
+        return;
+    }
+    if is_citizen {
+        prop_sites_out[slot * 2u] = vec4<f32>(g[0].r, 0.0, 0.0, 0.0);
+        return;
+    }
     if is_house {
         // Floor level: the mean of the corners, so the house sits into the slope.
         let ahead = g[0].r + g[1].r;
         let behind = g[2].r + g[3].r;
-        let rise = clamp((ahead - behind) * 0.5 / max(house_rows[slot].pos_yaw.w, 0.1), -3.9, 3.9);
+        let rise = clamp((ahead - behind) * 0.5 / max(house_rows[house].pos_yaw.w, 0.1), -3.9, 3.9);
         prop_sites_out[slot * 2u] = vec4<f32>((ahead + behind) * 0.25, rise, 0.0, 0.0);
         return;
     }
@@ -147,17 +213,22 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
         prop_sites_out[slot * 2u + 1u] = vec4<f32>(f32(PROP_HEARTH), 0.5, f32(MAT_ROCK), 0.0);
         return;
     }
-    let bed = g[0].r;
-    let water = g[0].g;
+    if reads > 0u {
+        let slope = length(vec2<f32>(g[1].r - g[0].r, g[2].r - g[0].r)) / max(step_m, 2.0);
+        prop_ground[kept] = PropGround(key, g[0], vec4<f32>(slope, 0.0, 0.0, 0.0));
+    }
+    let tile = prop_ground[kept].tile;
+    let bed = tile.r;
+    let water = tile.g;
     var here: PlantSite;
     here.habitat = habitat_at(at[0], u.eye.w);
     here.clump = cv_noise(at[0] / 19.0, 341u) * 0.65 + cv_noise(at[0] / 7.0, 342u) * 0.35;
-    here.wet = tile_wet(g[0]);
+    here.wet = tile_wet(tile);
     here.depth = max(water - bed, 0.0);
-    here.bank = g[0].b;
-    here.moist = g[0].a;
+    here.bank = tile.b;
+    here.moist = tile.a;
     here.above_sea = bed - u.world.w;
-    here.slope = length(vec2<f32>(g[1].r - bed, g[2].r - bed)) / max(step_m, 2.0);
+    here.slope = prop_ground[kept].more.x;
     let plant = plant_at(here, r2, r3);
     let size = plant.size * PROP_SCALE;
     // Under half a dab a prop would only flicker.
@@ -166,7 +237,7 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // Nor does anything grow wild on paving, under a bridge, in a plot or on a path.
     let local = at[0] - u.origin.xz;
-    if cleared(local, 1.0, 4.5) {
+    if clearing(local, 1.0, 4.5) > r3 * 0.99 || on_railway(at[0], 2.0) {
         return;
     }
     prop_sites_out[slot * 2u] = vec4<f32>(local.x, select(bed, max(bed, water), here.wet), local.y, size);
@@ -175,12 +246,13 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // Floor height (local m) of house `ii`, and the ground's rise along it (m per m).
 fn house_ground(ii: u32) -> vec2<f32> {
-    return prop_sites[ii * 2u].xy;
+    return prop_sites[(MAX_CITIZENS + ii) * 2u].xy;
 }
 
 fn stored_site(ii: u32) -> Site {
-    let a = prop_sites[(MAX_HOUSES + ii) * 2u];
-    let b = prop_sites[(MAX_HOUSES + ii) * 2u + 1u];
+    let slot = MAX_CITIZENS + max(u32(fu.view.w), 1u) + ii;
+    let a = prop_sites[slot * 2u];
+    let b = prop_sites[slot * 2u + 1u];
     var s: Site;
     s.ok = b.x >= 0.0;
     s.kind = u32(max(b.x, 0.0));
@@ -319,7 +391,8 @@ fn vs_smoke(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, h:
     var o: SmokeV;
     let k = vi / 6u;
     // Not every hearth is lit at once.
-    if !house_style(h).chimney || house_rnd(h, 8u) < 0.4 || unknown_beyond(h.pos_yaw.xy, BUILT_CUT_M) {
+    if !house_style(h).chimney || house_style(h).undone > 0.0 || house_style(h).ruin > 0.12 || house_rnd(h, 8u) < 0.4
+        || unknown_beyond(h.pos_yaw.xy, BUILT_CUT_M) {
         o.clip = NO_CLIP;
         return o;
     }

@@ -4,7 +4,7 @@
 // One texel per world cell: x: metres into the unknown (negative on land the player has
 // seen), y: metres out of sight (negative where someone is looking now), z: the height the fog
 // lies on (m; guessed from known land only), w: 1 while fog is on.
-@group(0) @binding(14) var vision_map: texture_2d<f32>;
+@group(0) @binding(16) var vision_map: texture_2d<f32>;
 
 // Quadratic B-spline over the 3x3 cells round a point, the rule parcel borders use, so an edge
 // rounds the 100 m cell staircase off. Past the map's edge nothing is known: the unknown deepens

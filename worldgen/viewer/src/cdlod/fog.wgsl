@@ -128,8 +128,16 @@ fn fs_fog(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         clear = min(clear, 0.5 + g / (r * 0.35));
     }
     fi.lit = clamp(clear, 0.0, 1.0);
+    var level = fog_level(fi);
+    if any_weather() {
+        let known = weather_on_fog(f.d);
+        if known > 0.0 {
+            let w = vec3<f32>(xz.x, q.y, xz.y);
+            level += known * (2.0 * lightning_at(xz) - fog_gloom(cloud_at(w), storm_at(xz) * sky_at(xz)));
+        }
+    }
     let clip = u.view_proj * vec4<f32>(q, 1.0);
-    return vec4<f32>(clip.z, clamp(floor(fog_level(fi) + 0.5), 0.0, 5.0), 0.0, 1.0);
+    return vec4<f32>(clip.z, clamp(floor(level + 0.5), 0.0, 5.0), 0.0, 1.0);
 }
 
 // How much of the sun the bank leaves a point outside it (0 or 1).

@@ -76,11 +76,14 @@ struct LightIn {
     pos: vec3<f32>,   // dab centre (local m)
     hearth: vec4<f32>, // xyz: nearest hearth (local m), w: active
     half_width_m: f32, // zoom: half the view's width
+    cloud: f32,       // 0 in sun .. 1 under a cloud (art/weather.wgsl)
+    lift: f32,        // steps the weather adds (lightning, splashes) or takes (wet ground)
 }
 
 fn light_level(l: LightIn) -> f32 {
     var level = l.sun + l.tone;
     level = l.broad + clamp(level - l.broad, -LIGHT_TEXTURE_BUDGET, LIGHT_TEXTURE_BUDGET);
+    level = mix(level, LIGHT_FLAT, CLOUD_FLATTEN * l.cloud);
     let foliage = is_foliage(l.id);
     // Shadow and a closed-in sky don't stack: in a gorge the walls that hide the sky are
     // themselves lit and throw light back in. The deeper of the two shades counts in full,
@@ -89,9 +92,11 @@ fn light_level(l: LightIn) -> f32 {
     if l.sun_vis < 0.5 {
         level = min(level, LIGHT_FLAT);
         shadow = select(select(SHADOW_DROP, SHADOW_DROP_ROCK, l.id == MAT_ROCK), SHADOW_DROP_FOLIAGE, foliage);
+        shadow *= mix(1.0, CLOUD_SHADOW_KEEP, l.cloud);
     }
     let sky = (1.0 - l.sky_vis) * select(SKY_SHADE, SKY_SHADE_FOLIAGE, foliage);
     level -= max(shadow, sky) + 0.35 * min(shadow, sky) + l.contact * CONTACT_SHADE;
+    level += l.lift - CLOUD_DROP * l.cloud;
     if l.ground {
         level = max(level, GROUND_FLOOR_LEVEL);
     }

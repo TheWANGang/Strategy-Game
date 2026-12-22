@@ -222,10 +222,52 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
 fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
     let size = vec2<i32>(textureDimensions(g_albedo));
-    if !fog_is_on() {
-        return scene_px(px, size);
+    var col: vec3<f32>;
+    if fog_is_on() {
+        col = fogged(px, size).rgb;
+    } else {
+        col = scene_px(px, size).rgb;
     }
-    return fogged(px, size);
+    if !any_weather() {
+        return vec4<f32>(col, 1.0);
+    }
+    // The air between the ground and the camera (art/weather.wgsl): falling rain and snow, then
+    // the cloud layer over them. The camera is orthographic, so a pixel's place across the
+    // view is the same all along its ray, and the pattern stays put in the world.
+    let d = textureLoad(g_depth, px, 0);
+    var ground = local_at(px, size, min(d, 0.9999)) + u.origin.xyz;
+    if d >= 1.0 {
+        ground -= u.eye.xyz * (ground.y - u.world.w) / max(u.eye.y, 0.1); // sky: down to the sea
+    }
+    // Weather dissolves into the fog of the unknown (art/fog.wgsl), by what lies behind it.
+    var known = 1.0;
+    var in_fog_ink = false;
+    if fog_is_on() {
+        let way = vision_at(ground.xz).x;
+        let dab = floor(ground.xz / max(u.eye.w * 3.0, 1.0));
+        known = weather_known(way, vnoise(ground.xz / 600.0, 845u) - 0.5);
+        in_fog_ink = cloud_in_fog_ink(way, 0.75 * vnoise(ground.xz / 260.0, 846u) + 0.25 * hash2(vec2<i32>(dab), 847u));
+        if known <= 0.0 {
+            return vec4<f32>(col, 1.0);
+        }
+    }
+    let air = vec2<f32>(dot(ground, u.cam_right.xyz), dot(ground, u.cam_up.xyz));
+    let cloud = cloud_seen(air, ground.y);
+    let ink = cloud_ink(cloud.x, cloud.z);
+    var cloud_col = shade(ink.x, i32(ink.y));
+    if in_fog_ink {
+        cloud_col = shade(MAT_FOG, clamp(i32(cloud.x), 0, 5));
+    }
+    let cloud_share = floor(cloud.y * known * AIR_STEPS + 0.5) / AIR_STEPS;
+    if cloud_share >= 1.0 {
+        return vec4<f32>(cloud_col, 1.0);
+    }
+    let fall = falling(air, ground);
+    let snowing = u.weather.z > rain_at(ground.xz);
+    col = mix(col, shade(select(MAT_SMOKE, MAT_SNOW, snowing), fall.wash_shade), fall.wash * known);
+    col = mix(col, shade(MAT_SNOW, fall.drop_shade), fall.drop * known);
+    col = mix(col, shade(MAT_SNOW, 5), bolt_seen(air, ground) * known);
+    return vec4<f32>(mix(col, cloud_col, cloud_share), 1.0);
 }
 
 // The picture as the player knows it: remembered land drained, the fog's shade on the land
@@ -300,12 +342,12 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let d = textureLoad(g_depth, px, 0);
     if d >= 1.0 {
         let t = clamp((f32(px.y) + 0.5) / max(f32(size.y), 1.0), 0.0, 1.0);
-        return vec4<f32>(sky_colour(t), 1.0);
+        return vec4<f32>(weather_sky(sky_colour(t)), 1.0);
     }
 
     let g = albedo_at(px, size);
     let nk = normal_at(px, size);
-    let id = u32(round(g.r * 255.0));
+    var id = u32(round(g.r * 255.0));
     let tone = (g.g - 0.5) * 8.0;
     let surf_class = nk.w;
     if id == 0u {
@@ -326,6 +368,10 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let dl = textureLoad(g_depth, lp, 0);
     let n = normalize(nk.xyz * 2.0 - 1.0);
     let ltone = tone;
+    let world = light_pos + u.origin.xyz;
+    if id != MAT_SMOKE && snow_covers(n, world.xz, u.eye.w) {
+        id = MAT_SNOW;
+    }
     let contact = clamp(g.a, 0.0, 0.48);
 
     // Directional sky occlusion from the depth buffer (8 taps at 2 and 9 art pixels): used only
@@ -375,6 +421,8 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     li.pos = light_pos;
     li.hearth = u.hearth;
     li.half_width_m = u.sun.w;
+    li.cloud = cloud_at(world);
+    li.lift = weather_lift(id, world.xz, li.cloud, 0.5);
     // The surface's broad light, from the normals of the neighbouring art pixels on the same
     // surface, for the contrast budget.
     {

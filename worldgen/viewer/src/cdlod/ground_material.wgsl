@@ -75,7 +75,7 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
     g.white_plume = f3.w;
     g.art_px_m = max(u.eye.w, 0.25);
     g.sea = u.world.w;
-    g.time_s = u.focus.w; // for `water_look` only: land is kept while the view is still (lat_holds)
+    g.time_s = u.focus.w; // for `water_look` only: land keeps its look (look_holds)
     g.stream = lat_out[lat_slot(vec2<i32>(round(xz / lat.b.x)))].pk.w;
 
     // Physical depth (`wet_depth > 0`) is the single source of truth for water; `bank_dist < 0`
@@ -126,7 +126,7 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
         let cell_seed_t = tree_seed(vec2<i32>(floor(xz / TREE_SPACING_M)));
         if !cell_shows_tree(cell_seed_t, share) {
             let local = xz - u.origin.xz;
-            let ok = bank_dist > 14.0;
+            let ok = bank_dist > 14.0 && !felled(xz, seed_rnd(cell_seed_t, 8u));
             let cg = canopy_at_px(xz, local, art_px_m, ok);
             if cg.occ > 0.0 {
                 let e = max(art_px_m, 3.0);
@@ -155,14 +155,13 @@ fn cs_look(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let c = lat_point_of(vec2<i32>(gid.xy));
     let idx = lat_slot(c);
-    if lat_holds(idx) || lat_weight(c) <= 0.01 {
+    if lat_weight(c) <= 0.01 || look_holds(c, idx) {
         return;
     }
     let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
     let f0 = lat_out[idx].f0;
     let clip = u.view_proj * vec4<f32>(xz.x - u.origin.x, surface_y(f0), xz.y - u.origin.z, 1.0);
-    // Taller than wide: a point's height moves it up or down the screen, never sideways.
-    if any(abs(clip.xy) > vec2<f32>(1.18, 1.85)) {
+    if any(abs(clip.xy) > LAT_SEEN) {
         return;
     }
     let f = fields_lat(c, xz);
