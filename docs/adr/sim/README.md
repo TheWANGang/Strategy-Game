@@ -8,6 +8,7 @@ determinism, randomness, and how the implementation is tested. What the rules
 
 - [0004: The simulation is deterministic and pure](0004-deterministic-sim.md)
 - [0031: Game state is one entity-component table](0031-entity-component-state.md)
+- [0036: Parcels are stored as a tree, by difference](0036-parcel-tree.md)
 - [0012: Public and private simulation state](../netv2/0012-public-private-state.md) (in netv2)
 - [0018: Zero-knowledge proofs of hidden actions](../netv2/0018-zk-proofs.md) (in netv2)
 

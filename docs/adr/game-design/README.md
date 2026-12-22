@@ -21,6 +21,7 @@ this folder, with the records kept as the history of why.
 - [0027: Tiers of play and timescales](0027-tiers-of-play-and-timescales.md)
 - [0032: The core gameplay loop: supply, demand and progress](0032-core-gameplay-loop.md)
 - [0033: Civic life, leisure, and belief](0033-civic-life-leisure-and-belief.md)
+- [0036: Parcels are stored as a tree, by difference](../sim/0036-parcel-tree.md) (in sim)
 
 ## Open questions
 
