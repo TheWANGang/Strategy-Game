@@ -942,6 +942,16 @@ impl ViewerApp {
         }
         if let Some(hand) = &self.hand {
             let paint = ui.painter_at(avail);
+            // Where boats can go already, each body of water in one colour.
+            let ground = |p: glam::DVec2| view::ground_m(self.world.as_ref().expect("a world is shown"), ScaleConfig::default().cell_m, p.x, p.y);
+            let middle = glam::DVec2::new(cam.target.x, cam.target.z);
+            for (p, [r, g, b]) in self.cdlod.waters().marks(middle, (f64::from(cam.half_m) * 2.0).min(6_000.0)) {
+                let at = cam.shows(screen, glam::DVec3::new(p.x, ground(p), p.y));
+                let at = avail.min + egui::vec2(at[0], at[1]) / ppp;
+                if avail.contains(at) {
+                    paint.circle_filled(at, 1.5, egui::Color32::from_rgba_unmultiplied(r, g, b, 170));
+                }
+            }
             for p in hand.pins() {
                 let y = view::ground_m(self.world.as_ref().expect("a world is shown"), ScaleConfig::default().cell_m, p.x, p.y);
                 let at = cam.shows(screen, glam::DVec3::new(p.x, y, p.y));

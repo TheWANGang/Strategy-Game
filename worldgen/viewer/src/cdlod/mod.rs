@@ -23,6 +23,7 @@ mod road_lead;
 mod roads;
 mod room;
 mod waits;
+pub mod waters;
 mod works;
 pub mod settlement;
 pub mod shaders;
@@ -328,6 +329,8 @@ pub struct CdlodRenderer {
     canal_survey: Option<canal::Survey>,
     /// The canals the viewer planned itself, and those drawn by hand (the draft last).
     canals_planned: canal::Survey,
+    /// Where boats can go: rivers, lakes and seas alike.
+    waters: waters::Waters,
     canals_drawn: Vec<canal::Sketch>,
     canal_pending: Option<(canal::Survey, river_level::Pending)>,
     /// The lock keepers' houses, drawn with the houses.
@@ -588,6 +591,7 @@ impl CdlodRenderer {
             canals: canal::Canals::default(),
             canal_survey: None,
             canals_planned: canal::Survey::default(),
+            waters: waters::Waters::default(),
             canals_drawn: Vec::new(),
             canal_pending: None,
             cottages: Vec::new(),
@@ -857,6 +861,8 @@ impl CdlodRenderer {
         }
         self.dump.world = view_dump::WorldPrint::of(world, self.river_count);
         self.canals_drawn.clear();
+        self.waters = waters::Waters::new(world, self.scale.cell_m, &self.river_segs[..self.river_count as usize]);
+        log::info!("waters: {}", self.waters.summary());
         self.dig_canals(device, queue, world);
         self.dump.last = None;
         self.dump.frames = 0;
@@ -881,7 +887,7 @@ impl CdlodRenderer {
         self.cross(device, queue);
         self.canals_planned = if self.canals_on {
             let rivers = &self.river_segs[..self.river_count as usize];
-            canal::Survey::new(world, self.scale.cell_m, rivers, &self.settlements)
+            canal::Survey::new(world, self.scale.cell_m, &self.waters, rivers, &self.settlements)
         } else {
             canal::Survey::default()
         };
@@ -894,7 +900,7 @@ impl CdlodRenderer {
     /// Finds the way for a canal drawn by `pins` (`canal::Sketch::find`).
     pub fn find_canal(&self, world: &World, pins: &[glam::DVec2], class: canal::Class) -> Result<canal::Sketch, canal::Trouble> {
         let rivers = &self.river_segs[..self.river_count as usize];
-        canal::Sketch::find(world, self.scale.cell_m, rivers, &self.settlements, pins, class)
+        canal::Sketch::find(world, self.scale.cell_m, &self.waters, rivers, &self.settlements, pins, class)
     }
 
     /// Digs the canals drawn by hand, and fills in those no longer among them. The railways stay
@@ -913,6 +919,11 @@ impl CdlodRenderer {
         self.step_canals(device, queue, cfg!(not(target_arch = "wasm32")));
         self.planned.1 = railways;
         self.cross(device, queue);
+    }
+
+    /// Where boats can go, for a view to show.
+    pub fn waters(&self) -> &waters::Waters {
+        &self.waters
     }
 
     /// What kept the last canal drawn from being dug.
@@ -948,7 +959,6 @@ impl CdlodRenderer {
                 match res {
                     Ok(ground) => {
                         let canals = survey.level(bytemuck::cast_slice(&ground));
-                        log::info!("cdlod canals: {}", canals.summary());
                         self.adopt_canals(device, queue, canals);
                     }
                     Err(e) => log::warn!("cdlod canals: the ground read failed ({e}); none are dug"),
@@ -960,6 +970,10 @@ impl CdlodRenderer {
 
     fn adopt_canals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mut canals: canal::Canals) {
         canals.mark_streams(&self.river_segs[..self.river_count as usize]);
+        canals.sail_out(&self.waters);
+        if !canals.canals.is_empty() {
+            log::info!("cdlod canals: {}", canals.summary());
+        }
         if canals.canals.is_empty() && self.canals.canals.is_empty() {
             return;
         }

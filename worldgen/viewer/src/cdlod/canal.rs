@@ -25,6 +25,7 @@ use super::room::{self, Ease, Lie, Room};
 use super::config::FloatingOrigin;
 use super::railway::{Puff, blur, hash, resample};
 use super::river_sdf::{RiverSegment, drawn_at};
+use super::waters::{Place, Waters};
 use super::settlement::{self, Settlement, open_water};
 use super::crossings::Mover;
 use super::waits::Openings;
@@ -37,8 +38,6 @@ const READS: usize = 2;
 /// How far beyond its channel a canal's earthworks are looked for (m). Keep in step with
 /// `CANAL_REACH_M` in canal_ground.wgsl.
 const REACH_M: f64 = 60.0;
-/// Rivers this wide (half, m) take boats.
-const NAVIGABLE_HALF_M: f32 = 7.0;
 /// Building a metre up costs as much as this many metres along.
 const CLIMB_COST: f32 = 45.0;
 /// How long a canal may be (cells).
@@ -272,6 +271,8 @@ enum Way {
 pub struct Canal {
     pub gauge: Gauge,
     points: Vec<DVec2>,
+    /// Whether each end opens into water.
+    open: [bool; 2],
     /// The canal's own water lies between these (m along).
     from: f64,
     to: f64,
@@ -288,7 +289,30 @@ pub struct Canal {
     /// Where railways cross it (m along).
     rails: Vec<f64>,
     boats: Vec<Boat>,
+    /// The ways its boats take over the waters beyond either end.
+    beyond: [Fairway; 2],
     seed: u32,
+}
+
+/// A way over open water, from the end of a canal: a point every `STEP_M`, and the water there.
+#[derive(Debug, Clone, Default)]
+struct Fairway {
+    points: Vec<DVec2>,
+    levels: Vec<f64>,
+}
+
+impl Fairway {
+    fn length(&self) -> f64 {
+        self.points.len().saturating_sub(1) as f64 * STEP_M
+    }
+
+    /// The point and the water's height `d` m out.
+    fn at(&self, d: f64) -> (DVec2, f64) {
+        let q = (d / STEP_M).clamp(0.0, (self.points.len() - 1) as f64);
+        let i = (q as usize).min(self.points.len() - 2);
+        let t = q - i as f64;
+        (self.points[i].lerp(self.points[i + 1], t), self.levels[i] + (self.levels[i + 1] - self.levels[i]) * t)
+    }
 }
 
 /// A lock-keeper's way over the canal and back to the lock.
@@ -581,7 +605,22 @@ impl Canal {
         (self.points.len() - 1) as f64 * STEP_M
     }
 
+    /// The place and the water's height where `s` lies past an end.
+    fn out_at(&self, s: f64) -> Option<(DVec2, f64)> {
+        let (way, d) = if s < 0.0 { (&self.beyond[0], -s) } else { (&self.beyond[1], s - self.length()) };
+        (d > 0.0 && way.points.len() > 1).then(|| way.at(d))
+    }
+
+    /// The first and the last `s` a boat can be at.
+    fn reach(&self) -> (f64, f64) {
+        (-self.beyond[0].length(), self.length() + self.beyond[1].length())
+    }
+
+    /// Where `s` is; out over the waters beyond when it lies past an end.
     fn at(&self, s: f64) -> DVec2 {
+        if let Some((p, _)) = self.out_at(s) {
+            return p;
+        }
         let n = self.points.len();
         let q = (s / STEP_M).clamp(0.0, (n - 1) as f64);
         let i = (q.floor() as usize).min(n - 2);
@@ -711,6 +750,15 @@ impl Canal {
         Some((lock, (stop - b.phase * b.round_s).rem_euclid(b.round_s)))
     }
 
+    /// Where a boat is on its way over the water beyond an end, and when it first is there.
+    fn abroad(&self) -> Option<(DVec2, f64)> {
+        let far = |s: f64| (-s).max(s - self.length());
+        let b = self.boats.iter().find(|b| far(b.legs[0].s0).max(far(b.legs[b.legs.len() - 1].s1)) > 0.0)?;
+        let most = far(b.legs[0].s0).max(far(b.legs[b.legs.len() - 1].s1)) * 0.5;
+        let t = (0..b.round_s as usize).map(|t| t as f64).find(|t| far(b.sail(*t, &self.gauge).s) > most)?;
+        Some((self.at(b.sail(t, &self.gauge).s), t))
+    }
+
     fn lock_state(&self, k: usize, time_s: f64) -> [f64; 4] {
         let l = &self.locks[k];
         self.boats
@@ -730,6 +778,9 @@ impl Canal {
 
     /// The level at `s`, a lock's chamber counted to the side its open gates are on.
     fn level_side(&self, s: f64) -> f64 {
+        if let Some((_, y)) = self.out_at(s) {
+            return y;
+        }
         let mut y = self.first;
         for l in &self.locks {
             if l.s <= s {
@@ -756,7 +807,8 @@ impl Canal {
     /// Where a boat is and its heading: it points the way it is steered.
     fn pose(&self, sail: &Sail) -> (DVec2, f64) {
         let reach = self.gauge.boat_long * 0.6;
-        let (a, b) = ((sail.s - reach).max(0.0), (sail.s + reach).min(self.length()));
+        let (lo, hi) = self.reach();
+        let (a, b) = ((sail.s - reach).max(lo), (sail.s + reach).min(hi));
         let d = self.course(b) - self.course(a);
         (self.course(sail.s), d.y.atan2(d.x) + sail.turn)
     }
@@ -773,7 +825,7 @@ impl Canal {
         let stern = |t: f64| {
             let sail = b.sail(t, g);
             let fore = if sail.turn.cos() < 0.0 { -1.0 } else { 1.0 };
-            let s = (sail.s - fore * g.boat_long * 0.9).clamp(0.0, self.length());
+            let s = (sail.s - fore * g.boat_long * 0.9).clamp(self.reach().0, self.reach().1);
             (s, (now - s).abs() - 0.9 * g.boat_long, g.wash(sail.speed) * (1.0 - ease01((time_s - t) / life)))
         };
         let last = (time_s / every).floor() * every;
@@ -829,7 +881,7 @@ struct Plan {
     stones: Vec<Stone>,
 }
 
-/// Which water a cell holds, for planning.
+/// Which water a cell holds, for planning (`Waters::by_cell`).
 #[derive(Clone, Copy)]
 struct Water {
     body: u32,
@@ -837,6 +889,8 @@ struct Water {
     size: f32,
     /// Where a river is drawn in this cell (m).
     at: DVec2,
+    /// In a lake or a sea.
+    open: bool,
 }
 
 struct Field<'a> {
@@ -853,7 +907,7 @@ struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
-    fn new(world: &'a World, cell_m: f64, rivers: &[RiverSegment], towns: &[Settlement]) -> Self {
+    fn new(world: &'a World, cell_m: f64, waters: &Waters, rivers: &[RiverSegment], towns: &[Settlement]) -> Self {
         let t = &world.terrain;
         let (w, h) = (t.width, t.height);
         let mut height: Vec<f32> = (0..w * h).map(|i| t.surface_m(i)).collect();
@@ -869,75 +923,11 @@ impl<'a> Field<'a> {
                 }
             }
         }
-        let mut water = HashMap::new();
-        // Rivers that take boats, each connected run of them one body.
-        let key = |p: [f32; 2]| ((p[0] * 4.0) as i64, (p[1] * 4.0) as i64);
-        let big: Vec<&RiverSegment> =
-            rivers.iter().filter(|r| r.half_width_m[0].min(r.half_width_m[1]) >= NAVIGABLE_HALF_M).collect();
-        let mut root: Vec<usize> = (0..big.len()).collect();
-        fn top(root: &mut [usize], mut i: usize) -> usize {
-            while root[i] != i {
-                root[i] = root[root[i]];
-                i = root[i];
-            }
-            i
-        }
-        let mut ends: HashMap<(i64, i64), usize> = HashMap::new();
-        for (i, r) in big.iter().enumerate() {
-            for p in [r.p0, r.p1] {
-                if let Some(&j) = ends.get(&key(p)) {
-                    let (a, b) = (top(&mut root, i), top(&mut root, j));
-                    root[a] = b;
-                } else {
-                    ends.insert(key(p), i);
-                }
-            }
-        }
-        for (i, r) in big.iter().enumerate() {
-            let body = 0x8000_0000 | top(&mut root, i) as u32;
-            for k in 0..5 {
-                let f = k as f32 / 5.0;
-                let q = drawn_at([r.p0[0] + (r.p1[0] - r.p0[0]) * f, r.p0[1] + (r.p1[1] - r.p0[1]) * f]);
-                let at = DVec2::new(q[0] as f64, q[1] as f64);
-                let c = (at / cell_m).floor();
-                if c.x < 1.0 || c.y < 1.0 || c.x >= w as f64 - 1.0 || c.y >= h as f64 - 1.0 {
-                    continue;
-                }
-                let size = r.half_width_m[0] + (r.half_width_m[1] - r.half_width_m[0]) * f;
-                water.insert(c.y as usize * w + c.x as usize, Water { body, size, at });
-            }
-        }
-        // Lakes and seas, each connected stretch one body. A lake is as big as a round one of
-        // its area.
-        let mut seen = vec![false; w * h];
-        for first in (0..w * h).filter(|i| open_water(t, *i)) {
-            if std::mem::replace(&mut seen[first], true) {
-                continue;
-            }
-            let mut cells = vec![first];
-            let mut k = 0;
-            while k < cells.len() {
-                let (x, y) = ((cells[k] % w) as i64, (cells[k] / w) as i64);
-                for (dx, dy) in &MOVES[..8] {
-                    let (nx, ny) = (x + dx, y + dy);
-                    if nx >= 0 && ny >= 0 && nx < w as i64 && ny < h as i64 {
-                        let j = ny as usize * w + nx as usize;
-                        if open_water(t, j) && !std::mem::replace(&mut seen[j], true) {
-                            cells.push(j);
-                        }
-                    }
-                }
-                k += 1;
-            }
-            if cells.len() < 6 {
-                continue;
-            }
-            let size = ((cells.len() as f64 / std::f64::consts::PI).sqrt() * cell_m * 0.12).min(100.0) as f32;
-            for i in cells {
-                let at = DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5) * cell_m;
-                water.insert(i, Water { body: first as u32, size, at });
-            }
-        }
+        let water = waters
+            .by_cell()
+            .filter(|((x, y), ..)| *x > 0 && *y > 0 && *x < w as i64 - 1 && *y < h as i64 - 1)
+            .map(|((x, y), p, size)| (y as usize * w + x as usize, Water { body: p.body, size, at: p.at, open: p.open }))
+            .collect();
         let mut room = Room::default();
         add_rivers(&mut room, rivers);
         Self { world, cell_m, w, h, height, water, room, land: settlement::Land::bare(world, cell_m) }
@@ -956,7 +946,8 @@ impl<'a> Field<'a> {
     fn cost(&self, from: usize, to: usize, len: f32) -> f32 {
         let climb = (self.height[to] - self.height[from]).abs() / self.cell_m as f32;
         let stream = self.world.terrain.flags[to] & flags::IS_RIVER != 0 && !self.water.contains_key(&to);
-        len + climb * CLIMB_COST + if stream { 3.0 } else { 0.0 }
+        // Over a river if it must, but never down its bed.
+        len + climb * CLIMB_COST + if stream { 9.0 } else { 0.0 }
     }
 
     /// The cheapest way over land to every cell from the water it is best reached from.
@@ -1048,7 +1039,7 @@ impl<'a> Field<'a> {
     fn plan(&self, cells: &[usize], gauge: Gauge, pins: &[DVec2]) -> Plan {
         let mut line: Vec<DVec2> = Vec::new();
         let (first, last) = (cells[0], cells[cells.len() - 1]);
-        let sea = |i: usize| self.water.get(&i).is_some_and(|w| w.body & 0x8000_0000 == 0);
+        let sea = |i: usize| self.water.get(&i).is_some_and(|w| w.open);
         if sea(first) {
             line.extend(self.seaward(first, cells[1]).into_iter().rev().map(|i| self.centre(i)));
         }
@@ -1132,8 +1123,8 @@ impl Survey {
 
     /// Canals where two waters come close: worldgen's isthmuses between seas, the cheapest cuts
     /// between rivers and lakes, and an arm from each village to the nearest water with boats.
-    pub fn new(world: &World, cell_m: f64, rivers: &[RiverSegment], towns: &[Settlement]) -> Self {
-        let f = Field::new(world, cell_m, rivers, towns);
+    pub fn new(world: &World, cell_m: f64, waters: &Waters, rivers: &[RiverSegment], towns: &[Settlement]) -> Self {
+        let f = Field::new(world, cell_m, waters, rivers, towns);
         let (cost, back, body) = f.flood();
         let trace = |mut i: usize| {
             let mut out = vec![i];
@@ -1325,12 +1316,13 @@ impl Sketch {
     pub fn find(
         world: &World,
         cell_m: f64,
+        waters: &Waters,
         rivers: &[RiverSegment],
         towns: &[Settlement],
         pins: &[DVec2],
         class: Class,
     ) -> Result<Self, Trouble> {
-        let f = Field::new(world, cell_m, rivers, towns);
+        let f = Field::new(world, cell_m, waters, rivers, towns);
         let cell = |p: DVec2| {
             let c = (p / cell_m).floor().clamp(DVec2::splat(2.0), DVec2::new(f.w as f64, f.h as f64) - 3.0);
             c.y as usize * f.w + c.x as usize
@@ -1486,6 +1478,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
     let straight = Canal {
         gauge: g,
         points: points.clone(),
+        open,
         from: 0.0,
         to: 0.0,
         locks: Vec::new(),
@@ -1496,6 +1489,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
         streams: Vec::new(),
         rails: Vec::new(),
         boats: Vec::new(),
+        beyond: Default::default(),
         seed,
     };
     for l in &locks {
@@ -1524,6 +1518,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
         gauge: g,
         fill: Vec::new(),
         points,
+        open,
         from: from as f64 * dt,
         to: to as f64 * dt,
         locks,
@@ -1533,6 +1528,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
         streams: Vec::new(),
         rails: Vec::new(),
         boats: Vec::new(),
+        beyond: Default::default(),
         seed,
     };
     c.fill = (0..c.points.len())
@@ -1573,6 +1569,51 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
     Ok(c)
 }
 
+/// A way by `places` as a boat steers it, from a canal's end at `from` that points `ahead`.
+fn fairway(from: DVec2, ahead: DVec2, level: f64, places: &[Place], g: &Gauge) -> Fairway {
+    // What lies behind the mouth is not gone back to.
+    let ahead = ahead.normalize_or_zero();
+    let past = places.iter().position(|p| (p.at - from).dot(ahead) > g.boat_long).unwrap_or(places.len());
+    let places = &places[past..];
+    if places.len() < 3 {
+        return Fairway::default();
+    }
+    let line: Vec<DVec2> = [from, from + ahead * g.boat_long].into_iter().chain(places.iter().map(|p| p.at)).collect();
+    let mut points = resample(&line, STEP_M);
+    // Over open water it makes long easy bends; on a river it keeps to the middle.
+    let nearest = |p: DVec2| places.iter().min_by(|a, b| a.at.distance_squared(p).total_cmp(&b.at.distance_squared(p)));
+    let near: Vec<&Place> = points.iter().filter_map(|p| nearest(*p)).collect();
+    let open = blur(&near.iter().map(|p| f64::from(u8::from(p.open))).collect::<Vec<_>>(), 60.0 / STEP_M);
+    let eased = |sigma: f64| {
+        let of = |v: Vec<f64>| blur(&v, sigma / STEP_M);
+        let (x, y) = (of(points.iter().map(|p| p.x).collect()), of(points.iter().map(|p| p.y).collect()));
+        x.into_iter().zip(y).map(|(x, y)| DVec2::new(x, y)).collect::<Vec<_>>()
+    };
+    let (tight, wide) = (eased(16.0), eased(140.0));
+    let levels = blur(&near.iter().map(|p| f64::from(p.level)).collect::<Vec<_>>(), 40.0 / STEP_M);
+    let eased: Vec<DVec2> = (0..points.len())
+        .map(|k| {
+            let t = ((open[k] - 0.6) / 0.4).clamp(0.0, 1.0);
+            tight[k].lerp(wide[k], t * t)
+        })
+        .collect();
+    // To the right of the middle, so that boats from the canal it leads to have the other side.
+    let end = points.len() - 1;
+    for k in 0..=end {
+        let d = (eased[(k + 1).min(end)] - eased[k.saturating_sub(1)]).normalize_or_zero();
+        let side = (f64::from(near[k].room) * 0.4).min(g.boat_half * 2.5);
+        let into = ease01(k as f64 * STEP_M / (g.boat_long * 6.0));
+        points[k] = points[k].lerp(eased[k] + DVec2::new(-d.y, d.x) * side, into);
+    }
+    let levels = levels.iter().enumerate().map(|(k, y)| level + (y - level) * ease01(k as f64 * STEP_M / 80.0)).collect();
+    // (Another boat turns at the far end.)
+    let mut out = Fairway { points: resample(&points, STEP_M), levels };
+    let n = out.points.len().min(out.levels.len()).saturating_sub(((g.boat_long * 2.0) / STEP_M) as usize);
+    out.points.truncate(n);
+    out.levels.truncate(n);
+    if out.length() < g.boat_long * 6.0 { Fairway::default() } else { out }
+}
+
 /// Boats share a canal out between them, each with some locks to work and a wide place to turn
 /// at either end.
 fn boats(c: &Canal) -> Vec<Boat> {
@@ -1609,13 +1650,21 @@ fn boats(c: &Canal) -> Vec<Boat> {
     };
     let count = ((hi - lo) / share).round().max(1.0) as u32;
     // Ends where nothing is clear: in the water beyond.
-    let mut at = spot(lo, lo, hi).filter(|s| *s < lo + turn * 3.0).unwrap_or((c.from - turn).max(4.0));
+    // Where there is water to sail, the boats at either end go out over it.
+    let (first, last) = c.reach();
+    let mut at = if first < 0.0 {
+        first
+    } else {
+        spot(lo, lo, hi).filter(|s| *s < lo + turn * 3.0).unwrap_or((c.from - turn).max(4.0))
+    };
     for k in 0..count {
         let aim = lo + (hi - lo) * (k + 1) as f64 / count as f64;
-        let end = if k + 1 == count {
+        let end = if k + 1 == count && last > c.length() {
+            last
+        } else if k + 1 == count {
             spot(hi, at + turn, hi).filter(|s| *s > hi - turn * 3.0).unwrap_or((c.to + turn).min(c.length() - 4.0))
         } else {
-            let Some(s) = spot(aim, at + turn * 2.0, hi - turn * 3.0) else { continue };
+            let Some(s) = spot(aim, at.max(lo) + turn * 2.0, hi - turn * 3.0) else { continue };
             s
         };
         // Two boats never turn in one place.
@@ -1686,6 +1735,28 @@ impl Canals {
                 let reach_m = REACH_M + sa.0.max(sb.0) + sa.2.max(sb.2);
                 out.push(Item { layer: Layer::Canal, reach_m, words });
             }
+        }
+    }
+
+    /// Finds the boats their ways over the waters the canals open into: to the next canal that
+    /// opens into the same, or out and back.
+    pub fn sail_out(&mut self, waters: &Waters) {
+        let mouths: Vec<(usize, DVec2)> =
+            self.canals.iter().enumerate().flat_map(|(k, c)| [(k, c.points[0]), (k, c.points[c.points.len() - 1])]).collect();
+        for (k, c) in self.canals.iter_mut().enumerate() {
+            let havens: Vec<DVec2> = mouths.iter().filter(|m| m.0 != k).map(|m| m.1).collect();
+            let g = &c.gauge;
+            let wants = (g.boat_half * 2.2).max(g.boat_long * 0.5) as f32;
+            for end in 0..2 {
+                if !c.open[end] {
+                    continue;
+                }
+                let (s, back) = if end == 0 { (0.0, STEP_M) } else { (c.length(), -STEP_M) };
+                let level = if end == 0 { c.first } else { c.level(c.length()) };
+                let way = waters.fairway(c.at(s), level, wants, &havens, 2_200.0);
+                c.beyond[end] = fairway(c.at(s), c.at(s) - c.at(s + back), level, &way, g);
+            }
+            c.boats = boats(c);
         }
     }
 
@@ -1976,8 +2047,9 @@ impl Canals {
             let m = c.at(c.length() * 0.5);
             let (a, b) = (c.at(c.from), c.at(c.to));
             let pass = c.pass().map_or(String::new(), |p| format!(", one in a lock at {:.0} s", p.1));
+            let out = c.abroad().map_or(String::new(), |(p, t)| format!(", one out at {p:.0} at {t:.0} s"));
             format!(
-                "{:?} {:.1} km, {} locks, {} aqueducts, {} boats at {:.0},{:.0} from {a:.0} to {b:.0}{pass}",
+                "{:?} {:.1} km, {} locks, {} aqueducts, {} boats at {:.0},{:.0} from {a:.0} to {b:.0}{pass}{out}",
                 c.gauge.class, (c.to - c.from) / 1000.0, c.locks.len(), c.troughs.len(), c.boats.len(), m.x, m.y
             )
         };

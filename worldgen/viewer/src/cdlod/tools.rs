@@ -494,7 +494,8 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 #[cfg(not(target_arch = "wasm32"))]
 /// A canal being drawn, as a player would see it: the pointer goes from pin to pin and the
 /// canal is dug behind it, then it runs for a while.
-/// `worldgen-viewer --draw-anim out_dir preset seed w h half_width_m yaw pitch narrow|broad|ship "x,z x,z ..." frames_per_pin fps after [focus x,z]`
+/// `worldgen-viewer --draw-anim out_dir preset seed w h half_width_m yaw pitch narrow|broad|ship "x,z x,z ..." frames_per_pin fps after [focus x,z] [from_s]`
+/// `WATERS=1` marks where boats can go, a colour for each body of water.
 pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
     use super::canal::Class;
     let word = |k: usize| args.get(k).map(String::as_str).ok_or(format!("argument {k} is missing"));
@@ -512,6 +513,7 @@ pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
         _ => Class::Narrow,
     };
     let pins: Vec<glam::DVec2> = word(9)?.split_whitespace().filter_map(place).collect();
+    let from_s = args.get(14).and_then(|s| s.parse().ok()).unwrap_or(0.0_f32);
     let (each, fps, after) = (num(10)? as usize, num(11)?.max(1.0), num(12)? as usize);
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let world = world::generate(preset, seed, 6, 1, &world::Shape::default()).map_err(|e| e.to_string())?;
@@ -551,7 +553,7 @@ pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
     hand.put(first);
     let steps = each * (pins.len() - 1);
     for f in 0..=steps + after {
-        renderer.time_override_s = Some(f as f32 / fps);
+        renderer.time_override_s = Some(from_s + f as f32 / fps);
         // The hand slows down at each pin.
         let (leg, t) = (f / each.max(1), (f % each.max(1)) as f64 / each.max(1) as f64);
         let at = if f < steps { pins[leg].lerp(pins[leg + 1], t * t * (3.0 - 2.0 * t)) } else { pins[pins.len() - 1] };
@@ -572,6 +574,19 @@ pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
         }
         let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
         let mut rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        if std::env::var_os("WATERS").is_some() {
+            let far = f64::from(half_w) * 2.0;
+            renderer.waters().marks(middle, far).for_each(|(p, c)| {
+                let (x, y) = shows(p);
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let (x, y) = (x as i32 + dx, y as i32 + dy);
+                    if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+                        let k = (y as usize * w as usize + x as usize) * 3;
+                        rgb[k..k + 3].copy_from_slice(&c);
+                    }
+                }
+            });
+        }
         let mut mark = |p: glam::DVec2, r: f32, fill: [u8; 3]| {
             let (cx, cy) = shows(p);
             for y in (cy - r - 2.0).max(0.0) as u32..((cy + r + 3.0).max(0.0) as u32).min(h) {
