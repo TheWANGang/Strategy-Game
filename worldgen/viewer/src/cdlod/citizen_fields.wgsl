@@ -1,5 +1,5 @@
-// People as solids: a screen box for each part of a body, hit in closed form per dab like the props. Part of
-// the FOREST module (shaders.rs). Who they are and how they hold themselves is
+// People as solids: a screen box for each part of a body, hit in closed form per dab like the
+// props. Part of the FOREST module (shaders.rs). Who they are and how they hold themselves is
 // art/citizens.wgsl; where they are and what they do comes from whatever place they are in
 // (citizens.rs).
 
@@ -17,7 +17,7 @@ struct CitizenV {
     @location(0) @interpolate(flat) pos_yaw: vec4<f32>,
     @location(1) @interpolate(flat) middle: vec4<f32>, // in heights, w: radius
     @location(2) @interpolate(flat) axis: vec4<f32>,   // w: half length
-    @location(3) @interpolate(flat) paint: vec2<f32>,  // tone, how tall (m)
+    @location(3) @interpolate(flat) paint: vec4<f32>,  // tone, how tall (m), radius at the far end, depth for width
     @location(4) @interpolate(flat) who: vec4<u32>,    // id, dress, material, kind + 16 * what
 }
 
@@ -38,11 +38,12 @@ fn citizen_vertex(vi: u32, ii: u32, c: CitizenF, vp: mat4x4<f32>, size: vec2<f32
     o.pos_yaw = vec4<f32>(feet, c.pos_yaw.w);
     o.middle = vec4<f32>(b.c, r);
     o.axis = vec4<f32>(b.axis, ry);
-    o.paint = vec2<f32>(b.tone, h);
+    let r2 = max(b.r2, least);
+    o.paint = vec4<f32>(b.tone, h, r2, b.flat);
     o.who = vec4<u32>(c.who.x, what >> 8u, b.mat, b.kind | (b.what << 4u));
     let ahead = vec2<f32>(cos(c.pos_yaw.w), sin(c.pos_yaw.w));
     let m = feet + citizen_turned(b.c, ahead) * h;
-    var e = abs(citizen_turned(b.axis, ahead)) * ry + r;
+    var e = abs(citizen_turned(b.axis, ahead)) * ry + max(r, r2);
     if b.kind == PART_SPHEROID {
         e = vec3<f32>(r, ry, r);
     }
@@ -72,6 +73,67 @@ struct CitizenHit {
     q: vec3<f32>,
 }
 
+// A limb of radius `ra` at -`half` and `rb` at +`half`, `flat` times as deep (x) as wide. With
+// `cut` it ends flat at -`half`: it is only ever seen from above, so that end needs no face.
+fn hit_taper(o_far: vec3<f32>, d_in: vec3<f32>, ra: f32, rb: f32, half_in: vec3<f32>, flat: f32, cut: bool) -> PartHit {
+    var h: PartHit;
+    h.ok = false;
+    h.t = 0.0;
+    h.n = vec3<f32>(0.0, 1.0, 0.0);
+    // In a space where it is round.
+    let k = vec3<f32>(1.0 / flat, 1.0, 1.0);
+    let stretch = length(d_in * k);
+    let d = d_in * k / stretch;
+    // From the ray's closest approach, as `hit_part` does and why.
+    let t0 = -dot(o_far * k, d);
+    let o = o_far * k + d * t0;
+    let half = half_in * k;
+    let ba = 2.0 * half;
+    let oa = o + half;
+    let ob = o - half;
+    let rr = ra - rb;
+    let m0 = dot(ba, ba);
+    let m1 = dot(ba, oa);
+    let m2 = dot(ba, d);
+    let m3 = dot(d, oa);
+    let m5 = dot(oa, oa);
+    let d2 = m0 - rr * rr;
+    var t = 1e30;
+    var n = vec3<f32>(0.0);
+    let k2 = d2 - m2 * m2;
+    let k1 = d2 * m3 - m1 * m2 + m2 * rr * ra;
+    let k0 = d2 * m5 - m1 * m1 + m1 * rr * ra * 2.0 - m0 * ra * ra;
+    let disc = k1 * k1 - k0 * k2;
+    if d2 > 0.0 && disc >= 0.0 && abs(k2) > 1e-9 {
+        let s = (-sqrt(disc) - k1) / k2;
+        let y = m1 - ra * rr + s * m2;
+        if y > 0.0 && y < d2 {
+            t = s;
+            n = d2 * (oa + s * d) - ba * y;
+        }
+    }
+    if t > 1e29 {
+        let h1 = m3 * m3 - m5 + ra * ra;
+        if h1 > 0.0 && !cut {
+            t = -m3 - sqrt(h1);
+            n = oa + t * d;
+        }
+        let m6 = dot(d, ob);
+        let h2 = m6 * m6 - dot(ob, ob) + rb * rb;
+        let s = -m6 - sqrt(max(h2, 0.0));
+        if h2 > 0.0 && s < t && (!cut || dot(ob + s * d, ba) > 0.0) {
+            t = s;
+            n = ob + s * d;
+        }
+    }
+    if t < 1e29 {
+        h.ok = true;
+        h.t = (t + t0) / stretch;
+        h.n = normalize(n * k);
+    }
+    return h;
+}
+
 fn hit_citizen(i: CitizenV, ro: vec3<f32>, rd: vec3<f32>) -> CitizenHit {
     let h = i.paint.y;
     let ahead = vec2<f32>(cos(i.pos_yaw.w), sin(i.pos_yaw.w));
@@ -79,7 +141,14 @@ fn hit_citizen(i: CitizenV, ro: vec3<f32>, rd: vec3<f32>) -> CitizenHit {
     let rel = ro - i.pos_yaw.xyz;
     let o = vec3<f32>(dot(rel.xz, ahead), rel.y, dot(rel.xz, left)) / h;
     let d = vec3<f32>(dot(rd.xz, ahead), rd.y, dot(rd.xz, left));
-    let ph = hit_part(o - i.middle.xyz, d, i.who.w & 15u, i.middle.w, i.axis.w, i.axis.xyz);
+    let kind = i.who.w & 15u;
+    if kind == PART_TAPER || kind == PART_BELL {
+        let th = hit_taper(o - i.middle.xyz, d, i.middle.w, i.paint.z, i.axis.xyz * i.axis.w, i.paint.w, kind == PART_BELL);
+        // A cloak hangs open in front.
+        let there = th.ok && !((i.who.w >> 4u) == BONE_CLOAK && th.n.x > 0.55);
+        return CitizenHit(select(-1.0, th.t * h, there), th.n, o + d * th.t);
+    }
+    let ph = hit_part(o - i.middle.xyz, d, kind, i.middle.w, i.axis.w, i.axis.xyz);
     return CitizenHit(select(-1.0, ph.t * h, ph.ok), ph.n, o + d * ph.t);
 }
 
@@ -91,7 +160,7 @@ fn fs_citizen(i: CitizenV) -> GOut {
         discard;
     }
     let p = ray[0] + ray[1] * hit.t;
-    let bone = Bone(i.middle.xyz, i.middle.w, i.axis.xyz, i.axis.w, i.who.w & 15u, i.who.z, i.paint.x, i.who.w >> 4u);
+    let bone = Bone(i.middle.xyz, i.middle.w, i.axis.xyz, i.axis.w, i.who.w & 15u, i.who.z, i.paint.x, i.who.w >> 4u, i.paint.z, i.paint.w);
     let look = citizen_paint(bone, hit.q, hit.n, i.who.x, i.who.y, fu.view.y / i.paint.y);
     let n = citizen_turned(hit.n, vec2<f32>(cos(i.pos_yaw.w), sin(i.pos_yaw.w)));
     var o: GOut;

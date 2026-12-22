@@ -17,7 +17,7 @@ use super::config::FloatingOrigin;
 /// Most people drawn at once. Keep in step with prop_fields.wgsl.
 pub const MAX_CITIZENS: usize = 2048;
 /// Parts to a body, each drawn by itself: `CITIZEN_BONES` in art/citizens.wgsl.
-pub const BONES: u32 = 16;
+pub const BONES: u32 = 25;
 /// A grown person, as drawn: twice true size, like the doors they go through (ADR 0026 §7).
 const TALL_M: f64 = 3.4;
 /// Ground covered by a double step, in heights (`LEG` in art/citizens.wgsl).
