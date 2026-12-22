@@ -184,7 +184,7 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // Nor does anything grow wild on paving, under a bridge, in a plot or on a path.
     let local = at[0] - u.origin.xz;
-    if cleared(local, 1.0, 4.5) {
+    if cleared(local, 1.0, 4.5) || on_railway(at[0], 2.0) {
         return;
     }
     prop_sites_out[slot * 2u] = vec4<f32>(local.x, select(bed, max(bed, water), wet), local.y, size);

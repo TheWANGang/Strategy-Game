@@ -25,6 +25,9 @@ pub(super) struct Forest {
     prop_sites_pipeline: wgpu::ComputePipeline,
     prop_sites_buf: wgpu::Buffer,
     smoke_pipeline: wgpu::RenderPipeline,
+    rail_pipeline: wgpu::RenderPipeline,
+    rail_shadow_pipeline: wgpu::RenderPipeline,
+    puff_pipeline: wgpu::RenderPipeline,
     pub(super) part_args_buf: wgpu::Buffer,
     parts_buf: wgpu::Buffer,
     forest_buf: wgpu::Buffer,
@@ -200,6 +203,28 @@ impl Forest {
             &[Some(house_inst_layout.clone())],
             false,
         );
+        // Railways: track, structures and trains (rail_fields.wgsl), and their steam.
+        let rail_inst_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<railway::RailInst>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x4],
+        };
+        let rail_pipeline =
+            field_pipeline("cdlod rail pipeline", "vs_rail", "fs_rail", &[Some(rail_inst_layout.clone())], false);
+        let rail_shadow_pipeline = field_pipeline(
+            "cdlod rail shadow pipeline",
+            "vs_rail_shadow",
+            "fs_rail_shadow",
+            &[Some(rail_inst_layout.clone())],
+            true,
+        );
+        let puff_inst_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<railway::Puff>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4],
+        };
+        let puff_pipeline =
+            field_pipeline("cdlod steam pipeline", "vs_puff", "fs_puff", &[Some(puff_inst_layout.clone())], false);
         let part_args_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cdlod tree part draw args"),
             contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
@@ -235,6 +260,9 @@ impl Forest {
             prop_sites_pipeline,
             prop_sites_buf,
             smoke_pipeline,
+            rail_pipeline,
+            rail_shadow_pipeline,
+            puff_pipeline,
             part_args_buf,
             parts_buf,
             forest_buf,
@@ -416,6 +444,34 @@ impl Forest {
         }
 
         (forest_bg, sites_changed)
+    }
+
+    /// Railway solids `which` of `buf` into the bound pass.
+    pub fn draw_rail(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        forest_bg: &wgpu::BindGroup,
+        buf: &wgpu::Buffer,
+        which: std::ops::Range<u32>,
+        shadow: bool,
+    ) {
+        if which.is_empty() {
+            return;
+        }
+        pass.set_bind_group(1, forest_bg, &[]);
+        pass.set_pipeline(if shadow { &self.rail_shadow_pipeline } else { &self.rail_pipeline });
+        pass.set_vertex_buffer(0, buf.slice(..));
+        pass.draw(0..6, which);
+    }
+
+    /// Engines' steam into the G-buffer.
+    pub fn draw_puffs(&self, pass: &mut wgpu::RenderPass<'_>, forest_bg: &wgpu::BindGroup, buf: &wgpu::Buffer, count: u32) {
+        if count > 0 {
+            pass.set_bind_group(1, forest_bg, &[]);
+            pass.set_pipeline(&self.puff_pipeline);
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..6, 0..count);
+        }
     }
 
     /// Trees, houses (and their smoke, not in the shadow map) and props into the bound pass.

@@ -48,6 +48,11 @@ const MAT_HOLM: u32 = 26u;
 const MAT_LARCH: u32 = 27u;
 const MAT_BIRCHBARK: u32 = 28u;
 const MAT_TILE: u32 = 29u;
+const MAT_IRON: u32 = 30u;
+const MAT_STEEL: u32 = 31u;
+const MAT_BALLAST: u32 = 32u;
+const MAT_CRIMSON: u32 = 33u;
+const MAT_ENGINE: u32 = 34u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).

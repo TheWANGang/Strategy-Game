@@ -42,6 +42,8 @@ pub const RENDER_ENV: &[&str] = &[
     "CDLOD_NO_TREES",
     "CDLOD_REGIONS",
     "SHOW_PARCELS",
+    "RAILWAYS",
+    "VILLAGE_DENSITY",
     "VIEWER_SHADER_DIR",
 ];
 

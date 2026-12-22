@@ -812,6 +812,29 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
         }
     }
 
+    // A railway's strip and its earthworks (rail_ground.wgsl): trodden ballast beside the
+    // track, raw earth on a cutting's lower face, sown grass on a bank.
+    let rail = rail_near(xz);
+    if rail.way == WAY_EARTH && rail.d < 1e3 && !on_canopy {
+        let bed = rail.level - RAIL_BED_M;
+        let out = rail.d - rail.hw;
+        let cess = min(rail.hw, 6.2);
+        if rail.d + fray * 0.5 < max(cess, art_px_m * 0.8) {
+            mat = select(MAT_BALLAST, MAT_SOIL, cell_seed > 0.6);
+            deco_tone = -0.1;
+            surf_class = 0.50;
+        } else if out > 0.0 && abs(g.bed - (bed + out * CUT_SLOPE)) < 0.4 {
+            // Freshly dug near the foot, grassing over toward the top.
+            let up = out / 9.0 + (cell_seed - 0.5) * 0.9;
+            mat = select(select(MAT_SOIL, MAT_ROCK, vnoise(xz / 11.0, 98u) > 0.62), MAT_STEPPE, up > 0.6);
+            surf_class = 0.50;
+        } else if out > 0.0 && abs(g.bed - (bed - out * BANK_SLOPE)) < 0.4 {
+            mat = select(MAT_GRASS, MAT_STEPPE, cell_seed > 0.62);
+            surf_class = 0.50;
+            ao = 0.0;
+        }
+    }
+
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
     // Land stays completely still (no time-varying tone shimmer/crawling).

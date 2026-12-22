@@ -178,3 +178,33 @@ Columns: 6
 156  94  68	tile 3
 182 118  84	tile 4
 206 150 112	tile 5
+ 20  20  32	iron 0
+ 31  32  46	iron 1
+ 46  47  61	iron 2
+ 64  65  76	iron 3
+ 92  92  98	iron 4
+136 132 128	iron 5
+ 54  56  74	steel 0
+ 82  86 104	steel 1
+118 122 134	steel 2
+156 158 160	steel 3
+198 196 188	steel 4
+236 232 216	steel 5
+ 56  50  66	ballast 0
+ 84  76  84	ballast 1
+114 104 100	ballast 2
+144 132 118	ballast 3
+170 157 137	ballast 4
+198 185 160	ballast 5
+ 46  22  38	crimson 0
+ 78  30  42	crimson 1
+114  38  44	crimson 2
+150  50  48	crimson 3
+184  76  58	crimson 4
+212 116  82	crimson 5
+ 20  34  42	engine 0
+ 28  52  50	engine 1
+ 38  74  56	engine 2
+ 54  98  62	engine 3
+ 86 126  74	engine 4
+134 160 100	engine 5
