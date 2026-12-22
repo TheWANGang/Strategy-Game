@@ -147,12 +147,6 @@ mod tests {
 
     use wgpu::naga;
 
-    #[test]
-    fn house_slots_match_the_shader() {
-        let want = format!("const MAX_HOUSES: u32 = {}u;", super::super::MAX_HOUSES);
-        assert!(super::FOREST.contains(&want), "prop_fields.wgsl should have `{want}`");
-    }
-
     /// Calls in a block, nested blocks included.
     fn calls(b: &naga::Block, out: &mut Vec<naga::Handle<naga::Function>>) {
         use naga::Statement as S;

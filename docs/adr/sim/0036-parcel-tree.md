@@ -105,22 +105,15 @@ These rules let the address change without the picture changing.
 - **Checks:** splitting and exactly merging a town must give an identical list of drawn
   pieces. At every zoom, each plot must have one owner. A slow zoom is compared frame by frame.
 
-### Where the viewer falls short today
+### In the viewer today
 
-Measured on one full-grown village: about 710 pieces, 457 ground marks, 66 mark groups.
+Rules 3 and 8 needed no tree and are built (2026-12-22): `Settlement::ease` glides what is drawn,
+every ground mark has an amount as every building has a stage, bridges and streets are built
+step by step, and the lists of marks and buildings grow with what is in view instead of being cut
+(a full-grown village is about 710 pieces and 457 marks; the third in view used to lose marks).
 
-| What pops | Why | Rule |
-| --------- | --- | ---- |
-| Ground marks of a third village in view | room for 192 groups, the rest are dropped | 8 |
-| Pieces, from about the sixth full village in view | room for 4,096, the rest are dropped | 8 |
-| Bridges, promenades, streets getting longer | drawn whole or not at all | 3 |
-| Yards, gardens and fields | they come and go at a single level or condition | 3 |
-| A parcel given a new purpose | all its pieces are swapped at once | 3 |
-| Level or condition set in one jump | nothing glides | 3 |
-
-Buildings also have no far form. They are drawn one by one however small they get.
-
-Rules 3 and 8 can be met without the tree, and are worth doing first.
+Still missing: a far form for buildings (rules 4 to 6). They are drawn one by one however small
+they get. A tree beside a new road still goes in one frame, as the road reaches it.
 
 ## Alternatives considered
 
