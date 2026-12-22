@@ -20,6 +20,7 @@ this folder, with the records kept as the history of why.
 - [0026: Scale: distance, time and units](0026-scale-time-and-units.md)
 - [0027: Tiers of play and timescales](0027-tiers-of-play-and-timescales.md)
 - [0032: The core gameplay loop: supply, demand and progress](0032-core-gameplay-loop.md)
+- [0033: Civic life, leisure, and belief](0033-civic-life-leisure-and-belief.md)
 
 ## Open questions
 

@@ -65,6 +65,7 @@ or computed goes in sim.
 | [0030](netv2/0030-game-referee-and-leadership-voting.md) | netv2 | Game referee and quorum-voted leadership | Proposed | `lobby`, `client`, `protocol`, architecture |
 | [0031](sim/0031-entity-component-state.md) | sim | Game state is one entity-component table | Proposed | `sim` |
 | [0032](game-design/0032-core-gameplay-loop.md) | game-design | The core gameplay loop: supply, demand and progress | Proposed | `sim`, presentation |
+| [0033](game-design/0033-civic-life-leisure-and-belief.md) | game-design | Civic life, leisure, and belief | Proposed | `sim`, presentation |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |
