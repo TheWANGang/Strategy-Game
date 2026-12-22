@@ -36,7 +36,7 @@
 use glam::DVec2;
 
 use super::river_sdf::{RiverSegment, drawn_at, gnoise};
-use crate::world::{World, flags};
+use crate::world::{Terrain, World, flags};
 
 /// Size exaggeration of houses and trees, and the spacing the layout is made at.
 pub const HOUSE_SCALE: f64 = 2.0;
@@ -583,6 +583,17 @@ pub fn river_site(world: &World, cell_m: f64, rivers: &[RiverSegment], near: DVe
         .map_or(near, |s| s.1)
 }
 
+/// Uniform cubic B-spline weights (`bspline_w` in synth.wgsl).
+fn bspline(f: f64) -> [f64; 4] {
+    let g = 1.0 - f;
+    [g * g * g, 3.0 * f * f * f - 6.0 * f * f + 4.0, 3.0 * g * g * g - 6.0 * g * g + 4.0, f * f * f].map(|w| w / 6.0)
+}
+
+/// Whether a cell holds open water: the sea, or a lake (which counts as land in the world data).
+pub fn open_water(t: &Terrain, i: usize) -> bool {
+    !t.is_land(i) || t.bathymetry_m[i] > 0.0
+}
+
 impl Land<'_> {
     /// The point of the map whose ground is drawn at `p`: the CPU mirror of `sample_macro` in
     /// synth.wgsl, which bends the land near water so that shores wander.
@@ -590,17 +601,13 @@ impl Land<'_> {
         let t = &self.world.terrain;
         let q = p / self.cell_m - 0.5;
         let (x, y) = (q.x.floor(), q.y.floor());
-        let spline = |f: f64| {
-            let g = 1.0 - f;
-            [g * g * g, 3.0 * f * f * f - 6.0 * f * f + 4.0, 3.0 * g * g * g - 6.0 * g * g + 4.0, f * f * f]
-        };
-        let (wx, wy) = (spline(q.x - x), spline(q.y - y));
+        let (wx, wy) = (bspline(q.x - x), bspline(q.y - y));
         let mut share = 0.0;
         for (j, wy) in wy.iter().enumerate() {
             for (i, wx) in wx.iter().enumerate() {
                 let c = t.index(x as i64 + i as i64 - 1, y as i64 + j as i64 - 1);
                 if c.is_some_and(|c| t.bathymetry_m[c] > 0.0 || t.elevation_m[c] < t.sea_level_m) {
-                    share += wx * wy / 36.0;
+                    share += wx * wy;
                 }
             }
         }
@@ -644,26 +651,46 @@ impl Land<'_> {
             && self.streams.iter().all(|c| r.distance(c.p) > c.hw + BANK_M)
     }
 
-    /// How far the ground at `p`, eased between the cells and the beds of the wet ones, stands
-    /// above the lake beside it, or the sea (m).
+    /// How far the ground at `p` stands above the lake beside it, or the sea (m); below 0 under
+    /// water. The CPU mirror of the ground and the lakes' shores in `macro_at` (synth.wgsl), so
+    /// nothing is planned where water is drawn.
     fn freeboard(&self, p: DVec2) -> f64 {
         let t = &self.world.terrain;
+        let sea = f64::from(t.sea_level_m);
         let q = self.mapped(p) / self.cell_m - 0.5;
-        let (x, y) = (q.x.floor(), q.y.floor());
-        let (fx, fy) = (q.x - x, q.y - y);
-        let (mut bed, mut water) = (0.0, f64::from(t.sea_level_m));
-        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            let Some(i) = t.index(x as i64 + dx, y as i64 + dy) else { return f64::NEG_INFINITY };
-            let w = (if dx == 0 { 1.0 - fx } else { fx }) * (if dy == 0 { 1.0 - fy } else { fy });
-            let ground = if t.is_land(i) {
-                t.elevation_m[i]
-            } else {
-                water = f64::max(water, f64::from(t.water_level_m[i]));
-                t.water_level_m[i] - t.bathymetry_m[i].max(0.0)
+        let i0 = q.floor();
+        let (wx, wy) = (bspline(q.x - i0.x), bspline(q.y - i0.y));
+        let mut cells = [(0.0, 0.0, None); 16]; // weight, bed, the level if a lake
+        let (mut ground, mut wet, mut level) = (0.0, 0.0, 0.0);
+        for (k, cell) in cells.iter_mut().enumerate() {
+            let (dx, dy) = (k % 4, k / 4);
+            let Some(i) = t.index(i0.x as i64 + dx as i64 - 1, i0.y as i64 + dy as i64 - 1) else {
+                return f64::NEG_INFINITY;
             };
-            bed += w * f64::from(ground);
+            let (w, bed, water) = (wx[dx] * wy[dy], f64::from(t.elevation_m[i]), f64::from(t.water_level_m[i]));
+            let lake = (t.bathymetry_m[i] > 0.0 && (water - sea).abs() >= 0.05).then_some(water);
+            ground += w * lake.map_or(bed, |l| bed.max(l + 0.22));
+            if let Some(l) = lake {
+                wet += w;
+                level += w * l;
+            }
+            *cell = (w, bed, lake);
         }
-        bed - water
+        if wet <= 0.01 {
+            return ground - sea;
+        }
+        level /= wet;
+        // Below 0 in the lake: where its depth outweighs the rise of the land about it.
+        let shore: f64 = cells
+            .iter()
+            .map(|(w, bed, lake)| {
+                w * match lake {
+                    Some(l) => -(l - bed).clamp(6.0, 14.0),
+                    None => (bed - level).clamp(1.5, 4.0),
+                }
+            })
+            .sum();
+        if shore < 0.0 { shore } else { ground - level.max(sea) }
     }
 
     fn height(&self, p: DVec2) -> f64 {
@@ -725,7 +752,7 @@ impl Land<'_> {
                 let Some(i) = t.index(c.x as i64 + dx, c.y as i64 + dy) else {
                     continue;
                 };
-                if t.is_land(i) {
+                if !open_water(t, i) {
                     continue;
                 }
                 let w = (c + DVec2::new(dx as f64 + 0.5, dy as f64 + 0.5)) * self.cell_m;
@@ -1694,5 +1721,25 @@ mod tests {
             let Some(up) = a.streets[k].leaves else { break };
             (k, at) = up;
         }
+    }
+
+    /// World 1 starts beside a lake one cell wide: nothing is planned in it, nor in any other.
+    #[test]
+    fn nothing_is_planned_in_a_lake() {
+        let w = crate::world::generate("continents", 1, 6, 1, &crate::world::Shape::default()).unwrap();
+        let t = &w.terrain;
+        let cell_m = super::super::ScaleConfig::default().cell_m;
+        let land = Land { world: &w, cell_m, streams: Vec::new() };
+        let (mut lakes, mut wet) = (0, 0);
+        for (x, y) in (2..t.height - 2).flat_map(|y| (2..t.width - 2).map(move |x| (x, y))) {
+            let i = y * t.width + x;
+            if t.bathymetry_m[i] > 0.0 && t.water_level_m[i] > t.sea_level_m + 0.05 {
+                // Shores wander, so a lake's own cell need not be under water, but most are.
+                lakes += 1;
+                let p = DVec2::new(x as f64 + 0.5, y as f64 + 0.5) * cell_m;
+                wet += usize::from(land.freeboard(p) < 0.0 && !land.walkable(p));
+            }
+        }
+        assert!(lakes > 0 && wet * 10 > lakes * 6, "{wet} of {lakes} lake cells are wet");
     }
 }

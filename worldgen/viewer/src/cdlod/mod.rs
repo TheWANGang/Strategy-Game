@@ -2064,7 +2064,7 @@ fn hearth_site(
     let t = &world.terrain;
     let channels = settlement::channel_cells(rivers, scale.cell_m);
     let dry = |x: i64, y: i64, i: usize| {
-        t.is_land(i)
+        !settlement::open_water(t, i)
             && t.flags[i] & (flags::IS_RIVER | flags::IS_COAST) == 0
             && !channels.contains(&(x, y))
             && t.elevation_m[i] - t.sea_level_m > settlement::BUILD_M as f32
