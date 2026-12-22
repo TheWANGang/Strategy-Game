@@ -26,7 +26,7 @@ struct CanalNear {
     way: f32,
     class_: f32,
     stone: f32,
-    joins: f32, // 1 where it opens into other water
+    own: f32, // m in from where it opens into other water (- out in that; large where it does not)
     side: f32,  // + right of the canal's heading, - left
     s: f32,     // metres along its stretch
 }

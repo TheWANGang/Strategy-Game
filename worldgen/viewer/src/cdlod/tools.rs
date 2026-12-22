@@ -548,30 +548,51 @@ pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
         ((c.x + 1.0) * 0.5 * w as f32, (1.0 - c.y) * 0.5 * h as f32)
     };
 
-    let mut hand = crate::draw::Hand::new(class);
+    let mut build = crate::draw::Build::new(class);
     let first = pins.first().copied().ok_or("no pins")?;
-    hand.put(first);
+    build.hand.put(first);
     let steps = each * (pins.len() - 1);
-    for f in 0..=steps + after {
-        renderer.time_override_s = Some(from_s + f as f32 / fps);
-        // The hand slows down at each pin.
-        let (leg, t) = (f / each.max(1), (f % each.max(1)) as f64 / each.max(1) as f64);
-        let at = if f < steps { pins[leg].lerp(pins[leg + 1], t * t * (3.0 - 2.0 * t)) } else { pins[pins.len() - 1] };
+    // (The last stretch is dug to its end before it is done.)
+    let done = steps + (4.5 * fps) as usize;
+    let mut time_s = from_s;
+    let mut finished = false;
+    for f in 0..=done + after {
+        // Then it runs for a while, faster than life.
+        time_s += if finished { 0.4 } else { 1.0 / fps };
+        renderer.time_override_s = Some(time_s);
+        // The hand comes to rest at each pin for a third of the time, while it is dug.
+        let (leg, t) = (
+            f / each.max(1),
+            (f % each.max(1)) as f64 / each.max(1) as f64,
+        );
+        let t = ((t - 0.33) / 0.62).clamp(0.0, 1.0);
+        let at = if f < steps {
+            pins[leg].lerp(pins[leg + 1], t * t * (3.0 - 2.0 * t))
+        } else {
+            pins[pins.len() - 1]
+        };
         if f > 0 && f <= steps && f % each == 0 {
-            hand.put(at);
+            build.hand.put(at);
         }
-        hand.point(Some(at));
-        if let Some(draft) = hand.draft(f >= steps) {
-            let t0 = std::time::Instant::now();
-            match renderer.find_canal(&world, &draft, class) {
-                Ok(d) => renderer.set_drawn_canals(&device, &queue, &world, vec![d]),
-                Err(e) => println!("frame {f}: {}", e.say()),
-            }
-            if let Some(e) = renderer.canal_trouble() {
-                println!("frame {f}: {}", e.say());
-            }
-            log::info!("frame {f}: drawn in {} ms", t0.elapsed().as_millis());
+        build.hand.point((f < steps).then_some(at));
+        let t0 = std::time::Instant::now();
+        let mut on = crate::draw::Ground {
+            cdlod: &mut renderer,
+            device: &device,
+            queue: &queue,
+            world: &world,
+        };
+        if f == done {
+            build.close();
         }
+        if !finished {
+            build.step(&mut on, &[], f64::from(1.0 / fps));
+            finished = build.done(&mut on).is_some();
+        }
+        if let Some(e) = build.trouble {
+            println!("frame {f}: {}", e.say());
+        }
+        log::info!("frame {f}: drawn in {} ms", t0.elapsed().as_millis());
         let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
         let mut rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
         if std::env::var_os("WATERS").is_some() {
@@ -588,11 +609,12 @@ pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
             });
         }
         let mut mark = |p: glam::DVec2, r: f32, fill: [u8; 3]| {
+            let rim = if r < 2.0 { 0.0 } else { 2.0 };
             let (cx, cy) = shows(p);
             for y in (cy - r - 2.0).max(0.0) as u32..((cy + r + 3.0).max(0.0) as u32).min(h) {
                 for x in (cx - r - 2.0).max(0.0) as u32..((cx + r + 3.0).max(0.0) as u32).min(w) {
                     let d = (x as f32 - cx).hypot(y as f32 - cy);
-                    if d < r + 2.0 {
+                    if d < r + rim {
                         let k = ((y * w + x) * 3) as usize;
                         rgb[k..k + 3].copy_from_slice(if d < r { &fill } else { &[30, 26, 34] });
                     }
@@ -600,7 +622,14 @@ pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
             }
         };
         if f <= steps {
-            hand.pins().iter().for_each(|p| mark(*p, 4.0, [246, 238, 214]));
+            for [a, b] in build.dashes(f64::from(half_w) / 50.0) {
+                (0..12).for_each(|k| mark(a.lerp(b, f64::from(k) / 11.0), 1.3, [246, 238, 214]));
+            }
+            build
+                .hand
+                .pins()
+                .iter()
+                .for_each(|p| mark(*p, 4.0, [246, 238, 214]));
             mark(at, 5.0, [240, 150, 60]);
         }
         let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();

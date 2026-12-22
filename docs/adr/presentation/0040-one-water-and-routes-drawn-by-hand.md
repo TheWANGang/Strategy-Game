@@ -26,13 +26,23 @@ what is linked is one body.
   ground shader. On slopes a boat takes, that shader leaves no stone large enough to stand out.
 - Canals are planned and drawn on this field. Their boats sail out over it, to the next canal that
   opens into the same water, or out and back.
+- **It looks like one water too.** The shade of water comes from its depth, so canals have a bed
+  shaped like a river's: shallow at the edges, deep in the middle. Where a canal opens, its bed
+  widens and runs into the other one, with no end wall and no line between them.
+- No bank is ever built over a river. Canals keep 110 m away from a drop when they open into one.
 
 **The player puts down a few points and the game finds the way between them.** It follows the land
-as that kind of route must, and goes through every point. The real canal is dug as the pointer
-moves, locks and all, so its price is seen before it is built. A poor way is allowed. One that
-cannot be dug says why.
+as that kind of route must, and goes through every point. A poor way is allowed. One that cannot
+be dug says why.
 
-**What is kept is the kind, the points and the finished line, in whole decimetres.** Every client
+- While the player points, the way is only staked out: a dashed line that glides after the pointer.
+- A point put down has the canal dug up to it, steadily outward, each lock built whole.
+- What is dug stays, line and locks, when more points follow. The last bit before the newest point
+  stays staked out until it is known which way the canal turns there.
+- Moving a point, or taking one back, digs anew only from the first point that changed.
+
+**What is kept is the kind, the points and the finished line, in whole decimetres,**
+with the locks already built. Every client
 then digs the same canal, and a later change to the way-finding moves none already built.
 
 ## Consequences
@@ -45,6 +55,7 @@ then digs the same canal, and a later change to the way-finding moves none alrea
 - A canal cannot yet join another canal.
 - A small canal drawn close beside rapids can still end up on arches over the river's edge.
 - On the web the field is read before the rivers' levels have settled to the drawn ground.
+- The locks of the stretch ahead are not shown before it is dug, so nor is its price.
 - The time to dig while drawing has not been measured on a GPU.
 
 ## Alternatives considered
@@ -52,4 +63,6 @@ then digs the same canal, and a later change to the way-finding moves none alrea
 - **A list of links per kind of water** (river to canal, canal to sea). One more rule for each
   pair, and a drop in a river would have had no place in it.
 - **Free splines.** The player would have to find the contours; most results would look wrong.
+- **Digging the real canal as the pointer moves.** It was built and dropped: the whole canal and its
+  locks jumped about with every move of the hand.
 - **Keeping only the points.** Smaller, but any change to the way-finding would move old canals.

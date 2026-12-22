@@ -867,6 +867,7 @@ fn stream_coords(k: u32) -> vec2<f32> {
 
 fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
     g_stream = 0u;
+    g_river_hw = 0.0;
     // The scale drawn on screen (`texel` is the coarser one the look was tuned at).
     let fine = min(texel, exp2(f32(river_zoom_step()) * 0.25));
     let gb = ground_base(world_xz, texel, fine);
@@ -1177,6 +1178,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 }
             }
         }
+        g_river_hw = r_hw;
         if flow_den > 1e-4 {
             flow_vec = flow_sum / flow_den;
         }

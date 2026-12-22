@@ -898,9 +898,24 @@ impl CdlodRenderer {
     }
 
     /// Finds the way for a canal drawn by `pins` (`canal::Sketch::find`).
-    pub fn find_canal(&self, world: &World, pins: &[glam::DVec2], class: canal::Class) -> Result<canal::Sketch, canal::Trouble> {
+    pub fn find_canal(
+        &self,
+        world: &World,
+        pins: &[glam::DVec2],
+        class: canal::Class,
+        before: Option<&canal::Sketch>,
+    ) -> Result<canal::Sketch, canal::Trouble> {
         let rivers = &self.river_segs[..self.river_count as usize];
-        canal::Sketch::find(world, self.scale.cell_m, &self.waters, rivers, &self.settlements, pins, class)
+        canal::Sketch::find(
+            world,
+            self.scale.cell_m,
+            &self.waters,
+            rivers,
+            &self.settlements,
+            pins,
+            class,
+            before,
+        )
     }
 
     /// Digs the canals drawn by hand, and fills in those no longer among them. The railways stay
@@ -919,6 +934,19 @@ impl CdlodRenderer {
         self.step_canals(device, queue, cfg!(not(target_arch = "wasm32")));
         self.planned.1 = railways;
         self.cross(device, queue);
+    }
+
+    /// The last canal drawn, with the locks it was given.
+    pub fn settled_canal(&mut self) -> Option<canal::Sketch> {
+        let last = self.canals_drawn.last_mut()?;
+        self.canals.settle(last);
+        Some(last.clone())
+    }
+
+    /// Shows the last canal drawn dug only as far as `to_m` along it (`Canals::dig_to`).
+    pub fn dig_to(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, to_m: f64) {
+        self.canals.dig_to(to_m);
+        self.ground_reworked(device, queue, self.roads_shown);
     }
 
     /// Where boats can go, for a view to show.
@@ -975,6 +1003,8 @@ impl CdlodRenderer {
             log::info!("cdlod canals: {}", canals.summary());
         }
         if canals.canals.is_empty() && self.canals.canals.is_empty() {
+            // (Why none were dug is still to be told.)
+            self.canals = canals;
             return;
         }
         self.cottages = canals.cottages();

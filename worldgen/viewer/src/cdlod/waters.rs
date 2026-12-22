@@ -22,6 +22,8 @@ const DROP_GRADE: f32 = 0.003;
 const LEAST_ROOM_M: f32 = 7.0;
 /// Waters whose levels differ by less are one (m).
 const SAME_LEVEL_M: f32 = 0.5;
+/// A canal opens into a river no nearer than this to a drop (m).
+const QUIET_M: f64 = 110.0;
 /// Smaller than this many cells is a pond.
 const POND_CELLS: usize = 6;
 
@@ -35,6 +37,8 @@ pub struct Place {
     pub room: f32,
     /// In a lake or a sea, not a river.
     pub open: bool,
+    /// Near the head or the foot of a drop: water to pass, but not to open a canal into.
+    pub fast: bool,
     /// Everywhere a boat can get to from here without a lock is of the same body.
     pub body: u32,
 }
@@ -111,9 +115,18 @@ impl Waters {
         let key = |p: [f32; 2]| ((p[0] * 4.0) as i64, (p[1] * 4.0) as i64);
         let mut ends: HashMap<(i64, i64), u32> = HashMap::new();
         let long = |r: &RiverSegment| (r.p0[0] - r.p1[0]).hypot(r.p0[1] - r.p1[1]).max(1.0);
-        let wide = rivers.iter().filter(|r| r.half_width_m[0].min(r.half_width_m[1]) >= LEAST_ROOM_M);
-        let (steep, still): (Vec<_>, Vec<_>) = wide.partition(|r| (r.water_y_m[0] - r.water_y_m[1]).abs() / long(r) > DROP_GRADE);
-        for r in still.into_iter().chain(riffles(&steep, key)) {
+        let wide = rivers
+            .iter()
+            .filter(|r| r.half_width_m[0].min(r.half_width_m[1]) >= LEAST_ROOM_M);
+        let (steep, still): (Vec<_>, Vec<_>) =
+            wide.partition(|r| (r.water_y_m[0] - r.water_y_m[1]).abs() / long(r) > DROP_GRADE);
+        let over = riffles(&steep, key);
+        let drops: Vec<[f32; 2]> = steep
+            .iter()
+            .filter(|r| !over.iter().any(|o| std::ptr::eq(*o, **r)))
+            .flat_map(|r| [r.p0, r.p1])
+            .collect();
+        for r in still.into_iter().chain(over) {
             let long = long(r);
             // Close enough together that the way between them is the river as drawn.
             let n = (long / 22.0).ceil().max(1.0) as usize;
@@ -152,12 +165,29 @@ impl Waters {
             }
         }
         out.name_bodies();
+        for p in drops {
+            let p = drawn_at(p);
+            let near: Vec<u32> = out
+                .about(DVec2::new(f64::from(p[0]), f64::from(p[1])), QUIET_M)
+                .collect();
+            for i in near {
+                let q = &mut out.places[i as usize];
+                q.fast = !q.open;
+            }
+        }
         out
     }
 
     fn put(&mut self, at: DVec2, level: f32, room: f32, open: bool) -> u32 {
         let i = self.places.len() as u32;
-        self.places.push(Place { at, level, room, open, body: u32::MAX });
+        self.places.push(Place {
+            at,
+            level,
+            room,
+            open,
+            fast: false,
+            body: u32::MAX,
+        });
         self.links.push(Vec::new());
         let c = (at / self.cell_m).floor();
         self.cells.entry((c.x as i64, c.y as i64)).or_default().push(i);
@@ -209,11 +239,15 @@ impl Waters {
     /// a use for it. Ponds are left out.
     pub fn by_cell(&self) -> impl Iterator<Item = ((i64, i64), Place, f32)> + '_ {
         self.cells.iter().filter_map(|(c, all)| {
-            let best = all.iter().max_by(|a, b| {
-                let of = |i: &u32| (self.places[*i as usize].open, self.places[*i as usize].room);
-                let (a_, b_) = (of(a), of(b));
-                a_.0.cmp(&b_.0).then(a_.1.total_cmp(&b_.1)).then(b.cmp(a))
-            })?;
+            let best = all
+                .iter()
+                .filter(|i| !self.places[**i as usize].fast)
+                .max_by(|a, b| {
+                    let of =
+                        |i: &u32| (self.places[*i as usize].open, self.places[*i as usize].room);
+                    let (a_, b_) = (of(a), of(b));
+                    a_.0.cmp(&b_.0).then(a_.1.total_cmp(&b_.1)).then(b.cmp(a))
+                })?;
             let p = self.places[*best as usize];
             let size = if p.open { self.sizes[&p.body] } else { p.room };
             (size > 0.0).then_some((*c, p, size))

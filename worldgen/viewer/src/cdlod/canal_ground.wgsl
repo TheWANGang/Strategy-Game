@@ -30,20 +30,44 @@ fn canal_take(s: u32, t: f32, d: f32, side: f32, long: f32) {
         g_canal.way = works_f(s + 11u);
         g_canal.class_ = works_f(s + 12u);
         g_canal.stone = works_f(s + 13u);
-        g_canal.joins = works_f(s + 15u);
+        g_canal.own = mix(works_f(s + 15u), works_f(s + 16u), t);
         g_canal.side = side;
         g_canal.s = t * long;
     }
 }
 
+// Half the width of the river the point asked about belongs to (m), 0 away from any (synth.wgsl).
+var<private> g_river_hw: f32;
+
 fn canal_near(xz: vec2<f32>) -> CanalNear {
     works_find(xz);
-    return g_canal;
+    var c = g_canal;
+    if c.way == CUT_EARTH || c.way == CUT_MOUTH {
+        // It widens toward the water it opens into, and its banks lose their straightness.
+        let open = 1.0 - smoothstep(0.0, c.hw * 1.6, c.own);
+        c.hw *= 1.0 + 0.45 * open * open;
+        c.d = max(c.d + (vnoise(xz / 7.0, 107u) - 0.5) * c.hw * 0.4 * open, 0.0);
+    }
+    return c;
+}
+
+// How deep a canal lies `in_m` from its edge. It shelves as a river does, so that one shade of
+// water means one depth in both.
+fn canal_depth(c: CanalNear, in_m: f32) -> f32 {
+    let most = 1.75 + 0.55 * c.class_ + 0.9 * max(c.class_ - 1.0, 0.0);
+    let x = clamp(in_m / max(c.hw, 0.1), 0.0, 1.0);
+    let steep = select(0.1, 0.2, c.class_ > 0.5); // walled sides stand in deeper water
+    return most * mix(1.0 - (1.0 - x) * (1.0 - x), 1.0, steep * smoothstep(0.0, 0.12, x));
+}
+
+// Over how long a stretch a canal and the water it opens into become one (m).
+fn canal_mouth_m(c: CanalNear) -> f32 {
+    return 2.4 * c.hw + 8.0;
 }
 
 // Whether the water at a point is a stream's that runs into the canal here.
 fn canal_joined(c: CanalNear, g: vec4<f32>) -> bool {
-    return c.way == CUT_EARTH && c.joins < 0.5 && g.y > g.x && g.y > c.water - JOIN_BELOW_M;
+    return c.way == CUT_EARTH && c.own > canal_mouth_m(c) * 2.0 && g.y > g.x && g.y > c.water - JOIN_BELOW_M;
 }
 
 // The ground with the canals in it: bed, water, bank distance and moisture in and out.
@@ -55,9 +79,6 @@ fn canal_cut(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
         return g;
     }
     let wet = g.y > g.x && g.y > NO_WATER * 0.5;
-    if c.way == CUT_MOUTH {
-        return g;
-    }
     let shown = river_drawn_hw(c.hw);
     if shown <= 0.0 {
         return g;
@@ -80,7 +101,11 @@ fn canal_cut(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
         o.x = min(g.x, y - clamp(g.y - g.x, 0.02, 1.4));
         return o;
     }
-    let joined = c.joins > 0.5 && wet && g.y > c.water - 0.3 && g.y < c.water + 0.3;
+    if c.way == CUT_MOUTH {
+        return canal_mouth(c, g, edge, hw);
+    }
+    // A river is never banked over: only streams go under in a culvert.
+    let joined = wet && g.y > c.water - 1.5 && (c.own < canal_mouth_m(c) * 2.0 || g_river_hw > 5.0);
     if !joined {
         o.x = smin(o.x, c.bank + canal_ease(out) * CANAL_CUT_SLOPE, worn);
         if wet {
@@ -107,16 +132,44 @@ fn canal_cut(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
             o.y = NO_WATER;
             o.z = 5.0;
         } else {
-            // Piled or walled sides stand steep; an earth one shelves.
-            let depth = mix(1.7, 7.0, c.class_ * 0.5);
-            let shelf = select(0.45, 0.2, c.class_ > 0.5) * c.hw;
-            let bed = c.water - 0.25 - (depth - 0.25) * smoothstep(0.0, shelf, -edge);
-            o.x = min(o.x, bed);
+            o.x = min(o.x, c.water - canal_depth(c, -edge * c.hw / hw));
             o.y = c.water;
             o.z = min(edge, -0.01);
         }
     } else if c.way == CUT_EARTH {
         o.z = min(o.z, edge);
+    }
+    if c.way == CUT_EARTH {
+        let one = 1.0 - smoothstep(0.35, 1.0, c.own / canal_mouth_m(c));
+        if one > 0.0 {
+            let u = canal_mouth(c, g, edge, hw);
+            o.x = mix(o.x, u.x, one);
+            let level = max(o.y, u.y);
+            o.y = select(NO_WATER, level, o.x < level);
+            o.z = mix(o.z, u.z, one);
+        }
+    }
+    return o;
+}
+
+// Where a canal opens into other water the two are one bed: each lies as deep as it does, and
+// where they meet the corners are washed round. Out in that water the canal's bed runs up into
+// the other and is lost.
+fn canal_mouth(c: CanalNear, g: vec4<f32>, edge: f32, hw: f32) -> vec4<f32> {
+    let wet = g.y > g.x && g.y > NO_WATER * 0.5;
+    let up = max(-c.own, 0.0) * 0.09;
+    let bank = min(edge * 0.35, c.bank - c.water) + canal_ease(max(edge - c.path, 0.0)) * CANAL_CUT_SLOPE;
+    let own = c.water + up + select(bank, -canal_depth(c, -edge * c.hw / hw), edge < 0.0);
+    var o = g;
+    o.x = smin(g.x, own, 1.4);
+    if wet {
+        o.y = mix(g.y, c.water, smoothstep(0.0, 1.0, c.own / canal_mouth_m(c)) * (1.0 - smoothstep(-0.5, 0.2, edge / hw)));
+    } else {
+        if edge > hw * 0.6 {
+            o.x = max(o.x, min(g.x, c.water + 0.15)); // no more than it dug itself
+        }
+        o.y = select(NO_WATER, c.water, o.x < c.water && edge < hw * 0.8);
+        o.z = min(g.z, edge);
     }
     return o;
 }
@@ -125,7 +178,7 @@ fn canal_cut(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
 // ground then). A stream that joins runs on some way into the canal and dies away there.
 fn canal_leaves(xz: vec2<f32>, g: vec4<f32>) -> f32 {
     let c = canal_near(xz);
-    if c.way == CUT_TROUGH || c.way == CUT_MOUTH || c.joins > 0.5 || c.d >= c.hw + c.path {
+    if c.way == CUT_TROUGH || c.way == CUT_MOUTH || c.own < canal_mouth_m(c) * 2.0 || c.d >= c.hw + c.path {
         return 1.0;
     }
     if !canal_joined(c, g) {

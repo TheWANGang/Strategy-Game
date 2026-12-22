@@ -289,6 +289,8 @@ pub struct Canal {
     /// Where railways cross it (m along).
     rails: Vec<f64>,
     boats: Vec<Boat>,
+    /// How far it is dug yet (m along); no boats use it until it is done.
+    dug: f64,
     /// The ways its boats take over the waters beyond either end.
     beyond: [Fairway; 2],
     seed: u32,
@@ -611,6 +613,24 @@ impl Canal {
         (d > 0.0 && way.points.len() > 1).then(|| way.at(d))
     }
 
+    /// Where the digging stands: a lock is built whole or not at all.
+    fn front(&self) -> f64 {
+        let spans = self.locks.iter().map(|l| self.lock_span(l));
+        spans
+            .filter(|(a, b)| *a < self.dug && *b > self.dug)
+            .map(|(a, _)| a)
+            .fold(self.dug, f64::min)
+    }
+
+    /// How far `s` lies in from where the canal opens into other water; below 0 out in that.
+    fn own(&self, s: f64) -> f64 {
+        let ends = [(self.open[0], s - self.from), (self.open[1], self.to - s)];
+        ends.iter()
+            .filter(|e| e.0)
+            .map(|e| e.1)
+            .fold(1_000.0, f64::min)
+    }
+
     /// The first and the last `s` a boat can be at.
     fn reach(&self) -> (f64, f64) {
         (-self.beyond[0].length(), self.length() + self.beyond[1].length())
@@ -646,6 +666,9 @@ impl Canal {
     /// Half the channel's width at `s`: wider where boats turn.
     fn half(&self, s: f64) -> f64 {
         let g = &self.gauge;
+        if self.dug < f64::MAX {
+            return g.half;
+        }
         let need = g.boat_long * 1.12 + 2.0;
         let ends = self.boats.iter().flat_map(|b| [b.legs[0].s0, b.legs[b.legs.len() - 1].s1]);
         ends.map(|e| {
@@ -879,6 +902,11 @@ struct Plan {
     /// Whether each end opens into water.
     open: [bool; 2],
     stones: Vec<Stone>,
+    /// Locks that are there already, and how far along nothing more is put (m).
+    kept: Vec<Lock>,
+    held: f64,
+    /// Where its own water begins, if that is settled (readings along).
+    start: Option<usize>,
 }
 
 /// Which water a cell holds, for planning (`Waters::by_cell`).
@@ -1071,7 +1099,15 @@ impl<'a> Field<'a> {
         go_through(&mut eased, pins, sigma_m);
         let points = resample(&eased, STEP_M);
         let stones = stones(self.world, self.cell_m, &points);
-        Plan { points, gauge, open: [first, last].map(|i| self.water.contains_key(&i)), stones }
+        Plan {
+            points,
+            gauge,
+            open: [first, last].map(|i| self.water.contains_key(&i)),
+            stones,
+            kept: Vec::new(),
+            held: 0.0,
+            start: None,
+        }
     }
 }
 
@@ -1262,6 +1298,9 @@ impl Survey {
             let g = &read[at..at + count];
             at += count;
             let dug = dig(plan, g, k as u32);
+            if let Err(e) = &dug {
+                log::info!("canal {k} not dug: {e:?}");
+            }
             if k >= planned {
                 troubles.push(dug.as_ref().err().copied());
             }
@@ -1301,6 +1340,12 @@ pub struct Sketch {
     line: Vec<[i32; 2]>,
     /// Whether each end opens into water.
     open: [bool; 2],
+    /// Its locks once dug: how far along (dm), the levels at their upper and lower end (cm), and
+    /// whether they go down along the line. As far as `held` (dm) there are no others.
+    locks: Vec<([i32; 3], bool)>,
+    held: i32,
+    /// Where its own water begins, in readings of the ground along it, once dug.
+    start: Option<u32>,
 }
 
 fn whole(p: DVec2) -> [i32; 2] {
@@ -1310,9 +1355,12 @@ fn whole(p: DVec2) -> [i32; 2] {
 /// An end put down within this of water that takes boats opens into it (m).
 const REACH_WATER_M: f64 = 170.0;
 
+/// What is left of a canal before its last pin that is not settled yet, by class (m).
+const LOOSE_M: [f64; 3] = [70.0, 110.0, 220.0];
+
 impl Sketch {
     /// Finds the way for a canal by the pins: along the lie of the land from each to the next,
-    /// through every one.
+    /// through every one. `before`: what is dug by all of them but the last, which it goes on from.
     pub fn find(
         world: &World,
         cell_m: f64,
@@ -1321,7 +1369,16 @@ impl Sketch {
         towns: &[Settlement],
         pins: &[DVec2],
         class: Class,
+        before: Option<&Self>,
     ) -> Result<Self, Trouble> {
+        if let Some(b) = before
+            && let Some((_, rest)) = pins.split_last()
+            && b.class == class
+            && !b.open[1]
+            && b.pins == rest.iter().copied().map(whole).collect::<Vec<_>>()
+        {
+            return b.go_on(world, cell_m, waters, rivers, towns, pins);
+        }
         let f = Field::new(world, cell_m, waters, rivers, towns);
         let cell = |p: DVec2| {
             let c = (p / cell_m).floor().clamp(DVec2::splat(2.0), DVec2::new(f.w as f64, f.h as f64) - 3.0);
@@ -1355,12 +1412,130 @@ impl Sketch {
         let cells = &cells[from..to];
         let between: Vec<DVec2> = pins[1..last.max(1)].iter().copied().filter(|p| body(cell(*p)).is_none()).collect();
         let plan = f.plan(cells, Gauge::of(class), &between);
-        Ok(Self { class, pins: pins.iter().copied().map(whole).collect(), line: plan.points.iter().copied().map(whole).collect(), open: plan.open })
+        Ok(Self {
+            class,
+            pins: pins.iter().copied().map(whole).collect(),
+            line: plan.points.iter().copied().map(whole).collect(),
+            open: plan.open,
+            locks: Vec::new(),
+            held: 0,
+            start: None,
+        })
+    }
+
+    /// How far it is settled, whatever comes after: short of its last pin, where it has yet to
+    /// turn to the next, unless it has come to the water (m along).
+    pub fn settled(&self) -> f64 {
+        let long = (self.line.len() - 1) as f64 * STEP_M;
+        if self.open[1] {
+            long
+        } else {
+            ((long - LOOSE_M[self.class as usize]) / STEP_M)
+                .floor()
+                .max(0.0)
+                * STEP_M
+        }
+    }
+
+    /// The same canal led on to one more pin. What is settled of it stays as it is.
+    fn go_on(
+        &self,
+        world: &World,
+        cell_m: f64,
+        waters: &Waters,
+        rivers: &[RiverSegment],
+        towns: &[Settlement],
+        pins: &[DVec2],
+    ) -> Result<Self, Trouble> {
+        let (turn, to) = (pins[pins.len() - 2], pins[pins.len() - 1]);
+        let old = self.points();
+        let cut = (self.settled() / STEP_M) as usize;
+        let (leg, open) = match Self::find(
+            world,
+            cell_m,
+            waters,
+            rivers,
+            towns,
+            &[turn, to],
+            self.class,
+            None,
+        ) {
+            Ok(leg) => (leg.points(), leg.open[1]),
+            // (A little way further.)
+            Err(Trouble::Short) => (resample(&[turn, to], STEP_M), false),
+            Err(e) => return Err(e),
+        };
+        // Out of the straight at `cut`, round by the pin and into the new way.
+        let loose = LOOSE_M[self.class as usize];
+        let far = leg
+            .into_iter()
+            .skip_while(|p| p.distance(turn) < loose * 0.6);
+        let line: Vec<DVec2> = [old[cut], turn].into_iter().chain(far).collect();
+        let mut new = resample(&line, STEP_M);
+        let end = (((old[cut].distance(turn) + loose * 1.6) / STEP_M) as usize)
+            .min(new.len().saturating_sub(2));
+        // (It leaves the old line the way that ran.)
+        let ahead = if cut > 0 {
+            old[cut] - old[cut - 1]
+        } else {
+            DVec2::ZERO
+        };
+        for _ in 0..160 {
+            for k in 1..=end {
+                let back = if k == 1 && cut > 0 {
+                    old[cut] + ahead
+                } else {
+                    new[k - 1]
+                };
+                new[k] = new[k] * 0.5 + (back + new[k + 1]) * 0.25;
+            }
+        }
+        let new = resample(&new, STEP_M);
+        let points = old[..cut].iter().chain(&new).copied().map(whole).collect();
+        let held = (cut as f64 * STEP_M * 10.0) as i32;
+        let g = Gauge::of(self.class);
+        let clear = held - ((g.lock_reach() + 6.0) * 10.0) as i32;
+        Ok(Self {
+            class: self.class,
+            pins: pins.iter().copied().map(whole).collect(),
+            line: points,
+            open: [self.open[0], open],
+            locks: self
+                .locks
+                .iter()
+                .copied()
+                .filter(|l| l.0[0] < clear)
+                .collect(),
+            held,
+            start: self.start,
+        })
+    }
+
+    /// The line it was dug by, a point every 8 m.
+    pub fn points(&self) -> Vec<DVec2> {
+        self.line
+            .iter()
+            .map(|p| DVec2::new(f64::from(p[0]), f64::from(p[1])) / 10.0)
+            .collect()
     }
 
     fn plan(&self, world: &World, cell_m: f64) -> Plan {
-        let points: Vec<DVec2> = self.line.iter().map(|p| DVec2::new(f64::from(p[0]), f64::from(p[1])) / 10.0).collect();
-        Plan { stones: stones(world, cell_m, &points), points, gauge: Gauge::of(self.class), open: self.open }
+        let points = self.points();
+        let lock = |([s, upper, lower], down): &([i32; 3], bool)| Lock {
+            s: f64::from(*s) / 10.0,
+            upper: f64::from(*upper) / 100.0,
+            lower: f64::from(*lower) / 100.0,
+            down: *down,
+        };
+        Plan {
+            stones: stones(world, cell_m, &points),
+            points,
+            gauge: Gauge::of(self.class),
+            open: self.open,
+            kept: self.locks.iter().map(lock).collect(),
+            held: f64::from(self.held) / 10.0,
+            start: self.start.map(|s| s as usize),
+        }
     }
 }
 
@@ -1377,7 +1552,15 @@ fn stones(world: &World, cell_m: f64, points: &[DVec2]) -> Vec<Stone> {
 
 /// Pounds and locks for a planned way, if it can have them.
 fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
-    let Plan { points, gauge: g, open, stones } = plan;
+    let Plan {
+        points,
+        gauge: g,
+        open,
+        stones,
+        kept,
+        held,
+        start,
+    } = plan;
     let dt = STEP_M / READS as f64;
     let n = read.len();
     let wet = |i: usize| read[i][1] > read[i][0] && read[i][1] > -1.0e4;
@@ -1393,7 +1576,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
         }
         last
     };
-    let from = if open[0] { shore(&|k| k) } else { 0 };
+    let from = start.unwrap_or_else(|| if open[0] { shore(&|k| k) } else { 0 });
     let to = n - 1 - if open[1] { shore(&|k| n - 1 - k) } else { 0 };
     let room = g.lock_reach() * 2.0 + 60.0;
     if to <= from || (to - from) as f64 * dt < room + 160.0 {
@@ -1437,9 +1620,12 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
 
     // Walk the way; the water steps when the ground has drawn half a lift away from it. Every
     // lock of a canal lifts alike, so its gates and boats serve them all.
-    let mut locks: Vec<Lock> = Vec::new();
-    let mut level = first;
-    let mut next = a * dt;
+    let mut locks = kept;
+    let apart = g.lock_reach() * 2.0 + g.boat_long * 0.6;
+    let mut level = locks
+        .last()
+        .map_or(first, |l| if l.down { l.lower } else { l.upper });
+    let mut next = locks.last().map_or(a * dt, |l| l.s + apart).max(held);
     for (i, want) in want.iter().enumerate().take(b as usize).skip(a as usize) {
         let s = i as f64 * dt;
         let off = want - level;
@@ -1454,22 +1640,42 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
         let to_level = level + g.lift * off.signum();
         locks.push(Lock { s, upper: level.max(to_level), lower: level.min(to_level), down: off < 0.0 });
         level = to_level;
-        next = s + g.lock_reach() * 2.0 + g.boat_long * 0.6;
+        next = s + apart;
     }
     // The last lock takes what is left to the water at the end.
     // (One that ends on land just stops.)
     let rest = if open[1] { last - level } else { 0.0 };
     if rest.abs() > 0.05 {
         let s = b * dt;
-        if s >= next && rest.abs() > 1.2 {
-            locks.push(Lock { s, upper: level.max(last), lower: level.min(last), down: rest < 0.0 });
-        } else {
-            let l = locks.last_mut().ok_or(Trouble::Level)?;
-            let before = if l.down { l.upper } else { l.lower };
-            if (last - before).abs() < 1.0 || (last - before).abs() > g.lift * 1.6 {
+        // Too little for a lock of its own, or no room for one: the last lock there takes it on.
+        if rest.abs() <= 1.2 || s < next {
+            if let Some(l) = locks.pop_if(|l| l.s >= held) {
+                level = if l.down { l.upper } else { l.lower };
+                let all = last - level;
+                if all.abs() > g.lift * 1.6 {
+                    return Err(Trouble::Level);
+                }
+                if all.abs() >= 1.0 {
+                    locks.push(Lock {
+                        s: l.s,
+                        upper: level.max(last),
+                        lower: level.min(last),
+                        down: all < 0.0,
+                    });
+                    level = last;
+                }
+            } else if s < next {
                 return Err(Trouble::Level);
             }
-            (l.upper, l.lower, l.down) = (before.max(last), before.min(last), last < before);
+        }
+        // (With nothing to take it, a low stop lock does.)
+        if (last - level).abs() > 0.05 {
+            locks.push(Lock {
+                s,
+                upper: level.max(last),
+                lower: level.min(last),
+                down: last < level,
+            });
         }
     }
 
@@ -1489,6 +1695,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
         streams: Vec::new(),
         rails: Vec::new(),
         boats: Vec::new(),
+        dug: f64::MAX,
         beyond: Default::default(),
         seed,
     };
@@ -1528,6 +1735,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
         streams: Vec::new(),
         rails: Vec::new(),
         boats: Vec::new(),
+        dug: f64::MAX,
         beyond: Default::default(),
         seed,
     };
@@ -1705,7 +1913,12 @@ pub struct Drawn {
 impl Canals {
     /// Where the boats are, for what opens by them.
     pub fn movers(&self, time_s: f64, out: &mut Vec<Mover>) {
-        for (id, c) in self.canals.iter().enumerate() {
+        for (id, c) in self
+            .canals
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.dug == f64::MAX)
+        {
             for b in &c.boats {
                 let (p, yaw) = c.pose(&b.sail(time_s, &c.gauge));
                 let along = DVec2::from_angle(yaw) * c.gauge.boat_long;
@@ -1718,6 +1931,11 @@ impl Canals {
     pub fn stretches(&self, out: &mut Vec<Item>) {
         for (id, c) in self.canals.iter().enumerate() {
             for (s0, s1, way) in c.stretches() {
+                // Half a lock is not built.
+                let (s0, s1) = (s0, s1.min(c.front()));
+                if s1 <= s0 + 0.05 {
+                    continue;
+                }
                 let e = 0.02;
                 let (a, b) = (c.at(s0), c.at(s1));
                 let (sa, sb) = (c.section(s0 + e), c.section(s1 - e));
@@ -1726,11 +1944,23 @@ impl Canals {
                 let lock = c.locks.iter().min_by(|a, b| (a.s - mid).abs().total_cmp(&(b.s - mid).abs()));
                 let water = lock.filter(|_| way == Way::Chamber).map_or(c.level(mid), |l| l.lower);
                 let words = vec![
-                    a.x as f32, a.y as f32, b.x as f32, b.y as f32,
-                    water as f32, sa.1 as f32, sb.1 as f32, sa.0 as f32, sb.0 as f32,
-                    sa.2 as f32, sb.2 as f32,
-                    way as u32 as f32, c.gauge.class as u32 as f32, c.stone(mid) as u32 as f32, id as f32,
-                    f32::from(u8::from((mid - c.from).min(c.to - mid) < JOIN_M + c.gauge.half)),
+                    a.x as f32,
+                    a.y as f32,
+                    b.x as f32,
+                    b.y as f32,
+                    water as f32,
+                    sa.1 as f32,
+                    sb.1 as f32,
+                    sa.0 as f32,
+                    sb.0 as f32,
+                    sa.2 as f32,
+                    sb.2 as f32,
+                    way as u32 as f32,
+                    c.gauge.class as u32 as f32,
+                    c.stone(mid) as u32 as f32,
+                    id as f32,
+                    c.own(s0) as f32,
+                    c.own(s1) as f32,
                 ];
                 let reach_m = REACH_M + sa.0.max(sb.0) + sa.2.max(sb.2);
                 out.push(Item { layer: Layer::Canal, reach_m, words });
@@ -1757,6 +1987,31 @@ impl Canals {
                 c.beyond[end] = fairway(c.at(s), c.at(s) - c.at(s + back), level, &way, g);
             }
             c.boats = boats(c);
+        }
+    }
+
+    /// Writes into the last canal's sketch what the digging has settled.
+    pub fn settle(&self, sketch: &mut Sketch) {
+        let Some(c) = self.canals.last() else { return };
+        let whole = |l: &Lock| {
+            (
+                [
+                    (l.s * 10.0).round() as i32,
+                    (l.upper * 100.0).round() as i32,
+                    (l.lower * 100.0).round() as i32,
+                ],
+                l.down,
+            )
+        };
+        sketch.locks = c.locks.iter().map(whole).collect();
+        sketch.held = (c.length() * 10.0) as i32;
+        sketch.start = Some((c.from / (STEP_M / READS as f64)).round() as u32);
+    }
+
+    /// Digs the last canal only as far as `to_m` along it; `f64::MAX`: it is done.
+    pub fn dig_to(&mut self, to_m: f64) {
+        if let Some(c) = self.canals.last_mut() {
+            c.dug = to_m;
         }
     }
 
@@ -1861,7 +2116,7 @@ impl Canals {
             let look = |kind: Kind, s: f64, seed: u32| [kind as u32, g.class as u32, c.stone(s) as u32, seed & 0xffff];
             for (k, l) in c.locks.iter().enumerate() {
                 let p = c.at(l.s);
-                if !near(p, g.lock_reach() + 60.0) {
+                if !near(p, g.lock_reach() + 60.0) || c.lock_span(l).1 > c.front() {
                     continue;
                 }
                 let d = c.along(l.s, 2.0) * if l.down { 1.0 } else { -1.0 };
@@ -1882,7 +2137,7 @@ impl Canals {
                     let (s0, s1) = (a + (b - a) * k as f64 / n, a + (b - a) * (k + 1) as f64 / n);
                     let mid = (s0 + s1) * 0.5;
                     let p = c.at(mid);
-                    if !near(p, 80.0) {
+                    if !near(p, 80.0) || s1 > c.front() {
                         continue;
                     }
                     let h = (s1 - s0) * 0.5;
@@ -1903,7 +2158,11 @@ impl Canals {
             }
         }
         out.still = out.solids.len();
-        for c in self.canals.iter().filter(|c| c.gauge.half >= px as f64 * 0.8) {
+        for c in self
+            .canals
+            .iter()
+            .filter(|c| c.dug == f64::MAX && c.gauge.half >= px as f64 * 0.8)
+        {
             let g = &c.gauge;
             for b in &c.boats {
                 let sail = b.sail(time_s, g);
@@ -2112,7 +2371,20 @@ mod tests {
             })
             .collect();
         let stones = vec![Stone::Pale; n];
-        dig(Plan { points, gauge: Gauge::new(size), open: [true; 2], stones }, &read, 3).ok()
+        dig(
+            Plan {
+                points,
+                gauge: Gauge::new(size),
+                open: [true; 2],
+                stones,
+                kept: Vec::new(),
+                held: 0.0,
+                start: None,
+            },
+            &read,
+            3,
+        )
+        .ok()
     }
 
     fn hill(size: f64) -> Canal {
@@ -2246,5 +2518,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn what_is_dug_stays_when_a_canal_is_led_on() {
+        // A slope down to the east, one reading every four metres.
+        let long = |n: usize| {
+            (0..n)
+                .map(|k| DVec2::new(k as f64 * STEP_M, 0.0))
+                .collect::<Vec<_>>()
+        };
+        let read = |n: usize| {
+            (0..(n - 1) * READS + 1)
+                .map(|i| [60.0 - i as f32 * 0.09, -1.0e5, 0.0, 0.0])
+                .collect::<Vec<_>>()
+        };
+        let plan = |n: usize, kept: Vec<Lock>, held: f64, start| {
+            let points = long(n);
+            Plan {
+                stones: vec![Stone::Pale; points.len()],
+                points,
+                gauge: Gauge::of(Class::Narrow),
+                open: [false; 2],
+                kept,
+                held,
+                start,
+            }
+        };
+        let first = dig(plan(120, Vec::new(), 0.0, None), &read(120), 1).expect("it is dug");
+        let held = 700.0;
+        let kept: Vec<Lock> = first
+            .locks
+            .iter()
+            .copied()
+            .filter(|l| l.s < held - 60.0)
+            .collect();
+        assert!(kept.len() > 1);
+        let on = dig(plan(260, kept.clone(), held, Some(0)), &read(260), 1).expect("it goes on");
+        assert_eq!(on.locks[..kept.len()], kept);
+        assert!(on.locks[kept.len()].s >= held && on.locks.len() > first.locks.len());
+        assert!((0..80).all(|k| on.level(k as f64 * STEP_M) == first.level(k as f64 * STEP_M)));
     }
 }

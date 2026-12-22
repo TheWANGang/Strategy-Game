@@ -6,8 +6,8 @@ use eframe::egui_wgpu::wgpu;
 use crate::cdlod::borders::{self, HoverKind};
 use crate::cdlod::config::ScaleConfig;
 use crate::cdlod::{self, CdlodRenderer, canal};
-use crate::draw::Hand;
 use crate::cdlod::weather::Weather;
+use crate::draw::{Build, Ground};
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
 use crate::regions;
@@ -37,11 +37,8 @@ pub struct ViewerApp {
     /// Canals, their locks and boats are shown (View > Canals).
     canals: bool,
     /// A canal is being drawn (Build > Canal), and those drawn before.
-    hand: Option<Hand>,
+    build: Option<Build>,
     drawn: Vec<canal::Sketch>,
-    /// The one being drawn, as last found, and what is wrong with it.
-    draft: Option<canal::Sketch>,
-    trouble: Option<canal::Trouble>,
     finish_canal: bool,
     citizens: bool,
     cdlod_texture: Option<egui::TextureId>,
@@ -147,10 +144,8 @@ impl ViewerApp {
             cam: None,
             cdlod: CdlodRenderer::new(&rs.device, ScaleConfig::default()),
             railways: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
-            hand: None,
+            build: None,
             drawn: Vec::new(),
-            draft: None,
-            trouble: None,
             finish_canal: false,
             canals: std::env::var("CANALS").is_ok_and(|v| v != "0"),
             citizens: std::env::var("CITIZENS").is_ok_and(|v| v != "0"),
@@ -183,10 +178,8 @@ impl ViewerApp {
     fn world_replaced(&mut self, keep_camera: bool) {
         let Some(w) = &self.world else { return };
         self.cdlod.reset();
-        self.hand = None;
+        self.build = None;
         self.drawn.clear();
-        self.draft = None;
-        self.trouble = None;
         self.cdlod_loaded = false;
         // A new world opens on its own home, unless the old view is wanted.
         if !keep_camera || self.cam.is_none() {
@@ -750,7 +743,7 @@ impl ViewerApp {
         // Metres per screen pixel: `half_m` is half the picture's width, so a drag keeps the
         // ground under the pointer.
         let m_px = 2.0 * cam.half_m / screen[0] as f32;
-        let holding = self.hand.as_ref().is_some_and(Hand::is_holding);
+        let holding = self.build.as_ref().is_some_and(|b| b.hand.is_holding());
         if response.dragged_by(egui::PointerButton::Primary) && !holding {
             let d = response.drag_delta() * ppp;
             cam.pan_pixels(d.x, d.y, m_px);
@@ -808,7 +801,7 @@ impl ViewerApp {
                 }
                 self.finish_canal |= i.key_pressed(egui::Key::Enter);
                 if i.key_pressed(egui::Key::Escape) {
-                    self.hand = None;
+                    self.build = None;
                 }
                 home |= i.key_pressed(egui::Key::R);
                 self.grow_key |= i.key_pressed(egui::Key::G);
@@ -840,8 +833,12 @@ impl ViewerApp {
             borders::smooth_parcel(world, cell_m as f32, hit.x as f32, hit.z as f32)
         });
         // The pointer's place on the ground, and how far a pin can be caught from.
-        if self.hand.is_some() {
-            self.act_on_canal(&response, hit.map(|p| glam::DVec2::new(p.x, p.z)), f64::from(m_px * 12.0 * ppp));
+        if self.build.is_some() {
+            self.act_on_canal(
+                &response,
+                hit.map(|p| glam::DVec2::new(p.x, p.z)),
+                f64::from(m_px * 12.0 * ppp),
+            );
         } else {
             self.act_on_parcels(&response);
         }
@@ -874,28 +871,28 @@ impl ViewerApp {
             self.cdlod.citizens_on = self.citizens;
             if let Some(w) = &self.world {
                 self.cdlod.set_canals(&rs.device, &rs.queue, w, self.canals);
-                self.cdlod.set_railways(&rs.device, &rs.queue, w, self.railways);
-                // The canals drawn, the one in hand as it is now.
-                if let Some(hand) = &mut self.hand
-                    && let Some(pins) = hand.draft(self.finish_canal)
-                {
-                    let found = self.cdlod.find_canal(w, &pins, hand.class);
-                    self.trouble = found.as_ref().err().copied();
-                    self.draft = found.ok();
+                self.cdlod
+                    .set_railways(&rs.device, &rs.queue, w, self.railways);
+                match &mut self.build {
+                    Some(build) => {
+                        let mut on = Ground {
+                            cdlod: &mut self.cdlod,
+                            device: &rs.device,
+                            queue: &rs.queue,
+                            world: w,
+                        };
+                        if self.finish_canal {
+                            build.close();
+                        }
+                        build.step(&mut on, &self.drawn, f64::from(dt));
+                        self.drawn.extend(build.done(&mut on));
+                    }
+                    None => {
+                        self.cdlod
+                            .set_drawn_canals(&rs.device, &rs.queue, w, self.drawn.clone())
+                    }
                 }
-                if self.hand.is_none() {
-                    self.draft = None;
-                    self.trouble = None;
-                }
-                let all = self.drawn.iter().chain(&self.draft).cloned().collect();
-                self.cdlod.set_drawn_canals(&rs.device, &rs.queue, w, all);
-                if self.draft.is_some() {
-                    self.trouble = self.cdlod.canal_trouble();
-                }
-                if std::mem::take(&mut self.finish_canal) && self.hand.is_some() && self.trouble.is_none() && self.draft.is_some() {
-                    self.drawn.extend(self.draft.take());
-                    self.hand = self.hand.take().map(|h| Hand::new(h.class));
-                }
+                self.finish_canal = false;
             }
             let (view, _size, recreated) = self.cdlod.render_live(
                 &rs.device,
@@ -940,7 +937,7 @@ impl ViewerApp {
                 );
             }
         }
-        if let Some(hand) = &self.hand {
+        if let Some(build) = &self.build {
             let paint = ui.painter_at(avail);
             // Where boats can go already, each body of water in one colour.
             let ground = |p: glam::DVec2| view::ground_m(self.world.as_ref().expect("a world is shown"), ScaleConfig::default().cell_m, p.x, p.y);
@@ -952,8 +949,23 @@ impl ViewerApp {
                     paint.circle_filled(at, 1.5, egui::Color32::from_rgba_unmultiplied(r, g, b, 170));
                 }
             }
-            for p in hand.pins() {
-                let y = view::ground_m(self.world.as_ref().expect("a world is shown"), ScaleConfig::default().cell_m, p.x, p.y);
+            let shows = |p: glam::DVec2| {
+                let at = cam.shows(screen, glam::DVec3::new(p.x, ground(p), p.y));
+                avail.min + egui::vec2(at[0], at[1]) / ppp
+            };
+            for [a, b] in build.dashes(f64::from(cam.half_m) / 60.0) {
+                paint.line_segment(
+                    [shows(a), shows(b)],
+                    egui::Stroke::new(3.0, egui::Color32::from_rgb(246, 238, 214)),
+                );
+            }
+            for p in build.hand.pins() {
+                let y = view::ground_m(
+                    self.world.as_ref().expect("a world is shown"),
+                    ScaleConfig::default().cell_m,
+                    p.x,
+                    p.y,
+                );
                 let at = cam.shows(screen, glam::DVec3::new(p.x, y, p.y));
                 let at = avail.min + egui::vec2(at[0], at[1]) / ppp;
                 paint.circle(at, 6.0, egui::Color32::from_rgb(246, 238, 214), egui::Stroke::new(2.0, egui::Color32::from_rgb(30, 26, 34)));
@@ -980,15 +992,15 @@ impl ViewerApp {
             ui.horizontal(|ui| {
                 ui.label("Canal:");
                 for (class, name) in [(canal::Class::Narrow, "Narrow"), (canal::Class::Broad, "Broad"), (canal::Class::Ship, "Ship")] {
-                    let on = self.hand.as_ref().is_some_and(|h| h.class == class);
+                    let on = self.build.as_ref().is_some_and(|b| b.hand.class == class);
                     if ui.selectable_label(on, name).clicked() {
-                        self.hand = (!on).then(|| Hand::new(class));
+                        self.build = (!on).then(|| Build::new(class));
                     }
                 }
             });
-            if self.hand.is_some() {
+            if let Some(build) = &self.build {
                 ui.label(egui::RichText::new("Click to start and to bend it on the way. Drag a point to move it, right-click to take the last one back. Enter: build · Esc: leave").weak().small());
-                if let Some(t) = self.trouble {
+                if let Some(t) = build.trouble {
                     ui.colored_label(egui::Color32::YELLOW, t.say());
                 }
             } else if !self.drawn.is_empty() && ui.button("Fill in the last canal").clicked() {
@@ -999,7 +1011,9 @@ impl ViewerApp {
 
     /// Clicks and drags while a canal is being drawn. `at`: the ground under the pointer.
     fn act_on_canal(&mut self, response: &egui::Response, at: Option<glam::DVec2>, reach_m: f64) {
-        let Some(hand) = &mut self.hand else { return };
+        let Some(Build { hand, .. }) = &mut self.build else {
+            return;
+        };
         if response.drag_started_by(egui::PointerButton::Primary) {
             hand.hold(at.and_then(|p| hand.pin_at(p, reach_m)));
         }
@@ -1011,7 +1025,7 @@ impl ViewerApp {
             hand.put(p);
         }
         if response.secondary_clicked() && !hand.take_back() {
-            self.hand = None;
+            self.build = None;
         }
     }
 
