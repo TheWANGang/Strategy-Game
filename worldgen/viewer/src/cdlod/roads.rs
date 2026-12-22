@@ -7,12 +7,13 @@
 //! shortest way first, so there is a way from each to every other in reach.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use glam::DVec2;
 
 use crate::world::World;
 
+use super::room::{self, Ease, Lie, Room};
 use super::waits::Gate;
 use super::works::{Item, Layer};
 use super::river_sdf::RiverSegment;
@@ -88,13 +89,33 @@ impl Road {
         }
     }
 
+    /// Eases it off what it runs beside, but for its streets' ends and the bridges it has.
+    /// `land`: its height, or none where no road may go; without it only neighbours count.
+    pub fn give_room(&mut self, room: &Room, land: &dyn Fn(DVec2) -> Option<f64>, by_land: bool) {
+        let set: Vec<bool> = (0..self.points.len()).map(|k| self.is_over(k) || self.is_over(k + 1)).collect();
+        let ends = room::held_ends(&self.points, 60.0);
+        let free = |k: usize| {
+            let near = (k.saturating_sub(4)..(k + 5).min(set.len())).filter(|j| set[*j]).map(|j| j.abs_diff(k)).min();
+            ends[k] * near.map_or(1.0, |d| d as f64 / 5.0)
+        };
+        // A road for cars keeps to its grade more strictly than a lane; a path goes as it likes.
+        let (grade, strict, most, radius) = match self.way {
+            Way::Car => (0.035, 0.9, 110.0, 90.0),
+            Way::Lane => (0.07, 0.5, 60.0, 30.0),
+            Way::Foot => (1.0, 0.0, 20.0, 8.0),
+        };
+        let ease = Ease { half: self.way.half_m(), gap: 16.0, bend: 34.0, most, radius };
+        let lie = Lie { height: land, grade, strict: if by_land { strict } else { 0.0 }, takes: 1.0 };
+        room.ease(&mut self.points, &ease, Some(&lie), free);
+    }
+
     /// Leads it square over what it crosses on the step after point `i`: straight for `run`
     /// either side of a roadway that reaches `half` back and on from `at`. `keep`: points from and before
     /// which it is not to be changed. Returns where the changed part begins.
     pub fn lead_over(&mut self, i: usize, keep: (usize, usize), at: DVec2, ahead: DVec2, half: [f64; 2], run: f64) -> usize {
         let last = self.points.len() - 1;
         // Back and on far enough for an easy bend.
-        let far = self.points[i].distance(at) * 1.4 + half[0] + run + 60.0;
+        let far = self.points[i].distance(at) * 1.4 + half[0] + run + 100.0;
         let (mut lo, mut hi) = (i, (i + 1).min(last));
         let mut gone = 0.0;
         while lo > keep.0.max(1) && gone < far && !self.is_over(lo) {
@@ -187,6 +208,32 @@ pub fn summary(roads: &[Road]) -> String {
     roads.iter().map(one).collect::<Vec<_>>().join("; ")
 }
 
+/// The villages' plots and fields, for roads to go round.
+pub struct Fields(HashMap<(i64, i64), Vec<settlement::Rect>>);
+
+const FIELD_CELL_M: f64 = 128.0;
+
+pub fn fields(towns: &[Settlement]) -> Fields {
+    let mut out: HashMap<(i64, i64), Vec<settlement::Rect>> = HashMap::new();
+    for r in towns.iter().flat_map(Settlement::parcels).map(|p| p.rect) {
+        let reach = r.half.length() + 6.0;
+        let (lo, hi) = (((r.c - reach) / FIELD_CELL_M).floor(), ((r.c + reach) / FIELD_CELL_M).floor());
+        for y in lo.y as i64..=hi.y as i64 {
+            for x in lo.x as i64..=hi.x as i64 {
+                out.entry((x, y)).or_default().push(r);
+            }
+        }
+    }
+    Fields(out)
+}
+
+impl Fields {
+    pub fn holds(&self, p: DVec2) -> bool {
+        let c = (p / FIELD_CELL_M).floor();
+        self.0.get(&(c.x as i64, c.y as i64)).is_some_and(|f| f.iter().any(|r| r.distance(p) < 5.0))
+    }
+}
+
 /// Plans the roads, and opens the streets they leave by to their ends.
 pub fn plan(world: &World, cell_m: f64, rivers: &[RiverSegment], towns: &mut [Settlement]) -> Vec<Road> {
     let mut pairs: Vec<(usize, usize)> =
@@ -209,6 +256,12 @@ pub fn plan(world: &World, cell_m: f64, rivers: &[RiverSegment], towns: &mut [Se
     }
     let busy: Vec<bool> = (0..roads.len()).map(|k| between(&roads, k) >= CAR_TOWNS).collect();
     roads.iter_mut().zip(busy).filter(|(_, b)| *b).for_each(|(r, _)| r.way = Way::Car);
+    let land = Land::bare(world, cell_m);
+    let fields = fields(towns);
+    let mut room = Room::default();
+    super::canal::add_rivers(&mut room, rivers);
+    let height = |p: DVec2| (!fields.holds(p) && !room.holds(p, settlement::BANK_M) && land.freeboard(p) > settlement::SHORE_M).then(|| land.height(p));
+    roads.iter_mut().for_each(|r| r.give_room(&room, &height, true));
     roads
 }
 

@@ -21,6 +21,7 @@ mod citizens_village;
 pub mod river_sdf;
 mod road_lead;
 mod roads;
+mod room;
 mod waits;
 mod works;
 pub mod settlement;
@@ -946,7 +947,12 @@ impl CdlodRenderer {
         self.rail_pending = None;
         self.rail_survey = None;
         if self.railways_on {
-            self.rail_survey = Some(railway::Survey::new(world, self.scale.cell_m, &self.settlements));
+            // The canals as dug, or as they are about to be.
+            let canals = match &self.canal_survey {
+                Some(survey) => survey.lines(),
+                None => self.canals.canals.iter().map(|c| (c.line().to_vec(), c.gauge.half + c.gauge.path)).collect(),
+            };
+            self.rail_survey = Some(railway::Survey::new(world, self.scale.cell_m, &self.settlements, &canals));
         }
         // (Read off the ground without the roads' ramps: those wait for the lines.)
         self.planned.1 = railway::Railways::default();
@@ -959,7 +965,8 @@ impl CdlodRenderer {
     /// lines is read, and once that is back they are levelled.
     fn step_railways(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, wait: bool) {
         if self.step_canals(device, queue, wait) && self.river_pending.is_none() {
-            if let Some(survey) = self.rail_survey.take() {
+            if let Some(mut survey) = self.rail_survey.take() {
+                survey.give_room(&self.room_taken());
                 let probes = survey.probes();
                 if !probes.is_empty() {
                     let pending = self.read_ground(device, queue, &probes);
@@ -998,6 +1005,14 @@ impl CdlodRenderer {
         self.cross(device, queue);
     }
 
+    /// What the rivers and canals take up.
+    fn room_taken(&self) -> room::Room {
+        let mut out = room::Room::default();
+        canal::add_rivers(&mut out, &self.river_segs[..self.river_count as usize]);
+        self.canals.take_room(&mut out);
+        out
+    }
+
     /// Lays the lines from their plans, the roads only if they are shown, and times what moves on
     /// them. (All of it stands in for the game; from here on only the lines count.)
     fn cross(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
@@ -1010,6 +1025,13 @@ impl CdlodRenderer {
         let surveying = self.canal_survey.is_some() || self.canal_pending.is_some() || self.rail_survey.is_some() || self.rail_pending.is_some();
         self.road_sites.clear();
         if self.roads_shown && !surveying {
+            let mut room = self.room_taken();
+            railways.lines.iter().for_each(|l| room.add(&l.points, 6.0));
+            let fields = roads::fields(&self.settlements);
+            let mut wet = room::Room::default();
+            canal::add_rivers(&mut wet, &self.river_segs[..self.river_count as usize]);
+            let open = |p: glam::DVec2| (!fields.holds(p) && !wet.holds(p, settlement::BANK_M)).then_some(0.0);
+            roads.iter_mut().for_each(|r| r.give_room(&room, &open, false));
             self.road_sites = road_lead::lead(&mut roads, &railways, &self.canals);
             road_lead::footpaths(&mut roads, &mut self.road_sites, &railways, &self.canals);
             road_lead::waits(&self.road_sites, &mut roads, &railways, &self.canals);

@@ -858,6 +858,11 @@ pub fn open_water(t: &Terrain, i: usize) -> bool {
 }
 
 impl<'a> Land<'a> {
+    /// The land without its streams.
+    pub(super) fn bare(world: &'a World, cell_m: f64) -> Self {
+        Self { world, cell_m, streams: Vec::new() }
+    }
+
     /// The land with the streams that run between two corners.
     pub(super) fn within(world: &'a World, cell_m: f64, rivers: &[RiverSegment], lo: DVec2, hi: DVec2) -> Self {
         let streams = channel_points(rivers).filter(|c| c.p.cmpge(lo).all() && c.p.cmple(hi).all()).collect();

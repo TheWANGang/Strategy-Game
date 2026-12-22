@@ -49,6 +49,22 @@ settled for itself. Rivers are in the index only near something built.
 The road is graded up or down to it, and only stretches near a crossing are marked for the ground
 to look at.
 
+**Lines give each other room, and go by the land.** This is the viewer's own planning, until the
+game plans. Every line is moved a little to the side of its planned way (`room.rs`), by one rule: off
+what it runs beside, not off what it crosses, and along the slope to where the ground has the height
+it would run at. The kinds differ only in numbers: how steep they care to run, how far out of their
+way they go for it, how tight they bend.
+
+| | Grade it seeks | How strictly |
+|---|---|---|
+| Railway | 1.8 % | fully; prefers valleys, turns only gently, shuns canals |
+| Canal | 0.4 % | nearly so, but takes a steep place by locks; ship canals are cut straight |
+| Road for cars | 3.5 % | nearly so |
+| Lane | 7 % | half |
+| Footpath | any | not at all |
+
+Roads also keep out of fields and off river banks, except at their bridges.
+
 **Nearness opens it.** Each frame a small pass picks the crossings in view and opens each by how
 near a boat or a train on that line is. It draws them indirectly; nothing is read back.
 

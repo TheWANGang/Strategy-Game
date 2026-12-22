@@ -85,11 +85,11 @@ pub fn lead(roads: &mut [Road], rails: &Railways, canals: &Canals) -> Vec<Site> 
     let mut out = Vec::new();
     for (k, road) in roads.iter_mut().enumerate() {
         for line in &rails.lines {
-            keep_side(road, &line.points, 17.0, |j| line.on_earth(j));
+            keep_side(road, &line.points, 24.0, |j| line.on_earth(j));
         }
         for canal in &canals.canals {
             road.free_near(canal.line(), canal.gauge.half + 40.0);
-            keep_side(road, canal.line(), canal.gauge.half + canal.gauge.path + 8.0, |j| canal.is_dug(j));
+            keep_side(road, canal.line(), canal.gauge.half + canal.gauge.path + 14.0, |j| canal.is_dug(j));
         }
         // Leading it over one may bring it over another.
         for round in 0..4 {
@@ -104,7 +104,8 @@ pub fn lead(roads: &mut [Road], rails: &Railways, canals: &Canals) -> Vec<Site> 
             hits.retain(|(i, _)| !road.is_over(*i as usize + 1));
             if hits.is_empty() || round == 3 {
                 if !hits.is_empty() {
-                    log::warn!("road {:?} is not led over {} of what it meets", road.towns, hits.len());
+                    let at: Vec<DVec2> = hits.iter().map(|h| road.points[h.0 as usize].round()).collect();
+                    log::warn!("road {:?} is not led over what it meets at {at:?}", road.towns);
                 }
                 break;
             }
@@ -114,9 +115,18 @@ pub fn lead(roads: &mut [Road], rails: &Railways, canals: &Canals) -> Vec<Site> 
             for n in (0..hits.len()).rev() {
                 let (i, of) = (hits[n].0 as usize, hits[n].1);
                 let after = if n == 0 { 0 } else { hits[n - 1].0 as usize + 1 };
-                let along = road.points[(i + 3).min(road.points.len() - 1)] - road.points[i.saturating_sub(2)];
+                let along = road.points[(i + 7).min(road.points.len() - 1)] - road.points[i.saturating_sub(6)];
                 let (pos, level, way, half, of, name) = place(of, road.way, rails, canals, &out);
                 let ahead = if way.perp().dot(along) < 0.0 { -way.perp() } else { way.perp() };
+                // It goes over at something of a slant if that is its way.
+                let most: f64 = match name {
+                    "narrow" => 0.5,
+                    "swing" | "broad" | "ship" | "level" => 0.2,
+                    _ => 0.0,
+                };
+                let slant = (along.dot(ahead.perp()) / along.dot(ahead).max(1e-3)).clamp(-most, most);
+                let ahead = (ahead + ahead.perp() * slant).normalize();
+                let half = half * (1.0 + slant * slant).sqrt() + slant.abs() * 5.0;
                 let less = match name {
                     "foot" => FOOT_LESS_M,
                     "swing" => CAR_LESS_M,

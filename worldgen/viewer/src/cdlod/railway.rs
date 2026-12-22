@@ -12,6 +12,7 @@
 
 use glam::{DVec2, DVec3};
 
+use super::room::{self, Ease, Lie, Room};
 use super::config::FloatingOrigin;
 use super::crossings::Mover;
 use super::waits::Openings;
@@ -305,9 +306,19 @@ pub struct Survey {
     paths: Vec<Vec<DVec2>>,
 }
 
+/// The steepest a line is led along the land (its rails may climb a little more, `MAX_GRADE`).
+const LED_GRADE: f64 = 0.018;
+/// The tightest curve a line takes (m).
+const RADIUS_M: f64 = 200.0;
+/// What a cell away from any river costs more.
+const OFF_VALLEY: f32 = 0.35;
+/// And one that a canal runs through or beside.
+const BY_CANAL: f32 = 5.0;
+
 impl Survey {
     /// Lines joining the settlements that land connects, shortest first (a spanning tree).
-    pub fn new(world: &World, cell_m: f64, towns: &[Settlement]) -> Self {
+    /// `canals`: lines they cross as seldom as they can, with half the width of each.
+    pub fn new(world: &World, cell_m: f64, towns: &[Settlement], canals: &[(Vec<DVec2>, f64)]) -> Self {
         let mut pairs: Vec<(usize, usize)> =
             (0..towns.len()).flat_map(|a| (a + 1..towns.len()).map(move |b| (a, b))).collect();
         pairs.sort_by(|p, q| {
@@ -316,6 +327,12 @@ impl Survey {
         });
         let mut group: Vec<usize> = (0..towns.len()).collect();
         let mut field = CostField::new(world, cell_m, towns);
+        let mut room = Room::default();
+        for (line, half) in canals {
+            field.shun(line);
+            room.add(line, *half);
+        }
+        let land = settlement::Land::bare(world, cell_m);
         let mut paths = Vec::new();
         for (a, b) in pairs {
             if group[a] == group[b] {
@@ -323,11 +340,27 @@ impl Survey {
             }
             let Some(cells) = field.way(&towns[a], &towns[b]) else { continue };
             field.occupy(&cells);
-            paths.push(ease(&cells, cell_m));
+            let mut path = ease(&cells, cell_m);
+            let free = room::held_ends(&path, PLATFORM_M + 90.0);
+            let height = |p: DVec2| field.open(p).then(|| land.height(p));
+            let ease = Ease { half: FORMATION_HALF_M as f64, gap: 26.0, bend: 110.0, most: 320.0, radius: RADIUS_M };
+            let lie = Lie { height: &height, grade: LED_GRADE, strict: 1.0, takes: 1.0 };
+            room.ease(&mut path, &ease, Some(&lie), |k| free[k]);
+            paths.push(resample(&path, STEP_M));
             let (from, to) = (group[b], group[a]);
             group.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
         }
         Self { paths }
+    }
+
+    /// Eases the lines off what they run beside, but for their stations.
+    pub fn give_room(&mut self, room: &Room) {
+        for path in &mut self.paths {
+            let free = room::held_ends(path, PLATFORM_M + 90.0);
+            let ease = Ease { half: FORMATION_HALF_M as f64, gap: 26.0, bend: 110.0, most: 90.0, radius: RADIUS_M };
+            room.ease(path, &ease, None, |k| free[k]);
+            *path = resample(path, STEP_M);
+        }
     }
 
     /// Where to read the drawn ground.
@@ -466,11 +499,11 @@ pub(super) fn resample(p: &[DVec2], step: f64) -> Vec<DVec2> {
     out
 }
 
-/// A cell path as a line a train could take: sharp turns eased over some 300 m.
+/// A cell path as a line a train could take: sharp turns eased over some 200 m.
 fn ease(cells: &[DVec2], cell_m: f64) -> Vec<DVec2> {
     let p = resample(&cells.iter().map(|c| *c * cell_m).collect::<Vec<_>>(), STEP_M);
-    let x = blur(&p.iter().map(|q| q.x).collect::<Vec<_>>(), 15.0);
-    let y = blur(&p.iter().map(|q| q.y).collect::<Vec<_>>(), 15.0);
+    let x = blur(&p.iter().map(|q| q.x).collect::<Vec<_>>(), 9.0);
+    let y = blur(&p.iter().map(|q| q.y).collect::<Vec<_>>(), 9.0);
     let q: Vec<DVec2> = x.into_iter().zip(y).map(|(x, y)| DVec2::new(x, y)).collect();
     resample(&q, STEP_M)
 }
@@ -499,6 +532,18 @@ impl CostField {
                 extra[i] = 3.0;
             }
         }
+        // A river has made the easy way through the hills: a line keeps to its valley.
+        for y in 0..h as i64 {
+            for x in 0..w as i64 {
+                let near = (-3..=3).any(|dy| {
+                    (-3..=3).any(|dx| {
+                        let (x, y) = (x + dx, y + dy);
+                        x >= 0 && y >= 0 && x < w as i64 && y < h as i64 && t.flags[y as usize * w + x as usize] & flags::IS_RIVER != 0
+                    })
+                });
+                extra[y as usize * w + x as usize] += if near { 0.0 } else { OFF_VALLEY };
+            }
+        }
         // Not through the villages or their fields.
         for st in towns {
             let r = st.radius() + 30.0;
@@ -514,6 +559,27 @@ impl CostField {
             }
         }
         Self { w, h, cell_m, height, extra }
+    }
+
+    /// Whether a line may lie at a world point.
+    fn open(&self, p: DVec2) -> bool {
+        let c = (p / self.cell_m).floor();
+        c.x >= 1.0 && c.y >= 1.0 && c.x < self.w as f64 - 1.0 && c.y < self.h as f64 - 1.0 && !self.height[c.y as usize * self.w + c.x as usize].is_nan()
+    }
+
+    /// A canal's own cells and those beside it cost more, each once.
+    fn shun(&mut self, line: &[DVec2]) {
+        let mut cells = std::collections::BTreeSet::new();
+        for p in line {
+            let c = (*p / self.cell_m).floor();
+            for (dx, dy) in (-1..=1).flat_map(|y| (-1..=1).map(move |x| (x, y))) {
+                let (x, y) = (c.x as i64 + dx, c.y as i64 + dy);
+                if x >= 0 && y >= 0 && x < self.w as i64 && y < self.h as i64 {
+                    cells.insert(y as usize * self.w + x as usize);
+                }
+            }
+        }
+        cells.into_iter().for_each(|i| self.extra[i] += BY_CANAL);
     }
 
     /// Later lines keep off this one.
@@ -549,17 +615,21 @@ impl CostField {
         out
     }
 
-    /// Cheapest way from one village's edge to another's (cell centres, in cells).
+    /// Cheapest way from one village's edge to another's (cell centres, in cells). It turns only
+    /// little by little: a train cannot climb a hill by hairpins.
     fn way(&self, from: &Settlement, to: &Settlement) -> Option<Vec<DVec2>> {
         use std::{cmp::Reverse, collections::BinaryHeap};
-        // Eight neighbours and the knight's moves between them, for sixteen headings.
+        // Eight neighbours and the knight's moves between them, in the order of their headings.
         const MOVES: [(i64, i64); 16] = [
-            (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1),
-            (2, 1), (1, 2), (-1, 2), (-2, 1), (-2, -1), (-1, -2), (1, -2), (2, -1),
+            (1, 0), (2, 1), (1, 1), (1, 2), (0, 1), (-1, 2), (-1, 1), (-2, 1),
+            (-1, 0), (-2, -1), (-1, -1), (-1, -2), (0, -1), (1, -2), (1, -1), (2, -1),
         ];
+        // What a turn costs, by how many headings on it goes.
+        const TURNS: [(usize, f32); 5] = [(0, 0.0), (1, 0.15), (15, 0.15), (2, 0.9), (14, 0.9)];
         let goal: std::collections::HashSet<usize> = self.ring(to).into_iter().collect();
-        let mut cost = vec![f32::INFINITY; self.w * self.h];
-        let mut back = vec![u32::MAX; self.w * self.h];
+        // By cell and the heading it was reached on.
+        let mut cost = vec![f32::INFINITY; self.w * self.h * 16];
+        let mut back = vec![u32::MAX; self.w * self.h * 16];
         let mut open = BinaryHeap::new();
         let end = to.hearth / self.cell_m;
         let left = |i: usize| {
@@ -568,15 +638,21 @@ impl CostField {
         };
         // Costs are finite and positive, so their bits order as they do.
         for i in self.ring(from) {
-            cost[i] = 0.0;
-            open.push(Reverse((left(i).to_bits(), i)));
+            for d in 0..16 {
+                cost[i * 16 + d] = 0.0;
+                open.push(Reverse((left(i).to_bits(), i * 16 + d)));
+            }
         }
-        while let Some(Reverse((_, i))) = open.pop() {
+        while let Some(Reverse((f, at))) = open.pop() {
+            let i = at / 16;
+            if f32::from_bits(f) > cost[at] + left(i) {
+                continue;
+            }
             if goal.contains(&i) {
                 let mut path = Vec::new();
-                let mut k = i;
+                let mut k = at;
                 loop {
-                    path.push(DVec2::new((k % self.w) as f64 + 0.5, (k / self.w) as f64 + 0.5));
+                    path.push(DVec2::new((k / 16 % self.w) as f64 + 0.5, (k / 16 / self.w) as f64 + 0.5));
                     if back[k] == u32::MAX {
                         break;
                     }
@@ -586,7 +662,9 @@ impl CostField {
                 return (path.len() > 8).then_some(path);
             }
             let (x, y) = ((i % self.w) as i64, (i / self.w) as i64);
-            for (dx, dy) in MOVES {
+            for (turn, bend) in TURNS {
+                let d = (at + turn) % 16;
+                let (dx, dy) = MOVES[d];
                 let (nx, ny) = (x + dx, y + dy);
                 if nx < 0 || ny < 0 || nx >= self.w as i64 || ny >= self.h as i64 {
                     continue;
@@ -597,12 +675,12 @@ impl CostField {
                 }
                 let len = ((dx * dx + dy * dy) as f32).sqrt();
                 let grade = (self.height[j] - self.height[i]).abs() / (len * self.cell_m as f32);
-                let steep = (grade / MAX_GRADE as f32).powi(2).min(60.0);
-                let c = cost[i] + len * (1.0 + steep) + self.extra[j];
-                if c < cost[j] {
-                    cost[j] = c;
-                    back[j] = i as u32;
-                    open.push(Reverse(((c + left(j)).to_bits(), j)));
+                let steep = (grade / LED_GRADE as f32).powi(2).min(250.0);
+                let c = cost[at] + len * (1.0 + steep) + self.extra[j] + bend;
+                if c < cost[j * 16 + d] {
+                    cost[j * 16 + d] = c;
+                    back[j * 16 + d] = at as u32;
+                    open.push(Reverse(((c + left(j)).to_bits(), j * 16 + d)));
                 }
             }
         }

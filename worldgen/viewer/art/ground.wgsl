@@ -904,6 +904,10 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     // clusters.
     let lp = xz - u.origin.xz;
     let fray = (cell_seed - 0.5) * 2.2 * art_px_m;
+    // How what is worn or made gives way to the land beside it: its edge wanders, and breaks up
+    // into patches where the land's own cover comes back. One measure (-0.5 to 0.5) for them all,
+    // so that where two of them meet they thin out alike.
+    let creep_in = vnoise(xz / 9.0, 104u) * 0.55 + vnoise(xz / 2.7, 105u) * 0.3 + cell_seed * 0.15 - 0.5;
     var deco_tone = 0.0;
     var paved = false;
     // Marks spread, and are lost, in patches: at each spot at its own moment.
@@ -1053,10 +1057,15 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 let sg = deco_seg(k);
                 let d = seg_dist(lp, sg.xy, sg.zw);
                 let hw = max(path_hw, art_px_m * 0.75);
-                if d + fray < hw && !paved {
-                    let centre_wear = d + fray * 0.45 < hw * 0.48;
-                    mat = select(MAT_SOIL, MAT_SAND, centre_wear && cell_seed > 0.35);
-                    deco_tone = select(0.65, 0.95, centre_wear);
+                if d + fray + creep_in * hw * 0.55 < hw * 0.95 && !paved {
+                    let wear = 1.0 - d / hw - creep_in * 0.9;
+                    let centre_wear = wear > 0.55;
+                    // Grass keeps a hold between the ruts, and comes in from the sides.
+                    let tuft = path_hw > 3.0 && creep_in > 0.12 && d < hw * 0.16;
+                    if !tuft {
+                        mat = select(MAT_SOIL, MAT_SAND, centre_wear && cell_seed > 0.45);
+                        deco_tone = mix(0.1, 0.85, clamp(wear * 1.3, 0.0, 1.0));
+                    }
                 }
             }
         }
@@ -1071,7 +1080,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
         let bed = rail.level - RAIL_BED_M;
         let out = rail.d - rail.hw;
         let cess = min(rail.hw, 6.2);
-        if rail.d + fray * 0.5 < max(cess, art_px_m * 0.8) {
+        if rail.d + fray * 0.5 + max(creep_in, -0.2) * 3.0 < max(cess, art_px_m * 0.8) {
             mat = select(MAT_BALLAST, MAT_SOIL, cell_seed > 0.6);
             deco_tone = -0.1;
             surf_class = 0.50;
@@ -1097,7 +1106,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 deco_tone = 0.0;
             }
             surf_class = 0.50;
-        } else if bed - g.bed > 0.8 && abs(g.bed - (bed - out * BANK_SLOPE)) < 0.4 {
+        } else if bed - g.bed > 0.8 && abs(g.bed - (bed - out * BANK_SLOPE)) < 0.4 && out / 12.0 + creep_in < 0.55 {
             mat = select(MAT_GRASS, MAT_STEPPE, cell_seed > 0.62);
             surf_class = 0.50;
             ao = 0.0;
@@ -1111,7 +1120,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
         let edge = cn.d - cn.hw;
         let yard = cn.path > mix(5.5, 12.0, cn.class_ * 0.5);
         let level = abs(g.bed - cn.bank) < 0.5;
-        if edge > -1.0 && edge < cn.path && level {
+        if edge > -1.0 && edge + max(creep_in, -0.1) * cn.path * 0.9 < cn.path && level {
             let across = edge / max(cn.path, 0.1);
             let walled = cn.class_ > 0.5 || yard;
             mat = select(MAT_GRASS, MAT_TURF, vnoise(xz / 7.0, 101u) > 0.5);
@@ -1125,17 +1134,19 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 deco_tone = select(0.4, -0.3, cn.stone == 3.0) + (cell_seed - 0.5) * 0.6;
             } else if edge < lip && cell_seed > 0.45 {
                 mat = select(MAT_REED, MAT_LUSH, cell_seed > 0.75);
-            } else if yard && edge + fray * 0.4 < mix(4.5, 16.0, cn.class_ * 0.5) {
+            } else if yard && edge + fray * 0.4 + creep_in * 5.0 < mix(4.5, 16.0, cn.class_ * 0.5) {
                 // Setts, grass in a few joints.
                 let sett = max(1.0 + cn.class_, art_px_m);
                 let r = hash2(vec2<i32>(floor(xz / sett)), 102u);
                 mat = select(MAT_BALLAST, MAT_GRASS, r < 0.07 - 0.03 * cn.class_);
                 deco_tone = 0.5 + (r - 0.5) * 0.7;
-            } else if cn.side > 0.0 && abs(across - 0.5) + fray * 0.05 < 0.27 {
-                mat = select(MAT_SOIL, MAT_SAND, cell_seed > 0.55);
-                deco_tone = 0.75;
+            } else if cn.side > 0.0 && abs(edge - min(cn.path * 0.5, 2.6)) + fray * 0.2 + creep_in * 1.6 < 1.25 {
+                // Trodden as wide as a horse, however wide the bank.
+                mat = select(MAT_SOIL, MAT_SAND, cell_seed > 0.75);
+                deco_tone = 0.45 - creep_in;
             }
         } else if edge >= cn.path && abs(g.bed - cn.bank) > 0.7
+            && (edge - cn.path) / 14.0 + creep_in < 0.5
             && (abs(g.bed - (cn.bank + canal_ease(edge - cn.path) * CANAL_CUT_SLOPE)) < 0.4 || abs(g.bed - (cn.bank - canal_ease(edge - cn.path) * CANAL_BANK_SLOPE)) < 0.4) {
             // Sides sown with grass, rougher up the slope; a tall cutting shows its rock.
             let tall = g.bed - cn.bank;

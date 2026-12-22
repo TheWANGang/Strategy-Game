@@ -21,6 +21,7 @@ use std::collections::{BinaryHeap, HashMap};
 
 use glam::{DVec2, DVec3};
 
+use super::room::{self, Ease, Lie, Room};
 use super::config::FloatingOrigin;
 use super::railway::{Puff, blur, hash, resample};
 use super::river_sdf::{RiverSegment, drawn_at};
@@ -798,6 +799,14 @@ impl Canal {
     }
 }
 
+/// Puts down the rivers and streams that are more than a step across.
+pub fn add_rivers(room: &mut Room, rivers: &[RiverSegment]) {
+    let wide = rivers.iter().map(|r| (r, r.half_width_m[0].max(r.half_width_m[1]))).filter(|(_, half)| *half > 1.2);
+    room.add_net(wide.map(|(r, half)| {
+        ([r.p0, r.p1].map(drawn_at).map(|[x, z]| DVec2::new(f64::from(x), f64::from(z))), f64::from(half))
+    }));
+}
+
 /// Canals laid out but not yet levelled: they wait for the ground read along them.
 pub struct Survey {
     plans: Vec<Plan>,
@@ -829,6 +838,9 @@ struct Field<'a> {
     /// NaN where nothing can be dug.
     height: Vec<f32>,
     water: HashMap<usize, Water>,
+    /// The rivers and streams, for the room a canal gives them.
+    room: Room,
+    land: settlement::Land<'a>,
 }
 
 impl<'a> Field<'a> {
@@ -900,7 +912,9 @@ impl<'a> Field<'a> {
             let at = DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5) * cell_m;
             water.insert(i, Water { body: t.basin_id[i] & 0x7fff_ffff, size, at });
         }
-        Self { world, cell_m, w, h, height, water }
+        let mut room = Room::default();
+        add_rivers(&mut room, rivers);
+        Self { world, cell_m, w, h, height, water, room, land: settlement::Land::bare(world, cell_m) }
     }
 
     fn centre(&self, i: usize) -> DVec2 {
@@ -990,7 +1004,19 @@ impl<'a> Field<'a> {
         let p = resample(&line, STEP_M);
         let x = blur(&p.iter().map(|q| q.x).collect::<Vec<_>>(), sigma_m / STEP_M);
         let y = blur(&p.iter().map(|q| q.y).collect::<Vec<_>>(), sigma_m / STEP_M);
-        let eased: Vec<DVec2> = x.into_iter().zip(y).map(|(x, y)| DVec2::new(x, y)).collect();
+        let mut eased: Vec<DVec2> = x.into_iter().zip(y).map(|(x, y)| DVec2::new(x, y)).collect();
+        let free = room::held_ends(&eased, 120.0 + gauge.half * 2.0);
+        let ease = Ease { half: gauge.half + gauge.path, gap: 18.0, bend: sigma_m * 0.6, most: 160.0, radius: sigma_m * 0.8 };
+        // It lies level along a slope, as a railway must, but takes a steep place by locks. The
+        // big ones are cut straight.
+        let height = |p: DVec2| {
+            let c = (p / self.cell_m).floor();
+            let i = (c.y.max(0.0) as usize).min(self.h - 1) * self.w + (c.x.max(0.0) as usize).min(self.w - 1);
+            (!self.height[i].is_nan()).then(|| self.land.height(p))
+        };
+        let strict = [0.9, 0.7, 0.15][gauge.class as usize];
+        let lie = Lie { height: &height, grade: 0.004, strict, takes: 0.07 };
+        self.room.ease(&mut eased, &ease, Some(&lie), |k| free[k]);
         let points = resample(&eased, STEP_M);
         let stones = points
             .iter()
@@ -1122,6 +1148,11 @@ impl Survey {
             }
         }
         Self { plans }
+    }
+
+    /// The ways laid out, with half the width of each.
+    pub fn lines(&self) -> Vec<(Vec<DVec2>, f64)> {
+        self.plans.iter().map(|p| (p.points.clone(), p.gauge.half + p.gauge.path)).collect()
     }
 
     /// Where to read the drawn ground.
@@ -1447,6 +1478,13 @@ impl Canals {
                 let reach_m = REACH_M + sa.0.max(sb.0) + sa.2.max(sb.2);
                 out.push(Item { layer: Layer::Canal, reach_m, words });
             }
+        }
+    }
+
+    /// Puts them down for others to keep off.
+    pub fn take_room(&self, room: &mut Room) {
+        for c in &self.canals {
+            room.add(&c.points, c.gauge.half + c.gauge.path);
         }
     }
 
