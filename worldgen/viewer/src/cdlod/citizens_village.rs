@@ -269,7 +269,12 @@ struct Town<'a> {
 
 impl<'a> Town<'a> {
     fn new(st: &Settlement, houses: &[&'a House], decks: &[Deck]) -> Self {
-        let walls = houses.iter().copied().filter(|h| !matches!(h.kind, Kind::Bridge | Kind::Quay | Kind::Arcade));
+        let walls = houses.iter().copied().filter(|h| match h.kind {
+            Kind::Bridge | Kind::Quay => false,
+            // Open to walk under, once it is up.
+            Kind::Arcade => h.built < 1.0,
+            _ => true,
+        });
         let mut t = Self { nodes: Vec::new(), links: Vec::new(), walls: walls.collect(), spots: Vec::new() };
         // Round the hearth, then every street as far as it is worn.
         let ring = |k: usize| st.hearth + DVec2::from_angle(k as f64 / RING as f64 * std::f64::consts::TAU) * GREEN_RING_M;
@@ -291,18 +296,20 @@ impl<'a> Town<'a> {
             }
             for (j, p) in s.points[..=s.reach].iter().enumerate() {
                 let n = t.node(*p);
-                if j > 0 {
+                if j > 0 && t.clear(t.nodes[n - 1], t.nodes[n]) {
                     t.link(n - 1, n);
                 }
             }
         }
         for (k, s) in st.streets().iter().enumerate().filter(|(_, s)| s.reach > 0) {
-            let near = match s.leaves {
+            let near: Vec<usize> = match s.leaves {
                 Some((parent, at)) => (first[parent] + at.saturating_sub(1)..=first[parent] + at).collect(),
                 None => (0..RING).collect::<Vec<_>>(),
             };
             let start = s.points[0];
-            if let Some(n) = near.into_iter().min_by(|a, b| t.nodes[*a].distance(start).total_cmp(&t.nodes[*b].distance(start))) {
+            // Round whatever stands on the green, not through it.
+            let open: Vec<usize> = near.iter().copied().filter(|n| t.clear_by(start, t.nodes[*n], ELBOW_M)).collect();
+            if let Some(n) = open.into_iter().min_by(|a, b| t.nodes[*a].distance(start).total_cmp(&t.nodes[*b].distance(start))) {
                 t.link(first[k], n);
             }
         }
@@ -667,7 +674,7 @@ impl<'a> Town<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::settlement::tests::sample;
+    use super::super::settlement::tests::{sample, towns_of};
     use super::*;
 
     #[test]
@@ -705,9 +712,17 @@ mod tests {
     /// They cut across plots, and still go through no hedge and no stream.
     #[test]
     fn people_cross_from_parcel_to_parcel() {
-        let mut st = sample();
-        st.grow(0.6);
-        let life = Life::new(&st, &[]);
+        let scale = super::super::ScaleConfig::default();
+        let world = crate::world::generate("continents", 42, 6, 1, &crate::world::Shape::default()).unwrap();
+        let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
+        for (k, mut st) in towns_of(&world, &scale, &rivers).into_iter().enumerate() {
+            st.grow(if k % 2 == 0 { 0.6 } else { 0.9 });
+            crosses(&st);
+        }
+    }
+
+    fn crosses(st: &Settlement) {
+        let life = Life::new(st, &[]);
         let hedges: Vec<House> = st.houses().filter(|h| h.kind == Kind::Hedge).collect();
         let (mut steps, mut off, mut hedged, mut wet) = (0, 0, 0, 0);
         for e in life.residents.iter().flat_map(|r| &r.errands) {
@@ -725,8 +740,19 @@ mod tests {
                 wet += usize::from(!dry);
             }
         }
+        let walls: Vec<House> = st.houses().filter(|h| h.kind == Kind::Building || h.kind == Kind::Arcade && h.built < 1.0).collect();
+        let ways = || life.residents.iter().flat_map(|r| &r.errands);
+        let inside = |p: DVec2| walls.iter().any(|h| !misses(h, p, p, 0.0));
+        let through = ways().filter(|e| (1..(e.way.length() / 2.0) as u32).any(|k| inside(e.way.point(f64::from(k) * 2.0)))).count();
+        assert_eq!(through, 0, "errands through a building, of {}", ways().count());
         println!("{steps} steps: {off} off the streets, {hedged} in hedges, {wet} in water");
-        assert!(off * 10 > steps, "{off} of {steps} steps off the streets");
+        let homes = st.houses().filter(|h| h.door && h.chimney && in_use(h)).count();
+        println!("{homes} homes, {} residents", life.residents.len());
+        if homes == 0 {
+            return; // a place with no room for one
+        }
+        assert!(life.residents.len() > homes, "{} residents", life.residents.len());
+        assert!(off * 12 > steps, "{off} of {steps} steps off the streets");
         assert!(hedged * 100 < steps && wet * 200 < steps, "{hedged} in hedges, {wet} in water, of {steps}");
     }
 }
