@@ -444,7 +444,8 @@ impl Canal {
         for l in &self.locks {
             let (a, b) = self.lock_span(l);
             put(a, b);
-            let (up, down) = (g.chamber_long + g.point() + 1.5, g.chamber_long + 1.5);
+            // (Well clear of the upper gates, or the pound's bed would show through them.)
+            let (up, down) = (g.chamber_long + g.point() + 4.5, g.chamber_long + 1.5);
             if l.down { put(l.s - up, l.s + down) } else { put(l.s - down, l.s + up) }
             // The bank comes down along the tail in a curve.
             let tail = g.chamber_long + g.tail(l.lift());
@@ -472,7 +473,7 @@ impl Canal {
                     Way::Mouth
                 } else if self.locks.iter().any(|l| {
                     let x = if l.down { m - l.s } else { l.s - m };
-                    x > -g.chamber_long - g.point() - 1.5 && x < g.chamber_long + 1.5
+                    x > -g.chamber_long - g.point() - 4.5 && x < g.chamber_long + 1.5
                 }) {
                     Way::Chamber
                 } else if self.troughs.iter().any(|t| m > t.0 && m < t.1) {
@@ -1183,7 +1184,8 @@ impl Canals {
                 let (sa, sb) = (c.section(s0 + e), c.section(s1 - e));
                 let mid = (s0 + s1) * 0.5;
                 // A chamber is dug for its lower pound: its water falls that far.
-                let water = if way == Way::Chamber { c.level(s0).min(c.level(s1)) } else { c.level(mid) };
+                let lock = c.locks.iter().min_by(|a, b| (a.s - mid).abs().total_cmp(&(b.s - mid).abs()));
+                let water = lock.filter(|_| way == Way::Chamber).map_or(c.level(mid), |l| l.lower);
                 segs.push([
                     a.x as f32, a.y as f32, b.x as f32, b.y as f32,
                     water as f32, sa.1 as f32, sb.1 as f32, sa.0 as f32, sb.0 as f32,
@@ -1403,6 +1405,22 @@ impl Canals {
                 Some(DVec3::new(p.x, c.level(s), p.y))
             })
             .nth(nth)
+    }
+
+    /// Whether `p` lies over a canal or the edge its boats and towpath want clear.
+    pub fn wants_clear(&self, p: DVec2) -> bool {
+        self.canals.iter().any(|c| {
+            let near = (0..c.points.len()).min_by(|a, b| {
+                c.points[*a].distance_squared(p).total_cmp(&c.points[*b].distance_squared(p))
+            });
+            near.is_some_and(|k| {
+                let s = k as f64 * STEP_M;
+                let across = (p - c.points[k]).perp_dot(c.along(s, STEP_M)).abs();
+                let (half, _, _) = c.section(s);
+                s > c.from && s < c.to && c.points[k].distance(p) < half + 60.0
+                    && across < half + 4.0 + 2.0 * c.gauge.class as u32 as f64
+            })
+        })
     }
 
     pub fn summary(&self) -> String {

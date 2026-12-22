@@ -35,7 +35,8 @@ streams and hollows on an aqueduct.
 boat never meets a shut gate. A pair of ship locks works against itself: one empties into the other.
 
 **Canals come first, railways after.** A railway is told of each canal as water, higher for
-bigger boats, and bridges it by its own rules.
+bigger boats, and bridges it by its own rules. No pier stands in a canal: an iron bowstring
+girder spans it, its arch as high as the span asks.
 
 ## Consequences
 

@@ -161,10 +161,10 @@ fn lock_sdf(q: vec3<f32>, c: CanalF, px: f32, still: bool) -> vec2<f32> {
     }
     // The cill the upper gates shut on: with the chamber empty it stands bare.
     let lean = max(half - abs(zc), 0.0) * MITRE;
-    let cill = max(max(q.x + hl + lean - 1.2, -hl - lean - 3.0 - q.x), max(q.y - lift + min(c.works.w * 0.6, 4.0), az - w));
+    let cill = max(max(q.x + hl + lean - 1.2, -hl - half * MITRE - 6.5 - q.x), max(q.y - lift + min(c.works.w * 0.6, 4.0), az - w));
     o = nearer(o, cill, CP_WALL);
     // Water: a step at each pair of gates, which hide it.
-    let water = max(max(q.y - lock_water(q, c), az - w - 0.1), max(-hl - half * MITRE - 3.0 - q.x, q.x - hl - 2.5));
+    let water = max(max(q.y - lock_water(q, c), az - w - 0.1), max(-hl - half * MITRE - 6.5 - q.x, q.x - hl - 2.5));
     o = nearer(o, water, CP_WATER);
 
     if !still {
@@ -527,7 +527,8 @@ fn lock_paint(q: vec3<f32>, n: vec3<f32>, part: u32, c: CanalF, px: f32, sun: ve
     }
     // Walls. Below the upper level the chamber's faces are wet by turns.
     let face = vec2<f32>(select(q.z, q.x, abs(n.z) > 0.5), -q.y);
-    let in_chamber = q.x > -hl - 2.0 && q.x < hl + 2.0;
+    // (From the point of the upper gates: the sill under them is as wet as the walls.)
+    let in_chamber = q.x > -hl - half * MITRE - 2.0 && q.x < hl + 2.0;
     var wet = 0.0;
     if in_chamber && n.y < 0.5 {
         wet = 1.0 - smoothstep(lift - 0.8, lift + 0.1, q.y);

@@ -100,6 +100,8 @@ pub struct Line {
     pub ground: Vec<f64>,
     /// How each stretch between two points is carried.
     pub way: Vec<Way>,
+    /// Stretches (m along) with a canal under them, where no pier may stand.
+    pub spans: Vec<(f64, f64)>,
 }
 
 impl Line {
@@ -122,6 +124,25 @@ impl Line {
             + (b * 3.0 - a - c * 3.0 + d) * t * t * t;
         let y = self.level[i] * (1.0 - t) + self.level[i + 1] * t;
         DVec3::new(v.x * 0.5, y, v.y * 0.5)
+    }
+
+    /// The parts of a viaduct from `s0` to `s1`: start, end, and whether it is an iron span.
+    fn bays(&self, s0: f64, s1: f64) -> Vec<(f64, f64, bool)> {
+        let mut out = Vec::new();
+        let mut at = s0;
+        for (a, b) in self.spans.iter().map(|(a, b)| (a.max(s0), b.min(s1))).filter(|(a, b)| b - a > 1.0) {
+            if a - at > 0.5 {
+                out.push((at, a, false));
+            }
+            // A pool too wide for one girder takes several.
+            let n = ((b - a) / 150.0).ceil();
+            out.extend((0..n as usize).map(|k| (a + (b - a) * k as f64 / n, a + (b - a) * (k + 1) as f64 / n, true)));
+            at = b;
+        }
+        if s1 - at > 0.5 {
+            out.push((at, s1, false));
+        }
+        out
     }
 
     fn piece(&self, s0: f64, s1: f64, origin: &FloatingOrigin, anchor: [f32; 3], kind: Kind) -> RailInst {
@@ -282,7 +303,7 @@ fn level_line(points: Vec<DVec2>, read: &[[f32; 4]]) -> Line {
             }
         }
     }
-    Line { points, step, level, ground, way }
+    Line { points, step, level, ground, way, spans: Vec::new() }
 }
 
 /// Gaussian smoothing along a line, `sigma` in samples; the ends hold.
@@ -616,6 +637,24 @@ impl Train {
 const CHIMNEY_AT: f64 = 0.16;
 
 impl Railways {
+    /// Keeps the piers out of what lies under the lines: `under` says where none may stand.
+    pub fn span(&mut self, under: impl Fn(DVec2) -> bool) {
+        for line in &mut self.lines {
+            let mut spans: Vec<(f64, f64)> = Vec::new();
+            for k in 0..=(line.length() / 2.0) as usize {
+                let s = k as f64 * 2.0;
+                let p = line.at(s);
+                if under(DVec2::new(p.x, p.z)) {
+                    match spans.last_mut() {
+                        Some(r) if s - r.1 < 20.0 => r.1 = s,
+                        _ => spans.push((s, s)),
+                    }
+                }
+            }
+            line.spans = spans;
+        }
+    }
+
     fn trains(&self) -> impl Iterator<Item = (&Line, Train)> + '_ {
         self.lines.iter().enumerate().flat_map(|(i, line)| {
             let n = (line.length() / SECTION_M).round().max(1.0);
@@ -743,20 +782,25 @@ impl Railways {
                 let end = i + line.way[i..].iter().take_while(|w| **w == way).count();
                 let (s0, s1) = (i as f64 * line.step, end as f64 * line.step);
                 if way == Way::Viaduct {
-                    let bay = (s1 - s0) / ((s1 - s0) / 15.0).round().max(1.0);
-                    for k in i..end {
-                        let a = k as f64 * line.step;
-                        if !near_by(line.at(a), 300.0) {
-                            continue;
+                    // Masonry, with an iron span wherever a canal passes under.
+                    for (a, b, iron) in line.bays(s0, s1) {
+                        let bay = if iron { b - a } else { (b - a) / ((b - a) / 15.0).round().max(1.0) };
+                        for k in (a / line.step) as usize..(b / line.step).ceil() as usize {
+                            let (p0, p1) = (a.max(k as f64 * line.step), b.min((k + 1) as f64 * line.step));
+                            if p1 - p0 < 0.01 || !near_by(line.at(p0), 300.0) {
+                                continue;
+                            }
+                            let anchor = local(((k / 16) * 16) as f64 * line.step);
+                            let mut p = line.piece(p0, p1, origin, anchor, Kind::Viaduct);
+                            let k = k.min(n - 2);
+                            let deep = (line.level[k] - line.ground[k]).max(line.level[k + 1] - line.ground[k + 1]);
+                            p.anchor[3] = if iron { 4.0 } else { deep.max(2.0) as f32 + 7.0 };
+                            // Arches are counted from the structure's own end.
+                            p.run[3] -= a as f32;
+                            p.look[1] = iron as u32;
+                            p.look[3] = (bay as f32).to_bits();
+                            out.solids.push(p);
                         }
-                        let anchor = local(((k / 16) * 16) as f64 * line.step);
-                        let mut p = line.piece(a, a + line.step, origin, anchor, Kind::Viaduct);
-                        let deep = (line.level[k] - line.ground[k]).max(line.level[k + 1] - line.ground[k + 1]);
-                        p.anchor[3] = deep.max(2.0) as f32 + 7.0;
-                        // Arches are counted from the structure's own end.
-                        p.run[3] -= s0 as f32;
-                        p.look[3] = (bay as f32).to_bits();
-                        out.solids.push(p);
                     }
                 }
                 if way == Way::Tunnel {
@@ -867,6 +911,16 @@ impl Railways {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_pier_stands_in_a_canal() {
+        let mut r = Railways { lines: vec![hilly(120)] };
+        r.span(|p| (400.0..470.0).contains(&p.x));
+        let bays = r.lines[0].bays(300.0, 700.0);
+        assert!(bays.windows(2).all(|w| w[0].1 == w[1].0));
+        assert!(bays.iter().all(|b| b.2 || b.1 <= 402.0 || b.0 >= 466.0));
+        assert_eq!(bays.iter().filter(|b| b.2).count(), 1);
+    }
 
     fn hilly(n: usize) -> Line {
         let points = (0..n).map(|i| DVec2::new(i as f64 * STEP_M, 0.0)).collect();

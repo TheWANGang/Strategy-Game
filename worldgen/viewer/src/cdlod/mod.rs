@@ -892,10 +892,11 @@ impl CdlodRenderer {
     }
 
     /// Everything synthesised before is dropped: the earthworks change the ground.
-    fn adopt_railways(&mut self, device: &wgpu::Device, railways: railway::Railways) {
+    fn adopt_railways(&mut self, device: &wgpu::Device, mut railways: railway::Railways) {
         if railways.lines.is_empty() && self.railways.lines.is_empty() {
             return;
         }
+        railways.span(|p| self.canals.wants_clear(p));
         self.stations = railways.stations();
         self.railways = railways;
         self.ground_reworked(device);

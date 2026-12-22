@@ -51,7 +51,7 @@ fn rail_half(r: RailF, px: f32) -> vec3<f32> {
     let hl = r.run.x * 0.5;
     switch r.look.x {
         case RAIL_TRACK: { return vec3<f32>(hl + 0.05, 0.5, max(BALLAST_HALF_M + 1.4, px)); }
-        case RAIL_VIADUCT: { return vec3<f32>(hl + 0.05, 1.2, VIADUCT_HALF_M + 0.6 + px * 0.5); }
+        case RAIL_VIADUCT: { return vec3<f32>(hl + 0.05, select(1.2, span_rise(r) + 1.0 + px * 0.5, r.look.y == 1u), VIADUCT_HALF_M + 0.6 + px * 0.5); }
         case RAIL_PORTAL: { return vec3<f32>(2.0, 13.0, 13.0); }
         case RAIL_PLATFORM: { return vec3<f32>(hl + 0.05, 9.0, PLATFORM_OUT_M + 0.5); }
         case RAIL_POLE: { return vec3<f32>(1.0 + px, 14.0, 10.5 + px); }
@@ -90,8 +90,53 @@ fn track_sdf(q: vec3<f32>, r: RailF, px: f32) -> f32 {
     return max(d, end);
 }
 
+// An iron span over a canal (look.y 1; `look.w` is its length): how high its arch stands.
+fn span_rise(r: RailF) -> f32 {
+    return clamp(bitcast<f32>(r.look.w) * 0.17, 2.6, 17.0);
+}
+
+// Two bowed girders with the deck hung between them, so nothing stands in the water.
+fn span_sdf(q: vec3<f32>, r: RailF, px: f32) -> f32 {
+    let long = bitcast<f32>(r.look.w);
+    let s = q.x + r.run.w;
+    let end = abs(q.x) - r.run.x * 0.5 - 0.03;
+    let t = clamp(s / long, 0.0, 1.0);
+    let bow = -DECK_M + span_rise(r) * 4.0 * t * (1.0 - t);
+    let thin = max(0.16, px * 0.36);
+    let side = abs(abs(q.z) - VIADUCT_HALF_M) - max(0.3, px * 0.4);
+    let hung = max(q.y - bow, -DECK_M - q.y);
+    let gap = long / max(round(long / 7.0), 2.0);
+    let a = (fract(s / gap) - 0.5) * gap;
+    let hanger = gap * 0.5 - abs(a) - thin;
+    // Lattice between the hangers, crossing at half height.
+    let lean = (q.y - (bow - DECK_M) * 0.5) * gap / max(bow + DECK_M, 1.0);
+    let lattice = min(abs(a - lean), abs(a + lean)) * 0.7 - thin * 0.6;
+    var d = max(min(hanger, lattice), hung);
+    d = min(d, (abs(q.y - bow) - max(0.45, px * 0.55)) * 0.75);
+    d = min(d, abs(q.y + DECK_M + 0.2) - max(0.75, px * 0.6));
+    d = max(d, side);
+    // The deck, and ties overhead where there is room for a train under them.
+    d = min(d, max(abs(q.z) - VIADUCT_HALF_M, abs(q.y + DECK_M + 0.45) - 0.45));
+    let tie = max(max(hanger, abs(q.y - bow) - thin), abs(q.z) - VIADUCT_HALF_M);
+    d = min(d, max(tie, 9.0 - bow));
+    return max(d, end) * 0.8;
+}
+
+fn span_paint(q: vec3<f32>, n: vec3<f32>, r: RailF, px: f32) -> Paint {
+    if n.y > 0.6 && q.y < -DECK_M + 0.3 && abs(q.z) < VIADUCT_HALF_M - 0.35 {
+        return Paint(MAT_BALLAST, -0.3, 0.1);
+    }
+    let s = q.x + r.run.w;
+    // Plates of red lead paint, rust weeping here and there.
+    let k = hash2(vec2<i32>(floor(vec2<f32>(s, q.y) / max(1.5, px))), 276u);
+    return Paint(MAT_TILE, select(-1.0, 0.1, n.y > 0.5) + (k - 0.5) * 0.7, 0.0);
+}
+
 // Arches between piers, counted from the structure's end.
 fn viaduct_sdf(q: vec3<f32>, r: RailF, px: f32) -> f32 {
+    if r.look.y == 1u {
+        return span_sdf(q, r, px);
+    }
     let bay = bitcast<f32>(r.look.w);
     let s = q.x + r.run.w;
     let end = abs(q.x) - r.run.x * 0.5 - 0.03;
@@ -322,6 +367,9 @@ fn railway_stone(p: vec2<f32>, soot: f32, px: f32) -> Paint {
 }
 
 fn viaduct_paint(q: vec3<f32>, n: vec3<f32>, r: RailF, px: f32) -> Paint {
+    if r.look.y == 1u {
+        return span_paint(q, n, r, px);
+    }
     let s = q.x + r.run.w;
     if n.y > 0.6 && q.y < -DECK_M + 0.3 && abs(q.z) < VIADUCT_HALF_M - 0.3 {
         return Paint(MAT_BALLAST, -0.3, 0.1);
