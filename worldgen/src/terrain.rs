@@ -530,10 +530,16 @@ fn hydraulic_erosion(grid: &mut WorldGrid, droplets: u32, seed: u64) {
                     .min(-delta_h)
                     .min(38.0);
                 sediment += amount;
-                grid.elevation_m[cy * w + cx] -= amount * (1.0 - tx) * (1.0 - ty);
-                grid.elevation_m[cy * w + rx] -= amount * tx * (1.0 - ty);
-                grid.elevation_m[ry * w + cx] -= amount * (1.0 - tx) * ty;
-                grid.elevation_m[ry * w + rx] -= amount * tx * ty;
+                // Running water cuts no lower than the sea it runs to.
+                for (i, share) in [
+                    (cy * w + cx, (1.0 - tx) * (1.0 - ty)),
+                    (cy * w + rx, tx * (1.0 - ty)),
+                    (ry * w + cx, (1.0 - tx) * ty),
+                    (ry * w + rx, tx * ty),
+                ] {
+                    let e = &mut grid.elevation_m[i];
+                    *e = (*e - amount * share).max(e.min(0.0));
+                }
             }
 
             // Stop once droplet enters the ocean (deposit delta sediment softly).

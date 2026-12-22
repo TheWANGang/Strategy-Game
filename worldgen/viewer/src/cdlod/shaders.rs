@@ -95,11 +95,15 @@ const FILES: [&[&str]; 4] = [
     ],
 ];
 
+/// Shaders for the next renderer made come from this viewer crate dir (`--anim-ab`'s A side).
+#[cfg(not(target_arch = "wasm32"))]
+pub static OVERRIDE_DIR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Shader source for module `i` of `ALL`. With `VIEWER_SHADER_DIR=<viewer crate dir>` set
 /// (native only), the files are read from disk at startup, so a shader edit needs no rebuild.
 pub fn source(i: usize) -> std::borrow::Cow<'static, str> {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(dir) = std::env::var("VIEWER_SHADER_DIR") {
+    if let Some(dir) = OVERRIDE_DIR.lock().unwrap().clone().or_else(|| std::env::var("VIEWER_SHADER_DIR").ok()) {
         let mut s = String::new();
         for f in FILES[i] {
             let path = std::path::Path::new(&dir).join(f);

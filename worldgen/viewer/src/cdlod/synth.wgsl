@@ -152,12 +152,11 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
 }
 
 // Where the lip of step `k` crosses a stream, in mean step lengths from its source: its own
-// place in its stretch, on an uneven line across the channel; in a cascade (`casc` 1) the line
-// is more uneven. Always within (k, k + 1).
-fn step_lip(k: f32, across: f32, casc: f32) -> f32 {
+// place in its stretch, on an uneven line across the channel. Always within (k, k + 1).
+fn step_lip(k: f32, across: f32) -> f32 {
     let place = hash2(vec2<i32>(i32(k), 7), 63u) - 0.5;
     let line = vnoise(vec2<f32>(across, k * 3.7), 61u) - 0.5;
-    return k + 0.5 + place * mix(0.66, 0.5, casc) + line * mix(0.32, 0.48, casc);
+    return k + 0.5 + place * 0.66 + line * 0.32;
 }
 
 // Bedrock at a point, B-spline blended like elevation so rock boundaries are soft.
@@ -474,7 +473,7 @@ fn soil_relief(xz: vec2<f32>, grad: vec2<f32>, texel: f32) -> f32 {
         dsum += dn;
         // Rougher below 8 m (amplitude ~ lam^0.6, not lam): tussocks and stones tilt the
         // ground more steeply than hills do, so small bumps catch the sun.
-        let amp = 0.06 * select(lam, 8.0 * pow(lam / 8.0, 0.6), lam < 8.0);
+        let amp = 0.11 * select(lam, 8.0 * pow(lam / 8.0, 0.6), lam < 8.0);
         h += w * amp * n0 / (1.0 + 0.6 * dot(dsum, dsum));
         lam *= 0.5;
     }
@@ -516,6 +515,9 @@ const RIVER_FLOW_SCALE: f32 = 1.0;
 
 // The water surface river_rules leaves (jets and run-up lift it off the bed's level).
 var<private> g_rr_water: f32;
+// The share of the stream that goes over the last fall here, against its mean (0.2 .. 2.6): the
+// water squeezes through the gaps between the stones of a step.
+var<private> g_gap: f32;
 
 fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32, slope: f32, hard: f32,
                tang: vec2<f32>, lip: f32, drop: f32, s_along: f32, texel: f32, x_top: f32, y_top: f32) -> vec4<f32> {
@@ -582,6 +584,11 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
     let h_loc0 = max(water - bed, 0.05);
     let n_man = max(0.39 * pow(slope, 0.38) * pow(h_loc0, -0.16), 0.025);
     let v = clamp(pow(h_loc0, 0.6667) * sqrt(slope) / n_man, 0.1, 7.0) * pow(RIVER_FLOW_SCALE, 0.4);
+    // What floats rides the reach's current, the speed over its whole depth. (Carried at the
+    // speed of each spot's own film of water, foam beside a stone drifted a metre from its
+    // neighbours and tore to dots.)
+    let n_reach = max(0.39 * pow(slope, 0.38) * pow(max(depth, 0.05), -0.16), 0.025);
+    let v_carry = clamp(pow(max(depth, 0.05), 0.6667) * sqrt(slope) / n_reach, 0.1, 7.0) * pow(RIVER_FLOW_SCALE, 0.4);
     // Bend the flow round the nearest block (remove the part into it) and speed it past.
     var fv = tang * v;
     let grip = 1.0 - smoothstep(0.0, near_r * 1.2, near_sd);
@@ -599,9 +606,9 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
     // Fr = 1, where the surface can no longer hold the waves the bed throws up.
     var white = smoothstep(1.4, 2.4, fr);
     white = max(white, wake * smoothstep(0.35, 0.8, fr));
-    // Collar: the ring of water round a block actually skimming or breaking the surface in live current.
-    if near_sd > 0.0 && near_sd < near_r * 0.42 && top + bed_in > water - 0.06 && v > 0.45 {
-        white = max(white, 0.88);
+    // Collar: the ring of water round a block standing near or above the surface.
+    if near_sd > 0.0 && near_sd < near_r * 0.45 && top + bed_in > water - 0.25 {
+        white = max(white, 0.9);
     }
     // Run-up: water striking a block climbs its upstream face by its speed head v^2/2g.
     let along_n = dot(fv, near_n);
@@ -618,7 +625,7 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
     // h2 / h1 = (sqrt(1 + 8 Fr^2) - 1) / 2) that boils up out of the pool, white with the
     // energy it loses. A higher flow (RIVER_FLOW_SCALE) throws further and boils higher.
     if drop > 0.05 && x_top < 1.0e3 {
-        let v_lip = max(v, sqrt(9.81 * max(depth, 0.05)));
+        let v_lip = max(v_carry, sqrt(9.81 * max(depth, 0.05)));
         let x_land = v_lip * sqrt(2.0 * drop / 9.81);
         let y_jet = y_top - 9.81 * x_top * x_top / (2.0 * v_lip * v_lip);
         let y_low = y_top - drop;
@@ -626,7 +633,7 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
         let fall_white = smoothstep(0.05, 0.4, drop);
         if x_top < x_land {
             surf = max(surf, y_jet);
-            white = max(white, 0.65 * fall_white);
+            white = max(white, clamp(0.35 + 0.35 * g_gap, 0.0, 0.95) * fall_white);
         }
         let v_imp = sqrt(v_lip * v_lip + 19.62 * drop);
         let h1 = max(v_lip * max(depth, 0.05) / v_imp, 0.02);
@@ -640,13 +647,13 @@ fn river_rules(xz: vec2<f32>, bed_in: f32, water_in: f32, hw: f32, depth_in: f32
         // Downstream the air leaves again: bubbles rise at about 0.25 m/s while the flow carries
         // them on, so it falls off over v h / 0.25 m. Deep fast water trails foam far, a
         // shallow pool clears at once.
-        let clear_l = max(v * max(depth, 0.05) / 0.25, boil_w * 0.5);
-        white = max(white, smoothstep(-boil_w, 0.0, dx) * exp(-max(dx, 0.0) / clear_l) * fall_white);
+        let clear_l = max(v_carry * max(depth, 0.05) / 0.25, boil_w * 0.5) * g_gap;
+        white = max(white, smoothstep(-boil_w, 0.0, dx) * exp(-max(dx, 0.0) / clear_l) * fall_white * min(0.55 + 0.45 * g_gap, 1.0));
     } else if drop > 0.05 {
         white = max(white, 0.85 * (1.0 - smoothstep(-drop * 0.3, drop * 1.5, lip)));
     }
     g_rr_water = surf;
-    return vec4<f32>(bed, fv, white);
+    return vec4<f32>(bed, fv * (v_carry / max(length(fv), 0.01)), white);
 }
 
 // The land before any stream cuts it: the macro surface, the bedrock's fine relief and the
@@ -693,13 +700,22 @@ fn ground_base(world_xz: vec2<f32>, texel: f32, soil_texel: f32) -> GroundBase {
     return GroundBase(bed, water, rr.y, macro_s.b, twi_reg);
 }
 
-// Streams are drawn through a slow warp of up to 19 m, so their lines wander off the
-// smoothed cell path: a point `xz` is tested against the network at `xz + river_warp(xz)`.
+// Streams are drawn through a warp, so their lines wander off the smoothed cell path: a point
+// `xz` is tested against the network at `xz + river_warp(xz)`. They wander at every scale, each
+// bend a like share of its length (a single slow warp left the network's straight segments
+// showing: ruled banks for 50 m, then a corner). The shares add to well under 1, so the warp
+// never folds over itself.
 fn river_warp(xz: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(
+    var w = vec2<f32>(
         vnoise(xz / 230.0, 51u) - 0.5,
         vnoise(xz / 230.0 + vec2<f32>(13.7, 7.3), 53u) - 0.5,
     ) * 38.0;
+    var lam = 80.0;
+    for (var k = 0u; k < 3u; k++) {
+        w += vec2<f32>(gnoise(xz / lam, 55u + k * 2u) - 0.5, gnoise(xz / lam, 56u + k * 2u) - 0.5) * lam * 0.22;
+        lam *= 0.36;
+    }
+    return w;
 }
 
 // River levels (river_sdf.rs `RiverLevels`): the ground under each probe on a stream's line.
@@ -720,14 +736,31 @@ fn cs_river_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let q = rg_probe[i];
     var x = q.xz - river_warp(q.xz);
-    x = q.xz - river_warp(x);
-    x = q.xz - river_warp(x);
+    for (var k = 0; k < 4; k++) {
+        x = q.xz - river_warp(x);
+    }
     // Through a lake the stream runs at the lake's level, not along its bed.
     let g = ground_base(x, q.texel, q.texel);
     rg_ground[i] = select(g.bed, max(g.bed, g.water), g.water > NO_WATER * 0.5);
 }
 
+// Where the last `synth_at` point lies along its stream (m from the source) and across it (m,
+// + left of the current), packed; 0 where there is none. The water's pattern is laid out in
+// these, so it follows every bend (`stream_coords` reads them back).
+var<private> g_stream: u32;
+
+fn pack_stream(s: f32, n: f32) -> u32 {
+    let su = u32(clamp(round(s * 32.0), 0.0, 1048575.0));
+    let nu = u32(clamp(round(n * 16.0) + 2048.0, 1.0, 4095.0));
+    return (su << 12u) | nu;
+}
+
+fn stream_coords(k: u32) -> vec2<f32> {
+    return vec2<f32>(f32(k >> 12u) / 32.0, (f32(k & 4095u) - 2048.0) / 16.0);
+}
+
 fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
+    g_stream = 0u;
     // The scale drawn on screen (`texel` is the coarser one the look was tuned at).
     let fine = min(texel, max(u.eye.w, 0.25));
     let gb = ground_base(world_xz, texel, fine);
@@ -770,6 +803,13 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var flow_sum = vec2<f32>(0.0);
         var flow_den = 0.0;
         let bed0 = bed;
+        // The bank's own roughness: roots, slumps and stones push the water's edge in and out
+        // at every scale from 16 m down to a dab.
+        var edge_n = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for (var k = 0; k < 6; k++) {
+            let lam = 16.0 * exp2(-f32(k));
+            edge_n[k] = (gnoise(world_xz / lam, 471u + u32(k)) - 0.5) * 2.0 * band(lam, fine);
+        }
         // The nearest reach, for the river rules below, and the blend of all profiles.
         var r_w = 0.0;
         var prof_num = 0.0;
@@ -785,6 +825,8 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var r_xtop = 1.0e4;
         var r_ytop = 0.0;
         var r_s = 0.0;
+        var r_n = 0.0;
+        var r_gap = 1.0;
         // Only the segments binned under this point can reach it (mod.rs `river_bins`).
         let bin = river_bin(river_xz);
         let b0 = river_bins[bin];
@@ -801,9 +843,14 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 continue;
             }
             let dh = sd_segment_h(river_xz, seg.p0, seg.p1);
-            let d = dh.x;
             let hw_true = mix(seg.half_width_m.x, seg.half_width_m.y, dh.y);
             let hw = river_drawn_hw(hw_true);
+            // (None on the middle line; no bite deeper than a share of the stream's width.)
+            var rough = 0.0;
+            for (var k = 0; k < 6; k++) {
+                rough += edge_n[k] * min(16.0 * exp2(-f32(k)) * 0.16, hw_true * 0.22);
+            }
+            let d = max(dh.x + rough * smoothstep(0.0, hw, dh.x), 0.0);
             if hw < hw_true * 0.5 {
                 // Too small to show from here: only its green valley.
                 bank_dist = smin(bank_dist, max(d - hw_true, 1.0), 3.0);
@@ -853,35 +900,39 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             let w_step = smoothstep(0.025, 0.045, reach_slope) * (1.0 - smoothstep(4.0, 8.0, hw_true));
             var lip = 1.0e4;
             var drop = 0.0;
+            var gap = 1.0;
             var x_top = 1.0e4; // m past the top of the last fall
             var y_top = 0.0;   // the water level at that top
             let y_even = y; // the water line before steps: banks follow this, not the steps
             if w_step > 0.0 {
                 // Mean spacing in octaves, so it holds along a stream: `s_along` runs to
                 // kilometres, and a spacing that drifted with the width would slide every step.
-                // Above ~6.5% stones no longer line up into steps across the channel: a cascade
-                // tumbles through small pools less than a width apart, each only part of the
-                // stream wide.
+                // Above ~6.5% (a cascade) pools are about a width long, and the falls between
+                // them lie skewed and staggered rather than square across.
                 let casc = smoothstep(0.05, 0.10, reach_slope);
-                let spacing = mix(hw_true * 2.0 * mix(1.0, 3.5, hard), hw_true * 1.2, casc);
+                let spacing = mix(hw_true * 2.0 * mix(1.0, 3.5, hard), hw_true * 2.0, casc);
                 let step_l = exp2(round(log2(max(spacing, mix(2.0, 1.0, casc)))));
                 // A step stands where big stones happened to jam, so each lip has its own place:
                 // pools are long and short, and a fall is as high as the pools beside it are
                 // long. (Lips at even spacing drew a corrugated stream.)
-                let across = cross_s / max(hw, 1.0) * mix(1.3, 2.2, casc);
-                // In a cascade each part of the width keeps its own count of pools: the count
-                // drifts by up to two steps from one side to the other and wanders downstream,
-                // so no row of falls lines up across the stream.
-                let drift = (vnoise(vec2<f32>(across * 1.1, s_along / (step_l * 9.0)), 67u) - 0.5) * 6.0 * casc;
+                // Beyond the water's edge a pool keeps the level it has at the edge, so it meets
+                // its bank along one line. (Each strip carrying on at its own level laid slivers
+                // of water over the banks.)
+                let across = clamp(cross_s / max(hw, 1.0), -1.0, 1.0);
+                // In a cascade the falls cross aslant, each at its own angle up to about 45
+                // degrees, so they never stack up in even rows. (Steeper, a fall turns into a
+                // ribbon running down the stream, and the pools into slivers side by side.)
+                let skew = (vnoise(vec2<f32>(s_along / (step_l * 4.0), 0.5), 67u) - 0.5) * 2.0 * casc;
+                let drift = skew * across * hw / step_l;
                 let u = s_along / step_l + drift;
                 var k = floor(u);
-                if step_lip(k, across, casc) > u {
+                if step_lip(k, across) > u {
                     k -= 1.0;
                 }
-                let l0 = step_lip(k - 1.0, across, casc);
-                let l1 = step_lip(k, across, casc);
-                let l2 = step_lip(k + 1.0, across, casc);
-                let l3 = step_lip(k + 2.0, across, casc);
+                let l0 = step_lip(k - 1.0, across);
+                let l1 = step_lip(k, across);
+                let l2 = step_lip(k + 1.0, across);
+                let l3 = step_lip(k + 2.0, across);
                 let fall_u = reach_slope * step_l * w_step * band(step_l, fine); // the line's fall per unit of `u`
                 // Flat pool, then the fall over the last stretch of the step at about 1:1, so
                 // the face is never vertical (the dab lattice is a heightfield: a vertical
@@ -898,6 +949,9 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 drop = fall_u * select(t1 - t0, t2 - t1, on_fall);
                 y = y_line + fall_u * (u - t1) - fall_u * (t2 - t1) * smoothstep(t1, l2, u);
                 x_top = (u - top) * step_l;
+                let fall_k = select(k, k + 1.0, on_fall);
+                let g = vnoise(vec2<f32>(cross_s / max(hw * 0.45, 0.3), fall_k * 5.3), 69u);
+                gap = 0.2 + 2.4 * smoothstep(0.25, 0.85, g);
                 y_top = y_line + fall_u * (u - top);
                 // Distance below the foot of the last fall (negative on a fall itself).
                 lip = (u - select(l1, l2, on_fall)) * step_l;
@@ -945,11 +999,11 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 r_xtop = x_top;
                 r_ytop = y_top;
                 r_s = s_along;
+                r_n = cross_s;
+                r_gap = gap;
             }
-            // How far its water may spread: confined tightly to the channel on steep chutes so
-            // water never spills over the outer flank of its own levee onto lower dry cliff slopes.
-            let reach_mult = mix(1.25, 1.0, smoothstep(0.06, 0.30, reach_slope));
-            in_reach = in_reach || d < hw * reach_mult + 0.20;
+            // How far its water may spread: as far as its level was read (river_sdf.rs `water_reach`).
+            in_reach = in_reach || d < hw * 1.5 + 0.5;
 
             // Soft-rock natural levees only well inland above the coastal plain.
             if !is_open_water && hard < 0.52 && d > hw * 0.95 && d < hw * 3.8 {
@@ -1018,6 +1072,9 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         if flow_den > 1e-4 {
             flow_vec = flow_sum / flow_den;
         }
+        if r_hw > 0.0 && bank_dist < r_hw * 0.5 + 1.0 && !in_body {
+            g_stream = pack_stream(r_s, r_n);
+        }
         if prof_den > 0.0 {
             cut = smax_zero(bed0 - prof_num / prof_den, 2.8) * (prof_fade / prof_den);
         }
@@ -1044,25 +1101,21 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             eco_moist = clamp(eco_moist + rip * 0.38 + scar * 0.22, 0.0, 1.0);
         }
         // A river builds its banks up to the level it floods to (natural levees), so water never
-        // stands over lower ground beside its channel. The bank rises right at the water's edge to
-        // just above the water surface and eases back to the land outside `in_reach`.
+        // stands over lower ground beside its channel. The bank rises from the channel's edge to
+        // just above the water and eases back to the land within a width or so.
         if prof_den > 0.0 {
-            let hold_y = max(crest_num, surf_num) / prof_den + 0.14;
-            let lev = (1.0 - under_sea)
-                * smoothstep(-0.08 * r_hw, 0.04 * r_hw + 0.15, edge)
-                * (1.0 - smoothstep(0.55 * r_hw + 0.6, 2.0 * r_hw + 2.5, edge));
-            bed = mix(bed, max(bed, hold_y), lev);
+            let lev = (1.0 - under_sea) * smoothstep(0.0, 0.15 * r_hw, edge) * (1.0 - smoothstep(0.6 * r_hw + 0.5, 1.8 * r_hw + 2.0, edge));
+            bed = mix(bed, max(bed, crest_num / prof_den + 0.1), lev);
         }
         // River rules after the reach is known: boulders, flow round them, white water.
         // Not under a lake or the sea: there the open water rules.
         if r_hw > 0.0 && bank_dist < r_hw * 0.5 + 1.0 && !in_body {
+            g_gap = r_gap;
             let rr2 = river_rules(river_xz, bed, water, r_hw, r_depth, r_slope, r_hard, r_tang, r_lip, r_drop, r_s, texel, r_xtop, r_ytop);
             bed = rr2.x;
             if water > NO_WATER * 0.5 {
-                // Free-falling waterfall jets & jump boils contract toward the core of the chute
-                // (`bank_dist < 0`), tapering cleanly to the bank water level at the shore.
-                let jet_core = 1.0 - smoothstep(-r_hw * 0.55, -0.05 * r_hw, bank_dist);
-                water = mix(water, g_rr_water, jet_core);
+                // Jets, boils and run-up belong to the stream: they sink to its level at the edge.
+                water = mix(water, g_rr_water, 1.0 - smoothstep(-0.3 * r_hw, 0.0, edge));
             }
             if bed > water + 0.02 && bank_dist < 0.0 && rr2.x > bed0 - cut + 0.05 {
                 bank_dist = 0.05; // a boulder top: dry rock in the stream

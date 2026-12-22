@@ -152,12 +152,13 @@ fn fs_lattice(i: GridOut) -> GOut {
             let fall_k = clamp((slope_m - 1.10) * 0.65, 0.0, 1.0);
             let fall_spd = 4.2 + 4.2 * fall_k;
             let y_flow = i.world_y + u.focus.w * fall_spd;
-            let yc_fine = i32(floor(y_flow / fine));
-            let yc_jet = i32(floor(y_flow / (fine * 2.8)));
             let sway = sin(f32(y_cell) * 0.42 + f32(c.x - c.y) * 0.18) * fine * 1.35;
             let braid_col = i32(floor((xz.x * 0.77 - xz.y * 0.64 + sway) / (fine * 1.8)));
-            let h_jet = hash2(vec2<i32>(braid_col, yc_jet), 503u);
-            let h_drop = hash2(vec2<i32>(braid_col * 3 + y_cell % 5, yc_fine), 509u);
+            // Falling water hangs in strands: noise a couple of dabs wide, drawn out down the
+            // fall and carried with it. (A random shade per dab was confetti on small steps.)
+            let across = (floor((xz.x * 0.77 - xz.y * 0.64) / fine) * fine + sway) / fine;
+            let h_jet = clamp((vnoise(vec2<f32>(across / 2.6, y_flow / (fine * 11.0)), 503u) - 0.5) * 1.5 + 0.5, 0.0, 1.0);
+            let h_drop = vnoise(vec2<f32>(across / 1.3, y_flow / (fine * 5.0)), 509u);
             let h_rock = hash2(vec2<i32>(braid_col, i32(floor(i.world_y / (fine * 2.2)))), 517u);
             let bank_d = pt.f0.z;
             if fall_k > 0.48 && bank_d > -0.4 && h_rock < 0.25 {

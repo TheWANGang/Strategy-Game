@@ -27,6 +27,7 @@ struct GroundSite {
     art_px_m: f32,        // the art pixel, in metres
     sea: f32,             // sea level (m)
     time_s: f32,
+    stream: u32,          // place along and across the stream (synth.wgsl `stream_coords`)
 }
 
 // --- Fine relief -----------------------------------------------------------------------------
@@ -51,6 +52,19 @@ fn relief_look(id: u32, g: GroundSite) -> vec2<f32> {
 
 // --- Facets ------------------------------------------------------------------------------
 
+// The clump of size `sz` (nesting level k) that a point lies in. Turf, litter and stones grow in
+// clumps, not in squares: each level's lattice is turned its own way and its edges wander by
+// about half a clump, down to the art pixel, which stays a square dab.
+fn clump_cell(xz: vec2<f32>, sz: f32, k: i32) -> vec2<i32> {
+    if k == 0 {
+        return vec2<i32>(floor(xz / sz));
+    }
+    let a = 0.5 + f32(k) * 1.1;
+    let q = vec2<f32>(xz.x * cos(a) - xz.y * sin(a), xz.x * sin(a) + xz.y * cos(a)) / sz;
+    let w = vec2<f32>(vnoise(q * 1.3, 760u + u32(k)), vnoise(q * 1.3 + vec2<f32>(31.7, 11.3), 764u + u32(k))) - 0.5;
+    return vec2<i32>(floor(q + w * 1.5));
+}
+
 // The ground's lit grain, read the way the tree crowns read: world-fixed cells, never under an
 // art pixel, each tilted its own way (three nested sizes, so tilts gather into clusters and
 // the pattern is the same at every zoom). The light pass shades each cell as one facet.
@@ -64,7 +78,7 @@ fn ground_facet(id: u32, n: vec3<f32>, xz: vec2<f32>, px: f32) -> vec3<f32> {
     var t = vec2<f32>(0.0);
     var w = 1.0;
     for (var k = 0; k < 3; k++) {
-        let c = vec2<i32>(floor(xz / (cs * exp2(f32(k)))));
+        let c = clump_cell(xz, cs * exp2(f32(k)), k);
         t += (vec2<f32>(hash2(c, 780u + u32(k)), hash2(c, 790u + u32(k))) - 0.5) * w;
         w *= 0.6;
     }
@@ -90,8 +104,7 @@ fn ground_grain(id: u32, xz: vec2<f32>, px: f32) -> f32 {
     let cs = max(LEAF_CELL_M, px);
     var t = 0.0;
     for (var k = 0; k < 3; k++) {
-        let sz = cs * exp2(f32(k));
-        let c = vec2<i32>(floor(xz / sz));
+        let c = clump_cell(xz, cs * exp2(f32(k)), k);
         t += hash2(c, 770u + u32(k)) - 0.5;
     }
     return round(t * 1.2) * amp;
@@ -157,19 +170,29 @@ fn broad_patch_at(xz: vec2<f32>) -> f32 {
     return vnoise(xz / 1200.0, 9u) - 0.5;
 }
 
-// Valve-style dual-phase flow advection (Vlachos 2010): two half-cycle lookups
-// cross-faded with a triangle wave, so the pattern slides with the flow without stretching.
-fn valve_flow(xz: vec2<f32>, flow_vel: vec2<f32>, scale_m: f32, time_s: f32, salt: u32) -> f32 {
-    let cycle_hz = 0.20;
-    let p0 = fract(time_s * cycle_hz);
-    let p1 = fract(time_s * cycle_hz + 0.5);
-    let w = abs(p0 * 2.0 - 1.0); // 0 -> 1 -> 0 smooth cross-fade
-    let adv = flow_vel * (scale_m * 0.42);
-    // Gradient noise: value noise has flat runs along its lattice lines, which read as
-    // straight stripes (zebra) once stretched along the flow.
-    let s0 = gnoise((xz - adv * p0) / scale_m, salt);
-    let s1 = gnoise((xz - adv * p1) / scale_m + vec2<f32>(11.3, 5.7), salt);
-    return mix(s0, s1, w);
+// How much longer than wide the things a current carries are drawn out. Longer threads hide
+// their own motion: sliding along its length, a thread looks still until its end goes by.
+const CARRY_STRETCH: f32 = 3.0;
+
+// A pattern of size `lam` carried by the current at its true speed `v` (m/s, in the stretched
+// frame). It is carried for one and a half of its own lengths at 2 m/s, then fades into a
+// fresh one: carried for ever, water running faster mid-stream than at the banks would shear
+// it to threads. Neighbouring patches fade at different times, and the two layers keep their
+// contrast while they cross, so nothing pulses.
+fn valve_flow(q: vec2<f32>, v: vec2<f32>, lam: f32, time_s: f32, salt: u32) -> f32 {
+    let period = max(lam * CARRY_STRETCH * 1.5 / 2.0, 1.2);
+    let t = time_s / period + vnoise(q / (lam * 5.0), salt + 5u) * 2.0;
+    var sum = 0.0;
+    var norm = 0.0;
+    for (var k = 0; k < 2; k++) {
+        let tk = t + f32(k) * 0.5;
+        let life = fract(tk);
+        let w = 1.0 - abs(life * 2.0 - 1.0);
+        let born = u32(i32(floor(tk)) * 2 + k); // each a new pattern, so none repeats
+        sum += (gnoise((q - v * (period * (life - 0.5))) / lam, salt + 101u * (born % 4096u)) - 0.5) * w;
+        norm += w * w;
+    }
+    return sum / sqrt(norm) + 0.5;
 }
 
 fn fn_proj(xz: vec2<f32>, dir: vec2<f32>, perp: vec2<f32>, scale_m: f32, aniso: f32) -> vec2<f32> {
@@ -213,13 +236,79 @@ fn flow_fbm(q: vec2<f32>, v: vec2<f32>, t: f32, salt: u32, l0: f32, px: f32) -> 
         if w <= 0.0 {
             break;
         }
-        // Small eddies turn over faster than big ones: speed grows as the scale shrinks.
-        sum += (valve_flow(q, v * (1.0 + 0.25 * f32(i)), lam, t, salt + i * 13u) - 0.5) * a * w;
+        // All are carried at the water's own speed; small ones live shorter (valve_flow).
+        sum += (valve_flow(q, v, lam, t, salt + i * 13u) - 0.5) * a * w;
         norm += a * w;
         lam *= 0.5;
         a *= 0.62;
     }
     return clamp(sum / max(norm, 1e-3) * 2.6 + 0.5, 0.0, 1.0);
+}
+
+// What shows a current on water without foam, in shades added (0 = plain water):
+//  - glints: single marks an art pixel wide, carried at the water's speed, each drawn out by
+//    the way it goes in a quarter second, so fast water has long quick ones and slow water
+//    short slow ones; more of them the faster it runs;
+//  - scum lines: thin broken threads of bubbles, carried along;
+//  - bank ripples: held up by the bank, they stand still while the water runs past. The
+//    slowest a ripple can travel is 0.23 m/s (capillary-gravity waves), so faster water
+//    trails them off the bank at the angle whose sine is 0.23 / v, sharper as it speeds up.
+// `edge_m`: distance in from the bank.
+fn current_marks(sn: vec2<f32>, v: f32, t: f32, px: f32, edge_m: f32) -> f32 {
+    let sp = exp2(floor(log2(px) + 0.5)); // marks keep their size on screen at every zoom
+    let far = 1.0 - smoothstep(1.5, 4.0, px);
+    if far <= 0.0 {
+        return 0.0;
+    }
+    var mark = 0.0;
+
+    let row = floor(sn.y / sp);
+    let run = v * 0.25;
+    let len = clamp(run, sp * 2.0, sp * 9.0);
+    let gap = sp * 26.0;
+    let life_s = 2.4;
+    let age = t / life_s + hash2(vec2<i32>(i32(row), 7), 811u);
+    let born = i32(floor(age));
+    let life = fract(age);
+    let along = sn.x - v * life_s * (life - 0.5);
+    let cell = vec2<i32>(i32(floor(along / gap)), i32(row));
+    let seed = 821u + u32(born & 1023) * 7u;
+    let start = hash2(cell, seed) * (gap - len);
+    let x = along - f32(cell.x) * gap - start;
+    // A glint grows from nothing and shrinks away, so none pops.
+    let grown = len * smoothstep(0.0, 0.25, life) * (1.0 - smoothstep(0.75, 1.0, life));
+    if hash2(cell, seed + 3u) < 0.10 + 0.16 * smoothstep(0.2, 2.0, v) && x >= 0.0 && x < grown {
+        mark = 1.0;
+    }
+
+    let lam = max(2.5, px * 14.0);
+    let q = vec2<f32>(sn.x / 4.0, sn.y);
+    for (var k = 0; k < 2; k++) {
+        let period = 6.0;
+        let tk = t / period + f32(k) * 0.5;
+        let lk = fract(tk);
+        let qk = (q - vec2<f32>(v * period * (lk - 0.5) / 4.0, 0.0)) / lam;
+        let sk = 853u + u32((i32(floor(tk)) * 2 + k) & 1023) * 11u;
+        let thread = abs(gnoise(qk, sk) - 0.5);
+        let patchy = gnoise(qk * 0.7 + vec2<f32>(3.7, 9.1), sk + 5u);
+        let show = 1.0 - abs(lk * 2.0 - 1.0);
+        if thread < 0.45 * px / lam && patchy > mix(0.85, 0.56, show) {
+            mark = 1.0;
+        }
+    }
+
+    if v > 0.25 && edge_m > 0.0 {
+        let reach = 0.6 + v * 0.9;
+        let si = 0.23 / v;
+        let across = edge_m * sqrt(max(1.0 - si * si, 0.0)) / si; // downstream shift per metre out
+        let gapr = max(0.9, px * 7.0);
+        let ph = (sn.x - across * 0.45 + (gnoise(sn / 3.0, 881u) - 0.5) * 2.0) / gapr;
+        let held = hash2(vec2<i32>(i32(floor(ph)), select(0, 1, sn.y > 0.0)), 883u);
+        if fract(ph) < px / gapr * 1.2 && held < 0.4 && edge_m < reach * (0.5 + held) * (0.85 + 0.15 * sin(t * 3.0 + held * 40.0)) {
+            mark = 1.0;
+        }
+    }
+    return mark * far;
 }
 
 fn water_look(g: GroundSite) -> GOut {
@@ -236,32 +325,38 @@ fn water_look(g: GroundSite) -> GOut {
     // Colour holds still: light is absorbed with depth (Beer-Lambert), so shallows show the
     // bed and deep water goes dark, smoothly. The light pass steps it into the palette with
     // a world-fixed dither, so a level never flickers between shades.
-    // Three-band Beer-Lambert transmission: shallow bed reflection over the first 0.55 m
-    // (revealing gravel bars, riffles, and thalweg pools across realistic 0.1..1.2 m river depths),
-    // red/green absorption over ~3 m, and deep blue over ~20 m into estuaries and open sea.
-    let absorb = 0.45 * exp(-depth / 0.52)
-        + 0.32 * exp(-depth / (WATER_ABSORB_M * 1.15))
-        + 0.23 * exp(-depth / (WATER_ABSORB_M * 8.0));
-    var level = 0.55 + 3.35 * absorb;
+    // Two absorption lengths (red/green light goes within metres, blue carries tens), so
+    // water keeps darkening into deep pools and estuaries instead of flattening past ~7 m.
+    let absorb = 0.55 * exp(-depth / WATER_ABSORB_M) + 0.45 * exp(-depth / (WATER_ABSORB_M * 9.0));
+    var level = 0.6 + 2.7 * absorb;
 
-    // The flow's frame: along (s) and across (n) the current.
-    let fd = select(vec2<f32>(0.8, 0.6), g.flow / max(f_spd, 1e-4), f_spd > 0.05);
+    // The frame the pattern is laid out in: along (s) and across (n) the stream itself, so it
+    // follows the bends. The sea and lakes have no stream: there a fixed frame, and the
+    // current (an outflow) carries the pattern through it. (Turning world coordinates to face
+    // the current broke the pattern to speckle: far from the origin a slight turn of the
+    // current moves such a coordinate by hundreds of metres.)
     let speed = max(f_spd, 0.12);
-    let s_m = dot(g.xz, fd);
-    let n_m = g.xz.x * fd.y - g.xz.y * fd.x;
+    let sn = stream_coords(g.stream);
+    let in_stream = g.stream != 0u;
+    let s_m = select(dot(g.xz, vec2<f32>(0.8, 0.6)), sn.x, in_stream);
+    let n_m = select(g.xz.x * 0.6 - g.xz.y * 0.8, sn.y, in_stream);
+    let drift = select(g.flow, vec2<f32>(0.10, 0.07), f_spd < 0.05);
+    let v_sn = select(
+        vec2<f32>(dot(drift, vec2<f32>(0.8, 0.6)), drift.x * 0.6 - drift.y * 0.8),
+        vec2<f32>(speed, 0.0),
+        in_stream,
+    );
     // Two kinds of motion make water read as flowing (not noise undulating in place):
     // 1. Things carried by the current - foam lines, slicks - are long and thin along the
-    //    flow (Perlin & Neyret flow noise: stretched 3-10x, more when faster) and slide
-    //    downstream at its speed.
-    let stretch = 3.0 + min(speed, 3.5) * 2.0;
-    let q = vec2<f32>(s_m / stretch, n_m);
-    let v = vec2<f32>(speed / stretch, 0.0);
+    //    flow (Perlin & Neyret flow noise) and slide downstream at its speed.
+    let q = vec2<f32>(s_m / CARRY_STRETCH, n_m);
+    let v = vec2<f32>(v_sn.x / CARRY_STRETCH, v_sn.y);
     let lines = flow_fbm(q, v, g.time_s, 73u, 4.0, px);
     // Depth shades meet along the current, not at fixed contours: the same carried pattern
     // pushes each band edge up- or down-stream, so edges fray into streaks that drift.
     // (Broad streaks only: fine ones turn band edges into speckle.)
     let streaks = flow_fbm(q, v, g.time_s, 79u, 24.0, px * 3.0);
-    level += (streaks - 0.5) * 0.36 * smoothstep(0.05, 0.4, f_spd);
+    level += (streaks - 0.5) * 0.5 * smoothstep(0.05, 0.4, f_spd);
     // 2. Standing waves stay put while the water runs through them: crests across the flow
     //    at the wavelength the speed sets (deep-water waves standing in a current of speed v:
     //    lambda = 2 pi v^2 / g), broken and bent by a slow noise so crests are short arcs,
@@ -302,13 +397,17 @@ fn water_look(g: GroundSite) -> GOut {
     // Foam covers a share of the water that grows with the white amount: even full white
     // leaves the troughs of the carried pattern showing, so it reads as streaming foam.
     // Where the air is decides, the pattern only breaks it up.
-    let carry = lines * 0.52 + foam * 0.86;
-    if carry > 1.04 && foam > 0.22 {
+    // White water hangs together in tongues and rafts: only the pattern's broad shapes cut it
+    // (down to single dabs it was confetti).
+    let froth = flow_fbm(q, v, g.time_s, 83u, 4.0, px * 2.0);
+    let carry = froth * 0.6 + foam * 0.9;
+    if carry > 1.0 && foam > 0.03 {
         level = 5.0;
-    } else if carry > 0.82 && foam > 0.05 {
+    } else if carry > 0.85 && foam > 0.03 {
         level = max(level, 4.0);
-    } else if lines > 0.92 && f_spd > 0.35 {
-        level += 0.5;
+    } else if in_stream && f_spd > 0.08 {
+        // Calm water keeps its own colour; what moves on it is small and thin.
+        level += current_marks(sn, speed, g.time_s, px, -g.bank_dist);
     }
 
     // A pale rim where water thins onto land.
