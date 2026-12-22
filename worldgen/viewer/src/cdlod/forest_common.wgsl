@@ -59,8 +59,10 @@ const PART_CONE: u32 = 1u;  // base at centre - half height, apex at centre + ha
 const PART_TRUNK: u32 = 2u; // upright cylinder, open at both ends
 const PART_LIMB: u32 = 3u;  // capsule along d.xyz, half length b.x
 const PART_CROWN: u32 = 4u; // a tree's leaves: leaf cells in a lobed spheroid (forest.wgsl)
+const PART_NEEDLES: u32 = 5u; // a conifer's needles: cells filled by its boughs (forest.wgsl)
 
-// A part's kind, material and its tree's leaf amount (0..1, in 16 steps), in one float.
+// A part's kind, material, its tree's leaf amount (0..1, in 16 steps) and, for needles, the
+// tree's seed (9 bits), in one float.
 fn part_code(kind: u32, mat: u32, leaf: f32) -> u32 {
     return kind + 16u * mat + 1024u * u32(round(clamp(leaf, 0.0, 1.0) * 15.0));
 }
@@ -68,7 +70,10 @@ fn part_mat(code: f32) -> u32 {
     return (u32(code + 0.5) / 16u) % 64u;
 }
 fn part_leaf(code: f32) -> f32 {
-    return f32(u32(code + 0.5) / 1024u) / 15.0;
+    return f32((u32(code + 0.5) / 1024u) % 16u) / 15.0;
+}
+fn part_seed(code: f32) -> u32 {
+    return u32(code + 0.5) / 16384u;
 }
 // Keep in step with MAX_TREE_PARTS in mod.rs.
 const MAX_PARTS: u32 = 524288u;

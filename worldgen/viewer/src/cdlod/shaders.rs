@@ -40,6 +40,7 @@ pub const TREE_PARTS: &str = concat!(
     include_str!("synth.wgsl"),
     include_str!("forest_common.wgsl"),
     include_str!("forest_map.wgsl"),
+    art!("conifers.wgsl"),
     art!("trees.wgsl"),
     include_str!("tree_parts.wgsl")
 );
@@ -52,6 +53,7 @@ pub const FOREST: &str = concat!(
     include_str!("noise.wgsl"),
     include_str!("synth.wgsl"),
     include_str!("forest_common.wgsl"),
+    art!("conifers.wgsl"),
     art!("houses.wgsl"),
     art!("props.wgsl"),
     include_str!("house_fields.wgsl"),
@@ -73,6 +75,7 @@ const FILES: [&[&str]; 4] = [
         "src/cdlod/synth.wgsl",
         "src/cdlod/forest_common.wgsl",
         "src/cdlod/forest_map.wgsl",
+        "art/conifers.wgsl",
         "art/trees.wgsl",
         "src/cdlod/tree_parts.wgsl",
     ],
@@ -83,6 +86,7 @@ const FILES: [&[&str]; 4] = [
         "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl",
         "src/cdlod/synth.wgsl",
         "src/cdlod/forest_common.wgsl",
+        "art/conifers.wgsl",
         "art/houses.wgsl",
         "art/props.wgsl",
         "src/cdlod/house_fields.wgsl",

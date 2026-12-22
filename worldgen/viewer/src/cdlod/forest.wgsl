@@ -147,6 +147,9 @@ fn part_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PartV {
     if part_kind(p.b) == PART_CROWN {
         ext *= CROWN_REACH;
     }
+    if part_kind(p.b) == PART_NEEDLES {
+        ext = needles_box(p.a.w, p.b.x);
+    }
     if part_kind(p.b) == PART_LIMB {
         ext = abs(p.d.xyz) * p.b.x + vec3<f32>(p.a.w);
     }
@@ -391,6 +394,89 @@ fn crown_hit(o_far: vec3<f32>, d: vec3<f32>, centre_w: vec3<f32>, r: f32, ry: f3
     return h;
 }
 
+// Half size of the box a conifer's needles fill: its longest boughs, and the lowest hanging.
+fn needles_box(r: f32, ry: f32) -> vec3<f32> {
+    return vec3<f32>(1.15 * r, ry + 0.35 * r, 1.15 * r);
+}
+
+struct NeedleHit {
+    t: f32,
+    n: vec3<f32>,
+    tone: f32,
+    shade: f32,
+    ok: bool,
+}
+
+// A conifer's needles (PART_NEEDLES): the walk of `crown_hit`, through cells filled by the
+// tree's own boughs (art/conifers.wgsl). `o_far`: the ray's origin from the crown's middle.
+fn needle_hit(o_far: vec3<f32>, d: vec3<f32>, r: f32, ry: f32, seed: u32, px: f32) -> NeedleHit {
+    var h: NeedleHit;
+    h.ok = false;
+    h.t = 1e30;
+    let t_near = -dot(o_far, d);
+    let o = o_far + d * t_near;
+    let ext = needles_box(r, ry);
+    let span = ray_box(o, d, -ext, ext);
+    let t0 = max(span.x, -t_near);
+    if span.y <= t0 {
+        return h;
+    }
+    let tree = conifer_of(r, 2.0 * ry, seed);
+    let cs = max(NEEDLE_CELL_M, px);
+    // Cells on a lattice turned and tipped per tree, as a broadleaf's.
+    let ph = 6.2831853 * vec2<f32>(seed_rnd(seed, 210u), seed_rnd(seed, 211u));
+    let ca = cos(ph.x);
+    let sa = sin(ph.x);
+    let cb = cos(0.35 + 0.3 * sin(ph.y));
+    let sb = sin(0.35 + 0.3 * sin(ph.y));
+    let rot = mat3x3<f32>(vec3<f32>(ca, sb * sa, cb * sa), vec3<f32>(0.0, cb, -sb), vec3<f32>(-sa, sb * ca, cb * ca));
+    let rot_t = transpose(rot);
+    let dl = rot * d;
+    let pw0 = rot * (o + d * t0);
+    var cell = floor(pw0 / cs);
+    let st = select(vec3<f32>(-1.0), vec3<f32>(1.0), dl > vec3<f32>(0.0));
+    let inv = 1.0 / max(abs(dl), vec3<f32>(1e-6));
+    var tm = ((cell + max(st, vec3<f32>(0.0))) * cs - pw0) * st * inv;
+    let td = cs * inv;
+    var t = 0.0;
+    var face = -dl;
+    for (var i = 0; i < 320; i++) {
+        if t0 + t > span.y {
+            break;
+        }
+        let q = rot_t * ((cell + 0.5) * cs) + vec3<f32>(0.0, ry, 0.0);
+        let f = needles_at(tree, q, cs);
+        let ci = vec3<i32>(cell);
+        let key = vec2<i32>(ci.x ^ (ci.z * 73856093), ci.y ^ i32(seed * 7919u));
+        if f.dens > 0.0 && hash2(key, 72u) < f.dens {
+            let rnd = hash2(key, 73u);
+            h.t = t_near + t0 + t;
+            h.n = normalize(f.n + 0.3 * (rot_t * face) + (rnd - 0.5) * vec3<f32>(0.5, 0.3, -0.5));
+            h.tone = f.tone + (rnd - 0.5) * 0.6;
+            h.shade = f.shade;
+            h.ok = true;
+            return h;
+        }
+        if tm.x < tm.y && tm.x < tm.z {
+            t = tm.x;
+            tm.x += td.x;
+            cell.x += st.x;
+            face = vec3<f32>(-st.x, 0.0, 0.0);
+        } else if tm.y < tm.z {
+            t = tm.y;
+            tm.y += td.y;
+            cell.y += st.y;
+            face = vec3<f32>(0.0, -st.y, 0.0);
+        } else {
+            t = tm.z;
+            tm.z += td.z;
+            cell.z += st.z;
+            face = vec3<f32>(0.0, 0.0, -st.z);
+        }
+    }
+    return h;
+}
+
 @fragment
 fn fs_part(i: PartV) -> GOut {
     // One dab grid per tree, anchored at its crown.
@@ -398,6 +484,8 @@ fn fs_part(i: PartV) -> GOut {
     let kind = part_kind(i.b);
     var hit: PartHit;
     var cell_rnd = 0.5;
+    var needle_tone = 0.0;
+    var shade = 0.0;
     if kind == PART_CROWN {
         let ch = crown_hit(ray[0] - i.a.xyz, ray[1], i.a.xyz + u.origin.xyz, i.a.w, i.b.x, part_leaf(i.b.y), fu.view.y);
         hit.t = ch.t;
@@ -407,6 +495,13 @@ fn fs_part(i: PartV) -> GOut {
         let p0 = ray[0] + ray[1] * ch.t;
         let hull = normalize((p0 - i.a.xyz) / vec3<f32>(i.a.w, i.b.x, i.a.w) + vec3<f32>(0.0, 1e-3, 0.0));
         hit.n = normalize(hull + 0.5 * ch.n + (cell_rnd - 0.5) * vec3<f32>(0.8, 0.4, -0.8));
+    } else if kind == PART_NEEDLES {
+        let nh = needle_hit(ray[0] - i.a.xyz, ray[1], i.a.w, i.b.x, part_seed(i.b.y), fu.view.y);
+        hit.t = nh.t;
+        hit.ok = nh.ok;
+        hit.n = nh.n;
+        needle_tone = nh.tone;
+        shade = 0.22 * nh.shade;
     } else {
         hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x, i.d.xyz);
     }
@@ -421,6 +516,12 @@ fn fs_part(i: PartV) -> GOut {
     var tone = i.b.z;
     if kind == PART_TRUNK || kind == PART_LIMB {
         tone -= 0.3;
+    } else if kind == PART_NEEDLES {
+        // Its boughs say what is lit and what is inside; under a few pixels, the stand's mean.
+        n = normalize(mix(i.d.xyz, n, detail));
+        let low = 1.0 - clamp((p.y - i.c.w) / h, 0.0, 1.0);
+        tone += mix(-0.67, needle_tone + 0.3 - 0.4 * low, detail);
+        shade *= detail;
     } else {
         if kind == PART_CROWN {
             tone += (cell_rnd - 0.5) * 0.6;
@@ -436,7 +537,7 @@ fn fs_part(i: PartV) -> GOut {
         tone -= mix(0.3, 1.0 - clamp((p.y - i.c.w) / h, 0.0, 1.0), detail) * 0.6;
     }
     var o: GOut;
-    o.albedo = gbuf(mat, tone, 0.0);
+    o.albedo = gbuf(mat, tone, shade);
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
@@ -455,6 +556,12 @@ fn fs_part_shadow(i: PartV) -> @builtin(frag_depth) f32 {
             discard;
         }
         t = ch.t;
+    } else if kind == PART_NEEDLES {
+        let nh = needle_hit(ray[0] - i.a.xyz, ray[1], i.a.w, i.b.x, part_seed(i.b.y), fu.view.y);
+        if !nh.ok {
+            discard;
+        }
+        t = nh.t;
     } else {
         let hit = hit_part(ray[0] - i.a.xyz, ray[1], kind, i.a.w, i.b.x, i.d.xyz);
         if !hit.ok {
