@@ -23,7 +23,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use crate::geology::Geology;
-use crate::grid::{D8_DIST, D8_DX, D8_DY, WorldGrid};
+use crate::grid::{D8_DIST, D8_DX, D8_DY, WorldGrid, drain_dist};
 use crate::noise::{GradientNoise, Rng};
 use crate::fmath::DetMath;
 
@@ -60,7 +60,7 @@ impl Ord for Node {
 pub struct Drainage {
     /// Receiver cell, or `usize::MAX` for outlets (sea, map edge).
     pub receiver: Vec<usize>,
-    /// Distance to the receiver in cells (1 or sqrt 2).
+    /// Distance to the receiver in cells (`drain_dist`).
     pub dist: Vec<f32>,
     /// Cells ordered so every receiver comes before its donors.
     pub order: Vec<usize>,
@@ -119,11 +119,12 @@ pub fn route(grid: &WorldGrid, h: &[f32], is_outlet: &[bool]) -> Drainage {
         for d in 0..8 {
             if let Some((nx, ny)) = grid.step(x, y, D8_DX[d], D8_DY[d]) {
                 let ni = ny * w + nx;
-                let s = (filled[i] - filled[ni]) / D8_DIST[d];
+                let run = drain_dist(x, y, d, nx, ny);
+                let s = (filled[i] - filled[ni]) / run;
                 if s > best_s {
                     best_s = s;
                     best = ni;
-                    best_d = D8_DIST[d];
+                    best_d = run;
                 }
             }
         }
@@ -628,4 +629,48 @@ fn box_blur(grid: &WorldGrid, src: &[f32], r: i32) -> Vec<f32> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Down an even slope water runs the way the slope falls, whichever way that is, and not
+    /// dead straight along the nearest grid direction.
+    #[test]
+    fn water_runs_down_an_even_slope_not_along_the_grid() {
+        let n = 160;
+        let grid = WorldGrid::new(n, n, false, false);
+        let none = vec![false; n * n];
+        for turn in 0..16 {
+            let fall = turn as f32 / 16.0 * std::f32::consts::TAU;
+            let (fx, fy) = (fall.cos(), fall.sin());
+            let h: Vec<f32> = (0..n * n)
+                .map(|i| 1_000.0 - (i % n) as f32 * fx - (i / n) as f32 * fy)
+                .collect();
+            let d = route(&grid, &h, &none);
+            let (mut across, mut along) = (0.0_f32, 0.0_f32);
+            let mut longest = 0;
+            for start in 0..100 {
+                let mut i = (75 + start / 10) * n + 75 + start % 10;
+                let (mut last, mut run) = (usize::MAX, 0);
+                for _ in 0..50 {
+                    let to = d.receiver[i];
+                    let (dx, dy) = (
+                        (to % n) as f32 - (i % n) as f32,
+                        (to / n) as f32 - (i / n) as f32,
+                    );
+                    along += dx * fx + dy * fy;
+                    across += dy * fx - dx * fy;
+                    let step = to.wrapping_sub(i);
+                    run = if step == last { run + 1 } else { 1 };
+                    (last, i) = (step, to);
+                    longest = longest.max(run);
+                }
+            }
+            let off = across.atan2(along).to_degrees();
+            assert!(off.abs() < 12.0, "turn {turn}: {off} degrees off the fall");
+            assert!(longest < 25, "turn {turn}: {longest} steps dead straight");
+        }
+    }
 }

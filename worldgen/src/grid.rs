@@ -98,6 +98,27 @@ pub const D8_DIST: [f32; 8] = [
     std::f32::consts::SQRT_2,
 ];
 
+/// Where in its cell the land at (x, y) drains from: anywhere, as an offset from the middle
+/// (-0.5..0.5 cells). Water runs between
+/// these scattered points, not between cell middles: on a perfect grid the steepest of the eight
+/// ways down an even slope is the same one in every cell, so valleys ran dead straight along the
+/// grid and met at square corners. (Integer hash, so it is the same on every platform.)
+fn drain_point(x: usize, y: usize) -> [f32; 2] {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+    h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
+    h ^= h >> 15;
+    [h & 0xFFFF, h >> 16].map(|v| v as f32 / 65_535.0 - 0.5)
+}
+
+/// How far water runs from cell (x, y) to its neighbour (nx, ny), `d` steps of D8 away (cells).
+pub fn drain_dist(x: usize, y: usize, d: usize, nx: usize, ny: usize) -> f32 {
+    let (a, b) = (drain_point(x, y), drain_point(nx, ny));
+    let dx = D8_DX[d] as f32 + b[0] - a[0];
+    let dy = D8_DY[d] as f32 + b[1] - a[1];
+    (dx * dx + dy * dy).sqrt()
+}
+
 /// 4-connected cardinal offsets: E, S, W, N.
 pub const D4_DX: [i32; 4] = [1, 0, -1, 0];
 pub const D4_DY: [i32; 4] = [0, 1, 0, -1];
