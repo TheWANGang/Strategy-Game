@@ -597,7 +597,8 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
 /// highest mountain) and `disaster` (one gathers over the largest village and clears off its ruins);
 /// `VIEWER_WEATHER` sets the general weather; clips are numbered PNGs in their
 /// own folders, 12 frames a second. `FOG_OFF=1` draws the same without fog, for comparison;
-/// `FOG_YAW` turns the view and `FOG_HALF` sets the half-width of `scout` and `disaster` (m).
+/// `FOG_YAW` turns the view and `FOG_HALF` sets the half-width of `scout` and `disaster` (m);
+/// `FOG_EVERY=n` draws only every nth frame of `disaster`.
 pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
     let out_dir = args.first().ok_or("missing out dir")?;
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
@@ -703,6 +704,7 @@ pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
                     .ok_or("no villages here")?
                     .hearth;
                 let half: f32 = std::env::var("FOG_HALF").ok().and_then(|v| v.parse().ok()).unwrap_or(350.0);
+                let every: usize = std::env::var("FOG_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
                 let mut standing = true;
                 for f in 0..(weather::Disaster::LASTS_S as usize + 2) * 6 {
                     let t = f as f32 / 6.0;
@@ -711,6 +713,9 @@ pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
                         renderer.wreck(at, 2200.0, 45);
                         renderer.settle_villages();
                         standing = false;
+                    }
+                    if f % every != 0 {
+                        continue;
                     }
                     shoot(&mut renderer, format!("{out_dir}/disaster/{f:04}.png"), None, DVec3::new(at.x, 0.0, at.y), half, t)?;
                 }

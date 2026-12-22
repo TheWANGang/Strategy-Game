@@ -35,19 +35,19 @@ const CLOUD_PARTS: f32 = 0.2;
 const SHADOW_PARTS: f32 = 0.42;
 
 // --- How much weather may hide ---
-// General weather never hides the land: its clouds and rain are thin enough to play through, in
-// the same see-through steps as the fog of the unknown (art/fog.wgsl). A disaster does hide what
-// is under it, close up too, until it clears.
-const CLOUD_THIN: f32 = 0.3;  // share of a general cloud's rim
-const CLOUD_THICK: f32 = 0.7;  // and of its heart
-const RAIN_THICK: f32 = 0.45;  // the thickest curtain of general rain
-const DISASTER_RAIN: f32 = 0.92;
+// Clouds are solid, small and few: the land stays playable because most of it is open sky, not
+// because clouds are faded over it. Rain is a soft curtain below its cloud. A disaster hides more:
+// broken cloud from afar, and close to the land deep gloom and a downpour that can still be seen
+// through.
+const SKY_FILL: f32 = 0.72;       // how much of the cover named by the weather is drawn as cloud
+const RAIN_THICK: f32 = 0.55;     // the thickest curtain of general rain
+const DISASTER_RAIN: f32 = 0.6;
 const AIR_STEPS: f32 = 10.0;
-// A disaster stays till the view is this close (half-widths, m), then parts like other weather.
-const DISASTER_GONE_M: f32 = 60.0;
-const DISASTER_WHOLE_M: f32 = 260.0;
-const DISASTER_COVER: f32 = 0.98;
-const DISASTER_GLOOM: f32 = 1.4;
+// Its clouds part between these half-widths (m); its gloom and rain stay.
+const DISASTER_GONE_M: f32 = 600.0;
+const DISASTER_WHOLE_M: f32 = 2200.0;
+const DISASTER_COVER: f32 = 0.66;
+const DISASTER_GLOOM: f32 = 2.0;
 
 // The disaster over a place, 0..1. Its rim is ragged.
 fn disaster_at(xz: vec2<f32>) -> f32 {
@@ -60,7 +60,7 @@ fn disaster_at(xz: vec2<f32>) -> f32 {
 
 // Weather at a place: the general weather, or the disaster where that is more.
 fn sky_cover_at(xz: vec2<f32>) -> f32 {
-    return max(u.weather.x, DISASTER_COVER * disaster_at(xz));
+    return max(SKY_FILL * u.weather.x, DISASTER_COVER * disaster_at(xz));
 }
 fn rain_at(xz: vec2<f32>) -> f32 {
     return max(u.weather.y, disaster_at(xz));
@@ -231,7 +231,7 @@ fn cloud_seen(air: vec2<f32>, ground_y: f32) -> vec3<f32> {
     hit = first_puff(o, -u.eye.xyz, PUFF_SMALL_M, true, hit);
     hit = first_puff(o, -u.eye.xyz, PUFF_FINE_M, true, hit);
     let p = o - u.eye.xyz * hit.t;
-    let near = smoothstep(0.0, 0.45, sky_at(p.xz)); // what is left thins to nothing
+    let near = smoothstep(0.0, 0.25, sky_at(p.xz)); // what is left thins to nothing
     if hit.t > 1e8 || p.y < ground_y || near <= 0.0 {
         return vec3<f32>(0.0);
     }
@@ -248,9 +248,9 @@ fn cloud_seen(air: vec2<f32>, ground_y: f32) -> vec3<f32> {
     let storm = storm_at(p.xz);
     level -= 0.5 * rain_at(p.xz) + 1.3 * storm + 0.8 * u.weather.z + 5.0 * clamp(sky_cover_at(p.xz) - 0.38, 0.0, 0.14);
     level += 4.6 * lightning_at(p.xz); // lit from within by its own strikes
-    let general = mix(CLOUD_THIN, CLOUD_THICK, smoothstep(0.03, 0.26, depth));
-    let share = near * mix(general, 1.0, smoothstep(0.1, 0.6, disaster_at(p.xz)));
-    return vec3<f32>(clamp(floor(level + 0.5), select(1.0, 0.0, storm > 0.5), 5.0), floor(share * AIR_STEPS + 0.5) / AIR_STEPS, storm);
+    let share = near;
+    return vec3<f32>(clamp(floor(level + 0.5), select(1.0, 0.0, storm > 0.5), 5.0), floor(share * AIR_STEPS + 0.5) / AIR_STEPS,
+        max(storm, smoothstep(0.1, 0.4, rain_at(p.xz)))); // rain clouds are grey, storm clouds darker still
 }
 
 // The palette entry of a cloud shade: white through lavender, or in a storm slate over violet
@@ -496,17 +496,17 @@ const CURTAIN_STEPS: f32 = 14.0;
 // the rest. A disaster's rain falls all the way.
 const TRAIL_SHARE: f32 = 0.3;
 const TRAIL_LEAST_M: f32 = 260.0;
-const STREAK_SHADE: f32 = 0.4;
+const STREAK_SHADE: f32 = 0.24;
 // Rain meeting the ground throws up mist, in a disaster.
-const RAIN_MIST: f32 = 0.5;
+const RAIN_MIST: f32 = 0.25;
 
 // `air` as for `cloud_seen`; `ground`: what the pixel shows, world metres.
 fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
     var out = Fall(0.0, 1, 0.0, 3);
     let rain = rain_at(ground.xz);
     let wet = max(rain, u.weather.z);
-    let sky = sky_at(ground.xz);
     let severe = disaster_at(ground.xz);
+    let sky = max(sky_at(ground.xz), severe);
     if wet <= 0.0 || sky <= 0.0 || ground.y >= CLOUD_HEIGHT_M {
         return out;
     }
@@ -516,7 +516,7 @@ fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
     // Rain always leans a little: dead upright lines read as a pattern, not as weather.
     let wind = dot(vec3<f32>(WEATHER_WIND.x, 0.0, WEATHER_WIND.y), u.cam_right.xyz) * u.weather_ground.z * 0.035;
     let lean = clamp(wind + select(-0.16, 0.16, wind >= 0.0), -0.6, 0.6);
-    let near = falling_share(ground.xz);
+    let near = max(falling_share(ground.xz), severe * (1.0 - smoothstep(3000.0, 8000.0, u.sun.w)));
     // From the ground up the ray, towards the camera, sheet by sheet to the cloud layer.
     let flat = max(length(u.eye.xz), 0.05);
     let e = u.eye.xz / flat;
@@ -543,6 +543,8 @@ fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
         let thread = 0.6 + 0.8 * vnoise(vec2<f32>((q.x + q.y * lean) / 6.0, k), 346u);
         let hangs = 1.0 - smoothstep(0.15, 1.0, (CLOUD_HEIGHT_M - y) / (trail * thread));
         core *= mix(hangs, 1.0, severe);
+        // Close to the land a disaster is one downpour: its clouds are overhead, out of view.
+        core = max(core, 0.8 * severe * (1.0 - smoothstep(DISASTER_GONE_M, DISASTER_WHOLE_M, u.sun.w)));
         if core <= 0.0 {
             continue;
         }
@@ -565,7 +567,7 @@ fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
             }
         } else if rain_streak(s, lean, 0.20 * sqrt(rain) * core * near, 9.0 + 6.0 * core, 120.0, salt + 2u) {
             // Nearer sheets are later in the walk and brighter.
-            out.drop = max(out.drop, mix(STREAK_SHADE * (0.4 + 0.6 * core), 0.30 + 0.06 * f32(min(i, 4)), severe));
+            out.drop = max(out.drop, mix(STREAK_SHADE * (0.4 + 0.6 * core), 0.18 + 0.04 * f32(min(i, 4)), severe));
         }
     }
     let share = 1.0 - exp(-thick * sky * CURTAIN_THICK * wet * select(1.0, 0.5, snowing));
