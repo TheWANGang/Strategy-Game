@@ -64,20 +64,30 @@ fn canal_cut(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
     }
     let hw = select(shown, c.hw, c.way == CUT_CHAMBER);
     var o = g;
+    if !wet {
+        o.y = NO_WATER; // what was dry stays so, however deep it is dug
+    }
     let edge = c.d - hw; // + on land
     let out = max(edge - c.path, 0.0);
     let worn = max(2.4 * smoothstep(0.0, 4.0, out), 0.01);
     // Near its mouth the land may already lie under the river it opens into.
     if edge >= 0.0 && canal_joined(c, g) {
-        // The bank is open: the stream comes down through it to the canal's level.
-        let y = min(g.y, c.water + max(edge - 1.0, 0.0) * 0.3);
+        // The bank is open: the stream comes down through it to the canal's level, and beyond it
+        // keeps just under the slope of the cutting, so that it runs in no gully.
+        let open = mix(c.water, c.bank - 0.35, smoothstep(0.5, max(c.path, 1.0), edge));
+        let y = smin(g.y, open + canal_ease(out) * CANAL_CUT_SLOPE, worn);
         o.y = y;
-        o.x = min(g.x, y - clamp(g.y - g.x, 0.3, 1.4));
+        o.x = min(g.x, y - clamp(g.y - g.x, 0.02, 1.4));
         return o;
     }
     let joined = c.joins > 0.5 && wet && g.y > c.water - 0.3 && g.y < c.water + 0.3;
     if !joined {
         o.x = smin(o.x, c.bank + canal_ease(out) * CANAL_CUT_SLOPE, worn);
+        if wet {
+            // One that comes from above runs down the cutting, as smooth as that is.
+            o.y = smin(g.y, c.bank - 0.35 + canal_ease(out) * CANAL_CUT_SLOPE, worn);
+            o.x = min(o.x, o.y - (g.y - g.x));
+        }
         let bank = c.bank - canal_ease(out) * CANAL_BANK_SLOPE;
         // A stream runs free up to the mouth of the culvert that takes it under the canal.
         if !(wet && out > culvert_out(c.bank, g.y)) {
@@ -85,9 +95,6 @@ fn canal_cut(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
                 o.z = max(o.z, 26.0); // made ground is no river bank
             }
             o.x = smax(o.x, bank, worn);
-        }
-        if wet {
-            o.y = min(g.y, o.x + g.y - g.x); // one that comes from above runs down the cutting
         }
         if o.y < o.x || edge < c.path {
             o.y = NO_WATER;

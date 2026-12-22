@@ -1004,6 +1004,7 @@ impl CdlodRenderer {
         let (mut roads, mut railways) = self.planned.clone();
         railways.span(|p| self.canals.wants_clear(p));
         railways.timetable(|deck| self.canals.passage(deck));
+        self.canals.mark_rails(&railways);
         self.roads_shown = self.citizens_on;
         // While the ground is still to be read for a plan, no road may have changed it.
         let surveying = self.canal_survey.is_some() || self.canal_pending.is_some() || self.rail_survey.is_some() || self.rail_pending.is_some();
@@ -1053,9 +1054,14 @@ impl CdlodRenderer {
     }
 
     /// For the headless tools: where a road (`river-road[:n]`) or a canal (`river-canal[:n]`)
-    /// meets a river, the widest first, or the river falls fastest (`river-white[:n]`).
+    /// meets a river, the widest first, or the river falls fastest (`river-white[:n]`);
+    /// or just the point `xyz-<x>,<y>,<z>`.
     #[cfg(not(target_arch = "wasm32"))]
     fn river_site(&self, tag: &str) -> Option<DVec3> {
+        if let Some(at) = tag.strip_prefix("xyz-") {
+            let v: Vec<f64> = at.split(',').filter_map(|v| v.parse().ok()).collect();
+            return (v.len() == 3).then(|| DVec3::new(v[0], v[1], v[2]));
+        }
         let (tag, nth) = tag.split_once(':').map_or((tag, 0), |(t, n)| (t, n.parse().unwrap_or(0)));
         let ways: Vec<&[glam::DVec2]> = match tag {
             "river-road" => self.roads.iter().map(|r| &r.points[..]).collect(),

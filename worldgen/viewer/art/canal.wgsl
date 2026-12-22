@@ -462,6 +462,9 @@ fn leaves_sdf(q: vec3<f32>, c: CanalF, px: f32) -> vec2<f32> {
 // with a sluice at its mouth and a stone footbridge.
 fn culvert_sdf(q: vec3<f32>, c: CanalF, px: f32) -> vec2<f32> {
     let water = select(c.reach.y, c.reach.x, q.z > 0.0);
+    if water >= NO_MOUTH {
+        return vec2<f32>(1e3, 0.0);
+    }
     let z = abs(q.z);
     let x = q.x - q.z * c.works.z;
     let ax_ = abs(x);
@@ -507,10 +510,15 @@ fn culvert_sdf(q: vec3<f32>, c: CanalF, px: f32) -> vec2<f32> {
     let rise = min(clear * 0.9, top - water - 0.7);
     let up = max(q.y - water, 0.0) / rise;
     let hole = (length(vec2<f32>(ax / clear, up)) - 1.0) * min(clear, rise);
-    let wall = max(max(abs(b) - 0.55, q.y - top), ax_ - half - 2.2);
+    let wall = max(max(abs(b) - 0.55, q.y - top), ax_ - half - 1.0);
     var o = vec2<f32>(max(wall, -hole), f32(CP_WALL));
+    // Wing walls spread from it along the stream, down to its banks.
+    let wing = max(abs(ax_ - half - 0.6 - max(b, 0.0) * 0.45) * 0.91 - 0.42, abs(b - 2.4) - 2.4);
+    let low = mix(top, water + 0.7, clamp(b / 4.8, 0.0, 1.0));
+    o = nearer(o, max(wing, q.y - low + 0.2), CP_WALL);
+    o = nearer(o, max(wing - 0.15, abs(q.y - low) - max(0.2, thin)), CP_COPING);
     o = nearer(o, max(hole, abs(b + 0.35) - 0.15), CP_VOID);
-    o = nearer(o, max(max(abs(b) - 0.75, abs(q.y - top) - max(0.22, thin)), ax_ - half - 2.4), CP_COPING);
+    o = nearer(o, max(max(abs(b) - 0.75, abs(q.y - top) - max(0.22, thin)), ax_ - half - 1.2), CP_COPING);
     return vec2<f32>(o.x * 0.75, o.y);
 }
 

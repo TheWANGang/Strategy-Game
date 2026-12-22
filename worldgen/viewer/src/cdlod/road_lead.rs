@@ -115,7 +115,7 @@ pub fn lead(roads: &mut [Road], rails: &Railways, canals: &Canals) -> Vec<Site> 
                 let (i, of) = (hits[n].0 as usize, hits[n].1);
                 let after = if n == 0 { 0 } else { hits[n - 1].0 as usize + 1 };
                 let along = road.points[(i + 3).min(road.points.len() - 1)] - road.points[i.saturating_sub(2)];
-                let (pos, level, way, half, of, name) = place(of, road.way, rails, canals);
+                let (pos, level, way, half, of, name) = place(of, road.way, rails, canals, &out);
                 let ahead = if way.perp().dot(along) < 0.0 { -way.perp() } else { way.perp() };
                 let less = match name {
                     "foot" => FOOT_LESS_M,
@@ -137,7 +137,7 @@ pub fn footpaths(roads: &mut Vec<Road>, sites: &mut Vec<Site>, rails: &Railways,
     for (c, canal) in canals.canals.iter().enumerate() {
         for ways in canal.towpaths([FOOT_MORE_M, FOOT_MORE_M - FOOT_LESS_M], FOOT_RUN_M) {
             for way in ways {
-                let (pos, level, _, half, of, name) = place(Of::Canal(c, way.s), Way::Foot, rails, canals);
+                let (pos, level, _, half, of, name) = place(Of::Canal(c, way.s), Way::Foot, rails, canals, &[]);
                 let free = sites.iter().all(|x| x.pos.distance(pos) > x.half + 40.0)
                     && rails.lines.iter().all(|l| meets(&way.points, &l.points).is_empty())
                     && canals.canals.iter().enumerate().all(|(k, o)| o.crossed(&way.points).len() == usize::from(k == c))
@@ -153,7 +153,7 @@ pub fn footpaths(roads: &mut Vec<Road>, sites: &mut Vec<Site>, rails: &Railways,
 }
 
 /// The place to cross at, the way what is crossed runs there, and how much road that takes.
-fn place(of: Of, road: Way, rails: &Railways, canals: &Canals) -> (DVec2, f64, DVec2, f64, Of, &'static str) {
+fn place(of: Of, road: Way, rails: &Railways, canals: &Canals, sites: &[Site]) -> (DVec2, f64, DVec2, f64, Of, &'static str) {
     match of {
         Of::Rail(l, s) => {
             let line = &rails.lines[l];
@@ -168,7 +168,14 @@ fn place(of: Of, road: Way, rails: &Railways, canals: &Canals) -> (DVec2, f64, D
             (DVec2::new(p.x, p.z), p.y, DVec2::new(q.x, q.z).normalize_or(DVec2::X), half, of, name)
         }
         Of::Canal(c, s) => {
-            let site = canals.canals[c].bridge_site(s);
+            let built: Vec<f64> = sites
+                .iter()
+                .filter_map(|x| match x.of {
+                    Of::Canal(k, s) if k == c => Some(s),
+                    _ => None,
+                })
+                .collect();
+            let site = canals.canals[c].bridge_site(s, &built);
             let (more, name) = match canals.canals[c].gauge.class {
                 Class::Narrow | Class::Broad if road == Way::Foot => (FOOT_MORE_M, "foot"),
                 Class::Narrow | Class::Broad if road == Way::Car => (0.6 + 4.9 + 6.0 + 5.5, "swing"),

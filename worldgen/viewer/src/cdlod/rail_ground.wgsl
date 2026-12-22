@@ -38,6 +38,9 @@ fn rail_earthworks(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
         return g;
     }
     var o = g;
+    if g.y <= g.x {
+        o.y = NO_WATER; // what was dry stays so, however deep it is dug
+    }
     let out = max(r.d - r.hw, 0.0);
     let bed = r.level - RAIL_BED_M;
     // Where a side meets the ground as it was, rain rounds the edge over; the strip stays true.

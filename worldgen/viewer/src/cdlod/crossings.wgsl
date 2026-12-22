@@ -204,6 +204,10 @@ fn cs_meet(@builtin(global_invocation_id) gid: vec3<u32>) {
                     continue;
                 }
                 let s = wu(2u) + (entry & WORKS_AT);
+                if !is_road {
+                    drain(r, s, vec2<i32>(x, z));
+                    continue;
+                }
                 let q = vec2<f32>(wf(s), wf(s + 1u));
                 let e = vec2<f32>(wf(s + 2u), wf(s + 3u)) - q;
                 let det = d.x * e.y - d.y * e.x;
@@ -226,9 +230,7 @@ fn cs_meet(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if f.half < 0.0 {
                     continue;
                 }
-                if !is_road {
-                    drain(f, r, t, at, e, dot(d, e) / (length(d) * length(e)) / sine, abs(sine), wf(s + 11u) == 2.0);
-                } else if layer != WORKS_RIVER || f.half >= RILL_M {
+                if layer != WORKS_RIVER || f.half >= RILL_M {
                     place(settle(f, wf(r + 12u)), r, t, at, d, e, sine, layer);
                 }
             }
@@ -236,31 +238,99 @@ fn cs_meet(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// Where the stream at word `r` meets a canal: under it by a culvert, or into it through its bank.
-// Each side goes by the level the stream has there (`culvert_sdf` in art/canal.wgsl).
-fn drain(f: Facts, r: u32, t: f32, at: vec2<f32>, e: vec2<f32>, skew: f32, sine: f32, lock: bool) {
-    let half = mix(wf(r + 6u), wf(r + 7u), t);
-    let d = vec2<f32>(wf(r + 2u) - wf(r), wf(r + 3u) - wf(r + 1u));
+// Where the stream at word `r` meets the bank of the canal at word `s`, on either side: into it
+// there, or on its way under it further out, by the level it has (`culvert_sdf` in
+// art/canal.wgsl). `bin`: the one this is asked for.
+fn drain(r: u32, s: u32, bin: vec2<i32>) {
+    if wf(s + 15u) > 0.5 {
+        return; // the canal opens into it
+    }
+    let p = vec2<f32>(wf(r), wf(r + 1u));
+    let d = vec2<f32>(wf(r + 2u), wf(r + 3u)) - p;
+    let q = vec2<f32>(wf(s), wf(s + 1u));
+    let e = vec2<f32>(wf(s + 2u), wf(s + 3u)) - q;
     let along = normalize(e);
-    // The stream's level off to either side of the canal (z runs to the right of `along`).
-    let fall = (wf(r + 5u) - wf(r + 4u)) / max(length(d), 1.0) * sign(dot(d, vec2<f32>(-along.y, along.x)));
-    let level = mix(wf(r + 4u), wf(r + 5u), t) + vec2<f32>(fall, -fall) * (f.half + f.beside * 0.5);
+    let right = vec2<f32>(-along.y, along.x);
+    // What the canal is beside either end of it.
+    let u = clamp(vec2<f32>(dot(p - q, e), dot(p + d - q, e)) / dot(e, e), vec2<f32>(0.0), vec2<f32>(1.0));
+    var f = facts(WORKS_CANAL, s, u.x);
+    let sine = abs(dot(normalize(d), right));
+    if f.half < 0.0 || sine < SKEW_LEAST {
+        return;
+    }
+    let off = vec2<f32>(dot(p - q, right), dot(d, right));
+    for (var side = -1.0; side < 2.0; side += 2.0) {
+        // How far it is beyond where its mouth would stand, at either end.
+        let first = off.x * side - mouth_at(r, s, u, 0.0);
+        let last = (off.x + off.y) * side - mouth_at(r, s, u, 1.0);
+        if (first < 0.0) == (last < 0.0) {
+            continue;
+        }
+        var t = vec2<f32>(0.0, 1.0);
+        for (var k = 0; k < 10; k++) {
+            let m = (t.x + t.y) * 0.5;
+            let same = ((off.x + off.y * m) * side - mouth_at(r, s, u, m) < 0.0) == (first < 0.0);
+            t = select(vec2<f32>(t.x, m), vec2<f32>(m, t.y), same);
+        }
+        let at = p + d * t.x;
+        let dims = vec2<i32>(vec2<u32>(wu(0u), wu(1u)));
+        if any(clamp(vec2<i32>(floor(at / WORKS_BIN_M)), vec2<i32>(0), dims - 1) != bin) {
+            continue;
+        }
+        // Between the lines that part this stretch from the next at the canal's bends.
+        if dot(at - q, along + next_along(s, q, -1)) < 0.0 || dot(at - q - e, along + next_along(s, q + e, 1)) >= 0.0 {
+            continue;
+        }
+        f = facts(WORKS_CANAL, s, mix(u.x, u.y, t.x));
+        mouth(f, r, s, t.x, at, along, dot(at - q, right), dot(d, along) / dot(d, right), sine);
+    }
+}
+
+fn stream_level(r: u32, t: f32) -> f32 {
+    return mix(wf(r + 4u), wf(r + 5u), t);
+}
+
+// Down to what level a stream runs into the canal at word `s`; into a lock none does.
+fn join_level(s: u32, f: Facts) -> f32 {
+    return select(f.top - JOIN_BELOW_M, 1e5, wf(s + 11u) == 2.0);
+}
+
+// How far off the canal's middle the mouth of a stream stands with the level it has at `t`.
+fn mouth_at(r: u32, s: u32, u: vec2<f32>, t: f32) -> f32 {
+    let f = facts(WORKS_CANAL, s, mix(u.x, u.y, t));
+    let level = stream_level(r, t);
+    return f.half + select(f.beside + culvert_out(f.ground, level), f.beside * 0.55, level > join_level(s, f));
+}
+
+// The way of the stretch before or after the one at word `s`, if it goes on from `end`.
+fn next_along(s: u32, end: vec2<f32>, by: i32) -> vec2<f32> {
+    let o = u32(i32(s) + by * i32(CANAL_WORDS));
+    let a = vec2<f32>(wf(o), wf(o + 1u));
+    let b = vec2<f32>(wf(o + 2u), wf(o + 3u));
+    let joint = select(a, b, by < 0);
+    return select(vec2<f32>(0.0), normalize(b - a + vec2<f32>(1e-9, 0.0)), distance(joint, end) < 0.01);
+}
+
+fn mouth(f: Facts, r: u32, s: u32, t: f32, at: vec2<f32>, along: vec2<f32>, off: f32, skew: f32, sine: f32) {
+    let half = mix(wf(r + 6u), wf(r + 7u), t);
+    let level = stream_level(r, t);
     let walled = wf(r + 9u) > 0.5;
-    var o = built(X_CULVERT, f.ground, half / sine + 2.6, max(half, 0.9), 0.0, f.ground - f.top, 4.5,
+    var o = built(X_CULVERT, f.ground, half / sine + 5.0, max(half, 0.9), 0.0, f.ground - f.top, 4.5,
         vec3<u32>(select(0u, 1u, walled), u32(wf(r + 8u)), 0u), 0.0, f.half);
-    let out = max(culvert_out(f.ground, level.x), culvert_out(f.ground, level.y));
-    o.wide = f.half + f.beside + min(out, 24.0);
+    o.wide = max(abs(off), f.half + f.beside) + 6.0;
     let n = atomicAdd(&words[7u], 1u);
     if n < CROSS_MOST {
-        write(n, o, at, along, o.half, sine, -skew);
+        // Its middle is the canal's, along the stream's own way.
+        let mid = at - vec2<f32>(-along.y, along.x) * off - along * off * skew;
+        write(n, o, mid, along, o.half, sine, skew);
         let c = wu(6u) + n * CROSS_WORDS;
         atomicStore(&words[c + 24u], NO_ROAD);
-        let join = select(f.top - JOIN_BELOW_M, 1e5, lock);
         put(c + 14u, f.beside);
-        put(c + 15u, join - f.ground);
-        put(c + 16u, level.x - f.ground);
-        put(c + 17u, level.y - f.ground);
-        put(c + 18u, clamp(f.ground - min(level.x, level.y), 2.0, 20.0) + 2.0);
+        put(c + 15u, join_level(s, f) - f.ground);
+        // The other side has its own.
+        put(c + 16u, select(NO_MOUTH, level - f.ground, off > 0.0));
+        put(c + 17u, select(NO_MOUTH, level - f.ground, off < 0.0));
+        put(c + 18u, clamp(f.ground - level, 2.0, 20.0) + 2.0);
     }
 }
 

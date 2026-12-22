@@ -279,6 +279,8 @@ pub struct Canal {
     stones: Vec<Stone>,
     /// Where streams pass under it (m along), and half their widths.
     streams: Vec<(f64, f64)>,
+    /// Where railways cross it (m along).
+    rails: Vec<f64>,
     boats: Vec<Boat>,
     seed: u32,
 }
@@ -427,6 +429,11 @@ impl Boat {
     }
 }
 
+/// How far along a canal from a railway's bridge a road's keeps (m).
+const RAIL_CLEAR_M: f64 = 56.0;
+/// The least between two bridges (m).
+const BRIDGES_APART_M: f64 = 60.0;
+
 /// Where a road is led over a canal.
 pub struct BridgeSite {
     pub s: f64,
@@ -476,15 +483,18 @@ impl Canal {
 
     /// The best place for a bridge near `s`: on an open reach, clear of locks and of where
     /// boats lie and turn, so that it need not stand open for long.
-    pub fn bridge_site(&self, s: f64) -> BridgeSite {
+    /// `built`: where others stand (m along).
+    pub fn bridge_site(&self, s: f64, built: &[f64]) -> BridgeSite {
         let g = &self.gauge;
         let clear = g.lock_reach() + g.boat_long * 1.5 + 12.0;
         let costs = |x: f64| {
             let near_lock = self.locks.iter().map(|l| (clear - (l.s - x).abs()).max(0.0)).fold(0.0, f64::max);
             let ends = (clear * 0.6 - (x - self.from).min(self.to - x)).max(0.0);
             let near_stream = self.streams.iter().map(|(at, hw)| (hw + 34.0 - (at - x).abs()).max(0.0)).fold(0.0, f64::max);
+            let near_rail = self.rails.iter().map(|at| (RAIL_CLEAR_M - (at - x).abs()).max(0.0)).fold(0.0, f64::max);
+            let near_bridge = built.iter().map(|at| (BRIDGES_APART_M - (at - x).abs()).max(0.0)).fold(0.0, f64::max);
             let trough = self.troughs.iter().any(|t| x > t.0 - 12.0 && x < t.1 + 12.0);
-            (x - s).abs() + 6.0 * near_lock + 4.0 * ends + 8.0 * (self.half(x) - g.half) + 6.0 * near_stream + if trough { 2000.0 } else { 0.0 }
+            (x - s).abs() + 6.0 * near_lock + 4.0 * ends + 8.0 * (self.half(x) - g.half) + 6.0 * (near_stream + near_rail + near_bridge) + if trough { 2000.0 } else { 0.0 }
         };
         let places = (0..=((self.to - self.from) / 4.0) as usize).map(|k| self.from + k as f64 * 4.0);
         let s = places.min_by(|a, b| costs(*a).total_cmp(&costs(*b))).unwrap_or(s);
@@ -515,7 +525,7 @@ impl Canal {
         }
         let clear = g.lock_reach() + g.boat_long * 1.5 + 12.0;
         let to = |l: &Lock, dir: f64| {
-            let site = self.bridge_site(l.s + dir * clear);
+            let site = self.bridge_site(l.s + dir * clear, &[]);
             let long = (site.s - l.s).abs();
             if (site.s - l.s) * dir < clear * 0.6 || long > clear + 60.0 {
                 return None;
@@ -1252,6 +1262,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Option<Canal> {
         fill: Vec::new(),
         stones: stones.clone(),
         streams: Vec::new(),
+        rails: Vec::new(),
         boats: Vec::new(),
         seed,
     };
@@ -1288,6 +1299,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Option<Canal> {
         troughs: Vec::new(),
         stones,
         streams: Vec::new(),
+        rails: Vec::new(),
         boats: Vec::new(),
         seed,
     };
@@ -1457,6 +1469,14 @@ impl Canals {
             c.streams = near
                 .flat_map(|(l, hw)| super::road_lead::meets(l, &c.points).into_iter().map(|(_, j)| (j * STEP_M, *hw)))
                 .collect();
+        }
+    }
+
+    /// The same for the railways over them.
+    pub fn mark_rails(&mut self, rails: &super::railway::Railways) {
+        for c in &mut self.canals {
+            let met = |l: &super::railway::Line| super::road_lead::meets(&l.points, &c.points);
+            c.rails = rails.lines.iter().flat_map(met).map(|(_, j)| j * STEP_M).collect();
         }
     }
 

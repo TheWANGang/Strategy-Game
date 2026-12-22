@@ -23,6 +23,9 @@ const WAY_CAR: f32 = 2.0;
 // A stretch of river, only near something built: its ends, the water's level at either, half its
 // width at either, its stone, 1 where people have walled it in.
 const RIVER_WORDS: u32 = 10u;
+
+// A canal's (`Canals::stretches`).
+const CANAL_WORDS: u32 = 16u;
 // A crossing: a `CanalF` (canal_fields.wgsl) in world metres; then its road, how far along that,
 // and the layer and number of what it crosses.
 const CROSS_WORDS: u32 = 28u;
@@ -34,6 +37,9 @@ const RAMP_REACH_M: f32 = 34.0;
 
 // A stream no further than this below a canal's water runs into it; a lower one goes under (m).
 const JOIN_BELOW_M: f32 = 1.5;
+
+// Stands for the level of a stream on the side of a canal where there is none.
+const NO_MOUTH: f32 = 1e6;
 
 // How far beyond a canal's bank the mouth of a culvert under it stands, for a stream whose water
 // lies at `water`: where the bank's slope has come down to its headwall.
