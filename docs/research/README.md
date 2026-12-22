@@ -17,6 +17,7 @@ nothing here is reconstructed from memory.
 | [winning-without-elimination](winning-without-elimination.md) | How war games decide a winner without knocking players out | [ADR 0021](../adr/game-design/0021-length-winning-and-staying-in.md) |
 | [networking-and-determinism](networking-and-determinism.md) | Lockstep, desyncs, floating point | [ADR 0002](../adr/multiplayer/0002-authority-voted-host.md), [ADR 0004](../adr/sim/0004-deterministic-sim.md) |
 | [rendering-and-multiscale-worlds](rendering-and-multiscale-worlds.md) | CDLOD, 2.5D volume substrate vs. cube meshes, view-ray relief, Radiance Cascades, Töpfer's Law, TWI/regolith place-making | [ADR 0028](../adr/presentation/0028-world-representation-and-rendering.md), [ADR 0029](../adr/presentation/0029-cdlod-floating-origin-renderer.md), [ADR 0023](../adr/architecture/0023-worldgen-and-sim-boundary.md) |
+| [place-generation](place-generation.md) | Sites, streets, plots and growth of villages | `worldgen/viewer/src/cdlod/settlement.rs` |
 
 ## What the reading changes
 

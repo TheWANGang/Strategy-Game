@@ -764,7 +764,6 @@ pub fn extract_river_network(
 
 /// Where the stream through network point `p` is drawn: the CPU mirror of `river_warp` in
 /// synth.wgsl (streams run through a slow warp of up to 19 m).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn drawn_at(p: [f32; 2]) -> [f32; 2] {
     fn hash2(x: i32, y: i32, salt: u32) -> f32 {
         let mut h = (x as u32).wrapping_mul(0x9E37_79B1)

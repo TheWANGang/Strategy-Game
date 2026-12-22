@@ -23,31 +23,6 @@ fn gbuf(id: u32, tone: f32, ao: f32) -> vec4<f32> {
 
 @group(0) @binding(3) var swatches: texture_2d<f32>; // 32-texel band per material row (palette.rs)
 
-// Settlement decoration (settlement.rs): path segments and plots in local metres.
-struct Deco {
-    counts: vec4<u32>,                 // x: segments, y: plots
-    segs: array<vec4<f32>, 512>,       // p0.xz, p1.xz
-    plots: array<vec4<f32>, 1536>,      // [cx, cz, yaw, kind], [half x, half z, 0, 0]
-    groups: array<vec4<f32>, 256>,     // per street or row of plots: [box min xz, box max xz], [seg0, seg1, plot0, plot1]
-}
-@group(0) @binding(6) var<storage, read> deco: Deco;
-
-
-fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
-    let ba = b - a;
-    let h = clamp(dot(p - a, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
-    return length(p - a - ba * h);
-}
-
-// Plot-local coordinates (x along the plot's yaw, y across).
-fn plot_local(p: vec2<f32>, k: u32) -> vec2<f32> {
-    let c = deco.plots[k * 2u];
-    let d = p - c.xy;
-    let cs = cos(c.z);
-    let sn = sin(c.z);
-    return vec2<f32>(d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
-}
-
 // Ground marks (brief 5.2): the fine pattern of light tufts and dark gaps, as points pinned
 // in the world, not a texture laid on the screen's pixel grid. Marks are scattered on
 // world-fixed jittered lattices one octave apart (1 m to 128 m); an art pixel shows a mark

@@ -285,8 +285,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
 
     if let Some(s) = world.manifest.starts.first() {
         let rivers = extract_river_network(world, scale, MAX_RIVER_SEGMENTS).0;
-        let channels = settlement::channel_cells(&rivers, scale.cell_m);
-        snap_dry_hearth_site(world, scale, &channels, s.x as i64, s.y as i64)
+        snap_dry_hearth_site(world, scale, &rivers, s.x as i64, s.y as i64)
     } else {
         DVec3::new(ww_m * 0.5, 0.0, wh_m * 0.5)
     }

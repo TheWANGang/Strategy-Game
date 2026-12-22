@@ -43,7 +43,7 @@ fn house_frame(h: HouseF) -> HouseFrame {
         let behind = ground_at(f.c - hx + hz + o) + ground_at(f.c - hx - hz + o);
         f.floor_y = (ahead + behind) * 0.25;
         let rise = clamp((ahead - behind) * 0.5 / max(h.pos_yaw.w, 0.1), -3.9, 3.9);
-        f.slope = select(0.0, rise, house_style(h).kind == KIND_HEDGE);
+        f.slope = select(0.0, rise, house_style(h).kind != KIND_BUILDING);
     }
     return f;
 }
@@ -73,7 +73,8 @@ fn house_of(i: HouseV) -> HouseF {
 
 // The house's bounds in its own frame (with eaves and chimney).
 fn house_lo(h: HouseF) -> vec3<f32> {
-    return vec3<f32>(-h.pos_yaw.w * 0.5 - 2.0, -2.5, -h.dims.x * 0.75 - 1.5);
+    let deep = select(-2.5, -BRIDGE_DEEP_M, house_style(h).kind == KIND_BRIDGE);
+    return vec3<f32>(-h.pos_yaw.w * 0.5 - 2.0, deep, -h.dims.x * 0.75 - 1.5);
 }
 fn house_hi(h: HouseF) -> vec3<f32> {
     return vec3<f32>(h.pos_yaw.w * 0.5 + 2.0, h.dims.y + h.dims.z * 1.35 + 1.5, h.dims.x * 0.75 + 1.5);
@@ -87,7 +88,8 @@ fn house_vertex(vi: u32, h: HouseF, vp: mat4x4<f32>, size: vec2<f32>) -> HouseV 
     o.floor_y = f.floor_y;
     o.look = vec2<u32>((h.seed.x & 0xffffu) | (u32((f.slope + 4.0) * SLOPE_STEPS) << 16u), h.seed.z);
     // A hedge hands over to the line its plot draws on the ground, each run at its own moment.
-    if house_style(h).kind == KIND_HEDGE && h.dims.x < fu.view.y * (0.55 + 0.35 * house_rnd(h, 9u)) {
+    let kind = house_style(h).kind;
+    if (kind == KIND_HEDGE || kind == KIND_QUAY) && h.dims.x < fu.view.y * (0.55 + 0.35 * house_rnd(h, 9u)) {
         o.clip = NO_CLIP;
         return o;
     }

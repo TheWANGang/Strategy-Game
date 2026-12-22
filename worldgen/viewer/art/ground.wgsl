@@ -538,6 +538,7 @@ const PLOT_GREEN: f32 = 3.0;
 const PLOT_FOOTPRINT: f32 = 4.0;
 const PLOT_FIELD: f32 = 5.0;
 const PLOT_TOFT: f32 = 6.0;
+const PLOT_PROMENADE: f32 = 7.0;
 // A field strip as ploughed (m, as drawn), and how far its ends swing: teams of oxen turned
 // early, which bent old strips into a long S.
 const STRIP_M: f32 = 14.0;
@@ -642,7 +643,17 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                     continue;
                 }
                 if out_d + fray < 0.0 {
-                    if kind == PLOT_TOFT {
+                    if kind == PLOT_PROMENADE {
+                        // Setts laid along the water, pale and dark, grass in a few joints.
+                        let sett = max(vec2<f32>(1.3, 0.9), vec2<f32>(art_px_m));
+                        let row = floor(q.y / sett.y);
+                        let r = hash2(vec2<i32>(i32(floor(q.x / sett.x + 0.5 * row)), i32(row)), 96u);
+                        mat = select(MAT_SOIL, MAT_PLASTER, r > 0.72);
+                        deco_tone = select(0.7 + (r - 0.36) * 0.8, -0.9, r > 0.72);
+                        if r < 0.05 {
+                            mat = MAT_GRASS;
+                        }
+                    } else if kind == PLOT_TOFT {
                         // Grazed close: an even green, with the hedge's line along its edges
                         // (which stands in for the hedge once that is too thin to draw).
                         mat = select(MAT_GRASS, MAT_LUSH, vnoise(xz / 9.0, 93u) > 0.55);

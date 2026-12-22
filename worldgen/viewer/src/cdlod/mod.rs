@@ -132,8 +132,8 @@ struct HouseInst {
 }
 
 const MAX_DECO_SEGS: usize = 512;
-const MAX_DECO_PLOTS: usize = 768;
-const MAX_DECO_GROUPS: usize = 128;
+const MAX_DECO_PLOTS: usize = 1280;
+const MAX_DECO_GROUPS: usize = 192;
 const MAX_HOUSES: usize = 4096;
 
 /// Settlement ground decoration for the terrain and tree shaders: path segments and plots
@@ -620,14 +620,13 @@ impl CdlodRenderer {
         );
         self.world_w_cells = w;
         self.world_h_cells = h;
-        let channels = settlement::channel_cells(&segs, self.scale.cell_m);
         self.wrap_x = t.wrap_x;
         self.sea_level_m = t.sea_level_m;
         self.starts_world = world
             .manifest
             .starts
             .iter()
-            .map(|s| snap_dry_hearth_site(world, &self.scale, &channels, s.x as i64, s.y as i64))
+            .map(|s| snap_dry_hearth_site(world, &self.scale, &segs, s.x as i64, s.y as i64))
             .collect();
         self.settlements = self
             .starts_world
@@ -1747,18 +1746,20 @@ fn rock_texture(device: &wgpu::Device, queue: &wgpu::Queue, world: &World) -> wg
 
 /// Where people starting near cell `(sx, sy)` settle: the dry cell of most interest (interest
 /// maps, after Emilien et al. 2012). They want room to build and till on gentle ground, water
-/// at hand, good soil, a little height over the sea, and not to walk far. `channels` are the
-/// cells a stream is drawn through (`settlement::channel_cells`).
+/// at hand, good soil, a little height over the sea, and not to walk far. How much
+/// water counts differs from one people to the next (`settlement::water_pull`).
 fn snap_dry_hearth_site(
     world: &World,
     scale: &ScaleConfig,
-    channels: &std::collections::HashSet<(i64, i64)>,
+    rivers: &[RiverSegment],
     sx: i64,
     sy: i64,
 ) -> DVec3 {
     const REACH: i64 = 6;
     const ROOM: i64 = 3;
     let t = &world.terrain;
+    let pull = settlement::water_pull(world.manifest.chosen_seed, sx, sy);
+    let channels = settlement::channel_cells(rivers, scale.cell_m);
     let dry = |x: i64, y: i64, i: usize| {
         t.is_land(i)
             && t.flags[i] & (flags::IS_RIVER | flags::IS_COAST) == 0
@@ -1781,14 +1782,16 @@ fn snap_dry_hearth_site(
         }
         let far = (((x - sx).pow(2) + (y - sy).pow(2)) as f32).sqrt();
         let over_sea = ((t.elevation_m[i] - t.sea_level_m) / 10.0).clamp(0.0, 1.0);
-        3.0 * room / n + 0.8 / water.max(1.0) + t.moisture[i] + 0.5 * over_sea - 0.15 * far
+        3.0 * room / n + 2.2 * pull as f32 / water.max(1.0) + t.moisture[i] + 0.5 * over_sea - 0.15 * far
     };
     let best = (-REACH..=REACH)
         .flat_map(|dy| (-REACH..=REACH).map(move |dx| (sx + dx, sy + dy)))
         .filter_map(|(x, y)| t.index(x, y).filter(|i| dry(x, y, *i)).map(|i| (x, y, interest(x, y, i))))
         .max_by(|a, b| a.2.total_cmp(&b.2))
         .map_or((sx, sy), |b| (b.0, b.1));
-    DVec3::new((best.0 as f64 + 0.5) * scale.cell_m, 0.0, (best.1 as f64 + 0.5) * scale.cell_m)
+    let near = glam::DVec2::new(best.0 as f64 + 0.5, best.1 as f64 + 0.5) * scale.cell_m;
+    let site = settlement::river_site(world, scale.cell_m, rivers, near, pull);
+    DVec3::new(site.x, 0.0, site.y)
 }
 
 /// Moves `target` (ground plane, canonical metres) to the nearest position whose view puts

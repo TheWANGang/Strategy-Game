@@ -4,9 +4,14 @@
 //! is (`density`, 0 to 1). Everything smaller is drawn from those and never read back.
 //!
 //! One rule at every level, each level standing on the one above:
-//! - **Streets** walk out from the green over the easiest ground, the first one to water
+//! - **The site**: each settlement has its own pull towards water (`water_pull`). Some lie on
+//!   the best open ground, some a field's width from a stream, some at a crossing: there the
+//!   green is on the bank where the stream is easiest to bridge, and the water runs through
+//!   the middle of what grows.
+//! - **Streets** go over the bridge, along both banks and inland, by the easiest ground
 //!   (least-cost roads, after Emilien et al. 2012, *Procedural generation of villages on
-//!   arbitrary terrains*).
+//!   arbitrary terrains*). One that meets a stream bridges it square on.
+//! - **Promenades** pave the bank in the middle of a town, behind a low stone edge.
 //! - **Plots** line each side of a street in a row, front to the street, sides square to it,
 //!   every plot taking its boundary from its neighbour (plot series: Bereczki 2024, *The
 //!   Miskolc Method*).
@@ -23,7 +28,7 @@
 
 use glam::DVec2;
 
-use super::river_sdf::RiverSegment;
+use super::river_sdf::{RiverSegment, drawn_at};
 use crate::world::{World, flags};
 
 /// Size exaggeration of houses and trees, and the spacing the layout is made at.
@@ -54,6 +59,10 @@ impl Span {
 pub enum Kind {
     Building = 0,
     Hedge = 1,
+    /// Spans a channel along its length: `Wall::Boards` a timber one, `Wall::Stone` arches.
+    Bridge = 2,
+    /// The low stone edge of a promenade.
+    Quay = 3,
 }
 
 /// Keep in step with `ROOF_*` in art/houses.wgsl.
@@ -124,6 +133,8 @@ pub enum PlotKind {
     Field = 5,
     /// The whole plot behind its hedge: grazed grass.
     Toft = 6,
+    /// Paving between a riverside street and the water.
+    Promenade = 7,
 }
 
 /// An oriented rectangle painted onto the ground.
@@ -236,6 +247,16 @@ impl Rect {
 /// Dry bank kept between a stream's channel and anything built or walked (m).
 const BANK_M: f64 = 9.0;
 
+/// From the channel's edge to the middle of a riverside street, and to the hearth (m).
+const RIVERSIDE_M: f64 = 15.0;
+const HEARTH_BACK_M: f64 = 38.0;
+/// The same for a settlement that only touches the water at one edge.
+const SET_BACK_M: f64 = 210.0;
+
+/// The widest half-channel a village can bridge, and the least room between bridges (m).
+const MAX_BRIDGE_HALF_M: f64 = 16.0;
+const BRIDGE_GAP_M: f64 = 150.0;
+
 /// How far from the hearth the layout looks for streams (m): past the last field.
 const REACH_M: f64 = 1_400.0;
 
@@ -244,26 +265,99 @@ const REACH_M: f64 = 1_400.0;
 struct Land<'a> {
     world: &'a World,
     cell_m: f64,
-    /// Points along each channel near the hearth, with its half-width there.
-    streams: Vec<(DVec2, f64)>,
+    streams: Vec<Channel>,
 }
 
-/// Points along the channels no more than 4 m apart, with their half-widths.
-fn channel_points(rivers: &[RiverSegment]) -> impl Iterator<Item = (DVec2, f64)> + '_ {
+/// A point on a drawn channel, with its half-width and direction there.
+#[derive(Clone, Copy)]
+struct Channel {
+    p: DVec2,
+    hw: f64,
+    dir: DVec2,
+}
+
+impl Channel {
+    /// Distance from the channel's edge.
+    fn edge(&self, p: DVec2) -> f64 {
+        self.p.distance(p) - self.hw
+    }
+
+    /// Across the channel, towards the side `p` is on.
+    fn side(&self, p: DVec2) -> DVec2 {
+        let n = DVec2::new(-self.dir.y, self.dir.x);
+        if n.dot(p - self.p) < 0.0 { -n } else { n }
+    }
+}
+
+/// Points along the channels where they are drawn, no more than 4 m apart.
+fn channel_points(rivers: &[RiverSegment]) -> impl Iterator<Item = Channel> + '_ {
     rivers.iter().flat_map(|r| {
-        let p = |a: [f32; 2]| DVec2::new(f64::from(a[0]), f64::from(a[1]));
-        let (a, b) = (p(r.p0), p(r.p1));
+        let [a, b] = [r.p0, r.p1].map(|p| {
+            let [x, y] = drawn_at(p);
+            DVec2::new(f64::from(x), f64::from(y))
+        });
         let hw = f64::from(r.half_width_m[0].max(r.half_width_m[1]));
         let n = (a.distance(b) / 4.0).ceil().max(1.0) as u32;
-        (0..=n).map(move |i| (a.lerp(b, f64::from(i) / f64::from(n)), hw))
+        let dir = (b - a).normalize_or(DVec2::X);
+        (0..=n).map(move |i| Channel { p: a.lerp(b, f64::from(i) / f64::from(n)), hw, dir })
     })
 }
 
 /// The grid cells a drawn channel runs through.
 pub fn channel_cells(rivers: &[RiverSegment], cell_m: f64) -> std::collections::HashSet<(i64, i64)> {
     channel_points(rivers)
-        .map(|(p, _)| ((p.x / cell_m).floor() as i64, (p.y / cell_m).floor() as i64))
+        .map(|c| ((c.p.x / cell_m).floor() as i64, (c.p.y / cell_m).floor() as i64))
         .collect()
+}
+
+/// How much the people starting at a cell are drawn to water, 0 to 1.
+pub fn water_pull(world_seed: u64, x: i64, y: i64) -> f64 {
+    hash01(world_seed as u32 ^ (x as u32).rotate_left(16), y as u32, 70)
+}
+
+/// The hearth of a settlement founded near `near`. With little `pull` to water that is the
+/// place itself; with more it lies back from a stream, and with a strong one on the bank of the stream there, at the
+/// place easiest to cross (narrow and straight, clear of any fork, with gentle ground on both
+/// sides), or `near` itself where
+/// there is no stream to settle on.
+pub fn river_site(world: &World, cell_m: f64, rivers: &[RiverSegment], near: DVec2, pull: f64) -> DVec2 {
+    if pull < 0.3 {
+        return near;
+    }
+    let back = if pull < 0.55 { SET_BACK_M } else { HEARTH_BACK_M };
+    let streams = channel_points(rivers).filter(|c| c.p.distance(near) < 900.0).collect();
+    let land = Land { world, cell_m, streams };
+    let banks = |c: &Channel| {
+        let n = DVec2::new(-c.dir.y, c.dir.x);
+        [n, -n].map(|n| c.p + n * (c.hw + back))
+    };
+    let grade = |p: DVec2, c: &Channel| {
+        let out = (p - c.p).normalize_or_zero();
+        [0.0, 60.0, 130.0].iter().map(|d| land.gradient(p + out * *d).length()).sum::<f64>() / 3.0
+    };
+    land.streams
+        .iter()
+        .filter(|c| c.hw < MAX_BRIDGE_HALF_M && c.p.distance(near) < 600.0)
+        .filter(|c| {
+            banks(c).iter().all(|b| land.free_of(*b, flags::IS_COAST) && land.walkable(*b))
+        })
+        .map(|c| {
+            let [a, b] = banks(c);
+            let (ga, gb) = (grade(a, c), grade(b, c));
+            // How much of the water about it runs some other way: a fork, or a sharp bend.
+            let (mut about, mut askew) = (0.0, 0.0);
+            for o in land.streams.iter().filter(|o| o.p.distance(c.p) < 110.0) {
+                about += 1.0;
+                askew += 1.0 - o.dir.dot(c.dir).abs();
+            }
+            let cost = c.p.distance(near) / 250.0
+                + (ga + gb) * 6.0
+                + c.hw / 16.0
+                + 5.0 * askew / about;
+            (cost, if ga <= gb { a } else { b })
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(near, |s| s.1)
 }
 
 impl Land<'_> {
@@ -278,10 +372,9 @@ impl Land<'_> {
             .is_some_and(|i| self.world.terrain.is_land(i) && self.world.terrain.flags[i] & no == 0)
     }
 
-    /// Land a street can cross: it stops at rivers (no bridges yet).
+    /// Dry land a street can run over; it takes a bridge to go on past a stream.
     fn walkable(&self, p: DVec2) -> bool {
-        self.free_of(p, flags::IS_RIVER)
-            && self.streams.iter().all(|(q, hw)| q.distance(p) > hw + BANK_M)
+        self.free_of(p, 0) && self.streams.iter().all(|c| c.edge(p) > BANK_M)
     }
 
     /// Dry land to build on or till, all over a rectangle.
@@ -289,8 +382,8 @@ impl Land<'_> {
         r.corners()
             .iter()
             .chain([&r.c])
-            .all(|p| self.free_of(*p, flags::IS_RIVER | flags::IS_COAST))
-            && self.streams.iter().all(|(q, hw)| r.distance(*q) > hw + BANK_M)
+            .all(|p| self.free_of(*p, flags::IS_COAST))
+            && self.streams.iter().all(|c| r.distance(c.p) > c.hw + BANK_M)
     }
 
     fn height(&self, p: DVec2) -> f64 {
@@ -307,6 +400,27 @@ impl Land<'_> {
             + (at(0, 1) * (1.0 - fx) + at(1, 1) * fx) * fy
     }
 
+    /// The channel nearest `p`, of those at least `min_hw` half-wide.
+    fn channel(&self, p: DVec2, min_hw: f64) -> Option<Channel> {
+        self.streams
+            .iter()
+            .filter(|c| c.hw >= min_hw)
+            .min_by(|a, b| a.edge(p).total_cmp(&b.edge(p)))
+            .copied()
+    }
+
+    /// Where a street heading along `heading` at `p` would bridge the stream before it: the
+    /// two bridgeheads, square across the channel.
+    fn crossing(&self, p: DVec2, heading: f64) -> Option<Bridge> {
+        let c = self.channel(p + unit(heading) * BANK_M, 0.0)?;
+        let over = -c.side(p);
+        let reach = c.hw + BANK_M + 3.0;
+        let (a, b) = (c.p - over * reach, c.p + over * reach);
+        let square = unit(heading).dot(over) > 0.4;
+        let ok = square && c.hw < MAX_BRIDGE_HALF_M && c.edge(p) < 40.0;
+        (ok && self.walkable(a) && self.walkable(b)).then_some(Bridge { a, b })
+    }
+
     /// Uphill direction and steepness (m per m).
     fn gradient(&self, p: DVec2) -> DVec2 {
         let e = self.cell_m * 0.5;
@@ -317,21 +431,21 @@ impl Land<'_> {
         ) / (2.0 * e)
     }
 
-    /// The nearest channel, or river or shore cell centre within `max_cells`, of `p`.
+    /// The water nearest `p`: a channel, or the centre of a wet cell within `max_cells`.
     fn nearest_water(&self, p: DVec2, max_cells: i64) -> Option<DVec2> {
         let t = &self.world.terrain;
         let c = (p / self.cell_m).floor();
         let mut best: Option<(f64, DVec2)> = self
             .streams
             .iter()
-            .map(|(q, _)| (q.distance(p), *q))
+            .map(|c| (c.p.distance(p), c.p))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         for dy in -max_cells..=max_cells {
             for dx in -max_cells..=max_cells {
                 let Some(i) = t.index(c.x as i64 + dx, c.y as i64 + dy) else {
                     continue;
                 };
-                if t.is_land(i) && (t.flags[i] & flags::IS_RIVER) == 0 {
+                if t.is_land(i) {
                     continue;
                 }
                 let w = (c + DVec2::new(dx as f64 + 0.5, dy as f64 + 0.5)) * self.cell_m;
@@ -349,32 +463,97 @@ impl Land<'_> {
 const STREET_HALF_M: f64 = 3.45;
 const VERGE_M: f64 = 1.6;
 
-/// Walks a street from `p`: at every step it bends towards the easiest of a few headings
-/// (least climb, least turning, towards `goal` if there is one).
-fn walk(land: &Land, p: DVec2, heading: f64, len: f64, goal: Option<DVec2>, seed: u32) -> Vec<DVec2> {
+/// A bridge from bank to bank.
+#[derive(Clone, Copy)]
+struct Bridge {
+    a: DVec2,
+    b: DVec2,
+}
+
+/// What draws a street on.
+#[derive(Clone, Copy)]
+enum Way {
+    /// The easiest ground.
+    Open,
+    /// The easiest ground towards a place.
+    To(DVec2),
+    /// Along the bank of a stream at least this half-wide.
+    Bank(f64),
+}
+
+/// A street as walked: `over[j]` is set where the step to point `j` is a bridge.
+struct Path {
+    points: Vec<DVec2>,
+    over: Vec<bool>,
+    way: Way,
+    /// How much later its plots are taken than their distance says (m).
+    late: f64,
+}
+
+/// Walks a street from `p`. Along a bank it keeps to the channel's bends; elsewhere at every
+/// step it bends towards the easiest of a few headings (least climb, least turning). Where a
+/// stream stops it, it bridges it if there is room for another bridge.
+fn walk(
+    land: &Land,
+    p: DVec2,
+    heading: f64,
+    len: f64,
+    way: Way,
+    seed: u32,
+    bridges: &mut Vec<Bridge>,
+) -> Path {
     let step = 6.0 * HOUSE_SCALE;
-    let mut path = vec![p];
-    let (mut p, mut heading) = (p, heading);
+    let mut path = Path { points: vec![p], over: vec![false], way, late: 0.0 };
+    let (mut p, mut heading, mut way) = (p, heading, way);
     for j in 0..(len / step) as u32 {
-        let drift = (hash01(seed, j, 4) - 0.5) * 0.3;
-        let cost = |turn: f64| {
-            let h = heading + drift + turn;
-            let q = p + unit(h) * step * 2.0;
-            let climb = (land.height(q) - land.height(p)).abs() / (step * 2.0);
-            let away = goal.map_or(0.0, |g| 1.0 - unit(h).dot((g - p).normalize_or_zero()));
-            climb * 6.0 + turn.abs() * 0.5 + away * 1.5
+        let bank = match way {
+            Way::Bank(hw) => land.channel(p, hw),
+            _ => None,
         };
-        let turn = [0.0, -0.12, 0.12, -0.24, 0.24]
-            .into_iter()
-            .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
-            .unwrap_or(0.0);
-        heading += drift + turn;
-        let next = p + unit(heading) * step;
-        if !land.walkable(next) {
-            break;
+        if let Some(c) = bank {
+            let t = if c.dir.dot(unit(heading)) < 0.0 { -c.dir } else { c.dir };
+            let back = ((RIVERSIDE_M - c.edge(p)) * 0.07).clamp(-0.8, 0.8);
+            heading = angle(t + c.side(p) * back);
+        } else {
+            let drift = (hash01(seed, j, 4) - 0.5) * 0.3;
+            let cost = |turn: f64| {
+                let h = heading + drift + turn;
+                let q = p + unit(h) * step * 2.0;
+                let climb = (land.height(q) - land.height(p)).abs() / (step * 2.0);
+                let away = match way {
+                    Way::To(g) => 1.0 - unit(h).dot((g - p).normalize_or_zero()),
+                    _ => 0.0,
+                };
+                climb * 6.0 + turn.abs() * 0.5 + away * 1.5
+            };
+            let turn = [0.0, -0.12, 0.12, -0.24, 0.24]
+                .into_iter()
+                .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
+                .unwrap_or(0.0);
+            heading += drift + turn;
         }
-        p = next;
-        path.push(p);
+        let next = p + unit(heading) * step;
+        if land.walkable(next) {
+            p = next;
+            path.points.push(p);
+            path.over.push(false);
+            continue;
+        }
+        let mid = |b: &Bridge| b.a.lerp(b.b, 0.5);
+        let Some(b) = land
+            .crossing(p, heading)
+            .filter(|b| bridges.iter().all(|o| mid(o).distance(mid(b)) > BRIDGE_GAP_M))
+        else {
+            break;
+        };
+        bridges.push(b);
+        path.points.extend([b.a, b.b]);
+        path.over.extend([false, true]);
+        p = b.b;
+        heading = angle(b.b - b.a);
+        if let Way::To(_) = way {
+            way = Way::Open; // that was the water it was going to
+        }
     }
     path
 }
@@ -417,41 +596,71 @@ pub fn layout(
 ) -> Settlement {
     let s = HOUSE_SCALE;
     let tau = std::f64::consts::TAU;
-    let streams = channel_points(rivers).filter(|(p, _)| p.distance(hearth) < REACH_M).collect();
+    let streams = channel_points(rivers).filter(|c| c.p.distance(hearth) < REACH_M).collect();
     let land = Land { world, cell_m, streams };
 
-    // Streets: three or four out from the green, the first to water, then a lane off each.
-    let water = land.nearest_water(hearth, 8);
+    // The way to water first; it goes on over a stream if it can.
+    let water = land.nearest_water(hearth, 8).filter(|w| w.distance(hearth) < 450.0);
     let base = water.map_or(hash01(seed, 0, 1) * tau, |w| angle(w - hearth));
-    let arms = 3 + seed % 2;
-    let mut streets: Vec<Vec<DVec2>> = Vec::new();
-    for k in 0..arms {
-        let goal = if k == 0 { water } else { None };
-        let bend = if k == 0 { 0.0 } else { (hash01(seed, k, 2) - 0.5) * 0.5 };
-        let heading = base + f64::from(k) / f64::from(arms) * tau + bend;
-        let len = (130.0 + hash01(seed, k, 3) * 60.0) * s;
-        let len = goal.map_or(len, |w| len.max(w.distance(hearth)));
-        let path = walk(&land, hearth + unit(heading) * 7.0 * s, heading, len, goal, seed ^ (k * 977 + 1));
-        if path.len() >= 3 {
-            streets.push(path);
+    let len = |k: u32| (130.0 + hash01(seed, k, 3) * 60.0) * s;
+    let salt = |k: u32| seed ^ (k * 977 + 1);
+    let mut bridges: Vec<Bridge> = Vec::new();
+    let mut streets: Vec<Path> = Vec::new();
+    let from_green = |heading: f64| hearth + unit(heading) * 7.0 * s;
+    let to = water.map_or(Way::Open, Way::To);
+    let first = len(0).max(water.map_or(0.0, |w| w.distance(hearth)));
+    streets.push(walk(&land, from_green(base), base, first, to, salt(0), &mut bridges));
+    let at_crossing = |b: &&Bridge| b.a.distance(hearth) < HEARTH_BACK_M * 2.0;
+    if let Some(&main) = bridges.first().filter(at_crossing) {
+        // Streets along both banks from the bridge, up and down stream; the far ones later.
+        let c = land.channel(main.a.lerp(main.b, 0.5), 0.0).expect("a bridge has a stream");
+        for (n, head) in [main.a, main.b].into_iter().enumerate() {
+            let start = c.p + c.side(head) * (c.hw + RIVERSIDE_M);
+            for (m, t) in [c.dir, -c.dir].into_iter().enumerate() {
+                let k = (1 + n * 2 + m) as u32;
+                let bank = Way::Bank(c.hw * 0.6);
+                let mut path = walk(&land, start, angle(t), len(k), bank, salt(k), &mut bridges);
+                path.late = n as f64 * 30.0 * s;
+                streets.push(path);
+            }
+        }
+        let heading = base + tau * 0.5 + (hash01(seed, 5, 2) - 0.5) * 0.7;
+        streets.push(walk(&land, from_green(heading), heading, len(5), Way::Open, salt(5), &mut bridges));
+    } else {
+        let arms = 3 + seed % 2;
+        for k in 1..arms {
+            let bend = (hash01(seed, k, 2) - 0.5) * 0.5;
+            let heading = base + f64::from(k) / f64::from(arms) * tau + bend;
+            streets.push(walk(&land, from_green(heading), heading, len(k), Way::Open, salt(k), &mut bridges));
         }
     }
+    // A lane off each street that is not itself on a bank.
     for k in 0..streets.len() {
         let kh = k as u32;
-        let at = length(&streets[k]) * (0.38 + 0.2 * hash01(seed, kh, 20));
-        let Some((p, h)) = along(&streets[k], at) else { continue };
+        if matches!(streets[k].way, Way::Bank(_)) {
+            continue;
+        }
+        let at = length(&streets[k].points) * (0.45 + 0.2 * hash01(seed, kh, 20));
+        let Some((p, h)) = along(&streets[k].points, at) else { continue };
         let side = if hash01(seed, kh, 21) < 0.5 { -1.0 } else { 1.0 };
         let heading = h + side * (1.35 + 0.3 * hash01(seed, kh, 22));
-        let mut path = walk(&land, p, heading, 95.0 * s, None, seed ^ (kh * 977 + 501));
-        // It ends short of any other street.
-        let clear = path.iter().skip(3).position(|q| {
-            streets.iter().any(|o| o.iter().any(|r| r.distance(*q) < 26.0 * s))
+        let mut none = bridges.clone();
+        let mut path = walk(&land, p, heading, 95.0 * s, Way::Open, seed ^ (kh * 977 + 501), &mut none);
+        // It ends at a stream, or short of any other street.
+        let clear = (3..path.points.len()).find(|&i| {
+            path.over[i]
+                || streets.iter().flat_map(|o| &o.points).any(|r| r.distance(path.points[i]) < 26.0 * s)
         });
-        path.truncate(clear.map_or(path.len(), |i| i + 3));
-        if path.len() >= 5 {
+        let n = clear.unwrap_or(path.points.len());
+        path.points.truncate(n);
+        path.over.truncate(n);
+        path.late = 40.0 * s;
+        if n >= 5 && !path.over.contains(&true) {
             streets.push(path);
         }
     }
+    streets.retain(|p| p.points.len() >= 3);
+    let street_points: Vec<DVec2> = streets.iter().flat_map(|p| p.points.iter().copied()).collect();
 
     // Plots: a row down each side of each street, each starting where the last one ended.
     let mut tofts: Vec<Toft> = Vec::new();
@@ -460,14 +669,14 @@ pub fn layout(
         for (n, side) in [-1.0, 1.0].into_iter().enumerate() {
             let row = (k * 2 + n) as u32;
             let gable_on = hash01(seed, row, 30) < 0.4;
-            let total = length(path);
-            let mut at = if k < arms as usize { 9.0 * s } else { 5.0 * s };
+            let total = length(&path.points);
+            let mut at = 5.0 * s;
             let mut in_row = 0;
             let mut i = row * 64;
             while at < total {
                 i += 1;
                 let width = (15.0 + 6.0 * hash01(seed, i, 31)) * s;
-                let Some((p, h)) = along(path, at + width * 0.5) else { break };
+                let Some((p, h)) = along(&path.points, at + width * 0.5) else { break };
                 let out = unit(h + side * std::f64::consts::FRAC_PI_2);
                 // Rect-local +y points away from the street on either side.
                 let yaw = if side > 0.0 { h } else { h + std::f64::consts::PI };
@@ -479,7 +688,7 @@ pub fn layout(
                     let r = Rect { c: p + out * (front + half.y), yaw, half };
                     let steep = land.gradient(r.c).length() > 0.32;
                     let clear = !tofts.iter().any(|t| t.rect.overlaps(&r, 2.0))
-                        && !streets.iter().flatten().any(|q| r.distance(*q) < STREET_HALF_M)
+                        && !street_points.iter().any(|q| r.distance(*q) < STREET_HALF_M)
                         && r.distance(hearth) > 8.0 * s;
                     (clear && !steep && land.dry(&r)).then_some(r)
                 });
@@ -504,8 +713,7 @@ pub fn layout(
         .enumerate()
         .map(|(i, t)| {
             let d = t.rect.c.distance(hearth);
-            let lane = if t.street >= arms as usize { 40.0 * s } else { 0.0 };
-            (d * (0.8 + 0.4 * hash01(seed, i as u32, 33)) + lane, i)
+            (d * (0.8 + 0.4 * hash01(seed, i as u32, 33)) + streets[t.street].late, i)
         })
         .collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -545,12 +753,12 @@ pub fn layout(
     }
 
     // A street reaches as far as the plots taken along it; the way to water is there first.
-    for (k, points) in streets.iter().enumerate() {
-        let from = points
-            .iter()
-            .enumerate()
-            .map(|(j, _)| {
-                if k == 0 {
+    // Where it crosses, the bridge carries it: timber at first, stone once the place has grown.
+    for (k, path) in streets.iter().enumerate() {
+        let points = &path.points;
+        let mut from: Vec<f32> = (0..points.len())
+            .map(|j| {
+                if k == 0 && !path.over[..=j].contains(&true) {
                     return 0.0;
                 }
                 points[j..]
@@ -561,17 +769,48 @@ pub fn layout(
                     .fold(0.95, f32::min)
             })
             .collect();
+        for j in (1..points.len()).filter(|j| path.over[*j]) {
+            let (a, b) = (points[j - 1], points[j]);
+            let built = if k == 0 { from[j].min(0.12) } else { from[j] };
+            let stone = built.max(0.5);
+            let look = House {
+                kind: Kind::Bridge,
+                pos: a.lerp(b, 0.5),
+                yaw: angle(b - a) as f32,
+                length: a.distance(b) as f32,
+                width: 3.2 * HOUSE_SCALE as f32,
+                wall_m: 0.8,
+                wall: Wall::Boards,
+                seed: seed ^ j as u32,
+                span: Span { from: built, until: stone },
+                ..PLAIN
+            };
+            out.houses.push(look);
+            group += 1;
+            out.plots.push(Plot {
+                pos: look.pos,
+                yaw: look.yaw,
+                half: [look.length * 0.5, look.width * 0.5],
+                kind: PlotKind::Footprint,
+                span: Span::from(built),
+                group,
+            });
+            let wall_m = (a.distance(b) * 0.075) as f32;
+            out.houses.push(House { wall: Wall::Stone, wall_m, span: Span::from(stone), ..look });
+            from[j] = f32::MAX; // nothing is worn on the ground there
+        }
         out.streets.push(Street { points: points.clone(), from });
     }
+    promenade(&mut out, &land, &streets, &bridges, &mut group, seed);
 
-    fields(&mut out, &land, &tofts, &streets, group + 1, seed);
+    fields(&mut out, &land, &tofts, &street_points, group + 1, seed);
     out.plots.sort_by_key(|p| p.group);
 
     // The big tree: on the edge of the green, away from the way to water.
     let a = base + std::f64::consts::PI + (hash01(seed, 3, 12) - 0.5) * 1.2;
     let tree = (0..12).map(|j| hearth + unit(a + f64::from(j) * 0.5) * 11.0 * s).find(|t| {
         tofts.iter().all(|p| p.rect.distance(*t) > 4.0 * s)
-            && streets.iter().flatten().all(|q| q.distance(*t) > 5.0 * s)
+            && street_points.iter().all(|q| q.distance(*t) > 5.0 * s)
     });
     out.landmark_tree = tree.filter(|t| land.walkable(*t));
     out
@@ -810,12 +1049,68 @@ fn build_hall(out: &mut Settlement, t: &Toft, seed: u32) {
     push_volume(out, t, &Volume { x: 0.0, y: ty, turn, length: tw, width: tw * 0.98, wall: 15.0 * s, pitch: 1.5 }, look);
 }
 
+/// Paves the bank between the riverside streets and the water, in the middle of a town, with a
+/// low stone edge. It spreads out from the bridge as the town grows.
+fn promenade(
+    out: &mut Settlement,
+    land: &Land,
+    streets: &[Path],
+    bridges: &[Bridge],
+    group: &mut u32,
+    seed: u32,
+) {
+    const EDGE_M: f64 = 4.5; // of the paving, from the channel's
+    let s = HOUSE_SCALE;
+    let reach = 75.0 * s;
+    for path in streets {
+        let Way::Bank(hw) = path.way else { continue };
+        *group += 1;
+        for (j, w) in path.points.windows(2).enumerate() {
+            let m = w[0].lerp(w[1], 0.5);
+            let d = m.distance(path.points[0]);
+            let Some(c) = land.channel(m, hw).filter(|_| d < reach) else { continue };
+            let n = c.side(m);
+            let depth = c.edge(m) - STREET_HALF_M - EDGE_M;
+            let on_bridge = bridges.iter().any(|b| b.a.lerp(b.b, 0.5).distance(c.p) < 6.0 * s);
+            let edge = c.p + n * (c.hw + EDGE_M);
+            // It stops where a side stream comes in.
+            let clear = land.streams.iter().all(|o| o.edge(edge) > EDGE_M - 1.5 && o.edge(m) > BANK_M);
+            if path.over[j + 1] || depth < 1.0 || on_bridge || !clear {
+                continue;
+            }
+            let yaw = angle(w[1] - w[0]) as f32;
+            let long = w[0].distance(w[1]);
+            let span = Span::from((0.5 + 0.35 * d / reach) as f32);
+            out.plots.push(Plot {
+                pos: c.p + n * (c.hw + EDGE_M + depth * 0.5),
+                yaw,
+                half: [(long * 0.5 + 2.2) as f32, (depth * 0.5 + 0.6) as f32],
+                kind: PlotKind::Promenade,
+                span,
+                group: *group,
+            });
+            out.houses.push(House {
+                kind: Kind::Quay,
+                pos: edge,
+                yaw,
+                length: (long + 1.8) as f32,
+                width: 1.1,
+                wall_m: 1.2,
+                wall: Wall::Stone,
+                seed: seed ^ (*group * 64 + j as u32),
+                span,
+                ..PLAIN
+            });
+        }
+    }
+}
+
 /// Furlongs round the plots: each turned to run along the contour, the nearest first.
 fn fields(
     out: &mut Settlement,
     land: &Land,
     tofts: &[Toft],
-    streets: &[Vec<DVec2>],
+    street_points: &[DVec2],
     first_group: u32,
     seed: u32,
 ) {
@@ -837,7 +1132,7 @@ fn fields(
         let r = Rect { c, yaw, half };
         let clear = !placed.iter().any(|o| o.overlaps(&r, -3.0))
             && !tofts.iter().any(|t| t.rect.overlaps(&r, -3.0))
-            && !streets.iter().flatten().any(|q| r.distance(*q) < 5.0);
+            && !street_points.iter().any(|q| r.distance(*q) < 5.0);
         if !clear || !land.dry(&r) {
             continue;
         }
@@ -870,20 +1165,22 @@ mod tests {
         let snapped = super::super::snap_dry_hearth_site(
             &w,
             &scale,
-            &channel_cells(&rivers, scale.cell_m),
+            &rivers,
             s.x as i64,
             s.y as i64,
         );
-        let hearth = DVec2::new(snapped.x, snapped.z);
+        // Drawn to water, whatever this start's own pull is: the most to get wrong.
+        let hearth = river_site(&w, scale.cell_m, &rivers, DVec2::new(snapped.x, snapped.z), 1.0);
         let a = layout(&w, scale.cell_m, &rivers, hearth, 7);
         assert_eq!(a, layout(&w, scale.cell_m, &rivers, hearth, 7), "same seed, same plan");
-        for h in &a.houses {
+        assert!(a.houses.iter().any(|h| h.kind == Kind::Bridge), "it stands at a crossing");
+        for h in a.houses.iter().filter(|h| h.kind != Kind::Bridge) {
             let r = Rect {
                 c: h.pos,
                 yaw: f64::from(h.yaw),
                 half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5,
             };
-            assert!(channel_points(&rivers).all(|(q, hw)| r.distance(q) > hw), "house in a stream");
+            assert!(channel_points(&rivers).all(|c| r.distance(c.p) > c.hw), "house in a stream");
         }
         a
     }

@@ -107,7 +107,11 @@ fn prop_site(ii: u32) -> Site {
     if kind == 99u || size < u.eye.w * 0.5 {
         return s;
     }
+    // Nor does anything grow wild on paving, under a bridge, in a plot or on a path.
     let local = world_xz - u.origin.xz;
+    if cleared(local, 1.0, 4.5) {
+        return s;
+    }
     s.ok = true;
     s.kind = kind;
     s.base = vec3<f32>(local.x, select(bed, max(bed, water), wet), local.y);

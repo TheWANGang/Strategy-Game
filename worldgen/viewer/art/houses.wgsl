@@ -16,7 +16,10 @@
 // field. `sd_box` and `HouseF` come from the engine.
 
 // Keep in step with settlement.rs.
+const KIND_BUILDING: u32 = 0u;
 const KIND_HEDGE: u32 = 1u;
+const KIND_BRIDGE: u32 = 2u;
+const KIND_QUAY: u32 = 3u;
 const ROOF_THATCH: u32 = 0u;
 const ROOF_TILE: u32 = 1u;
 const WALL_TIMBER: u32 = 0u;
@@ -27,6 +30,10 @@ const THATCH_CELL_M: vec2<f32> = vec2<f32>(0.62, 1.15);
 const TILE_CELL_M: vec2<f32> = vec2<f32>(0.5, 0.6);
 const STONE_CELL_M: vec2<f32> = vec2<f32>(1.1, 0.6);
 const HEDGE_CELL_M: f32 = 0.55;
+// Bridges: how far piers reach below the banks, the bank at either end, a parapet's height.
+const BRIDGE_DEEP_M: f32 = 9.0;
+const BRIDGE_BANK_M: f32 = 9.0;
+const PARAPET_M: f32 = 1.4;
 
 const PART_WALL: u32 = 0u;
 const PART_ROOF: u32 = 1u;
@@ -67,6 +74,42 @@ fn house_eave(h: HouseF, px: f32) -> f32 {
     return eave_m * smoothstep(1.0, 2.0, eave_m / px);
 }
 
+// Height of a bridge's roadway above its ends: a stone one humps over its arches.
+fn bridge_top(x: f32, h: HouseF) -> f32 {
+    let t = x / (h.pos_yaw.w * 0.5);
+    return 0.15 + h.dims.y * (1.0 - t * t);
+}
+
+fn bridge_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> f32 {
+    let hl = h.pos_yaw.w * 0.5;
+    let hw = h.dims.x * 0.5;
+    let top = bridge_top(q.x, h);
+    let ends = abs(q.x) - hl;
+    let water = hl - BRIDGE_BANK_M; // half the span over water
+    // The parapet or rail, thick enough to hold a pixel.
+    let thick = max(0.32, px * 0.45);
+    let rail = max(max(abs(abs(q.z) - hw + thick) - thick, q.y - top - PARAPET_M), max(top - 0.6 - q.y, ends));
+    if st.wall == WALL_STONE {
+        let body = max(max(abs(q.z) - hw, q.y - top), max(-BRIDGE_DEEP_M - q.y, ends));
+        // Round arches between piers, as many as the span needs.
+        let n = max(round(water * 2.0 / 11.0), 1.0);
+        let bay = water * 2.0 / n;
+        let k = clamp(floor((q.x + water) / bay), 0.0, n - 1.0);
+        let ax = q.x + water - (k + 0.5) * bay;
+        let r = bay * 0.5 - 0.7;
+        let crown = bridge_top((k + 0.5) * bay - water, h) - 1.1;
+        let arch = select(abs(ax), length(vec2<f32>(ax, q.y - crown + r)), q.y > crown - r) - r;
+        return min(max(body, -arch), rail) * 0.8;
+    }
+    // Timber: a deck on pairs of posts, with an open rail.
+    let deck = max(max(abs(q.z) - hw, abs(q.y - top + 0.35) - 0.35), ends);
+    let gap = max(water * 2.0 / max(round(water * 2.0 / 6.0), 1.0), 1.0);
+    let post_x = abs(fract(q.x / gap) - 0.5) * gap;
+    let post = max(max(gap * 0.5 - 0.35 - post_x, abs(abs(q.z) - hw + 0.4) - 0.35), max(q.y - top, -BRIDGE_DEEP_M - q.y));
+    let bars = max(rail, 0.35 - abs(q.y - top - 0.55));
+    return min(min(deck, max(post, abs(q.x) - water)), bars) * 0.8;
+}
+
 // x: distance, y: part.
 fn house_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
     let st = house_style(h);
@@ -87,6 +130,13 @@ fn house_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
         let b = vec3<f32>(len * 0.5, wall * 0.75, half_w * 0.72);
         let d = sd_box(q - vec3<f32>(0.0, wall * 0.1, 0.0), b) - half_w * 0.28 - bulge - leaf;
         return vec2<f32>(d * 0.7, 0.0);
+    }
+    if st.kind == KIND_BRIDGE {
+        return vec2<f32>(bridge_sdf(q, h, st, px), 0.0);
+    }
+    if st.kind == KIND_QUAY {
+        let half = vec3<f32>(len * 0.5, (wall + 2.0) * 0.5, max(wid, px) * 0.5);
+        return vec2<f32>(sd_box(q - vec3<f32>(0.0, (wall - 2.0) * 0.5, 0.0), half), 0.0);
     }
     // Walls, with a footing running a little below the floor.
     let foot = 2.0;
@@ -316,10 +366,48 @@ fn hedge_paint(q: vec3<f32>, h: HouseF, px: f32) -> Paint {
     return o;
 }
 
+// Dressed stone, as the hall's walls: pale blocks with darker ones among them.
+fn masonry(p: vec2<f32>, h: HouseF, px: f32) -> Paint {
+    let c = laid(p, STONE_CELL_M, 0.0, px, 260u + (h.seed.x & 0xffffu));
+    if c.x > 0.45 {
+        return Paint(MAT_PLASTER, (c.x - 1.2) * 1.2, 0.0);
+    }
+    return Paint(MAT_ROCK, c.x * 1.6 + 0.1, 0.0);
+}
+
+fn bridge_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> Paint {
+    let stone = st.wall == WALL_STONE;
+    let over = q.y - bridge_top(q.x, h);
+    if n.y > 0.6 && over < 0.4 {
+        // The roadway: trodden like the street it carries, or planks laid across.
+        let c = laid(q.xz, vec2<f32>(0.9, 0.9), 0.0, px, 262u);
+        if stone {
+            return Paint(MAT_SOIL, 0.75 + (c.x - 0.5) * 0.7, 0.0);
+        }
+        let plank = hash2(vec2<i32>(i32(floor(q.x / max(0.6, px))), 5), 263u);
+        return Paint(MAT_BARK, 0.7 + (plank - 0.5) * 1.1, 0.0);
+    }
+    if !stone {
+        return Paint(MAT_BARK, 0.2, select(0.0, 0.2, over < -0.7));
+    }
+    var o = masonry(vec2<f32>(q.x + q.z, -q.y), h, px);
+    if n.y > 0.6 {
+        o.tone += 0.5; // the coping catches the light
+    }
+    o.ao = 0.3 * smoothstep(-1.0, -5.0, over);
+    return o;
+}
+
 fn house_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, px: f32) -> Paint {
     let st = house_style(h);
     if st.kind == KIND_HEDGE {
         return hedge_paint(q, h, px);
+    }
+    if st.kind == KIND_BRIDGE {
+        return bridge_paint(q, n, h, st, px);
+    }
+    if st.kind == KIND_QUAY {
+        return masonry(vec2<f32>(q.x, select(-q.y, q.z, n.y > 0.6)), h, px);
     }
     if part == PART_ROOF {
         return roof_paint(q, n, h, st, px);
