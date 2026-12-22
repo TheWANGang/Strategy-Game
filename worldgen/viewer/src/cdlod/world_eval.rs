@@ -151,6 +151,7 @@ pub(super) fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
 /// - `EVAL_HABITATS=1` adds a near and a middle view of every habitat the world has
 /// - `EVAL_STEEP=1` adds the steepest places from all eight sides, with the share of each
 ///   picture that shows no ground (any at all is a fault)
+/// - `EVAL_LAKES=1` adds lakes, their outlets and stretches of coast (`shore_sites`)
 /// - `EVAL_SITES=<sites.tsv>` (reuses exact site coordinates for A/B comparison)
 /// - `EVAL_DUMP=<dump.view.json>` (evaluates the dump's world instead of the seed list: its
 ///   preset, seed, players, room and shape; adds a `dump` site at the frame's target and
@@ -322,6 +323,15 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                     for (zl, half_w) in [("70m", 70.0_f32), ("400m", 400.0)] {
                         let rgba = renderer.render_snapshot(device, queue, target, half_w, 20.0, 36.0, w, h)?;
                         write_png(&Path::new(&out_dir).join(format!("{seed}-hab-{name}-{zl}.png")), w, h, &rgba)?;
+                    }
+                }
+            }
+            // `EVAL_LAKES=1`: lakes whole and at their outlets, and stretches of coast.
+            if std::env::var("EVAL_LAKES").is_ok() {
+                for (name, target, half_w) in shore_sites(&world, scale.cell_m) {
+                    let rgba = renderer.render_snapshot(device, queue, target, half_w, 20.0, 36.0, w, h)?;
+                    if !no_images {
+                        write_png(&Path::new(&out_dir).join(format!("{seed}-shore-{name}.png")), w, h, &rgba)?;
                     }
                 }
             }
@@ -1007,6 +1017,51 @@ fn habitat_sites(world: &World, cell: f32) -> Vec<(String, DVec3)> {
             (format!("{:?}", worldgen::landscape::Habitat::from_u8(k as u8)), DVec3::new(x * cell as f64, y, z * cell as f64))
         })
         .collect()
+}
+
+/// Lakes from the biggest down to the common small ones, each whole and at its outlet, and
+/// three stretches of coast: name, middle and half-width of the view (m).
+fn shore_sites(world: &World, cell_m: f64) -> Vec<(String, DVec3, f32)> {
+    let t = &world.terrain;
+    let w = t.width;
+    let at = |x: f64, y: f64, h: f32| DVec3::new((x + 0.5) * cell_m, h as f64, (y + 0.5) * cell_m);
+    let mut lakes: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
+    for i in 0..w * t.height {
+        if t.is_land(i) && t.bathymetry_m[i] > 0.0 {
+            lakes.entry(t.basin_id[i]).or_default().push(i);
+        }
+    }
+    let mut lakes: Vec<Vec<usize>> = lakes.into_values().filter(|l| l.len() >= 4).collect();
+    lakes.sort_by_key(|l| std::cmp::Reverse(l.len()));
+    let mut sites = Vec::new();
+    for (name, share) in [("biggest", 0.0), ("big", 0.03), ("middling", 0.2), ("small", 0.6)] {
+        let Some(l) = lakes.get((lakes.len() as f32 * share) as usize) else {
+            continue;
+        };
+        let span = |f: &dyn Fn(usize) -> usize| {
+            let (a, b) = l.iter().map(|&i| f(i)).fold((usize::MAX, 0), |(a, b), v| (a.min(v), b.max(v)));
+            (0.5 * (a + b) as f64, (b - a) as f64 + 1.0)
+        };
+        let ((cx, sx), (cy, sy)) = (span(&|i| i % w), span(&|i| i / w));
+        let level = t.water_level_m[l[0]];
+        let half_w = ((0.5 * sx).max(0.9 * sy) * 1.25 * cell_m).max(250.0) as f32;
+        sites.push((name.to_string(), at(cx, cy, level), half_w));
+        let out = l.iter().max_by_key(|&&i| t.flow_accum[i]).unwrap();
+        sites.push((format!("{name}-outlet"), at((out % w) as f64, (out / w) as f64, level), 200.0));
+    }
+    let coast: Vec<usize> = (0..w * t.height)
+        .filter(|&i| {
+            let (x, y) = (i % w, i / w);
+            let sea = |dx: i64, dy: i64| t.index(x as i64 + dx, y as i64 + dy).is_some_and(|j| !t.is_land(j));
+            t.is_land(i) && x > 30 && y > 30 && x + 30 < w && y + 30 < t.height && (sea(1, 0) || sea(0, 1) || sea(-1, 0) || sea(0, -1))
+        })
+        .collect();
+    for (k, half_w) in [400.0, 1_500.0, 4_000.0].into_iter().enumerate() {
+        if let Some(&i) = coast.get(coast.len() * (2 * k + 1) / 6) {
+            sites.push((format!("coast-{k}"), at((i % w) as f64, (i / w) as f64, t.sea_level_m), half_w));
+        }
+    }
+    sites
 }
 
 /// The steepest places, a couple of kilometres apart and as far from the world's edge.

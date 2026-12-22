@@ -892,39 +892,43 @@ pub fn extract_river_network(
     (out, mouths, levels)
 }
 
+// The CPU mirror of the noises in noise.wgsl.
+fn hash2(x: i32, y: i32, salt: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
+        ^ (y as u32).wrapping_mul(0x85EB_CA77)
+        ^ salt.wrapping_mul(0x27D4_EB2F);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h >> 8) as f32 / 16_777_216.0
+}
+
+fn vnoise(x: f32, y: f32, salt: u32) -> f32 {
+    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+    let sm = |f: f32| f * f * (3.0 - 2.0 * f);
+    let (sx, sy) = (sm(x - x.floor()), sm(y - y.floor()));
+    let row = |j: i32| {
+        let (a, b) = (hash2(ix, j, salt), hash2(ix + 1, j, salt));
+        a + (b - a) * sx
+    };
+    row(iy) + (row(iy + 1) - row(iy)) * sy
+}
+
+pub(super) fn gnoise(x: f32, y: f32, salt: u32) -> f32 {
+    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+    let (fx, fy) = (x - x.floor(), y - y.floor());
+    let sm = |f: f32| f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let at = |i: i32, j: i32| {
+        let a = hash2(ix + i, iy + j, salt) * std::f32::consts::TAU;
+        a.cos() * (fx - i as f32) + a.sin() * (fy - j as f32)
+    };
+    let row = |j: i32| at(0, j) + (at(1, j) - at(0, j)) * sm(fx);
+    (0.5 + 0.75 * (row(0) + (row(1) - row(0)) * sm(fy))).clamp(0.0, 1.0)
+}
+
 /// Where the stream through network point `p` is drawn: the CPU mirror of `river_warp` in
 /// synth.wgsl (streams wander at every scale from 230 m down).
 pub fn drawn_at(p: [f32; 2]) -> [f32; 2] {
-    fn hash2(x: i32, y: i32, salt: u32) -> f32 {
-        let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
-            ^ (y as u32).wrapping_mul(0x85EB_CA77)
-            ^ salt.wrapping_mul(0x27D4_EB2F);
-        h ^= h >> 15;
-        h = h.wrapping_mul(0x2C1B_3C6D);
-        h ^= h >> 12;
-        (h >> 8) as f32 / 16_777_216.0
-    }
-    fn vnoise(x: f32, y: f32, salt: u32) -> f32 {
-        let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-        let sm = |f: f32| f * f * (3.0 - 2.0 * f);
-        let (sx, sy) = (sm(x - x.floor()), sm(y - y.floor()));
-        let row = |j: i32| {
-            let (a, b) = (hash2(ix, j, salt), hash2(ix + 1, j, salt));
-            a + (b - a) * sx
-        };
-        row(iy) + (row(iy + 1) - row(iy)) * sy
-    }
-    fn gnoise(x: f32, y: f32, salt: u32) -> f32 {
-        let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-        let (fx, fy) = (x - x.floor(), y - y.floor());
-        let sm = |f: f32| f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-        let at = |i: i32, j: i32| {
-            let a = hash2(ix + i, iy + j, salt) * std::f32::consts::TAU;
-            a.cos() * (fx - i as f32) + a.sin() * (fy - j as f32)
-        };
-        let row = |j: i32| at(0, j) + (at(1, j) - at(0, j)) * sm(fx);
-        (0.5 + 0.75 * (row(0) + (row(1) - row(0)) * sm(fy))).clamp(0.0, 1.0)
-    }
     let warp = |x: [f32; 2]| {
         let (u, v) = (x[0] / 230.0, x[1] / 230.0);
         let mut w = [(vnoise(u, v, 51) - 0.5) * 38.0, (vnoise(u + 13.7, v + 7.3, 53) - 0.5) * 38.0];
