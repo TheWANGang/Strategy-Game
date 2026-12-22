@@ -153,9 +153,8 @@ fn cs_look(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i32(gid.x) >= n || i32(gid.y) >= n {
         return;
     }
-    let s = vec2<i32>(gid.xy);
-    let c = lat_point_of(s);
-    let idx = u32(s.y * n + s.x);
+    let c = lat.a.xy + vec2<i32>(gid.xy);
+    let idx = lat_slot(c);
     if lat_weight(c) <= 0.01 {
         return;
     }

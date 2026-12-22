@@ -780,7 +780,7 @@ fn stream_coords(k: u32) -> vec2<f32> {
 fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
     g_stream = 0u;
     // The scale drawn on screen (`texel` is the coarser one the look was tuned at).
-    let fine = min(texel, max(u.eye.w, 0.25));
+    let fine = min(texel, exp2(f32(river_zoom_step()) * 0.25));
     let gb = ground_base(world_xz, texel, fine);
     let relief = p.misc.x;
     var bed = gb.bed;

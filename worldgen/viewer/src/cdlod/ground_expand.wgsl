@@ -5,16 +5,17 @@
 // The ground in three layers.
 //   Expand (`cs_expand`): the world's synthesis at every point of a world-fixed square lattice
 //     (spacing `fine`, nested by zoom as in `dab_at`), kept in a world-anchored ring: point c
-//     lives in slot c mod n, keyed by c and the spacing, so a frame synthesises only the points
-//     that newly came into the window (a strip when panning; everything after a zoom step).
+//     lives in slot c mod the store's side, keyed by c, the spacing and the zoom steps it was
+//     synthesised for, so a frame synthesises only the points that newly came into the window
+//     (a strip when panning or zooming out; everything after a zoom step).
 //   Look (`cs_look`): each lattice point that can show this frame decides its look once.
 //   Surface (`vs_lattice`/`fs_lattice`): a coarse grid on the same lattice (a vertex every
 //     `m` points) gives each pixel its ground point; the pixel takes the dab nearest on screen
 //     (`dab_at`) and reads that dab's look. No pixel shades the ground.
 struct Lattice {
-    a: vec4<i32>, // store window's first lattice index x, z; mesh tiles per row; store side n
+    a: vec4<i32>, // store window's first lattice index x, z; mesh tiles per row; window side n
     b: vec4<f32>, // fine spacing (m), k, grow (0..1), mesh step m (lattice points)
-    s: vec4<f32>, // target size (px)
+    s: vec4<f32>, // target size (px); store side (lattice points, at least n)
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
@@ -30,16 +31,9 @@ struct LatPoint {
 @group(1) @binding(2) var<storage, read_write> lat_out: array<LatPoint>;
 
 fn lat_slot(c: vec2<i32>) -> u32 {
-    let n = lat.a.w;
+    let n = i32(lat.s.z);
     let s = ((c % n) + n) % n;
     return u32(s.y * n + s.x);
-}
-
-// The lattice point held by store slot `s`.
-fn lat_point_of(s: vec2<i32>) -> vec2<i32> {
-    let n = lat.a.w;
-    let lo = lat.a.xy;
-    return lo + (((s - lo) % n) + n) % n;
 }
 
 // A point's weight in `dab_at` (coarse points 1; finer ones grow in over the zoom).
@@ -59,10 +53,11 @@ fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i32(gid.x) >= n || i32(gid.y) >= n {
         return;
     }
-    let s = vec2<i32>(gid.xy);
-    let c = lat_point_of(s);
-    let idx = u32(s.y * n + s.x);
-    let key = vec4<i32>(c, bitcast<i32>(lat.b.x), 1000 + river_zoom_step());
+    let c = lat.a.xy + vec2<i32>(gid.xy);
+    let idx = lat_slot(c);
+    // All of the view that `synth_at` depends on; never 0, which marks an empty slot.
+    let steps = (1000 + ground_band_step()) * 4096 + 1000 + river_zoom_step();
+    let key = vec4<i32>(c, bitcast<i32>(lat.b.x), steps);
     if all(lat_out[idx].key == key) {
         return;
     }

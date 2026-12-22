@@ -12,6 +12,8 @@ use super::gpu::*;
 const MESH_STEP: i32 = 4;
 /// Indices of one 8x8-quad tile.
 const TILE_INDICES: u32 = 384;
+/// The point store's side grows in steps of this many lattice points.
+const STORE_STEP: u32 = 256;
 
 pub(super) struct Ground {
     surface_pipeline: wgpu::RenderPipeline,
@@ -25,6 +27,8 @@ pub(super) struct Ground {
     tile_ib: wgpu::Buffer,
     /// The lattice point store (ground_expand.wgsl `LatPoint`, 64 bytes) and its side.
     store: Option<(wgpu::Buffer, i32)>,
+    /// The last frame's window into it: first lattice index (x, z) and side.
+    window: [i32; 3],
 }
 
 /// What the ground needs to know about the view.
@@ -208,13 +212,22 @@ impl Ground {
             uniform: lattice_buf,
             tile_ib: lattice_ib,
             store: None,
+            window: [0; 3],
         }
     }
 
     /// Drops every synthesised point, so the next frame synthesises the window afresh (a new
     /// world, or new river levels).
     pub fn forget(&mut self) {
-        self.store = None;
+        self.drop_store();
+    }
+
+    /// Frees the store at once. Dropping the handle is not enough in the browser, which frees a
+    /// buffer only when its garbage collector runs: hundreds of MB each, they filled the GPU.
+    fn drop_store(&mut self) {
+        if let Some((buf, _)) = self.store.take() {
+            buf.destroy();
+        }
     }
 
     /// Places the lattice over the view (spacing and growth as `dab_at`; tiles covering the
@@ -246,24 +259,29 @@ impl Ground {
         let i0 = ((v.focus_world[0] - r) / tile_m).floor() as i32 * 8;
         let j0 = ((v.focus_world[1] - r) / tile_m).floor() as i32 * 8;
         let tiles = (2.0 * r / tile_m).ceil() as i32 + 1;
-        // The point store covers the window plus a lattice point of neighbours each side; it
-        // only grows (a new side re-keys every slot, so everything is synthesised again).
+        // The window: the tiles plus a lattice point of neighbours each side. Its side changes
+        // with every bit of zoom, so the store is apart from it: in steps of STORE_STEP, and it
+        // only grows (a new side moves every slot, so everything is synthesised again).
         let n = tiles * 8 + 4;
-        if self.store.as_ref().is_none_or(|(_, sn)| *sn != n) {
+        self.window = [i0 - 2, j0 - 2, n];
+        if self.store.as_ref().is_none_or(|(_, side)| *side < n) {
+            self.drop_store();
+            let side = (n as u32).next_multiple_of(STORE_STEP) as i32;
+            let side = side.min(n_max * 8 + 4).max(n);
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cdlod lattice points"),
-                size: (n as u64) * (n as u64) * 64,
+                size: (side as u64) * (side as u64) * 64,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
-            self.store = Some((buf, n));
+            self.store = Some((buf, side));
         }
-        let store = &self.store.as_ref().unwrap().0;
+        let (store, side) = self.store.as_ref().unwrap();
         let mesh_tiles = (tiles + MESH_STEP - 1) / MESH_STEP;
         let mut bytes = [0u8; 48];
         bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[i0 - 2, j0 - 2, mesh_tiles, n]));
         bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[fine, k, grow, MESH_STEP as f32]));
-        bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[v.out[0] as f32, v.out[1] as f32, 0.0, 0.0f32]));
+        bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[v.out[0] as f32, v.out[1] as f32, *side as f32, 0.0f32]));
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
@@ -350,18 +368,18 @@ impl Ground {
         pass.draw_indexed(0..TILE_INDICES, 0, 0..f.instances);
     }
 
-    /// Reads back the current GPU lattice point store (`ground_expand.wgsl` `LatPoint`) for
-    /// sub-cell evaluation tools. Zero overhead when unused.
+    /// Reads back the last frame's window of the point store (`ground_expand.wgsl` `LatPoint`)
+    /// for sub-cell evaluation tools: its side n, and point c at slot c mod n. Zero overhead when unused.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read_store(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<Option<(i32, Vec<LatPointCpu>)>, String> {
-        let Some((store_buf, n)) = &self.store else {
+        let Some((store_buf, side)) = &self.store else {
             return Ok(None);
         };
-        let n = *n;
+        let side = *side;
         let byte_size = store_buf.size();
         let read_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod lattice readback"),
@@ -388,7 +406,15 @@ impl Ground {
         let data = slice
             .get_mapped_range()
             .map_err(|e| format!("lattice map range failed: {e}"))?;
-        let pts: Vec<LatPointCpu> = bytemuck::cast_slice(&data).to_vec();
+        let all: &[LatPointCpu] = bytemuck::cast_slice(&data);
+        let [x0, z0, n] = self.window;
+        let slot = |x: i32, z: i32, m: i32| (z.rem_euclid(m) * m + x.rem_euclid(m)) as usize;
+        let mut pts = vec![<LatPointCpu as bytemuck::Zeroable>::zeroed(); (n * n) as usize];
+        for z in z0..z0 + n {
+            for x in x0..x0 + n {
+                pts[slot(x, z, n)] = all[slot(x, z, side)];
+            }
+        }
         drop(data);
         read_buf.unmap();
         Ok(Some((n, pts)))

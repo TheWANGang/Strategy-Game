@@ -37,9 +37,8 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i32(gid.x) >= n_side || i32(gid.y) >= n_side {
         return;
     }
-    let s = vec2<i32>(gid.xy);
-    let c = lat_point_of(s);
-    let idx = u32(s.y * n_side + s.x);
+    let c = lat.a.xy + vec2<i32>(gid.xy);
+    let idx = lat_slot(c);
     if lat_weight(c) <= 0.01 {
         return;
     }
