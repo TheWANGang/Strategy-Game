@@ -163,6 +163,24 @@ impl House {
         out
     }
 
+    /// The art pixel (m) from which it is drawn on the ground, as a roof among roofs
+    /// (`far_roof` in art/ground.wgsl), and no longer traced: about two pixels to its width,
+    /// each at a moment of its own.
+    pub fn far_px(&self) -> f32 {
+        self.width / (1.7 + 0.8 * hash01(self.seed, 5, 42) as f32)
+    }
+
+    /// The look packed for the ground: whole numbers a float holds exactly.
+    pub fn far_style(&self) -> f32 {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 31.0).round() as u32;
+        (self.roof as u32
+            | (self.wall as u32) << 2
+            | q(1.0 - self.built) << 4
+            | q(self.ruin) << 9
+            | q(self.age) << 14
+            | (self.seed & 31) << 19) as f32
+    }
+
     /// The look packed for the shader (art/houses.wgsl `house_style`).
     pub fn style(&self) -> u32 {
         let q = |v: f32| (v.clamp(0.0, 1.0) * 15.0).round() as u32;
