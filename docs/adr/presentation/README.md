@@ -10,6 +10,7 @@ works on both (`transport-native`, `transport-web`), so the game targets both.
 - [0029: Multi-scale CDLOD, 2.5D volume substrate, view-ray art-pixel surfacer, and demodulated radiance](0029-cdlod-floating-origin-renderer.md)
 - [0034: Soft fog boundaries and exposed high ground](0034-fog-of-war-and-high-ground.md)
 - [0035: Railways as a drawn layer over the world](0035-railways-as-a-drawn-layer.md)
+- [0037: Canals as a drawn layer over the world](0037-canals-as-a-drawn-layer.md)
 - [0036: Parcels are stored as a tree, by difference](../sim/0036-parcel-tree.md) (in sim; §5 is
   how buildings change form without popping)
 

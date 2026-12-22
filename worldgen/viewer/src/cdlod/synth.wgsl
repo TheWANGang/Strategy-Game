@@ -837,7 +837,14 @@ fn cs_rail_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i >= arrayLength(&rg_ground) / 4u {
         return;
     }
-    let g = synth_at(rg_probe[i].xz, rg_probe[i].texel)[0];
+    var g = synth_at(rg_probe[i].xz, rg_probe[i].texel)[0];
+    // A canal is water even where only a lock or an aqueduct holds it, and a bridge must
+    // clear its boats: the bigger the canal, the taller they are.
+    let c = canal_near(rg_probe[i].xz);
+    if c.d < c.hw + 2.0 && c.way != CUT_MOUTH {
+        g.y = max(g.y, select(c.water, c.bank, c.way != CUT_EARTH) + 4.0 * c.class_);
+        g.x = min(g.x, g.y - 1.0);
+    }
     for (var k = 0u; k < 4u; k++) {
         rg_ground[i * 4u + k] = g[k];
     }

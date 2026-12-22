@@ -26,6 +26,8 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 - View > Railways (or `RAILWAYS=1`): lines between the settlements with trains running on
   them, off by default
   ([ADR 0035](../../docs/adr/presentation/0035-railways-as-a-drawn-layer.md)).
+- View > Canals (or `CANALS=1`): cuts between waters with locks and boats sized to them, off
+  by default ([ADR 0037](../../docs/adr/presentation/0037-canals-as-a-drawn-layer.md)).
 
 ## Run locally
 

@@ -188,7 +188,8 @@ impl Gauge {
     }
 
     fn tail(&self, lift: f64) -> f64 {
-        self.head().max(lift * 1.9)
+        // A ship lock's walls come down steeply; a small one's bank must not look like a step.
+        self.head().max(lift * if self.class == Class::Ship { 1.9 } else { 2.8 })
     }
 
     /// Half the length of canal a lock takes up.
@@ -522,6 +523,14 @@ impl Canal {
         (half, bank, path + self.half(s) - half)
     }
 
+    /// The middle lock of the first boat's run, and when it first comes to rest there.
+    fn pass(&self) -> Option<(usize, f64)> {
+        let b = self.boats.first()?;
+        let (lock, stop) = *b.stops.get(b.stops.len() / 2)?;
+        let round = 2.0 * (b.out_s + TURN_S);
+        Some((lock, (stop - b.phase * round).rem_euclid(round)))
+    }
+
     fn lock_state(&self, k: usize, time_s: f64) -> [f64; 4] {
         let l = &self.locks[k];
         self.boats
@@ -837,6 +846,13 @@ impl Survey {
             let near = 250.0 + 2.0 * p.gauge.half;
             !plans.iter().any(|q| q.points.iter().step_by(4).any(|a| p.points.iter().step_by(4).any(|b| a.distance(*b) < near)))
         };
+        // Off the ground a town, its station and its fields will want.
+        let apart = |p: &Plan| {
+            towns.iter().all(|t| {
+                let keep = t.radius() + 200.0 + p.gauge.half + p.gauge.path;
+                p.points.iter().all(|a| a.distance(t.hearth) > keep)
+            })
+        };
         // The best few of each size, so a world shows them all.
         let mut left = [3, MAX_LINKS - 3, 3];
         for (_, cells, size) in ways {
@@ -846,7 +862,7 @@ impl Survey {
                 continue;
             }
             let plan = f.plan(&cells, gauge);
-            if clear(&plans, &plan) {
+            if apart(&plan) && clear(&plans, &plan) {
                 *left -= 1;
                 plans.push(plan);
             }
@@ -1373,6 +1389,8 @@ impl Canals {
                     "boat" => c.boats.first()?.sail(time_s, &c.gauge).s,
                     "trough" => c.troughs.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).map(|t| (t.0 + t.1) * 0.5)?,
                     "end" => c.from,
+                    // A lock with boats passing it; `summary` says when.
+                    "pass" => c.pass().map(|p| c.locks[p.0].s)?,
                     "turn" => c.boats.first()?.legs[0].s0,
                     "flight" => c
                         .locks
@@ -1390,8 +1408,9 @@ impl Canals {
     pub fn summary(&self) -> String {
         let one = |c: &Canal| {
             let m = c.at(c.length() * 0.5);
+            let pass = c.pass().map_or(String::new(), |p| format!(", one in a lock at {:.0} s", p.1));
             format!(
-                "{:?} {:.1} km, {} locks, {} aqueducts, {} boats at {:.0},{:.0}",
+                "{:?} {:.1} km, {} locks, {} aqueducts, {} boats at {:.0},{:.0}{pass}",
                 c.gauge.class, (c.to - c.from) / 1000.0, c.locks.len(), c.troughs.len(), c.boats.len(), m.x, m.y
             )
         };
@@ -1490,6 +1509,15 @@ mod tests {
     #[test]
     fn flat_land_needs_no_lock() {
         assert!(over(25.0, 400, |_| 12.0).unwrap().locks.is_empty());
+    }
+
+    #[test]
+    fn a_boat_is_in_its_lock_when_said() {
+        for size in [8.0, 25.0, 100.0] {
+            let c = hill(size);
+            let (lock, t) = c.pass().unwrap();
+            assert!((c.boats[0].sail(t + 0.01, &c.gauge).s - c.locks[lock].s).abs() < 0.5);
+        }
     }
 
     #[test]

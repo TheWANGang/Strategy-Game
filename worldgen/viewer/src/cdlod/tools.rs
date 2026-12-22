@@ -423,7 +423,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless animated sequence renderer on the hardware GPU (Vulkan HighPerformance):
-/// `worldgen-viewer --cdlod-anim out_dir [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak|at:x,z|rail..] [frames] [fps] [from_s]`
+/// `worldgen-viewer --cdlod-anim out_dir [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak|at:x,z|rail..|canal..] [frames] [fps] [from_s] [pitch]`
 pub fn run_anim(args: &[String]) -> Result<(), String> {
     let out_dir = args.first().cloned().unwrap_or_else(|| "anim_frames".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
@@ -472,7 +472,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
         target = p;
     }
     println!("focus at:{:.0},{:.0}", target.x, target.z);
-    let pitch = 36.0_f32;
+    let pitch: f32 = args.get(11).and_then(|s| s.parse().ok()).unwrap_or(36.0);
     let t0 = std::time::Instant::now();
     for f in 0..frames {
         renderer.time_override_s = Some(from_s + f as f32 / fps.max(1.0));
