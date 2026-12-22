@@ -79,7 +79,26 @@ pub struct Life {
     gates: Vec<Gate>,
 }
 
+/// How long somebody stands at the fire before what they brought is on it (s).
+const FEED_S: f64 = 1.6;
+/// Logs to sit on round the hearth, and how far from it. Keep in step with `HEARTH_SEATS` and
+/// `HEARTH_SEAT_M` in prop_fields.wgsl.
+const SEATS: u32 = 3;
+const SEAT_M: f64 = 5.6;
+
+/// How well a fire burns, given how long ago (s) each log went on: 1 as it mostly does, sinking
+/// a little when nobody feeds it, and flaring up when somebody does.
+pub fn burning(fed_s: impl Iterator<Item = f64>) -> f64 {
+    let flare: f64 = fed_s.map(|s| (1.0 - (-s / 0.5).exp()) * (-s / 14.0).exp()).sum();
+    0.82 + 0.95 * (1.0 - (-flare).exp())
+}
+
 impl Life {
+    /// How well the hearth burns.
+    pub fn fire_heat(&self, time_s: f64) -> f64 {
+        burning(self.residents.iter().filter_map(|r| r.fed_since(time_s)))
+    }
+
     /// `roads`: those that come in, and where.
     pub fn new(st: &Settlement, roads: &[(usize, DVec2)]) -> Self {
         let houses: Vec<House> = st.houses().collect();
@@ -142,6 +161,15 @@ impl Life {
 }
 
 impl Resident {
+    /// How long ago they put wood on the fire, on the round they are on (s).
+    fn fed_since(&self, time_s: f64) -> Option<f64> {
+        let t = time_s + share(self.id, 20) * self.round_s;
+        let round = (t / self.round_s).floor();
+        let e = &self.errands[mix(self.id, round as i64 as u32) as usize % self.errands.len()];
+        let since = t - round * self.round_s - walk_s(e.way.length(), self.speed) - FEED_S;
+        (matches!(e.task, Task::At(Act::Warm, _)) && since >= 0.0).then_some(since)
+    }
+
     /// Where they are, unless indoors.
     fn at(&self, time_s: f64) -> Option<Citizen> {
         let t = time_s + share(self.id, 20) * self.round_s;
@@ -189,7 +217,8 @@ impl Resident {
                 let pace = settled(busy, back_at - t);
                 // They came one way, turn to it, and go back the other.
                 let from = if busy < back_at - t { came } else { -came };
-                Some(Citizen { pos: end + own(0.0), ahead: turn(from, (facing - end).normalize_or(came), pace), act, pace, ..base })
+                let load = if act == Act::Warm && busy < FEED_S { Load::Wood } else { Load::None };
+                Some(Citizen { load, pos: end + own(0.0), ahead: turn(from, (facing - end).normalize_or(came), pace), act, pace, ..base })
             }
             Task::Chase(round) => {
                 // Whole laps, so they are back where they started when it is time to go home.
@@ -516,10 +545,15 @@ impl<'a> Town<'a> {
                 _ => {}
             }
         }
-        for k in 0..9 {
-            let a = DVec2::from_angle(f64::from(k) / 9.0 * tau);
-            let near = 5.2 + share(k as u32, 4) * 1.6;
-            let act = if k % 3 == 0 { Act::Sit } else { Act::Talk };
+        // Some sit about the fire and some stand talking; whoever comes to warm themselves
+        // brings a log for it, and stands closest.
+        for k in 0..SEATS * 3 {
+            let a = DVec2::from_angle(f64::from(k) / f64::from(SEATS * 3) * tau);
+            let (near, act) = match k % 3 {
+                0 => (SEAT_M, Act::Sit),
+                1 => (5.2 + share(k, 4) * 1.6, Act::Talk),
+                _ => (3.5, Act::Warm),
+            };
             found.push((SpotKind::Fire, st.hearth + a * near, Task::At(act, st.hearth)));
         }
         // A ring game on the open side of the green, away from the well.
@@ -660,6 +694,7 @@ impl<'a> Town<'a> {
                         if share(id, 50 + k) < 0.5 { (Load::Basket, Load::Basket) } else { (Load::None, Load::Sack) }
                     }
                     SpotKind::Field => (Load::Hoe, Load::Hoe),
+                    SpotKind::Fire if matches!(spot.task, Task::At(Act::Warm, _)) => (Load::Wood, Load::None),
                     _ => (Load::None, Load::None),
                 };
                 errands.push(Errand { way: Route::new(points), task: spot.task, out, back });
@@ -730,6 +765,22 @@ mod tests {
         let at_work = |act| (0..40).filter(|k| life.residents.iter().any(|r| r.at(f64::from(*k) * 31.0).is_some_and(|c| c.act == act))).count();
         assert!(at_work(Act::Hoe) > 20, "hoeing at {} of 40 times", at_work(Act::Hoe));
         assert!(seen > 0 && (inside as f64) < seen as f64 * 0.005, "{inside} of {seen} inside walls");
+    }
+
+    #[test]
+    fn a_fed_fire_flares_and_sinks_back_without_a_jump() {
+        let at = |s: f64| burning((s >= 0.0).then_some(s).into_iter());
+        assert!(at(2.0) > at(-1.0) + 0.3, "{} after {}", at(2.0), at(-1.0));
+        assert!(at(120.0) < at(-1.0) + 0.02);
+        assert!((0..2000).all(|k| (at(f64::from(k) * 0.05 + 0.05) - at(f64::from(k) * 0.05)).abs() < 0.12));
+        assert!(burning((0..50).map(|_| 1.0)) < 1.8, "however many come at once");
+        // And people do come and feed it.
+        let mut st = sample();
+        st.grow(0.6);
+        st.settle();
+        let life = Life::new(&st, &[]);
+        let heats: Vec<f64> = (0..600).map(|k| life.fire_heat(500.0 + f64::from(k))).collect();
+        assert!(heats.iter().any(|h| *h > 1.15) && heats.iter().any(|h| *h < 1.0), "never fed, or never let sink");
     }
 
     /// They cut across plots, and still go through no hedge and no stream.

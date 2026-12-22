@@ -77,13 +77,19 @@ fn ground_facet(id: u32, n: vec3<f32>, xz: vec2<f32>, px: f32) -> vec3<f32> {
     if amp <= 0.0 || (id >= MAT_CONIFER && id != MAT_FLOOR && id < MAT_LING) {
         return n;
     }
+    // Closer than that the pattern carries on down: finer cells come in as they pass two art
+    // pixels and the ones that would fill the view as flat plates give way to them.
     let cs = max(LEAF_CELL_M, px);
     var t = vec2<f32>(0.0);
-    var w = 1.0;
-    for (var k = 0; k < 3; k++) {
-        let c = clump_cell(xz, cs * exp2(f32(k)), k);
-        t += (vec2<f32>(hash2(c, 780u + u32(k)), hash2(c, 790u + u32(k))) - 0.5) * w;
-        w *= 0.6;
+    for (var k = -4; k < 3; k++) {
+        let sz = cs * exp2(f32(k));
+        let fine = select(1.0, smoothstep(1.6, 3.2, sz / px) * 0.8, k < 0);
+        let w = pow(0.6, f32(max(k, 0))) * fine * (1.0 - smoothstep(9.0, 22.0, sz / px));
+        if w <= 0.0 {
+            continue;
+        }
+        let c = clump_cell(xz, sz, k + select(0, 9, k < 0));
+        t += (vec2<f32>(hash2(c, 780u + u32(k + 16) - 16u), hash2(c, 790u + u32(k + 16) - 16u)) - 0.5) * w;
     }
     return normalize(n + vec3<f32>(t.x, 0.0, t.y) * amp);
 }
@@ -732,6 +738,114 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
     return o;
 }
 
+// --- Worked ground close up ------------------------------------------------------------------
+//
+// Trodden earth and paving are made things, with sizes people know: a stone is a stone's
+// size, a rut is a wheel wide. So close up they are drawn as those things, on calm ground, and
+// not as noise. Sizes share the exaggeration of people and houses (about 2).
+
+// Surface class of ground with a shape of its own: the light pass adds no facets to it.
+const SURF_WORKED: f32 = 0.55;
+
+struct Worked {
+    mat: u32,
+    tone: f32,
+    tilt: vec2<f32>, // of the normal, x and z
+}
+
+// How far (m) the edge of anything worn or laid strays from the line it was planned on.
+fn edge_wander(xz: vec2<f32>) -> f32 {
+    return (vnoise(xz / 5.5, 141u) - 0.5) * 3.4 + (vnoise(xz / 1.7, 142u) - 0.5) * 1.3 + (vnoise(xz / 0.5, 143u) - 0.5) * 0.35;
+}
+
+// Bare earth: broad damp and dry patches, small scuffs, and a scatter of pebbles and straw.
+fn earth_look(xz: vec2<f32>, px: f32) -> Worked {
+    var o = Worked(MAT_SOIL, 0.0, vec2<f32>(0.0));
+    let near = 1.0 - smoothstep(0.14, 0.34, px);
+    o.tone = (vnoise(xz / 4.3, 151u) - 0.5) * 1.3 + (vnoise(xz / 1.3, 152u) - 0.5) * 0.7;
+    if near <= 0.0 {
+        return o;
+    }
+    o.tone += ((vnoise(xz / 0.45, 153u) - 0.5) * 1.3 + (vnoise(xz / 0.16, 163u) - 0.5) * 0.7) * near;
+    let cell = 0.62;
+    let base = vec2<i32>(floor(xz / cell));
+    for (var k = 0; k < 9; k++) {
+        let c = base + vec2<i32>(k % 3 - 1, k / 3 - 1);
+        let r = hash2(c, 154u);
+        // Pebbles keep company; straw blows about.
+        let some = 0.12 + 0.34 * smoothstep(0.45, 0.8, vnoise(vec2<f32>(c) * cell / 3.1, 155u));
+        let at = (vec2<f32>(c) + vec2<f32>(hash2(c, 156u), hash2(c, 157u))) * cell;
+        let d = xz - at;
+        if r < some * near {
+            let rad = 0.05 + 0.11 * hash2(c, 158u) * hash2(c, 159u) + 0.3 * px;
+            if dot(d, d) < rad * rad {
+                o.mat = select(MAT_SOIL, MAT_RUBBLE, hash2(c, 160u) < 0.55);
+                o.tone = 0.5 + hash2(c, 161u) * 0.7;
+                o.tilt = d / rad * 0.7;
+            }
+        } else if r > 1.0 - 0.09 * near {
+            let a = hash2(c, 162u) * 6.2832;
+            let along = dot(d, vec2<f32>(cos(a), sin(a)));
+            let across = dot(d, vec2<f32>(-sin(a), cos(a)));
+            if abs(along) < 0.16 && abs(across) < 0.5 * px {
+                o.mat = MAT_THATCH;
+                o.tone = 0.6;
+            }
+        }
+    }
+    return o;
+}
+
+// Fieldstones trodden into the earth, each the shape it was found, no rows. Mostly it is still
+// the earth one sees: stones lie in patches, sunk and lost where most feet go, and the whole
+// stays within a shade or so, so that people and things stand out from it.
+fn paving_look(q: vec2<f32>, xz: vec2<f32>, px: f32, inside: f32) -> Worked {
+    var o = earth_look(xz, px);
+    let near = 1.0 - smoothstep(0.15, 0.27, px);
+    let size = 0.92;
+    let g = q / size;
+    let base = vec2<i32>(floor(g));
+    // The nearest stone's middle, and how far it is to the joint with the next.
+    var d1 = 1e9;
+    var id = base;
+    var to = vec2<f32>(0.0);
+    for (var k = 0; k < 9; k++) {
+        let c = base + vec2<i32>(k % 3 - 1, k / 3 - 1);
+        let m = vec2<f32>(c) + 0.5 + (vec2<f32>(hash2(c, 173u), hash2(c, 174u)) - 0.5) * 0.72 - g;
+        let d = dot(m, m);
+        if d < d1 {
+            d1 = d;
+            id = c;
+            to = m;
+        }
+    }
+    var joint = 1e9;
+    for (var k = 0; k < 25; k++) {
+        let c = id + vec2<i32>(k % 5 - 2, k / 5 - 2);
+        if all(c == id) {
+            continue;
+        }
+        let m = vec2<f32>(c) + 0.5 + (vec2<f32>(hash2(c, 173u), hash2(c, 174u)) - 0.5) * 0.72 - g;
+        joint = min(joint, dot((to + m) * 0.5, normalize(m - to)));
+    }
+    let own = hash2(id, 177u);
+    let edge = joint * size - 0.03 - 0.06 * own - (vnoise(xz / 0.21, 175u) - 0.5) * 0.07;
+    let mid = xz + to * size;
+    let worn = vnoise(mid / 7.5, 171u) * 0.65 + vnoise(mid / 2.4, 172u) * 0.35;
+    if worn + (own - 0.5) * 0.30 > 0.47 + 0.10 * min(inside, 3.0) / 3.0 {
+        return o;
+    }
+    let patch_tone = (vnoise(xz / 4.3, 178u) - 0.5) * 0.7;
+    if edge < 0.35 * px {
+        o.tone = mix(o.tone, -0.75, near);
+        return o;
+    }
+    o.mat = select(MAT_SOIL, MAT_RUBBLE, hash2(id, 180u) < 0.10);
+    o.tone = 0.25 + patch_tone + (own - 0.5) * mix(0.3, 0.7, near);
+    o.tilt = -to * (1.0 - smoothstep(0.03, 0.2, edge)) * 0.5 * near;
+    return o;
+}
+
 // Far crowns drawn on the ground (engine handover, canopy.wgsl) read this much steeper than
 // their height field, as the canopy's own shading would show them.
 const CANOPY_RELIEF: f32 = 2.0;
@@ -920,8 +1034,12 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     // clusters.
     let lp = xz - u.origin.xz;
     let fray = (cell_seed - 0.5) * 2.2 * art_px_m;
+    let wander = edge_wander(xz) * (1.0 - far_view(art_px_m));
     var deco_tone = 0.0;
     var paved = false;
+    var earth = false;   // bare ground close enough to show what lies on it
+    var worked = false;
+    var tilt = vec2<f32>(0.0);
     // Marks spread, and are lost, in patches: at each spot at its own moment.
     let moment = clamp((vnoise(xz / 7.0, 99u) * 0.75 + cell_seed * 0.25 - 0.1) / 0.8, 0.0, 0.99);
     // Only the towns and groups whose box holds this pixel, plots first and then paths, so
@@ -994,18 +1112,22 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 }
                 // Beds are dug one by one, a yard wears outwards: the rest comes in patches.
                 let whole = kind == PLOT_GARDEN || kind == PLOT_YARD;
-                if out_d + fray < 0.0 && (whole || moment < there) {
+                // What feet and carts made has no corners.
+                let trodden = kind == PLOT_PAVED || kind == PLOT_GREEN || kind == PLOT_BANK;
+                let round = min(7.0, min(half.x, half.y) * 0.6);
+                let corner = length(max(abs(q) - half + round, vec2<f32>(0.0))) - round;
+                let edge_d = select(out_d, max(out_d, corner) + wander, trodden);
+                if edge_d + fray < 0.0 && (whole || moment < there) {
+                    earth = false;
+                    worked = false;
+                    tilt = vec2<f32>(0.0);
                     if kind == PLOT_PAVED {
                         paved = true;
-                        // Setts laid along its length, pale and dark, grass in a few joints.
-                        let sett = max(vec2<f32>(1.3, 0.9), vec2<f32>(art_px_m));
-                        let row = floor(q.y / sett.y);
-                        let r = hash2(vec2<i32>(i32(floor(q.x / sett.x + 0.5 * row)), i32(row)), 96u);
-                        mat = select(MAT_SOIL, MAT_PLASTER, r > 0.72);
-                        deco_tone = select(0.7 + (r - 0.36) * 0.8, -0.9, r > 0.72);
-                        if r < 0.05 {
-                            mat = MAT_GRASS;
-                        }
+                        let look_p = paving_look(q, xz, art_px_m, -edge_d);
+                        mat = look_p.mat;
+                        deco_tone = look_p.tone;
+                        tilt = look_p.tilt;
+                        worked = true;
                     } else if kind == PLOT_TOFT {
                         // Grazed close: an even green, with the hedge's line along its edges
                         // (which stands in for the hedge once that is too thin to draw).
@@ -1040,6 +1162,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                         if wear + (cell_seed - 0.5) * 0.5 > 0.42 + 1.6 * (1.0 - there) {
                             mat = MAT_SOIL;
                             deco_tone = 0.35;
+                            earth = true;
                         }
                     } else if kind == PLOT_BANK {
                         // The street's own dust by the street, thinning to patches and
@@ -1049,6 +1172,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                         if wear > 0.42 && g.wet_depth <= 0.0 {
                             mat = select(MAT_SOIL, MAT_SAND, cell_seed > 0.9 - 0.3 * t);
                             deco_tone = 0.5 + (wear - 0.9) * 0.4 + (vnoise(xz / 2.6, 98u) - 0.5) * 0.5;
+                            earth = true;
                         }
                     } else if kind == PLOT_GREEN {
                         // Grazed at the edges, trodden bare and sun-baked in the middle.
@@ -1058,6 +1182,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                         if bare + (cell_seed - 0.5) * 0.3 > 0.3 {
                             mat = MAT_SOIL;
                             deco_tone = 0.6;
+                            earth = true;
                         }
                     }
                 }
@@ -1067,14 +1192,30 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 let sg = deco_seg(k);
                 let d = seg_dist(lp, sg.xy, sg.zw);
                 let hw = max(3.45, art_px_m * 0.75);
-                if d + fray < hw && !paved {
-                    let centre_wear = d + fray * 0.45 < hw * 0.48;
-                    mat = select(MAT_SOIL, MAT_SAND, centre_wear && cell_seed > 0.35);
-                    deco_tone = select(0.65, 0.95, centre_wear);
+                let from_edge = d + fray + wander * 0.45 - hw;
+                if from_edge < 0.0 && !paved {
+                    // Trodden to dust along the middle, with a wheel's rut on either side.
+                    let dust = smoothstep(0.62, 0.3, (d + wander * 0.3) / hw + (vnoise(xz / 1.9, 144u) - 0.5) * 0.5);
+                    mat = select(MAT_SOIL, MAT_SAND, dust > 0.55 && art_px_m > 0.3);
+                    deco_tone = 0.35 + 0.6 * dust;
+                    let rut = abs(d - 1.45 + (vnoise(xz / 3.3, 145u) - 0.5) * 0.7);
+                    if rut < 0.26 && vnoise(xz / 2.4, 146u) > 0.36 && art_px_m < 0.3 {
+                        deco_tone -= 0.9;
+                    }
+                    earth = true;
+                    worked = false;
                 }
             }
         }
     }
+    }
+
+    if earth && !on_canopy {
+        let e = earth_look(xz, art_px_m);
+        worked = art_px_m < 0.34;
+        deco_tone = select(deco_tone, 0.0, e.mat != MAT_SOIL) + e.tone;
+        mat = select(mat, e.mat, e.mat != MAT_SOIL);
+        tilt = e.tilt;
     }
 
     // A railway's strip and its earthworks (rail_ground.wgsl): trodden ballast beside the
@@ -1128,12 +1269,23 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
     // Land stays completely still (no time-varying tone shimmer/crawling).
-    let rl = relief_look(mat, g);
+    // (What is laid or trodden keeps its own marks; swatch noise over them was camouflage.)
+    var rl = vec2<f32>(f32(mat), 0.0);
+    var marks = 0.0;
+    if !worked {
+        rl = relief_look(mat, g);
+        marks = ground_marks(u32(rl.x), xz, art_px_m) * (1.0 - 0.5 * far_view(art_px_m));
+    }
     mat = u32(rl.x);
-    let tone = ground_marks(mat, xz, art_px_m) * (1.0 - 0.5 * far_view(art_px_m)) + rl.y + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone;
+    let tone = marks + rl.y + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone;
 
     var out: GOut;
     out.albedo = gbuf(mat, tone, ao);
+    if worked && mat != MAT_SNOW {
+        let laid = normalize(vec3<f32>(n.x + tilt.x, n.y, n.z + tilt.y));
+        out.normal = vec4<f32>(laid * 0.5 + 0.5, SURF_WORKED);
+        return out;
+    }
     out.normal = vec4<f32>(n * 0.5 + 0.5, surf_class);
     return out;
 }

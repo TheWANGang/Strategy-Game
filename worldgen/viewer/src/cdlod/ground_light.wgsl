@@ -71,7 +71,7 @@ fn light_dab(c: vec2<i32>, idx: u32) {
         lat_out[idx].pk.z = pack4x8unorm(vec4<f32>(col, level / 8.0));
         return;
     }
-    let art = max(u.eye.w, 0.25);
+    let art = max(u.eye.w, GROUND_PX_MIN_M);
     if g.b > 0.5 {
         col = lt_shade(id, emissive_shade(tone));
     } else if id == MAT_WATER {
@@ -96,7 +96,10 @@ fn light_dab(c: vec2<i32>, idx: u32) {
         if snow_covers(n0, xz, art) {
             id = MAT_SNOW;
         }
-        let n = ground_facet(id, n0, xz, art);
+        var n = n0;
+        if sclass < 0.53 || sclass > 0.57 { // worked ground (SURF_WORKED) has a shape of its own
+            n = ground_facet(id, n0, xz, art);
+        }
         let top0 = y0 + select(0.0, CANOPY_TOP_M, sclass > 0.85);
         // Sky: the horizon over the stored ground in eight directions, near (2 art px) and
         // far (9 art px), as the depth taps measured it.

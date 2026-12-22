@@ -73,7 +73,7 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
     g.flow = f3.xy;
     g.bank_feat = f3.z;
     g.white_plume = f3.w;
-    g.art_px_m = max(u.eye.w, 0.25);
+    g.art_px_m = max(u.eye.w, GROUND_PX_MIN_M);
     g.sea = u.world.w;
     g.time_s = u.focus.w; // for `water_look` only: land keeps its look (look_holds)
     g.stream = lat_out[lat_slot(vec2<i32>(round(xz / lat.b.x)))].pk.w;

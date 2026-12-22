@@ -17,6 +17,7 @@ const STORE_STEP: i32 = 256;
 
 pub(super) struct Ground {
     surface_pipeline: wgpu::RenderPipeline,
+    plants_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     blocks_new_pipeline: wgpu::ComputePipeline,
     blocks_see_pipeline: wgpu::ComputePipeline,
@@ -94,6 +95,20 @@ pub(super) struct GroundView {
     /// as it was in the last frame.
     pub same_look: bool,
 }
+
+/// Art pixel (m) from which no tuft is drawn, and the lattice tufts stand on. Keep in step with
+/// ground_plants.wgsl.
+const TUFT_PX_MAX_M: f32 = 0.3;
+const TUFT_M: f32 = 0.55;
+const TUFT_SIDE_MAX: u32 = 360;
+
+/// Tufts a side of the square round the focus that covers the view.
+fn tuft_side(half_width_m: f32) -> u32 {
+    ((half_width_m * 3.2 / TUFT_M).ceil() as u32).clamp(8, TUFT_SIDE_MAX)
+}
+
+/// The finest art pixel the ground is drawn for (m). Keep in step with frame.wgsl.
+const GROUND_PX_MIN_M: f32 = super::DAB_MIN_M;
 
 /// The strip of ground a view can show: a rectangle lying along the line of sight.
 #[derive(Clone, Copy, Debug)]
@@ -400,6 +415,28 @@ impl Ground {
             multiview_mask: None,
             cache: None,
         });
+        // What grows on it close up, stood on the same points (ground_plants.wgsl).
+        let plants_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod ground plants pipeline"),
+            layout: Some(&lattice_layout),
+            vertex: wgpu::VertexState {
+                module: terrain_shader,
+                entry_point: Some("vs_tuft"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: terrain_shader,
+                entry_point: Some("fs_tuft"),
+                targets: &gbuf_targets(),
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         // The ground in the shadow map: the same lattice mesh, seen from the sun.
         let lattice_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cdlod lattice shadow pipeline"),
@@ -440,6 +477,7 @@ impl Ground {
 
         Self {
             surface_pipeline: lattice_pipeline,
+            plants_pipeline,
             shadow_pipeline: lattice_shadow_pipeline,
             blocks_new_pipeline,
             blocks_see_pipeline,
@@ -493,7 +531,7 @@ impl Ground {
         shadow_samp: &wgpu::Sampler,
         palette_view: &wgpu::TextureView,
     ) -> GroundFrame {
-        let f = v.art_px_m.max(0.25).log2();
+        let f = v.art_px_m.max(GROUND_PX_MIN_M).log2();
         let k = f.ceil();
         let fine = (k - 1.0).exp2();
         let grow = k - f;
@@ -680,6 +718,17 @@ impl Ground {
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, f: &GroundFrame) {
         pass.set_pipeline(&self.surface_pipeline);
         self.draw_mesh(pass, f);
+    }
+
+    /// Grass and flowers standing on the ground just drawn. Close views only: from further off
+    /// a tuft is under a few dabs, and the ground's own colour stands for it.
+    pub fn draw_plants(&self, pass: &mut wgpu::RenderPass<'_>, f: &GroundFrame, half_width_m: f32, art_px_m: f32) {
+        if art_px_m < TUFT_PX_MAX_M {
+            let side = tuft_side(half_width_m);
+            pass.set_pipeline(&self.plants_pipeline);
+            pass.set_bind_group(1, &f.surface_bg, &[]);
+            pass.draw(0..6, 0..side * side);
+        }
     }
 
     /// The same mesh into the shadow map.

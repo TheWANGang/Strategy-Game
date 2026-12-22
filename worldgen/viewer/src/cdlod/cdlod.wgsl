@@ -42,13 +42,13 @@ fn pixel_axes() -> mat2x2<f32> {
 
 // Tone marks on the ground: art/ground.wgsl `ground_marks`.
 
-// Value noise band-limited to the art pixel: octaves (2 m to 256 m) count only once they
+// Value noise band-limited to the art pixel: octaves (12 cm to 256 m) count only once they
 // span two pixels or more, so thresholds on it make world-fixed ragged borders that neither
 // alias nor reshuffle as the camera turns or zooms. 0..1.
 fn band_noise(xz: vec2<f32>, px: f32, salt: u32) -> f32 {
     var sum = 0.0;
     var wsum = 0.0;
-    for (var k = 1; k <= 8; k++) {
+    for (var k = -3; k <= 8; k++) {
         let sp = exp2(f32(k));
         let w = smoothstep(2.0, 4.0, sp / px) * (1.0 - smoothstep(16.0, 32.0, sp / px));
         if w > 0.0 {
