@@ -125,17 +125,20 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     var water = NO_WATER;
     if wet_b > 1e-4 {
         let level = lvl_b / wet_b;
-        // The bank that holds the lake in: it climbs from the ground outside to a crest above
-        // the water at a share of 0.3, and falls to the lake's own bed by 0.6. The water ends
-        // at the crest, so a lake on a bench has a slope below it, not a wall.
-        let bank = smoothstep(0.0, 0.3, wet_b) * (1.0 - smoothstep(0.3, 0.6, wet_b));
-        elev = mix(elev, max(elev, level + 4.0), bank);
-        if wet_b > 0.3 {
+        // Perturb the B-spline wet-share contour slightly with smooth world noise so 1-cell
+        // tarns/kettles form organic coves instead of geometric circles, and hold the rim just
+        // 0.30 m above water (flush natural shore, never a 4 m artificial reservoir ring wall!).
+        let shore_wob = (vnoise(world_xz / 52.0, 43u) - 0.5) * 0.14
+            + (vnoise(world_xz / 23.0, 47u) - 0.5) * 0.06;
+        let wet_w = clamp(wet_b + shore_wob * smoothstep(0.04, 0.25, wet_b) * (1.0 - smoothstep(0.55, 0.85, wet_b)), 0.0, 1.0);
+        let bank = smoothstep(0.05, 0.30, wet_w) * (1.0 - smoothstep(0.30, 0.58, wet_w));
+        elev = mix(elev, max(elev, level + 0.30), bank);
+        if wet_w > 0.30 {
             water = level;
         }
         // Well inside the wet share the bed eases under the water, so dry banks blended in by
         // the B-spline don't poke islands and foam rings up through the lake.
-        elev = mix(elev, min(elev, level - 3.0), smoothstep(0.55, 0.85, wet_b));
+        elev = mix(elev, min(elev, level - 2.6), smoothstep(0.52, 0.84, wet_w));
     }
     g_wet_share = smoothstep(0.1, 0.4, wet_b);
     // The sea is one level everywhere: wherever the ground is blended from a sea cell, the sea

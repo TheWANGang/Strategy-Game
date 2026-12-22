@@ -80,8 +80,10 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
         }
     }
 
-    // Small epsilon gradient guarantees flat filled basins still drain toward their spillway.
-    let eps = 0.05_f32;
+    // Tiny Euclidean + gently meander-warped epsilon (`2 mm/cell`) guarantees flat filled basins
+    // drain toward their spillway along natural curving paths without inflating filled levels.
+    let meander = crate::noise::GradientNoise::new(params.seed ^ 0x517E_F10D);
+    let eps = 0.002_f32;
     while let Some(node) = heap.pop() {
         let (x, y) = grid.coords(node.idx);
         for d in 0..8 {
@@ -92,7 +94,11 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
                 }
                 visited[ni] = true;
                 let e = grid.elevation_m[ni];
-                filled[ni] = if e <= node.elev { node.elev + eps } else { e };
+                let warp = 1.0
+                    + 0.30 * meander.sample3(nx as f32 * 0.085, ny as f32 * 0.085, 0.37)
+                    + 0.14 * meander.sample3(nx as f32 * 0.23 + 7.1, ny as f32 * 0.23 - 3.9, 1.81);
+                let step_eps = eps * crate::grid::D8_DIST[d] * warp.clamp(0.58, 1.45);
+                filled[ni] = if e <= node.elev { node.elev + step_eps } else { e };
                 heap.push(HeapNode {
                     elev: filled[ni],
                     idx: ni,
@@ -101,7 +107,9 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
         }
     }
 
-    // Any deep land depression filled significantly above its bed becomes an inland lake.
+    // Any deep land depression filled significantly above its bed becomes an inland lake;
+    // shallow micro-depressions (`<= LAKE_MIN_DEPTH_M`) are silted up to `filled_elev` so dry
+    // streams never have to climb uphill out of sub-lake pits.
     for (i, &filled_elev) in filled.iter().enumerate() {
         let is_land = grid.is_land(i);
         let depth = filled_elev - grid.elevation_m[i];
@@ -112,8 +120,10 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
             grid.water_level_m[i] = filled_elev;
             grid.bathymetry_m[i] = depth;
         } else {
-            grid.elevation_m[i] = filled_elev;
-            grid.water_level_m[i] = filled_elev;
+            if depth > 0.0 {
+                grid.elevation_m[i] = filled_elev;
+            }
+            grid.water_level_m[i] = grid.elevation_m[i];
             grid.bathymetry_m[i] = 0.0;
         }
     }
@@ -183,7 +193,9 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
     let lake_count = basins.iter().filter(|b| !b.is_ocean).count() as u32;
     grid.basins = basins;
 
-    // 3. D8 flow direction down the depression-filled surface.
+    // 3. D8 flow direction down the depression-filled surface, with gentle meander tie-breaking
+    // on low-gradient floodplains (strictly downhill: `cur > filled[ni]` always holds).
+    let cell_m = params.metres_per_cell.max(1.0);
     grid.flow_dir.fill(255);
     for y in 0..h {
         for x in 0..w {
@@ -192,14 +204,24 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
                 continue;
             }
             let cur = filled[i];
+            let wx = meander.sample3(x as f32 * 0.07 + 11.3, y as f32 * 0.07 + 4.7, 2.9);
+            let wy = meander.sample3(x as f32 * 0.07 - 8.1, y as f32 * 0.07 + 19.2, 5.1);
             let mut best_d = 255u8;
-            let mut best_drop = 0.0_f32;
+            let mut best_score = 0.0_f32;
             for d in 0..8 {
                 if let Some((nx, ny)) = grid.step(x, y, D8_DX[d], D8_DY[d]) {
                     let ni = ny * w + nx;
-                    let drop = (cur - filled[ni]) / crate::grid::D8_DIST[d];
-                    if drop > best_drop {
-                        best_drop = drop;
+                    if filled[ni] >= cur {
+                        continue;
+                    }
+                    let dist = crate::grid::D8_DIST[d];
+                    let drop = (cur - filled[ni]) / dist;
+                    let slope = drop / cell_m;
+                    let flat_t = (1.0 - (slope / 0.035).clamp(0.0, 1.0)).powi(2);
+                    let dir_bias = (D8_DX[d] as f32 * wx + D8_DY[d] as f32 * wy) / dist;
+                    let score = drop * (1.0 + 0.24 * flat_t * dir_bias);
+                    if score > best_score {
+                        best_score = score;
                         best_d = d as u8;
                     }
                 }

@@ -9,11 +9,11 @@
 //! Counts are small on purpose: a landmark that appears everywhere is texture, not a place.
 
 use crate::coast::{Place, PlaceKind};
+use crate::fmath::DetMath;
 use crate::geology::Rock;
 use crate::grid::{D8_DX, D8_DY, WorldGrid};
-use crate::noise::Rng;
+use crate::noise::{GradientNoise, Rng};
 use crate::types::{WorldParams, cell_flags};
-use crate::fmath::DetMath;
 
 /// Shape landmarks into the terrain (call after coasts, before hydrology).
 pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
@@ -24,39 +24,53 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
     let relief = local_relief(grid, (2000.0 / cell_m).round().max(1.0) as i32);
     let mut taken: Vec<(usize, usize)> = grid.places.iter().map(|p| (p.x, p.y)).collect();
     let want = |per_km2: f32, max: usize| ((land_km2 / per_km2).round() as usize).clamp(1, max);
+    let warp_noise = GradientNoise::new(rng.derive_seed(71));
+    let warp_xy = |px: f32, py: f32, scale: f32, amp: f32, salt: f32| -> (f32, f32) {
+        let u = px / scale.max(1.0);
+        let v = py / scale.max(1.0);
+        let wx = warp_noise.sample3(u + salt, v + 3.7, 0.5)
+            + 0.5 * warp_noise.sample3(u * 2.1 + salt, v * 2.1 - 1.9, 1.7);
+        let wy = warp_noise.sample3(u - 5.3, v + salt, 2.3)
+            + 0.5 * warp_noise.sample3(u * 2.1 + 4.1, v * 2.1 + salt, 3.1);
+        (px + wx * amp, py + wy * amp)
+    };
 
-    // Lone hills (inselbergs): a granite dome standing out of a plain.
+    // Lone hills (inselbergs): a granite dome cluster standing out of a plain, domain-warped
+    // with a concave pediment apron so it blends naturally into surrounding drainage.
     let r_m = 700.0;
     if cell_m * 2.0 <= r_m {
         let sites = pick_sites(grid, &mut taken, &mut rng, want(900.0, 3), 4000.0 / cell_m, |i| {
             let flat = relief[i] < 70.0 && grid.elevation_m[i] - grid.sea_level_m < 500.0;
             (grid.is_land(i) && coast_km[i] > 2.5 && flat).then(|| 1.0 - relief[i] / 70.0)
         });
-        for (x, y) in sites {
+        for (idx_s, (x, y)) in sites.into_iter().enumerate() {
             let r = rng.range_f32(0.6, 1.3) * r_m / cell_m;
-            let h = rng.range_f32(120.0, 260.0);
+            let h = rng.range_f32(110.0, 230.0);
+            let salt = idx_s as f32 * 17.3 + 1.1;
             // A bornhardt: two or three granite domes in a row, the tallest in the middle.
             let dir = rng.range_f32(0.0, 6.283);
-            let domes: Vec<(f32, f32, f32, f32, Outline)> = (0..rng.range_usize(1, 4))
+            let domes: Vec<(f32, f32, f32, f32, Outline)> = (0..rng.range_usize(2, 4))
                 .map(|k| {
-                    let off = if k == 0 { 0.0 } else { (k as f32 * 2.0 - 3.0) * r * rng.range_f32(0.45, 0.7) };
-                    let size = if k == 0 { 1.0 } else { rng.range_f32(0.5, 0.8) };
-                    (off * dir.dcos(), off * dir.dsin(), size, size.dpowf(1.5), Outline::new(&mut rng, 1.5, 1.4, (0, 2)))
+                    let off = if k == 0 { 0.0 } else { (k as f32 * 2.0 - 3.0) * r * rng.range_f32(0.45, 0.75) };
+                    let size = if k == 0 { 1.0 } else { rng.range_f32(0.5, 0.85) };
+                    (off * dir.dcos(), off * dir.dsin(), size, size.dpowf(1.5), Outline::new(&mut rng, 2.2, 1.85, (2, 4)))
                 })
                 .collect();
-            stamp(grid, x, y, r * 2.4, |d, a| {
-                let (px, py) = (d * a.dcos(), d * a.dsin());
+            stamp(grid, x, y, r * 2.6, |d, a| {
+                let (px0, py0) = (d * a.dcos(), d * a.dsin());
+                let (px, py) = warp_xy(px0, py0, r * 0.75, r * 0.24, salt);
                 let mut best = (0.0f32, false);
                 for (ox, oy, size, tall, outline) in &domes {
                     let (qx, qy) = (px - ox, py - oy);
                     let dq = (qx * qx + qy * qy).sqrt();
-                    let q = dq / (r * size * outline.at(qy.datan2(qx)));
-                    // Steep flanks, rounded crown, short apron.
+                    let ang = qy.datan2(qx);
+                    let q = dq / (r * size * outline.at(ang));
+                    // Asymmetric ridge crest + broad weathered pediment apron.
                     let crown = (1.0 - q * q).max(0.0).sqrt();
-                    let apron = 0.12 * (1.0 - smoothstep(1.0, 1.3, q));
-                    let v = h * tall * (crown * 0.88 + apron);
+                    let apron = 0.22 * (1.0 - smoothstep(0.85, 1.75, q));
+                    let v = h * tall * (crown * 0.78 + apron);
                     if v > best.0 {
-                        best = (v, q < 1.05);
+                        best = (v, q < 1.02);
                     }
                 }
                 best
@@ -66,7 +80,7 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
         }
     }
 
-    // Mesas and buttes: a hard caprock table with a cliff edge and a scree apron.
+    // Mesas and buttes: a hard caprock table with deeply notched bays and asymmetric talus aprons.
     let r_m = 900.0;
     if cell_m * 2.0 <= r_m {
         let sites = pick_sites(grid, &mut taken, &mut rng, want(1200.0, 2), 5000.0 / cell_m, |i| {
@@ -75,27 +89,36 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             let rolling = relief[i] > 40.0 && relief[i] < 220.0;
             (grid.is_land(i) && coast_km[i] > 2.0 && caprock && rolling).then(|| 1.0 - (relief[i] - 120.0).abs() / 120.0)
         });
-        for (x, y) in sites {
-            let r = rng.range_f32(0.35, 0.8) * r_m / cell_m;
-            let h = rng.range_f32(90.0, 180.0);
-            let (dip, dip_dir) = (rng.range_f32(4.0, 12.0) * cell_m / 100.0, rng.range_f32(0.0, 6.283));
+        for (idx_s, (x, y)) in sites.into_iter().enumerate() {
+            let r = rng.range_f32(0.4, 0.85) * r_m / cell_m;
+            let h = rng.range_f32(80.0, 155.0);
+            let salt = idx_s as f32 * 23.9 + 7.4;
+            let (dip, dip_dir) = (rng.range_f32(5.0, 14.0) * cell_m / 100.0, rng.range_f32(0.0, 6.283));
             let i = grid.idx(x, y);
             let top = grid.elevation_m[i] + h;
             let rock = Rock::from_u8(grid.rock[i]);
-            let outline = Outline::new(&mut rng, 2.0, 2.0, (2, 5));
-            let edge = (60.0 / cell_m).max(0.35);
-            stamp(grid, x, y, r * 1.8, |d, a| {
-                let rr = r * outline.at(a);
-                let table = 1.0 - smoothstep(rr - edge, rr + edge, d);
-                let scree = 0.35 * (1.0 - smoothstep(rr, rr * 1.7, d));
-                (table.max(scree), d < rr + edge)
+            let outline = Outline::new(&mut rng, 2.6, 2.3, (3, 6));
+            let edge_base = (85.0 / cell_m).max(0.55);
+            stamp(grid, x, y, r * 2.1, |d, a| {
+                let (px0, py0) = (d * a.dcos(), d * a.dsin());
+                let (px, py) = warp_xy(px0, py0, r * 0.65, r * 0.26, salt);
+                let dw = (px * px + py * py).sqrt();
+                let aw = py.datan2(px);
+                let rr = r * outline.at(aw);
+                // Down-dip edge weathers into gentler broken talus spurs; up-dip holds a steeper scarp.
+                let dip_align = (aw - dip_dir).dcos() * 0.5 + 0.5;
+                let edge = edge_base * (0.75 + 1.15 * dip_align);
+                let table = 1.0 - smoothstep(rr - edge, rr + edge, dw);
+                let scree = (0.30 + 0.18 * dip_align) * (1.0 - smoothstep(rr * 0.9, rr * 1.95, dw));
+                (table.max(scree), dw < rr + edge * 0.8)
             }, Some(rock))
             .flat_to(grid, |dx, dy| top + dip * (dx * dip_dir.dcos() + dy * dip_dir.dsin()));
             grid.places.push(Place { kind: PlaceKind::Mesa, x, y });
         }
     }
 
-    // Crater lakes: a rimmed bowl in volcanic upland; hydrology fills it.
+    // Crater lakes: an eroded, domain-warped volcanic caldera breached on its lowest flank so
+    // it drains naturally into the surrounding watershed instead of forming a 360-degree donut ring.
     let r_m = 600.0;
     if cell_m * 2.5 <= r_m {
         let sites = pick_sites(grid, &mut taken, &mut rng, want(2500.0, 1), 6000.0 / cell_m, |i| {
@@ -103,57 +126,101 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
             let up = grid.elevation_m[i] - grid.sea_level_m > 150.0;
             (grid.is_land(i) && basalt && up && relief[i] < 250.0).then(|| 1.0)
         });
-        for (x, y) in sites {
-            let r = rng.range_f32(0.7, 1.3) * r_m / cell_m;
-            let floor = grid.elevation_m[grid.idx(x, y)] - 40.0;
-            let rim_h = rng.range_f32(60.0, 110.0);
-            let outline = Outline::new(&mut rng, 1.0, 1.25, (1, 1));
-            let wall = (r * 0.25).max(1.0);
-            stamp(grid, x, y, r * 2.2, |d, a| {
-                let rr = r * outline.at(a);
-                let ring = (-((d - rr) / wall).powi(2)).dexp();
-                let outer = (-((d - rr).max(0.0) / (r * 0.6)).powi(2)).dexp();
-                (rim_h * ring.max(outer * 0.6), false)
+        for (idx_s, (x, y)) in sites.into_iter().enumerate() {
+            let r = rng.range_f32(0.75, 1.3) * r_m / cell_m;
+            let base_e = grid.elevation_m[grid.idx(x, y)];
+            let floor = base_e - 34.0;
+            let rim_h = rng.range_f32(45.0, 82.0);
+            let salt = idx_s as f32 * 31.7 + 13.5;
+            let outline = Outline::new(&mut rng, 2.2, 1.85, (2, 4));
+            let wall = (r * 0.34).max(1.2);
+            // Breach the caldera toward the lowest neighbouring terrain so hydrology fills the
+            // lake up to its spillway sill and drains out cleanly.
+            let mut breach_ang = rng.range_f32(0.0, 6.283);
+            let mut lowest_nb = f32::MAX;
+            for k in 0..16 {
+                let ang = k as f32 * (6.2831853 / 16.0);
+                let sx = (ang.dcos() * r * 1.6).round() as i32;
+                let sy = (ang.dsin() * r * 1.6).round() as i32;
+                if let Some((nx, ny)) = grid.step(x, y, sx, sy) {
+                    let ne = grid.elevation_m[grid.idx(nx, ny)];
+                    if ne < lowest_nb {
+                        lowest_nb = ne;
+                        breach_ang = ang;
+                    }
+                }
+            }
+            let secondary_ang = breach_ang + rng.range_f32(2.1, 4.1);
+            stamp(grid, x, y, r * 2.5, |d, a| {
+                let (px0, py0) = (d * a.dcos(), d * a.dsin());
+                let (px, py) = warp_xy(px0, py0, r * 0.6, r * 0.28, salt);
+                let dw = (px * px + py * py).sqrt();
+                let aw = py.datan2(px);
+                let rr = r * outline.at(aw);
+                let da1 = (aw - breach_ang + 3.1416).rem_euclid(6.2832) - 3.1416;
+                let da2 = (aw - secondary_ang + 3.1416).rem_euclid(6.2832) - 3.1416;
+                let breach = 1.0 - 0.82 * (-(da1 / 0.48).powi(2)).dexp()
+                    - 0.42 * (-(da2 / 0.55).powi(2)).dexp();
+                let gully = 0.78 + 0.22 * warp_noise.sample3(px * 0.45 + salt, py * 0.45, 4.2);
+                let ring = (-((dw - rr) / wall).powi(2)).dexp();
+                let outer = (-((dw - rr).max(0.0) / (r * 0.95)).powi(2)).dexp();
+                (rim_h * breach.max(0.12) * gully * ring.max(outer * 0.68), false)
             }, Some(Rock::Basalt))
             .raise(grid);
-            // Bowl below the original ground, so the rim holds water all round.
-            let rr = r * 0.85;
-            for (j, d) in disc(grid, x, y, rr) {
-                let t = smoothstep(rr * 0.5, rr, d);
-                grid.elevation_m[j] = grid.elevation_m[j].min(floor + t * (rim_h * 0.5));
+            // Warped caldera basin floor, holding a deep volcanic tarn below the breached sill.
+            let rr_max = r * 1.25;
+            for (j, d) in disc(grid, x, y, rr_max) {
+                let (cx, cy) = grid.coords(j);
+                let (dx, dy) = (grid.delta_x(x as f32, cx as f32), grid.delta_y(y as f32, cy as f32));
+                let (px, py) = warp_xy(dx, dy, r * 0.6, r * 0.28, salt);
+                let dw = (px * px + py * py).sqrt();
+                let aw = py.datan2(px);
+                let rr = r * 0.82 * outline.at(aw);
+                if dw <= rr {
+                    let t = smoothstep(rr * 0.42, rr, dw);
+                    let _ = d;
+                    grid.elevation_m[j] = grid.elevation_m[j].min(floor + t * (rim_h * 0.45));
+                }
             }
             grid.places.push(Place { kind: PlaceKind::CraterLake, x, y });
         }
     }
 
-    // Sea stacks: a hard-rock headland with a few pillars left standing offshore.
+    // Sea stacks: a hard-rock headland with pillars offshore.
+    // On coarse grids (`cell_m > 35 m`), stamping isolated 1-cell (`100 m`) ocean spikes after
+    // `remove_specks` produces 200 m rectangular B-spline shoal surf boxes; instead we accentuate
+    // the craggy headland promontory itself and record the place there.
     let stacks = pick_sites(grid, &mut taken, &mut rng, want(1500.0, 2), 4000.0 / cell_m, |i| {
         if !grid.is_land(i) || coast_km[i] > cell_m / 1000.0 + 0.01 {
             return None;
         }
         let hard = Rock::from_u8(grid.rock[i]).erodibility() < 0.6;
         let high = grid.elevation_m[i] - grid.sea_level_m > 25.0;
-        // A headland with body (not a spit): sea all round at a distance, land close by.
         let sea = water_fraction(grid, i, 5);
         let body = water_fraction(grid, i, 2) < 0.45;
         (hard && high && body && sea > 0.5).then_some(sea)
     });
     for (x, y) in stacks {
-        let (nx, ny) = seaward(grid, x, y, 5);
-        let n = rng.range_usize(1, 4);
-        let base_h = grid.elevation_m[grid.idx(x, y)] - grid.sea_level_m;
-        for k in 0..n {
-            let off = 1.5 + k as f32 * rng.range_f32(0.8, 1.6);
-            let side = rng.range_f32(-1.2, 1.2);
-            let sx = (x as f32 + nx * off - ny * side).round() as i32;
-            let sy = (y as f32 + ny * off + nx * side).round() as i32;
-            let Some((sx, sy)) = grid.step(x, y, sx - x as i32, sy - y as i32) else { continue };
-            let j = grid.idx(sx, sy);
-            if grid.is_land(j) {
-                continue;
+        if cell_m <= 35.0 {
+            let (nx, ny) = seaward(grid, x, y, 5);
+            let n = rng.range_usize(1, 4);
+            let base_h = grid.elevation_m[grid.idx(x, y)] - grid.sea_level_m;
+            for k in 0..n {
+                let off = 1.5 + k as f32 * rng.range_f32(0.8, 1.6);
+                let side = rng.range_f32(-1.2, 1.2);
+                let sx = (x as f32 + nx * off - ny * side).round() as i32;
+                let sy = (y as f32 + ny * off + nx * side).round() as i32;
+                let Some((sx, sy)) = grid.step(x, y, sx - x as i32, sy - y as i32) else { continue };
+                let j = grid.idx(sx, sy);
+                if grid.is_land(j) {
+                    continue;
+                }
+                grid.elevation_m[j] = grid.sea_level_m + base_h * rng.range_f32(0.5, 0.9);
+                grid.rock[j] = grid.rock[grid.idx(x, y)];
             }
-            grid.elevation_m[j] = grid.sea_level_m + base_h * rng.range_f32(0.5, 0.9);
-            grid.rock[j] = grid.rock[grid.idx(x, y)];
+        } else {
+            let i = grid.idx(x, y);
+            grid.elevation_m[i] += rng.range_f32(6.0, 14.0);
         }
         grid.places.push(Place { kind: PlaceKind::SeaStacks, x, y });
     }

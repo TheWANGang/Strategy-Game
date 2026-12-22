@@ -80,6 +80,8 @@ pub fn shape_coasts(grid: &mut WorldGrid, params: &WorldParams, seed: u64) -> Ve
     make_harbours(grid, cell_m, &mut rng, &mut places);
     make_lagoons(grid, cell_m, &mut rng, &mut places);
     make_archipelagos(grid, cell_m, &mut rng, &mut places);
+    // Clean up any isolated 1-cell specks created by lagoon bars or archipelago satellite islets.
+    remove_specks(grid, cell_m);
     places
 }
 
@@ -738,7 +740,7 @@ fn make_archipelagos(grid: &mut WorldGrid, cell_m: f32, rng: &mut Rng, places: &
                     bx.round().rem_euclid(w as f32) as usize,
                     by.round().rem_euclid(grid.height as f32) as usize,
                 );
-                let r = (rr_m / cell_m).max(0.7);
+                let r = (rr_m / cell_m).max(1.55);
                 let wob = rng.range_f32(0.0, 100.0);
                 let (ca, sa) = (heading.dcos(), heading.dsin());
                 for (j, _) in disc(grid, bxi, byi, r * stretch * 2.2) {
@@ -824,6 +826,14 @@ fn shape_shores(grid: &mut WorldGrid, cell_m: f32) -> Vec<f32> {
             // Cliff top: the shore cell keeps most of the height behind it.
             let top = rise * (0.45 + 0.4 * cliff);
             grid.elevation_m[i] = grid.elevation_m[i].max(top);
+        } else if cliff < 0.16 && dr.area[i] < stream_area {
+            // Soft, low, sheltered shore: shelve gently toward sea level as a walkable beach.
+            let beach_t = 1.0 - smooth01(0.02, 0.16, cliff);
+            let cur = grid.elevation_m[i];
+            let target = grid.sea_level_m + (1.0 + 0.07 * (rise - grid.sea_level_m).max(0.0)).min(3.2);
+            if cur > target {
+                grid.elevation_m[i] = (cur + (target - cur) * (0.78 * beach_t)).max(grid.sea_level_m + 0.45);
+            }
         }
     }
     cliff_of

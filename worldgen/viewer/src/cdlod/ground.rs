@@ -236,9 +236,9 @@ impl Ground {
         let hh = v.half_width_m * v.out[1] as f32 / v.out[0].max(1) as f32;
         let base_r = (v.half_width_m.powi(2) + (hh / v.eye_up.max(0.2)).powi(2)).sqrt() * 1.15 + 30.0;
         let tile_m = 8.0 * fine;
-        // Cap the lattice side `n <= 1604` (~164 MB) so extreme close-ups on 1.5 km cliffs never
-        // blow up storage memory while covering normal valleys and peaks completely.
-        let max_r = (99.0 * tile_m).max(base_r);
+        // Cap the lattice side `n <= 2164` (~299 MB) so extreme close-ups on steep mountain ravines
+        // cover the full oblique ray footprint without blowing up storage memory.
+        let max_r = (135.0 * tile_m).max(base_r);
         let r = (base_r + v.relief_margin_m).min(max_r);
         // Never past what one storage binding holds (64 B a point, n = tiles * 8 + 4 a side).
         let n_max = ((device.limits().max_storage_buffer_binding_size as f64 / 64.0).sqrt() as i32 - 4) / 8;
