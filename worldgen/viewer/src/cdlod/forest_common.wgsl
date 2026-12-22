@@ -32,12 +32,9 @@ const FOREST_TOP_M: f32 = 60.0;
 
 
 // r: bed height, g: water surface (or NO_WATER), b: signed bank distance, a: moisture.
+// Call it from one place per shader: each call compiles all of `synth_at` again (prop_fields.wgsl).
 fn sample_tile(world_xz: vec2<f32>) -> vec4<f32> {
     return synth_at(world_xz, ground_band())[0];
-}
-
-fn ground_at(world_xz: vec2<f32>) -> f32 {
-    return synth_at(world_xz, ground_band())[0].x;
 }
 
 fn in_tile(world_xz: vec2<f32>) -> bool {

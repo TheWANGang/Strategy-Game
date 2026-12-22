@@ -1139,6 +1139,7 @@ impl CdlodRenderer {
             queue,
             &mut encoder,
             &scene_bg,
+            &house_buf,
             &forest::ForestView {
                 target_world,
                 origin,

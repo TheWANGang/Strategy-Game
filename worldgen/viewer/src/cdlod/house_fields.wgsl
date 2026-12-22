@@ -9,8 +9,8 @@
 struct HouseF {
     @location(2) pos_yaw: vec4<f32>, // local x, local z, yaw, length (m)
     @location(3) dims: vec4<f32>,    // width, wall height, roof height (m), door side (+1 / -1)
-    // x: random (16 bits; the hedge's slope above them once in a fragment), y: floor (m, bits,
-    // where w = 1), z: style (settlement.rs `House::style`), w: 1 if the floor is known.
+    // x: random (16 bits; the hedge's slope above them once in a fragment), z: style
+    // (settlement.rs `House::style`).
     @location(4) seed: vec4<u32>,
 }
 
@@ -24,27 +24,15 @@ struct HouseFrame {
 
 const SLOPE_STEPS: f32 = 8192.0;
 
-fn house_frame(h: HouseF) -> HouseFrame {
+// `ground`: the floor height and the slope along the house, from `house_ground` in the vertex
+// stage (prop_fields.wgsl), then handed to the pixels (`ground_of`).
+fn house_frame(h: HouseF, ground: vec2<f32>) -> HouseFrame {
     var f: HouseFrame;
     f.c = h.pos_yaw.xy;
     f.along = vec2<f32>(cos(h.pos_yaw.z), sin(h.pos_yaw.z));
     f.across = vec2<f32>(-f.along.y, f.along.x);
-    // Floor level: the mean of the corners, so the house sits into the slope.
-    let hx = f.along * h.pos_yaw.w * 0.5;
-    let hz = f.across * h.dims.x * 0.5;
-    let o = u.origin.xz;
-    // A fragment gets the floor from its vertex (seed.w = 1), so the ground is evaluated once
-    // per house corner, not per pixel.
-    if h.seed.w == 1u {
-        f.floor_y = bitcast<f32>(h.seed.y);
-        f.slope = f32(h.seed.x >> 16u) / SLOPE_STEPS - 4.0;
-    } else {
-        let ahead = ground_at(f.c + hx + hz + o) + ground_at(f.c + hx - hz + o);
-        let behind = ground_at(f.c - hx + hz + o) + ground_at(f.c - hx - hz + o);
-        f.floor_y = (ahead + behind) * 0.25;
-        let rise = clamp((ahead - behind) * 0.5 / max(h.pos_yaw.w, 0.1), -3.9, 3.9);
-        f.slope = select(0.0, rise, house_style(h).kind != KIND_BUILDING);
-    }
+    f.floor_y = ground.x;
+    f.slope = select(0.0, ground.y, house_style(h).kind != KIND_BUILDING);
     return f;
 }
 
@@ -68,7 +56,11 @@ struct HouseV {
 }
 
 fn house_of(i: HouseV) -> HouseF {
-    return HouseF(i.pos_yaw, i.dims, vec4<u32>(i.look.x, bitcast<u32>(i.floor_y), i.look.y, 1u));
+    return HouseF(i.pos_yaw, i.dims, vec4<u32>(i.look.x, 0u, i.look.y, 0u));
+}
+
+fn ground_of(i: HouseV) -> vec2<f32> {
+    return vec2<f32>(i.floor_y, f32(i.look.x >> 16u) / SLOPE_STEPS - 4.0);
 }
 
 // The house's bounds in its own frame (with eaves and chimney).
@@ -80,11 +72,11 @@ fn house_hi(h: HouseF) -> vec3<f32> {
     return vec3<f32>(h.pos_yaw.w * 0.5 + 2.0, h.dims.y + h.dims.z * 1.35 + 1.5, h.dims.x * 0.75 + 1.5);
 }
 
-fn house_vertex(vi: u32, h: HouseF, vp: mat4x4<f32>, size: vec2<f32>) -> HouseV {
+fn house_vertex(vi: u32, ii: u32, h: HouseF, vp: mat4x4<f32>, size: vec2<f32>) -> HouseV {
     var o: HouseV;
     o.pos_yaw = h.pos_yaw;
     o.dims = h.dims;
-    let f = house_frame(h);
+    let f = house_frame(h, house_ground(ii));
     o.floor_y = f.floor_y;
     o.look = vec2<u32>((h.seed.x & 0xffffu) | (u32((f.slope + 4.0) * SLOPE_STEPS) << 16u), h.seed.z);
     // A hedge hands over to the line its plot draws on the ground, each run at its own moment.
@@ -104,20 +96,20 @@ fn house_vertex(vi: u32, h: HouseF, vp: mat4x4<f32>, size: vec2<f32>) -> HouseV 
 }
 
 @vertex
-fn vs_house(@builtin(vertex_index) vi: u32, h: HouseF) -> HouseV {
-    return house_vertex(vi, h, u.view_proj, fu.size.xy);
+fn vs_house(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, h: HouseF) -> HouseV {
+    return house_vertex(vi, ii, h, u.view_proj, fu.size.xy);
 }
 
 @vertex
-fn vs_house_shadow(@builtin(vertex_index) vi: u32, h: HouseF) -> HouseV {
-    return house_vertex(vi, h, u.sun_view_proj, fu.size.zw);
+fn vs_house_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, h: HouseF) -> HouseV {
+    return house_vertex(vi, ii, h, u.sun_view_proj, fu.size.zw);
 }
 
 // Distance along the ray to the house, or -1.
-fn trace_house(ro: vec3<f32>, rd: vec3<f32>, h: HouseF) -> f32 {
+fn trace_house(ro: vec3<f32>, rd: vec3<f32>, h: HouseF, ground: vec2<f32>) -> f32 {
     let px = fu.view.y;
     let eps = max(0.3 * px, 0.03);
-    let f = house_frame(h);
+    let f = house_frame(h, ground);
     let o = to_house(ro, f);
     let dx = dot(rd.xz, f.along);
     let d = vec3<f32>(dx, rd.y - f.slope * dx, dot(rd.xz, f.across));
@@ -143,21 +135,21 @@ fn trace_house(ro: vec3<f32>, rd: vec3<f32>, h: HouseF) -> f32 {
 fn fs_house(i: HouseV) -> GOut {
     let h = house_of(i);
     // One dab grid per house, anchored at its middle.
-    let f = house_frame(h);
+    let f = house_frame(h, ground_of(i));
     let anchor = vec3<f32>(f.c.x, f.floor_y, f.c.y);
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, anchor), fu.size.xy);
-    let t = trace_house(ray[0], ray[1], h);
+    let t = trace_house(ray[0], ray[1], h, ground_of(i));
     if t < 0.0 {
         discard;
     }
-    return shade_house(ray[0] + ray[1] * t, h);
+    return shade_house(ray[0] + ray[1] * t, h, ground_of(i));
 }
 
 @fragment
 fn fs_house_shadow(i: HouseV) -> @builtin(frag_depth) f32 {
     let h = house_of(i);
     let ray = ray_from(fu.inv_sun_vp, i.clip.xy, fu.size.zw);
-    let t = trace_house(ray[0], ray[1], h);
+    let t = trace_house(ray[0], ray[1], h, ground_of(i));
     if t < 0.0 {
         discard;
     }
