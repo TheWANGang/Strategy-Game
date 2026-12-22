@@ -19,6 +19,7 @@ this folder, with the records kept as the history of why.
 - [0025: Deforestation and forestry](0025-deforestation-and-forestry.md)
 - [0026: Scale: distance, time and units](0026-scale-time-and-units.md)
 - [0027: Tiers of play and timescales](0027-tiers-of-play-and-timescales.md)
+- [0031: The core gameplay loop: supply, demand and progress](0031-core-gameplay-loop.md)
 
 ## Open questions
 
