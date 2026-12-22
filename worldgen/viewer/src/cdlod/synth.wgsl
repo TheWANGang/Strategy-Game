@@ -1114,11 +1114,13 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         // Not under a lake or the sea: there the open water rules.
         if r_hw > 0.0 && bank_dist < r_hw * 0.5 + 1.0 && !in_body {
             g_gap = r_gap;
+            let bed_calm = bed;
             let rr2 = river_rules(river_xz, bed, water, r_hw, r_depth, r_slope, r_hard, r_tang, r_lip, r_drop, r_s, texel, r_xtop, r_ytop);
             bed = rr2.x;
             if water > NO_WATER * 0.5 {
-                // Jets, boils and run-up belong to the stream: they sink to its level at the edge.
-                water = mix(water, g_rr_water, 1.0 - smoothstep(-0.3 * r_hw, 0.0, edge));
+                // Jets, boils and run-up are the stream's own water thrown up: full over its deep
+                // middle, rounding off to its level as it thins out toward its edge.
+                water = mix(water, g_rr_water, smoothstep(0.02, 0.9 * r_depth + 0.02, water - bed_calm));
             }
             if bed > water + 0.02 && bank_dist < 0.0 && rr2.x > bed0 - cut + 0.05 {
                 bank_dist = 0.05; // a boulder top: dry rock in the stream
