@@ -294,6 +294,15 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
             // Judge the rivers as they are drawn, not as first extracted.
             correctness = evaluate_correctness(&world, &scale, renderer.drawn_rivers());
 
+            // `EVAL_HABITATS=1`: a near and a middle view of every habitat the world has.
+            if std::env::var("EVAL_HABITATS").is_ok() {
+                for (name, target) in habitat_sites(&world, scale.cell_m as f32) {
+                    for (zl, half_w) in [("70m", 70.0_f32), ("400m", 400.0)] {
+                        let rgba = renderer.render_snapshot(device, queue, target, half_w, 20.0, 36.0, w, h)?;
+                        write_png(&Path::new(&out_dir).join(format!("{seed}-hab-{name}-{zl}.png")), w, h, &rgba)?;
+                    }
+                }
+            }
             if rivers.is_some() {
                 let near = dump.as_ref().map(|d| [d.frame.target_m[0] as f32, d.frame.target_m[2] as f32]);
                 for site in river_closeups(renderer.drawn_rivers(), near) {
@@ -921,6 +930,38 @@ fn summarize_slope_band(name: &str, v: &mut Vec<f32>) -> SlopeBandStats {
         p50_deg: p50,
         p90_deg: p90,
     }
+}
+
+// --- Habitat close-ups ---
+
+/// Where each land habitat lies widest: its name and the middle of the 9 x 9 cells that hold
+/// the most of it (highest ground first among equals, so views are not all shore).
+fn habitat_sites(world: &World, cell: f32) -> Vec<(String, DVec3)> {
+    let t = &world.terrain;
+    let (w, h) = (t.width, t.height);
+    let mut best = vec![(0usize, 0usize); 64];
+    for y in 4..h - 4 {
+        for x in 4..w - 4 {
+            let i = y * w + x;
+            let k = t.habitat[i] as usize;
+            if !t.is_land(i) || t.bathymetry_m[i] > 0.0 || k >= best.len() {
+                continue;
+            }
+            let n = (0..81).filter(|j| t.habitat[(y + j / 9 - 4) * w + x + j % 9 - 4] as usize == k).count();
+            if n > best[k].0 {
+                best[k] = (n, i);
+            }
+        }
+    }
+    best.iter()
+        .enumerate()
+        .filter(|(_, b)| b.0 >= 3)
+        .map(|(k, b)| {
+            let (x, z) = ((b.1 % w) as f64 + 0.5, (b.1 / w) as f64 + 0.5);
+            let y = t.elevation_m[b.1] as f64;
+            (format!("{:?}", worldgen::landscape::Habitat::from_u8(k as u8)), DVec3::new(x * cell as f64, y, z * cell as f64))
+        })
+        .collect()
 }
 
 // --- River close-ups ---

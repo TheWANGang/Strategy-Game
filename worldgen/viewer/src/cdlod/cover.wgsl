@@ -1,6 +1,7 @@
 // Land cover lookup, shared by the terrain and tree shaders (prepended to both in mod.rs).
 // The facts come from worldgen (`cover.rs`): one texel per 100 m cell,
-//   r: canopy | cover << 8, g: species_a | species_b << 8, b: species_mix | stand_age << 8.
+//   r: canopy | cover << 8, g: species_a | species_b << 8, b: species_mix | stand_age << 8,
+//   a: habitat (worldgen `landscape.rs` `Habitat`).
 // Between cells the lookup point is domain-warped, so stand edges and forest margins wander
 // organically instead of following the 100 m grid. Canopy is interpolated; the class and
 // species are taken from the cell under the warped point, so a stand boundary is a crisp,
@@ -110,6 +111,36 @@ fn cover_at(world_xz: vec2<f32>) -> Cover {
     o.mix = f32(t.b & 255u) / 255.0;
     o.age = f32((t.b >> 8u) & 255u) / 255.0;
     return o;
+}
+
+// The habitat whose ground lies at a point. Ground gives way in clumps, not along a line: the
+// four cells round the point each pull by nearness, cells of one habitat together, and each
+// habitat's own patchy noise tips the balance, so borders interleave and corners round off.
+fn habitat_at(world_xz: vec2<f32>) -> u32 {
+    let q = (world_xz + cover_warp(world_xz)) / cover_cell_m() - 0.5;
+    let i0 = vec2<i32>(floor(q));
+    let f = fract(q);
+    var h: array<u32, 4>;
+    var w = array<f32, 4>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    for (var k = 0; k < 4; k++) {
+        h[k] = cover_texel(i0 + vec2<i32>(k & 1, k >> 1u)).a & 255u;
+    }
+    var best = h[0];
+    var best_score = -1.0;
+    for (var k = 0; k < 4; k++) {
+        var pull = 0.0;
+        for (var j = 0; j < 4; j++) {
+            pull += select(0.0, w[j], h[j] == h[k]);
+        }
+        let patchy = cv_noise(world_xz / 41.0, 311u + h[k]) * 0.45 + cv_noise(world_xz / 15.0, 411u + h[k]) * 0.3
+            + cv_noise(world_xz / 4.5, 511u + h[k]) * 0.25;
+        let score = pull + (patchy - 0.5) * 1.6 * smoothstep(0.0, 0.3, pull);
+        if score > best_score {
+            best_score = score;
+            best = h[k];
+        }
+    }
+    return best;
 }
 
 // Canopy only (cheaper): for edge tests around a point.

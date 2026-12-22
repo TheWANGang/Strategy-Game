@@ -41,7 +41,7 @@ fn relief_look(id: u32, g: GroundSite) -> vec2<f32> {
     switch id { case 4u, 6u: { amp = 0.0; } case 2u, 10u: { amp = 0.5; } default: {} }
     let cav = g.cavity;
     var mat = id;
-    let turf = id == MAT_GRASS || id == MAT_HEATHER || id == MAT_STEPPE;
+    let turf = id == MAT_GRASS || id == MAT_HEATHER || id == MAT_STEPPE || id == MAT_TURF || id == MAT_LING || id == MAT_MOOR;
     if turf && cav < -RELIEF_STONE_CAV && g.slope > 0.12 {
         mat = MAT_ROCK;
     } else if turf && cav > RELIEF_LUSH_CAV && g.moist > 0.45 {
@@ -71,7 +71,7 @@ fn clump_cell(xz: vec2<f32>, sz: f32, k: i32) -> vec2<i32> {
 fn ground_facet(id: u32, n: vec3<f32>, xz: vec2<f32>, px: f32) -> vec3<f32> {
     var amp = GROUND_FACET_TILT;
     switch id { case 4u, 6u: { amp = 0.0; } case 2u, 10u: { amp *= 0.6; } case 15u: { amp = 0.0; } default: {} }
-    if amp <= 0.0 || (id >= MAT_CONIFER && id != MAT_FLOOR) {
+    if amp <= 0.0 || (id >= MAT_CONIFER && id != MAT_FLOOR && id < MAT_LING) {
         return n;
     }
     let cs = max(LEAF_CELL_M, px);
@@ -498,6 +498,106 @@ fn micro_amp_at(g: GroundSite, l: LandSite) -> f32 {
 // How strongly the micro-relief tilts the normal, per unit of its gradient and amplitude.
 const MICRO_NORMAL_TILT: f32 = 0.08;
 
+// --- Habitats: what grows and lies on the ground ---------------------------------------------
+
+// The ground of a habitat: a base, patches of a second thing, and flecks of a third.
+struct HabitatMix {
+    base: u32,
+    second: u32,
+    second_share: f32,
+    patch_m: f32,  // patch spacing (m)
+    fleck: u32,
+    fleck_share: f32,
+}
+
+// Sea, rocky shore, beach and dunes: ground the waves and the wind keep bare.
+fn habitat_is_strand(h: u32) -> bool {
+    return h <= 1u || (h >= 6u && h <= 8u);
+}
+
+// Open ground, by habitat (worldgen landscape.rs `Habitat`). `open` is plain turf, drier or
+// lusher with the site's moisture.
+fn habitat_mix(h: u32, open: u32) -> HabitatMix {
+    switch h {
+        case 2u: { return HabitatMix(open, MAT_LUSH, 0.35, 14.0, MAT_MARSH, 0.15); } // lake shore
+        case 3u: { return HabitatMix(open, MAT_LUSH, 0.35, 14.0, MAT_MARSH, 0.15); } // tarn shore
+        case 4u: { return HabitatMix(open, MAT_LUSH, 0.35, 14.0, MAT_MARSH, 0.15); } // riverside
+        case 5u: { return HabitatMix(MAT_TURF, MAT_ROCK, 0.28, 12.0, MAT_BLOOM, 0.05); } // sea cliff top
+        case 6u: { return HabitatMix(MAT_ROCK, MAT_LICHEN, 0.3, 9.0, MAT_RUBBLE, 0.2); } // rocky shore
+        case 7u: { return HabitatMix(MAT_SAND, MAT_MARRAM, 0.25, 12.0, MAT_RUBBLE, 0.05); } // beach
+        case 8u: { return HabitatMix(MAT_SAND, MAT_MARRAM, 0.5, 10.0, MAT_MOOR, 0.08); } // dunes
+        case 9u: { return HabitatMix(MAT_MARSH, MAT_PEAT, 0.22, 9.0, MAT_LING, 0.12); } // salt marsh
+        case 10u: { return HabitatMix(MAT_PEAT, MAT_MARSH, 0.4, 9.0, MAT_LUSH, 0.1); } // mangrove
+        case 11u: { return HabitatMix(MAT_REED, MAT_PEAT, 0.2, 8.0, MAT_MARSH, 0.2); } // reedbed
+        case 12u: { return HabitatMix(MAT_MARSH, MAT_REED, 0.4, 16.0, MAT_MOSS, 0.15); } // fen
+        case 13u: { return HabitatMix(MAT_MOOR, MAT_PEAT, 0.3, 8.0, MAT_MOSS, 0.3); } // bog
+        case 14u: { return HabitatMix(MAT_MARSH, MAT_PEAT, 0.3, 9.0, MAT_MOSS, 0.2); } // swamp wood
+        case 15u: { return HabitatMix(MAT_LUSH, MAT_MARSH, 0.25, 14.0, MAT_BLOOM, 0.03); } // riverside wood
+        case 16u: { return HabitatMix(open, MAT_LUSH, 0.25, 22.0, MAT_BLOOM, 0.04); } // mixed broadleaf
+        case 17u: { return HabitatMix(MAT_TURF, open, 0.4, 26.0, MAT_LITTER, 0.1); } // beech wood
+        case 18u: { return HabitatMix(open, MAT_BRACKEN, 0.38, 18.0, MAT_MOOR, 0.12); } // oak and birch
+        case 19u: { return HabitatMix(open, MAT_LING, 0.36, 16.0, MAT_NEEDLES, 0.12); } // pine wood
+        case 20u: { return HabitatMix(MAT_LUSH, MAT_MOSS, 0.35, 14.0, MAT_BRACKEN, 0.14); } // temperate rainforest
+        case 21u: { return HabitatMix(open, MAT_MOSS, 0.25, 14.0, MAT_NEEDLES, 0.12); } // mountain conifers
+        case 22u: { return HabitatMix(MAT_TURF, MAT_FLOOR, 0.38, 9.0, MAT_RUBBLE, 0.12); } // dwarf scrub
+        case 23u: { return HabitatMix(MAT_MOSS, MAT_LICHEN, 0.35, 14.0, MAT_NEEDLES, 0.15); } // taiga
+        case 24u: { return HabitatMix(MAT_STEPPE, MAT_FLOOR, 0.3, 9.0, MAT_LITTER, 0.1); } // evergreen oak
+        case 25u: { return HabitatMix(MAT_STEPPE, MAT_FLOOR, 0.42, 7.0, MAT_BLOOM, 0.05); } // maquis
+        case 26u: { return HabitatMix(MAT_STEPPE, MAT_RUBBLE, 0.28, 7.0, MAT_LING, 0.14); } // garrigue
+        case 27u: { return HabitatMix(MAT_STEPPE, MAT_MOOR, 0.35, 18.0, MAT_LITTER, 0.1); } // dry woodland
+        case 28u: { return HabitatMix(MAT_LUSH, MAT_MOSS, 0.25, 14.0, MAT_BRACKEN, 0.1); } // subtropical forest
+        case 29u: { return HabitatMix(MAT_TURF, MAT_STEPPE, 0.18, 16.0, MAT_BLOOM, 0.09); } // chalk grassland
+        case 30u: { return HabitatMix(MAT_MOOR, MAT_GRASS, 0.38, 18.0, MAT_BRACKEN, 0.12); } // acid grassland
+        case 31u: { return HabitatMix(MAT_LING, MAT_MOOR, 0.3, 11.0, MAT_GRASS, 0.12); } // heathland
+        case 32u: { return HabitatMix(MAT_MOOR, MAT_LING, 0.32, 38.0, MAT_PEAT, 0.07); } // moorland
+        case 33u: { return HabitatMix(MAT_STEPPE, MAT_MOOR, 0.4, 30.0, MAT_BLOOM, 0.03); } // steppe
+        case 34u: { return HabitatMix(MAT_STEPPE, MAT_SAND, 0.35, 20.0, MAT_RUBBLE, 0.08); } // semi-desert
+        case 35u: { return HabitatMix(MAT_SAND, MAT_MUD, 0.2, 24.0, MAT_SNOW, 0.2); } // salt flat
+        case 36u: { return HabitatMix(MAT_SOIL, MAT_STEPPE, 0.35, 14.0, MAT_RUBBLE, 0.12); } // badlands
+        case 37u: { return HabitatMix(MAT_TURF, MAT_LUSH, 0.3, 14.0, MAT_BLOOM, 0.1); } // alpine meadow
+        case 38u: { return HabitatMix(MAT_HEATHER, MAT_LICHEN, 0.35, 10.0, MAT_RUBBLE, 0.14); } // alpine heath
+        case 39u: { return HabitatMix(MAT_RUBBLE, MAT_LICHEN, 0.42, 9.0, MAT_TURF, 0.04); } // fell field
+        case 40u: { return HabitatMix(MAT_RUBBLE, MAT_ROCK, 0.3, 13.0, MAT_LICHEN, 0.1); } // scree
+        case 41u: { return HabitatMix(MAT_ROCK, MAT_RUBBLE, 0.25, 10.0, MAT_GRASS, 0.12); } // cliff
+        case 42u: { return HabitatMix(MAT_RUBBLE, MAT_TURF, 0.32, 5.0, MAT_ROCK, 0.12); } // limestone pavement
+        case 44u: { return HabitatMix(MAT_LICHEN, MAT_MOOR, 0.35, 16.0, MAT_PEAT, 0.08); } // tundra
+        default: { return HabitatMix(open, open, 0.0, 20.0, open, 0.0); }
+    }
+}
+
+// The floor under a closed canopy.
+fn habitat_floor(h: u32) -> HabitatMix {
+    switch h {
+        case 14u: { return HabitatMix(MAT_PEAT, MAT_MARSH, 0.4, 9.0, MAT_MOSS, 0.2); } // swamp wood
+        case 15u: { return HabitatMix(MAT_LUSH, MAT_FLOOR, 0.35, 12.0, MAT_PEAT, 0.08); } // riverside wood
+        case 17u: { return HabitatMix(MAT_LITTER, MAT_FLOOR, 0.25, 12.0, MAT_MOSS, 0.08); } // beech wood
+        case 18u: { return HabitatMix(MAT_FLOOR, MAT_BRACKEN, 0.4, 13.0, MAT_LITTER, 0.12); } // oak and birch
+        case 19u: { return HabitatMix(MAT_NEEDLES, MAT_FLOOR, 0.28, 11.0, MAT_LING, 0.1); } // pine wood
+        case 20u: { return HabitatMix(MAT_MOSS, MAT_FLOOR, 0.35, 11.0, MAT_BRACKEN, 0.14); } // temperate rainforest
+        case 21u: { return HabitatMix(MAT_NEEDLES, MAT_MOSS, 0.3, 11.0, MAT_FLOOR, 0.15); } // mountain conifers
+        case 23u: { return HabitatMix(MAT_MOSS, MAT_NEEDLES, 0.35, 12.0, MAT_LICHEN, 0.15); } // taiga
+        case 24u: { return HabitatMix(MAT_LITTER, MAT_FLOOR, 0.35, 11.0, MAT_STEPPE, 0.1); } // evergreen oak
+        case 27u: { return HabitatMix(MAT_STEPPE, MAT_LITTER, 0.35, 12.0, MAT_FLOOR, 0.12); } // dry woodland
+        default: { return HabitatMix(MAT_FLOOR, MAT_LITTER, 0.3, 13.0, MAT_MOSS, 0.1); }
+    }
+}
+
+// Which of the mix lies at a dab. Patches wander at their own size and at half of it; `seed`
+// is noise a few art pixels across. Patches too small to draw give way to the base, so far
+// views settle on each habitat's own colour instead of speckling.
+fn habitat_pick(m: HabitatMix, xz: vec2<f32>, px: f32, seed: f32) -> u32 {
+    let vis = smoothstep(1.5, 4.0, m.patch_m / px);
+    let p = vnoise(xz / m.patch_m, 121u) * 0.6 + vnoise(xz / (m.patch_m * 0.45), 123u) * 0.4 + (seed - 0.5) * 0.25;
+    if p > 1.0 - vis * (0.5 + (m.second_share - 0.5) * 0.65) {
+        return m.second;
+    }
+    let fine = hash2(clump_cell(xz, max(1.4, px), 1), 125u);
+    if fine < m.fleck_share * (1.0 - smoothstep(1.5, 5.0, px)) {
+        return m.fleck;
+    }
+    return m.base;
+}
+
 // --- Land: one material per dab (ADR 0028 §3) --------------------------------------------
 
 struct GroundLook {
@@ -527,6 +627,7 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
     o.canopy = 0.0;
     o.from_cover = false;
     let pick = o.pick;
+    let habitat = habitat_at(g.xz);
 
     if g.bank_dist < -0.35 && g.bed > g.sea + 1.5 {
         // Emergent mid-stream boulder or cobble bar inside an active river channel: wet dark river stone!
@@ -552,7 +653,7 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
         o.surf_class = 0.76;
     } else if l.is_scree && (o.cell_seed > 0.56 - g.slope * 0.65 || (micro.is_stone && micro_vis > 0.15)) {
         // Broken scree & talus apron at cliff feet: clustered boulders and rubble before meadow/forest.
-        o.mat = MAT_ROCK;
+        o.mat = select(MAT_RUBBLE, MAT_ROCK, vnoise(g.xz / 13.0, 127u) + pick > 0.62);
         o.tone = select(-0.25, 0.15, o.cell_seed > 0.75);
         o.surf_class = 0.76;
     } else if g.bank_feat > 1.5 {
@@ -562,11 +663,14 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
     } else if micro.is_stone && micro_vis > 0.15 && micro.h > 0.18 {
         o.mat = MAT_ROCK;
         o.surf_class = 0.76;
-    } else if g.bed + pick * 6.0 < g.sea + 3.0 && l.eff_moist < 0.72 && slope_tan(g.slope) + pick * 0.4 < 0.11 {
-        o.mat = MAT_SAND; // a strand only where the shore is gentle; steeper shores keep their cover
+    } else if habitat_is_strand(habitat) && g.bed + pick * 6.0 < g.sea + 3.0 && l.eff_moist < 0.72 && slope_tan(g.slope) + pick * 0.4 < 0.11 {
+        // A strand only where the shore is gentle; a low fen or meadow behind it keeps its
+        // own ground.
+        o.mat = MAT_SAND;
     } else if g.bed + pick * 4.0 < g.sea + 2.0 && slope_tan(g.slope) > 0.22 {
         // Steep low shore: a wave-washed rock platform and boulders, not sand.
-        o.mat = MAT_ROCK;
+        // Weed hangs on it up to about the high-tide line.
+        o.mat = select(MAT_ROCK, MAT_WRACK, g.bed + pick * 5.0 < g.sea + 0.9);
         o.surf_class = 0.76;
         o.tone = select(-0.2, 0.2, o.cell_seed > 0.6);
     } else if g.bank_dist + pick * 6.0 < 8.5 && g.bank_feat > 0.26 && micro_vis > 0.15 {
@@ -583,9 +687,9 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
         // Gentle stream margin: warm sandy soil on drier banks, lush turf/marsh only where wet.
         o.mat = select(MAT_SAND, MAT_SOIL, l.eff_moist > 0.58);
     } else {
-        // Ground follows worldgen's land cover; moisture only varies the shade of grass within
-        // a meadow. Under a forest canopy the ground is dark forest floor, so gaps between
-        // crowns read as shade, not as lawn.
+        // Ground follows worldgen's habitat; moisture only varies the shade of plain turf.
+        // Under a forest canopy lies that wood's own floor, so gaps between crowns don't read
+        // as lawn.
         o.from_cover = true;
         let cv = cover_at(g.xz);
         let m_pick = l.eff_moist + pick * 0.75;
@@ -596,26 +700,18 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
             open_mat = MAT_LUSH;
         }
         switch cv.kind {
-            case 5u: { // heath
-                o.mat = select(MAT_HEATHER, MAT_GRASS, o.cell_seed > 0.8);
-            }
-            case 6u: { // wetland
-                o.mat = select(MAT_MARSH, MAT_LUSH, o.cell_seed > 0.7);
-            }
-            case 7u: { // bare: rock on crags, dry steppe elsewhere
-                o.mat = select(MAT_STEPPE, MAT_ROCK, l.crag_exposure + pick > 0.45);
-            }
             case 8u: {
                 o.mat = MAT_SNOW;
             }
             case 9u: { // open fertile floodplain
                 o.mat = MAT_LUSH;
             }
-            case 3u: { // scrub: grass with patches of heather
-                o.mat = select(open_mat, MAT_HEATHER, macro_patch + pick > 0.12 && l.eff_moist < 0.7);
-            }
             default: {
-                o.mat = open_mat;
+                o.mat = habitat_pick(habitat_mix(habitat, open_mat), g.xz, g.art_px_m, o.cell_seed);
+                // Crags stand out of any thin-soiled ground.
+                if cv.kind == COVER_BARE && l.crag_exposure + pick > 0.45 {
+                    o.mat = MAT_ROCK;
+                }
                 let canopy = cv.canopy * settlement_keep(g.xz - u.origin.xz);
                 // Under bare deciduous crowns in winter the floor shows only in patches.
                 let bare = species_is_deciduous(cv.sp_a) && cv.sp_a != SP_LARCH && leaf_amount(0.0) < 0.3;
@@ -623,7 +719,7 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
                     o.mat = MAT_GRASS;
                 }
                 if canopy + pick * 1.4 > select(0.5, 0.85, bare) {
-                    o.mat = MAT_FLOOR;
+                    o.mat = habitat_pick(habitat_floor(habitat), g.xz, g.art_px_m, o.cell_seed);
                 }
                 o.canopy = canopy;
             }
@@ -642,6 +738,13 @@ const PLOT_GARDEN: f32 = 2.0;
 const PLOT_GREEN: f32 = 3.0;
 const PLOT_FOOTPRINT: f32 = 4.0;
 const PLOT_FIELD: f32 = 5.0;
+
+// How far from the water the bank stays green (m): a rush-grown edge that swells and pinches
+// out along the stream, not a collar of one width.
+fn bank_green_m(xz: vec2<f32>, seed: f32) -> f32 {
+    let swell = vnoise(xz / 47.0, 131u) * 0.6 + vnoise(xz / 17.0, 133u) * 0.4;
+    return 1.5 + 30.0 * max(swell - 0.3, 0.0) + (seed - 0.5) * 7.0;
+}
 
 // The last word on a ground dab, after the engine has drawn far crowns over it
 // (`on_canopy`; their tone is already in `look.tone`): wet stream margins, snow, settlement
@@ -665,7 +768,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     if wet_rim && micro_vis > 0.18 {
         ao = max(ao, 0.09);
     }
-    if look.from_cover && !on_canopy && g.bank_dist + macro_patch * 14.0 < 20.0 && micro_vis > 0.2 {
+    if look.from_cover && !on_canopy && g.bank_dist < bank_green_m(xz, cell_seed) && micro_vis > 0.2 {
         let marsh_patch = vnoise(xz / 42.0, 67u) + (cell_seed - 0.5) * 0.25;
         mat = select(MAT_LUSH, MAT_MARSH, marsh_patch > 0.60);
     }

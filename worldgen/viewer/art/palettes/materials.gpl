@@ -172,3 +172,87 @@ Columns: 6
 196 192 182	birchbark 3
 222 218 204	birchbark 4
 240 238 226	birchbark 5
+ 54  46  72	ling 0
+ 82  60  92	ling 1
+114  80 112	ling 2
+144 104 134	ling 3
+174 134 154	ling 4
+204 172 182	ling 5
+ 58  50  62	moor 0
+ 92  76  68	moor 1
+130 106  74	moor 2
+166 138  86	moor 3
+196 168 104	moor 4
+222 200 140	moor 5
+ 40  54  52	bracken 0
+ 64  82  50	bracken 1
+100 112  50	bracken 2
+140 138  58	bracken 3
+176 160  76	bracken 4
+206 188 110	bracken 5
+ 48  38  52	litter 0
+ 74  54  54	litter 1
+106  74  54	litter 2
+140  98  62	litter 3
+172 126  78	litter 4
+202 160 108	litter 5
+ 40  34  48	needles 0
+ 62  48  52	needles 1
+ 88  66  56	needles 2
+114  88  64	needles 3
+142 112  80	needles 4
+170 140 104	needles 5
+ 26  44  48	moss 0
+ 38  68  46	moss 1
+ 60  96  42	moss 2
+ 92 128  44	moss 3
+130 158  56	moss 4
+170 188  84	moss 5
+ 26  24  38	peat 0
+ 38  32  42	peat 1
+ 54  43  46	peat 2
+ 72  57  52	peat 3
+ 92  74  62	peat 4
+114  94  76	peat 5
+ 56  58  56	reed 0
+ 86  86  58	reed 1
+124 118  66	reed 2
+162 150  80	reed 3
+194 180 104	reed 4
+222 210 146	reed 5
+ 58  70  78	marram 0
+ 84 100  90	marram 1
+116 130 100	marram 2
+148 158 114	marram 3
+178 182 134	marram 4
+206 206 164	marram 5
+ 56  74  66	turf 0
+ 84 106  68	turf 1
+118 138  74	turf 2
+152 164  90	turf 3
+182 188 114	turf 4
+210 210 150	turf 5
+ 52  58  72	lichen 0
+ 78  84  86	lichen 1
+106 112  98	lichen 2
+134 138 112	lichen 3
+160 162 130	lichen 4
+188 186 156	lichen 5
+ 62  60  82	rubble 0
+ 92  88 104	rubble 1
+124 118 122	rubble 2
+154 146 138	rubble 3
+182 174 158	rubble 4
+208 202 182	rubble 5
+ 32  36  44	wrack 0
+ 48  48  44	wrack 1
+ 68  64  46	wrack 2
+ 90  84  52	wrack 3
+114 106  64	wrack 4
+140 130  84	wrack 5
+120 104 132	bloom 0
+160 136 140	bloom 1
+200 172 128	bloom 2
+228 202 124	bloom 3
+242 224 160	bloom 4
+250 242 206	bloom 5

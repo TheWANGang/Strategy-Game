@@ -47,6 +47,21 @@ const MAT_WILLOW: u32 = 25u;
 const MAT_HOLM: u32 = 26u;
 const MAT_LARCH: u32 = 27u;
 const MAT_BIRCHBARK: u32 = 28u;
+// Ground by habitat (art/ground.wgsl `habitat_mix`).
+const MAT_LING: u32 = 29u;
+const MAT_MOOR: u32 = 30u;
+const MAT_BRACKEN: u32 = 31u;
+const MAT_LITTER: u32 = 32u;
+const MAT_NEEDLES: u32 = 33u;
+const MAT_MOSS: u32 = 34u;
+const MAT_PEAT: u32 = 35u;
+const MAT_REED: u32 = 36u;
+const MAT_MARRAM: u32 = 37u;
+const MAT_TURF: u32 = 38u;
+const MAT_LICHEN: u32 = 39u;
+const MAT_RUBBLE: u32 = 40u;
+const MAT_WRACK: u32 = 41u;
+const MAT_BLOOM: u32 = 42u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).

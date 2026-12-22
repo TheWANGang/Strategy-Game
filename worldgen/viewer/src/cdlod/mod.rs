@@ -1837,7 +1837,8 @@ mod tests {
 }
 
 /// Uploads worldgen's land cover (one texel per cell) for `cover.wgsl`:
-/// r = canopy | cover << 8, g = species_a | species_b << 8, b = species_mix | stand_age << 8.
+/// r = canopy | cover << 8, g = species_a | species_b << 8, b = species_mix | stand_age << 8,
+/// a = habitat.
 fn create_cover_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -1850,7 +1851,7 @@ fn create_cover_texture(
         texels.push(u16::from(t.canopy[i]) | u16::from(t.cover[i]) << 8);
         texels.push(u16::from(t.species_a[i]) | u16::from(t.species_b[i]) << 8);
         texels.push(u16::from(t.species_mix[i]) | u16::from(t.stand_age[i]) << 8);
-        texels.push(0);
+        texels.push(u16::from(t.habitat[i]));
     }
     let size = wgpu::Extent3d {
         width: w as u32,
