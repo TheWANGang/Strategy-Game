@@ -743,7 +743,8 @@ const PLOT_GREEN: f32 = 3.0;
 const PLOT_FOOTPRINT: f32 = 4.0;
 const PLOT_FIELD: f32 = 5.0;
 const PLOT_TOFT: f32 = 6.0;
-const PLOT_PROMENADE: f32 = 7.0;
+const PLOT_PAVED: f32 = 7.0;
+const PLOT_BANK: f32 = 8.0;
 // A field strip as ploughed (m, as drawn), and how far its ends swing: teams of oxen turned
 // early, which bent old strips into a long S.
 const STRIP_M: f32 = 14.0;
@@ -799,6 +800,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     let lp = xz - u.origin.xz;
     let fray = (cell_seed - 0.5) * 2.2 * art_px_m;
     var deco_tone = 0.0;
+    var paved = false;
     // Only the settlements whose box holds this pixel (counts.z groups), plots first and
     // then paths, so later marks win as before.
     for (var gi = 0u; gi < deco.counts.z * 2u; gi++) {
@@ -855,8 +857,9 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                     continue;
                 }
                 if out_d + fray < 0.0 {
-                    if kind == PLOT_PROMENADE {
-                        // Setts laid along the water, pale and dark, grass in a few joints.
+                    if kind == PLOT_PAVED {
+                        paved = true;
+                        // Setts laid along its length, pale and dark, grass in a few joints.
                         let sett = max(vec2<f32>(1.3, 0.9), vec2<f32>(art_px_m));
                         let row = floor(q.y / sett.y);
                         let r = hash2(vec2<i32>(i32(floor(q.x / sett.x + 0.5 * row)), i32(row)), 96u);
@@ -897,10 +900,23 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                             mat = MAT_SOIL;
                             deco_tone = 0.35;
                         }
+                    } else if kind == PLOT_BANK {
+                        // The street's own dust by the street, thinning to patches and
+                        // sandier towards the water; between them the bank is left as it is.
+                        let t = q.y / half.y * 0.5 + 0.5;
+                        let wear = 1.05 - 0.85 * t + (vnoise(xz / 6.5, 97u) - 0.5) * 1.0 + (cell_seed - 0.5) * 0.45;
+                        if wear > 0.42 && g.wet_depth <= 0.0 {
+                            mat = select(MAT_SOIL, MAT_SAND, cell_seed > 0.9 - 0.3 * t);
+                            deco_tone = 0.5 + (wear - 0.9) * 0.4 + (vnoise(xz / 2.6, 98u) - 0.5) * 0.5;
+                        }
                     } else if kind == PLOT_GREEN {
-                        if length(q) < 4.0 * deco.plots[k * 2u + 1u].z + fray {
-                            mat = MAT_SOIL; // warm sun-baked trodden ground round the hearth
-                            deco_tone = 0.75;
+                        // Grazed at the edges, trodden bare and sun-baked in the middle.
+                        mat = select(MAT_GRASS, MAT_LUSH, vnoise(xz / 9.0, 93u) > 0.6);
+                        deco_tone = 0.15;
+                        let bare = 1.0 - length(q / half) + (vnoise(xz / 5.0, 95u) - 0.5) * 0.7;
+                        if bare + (cell_seed - 0.5) * 0.3 > 0.3 {
+                            mat = MAT_SOIL;
+                            deco_tone = 0.6;
                         }
                     }
                 }
@@ -910,7 +926,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 let sg = deco.segs[k];
                 let d = seg_dist(lp, sg.xy, sg.zw);
                 let hw = max(1.15 * 3.0 * max(deco.plots[1].z, 1.0), art_px_m * 0.75);
-                if d + fray < hw {
+                if d + fray < hw && !paved {
                     let centre_wear = d + fray * 0.45 < hw * 0.48;
                     mat = select(MAT_SOIL, MAT_SAND, centre_wear && cell_seed > 0.35);
                     deco_tone = select(0.65, 0.95, centre_wear);
