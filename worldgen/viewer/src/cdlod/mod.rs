@@ -25,6 +25,8 @@ pub mod view_dump;
 mod anim_ab;
 mod river_level;
 #[cfg(not(target_arch = "wasm32"))]
+mod perf;
+#[cfg(not(target_arch = "wasm32"))]
 mod visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
 mod world_eval;
@@ -39,6 +41,8 @@ pub use ground::LatPointCpu;
 pub use anim_ab::run_anim_ab;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tools::{run_anim, run_coast_eval, run_snapshot, run_sweep};
+#[cfg(not(target_arch = "wasm32"))]
+pub use perf::run_perf;
 #[cfg(not(target_arch = "wasm32"))]
 pub use visual_eval::run_visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
@@ -221,7 +225,7 @@ struct ForestUniform {
     inv_sun_vp: [[f32; 4]; 4],
     cull_vp: [[f32; 4]; 4],
     map: [f32; 4],   // xy: corner of texel (0, 0) (local m), z: spacing, w: side
-    cell0: [i32; 4], // xy: global cell of texel (0, 0), z: landmark count
+    cell0: [i32; 4], // xy: global cell of texel (0, 0), z: landmark count, w: trees' places as of
     view: [f32; 4],  // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses
     size: [f32; 4],  // xy: G-buffer size, zw: shadow map size
     landmarks: [[f32; 4]; 8],
@@ -1382,6 +1386,7 @@ impl CdlodRenderer {
                 out: [out_w, out_h],
                 hearth,
                 deco_counts: [deco.counts[0], deco.counts[1]],
+                settlements_rev: self.settlements_rev,
                 has_cover: self.cover_view.is_some(),
                 focus_local,
                 top_m: forest_top_m,
@@ -1393,7 +1398,7 @@ impl CdlodRenderer {
         // Ground stages 1-2: lattice points that newly entered the window (`cs_expand`), then
         // the look of each dab that can show (`cs_look`). Before the shadow pass, which draws
         // the ground from the same store.
-        self.ground.expand(&mut encoder, &scene_bg, &gf, self.prof_c(4));
+        self.ground.expand(&mut encoder, &scene_bg, &gf, self.prof_c(4), self.prof_c(0));
 
         // Pass 1: Shadow map (cached across stationary camera frames!).
         // Keyed on the window's step, the zoom and the part refinement (yaw, art pixel): the

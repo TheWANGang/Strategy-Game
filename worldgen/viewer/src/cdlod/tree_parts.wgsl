@@ -21,6 +21,46 @@ struct PartArgs {
 @group(1) @binding(4) var<storage, read_write> part_args: PartArgs;
 @group(1) @binding(5) var<storage, read_write> parts_out: array<Part>;
 
+// What stands on each cell of the tree lattice (`tree_at`), kept in a world-anchored ring as
+// the ground's points are: cell c lives in slot c mod RING, and holds while its cell and
+// `fu.cell0.w` (goes up when anything a tree's place depends on changes: forest.rs) agree.
+struct TreeSite {
+    m: vec4<f32>,
+    key: vec4<i32>, // cell xz, fu.cell0.w
+}
+const RING: i32 = 512; // the tree window's largest side (TREE_WINDOW_MAX)
+@group(1) @binding(6) var<storage, read_write> sites: array<TreeSite>;
+
+// Two lists of cells for the next passes, each with its count of workgroups: [0] sites to work
+// out (`cs_tree_make`), [1] trees to split into parts (`cs_tree_parts`).
+struct WorkList {
+    groups0: atomic<u32>, g0y: u32, g0z: u32, count0: atomic<u32>,
+    groups1: atomic<u32>, g1y: u32, g1z: u32, count1: atomic<u32>,
+    cells: array<u32>, // the first list, then the second, RING * RING each
+}
+@group(1) @binding(7) var<storage, read_write> work: WorkList;
+
+fn site_slot(cell: vec2<i32>) -> u32 {
+    let c = fu.cell0.xy + cell;
+    return u32((c.y & (RING - 1)) * RING + (c.x & (RING - 1)));
+}
+
+fn queue_make(ii: u32) {
+    let i = atomicAdd(&work.count0, 1u);
+    if i % 64u == 0u {
+        atomicAdd(&work.groups0, 1u);
+    }
+    work.cells[i] = ii;
+}
+
+fn queue_parts(ii: u32) {
+    let i = atomicAdd(&work.count1, 1u);
+    if i % 64u == 0u {
+        atomicAdd(&work.groups1, 1u);
+    }
+    work.cells[u32(RING * RING) + i] = ii;
+}
+
 // What every part of one tree shares.
 struct TreeCtx {
     foot: vec3<f32>,
@@ -98,16 +138,43 @@ fn box_seen(vp: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool {
     return all(mx.xy >= vec2<f32>(-1.0)) && all(mn.xy <= vec2<f32>(1.0)) && mx.z >= 0.0 && mn.z <= 1.0;
 }
 
+fn work_cell(ii: u32) -> vec2<i32> {
+    let side = u32(fu.map.w);
+    return vec2<i32>(i32(ii % side), i32(ii / side));
+}
+
+// Whether the tree `m` (`tree_at`) on `cell`, or its shadow, can show.
+fn tree_seen(cell: vec2<i32>, m: vec4<f32>) -> bool {
+    let code = select(m.w, m.w - AUTUMN_FLAG, m.w >= AUTUMN_FLAG);
+    let h = code - floor(code / 100.0) * 100.0;
+    let foot_xz = fu.map.xy + (vec2<f32>(cell) + 0.5) * fu.map.z + m.xz;
+    let foot = vec3<f32>(foot_xz.x, m.y, foot_xz.y);
+    let rmax = 0.62 * h;
+    let shade = vec3<f32>(1.5 * h, 0.0, 1.5 * h);
+    return box_seen(fu.cull_vp, foot - vec3<f32>(rmax, 4.0, rmax) - shade, foot + vec3<f32>(rmax, 1.05 * h, rmax) + shade);
+}
+
+// Pass 1, every cell of the window: known trees that can show go on to be drawn; cells not
+// worked out yet, that can show and may grow a tree, go on to be worked out.
 @compute @workgroup_size(64)
-fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn cs_tree_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     let side = u32(fu.map.w);
     let ii = gid.x;
     if ii >= side * side {
         return;
     }
-    let cell = vec2<i32>(i32(ii % side), i32(ii / side));
+    let cell = work_cell(ii);
     let seed = tree_seed(fu.cell0.xy + cell);
     if !cell_shows_tree(seed, fu.view.z) {
+        return;
+    }
+    let slot = site_slot(cell);
+    let key = vec4<i32>(fu.cell0.xy + cell, fu.cell0.w, 0);
+    if all(sites[slot].key == key) {
+        let m = sites[slot].m;
+        if m.w >= 0.5 && tree_seen(cell, m) {
+            queue_parts(ii);
+        }
         return;
     }
     // A cheap look first: the cell's box on the broad (macro) ground, with room for the finer
@@ -121,10 +188,37 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
     if !box_seen(fu.cull_vp, clo, chi) {
         return;
     }
-    let m = tree_at(cell);
-    if m.w < 0.5 {
+    if may_grow(cell) {
+        queue_make(ii);
+    } else {
+        sites[slot] = TreeSite(vec4<f32>(0.0), key);
+    }
+}
+
+// Pass 2: what stands on each cell that needs working out.
+@compute @workgroup_size(64)
+fn cs_tree_make(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= atomicLoad(&work.count0) {
         return;
     }
+    let ii = work.cells[gid.x];
+    let cell = work_cell(ii);
+    let m = tree_at(cell);
+    sites[site_slot(cell)] = TreeSite(m, vec4<i32>(fu.cell0.xy + cell, fu.cell0.w, 0));
+    if m.w >= 0.5 && tree_seen(cell, m) {
+        queue_parts(ii);
+    }
+}
+
+// Pass 3: each tree that can show, into parts.
+@compute @workgroup_size(64)
+fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= atomicLoad(&work.count1) {
+        return;
+    }
+    let cell = work_cell(work.cells[u32(RING * RING) + gid.x]);
+    let seed = tree_seed(fu.cell0.xy + cell);
+    let m = sites[site_slot(cell)].m;
     let early = m.w >= AUTUMN_FLAG;
     let code = select(m.w, m.w - 25600.0, early);
     let kk = floor(code / 100.0);
@@ -135,13 +229,6 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let foot_xz = fu.map.xy + (vec2<f32>(cell) + 0.5) * fu.map.z + m.xz;
     let foot = vec3<f32>(foot_xz.x, m.y, foot_xz.y);
-    let rmax = 0.62 * h;
-    let lo = foot - vec3<f32>(rmax, 4.0, rmax);
-    let hi = foot + vec3<f32>(rmax, 1.05 * h, rmax);
-    let shade = vec3<f32>(1.5 * h, 0.0, 1.5 * h);
-    if !box_seen(fu.cull_vp, lo - shade, hi + shade) {
-        return;
-    }
 
     var t: TreeCtx;
     t.foot = foot;

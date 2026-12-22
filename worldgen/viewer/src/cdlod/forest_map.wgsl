@@ -4,7 +4,8 @@
 //   w: 0 for no tree, else height_m + 100 * (foliage material + 32 * form).
 // What grows here is a worldgen fact (land cover, cover.wgsl); this only places each tree
 // and keeps it off water, channels, cliffs, paths and plots. The tree stage (tree_parts.wgsl)
-// calls it for the sites round the view; nothing is stored.
+// calls it for the sites round the view and keeps the answers (`TreeSite`): they belong to the
+// place, whatever the camera does.
 
 // Added to a tree's code when it turns early (see forest.wgsl).
 const AUTUMN_FLAG: f32 = 25600.0;
@@ -13,21 +14,40 @@ fn tree_code(h: f32, mat: u32, form: u32) -> f32 {
     return h + 100.0 * f32(mat + 32u * form);
 }
 
+// The planted landmark (the big oak on a settlement green) that takes over a cell, or -1.
+fn planted_at(texel: vec2<i32>) -> i32 {
+    for (var k = 0; k < fu.cell0.z; k++) {
+        if all(vec2<i32>(floor((fu.landmarks[k].xz - fu.map.xy) / fu.map.z)) == texel) {
+            return k;
+        }
+    }
+    return -1;
+}
+
+// Whether the woods round a cell can put a tree on it, before its ground is worked out: most
+// cells of open country end here.
+fn may_grow(texel: vec2<i32>) -> bool {
+    if planted_at(texel) >= 0 {
+        return true;
+    }
+    let seed = tree_seed(fu.cell0.xy + texel);
+    let jit = vec2<f32>(seed_rnd(seed, 1u), seed_rnd(seed, 2u)) - 0.5;
+    let local_xz = fu.map.xy + (vec2<f32>(texel) + 0.5) * fu.map.z + jit * 0.82 * fu.map.z;
+    let world_xz = local_xz + u.origin.xz;
+    if !in_tile(world_xz) {
+        return false;
+    }
+    let cv = cover_at(world_xz);
+    let canopy = cv.canopy * settlement_keep(local_xz);
+    return cv.sp_a != SP_NONE && seed_rnd(seed, 3u) <= smoothstep(0.03, 0.72, canopy);
+}
+
 // `texel`: the site's cell relative to the window's first cell (fu.cell0, fu.map).
 fn tree_at(texel: vec2<i32>) -> vec4<f32> {
     let sp_m = fu.map.z;
     let centre = fu.map.xy + (vec2<f32>(texel) + 0.5) * sp_m;
     let seed = tree_seed(fu.cell0.xy + texel);
-
-    // A planted landmark (the big oak on a settlement green) takes over its cell.
-    var planted = -1;
-    for (var k = 0; k < fu.cell0.z; k++) {
-        let lm = fu.landmarks[k];
-        if all(vec2<i32>(floor((lm.xz - fu.map.xy) / sp_m)) == texel) {
-            planted = k;
-            break;
-        }
-    }
+    let planted = planted_at(texel);
 
     let jit = vec2<f32>(seed_rnd(seed, 1u), seed_rnd(seed, 2u)) - 0.5;
     var off = jit * 0.82 * sp_m;
@@ -50,6 +70,10 @@ fn tree_at(texel: vec2<i32>) -> vec4<f32> {
     let reads = select(5, 1, planted >= 0);
     for (var k = 0; k < reads; k++) {
         g[k] = sample_tile(world_xz + dirs[k] * step_m);
+        // In or by the water: no need to feel for the slope.
+        if planted < 0 && (g[0].b < 14.0 || (g[0].g > NO_WATER * 0.5 && g[0].g >= g[0].r - 0.5)) {
+            return none;
+        }
     }
     let s = g[0];
     let bed = s.r;

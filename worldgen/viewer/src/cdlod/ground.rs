@@ -399,6 +399,9 @@ impl Ground {
         // again); only a store that is too small is allocated anew.
         let have = self.store.as_ref().map_or([0; 2], |(_, n)| *n);
         let sides = store_sides(have, win.n, max_points);
+        if std::env::var_os("PERF_LOG").is_some() {
+            eprintln!("window {:?} lean {:.2} fine {fine} store {:?}{}", win.n, win.lean, sides, if sides != have { " NEW" } else { "" });
+        }
         let bytes_wanted = sides[0] as u64 * sides[1] as u64 * 64;
         if self.store.as_ref().is_none_or(|(b, _)| b.size() < bytes_wanted) {
             self.drop_store();
@@ -464,19 +467,26 @@ impl Ground {
         encoder: &mut wgpu::CommandEncoder,
         scene_bg: &wgpu::BindGroup,
         f: &GroundFrame,
-        timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        expand_times: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        look_times: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
-        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("cdlod lattice expand"),
-            timestamp_writes: timestamps,
-        });
-        cpass.set_bind_group(0, scene_bg, &[]);
-        cpass.set_bind_group(1, &f.store_bg, &[]);
         // A still window has all its points already.
         if !f.still {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cdlod lattice expand"),
+                timestamp_writes: expand_times,
+            });
+            cpass.set_bind_group(0, scene_bg, &[]);
+            cpass.set_bind_group(1, &f.store_bg, &[]);
             cpass.set_pipeline(&self.expand_pipeline);
             cpass.dispatch_workgroups(f.groups[0], f.groups[1], 1);
         }
+        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("cdlod lattice look"),
+            timestamp_writes: look_times,
+        });
+        cpass.set_bind_group(0, scene_bg, &[]);
+        cpass.set_bind_group(1, &f.store_bg, &[]);
         cpass.set_pipeline(&self.look_pipeline);
         cpass.dispatch_workgroups(f.groups[0], f.groups[1], 1);
     }
