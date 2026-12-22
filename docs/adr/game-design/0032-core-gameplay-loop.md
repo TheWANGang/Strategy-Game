@@ -1,4 +1,4 @@
-# ADR 0031: The core gameplay loop: supply, demand and progress
+# ADR 0032: The core gameplay loop: supply, demand and progress
 
 Status: **Proposed**
 
