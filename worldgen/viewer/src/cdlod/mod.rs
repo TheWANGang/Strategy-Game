@@ -135,10 +135,10 @@ struct HouseInst {
     seed: [u32; 4],
 }
 
-const MAX_DECO_SEGS: usize = 256;
-const MAX_DECO_PLOTS: usize = 64;
-const MAX_DECO_GROUPS: usize = 32;
-const MAX_HOUSES: usize = 256;
+const MAX_DECO_SEGS: usize = 512;
+const MAX_DECO_PLOTS: usize = 1280;
+const MAX_DECO_GROUPS: usize = 192;
+const MAX_HOUSES: usize = 4096;
 
 /// Settlement ground decoration for the terrain and tree shaders: path segments and plots
 /// (yards, gardens, greens), in floating-origin local metres.
@@ -149,9 +149,66 @@ struct DecoUniform {
     // Plot entries carry the generalisation scale in [1].z; path widths use it too.
     segs: [[f32; 4]; MAX_DECO_SEGS],       // p0.xz, p1.xz
     plots: [[f32; 4]; MAX_DECO_PLOTS * 2], // [cx, cz, yaw, kind], [half x, half z, 0, 0]
-    // One group per settlement, so a pixel only tests the settlements it lies in:
+    // One group per street, row of plots or field, so a pixel only tests what it may lie in:
     // [min x, min z, max x, max z] (local m, with margin), [seg0, seg1, plot0, plot1].
     groups: [[f32; 4]; MAX_DECO_GROUPS * 2],
+}
+
+/// Ground marks being added to a `DecoUniform` under one box.
+struct DecoGroup {
+    seg0: u32,
+    plot0: u32,
+    lo: [f32; 2],
+    hi: [f32; 2],
+}
+
+impl DecoGroup {
+    fn new(deco: &DecoUniform) -> Self {
+        Self { seg0: deco.counts[0], plot0: deco.counts[1], lo: [f32::MAX; 2], hi: [f32::MIN; 2] }
+    }
+
+    fn grow(&mut self, c: [f32; 2], r: f32) {
+        for a in 0..2 {
+            self.lo[a] = self.lo[a].min(c[a] - r);
+            self.hi[a] = self.hi[a].max(c[a] + r);
+        }
+    }
+
+    fn seg(&mut self, deco: &mut DecoUniform, a: [f32; 2], b: [f32; 2]) {
+        let n = deco.counts[0] as usize;
+        if n < MAX_DECO_SEGS {
+            deco.segs[n] = [a[0], a[1], b[0], b[1]];
+            deco.counts[0] += 1;
+            self.grow(a, 0.0);
+            self.grow(b, 0.0);
+        }
+    }
+
+    fn plot(&mut self, deco: &mut DecoUniform, c: [f32; 2], yaw: f32, half: [f32; 2], kind: settlement::PlotKind) {
+        let n = deco.counts[1] as usize;
+        if n < MAX_DECO_PLOTS {
+            deco.plots[n * 2] = [c[0], c[1], yaw, kind as u32 as f32];
+            deco.plots[n * 2 + 1] = [half[0], half[1], 1.0, 0.0];
+            deco.counts[1] += 1;
+            self.grow(c, half[0].hypot(half[1]));
+        }
+    }
+
+    /// Files the group, or takes its marks back if there is no room for another box.
+    fn close(self, deco: &mut DecoUniform, margin: f32) {
+        let n = deco.counts[2] as usize;
+        let some = deco.counts[0] > self.seg0 || deco.counts[1] > self.plot0;
+        if some && n < MAX_DECO_GROUPS {
+            deco.groups[n * 2] =
+                [self.lo[0] - margin, self.lo[1] - margin, self.hi[0] + margin, self.hi[1] + margin];
+            deco.groups[n * 2 + 1] =
+                [self.seg0 as f32, deco.counts[0] as f32, self.plot0 as f32, deco.counts[1] as f32];
+            deco.counts[2] += 1;
+        } else {
+            deco.counts[0] = self.seg0;
+            deco.counts[1] = self.plot0;
+        }
+    }
 }
 
 /// Keep in step with `Forest` in forest_common.wgsl.
@@ -191,6 +248,8 @@ pub struct CdlodRenderer {
     elev_cells: Vec<f32>,
     deco_buf: wgpu::Buffer,
     settlements: Vec<settlement::Settlement>,
+    /// How built-up the settlements are, 0 to 1: stands in for the game's value.
+    pub village_density: f32,
     clock: web_time::Instant,
     time_override_s: Option<f32>,
     light_pipeline: wgpu::RenderPipeline,
@@ -399,6 +458,10 @@ impl CdlodRenderer {
             elev_cells: Vec::new(),
             deco_buf,
             settlements: Vec::new(),
+            village_density: std::env::var("VILLAGE_DENSITY")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(settlement::DEFAULT_DENSITY),
             clock: web_time::Instant::now(),
             time_override_s: None,
             light_pipeline,
@@ -567,14 +630,13 @@ impl CdlodRenderer {
         );
         self.world_w_cells = w;
         self.world_h_cells = h;
-        self.upload_rivers(device, segs);
         self.wrap_x = t.wrap_x;
         self.sea_level_m = t.sea_level_m;
         self.starts_world = world
             .manifest
             .starts
             .iter()
-            .map(|s| snap_dry_hearth_site(world, &self.scale, s.x as i64, s.y as i64))
+            .map(|s| snap_dry_hearth_site(world, &self.scale, &segs, s.x as i64, s.y as i64))
             .collect();
         self.settlements = self
             .starts_world
@@ -586,12 +648,13 @@ impl CdlodRenderer {
                 settlement::layout(
                     world,
                     self.scale.cell_m,
+                    &segs,
                     glam::DVec2::new(p.x, p.z),
                     seed,
-                    12,
                 )
             })
             .collect();
+        self.upload_rivers(device, segs);
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
         self.forest.invalidate();
@@ -955,9 +1018,6 @@ impl CdlodRenderer {
             }
         }
 
-        // Settlements keep their true layout at every zoom (they used to spread about the
-        // hearth as you zoomed out, so houses slid over the ground).
-        let g_settle = 1.0_f32;
         // Planted landmark trees on settlement greens: the big oak, a little taller.
         let mut landmarks = [[0.0_f32; 4]; 8];
         let mut landmark_count = 0usize;
@@ -979,74 +1039,45 @@ impl CdlodRenderer {
         let view_r = span as f64 * 0.75;
         // Margin round a group's box: widest path half width, worn-edge fray and contact shade.
         let deco_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * ART_SCALE as f32;
-        let deco_margin = 6.0 * g_settle.max(1.0) + 3.0 * deco_px_m + 2.0;
+        let deco_margin = 6.0 + 3.0 * deco_px_m + 2.0;
         for st in &self.settlements {
             let hd = st
                 .hearth
                 .distance(glam::DVec2::new(target_world.x, target_world.z));
-            if hd > view_r + st.radius() * 3.0 {
+            if hd > view_r + st.radius() {
                 continue;
             }
-            // Generalisation (Töpfer, as for trees): zoomed out, the whole layout grows about
-            // its hearth so the settlement stays a readable focal point instead of specks.
-            let g = g_settle;
-            let gd = g as f64;
             let loc = |p: glam::DVec2| {
-                let p = st.hearth + (p - st.hearth) * gd;
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
                 [l.x, l.z]
             };
-            let (seg0, plot0) = (deco.counts[0], deco.counts[1]);
-            let mut lo = [f32::MAX; 2];
-            let mut hi = [f32::MIN; 2];
-            let mut grow = |c: [f32; 2], r: f32| {
-                lo = [lo[0].min(c[0] - r), lo[1].min(c[1] - r)];
-                hi = [hi[0].max(c[0] + r), hi[1].max(c[1] + r)];
-            };
-            for path in &st.paths {
-                for w in path.windows(2) {
-                    let n = deco.counts[0] as usize;
-                    if n < MAX_DECO_SEGS {
-                        let (a, b) = (loc(w[0]), loc(w[1]));
-                        deco.segs[n] = [a[0], a[1], b[0], b[1]];
-                        deco.counts[0] += 1;
-                        grow(a, 0.0);
-                        grow(b, 0.0);
+            let density = self.village_density;
+            // Laid out at HOUSE_SCALE; drawn at the shared exaggeration, in place.
+            let k = SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
+            for street in &st.streets {
+                let mut group = DecoGroup::new(&deco);
+                for (w, from) in street.points.windows(2).zip(&street.from[1..]) {
+                    if *from <= density {
+                        group.seg(&mut deco, loc(w[0]), loc(w[1]));
                     }
                 }
+                group.close(&mut deco, deco_margin);
             }
-            for pl in &st.plots {
-                let n = deco.counts[1] as usize;
-                if n < MAX_DECO_PLOTS {
-                    let c = loc(pl.pos);
-                    deco.plots[n * 2] = [c[0], c[1], pl.yaw, pl.kind as u32 as f32];
-                    // Yards and gardens shrink with their houses, in place.
-                    let k = g * SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
-                    deco.plots[n * 2 + 1] = [pl.half[0] * k, pl.half[1] * k, g, 0.0];
-                    deco.counts[1] += 1;
-                    // The green's trodden ring reaches 4 m x scale from its centre.
-                    grow(c, (pl.half[0] * k).hypot(pl.half[1] * k).max(4.0 * g));
+            for row in st.plots.chunk_by(|a, b| a.group == b.group) {
+                let mut group = DecoGroup::new(&deco);
+                for pl in row.iter().filter(|p| p.span.holds(density)) {
+                    let half = [pl.half[0] * k, pl.half[1] * k];
+                    group.plot(&mut deco, loc(pl.pos), pl.yaw, half, pl.kind);
                 }
+                group.close(&mut deco, deco_margin);
             }
-            let ng = deco.counts[2] as usize;
-            if (deco.counts[0] > seg0 || deco.counts[1] > plot0) && ng < MAX_DECO_GROUPS {
-                deco.groups[ng * 2] = [lo[0] - deco_margin, lo[1] - deco_margin, hi[0] + deco_margin, hi[1] + deco_margin];
-                deco.groups[ng * 2 + 1] = [seg0 as f32, deco.counts[0] as f32, plot0 as f32, deco.counts[1] as f32];
-                deco.counts[2] += 1;
-            } else {
-                // No group to find them by: drop this settlement's ground marks.
-                deco.counts[0] = seg0;
-                deco.counts[1] = plot0;
-            }
-            for h in &st.houses {
+            for h in st.houses.iter().filter(|h| h.span.holds(density)) {
                 if houses.len() < MAX_HOUSES {
                     let c = loc(h.pos);
-                    // Laid out at HOUSE_SCALE; drawn at the shared exaggeration, in place.
-                    let k = g * SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
                     houses.push(HouseInst {
                         pos_yaw: [c[0], c[1], h.yaw, h.length * k],
                         dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
-                        seed: [h.seed, 0, 0, 0],
+                        seed: [h.seed & 0xffff, 0, h.style(), 0],
                     });
                 }
             }
@@ -1120,6 +1151,7 @@ impl CdlodRenderer {
             queue,
             &mut encoder,
             &scene_bg,
+            &house_buf,
             &forest::ForestView {
                 target_world,
                 origin,
@@ -1746,35 +1778,67 @@ fn rock_texture(device: &wgpu::Device, queue: &wgpu::Queue, world: &World) -> wg
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-fn snap_dry_hearth_site(world: &World, scale: &ScaleConfig, sx: i64, sy: i64) -> DVec3 {
+/// Where people starting near cell `(sx, sy)` settle: the dry cell of most interest (interest
+/// maps, after Emilien et al. 2012). They want room to build and till on gentle ground, water
+/// at hand, good soil, a little height over the sea, and not to walk far. How much
+/// water counts differs from one people to the next (`settlement::water_pull`).
+fn snap_dry_hearth_site(
+    world: &World,
+    scale: &ScaleConfig,
+    rivers: &[RiverSegment],
+    sx: i64,
+    sy: i64,
+) -> DVec3 {
+    let pull = settlement::water_pull(world.manifest.chosen_seed, sx, sy);
+    hearth_site(world, scale, rivers, sx, sy, pull)
+}
+
+/// `snap_dry_hearth_site` for a people with a given pull to water, 0 to 1.
+fn hearth_site(
+    world: &World,
+    scale: &ScaleConfig,
+    rivers: &[RiverSegment],
+    sx: i64,
+    sy: i64,
+    pull: f64,
+) -> DVec3 {
+    const REACH: i64 = 9;
+    const ROOM: i64 = 3;
     let t = &world.terrain;
-    let mut best = (sx, sy, -1.0e9_f32);
-    for dy in -3..=3 {
-        for dx in -3..=3 {
-            let (x, y) = (sx + dx, sy + dy);
-            let Some(i) = t.index(x, y) else { continue };
-            if !t.is_land(i)
-                || (t.flags[i] & flags::IS_RIVER) != 0
-                || (t.flags[i] & flags::IS_COAST) != 0
-            {
-                continue;
-            }
-            let e = t.elevation_m[i];
-            if e < 22.0 || e > 400.0 {
-                continue;
-            }
-            let dist_pen = ((dx * dx + dy * dy) as f32).sqrt() * 0.15;
-            let score = t.moisture[i] * 2.0 - dist_pen;
-            if score > best.2 {
-                best = (x, y, score);
+    let channels = settlement::channel_cells(rivers, scale.cell_m);
+    let dry = |x: i64, y: i64, i: usize| {
+        t.is_land(i)
+            && t.flags[i] & (flags::IS_RIVER | flags::IS_COAST) == 0
+            && !channels.contains(&(x, y))
+            && t.elevation_m[i] - t.sea_level_m > settlement::BUILD_M as f32
+    };
+    let interest = |x: i64, y: i64, i: usize| {
+        let (mut room, mut n, mut water) = (0.0_f32, 0.0_f32, f32::MAX);
+        for dy in -ROOM..=ROOM {
+            for dx in -ROOM..=ROOM {
+                n += 1.0;
+                let Some(j) = t.index(x + dx, y + dy) else { continue };
+                if dry(x + dx, y + dy, j) {
+                    let climb = (t.elevation_m[j] - t.elevation_m[i]).abs();
+                    let grade = climb / (scale.cell_m as f32 * ((dx * dx + dy * dy) as f32).sqrt().max(1.0));
+                    room += (1.0 - grade / 0.25).max(0.0);
+                } else {
+                    water = water.min(((dx * dx + dy * dy) as f32).sqrt());
+                }
             }
         }
-    }
-    DVec3::new(
-        (best.0 as f64 + 0.5) * scale.cell_m,
-        0.0,
-        (best.1 as f64 + 0.5) * scale.cell_m,
-    )
+        let far = (((x - sx).pow(2) + (y - sy).pow(2)) as f32).sqrt();
+        let over_sea = ((t.elevation_m[i] - t.sea_level_m) / 10.0).clamp(0.0, 1.0);
+        3.0 * room / n + 2.2 * pull as f32 / water.max(1.0) + t.moisture[i] + 0.5 * over_sea - 0.15 * far
+    };
+    let best = (-REACH..=REACH)
+        .flat_map(|dy| (-REACH..=REACH).map(move |dx| (sx + dx, sy + dy)))
+        .filter_map(|(x, y)| t.index(x, y).filter(|i| dry(x, y, *i)).map(|i| (x, y, interest(x, y, i))))
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map_or((sx, sy), |b| (b.0, b.1));
+    let near = glam::DVec2::new(best.0 as f64 + 0.5, best.1 as f64 + 0.5) * scale.cell_m;
+    let site = settlement::river_site(world, scale.cell_m, rivers, near, pull);
+    DVec3::new(site.x, 0.0, site.y)
 }
 
 /// Moves `target` (ground plane, canonical metres) to the nearest position whose view puts

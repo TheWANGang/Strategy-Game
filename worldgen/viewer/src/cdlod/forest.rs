@@ -170,10 +170,10 @@ impl Forest {
             &[],
             true,
         );
-        // Prop sites, found once a frame (prop_fields.wgsl `cs_prop_sites`).
+        // House floors and prop sites, found once a frame (prop_fields.wgsl `cs_prop_sites`).
         let prop_cs_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod prop sites bgl"),
-            entries: &[storage_rw_entry(4)],
+            entries: &[storage_rw_entry(4), storage_entry(5, wgpu::ShaderStages::COMPUTE)],
         });
         let prop_sites_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("cdlod prop sites pipeline"),
@@ -189,7 +189,7 @@ impl Forest {
         });
         let prop_sites_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod prop sites"),
-            size: (1 + PROP_SIDE * PROP_SIDE) as u64 * 32,
+            size: (MAX_HOUSES as u32 + 1 + PROP_SIDE * PROP_SIDE) as u64 * 32,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -255,6 +255,7 @@ impl Forest {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         scene_bg: &wgpu::BindGroup,
+        house_buf: &wgpu::Buffer,
         v: &ForestView,
         prof: &Option<GpuTimes>,
     ) -> (wgpu::BindGroup, bool) {
@@ -392,11 +393,17 @@ impl Forest {
             self.cached_parts_key = parts_key;
         }
 
-        if half_width_m <= 2_800.0 {
+        // Slots: every house's floor, then the props, which only show close up.
+        let props = half_width_m <= 2_800.0;
+        if props || house_count > 0 {
+            let slots = MAX_HOUSES as u32 + if props { 1 + PROP_SIDE * PROP_SIDE } else { 0 };
             let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cdlod prop sites bg"),
                 layout: &self.prop_cs_bgl,
-                entries: &[wgpu::BindGroupEntry { binding: 4, resource: self.prop_sites_buf.as_entire_binding() }],
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 4, resource: self.prop_sites_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: house_buf.as_entire_binding() },
+                ],
             });
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cdlod prop sites pass"),
@@ -405,7 +412,7 @@ impl Forest {
             cpass.set_pipeline(&self.prop_sites_pipeline);
             cpass.set_bind_group(0, scene_bg, &[]);
             cpass.set_bind_group(1, &out_bg, &[]);
-            cpass.dispatch_workgroups((1 + PROP_SIDE * PROP_SIDE).div_ceil(64), 1, 1);
+            cpass.dispatch_workgroups(slots.div_ceil(64), 1, 1);
         }
 
         (forest_bg, sites_changed)

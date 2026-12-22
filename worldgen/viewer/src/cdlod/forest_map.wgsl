@@ -6,44 +6,6 @@
 // and keeps it off water, channels, cliffs, paths and plots. The tree stage (tree_parts.wgsl)
 // calls it for the sites round the view; nothing is stored.
 
-// Settlement decoration (settlement.rs): path segments and plots in local metres.
-struct Deco {
-    counts: vec4<u32>,                 // x: segments, y: plots
-    segs: array<vec4<f32>, 256>,       // p0.xz, p1.xz
-    plots: array<vec4<f32>, 128>,      // [cx, cz, yaw, kind], [half x, half z, 0, 0]
-}
-@group(0) @binding(6) var<storage, read> deco: Deco;
-
-fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
-    let ba = b - a;
-    let h = clamp(dot(p - a, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
-    return length(p - a - ba * h);
-}
-
-fn plot_local(p: vec2<f32>, k: u32) -> vec2<f32> {
-    let c = deco.plots[k * 2u];
-    let d = p - c.xy;
-    let cs = cos(c.z);
-    let sn = sin(c.z);
-    return vec2<f32>(d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
-}
-
-fn cleared(local_xz: vec2<f32>) -> bool {
-    var hit = u.hearth.w > 0.5 && length(local_xz - u.hearth.xz) < 28.0;
-    let n_plots = min(deco.counts.y, 64u);
-    for (var k = 0u; k < n_plots; k++) {
-        let q = plot_local(local_xz, k);
-        let half = deco.plots[k * 2u + 1u].xy + vec2<f32>(6.0);
-        hit = hit || (abs(q.x) < half.x && abs(q.y) < half.y);
-    }
-    let n_segs = min(deco.counts.x, 256u);
-    for (var k = 0u; k < n_segs; k++) {
-        let sg = deco.segs[k];
-        hit = hit || seg_dist(local_xz, sg.xy, sg.zw) < 9.0;
-    }
-    return hit;
-}
-
 // Added to a tree's code when it turns early (see forest.wgsl).
 const AUTUMN_FLAG: f32 = 25600.0;
 
@@ -58,34 +20,42 @@ fn tree_at(texel: vec2<i32>) -> vec4<f32> {
     let seed = tree_seed(fu.cell0.xy + texel);
 
     // A planted landmark (the big oak on a settlement green) takes over its cell.
+    var planted = -1;
     for (var k = 0; k < fu.cell0.z; k++) {
         let lm = fu.landmarks[k];
         if all(vec2<i32>(floor((lm.xz - fu.map.xy) / sp_m)) == texel) {
-            let off = lm.xz - centre;
-            let bed = ground_at(lm.xz + u.origin.xz);
-            return vec4<f32>(off.x, bed, off.y, tree_code(lm.w, foliage_mat(SP_OAK), FORM_BROADLEAF));
+            planted = k;
+            break;
         }
     }
 
     let jit = vec2<f32>(seed_rnd(seed, 1u), seed_rnd(seed, 2u)) - 0.5;
-    let off = jit * 0.82 * sp_m;
+    var off = jit * 0.82 * sp_m;
+    if planted >= 0 {
+        off = fu.landmarks[planted].xz - centre;
+    }
     let local_xz = centre + off;
     let world_xz = local_xz + u.origin.xz;
     let none = vec4<f32>(0.0);
 
-    if !in_tile(world_xz) || cleared(local_xz) {
+    if planted < 0 && (!in_tile(world_xz) || cleared(local_xz, 6.0, 9.0)) {
         return none;
     }
 
-    // The ground at the foot and four neighbours, in one loop so `synth_at` is inlined once.
+    // The ground at the foot and four neighbours (a landmark needs only its foot), through one
+    // call: `synth_at` is inlined whole at each (prop_fields.wgsl).
     let step_m = max(ground_band(), 1.0);
     var dirs = array<vec2<f32>, 5>(vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, -1.0));
     var g: array<vec4<f32>, 5>;
-    for (var k = 0; k < 5; k++) {
+    let reads = select(5, 1, planted >= 0);
+    for (var k = 0; k < reads; k++) {
         g[k] = sample_tile(world_xz + dirs[k] * step_m);
     }
     let s = g[0];
     let bed = s.r;
+    if planted >= 0 {
+        return vec4<f32>(off.x, bed, off.y, tree_code(fu.landmarks[planted].w, foliage_mat(SP_OAK), FORM_BROADLEAF));
+    }
     let is_water = s.g > NO_WATER * 0.5 && s.g >= bed - 0.5;
     let slope = 1.0 - normalize(vec3<f32>(g[3].r - g[1].r, 2.0 * step_m, g[4].r - g[2].r)).y;
 
