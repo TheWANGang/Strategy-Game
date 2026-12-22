@@ -117,31 +117,44 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
         }
     }
 
-    // Crater lakes: an eroded, domain-warped volcanic caldera breached on its lowest flank so
-    // it drains naturally into the surrounding watershed instead of forming a 360-degree donut ring.
-    let r_m = 600.0;
-    if cell_m * 2.5 <= r_m {
-        let sites = pick_sites(grid, &mut taken, &mut rng, want(2500.0, 1), 6000.0 / cell_m, |i| {
+    // Crater lakes: a broad, dissected volcanic massif summit with an irregular breached caldera
+    // tarn. Placed only well inland (`coast_km > 3.5`) on high volcanic ground (`> 240 m`) near a
+    // local high (never pasted onto a coastal hillside where uphill streams wrap in a moat round it!),
+    // built as a broad edifice (`r_m = 1600 m`) with radial ridges rather than a 1-cell Gaussian donut ring.
+    let r_m = 1600.0;
+    if cell_m * 4.0 <= r_m {
+        let sites = pick_sites(grid, &mut taken, &mut rng, want(3200.0, 1), 7000.0 / cell_m, |i| {
             let basalt = Rock::from_u8(grid.rock[i]) == Rock::Basalt;
-            let up = grid.elevation_m[i] - grid.sea_level_m > 150.0;
-            (grid.is_land(i) && basalt && up && relief[i] < 250.0).then(|| 1.0)
+            let e = grid.elevation_m[i] - grid.sea_level_m;
+            if !grid.is_land(i) || !basalt || coast_km[i] < 3.5 || e < 240.0 || relief[i] > 320.0 {
+                return None;
+            }
+            // Prefer local upland crests/shoulders rather than mid-slope valley sides.
+            let (cx, cy) = grid.coords(i);
+            let mut higher_nbs = 0;
+            for k in 0..8 {
+                if let Some((nx, ny)) = grid.step(cx, cy, D8_DX[k] * 3, D8_DY[k] * 3) {
+                    if grid.elevation_m[grid.idx(nx, ny)] > grid.elevation_m[i] + 18.0 {
+                        higher_nbs += 1;
+                    }
+                }
+            }
+            (higher_nbs <= 2).then(|| (e / 400.0).min(1.5) - higher_nbs as f32 * 0.25)
         });
         for (idx_s, (x, y)) in sites.into_iter().enumerate() {
-            let r = rng.range_f32(0.75, 1.3) * r_m / cell_m;
+            let r = rng.range_f32(0.8, 1.15) * r_m / cell_m;
+            let bowl_r = r * 0.36;
             let base_e = grid.elevation_m[grid.idx(x, y)];
-            let floor = base_e - 34.0;
-            let rim_h = rng.range_f32(45.0, 82.0);
+            let summit_rise = rng.range_f32(75.0, 130.0);
+            let floor = base_e + summit_rise * 0.32;
             let salt = idx_s as f32 * 31.7 + 13.5;
-            let outline = Outline::new(&mut rng, 2.2, 1.85, (2, 4));
-            let wall = (r * 0.34).max(1.2);
-            // Breach the caldera toward the lowest neighbouring terrain so hydrology fills the
-            // lake up to its spillway sill and drains out cleanly.
+            let outline = Outline::new(&mut rng, 2.4, 1.9, (3, 5));
             let mut breach_ang = rng.range_f32(0.0, 6.283);
             let mut lowest_nb = f32::MAX;
             for k in 0..16 {
                 let ang = k as f32 * (6.2831853 / 16.0);
-                let sx = (ang.dcos() * r * 1.6).round() as i32;
-                let sy = (ang.dsin() * r * 1.6).round() as i32;
+                let sx = (ang.dcos() * r * 0.9).round() as i32;
+                let sy = (ang.dsin() * r * 0.9).round() as i32;
                 if let Some((nx, ny)) = grid.step(x, y, sx, sy) {
                     let ne = grid.elevation_m[grid.idx(nx, ny)];
                     if ne < lowest_nb {
@@ -150,36 +163,35 @@ pub fn shape_landmarks(grid: &mut WorldGrid, params: &WorldParams, seed: u64) {
                     }
                 }
             }
-            let secondary_ang = breach_ang + rng.range_f32(2.1, 4.1);
-            stamp(grid, x, y, r * 2.5, |d, a| {
+            // Broad shield/stratovolcano edifice with radial ridge spurs (sloping monotonically
+            // outward from `bowl_r` to `r * 1.4`, never a thin hollow ring dike!).
+            stamp(grid, x, y, r * 1.45, |d, a| {
                 let (px0, py0) = (d * a.dcos(), d * a.dsin());
-                let (px, py) = warp_xy(px0, py0, r * 0.6, r * 0.28, salt);
+                let (px, py) = warp_xy(px0, py0, r * 0.45, r * 0.22, salt);
                 let dw = (px * px + py * py).sqrt();
                 let aw = py.datan2(px);
                 let rr = r * outline.at(aw);
-                let da1 = (aw - breach_ang + 3.1416).rem_euclid(6.2832) - 3.1416;
-                let da2 = (aw - secondary_ang + 3.1416).rem_euclid(6.2832) - 3.1416;
-                let breach = 1.0 - 0.82 * (-(da1 / 0.48).powi(2)).dexp()
-                    - 0.42 * (-(da2 / 0.55).powi(2)).dexp();
-                let gully = 0.78 + 0.22 * warp_noise.sample3(px * 0.45 + salt, py * 0.45, 4.2);
-                let ring = (-((dw - rr) / wall).powi(2)).dexp();
-                let outer = (-((dw - rr).max(0.0) / (r * 0.95)).powi(2)).dexp();
-                (rim_h * breach.max(0.12) * gully * ring.max(outer * 0.68), false)
+                let q = (dw / rr.max(1.0)).clamp(0.0, 1.4);
+                let edifice = (1.0 - smoothstep(0.24, 1.15, q)).dpowf(1.35);
+                let radial_rib = 0.76
+                    + 0.24 * warp_noise.sample3(aw.dcos() * 2.6 + salt, aw.dsin() * 2.6, dw * 0.18);
+                let da = (aw - breach_ang + 3.1416).rem_euclid(6.2832) - 3.1416;
+                let breach = 1.0 - 0.58 * (-(da / 0.42).powi(2)).dexp();
+                (summit_rise * edifice * radial_rib * breach, q < 0.85)
             }, Some(Rock::Basalt))
             .raise(grid);
-            // Warped caldera basin floor, holding a deep volcanic tarn below the breached sill.
-            let rr_max = r * 1.25;
-            for (j, d) in disc(grid, x, y, rr_max) {
+            // Irregular multi-lobed summit caldera depression inside `bowl_r`.
+            for (j, _) in disc(grid, x, y, bowl_r * 1.45) {
                 let (cx, cy) = grid.coords(j);
                 let (dx, dy) = (grid.delta_x(x as f32, cx as f32), grid.delta_y(y as f32, cy as f32));
-                let (px, py) = warp_xy(dx, dy, r * 0.6, r * 0.28, salt);
+                let (px, py) = warp_xy(dx, dy, bowl_r * 0.7, bowl_r * 0.26, salt + 5.1);
                 let dw = (px * px + py * py).sqrt();
                 let aw = py.datan2(px);
-                let rr = r * 0.82 * outline.at(aw);
-                if dw <= rr {
-                    let t = smoothstep(rr * 0.42, rr, dw);
-                    let _ = d;
-                    grid.elevation_m[j] = grid.elevation_m[j].min(floor + t * (rim_h * 0.45));
+                let br = bowl_r * outline.at(aw);
+                if dw <= br {
+                    let t = smoothstep(br * 0.35, br, dw);
+                    let target = floor + t * (summit_rise * 0.48);
+                    grid.elevation_m[j] = grid.elevation_m[j].min(target);
                 }
             }
             grid.places.push(Place { kind: PlaceKind::CraterLake, x, y });
