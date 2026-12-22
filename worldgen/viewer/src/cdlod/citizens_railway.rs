@@ -7,7 +7,7 @@
 
 use glam::DVec2;
 
-use super::citizens::{Act, Citizen, Crowd, Dress, Footing, Load, Route, mix, share};
+use super::citizens::{Act, Citizen, Crowd, Dress, Footing, Load, Route, mix, settled, share, stroll, turn, walk_s};
 use super::railway::{Call, Railways};
 use super::settlement::hash_at;
 
@@ -52,6 +52,7 @@ struct OnPlatform {
     ahead: DVec2,
     act: Act,
     walked: f64,
+    pace: f64,
 }
 
 fn speed(id: u32) -> f64 {
@@ -67,18 +68,21 @@ fn master(call: &Call, now: f64) -> Option<OnPlatform> {
         DVec2::new(call.exit + 3.2, LANE_Z - 0.6),
         DVec2::new(call.exit + 3.6, 5.6),
     ]);
-    let walk_s = way.length() / 2.4;
+    let walk_s = walk_s(way.length(), 2.4);
     let (out_s, in_s) = (call.stops_s - 26.0, call.leaves_s + 7.0);
     if now < out_s || now > in_s + walk_s {
         return None;
     }
-    let s = ((now - out_s).min(in_s + walk_s - now) * 2.4).min(way.length());
+    let t = (now - out_s).min(in_s + walk_s - now);
+    let (s, pace) = stroll(t, way.length(), 2.4);
     let (at, ahead) = way.walk(s, 0.0);
-    if s < way.length() {
+    if t < walk_s {
         let ahead = if now > in_s { -ahead } else { ahead };
-        return Some(OnPlatform { id, at, ahead, act: Act::Walk, walked: s });
+        return Some(OnPlatform { id, at, ahead, act: Act::Walk, walked: s, pace });
     }
-    Some(OnPlatform { id, at, ahead: DVec2::NEG_Y, act: Act::Stand, walked: 0.0 })
+    let pace = settled(now - out_s - walk_s, in_s - now);
+    let from = if now * 2.0 < out_s + walk_s + in_s { ahead } else { -ahead };
+    Some(OnPlatform { id, at, ahead: turn(from, DVec2::NEG_Y, pace), act: Act::Stand, walked: 0.0, pace })
 }
 
 fn door_of(call: &Call) -> glam::DVec3 {
@@ -94,29 +98,34 @@ fn boarding(call: &Call, seat: u32, id: u32, now: f64) -> Option<OnPlatform> {
         DVec2::new(spot.x, LANE_Z),
         spot,
     ]);
-    let out_s = call.stops_s - 4.0 - share(id, 33) * (EARLY_S - 30.0) - way.length() / speed(id);
-    let s = (now - out_s) * speed(id);
-    if s < 0.0 {
+    let out_s = call.stops_s - 4.0 - share(id, 33) * (EARLY_S - 30.0) - walk_s(way.length(), speed(id));
+    let t = now - out_s;
+    if t < 0.0 {
         return None;
     }
-    if s < way.length() {
+    let arrives_s = walk_s(way.length(), speed(id));
+    if t < arrives_s {
+        let (s, pace) = stroll(t, way.length(), speed(id));
         let (at, ahead) = way.walk(s, 0.0);
-        return Some(OnPlatform { id, at, ahead, act: Act::Walk, walked: s });
+        return Some(OnPlatform { id, at, ahead, act: Act::Walk, walked: s, pace });
     }
     let boards = call.boards_s(seat);
     if now < boards {
         // Looking down the line for it, then at the door.
-        let ahead = if now < call.stops_s { DVec2::new(share(id, 34) - 0.5, -0.8) } else { DVec2::NEG_Y };
+        let came = way.walk(way.length(), 0.0).1;
+        let watch = turn(came, DVec2::new(share(id, 34) - 0.5, -0.8).normalize(), settled(t - arrives_s, f64::INFINITY));
+        let ahead = turn(watch, DVec2::NEG_Y, settled(now - call.stops_s, f64::INFINITY));
         let act = if share(id, 35) < 0.3 { Act::Talk } else { Act::Stand };
-        return Some(OnPlatform { id, at: spot, ahead: ahead.normalize(), act, walked: 0.0 });
+        return Some(OnPlatform { id, at: spot, ahead, act, walked: 0.0, pace: settled(t - arrives_s, boards - now) });
     }
     let way = Route::new(vec![spot, DVec2::new(door, EDGE_Z), DVec2::new(door, DOOR_Z - 1.0)]);
-    let s = (now - boards) * speed(id);
+    // Setting off, and not stopping at the door.
+    let (s, pace) = stroll(now - boards, way.length() * 2.0, speed(id));
     if s >= way.length() {
         return None;
     }
     let (at, ahead) = way.walk(s, 0.0);
-    Some(OnPlatform { id, at, ahead, act: Act::Walk, walked: s })
+    Some(OnPlatform { id, at, ahead, act: Act::Walk, walked: s, pace })
 }
 
 fn alighting(call: &Call, seat: u32, id: u32, now: f64) -> Option<OnPlatform> {
@@ -134,7 +143,7 @@ fn alighting(call: &Call, seat: u32, id: u32, now: f64) -> Option<OnPlatform> {
         return None;
     }
     let (at, ahead) = way.walk(s, 0.0);
-    Some(OnPlatform { id, at, ahead, act: Act::Walk, walked: s })
+    Some(OnPlatform { id, at, ahead, act: Act::Walk, walked: s, pace: 1.0 })
 }
 
 fn place(call: &Call, c: OnPlatform) -> Citizen {
@@ -159,5 +168,6 @@ fn place(call: &Call, c: OnPlatform) -> Citizen {
         dress: Dress::Travel,
         child: false,
         walked: c.walked,
+        pace: c.pace,
     }
 }

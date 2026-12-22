@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 
 use glam::DVec2;
 
-use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, mix, share};
+use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, arrive, half_s, mix, own_side, settled, share, stroll, turn};
 use super::citizens_village::{Life, Task};
 use super::roads::{Road, Way};
 use super::waits::Gate;
@@ -295,6 +295,7 @@ impl Trip {
             dress,
             child: false,
             walked: s,
+            pace: 1.0,
         };
         let forth = |r: &Route, s: f64| {
             let (pos, ahead) = r.walk(s, aside);
@@ -314,18 +315,30 @@ impl Trip {
         };
         let s = (t - out_s) * self.speed;
         if s < stay {
-            if s < stop.length() {
-                return forth(stop, s);
+            let since = s / self.speed;
+            let there = half_s(stop.length(), self.speed);
+            let (end, came) = stop.walk(stop.length(), 0.0);
+            let own = |left_m: f64| match task {
+                Task::At(Act::Sit, _) | Task::Chase(_) => DVec2::ZERO,
+                Task::At(_, facing) => own_side(id, end, *facing, 1.6, left_m),
+            };
+            let (busy, left) = (since - there, self.stay_s - there - since);
+            if busy < 0.0 {
+                let (s, pace) = arrive(since, stop.length(), self.speed);
+                return forth(stop, s).map(|c| Citizen { pos: c.pos + own(stop.length() - s), walked: s, pace, ..c });
             }
-            if s > stay - stop.length() {
-                return homeward(stop, s - (stay - stop.length()));
+            if left < 0.0 {
+                let (s, pace) = stroll(-left, stop.length() * 2.0, self.speed);
+                return homeward(stop, s).map(|c| Citizen { pos: c.pos + own(s), walked: s, pace, ..c });
             }
-            let (pos, came) = stop.walk(stop.length(), 0.0);
+            let pos = end + own(0.0);
             let (act, ahead) = match task {
                 Task::At(act, facing) => (*act, (*facing - pos).normalize_or(came)),
                 Task::Chase(_) => (Act::Stand, came),
             };
-            return Some(Citizen { pos, ahead, act, ..base });
+            let pace = settled(busy, left);
+            let from = if busy < left { came } else { -came };
+            return Some(Citizen { pos, ahead: turn(from, ahead, pace), act, pace, ..base });
         }
         let from = set_out + out_s + self.stay_s;
         let t = time_s - from;
