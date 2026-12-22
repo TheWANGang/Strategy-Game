@@ -131,7 +131,7 @@ impl ViewerApp {
             show_panel: true,
             cam: None,
             cdlod: CdlodRenderer::new(&rs.device, ScaleConfig::default()),
-            railways: std::env::var_os("RAILWAYS").is_some(),
+            railways: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
             cdlod_texture: None,
             cdlod_loaded: false,
             hover: None,
