@@ -88,7 +88,7 @@ pub fn run_anim_ab(args: &[String]) -> Result<(), String> {
                 // The water's own velocity round the middle of the picture.
                 let mut flow = [0.0_f32; 2];
                 let mut wet = 0.0_f32;
-                if let Some((_, pts)) = r.read_ground_lattice(&device, &queue)? {
+                if let Some(pts) = r.read_ground_lattice(&device, &queue)? {
                     for p in pts.iter().filter(|p| p.key[3] != 0 && p.f0[1] > p.f0[0]) {
                         let sp = f32::from_bits(p.key[2] as u32);
                         let d = [p.key[0] as f32 * sp - site.target.x as f32, p.key[1] as f32 * sp - site.target.z as f32];

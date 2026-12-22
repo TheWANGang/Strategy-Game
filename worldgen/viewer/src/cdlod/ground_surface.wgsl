@@ -48,14 +48,22 @@ const DAB_SIDE_PX: f32 = 3.0;
 // The coarse mesh's height at lattice point c: the stored ground averaged over the mesh's own
 // spacing. The store holds detail down to the art pixel; read at every `m`-th point it
 // aliased into spikes and sawtooth ridges (the detail lives in the dabs' light instead).
-fn mesh_y(c: vec2<i32>, m: i32, lo: vec2<i32>, hi: vec2<i32>) -> f32 {
+fn mesh_y(c: vec2<i32>, m: i32) -> f32 {
     let h = max(m / 2, 1);
     var y = surface_y(lat_pts[lat_slot(c)].f0) * 2.0;
-    y += surface_y(lat_pts[lat_slot(clamp(c + vec2<i32>(h, 0), lo, hi))].f0);
-    y += surface_y(lat_pts[lat_slot(clamp(c - vec2<i32>(h, 0), lo, hi))].f0);
-    y += surface_y(lat_pts[lat_slot(clamp(c + vec2<i32>(0, h), lo, hi))].f0);
-    y += surface_y(lat_pts[lat_slot(clamp(c - vec2<i32>(0, h), lo, hi))].f0);
+    y += surface_y(lat_pts[lat_slot(lat_clamp(c + vec2<i32>(h, 0)))].f0);
+    y += surface_y(lat_pts[lat_slot(lat_clamp(c - vec2<i32>(h, 0)))].f0);
+    y += surface_y(lat_pts[lat_slot(lat_clamp(c + vec2<i32>(0, h)))].f0);
+    y += surface_y(lat_pts[lat_slot(lat_clamp(c - vec2<i32>(0, h)))].f0);
     return y / 6.0;
+}
+
+// Mesh tile `ti`'s first lattice point: the window's rows of tiles, each shifted by its lean.
+fn lat_tile(ti: u32, m: i32) -> vec2<i32> {
+    let tiles = u32(lat.a.z / (8 * m));
+    let c = lat.a.xy + vec2<i32>(i32(ti % tiles), i32(ti / tiles)) * 8 * m;
+    let shift = lat_row_lo(c) - lat.a.xy;
+    return c + shift;
 }
 
 struct GridOut {
@@ -66,20 +74,17 @@ struct GridOut {
 
 @vertex
 fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) -> GridOut {
-    let tpr = u32(lat.a.z);
     let m = i32(lat.b.w);
     let fine = lat.b.x;
-    let lo = lat.a.xy;
-    let hi = lo + lat.a.w - 1;
-    let t0 = lo + vec2<i32>(i32((ti % tpr) * 8u), i32((ti / tpr) * 8u)) * m;
+    let t0 = lat_tile(ti, m);
     var o: GridOut;
     // A tile wholly off screen draws nothing (check all 4 corners + centre so steep mountain
     // tiles whose corners sit hundreds of metres above/below the centre are never culled early).
-    let tc = clamp(t0 + 4 * m, lo, hi);
-    let c00 = clamp(t0, lo, hi);
-    let c10 = clamp(t0 + vec2<i32>(8 * m, 0), lo, hi);
-    let c01 = clamp(t0 + vec2<i32>(0, 8 * m), lo, hi);
-    let c11 = clamp(t0 + vec2<i32>(8 * m, 8 * m), lo, hi);
+    let tc = lat_clamp(t0 + 4 * m);
+    let c00 = lat_clamp(t0);
+    let c10 = lat_clamp(t0 + vec2<i32>(8 * m, 0));
+    let c01 = lat_clamp(t0 + vec2<i32>(0, 8 * m));
+    let c11 = lat_clamp(t0 + vec2<i32>(8 * m, 8 * m));
     var cmin = vec2<f32>(1e9);
     var cmax = vec2<f32>(-1e9);
     for (var k = 0; k < 5; k++) {
@@ -94,9 +99,9 @@ fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) 
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
-    let c = clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m, lo, hi);
+    let c = lat_clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m);
     let xz = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
-    let y = mesh_y(c, m, lo, hi);
+    let y = mesh_y(c, m);
     o.clip = u.view_proj * vec4<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z, 1.0);
     o.world_xz = xz;
     o.world_y = y;
@@ -211,20 +216,17 @@ fn fs_lattice(i: GridOut) -> GOut {
 // whose centre lies far outside the sun's window draws nothing.
 @vertex
 fn vs_lattice_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) -> @builtin(position) vec4<f32> {
-    let tpr = u32(lat.a.z);
     let m = i32(lat.b.w);
     let fine = lat.b.x;
-    let lo = lat.a.xy;
-    let hi = lo + lat.a.w - 1;
-    let t0 = lo + vec2<i32>(i32((ti % tpr) * 8u), i32((ti / tpr) * 8u)) * m;
-    let tc = clamp(t0 + 4 * m, lo, hi);
+    let t0 = lat_tile(ti, m);
+    let tc = lat_clamp(t0 + 4 * m);
     let tcx = vec2<f32>(tc) * fine;
     let tclip = u.sun_view_proj * vec4<f32>(tcx.x - u.origin.x, surface_y(lat_pts[lat_slot(tc)].f0), tcx.y - u.origin.z, 1.0);
     if any(abs(tclip.xy) > vec2<f32>(1.25)) {
         return vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
-    let c = clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m, lo, hi);
+    let c = lat_clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m);
     let xz = clamp(vec2<f32>(c) * fine, vec2<f32>(0.0), u.world.yz);
-    let y = mesh_y(c, m, lo, hi);
+    let y = mesh_y(c, m);
     return u.sun_view_proj * vec4<f32>(xz.x - u.origin.x, y, xz.y - u.origin.z, 1.0);
 }
