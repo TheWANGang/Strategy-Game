@@ -658,26 +658,36 @@ pub fn extract_river_network(
         }
     };
 
-    // From the water cell `c`, the nearest cell with water on every side, down the bed.
+    // The nearest cell to the water cell `from`, over water, with water on every side; in a
+    // creek too narrow for one, the cell with the most.
     let wet = |i: usize| !t.is_land(i) || t.bathymetry_m[i] > 0.0;
-    let open_water = |mut c: usize| {
+    let open_water = |from: usize| {
         let round = |c: usize| {
-            (0..8).filter_map(move |d| t.index((c % w) as i64 + D8_DX[d], (c / w) as i64 + D8_DY[d]))
+            (0..8).filter_map(move |d| {
+                let j = t.index((c % w) as i64 + D8_DX[d], (c / w) as i64 + D8_DY[d])?;
+                (((j % w) as i64 - (c % w) as i64).abs() <= 1).then_some(j)
+            })
         };
-        for _ in 0..6 {
-            if !wet(c) || round(c).all(wet) {
+        let mut reached = vec![from];
+        let mut best = (0, from);
+        let mut k = 0;
+        while k < reached.len() && reached.len() < 200 && wet(from) {
+            let c = reached[k];
+            k += 1;
+            let sides = round(c).filter(|&j| wet(j)).count();
+            if sides > best.0 {
+                best = (sides, c);
+            }
+            if sides == 8 {
                 break;
             }
-            let Some(lower) = round(c)
-                .filter(|&j| wet(j) && t.elevation_m[j] < t.elevation_m[c])
-                .filter(|&j| ((j % w) as i64 - (c % w) as i64).abs() <= 1)
-                .min_by(|&a, &b| t.elevation_m[a].total_cmp(&t.elevation_m[b]))
-            else {
-                break;
-            };
-            c = lower;
+            for j in round(c) {
+                if wet(j) && !reached.contains(&j) {
+                    reached.push(j);
+                }
+            }
         }
-        c
+        best.1
     };
 
     // Mainstems first so capping trims only the smallest upstream rills without splitting edges.
