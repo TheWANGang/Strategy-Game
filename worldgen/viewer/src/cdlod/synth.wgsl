@@ -80,7 +80,42 @@ fn wrap_coord(ix: i32, w: i32, do_wrap: bool) -> i32 {
 // Share of wet corners (0..1, continuous) at the last `sample_macro` point.
 var<private> g_wet_share: f32;
 
+// How far the shore through a point is moved: coves, points and bays from 300 m down, each a
+// like share of its length.
+fn shore_warp(xz: vec2<f32>) -> vec2<f32> {
+    var w = vec2<f32>(0.0);
+    var lam = 300.0;
+    for (var k = 0u; k < 4u; k++) {
+        w += vec2<f32>(gnoise(xz / lam, 43u + k * 2u) - 0.5, gnoise(xz / lam, 44u + k * 2u) - 0.5) * lam * 0.55;
+        lam *= 0.4;
+    }
+    return w;
+}
+
+// The land at a point. Where the map has water near by, the land is bent by `shore_warp`, so
+// lake shores and coasts wander at every scale; away from water it lies as mapped. (Straight
+// off the map, shores showed its 100 m cells: smooth lobes and steps of one size.)
 fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
+    let uv = world_xz / p.dims.w - 0.5;
+    let i0 = vec2<i32>(floor(uv));
+    let wx = bspline_w(fract(uv.x));
+    let wy = bspline_w(fract(uv.y));
+    var share = 0.0; // of the ground here that is mapped as water
+    for (var k = 0; k < 16; k++) {
+        let xx = wrap_coord(i0.x + (k & 3) - 1, i32(p.dims.y), p.misc.z > 0.5);
+        let yy = clamp(i0.y + (k >> 2u) - 1, 0, i32(p.dims.z) - 1);
+        if textureLoad(macro_tex, vec2<i32>(xx, yy), 0).g > NO_WATER * 0.5 {
+            share += wx[k & 3] * wy[k >> 2u];
+        }
+    }
+    var at = world_xz;
+    if share > 0.0 {
+        at += shore_warp(world_xz) * smoothstep(0.0, 0.3, share);
+    }
+    return macro_at(at);
+}
+
+fn macro_at(world_xz: vec2<f32>) -> vec4<f32> {
     let w = i32(p.dims.y);
     let h = i32(p.dims.z);
     let do_wrap = p.misc.z > 0.5;
@@ -123,21 +158,30 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
         }
     }
 
-    // Lakes: interpolate the un-excavated filled surface across the shore (zero B-spline moat
-    // or raised circular embankment ring), and carve the lake bowl smoothly inside `wet_w > 0.30`.
+    // Lakes. How far inside or outside its shore a point lies comes from the heights on both
+    // sides: a lake cell counts its depth below the level, a dry one its rise above it, and
+    // the shore is where the two balance. So water spreads up low banks and stops short at
+    // steep ones. (An outline of the lake cells alone traced the cells: round lobes of one
+    // size, whatever the ground.) Land beside a lake always counts as above it, so a lake
+    // never spills through its rim, however far the ground falls beyond the outlet.
     var water = NO_WATER;
     if wet_b > 1e-4 {
         let level = lvl_b / wet_b;
         let mean_depth = depth_b / wet_b;
-        let shore_wob = (vnoise(world_xz / 58.0, 43u) - 0.5) * 0.12
-            + (vnoise(world_xz / 24.0, 47u) - 0.5) * 0.05;
-        let wet_w = clamp(wet_b + shore_wob * smoothstep(0.05, 0.26, wet_b) * (1.0 - smoothstep(0.55, 0.85, wet_b)), 0.0, 1.0);
-        let sill = smoothstep(0.02, 0.30, wet_w) * (1.0 - smoothstep(0.30, 0.46, wet_w));
-        elev = max(elev, mix(elev, level + 0.22, sill));
-        if wet_w > 0.30 {
+        var shore = 0.0; // < 0 in the lake
+        for (var k = 0; k < 16; k++) {
+            let xx = wrap_coord(i0.x + (k & 3) - 1, w, do_wrap);
+            let yy = clamp(i0.y + (k >> 2u) - 1, 0, h - 1);
+            let m = textureLoad(macro_tex, vec2<i32>(xx, yy), 0);
+            let is_lake_cell = m.g > NO_WATER * 0.5 && abs(m.g - p.misc.w) >= 0.05;
+            shore += wx[k & 3] * wy[k >> 2u]
+                * select(clamp(m.r - level, 1.5, 4.0), -clamp(m.g - m.r, 6.0, 14.0), is_lake_cell);
+        }
+        // The rim, down to the ground beyond it where that falls away.
+        elev = mix(elev, max(elev, level + 0.15 + 0.1 * max(shore, 0.0)), smoothstep(0.01, 0.10, wet_b));
+        if shore < 0.0 {
             water = level;
-            let bowl = smoothstep(0.30, 0.72, wet_w);
-            elev = mix(elev, min(elev, level - mean_depth), bowl);
+            elev = mix(elev, min(elev, level - mean_depth), smoothstep(0.0, 6.0, -shore));
         }
     }
     g_wet_share = smoothstep(0.1, 0.4, wet_b);
@@ -145,7 +189,7 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     // stands at its level and the shoreline is simply where the smooth bed crosses it. (Testing
     // only the nearest cells cut it off along straight cell edges.)
     let sea = p.misc.w;
-    if is_sea {
+    if is_sea && water < NO_WATER * 0.5 {
         water = sea;
     }
     return vec4<f32>(elev, water, moist, twi_reg);

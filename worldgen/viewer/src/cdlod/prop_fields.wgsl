@@ -58,6 +58,16 @@ struct HouseRow {
 }
 @group(1) @binding(5) var<storage, read> house_rows: array<HouseRow>;
 
+// What a lattice site reads from the ground, kept from frame to frame in a world-anchored ring
+// (site g in slot g mod PROP_SIDE), so only sites new to the lattice, or a zoom step
+// (`ground_band_step`, `river_zoom_step`), read it again.
+struct PropGround {
+    key: vec4<i32>, // site x, z; zoom steps (never 0); unused
+    tile: vec4<f32>, // `sample_tile` at the site
+    more: vec4<f32>, // x: slope
+}
+@group(1) @binding(6) var<storage, read_write> prop_ground: array<PropGround>;
+
 // Water stands on the ground read as `t` (`sample_tile`).
 fn tile_wet(t: vec4<f32>) -> bool {
     return t.g > NO_WATER * 0.5 && t.g >= t.r - 0.1;
@@ -84,6 +94,8 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     let step_m = max(ground_band(), 1.0);
     var r2 = 0.0;
     var r3 = 0.0;
+    var kept = 0u;
+    var key = vec4<i32>(0);
     if is_house {
         // The four corners.
         let h = house_rows[slot];
@@ -126,7 +138,12 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
         at[0] = xz;
         at[1] = xz + vec2<f32>(max(step_m, 2.0), 0.0);
         at[2] = xz + vec2<f32>(0.0, max(step_m, 2.0));
-        reads = 3u; // the neighbours give the slope
+        let side = i32(PROP_SIDE);
+        kept = u32((((gz % side) + side) % side) * side + ((gx % side) + side) % side);
+        key = vec4<i32>(gx, gz, (1000 + ground_band_step()) * 4096 + 1000 + river_zoom_step(), 0);
+        if any(prop_ground[kept].key != key) {
+            reads = 3u; // the neighbours give the slope
+        }
     }
 
     var g: array<vec4<f32>, 5>;
@@ -147,17 +164,22 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
         prop_sites_out[slot * 2u + 1u] = vec4<f32>(f32(PROP_HEARTH), 0.5, f32(MAT_ROCK), 0.0);
         return;
     }
-    let bed = g[0].r;
-    let water = g[0].g;
+    if reads > 0u {
+        let slope = length(vec2<f32>(g[1].r - g[0].r, g[2].r - g[0].r)) / max(step_m, 2.0);
+        prop_ground[kept] = PropGround(key, g[0], vec4<f32>(slope, 0.0, 0.0, 0.0));
+    }
+    let tile = prop_ground[kept].tile;
+    let bed = tile.r;
+    let water = tile.g;
     var here: PlantSite;
     here.habitat = habitat_at(at[0], u.eye.w);
     here.clump = cv_noise(at[0] / 19.0, 341u) * 0.65 + cv_noise(at[0] / 7.0, 342u) * 0.35;
-    here.wet = tile_wet(g[0]);
+    here.wet = tile_wet(tile);
     here.depth = max(water - bed, 0.0);
-    here.bank = g[0].b;
-    here.moist = g[0].a;
+    here.bank = tile.b;
+    here.moist = tile.a;
     here.above_sea = bed - u.world.w;
-    here.slope = length(vec2<f32>(g[1].r - bed, g[2].r - bed)) / max(step_m, 2.0);
+    here.slope = prop_ground[kept].more.x;
     let plant = plant_at(here, r2, r3);
     let size = plant.size * PROP_SCALE;
     // Under half a dab a prop would only flicker.
