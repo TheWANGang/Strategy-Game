@@ -248,8 +248,8 @@ pub struct CdlodRenderer {
     elev_cells: Vec<f32>,
     deco_buf: wgpu::Buffer,
     settlements: Vec<settlement::Settlement>,
-    /// How built-up the settlements are, 0 to 1: stands in for the game's value.
-    pub village_density: f32,
+    /// How far settlements have grown by themselves, 0 to 1, until the game says otherwise.
+    village_density: f32,
     clock: web_time::Instant,
     time_override_s: Option<f32>,
     light_pipeline: wgpu::RenderPipeline,
@@ -519,6 +519,22 @@ impl CdlodRenderer {
             .world_size_m(self.world_w_cells, self.world_h_cells)
     }
 
+    /// Sets every settlement's parcels as if it had grown by itself to `density`, 0 to 1.
+    pub fn grow_villages(&mut self, density: f32) {
+        self.village_density = density;
+        for s in &mut self.settlements {
+            s.grow(density);
+        }
+    }
+
+    /// Sets one parcel of a settlement. The game's way in; for now only the tools call it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn set_parcel(&mut self, settlement: usize, parcel: usize, state: settlement::ParcelState) {
+        if let Some(s) = self.settlements.get_mut(settlement) {
+            s.set_parcel(parcel, state);
+        }
+    }
+
     /// Upload immutable macro world fields (including Beven & Kirkby Topographic Wetness Index
     /// and macro regolith concavity in `.a`) and extracted river SDF segments once per world.
     pub fn load_world(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
@@ -657,6 +673,7 @@ impl CdlodRenderer {
                 )
             })
             .collect();
+        self.grow_villages(self.village_density);
         self.upload_rivers(device, segs);
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
@@ -1054,27 +1071,24 @@ impl CdlodRenderer {
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
                 [l.x, l.z]
             };
-            let density = self.village_density;
             // Laid out at HOUSE_SCALE; drawn at the shared exaggeration, in place.
             let k = SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
-            for street in &st.streets {
+            for street in st.worn() {
                 let mut group = DecoGroup::new(&deco);
-                for (w, from) in street.points.windows(2).zip(&street.from[1..]) {
-                    if *from <= density {
-                        group.seg(&mut deco, loc(w[0]), loc(w[1]));
-                    }
+                for (a, b) in street {
+                    group.seg(&mut deco, loc(a), loc(b));
                 }
                 group.close(&mut deco, deco_margin);
             }
-            for row in st.plots.chunk_by(|a, b| a.group == b.group) {
+            for cluster in st.plots() {
                 let mut group = DecoGroup::new(&deco);
-                for pl in row.iter().filter(|p| p.span.holds(density)) {
+                for pl in cluster {
                     let half = [pl.half[0] * k, pl.half[1] * k];
                     group.plot(&mut deco, loc(pl.pos), pl.yaw, half, pl.kind);
                 }
                 group.close(&mut deco, deco_margin);
             }
-            for h in st.houses.iter().filter(|h| h.span.holds(density)) {
+            for h in st.houses() {
                 if houses.len() < MAX_HOUSES {
                     let c = loc(h.pos);
                     houses.push(HouseInst {

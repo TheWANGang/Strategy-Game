@@ -1,7 +1,11 @@
 //! Procedural settlement layout for the CDLOD renderer (ADR 0028 §8).
 //!
-//! The split from game state: the game knows a settlement's place, seed and how built-up it
-//! is (`density`, 0 to 1). Everything smaller is drawn from those and never read back.
+//! The split from game state: a settlement is a fixed plan of parcels and streets, made once
+//! from its place and seed, and the game holds two small numbers for each parcel
+//! (`ParcelState`): what it is for, and how far it has been built up. Everything smaller is
+//! drawn from those and never read back. Changing one parcel remakes that parcel's pieces and
+//! nothing else. (These are the plots of one settlement, not worldgen's parcels, which are
+//! whole valleys.)
 //!
 //! One rule at every level, each level standing on the one above:
 //! - **The site**: each settlement has its own pull towards water (`water_pull`). Some lie on
@@ -12,6 +16,8 @@
 //!   (least-cost roads, after Emilien et al. 2012, *Procedural generation of villages on
 //!   arbitrary terrains*). One that meets a stream bridges it square on.
 //! - **Promenades** pave the bank in the middle of a town, behind a low stone edge.
+//! - **The square** lies at the middle, with plots fronting it on every side; the hall stands
+//!   on one of them and the market on another.
 //! - **Plots** line each side of a street in a row, front to the street, sides square to it,
 //!   every plot taking its boundary from its neighbour (plot series: Bereczki 2024, *The
 //!   Miskolc Method*).
@@ -20,8 +26,9 @@
 //!   town a taller house on the street.
 //! - **Fields** lie round it in furlongs of strips that follow the contour.
 //!
-//! The whole plan is made once. Each piece carries the density at which it is built (and at
-//! which something replaces it), so growth only adds: nothing ever moves.
+//! Each piece on a parcel carries the level at which it is built (and at which something
+//! replaces it), so building up only adds: nothing ever moves. Streets reach as far as the
+//! parcels in use along them; bridges and promenades follow the size of the whole town.
 //!
 //! Scale note (ADR 0026 §7): the layout is made at `HOUSE_SCALE`, the size exaggeration that
 //! houses share with trees.
@@ -34,10 +41,10 @@ use crate::world::{World, flags};
 /// Size exaggeration of houses and trees, and the spacing the layout is made at.
 pub const HOUSE_SCALE: f64 = 2.0;
 
-/// How built-up a settlement is when nothing else says so.
+/// How far a settlement has grown when nothing else says so.
 pub const DEFAULT_DENSITY: f32 = 0.4;
 
-/// The densities between which a piece of the plan stands: `from <= density < until`.
+/// The levels between which a piece stands: `from <= level < until`, each 0 to 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Span {
     pub from: f32,
@@ -49,8 +56,8 @@ impl Span {
         Self { from, until: 2.0 }
     }
 
-    pub fn holds(self, density: f32) -> bool {
-        self.from <= density && density < self.until
+    fn holds(self, level: f32) -> bool {
+        self.from <= level && level < self.until
     }
 }
 
@@ -63,6 +70,12 @@ pub enum Kind {
     Bridge = 2,
     /// The low stone edge of a promenade.
     Quay = 3,
+    /// A market stall: a striped awning on posts over a counter.
+    Stall = 4,
+    /// A gabled house on open posts, as over a covered market.
+    Arcade = 5,
+    /// A roofed well.
+    Well = 6,
 }
 
 /// Keep in step with `ROOF_*` in art/houses.wgsl.
@@ -126,6 +139,7 @@ impl House {
 pub enum PlotKind {
     Yard = 1,
     Garden = 2,
+    /// Open common ground: grazed, and trodden bare in the middle.
     Green = 3,
     /// A building's exact footprint, for contact shade on the ground around its walls.
     Footprint = 4,
@@ -133,8 +147,10 @@ pub enum PlotKind {
     Field = 5,
     /// The whole plot behind its hedge: grazed grass.
     Toft = 6,
-    /// Paving between a riverside street and the water.
-    Promenade = 7,
+    /// Setts: a promenade, a paved square or market.
+    Paved = 7,
+    /// Trodden bank between a street and the water it runs beside. Rect-local -y is the street.
+    Bank = 8,
 }
 
 /// An oriented rectangle painted onto the ground.
@@ -145,37 +161,214 @@ pub struct Plot {
     pub half: [f32; 2],
     pub kind: PlotKind,
     pub span: Span,
-    /// Plots drawn together, for culling: the ground tests a group's box first.
-    pub group: u32,
 }
 
-/// A street, with the density each of its points is reached at.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Street {
-    pub points: Vec<DVec2>,
-    pub from: Vec<f32>,
+/// What a parcel is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// A household's plot: a house, its outbuildings and its garden.
+    Residential,
+    /// Stalls on open ground, and in time a covered market.
+    Market,
+    /// The common ground at the middle, with its well and hall.
+    Square,
+    /// Field strips, and in time ricks and a barn.
+    Farmland,
 }
+
+/// What the game holds for a parcel: all that ever needs saving or sending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParcelState {
+    pub purpose: Purpose,
+    /// How far it is built up, in percent: 0 is unused ground.
+    pub level: u8,
+}
+
+/// Things that stand on the ground and marks upon it, drawn together.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Pieces {
+    houses: Vec<House>,
+    plots: Vec<Plot>,
+}
+
+/// A piece of ground with one use. Rect-local -y is its front.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parcel {
+    rect: Rect,
+    /// First plot of its row: it also hedges its near side.
+    first: bool,
+    /// Houses along this side of this street stand gable end to the street.
+    gable_on: bool,
+    /// Where it fronts a street: which, and the furthest point of it that it needs.
+    street: Option<(usize, usize)>,
+    /// Where the hall stands, for the square.
+    hall: Option<Rect>,
+    seed: u32,
+    /// How far the settlement has grown, 0 to 1, when it is first used if it grows by itself.
+    taken: f32,
+    /// Parcels drawn together, for culling: the ground tests their box first.
+    cluster: u32,
+    state: ParcelState,
+    /// All that its purpose ever puts on it, at every level.
+    pieces: Pieces,
+}
+
+impl Parcel {
+    fn new(rect: Rect, purpose: Purpose, taken: f32, cluster: u32, seed: u32) -> Self {
+        let state = ParcelState { purpose, level: 0 };
+        let (street, hall, pieces) = (None, None, Pieces::default());
+        Self { rect, first: true, gable_on: false, street, hall, seed, taken, cluster, state, pieces }
+    }
+
+    fn in_use(&self) -> bool {
+        self.state.level > 0
+    }
+
+    fn level(&self) -> f32 {
+        f32::from(self.state.level) / 100.0
+    }
+
+    fn build(&mut self) {
+        let mut out = Pieces::default();
+        match self.state.purpose {
+            Purpose::Residential => build_home(&mut out, self),
+            Purpose::Market => build_market(&mut out, self),
+            Purpose::Square => build_square(&mut out, self),
+            Purpose::Farmland => build_farmland(&mut out, self),
+        }
+        self.pieces = out;
+    }
+}
+
+/// A street, drawn as far as anything in use along it needs.
+#[derive(Debug, Clone, PartialEq)]
+struct Street {
+    points: Vec<DVec2>,
+    over: Vec<bool>,
+    /// The point it always reaches: the main street goes to the water, and over it.
+    least: usize,
+    /// The street it leaves, and the point it leaves it at.
+    leaves: Option<(usize, usize)>,
+    /// The trodden bank beside it, with the point each stretch leads to.
+    banks: Vec<(usize, Plot)>,
+    reach: usize,
+}
+
+/// A bridge that carries a street to its point `at`: timber at first, stone in a town.
+#[derive(Debug, Clone, PartialEq)]
+struct Crossing {
+    street: usize,
+    at: usize,
+    pieces: Pieces,
+}
+
+/// How far a settlement that grows by itself has grown when its last plot is taken.
+const FULL_AT: f32 = 0.85;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settlement {
     pub hearth: DVec2,
-    pub streets: Vec<Street>,
-    pub houses: Vec<House>,
-    /// In group order.
-    pub plots: Vec<Plot>,
+    streets: Vec<Street>,
+    crossings: Vec<Crossing>,
+    /// One per riverside street.
+    promenades: Vec<Pieces>,
+    /// The square, then the plots in their rows (`rows` of them), then the fields.
+    parcels: Vec<Parcel>,
+    rows: usize,
+    /// How much of a town it is, 0 to 1: the share of its plots in use.
+    size: f32,
     /// The big tree on the green.
     pub landmark_tree: Option<DVec2>,
 }
 
 impl Settlement {
+    /// Changes one parcel; unknown ones are ignored.
+    pub fn set_parcel(&mut self, parcel: usize, state: ParcelState) {
+        let Some(p) = self.parcels.get_mut(parcel) else { return };
+        let rebuild = p.state.purpose != state.purpose;
+        p.state = ParcelState { level: state.level.min(100), ..state };
+        if rebuild {
+            p.build();
+        }
+        self.join_up();
+    }
+
+    /// Sets every parcel's level as if the settlement had grown by itself to `density`, 0 to
+    /// 1: from the middle outwards. Purposes stay as they are.
+    pub fn grow(&mut self, density: f32) {
+        for p in &mut self.parcels {
+            let since = density - p.taken;
+            p.state.level = if since < 0.0 { 0 } else { ((since * 100.0) as u8 + 1).min(100) };
+        }
+        self.join_up();
+    }
+
+    /// Works out what the parcels share: the size of the town, and how far each street goes.
+    fn join_up(&mut self) {
+        let town = |p: &&Parcel| p.in_use() && p.state.purpose != Purpose::Farmland;
+        let used = self.parcels[1..=self.rows].iter().filter(town).count();
+        self.size = FULL_AT * used as f32 / self.rows.max(1) as f32;
+        let lived_in = self.parcels.iter().any(Parcel::in_use);
+        for s in &mut self.streets {
+            s.reach = if lived_in { s.least } else { 0 };
+        }
+        for (k, at) in self.parcels.iter().filter(|p| p.in_use()).filter_map(|p| p.street) {
+            self.streets[k].reach = self.streets[k].reach.max(at);
+        }
+        // A side street is no use without the way to it; it always comes after its parent.
+        for k in (0..self.streets.len()).rev() {
+            if self.streets[k].reach == 0 {
+                continue;
+            }
+            if let Some((parent, at)) = self.streets[k].leaves {
+                self.streets[parent].reach = self.streets[parent].reach.max(at);
+            }
+        }
+    }
+
+    /// The worn stretches of each street.
+    pub fn worn(&self) -> impl Iterator<Item = Vec<(DVec2, DVec2)>> + '_ {
+        self.streets.iter().map(|s| {
+            let steps = (1..=s.reach).filter(|j| !s.over[*j]);
+            steps.map(|j| (s.points[j - 1], s.points[j])).collect()
+        })
+    }
+
+    /// Everything there is now, with the level it stands at, in clusters for culling.
+    fn standing(&self) -> impl Iterator<Item = Vec<(&Pieces, f32)>> + '_ {
+        let clusters = self.parcels.chunk_by(|a, b| a.cluster == b.cluster);
+        let parcels = clusters
+            .map(|c| c.iter().filter(|p| p.in_use()).map(|p| (&p.pieces, p.level())).collect());
+        let crossings = self
+            .crossings
+            .iter()
+            .filter(|c| self.streets[c.street].reach >= c.at)
+            .map(|c| vec![(&c.pieces, self.size)]);
+        let promenades = self.promenades.iter().map(|p| vec![(p, self.size)]);
+        parcels.chain(crossings).chain(promenades)
+    }
+
+    /// The marks on the ground, in clusters.
+    pub fn plots(&self) -> impl Iterator<Item = Vec<&Plot>> + '_ {
+        let banks = self
+            .streets
+            .iter()
+            .map(|s| s.banks.iter().filter(|b| b.0 <= s.reach).map(|b| &b.1).collect());
+        banks.chain(self.standing().map(|c| {
+            c.into_iter().flat_map(|(p, at)| p.plots.iter().filter(move |p| p.span.holds(at))).collect()
+        }))
+    }
+
+    pub fn houses(&self) -> impl Iterator<Item = &House> + '_ {
+        let pieces = self.standing().flatten();
+        pieces.flat_map(|(p, at)| p.houses.iter().filter(move |h| h.span.holds(at)))
+    }
+
     /// Radius around the hearth that holds everything in the layout.
     pub fn radius(&self) -> f64 {
         let streets = self.streets.iter().flat_map(|s| &s.points).map(|p| p.distance(self.hearth));
-        let plots = self
-            .plots
-            .iter()
-            .map(|p| p.pos.distance(self.hearth) + f64::from(p.half[0].hypot(p.half[1])));
-        streets.chain(plots).fold(40.0, f64::max) + 30.0
+        let parcels = self.parcels.iter().map(|p| p.rect.c.distance(self.hearth) + p.rect.half.length());
+        streets.chain(parcels).fold(40.0, f64::max) + 30.0
     }
 }
 
@@ -197,7 +390,7 @@ fn angle(v: DVec2) -> f64 {
 }
 
 /// An oriented rectangle: `x` along `yaw`, `y` across.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Rect {
     c: DVec2,
     yaw: f64,
@@ -324,17 +517,21 @@ pub fn water_pull(world_seed: u64, x: i64, y: i64) -> f64 {
 }
 
 /// The hearth of a settlement founded near `near`. With little `pull` to water that is the
-/// place itself; with more it lies back from a stream, and with a strong one on the bank of the stream there, at the
+/// place itself, only clear enough of any stream for a square; with more it lies back from a stream, and with a strong one on the bank of the stream there, at the
 /// place easiest to cross (narrow and straight, clear of any fork, with room and gentle
 /// ground on both sides), or `near` itself where
 /// there is no stream with room to settle on.
 pub fn river_site(world: &World, cell_m: f64, rivers: &[RiverSegment], near: DVec2, pull: f64) -> DVec2 {
+    let streams = channel_points(rivers).filter(|c| c.p.distance(near) < 900.0).collect();
+    let land = Land { world, cell_m, streams };
+    let near = match land.channel(near, 0.0) {
+        Some(c) if c.edge(near) < HEARTH_BACK_M => c.p + c.side(near) * (c.hw + HEARTH_BACK_M),
+        _ => near,
+    };
     if pull < 0.3 {
         return near;
     }
     let back = if pull < 0.55 { SET_BACK_M } else { HEARTH_BACK_M };
-    let streams = channel_points(rivers).filter(|c| c.p.distance(near) < 900.0).collect();
-    let land = Land { world, cell_m, streams };
     let banks = |c: &Channel| {
         let n = DVec2::new(-c.dir.y, c.dir.x);
         [n, -n].map(|n| c.p + n * (c.hw + back))
@@ -347,7 +544,12 @@ pub fn river_site(world: &World, cell_m: f64, rivers: &[RiverSegment], near: DVe
         .iter()
         .filter(|c| (MIN_STREAM_HALF_M..MAX_BRIDGE_HALF_M).contains(&c.hw) && c.p.distance(near) < 600.0)
         .filter(|c| {
-            banks(c).iter().all(|b| land.free_of(*b, flags::IS_COAST) && land.walkable(*b))
+            // Room for a square on either bank, whichever way the water bends.
+            banks(c).iter().all(|b| {
+                land.free_of(*b, flags::IS_COAST)
+                    && land.walkable(*b)
+                    && land.streams.iter().all(|o| o.edge(*b) > HEARTH_BACK_M - 4.0)
+            })
         })
         .filter_map(|c| {
             // The share of the ground about it that could be built on.
@@ -566,6 +768,8 @@ struct Path {
     way: Way,
     /// How much later its plots are taken than their distance says (m).
     late: f64,
+    /// The street it leaves, and the point it leaves it at.
+    leaves: Option<(usize, usize)>,
 }
 
 /// Walks a street from `p`. Along a bank it keeps to the channel's bends; elsewhere at every
@@ -581,7 +785,7 @@ fn walk(
     bridges: &mut Vec<Bridge>,
 ) -> Path {
     let step = 6.0 * HOUSE_SCALE;
-    let mut path = Path { points: vec![p], over: vec![false], way, late: 0.0 };
+    let mut path = Path { points: vec![p], over: vec![false], way, late: 0.0, leaves: None };
     let (mut p, mut heading, mut way) = (p, heading, way);
     for j in 0..(len / step) as u32 {
         let bank = match way {
@@ -653,18 +857,20 @@ fn length(path: &[DVec2]) -> f64 {
     path.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
-/// A plot before anything stands on it. Rect-local -y is the street.
-struct Toft {
-    rect: Rect,
-    /// First plot of its row: it also hedges its near side.
-    first: bool,
-    /// Houses along this side of this street stand gable end to the street.
-    gable_on: bool,
-    street: usize,
-    group: u32,
+/// A line that plots are laid out along, on some of its sides.
+struct Frontage {
+    points: Vec<DVec2>,
+    sides: &'static [f64],
+    /// Where the first plot may start, and how far back from the line plots stand (m).
+    start: f64,
+    back: f64,
+    street: Option<usize>,
 }
 
-/// The whole plan of a settlement round `hearth`, at every density.
+/// Half the size of a square with room for it (m): long side across the way to water.
+const SQUARE_HALF_M: DVec2 = DVec2::new(17.0 * HOUSE_SCALE, 10.0 * HOUSE_SCALE);
+
+/// The whole plan of a settlement round `hearth`, grown to `DEFAULT_DENSITY`.
 pub fn layout(
     world: &World,
     cell_m: f64,
@@ -699,6 +905,7 @@ pub fn layout(
                 let bank = Way::Bank(c.hw * 0.6);
                 let mut path = walk(&land, start, angle(t), len(k), bank, salt(k), &mut bridges);
                 path.late = n as f64 * 30.0 * s;
+                path.leaves = streets[0].over.iter().position(|o| *o).map(|at| (0, at));
                 streets.push(path);
             }
         }
@@ -712,6 +919,7 @@ pub fn layout(
             streets.push(walk(&land, from_green(heading), heading, len(k), Way::Open, salt(k), &mut bridges));
         }
     }
+    streets.retain(|p| p.points.len() >= 3);
     // A lane off each street that is not itself on a bank.
     for k in 0..streets.len() {
         let kh = k as u32;
@@ -733,41 +941,66 @@ pub fn layout(
         path.points.truncate(n);
         path.over.truncate(n);
         path.late = 40.0 * s;
+        let near = |i: &usize| streets[k].points[*i].distance(p);
+        let nearest = (0..streets[k].points.len()).min_by(|a, b| near(a).total_cmp(&near(b)));
+        path.leaves = nearest.map(|i| (k, (i + 1).min(streets[k].points.len() - 1)));
         if n >= 5 && !path.over.contains(&true) {
             streets.push(path);
         }
     }
-    streets.retain(|p| p.points.len() >= 3);
     let street_points: Vec<DVec2> = streets.iter().flat_map(|p| p.points.iter().copied()).collect();
 
-    // Plots: a row down each side of each street, each starting where the last one ended.
-    let mut tofts: Vec<Toft> = Vec::new();
-    let mut group = 1u32; // 0 is the green
+    // The square, as big as there is dry ground for.
+    let square = [1.0, 0.8, 0.6, 0.45]
+        .map(|f| Rect { c: hearth, yaw: base + tau * 0.25, half: SQUARE_HALF_M * f });
+    let square = square.into_iter().find(|r| land.dry(r)).unwrap_or(square[3]);
+
+    // Plots: a row along each side of the square and down each side of each street, each plot
+    // starting where the last one ended.
+    let corners = square.corners();
+    let mut fronts: Vec<Frontage> = Vec::new();
+    for k in 0..4 {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        let on = (b - a).normalize() * 5.0 * s; // a plot may stand round the corner a little
+        let points = vec![a - on, b + on];
+        fronts.push(Frontage { points, sides: &[-1.0], start: 0.0, back: STREET_HALF_M, street: None });
+    }
     for (k, path) in streets.iter().enumerate() {
-        for (n, side) in [-1.0, 1.0].into_iter().enumerate() {
-            let row = (k * 2 + n) as u32;
+        fronts.push(Frontage {
+            points: path.points.clone(),
+            sides: &[-1.0, 1.0],
+            start: 5.0 * s,
+            back: STREET_HALF_M + VERGE_M,
+            street: Some(k),
+        });
+    }
+    let mut parcels: Vec<Parcel> = Vec::new();
+    let mut cluster = 0; // the square's
+    let mut row = 0;
+    for front in &fronts {
+        let total = length(&front.points);
+        for &side in front.sides {
+            row += 1;
             let gable_on = hash01(seed, row, 30) < 0.4;
-            let total = length(&path.points);
-            let mut at = 5.0 * s;
+            let mut at = front.start;
             let mut in_row = 0;
             let mut i = row * 64;
             while at < total {
                 i += 1;
                 let width = (15.0 + 6.0 * hash01(seed, i, 31)) * s;
-                let Some((p, h)) = along(&path.points, at + width * 0.5) else { break };
+                let Some((p, h)) = along(&front.points, at + width * 0.5) else { break };
                 let out = unit(h + side * std::f64::consts::FRAC_PI_2);
                 // Rect-local +y points away from the street on either side.
                 let yaw = if side > 0.0 { h } else { h + std::f64::consts::PI };
-                let front = STREET_HALF_M + VERGE_M;
                 let full = (30.0 + 14.0 * hash01(seed, i, 32)) * s;
                 // As deep as the neighbours leave room for.
                 let fit = [1.0, 0.75, 0.55].into_iter().find_map(|f| {
                     let half = DVec2::new(width, full * f) * 0.5;
-                    let r = Rect { c: p + out * (front + half.y), yaw, half };
+                    let r = Rect { c: p + out * (front.back + half.y), yaw, half };
                     let steep = land.gradient(r.c).length() > 0.32;
-                    let clear = !tofts.iter().any(|t| t.rect.overlaps(&r, 2.0))
+                    let clear = !parcels.iter().any(|t| t.rect.overlaps(&r, 2.0))
                         && !street_points.iter().any(|q| r.distance(*q) < STREET_HALF_M)
-                        && r.distance(hearth) > 8.0 * s;
+                        && !square.overlaps(&r, 0.0);
                     (clear && !steep && land.dry(&r)).then_some(r)
                 });
                 let Some(rect) = fit else {
@@ -776,9 +1009,17 @@ pub fn layout(
                     continue;
                 };
                 if in_row % 5 == 0 {
-                    group += 1;
+                    cluster += 1;
                 }
-                tofts.push(Toft { rect, first: in_row == 0, gable_on, street: k, group });
+                let ps = seed ^ (parcels.len() as u32 + 1).wrapping_mul(0x9E37_79B9);
+                let mut parcel = Parcel::new(rect, Purpose::Residential, 0.0, cluster, ps);
+                parcel.first = in_row == 0;
+                parcel.gable_on = gable_on;
+                parcel.street = front.street.and_then(|k| {
+                    let last = front.points.iter().rposition(|q| rect.distance(*q) < 8.0 * s);
+                    last.map(|j| (k, j))
+                });
+                parcels.push(parcel);
                 in_row += 1;
                 at += width;
             }
@@ -786,112 +1027,106 @@ pub fn layout(
     }
 
     // The order plots are taken in: near the green first, near water a little earlier.
-    let mut order: Vec<(f64, usize)> = tofts
+    let mut order: Vec<(f64, usize)> = parcels
         .iter()
         .enumerate()
-        .map(|(i, t)| {
-            let d = t.rect.c.distance(hearth);
-            (d * (0.8 + 0.4 * hash01(seed, i as u32, 33)) + streets[t.street].late, i)
+        .map(|(i, p)| {
+            let d = p.rect.c.distance(hearth);
+            let late = p.street.map_or(0.0, |(k, _)| streets[k].late);
+            (d * (0.8 + 0.4 * hash01(seed, i as u32, 33)) + late, i)
         })
         .collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let n = order.len().max(1) as f32;
+    for (rank, &(_, i)) in order.iter().enumerate() {
+        parcels[i].taken = rank as f32 / n * FULL_AT;
+    }
+
+    // The hall takes the highest of the plots on the square, the market the widest of the
+    // others; the nearest plots stand in where too few front the square.
+    let (mut central, others): (Vec<usize>, Vec<usize>) =
+        order.iter().map(|o| o.1).partition(|i| parcels[*i].street.is_none());
+    central.extend(others.into_iter().take(2_usize.saturating_sub(central.len())));
+    let height = |i: &usize| land.height(parcels[*i].rect.c);
+    let hall = central.iter().copied().max_by(|a, b| height(a).total_cmp(&height(b)));
+    let width = |i: &usize| parcels[*i].rect.half.x;
+    let market =
+        central.into_iter().filter(|i| Some(*i) != hall).max_by(|a, b| width(a).total_cmp(&width(b)));
+    if let Some(i) = market {
+        parcels[i].state.purpose = Purpose::Market;
+        parcels[i].taken = 0.12; // there has to be somebody to trade with
+    }
+    let mut common = Parcel::new(square, Purpose::Square, 0.0, 0, seed);
+    common.hall = hall.map(|i| parcels.remove(i).rect);
+    parcels.insert(0, common);
+    let rows = parcels.len() - 1;
+    fields(&mut parcels, &land, hearth, &street_points, cluster + 1, seed);
+    for p in &mut parcels {
+        p.build();
+    }
 
     let mut out = Settlement {
         hearth,
         streets: Vec::new(),
-        houses: Vec::new(),
-        plots: vec![Plot {
-            pos: hearth,
-            yaw: 0.0,
-            half: [(9.0 * s) as f32; 2],
-            kind: PlotKind::Green,
-            span: Span::from(0.0),
-            group: 0,
-        }],
+        crossings: Vec::new(),
+        promenades: promenades(&land, &streets, &bridges, seed),
+        parcels,
+        rows,
+        size: 0.0,
         landmark_tree: None,
     };
-
-    // The hall takes the highest of the plots by the green.
-    let hall = order
-        .iter()
-        .take(6)
-        .map(|o| o.1)
-        .max_by(|a, b| land.height(tofts[*a].rect.c).total_cmp(&land.height(tofts[*b].rect.c)));
-    let n = order.len().max(1) as f64;
-    let mut taken = vec![0.0_f32; tofts.len()];
-    for (rank, &(_, i)) in order.iter().enumerate() {
-        let from = (rank as f64 / n * 0.85) as f32;
-        taken[i] = from;
-        let ts = seed ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9);
-        if Some(i) == hall {
-            build_hall(&mut out, &tofts[i], ts);
-        } else {
-            build_plot(&mut out, &tofts[i], from, ts);
-        }
-    }
-
-    // A street reaches as far as the plots taken along it; the way to water is there first.
-    // Where it crosses, the bridge carries it: timber at first, stone once the place has grown.
     for (k, path) in streets.iter().enumerate() {
-        let points = &path.points;
-        let mut from: Vec<f32> = (0..points.len())
-            .map(|j| {
-                if k == 0 && !path.over[..=j].contains(&true) {
-                    return 0.0;
-                }
-                points[j..]
-                    .iter()
-                    .flat_map(|q| tofts.iter().enumerate().map(move |(i, t)| (i, t, q)))
-                    .filter(|(_, t, q)| t.street == k && t.rect.distance(**q) < 8.0 * s)
-                    .map(|(i, _, _)| taken[i])
-                    .fold(0.95, f32::min)
-            })
-            .collect();
-        for j in (1..points.len()).filter(|j| path.over[*j]) {
-            let (a, b) = (points[j - 1], points[j]);
-            let built = if k == 0 { from[j].min(0.12) } else { from[j] };
-            let stone = built.max(0.5);
-            let look = House {
-                kind: Kind::Bridge,
-                pos: a.lerp(b, 0.5),
-                yaw: angle(b - a) as f32,
-                length: a.distance(b) as f32,
-                width: 3.2 * HOUSE_SCALE as f32,
-                wall_m: 0.8,
-                wall: Wall::Boards,
-                seed: seed ^ j as u32,
-                span: Span { from: built, until: stone },
-                ..PLAIN
-            };
-            out.houses.push(look);
-            group += 1;
-            out.plots.push(Plot {
-                pos: look.pos,
-                yaw: look.yaw,
-                half: [look.length * 0.5, look.width * 0.5],
-                kind: PlotKind::Footprint,
-                span: Span::from(built),
-                group,
-            });
-            let wall_m = (a.distance(b) * 0.075) as f32;
-            out.houses.push(House { wall: Wall::Stone, wall_m, span: Span::from(stone), ..look });
-            from[j] = f32::MAX; // nothing is worn on the ground there
+        for j in (1..path.points.len()).filter(|j| path.over[*j]) {
+            let pieces = bridge(path.points[j - 1], path.points[j], seed ^ j as u32);
+            out.crossings.push(Crossing { street: k, at: j, pieces });
         }
-        out.streets.push(Street { points: points.clone(), from });
+        let last = path.points.len() - 1;
+        out.streets.push(Street {
+            points: path.points.clone(),
+            over: path.over.clone(),
+            least: if k == 0 { path.over.iter().position(|o| *o).unwrap_or(last) } else { 0 },
+            leaves: path.leaves,
+            banks: banks(&land, path),
+            reach: 0,
+        });
     }
-    promenade(&mut out, &land, &streets, &bridges, &mut group, seed);
-
-    fields(&mut out, &land, &tofts, &street_points, group + 1, seed);
-    out.plots.sort_by_key(|p| p.group);
 
     // The big tree: on the edge of the green, away from the way to water.
     let a = base + std::f64::consts::PI + (hash01(seed, 3, 12) - 0.5) * 1.2;
-    let tree = (0..12).map(|j| hearth + unit(a + f64::from(j) * 0.5) * 11.0 * s).find(|t| {
-        tofts.iter().all(|p| p.rect.distance(*t) > 4.0 * s)
+    let tree = (0..12).map(|j| hearth + unit(a + f64::from(j) * 0.5) * 8.0 * s).find(|t| {
+        out.parcels[1..].iter().all(|p| p.rect.distance(*t) > 4.0 * s)
             && street_points.iter().all(|q| q.distance(*t) > 5.0 * s)
     });
     out.landmark_tree = tree.filter(|t| land.walkable(*t));
+    out.grow(DEFAULT_DENSITY);
     out
+}
+
+/// The bridge from `a` to `b`, by the size of the town: timber, then stone.
+fn bridge(a: DVec2, b: DVec2, seed: u32) -> Pieces {
+    const STONE_AT: f32 = 0.5;
+    let long = a.distance(b);
+    let timber = House {
+        kind: Kind::Bridge,
+        pos: a.lerp(b, 0.5),
+        yaw: angle(b - a) as f32,
+        length: long as f32,
+        width: 3.2 * HOUSE_SCALE as f32,
+        wall_m: 0.8,
+        wall: Wall::Boards,
+        seed,
+        span: Span { from: 0.0, until: STONE_AT },
+        ..PLAIN
+    };
+    let stone = House { wall: Wall::Stone, wall_m: (long * 0.075) as f32, span: Span::from(STONE_AT), ..timber };
+    let shade = Plot {
+        pos: timber.pos,
+        yaw: timber.yaw,
+        half: [timber.length * 0.5, timber.width * 0.5],
+        kind: PlotKind::Footprint,
+        span: Span::from(0.0),
+    };
+    Pieces { houses: vec![timber, stone], plots: vec![shade] }
 }
 
 /// A building of `length` x `width` at rect-local `(x, y)`, turned by `turn`.
@@ -906,16 +1141,15 @@ struct Volume {
     pitch: f64,
 }
 
-fn push_volume(out: &mut Settlement, t: &Toft, v: &Volume, look: House) {
-    let yaw = (t.rect.yaw + v.turn) as f32;
-    let pos = t.rect.at(v.x, v.y);
+fn push_volume(out: &mut Pieces, on: &Rect, v: &Volume, look: House) {
+    let yaw = (on.yaw + v.turn) as f32;
+    let pos = on.at(v.x, v.y);
     out.plots.push(Plot {
         pos,
         yaw,
         half: [(v.length * 0.5) as f32, (v.width * 0.5) as f32],
         kind: PlotKind::Footprint,
         span: look.span,
-        group: t.group,
     });
     out.houses.push(House {
         pos,
@@ -928,14 +1162,13 @@ fn push_volume(out: &mut Settlement, t: &Toft, v: &Volume, look: House) {
     });
 }
 
-fn push_ground(out: &mut Settlement, t: &Toft, kind: PlotKind, c: DVec2, half: DVec2, from: f32) {
+fn push_ground(out: &mut Pieces, on: &Rect, kind: PlotKind, c: DVec2, half: DVec2, from: f32) {
     out.plots.push(Plot {
-        pos: t.rect.at(c.x, c.y),
-        yaw: t.rect.yaw as f32,
+        pos: on.at(c.x, c.y),
+        yaw: on.yaw as f32,
         half: [half.x as f32, half.y as f32],
         kind,
         span: Span::from(from),
-        group: t.group,
     });
 }
 
@@ -958,10 +1191,10 @@ const PLAIN: House = House {
     span: Span { from: 0.0, until: 2.0 },
 };
 
-/// Hedges down one side of the plot (both for the first in a row) and along its back.
-fn hedge(out: &mut Settlement, t: &Toft, from: f32, seed: u32) {
+/// Hedges down one side of a plot (`both` for the first in a row) and along its back.
+fn hedge(out: &mut Pieces, on: &Rect, both: bool, from: f32, seed: u32) {
     let s = HOUSE_SCALE;
-    let h = t.rect.half;
+    let h = on.half;
     let mut run = |a: DVec2, b: DVec2, salt: u32| {
         let n = (a.distance(b) / (5.0 * s)).ceil().max(1.0);
         for j in 0..n as u32 {
@@ -975,8 +1208,8 @@ fn hedge(out: &mut Settlement, t: &Toft, from: f32, seed: u32) {
             let c = a.lerp(b, (f64::from(j) + 0.5) / n);
             out.houses.push(House {
                 kind: Kind::Hedge,
-                pos: t.rect.at(c.x, c.y),
-                yaw: (t.rect.yaw + angle(b - a)) as f32,
+                pos: on.at(c.x, c.y),
+                yaw: (on.yaw + angle(b - a)) as f32,
                 length: (a.distance(b) / n) as f32,
                 width: ((1.0 + 0.6 * hash01(hs, 2, 40)) * s * grown) as f32,
                 wall_m: ((0.8 + 0.7 * hash01(hs, 3, 40)) * s * grown) as f32,
@@ -989,22 +1222,23 @@ fn hedge(out: &mut Settlement, t: &Toft, from: f32, seed: u32) {
     let front = -h.y + 3.0 * s;
     run(DVec2::new(h.x, front), DVec2::new(h.x, h.y), 1);
     run(DVec2::new(h.x, h.y), DVec2::new(-h.x, h.y), 2);
-    if t.first {
+    if both {
         run(DVec2::new(-h.x, h.y), DVec2::new(-h.x, front), 3);
     }
 }
 
-/// What a household builds on its plot as the settlement grows.
-fn build_plot(out: &mut Settlement, t: &Toft, from: f32, seed: u32) {
+/// What a household builds on its plot, in the order it builds it.
+fn build_home(out: &mut Pieces, t: &Parcel) {
     let s = HOUSE_SCALE;
+    let (seed, on) = (t.seed, &t.rect);
     let quarter = std::f64::consts::FRAC_PI_2;
     let r = |k: u32| hash01(seed, k, 50);
     let h = t.rect.half;
     let flip = if r(0) < 0.5 { -1.0 } else { 1.0 };
     let age = r(1) as f32;
 
-    push_ground(out, t, PlotKind::Toft, DVec2::ZERO, h, from);
-    hedge(out, t, from + 0.02, seed);
+    push_ground(out, on, PlotKind::Toft, DVec2::ZERO, h, 0.0);
+    hedge(out, on, t.first, 0.02, seed);
 
     // The cottage: along the street, or gable end to it against one side of the plot.
     let length = (8.0 + 3.5 * r(2)) * s;
@@ -1017,8 +1251,8 @@ fn build_plot(out: &mut Settlement, t: &Toft, from: f32, seed: u32) {
         (0.0, flip * (h.x - length * 0.5 - 1.0 * s) * r(5), -h.y + setback + width * 0.5)
     };
     let back = y + if t.gable_on { length } else { width } * 0.5;
-    // Later, in the middle of the settlement, a taller tiled house stands in its place.
-    let rebuilt = if from < 0.32 && r(6) < 0.75 { 0.62 + from + 0.1 * r(7) as f32 } else { 2.0 };
+    // In time a taller tiled house stands in its place.
+    let rebuilt = if r(6) < 0.75 { 0.6 + 0.1 * r(7) as f32 } else { 2.0 };
     let look = House {
         door_side: if t.gable_on { flip as f32 } else { -1.0 },
         hip: [0.0, 0.0, 0.45, 0.6][(r(8) * 4.0) as usize & 3],
@@ -1026,12 +1260,12 @@ fn build_plot(out: &mut Settlement, t: &Toft, from: f32, seed: u32) {
         chimney: true,
         door: true,
         seed,
-        span: Span { from, until: rebuilt },
+        span: Span { from: 0.0, until: rebuilt },
         ..PLAIN
     };
     let wall = (2.7 + 0.5 * r(9)) * s;
     let cottage = Volume { x, y, turn, length, width, wall, pitch: 0.54 + 0.12 * r(10) };
-    push_volume(out, t, &cottage, look);
+    push_volume(out, on, &cottage, look);
     if rebuilt < 1.0 {
         let tall = Volume { wall: 4.7 * s, pitch: 0.55, width: width * 1.08, ..cottage };
         let look = House {
@@ -1041,13 +1275,13 @@ fn build_plot(out: &mut Settlement, t: &Toft, from: f32, seed: u32) {
             span: Span::from(rebuilt),
             ..look
         };
-        push_volume(out, t, &tall, look);
+        push_volume(out, on, &tall, look);
     }
 
     // The worn yard: from the street past the door to the back of the house.
     let depth = (back + 3.5 * s + h.y).min(h.y * 1.4);
     let yard = DVec2::new(h.x * 0.8, depth * 0.5);
-    push_ground(out, t, PlotKind::Yard, DVec2::new(0.0, -h.y + yard.y), yard, from);
+    push_ground(out, on, PlotKind::Yard, DVec2::new(0.0, -h.y + yard.y), yard, 0.0);
 
     // A rear wing off one end, so the house turns round its yard.
     let room = h.y - back;
@@ -1063,8 +1297,8 @@ fn build_plot(out: &mut Settlement, t: &Toft, from: f32, seed: u32) {
             wall: wall * 0.92,
             pitch: cottage.pitch,
         };
-        let look = House { chimney: false, door: false, span: Span::from(from + 0.22), ..look };
-        push_volume(out, t, &wing, look);
+        let look = House { chimney: false, door: false, span: Span::from(0.22), ..look };
+        push_volume(out, on, &wing, look);
     }
 
     // An outbuilding across the back of the yard, on the other side.
@@ -1086,26 +1320,40 @@ fn build_plot(out: &mut Settlement, t: &Toft, from: f32, seed: u32) {
             door_side: -flip as f32,
             hip: 0.0,
             seed: seed ^ 0x51,
-            span: Span::from(from + 0.08 + 0.12 * r(15) as f32),
+            span: Span::from(0.08 + 0.12 * r(15) as f32),
             ..look
         };
-        push_volume(out, t, &barn, look);
+        push_volume(out, on, &barn, look);
     }
 
     // Garden beds on the open side behind the house.
     if room > 11.0 * s {
         let half = DVec2::new(h.x * 0.4, (room - 6.0 * s).min(11.0 * s) * 0.5);
         let c = DVec2::new(flip * h.x * 0.42, h.y - half.y - 2.2 * s);
-        push_ground(out, t, PlotKind::Garden, c, half, from + 0.01);
+        push_ground(out, on, PlotKind::Garden, c, half, 0.02);
     }
 }
 
-/// The settlement's hall: stone, slated, with a tower, on a walled green of its own.
-fn build_hall(out: &mut Settlement, t: &Toft, seed: u32) {
+/// The common ground: a trodden green with a well, later paved, and the hall beside it.
+fn build_square(out: &mut Pieces, t: &Parcel) {
     let s = HOUSE_SCALE;
-    let h = t.rect.half;
-    push_ground(out, t, PlotKind::Toft, DVec2::ZERO, h, 0.0);
-    hedge(out, t, 0.1, seed);
+    let on = &t.rect;
+    push_ground(out, on, PlotKind::Green, DVec2::ZERO, on.half, 0.0);
+    push_ground(out, on, PlotKind::Paved, DVec2::ZERO, on.half, 0.4);
+    // Off to one side: the ways and the hearth keep the middle.
+    let well = Volume { x: on.half.x * 0.55, y: 0.0, turn: 0.0, length: 2.9 * s, width: 2.9 * s, wall: 2.1 * s, pitch: 0.4 };
+    push_volume(out, on, &well, House { kind: Kind::Well, seed: t.seed, span: Span::from(0.06), ..PLAIN });
+    if let Some(hall) = &t.hall {
+        build_hall(out, hall, t.seed);
+    }
+}
+
+/// The hall: stone, slated, with a tower, on a walled green of its own.
+fn build_hall(out: &mut Pieces, on: &Rect, seed: u32) {
+    let s = HOUSE_SCALE;
+    let h = on.half;
+    push_ground(out, on, PlotKind::Toft, DVec2::ZERO, h, 0.0);
+    hedge(out, on, true, 0.1, seed);
     let at = 0.45;
     let look = House {
         roof: Roof::Slate,
@@ -1120,29 +1368,145 @@ fn build_hall(out: &mut Settlement, t: &Toft, seed: u32) {
     let length = (15.0 * s).min(h.y * 1.3);
     let width = 7.0 * s;
     let y = -h.y + 8.5 * s + length * 0.5;
-    push_volume(out, t, &Volume { x: 0.0, y, turn, length, width, wall: 4.6 * s, pitch: 0.75 }, look);
+    push_volume(out, on, &Volume { x: 0.0, y, turn, length, width, wall: 4.6 * s, pitch: 0.75 }, look);
     let tw = 5.0 * s;
-    let ty = y - length * 0.5 - tw * 0.4;
+    let y = y - length * 0.5 - tw * 0.4;
     let look = House { hip: 1.0, span: Span::from(at + 0.15), ..look };
-    push_volume(out, t, &Volume { x: 0.0, y: ty, turn, length: tw, width: tw * 0.98, wall: 15.0 * s, pitch: 1.5 }, look);
+    push_volume(out, on, &Volume { x: 0.0, y, turn, length: tw, width: tw * 0.98, wall: 15.0 * s, pitch: 1.5 }, look);
 }
 
-/// Paves the bank between the riverside streets and the water, in the middle of a town, with a
+/// A market: stalls down both sides of an open way, then paving, then a covered hall at the
+/// back.
+fn build_market(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h) = (&t.rect, t.rect.half);
+    push_ground(out, on, PlotKind::Green, DVec2::ZERO, h, 0.0);
+    push_ground(out, on, PlotKind::Paved, DVec2::ZERO, h - 0.6 * s, 0.3);
+    let deep = 6.4 * s;
+    let hall = Volume {
+        x: 0.0,
+        y: h.y - deep * 0.5 - 1.6 * s,
+        turn: 0.0,
+        length: (h.x * 2.0 - 3.0 * s).min(14.0 * s),
+        width: deep,
+        wall: 4.9 * s,
+        pitch: 0.55,
+    };
+    let look = House {
+        kind: Kind::Arcade,
+        roof: Roof::Tile,
+        age: 0.3,
+        seed: t.seed,
+        span: Span::from(0.45),
+        ..PLAIN
+    };
+    push_volume(out, on, &hall, look);
+
+    let (length, width, gap) = (3.3 * s, 2.5 * s, 4.4 * s);
+    let room = hall.y - deep * 0.5 - 1.2 * s + h.y;
+    let n = ((room / gap) as u32).clamp(1, 12);
+    for k in 0..n * 2 {
+        let r = |salt: u32| hash01(t.seed, k, 80 + salt);
+        let side = if k % 2 == 0 { -1.0 } else { 1.0 };
+        let stall = Volume {
+            x: side * (h.x - width * 0.5 - 1.4 * s) + (r(0) - 0.5) * 0.8 * s,
+            y: -h.y + (f64::from(k / 2) + 0.5) * gap + (r(1) - 0.5) * 0.8 * s,
+            turn: std::f64::consts::FRAC_PI_2 + (r(2) - 0.5) * 0.16,
+            length,
+            width,
+            wall: (1.9 + 0.3 * r(3)) * s,
+            pitch: 0.3,
+        };
+        let look = House {
+            kind: Kind::Stall,
+            door_side: side as f32,
+            seed: t.seed ^ (k + 1).wrapping_mul(0x85EB_CA77),
+            // The ones by the street come first; here and there a pitch stays empty.
+            span: Span::from(if k > 3 && r(4) < 0.18 { 2.0 } else { 0.5 * k as f32 / (n * 2) as f32 }),
+            ..PLAIN
+        };
+        push_volume(out, on, &stall, look);
+    }
+}
+
+/// Strips under the plough; ricks on the headland once there is a surplus, then a barn. Among
+/// the houses a field keeps its hedge.
+fn build_farmland(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h) = (&t.rect, t.rect.half);
+    let r = |k: u32| hash01(t.seed, k, 90);
+    push_ground(out, on, PlotKind::Field, DVec2::ZERO, h, 0.0);
+    if t.street.is_some() {
+        hedge(out, on, t.first, 0.02, t.seed);
+    }
+    // Ricks at one end of its long side, the barn at the other.
+    let end = if r(0) < 0.5 { -1.0 } else { 1.0 };
+    let wide = h.x > h.y;
+    let place = |far: f64, across: f64| if wide { (far, across) } else { (across, far) };
+    let far = h.max_element();
+    let look = House { wall: Wall::Boards, seed: t.seed, ..PLAIN };
+    for k in 0..3u32 {
+        let width = (3.0 + 0.8 * r(k + 1)) * s;
+        let (x, y) = place(end * (far - 3.2 * s), (f64::from(k) - 1.0) * 4.6 * s + (r(k + 5) - 0.5) * s);
+        let rick = Volume {
+            x,
+            y,
+            turn: r(k + 9),
+            length: width * 1.1,
+            width,
+            wall: 0.9 * s,
+            pitch: 0.6,
+        };
+        let look = House { hip: 1.0, age: 0.1, seed: t.seed ^ (k + 1), span: Span::from(0.25 + 0.1 * k as f32), ..look };
+        push_volume(out, on, &rick, look);
+    }
+    let (x, y) = place(-end * (far - 4.0 * s), 0.0);
+    let barn = Volume {
+        x,
+        y,
+        turn: if wide { std::f64::consts::FRAC_PI_2 } else { 0.0 },
+        length: (10.0 * s).min(h.min_element() * 1.4),
+        width: 5.4 * s,
+        wall: 2.7 * s,
+        pitch: 0.62,
+    };
+    push_volume(out, on, &barn, House { door_side: end as f32, age: 0.6, span: Span::from(0.6), ..look });
+}
+
+/// The ground between a street and any stream it runs beside, worn by the same feet, so that
+/// path, bank and water run into each other.
+fn banks(land: &Land, path: &Path) -> Vec<(usize, Plot)> {
+    const BESIDE_M: f64 = 24.0;
+    const WATER_M: f64 = 2.5; // left to the stream's own margin and its reeds
+    let stretch = |j: usize| {
+        let (a, b) = (path.points[j - 1], path.points[j]);
+        let m = a.lerp(b, 0.5);
+        let c = land.channel(m, 0.0)?;
+        let depth = c.edge(m) - WATER_M;
+        let along = (b - a).normalize_or_zero();
+        if path.over[j] || depth < 3.0 || c.edge(m) > BESIDE_M || along.dot(c.dir).abs() < 0.75 {
+            return None;
+        }
+        let to_water = -c.side(m);
+        let across = DVec2::new(-along.y, along.x);
+        let (along, across) = if across.dot(to_water) > 0.0 { (along, across) } else { (-along, -across) };
+        let half = [(a.distance(b) * 0.5 + 3.0) as f32, (depth * 0.5) as f32];
+        let pos = m + across * depth * 0.5;
+        Some((j, Plot { pos, yaw: angle(along) as f32, half, kind: PlotKind::Bank, span: Span::from(0.0) }))
+    };
+    (1..path.points.len()).filter_map(stretch).collect()
+}
+
+/// Paves the riverside streets and the bank down to the water, in the middle of a town, with a
 /// low stone edge. It spreads out from the bridge as the town grows.
-fn promenade(
-    out: &mut Settlement,
-    land: &Land,
-    streets: &[Path],
-    bridges: &[Bridge],
-    group: &mut u32,
-    seed: u32,
-) {
+fn promenades(land: &Land, streets: &[Path], bridges: &[Bridge], seed: u32) -> Vec<Pieces> {
     const EDGE_M: f64 = 4.5; // of the paving, from the channel's
     let s = HOUSE_SCALE;
     let reach = 75.0 * s;
-    for path in streets {
+    let mut all = Vec::new();
+    for (k, path) in streets.iter().enumerate() {
         let Way::Bank(hw) = path.way else { continue };
-        *group += 1;
+        let mut out = Pieces::default();
         for (j, w) in path.points.windows(2).enumerate() {
             let m = w[0].lerp(w[1], 0.5);
             let d = m.distance(path.points[0]);
@@ -1164,13 +1528,14 @@ fn promenade(
             }
             let yaw = along as f32;
             let span = Span::from((0.5 + 0.35 * d / reach) as f32);
+            // Street and bank are one surface.
+            let half = depth * 0.5 + STREET_HALF_M;
             out.plots.push(Plot {
-                pos: c.p + n * (c.hw + EDGE_M + depth * 0.5),
+                pos: c.p + n * (c.hw + EDGE_M + half),
                 yaw,
-                half: [(long * 0.5 + 2.2) as f32, (depth * 0.5 + 0.6) as f32],
-                kind: PlotKind::Promenade,
+                half: [(long * 0.5 + 3.5) as f32, (half + 0.6) as f32],
+                kind: PlotKind::Paved,
                 span,
-                group: *group,
             });
             out.houses.push(House {
                 kind: Kind::Quay,
@@ -1180,56 +1545,55 @@ fn promenade(
                 width: 1.1,
                 wall_m: 1.2,
                 wall: Wall::Stone,
-                seed: seed ^ (*group * 64 + j as u32),
+                seed: seed ^ (k as u32 * 64 + j as u32),
                 span,
                 ..PLAIN
             });
         }
+        all.push(out);
     }
+    all
 }
 
 /// Furlongs round the plots: each turned to run along the contour, the nearest first.
 fn fields(
-    out: &mut Settlement,
+    parcels: &mut Vec<Parcel>,
     land: &Land,
-    tofts: &[Toft],
+    hearth: DVec2,
     street_points: &[DVec2],
-    first_group: u32,
+    first_cluster: u32,
     seed: u32,
 ) {
     let s = HOUSE_SCALE;
-    let mut placed: Vec<Rect> = Vec::new();
+    let mut n = 0;
     for i in 0..400u32 {
         // Sunflower order: candidates spread evenly outwards from the green.
         let d = (38.0 + 13.0 * f64::from(i).sqrt()) * s;
-        let c = out.hearth + unit(f64::from(i) * 2.399_963 + f64::from(seed % 628) * 0.01) * d;
+        let c = hearth + unit(f64::from(i) * 2.399_963 + f64::from(seed % 628) * 0.01) * d;
         let g = land.gradient(c);
         if g.length() > 0.3 {
             continue;
         }
         // Nearly flat land has no contour to follow: there strips point at the green.
-        let flat = angle(out.hearth - c);
+        let flat = angle(hearth - c);
         let contour = angle(DVec2::new(-g.y, g.x));
         let yaw = if g.length() > 0.03 { contour } else { flat };
         let half = DVec2::new(26.0 + 16.0 * hash01(seed, i, 60), 14.0 + 12.0 * hash01(seed, i, 61)) * s;
         let r = Rect { c, yaw, half };
-        let clear = !placed.iter().any(|o| o.overlaps(&r, -3.0))
-            && !tofts.iter().any(|t| t.rect.overlaps(&r, -3.0))
+        let clear = !parcels
+            .iter()
+            .flat_map(|p| std::iter::once(&p.rect).chain(&p.hall))
+            .any(|o| o.overlaps(&r, -3.0))
             && !street_points.iter().any(|q| r.distance(*q) < 5.0);
         if !clear || !land.dry(&r) {
             continue;
         }
-        let n = placed.len();
-        placed.push(r);
-        out.plots.push(Plot {
-            pos: c,
-            yaw: yaw as f32,
-            half: [half.x as f32, half.y as f32],
-            kind: PlotKind::Field,
-            span: Span::from(0.03 + 0.036 * n as f32),
-            group: first_group + n as u32,
-        });
-        if n >= 23 {
+        // By itself a village ploughs the nearest first.
+        let taken = 0.03 + 0.036 * n as f32;
+        let ps = seed ^ (i + 1).wrapping_mul(0x27D4_EB2F);
+        parcels.push(Parcel::new(r, Purpose::Farmland, taken, first_cluster + n, ps));
+        n += 1;
+        if n >= 24 {
             break;
         }
     }
@@ -1257,8 +1621,9 @@ mod tests {
         let hearth = DVec2::new(snapped.x, snapped.z);
         let a = layout(&w, scale.cell_m, &rivers, hearth, 7);
         assert_eq!(a, layout(&w, scale.cell_m, &rivers, hearth, 7), "same seed, same plan");
-        assert!(a.houses.iter().any(|h| h.kind == Kind::Bridge), "it stands at a crossing");
-        for h in a.houses.iter().filter(|h| h.kind != Kind::Bridge) {
+        assert!(!a.crossings.is_empty(), "it stands at a crossing");
+        let built = a.parcels.iter().map(|p| &p.pieces).chain(&a.promenades);
+        for h in built.flat_map(|p| &p.houses) {
             let r = Rect {
                 c: h.pos,
                 yaw: f64::from(h.yaw),
@@ -1270,26 +1635,64 @@ mod tests {
     }
 
     #[test]
-    fn plots_do_not_overlap_and_growth_only_adds() {
-        let a = sample();
-        let tofts: Vec<Rect> = a
-            .plots
-            .iter()
-            .filter(|p| p.kind == PlotKind::Toft)
-            .map(|p| Rect {
-                c: p.pos,
-                yaw: f64::from(p.yaw),
-                half: DVec2::new(f64::from(p.half[0]), f64::from(p.half[1])),
+    fn parcels_do_not_overlap_and_growth_only_adds() {
+        let mut a = sample();
+        let rects: Vec<Rect> = a.parcels.iter().flat_map(|p| std::iter::once(p.rect).chain(p.hall)).collect();
+        assert!(a.rows >= 12, "only {} plots", a.rows);
+        for (i, r) in rects.iter().enumerate() {
+            assert!(!rects[i + 1..].iter().any(|o| o.overlaps(r, 2.1)), "parcels overlap");
+        }
+        let of = |p: Purpose| a.parcels.iter().filter(|q| q.state.purpose == p).count();
+        assert_eq!((of(Purpose::Square), of(Purpose::Market)), (1, 1));
+        assert!(of(Purpose::Farmland) > 0);
+        // Homes only ever increase: a rebuilt house takes over the moment the old one goes.
+        let counts: Vec<usize> = (0..=50)
+            .map(|k| {
+                a.grow(k as f32 / 50.0);
+                a.houses().filter(|h| h.door && h.chimney).count()
             })
             .collect();
-        assert!(tofts.len() >= 12, "only {} plots", tofts.len());
-        for (i, r) in tofts.iter().enumerate() {
-            assert!(!tofts[i + 1..].iter().any(|o| o.overlaps(r, 2.1)), "plots overlap");
-        }
-        // Homes only ever increase: a rebuilt house takes over the moment the old one goes.
-        let homes = |d: f32| a.houses.iter().filter(|h| h.door && h.chimney && h.span.holds(d)).count();
-        let counts: Vec<usize> = (0..=50).map(|k| homes(k as f32 / 50.0)).collect();
         assert!(counts.windows(2).all(|w| w[0] <= w[1]), "{counts:?}");
         assert!(counts[50] > counts[10]);
+        // Several full towns fit on screen at once.
+        assert!(a.plots().flatten().count() * 2 < super::super::MAX_DECO_PLOTS);
+    }
+
+    #[test]
+    fn a_parcel_changes_alone() {
+        let mut a = sample();
+        for i in 0..a.parcels.len() {
+            let purpose = a.parcels[i].state.purpose;
+            a.set_parcel(i, ParcelState { purpose, level: 0 });
+        }
+        assert_eq!(a.houses().count(), 0, "nothing stands on unused ground");
+        assert!(a.worn().all(|s| s.is_empty()));
+
+        a.grow(0.5);
+        let before = a.clone();
+        let i = (1..=a.rows).find(|i| a.parcels[*i].in_use() && a.parcels[*i].street.is_some()).unwrap();
+        a.set_parcel(i, ParcelState { purpose: Purpose::Market, level: 100 });
+        for (j, (p, q)) in a.parcels.iter().zip(&before.parcels).enumerate() {
+            assert_eq!(p == q, j != i, "parcel {j}");
+        }
+        a.set_parcel(i, before.parcels[i].state);
+        assert_eq!(a, before, "the same state gives the same town");
+
+        // The last plot of all, used on its own, still gets a way to it.
+        for j in 0..a.parcels.len() {
+            let purpose = a.parcels[j].state.purpose;
+            a.set_parcel(j, ParcelState { purpose, level: 0 });
+        }
+        let far = (1..=a.rows)
+            .filter(|i| a.parcels[*i].street.is_some())
+            .max_by(|x, y| a.parcels[*x].taken.total_cmp(&a.parcels[*y].taken))
+            .unwrap();
+        a.set_parcel(far, ParcelState { purpose: Purpose::Residential, level: 10 });
+        let (mut k, mut at) = a.parcels[far].street.unwrap();
+        loop {
+            assert!(a.streets[k].reach >= at);
+            let Some(up) = a.streets[k].leaves else { break };
+            (k, at) = up;
+        }
     }
 }
