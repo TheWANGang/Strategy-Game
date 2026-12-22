@@ -32,6 +32,8 @@ pub(super) struct Forest {
     rail_pipeline: wgpu::RenderPipeline,
     rail_shadow_pipeline: wgpu::RenderPipeline,
     puff_pipeline: wgpu::RenderPipeline,
+    citizen_pipeline: wgpu::RenderPipeline,
+    citizen_shadow_pipeline: wgpu::RenderPipeline,
     pub(super) part_args_buf: wgpu::Buffer,
     parts_buf: wgpu::Buffer,
     forest_buf: wgpu::Buffer,
@@ -52,6 +54,7 @@ pub(super) struct ForestView {
     pub yaw_deg: f32,
     pub pitch_deg: f32,
     pub house_count: u32,
+    pub citizen_count: u32,
     pub out: [u32; 2],
     pub hearth: [f32; 4],
     pub deco_counts: [u32; 2],
@@ -182,7 +185,7 @@ impl Forest {
         // House floors and prop sites, found once a frame (prop_fields.wgsl `cs_prop_sites`).
         let prop_cs_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod prop sites bgl"),
-            entries: &[storage_rw_entry(4), storage_entry(5, wgpu::ShaderStages::COMPUTE), storage_rw_entry(6)],
+            entries: &[storage_rw_entry(4), storage_entry(5, wgpu::ShaderStages::COMPUTE), storage_rw_entry(6), storage_entry(7, wgpu::ShaderStages::COMPUTE)],
         });
         let prop_sites_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("cdlod prop sites pipeline"),
@@ -204,7 +207,7 @@ impl Forest {
         });
         let prop_sites_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod prop sites"),
-            size: (MAX_HOUSES as u32 + 1 + PROP_SIDE * PROP_SIDE) as u64 * 32,
+            size: ((citizens::MAX_CITIZENS + MAX_HOUSES) as u32 + 1 + PROP_SIDE * PROP_SIDE) as u64 * 32,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -237,6 +240,21 @@ impl Forest {
         };
         let puff_pipeline =
             field_pipeline("cdlod steam pipeline", "vs_puff", "fs_puff", &[Some(puff_inst_layout.clone())], false);
+        // People, wherever they are (citizen_fields.wgsl).
+        let citizen_inst_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<citizens::CitizenInst>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Uint32x4],
+        };
+        let citizen_pipeline =
+            field_pipeline("cdlod citizen pipeline", "vs_citizen", "fs_citizen", &[Some(citizen_inst_layout.clone())], false);
+        let citizen_shadow_pipeline = field_pipeline(
+            "cdlod citizen shadow pipeline",
+            "vs_citizen_shadow",
+            "fs_citizen_shadow",
+            &[Some(citizen_inst_layout.clone())],
+            true,
+        );
         let part_args_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cdlod tree part draw args"),
             contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
@@ -277,6 +295,8 @@ impl Forest {
             rail_pipeline,
             rail_shadow_pipeline,
             puff_pipeline,
+            citizen_pipeline,
+            citizen_shadow_pipeline,
             part_args_buf,
             parts_buf,
             forest_buf,
@@ -299,6 +319,7 @@ impl Forest {
         encoder: &mut wgpu::CommandEncoder,
         scene_bg: &wgpu::BindGroup,
         house_buf: &wgpu::Buffer,
+        citizen_buf: &wgpu::Buffer,
         v: &ForestView,
         prof: &Option<GpuTimes>,
     ) -> (wgpu::BindGroup, bool) {
@@ -436,14 +457,19 @@ impl Forest {
             self.cached_parts_key = parts_key;
         }
 
-        // Slots: every house's floor, then the props, which only show close up.
+        // Slots: where every person stands, every house's floor, then the props, which only
+        // show close up.
         if std::mem::take(&mut self.prop_ground_stale) {
             encoder.clear_buffer(&self.prop_ground_buf, 0, None);
         }
         let props = half_width_m <= 2_800.0;
-        // Nothing in them moves with time, so a still view keeps them.
-        if !v.still && (props || house_count > 0) {
-            let slots = MAX_HOUSES as u32 + if props { 1 + PROP_SIDE * PROP_SIDE } else { 0 };
+        // Only people move with time, so a still view keeps the rest.
+        let slots = if !v.still && (props || house_count > 0) {
+            (citizens::MAX_CITIZENS + MAX_HOUSES) as u32 + if props { 1 + PROP_SIDE * PROP_SIDE } else { 0 }
+        } else {
+            v.citizen_count
+        };
+        if slots > 0 {
             let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cdlod prop sites bg"),
                 layout: &self.prop_cs_bgl,
@@ -451,6 +477,7 @@ impl Forest {
                     wgpu::BindGroupEntry { binding: 4, resource: self.prop_sites_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 5, resource: house_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 6, resource: self.prop_ground_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 7, resource: citizen_buf.as_entire_binding() },
                 ],
             });
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -482,6 +509,23 @@ impl Forest {
         pass.set_pipeline(if shadow { &self.rail_shadow_pipeline } else { &self.rail_pipeline });
         pass.set_vertex_buffer(0, buf.slice(..));
         pass.draw(0..6, which);
+    }
+
+    /// People into the bound pass.
+    pub fn draw_citizens(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        forest_bg: &wgpu::BindGroup,
+        buf: &wgpu::Buffer,
+        count: u32,
+        shadow: bool,
+    ) {
+        if count > 0 {
+            pass.set_bind_group(1, forest_bg, &[]);
+            pass.set_pipeline(if shadow { &self.citizen_shadow_pipeline } else { &self.citizen_pipeline });
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..6, 0..count);
+        }
     }
 
     /// Engines' steam into the G-buffer.

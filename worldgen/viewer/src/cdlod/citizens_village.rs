@@ -1,0 +1,505 @@
+//! The people of a village: who lives in which house, and where they go (citizens.rs).
+//!
+//! Everybody has a few errands, each a way over the streets to a place and something to do
+//! there: water from the well, the market, a field, the fire on the green, a neighbour, the
+//! bridge. Their day is cut into rounds of the same length: out, busy, back, and a while
+//! indoors. Which errand a round is comes from who they are and which round it is, so where
+//! anybody is at any time is worked out from nothing but the clock.
+//!
+//! None of this is the game's: it is what a settlement looks like when nobody has asked about
+//! anyone in it. The day is the ambient one (ADR 0026 §4), not the sim's.
+
+use std::collections::BinaryHeap;
+use std::cmp::Reverse;
+
+use glam::DVec2;
+
+use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, mix, share};
+use super::settlement::{House, Kind, Purpose, Settlement};
+
+/// The hearth keeps the middle of the green clear.
+const GREEN_RING_M: f64 = 12.0;
+const RING: usize = 10;
+/// Room people keep from a wall (m).
+const ELBOW_M: f64 = 0.9;
+/// The longest errand (m), one way.
+const FAR_M: f64 = 330.0;
+
+/// What is done at the end of a way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Task {
+    /// Something done on the spot, facing a point.
+    At(Act, DVec2),
+    /// Running round after each other: round this point.
+    Chase(DVec2),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Errand {
+    way: Route,
+    task: Task,
+    out: Load,
+    back: Load,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Resident {
+    id: u32,
+    child: bool,
+    speed: f64,
+    aside: f64,
+    /// One round: there, busy, back and indoors (s).
+    round_s: f64,
+    errands: Vec<Errand>,
+}
+
+pub struct Life {
+    middle: DVec2,
+    radius_m: f64,
+    residents: Vec<Resident>,
+    /// Who stays at their post: behind a stall.
+    keepers: Vec<Citizen>,
+    decks: Vec<Deck>,
+}
+
+impl Life {
+    pub fn new(st: &Settlement) -> Self {
+        let houses: Vec<&House> = st.houses().collect();
+        let decks: Vec<Deck> = houses.iter().filter(|h| h.kind == Kind::Bridge).map(|h| deck(h)).collect();
+        let town = Town::new(st, &houses, &decks);
+        let mut residents = Vec::new();
+        for (home, door) in town.homes(st) {
+            let Some(from) = town.reach(door) else { continue };
+            let ways = town.ways_from(&from);
+            let people = 2 + home.seed % 3;
+            for k in 0..people {
+                let id = mix(home.seed, k);
+                let child = k >= 2 && share(id, 3) < 0.6;
+                if let Some(r) = town.resident(id, child, door, &ways) {
+                    residents.push(r);
+                }
+            }
+        }
+        let keepers = houses.iter().filter(|h| h.kind == Kind::Stall && share(h.seed, 5) < 0.8).map(|h| {
+            let out = DVec2::from_angle(f64::from(h.yaw)).perp() * f64::from(h.door_side);
+            Citizen {
+                id: mix(h.seed, 9),
+                pos: h.pos - out * f64::from(h.width) * 0.32,
+                ahead: out,
+                footing: Footing::Ground,
+                act: Act::Talk,
+                load: Load::None,
+                dress: Dress::Village,
+                child: false,
+                walked: 0.0,
+            }
+        });
+        Self { middle: st.hearth, radius_m: st.radius(), residents, keepers: keepers.collect(), decks }
+    }
+
+    pub fn people(&self, crowd: &mut Crowd) {
+        if !crowd.sees(self.middle, self.radius_m) {
+            return;
+        }
+        self.keepers.iter().for_each(|k| crowd.add(k));
+        for r in &self.residents {
+            if let Some(c) = r.at(crowd.time_s) {
+                let deck = self.decks.iter().find(|d| d.holds(c.pos));
+                crowd.add(&Citizen { footing: deck.map_or(Footing::Ground, |d| Footing::Bridge(*d)), ..c });
+            }
+        }
+    }
+}
+
+impl Resident {
+    /// Where they are, unless indoors.
+    fn at(&self, time_s: f64) -> Option<Citizen> {
+        let t = time_s + share(self.id, 20) * self.round_s;
+        let round = (t / self.round_s).floor();
+        let t = t - round * self.round_s;
+        let e = &self.errands[mix(self.id, round as i64 as u32) as usize % self.errands.len()];
+        let length = e.way.length();
+        let walk_s = length / self.speed;
+        let indoors_s = 6.0 + 0.1 * self.round_s;
+        let back_at = self.round_s - indoors_s - walk_s;
+        let base = Citizen {
+            id: self.id,
+            pos: DVec2::ZERO,
+            ahead: DVec2::X,
+            footing: Footing::Ground,
+            act: Act::Walk,
+            load: Load::None,
+            dress: Dress::Village,
+            child: self.child,
+            walked: 0.0,
+        };
+        if t < walk_s {
+            let s = t * self.speed;
+            let (pos, ahead) = e.way.walk(s, self.aside);
+            return Some(Citizen { pos, ahead, load: e.out, walked: s, ..base });
+        }
+        if t >= back_at {
+            let s = (t - back_at) * self.speed;
+            if s >= length {
+                return None;
+            }
+            let (pos, ahead) = e.way.walk(length - s, -self.aside);
+            return Some(Citizen { pos, ahead: -ahead, load: e.back, walked: s, ..base });
+        }
+        let (end, came) = e.way.walk(length, 0.0);
+        let busy = t - walk_s;
+        match e.task {
+            Task::At(act, facing) => {
+                Some(Citizen { pos: end, ahead: (facing - end).normalize_or(came), act, ..base })
+            }
+            Task::Chase(round) => {
+                // Whole laps, so they are back where they started when it is time to go home.
+                let r = end.distance(round).max(0.5);
+                let lap_m = std::f64::consts::TAU * r;
+                let laps = ((back_at - walk_s) * self.speed * 1.5 / lap_m).round().max(1.0);
+                let s = busy / (back_at - walk_s) * laps * lap_m;
+                let out = DVec2::from_angle(s / r).rotate(end - round);
+                Some(Citizen { pos: round + out, ahead: out.perp().normalize_or(came), walked: s, ..base })
+            }
+        }
+    }
+}
+
+fn deck(h: &House) -> Deck {
+    Deck {
+        pos: h.pos,
+        yaw: f64::from(h.yaw),
+        length: f64::from(h.length),
+        width: f64::from(h.width),
+        hump: f64::from(h.wall_m),
+    }
+}
+
+/// Just outside a house's door, which stands in the middle bay (`wall_paint` in
+/// art/houses.wgsl), and the way out of it.
+fn doorstep(h: &House) -> (DVec2, DVec2) {
+    let length = f64::from(h.length);
+    let bays = (length / 3.6).round().max(1.0);
+    let x = -length * 0.5 + ((bays * 0.5).floor() + 0.5) * length / bays;
+    let along = DVec2::from_angle(f64::from(h.yaw));
+    let out = along.perp() * f64::from(h.door_side);
+    (h.pos + along * x + out * (f64::from(h.width) * 0.5 + 0.2), out)
+}
+
+/// A place to do something: which kind, where, and what.
+struct Spot {
+    kind: SpotKind,
+    node: usize,
+    pos: DVec2,
+    task: Task,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpotKind {
+    Well,
+    Market,
+    Field,
+    Fire,
+    Neighbour,
+    Bridge,
+    Play,
+}
+
+/// The ways through a settlement and the places along them, as its people see it.
+struct Town<'a> {
+    nodes: Vec<DVec2>,
+    links: Vec<Vec<usize>>,
+    walls: Vec<&'a House>,
+    spots: Vec<Spot>,
+}
+
+impl<'a> Town<'a> {
+    fn new(st: &Settlement, houses: &[&'a House], decks: &[Deck]) -> Self {
+        let walls = houses.iter().copied().filter(|h| !matches!(h.kind, Kind::Bridge | Kind::Quay | Kind::Arcade));
+        let mut t = Self { nodes: Vec::new(), links: Vec::new(), walls: walls.collect(), spots: Vec::new() };
+        // Round the hearth, then every street as far as it is worn.
+        let ring = |k: usize| st.hearth + DVec2::from_angle(k as f64 / RING as f64 * std::f64::consts::TAU) * GREEN_RING_M;
+        for k in 0..RING {
+            t.nodes.push(ring(k));
+            t.links.push(vec![(k + 1) % RING, (k + RING - 1) % RING]);
+        }
+        let mut first = Vec::new();
+        for s in st.streets() {
+            first.push(t.nodes.len());
+            if s.reach == 0 {
+                continue;
+            }
+            for (j, p) in s.points[..=s.reach].iter().enumerate() {
+                let n = t.node(*p);
+                if j > 0 {
+                    t.link(n - 1, n);
+                }
+            }
+        }
+        for (k, s) in st.streets().iter().enumerate().filter(|(_, s)| s.reach > 0) {
+            let near = match s.leaves {
+                Some((parent, at)) => (first[parent] + at.saturating_sub(1)..=first[parent] + at).collect(),
+                None => (0..RING).collect::<Vec<_>>(),
+            };
+            let start = s.points[0];
+            if let Some(n) = near.into_iter().min_by(|a, b| t.nodes[*a].distance(start).total_cmp(&t.nodes[*b].distance(start))) {
+                t.link(first[k], n);
+            }
+        }
+        t.find_spots(st, houses, decks, &first);
+        t
+    }
+
+    fn node(&mut self, p: DVec2) -> usize {
+        self.nodes.push(p);
+        self.links.push(Vec::new());
+        self.nodes.len() - 1
+    }
+
+    fn link(&mut self, a: usize, b: usize) {
+        self.links[a].push(b);
+        self.links[b].push(a);
+    }
+
+    /// Whether one can walk straight from `a` to `b` without meeting a wall or a hedge.
+    fn clear(&self, a: DVec2, b: DVec2) -> bool {
+        self.walls.iter().all(|h| {
+            let along = DVec2::from_angle(f64::from(h.yaw));
+            let half = DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5;
+            // A wall is given room; a doorstep right by its own wall is not a collision.
+            let half = half + if h.kind == Kind::Hedge { 0.2 } else { ELBOW_M * 0.2 };
+            let local = |p: DVec2| DVec2::new((p - h.pos).dot(along), (p - h.pos).dot(along.perp()));
+            let (o, d) = (local(a), local(b) - local(a));
+            let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+            for (o, d, half) in [(o.x, d.x, half.x), (o.y, d.y, half.y)] {
+                if d.abs() < 1e-9 {
+                    if o.abs() > half {
+                        return true;
+                    }
+                    continue;
+                }
+                let (u, v) = ((-half - o) / d, (half - o) / d);
+                t0 = t0.max(u.min(v));
+                t1 = t1.min(u.max(v));
+            }
+            t0 >= t1
+        })
+    }
+
+    /// The nearest node that can be walked to from `p`.
+    fn nearest(&self, p: DVec2) -> Option<usize> {
+        let mut by: Vec<usize> = (0..self.nodes.len()).filter(|n| self.nodes[*n].distance(p) < 60.0).collect();
+        by.sort_by(|a, b| self.nodes[*a].distance(p).total_cmp(&self.nodes[*b].distance(p)));
+        by.into_iter().take(12).find(|n| self.clear(p, self.nodes[*n]))
+    }
+
+    /// The homes somebody can come out of, with their doorsteps.
+    fn homes(&self, st: &Settlement) -> Vec<(&'a House, (DVec2, DVec2))> {
+        let mut homes: Vec<&House> = Vec::new();
+        let lived_in: Vec<u32> = st.parcels().iter().filter(|p| p.state.purpose == Purpose::Residential).map(|p| p.seed).collect();
+        for h in &self.walls {
+            if h.kind == Kind::Building && h.door && h.chimney && lived_in.contains(&h.seed) {
+                homes.push(h);
+            }
+        }
+        homes.into_iter().map(|h| (h, doorstep(h))).collect()
+    }
+
+    /// From a doorstep to the street: straight out, then the shortest open way.
+    fn reach(&self, (step, out): (DVec2, DVec2)) -> Option<(DVec2, usize)> {
+        [2.0, 4.0, 7.0].into_iter().find_map(|d| {
+            let yard = step + out * d;
+            (self.clear(step + out * 0.4, yard)).then_some(())?;
+            self.nearest(yard).map(|n| (yard, n))
+        })
+    }
+
+    /// For every node, the one before it on the shortest way from `from`, and its distance.
+    fn ways_from(&self, from: &(DVec2, usize)) -> (DVec2, usize, Vec<(usize, f64)>) {
+        let mut best = vec![(usize::MAX, f64::MAX); self.nodes.len()];
+        let mut open = BinaryHeap::new();
+        best[from.1].1 = 0.0;
+        open.push((Reverse(0_u64), from.1));
+        while let Some((Reverse(d), n)) = open.pop() {
+            let d = d as f64 / 1e3;
+            if d > best[n].1 + 1e-2 {
+                continue;
+            }
+            for &m in &self.links[n] {
+                let e = best[n].1 + self.nodes[n].distance(self.nodes[m]);
+                if e < best[m].1 - 1e-3 {
+                    best[m] = (n, e);
+                    open.push((Reverse((e * 1e3) as u64), m));
+                }
+            }
+        }
+        (from.0, from.1, best)
+    }
+
+    fn find_spots(&mut self, st: &Settlement, houses: &[&House], decks: &[Deck], first: &[usize]) {
+        let tau = std::f64::consts::TAU;
+        let mut found: Vec<(SpotKind, DVec2, Task)> = Vec::new();
+        for h in houses {
+            let along = DVec2::from_angle(f64::from(h.yaw));
+            let out = along.perp() * f64::from(h.door_side);
+            let half = f64::from(h.width) * 0.5;
+            match h.kind {
+                Kind::Well => {
+                    for k in 0..7 {
+                        let a = DVec2::from_angle(f64::from(k) / 7.0 * tau + 0.4);
+                        // The windlass side is one person's; the others wait and talk.
+                        let act = if k < 2 { Act::Draw } else { Act::Talk };
+                        let at = h.pos + a * (half + if k < 2 { 0.9 } else { 2.0 + f64::from(k % 3) });
+                        found.push((SpotKind::Well, at, Task::At(act, h.pos)));
+                    }
+                }
+                Kind::Stall => {
+                    for k in 0..3 {
+                        let x = (f64::from(k) - 1.0) * f64::from(h.length) * 0.3;
+                        let at = h.pos + along * x + out * (half + 1.3 + share(h.seed, k as u32) * 1.4);
+                        found.push((SpotKind::Market, at, Task::At(if k == 1 { Act::Talk } else { Act::Stand }, h.pos + along * x)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for k in 0..9 {
+            let a = DVec2::from_angle(f64::from(k) / 9.0 * tau);
+            let near = 5.2 + share(k as u32, 4) * 1.6;
+            let act = if k % 3 == 0 { Act::Sit } else { Act::Talk };
+            found.push((SpotKind::Fire, st.hearth + a * near, Task::At(act, st.hearth)));
+        }
+        // A ring game on the open side of the green, away from the well.
+        let well = houses.iter().find(|h| h.kind == Kind::Well).map_or(DVec2::X, |h| h.pos - st.hearth);
+        let game = st.hearth - well.normalize_or(DVec2::X) * 20.0;
+        for k in 0..6 {
+            let a = DVec2::from_angle(f64::from(k) / 6.0 * tau);
+            found.push((SpotKind::Play, game + a * 4.6, Task::Chase(game)));
+        }
+        for d in decks {
+            let across = DVec2::from_angle(d.yaw).perp();
+            for (k, side) in [(0.0, 1.0), (0.12, -1.0), (-0.1, 1.0)] {
+                let at = d.pos + DVec2::from_angle(d.yaw) * d.length * k + across * side * (d.width * 0.5 - 1.3);
+                found.push((SpotKind::Bridge, at, Task::At(Act::Stand, at + across * side)));
+            }
+        }
+        for (_, (step, out)) in self.homes(st) {
+            let at = step + out * 2.6 + out.perp() * 1.2;
+            found.push((SpotKind::Neighbour, at, Task::At(Act::Talk, step)));
+        }
+        for (kind, pos, task) in found {
+            if let Some(node) = self.nearest(pos) {
+                self.spots.push(Spot { kind, node, pos, task });
+            }
+        }
+        // Fields have a way in from a street, found when they were laid out.
+        for p in st.parcels().iter().filter(|p| p.state.purpose == Purpose::Farmland && p.state.level > 0) {
+            let Some((street, at)) = p.way_in.filter(|(k, j)| *j <= st.streets()[*k].reach && st.streets()[*k].reach > 0) else {
+                continue;
+            };
+            let node = first[street] + at;
+            for k in 0..5 {
+                let r = |n: u32| share(mix(p.seed, k), n) * 1.6 - 0.8;
+                let pos = p.rect.at(p.rect.half.x * r(1), p.rect.half.y * r(2));
+                // Along the furrow.
+                let facing = p.rect.at(p.rect.half.x * r(1) + if r(3) < 0.0 { -9.0 } else { 9.0 }, p.rect.half.y * r(2));
+                if self.clear(self.nodes[node], pos) {
+                    self.spots.push(Spot { kind: SpotKind::Field, node, pos, task: Task::At(Act::Hoe, facing) });
+                }
+            }
+        }
+    }
+
+    fn resident(&self, id: u32, child: bool, door: (DVec2, DVec2), ways: &(DVec2, usize, Vec<(usize, f64)>)) -> Option<Resident> {
+        let (yard, start, best) = ways;
+        // What draws them: everybody has a trade of sorts, and the green draws them all.
+        let drawn: &[(SpotKind, u32)] = if child {
+            &[(SpotKind::Play, 3), (SpotKind::Fire, 1), (SpotKind::Bridge, 1)]
+        } else {
+            match mix(id, 30) % 5 {
+                0 | 1 => &[(SpotKind::Field, 4), (SpotKind::Fire, 1), (SpotKind::Well, 1)],
+                2 => &[(SpotKind::Well, 3), (SpotKind::Market, 2), (SpotKind::Neighbour, 1)],
+                3 => &[(SpotKind::Market, 4), (SpotKind::Neighbour, 1), (SpotKind::Fire, 1)],
+                _ => &[(SpotKind::Neighbour, 2), (SpotKind::Bridge, 2), (SpotKind::Fire, 2)],
+            }
+        };
+        let mut errands = Vec::new();
+        for &(kind, n) in drawn {
+            let there: Vec<&Spot> = self
+                .spots
+                .iter()
+                .filter(|s| s.kind == kind && best[s.node].1 + self.nodes[s.node].distance(s.pos) < FAR_M)
+                .filter(|s| s.pos.distance(door.0) > 6.0)
+                .collect();
+            for k in 0..n.min(there.len() as u32) {
+                let spot = there[mix(id, 40 + k + 10 * kind as u32) as usize % there.len()];
+                let mut points = vec![spot.pos];
+                let mut at = spot.node;
+                while at != usize::MAX {
+                    points.push(self.nodes[at]);
+                    if at == *start {
+                        break;
+                    }
+                    at = best[at].0;
+                }
+                points.push(*yard);
+                points.push(door.0);
+                points.reverse();
+                let (out, back) = match kind {
+                    SpotKind::Well => (Load::Bucket, Load::Bucket),
+                    SpotKind::Market => {
+                        if share(id, 50 + k) < 0.5 { (Load::Basket, Load::Basket) } else { (Load::None, Load::Sack) }
+                    }
+                    SpotKind::Field => (Load::Hoe, Load::Hoe),
+                    _ => (Load::None, Load::None),
+                };
+                errands.push(Errand { way: Route::new(points), task: spot.task, out, back });
+            }
+        }
+        let far = errands.iter().map(|e| e.way.length()).reduce(f64::max)?;
+        let speed = if child { 2.9 } else { 2.1 + 0.8 * share(id, 6) };
+        Some(Resident {
+            id,
+            child,
+            speed,
+            aside: 0.5 + 1.2 * share(id, 7),
+            round_s: 2.0 * far / speed * 1.15 + 55.0 + 50.0 * share(id, 8),
+            errands,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::settlement::tests::sample;
+    use super::*;
+
+    #[test]
+    fn everybody_moves_without_jumps_and_keeps_out_of_houses() {
+        let mut st = sample();
+        st.grow(0.6);
+        let life = Life::new(&st);
+        assert!(life.residents.len() > 40, "{} residents", life.residents.len());
+        let walls: Vec<&House> = st.houses().filter(|h| h.kind == Kind::Building).collect();
+        let (mut seen, mut inside) = (0, 0);
+        for r in &life.residents {
+            let mut last: Option<Citizen> = None;
+            for k in 0..4000 {
+                let now = r.at(500.0 + f64::from(k) * 0.1);
+                if let (Some(a), Some(b)) = (&last, &now) {
+                    let d = a.pos.distance(b.pos);
+                    assert!(d < 1.0, "{} jumps {d} m from {:?} to {:?}", r.id, a.act, b.act);
+                }
+                if let Some(c) = &now {
+                    seen += 1;
+                    inside += usize::from(walls.iter().any(|h| {
+                        let (d, a) = (c.pos - h.pos, DVec2::from_angle(f64::from(h.yaw)));
+                        d.dot(a).abs() < f64::from(h.length) * 0.5 && d.dot(a.perp()).abs() < f64::from(h.width) * 0.5
+                    }));
+                }
+                last = now;
+            }
+        }
+        assert!(seen > 0 && (inside as f64) < seen as f64 * 0.005, "{inside} of {seen} inside walls");
+    }
+}

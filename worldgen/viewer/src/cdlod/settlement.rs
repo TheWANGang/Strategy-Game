@@ -194,7 +194,7 @@ pub struct Pieces {
 /// A piece of ground with one use. Rect-local -y is its front.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parcel {
-    rect: Rect,
+    pub(super) rect: Rect,
     /// First plot of its row: it also hedges its near side.
     first: bool,
     /// Houses along this side of this street stand gable end to the street.
@@ -203,12 +203,14 @@ pub struct Parcel {
     street: Option<(usize, usize)>,
     /// Where the hall stands, for the square.
     hall: Option<Rect>,
-    seed: u32,
+    /// For a field: the street it is reached from over dry ground, and the point of it.
+    pub(super) way_in: Option<(usize, usize)>,
+    pub(super) seed: u32,
     /// How far the settlement has grown, 0 to 1, when it is first used if it grows by itself.
     taken: f32,
     /// Parcels drawn together, for culling: the ground tests their box first.
     cluster: u32,
-    state: ParcelState,
+    pub(super) state: ParcelState,
     /// All that its purpose ever puts on it, at every level.
     pieces: Pieces,
 }
@@ -217,7 +219,7 @@ impl Parcel {
     fn new(rect: Rect, purpose: Purpose, taken: f32, cluster: u32, seed: u32) -> Self {
         let state = ParcelState { purpose, level: 0 };
         let (street, hall, pieces) = (None, None, Pieces::default());
-        Self { rect, first: true, gable_on: false, street, hall, seed, taken, cluster, state, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, seed, taken, cluster, state, pieces }
     }
 
     fn in_use(&self) -> bool {
@@ -242,16 +244,16 @@ impl Parcel {
 
 /// A street, drawn as far as anything in use along it needs.
 #[derive(Debug, Clone, PartialEq)]
-struct Street {
-    points: Vec<DVec2>,
+pub(super) struct Street {
+    pub(super) points: Vec<DVec2>,
     over: Vec<bool>,
     /// The point it always reaches: the main street goes to the water, and over it.
     least: usize,
     /// The street it leaves, and the point it leaves it at.
-    leaves: Option<(usize, usize)>,
+    pub(super) leaves: Option<(usize, usize)>,
     /// The trodden bank beside it, with the point each stretch leads to.
     banks: Vec<(usize, Plot)>,
-    reach: usize,
+    pub(super) reach: usize,
 }
 
 /// A bridge that carries a street to its point `at`: timber at first, stone in a town.
@@ -359,6 +361,14 @@ impl Settlement {
         }))
     }
 
+    pub(super) fn streets(&self) -> &[Street] {
+        &self.streets
+    }
+
+    pub(super) fn parcels(&self) -> &[Parcel] {
+        &self.parcels
+    }
+
     pub fn houses(&self) -> impl Iterator<Item = &House> + '_ {
         let pieces = self.standing().flatten();
         pieces.flat_map(|(p, at)| p.houses.iter().filter(move |h| h.span.holds(at)))
@@ -391,15 +401,15 @@ fn angle(v: DVec2) -> f64 {
 
 /// An oriented rectangle: `x` along `yaw`, `y` across.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Rect {
+pub(super) struct Rect {
     c: DVec2,
     yaw: f64,
-    half: DVec2,
+    pub(super) half: DVec2,
 }
 
 impl Rect {
     /// World position of rect-local `(x, y)`.
-    fn at(&self, x: f64, y: f64) -> DVec2 {
+    pub(super) fn at(&self, x: f64, y: f64) -> DVec2 {
         let a = unit(self.yaw);
         self.c + a * x + DVec2::new(-a.y, a.x) * y
     }
@@ -1088,6 +1098,9 @@ pub fn layout(
     parcels.insert(0, common);
     let rows = parcels.len() - 1;
     fields(&mut parcels, &land, hearth, &street_points, cluster + 1, seed);
+    for p in parcels.iter_mut().filter(|p| p.state.purpose == Purpose::Farmland) {
+        p.way_in = way_in(&land, &p.rect, &streets);
+    }
     for p in &mut parcels {
         p.build();
     }
@@ -1582,6 +1595,19 @@ fn promenades(land: &Land, streets: &[Path], bridges: &[Bridge], seed: u32) -> V
     all
 }
 
+/// The nearest point of a street that a field is reached from without wading: the street, and
+/// the point of it.
+fn way_in(land: &Land, field: &Rect, streets: &[Path]) -> Option<(usize, usize)> {
+    let points = streets.iter().enumerate().flat_map(|(k, s)| s.points.iter().enumerate().map(move |(j, p)| (k, j, *p)));
+    let mut by: Vec<_> = points.map(|(k, j, p)| (field.distance(p), k, j, p)).filter(|p| p.0 < 160.0).collect();
+    by.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let dry = |p: DVec2| {
+        let n = (p.distance(field.c) / 5.0).ceil();
+        (0..=n as u32).all(|i| land.walkable(p.lerp(field.c, f64::from(i) / n)))
+    };
+    by.into_iter().take(12).find(|(_, _, _, p)| dry(*p)).map(|(_, k, j, _)| (k, j))
+}
+
 /// Furlongs round the plots: each turned to run along the contour, the nearest first.
 fn fields(
     parcels: &mut Vec<Parcel>,
@@ -1627,10 +1653,10 @@ fn fields(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn sample() -> Settlement {
+    pub fn sample() -> Settlement {
         let w = crate::world::generate("continents", 42, 6, 1, &crate::world::Shape::default())
             .unwrap();
         let s = &w.manifest.starts[0];

@@ -68,6 +68,15 @@ const MAT_STEEL: u32 = 45u;
 const MAT_BALLAST: u32 = 46u;
 const MAT_CRIMSON: u32 = 47u;
 const MAT_ENGINE: u32 = 48u;
+// People (art/citizens.wgsl): skin, then cloth by its dye.
+const MAT_FAIR: u32 = 49u;
+const MAT_OLIVE: u32 = 50u;
+const MAT_UMBER: u32 = 51u;
+const MAT_LINEN: u32 = 52u;
+const MAT_MADDER: u32 = 53u;
+const MAT_WOAD: u32 = 54u;
+const MAT_WELD: u32 = 55u;
+const MAT_RUSSET: u32 = 56u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).
