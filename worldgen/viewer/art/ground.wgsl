@@ -401,9 +401,15 @@ fn water_look(g: GroundSite) -> GOut {
     // (down to single dabs it was confetti).
     let froth = flow_fbm(q, v, g.time_s, 83u, 4.0, px * 2.0);
     let carry = froth * 0.6 + foam * 0.9;
-    if carry > 1.0 && foam > 0.03 {
+    // Thin foam is swept off each upwelling into the lines between them, so it lies in broken
+    // threads as wide as there is foam to fill them, and packs into sheets where it is thick.
+    let cells = flow_fbm(q, v, g.time_s, 89u, max(2.0, px * 10.0), px);
+    let patchy = valve_flow(q, v, 9.0, g.time_s, 97u);
+    let lace = 1.0 - abs(cells - 0.5) * 2.0;
+    let laced = min(foam, 0.6) * (0.4 + 1.2 * smoothstep(0.35, 0.65, patchy));
+    if foam > 0.03 && (carry > 1.0 || lace > 1.0 - laced * 0.45) {
         level = 5.0;
-    } else if carry > 0.85 && foam > 0.03 {
+    } else if foam > 0.03 && (carry > 0.85 || lace > 1.0 - laced * 0.75) {
         level = max(level, 4.0);
     } else if in_stream && f_spd > 0.08 {
         // Calm water keeps its own colour; what moves on it is small and thin.

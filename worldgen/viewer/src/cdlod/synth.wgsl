@@ -33,6 +33,7 @@ struct RiverSeg {
     s_m: vec2<f32>,          // cumulative arc-length downstream (m)
     curv: vec2<f32>,         // signed bend curvature (-1..1)
     rock_sed: vec2<f32>,     // x: hardness (0..1), y: sed (0..0.95) + mouth_kind
+    foam: vec2<f32>,         // foam afloat, in layers (river_sdf.rs `drift_foam`)
 }
 
 // The world, for `synth_at` (synth.wgsl): params, macro fields, rock, river segments, bins.
@@ -827,6 +828,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         var r_s = 0.0;
         var r_n = 0.0;
         var r_gap = 1.0;
+        var foam_num = 0.0; // foam afloat, blended by nearness like the water it floats on
         // Only the segments binned under this point can reach it (mod.rs `river_bins`).
         let bin = river_bin(river_xz);
         let b0 = river_bins[bin];
@@ -984,6 +986,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             // Water, bed and bank all blend by the same nearness, so they belong together.
             crest_num += w_near * y_even;
             surf_num += w_near * y;
+            foam_num += w_near * mix(seg.foam.x, seg.foam.y, dh.y);
             edge = min(edge, d - hw);
             prof_fade += w_near * fade;
             prof_den += w_near;
@@ -1122,7 +1125,7 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
                 bank_feat = 2.0;
             }
             flow_vec = rr2.yz;
-            white_plume = max(white_plume, rr2.w);
+            white_plume = max(white_plume, max(rr2.w, 1.0 - exp(-foam_num / max(prof_den, 1e-9))));
         }
         // Apply soft-rock natural levees and delta/spit mouth bars cleanly, ALWAYS keeping
         // the active river channel open to the sea (never damming a river mouth!).

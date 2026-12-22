@@ -71,6 +71,8 @@ pub struct RiverSegment {
     pub curv: [f32; 2],
     /// `x`: bedrock hardness `0..1` (average along edge), `y`: packed `sediment (0..0.95) + mouth_kind`.
     pub meta: [f32; 2],
+    /// Foam floating on the water at each end (`RiverLevels::drift_foam`).
+    pub foam: [f32; 2],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -146,6 +148,18 @@ const PROBE_ACROSS: [f32; PROBES_PER_NODE] = [0.0, -1.0, 1.0];
 const PROBE_STEP_M: f32 = 4.0;
 /// A drawn segment breaks where the settled level leaves its straight run by more than this (m).
 const LEVEL_TOL_M: f32 = 0.2;
+
+/// How long foam floats before it breaks up (s).
+const FOAM_LIFE_S: f32 = 15.0;
+/// Foam a full cascade makes, in layers over its own water per second.
+const FOAM_MADE_PER_S: f32 = 0.05;
+
+/// Speed of a stream's water (m/s): `v_carry` in synth.wgsl (Manning, roughness after Jarrett).
+fn stream_speed(depth: f32, slope: f32) -> f32 {
+    let (h, s) = (depth.max(0.05), slope.max(0.0005));
+    let n = (0.39 * s.powf(0.38) * h.powf(-0.16)).max(0.025);
+    (h.powf(0.6667) * s.sqrt() / n).clamp(0.1, 7.0)
+}
 
 impl RiverLevels {
     /// The cells the streams' lines run through (with repeats).
@@ -235,11 +249,47 @@ impl RiverLevels {
         y
     }
 
+    /// Foam afloat at each point, in layers over the water (patches lie at random, so it covers
+    /// `1 - exp(-foam)`), from the settled levels. Bubbles beaten in by steep broken water rise
+    /// and float off on the current until they break up. Streams that meet add their foam, and
+    /// it crowds where the water slows or narrows.
+    fn drift_foam(&self, y: &[f32]) -> Vec<f32> {
+        let n = self.nodes.len();
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        order.sort_by_key(|&i| self.nodes[i as usize].rank);
+        let mut flux = vec![0.0_f32; n]; // m^2 of foam passing per second
+        let mut foam = vec![0.0_f32; n];
+        for &i in &order {
+            let i = i as usize;
+            let nd = &self.nodes[i];
+            if nd.down == u32::MAX {
+                continue;
+            }
+            let (j, dn) = (nd.down as usize, &self.nodes[nd.down as usize]);
+            let len = ((dn.p[0] - nd.p[0]).powi(2) + (dn.p[1] - nd.p[1]).powi(2)).sqrt().max(0.5);
+            let slope = (y[i] - y[j]).max(0.0) / len;
+            let width = 2.0 * nd.hw;
+            let v = stream_speed(flow_depth(nd.q, width, slope), slope);
+            foam[i] = (flux[i] / (v * width)).min(1.5);
+            // Steps and broken water start at a fall of about 3%, and fill the stream by 12%.
+            let t = ((slope - 0.025) / 0.095).clamp(0.0, 1.0);
+            let made = FOAM_MADE_PER_S * t * t * (3.0 - 2.0 * t);
+            let kept = (-len / (v * FOAM_LIFE_S)).exp();
+            let settled = made * FOAM_LIFE_S * v * width;
+            flux[j] += settled + (flux[i] - settled) * kept;
+            if dn.down == u32::MAX {
+                foam[j] = (flux[j] / (v * width)).min(1.5);
+            }
+        }
+        foam
+    }
+
     /// The segments to draw: each edge in `SUBDIV` pieces along its curve, and with settled
     /// `levels` also broken wherever the level bends off a straight run (Douglas-Peucker on
     /// the long profile), up to `max_segments` in all (mainstems first).
     pub fn segments(&self, levels: Option<&[f32]>, max_segments: usize) -> Vec<RiverSegment> {
         let mut out = Vec::new();
+        let foam = levels.map(|y| self.drift_foam(y));
         let mut budget = max_segments.saturating_sub(self.edges.len() * SUBDIV);
         for e in &self.edges {
             let k = e.nodes.len() - 1;
@@ -295,6 +345,7 @@ impl RiverLevels {
                     s_m: [lerp(a.s_m, b.s_m, u0), lerp(a.s_m, b.s_m, u1)],
                     curv: [lerp(a.curv, b.curv, u0), lerp(a.curv, b.curv, u1)],
                     meta: e.meta,
+                    foam: foam.as_ref().map_or([0.0; 2], |f| [f[e.nodes[i0] as usize], f[e.nodes[i1] as usize]]),
                 });
             }
         }
@@ -879,6 +930,31 @@ mod tests {
         // The same outlet where the drawn ground stands far above its water: no plunge to it.
         let y = lv.settle(&across([80.0, 78.0, 76.0, 75.0]));
         assert!((y[3] - 74.9).abs() < 1e-3, "{y:?}");
+    }
+
+    #[test]
+    fn foam_drifts_out_of_a_cascade_and_fades() {
+        // 40 m of cascade, then a gentle reach, points 4 m apart.
+        let n = 60;
+        let nodes = (0..n)
+            .map(|i| LevelNode {
+                p: [i as f32 * 4.0, 0.0],
+                dir: [1.0, 0.0],
+                hw: 3.0,
+                q: 6.0,
+                hard: 0.5,
+                down: if i + 1 < n { i + 1 } else { u32::MAX },
+                rank: i as u64,
+                outlet: f32::NAN,
+            })
+            .collect();
+        let y: Vec<f32> = (0..n).map(|i| if i < 10 { 60.0 - 0.8 * i as f32 } else { 52.0 - 0.02 * (i - 10) as f32 }).collect();
+        let foam = RiverLevels { edges: Vec::new(), nodes }.drift_foam(&y);
+        assert_eq!(foam[0], 0.0);
+        assert!(foam[9] > foam[2], "it builds up down the cascade");
+        assert!(foam[13] > 0.05, "it floats on past the last fall: {}", foam[13]);
+        assert!((12..58).all(|i| foam[i + 1] < foam[i]), "and only fades from there: {foam:?}");
+        assert!(foam[58] < 0.5 * foam[12]);
     }
 
     #[test]
