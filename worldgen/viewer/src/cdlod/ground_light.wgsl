@@ -39,7 +39,9 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let c = lat_point_of(vec2<i32>(gid.xy));
     let idx = lat_slot(c);
-    if lat_holds(idx) || lat_weight(c) <= 0.01 {
+    // Clouds, rain and lightning change the light on land even when the view is still.
+    let weather_moves = max(u.weather.x, max(u.weather.y, u.weather.w)) > 0.0;
+    if (lat_holds(idx) && !weather_moves) || lat_weight(c) <= 0.01 {
         return;
     }
     let pt = lat_out[idx];
