@@ -42,9 +42,9 @@ pub(super) struct GroundView {
     pub reach: GroundReach,
     /// Nothing but the clock changed since the last frame.
     pub still: bool,
-    /// Something that moves by itself casts a shadow, now or in the last frame, so the light
-    /// on the ground is not kept.
-    pub shadows_move: bool,
+    /// The last frame's view_proj and origin, if all that a dab's look depends on besides its
+    /// place (zoom, turn, season, settlements) is as it was then.
+    pub was: Option<([[f32; 4]; 4], [f32; 4])>,
 }
 
 /// The strip of ground a view can show: a rectangle lying along the line of sight.
@@ -327,7 +327,7 @@ impl Ground {
         });
         let lattice_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod lattice"),
-            size: 64,
+            size: 144,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -412,12 +412,16 @@ impl Ground {
         }
         let (store, held) = self.store.as_mut().unwrap();
         *held = sides;
-        let mut bytes = [0u8; 64];
+        let mut bytes = [0u8; 144];
         bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[win.lo[0], win.lo[1], win.n[0], win.n[1]]));
         bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[fine, k, grow, MESH_STEP as f32]));
         let along_x = if win.along_x { 1.0f32 } else { 0.0 };
         bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[v.out[0] as f32, v.out[1] as f32, win.lean, along_x]));
-        bytes[48..64].copy_from_slice(bytemuck::cast_slice(&[sides[0], sides[1], (v.still && !v.shadows_move) as i32, 0]));
+        bytes[48..64].copy_from_slice(bytemuck::cast_slice(&[sides[0], sides[1], v.was.is_some() as i32, 0]));
+        if let Some((view_proj, origin)) = &v.was {
+            bytes[64..128].copy_from_slice(bytemuck::cast_slice(view_proj));
+            bytes[128..144].copy_from_slice(bytemuck::cast_slice(origin));
+        }
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
@@ -446,6 +450,11 @@ impl Ground {
             groups: win.n.map(|n| (n as u32).div_ceil(8)),
             still: v.still,
         }
+    }
+
+    /// Lets dabs that keep their look keep their light too: the shadow map is the last frame's.
+    pub fn keep_light(&self, queue: &wgpu::Queue) {
+        queue.write_buffer(&self.uniform, 60, bytemuck::bytes_of(&1i32));
     }
 
     /// Stages 1-2: lattice points that newly entered the window (`cs_expand`), then the look

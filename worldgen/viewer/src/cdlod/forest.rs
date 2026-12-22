@@ -24,6 +24,10 @@ pub(super) struct Forest {
     prop_cs_bgl: wgpu::BindGroupLayout,
     prop_sites_pipeline: wgpu::ComputePipeline,
     prop_sites_buf: wgpu::Buffer,
+    /// What each prop site reads from the ground (prop_fields.wgsl `PropGround`).
+    prop_ground_buf: wgpu::Buffer,
+    /// The ground changed under them (a new world, new river levels).
+    prop_ground_stale: bool,
     smoke_pipeline: wgpu::RenderPipeline,
     rail_pipeline: wgpu::RenderPipeline,
     rail_shadow_pipeline: wgpu::RenderPipeline,
@@ -178,7 +182,7 @@ impl Forest {
         // House floors and prop sites, found once a frame (prop_fields.wgsl `cs_prop_sites`).
         let prop_cs_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod prop sites bgl"),
-            entries: &[storage_rw_entry(4), storage_entry(5, wgpu::ShaderStages::COMPUTE)],
+            entries: &[storage_rw_entry(4), storage_entry(5, wgpu::ShaderStages::COMPUTE), storage_rw_entry(6)],
         });
         let prop_sites_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("cdlod prop sites pipeline"),
@@ -191,6 +195,12 @@ impl Forest {
             entry_point: Some("cs_prop_sites"),
             compilation_options: Default::default(),
             cache: None,
+        });
+        let prop_ground_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod prop ground"),
+            size: (PROP_SIDE * PROP_SIDE) as u64 * 48,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let prop_sites_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod prop sites"),
@@ -261,6 +271,8 @@ impl Forest {
             prop_cs_bgl,
             prop_sites_pipeline,
             prop_sites_buf,
+            prop_ground_buf,
+            prop_ground_stale: false,
             smoke_pipeline,
             rail_pipeline,
             rail_shadow_pipeline,
@@ -276,6 +288,7 @@ impl Forest {
     /// Forget the cached parts (a new world, or a reset).
     pub fn invalidate(&mut self) {
         self.cached_parts_key = [f32::NAN; 17];
+        self.prop_ground_stale = true;
     }
 
     /// The frame's compute work; returns the draw bindings and whether the trees changed.
@@ -424,6 +437,9 @@ impl Forest {
         }
 
         // Slots: every house's floor, then the props, which only show close up.
+        if std::mem::take(&mut self.prop_ground_stale) {
+            encoder.clear_buffer(&self.prop_ground_buf, 0, None);
+        }
         let props = half_width_m <= 2_800.0;
         // Nothing in them moves with time, so a still view keeps them.
         if !v.still && (props || house_count > 0) {
@@ -434,6 +450,7 @@ impl Forest {
                 entries: &[
                     wgpu::BindGroupEntry { binding: 4, resource: self.prop_sites_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 5, resource: house_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: self.prop_ground_buf.as_entire_binding() },
                 ],
             });
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
