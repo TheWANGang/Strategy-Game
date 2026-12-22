@@ -286,7 +286,7 @@ fn level_line(points: Vec<DVec2>, read: &[[f32; 4]]) -> Line {
 }
 
 /// Gaussian smoothing along a line, `sigma` in samples; the ends hold.
-fn blur(v: &[f64], sigma: f64) -> Vec<f64> {
+pub(super) fn blur(v: &[f64], sigma: f64) -> Vec<f64> {
     let r = (sigma * 3.0).ceil() as i64;
     let n = v.len() as i64;
     (0..n)
@@ -304,7 +304,7 @@ fn blur(v: &[f64], sigma: f64) -> Vec<f64> {
         .collect()
 }
 
-fn resample(p: &[DVec2], step: f64) -> Vec<DVec2> {
+pub(super) fn resample(p: &[DVec2], step: f64) -> Vec<DVec2> {
     let total: f64 = p.windows(2).map(|w| w[0].distance(w[1])).sum();
     let n = (total / step).floor().max(1.0) as usize;
     let mut out = Vec::with_capacity(n + 1);
@@ -465,7 +465,7 @@ impl CostField {
     }
 }
 
-fn hash(a: u32, b: u32) -> u32 {
+pub(super) fn hash(a: u32, b: u32) -> u32 {
     let mut h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77);
     h ^= h >> 15;
     h = h.wrapping_mul(0x2C1B_3C6D);

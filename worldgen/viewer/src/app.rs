@@ -33,6 +33,8 @@ pub struct ViewerApp {
     cdlod: CdlodRenderer,
     /// Lines and trains are shown (View > Railways).
     railways: bool,
+    /// Canals, their locks and boats are shown (View > Canals).
+    canals: bool,
     cdlod_texture: Option<egui::TextureId>,
     cdlod_loaded: bool,
     /// The generated cell under the pointer.
@@ -136,6 +138,7 @@ impl ViewerApp {
             cam: None,
             cdlod: CdlodRenderer::new(&rs.device, ScaleConfig::default()),
             railways: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
+            canals: std::env::var("CANALS").is_ok_and(|v| v != "0"),
             cdlod_texture: None,
             cdlod_loaded: false,
             hover: None,
@@ -467,6 +470,8 @@ impl ViewerApp {
             .show(ui, |ui| {
                 ui.checkbox(&mut self.railways, "Railways")
                     .on_hover_text("Lines between the villages, with trains: a stand-in for the industrial age");
+                ui.checkbox(&mut self.canals, "Canals")
+                    .on_hover_text("Cuts between waters, with locks and boats sized to the waters they join");
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.weather_on, "Weather")
                         .on_hover_text("Clouds, rain, storms and snow over the world");
@@ -834,6 +839,7 @@ impl ViewerApp {
 
         if self.cdlod.is_loaded() {
             if let Some(w) = &self.world {
+                self.cdlod.set_canals(&rs.device, &rs.queue, w, self.canals);
                 self.cdlod.set_railways(&rs.device, &rs.queue, w, self.railways);
             }
             let (view, _size, recreated) = self.cdlod.render_live(

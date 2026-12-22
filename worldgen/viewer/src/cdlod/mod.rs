@@ -11,6 +11,7 @@
 pub mod borders;
 pub mod config;
 pub mod palette;
+pub mod canal;
 pub mod railway;
 pub mod river_sdf;
 pub mod settlement;
@@ -261,6 +262,13 @@ pub struct CdlodRenderer {
     rail_pending: Option<(railway::Survey, river_level::Pending)>,
     /// The lines' earthworks for `synth_at` (rail_ground.wgsl).
     rail_ground_buf: wgpu::Buffer,
+    /// Canals are shown: cuts between waters, with locks (`set_canals`).
+    canals_on: bool,
+    canals: canal::Canals,
+    canal_survey: Option<canal::Survey>,
+    canal_pending: Option<(canal::Survey, river_level::Pending)>,
+    /// The lock keepers' houses, drawn with the houses.
+    cottages: Vec<settlement::House>,
     /// The stations' buildings, drawn with the houses.
     stations: Vec<settlement::House>,
     /// The shadow map holds trains, so it is made up again next frame.
@@ -340,7 +348,7 @@ impl CdlodRenderer {
         let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let still_shadow_tex = device.create_texture(&shadow_desc);
         let still_shadow_view = still_shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let rail_ground_buf = rail_ground_buffer(device, &[0, 0, 4, 0]);
+        let rail_ground_buf = works_buffer(device, &[0, 0, 4, 0], &[0, 0, 4, 0]);
         let shadow_samp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cdlod shadow sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -500,6 +508,11 @@ impl CdlodRenderer {
             rail_pending: None,
             rail_ground_buf,
             stations: Vec::new(),
+            canals_on: std::env::var("CANALS").is_ok_and(|v| v != "0"),
+            canals: canal::Canals::default(),
+            canal_survey: None,
+            canal_pending: None,
+            cottages: Vec::new(),
             trains_shadowed: false,
             village_density: std::env::var("VILLAGE_DENSITY")
                 .ok()
@@ -748,9 +761,85 @@ impl CdlodRenderer {
             self.settle_river_levels(device, true);
         }
         self.dump.world = view_dump::WorldPrint::of(world, self.river_count);
-        self.lay_railways(device, queue, world);
+        self.dig_canals(device, queue, world);
         self.dump.last = None;
         self.dump.frames = 0;
+    }
+
+    /// Digs or fills in the canals (`world`: the one loaded).
+    pub fn set_canals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World, on: bool) {
+        if self.canals_on != on {
+            self.canals_on = on;
+            self.dig_canals(device, queue, world);
+        }
+    }
+
+    /// Plans the canals and asks for the ground along them, then lays the railways over what
+    /// comes of it: a line bridges a canal as it does a river.
+    fn dig_canals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
+        self.canal_pending = None;
+        self.canal_survey = None;
+        // Canals are read off the bare ground.
+        self.adopt_railways(device, railway::Railways::default());
+        self.adopt_canals(device, canal::Canals::default());
+        if self.canals_on {
+            let rivers = &self.river_segs[..self.river_count as usize];
+            self.canal_survey = Some(canal::Survey::new(world, self.scale.cell_m, rivers, &self.settlements));
+        }
+        self.lay_railways(device, queue, world);
+    }
+
+    /// Reads the finished ground at `probes`, at its finest band whatever view was drawn last.
+    fn read_ground(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, probes: &[[f32; 2]]) -> river_level::Pending {
+        let mut frame = FrameUniform::zeroed();
+        let (w_m, h_m) = self.world_size_m();
+        frame.world = [TILE_RES as f32, w_m as f32, h_m as f32, self.sea_level_m];
+        queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
+        self.write_synth_params(queue, [0.0; 4]);
+        self.cached_tile_rect = [f32::NAN; 4];
+        let scene_bg = self.scene_bind_group(device);
+        self.river_ground.start_rail(device, queue, &scene_bg, probes)
+    }
+
+    /// Carries planned canals on, like `step_railways`. True once none are waited for.
+    fn step_canals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, wait: bool) -> bool {
+        if self.river_pending.is_none() {
+            if let Some(survey) = self.canal_survey.take() {
+                let probes = survey.probes();
+                if !probes.is_empty() {
+                    let pending = self.read_ground(device, queue, &probes);
+                    self.canal_pending = Some((survey, pending));
+                }
+            }
+        }
+        if let Some(res) = self.canal_pending.as_ref().and_then(|(_, p)| p.take(device, wait)) {
+            if let Some((survey, _)) = self.canal_pending.take() {
+                match res {
+                    Ok(ground) => {
+                        let canals = survey.level(bytemuck::cast_slice(&ground));
+                        log::info!("cdlod canals: {}", canals.summary());
+                        self.adopt_canals(device, canals);
+                    }
+                    Err(e) => log::warn!("cdlod canals: the ground read failed ({e}); none are dug"),
+                }
+            }
+        }
+        self.canal_survey.is_none() && self.canal_pending.is_none()
+    }
+
+    fn adopt_canals(&mut self, device: &wgpu::Device, canals: canal::Canals) {
+        if canals.canals.is_empty() && self.canals.canals.is_empty() {
+            return;
+        }
+        self.cottages = canals.cottages();
+        self.canals = canals;
+        self.ground_reworked(device);
+    }
+
+    /// Where a canal view for the headless tools should look (canal.rs `site`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn canal_site(&self, tag: &str) -> Option<DVec3> {
+        self.canals.site(tag, self.time_override_s.unwrap_or(0.0) as f64)
     }
 
     /// Shows or takes up the railways (`world`: the one loaded).
@@ -766,10 +855,9 @@ impl CdlodRenderer {
         self.rail_pending = None;
         self.rail_survey = None;
         self.adopt_railways(device, railway::Railways::default());
-        if !self.railways_on {
-            return;
+        if self.railways_on {
+            self.rail_survey = Some(railway::Survey::new(world, self.scale.cell_m, &self.settlements));
         }
-        self.rail_survey = Some(railway::Survey::new(world, self.scale.cell_m, &self.settlements));
         // Natively the read is back at once, so the first frame already has the lines.
         self.step_railways(device, queue, cfg!(not(target_arch = "wasm32")));
     }
@@ -777,19 +865,11 @@ impl CdlodRenderer {
     /// Carries planned lines on: once the streams lie at their levels the ground along the
     /// lines is read, and once that is back they are levelled.
     fn step_railways(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, wait: bool) {
-        if self.river_pending.is_none() {
+        if self.step_canals(device, queue, wait) && self.river_pending.is_none() {
             if let Some(survey) = self.rail_survey.take() {
                 let probes = survey.probes();
                 if !probes.is_empty() {
-                    // The ground at its finest band, whatever view was drawn last.
-                    let mut frame = FrameUniform::zeroed();
-                    let (w_m, h_m) = self.world_size_m();
-                    frame.world = [TILE_RES as f32, w_m as f32, h_m as f32, self.sea_level_m];
-                    queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
-                    self.write_synth_params(queue, [0.0; 4]);
-                    self.cached_tile_rect = [f32::NAN; 4];
-                    let scene_bg = self.scene_bind_group(device);
-                    let pending = self.river_ground.start_rail(device, queue, &scene_bg, &probes);
+                    let pending = self.read_ground(device, queue, &probes);
                     self.rail_pending = Some((survey, pending));
                 }
             }
@@ -816,9 +896,15 @@ impl CdlodRenderer {
         if railways.lines.is_empty() && self.railways.lines.is_empty() {
             return;
         }
-        self.rail_ground_buf = rail_ground_buffer(device, &railways.ground_words(self.world_size_m()));
         self.stations = railways.stations();
         self.railways = railways;
+        self.ground_reworked(device);
+    }
+
+    /// Hands the shaders the earthworks as they now are.
+    fn ground_reworked(&mut self, device: &wgpu::Device) {
+        let size = self.world_size_m();
+        self.rail_ground_buf = works_buffer(device, &self.railways.ground_words(size), &self.canals.ground_words(size));
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
         self.forest.invalidate();
@@ -1050,8 +1136,8 @@ impl CdlodRenderer {
         // The streams' levels, once their ground read is back (browser: a frame or two in).
         if self.river_pending.is_some() {
             self.settle_river_levels(device, false);
-            self.step_railways(device, queue, false);
         }
+        self.step_railways(device, queue, false);
         self.take_heights(device, false);
         if self.g_size != [g_w, g_h] || self.g_albedo_view.is_none() {
             let mk_tex = |label, format| {
@@ -1229,7 +1315,7 @@ impl CdlodRenderer {
                 }
             }
         }
-        for h in &self.stations {
+        for h in self.stations.iter().chain(&self.cottages) {
             if houses.len() < MAX_HOUSES && h.pos.distance(glam::DVec2::new(target_world.x, target_world.z)) < view_r {
                 let l = origin.to_local(DVec3::new(h.pos.x, 0.0, h.pos.y));
                 houses.push(HouseInst {
@@ -1267,7 +1353,11 @@ impl CdlodRenderer {
             })
         };
         let rail_buf = vertex_buf("cdlod rail solids", bytemuck::cast_slice(&rail.solids));
-        let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
+        let canals = self.canals.draw(target_world, view_r, art_px_m, time_s as f64, &origin);
+        let canal_buf = vertex_buf("cdlod canal solids", bytemuck::cast_slice(&canals.solids));
+        let (canal_still, canal_all) = (canals.still as u32, canals.solids.len() as u32);
+        let puffs = [rail.puffs, canals.puffs].concat();
+        let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&puffs));
         let (rail_still, rail_all) = (rail.still as u32, rail.solids.len() as u32);
 
         let frame = FrameUniform {
@@ -1312,7 +1402,8 @@ impl CdlodRenderer {
             self.last_inputs = Some((timeless, Box::new(deco), houses));
         }
 
-        let trains = rail_all > rail_still;
+        // Trains, and boats: what moves and throws a shadow.
+        let trains = rail_all > rail_still || canal_all > canal_still;
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -1433,6 +1524,7 @@ impl CdlodRenderer {
             self.ground.draw_shadow(&mut spass, &gf);
             self.forest.draw(&mut spass, &forest_bg, &house_buf, house_count, half_width_m, true);
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, true);
+            self.forest.draw_canals(&mut spass, &forest_bg, &canal_buf, 0..canal_still, true);
             self.cached_shadow_key = shadow_key;
         }
         // Trains are drawn over a copy of the kept map.
@@ -1458,6 +1550,7 @@ impl CdlodRenderer {
             });
             spass.set_bind_group(0, &scene_bg, &[]);
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, rail_still..rail_all, true);
+            self.forest.draw_canals(&mut spass, &forest_bg, &canal_buf, canal_still..canal_all, true);
         }
         self.trains_shadowed = trains;
 
@@ -1524,7 +1617,8 @@ impl CdlodRenderer {
             self.ground.draw(&mut rpass, &gf);
             self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
             self.forest.draw_rail(&mut rpass, &forest_bg, &rail_buf, 0..rail_all, false);
-            self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
+            self.forest.draw_canals(&mut rpass, &forest_bg, &canal_buf, 0..canal_all, false);
+            self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, puffs.len() as u32);
         }
 
         // Pass 3: compose the picture from the G-buffer.
@@ -1760,10 +1854,13 @@ impl CdlodRenderer {
     }
 }
 
-fn rail_ground_buffer(device: &wgpu::Device, words: &[u32]) -> wgpu::Buffer {
+/// The railways' and the canals' words for the ground shaders in one buffer (a stage may bind
+/// few); the last word says where the canals' begin.
+fn works_buffer(device: &wgpu::Device, rail: &[u32], canals: &[u32]) -> wgpu::Buffer {
+    let words = [rail, canals, &[rail.len() as u32]].concat();
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("cdlod railway earthworks"),
-        contents: bytemuck::cast_slice(words),
+        label: Some("cdlod earthworks"),
+        contents: bytemuck::cast_slice(&words),
         usage: wgpu::BufferUsages::STORAGE,
     })
 }

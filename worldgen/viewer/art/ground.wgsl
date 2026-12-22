@@ -976,6 +976,48 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
         }
     }
 
+    // A canal's bank (canal_ground.wgsl): coping or rough grass at the water, a trodden
+    // towpath on one side, a mown one on the other, setts round a lock.
+    let cn = canal_near(xz);
+    if cn.d < 1e3 && (cn.way == CUT_EARTH || cn.way == CUT_CHAMBER) && !on_canopy {
+        let edge = cn.d - cn.hw;
+        let yard = cn.path > mix(5.5, 12.0, cn.class_ * 0.5);
+        let level = abs(g.bed - cn.bank) < 0.5;
+        if edge > -1.0 && edge < cn.path && level {
+            let across = edge / max(cn.path, 0.1);
+            let walled = cn.class_ > 0.5 || yard;
+            mat = select(MAT_GRASS, MAT_TURF, vnoise(xz / 7.0, 101u) > 0.5);
+            deco_tone = 0.15;
+            surf_class = 0.50;
+            ao = 0.0;
+            let lip = max(0.7, art_px_m * 0.9);
+            if walled && edge < lip {
+                // Dressed stone along the edge.
+                mat = select(MAT_PLASTER, MAT_SAND, cn.stone == 2.0);
+                deco_tone = select(0.4, -0.3, cn.stone == 3.0) + (cell_seed - 0.5) * 0.6;
+            } else if edge < lip && cell_seed > 0.45 {
+                mat = select(MAT_REED, MAT_LUSH, cell_seed > 0.75);
+            } else if yard && edge + fray * 0.4 < mix(4.5, 16.0, cn.class_ * 0.5) {
+                // Setts, grass in a few joints.
+                let sett = max(1.0 + cn.class_, art_px_m);
+                let r = hash2(vec2<i32>(floor(xz / sett)), 102u);
+                mat = select(MAT_BALLAST, MAT_GRASS, r < 0.07 - 0.03 * cn.class_);
+                deco_tone = 0.5 + (r - 0.5) * 0.7;
+            } else if cn.side > 0.0 && abs(across - 0.5) + fray * 0.05 < 0.27 {
+                mat = select(MAT_SOIL, MAT_SAND, cell_seed > 0.55);
+                deco_tone = 0.75;
+            }
+        } else if edge >= cn.path && abs(g.bed - cn.bank) > 0.7
+            && (abs(g.bed - (cn.bank + canal_ease(edge - cn.path) * CANAL_CUT_SLOPE)) < 0.4 || abs(g.bed - (cn.bank - canal_ease(edge - cn.path) * CANAL_BANK_SLOPE)) < 0.4) {
+            // Sides sown with grass, rougher up the slope; a tall cutting shows its rock.
+            let tall = g.bed - cn.bank;
+            let bare = tall > 9.0 && vnoise(xz / 11.0, 103u) + (cell_seed - 0.5) * 0.3 > 0.52;
+            mat = select(select(MAT_GRASS, MAT_STEPPE, cell_seed > 0.6), MAT_ROCK, bare);
+            surf_class = 0.50;
+            ao = 0.0;
+        }
+    }
+
     // Tone: the authored swatch gives the pixel clusters; broad world patches add a fraction
     // of a step, which only tips clusters near a band edge, so edges come out ragged.
     // Land stays completely still (no time-varying tone shimmer/crawling).

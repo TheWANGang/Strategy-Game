@@ -44,6 +44,7 @@ pub const RENDER_ENV: &[&str] = &[
     "CDLOD_REGIONS",
     "SHOW_PARCELS",
     "RAILWAYS",
+    "CANALS",
     "VILLAGE_DENSITY",
     "VIEWER_SHADER_DIR",
 ];
@@ -529,6 +530,10 @@ impl CdlodRenderer {
         env.remove("RAILWAYS");
         if self.railways_on {
             env.insert("RAILWAYS".into(), "1".into());
+        }
+        env.remove("CANALS");
+        if self.canals_on {
+            env.insert("CANALS".into(), "1".into());
         }
         let unix_time_s = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)

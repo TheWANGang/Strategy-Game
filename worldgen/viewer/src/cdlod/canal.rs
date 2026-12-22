@@ -1,0 +1,1546 @@
+//! Canals: a stand-in for the game's cuts between waters (ADR 0020), as a layer of its own over
+//! the generated world, like the railways.
+//!
+//! One rule at every size. Water lies level, so a canal is a string of level pounds, and where
+//! the land rises or falls a lock lets boats from one to the next. How big all of it is follows
+//! from the waters it joins: a village's arm is a boat wide with timber gates worked by hand, a
+//! cut between rivers takes barges, and one between seas takes ships through paired chambers
+//! with iron gates. Walls are built of what the ground there gives (`Stone`).
+//!
+//! The way is a least-cost one between two waters, eased into curves; the drawn ground is read
+//! back along it, and the pounds and locks follow that. The channel and its banks are cut into
+//! the drawn ground (canal_ground.wgsl); locks, aqueducts and boats are solids
+//! (canal_fields.wgsl, art/canal.wgsl).
+//!
+//! Boats, gates and the water in the locks are a pure function of time. A boat works one
+//! stretch to and fro, and its way back is its way out run backwards, so each lock always
+//! stands as the boat left it.
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+
+use glam::{DVec2, DVec3};
+
+use super::config::FloatingOrigin;
+use super::railway::{Puff, blur, hash, resample};
+use super::river_sdf::{RiverSegment, drawn_at};
+use super::settlement::{self, Settlement};
+use crate::world::{World, flags};
+
+/// Spacing of the stored centreline (m), and ground readings per step.
+const STEP_M: f64 = 8.0;
+const READS: usize = 2;
+const BIN_M: f64 = 128.0;
+/// How far beyond its channel a canal's earthworks are looked for (m). Keep in step with
+/// `CANAL_REACH_M` in canal_ground.wgsl.
+const REACH_M: f64 = 60.0;
+/// Words of a stretch of channel on the ground (`ground_words`, canal_ground.wgsl).
+const SEG_WORDS: usize = 14;
+/// Rivers this wide (half, m) take boats.
+const NAVIGABLE_HALF_M: f32 = 7.0;
+/// Building a metre up costs as much as this many metres along.
+const CLIMB_COST: f32 = 45.0;
+/// How long a canal may be (cells).
+const LENGTH_CELLS: std::ops::RangeInclusive<usize> = 9..=95;
+const MAX_LINKS: usize = 7;
+const MAX_ARMS: usize = 4;
+/// The mitre of a gate: how far its leaves lean upstream when shut (tangent). Keep in step with
+/// `MITRE` in art/canal.wgsl.
+const MITRE: f64 = 0.36;
+
+/// Which boats a canal takes. Keep in step with `CLASS_*` in art/canal.wgsl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Class {
+    Narrow = 0,
+    Broad = 1,
+    Ship = 2,
+}
+
+/// What walls are built of. Keep in step with `STONE_*` in art/canal.wgsl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stone {
+    Brick = 0,
+    Pale = 1,
+    Buff = 2,
+    Dark = 3,
+}
+
+impl Stone {
+    /// By the rock under a place (worldgen geology.rs `Rock`); clay country burns bricks.
+    fn of(rock: u8) -> Self {
+        match rock {
+            4 | 5 => Self::Pale,
+            3 => Self::Buff,
+            0..=2 => Self::Dark,
+            _ => Self::Brick,
+        }
+    }
+}
+
+/// Sizes of a canal and its locks (m, as drawn: twice true size like all that is built).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gauge {
+    pub class: Class,
+    /// Half the channel's width, and its depth.
+    pub half: f64,
+    pub depth: f64,
+    /// Half a chamber's width and length.
+    pub chamber_half: f64,
+    pub chamber_long: f64,
+    /// From the middle to each of a pair of chambers; 0 for a single one.
+    pub twin: f64,
+    pub wall: f64,
+    /// Coping over the water.
+    pub free: f64,
+    /// The most a lock lifts.
+    pub lift: f64,
+    /// Beside the channel, and beside a lock.
+    pub path: f64,
+    pub yard: f64,
+    pub boat_long: f64,
+    pub boat_half: f64,
+    pub speed: f64,
+    /// Seconds a gate takes, and the water per metre of lift.
+    pub gate_s: f64,
+    pub fill_s: f64,
+}
+
+impl Gauge {
+    /// For waters `size` m from middle to bank.
+    fn new(size: f64) -> Self {
+        // Each class has its own proportions; within one everything grows together.
+        if size < 13.0 {
+            let k = (size / 9.0).clamp(0.9, 1.25);
+            Self {
+                class: Class::Narrow,
+                half: 5.0 * k,
+                depth: 1.6,
+                chamber_half: 2.9 * k,
+                chamber_long: 13.5 * k,
+                twin: 0.0,
+                wall: 1.7,
+                free: 0.8,
+                lift: 4.0,
+                path: 3.6,
+                yard: 15.0,
+                boat_long: 10.5 * k,
+                boat_half: 2.1 * k,
+                speed: 2.6,
+                gate_s: 5.0,
+                fill_s: 2.6,
+            }
+        } else if size < 60.0 {
+            let k = (size / 26.0).clamp(0.85, 1.35);
+            Self {
+                class: Class::Broad,
+                half: 10.5 * k,
+                depth: 2.6,
+                chamber_half: 5.4 * k,
+                chamber_long: 23.0 * k,
+                twin: 0.0,
+                wall: 2.6,
+                free: 1.1,
+                lift: 6.5,
+                path: 4.8,
+                yard: 20.0,
+                boat_long: 17.0 * k,
+                boat_half: 4.0 * k,
+                speed: 3.6,
+                gate_s: 6.0,
+                fill_s: 2.2,
+            }
+        } else {
+            let k = (size / 100.0).clamp(0.85, 1.2);
+            Self {
+                class: Class::Ship,
+                half: 34.0 * k,
+                depth: 9.0,
+                chamber_half: 11.5 * k,
+                chamber_long: 76.0 * k,
+                twin: 15.5 * k,
+                wall: 6.0,
+                free: 2.2,
+                lift: 17.0,
+                path: 9.0,
+                yard: 34.0,
+                boat_long: 58.0 * k,
+                boat_half: 8.4 * k,
+                speed: 7.0,
+                gate_s: 9.0,
+                fill_s: 1.7,
+            }
+        }
+    }
+
+    /// Half the lock's inside width, both chambers and the pier between.
+    fn inside(&self) -> f64 {
+        self.twin + self.chamber_half
+    }
+
+    /// How far the shut gates' point stands upstream of their hinges.
+    fn point(&self) -> f64 {
+        self.chamber_half * MITRE
+    }
+
+    /// Where the walls widen from the channel to the chamber, above and below a lock.
+    fn head(&self) -> f64 {
+        (self.half - self.inside()).max(2.0) * 1.6 + self.point() + 2.0
+    }
+
+    fn tail(&self, lift: f64) -> f64 {
+        self.head().max(lift * 1.9)
+    }
+
+    /// Half the length of canal a lock takes up.
+    fn lock_reach(&self) -> f64 {
+        self.chamber_long + self.head().max(self.tail(self.lift)) + 2.0
+    }
+}
+
+/// What a solid is. Keep in step with `CANAL_*` in art/canal.wgsl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Lock = 0,
+    Trough = 1,
+    Boat = 2,
+    Wake = 3,
+}
+
+/// One solid, in floating-origin local metres. Keep in step with `CanalF` in canal_fields.wgsl.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CanalInst {
+    /// Its middle at the (lower) water level, and its heading: a lock's x runs downstream.
+    pub pos_yaw: [f32; 4],
+    /// Half length, half width inside, middle to each chamber, lift.
+    pub dims: [f32; 4],
+    /// Wall thickness, coping over the water, channel's half width, depth.
+    pub works: [f32; 4],
+    /// Lock: chamber water over the lower level, upper and lower gates (0 shut .. 1 open), how
+    /// hard the water runs (+ filling, - emptying). Trough: curvature, metres along, bay.
+    /// Boat: speed.
+    pub state: [f32; 4],
+    /// Lock: lengths of the head and the tail. Then how deep and how high the solid reaches.
+    pub reach: [f32; 4],
+    /// Kind, class, stone, seed.
+    pub look: [u32; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lock {
+    /// Its middle along the canal (m).
+    pub s: f64,
+    pub upper: f64,
+    pub lower: f64,
+    /// The water falls towards greater `s`.
+    pub down: bool,
+}
+
+impl Lock {
+    pub fn lift(&self) -> f64 {
+        self.upper - self.lower
+    }
+}
+
+/// How a stretch is carried. Keep in step with `CUT_*` in canal_ground.wgsl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Earth = 0,
+    /// Over a stream or a valley: the ground is left as it is.
+    Trough = 1,
+    /// Between a lock's gates: the solid holds the water.
+    Chamber = 2,
+    /// In the river or sea it opens into.
+    Mouth = 3,
+}
+
+#[derive(Debug, Clone)]
+pub struct Canal {
+    pub gauge: Gauge,
+    points: Vec<DVec2>,
+    /// The canal's own water lies between these (m along).
+    from: f64,
+    to: f64,
+    pub locks: Vec<Lock>,
+    /// Water level at `from`.
+    first: f64,
+    /// Stretches on an aqueduct (m along).
+    troughs: Vec<(f64, f64)>,
+    /// How deep the ground lies under the water at each point (m; below 0 in a cutting).
+    fill: Vec<f64>,
+    stones: Vec<Stone>,
+    boats: Vec<Boat>,
+    seed: u32,
+}
+
+/// A boat at work between two turning places, locks and all.
+#[derive(Debug, Clone)]
+struct Boat {
+    legs: Vec<Leg>,
+    /// Lock, and when the boat comes to rest in it on its way out.
+    stops: Vec<(usize, f64)>,
+    out_s: f64,
+    phase: f64,
+    seed: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Leg {
+    t: f64,
+    s0: f64,
+    s1: f64,
+}
+
+const TURN_S: f64 = 16.0;
+const REST_S: f64 = 2.0;
+
+/// Seconds a run of `d` m takes from rest to rest.
+fn run_s(d: f64, g: &Gauge) -> f64 {
+    let a = g.speed / 9.0;
+    if d < g.speed * g.speed / a { 2.0 * (d / a).sqrt() } else { d / g.speed + g.speed / a }
+}
+
+/// Where such a run is after `t` seconds, and how fast.
+fn run_at(d: f64, t: f64, g: &Gauge) -> (f64, f64) {
+    let a = g.speed / 9.0;
+    let top = g.speed.min((d * a).sqrt());
+    let all = run_s(d, g);
+    let ramp = top / a;
+    if t <= 0.0 {
+        (0.0, 0.0)
+    } else if t >= all {
+        (d, 0.0)
+    } else if t < ramp {
+        (0.5 * a * t * t, a * t)
+    } else if t > all - ramp {
+        let r = all - t;
+        (d - 0.5 * a * r * r, a * r)
+    } else {
+        (0.5 * a * ramp * ramp + top * (t - ramp), top)
+    }
+}
+
+fn lock_s(l: &Lock, g: &Gauge) -> f64 {
+    2.0 * (REST_S + g.gate_s) + l.lift() * g.fill_s
+}
+
+fn ease01(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Where a boat is and how it moves.
+struct Sail {
+    s: f64,
+    speed: f64,
+    /// Heading against the canal's own: 0 along it, pi back; between while it turns.
+    turn: f64,
+}
+
+impl Boat {
+    fn new(from: f64, to: f64, locks: &[Lock], g: &Gauge, seed: u32) -> Self {
+        let (mut t, mut at) = (0.0, from);
+        let (mut legs, mut stops) = (Vec::new(), Vec::new());
+        for (k, l) in locks.iter().enumerate().filter(|(_, l)| l.s > from && l.s < to) {
+            legs.push(Leg { t, s0: at, s1: l.s });
+            t += run_s(l.s - at, g);
+            stops.push((k, t));
+            t += lock_s(l, g);
+            at = l.s;
+        }
+        legs.push(Leg { t, s0: at, s1: to });
+        t += run_s(to - at, g);
+        Self { legs, stops, out_s: t, phase: (hash(seed, 71) % 1000) as f64 / 1000.0, seed }
+    }
+
+    /// The moment of its way out that it is at (it runs on past both ends while turning), and
+    /// whether it is on its way back.
+    fn clock(&self, time_s: f64) -> (f64, bool) {
+        let half = self.out_s + TURN_S;
+        let t = (time_s + self.phase * 2.0 * half).rem_euclid(2.0 * half);
+        if t < half { (t, false) } else { (self.out_s - (t - half), true) }
+    }
+
+    fn sail(&self, time_s: f64, g: &Gauge) -> Sail {
+        let (t, back) = self.clock(time_s);
+        let leg = self.legs.iter().rev().find(|l| l.t <= t).unwrap_or(&self.legs[0]);
+        let (d, v) = run_at(leg.s1 - leg.s0, t - leg.t, g);
+        let pi = std::f64::consts::PI;
+        let turn = if back {
+            pi + pi * ease01(-t / TURN_S)
+        } else {
+            pi * ease01((t - self.out_s) / TURN_S)
+        };
+        Sail { s: leg.s0 + d, speed: v, turn }
+    }
+
+    /// Lock `k` as this boat has it: water over the lower level, upper and lower gates, flow.
+    fn lock(&self, k: usize, l: &Lock, g: &Gauge, time_s: f64) -> Option<[f64; 4]> {
+        let &(_, stop) = self.stops.iter().find(|(i, _)| *i == k)?;
+        let (t, back) = self.clock(time_s);
+        let t = t - stop - REST_S;
+        let fill = l.lift() * g.fill_s;
+        let shut = ease01(t / g.gate_s);
+        let run = ((t - g.gate_s) / fill).clamp(0.0, 1.0);
+        let open = ease01((t - g.gate_s - fill) / g.gate_s);
+        // The head on the paddles falls as the levels meet, so the water starts fast and
+        // slackens (Torricelli); run backwards on the way back, it is eased the same way there.
+        let done = ease01(run);
+        let flow = if run > 0.0 && run < 1.0 { (run * std::f64::consts::PI).sin().sqrt() } else { 0.0 };
+        // Out and downstream the lock empties; so it does back and upstream run forwards.
+        let level = if l.down { 1.0 - done } else { done };
+        let (upper, lower) = if l.down { (1.0 - shut, open) } else { (open, 1.0 - shut) };
+        let filling = l.down == back;
+        Some([level * l.lift(), upper, lower, if filling { flow } else { -flow }])
+    }
+}
+
+impl Canal {
+    fn length(&self) -> f64 {
+        (self.points.len() - 1) as f64 * STEP_M
+    }
+
+    fn at(&self, s: f64) -> DVec2 {
+        let n = self.points.len();
+        let q = (s / STEP_M).clamp(0.0, (n - 1) as f64);
+        let i = (q.floor() as usize).min(n - 2);
+        self.points[i].lerp(self.points[i + 1], q - i as f64)
+    }
+
+    /// Unit heading at `s`, over a boat's length or so.
+    fn along(&self, s: f64, over: f64) -> DVec2 {
+        (self.at(s + over) - self.at(s - over)).normalize_or(DVec2::X)
+    }
+
+    /// The pound's level at `s`; within a lock the one on the nearer side.
+    fn level(&self, s: f64) -> f64 {
+        self.locks.iter().take_while(|l| l.s <= s).last().map_or(self.first, |l| {
+            if l.down { l.lower } else { l.upper }
+        })
+    }
+
+    fn stone(&self, s: f64) -> Stone {
+        self.stones[((s / STEP_M) as usize).min(self.stones.len() - 1)]
+    }
+
+    /// Half the channel's width at `s`: wider where boats turn.
+    fn half(&self, s: f64) -> f64 {
+        let g = &self.gauge;
+        let need = g.boat_long * 1.12 + 2.0;
+        let ends = self.boats.iter().flat_map(|b| [b.legs[0].s0, b.legs[b.legs.len() - 1].s1]);
+        ends.map(|e| {
+            let t = 1.0 - ((s - e).abs() / (need * 1.7)).min(1.0);
+            g.half + (need - g.half).max(0.0) * ease01(t * 1.5)
+        })
+        .fold(g.half, f64::max)
+    }
+
+    /// Everything with a bend in it: the ends of the channel, the locks' parts, aqueducts.
+    fn stretches(&self) -> Vec<(f64, f64, Way)> {
+        let g = &self.gauge;
+        let mut cuts = vec![0.0, self.from, self.to, self.length()];
+        let mut put = |a: f64, b: f64| cuts.extend([a, b]);
+        for l in &self.locks {
+            let (a, b) = self.lock_span(l);
+            put(a, b);
+            let (up, down) = (g.chamber_long + g.point() + 1.5, g.chamber_long + 1.5);
+            if l.down { put(l.s - up, l.s + down) } else { put(l.s - down, l.s + up) }
+            // The bank comes down along the tail in a curve.
+            let tail = g.chamber_long + g.tail(l.lift());
+            let side = if l.down { 1.0 } else { -1.0 };
+            (1..8).for_each(|k| {
+                let s = l.s + side * (down + (tail - down) * k as f64 / 8.0);
+                put(s, s);
+            });
+        }
+        self.troughs.iter().for_each(|t| put(t.0, t.1));
+        for k in 0..self.points.len() {
+            // Within a lock the line is straight.
+            let s = k as f64 * STEP_M;
+            if !self.locks.iter().any(|l| (s - l.s).abs() < g.chamber_long) {
+                cuts.push(s);
+            }
+        }
+        cuts.retain(|s| (0.0..=self.length()).contains(s));
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|a, b| (*a - *b).abs() < 0.05);
+        cuts.windows(2)
+            .map(|w| {
+                let m = (w[0] + w[1]) * 0.5;
+                let way = if m < self.from || m > self.to {
+                    Way::Mouth
+                } else if self.locks.iter().any(|l| {
+                    let x = if l.down { m - l.s } else { l.s - m };
+                    x > -g.chamber_long - g.point() - 1.5 && x < g.chamber_long + 1.5
+                }) {
+                    Way::Chamber
+                } else if self.troughs.iter().any(|t| m > t.0 && m < t.1) {
+                    Way::Trough
+                } else {
+                    Way::Earth
+                };
+                (w[0], w[1], way)
+            })
+            .collect()
+    }
+
+    /// Where a lock's walls begin and end.
+    fn lock_span(&self, l: &Lock) -> (f64, f64) {
+        let g = &self.gauge;
+        let (up, down) = (g.chamber_long + g.head(), g.chamber_long + g.tail(l.lift()));
+        if l.down { (l.s - up, l.s + down) } else { (l.s - down, l.s + up) }
+    }
+
+    /// Half the channel, the bank's height over the water and the bank's width at `s`, with
+    /// the locks near by: the walls draw in to the chamber, and the bank keeps the upper level
+    /// to the lower gates and comes down along the tail.
+    fn section(&self, s: f64) -> (f64, f64, f64) {
+        let g = &self.gauge;
+        let (mut half, mut path) = (self.half(s), g.path);
+        let mut bank = self.level(s) + g.free;
+        for l in &self.locks {
+            let (a, b) = self.lock_span(l);
+            let x = if l.down { s - l.s } else { l.s - s };
+            // The yard round a lock eases out into the towpath.
+            let past = (a - s).max(s - b).max(0.0);
+            path = path.max(g.path + (g.yard - g.path) * (1.0 - ease01(past / (g.yard * 1.5))));
+            if s < a - 0.01 || s > b + 0.01 {
+                continue;
+            }
+            let (head, tail) = (g.head(), g.tail(l.lift()));
+            let point = g.point() + 1.5;
+            let t = if x < 0.0 {
+                (-x - g.chamber_long - point) / (head - point)
+            } else {
+                (x - g.chamber_long - 1.5) / (tail - 1.5)
+            };
+            half = g.inside() + (g.half - g.inside()) * t.clamp(0.0, 1.0);
+            let fall = ((x - g.chamber_long - 1.5) / (tail - 1.5)).clamp(0.0, 1.0);
+            bank = l.upper - l.lift() * ease01(fall) + g.free;
+        }
+        // Its outer edge runs on past the locks, though the channel draws in there.
+        (half, bank, path + self.half(s) - half)
+    }
+
+    fn lock_state(&self, k: usize, time_s: f64) -> [f64; 4] {
+        let l = &self.locks[k];
+        self.boats
+            .iter()
+            .find_map(|b| b.lock(k, l, &self.gauge, time_s))
+            .unwrap_or([l.lift(), 1.0, 0.0, 0.0])
+    }
+
+    /// The water a boat at `s` floats on.
+    fn water_at(&self, s: f64, time_s: f64) -> f64 {
+        let near = self.locks.iter().enumerate().find(|(_, l)| (l.s - s).abs() < self.gauge.chamber_long);
+        match near {
+            Some((k, l)) if (l.s - s).abs() < 0.5 => l.lower + self.lock_state(k, time_s)[0],
+            _ => self.level_side(s),
+        }
+    }
+
+    /// The level at `s`, a lock's chamber counted to the side its open gates are on.
+    fn level_side(&self, s: f64) -> f64 {
+        let mut y = self.first;
+        for l in &self.locks {
+            if l.s <= s {
+                y = if l.down { l.lower } else { l.upper };
+            }
+        }
+        y
+    }
+
+    /// How far to its right a boat keeps: in line with one of a pair of chambers near a lock.
+    fn lane(&self, s: f64) -> f64 {
+        let g = &self.gauge;
+        let near = self.locks.iter().map(|l| (s - l.s).abs() - g.chamber_long).fold(f64::MAX, f64::min);
+        g.twin * (1.0 - ease01((near - g.boat_long * 1.2) / (g.boat_long * 2.5)))
+    }
+}
+
+/// Canals laid out but not yet levelled: they wait for the ground read along them.
+pub struct Survey {
+    plans: Vec<Plan>,
+}
+
+struct Plan {
+    points: Vec<DVec2>,
+    gauge: Gauge,
+    /// Whether each end opens into water.
+    open: [bool; 2],
+    stones: Vec<Stone>,
+}
+
+/// Which water a cell holds, for planning.
+#[derive(Clone, Copy)]
+struct Water {
+    body: u32,
+    /// From its middle to its bank (m): how big a boat it takes.
+    size: f32,
+    /// Where a river is drawn in this cell (m).
+    at: DVec2,
+}
+
+struct Field<'a> {
+    world: &'a World,
+    cell_m: f64,
+    w: usize,
+    h: usize,
+    /// NaN where nothing can be dug.
+    height: Vec<f32>,
+    water: HashMap<usize, Water>,
+}
+
+impl<'a> Field<'a> {
+    fn new(world: &'a World, cell_m: f64, rivers: &[RiverSegment], towns: &[Settlement]) -> Self {
+        let t = &world.terrain;
+        let (w, h) = (t.width, t.height);
+        let mut height: Vec<f32> = (0..w * h).map(|i| t.surface_m(i)).collect();
+        for st in towns {
+            let r = (st.radius() + 25.0) / cell_m;
+            let c = st.hearth / cell_m;
+            for y in (c.y - r) as i64..=(c.y + r) as i64 {
+                for x in (c.x - r) as i64..=(c.x + r) as i64 {
+                    let d = DVec2::new(x as f64 + 0.5, y as f64 + 0.5).distance(c);
+                    if d < r && x >= 0 && y >= 0 && x < w as i64 && y < h as i64 {
+                        height[y as usize * w + x as usize] = f32::NAN;
+                    }
+                }
+            }
+        }
+        let mut water = HashMap::new();
+        // Rivers that take boats, each connected run of them one body.
+        let key = |p: [f32; 2]| ((p[0] * 4.0) as i64, (p[1] * 4.0) as i64);
+        let big: Vec<&RiverSegment> =
+            rivers.iter().filter(|r| r.half_width_m[0].min(r.half_width_m[1]) >= NAVIGABLE_HALF_M).collect();
+        let mut root: Vec<usize> = (0..big.len()).collect();
+        fn top(root: &mut [usize], mut i: usize) -> usize {
+            while root[i] != i {
+                root[i] = root[root[i]];
+                i = root[i];
+            }
+            i
+        }
+        let mut ends: HashMap<(i64, i64), usize> = HashMap::new();
+        for (i, r) in big.iter().enumerate() {
+            for p in [r.p0, r.p1] {
+                if let Some(&j) = ends.get(&key(p)) {
+                    let (a, b) = (top(&mut root, i), top(&mut root, j));
+                    root[a] = b;
+                } else {
+                    ends.insert(key(p), i);
+                }
+            }
+        }
+        for (i, r) in big.iter().enumerate() {
+            let body = 0x8000_0000 | top(&mut root, i) as u32;
+            for k in 0..5 {
+                let f = k as f32 / 5.0;
+                let q = drawn_at([r.p0[0] + (r.p1[0] - r.p0[0]) * f, r.p0[1] + (r.p1[1] - r.p0[1]) * f]);
+                let at = DVec2::new(q[0] as f64, q[1] as f64);
+                let c = (at / cell_m).floor();
+                if c.x < 1.0 || c.y < 1.0 || c.x >= w as f64 - 1.0 || c.y >= h as f64 - 1.0 {
+                    continue;
+                }
+                let size = r.half_width_m[0] + (r.half_width_m[1] - r.half_width_m[0]) * f;
+                water.insert(c.y as usize * w + c.x as usize, Water { body, size, at });
+            }
+        }
+        // Lakes and seas. A lake is as big as a round one of its area.
+        let mut area: HashMap<u32, usize> = HashMap::new();
+        for i in (0..w * h).filter(|i| !t.is_land(*i)) {
+            *area.entry(t.basin_id[i]).or_default() += 1;
+        }
+        for i in (0..w * h).filter(|i| !t.is_land(*i)) {
+            let n = area[&t.basin_id[i]];
+            if n < 6 {
+                continue;
+            }
+            let size = ((n as f64 / std::f64::consts::PI).sqrt() * cell_m * 0.12).min(100.0) as f32;
+            let at = DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5) * cell_m;
+            water.insert(i, Water { body: t.basin_id[i] & 0x7fff_ffff, size, at });
+        }
+        Self { world, cell_m, w, h, height, water }
+    }
+
+    fn centre(&self, i: usize) -> DVec2 {
+        DVec2::new((i % self.w) as f64 + 0.5, (i / self.w) as f64 + 0.5) * self.cell_m
+    }
+
+    fn step(&self, i: usize, dx: i64, dy: i64) -> Option<usize> {
+        let (x, y) = ((i % self.w) as i64 + dx, (i / self.w) as i64 + dy);
+        // Off the world's rim, where the ground read has no neighbours.
+        (x >= 2 && y >= 2 && x < self.w as i64 - 2 && y < self.h as i64 - 2).then(|| y as usize * self.w + x as usize)
+    }
+
+    fn cost(&self, from: usize, to: usize, len: f32) -> f32 {
+        let climb = (self.height[to] - self.height[from]).abs() / self.cell_m as f32;
+        let stream = self.world.terrain.flags[to] & flags::IS_RIVER != 0 && !self.water.contains_key(&to);
+        len + climb * CLIMB_COST + if stream { 3.0 } else { 0.0 }
+    }
+
+    /// The cheapest way over land to every cell from the water it is best reached from.
+    fn flood(&self) -> (Vec<f32>, Vec<u32>, Vec<u32>) {
+        let n = self.w * self.h;
+        let (mut cost, mut back, mut body) = (vec![f32::INFINITY; n], vec![u32::MAX; n], vec![0_u32; n]);
+        let mut open = BinaryHeap::new();
+        for (&i, w) in &self.water {
+            cost[i] = 0.0;
+            body[i] = w.body;
+            open.push(Reverse((0_u32, i)));
+        }
+        while let Some(Reverse((c, i))) = open.pop() {
+            if f32::from_bits(c) > cost[i] || cost[i] > 260.0 {
+                continue;
+            }
+            for (dx, dy) in MOVES {
+                let Some(j) = self.step(i, dx, dy) else { continue };
+                if self.height[j].is_nan() || self.water.contains_key(&j) {
+                    continue;
+                }
+                let c = cost[i] + self.cost(i, j, ((dx * dx + dy * dy) as f32).sqrt());
+                if c < cost[j] {
+                    (cost[j], back[j], body[j]) = (c, i as u32, body[i]);
+                    open.push(Reverse((c.to_bits(), j)));
+                }
+            }
+        }
+        (cost, back, body)
+    }
+
+    /// Cells on out from the shore, so the end lies in open water however the shore wanders.
+    fn seaward(&self, mut i: usize, from: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let away = self.centre(i) - self.centre(from);
+        for _ in 0..4 {
+            let score = |j: usize| {
+                let wet = MOVES[..8].iter().filter_map(|m| self.step(j, m.0, m.1)).filter(|k| !self.world.terrain.is_land(*k));
+                wet.count() as f64 * 60.0 + (self.centre(j) - self.centre(from)).dot(away.normalize_or_zero())
+            };
+            let next = MOVES[..8]
+                .iter()
+                .filter_map(|m| self.step(i, m.0, m.1))
+                .filter(|j| !self.world.terrain.is_land(*j) && !out.contains(j))
+                .max_by(|a, b| score(*a).total_cmp(&score(*b)));
+            let Some(j) = next else { break };
+            out.push(j);
+            i = j;
+        }
+        out
+    }
+
+    /// A way of cells as a line boats can take. Big canals run straight and cut through; small
+    /// ones follow the lie of the land.
+    fn plan(&self, cells: &[usize], gauge: Gauge) -> Plan {
+        let mut line: Vec<DVec2> = Vec::new();
+        let (first, last) = (cells[0], cells[cells.len() - 1]);
+        let sea = |i: usize| self.water.get(&i).is_some_and(|w| w.body & 0x8000_0000 == 0);
+        if sea(first) {
+            line.extend(self.seaward(first, cells[1]).into_iter().rev().map(|i| self.centre(i)));
+        }
+        line.extend(cells.iter().map(|i| self.water.get(i).map_or(self.centre(*i), |w| w.at)));
+        if sea(last) {
+            line.extend(self.seaward(last, cells[cells.len() - 2]).into_iter().map(|i| self.centre(i)));
+        }
+        let sigma_m = match gauge.class {
+            Class::Narrow => 100.0,
+            Class::Broad => 160.0,
+            Class::Ship => 320.0,
+        };
+        let p = resample(&line, STEP_M);
+        let x = blur(&p.iter().map(|q| q.x).collect::<Vec<_>>(), sigma_m / STEP_M);
+        let y = blur(&p.iter().map(|q| q.y).collect::<Vec<_>>(), sigma_m / STEP_M);
+        let eased: Vec<DVec2> = x.into_iter().zip(y).map(|(x, y)| DVec2::new(x, y)).collect();
+        let points = resample(&eased, STEP_M);
+        let stones = points
+            .iter()
+            .map(|p| {
+                let c = (*p / self.cell_m).floor();
+                let i = (c.y.max(0.0) as usize).min(self.h - 1) * self.w + (c.x.max(0.0) as usize).min(self.w - 1);
+                Stone::of(self.world.terrain.rock[i])
+            })
+            .collect();
+        Plan { points, gauge, open: [first, last].map(|i| self.water.contains_key(&i)), stones }
+    }
+}
+
+/// Eight neighbours, then the knight's moves between them.
+const MOVES: [(i64, i64); 16] = [
+    (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1),
+    (2, 1), (1, 2), (-1, 2), (-2, 1), (-2, -1), (-1, -2), (1, -2), (2, -1),
+];
+
+impl Survey {
+    /// Canals where two waters come close: worldgen's isthmuses between seas, the cheapest cuts
+    /// between rivers and lakes, and an arm from each village to the nearest water with boats.
+    pub fn new(world: &World, cell_m: f64, rivers: &[RiverSegment], towns: &[Settlement]) -> Self {
+        let f = Field::new(world, cell_m, rivers, towns);
+        let (cost, back, body) = f.flood();
+        let trace = |mut i: usize| {
+            let mut out = vec![i];
+            while back[i] != u32::MAX {
+                i = back[i] as usize;
+                out.push(i);
+            }
+            out
+        };
+        // Each way, what it costs for its size, and how big it is.
+        let mut ways: Vec<(f64, Vec<usize>, f64)> = Vec::new();
+        for c in &world.manifest.candidate_canals {
+            let mut cells: Vec<usize> = c.path.iter().map(|p| p[1] as usize * f.w + p[0] as usize).collect();
+            // The path runs from shore to shore: on into the water at both ends.
+            for _ in 0..2 {
+                cells.reverse();
+                let end = cells[cells.len() - 1];
+                let wet = MOVES[..8].iter().filter_map(|m| f.step(end, m.0, m.1)).find(|j| !world.terrain.is_land(*j));
+                cells.extend(wet);
+            }
+            let climb: f32 = cells.windows(2).map(|w| (f.height[w[1]] - f.height[w[0]]).abs()).sum();
+            let price = cells.len() as f64 + climb as f64 * CLIMB_COST as f64 / cell_m;
+            let ends_wet = [cells[0], cells[cells.len() - 1]].iter().all(|i| f.water.contains_key(i));
+            if climb.is_finite() && ends_wet && cells.len() >= 6 {
+                ways.push((price / 100.0, cells, 100.0));
+            }
+        }
+        // Where the floods from two waters meet, the best place for each pair of them.
+        let mut best: HashMap<(u32, u32), (f32, usize, usize)> = HashMap::new();
+        for i in (0..f.w * f.h).filter(|i| cost[*i].is_finite()) {
+            for (dx, dy) in &MOVES[..4] {
+                let Some(j) = f.step(i, *dx, *dy) else { continue };
+                if !cost[j].is_finite() || body[i] == body[j] {
+                    continue;
+                }
+                let c = cost[i] + cost[j] + f.cost(i, j, 1.2);
+                let pair = (body[i].min(body[j]), body[i].max(body[j]));
+                let e = best.entry(pair).or_insert((f32::INFINITY, 0, 0));
+                if c < e.0 {
+                    *e = (c, i, j);
+                }
+            }
+        }
+        for (c, i, j) in best.into_values() {
+            let mut cells = trace(i);
+            cells.reverse();
+            cells.extend(trace(j));
+            if !LENGTH_CELLS.contains(&cells.len()) {
+                continue;
+            }
+            let size = |i: usize| f.water.get(&i).map_or(0.0, |w| w.size as f64);
+            let size = size(cells[0]).min(size(cells[cells.len() - 1]));
+            ways.push((c as f64 / size.max(1.0), cells, size));
+        }
+        // (The way's own cells settle ties, so every client digs the same canals.)
+        ways.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        let mut plans: Vec<Plan> = Vec::new();
+        let clear = |plans: &[Plan], p: &Plan| {
+            let near = 250.0 + 2.0 * p.gauge.half;
+            !plans.iter().any(|q| q.points.iter().step_by(4).any(|a| p.points.iter().step_by(4).any(|b| a.distance(*b) < near)))
+        };
+        // The best few of each size, so a world shows them all.
+        let mut left = [3, MAX_LINKS - 3, 3];
+        for (_, cells, size) in ways {
+            let gauge = Gauge::new(size);
+            let left = &mut left[gauge.class as usize];
+            if *left == 0 {
+                continue;
+            }
+            let plan = f.plan(&cells, gauge);
+            if clear(&plans, &plan) {
+                *left -= 1;
+                plans.push(plan);
+            }
+        }
+        let mut arms = 0;
+        for st in towns {
+            let c = st.hearth / cell_m;
+            let r = (st.radius() + 160.0) / cell_m;
+            let mut ring: Vec<usize> = Vec::new();
+            for y in (c.y - r).max(2.0) as usize..=((c.y + r) as usize).min(f.h - 3) {
+                for x in (c.x - r).max(2.0) as usize..=((c.x + r) as usize).min(f.w - 3) {
+                    let i = y * f.w + x;
+                    if cost[i].is_finite() && f.centre(i).distance(st.hearth) < r * cell_m && !f.water.contains_key(&i) {
+                        ring.push(i);
+                    }
+                }
+            }
+            let Some(i) = ring.into_iter().min_by(|a, b| cost[*a].total_cmp(&cost[*b])) else { continue };
+            let cells = trace(i);
+            if arms < MAX_ARMS && LENGTH_CELLS.contains(&cells.len()) {
+                let plan = f.plan(&cells, Gauge::new(9.0));
+                if clear(&plans, &plan) {
+                    arms += 1;
+                    plans.push(plan);
+                }
+            }
+        }
+        Self { plans }
+    }
+
+    /// Where to read the drawn ground.
+    pub fn probes(&self) -> Vec<[f32; 2]> {
+        let mut out = Vec::new();
+        for p in &self.plans {
+            for w in p.points.windows(2) {
+                out.extend((0..READS).map(|k| w[0].lerp(w[1], k as f64 / READS as f64)));
+            }
+            out.extend(p.points.last());
+        }
+        out.iter().map(|p| [p.x as f32, p.y as f32]).collect()
+    }
+
+    /// Sets pounds and locks from the ground read at `probes`: x bed, y water level, z bank
+    /// distance.
+    pub fn level(self, read: &[[f32; 4]]) -> Canals {
+        let mut at = 0;
+        let mut canals = Vec::new();
+        for (k, plan) in self.plans.into_iter().enumerate() {
+            let count = (plan.points.len() - 1) * READS + 1;
+            let g = &read[at..at + count];
+            at += count;
+            canals.extend(dig(plan, g, k as u32));
+        }
+        Canals { canals }
+    }
+}
+
+/// Pounds and locks for a planned way. None if its ends lie too far apart in height for its
+/// length.
+fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Option<Canal> {
+    let Plan { points, gauge: g, open, stones } = plan;
+    let dt = STEP_M / READS as f64;
+    let n = read.len();
+    let wet = |i: usize| read[i][1] > read[i][0] && read[i][1] > -1.0e4;
+    // The waters it opens into: from the end to the first shore that is not just a bar.
+    let shore = |at: &dyn Fn(usize) -> usize| {
+        let mut last = 0;
+        for k in 0..n / 2 {
+            if wet(at(k)) {
+                last = k;
+            } else if k > last + 6 {
+                break;
+            }
+        }
+        last
+    };
+    let from = if open[0] { shore(&|k| k) } else { 0 };
+    let to = n - 1 - if open[1] { shore(&|k| n - 1 - k) } else { 0 };
+    let room = g.lock_reach() * 2.0 + 60.0;
+    if to <= from || (to - from) as f64 * dt < room + 160.0 {
+        return None;
+    }
+    // The level the water would have if it could follow the ground: a little under it, and
+    // clear over the streams a small canal crosses.
+    let bridges = g.class != Class::Ship;
+    let over = g.depth + 2.6;
+    let land: Vec<f64> = (0..n)
+        .map(|i| if wet(i) && bridges { read[i][1] as f64 + over } else { read[i][0].max(read[i][1]) as f64 - g.free })
+        .collect();
+    let end_level = |i: usize| if wet(i) { read[i][1] as f64 } else { land[i] };
+    let (first, last) = (end_level(from), end_level(to));
+    // Locks set as close as they will go climb this steeply: no pound may ask for more.
+    let grade = g.lift / (g.lock_reach() * 2.0 + g.boat_long * 0.8) * dt * 0.92;
+    let bound = |up: f64| {
+        let mut e: Vec<f64> = blur(&land, 60.0 / dt).iter().map(|y| y * up).collect();
+        for i in 1..n {
+            e[i] = e[i].max(e[i - 1] - grade);
+        }
+        for i in (0..n - 1).rev() {
+            e[i] = e[i].max(e[i + 1] - grade);
+        }
+        e.iter().map(|y| y * up).collect::<Vec<f64>>()
+    };
+    let (hi, lo) = (bound(1.0), bound(-1.0));
+    // Straight off the ends lie the entrance locks.
+    let stand = (g.lock_reach() + 12.0) / dt;
+    let (a, b) = (from as f64 + stand, to as f64 - stand);
+    if (first - last).abs() > grade * (b - a).max(0.0) {
+        return None;
+    }
+    let want: Vec<f64> = (0..n)
+        .map(|i| {
+            let i_f = i as f64;
+            let (ra, rb) = (grade * (i_f - a).max(0.0), grade * (b - i_f).max(0.0));
+            ((hi[i] + lo[i]) * 0.5).clamp(first - ra, first + ra).clamp(last - rb, last + rb)
+        })
+        .collect();
+
+    // Walk the way; the water steps when the ground has drawn half a lift away from it. Every
+    // lock of a canal lifts alike, so its gates and boats serve them all.
+    let mut locks: Vec<Lock> = Vec::new();
+    let mut level = first;
+    let mut next = a * dt;
+    for (i, want) in want.iter().enumerate().take(b as usize).skip(a as usize) {
+        let s = i as f64 * dt;
+        let off = want - level;
+        if off.abs() < g.lift * 0.5 || s < next {
+            continue;
+        }
+        // Not on a stream.
+        let r = (g.lock_reach() / dt) as usize;
+        if bridges && (i.saturating_sub(r)..(i + r).min(n)).any(wet) {
+            continue;
+        }
+        let to_level = level + g.lift * off.signum();
+        locks.push(Lock { s, upper: level.max(to_level), lower: level.min(to_level), down: off < 0.0 });
+        level = to_level;
+        next = s + g.lock_reach() * 2.0 + g.boat_long * 0.6;
+    }
+    // The last lock takes what is left to the water at the end.
+    let rest = last - level;
+    if rest.abs() > 0.05 {
+        let s = b * dt;
+        if s >= next && rest.abs() > 1.2 {
+            locks.push(Lock { s, upper: level.max(last), lower: level.min(last), down: rest < 0.0 });
+        } else {
+            let l = locks.last_mut()?;
+            let before = if l.down { l.upper } else { l.lower };
+            if (last - before).abs() < 1.0 || (last - before).abs() > g.lift * 1.6 {
+                return None;
+            }
+            (l.upper, l.lower, l.down) = (before.max(last), before.min(last), last < before);
+        }
+    }
+
+    let mut points = points;
+    // A lock is straight, and so is the way into it.
+    let straight = Canal {
+        gauge: g,
+        points: points.clone(),
+        from: 0.0,
+        to: 0.0,
+        locks: Vec::new(),
+        first,
+        troughs: Vec::new(),
+        fill: Vec::new(),
+        stones: stones.clone(),
+        boats: Vec::new(),
+        seed,
+    };
+    for l in &locks {
+        let r = g.lock_reach() + 6.0;
+        let (p, q) = (straight.at(l.s - r), straight.at(l.s + r));
+        for (k, x) in points.iter_mut().enumerate() {
+            let s = k as f64 * STEP_M;
+            if (s - l.s).abs() < r + STEP_M {
+                let t = (s - (l.s - r)) / (2.0 * r);
+                *x = p.lerp(q, t);
+            }
+        }
+    }
+    // It swings into those reaches: a corner would fold the banks beside it.
+    let fixed: Vec<bool> = (0..points.len())
+        .map(|k| locks.iter().any(|l| (k as f64 * STEP_M - l.s).abs() < g.lock_reach() + 1.0))
+        .collect();
+    for _ in 0..24 {
+        for k in 1..points.len() - 1 {
+            if !fixed[k] {
+                points[k] = points[k] * 0.5 + (points[k - 1] + points[k + 1]) * 0.25;
+            }
+        }
+    }
+    let mut c = Canal {
+        gauge: g,
+        fill: Vec::new(),
+        points,
+        from: from as f64 * dt,
+        to: to as f64 * dt,
+        locks,
+        first,
+        troughs: Vec::new(),
+        stones,
+        boats: Vec::new(),
+        seed,
+    };
+    c.fill = (0..c.points.len())
+        .map(|k| {
+            let i = k * READS;
+            let low = read[i.saturating_sub(READS * 2)..(i + READS * 2 + 1).min(n)].iter().map(|r| r[0] as f64).fold(f64::MAX, f64::min);
+            c.level(k as f64 * STEP_M) - low
+        })
+        .collect();
+    if bridges {
+        let carried = |i: usize| {
+            let s = i as f64 * dt;
+            let in_lock = c.locks.iter().any(|l| {
+                let (a, b) = c.lock_span(l);
+                s > a - 8.0 && s < b + 8.0
+            });
+            let y = c.level(s);
+            s > c.from + 20.0 && s < c.to - 20.0 && !in_lock
+                && (y - read[i][0] as f64 > 6.5 || (wet(i) && y > read[i][1] as f64 - 0.3))
+        };
+        let mut runs: Vec<(f64, f64)> = Vec::new();
+        for i in (0..n).filter(|i| carried(*i)) {
+            let s = i as f64 * dt;
+            match runs.last_mut() {
+                Some(r) if s - r.1 < 40.0 => r.1 = s,
+                _ => runs.push((s, s)),
+            }
+        }
+        // Abutments reach some way into the banks.
+        c.troughs = runs.into_iter().map(|(a, b)| (a - 8.0, b + 8.0)).collect();
+    }
+    c.boats = boats(&c);
+    Some(c)
+}
+
+/// Boats share a canal out between them, each with some locks to work and a wide place to turn
+/// at either end.
+fn boats(c: &Canal) -> Vec<Boat> {
+    let g = &c.gauge;
+    let turn = g.boat_long * 2.0 + 14.0;
+    // Where one can turn: clear of locks and aqueducts, on ground near the water's level.
+    let clear = |s: f64| {
+        let lock = c.locks.iter().map(|l| (l.s - s).abs() - g.lock_reach()).fold(f64::MAX, f64::min);
+        let trough = c.troughs.iter().all(|t| s < t.0 - turn || s > t.1 + turn);
+        let fill = c.fill[((s / STEP_M) as usize).min(c.fill.len() - 1)];
+        lock > turn * 0.7 && trough && fill < 4.0
+    };
+    let spot = |near: f64, lo: f64, hi: f64| {
+        let mut k = 0.0;
+        while near + k <= hi || near - k >= lo {
+            for s in [near + k, near - k] {
+                if s >= lo && s <= hi && clear(s) {
+                    return Some(s);
+                }
+            }
+            k += 8.0;
+        }
+        None
+    };
+    let (lo, hi) = (c.from + turn * 0.6, c.to - turn * 0.6);
+    let mut out = Vec::new();
+    if hi - lo < turn {
+        return out;
+    }
+    let share = match g.class {
+        Class::Narrow => 1_300.0,
+        Class::Broad => 2_200.0,
+        Class::Ship => 6_000.0,
+    };
+    let count = ((hi - lo) / share).round().max(1.0) as u32;
+    // Ends where nothing is clear: in the water beyond.
+    let mut at = spot(lo, lo, hi).filter(|s| *s < lo + turn * 3.0).unwrap_or((c.from - turn).max(4.0));
+    for k in 0..count {
+        let aim = lo + (hi - lo) * (k + 1) as f64 / count as f64;
+        let end = if k + 1 == count {
+            spot(hi, at + turn, hi).filter(|s| *s > hi - turn * 3.0).unwrap_or((c.to + turn).min(c.length() - 4.0))
+        } else {
+            let Some(s) = spot(aim, at + turn * 2.0, hi - turn * 3.0) else { continue };
+            s
+        };
+        // Two boats never turn in one place.
+        let mine = if k + 1 == count { end } else { end - turn * 0.55 };
+        if mine > at + turn {
+            out.push(Boat::new(at, mine, &c.locks, g, hash(c.seed, k)));
+        }
+        at = end + turn * 0.55;
+    }
+    out
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Canals {
+    pub canals: Vec<Canal>,
+}
+
+/// Everything of the canals that a view shows.
+#[derive(Default)]
+pub struct Drawn {
+    /// Locks and aqueducts first, then `still` onward the boats.
+    pub solids: Vec<CanalInst>,
+    pub still: usize,
+    pub puffs: Vec<Puff>,
+}
+
+impl Canals {
+    /// The channels for the ground shaders (canal_ground.wgsl): a coarse grid of bins, then
+    /// the stretches they list, `SEG_WORDS` each: `x0 z0 x1 z1`, water, bank at each end, half
+    /// width at each end, bank's width at each end, way, class, stone (f32 bits).
+    pub fn ground_words(&self, world_m: (f64, f64)) -> Vec<u32> {
+        let mut segs: Vec<[f32; SEG_WORDS]> = Vec::new();
+        for c in &self.canals {
+            for (s0, s1, way) in c.stretches() {
+                let e = 0.02;
+                let (a, b) = (c.at(s0), c.at(s1));
+                let (sa, sb) = (c.section(s0 + e), c.section(s1 - e));
+                let mid = (s0 + s1) * 0.5;
+                // A chamber is dug for its lower pound: its water falls that far.
+                let water = if way == Way::Chamber { c.level(s0).min(c.level(s1)) } else { c.level(mid) };
+                segs.push([
+                    a.x as f32, a.y as f32, b.x as f32, b.y as f32,
+                    water as f32, sa.1 as f32, sb.1 as f32, sa.0 as f32, sb.0 as f32,
+                    sa.2 as f32, sb.2 as f32,
+                    way as u32 as f32, c.gauge.class as u32 as f32, c.stone(mid) as u32 as f32,
+                ]);
+            }
+        }
+        if segs.is_empty() {
+            return vec![0, 0, 4, 0];
+        }
+        let nx = (world_m.0 / BIN_M).ceil() as usize;
+        let nz = (world_m.1 / BIN_M).ceil() as usize;
+        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nx * nz];
+        for (i, s) in segs.iter().enumerate() {
+            let reach = REACH_M as f32 + s[7].max(s[8]) + s[9].max(s[10]);
+            let cell = |v: f32, n: usize| ((v as f64 / BIN_M).floor().max(0.0) as usize).min(n - 1);
+            for z in cell(s[1].min(s[3]) - reach, nz)..=cell(s[1].max(s[3]) + reach, nz) {
+                for x in cell(s[0].min(s[2]) - reach, nx)..=cell(s[0].max(s[2]) + reach, nx) {
+                    bins[z * nx + x].push(i as u32);
+                }
+            }
+        }
+        let listed: usize = bins.iter().map(Vec::len).sum();
+        let first = 4 + nx * nz + 1 + listed;
+        let mut out = vec![nx as u32, nz as u32, first as u32, segs.len() as u32];
+        let mut at = (4 + nx * nz + 1) as u32;
+        for b in &bins {
+            out.push(at);
+            at += b.len() as u32;
+        }
+        out.push(at);
+        bins.iter().for_each(|b| out.extend_from_slice(b));
+        segs.iter().for_each(|s| out.extend(s.iter().map(|v| v.to_bits())));
+        out
+    }
+
+    /// The keepers' houses, drawn with the houses: one to a flight, in the country's own style.
+    pub fn cottages(&self) -> Vec<settlement::House> {
+        use settlement::{Roof, Wall};
+        let mut out = Vec::new();
+        for c in &self.canals {
+            let g = &c.gauge;
+            let mut last = f64::MIN;
+            for (k, l) in c.locks.iter().enumerate() {
+                if l.s - last < 420.0 {
+                    continue;
+                }
+                last = l.s;
+                let d = c.along(l.s, 4.0);
+                let right = DVec2::new(-d.y, d.x);
+                let up = if l.down { -1.0 } else { 1.0 };
+                let (length, width, wall_m) = match g.class {
+                    Class::Narrow => (11.0, 7.0, 4.6),
+                    Class::Broad => (14.0, 8.0, 6.0),
+                    Class::Ship => (30.0, 11.0, 9.5),
+                };
+                let (wall, roof) = match c.stone(l.s) {
+                    Stone::Brick => (Wall::Timber, Roof::Tile),
+                    Stone::Pale => (Wall::Stone, if g.class == Class::Narrow { Roof::Thatch } else { Roof::Tile }),
+                    Stone::Buff => (Wall::Stone, Roof::Tile),
+                    Stone::Dark => (Wall::Stone, Roof::Slate),
+                };
+                out.push(settlement::House {
+                    kind: settlement::Kind::Building,
+                    pos: c.at(l.s) + d * up * g.chamber_long * 0.35 - right * (g.inside() + g.wall + g.yard - width * 0.5 - 1.5),
+                    yaw: d.y.atan2(d.x) as f32,
+                    length: length as f32,
+                    width: width as f32,
+                    wall_m,
+                    roof_m: width as f32 * 0.52,
+                    door_side: 1.0,
+                    roof,
+                    wall,
+                    hip: 0.15,
+                    age: 0.3,
+                    chimney: true,
+                    door: true,
+                    seed: hash(c.seed, k as u32 + 900),
+                    span: settlement::Span { from: 0.0, until: 2.0 },
+                    built: 1.0,
+                    ruin: 0.0,
+                });
+            }
+        }
+        out
+    }
+
+    /// Everything within `reach_m` of `target`, in local metres, for an art pixel of `px` m.
+    pub fn draw(&self, target: DVec3, reach_m: f64, px: f32, time_s: f64, origin: &FloatingOrigin) -> Drawn {
+        let near = |p: DVec2, more: f64| p.distance(DVec2::new(target.x, target.z)) < reach_m + more;
+        let place = |p: DVec2, y: f64, yaw: f64| {
+            let l = origin.to_local(DVec3::new(p.x, y, p.y));
+            [l.x, l.y, l.z, yaw as f32]
+        };
+        let mut out = Drawn::default();
+        for c in &self.canals {
+            let g = &c.gauge;
+            // Too small to show from here.
+            if g.half < px as f64 * 0.8 {
+                continue;
+            }
+            let works = [g.wall as f32, g.free as f32, g.half as f32, g.depth as f32];
+            let look = |kind: Kind, s: f64, seed: u32| [kind as u32, g.class as u32, c.stone(s) as u32, seed & 0xffff];
+            for (k, l) in c.locks.iter().enumerate() {
+                let p = c.at(l.s);
+                if !near(p, g.lock_reach() + 60.0) {
+                    continue;
+                }
+                let d = c.along(l.s, 2.0) * if l.down { 1.0 } else { -1.0 };
+                let high = l.lift() + if g.class == Class::Ship { 24.0 } else { 5.0 };
+                out.solids.push(CanalInst {
+                    pos_yaw: place(p, l.lower, d.y.atan2(d.x)),
+                    dims: [g.chamber_long as f32, g.chamber_half as f32, g.twin as f32, l.lift() as f32],
+                    works,
+                    state: c.lock_state(k, time_s).map(|v| v as f32),
+                    reach: [g.head() as f32, g.tail(l.lift()) as f32, 1.5, high as f32],
+                    look: look(Kind::Lock, l.s, hash(c.seed, k as u32)),
+                });
+            }
+            for (a, b) in &c.troughs {
+                let n = ((b - a) / 16.0).ceil().max(1.0);
+                let bay = (b - a) / ((b - a) / (g.half * 1.9)).round().max(1.0);
+                for k in 0..n as usize {
+                    let (s0, s1) = (a + (b - a) * k as f64 / n, a + (b - a) * (k + 1) as f64 / n);
+                    let mid = (s0 + s1) * 0.5;
+                    let p = c.at(mid);
+                    if !near(p, 80.0) {
+                        continue;
+                    }
+                    let h = (s1 - s0) * 0.5;
+                    let (d0, d1) = (p - c.at(s0), c.at(s1) - p);
+                    let (ta, tb) = (d0.y.atan2(d0.x), d1.y.atan2(d1.x));
+                    let bend = (tb - ta + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+                    let i = ((mid / STEP_M) as usize).min(c.fill.len() - 2);
+                    let deep = c.fill[i].max(c.fill[i + 1]) + 5.0;
+                    out.solids.push(CanalInst {
+                        pos_yaw: place((c.at(s0) + c.at(s1)) * 0.5, c.level(mid), ta + bend * 0.5),
+                        dims: [h as f32, g.half as f32, 0.0, 0.0],
+                        works,
+                        state: [(bend / h) as f32, (mid - a) as f32, bay as f32, 0.0],
+                        reach: [0.0, 0.0, deep as f32, 3.0],
+                        look: look(Kind::Trough, mid, 0),
+                    });
+                }
+            }
+        }
+        out.still = out.solids.len();
+        for c in self.canals.iter().filter(|c| c.gauge.half >= px as f64 * 0.8) {
+            let g = &c.gauge;
+            for b in &c.boats {
+                let sail = b.sail(time_s, g);
+                let d = c.along(sail.s, g.boat_long * 0.7);
+                let right = DVec2::new(-d.y, d.x);
+                let p = c.at(sail.s) + right * c.lane(sail.s);
+                if !near(p, g.boat_long * 5.0) {
+                    continue;
+                }
+                let y = c.water_at(sail.s, time_s);
+                let yaw = d.y.atan2(d.x) + sail.turn;
+                let mut boat = CanalInst {
+                    pos_yaw: place(p, y, yaw),
+                    dims: [g.boat_long as f32, g.boat_half as f32, 0.0, 0.0],
+                    works: [0.0, g.free as f32, c.half(sail.s) as f32, g.depth as f32],
+                    state: [sail.speed as f32, 0.0, 0.0, 0.0],
+                    reach: [0.0, 0.0, 0.6, [6.0, 24.0, 40.0][g.class as usize]],
+                    look: [Kind::Boat as u32, g.class as u32, 0, b.seed & 0xffff],
+                };
+                out.solids.push(boat);
+                if sail.speed > 0.2 && px < 6.0 {
+                    boat.look[0] = Kind::Wake as u32;
+                    boat.reach = [0.0, 0.0, 0.3, 0.3];
+                    out.solids.push(boat);
+                }
+                if g.class != Class::Broad && px < 6.0 {
+                    smoke(c, b, time_s, origin, &mut out.puffs);
+                }
+            }
+        }
+        out
+    }
+
+    /// Where a canal is worth looking at, for the headless tools: `canal-narrow`, `canal-broad`
+    /// or `canal-ship` (a lock of that size), with `-flight` where locks stand closest,
+    /// `-boat`, `-trough`, `-end` or `-turn`; `canal` is the first lock of all. `:2` takes the
+    /// third such canal.
+    pub fn site(&self, tag: &str, time_s: f64) -> Option<DVec3> {
+        let (tag, nth) = tag.split_once(':').map_or((tag, 0), |(t, n)| (t, n.parse().unwrap_or(0)));
+        let mut words = tag.split('-').skip(1);
+        let class = words.next();
+        let what = words.next().unwrap_or("lock");
+        let fits = |c: &&Canal| match class {
+            Some("narrow") => c.gauge.class == Class::Narrow,
+            Some("broad") => c.gauge.class == Class::Broad,
+            Some("ship") => c.gauge.class == Class::Ship,
+            _ => true,
+        };
+        self.canals
+            .iter()
+            .filter(fits)
+            .filter_map(|c| {
+                let s = match what {
+                    "boat" => c.boats.first()?.sail(time_s, &c.gauge).s,
+                    "trough" => c.troughs.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).map(|t| (t.0 + t.1) * 0.5)?,
+                    "end" => c.from,
+                    "turn" => c.boats.first()?.legs[0].s0,
+                    "flight" => c
+                        .locks
+                        .windows(3)
+                        .min_by(|a, b| (a[2].s - a[0].s).total_cmp(&(b[2].s - b[0].s)))
+                        .map(|w| w[1].s)?,
+                    _ => c.locks.get(c.locks.len() / 2)?.s,
+                };
+                let p = c.at(s);
+                Some(DVec3::new(p.x, c.level(s), p.y))
+            })
+            .nth(nth)
+    }
+
+    pub fn summary(&self) -> String {
+        let one = |c: &Canal| {
+            let m = c.at(c.length() * 0.5);
+            format!(
+                "{:?} {:.1} km, {} locks, {} aqueducts, {} boats at {:.0},{:.0}",
+                c.gauge.class, (c.to - c.from) / 1000.0, c.locks.len(), c.troughs.len(), c.boats.len(), m.x, m.y
+            )
+        };
+        self.canals.iter().map(one).collect::<Vec<_>>().join("; ")
+    }
+}
+
+/// Smoke from a cabin's stove or a steamer's funnel, puff by puff, where the boat was then.
+fn smoke(c: &Canal, b: &Boat, time_s: f64, origin: &FloatingOrigin, out: &mut Vec<Puff>) {
+    let g = &c.gauge;
+    let ship = g.class == Class::Ship;
+    let (every, life) = if ship { (0.16, 11.0) } else { (0.3, 4.5) };
+    let newest = (time_s / every).floor();
+    for k in 0..(life / every) as i64 {
+        let born = (newest - k as f64) * every;
+        let age_s = time_s - born;
+        if age_s >= life {
+            continue;
+        }
+        let id = (newest as i64 - k) as u32;
+        let r = |n: u32| (hash(b.seed ^ n, id) & 1023) as f64 / 1023.0;
+        let sail = b.sail(born, g);
+        let pull = if ship { 0.35 + 0.65 * sail.speed / g.speed } else { 0.1 };
+        if r(3) > 0.35 + pull {
+            continue;
+        }
+        let d = c.along(sail.s, g.boat_long * 0.7);
+        let head = d.y.atan2(d.x) + sail.turn;
+        let fore = DVec2::new(head.cos(), head.sin());
+        // Keep in step with the funnel and the chimney in art/canal.wgsl.
+        let (at, high) = if ship { (-0.1, 21.5) } else { (-0.62, 3.6) };
+        let p = c.at(sail.s) + DVec2::new(-d.y, d.x) * c.lane(sail.s) + fore * (at * g.boat_long);
+        let size = if ship { 1.0 } else { 0.22 };
+        // Up, then off on the wind (prop_fields WIND).
+        let up = high + size * (7.0 * (1.0 - (-age_s * 1.1).exp()) + 1.1 * age_s);
+        let blow = 3.0 * size.sqrt() * (age_s - (1.0 - (-age_s * 1.2).exp()) / 1.2);
+        let puffed = DVec3::new(
+            p.x + 0.57 * blow + (r(5) - 0.5) * size * (0.6 + age_s),
+            c.water_at(sail.s, born) + up + (r(6) - 0.5) * size * (0.3 + age_s * 0.8),
+            p.y - 0.82 * blow + (r(7) - 0.5) * size * (0.6 + age_s),
+        );
+        let a = age_s / life;
+        let radius = size * (0.9 + 2.6 * (1.0 - (-age_s * 0.5).exp())) * (0.75 + 0.5 * r(8)) * (1.0 - a).sqrt();
+        let l = origin.to_local(puffed);
+        out.push(Puff { centre: [l.x, l.y, l.z, radius as f32], age: [a as f32, r(9) as f32, pull as f32, 0.0] });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A way over `ground` from one water to another.
+    fn over(size: f64, n: usize, ground: impl Fn(f64) -> f64) -> Option<Canal> {
+        let points: Vec<DVec2> = (0..n).map(|i| DVec2::new(i as f64 * STEP_M, 0.0)).collect();
+        let count = (n - 1) * READS + 1;
+        let read: Vec<[f32; 4]> = (0..count)
+            .map(|i| {
+                let y = ground(i as f64 / (count - 1) as f64) as f32;
+                if i < 10 || i >= count - 10 { [y - 5.0, y, -9.0, 0.0] } else { [y + 1.0, -1.0e5, 40.0, 0.0] }
+            })
+            .collect();
+        let stones = vec![Stone::Pale; n];
+        dig(Plan { points, gauge: Gauge::new(size), open: [true; 2], stones }, &read, 3)
+    }
+
+    fn hill(size: f64) -> Canal {
+        over(size, 1000, |t| 20.0 + 45.0 * (t * std::f64::consts::PI).sin() + 9.0 * t).unwrap()
+    }
+
+    #[test]
+    fn pounds_join_the_waters_at_both_ends() {
+        for size in [8.0, 25.0, 100.0] {
+            let c = hill(size);
+            assert!(c.locks.len() >= 4, "{} locks", c.locks.len());
+            let mut y = c.first;
+            for l in &c.locks {
+                assert!((y - if l.down { l.upper } else { l.lower }).abs() < 1e-6);
+                y = if l.down { l.lower } else { l.upper };
+                assert!(l.lift() > 0.9 && l.lift() <= c.gauge.lift * 1.6 + 1e-6);
+            }
+            assert!((c.first - 20.0).abs() < 1.0 && (y - 29.0).abs() < 1.0, "{} -> {y}", c.first);
+        }
+    }
+
+    #[test]
+    fn locks_stand_clear_of_each_other() {
+        for size in [8.0, 25.0, 100.0] {
+            let c = hill(size);
+            for w in c.locks.windows(2) {
+                assert!(c.lock_span(&w[0]).1 < c.lock_span(&w[1]).0);
+            }
+        }
+    }
+
+    #[test]
+    fn flat_land_needs_no_lock() {
+        assert!(over(25.0, 400, |_| 12.0).unwrap().locks.is_empty());
+    }
+
+    #[test]
+    fn a_bigger_water_has_bigger_locks() {
+        let g = [8.0, 25.0, 100.0].map(Gauge::new);
+        for w in g.windows(2) {
+            assert!(w[0].class < w[1].class && w[0].lift < w[1].lift && w[0].chamber_long < w[1].chamber_long);
+        }
+        for g in g {
+            assert!(g.boat_half < g.chamber_half && g.boat_long < g.chamber_long && g.inside() <= g.half);
+        }
+    }
+
+    /// Never through a shut gate, never up or down but with the water, never in a jump.
+    #[test]
+    fn boats_pass_locks_by_the_gates() {
+        for size in [8.0, 25.0, 100.0] {
+            let c = hill(size);
+            let g = &c.gauge;
+            assert!(!c.boats.is_empty());
+            for b in &c.boats {
+                assert!(!b.stops.is_empty());
+                let (mut s_was, mut y_was) = (b.sail(0.0, g).s, c.water_at(b.sail(0.0, g).s, 0.0));
+                for k in 1..60_000 {
+                    let t = k as f64 * 0.1;
+                    let sail = b.sail(t, g);
+                    let y = c.water_at(sail.s, t);
+                    assert!((sail.s - s_was).abs() <= g.speed * 0.1 + 1e-6, "jump at {t}");
+                    assert!((y - y_was).abs() < 0.25, "level jumps {y_was} -> {y} at {t}");
+                    for &(i, _) in &b.stops {
+                        let l = &c.locks[i];
+                        let [w, up, low, _] = b.lock(i, l, g, t).unwrap();
+                        let x = if l.down { sail.s - l.s } else { l.s - sail.s };
+                        let spans = |gate: f64| (x - gate).abs() < g.boat_long;
+                        assert!(!spans(-g.chamber_long) || up > 0.99, "upper gate {up} at {x}");
+                        assert!(!spans(g.chamber_long) || low > 0.99, "lower gate {low} at {x}");
+                        // A gate opens only on level water.
+                        assert!(up < 1e-9 || (w - l.lift()).abs() < 1e-6);
+                        assert!(low < 1e-9 || w < 1e-6);
+                    }
+                    (s_was, y_was) = (sail.s, y);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_lock_is_worked_by_one_boat_at_most() {
+        let c = hill(8.0);
+        for k in 0..c.locks.len() {
+            assert!(c.boats.iter().filter(|b| b.stops.iter().any(|s| s.0 == k)).count() <= 1);
+        }
+    }
+}

@@ -361,7 +361,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
         let (game, sel) = crate::regions::dummy_game(&world);
         renderer.set_borders(&queue, Some(&game), sel, None, std::env::var_os("SHOW_PARCELS").is_some());
     }
-    if let Some(p) = renderer.railway_site(focus_tag) {
+    if let Some(p) = renderer.railway_site(focus_tag).or_else(|| renderer.canal_site(focus_tag)) {
         target = p;
     }
     let pitch = 36.0_f32;
@@ -468,7 +468,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
     let from_s: f32 = args.get(10).and_then(|s| s.parse().ok()).unwrap_or(0.0);
     // The train where it will be half way through.
     renderer.time_override_s = Some(from_s + frames as f32 * 0.5 / fps.max(1.0));
-    if let Some(p) = renderer.railway_site(focus_tag) {
+    if let Some(p) = renderer.railway_site(focus_tag).or_else(|| renderer.canal_site(focus_tag)) {
         target = p;
     }
     println!("focus at:{:.0},{:.0}", target.x, target.z);
@@ -551,7 +551,7 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
         for word in f.iter().skip(7) {
             if let Ok(seconds) = word.parse::<f32>() {
                 renderer.time_override_s = Some(seconds);
-            } else if word.starts_with("rail") {
+            } else if word.starts_with("rail") || word.starts_with("canal") {
                 site = Some(*word);
             } else {
                 let (parcel, state) = parcel_change(word).ok_or_else(|| format!("bad parcel: {word}"))?;
@@ -559,8 +559,9 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
             }
         }
         // Looked up last: a train is where the shot's second has it.
-        let at = site.and_then(|tag| renderer.railway_site(tag)).unwrap_or(DVec3::new(focus.x, 0.0, focus.z));
+        let at = site.and_then(|tag| renderer.railway_site(tag).or_else(|| renderer.canal_site(tag))).unwrap_or(DVec3::new(focus.x, 0.0, focus.z));
         let target = at + DVec3::new(num(4), 0.0, num(5));
+        println!("{name} at {:.0} {:.0}", target.x, target.z);
         let rgba = renderer.render_snapshot(
             &device,
             &queue,

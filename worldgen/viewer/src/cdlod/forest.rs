@@ -32,6 +32,8 @@ pub(super) struct Forest {
     rail_pipeline: wgpu::RenderPipeline,
     rail_shadow_pipeline: wgpu::RenderPipeline,
     puff_pipeline: wgpu::RenderPipeline,
+    canal_pipeline: wgpu::RenderPipeline,
+    canal_shadow_pipeline: wgpu::RenderPipeline,
     pub(super) part_args_buf: wgpu::Buffer,
     parts_buf: wgpu::Buffer,
     forest_buf: wgpu::Buffer,
@@ -237,6 +239,16 @@ impl Forest {
         };
         let puff_pipeline =
             field_pipeline("cdlod steam pipeline", "vs_puff", "fs_puff", &[Some(puff_inst_layout.clone())], false);
+        // Canals: locks, aqueducts and boats (canal_fields.wgsl).
+        let canal_inst_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<canal::CanalInst>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Uint32x4],
+        };
+        let canal_pipeline =
+            field_pipeline("cdlod canal pipeline", "vs_canal", "fs_canal", &[Some(canal_inst_layout.clone())], false);
+        let canal_shadow_pipeline =
+            field_pipeline("cdlod canal shadow pipeline", "vs_canal_shadow", "fs_canal_shadow", &[Some(canal_inst_layout)], true);
         let part_args_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cdlod tree part draw args"),
             contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
@@ -277,6 +289,8 @@ impl Forest {
             rail_pipeline,
             rail_shadow_pipeline,
             puff_pipeline,
+            canal_pipeline,
+            canal_shadow_pipeline,
             part_args_buf,
             parts_buf,
             forest_buf,
@@ -480,6 +494,24 @@ impl Forest {
         }
         pass.set_bind_group(1, forest_bg, &[]);
         pass.set_pipeline(if shadow { &self.rail_shadow_pipeline } else { &self.rail_pipeline });
+        pass.set_vertex_buffer(0, buf.slice(..));
+        pass.draw(0..6, which);
+    }
+
+    /// Canal solids `which` of `buf` into the bound pass.
+    pub fn draw_canals(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        forest_bg: &wgpu::BindGroup,
+        buf: &wgpu::Buffer,
+        which: std::ops::Range<u32>,
+        shadow: bool,
+    ) {
+        if which.is_empty() {
+            return;
+        }
+        pass.set_bind_group(1, forest_bg, &[]);
+        pass.set_pipeline(if shadow { &self.canal_shadow_pipeline } else { &self.canal_pipeline });
         pass.set_vertex_buffer(0, buf.slice(..));
         pass.draw(0..6, which);
     }

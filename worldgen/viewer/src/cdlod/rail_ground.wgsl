@@ -90,6 +90,9 @@ fn on_railway(xz: vec2<f32>, margin_m: f32) -> bool {
 // Whether trees are kept off: railways felled the wood along the line against sparks and
 // falling branches, wider below a viaduct. The edge wanders by `rnd` (0..1), tree by tree.
 fn felled(xz: vec2<f32>, rnd: f32) -> bool {
+    if on_canal(xz, 7.0 + 5.0 * rnd) {
+        return true;
+    }
     let r = rail_near(xz);
     if r.way == WAY_TUNNEL {
         return false;
