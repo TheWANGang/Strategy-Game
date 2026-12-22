@@ -86,6 +86,7 @@ Judged against the hamlet, river valley and lake-map references.
 | 33   | `snapshots/33-lake-shores.png` (worlds 42 and 4001; left before, right after) | Lakes and coasts have bays, coves and points instead of the map's 100 m cells rounded off into beans and lobes, and a lake no longer stands as a wall of water where the ground falls away past its outlet. A lake's shore is now where its depth and the rise of the land about it balance, with a rim kept above the water; and the land near any water is bent at every scale from 300 m down (`shore_warp` in `synth.wgsl`, mirrored for villages by `Land::mapped` in `settlement.rs`). |
 | 34   | `snapshots/34-railways.png` (150 m; left without, right with) | Railways, off by default (View > Railways): track on ballast, banks, cuttings with their beds of stone showing, stone viaducts, tunnels, stations, and steam trains on them. Goods engines are black with coal, logs and vans; passenger engines are green with crimson and cream coaches. Steam is the brightest thing in the frame and says what the engine is doing: thick and beating under load, a thin ribbon when it coasts. Woods are felled along the line, so it reads from far off as a pale thread through the trees. The layer is described in ADR 0035. |
 | 35   | `snapshots/35-lakeside-village.png` (world 1, 90 and 230 m; left before, right after) | Villages stand beside lakes, not in them. Lakes count as land in the world data, so the planner took them for dry ground. `Land::freeboard` now follows a lake's shore as it is drawn (`macro_at` in `synth.wgsl`). |
+| 36   | `snapshots/36-building-stages.png` (24 m: a home going up, then falling down; 75 m: the hall) | Buildings go up and fall down in stages instead of appearing whole. Up: footings and stacked beams, the frame bay by bay, daub between the posts, rafters, then the covering from eaves to ridge; stone rises in courses behind a scaffold. Down: holes in the roof, bare rafters, crumbling walls with the corners and chimney last, then footings under grass, while hedges grow out and beds go to grass. Each part comes and goes in its own turn (`works_sdf` in `art/houses.wgsl`); a finished, sound building is drawn as before. |
 
 ## Look audit
 
@@ -101,11 +102,13 @@ turns. Re-run it after a visual change and compare with the last numbers.
 parcels fronting both, once, from the place and a seed. The rules and their sources are in its
 header and in `docs/research/place-generation.md`.
 
-What changes over time is two numbers per parcel (`ParcelState`): its purpose and its level.
+What changes over time is three small values per parcel (`ParcelState`): its purpose, its level
+(how far it is built up) and its condition (100 sound, 0 a ruin).
 `Settlement::set_parcel` changes one, `Settlement::grow` sets them all as if the place had grown
 by itself. Streets, bridges and promenades follow from which parcels are in use. To try it:
 `worldgen-viewer --cdlod-sweep shots.txt out continents 9`, where a line of `shots.txt` is
-`name 200 45 36 0 0 0.42 6:market:80` (the last part, repeatable, is parcel:purpose:level).
+`name 200 45 36 0 0 0.42 6:market:80` (the last part, repeatable, is parcel:purpose:level, and
+`:condition` if it is not sound).
 
 Buildings, hedges, stalls and bridges are distance fields traced per pixel (`art/houses.wgsl`),
 laid in cells fixed to the object. Paths, yards, paving and fields are painted by the ground

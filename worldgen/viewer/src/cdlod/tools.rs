@@ -869,5 +869,7 @@ fn parcel_change(text: &str) -> Option<(usize, settlement::ParcelState)> {
         "farmland" => Purpose::Farmland,
         _ => return None,
     };
-    Some((parcel, settlement::ParcelState { purpose, level: f.next()?.parse().ok()? }))
+    let level = f.next()?.parse().ok()?;
+    let condition = f.next().map_or(Some(100), |c| c.parse().ok())?;
+    Some((parcel, settlement::ParcelState { purpose, level, condition }))
 }

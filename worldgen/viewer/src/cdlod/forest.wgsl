@@ -57,11 +57,13 @@ fn shade_house(p: vec3<f32>, h: HouseF, ground: vec2<f32>) -> GOut {
     let ex = vec3<f32>(e, 0.0, 0.0);
     let ey = vec3<f32>(0.0, e, 0.0);
     let ez = vec3<f32>(0.0, 0.0, e);
-    var nl = normalize(vec3<f32>(
-        house_sdf(q + ex, h, px).x - house_sdf(q - ex, h, px).x,
-        house_sdf(q + ey, h, px).x - house_sdf(q - ey, h, px).x,
-        house_sdf(q + ez, h, px).x - house_sdf(q - ez, h, px).x,
-    ));
+    // (In a loop, so that the compiler lays the field out once and not six times.)
+    var nl = vec3<f32>(0.0);
+    for (var k = 0; k < 6; k++) {
+        let to = select(1.0, -1.0, (k & 1) == 1) * select(select(ez, ey, k < 4), ex, k < 2);
+        nl += to * house_sdf(q + to, h, px).x;
+    }
+    nl = normalize(nl + vec3<f32>(0.0, 1e-6, 0.0));
     if house_style(h).kind == KIND_HEDGE {
         // Lit as a rounded row, not leaf by leaf (the leaves carry their own tone).
         nl = normalize(vec3<f32>(0.0, clamp(q.y / h.dims.y, 0.15, 1.0), q.z / max(h.dims.x * 0.5, px)));
