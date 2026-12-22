@@ -227,6 +227,26 @@ fn joint_blocks(q: vec2<f32>, s: f32, salt: u32) -> f32 {
     return smoothstep(0.0, 0.34, edge) * (0.15 + 0.85 * top * top * top);
 }
 
+// Joint blocks where the spacing itself varies from place to place. The blocks lie on fixed
+// lattices, one for each doubling of the spacing, and one gives way to the next as the spacing
+// grows. (Dividing the place by a varying spacing slides the lattice under it: kilometres from
+// the origin, blocks were drawn out into fine parallel lines along the spacing's contours.)
+fn joint_blocks_at(q: vec2<f32>, s: f32, salt: u32) -> f32 {
+    let level = log2(max(s, 0.5));
+    let k = floor(level);
+    let up = smoothstep(0.3, 0.7, level - k);
+    let s0 = exp2(k);
+    let salt0 = salt + u32(k + 1.0) * 31u;
+    var h = 0.0;
+    if up < 1.0 {
+        h += joint_blocks(q, s0, salt0) * (1.0 - up);
+    }
+    if up > 0.0 {
+        h += joint_blocks(q, s0 * 2.0, salt0 + 31u) * up;
+    }
+    return h;
+}
+
 // How much a point lies in a stream's valley (0..1): the B-spline share of cells that carry
 // a stream, so it is smooth and about two cells wide.
 fn valley_share(world_xz: vec2<f32>) -> f32 {
@@ -350,8 +370,8 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, conve
     var proud = 0.0;
     if bare > 0.02 && hard > 0.02 {
         let master = joint * 4.0;
-        let blocks = joint_blocks(q, master, 151u) * master * 0.26 * band(master, texel)
-            + joint_blocks(q, joint, 157u) * joint * 0.42 * band(joint, texel);
+        let blocks = joint_blocks_at(q, master, 151u) * master * 0.26 * band(master, texel)
+            + joint_blocks_at(q, joint, 157u) * joint * 0.42 * band(joint, texel);
         // The blocks sit in their own weathered debris. Where soil and debris are stripped
         // (thin soil, convex or steep, in patches) the tallest stand out first: scattered
         // boulders, then tors, then a whole blockfield as the ground gets barer.
@@ -738,10 +758,11 @@ fn river_warp(xz: vec2<f32>) -> vec2<f32> {
 
 // River levels (river_sdf.rs `RiverLevels`): the ground under each probe on a stream's line.
 // The line drawn at network point q is where x + river_warp(x) = q.
+// The view's ground heights (river_level.rs `GroundHeights`) are read the same way, on a grid.
 struct RiverProbe {
     xz: vec2<f32>,
     texel: f32,
-    pad: f32,
+    on_stream: f32, // 1: where the stream line through xz is drawn; 0: xz itself
 }
 @group(2) @binding(0) var<storage, read> rg_probe: array<RiverProbe>;
 @group(2) @binding(1) var<storage, read_write> rg_ground: array<f32>;
@@ -753,9 +774,11 @@ fn cs_river_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let q = rg_probe[i];
-    var x = q.xz - river_warp(q.xz);
-    for (var k = 0; k < 4; k++) {
-        x = q.xz - river_warp(x);
+    var x = q.xz;
+    if q.on_stream > 0.5 {
+        for (var k = 0; k < 5; k++) {
+            x = q.xz - river_warp(x);
+        }
     }
     // Through a lake the stream runs at the lake's level, not along its bed.
     let g = ground_base(x, q.texel, q.texel);
@@ -780,7 +803,7 @@ fn stream_coords(k: u32) -> vec2<f32> {
 fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
     g_stream = 0u;
     // The scale drawn on screen (`texel` is the coarser one the look was tuned at).
-    let fine = min(texel, max(u.eye.w, 0.25));
+    let fine = min(texel, exp2(f32(river_zoom_step()) * 0.25));
     let gb = ground_base(world_xz, texel, fine);
     let relief = p.misc.x;
     var bed = gb.bed;

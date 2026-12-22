@@ -20,6 +20,12 @@ struct Frame {
 @group(0) @binding(0) var<uniform> u: Frame;
 
 // The finest ground detail (m) this view resolves: `synth_at` band-limits to it.
+// In quarter-octave steps of the zoom, like the rivers (`river_zoom_step`), so points already
+// synthesised hold until the next step.
+fn ground_band_step() -> i32 {
+    return i32(round(log2(max(u.tile_rect.z / max(u.world.x, 1.0), 0.01)) * 4.0));
+}
+
 fn ground_band() -> f32 {
-    return u.tile_rect.z / max(u.world.x, 1.0);
+    return exp2(f32(ground_band_step()) * 0.25);
 }

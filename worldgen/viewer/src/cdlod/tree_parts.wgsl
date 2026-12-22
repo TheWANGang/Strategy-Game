@@ -161,6 +161,12 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
         t.slope_n = normalize(vec3<f32>(-dx, st, -dz));
     }
     t.tone = (seed_rnd(seed, 8u) - 0.5) * mix(0.35, 0.7, t.detail) - 0.9;
+    // Crowns a couple of pixels wide take on the colour of their wood one by one, as the far
+    // canopy that follows them does, so a mixed stand settles instead of turning to confetti.
+    let settled = 0.85 * (1.0 - smoothstep(1.8, 4.5, h * 0.6 / px));
+    if seed_rnd(seed, 14u) < settled {
+        mat = wood_mat(habitat_at(foot_xz + u.origin.xz, px), mat);
+    }
     // Early autumn shows once the crown is big enough to read as a tree.
     if early && seed_rnd(seed, 9u) < smoothstep(2.5, 5.0, h * 0.6 / px) {
         mat = MAT_AUTUMN;
@@ -175,7 +181,7 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
             mat = MAT_AUTUMN;
         }
     }
-    t.bark = select(MAT_BARK, MAT_BIRCHBARK, form == FORM_NARROW);
+    t.bark = select(MAT_BARK, MAT_BIRCHBARK, form == FORM_NARROW && u.eye.w < 3.0 + 4.0 * seed_rnd(t.seed, 77u));
     t.limb_r = max(0.03 * h, 0.5 * px);
 
     let r1 = seed_rnd(seed, 11u);

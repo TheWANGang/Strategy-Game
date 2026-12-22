@@ -148,6 +148,9 @@ pub(super) fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
 /// - `EVAL_NO_IMAGES=1` (skips writing rendered PNG snapshots)
 /// - `EVAL_NO_GPU=1` (macro CPU-only mode; skips rendering and sub-cell GPU lattice audit)
 /// - `EVAL_NO_DIAG=1` (skips writing diagnostic elevation/slope/cover PNGs)
+/// - `EVAL_HABITATS=1` adds a near and a middle view of every habitat the world has
+/// - `EVAL_STEEP=1` adds the steepest places from all eight sides, with the share of each
+///   picture that shows no ground (any at all is a fault)
 /// - `EVAL_SITES=<sites.tsv>` (reuses exact site coordinates for A/B comparison)
 /// - `EVAL_DUMP=<dump.view.json>` (evaluates the dump's world instead of the seed list: its
 ///   preset, seed, players, room and shape; adds a `dump` site at the frame's target and
@@ -294,6 +297,34 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
             // Judge the rivers as they are drawn, not as first extracted.
             correctness = evaluate_correctness(&world, &scale, renderer.drawn_rivers());
 
+            // `EVAL_STEEP=1`: the steepest places from all eight sides, and how much of each
+            // picture shows no ground. (They lie well inside the world, so any is a fault.)
+            if std::env::var("EVAL_STEEP").is_ok() {
+                for (k, (slope, target)) in steep_sites(&world, scale.cell_m).into_iter().enumerate() {
+                    for turn in 0..8 {
+                        let half_w = [40.0_f32, 70.0, 140.0, 250.0][(turn + k) % 4];
+                        let yaw = turn as f32 * 45.0;
+                        let rgba = renderer.render_snapshot(device, queue, target, half_w, yaw, 36.0, w, h)?;
+                        println!("  steep {k} (slope {slope:.1}) yaw {yaw:.0} {half_w:.0} m: {:.2}% no ground", sky_share(&rgba, w, h) * 100.0);
+                        if !no_images {
+                            write_png(&Path::new(&out_dir).join(format!("{seed}-steep-{k}-{yaw:.0}-{half_w:.0}m.png")), w, h, &rgba)?;
+                        }
+                    }
+                }
+            }
+            // `EVAL_HABITATS=1`: a near and a middle view of every habitat the world has.
+            // (`EVAL_HABITATS=Cliff,Scree`: only those.)
+            if let Ok(only) = std::env::var("EVAL_HABITATS") {
+                for (name, target) in habitat_sites(&world, scale.cell_m as f32) {
+                    if only != "1" && !only.split(',').any(|o| o == name) {
+                        continue;
+                    }
+                    for (zl, half_w) in [("70m", 70.0_f32), ("400m", 400.0)] {
+                        let rgba = renderer.render_snapshot(device, queue, target, half_w, 20.0, 36.0, w, h)?;
+                        write_png(&Path::new(&out_dir).join(format!("{seed}-hab-{name}-{zl}.png")), w, h, &rgba)?;
+                    }
+                }
+            }
             if rivers.is_some() {
                 let near = dump.as_ref().map(|d| [d.frame.target_m[0] as f32, d.frame.target_m[2] as f32]);
                 for site in river_closeups(renderer.drawn_rivers(), near) {
@@ -302,7 +333,7 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                     for (zl, half_w) in [("60m", 60.0_f32), ("20m", 20.0), ("8m", 8.0)] {
                         let rgba = renderer.render_snapshot(device, queue, site.target, half_w, site.yaw_deg, 36.0, w, h)?;
                         if zl == "20m" {
-                            if let Some((_, pts)) = renderer.read_ground_lattice(device, queue)? {
+                            if let Some(pts) = renderer.read_ground_lattice(device, queue)? {
                                 let sh = audit_shore(&pts);
                                 note = format!("walls {:.1}% of {} shore points, worst {:.1} m", sh.wall_pct, sh.points, sh.worst_m);
                                 shores.push((site.name, sh));
@@ -364,8 +395,8 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                     )?;
                     renderer.time_override_s = None;
                     let (fw, fh) = (f.out_px[0].max(64), f.out_px[1].max(64));
-                    if let Some((n, pts)) = renderer.read_ground_lattice(device, queue)? {
-                        subcell_acc.audit_lattice(n, &pts, t.sea_level_m);
+                    if let Some(pts) = renderer.read_ground_lattice(device, queue)? {
+                        subcell_acc.audit_lattice(&pts, t.sea_level_m);
                     }
                     let file = format!("{seed}-dump-view.png");
                     if !no_images {
@@ -385,8 +416,8 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                     }
                     let rgba = renderer.render_snapshot(device, queue, target, half_w, 45.0, pitch, w, h)?;
                     if run_for_subcell {
-                        if let Some((n, pts)) = renderer.read_ground_lattice(device, queue)? {
-                            subcell_acc.audit_lattice(n, &pts, t.sea_level_m);
+                        if let Some(pts) = renderer.read_ground_lattice(device, queue)? {
+                            subcell_acc.audit_lattice(&pts, t.sea_level_m);
                         }
                     }
                     if in_zooms {
@@ -946,6 +977,80 @@ fn summarize_slope_band(name: &str, v: &mut Vec<f32>) -> SlopeBandStats {
     }
 }
 
+// --- Habitat close-ups ---
+
+/// Where each land habitat lies widest: its name and the middle of the 9 x 9 cells that hold
+/// the most of it (highest ground first among equals, so views are not all shore).
+fn habitat_sites(world: &World, cell: f32) -> Vec<(String, DVec3)> {
+    let t = &world.terrain;
+    let (w, h) = (t.width, t.height);
+    let mut best = vec![(0usize, 0usize); 64];
+    for y in 4..h - 4 {
+        for x in 4..w - 4 {
+            let i = y * w + x;
+            let k = t.habitat[i] as usize;
+            if !t.is_land(i) || t.bathymetry_m[i] > 0.0 || k >= best.len() {
+                continue;
+            }
+            let n = (0..81).filter(|j| t.habitat[(y + j / 9 - 4) * w + x + j % 9 - 4] as usize == k).count();
+            if n > best[k].0 {
+                best[k] = (n, i);
+            }
+        }
+    }
+    best.iter()
+        .enumerate()
+        .filter(|(_, b)| b.0 >= 3)
+        .map(|(k, b)| {
+            let (x, z) = ((b.1 % w) as f64 + 0.5, (b.1 / w) as f64 + 0.5);
+            let y = t.elevation_m[b.1] as f64;
+            (format!("{:?}", worldgen::landscape::Habitat::from_u8(k as u8)), DVec3::new(x * cell as f64, y, z * cell as f64))
+        })
+        .collect()
+}
+
+/// The steepest places, a couple of kilometres apart and as far from the world's edge.
+fn steep_sites(world: &World, cell_m: f64) -> Vec<(f32, DVec3)> {
+    let t = &world.terrain;
+    let mut cells: Vec<(f32, usize, usize)> = Vec::new();
+    for y in 30..t.height.saturating_sub(30) {
+        for x in 30..t.width.saturating_sub(30) {
+            if t.is_land(y * t.width + x) {
+                cells.push((cell_tan_slope(t, x, y, cell_m as f32), x, y));
+            }
+        }
+    }
+    cells.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut sites: Vec<(f32, usize, usize)> = Vec::new();
+    for c in cells {
+        if sites.len() == 6 {
+            break;
+        }
+        if sites.iter().all(|s| s.1.abs_diff(c.1) + s.2.abs_diff(c.2) > 14) {
+            sites.push(c);
+        }
+    }
+    let at = |x: usize, y: usize| {
+        DVec3::new((x as f64 + 0.5) * cell_m, t.elevation_m[y * t.width + x] as f64, (y as f64 + 0.5) * cell_m)
+    };
+    sites.into_iter().map(|(s, x, y)| (s, at(x, y))).collect()
+}
+
+/// Share of the picture's pixels that show the sky (art/light.wgsl `sky_colour`).
+fn sky_share(rgba: &[u8], w: u32, h: u32) -> f32 {
+    let (top, horizon) = ([0.36_f32, 0.54, 0.80], [0.75_f32, 0.83, 0.89]);
+    let mut n = 0u32;
+    for y in 0..h {
+        let k = ((y as f32 + 0.5) / h as f32).powf(0.85);
+        for x in 0..w {
+            let p = ((y * w + x) * 4) as usize;
+            let sky = (0..3).all(|c| (rgba[p + c] as f32 - (top[c] + (horizon[c] - top[c]) * k) * 255.0).abs() < 2.0);
+            n += sky as u32;
+        }
+    }
+    n as f32 / (w * h) as f32
+}
+
 // --- River close-ups ---
 
 pub(super) struct RiverSite {
@@ -1073,10 +1178,7 @@ struct SubcellAccum {
 }
 
 impl SubcellAccum {
-    fn audit_lattice(&mut self, n: i32, pts: &[LatPointCpu], sea_level_m: f32) {
-        if n <= 2 || pts.len() != (n as usize) * (n as usize) {
-            return;
-        }
+    fn audit_lattice(&mut self, pts: &[LatPointCpu], sea_level_m: f32) {
         // Build (cx, cz) -> index map for valid points at the active spacing.
         let mut spacing = 0.0f32;
         let mut map: HashMap<(i32, i32), usize> = HashMap::with_capacity(pts.len() / 2);
