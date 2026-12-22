@@ -163,6 +163,16 @@ impl House {
         out
     }
 
+    /// Finished.
+    pub(super) fn is_up(&self) -> bool {
+        self.built >= 1.0
+    }
+
+    /// Not given up.
+    pub(super) fn is_sound(&self) -> bool {
+        self.ruin < 0.45
+    }
+
     /// The art pixel (m) from which it is drawn on the ground, as a roof among roofs
     /// (`far_roof` in art/ground.wgsl), and no longer traced: about two pixels to its width,
     /// each at a moment of its own.
@@ -319,7 +329,7 @@ fn glide(now: &mut f32, goal: f32, rate: f32, dt: f32) -> bool {
 /// A piece of ground with one use. Rect-local -y is its front.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parcel {
-    rect: Rect,
+    pub(super) rect: Rect,
     /// First plot of its row: it also hedges its near side.
     first: bool,
     /// Houses along this side of this street stand gable end to the street.
@@ -328,12 +338,14 @@ pub struct Parcel {
     street: Option<(usize, usize)>,
     /// Where the hall stands, for the square.
     hall: Option<Rect>,
-    seed: u32,
+    /// For a field: the street it is reached from over dry ground, and the point of it.
+    pub(super) way_in: Option<(usize, usize)>,
+    pub(super) seed: u32,
     /// How far the settlement has grown, 0 to 1, when it is first used if it grows by itself.
     taken: f32,
     /// Parcels drawn together, for culling: the ground tests their box first.
     cluster: u32,
-    state: ParcelState,
+    pub(super) state: ParcelState,
     shown: Shown,
     /// All that the purpose shown ever puts on it, at every level.
     pieces: Pieces,
@@ -344,11 +356,16 @@ impl Parcel {
         let state = ParcelState::sound(purpose, 0);
         let shown = Shown { purpose, level: 0.0, condition: 1.0 };
         let (street, hall, pieces) = (None, None, Pieces::default());
-        Self { rect, first: true, gable_on: false, street, hall, seed, taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, seed, taken, cluster, state, shown, pieces }
     }
 
     fn in_use(&self) -> bool {
         self.state.level > 0
+    }
+
+    /// In use, as drawn.
+    pub(super) fn is_shown(&self) -> bool {
+        self.shown.level > 0.0
     }
 
     /// Moves what is drawn on towards its state, `dt` seconds' worth. True if it changed. For
@@ -387,18 +404,27 @@ impl Parcel {
 
 /// A street, drawn as far as anything in use along it needs.
 #[derive(Debug, Clone, PartialEq)]
-struct Street {
-    points: Vec<DVec2>,
+pub(super) struct Street {
+    pub(super) points: Vec<DVec2>,
     over: Vec<bool>,
     /// The point it always reaches: the main street goes to the water, and over it.
     least: usize,
+    /// A road leaves by it.
+    way_out: bool,
     /// The street it leaves, and the point it leaves it at.
-    leaves: Option<(usize, usize)>,
+    pub(super) leaves: Option<(usize, usize)>,
     /// The trodden bank beside it, with the point each stretch leads to.
     banks: Vec<(usize, Plot)>,
     reach: usize,
     /// How far it is drawn, in points: on its way to `reach`.
     drawn: f32,
+}
+
+impl Street {
+    /// The last point it can be walked to, as drawn.
+    pub(super) fn walked(&self) -> usize {
+        self.drawn as usize
+    }
 }
 
 /// A bridge that carries a street to its point `at`: timber at first, stone in a town.
@@ -428,8 +454,12 @@ pub struct Settlement {
     size: f32,
     /// `size` as drawn.
     shown_size: f32,
+    /// Roads are shown (`show_ways_out`).
+    ways_out: bool,
     /// The big tree on the green.
     pub landmark_tree: Option<DVec2>,
+    /// Points along the streams among it, with their half-widths.
+    streams: Vec<(DVec2, f64)>,
 }
 
 impl Settlement {
@@ -487,7 +517,8 @@ impl Settlement {
         self.size = FULL_AT * used as f32 / self.rows.max(1) as f32;
         let lived_in = self.parcels.iter().any(Parcel::in_use);
         for s in &mut self.streets {
-            s.reach = if lived_in { s.least } else { 0 };
+            let least = if self.ways_out && s.way_out { s.points.len() - 1 } else { s.least };
+            s.reach = if lived_in { least } else { 0 };
         }
         for (k, at) in self.parcels.iter().filter(|p| p.in_use()).filter_map(|p| p.street) {
             self.streets[k].reach = self.streets[k].reach.max(at);
@@ -542,6 +573,52 @@ impl Settlement {
         }))
     }
 
+    /// The far ends of the streets, for roads to leave by.
+    pub(super) fn road_ends(&self) -> Vec<(usize, DVec2)> {
+        let ends = self.streets.iter().enumerate().filter(|(_, s)| s.points.len() > 3);
+        ends.map(|(k, s)| (k, s.points[s.points.len() - 1])).collect()
+    }
+
+    /// Makes a street a way out: with roads shown it goes to its end whatever stands along it.
+    pub(super) fn open_street(&mut self, street: usize) {
+        self.streets[street].way_out = true;
+        self.join_up();
+    }
+
+    /// Whether the ways out are worn to where the roads begin.
+    pub(super) fn show_ways_out(&mut self, on: bool) {
+        if self.ways_out != on {
+            self.ways_out = on;
+            self.join_up();
+        }
+    }
+
+    /// Changes when something drawn does that people live in, work at or walk round, and not
+    /// with every step of the work on it.
+    pub(super) fn ways_key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut key = DefaultHasher::new();
+        (self.hearth.x.to_bits(), self.hearth.y.to_bits()).hash(&mut key);
+        self.streets.iter().for_each(|s| s.walked().hash(&mut key));
+        self.parcels.iter().for_each(|p| p.is_shown().hash(&mut key));
+        for h in self.houses() {
+            (h.pos.x.to_bits(), h.pos.y.to_bits(), h.kind as u32, h.is_up(), h.is_sound()).hash(&mut key);
+        }
+        key.finish()
+    }
+
+    pub(super) fn streams(&self) -> &[(DVec2, f64)] {
+        &self.streams
+    }
+
+    pub(super) fn streets(&self) -> &[Street] {
+        &self.streets
+    }
+
+    pub(super) fn parcels(&self) -> &[Parcel] {
+        &self.parcels
+    }
+
     pub fn houses(&self) -> impl Iterator<Item = House> + '_ {
         let standing = self.standing().flatten();
         standing.flat_map(|on| {
@@ -577,15 +654,15 @@ fn angle(v: DVec2) -> f64 {
 
 /// An oriented rectangle: `x` along `yaw`, `y` across.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Rect {
-    c: DVec2,
+pub(super) struct Rect {
+    pub(super) c: DVec2,
     yaw: f64,
-    half: DVec2,
+    pub(super) half: DVec2,
 }
 
 impl Rect {
     /// World position of rect-local `(x, y)`.
-    fn at(&self, x: f64, y: f64) -> DVec2 {
+    pub(super) fn at(&self, x: f64, y: f64) -> DVec2 {
         let a = unit(self.yaw);
         self.c + a * x + DVec2::new(-a.y, a.x) * y
     }
@@ -615,7 +692,7 @@ impl Rect {
         true
     }
 
-    fn distance(&self, p: DVec2) -> f64 {
+    pub(super) fn distance(&self, p: DVec2) -> f64 {
         let d = p - self.c;
         let a = unit(self.yaw);
         let q = DVec2::new(d.dot(a), d.dot(DVec2::new(-a.y, a.x))).abs() - self.half;
@@ -624,7 +701,7 @@ impl Rect {
 }
 
 /// Dry bank kept between a stream's channel and anything built or walked (m).
-const BANK_M: f64 = 9.0;
+pub(super) const BANK_M: f64 = 9.0;
 
 /// From the channel's edge to the middle of a riverside street, and to the hearth (m).
 const RIVERSIDE_M: f64 = 15.0;
@@ -634,14 +711,14 @@ const SET_BACK_M: f64 = 210.0;
 
 /// The least half-channel that founds a settlement or gets a paved bank (m): a rill is
 /// only stepped over.
-const MIN_STREAM_HALF_M: f64 = 1.6;
+pub(super) const MIN_STREAM_HALF_M: f64 = 1.6;
 
 /// How far ground must stand above a lake or the sea beside it (m): to walk on, to build on.
-const SHORE_M: f64 = 0.6;
+pub(super) const SHORE_M: f64 = 0.6;
 pub const BUILD_M: f64 = 1.3;
 
 /// The widest half-channel a village can bridge, and the least room between bridges (m).
-const MAX_BRIDGE_HALF_M: f64 = 16.0;
+pub(super) const MAX_BRIDGE_HALF_M: f64 = 16.0;
 const BRIDGE_GAP_M: f64 = 150.0;
 
 /// How far from the hearth the layout looks for streams (m): past the last field.
@@ -649,28 +726,28 @@ const REACH_M: f64 = 1_400.0;
 
 /// The ground as the layout reads it: the 100 m sim grid, heights smoothed between cells, and
 /// the streams where they are really drawn (they wander off the grid).
-struct Land<'a> {
+pub(super) struct Land<'a> {
     world: &'a World,
     cell_m: f64,
-    streams: Vec<Channel>,
+    pub(super) streams: Vec<Channel>,
 }
 
 /// A point on a drawn channel, with its half-width and direction there.
 #[derive(Clone, Copy)]
-struct Channel {
-    p: DVec2,
-    hw: f64,
-    dir: DVec2,
+pub(super) struct Channel {
+    pub(super) p: DVec2,
+    pub(super) hw: f64,
+    pub(super) dir: DVec2,
 }
 
 impl Channel {
     /// Distance from the channel's edge.
-    fn edge(&self, p: DVec2) -> f64 {
+    pub(super) fn edge(&self, p: DVec2) -> f64 {
         self.p.distance(p) - self.hw
     }
 
     /// Across the channel, towards the side `p` is on.
-    fn side(&self, p: DVec2) -> DVec2 {
+    pub(super) fn side(&self, p: DVec2) -> DVec2 {
         let n = DVec2::new(-self.dir.y, self.dir.x);
         if n.dot(p - self.p) < 0.0 { -n } else { n }
     }
@@ -780,7 +857,13 @@ pub fn open_water(t: &Terrain, i: usize) -> bool {
     !t.is_land(i) || t.bathymetry_m[i] > 0.0
 }
 
-impl Land<'_> {
+impl<'a> Land<'a> {
+    /// The land with the streams that run between two corners.
+    pub(super) fn within(world: &'a World, cell_m: f64, rivers: &[RiverSegment], lo: DVec2, hi: DVec2) -> Self {
+        let streams = channel_points(rivers).filter(|c| c.p.cmpge(lo).all() && c.p.cmple(hi).all()).collect();
+        Self { world, cell_m, streams }
+    }
+
     /// The point of the map whose ground is drawn at `p`: the CPU mirror of `sample_macro` in
     /// synth.wgsl, which bends the land near water so that shores wander.
     fn mapped(&self, p: DVec2) -> DVec2 {
@@ -840,7 +923,7 @@ impl Land<'_> {
     /// How far the ground at `p` stands above the lake beside it, or the sea (m); below 0 under
     /// water. The CPU mirror of the ground and the lakes' shores in `macro_at` (synth.wgsl), so
     /// nothing is planned where water is drawn.
-    fn freeboard(&self, p: DVec2) -> f64 {
+    pub(super) fn freeboard(&self, p: DVec2) -> f64 {
         let t = &self.world.terrain;
         let sea = f64::from(t.sea_level_m);
         let q = self.mapped(p) / self.cell_m - 0.5;
@@ -879,7 +962,7 @@ impl Land<'_> {
         if shore < 0.0 { shore } else { ground - level.max(sea) }
     }
 
-    fn height(&self, p: DVec2) -> f64 {
+    pub(super) fn height(&self, p: DVec2) -> f64 {
         let q = self.mapped(p) / self.cell_m - 0.5;
         let (x, y) = (q.x.floor(), q.y.floor());
         let (fx, fy) = (q.x - x, q.y - y);
@@ -1275,6 +1358,9 @@ pub fn layout(
     parcels.insert(0, common);
     let rows = parcels.len() - 1;
     fields(&mut parcels, &land, hearth, &street_points, cluster + 1, seed);
+    for p in parcels.iter_mut().filter(|p| p.state.purpose == Purpose::Farmland) {
+        p.way_in = way_in(&land, &p.rect, &streets);
+    }
     for p in &mut parcels {
         p.build();
     }
@@ -1288,8 +1374,12 @@ pub fn layout(
         rows,
         size: 0.0,
         shown_size: 0.0,
+        ways_out: false,
         landmark_tree: None,
+        streams: Vec::new(),
     };
+    let r = out.radius();
+    out.streams = land.streams.iter().filter(|c| c.p.distance(hearth) < r).map(|c| (c.p, c.hw)).collect();
     for (k, path) in streets.iter().enumerate() {
         for j in (1..path.points.len()).filter(|j| path.over[*j]) {
             let pieces = bridge(path.points[j - 1], path.points[j], seed ^ j as u32);
@@ -1300,6 +1390,7 @@ pub fn layout(
             points: path.points.clone(),
             over: path.over.clone(),
             least: if k == 0 { path.over.iter().position(|o| *o).unwrap_or(last) } else { 0 },
+            way_out: false,
             leaves: path.leaves,
             banks: banks(&land, path),
             reach: 0,
@@ -1346,6 +1437,18 @@ fn bridge(a: DVec2, b: DVec2, seed: u32) -> Pieces {
         amount: 1.0,
     };
     Pieces { houses: vec![timber, stone], plots: vec![shade] }
+}
+
+/// A bridge that carries a road from `a` to `b` out in the country, and the shade under it:
+/// timber over a stream, stone over a river.
+pub(super) fn road_bridge(a: DVec2, b: DVec2, seed: u32) -> (House, Plot) {
+    let p = bridge(a, b, seed);
+    (p.houses[usize::from(a.distance(b) > 26.0)], p.plots[0])
+}
+
+/// A seed for what stands at a place.
+pub(super) fn hash_at(p: DVec2) -> u32 {
+    (hash01(p.x as i64 as u32, p.y as i64 as u32, 90) * 4_294_967_295.0) as u32
 }
 
 /// A building of `length` x `width` at rect-local `(x, y)`, turned by `turn`.
@@ -1779,6 +1882,19 @@ fn promenades(land: &Land, streets: &[Path], bridges: &[Bridge], seed: u32) -> V
     all
 }
 
+/// The nearest point of a street that a field is reached from without wading: the street, and
+/// the point of it.
+fn way_in(land: &Land, field: &Rect, streets: &[Path]) -> Option<(usize, usize)> {
+    let points = streets.iter().enumerate().flat_map(|(k, s)| s.points.iter().enumerate().map(move |(j, p)| (k, j, *p)));
+    let mut by: Vec<_> = points.map(|(k, j, p)| (field.distance(p), k, j, p)).filter(|p| p.0 < 160.0).collect();
+    by.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let dry = |p: DVec2| {
+        let n = (p.distance(field.c) / 5.0).ceil();
+        (0..=n as u32).all(|i| land.walkable(p.lerp(field.c, f64::from(i) / n)))
+    };
+    by.into_iter().take(12).find(|(_, _, _, p)| dry(*p)).map(|(_, k, j, _)| (k, j))
+}
+
 /// Furlongs round the plots: each turned to run along the contour, the nearest first.
 fn fields(
     parcels: &mut Vec<Parcel>,
@@ -1824,10 +1940,16 @@ fn fields(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn sample() -> Settlement {
+    /// Planned and checked once; every test gets its own copy.
+    pub fn sample() -> Settlement {
+        static PLANNED: std::sync::OnceLock<Settlement> = std::sync::OnceLock::new();
+        PLANNED.get_or_init(planned).clone()
+    }
+
+    fn planned() -> Settlement {
         let w = crate::world::generate("continents", 42, 6, 1, &crate::world::Shape::default())
             .unwrap();
         let s = &w.manifest.starts[0];
@@ -1846,6 +1968,7 @@ mod tests {
         let a = layout(&w, scale.cell_m, &rivers, hearth, 7);
         assert_eq!(a, layout(&w, scale.cell_m, &rivers, hearth, 7), "same seed, same plan");
         assert!(!a.crossings.is_empty(), "it stands at a crossing");
+        let wet: Vec<Channel> = channel_points(&rivers).collect();
         let built = a.parcels.iter().map(|p| &p.pieces).chain(&a.promenades);
         for h in built.flat_map(|p| &p.houses) {
             let r = Rect {
@@ -1853,9 +1976,18 @@ mod tests {
                 yaw: f64::from(h.yaw),
                 half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5,
             };
-            assert!(channel_points(&rivers).all(|c| r.distance(c.p) > c.hw), "{:?} in a stream", h.kind);
+            assert!(wet.iter().all(|c| r.distance(c.p) > c.hw), "{:?} in a stream", h.kind);
         }
         a
+    }
+
+    /// The settlements of a world, as the viewer lays them out.
+    pub fn towns_of(w: &World, scale: &super::super::ScaleConfig, rivers: &[RiverSegment]) -> Vec<Settlement> {
+        let sites = w.manifest.starts.iter().enumerate().map(|(k, s)| {
+            let p = super::super::snap_dry_hearth_site(w, scale, rivers, s.x as i64, s.y as i64);
+            layout(w, scale.cell_m, rivers, DVec2::new(p.x, p.z), k as u32)
+        });
+        sites.collect()
     }
 
     #[test]

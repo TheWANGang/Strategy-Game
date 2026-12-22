@@ -456,7 +456,7 @@ fn coach_paint(q: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px: f32) -> Pain
         return Paint(MAT_IRON, -0.2, 0.15);
     }
     // Crimson below, cream above, a dark line under the eaves; a van is crimson all over.
-    let van = r.look.y == 1u;
+    let van = (r.look.y & 0xffu) == 1u;
     let shade = 0.12 * smoothstep(6.2, 6.7, q.y);
     let hl = r.run.x * 0.5 - 0.5;
     if abs(n.z) > 0.6 {
@@ -469,6 +469,17 @@ fn coach_paint(q: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px: f32) -> Pain
         if x > 0.0 && x < bays {
             let glass = q.y > 4.5 && q.y < 5.95 && abs(in_bay) < select(1.15, 0.6, van);
             if glass && (!van || i32(floor(x)) % 2 == 0) {
+                // Whoever has the window seat (railway.rs `Train::riders`): the same person who
+                // walks the platform, seen from the chest up.
+                let bay_no = u32(floor(x));
+                let taken = !van && ((r.look.y >> (8u + bay_no)) & 1u) == 1u;
+                if taken && px < 0.4 {
+                    let face = vec2<f32>(in_bay - 0.35 * sign(n.z), q.y - 5.3) / 3.3;
+                    let who = citizen_bust(face, r.look.w + bay_no * 0x10001u, DRESS_TRAVEL);
+                    if who.mat != 0u {
+                        return who;
+                    }
+                }
                 // Lamps are lit in a few.
                 let lamp = hash2(vec2<i32>(i32(floor(x)), i32(r.look.z)), 281u);
                 if lamp > 0.72 && !van {

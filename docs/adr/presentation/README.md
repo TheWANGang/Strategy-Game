@@ -12,6 +12,7 @@ works on both (`transport-native`, `transport-web`), so the game targets both.
 - [0035: Railways as a drawn layer over the world](0035-railways-as-a-drawn-layer.md)
 - [0036: Parcels are stored as a tree, by difference](../sim/0036-parcel-tree.md) (in sim; §5 is
   how buildings change form without popping)
+- [0037: People: one look, moved by the places they are in](0037-people-one-look-many-movers.md)
 
 [ADR 0023](../architecture/0023-worldgen-and-sim-boundary.md) and ADR 0024 (both proposed)
 propose a 2.5D isometric, *Noita*-style pixel view with rotation, rendered with `wgpu`

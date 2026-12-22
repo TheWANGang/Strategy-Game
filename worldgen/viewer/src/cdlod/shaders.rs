@@ -65,10 +65,12 @@ pub const FOREST: &str = concat!(
     art!("houses.wgsl"),
     art!("railway.wgsl"),
     art!("props.wgsl"),
+    art!("citizens.wgsl"),
     include_str!("house_fields.wgsl"),
     include_str!("forest.wgsl"),
     include_str!("rail_fields.wgsl"),
-    include_str!("prop_fields.wgsl")
+    include_str!("prop_fields.wgsl"),
+    include_str!("citizen_fields.wgsl")
 );
 
 pub const ALL: [&str; 4] = [TERRAIN, LIGHT, TREE_PARTS, FOREST];
@@ -104,10 +106,12 @@ const FILES: [&[&str]; 4] = [
         "art/houses.wgsl",
         "art/railway.wgsl",
         "art/props.wgsl",
+        "art/citizens.wgsl",
         "src/cdlod/house_fields.wgsl",
         "src/cdlod/forest.wgsl",
         "src/cdlod/rail_fields.wgsl",
         "src/cdlod/prop_fields.wgsl",
+        "src/cdlod/citizen_fields.wgsl",
     ],
 ];
 
@@ -141,6 +145,12 @@ mod tests {
     use std::collections::HashMap;
 
     use wgpu::naga;
+
+    #[test]
+    fn citizen_slots_match_the_shader() {
+        let want = format!("const MAX_CITIZENS: u32 = {}u;", super::super::citizens::MAX_CITIZENS);
+        assert!(super::FOREST.contains(&want), "prop_fields.wgsl should have `{want}`");
+    }
 
     /// Calls in a block, nested blocks included.
     fn calls(b: &naga::Block, out: &mut Vec<naga::Handle<naga::Function>>) {

@@ -1,0 +1,688 @@
+// ART DIRECTION: people (see art/README.md). Prepended to the forest shader
+// (src/cdlod/shaders.rs).
+//
+// One look for a person wherever they turn up. `citizen_look` says who somebody is: face
+// and build from their id, clothes from what they are (`DRESS_*`); `citizen_figure` how they
+// hold themselves. Whoever moves them (citizens.rs: a village, a railway) only says who, where and doing what, so the same person looks the same
+// in the street, on a platform and through a carriage window (`citizen_bust`).
+//
+// A figure is some two dozen tapered limbs, bells and spheroids in its own frame: x ahead, y up
+// from the soles, z to its left, one unit tall. It is about six heads tall, broad at the
+// shoulder and narrow at the waist, shallower than it is wide, with real hands and boots, so
+// it reads as a person by its outline. From afar the head grows a little and the small parts
+// go: at the closest zoom somebody is 35 dabs tall or more, in a normal view of a village 10.
+//
+// The engine (citizen_fields.wgsl) places the figure, draws its box and hits these solids.
+
+// Keep in step with `Act`, `Load` and `Dress` in citizens.rs.
+const ACT_WALK: u32 = 0u;
+const ACT_STAND: u32 = 1u;
+const ACT_TALK: u32 = 2u;
+const ACT_HOE: u32 = 3u;
+const ACT_SIT: u32 = 4u;
+const ACT_DRAW: u32 = 5u; // hauling water up a well
+const ACT_BUILD: u32 = 6u; // knocking with a mallet
+const LOAD_NONE: u32 = 0u;
+const LOAD_BUCKET: u32 = 1u;
+const LOAD_BASKET: u32 = 2u;
+const LOAD_SACK: u32 = 3u;
+const LOAD_CASE: u32 = 4u;
+const LOAD_HOE: u32 = 5u;
+const LOAD_PACK: u32 = 6u;
+const LOAD_STAFF: u32 = 7u;
+const DRESS_VILLAGE: u32 = 0u;
+const DRESS_TRAVEL: u32 = 1u; // the railway age: dark coats, hats
+const DRESS_FARMER: u32 = 2u; // straw hat, pale smock, earthy below
+const DRESS_BUILDER: u32 = 3u; // rolled sleeves, leather apron, cap
+const DRESS_TRADER: u32 = 4u; // good red or blue cloth, white apron
+const DRESS_PEDLAR: u32 = 5u; // russet coat, wide hat
+const DRESS_WAYFARER: u32 = 6u; // hooded cloak to the calf
+const DRESS_RAILWAY: u32 = 7u; // navy, peaked cap with a brass band
+const DRESS_CHILD: u32 = 8u; // one bright smock, bare head
+
+const HAT_NONE: u32 = 0u;
+const HAT_STRAW: u32 = 1u;
+const HAT_SCARF: u32 = 2u;
+const HAT_CAP: u32 = 3u;
+const HAT_TALL: u32 = 4u;
+const HAT_BONNET: u32 = 5u;
+const HAT_HOOD: u32 = 6u;
+const HAT_PEAK: u32 = 7u;
+
+const HAIR_SHORT: u32 = 0u;
+const HAIR_LONG: u32 = 1u;
+const HAIR_BUN: u32 = 2u;
+
+struct CitizenLook {
+    skin: u32,
+    hair: u32,
+    top: u32,    // waistcoat, bodice, smock or coat
+    sleeve: u32,
+    rolled: bool, // sleeves up to the elbow
+    boots: u32,
+    hair_cut: u32, // HAIR_*
+    lower: u32,  // breeches or skirt
+    hat: u32,
+    hat_mat: u32,
+    skirt: bool,
+    apron: u32,   // its material, 0 for none
+    coat: bool,   // long sleeves and a skirt to the coat
+    cloak: bool,
+    stout: f32,
+    tone: f32,
+}
+
+// The n-th random value (0..1) of a person.
+fn citizen_rnd(id: u32, n: u32) -> f32 {
+    return hash2(vec2<i32>(i32(id & 0xffffu), i32(id >> 16u)), 700u + n);
+}
+
+fn citizen_look(id: u32, dress: u32) -> CitizenLook {
+    var o = citizen_clothes(id, dress);
+    // Most wear a shirt under what they have on; coats, cloaks and smocks are whole.
+    let whole = o.coat || o.cloak || dress == DRESS_FARMER || dress == DRESS_CHILD;
+    if o.hat == HAT_SCARF {
+        var scarves = array<u32, 4>(MAT_LINEN, MAT_LINEN, MAT_MADDER, MAT_WOAD);
+        o.hat_mat = scarves[u32(citizen_rnd(id, 20u) * 3.999)];
+    }
+    o.sleeve = select(MAT_LINEN, o.top, whole || (dress == DRESS_VILLAGE && citizen_rnd(id, 13u) < 0.25));
+    o.rolled = dress == DRESS_BUILDER || (!o.coat && !o.cloak && citizen_rnd(id, 14u) < 0.45);
+    o.boots = select(MAT_BARK, MAT_IRON, o.coat || citizen_rnd(id, 15u) < 0.3);
+    let cut = citizen_rnd(id, 16u);
+    o.hair_cut = select(HAIR_SHORT, select(HAIR_LONG, HAIR_BUN, cut < 0.5), o.skirt);
+    return o;
+}
+
+fn citizen_clothes(id: u32, dress: u32) -> CitizenLook {
+    var o: CitizenLook;
+    var skins = array<u32, 4>(MAT_FAIR, MAT_FAIR, MAT_OLIVE, MAT_UMBER);
+    var hairs = array<u32, 5>(MAT_BARK, MAT_IRON, MAT_LITTER, MAT_THATCH, MAT_SMOKE);
+    var dyes = array<u32, 7>(MAT_MADDER, MAT_WOAD, MAT_WELD, MAT_LINEN, MAT_MADDER, MAT_WOAD, MAT_RUSSET);
+    var greys = array<u32, 5>(MAT_IRON, MAT_ENGINE, MAT_RUSSET, MAT_CRIMSON, MAT_WOAD);
+    var plain = array<u32, 4>(MAT_RUSSET, MAT_BARK, MAT_RUSSET, MAT_WOAD);
+    let pick = citizen_rnd(id, 3u);
+    let hat = citizen_rnd(id, 5u);
+    o.skin = skins[u32(citizen_rnd(id, 1u) * 3.999)];
+    o.hair = hairs[u32(citizen_rnd(id, 2u) * 4.999)];
+    o.skirt = citizen_rnd(id, 4u) < 0.5;
+    o.apron = select(0u, MAT_LINEN, o.skirt && dress == DRESS_VILLAGE && citizen_rnd(id, 6u) < 0.55);
+    o.coat = dress == DRESS_TRAVEL || dress == DRESS_PEDLAR || dress == DRESS_RAILWAY;
+    o.cloak = dress == DRESS_WAYFARER;
+    o.stout = 0.92 + 0.26 * citizen_rnd(id, 7u) * citizen_rnd(id, 17u);
+    o.tone = (citizen_rnd(id, 8u) - 0.5) * 0.7;
+    o.hat = HAT_NONE;
+    o.hat_mat = MAT_THATCH;
+    if dress == DRESS_TRAVEL {
+        o.top = greys[u32(pick * 4.999)];
+        o.lower = select(MAT_IRON, o.top, o.skirt);
+        if hat < 0.8 {
+            o.hat = select(select(HAT_CAP, HAT_TALL, hat < 0.35), HAT_BONNET, o.skirt);
+            o.hat_mat = select(MAT_IRON, select(MAT_LINEN, MAT_THATCH, hat < 0.4), o.skirt);
+        }
+        return o;
+    }
+    switch dress {
+        case DRESS_FARMER: {
+            o.top = select(MAT_LINEN, MAT_WELD, pick < 0.25);
+            o.tone -= 0.35;
+            o.lower = select(MAT_BARK, MAT_RUSSET, pick < 0.6);
+            o.hat = HAT_STRAW;
+            return o;
+        }
+        case DRESS_BUILDER: {
+            o.top = select(MAT_LINEN, MAT_WOAD, pick < 0.35);
+            o.lower = select(MAT_BARK, MAT_IRON, pick < 0.4);
+            o.apron = MAT_LITTER;
+            o.hat = select(HAT_CAP, HAT_SCARF, o.skirt);
+            o.hat_mat = select(MAT_RUSSET, MAT_LINEN, o.skirt);
+            return o;
+        }
+        case DRESS_TRADER: {
+            o.top = select(MAT_MADDER, MAT_WOAD, pick < 0.45);
+            o.tone += 0.3;
+            o.lower = select(MAT_IRON, o.top, o.skirt);
+            o.apron = MAT_LINEN;
+            o.hat = select(HAT_CAP, HAT_BONNET, o.skirt);
+            o.hat_mat = select(o.top, MAT_LINEN, o.skirt);
+            return o;
+        }
+        case DRESS_PEDLAR: {
+            o.top = MAT_RUSSET;
+            o.lower = select(MAT_BARK, MAT_WELD, pick < 0.3);
+            o.hat = HAT_STRAW; // its shape, in felt
+            o.hat_mat = MAT_BARK;
+            return o;
+        }
+        case DRESS_WAYFARER: {
+            var cloaks = array<u32, 4>(MAT_WOAD, MAT_MOSS, MAT_IRON, MAT_MADDER);
+            o.skirt = false;
+            o.top = select(MAT_RUSSET, MAT_LINEN, citizen_rnd(id, 9u) < 0.5);
+            o.lower = MAT_BARK;
+            o.hat = HAT_HOOD;
+            o.hat_mat = cloaks[u32(pick * 3.999)]; // and the cloak
+            return o;
+        }
+        case DRESS_RAILWAY: {
+            o.skirt = false;
+            o.top = MAT_WOAD;
+            o.tone = -1.3;
+            o.lower = MAT_IRON;
+            o.hat = HAT_PEAK;
+            o.hat_mat = MAT_WOAD;
+            return o;
+        }
+        case DRESS_CHILD: {
+            o.top = dyes[u32(pick * 6.999)];
+            o.tone += 0.4;
+            o.lower = o.top;
+            return o;
+        }
+        default: {}
+    }
+    o.top = dyes[u32(pick * 6.999)];
+    // A skirt of the same cloth or of plain stuff; breeches are always plain.
+    o.lower = select(plain[u32(citizen_rnd(id, 9u) * 3.999)], o.top, o.skirt && pick < 0.6);
+    if hat < 0.34 {
+        o.hat = HAT_STRAW;
+    } else if hat < 0.66 {
+        o.hat = select(HAT_CAP, HAT_SCARF, o.skirt);
+        o.hat_mat = select(MAT_RUSSET, MAT_LINEN, o.skirt);
+    }
+    return o;
+}
+
+struct Bone {
+    c: vec3<f32>,
+    r: f32,       // at the start of the axis; 0: not there
+    axis: vec3<f32>,
+    ry: f32,
+    kind: u32,    // PART_* (forest_common.wgsl), or one of the two below
+    mat: u32,
+    tone: f32,
+    what: u32,    // BONE_*
+    r2: f32,      // at the end of the axis
+    flat: f32,    // how deep it is (x) for its width
+}
+const PART_TAPER: u32 = 14u; // a limb thicker at one end, both ends round
+const PART_BELL: u32 = 15u;  // the same, cut off flat at its start: a skirt, a coat, a cloak
+
+const BONE_PLAIN: u32 = 0u;
+const BONE_HEAD: u32 = 1u;
+const BONE_BODY: u32 = 2u;
+const BONE_SKIRT: u32 = 3u;
+const BONE_SHIN: u32 = 4u;
+const BONE_NECK: u32 = 5u;
+const BONE_CLOAK: u32 = 6u;
+
+const CITIZEN_BONES: u32 = 25u;
+const LEG: f32 = 0.225; // thigh, and shin: a double step is 0.86 of the height (STRIDE in citizens.rs)
+const HIP_TO_NECK: f32 = 0.33;
+const HEAD_R: f32 = 0.078;
+
+fn taper(a: vec3<f32>, b: vec3<f32>, ra: f32, rb: f32, flat: f32, mat: u32, tone: f32) -> Bone {
+    let d = b - a;
+    let l = max(length(d), 1e-4);
+    return Bone((a + b) * 0.5, ra, d / l, l * 0.5, PART_TAPER, mat, tone, BONE_PLAIN, rb, flat);
+}
+
+fn rod(a: vec3<f32>, b: vec3<f32>, r: f32, mat: u32, tone: f32) -> Bone {
+    return taper(a, b, r, r, 1.0, mat, tone);
+}
+
+fn blob(c: vec3<f32>, r: f32, ry: f32, mat: u32, tone: f32) -> Bone {
+    return Bone(c, r, vec3<f32>(0.0, 1.0, 0.0), ry, PART_SPHEROID, mat, tone, BONE_PLAIN, r, 1.0);
+}
+
+// Cloth hanging from `top` down to a hem at `foot`.
+fn bell(foot: vec3<f32>, top: vec3<f32>, r_foot: f32, r_top: f32, flat: f32, mat: u32, tone: f32) -> Bone {
+    var o = taper(foot, top, r_foot, r_top, flat, mat, tone);
+    o.kind = PART_BELL;
+    o.what = BONE_SKIRT;
+    return o;
+}
+
+// `tall`: the figure's height in dabs, which decides how much of it is drawn. `stride` counts
+// double steps, `pace` how fully it strides (0..1), `t` is the clock.
+fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f32, t: f32, tall: f32) -> array<Bone, CITIZEN_BONES> {
+    var b: array<Bone, CITIZEN_BONES>;
+    let k = citizen_look(id, dress);
+    let own = citizen_rnd(id, 11u) * 100.0;
+    let turn = stride * 6.2831853;
+    let walk = select(0.0, pace, act == ACT_WALK);
+    let sit = act == ACT_SIT;
+    let labour = act == ACT_HOE || act == ACT_DRAW || act == ACT_BUILD;
+    let idle = !labour && !sit && walk == 0.0;
+    let near = tall > 14.0;
+    // Weight on one leg when standing about.
+    let rest = select(-1.0, 1.0, citizen_rnd(id, 18u) < 0.5);
+
+    // Legs. The hips ride on whichever foot reaches lowest, so nobody sinks or floats.
+    var foot: array<vec3<f32>, 2>;
+    var knee: array<vec3<f32>, 2>;
+    var shin: array<f32, 2>;
+    var low = 1.0;
+    for (var s = 0u; s < 2u; s++) {
+        let ph = turn + f32(s) * 3.14159265;
+        let side = select(-1.0, 1.0, s == 0u);
+        var a = sin(ph) * 0.5 * walk;
+        var bend = max(cos(ph), 0.0) * 0.95 * walk;
+        var wide = 0.0;
+        if labour {
+            a = select(-0.28, 0.34, s == 0u);
+            bend = 0.16;
+            wide = 0.02;
+        }
+        if idle {
+            let free = side != rest;
+            a = select(-0.02, 0.16, free);
+            bend = select(0.0, 0.2, free);
+            wide = select(0.004, 0.022, free);
+        }
+        if sit {
+            a = 1.42;
+            bend = 1.3 + 0.12 * side * rest;
+            wide = 0.012;
+        }
+        let z = side * 0.046;
+        knee[s] = vec3<f32>(sin(a) * LEG, -cos(a) * LEG, z + side * wide * 0.6);
+        shin[s] = a - bend;
+        foot[s] = knee[s] + vec3<f32>(sin(shin[s]) * LEG, -cos(shin[s]) * LEG, side * wide * 0.4);
+        low = min(low, foot[s].y);
+    }
+    let hip = vec3<f32>(0.0, 0.032 - low, select(0.0, rest * 0.012, idle));
+
+    // The trunk leans into a walk and over a hoe; it breathes when it stands.
+    let chop = fract(t * select(0.55, 1.3, act == ACT_BUILD) + own);
+    let swing = select(1.0 - smoothstep(0.0, 0.62, chop), smoothstep(0.62, 0.8, chop), chop > 0.62); // 1: struck
+    let haul = 0.5 + 0.5 * sin(t * 2.6 + own);
+    var lean = 0.07 * walk;
+    if act == ACT_HOE {
+        lean = 0.22 + 0.3 * swing;
+    } else if act == ACT_DRAW {
+        lean = 0.3 + 0.12 * haul;
+    } else if act == ACT_BUILD {
+        lean = 0.02 + 0.14 * swing;
+    } else if sit {
+        lean = 0.12;
+    } else if load == LOAD_SACK || load == LOAD_PACK {
+        lean += 0.09;
+    }
+    let sway = select(0.0, 0.012 * sin(t * 0.9 + own) - 0.02 * rest, idle);
+    let spine = vec3<f32>(sin(lean), cos(lean), sway);
+    let neck = hip + spine * HIP_TO_NECK;
+    let waist = hip + spine * 0.085;
+    let cloth = k.tone;
+    let broad = k.stout * select(1.0, 0.88, k.skirt);
+
+    // Everything below a few dabs is left out, so what is drawn is always whole dabs.
+    if tall > 6.5 {
+        for (var s = 0u; s < 2u; s++) {
+            // Seated, a skirt lies over the lap.
+            let lap = k.skirt && sit;
+            let leg = k.lower;
+            let top = hip + vec3<f32>(0.0, 0.0, select(-1.0, 1.0, s == 0u) * 0.042);
+            let kn = hip + knee[s];
+            let an = hip + foot[s];
+            let calf = select(leg, k.boots, k.skirt);
+            if k.skirt && !sit && !k.cloak {
+                // Only what shows below the hem.
+                b[s * 3u + 1u] = taper(an + vec3<f32>(0.0, 0.05, 0.0), an, 0.03, 0.028, 1.0, calf, cloth * 0.4 - 0.2);
+            } else if tall > 12.0 {
+                b[s * 3u] = taper(top, kn, select(0.056, 0.066, lap) * k.stout, select(0.041, 0.062, lap), 1.0, leg, cloth * 0.4);
+                b[s * 3u + 1u] = taper(kn, an + vec3<f32>(0.0, 0.012, 0.0), 0.041, 0.029, 1.0, calf, cloth * 0.4 - 0.2);
+                b[s * 3u + 1u].what = BONE_SHIN;
+            } else {
+                b[s * 3u] = taper(top, an, 0.055, 0.036, 1.0, leg, cloth * 0.4 - 0.1);
+                b[s * 3u].what = BONE_SHIN;
+            }
+            if tall > 18.0 {
+                // The toe follows the shin, so it lifts and pushes off.
+                let toe = vec3<f32>(cos(shin[s] * 0.7), sin(shin[s] * 0.7), select(-0.22, 0.22, s == 0u) * select(1.0, 0.0, walk > 0.0));
+                b[s * 3u + 2u] = taper(an - toe * 0.012, an + toe * 0.066, 0.031, 0.026, 1.0, k.boots, -0.4);
+            }
+        }
+    }
+
+    // The trunk: wide at the shoulders, narrow at the waist, and shallow.
+    let chest = neck - spine * 0.075;
+    b[6] = taper(waist - spine * 0.03, chest, 0.076 * k.stout, 0.094 * broad, 0.72, k.top, cloth);
+    b[6].what = BONE_BODY;
+    if tall > 9.0 {
+        let half = 0.074 * broad;
+        let yoke = neck - spine * 0.046;
+        b[7] = rod(yoke - vec3<f32>(0.0, 0.0, half), yoke + vec3<f32>(0.0, 0.0, half), 0.043, k.top, cloth + 0.1);
+        b[7].what = BONE_BODY;
+    }
+
+    // What hangs from it.
+    let drag = 0.05 * walk;
+    let swish = 0.022 * walk * sin(turn);
+    if k.skirt && !k.cloak {
+        if sit {
+            // Over the knees and down.
+            let front = hip + (knee[0] + knee[1]) * 0.5;
+            b[8] = bell(vec3<f32>(front.x + 0.015, 0.05, 0.0), front, 0.115, 0.07, 0.75, k.lower, cloth - 0.05);
+            b[9] = blob(hip + vec3<f32>(0.0, 0.02, 0.0), 0.095 * k.stout, 0.08, k.lower, cloth - 0.05);
+        } else {
+            b[8] = bell(vec3<f32>(-drag * 0.5, 0.055, swish), waist - spine * 0.05, 0.142, 0.088 * k.stout, mix(0.86, 1.4, walk), k.lower, cloth - 0.05); // the stride fills it
+            b[9] = blob(waist - spine * 0.045, 0.094 * k.stout, 0.062, k.lower, cloth);
+        }
+    } else {
+        // The skirts of a tunic, a coat to the knee, or just the seat of the breeches.
+        let long = select(0.1, 0.19, k.coat) + select(0.0, 0.05, dress == DRESS_FARMER || dress == DRESS_CHILD);
+        if sit {
+            b[8] = blob(hip + vec3<f32>(0.01, 0.01, 0.0), 0.088 * k.stout, 0.075, k.top, cloth - 0.1);
+        } else {
+            let hem = hip + vec3<f32>(-drag * 0.3, -long, swish * 0.5);
+            b[8] = bell(hem, waist, 0.103 * k.stout, 0.078 * k.stout, 0.84, k.top, cloth - 0.1);
+        }
+    }
+    if k.cloak {
+        // Open in front, over one shoulder and down to the calf.
+        let hem_y = select(0.2, 0.06, sit);
+        b[9] = bell(vec3<f32>(-0.045 - drag, hem_y, swish), neck - spine * 0.05 - vec3<f32>(0.02, 0.0, 0.0), 0.158, 0.112 * broad, 0.86, k.hat_mat, cloth - 0.1);
+        b[9].what = BONE_CLOAK;
+    }
+
+    // The head turns to look about when standing, nods in talk. It is drawn larger from afar,
+    // and on a child.
+    let look = select(0.0, 0.8 * sin(t * 0.35 + own) * sin(t * 0.13 + own * 2.0), idle || sit);
+    let nod = select(0.0, 0.01 * sin(t * 3.1 + own), act == ACT_TALK);
+    let hr = HEAD_R * mix(1.28, 1.0, smoothstep(9.0, 24.0, tall)) * select(1.0, 1.22, dress == DRESS_CHILD);
+    let face = vec3<f32>(cos(look), 0.0, sin(look));
+    let head = neck + spine * (hr * 1.1 + 0.03) + face * (0.014 + nod);
+    if near {
+        b[10] = taper(neck - spine * 0.03, head, 0.036, 0.034, 1.0, k.skin, 0.0);
+        b[10].what = BONE_NECK;
+    }
+    // From the skull down and forward to the chin.
+    b[11] = taper(head + vec3<f32>(0.0, hr * 0.14, 0.0) - face * hr * 0.1, head - vec3<f32>(0.0, hr * 0.42, 0.0) + face * hr * 0.16, hr * 0.92, hr * 0.62, 1.0, k.skin, 0.2);
+    b[11].what = BONE_HEAD;
+    if tall > 5.0 {
+        // Hair, or a beard.
+        let nape = head - face * hr * 0.55;
+        if k.hat != HAT_HOOD && near {
+            if k.hair_cut == HAIR_LONG {
+                b[12] = taper(nape + vec3<f32>(0.0, hr * 0.2, 0.0), nape - face * 0.022 - vec3<f32>(0.0, hr * 1.9, 0.0), hr * 0.72, hr * 0.34, 1.0, k.hair, 0.0);
+            } else if k.hair_cut == HAIR_BUN && k.hat != HAT_SCARF {
+                b[12] = blob(nape - face * hr * 0.62 + vec3<f32>(0.0, hr * 0.3, 0.0), hr * 0.5, hr * 0.46, k.hair, 0.15);
+            } else if !k.skirt && dress != DRESS_CHILD && citizen_rnd(id, 12u) < 0.4 {
+                let chin = head + face * hr * 0.42 - vec3<f32>(0.0, hr * 0.62, 0.0);
+                b[12] = taper(chin, chin - vec3<f32>(0.0, hr * 0.42, 0.0), hr * 0.5, hr * 0.26, 1.0, k.hair, 0.0);
+            }
+        }
+        if tall > 26.0 {
+            b[13] = blob(head + face * hr * 0.92 - vec3<f32>(0.0, hr * 0.12, 0.0), hr * 0.17, hr * 0.24, k.skin, 0.55);
+        }
+        let crown = head + vec3<f32>(0.0, hr * 0.5, 0.0) - face * hr * 0.1;
+        let up = vec3<f32>(0.0, hr, 0.0);
+        switch k.hat {
+            case HAT_HOOD: {
+                b[14] = taper(head - face * hr * 0.3 + up * 0.22, head - face * hr * 0.75 - up * 0.5, hr * 1.12, hr * 0.8, 1.0, k.hat_mat, cloth + 0.1);
+                b[15] = taper(neck - vec3<f32>(0.02, 0.012, 0.05), neck - vec3<f32>(0.02, 0.012, -0.05), 0.062, 0.062, 1.0, k.hat_mat, cloth + 0.2);
+            }
+            case HAT_PEAK: {
+                b[14] = blob(crown + face * hr * 0.62 - up * 0.1, hr * 0.7, hr * 0.12, MAT_IRON, 0.4);
+                b[15] = bell(crown - up * 0.08, crown + up * 0.42, hr * 0.95, hr * 1.06, 1.0, k.hat_mat, -0.6);
+                b[15].what = BONE_PLAIN;
+            }
+            case HAT_STRAW: {
+                // The brim dips a little in front.
+                b[14] = blob(crown, hr * 1.95, hr * 0.2, k.hat_mat, 0.3);
+                b[15] = bell(crown, crown + up * 0.3, hr * 1.0, hr * 0.95, 1.0, k.hat_mat, 0.1);
+                b[15].what = BONE_PLAIN;
+            }
+            case HAT_BONNET: {
+                // A frill round the face, and the gathered crown behind it.
+                b[14] = blob(crown - face * hr * 0.12, hr * 1.3, hr * 0.2, k.hat_mat, 0.5);
+                b[15] = blob(crown - face * hr * 0.3 + up * 0.2, hr * 0.98, hr * 0.62, k.hat_mat, 0.0);
+            }
+            case HAT_TALL: {
+                b[14] = blob(crown, hr * 1.4, hr * 0.16, k.hat_mat, 0.5);
+                b[15] = bell(crown, crown + up * 0.85, hr * 0.92, hr * 0.8, 1.0, k.hat_mat, 0.1);
+                b[15].what = BONE_PLAIN;
+            }
+            case HAT_SCARF: {
+                b[14] = taper(head - face * hr * 0.16 + up * 0.2, head - face * hr * 0.7 - up * 0.35, hr * 1.02, hr * 0.62, 1.0, k.hat_mat, 0.0);
+            }
+            case HAT_CAP: {
+                // Soft, and pulled to one side.
+                b[14] = taper(crown + vec3<f32>(0.0, hr * 0.08, 0.0), crown - face * hr * 0.3 + vec3<f32>(0.0, hr * 0.2, rest * hr * 0.4), hr * 0.98, hr * 0.7, 1.0, k.hat_mat, 0.1);
+            }
+            default: {}
+        }
+    }
+
+    // Arms, and what they carry.
+    if tall > 8.0 {
+        let stance = citizen_rnd(id, 19u);
+        for (var s = 0u; s < 2u; s++) {
+            let side = select(-1.0, 1.0, s == 0u);
+            let at = neck - spine * 0.05 + vec3<f32>(0.0, 0.0, side * (0.074 * broad + 0.03));
+            let ph = turn + f32(s) * 3.14159265;
+            // `out`: how far the elbow stands off, `in_`: how far the hand comes back in.
+            var a = -sin(ph) * 0.5 * walk + 0.02;
+            var fold = 0.22 + 0.35 * walk;
+            var out = 0.03;
+            var in_ = 0.008;
+            if act == ACT_TALK && s == u32(own) % 2u {
+                let g = max(sin(t * 0.8 + own), 0.0);
+                a = 0.1 + 0.25 * g;
+                fold = 0.4 + (1.2 + 0.25 * sin(t * 5.0 + own)) * g;
+            } else if act == ACT_HOE {
+                a = 1.3 - 0.75 * swing;
+                fold = 0.45;
+                in_ = 0.09;
+            } else if act == ACT_BUILD {
+                // One hand steadies the work, the other knocks.
+                a = select(1.0, 1.75 - 0.8 * swing, s == 0u);
+                fold = select(0.35, 1.0 - 0.6 * swing, s == 0u);
+                in_ = 0.05;
+            } else if act == ACT_DRAW {
+                a = 0.7 + 0.5 * select(haul, 1.0 - haul, s == 0u);
+                fold = 0.5;
+                in_ = 0.07;
+            } else if sit {
+                a = 0.4;
+                fold = 0.75;
+                in_ = 0.045;
+            } else if load == LOAD_BASKET {
+                a = 0.2;
+                fold = 1.25;
+                in_ = 0.045;
+            } else if (load == LOAD_SACK || load == LOAD_HOE) && s == 0u {
+                a = 0.35;
+                fold = 2.3;
+                in_ = 0.03;
+            } else if load == LOAD_STAFF && s == 0u {
+                a = 0.5 + 0.2 * sin(turn) * walk;
+                fold = 0.8;
+            } else if (load == LOAD_BUCKET || load == LOAD_CASE) && s == 0u {
+                a = a * 0.2;
+                fold = 0.05;
+            } else if idle && stance < 0.3 && side != rest {
+                // A hand on the hip.
+                a = -0.35;
+                fold = 0.95;
+                out = 0.1;
+                in_ = 0.085;
+            } else if idle && stance > 0.72 {
+                // Hands clasped, or arms folded.
+                a = 0.15;
+                fold = select(1.15, 1.6, stance > 0.86);
+                in_ = 0.1;
+            }
+            let elbow = at + vec3<f32>(sin(a) * 0.15, -cos(a) * 0.15, side * out);
+            let hand = elbow + vec3<f32>(sin(a + fold) * 0.135, -cos(a + fold) * 0.135, -side * in_);
+            // One arm in three bones, or in one from afar.
+            let i = 16u + s * 3u;
+            if near {
+                b[i] = taper(at, elbow, 0.04, 0.032, 1.0, k.sleeve, cloth * 0.5 + 0.1);
+                b[i + 1u] = taper(elbow, hand, select(0.032, 0.027, k.rolled), 0.021, 1.0, select(k.sleeve, k.skin, k.rolled), select(cloth * 0.5, 0.1, k.rolled));
+                let reach = normalize(hand - elbow);
+                b[i + 2u] = taper(hand, hand + reach * 0.026, 0.024, 0.02, 1.0, k.skin, 0.25);
+            } else {
+                b[i] = taper(at, hand, 0.038, 0.028, 1.0, k.sleeve, cloth * 0.5 + 0.1);
+            }
+            if s == 0u {
+                let carried = select(load, LOAD_HOE, act == ACT_HOE);
+                b[22] = citizen_load(carried, act, hand, neck, swing);
+                if near {
+                    b[23] = citizen_load_more(carried, act, hand, neck, swing);
+                }
+            }
+        }
+    }
+    return b;
+}
+
+fn citizen_load(load: u32, act: u32, hand: vec3<f32>, neck: vec3<f32>, swing: f32) -> Bone {
+    if act == ACT_BUILD {
+        // The mallet's head, at the end of a haft too thin to draw.
+        let c = hand + mix(vec3<f32>(-0.02, 0.1, 0.0), vec3<f32>(0.1, 0.02, 0.0), swing);
+        return rod(c - vec3<f32>(0.035, 0.0, 0.0), c + vec3<f32>(0.035, 0.0, 0.0), 0.042, MAT_BARK, 1.3);
+    }
+    switch load {
+        case LOAD_BUCKET: {
+            let c = hand - vec3<f32>(0.0, 0.1, 0.0);
+            return rod(c - vec3<f32>(0.0, 0.028, 0.0), c + vec3<f32>(0.0, 0.028, 0.0), 0.06, MAT_BARK, 1.1);
+        }
+        case LOAD_BASKET: { return blob(vec3<f32>(hand.x + 0.03, hand.y + 0.0, 0.0), 0.12, 0.075, MAT_WELD, -0.4); }
+        case LOAD_SACK: { return blob(neck + vec3<f32>(-0.1, -0.02, 0.05), 0.105, 0.14, MAT_LINEN, -0.7); }
+        case LOAD_PACK: { return rod(neck + vec3<f32>(-0.17, -0.2, 0.0), neck + vec3<f32>(-0.15, 0.03, 0.0), 0.105, MAT_LITTER, 0.3); }
+        case LOAD_STAFF: { return rod(hand + vec3<f32>(0.03, 0.26, 0.0), vec3<f32>(hand.x + 0.02, 0.03, hand.z), 0.018, MAT_BARK, 1.2); }
+        case LOAD_CASE: {
+            let c = hand - vec3<f32>(0.0, 0.09, 0.0);
+            return rod(c - vec3<f32>(0.06, 0.0, 0.0), c + vec3<f32>(0.06, 0.0, 0.0), 0.06, MAT_LITTER, 0.0);
+        }
+        case LOAD_HOE: {
+            if act == ACT_HOE {
+                // From the hands down to where it bites.
+                let tip = mix(vec3<f32>(0.42, 0.95, 0.0), vec3<f32>(0.5, 0.03, 0.0), swing);
+                return rod(mix(hand, tip, -0.25), tip, 0.02, MAT_BARK, 1.2);
+            }
+            return rod(neck + vec3<f32>(0.2, -0.12, 0.11), neck + vec3<f32>(-0.42, 0.2, 0.11), 0.02, MAT_BARK, 1.2);
+        }
+        default: {}
+    }
+    var none: Bone;
+    return none;
+}
+
+// The second part of a load: a blade, a haft, a flap.
+fn citizen_load_more(load: u32, act: u32, hand: vec3<f32>, neck: vec3<f32>, swing: f32) -> Bone {
+    if act == ACT_BUILD {
+        return rod(hand, hand + mix(vec3<f32>(-0.02, 0.1, 0.0), vec3<f32>(0.1, 0.02, 0.0), swing), 0.013, MAT_BARK, 0.6);
+    }
+    switch load {
+        case LOAD_BUCKET: { return rod(hand - vec3<f32>(0.0, 0.07, 0.0), hand - vec3<f32>(0.0, 0.066, 0.0), 0.056, MAT_WOAD, 0.6); }
+        case LOAD_BASKET: { return blob(vec3<f32>(hand.x + 0.03, hand.y + 0.05, 0.0), 0.09, 0.045, MAT_MADDER, 0.4); }
+        case LOAD_PACK: { return rod(neck + vec3<f32>(-0.14, 0.055, -0.1), neck + vec3<f32>(-0.14, 0.055, 0.1), 0.045, MAT_WOAD, 0.2); }
+        case LOAD_HOE: {
+            if act == ACT_HOE {
+                let tip = mix(vec3<f32>(0.42, 0.95, 0.0), vec3<f32>(0.5, 0.03, 0.0), swing);
+                return rod(tip, tip - vec3<f32>(0.06, 0.0, 0.0), 0.024, MAT_IRON, 1.0);
+            }
+            let tip = neck + vec3<f32>(-0.42, 0.2, 0.11);
+            return rod(tip, tip - vec3<f32>(0.0, 0.06, 0.0), 0.024, MAT_IRON, 1.0);
+        }
+        default: {}
+    }
+    var none: Bone;
+    return none;
+}
+
+// The skin of a hit: `n` in the figure's frame, `dab` the height of a dab in figure heights.
+fn citizen_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, dab: f32) -> Paint {
+    var o = Paint(bone.mat, bone.tone, 0.0);
+    let k = citizen_look(id, dress);
+    if bone.what == BONE_HEAD {
+        // The bone runs from the back of the skull to the chin, so ahead is where it leans.
+        let face = normalize(vec3<f32>(bone.axis.x, 0.0, bone.axis.z));
+        let ahead = dot(n, face);
+        let across = dot(n, vec3<f32>(-face.z, 0.0, face.x));
+        let up = (q.y - bone.c.y) / bone.r; // from the middle of the face
+        // Hair over the top and back, with a parting at the temples.
+        if up > 0.72 || ahead < 0.05 - 0.45 * up || (abs(across) > 0.8 && up > -0.15) {
+            return Paint(k.hair, 0.15 + 0.35 * f32(up > 1.0), 0.0);
+        }
+        if dab < 0.034 && ahead > 0.35 && abs(abs(across) - 0.42) < 0.18 && abs(up - 0.24) < max(0.14, dab * 6.0) {
+            return Paint(MAT_BARK, -0.9, 0.0);
+        }
+        // A brim shades the brow.
+        let brim = k.hat == HAT_STRAW || k.hat == HAT_TALL || k.hat == HAT_PEAK || k.hat == HAT_HOOD;
+        o.ao = select(0.0, 0.3, brim && up > 0.05);
+        return o;
+    }
+    if bone.what == BONE_NECK {
+        o.ao = 0.35;
+        return o;
+    }
+    if bone.what == BONE_SHIN {
+        // Boots to the calf.
+        let down = dot(q - bone.c, bone.axis) / bone.ry;
+        if !k.skirt && down > select(0.05, 0.62, bone.ry > 0.15) {
+            return Paint(k.boots, -0.1, 0.0);
+        }
+        return o;
+    }
+    if bone.what == BONE_CLOAK {
+        if dab < 0.06 {
+            o.tone += select(0.0, -0.4, sin(atan2(n.z, n.x) * 9.0 + f32(id & 7u)) > 0.5);
+        }
+        return o;
+    }
+    if bone.what == BONE_SKIRT || bone.what == BONE_BODY {
+        // How high up the body this is, as if it stood: the figure may be sitting or bent.
+        var y = 0.565 + q.y - (bone.c.y + bone.ry * bone.axis.y);
+        if bone.what == BONE_BODY {
+            y = select(0.635 + dot(q - bone.c, bone.axis), 0.764 + q.y - bone.c.y, abs(bone.axis.z) > 0.7);
+        }
+        // An apron: a bib for a trade, from the waist down for the house.
+        if k.apron != 0u && n.x > select(0.55, 0.72, bone.what == BONE_BODY) && abs(q.z) < 0.075 && y < select(0.57, 0.72, k.apron == MAT_LITTER || !k.skirt) {
+            return Paint(k.apron, 0.1, 0.0);
+        }
+        // Where the waistcoat or coat opens over the shirt.
+        if dab < 0.05 && bone.what == BONE_BODY && k.sleeve != k.top && n.x > 0.5 && abs(q.z) < 0.014 + max(y - 0.68, 0.0) * 0.35 {
+            return Paint(k.sleeve, 0.2, 0.0);
+        }
+        if dress == DRESS_RAILWAY && dab < 0.06 && n.x > 0.5 && abs(q.z) < max(0.012, dab * 0.5) && fract(y * 14.0) < 0.5 {
+            return Paint(MAT_WELD, 0.8, 0.0); // brass buttons
+        }
+        if dress == DRESS_TRAVEL && !k.skirt && dab < 0.05 && bone.what == BONE_BODY && n.x > 0.5 && abs(q.z) < max(y - 0.68, 0.0) * 0.5 {
+            return Paint(MAT_LINEN, 0.3, 0.0); // a shirt front
+        }
+        if dab < 0.07 && !k.cloak && abs(y - 0.565) < max(0.014, dab * 0.5) && dress != DRESS_TRAVEL {
+            return Paint(select(MAT_BARK, MAT_RUSSET, k.top == MAT_BARK), select(-0.2, 0.3, k.skirt), 0.0); // a belt or a sash
+        }
+        if bone.what == BONE_SKIRT {
+            // Folds, once they span dabs, and a darker hem.
+            if dab < 0.05 {
+                o.tone += select(0.0, -0.45, sin(atan2(n.z, n.x) * 8.0 + f32(id & 7u)) > 0.45);
+            }
+            o.ao = 0.14 * (1.0 - smoothstep(0.08, 0.4, y));
+        } else {
+            // Under the arms.
+            o.ao = 0.2 * smoothstep(0.75, 0.95, abs(n.z));
+        }
+    }
+    return o;
+}
+
+const BUST_R: f32 = 0.1; // larger than life, to be seen at all
+
+// Somebody seen through a window: `p` from the middle of their face, in heights (x across, y
+// up). A material of 0 is nobody there.
+fn citizen_bust(p: vec2<f32>, id: u32, dress: u32) -> Paint {
+    let k = citizen_look(id, dress);
+    if k.hat != HAT_NONE && p.y > BUST_R * 0.55 && p.y < BUST_R * 1.5 && abs(p.x) < BUST_R * 1.05 {
+        return Paint(k.hat_mat, 0.3, 0.1);
+    }
+    if length(p * vec2<f32>(1.0, 0.9)) < HEAD_R {
+        return Paint(select(k.skin, k.hair, p.y > BUST_R * 0.5), 0.2, 0.1);
+    }
+    if p.y < -BUST_R && abs(p.x) < 0.14 * k.stout {
+        return Paint(k.top, k.tone, 0.15);
+    }
+    return Paint(0u, 0.0, 0.0);
+}

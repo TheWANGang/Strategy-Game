@@ -12,7 +12,12 @@ pub mod borders;
 pub mod config;
 pub mod palette;
 pub mod railway;
+mod citizens;
+mod citizens_railway;
+mod citizens_roads;
+mod citizens_village;
 pub mod river_sdf;
+mod roads;
 pub mod settlement;
 pub mod shaders;
 pub mod weather;
@@ -102,6 +107,8 @@ pub const ART_SCALE: u32 = 3;
 /// True height of a mid-sized tree, before `SIZE_EXAGGERATION`.
 const TREE_TRUE_SIZE_M: f32 = 18.0;
 
+/// How often, at most, people learn their ways anew while a settlement is worked on (s).
+const NEW_WAYS_S: f32 = 2.0;
 /// One size exaggeration shared by houses and trees, the same at every zoom (ADR 0026 §7):
 /// nothing on the ground changes size while zooming.
 const SIZE_EXAGGERATION: f32 = settlement::HOUSE_SCALE as f32;
@@ -283,6 +290,14 @@ pub struct CdlodRenderer {
     village_density: f32,
     /// Railways are shown: stands in for the game's industrial age (`set_railways`).
     railways_on: bool,
+    /// People are shown, and the roads between the villages that they travel.
+    pub citizens_on: bool,
+    /// Who lives in each settlement and where they go, and the `settlements_rev` it is for.
+    life: Vec<citizens_village::Life>,
+    life_rev: Option<u32>,
+    /// The roads between the settlements, and who is on them.
+    roads: Vec<roads::Road>,
+    traffic: citizens_roads::Traffic,
     railways: railway::Railways,
     /// Lines planned, waiting for the streams to settle, then for the ground along them.
     rail_survey: Option<railway::Survey>,
@@ -292,9 +307,11 @@ pub struct CdlodRenderer {
     /// The stations' buildings, drawn with the houses.
     stations: Vec<settlement::House>,
     /// The shadow map holds trains, so it is made up again next frame.
-    trains_shadowed: bool,
+    movers_shadowed: bool,
     /// Goes up whenever a settlement changes: the ground drawn under it is kept till then.
     settlements_rev: u32,
+    /// Which settlements are still being eased.
+    at_work: Vec<bool>,
     /// The second up to which the settlements have been eased.
     eased_to_s: f32,
     clock: web_time::Instant,
@@ -347,6 +364,12 @@ pub struct CdlodRenderer {
 }
 
 impl CdlodRenderer {
+    /// Spreads the ground's work over frames while the view moves. Tools that draw single
+    /// pictures leave it off, so that each is exact.
+    pub fn spread_ground_work(&mut self) {
+        self.ground.spread = ground::GroundSpread::PLAY;
+    }
+
     pub fn new(device: &wgpu::Device, scale: ScaleConfig) -> Self {
 
         let shadow_desc = wgpu::TextureDescriptor {
@@ -525,12 +548,17 @@ impl CdlodRenderer {
             deco_buf,
             settlements: Vec::new(),
             railways_on: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
+            citizens_on: std::env::var("CITIZENS").is_ok_and(|v| v != "0"),
+            life: Vec::new(),
+            life_rev: None,
+            roads: Vec::new(),
+            traffic: citizens_roads::Traffic::new(&[], &[]),
             railways: railway::Railways::default(),
             rail_survey: None,
             rail_pending: None,
             rail_ground_buf,
             stations: Vec::new(),
-            trains_shadowed: false,
+            movers_shadowed: false,
             village_density: std::env::var("VILLAGE_DENSITY")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -551,6 +579,7 @@ impl CdlodRenderer {
             last_inputs: None,
             last_look: None,
             settlements_rev: 0,
+            at_work: Vec::new(),
             eased_to_s: 0.0,
             macro_view: None,
             rock_view: None,
@@ -761,6 +790,11 @@ impl CdlodRenderer {
                 )
             })
             .collect();
+        self.roads = roads::plan(world, self.scale.cell_m, &segs, &mut self.settlements);
+        log::info!("cdlod roads: {}", roads::summary(&self.roads));
+        for st in &mut self.settlements {
+            st.show_ways_out(self.citizens_on);
+        }
         self.grow_villages(self.village_density);
         self.settle_villages();
         self.upload_rivers(device, segs);
@@ -1229,10 +1263,12 @@ impl CdlodRenderer {
             .unwrap_or_else(|| self.clock.elapsed().as_secs_f32());
         let dt = (time_s - self.eased_to_s).clamp(0.0, 0.25);
         self.eased_to_s = time_s;
+        self.at_work.clear();
         for st in &mut self.settlements {
-            if st.ease(dt) {
-                self.settlements_rev += 1;
-            }
+            st.show_ways_out(self.citizens_on);
+            let moved = st.ease(dt);
+            self.at_work.push(moved);
+            self.settlements_rev += u32::from(moved);
         }
 
         // Settlements in view: ground decoration and house instances, in local metres.
@@ -1243,6 +1279,36 @@ impl CdlodRenderer {
         let deco_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * ART_SCALE as f32;
         // No less than plants keep away (`clearing` in deco.wgsl).
         let deco_margin = 10.0 + 3.0 * deco_px_m;
+        let here = glam::DVec2::new(target_world.x, target_world.z);
+        // The roads are there for the people on them.
+        for road in self.roads.iter().filter(|_| self.citizens_on) {
+            let group0 = deco.groups.len();
+            let loc = |p: glam::DVec2| {
+                let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
+                [l.x, l.z]
+            };
+            // Longer pieces as the view widens: a bend shorter than a few art pixels is not seen.
+            for stretch in road.worn(here, view_r, (deco_px_m / 3.0) as usize) {
+                let mut group = DecoGroup::new(&deco);
+                for (a, b) in stretch {
+                    group.seg(&mut deco, loc(a), loc(b));
+                }
+                group.close(&mut deco, deco_margin);
+            }
+            let k = SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
+            for (h, pl) in road.bridges.iter().zip(road.shades()).filter(|(h, _)| h.pos.distance(here) < view_r) {
+                let mut group = DecoGroup::new(&deco);
+                group.plot(&mut deco, loc(pl.pos), [pl.half[0] * k, pl.half[1] * k], &pl);
+                group.close(&mut deco, deco_margin);
+                let c = loc(h.pos);
+                houses.push(HouseInst {
+                    pos_yaw: [c[0], c[1], h.yaw, h.length * k],
+                    dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
+                    seed: [h.seed & 0xffff, 0, h.style(), 0],
+                });
+            }
+            deco.close_town(group0, deco.groups.len());
+        }
         // A roof shows on the ground behind it, and shades the ground turned from the sun.
         let slant = |d: Vec3| (d.xz().length() / d.y.max(0.25)).min(4.0);
         let roof_lean = slant(eye_dir).max(slant(sun));
@@ -1346,6 +1412,55 @@ impl CdlodRenderer {
         let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
         let (rail_still, rail_all) = (rail.still as u32, rail.solids.len() as u32);
 
+        // People in view. Each place moves its own; all are drawn alike.
+        let mut crowd = citizens::Crowd::new(target_world, half_width_m, art_px_m, time_s as f64, origin);
+        if self.citizens_on && crowd.is_seen() {
+            if self.life_rev != Some(self.settlements_rev) {
+                self.life_rev = Some(self.settlements_rev);
+                self.life.truncate(self.settlements.len());
+                let mut changed = false;
+                for (k, st) in self.settlements.iter().enumerate() {
+                    // While work goes on people keep to the ways they know a little longer.
+                    let known = self.life.get(k);
+                    let lately = |l: &citizens_village::Life| (0.0..NEW_WAYS_S).contains(&(time_s - l.made_s));
+                    if known.is_some_and(|l| self.at_work[k] && lately(l)) {
+                        self.life_rev = None; // look again
+                        continue;
+                    }
+                    if known.is_some_and(|l| l.key == st.ways_key()) {
+                        continue;
+                    }
+                    let gates = citizens_roads::gates(&self.roads, k);
+                    let mut life = citizens_village::Life::new(st, &gates);
+                    life.made_s = time_s;
+                    match self.life.get_mut(k) {
+                        Some(old) => *old = life,
+                        None => self.life.push(life),
+                    }
+                    changed = true;
+                }
+                if changed {
+                    self.traffic = citizens_roads::Traffic::new(&self.roads, &self.life);
+                    log::info!("cdlod roads: {} people on the way", self.traffic.count());
+                }
+            }
+            for life in &self.life {
+                life.people(&mut crowd);
+            }
+            self.traffic.people(&mut crowd);
+            citizens_railway::people(&self.railways, &mut crowd);
+        }
+        let citizen_count = crowd.people.len() as u32;
+        let citizen_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod citizens"),
+            contents: if crowd.people.is_empty() {
+                &[0; std::mem::size_of::<citizens::CitizenInst>()]
+            } else {
+                bytemuck::cast_slice(&crowd.people)
+            },
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+        });
+
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
@@ -1389,7 +1504,9 @@ impl CdlodRenderer {
             self.last_inputs = Some((timeless, deco, houses));
         }
 
-        let trains = rail_all > rail_still;
+        // Whatever moves by itself and throws a shadow.
+        let shadowed_people = if crowd.throws_shadows() { citizen_count } else { 0 };
+        let movers = rail_all > rail_still || shadowed_people > 0;
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -1444,6 +1561,7 @@ impl CdlodRenderer {
             &mut encoder,
             &scene_bg,
             &house_buf,
+            &citizen_buf,
             &forest::ForestView {
                 target_world,
                 origin,
@@ -1456,6 +1574,7 @@ impl CdlodRenderer {
                 yaw_deg,
                 pitch_deg,
                 house_count,
+                citizen_count,
                 out: [out_w, out_h],
                 hearth,
                 marks: [deco_counts[0], deco_counts[1], self.settlements_rev],
@@ -1486,8 +1605,8 @@ impl CdlodRenderer {
         ];
         let shadow_redrawn = trees_changed || self.cached_shadow_key != shadow_key || self.ground.settles();
         debug_assert!(!(still && shadow_redrawn && !self.ground.settles()), "the kept light was made with another shadow map");
-        // A train's shadow moves, and leaves the ground lit where it lay in the last frame.
-        if !shadow_redrawn && was && !trains && !self.trains_shadowed {
+        // A moving shadow leaves the ground lit where it lay in the last frame.
+        if !shadow_redrawn && was && !movers && !self.movers_shadowed {
             self.ground.keep_light(queue);
         }
         if shadow_redrawn {
@@ -1512,17 +1631,17 @@ impl CdlodRenderer {
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, true);
             self.cached_shadow_key = shadow_key;
         }
-        // Trains are drawn over a copy of the kept map.
-        if shadow_redrawn || trains || self.trains_shadowed {
+        // What moves is drawn over a copy of the kept map.
+        if shadow_redrawn || movers || self.movers_shadowed {
             encoder.copy_texture_to_texture(
                 self.still_shadow_tex.as_image_copy(),
                 self.shadow_tex.as_image_copy(),
                 self.shadow_tex.size(),
             );
         }
-        if trains {
+        if movers {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cdlod train shadow pass"),
+                label: Some("cdlod mover shadow pass"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.shadow_view,
@@ -1535,8 +1654,9 @@ impl CdlodRenderer {
             });
             spass.set_bind_group(0, &scene_bg, &[]);
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, rail_still..rail_all, true);
+            self.forest.draw_citizens(&mut spass, &forest_bg, &citizen_buf, shadowed_people, true);
         }
-        self.trains_shadowed = trains;
+        self.movers_shadowed = movers;
 
         // Ground stage 3: light each dab (after the shadow map).
         self.ground.light(&mut encoder, &scene_bg, &gf, self.prof_c(6));
@@ -1601,6 +1721,7 @@ impl CdlodRenderer {
             self.ground.draw(&mut rpass, &gf);
             self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
             self.forest.draw_rail(&mut rpass, &forest_bg, &rail_buf, 0..rail_all, false);
+            self.forest.draw_citizens(&mut rpass, &forest_bg, &citizen_buf, citizen_count, false);
             self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
         }
 

@@ -71,6 +71,12 @@ impl Default for GroundSpread {
     }
 }
 
+impl GroundSpread {
+    /// For play: a fast move's frames cost about a fifth less, and what they show late (small
+    /// streams, finer rock) comes within a few frames. A still view is exact.
+    pub const PLAY: Self = Self { synth: 8, look: 4, water: 1 };
+}
+
 /// Points a block's side holds.
 const BLOCK: i32 = 8;
 /// ground_expand.wgsl `Block`, and `BlockWork`'s header: three passes' dispatch sizes.

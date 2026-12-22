@@ -66,6 +66,15 @@ pub const MATERIALS: &[&str] = &[
     "ballast",
     "crimson",
     "engine",
+    // People (art/citizens.wgsl): skin, then cloth by its dye.
+    "fair",
+    "olive",
+    "umber",
+    "linen",
+    "madder",
+    "woad",
+    "weld",
+    "russet",
 ];
 
 pub const MATERIALS_GPL: &str = include_str!("../../art/palettes/materials.gpl");
