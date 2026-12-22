@@ -64,6 +64,7 @@ or computed goes in sim.
 | [0029](presentation/0029-cdlod-floating-origin-renderer.md) | presentation | Multi-scale CDLOD, 2.5D volume substrate, view-ray art-pixel surfacer, and demodulated radiance | Proposed | `worldgen`, `web`, `native`, world viewer |
 | [0030](netv2/0030-game-referee-and-leadership-voting.md) | netv2 | Game referee and quorum-voted leadership | Proposed | `lobby`, `client`, `protocol`, architecture |
 | [0031](sim/0031-entity-component-state.md) | sim | Game state is one entity-component table | Proposed | `sim` |
+| [0032](game-design/0032-core-gameplay-loop.md) | game-design | The core gameplay loop: supply, demand and progress | Proposed | `sim`, presentation |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |
