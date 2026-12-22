@@ -1060,7 +1060,7 @@ mod tests {
     #[test]
     fn riders_stay_who_they_are() {
         let line = hilly(200);
-        let railways = Railways { lines: vec![line], ..Default::default() };
+        let railways = Railways { lines: vec![line] };
         let mut left: Option<(i64, Vec<Option<u32>>)> = None;
         let mut calls = 0;
         railways.calls(0.0, 3_000.0, &mut |c| {

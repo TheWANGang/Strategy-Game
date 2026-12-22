@@ -351,7 +351,7 @@ impl<'a> Town<'a> {
             let out = along.perp() * f64::from(h.door_side);
             let half = f64::from(h.width) * 0.5;
             match h.kind {
-                Kind::Building if h.built < 1.0 => {
+                Kind::Building | Kind::Arcade if h.built < 1.0 => {
                     // Builders along the walls, facing them.
                     for (k, side) in [(-0.3, 1.0), (0.05, 1.0), (0.34, 1.0), (-0.15, -1.0), (0.25, -1.0)] {
                         let at = h.pos + along * k * f64::from(h.length) + out * side * (half + 1.5);
@@ -417,7 +417,8 @@ impl<'a> Town<'a> {
                 let pos = p.rect.at(p.rect.half.x * r(1), p.rect.half.y * r(2));
                 // Along the furrow.
                 let facing = p.rect.at(p.rect.half.x * r(1) + if r(3) < 0.0 { -9.0 } else { 9.0 }, p.rect.half.y * r(2));
-                if self.clear(self.nodes[node], pos) {
+                let node = if self.clear(self.nodes[node], pos) { Some(node) } else { self.nearest(pos) };
+                if let Some(node) = node {
                     self.spots.push(Spot { kind: SpotKind::Field, node, pos, task: Task::At(Act::Hoe, facing) });
                 }
             }
@@ -470,6 +471,8 @@ impl<'a> Town<'a> {
                 errands.push(Errand { way: Route::new(points), task: spot.task, out, back });
             }
         }
+        // A job of work takes longer than a chat.
+        let works = errands.iter().any(|e| matches!(e.task, Task::At(Act::Hoe | Act::Build, _)));
         let far = errands.iter().map(|e| e.way.length()).reduce(f64::max)?;
         let speed = if child { 2.9 } else { 2.1 + 0.8 * share(id, 6) };
         Some(Resident {
@@ -477,7 +480,7 @@ impl<'a> Town<'a> {
             child,
             speed,
             aside: 0.5 + 1.2 * share(id, 7),
-            round_s: 2.0 * far / speed * 1.15 + 55.0 + 50.0 * share(id, 8),
+            round_s: 2.0 * far / speed * 1.15 + 55.0 + 50.0 * share(id, 8) + if works { 160.0 } else { 0.0 },
             errands,
         })
     }
@@ -514,6 +517,9 @@ mod tests {
                 last = now;
             }
         }
+        // The fields and the buildings going up have somebody at work.
+        let at_work = |act| (0..40).filter(|k| life.residents.iter().any(|r| r.at(f64::from(*k) * 31.0).is_some_and(|c| c.act == act))).count();
+        assert!(at_work(Act::Hoe) > 20, "hoeing at {} of 40 times", at_work(Act::Hoe));
         assert!(seen > 0 && (inside as f64) < seen as f64 * 0.005, "{inside} of {seen} inside walls");
     }
 }
