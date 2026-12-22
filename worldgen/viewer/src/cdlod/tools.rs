@@ -492,6 +492,110 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// A canal being drawn, as a player would see it: the pointer goes from pin to pin and the
+/// canal is dug behind it, then it runs for a while.
+/// `worldgen-viewer --draw-anim out_dir preset seed w h half_width_m yaw pitch narrow|broad|ship "x,z x,z ..." frames_per_pin fps after [focus x,z]`
+pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
+    use super::canal::Class;
+    let word = |k: usize| args.get(k).map(String::as_str).ok_or(format!("argument {k} is missing"));
+    let num = |k: usize| word(k)?.parse::<f32>().map_err(|e| format!("argument {k}: {e}"));
+    let place = |s: &str| {
+        let (x, z) = s.split_once(',')?;
+        Some(glam::DVec2::new(x.parse().ok()?, z.parse().ok()?))
+    };
+    let (out_dir, preset) = (word(0)?, word(1)?);
+    let seed: u64 = word(2)?.parse().map_err(|_| "no seed")?;
+    let (w, h, half_w, yaw, pitch) = (num(3)? as u32, num(4)? as u32, num(5)?, num(6)?, num(7)?);
+    let class = match word(8)? {
+        "ship" => Class::Ship,
+        "broad" => Class::Broad,
+        _ => Class::Narrow,
+    };
+    let pins: Vec<glam::DVec2> = word(9)?.split_whitespace().filter_map(place).collect();
+    let (each, fps, after) = (num(10)? as usize, num(11)?.max(1.0), num(12)? as usize);
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let world = world::generate(preset, seed, 6, 1, &world::Shape::default()).map_err(|e| e.to_string())?;
+    let scale = ScaleConfig::default();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no adapter: {e}"))?;
+    println!("adapter: {}", adapter.get_info().name);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("cdlod draw"),
+        required_limits: big_buffers(&adapter),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no device: {e}"))?;
+    let mut renderer = CdlodRenderer::new(&device, scale.clone());
+    renderer.load_world(&device, &queue, &world);
+
+    let middle = args.get(13).and_then(|s| place(s)).unwrap_or_else(|| pins.iter().sum::<glam::DVec2>() / pins.len().max(1) as f64);
+    let ground = |x: f64, z: f64| crate::view::ground_m(&world, scale.cell_m, x, z);
+    let target = DVec3::new(middle.x, crate::view::ground_goal(DVec3::new(middle.x, 0.0, middle.y), half_w, ground), middle.y);
+    // Where a place on the ground shows in the picture.
+    let origin = super::config::FloatingOrigin::snapped(target, 16.0);
+    let (vp, ..) = origin.ortho_view_proj(target, yaw, pitch, half_w, w as f32 / h as f32);
+    let shows = |p: glam::DVec2| {
+        let c = vp * origin.to_local(DVec3::new(p.x, ground(p.x, p.y), p.y)).extend(1.0);
+        ((c.x + 1.0) * 0.5 * w as f32, (1.0 - c.y) * 0.5 * h as f32)
+    };
+
+    let mut hand = crate::draw::Hand::new(class);
+    let first = pins.first().copied().ok_or("no pins")?;
+    hand.put(first);
+    let steps = each * (pins.len() - 1);
+    for f in 0..=steps + after {
+        renderer.time_override_s = Some(f as f32 / fps);
+        // The hand slows down at each pin.
+        let (leg, t) = (f / each.max(1), (f % each.max(1)) as f64 / each.max(1) as f64);
+        let at = if f < steps { pins[leg].lerp(pins[leg + 1], t * t * (3.0 - 2.0 * t)) } else { pins[pins.len() - 1] };
+        if f > 0 && f <= steps && f % each == 0 {
+            hand.put(at);
+        }
+        hand.point(Some(at));
+        if let Some(draft) = hand.draft(f >= steps) {
+            let t0 = std::time::Instant::now();
+            match renderer.find_canal(&world, &draft, class) {
+                Ok(d) => renderer.set_drawn_canals(&device, &queue, &world, vec![d]),
+                Err(e) => println!("frame {f}: {}", e.say()),
+            }
+            if let Some(e) = renderer.canal_trouble() {
+                println!("frame {f}: {}", e.say());
+            }
+            log::info!("frame {f}: drawn in {} ms", t0.elapsed().as_millis());
+        }
+        let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
+        let mut rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let mut mark = |p: glam::DVec2, r: f32, fill: [u8; 3]| {
+            let (cx, cy) = shows(p);
+            for y in (cy - r - 2.0).max(0.0) as u32..((cy + r + 3.0).max(0.0) as u32).min(h) {
+                for x in (cx - r - 2.0).max(0.0) as u32..((cx + r + 3.0).max(0.0) as u32).min(w) {
+                    let d = (x as f32 - cx).hypot(y as f32 - cy);
+                    if d < r + 2.0 {
+                        let k = ((y * w + x) * 3) as usize;
+                        rgb[k..k + 3].copy_from_slice(if d < r { &fill } else { &[30, 26, 34] });
+                    }
+                }
+            }
+        };
+        if f <= steps {
+            hand.pins().iter().for_each(|p| mark(*p, 4.0, [246, 238, 214]));
+            mark(at, 5.0, [240, 150, 60]);
+        }
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        ppm.extend(rgb);
+        std::fs::write(format!("{out_dir}/f_{f:04}.ppm"), ppm).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// Headless camera sweep for the look audit (`scripts/look_audit.py`), one world, many frames:
 /// `worldgen-viewer --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
 /// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density] [parcel:purpose:level ...]

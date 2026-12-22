@@ -88,6 +88,15 @@ impl Camera {
         self.target += right * (-dx * m) as f64 + fwd * (dy as f64 * m as f64 / pitch);
     }
 
+    /// The screen pixel a world point shows at.
+    pub fn shows(&self, screen: [u32; 2], p: DVec3) -> [f32; 2] {
+        let (w, h) = (screen[0].max(1) as f32, screen[1].max(1) as f32);
+        let o = crate::cdlod::config::FloatingOrigin::snapped(self.target, 16.0);
+        let (vp, ..) = o.ortho_view_proj(self.target, self.yaw_deg, PITCH_DEG, self.half_m, w / h);
+        let c = vp * o.to_local(p).extend(1.0);
+        [(c.x + 1.0) * 0.5 * w, (1.0 - c.y) * 0.5 * h]
+    }
+
     /// The ground point under screen pixel `at` (world metres): a ray from the camera,
     /// stepped onto the ground a few times.
     pub fn pick(&self, screen: [u32; 2], at: [f32; 2], ground: impl Fn(f64, f64) -> f64) -> DVec3 {

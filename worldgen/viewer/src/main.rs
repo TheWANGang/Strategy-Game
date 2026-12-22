@@ -4,6 +4,7 @@
 #[cfg(feature = "ui")]
 mod app;
 mod cdlod;
+mod draw;
 #[cfg(feature = "ui")]
 mod net;
 mod regions;
@@ -61,6 +62,13 @@ fn run_tool(args: &[String]) -> bool {
     if args.get(1).map(String::as_str) == Some("--cdlod-anim") {
         if let Err(e) = cdlod::run_anim(&args[2..]) {
             eprintln!("cdlod anim failed: {e}");
+            std::process::exit(1);
+        }
+        return true;
+    }
+    if args.get(1).map(String::as_str) == Some("--draw-anim") {
+        if let Err(e) = cdlod::run_draw_anim(&args[2..]) {
+            eprintln!("draw anim failed: {e}");
             std::process::exit(1);
         }
         return true;

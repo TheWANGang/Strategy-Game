@@ -49,7 +49,7 @@ pub use ground::LatPointCpu;
 #[cfg(not(target_arch = "wasm32"))]
 pub use anim_ab::run_anim_ab;
 #[cfg(not(target_arch = "wasm32"))]
-pub use tools::{run_anim, run_coast_eval, run_snapshot, run_sweep};
+pub use tools::{run_anim, run_draw_anim, run_coast_eval, run_snapshot, run_sweep};
 #[cfg(not(target_arch = "wasm32"))]
 pub use visual_eval::run_visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
@@ -326,6 +326,9 @@ pub struct CdlodRenderer {
     canals_on: bool,
     canals: canal::Canals,
     canal_survey: Option<canal::Survey>,
+    /// The canals the viewer planned itself, and those drawn by hand (the draft last).
+    canals_planned: canal::Survey,
+    canals_drawn: Vec<canal::Sketch>,
     canal_pending: Option<(canal::Survey, river_level::Pending)>,
     /// The lock keepers' houses, drawn with the houses.
     cottages: Vec<settlement::House>,
@@ -584,6 +587,8 @@ impl CdlodRenderer {
             canals_on: std::env::var("CANALS").is_ok_and(|v| v != "0"),
             canals: canal::Canals::default(),
             canal_survey: None,
+            canals_planned: canal::Survey::default(),
+            canals_drawn: Vec::new(),
             canal_pending: None,
             cottages: Vec::new(),
             movers_shadowed: false,
@@ -851,6 +856,7 @@ impl CdlodRenderer {
             self.settle_river_levels(device, true);
         }
         self.dump.world = view_dump::WorldPrint::of(world, self.river_count);
+        self.canals_drawn.clear();
         self.dig_canals(device, queue, world);
         self.dump.last = None;
         self.dump.frames = 0;
@@ -873,11 +879,45 @@ impl CdlodRenderer {
         self.planned.1 = railway::Railways::default();
         self.adopt_canals(device, queue, canal::Canals::default());
         self.cross(device, queue);
-        if self.canals_on {
+        self.canals_planned = if self.canals_on {
             let rivers = &self.river_segs[..self.river_count as usize];
-            self.canal_survey = Some(canal::Survey::new(world, self.scale.cell_m, rivers, &self.settlements));
+            canal::Survey::new(world, self.scale.cell_m, rivers, &self.settlements)
+        } else {
+            canal::Survey::default()
+        };
+        if self.canals_on || !self.canals_drawn.is_empty() {
+            self.canal_survey = Some(self.canals_planned.clone().with(&self.canals_drawn, world, self.scale.cell_m));
         }
         self.lay_railways(device, queue, world);
+    }
+
+    /// Finds the way for a canal drawn by `pins` (`canal::Sketch::find`).
+    pub fn find_canal(&self, world: &World, pins: &[glam::DVec2], class: canal::Class) -> Result<canal::Sketch, canal::Trouble> {
+        let rivers = &self.river_segs[..self.river_count as usize];
+        canal::Sketch::find(world, self.scale.cell_m, rivers, &self.settlements, pins, class)
+    }
+
+    /// Digs the canals drawn by hand, and fills in those no longer among them. The railways stay
+    /// where they are.
+    pub fn set_drawn_canals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World, drawn: Vec<canal::Sketch>) {
+        if self.canals_drawn == drawn {
+            return;
+        }
+        self.canals_drawn = drawn;
+        // The ways are read off the bare ground, so all of it goes for the length of the read.
+        let railways = std::mem::take(&mut self.planned.1);
+        self.canals = canal::Canals::default();
+        self.canal_pending = None;
+        self.canal_survey = Some(self.canals_planned.clone().with(&self.canals_drawn, world, self.scale.cell_m));
+        self.cross(device, queue);
+        self.step_canals(device, queue, cfg!(not(target_arch = "wasm32")));
+        self.planned.1 = railways;
+        self.cross(device, queue);
+    }
+
+    /// What kept the last canal drawn from being dug.
+    pub fn canal_trouble(&self) -> Option<canal::Trouble> {
+        self.canals.troubles.last().copied().flatten()
     }
 
     /// Reads the finished ground at `probes`, at its finest band whatever view was drawn last.
