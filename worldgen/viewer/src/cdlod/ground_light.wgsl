@@ -137,7 +137,7 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         li.hearth = u.hearth;
         li.half_width_m = u.sun.w;
         li.cloud = cloud_at(vec3<f32>(xz.x, y0, xz.y));
-        li.lift = LIGHTNING_LIFT * lightning() + splash(xz, art) - select(WET_DROP * u.weather_ground.x, 0.0, id == MAT_SNOW);
+        li.lift = weather_lift(id, xz, li.cloud, 1.0) + splash(xz, art);
         // Broad light: the normals of the dabs two art pixels round, on the same surface.
         var nsum = n;
         let offs = array<vec2<f32>, 4>(right * 2.0, -right * 2.0, up * 2.0, -up * 2.0);

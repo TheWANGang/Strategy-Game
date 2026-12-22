@@ -329,7 +329,7 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     li.hearth = u.hearth;
     li.half_width_m = u.sun.w;
     li.cloud = cloud_at(world);
-    li.lift = LIGHTNING_LIFT * lightning() - select(0.5 * WET_DROP * u.weather_ground.x, 0.0, id == MAT_SNOW);
+    li.lift = weather_lift(id, world.xz, li.cloud, 0.5);
     // The surface's broad light, from the normals of the neighbouring art pixels on the same
     // surface, for the contrast budget.
     {

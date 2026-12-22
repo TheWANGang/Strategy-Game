@@ -64,6 +64,17 @@ fn snow_covers(n: vec3<f32>, xz: vec2<f32>, art: f32) -> bool {
     return drift < amount * 1.15 * smoothstep(0.55, 0.95, n.y);
 }
 
+// What the weather adds to a surface's light, in steps. Snow stays bright under cloud (its
+// lower shades are violet and read as shadow) and rolls gently in drifts.
+fn weather_lift(id: u32, xz: vec2<f32>, cloud: f32, wet_share: f32) -> f32 {
+    let flash = LIGHTNING_LIFT * lightning();
+    if id == MAT_SNOW {
+        let roll = 0.65 * vnoise(xz / 34.0, 323u) + 0.35 * vnoise(xz / 9.0, 324u);
+        return flash + CLOUD_DROP * cloud + (roll - 0.4) * 2.4;
+    }
+    return flash - WET_DROP * wet_share * u.weather_ground.x;
+}
+
 // A drop landing on this dab: one dab flashes a shade lighter for a moment.
 const SPLASH_SHARE: f32 = 0.022;
 
@@ -115,7 +126,8 @@ fn falling(air: vec2<f32>) -> vec2<u32> {
     let lean = clamp(dot(vec3<f32>(WEATHER_WIND.x, 0.0, WEATHER_WIND.y), u.cam_right.xyz) * u.weather_ground.z * 0.035, -0.6, 0.6);
     let rain = u.weather.y * share;
     if rain_streak(q, lean, 0.22 * rain, 7.0, 95.0, 341u) {
-        return vec2<u32>(MAT_WATER, 5u);
+        // Not the lightest shade: that is foam's.
+        return vec2<u32>(MAT_WATER, 4u);
     }
     if rain_streak(q + 11.0, lean, 0.32 * rain, 4.0, 62.0, 351u) {
         return vec2<u32>(MAT_WATER, 3u);
