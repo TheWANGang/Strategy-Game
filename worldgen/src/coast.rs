@@ -798,6 +798,7 @@ fn shape_shores(grid: &mut WorldGrid, cell_m: f32) -> Vec<f32> {
     let n = grid.len();
     let w = grid.width;
     let outlet: Vec<bool> = (0..n).map(|i| !land(grid, i)).collect();
+    let sea_dist = distance_from(grid, |i| !land(grid, i));
     let dr = landforms::route(grid, &grid.elevation_m, &outlet);
     // Rivers keep their mouths: never raise a cell that drains a real catchment.
     let stream_area = ((2e6 / (cell_m * cell_m)) as u32).max(3);
@@ -817,15 +818,31 @@ fn shape_shores(grid: &mut WorldGrid, cell_m: f32) -> Vec<f32> {
                 }
             }
         }
+        // Maximum height of immediate inland neighbours (`sea_dist > sea_dist[i]`): a wave-cut
+        // sea cliff exposes the face of the land behind it, never raising a freestanding coastal
+        // parapet wall higher than the ground immediately inland (which trapped circular crater
+        // ponds and coast-parallel trenches behind headlands!).
+        let di = sea_dist[i];
+        let mut inland_max = src[i];
+        for k in 0..8 {
+            if let Some((nx, ny)) = grid.step(x, y, D8_DX[k], D8_DY[k]) {
+                let ni = ny * w + nx;
+                if land(grid, ni) && sea_dist[ni] > di + 0.2 {
+                    inland_max = inland_max.max(src[ni]);
+                }
+            }
+        }
         let rock = Rock::from_u8(grid.rock[i]);
         let hold = smooth01(0.5, 1.4, rock.critical_slope());
         let e = exposure(grid, i, cell_m);
         let cliff = hold * smooth01(0.15, 0.5, e) * smooth01(12.0, 60.0, rise);
         cliff_of[i] = cliff;
         if cliff > 0.25 && dr.area[i] < stream_area {
-            // Cliff top: the shore cell keeps most of the height behind it.
-            let top = rise * (0.45 + 0.4 * cliff);
-            grid.elevation_m[i] = grid.elevation_m[i].max(top);
+            // Cliff top: rises steeply from the sea up toward (never above) the land behind it.
+            let top = (rise * (0.45 + 0.4 * cliff)).min(inland_max * 0.96);
+            if top > grid.elevation_m[i] {
+                grid.elevation_m[i] = top;
+            }
         } else if cliff < 0.16 && dr.area[i] < stream_area {
             // Soft, low, sheltered shore: shelve gently toward sea level as a walkable beach.
             let beach_t = 1.0 - smooth01(0.02, 0.16, cliff);

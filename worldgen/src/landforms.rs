@@ -439,18 +439,53 @@ fn glaciate(
         let wall = bed[c] + (h[i] - bed[c]) * t * t;
         h[i] = h[i].min(wall);
     }
-    // Kettle holes and hummocky moraine on the lowland till sheet.
-    let kfreq = (rows as f32 / 3.0).max(8.0);
+    // Kettle holes and hummocky moraine ONLY on genuinely gentle lowland till plains
+    // (never punching isolated 1-cell circular crater pits halfway up steep rocky hillsides!).
+    let kfreq = (rows as f32 / 5.5).max(6.0);
+    let src_h = h.to_vec();
     for i in 0..n {
-        if is_sea[i] || h[i] > terminus.max(peak_m * 0.25) || glacier[i] {
+        if is_sea[i] || src_h[i] > terminus.max(peak_m * 0.22) || glacier[i] {
             continue;
         }
-        let u = ((i % w) as f32 + 0.5) / w as f32;
-        let v = ((i / w) as f32 + 0.5) / rows as f32;
+        let (x, y) = (i % w, i / w);
+        let mut max_diff = 0.0_f32;
+        let mut near_sea = false;
+        // Keep kettle basins well back from the coast. A one-cell land buffer was not enough:
+        // a single punched depression just behind a headland became a perched circular pond
+        // encircled by the coast's natural scarps.
+        for dy in -3..=3 {
+            for dx in -3..=3 {
+                if dx * dx + dy * dy > 9 {
+                    continue;
+                }
+                if let Some((nx, ny)) = grid.step(x, y, dx, dy) {
+                    if is_sea[ny * w + nx] {
+                        near_sea = true;
+                        break;
+                    }
+                }
+            }
+            if near_sea {
+                break;
+            }
+        }
+        for d in 0..8 {
+            if let Some((nx, ny)) = grid.step(x, y, D8_DX[d], D8_DY[d]) {
+                let ni = ny * w + nx;
+                max_diff = max_diff.max((src_h[ni] - src_h[i]).abs());
+            }
+        }
+        // Require a gentle till plain (`max_diff < 9 m` per cell) back from immediate sea cliffs.
+        if near_sea || max_diff > 9.0 {
+            continue;
+        }
+        let flat_w = 1.0 - (max_diff / 9.0);
+        let u = (x as f32 + 0.5) / w as f32;
+        let v = (y as f32 + 0.5) / rows as f32;
         let k = kettle.fbm_map(u, v, kfreq, aspect, 2, 2.0, 0.5, grid.wrap());
-        let thr = 0.62 - 0.2 * legacy;
-        if k > thr && h[i] > 4.0 {
-            h[i] -= ((k - thr) * 60.0 * legacy).min(h[i] - 2.0);
+        let thr = 0.62 - 0.18 * legacy;
+        if k > thr && src_h[i] > 5.0 {
+            h[i] -= ((k - thr) * 24.0 * legacy * flat_w).min(src_h[i] - 2.5);
         }
     }
 }

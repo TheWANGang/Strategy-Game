@@ -96,8 +96,9 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     var elev = 0.0;
     var moist = 0.0;
     var twi_reg = 0.0;
-    var wet_b = 0.0; // B-spline share of wet cells: a smooth, rounded field
+    var wet_b = 0.0;   // B-spline share of lake cells: a smooth, rounded field
     var lvl_b = 0.0;
+    var depth_b = 0.0; // B-spline lake depth below `m.g`
     var is_sea = false; // a cell the ground here is blended from is sea
     for (var dy = -1; dy <= 2; dy++) {
         let yy = clamp(i0.y + dy, 0, h - 1);
@@ -106,40 +107,38 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
             let xx = wrap_coord(i0.x + dx, w, do_wrap);
             let m = textureLoad(macro_tex, vec2<i32>(xx, yy), 0);
             let wt = wx[dx + 1] * wy_k;
-            elev += m.r * wt;
+            let is_lake_cell = m.g > NO_WATER * 0.5 && abs(m.g - p.misc.w) >= 0.05;
+            // Interpolate the filled basin surface `max(m.r, m.g + 0.22)` across lake cells so a
+            // deep lake bed `m.r` never drags the surrounding dry shore down into a circular
+            // B-spline moat requiring a raised ring wall!
+            elev += select(m.r, max(m.r, m.g + 0.22), is_lake_cell) * wt;
             is_sea = is_sea || (abs(m.g - p.misc.w) < 0.05 && wt > 1e-4);
-            // Lakes only: the sea is handled below, by the bed alone.
-            if m.g > NO_WATER * 0.5 && abs(m.g - p.misc.w) >= 0.05 {
+            if is_lake_cell {
                 wet_b += wt;
                 lvl_b += m.g * wt;
+                depth_b += max(m.g - m.r, 2.4) * wt;
             }
             moist += m.b * wt;
             twi_reg += m.a * wt;
         }
     }
 
-    // Lakes and rivers: the water plane reaches as far as the smooth (B-spline) wet share
-    // does, at the wet cells' level, and the shore is wherever the smooth bed crosses it.
-    // Where the share fades out, the bed is lifted a few metres above the water so it cannot
-    // spill over low ground nearby; the lift follows the smooth share, never the 100 m grid.
-    // (A threshold on the 2x2 nearest cells outlined lakes in squares.)
+    // Lakes: interpolate the un-excavated filled surface across the shore (zero B-spline moat
+    // or raised circular embankment ring), and carve the lake bowl smoothly inside `wet_w > 0.30`.
     var water = NO_WATER;
     if wet_b > 1e-4 {
         let level = lvl_b / wet_b;
-        // Perturb the B-spline wet-share contour slightly with smooth world noise so 1-cell
-        // tarns/kettles form organic coves instead of geometric circles, and hold the rim just
-        // 0.30 m above water (flush natural shore, never a 4 m artificial reservoir ring wall!).
-        let shore_wob = (vnoise(world_xz / 52.0, 43u) - 0.5) * 0.14
-            + (vnoise(world_xz / 23.0, 47u) - 0.5) * 0.06;
-        let wet_w = clamp(wet_b + shore_wob * smoothstep(0.04, 0.25, wet_b) * (1.0 - smoothstep(0.55, 0.85, wet_b)), 0.0, 1.0);
-        let bank = smoothstep(0.05, 0.30, wet_w) * (1.0 - smoothstep(0.30, 0.58, wet_w));
-        elev = mix(elev, max(elev, level + 0.30), bank);
+        let mean_depth = depth_b / wet_b;
+        let shore_wob = (vnoise(world_xz / 58.0, 43u) - 0.5) * 0.12
+            + (vnoise(world_xz / 24.0, 47u) - 0.5) * 0.05;
+        let wet_w = clamp(wet_b + shore_wob * smoothstep(0.05, 0.26, wet_b) * (1.0 - smoothstep(0.55, 0.85, wet_b)), 0.0, 1.0);
+        let sill = smoothstep(0.02, 0.30, wet_w) * (1.0 - smoothstep(0.30, 0.46, wet_w));
+        elev = max(elev, mix(elev, level + 0.22, sill));
         if wet_w > 0.30 {
             water = level;
+            let bowl = smoothstep(0.30, 0.72, wet_w);
+            elev = mix(elev, min(elev, level - mean_depth), bowl);
         }
-        // Well inside the wet share the bed eases under the water, so dry banks blended in by
-        // the B-spline don't poke islands and foam rings up through the lake.
-        elev = mix(elev, min(elev, level - 2.6), smoothstep(0.52, 0.84, wet_w));
     }
     g_wet_share = smoothstep(0.1, 0.4, wet_b);
     // The sea is one level everywhere: wherever the ground is blended from a sea cell, the sea
@@ -365,18 +364,28 @@ fn rock_relief(xz: vec2<f32>, base: f32, rock: vec4<f32>, grad: vec2<f32>, conve
         proud = stand * stand / (stand + k_b) * hard;
     }
 
-    // Natural non-periodic drainage hollows on softer slopes (replaces periodic cos() stripes).
-    let gully_mask = smoothstep(0.08, 0.42, slope) * (1.0 - 0.55 * hard) * (0.45 + 0.55 * (1.0 - convex));
+    // Natural concave hillside swales on softer slopes via derivative-damped gradient noise
+    // (after Quilez): carves open hollows without `1 - |2n - 1|` zero-contour folding, which
+    // previously dug closed 6-14 m circular ring moats around every `vnoise > 0.5` patch!
+    let gully_mask = smoothstep(0.10, 0.44, slope) * (1.0 - 0.55 * hard) * (0.45 + 0.55 * (1.0 - convex));
     var gully = 0.0;
     if gully_mask > 0.01 {
-        let gw = vec2<f32>(
-            vnoise(xz / 210.0, 183u) - 0.5,
-            vnoise(xz / 210.0 + vec2<f32>(9.4, 6.1), 185u) - 0.5,
-        ) * 75.0;
-        let gp = xz + gw;
-        let r0 = 1.0 - abs(vnoise(gp / 170.0, 171u) * 2.0 - 1.0);
-        let r1 = 1.0 - abs(vnoise(gp / 68.0 + vec2<f32>(7.3, 13.1), 179u) * 2.0 - 1.0);
-        gully = -(pow(r0, 3.0) * 14.0 * band(170.0, texel) + pow(r1, 3.0) * 6.0 * band(68.0, texel)) * gully_mask;
+        var gd = vec2<f32>(0.0);
+        let q0 = xz / 190.0;
+        let e = 0.08;
+        let n0 = gnoise(q0, 171u) - 0.5;
+        let d0 = vec2<f32>(gnoise(q0 + vec2<f32>(e, 0.0), 171u) - 0.5 - n0,
+                           gnoise(q0 + vec2<f32>(0.0, e), 171u) - 0.5 - n0) / e;
+        gd += d0;
+        let s0 = min(n0, 0.0) * 16.0 / (1.0 + 0.75 * dot(gd, gd)) * band(190.0, texel) * graded(190.0, valley);
+
+        let q1 = xz / 76.0 + vec2<f32>(7.3, 13.1);
+        let n1 = gnoise(q1, 179u) - 0.5;
+        let d1 = vec2<f32>(gnoise(q1 + vec2<f32>(e, 0.0), 179u) - 0.5 - n1,
+                           gnoise(q1 + vec2<f32>(0.0, e), 179u) - 0.5 - n1) / e;
+        gd += d1;
+        let s1 = min(n1, 0.0) * 6.5 / (1.0 + 0.75 * dot(gd, gd)) * band(76.0, texel) * graded(76.0, valley);
+        gully = (s0 + s1) * gully_mask;
     }
 
     // No periodic elevation-based `fract(base / t)` terrace rings: they wrap around peaks as
@@ -689,14 +698,22 @@ fn ground_base(world_xz: vec2<f32>, texel: f32, soil_texel: f32) -> GroundBase {
     // Relief calms toward sea level, smoothly by height. (A switch on "this cell is next to
     // water" cut a 100 m-cell outline through the relief: a step of several metres along
     // straight edges and right-angle corners.)
-    var water_fade = 0.15 + 0.85 * smoothstep(p.misc.w * relief + 0.5, p.misc.w * relief + 8.0, bed);
+    // Relief calms toward sea and lake levels over a broad 36 m vertical ramp (a tight 7.5 m
+    // ramp multiplied by negative `rr.x` folded rising shores backward into contour trenches
+    // and inland sea-level sinkholes).
+    let sea_lvl = p.misc.w * relief;
+    var water_fade = 0.15 + 0.85 * smoothstep(sea_lvl + 0.5, sea_lvl + 36.0, bed);
+    var clearance = max(bed - sea_lvl, 0.0);
     if water > NO_WATER * 0.5 {
-        // Lake beds and shores calm the same way toward the lake's level, faded in with the
-        // (continuous) share of wet corners so no cell edge shows.
-        let lake_fade = 0.15 + 0.85 * smoothstep(water + 0.5, water + 8.0, bed);
+        let lake_fade = 0.15 + 0.85 * smoothstep(water + 0.5, water + 32.0, bed);
         water_fade = min(water_fade, mix(1.0, lake_fade, smoothstep(0.0, 0.5, wet_share)));
+        clearance = min(clearance, mix(clearance, max(bed - water, 0.0), smoothstep(0.0, 0.5, wet_share)));
     }
-    bed += rr.x * water_fade;
+    var dr = rr.x * water_fade;
+    if bed > sea_lvl + 0.25 {
+        dr = max(dr, -clearance * 0.58 - 0.20);
+    }
+    bed += dr;
     bed += soil_relief(world_xz, vec2<f32>(gx, gz) / gstep, soil_texel) * water_fade;
     return GroundBase(bed, water, rr.y, macro_s.b, twi_reg);
 }
@@ -1079,7 +1096,8 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
             g_stream = pack_stream(r_s, r_n);
         }
         if prof_den > 0.0 {
-            cut = smax_zero(bed0 - prof_num / prof_den, 2.8) * (prof_fade / prof_den);
+            let max_cut = r_hw * 2.6 + r_depth * 2.2 + 0.85;
+            cut = min(smax_zero(bed0 - prof_num / prof_den, 2.8) * (prof_fade / prof_den), max_cut);
         }
         if cut > 0.0 {
             bed = bed0 - cut;

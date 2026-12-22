@@ -40,6 +40,8 @@ impl Ord for HeapNode {
 /// Closed hollows deeper than this hold a lake; shallower ones have silted up to the level they
 /// spill at, and lie as flat wet ground.
 pub const LAKE_MIN_DEPTH_M: f32 = 3.0;
+const COASTAL_LAKE_BUFFER_CELLS: i32 = 2;
+const COASTAL_MINOR_LAKE_MAX_DEPTH_M: f32 = 24.0;
 
 /// Runs Priority-Flood sink filling, assigns `water_level_m`, labels connected water basins
 /// (ocean vs inland sea vs lake), computes D8 flow directions/accumulation, and flags rivers/coasts.
@@ -113,10 +115,28 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
     for (i, &filled_elev) in filled.iter().enumerate() {
         let is_land = grid.is_land(i);
         let depth = filled_elev - grid.elevation_m[i];
+        // Tiny shallow depressions just behind a coast become isolated circular ponds rather
+        // than coherent lakes. Silt those back to their spill level; deeper basins (including
+        // real coastal tarns) remain water.
+        let coastal_minor_lake =
+            if is_land && depth > LAKE_MIN_DEPTH_M && depth <= COASTAL_MINOR_LAKE_MAX_DEPTH_M {
+                let (x, y) = grid.coords(i);
+                (-COASTAL_LAKE_BUFFER_CELLS..=COASTAL_LAKE_BUFFER_CELLS).any(|dy| {
+                    (-COASTAL_LAKE_BUFFER_CELLS..=COASTAL_LAKE_BUFFER_CELLS).any(|dx| {
+                        dx * dx + dy * dy
+                            <= COASTAL_LAKE_BUFFER_CELLS * COASTAL_LAKE_BUFFER_CELLS
+                            && grid
+                                .step(x, y, dx, dy)
+                                .is_some_and(|(nx, ny)| !grid.is_land(ny * w + nx))
+                    })
+                })
+            } else {
+                false
+            };
         if !is_land {
             grid.water_level_m[i] = grid.sea_level_m;
             grid.bathymetry_m[i] = (grid.sea_level_m - grid.elevation_m[i]).max(0.0);
-        } else if depth > LAKE_MIN_DEPTH_M {
+        } else if depth > LAKE_MIN_DEPTH_M && !coastal_minor_lake {
             grid.water_level_m[i] = filled_elev;
             grid.bathymetry_m[i] = depth;
         } else {
@@ -319,4 +339,35 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
         100.0
     };
     (pct, lake_count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::WorldPreset;
+
+    #[test]
+    fn shallow_coastal_pits_are_filled_but_deeper_tarns_remain() {
+        let mut grid = WorldGrid::new(9, 9, false, false);
+        grid.elevation_m.fill(100.0);
+        for y in 0..grid.height {
+            grid.elevation_m[y * grid.width + 8] = -100.0;
+        }
+
+        let shallow_coastal = 4 * grid.width + 6;
+        let deep_coastal = 2 * grid.width + 6;
+        let inland_tarn = 4 * grid.width + 4;
+        grid.elevation_m[shallow_coastal] = 80.0;
+        grid.elevation_m[deep_coastal] = 70.0;
+        grid.elevation_m[inland_tarn] = 50.0;
+
+        let mut params = WorldParams::from_preset(WorldPreset::Continents, 1, 1);
+        params.width = grid.width as u32;
+        params.height = grid.height as u32;
+        run_hydrology(&mut grid, &params);
+
+        assert_eq!(grid.bathymetry_m[shallow_coastal], 0.0);
+        assert!(grid.bathymetry_m[deep_coastal] > 0.0);
+        assert!(grid.bathymetry_m[inland_tarn] > 0.0);
+    }
 }

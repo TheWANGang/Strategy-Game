@@ -143,7 +143,9 @@ fn fs_lattice(i: GridOut) -> GOut {
 
     if slope_m > 0.85 && mat_id > 0u {
         let y_cell = i32(floor(i.world_y / fine));
-        if slope_m > 1.20 {
+        // Only waterfalls need stepped vertical dabs. Snapping land-cliff dabs to world-height
+        // rows made visible terraces across otherwise continuous coastal slopes.
+        if slope_m > 1.20 && mat_id == MAT_WATER {
             dab_y = (f32(y_cell) + 0.5) * fine;
         }
         if mat_id == MAT_WATER {
@@ -179,13 +181,19 @@ fn fs_lattice(i: GridOut) -> GOut {
                 albedo = vec4<f32>(lt_shade(MAT_WATER, clamp(final_band, 1, 5)), f32(final_band) / 8.0);
             }
         } else if slope_m > 1.45 {
-            // Crisp horizontal rock strata & blocky cliff facets on steep mountain walls.
+            // Weathered, irregular cliff facets. A fixed world-height strata period made
+            // horizontal zebra bands on every steep face, regardless of the underlying rock.
             let cliff_k = clamp((slope_m - 1.45) * 0.50, 0.0, 1.0);
-            let strata_y = i32(floor((i.world_y + (hash2(c, 521u) - 0.5) * fine * 1.6) / (fine * 2.0)));
-            let h_strata = hash2(vec2<i32>(strata_y, (c.x + c.y) / 4), 523u);
+            let h_facet = vnoise(
+                vec2<f32>(
+                    i.world_xz.x / 95.0 + i.world_xz.y / 230.0,
+                    i.world_y / 46.0 + i.world_xz.y / 190.0,
+                ),
+                523u,
+            );
             let h_block = hash2(vec2<i32>(c.x * 3 + c.y * 5, y_cell), 529u);
             let base_lvl = albedo.a * 8.0;
-            let delta = ((h_strata - 0.5) * 1.1 + (h_block - 0.5) * 0.65) * cliff_k;
+            let delta = ((h_facet - 0.5) * 0.60 + (h_block - 0.5) * 0.45) * cliff_k;
             let idx = clamp(i32(floor(base_lvl + delta + 0.5)), 0, 5);
             albedo = vec4<f32>(lt_shade(mat_id, idx), clamp((base_lvl + delta) / 8.0, 0.0, 1.0));
         }
