@@ -24,7 +24,7 @@ const RAIL_BED_M: f32 = 1.0;
 struct RailNear {
     d: f32,     // from the centreline (m)
     level: f32, // rail level there (m)
-    hw: f32,    // half the levelled strip (m)
+    hw: f32,    // half the levelled strip on this side (m)
     way: f32,
 }
 
@@ -42,13 +42,16 @@ fn rail_near(xz: vec2<f32>) -> RailNear {
     let b = clamp(vec2<i32>(floor(xz / RAIL_BIN_M)), vec2<i32>(0), dims - 1);
     let at = 4u + u32(b.y * dims.x + b.x);
     for (var k = rail_words[at]; k < rail_words[at + 1u]; k++) {
-        let s = rail_words[2] + rail_words[k] * 8u;
+        let s = rail_words[2] + rail_words[k] * 10u;
         let p0 = vec2<f32>(rail_f(s), rail_f(s + 1u));
         let ba = vec2<f32>(rail_f(s + 2u), rail_f(s + 3u)) - p0;
         let t = clamp(dot(xz - p0, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
         let d = length(xz - p0 - ba * t);
         if d < o.d && d < RAIL_REACH_M {
-            o = RailNear(d, mix(rail_f(s + 4u), rail_f(s + 5u), t), rail_f(s + 6u), rail_f(s + 7u));
+            let rel = xz - p0;
+            let platform_side = ba.x * rel.y - ba.y * rel.x > 0.0;
+            let hw = select(rail_f(s + 9u), mix(rail_f(s + 6u), rail_f(s + 7u), t), platform_side);
+            o = RailNear(d, mix(rail_f(s + 4u), rail_f(s + 5u), t), hw, rail_f(s + 8u));
         }
     }
     return o;

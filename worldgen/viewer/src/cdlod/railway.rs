@@ -582,7 +582,7 @@ impl Train {
                 + DVec3::new(0.57 * blow + (r0 - 0.5) * (0.6 + age_s * 1.1), up + (r1 - 0.5) * (0.3 + age_s * 0.9), -0.82 * blow + (hash(id, 9) % 100) as f64 * 0.01 * (0.6 + age_s * 1.1));
             let a = age_s / PUFF_LIFE_S;
             let grow = 0.6 + (1.2 + 1.5 * pull) * (1.0 - (-age_s * 0.7).exp());
-            let r = grow * (0.55 + 0.9 * r1) * (1.0 - a).sqrt() * (0.45 + 0.55 * pull);
+            let r = grow * (0.55 + 0.9 * r1) * (1.0 - a).sqrt() * (0.62 + 0.38 * pull);
             let l = origin.to_local(c);
             out.puffs.push(Puff { centre: [l.x, l.y, l.z, r as f32], age: [a as f32, r0 as f32, pull as f32, 0.0] });
         }
@@ -607,18 +607,24 @@ impl Railways {
     /// The line's marks on the ground for the shaders (rail_ground.wgsl): a coarse grid of
     /// bins, then the segments they list.
     /// `[bins x, bins z, first segment word, segments]`, bin offsets, bin lists, segments
-    /// (`x0 z0 x1 z1 level0 level1 half-width way`, f32 bits).
+    /// (`x0 z0 x1 z1 level0 level1 half0 half1 way other-half`: half the strip's width on the
+    /// platform's side at each end and on the other side; f32 bits).
     pub fn ground_words(&self, world_m: (f64, f64)) -> Vec<u32> {
-        let mut segs: Vec<[f32; 8]> = Vec::new();
+        let mut segs: Vec<[f32; 10]> = Vec::new();
         for line in &self.lines {
             let n = line.points.len();
+            // The strip widens toward a station, on the platform's side, over some 60 m.
+            let half = |i: usize| {
+                let from_end = i.min(n - 1 - i) as f64 * line.step;
+                let t = ((PLATFORM_M + 70.0 - from_end) / 60.0).clamp(0.0, 1.0) as f32;
+                FORMATION_HALF_M + (STATION_HALF_M - FORMATION_HALF_M) * t * t * (3.0 - 2.0 * t)
+            };
             for i in 0..n - 1 {
                 let (a, b) = (line.points[i], line.points[i + 1]);
-                let from_end = (i.min(n - 2 - i)) as f64 * line.step;
-                let hw = if from_end < PLATFORM_M + 24.0 { STATION_HALF_M } else { FORMATION_HALF_M };
                 segs.push([
                     a.x as f32, a.y as f32, b.x as f32, b.y as f32,
-                    line.level[i] as f32, line.level[i + 1] as f32, hw, line.way[i] as u32 as f32,
+                    line.level[i] as f32, line.level[i + 1] as f32, half(i), half(i + 1),
+                    line.way[i] as u32 as f32, FORMATION_HALF_M,
                 ]);
             }
         }

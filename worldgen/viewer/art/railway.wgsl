@@ -487,7 +487,7 @@ fn coach_paint(q: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px: f32) -> Pain
     if px < 0.4 && abs(q.y - 4.05) < max(0.09, px * 0.5) {
         return Paint(MAT_THATCH, 0.8, 0.0); // the gilt line between
     }
-    return Paint(MAT_CRIMSON, 0.1, shade + 0.08 * (1.0 - smoothstep(2.0, 3.0, q.y)));
+    return Paint(MAT_CRIMSON, 0.6, shade + 0.08 * (1.0 - smoothstep(2.0, 3.0, q.y)));
 }
 
 fn engine_paint(q: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px: f32) -> Paint {
@@ -515,7 +515,7 @@ fn engine_paint(q: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px: f32) -> Pai
             if px < 0.45 && b < max(0.09, px * 0.5) {
                 return Paint(select(MAT_THATCH, MAT_STEEL, r.look.y == 1u), 0.4, 0.0);
             }
-            return Paint(coat, 0.1, 0.0);
+            return Paint(coat, 0.75, 0.0);
         }
         default: {}
     }
@@ -528,7 +528,7 @@ fn engine_paint(q: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px: f32) -> Pai
             return Paint(select(MAT_THATCH, MAT_CRIMSON, r.look.y == 1u), 0.4, 0.0);
         }
     }
-    return Paint(coat, 0.05, 0.0);
+    return Paint(coat, 0.7, 0.0);
 }
 
 fn wagon_paint(q: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px: f32) -> Paint {
@@ -582,7 +582,9 @@ fn steam_paint(d: vec3<f32>, n: vec3<f32>, r: f32, age: vec4<f32>, px: f32) -> P
     let c = vec3<i32>(floor(d / cs));
     let salt = 284u + u32(age.y * 511.0);
     let k = hash2(vec2<i32>(c.x ^ (c.z * 7919), c.y), salt);
-    if k < smoothstep(0.35, 1.0, age.x) * 0.9 {
+    // It thins from the rim inward, so a torn puff is a smaller rag, not a hollow shell.
+    let rim = 1.0 - clamp(dot(n, u.eye.xyz), 0.0, 1.0);
+    if k * 0.6 + 0.4 < smoothstep(0.25, 1.0, age.x) * (0.45 + 1.1 * rim) {
         return Paint(0u, 0.0, 0.0);
     }
     // Hard work puts soot in it, right at the chimney.
