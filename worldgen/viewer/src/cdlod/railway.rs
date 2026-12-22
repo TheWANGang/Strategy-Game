@@ -706,6 +706,8 @@ impl Railways {
                     door: true,
                     seed: hash(k as u32, end as u32),
                     span: settlement::Span { from: 0.0, until: 2.0 },
+                    built: 1.0,
+                    ruin: 0.0,
                 });
             }
         }
