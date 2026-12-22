@@ -26,6 +26,10 @@ const CLOUD_FLATTEN: f32 = 0.35;
 // the ground, wet and settled snow, stays.
 const SKY_GONE_M: f32 = 800.0;
 const SKY_WHOLE_M: f32 = 3600.0;
+// Rain and snow stay a little longer, so a wet turn still shows: a few clouds round the edge of
+// the view with their trails, and the middle open.
+const WET_GONE_M: f32 = 330.0;
+const WET_WHOLE_M: f32 = 2500.0;
 // Depth (as in `cloud_depth`) that clouds lose as they part, and that takes a whole shadow.
 const CLOUD_PARTS: f32 = 0.2;
 const SHADOW_PARTS: f32 = 0.42;
@@ -73,12 +77,15 @@ fn sky_at(xz: vec2<f32>) -> f32 {
 }
 
 fn any_weather() -> bool {
-    return max(u.weather.x, max(u.weather.y, max(u.weather.z, u.weather.w))) * sky_share() > 0.0 || u.disaster.w > 0.0;
+    return max(u.weather.x, max(u.weather.z, u.weather.w)) * sky_share() > 0.0 || max(u.weather.y, u.disaster.w) > 0.0;
 }
 
 // How much of the general weather is left at this zoom: 0 close to the land .. 1.
 fn sky_share() -> f32 {
-    return smoothstep(log2(SKY_GONE_M), log2(SKY_WHOLE_M), log2(max(u.sun.w, 1.0))); // even over a zoom
+    let wet = min(max(u.weather.y, u.weather.z) * 1.7, 1.0);
+    let gone = mix(log2(SKY_GONE_M), log2(WET_GONE_M), wet);
+    let whole = mix(log2(SKY_WHOLE_M), log2(WET_WHOLE_M), wet);
+    return smoothstep(gone, whole, log2(max(u.sun.w, 1.0))); // even over a zoom
 }
 
 // How deep inside a cloud a point of the layer is: under 0 outside, about 0.3 at the heart.
@@ -125,6 +132,17 @@ struct Puff {
     n: vec3<f32>,
 }
 
+// Where the middle of the view crosses the layer (world m): the sky opens there first.
+fn sky_middle() -> vec2<f32> {
+    return u.focus.xz + u.eye.xz / max(u.eye.y, 0.1) * (CLOUD_HEIGHT_M - u.focus.y) + u.origin.xz;
+}
+
+// Depth a cloud has lost at this zoom. `own`: 0..1, a puff goes a little before or after others.
+fn cloud_parted(xz: vec2<f32>, middle: vec2<f32>, own: f32) -> f32 {
+    let edge = min(distance(xz, middle) / (1.3 * u.sun.w), 1.0);
+    return CLOUD_PARTS * clamp((1.0 - sky_at(xz)) * (1.4 + 0.4 * own) - 0.9 * edge, 0.0, 1.0);
+}
+
 // The first puff of one size the ray meets, in closed form. `o`: on the plane over the tallest
 // cloud; `dir`: down the camera's ray. Walks the puff grid along the ray's longer axis.
 fn first_puff(o: vec3<f32>, dir: vec3<f32>, cell: f32, small: bool, before: Puff) -> Puff {
@@ -140,8 +158,7 @@ fn first_puff(o: vec3<f32>, dir: vec3<f32>, cell: f32, small: bool, before: Puff
     let tilt = select(way.x / way.y, way.y / way.x, x_major);
     let c0 = select(begin.x, begin.y, x_major);
     var best = before;
-    // Where the middle of the view crosses the layer.
-    let middle = u.focus.xz + dir.xz / dir.y * (CLOUD_HEIGHT_M - u.focus.y);
+    let middle = sky_middle();
     let flat = max(length(dir.xz), 0.05);
     let ahead = dir.xz / flat;
     // Nearest first, so a hit rules out the puffs behind it.
@@ -165,10 +182,7 @@ fn first_puff(o: vec3<f32>, dir: vec3<f32>, cell: f32, small: bool, before: Puff
             if (over - tallest) * flat > widest || -over * flat > widest || t_mid - widest * (1.0 - dir.y / flat) > best.t {
                 continue;
             }
-            // The middle opens first; each puff goes a little before or after its neighbours.
-            let parted = 1.0 - sky_at(at);
-            let edge = min(distance(at, middle) / (1.3 * u.sun.w), 1.0);
-            let d = cloud_depth(at) - CLOUD_PARTS * clamp(parted * (1.6 + 0.5 * h) - 0.75 * edge, 0.0, 1.0);
+            let d = cloud_depth(at) - cloud_parted(at, middle, h);
             if d <= 0.03 { // no stray puffs on their own
                 continue;
             }
@@ -217,7 +231,7 @@ fn cloud_seen(air: vec2<f32>, ground_y: f32) -> vec3<f32> {
     hit = first_puff(o, -u.eye.xyz, PUFF_SMALL_M, true, hit);
     hit = first_puff(o, -u.eye.xyz, PUFF_FINE_M, true, hit);
     let p = o - u.eye.xyz * hit.t;
-    let near = smoothstep(0.0, 0.75, sky_at(p.xz)); // what is left thins to nothing
+    let near = smoothstep(0.0, 0.45, sky_at(p.xz)); // what is left thins to nothing
     if hit.t > 1e8 || p.y < ground_y || near <= 0.0 {
         return vec3<f32>(0.0);
     }
@@ -232,7 +246,7 @@ fn cloud_seen(air: vec2<f32>, ground_y: f32) -> vec3<f32> {
     level += (vnoise(w / 60.0, 329u) - 0.5) * 0.8; // brushed edges between the shades
     // The more a cloud carries, and the more closed the sky, the heavier it looks.
     let storm = storm_at(p.xz);
-    level -= 0.5 * rain_at(p.xz) + 2.1 * storm + 0.8 * u.weather.z + 5.0 * clamp(sky_cover_at(p.xz) - 0.38, 0.0, 0.14);
+    level -= 0.5 * rain_at(p.xz) + 1.3 * storm + 0.8 * u.weather.z + 5.0 * clamp(sky_cover_at(p.xz) - 0.38, 0.0, 0.14);
     level += 4.6 * lightning_at(p.xz); // lit from within by its own strikes
     let general = mix(CLOUD_THIN, CLOUD_THICK, smoothstep(0.03, 0.26, depth));
     let share = near * mix(general, 1.0, smoothstep(0.1, 0.6, disaster_at(p.xz)));
@@ -411,6 +425,8 @@ fn storm_gloom(xz: vec2<f32>) -> f32 {
 
 // A drop landing on this dab: one dab flashes a shade lighter for a moment.
 const SPLASH_SHARE: f32 = 0.022;
+// Close to the land, where the clouds have parted, a few still tell that it rains.
+const SPLASH_CLOSE: f32 = 0.45;
 
 fn splash(xz: vec2<f32>, ground_y: f32, art: f32) -> f32 {
     let rain = rain_at(xz);
@@ -419,11 +435,11 @@ fn splash(xz: vec2<f32>, ground_y: f32, art: f32) -> f32 {
     }
     let c = vec2<i32>(floor(xz / art));
     let t = u.focus.w * 4.0 + hash2(c, 331u);
-    let hit = hash2(c + vec2<i32>(i32(floor(t)) * 17, 0), 332u) < SPLASH_SHARE * rain;
+    let hit = hash2(c + vec2<i32>(i32(floor(t)) * 17, 0), 332u) < SPLASH_SHARE * rain * mix(SPLASH_CLOSE, 1.0, sky_at(xz));
     if !hit || fract(t) >= 0.6 || !cloud_rains(xz) {
         return 0.0;
     }
-    return falling_share(xz);
+    return 1.0 - smoothstep(3000.0, 8000.0, u.sun.w);
 }
 
 // --- What falls through the air ---
@@ -474,7 +490,14 @@ struct Fall {
 // How thick a curtain gets, per sheet, and the flat steps it is drawn in.
 const CURTAIN_THICK: f32 = 0.62;
 const CURTAIN_STEPS: f32 = 14.0;
-// Rain meeting the ground throws up mist.
+// General rain is a trail under its cloud: it hangs from the base and thins out on the way down,
+// so all rain in view hangs from a cloud in view, and the land under it stays clear. How far
+// down it shows, as a share of the view's half-width and in metres. Splashes and wet ground tell
+// the rest. A disaster's rain falls all the way.
+const TRAIL_SHARE: f32 = 0.38;
+const TRAIL_LEAST_M: f32 = 260.0;
+const STREAK_SHADE: f32 = 0.4;
+// Rain meeting the ground throws up mist, in a disaster.
 const RAIN_MIST: f32 = 0.5;
 
 // `air` as for `cloud_seen`; `ground`: what the pixel shows, world metres.
@@ -500,7 +523,9 @@ fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
     let climb = u.eye.y / flat;
     let s0 = dot(ground.xz, e);
     // Mist drifts over the ground where the rain lands.
-    let core0 = smoothstep(0.03, 0.14, cloud_depth(ground.xz));
+    let core0 = severe * smoothstep(0.03, 0.14, cloud_depth(ground.xz));
+    let trail = clamp(TRAIL_SHARE * u.sun.w, TRAIL_LEAST_M, 0.75 * CLOUD_HEIGHT_M);
+    let middle = sky_middle();
     let drift = ground.xz + WEATHER_WIND * t * -9.0;
     var thick = RAIN_MIST * core0 * (0.4 + 1.2 * vnoise(drift / 210.0, 344u) * vnoise(drift / 70.0, 345u) * 2.0);
     for (var i = 0; i < 9; i++) {
@@ -512,7 +537,12 @@ fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
         }
         // The drop left its cloud upwind of here.
         let from_x = u.cam_right.xz * (-lean) * (CLOUD_HEIGHT_M - y);
-        let core = smoothstep(0.02, 0.13, cloud_depth(ground.xz + e * run + from_x));
+        let source = ground.xz + e * run + from_x;
+        var core = smoothstep(0.02, 0.13, cloud_depth(source) - cloud_parted(source, middle, 0.5));
+        // Each thread of the trail ends at its own height.
+        let thread = 0.6 + 0.8 * vnoise(vec2<f32>((q.x + q.y * lean) / 6.0, k), 346u);
+        let hangs = 1.0 - smoothstep(0.15, 1.0, (CLOUD_HEIGHT_M - y) / (trail * thread));
+        core *= mix(hangs, 1.0, severe);
         if core <= 0.0 {
             continue;
         }
@@ -525,7 +555,7 @@ fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
         let fold = 0.6 * vnoise(vec2<f32>(x / 13.0, (s.y + t * 38.0) / 110.0), salt)
             + 0.4 * vnoise(vec2<f32>(x / 4.5, (s.y + t * 64.0) / 60.0), salt + 1u);
         // A sheet comes in from nothing at the ground and at the clouds, so its ends don't show.
-        let ends = min(run / SHEET_GAP_M, 1.0) * clamp((CLOUD_HEIGHT_M - y) / (SHEET_GAP_M * climb), 0.0, 1.0);
+        let ends = min(run / SHEET_GAP_M, 1.0) * clamp((CLOUD_HEIGHT_M - y) / (0.25 * SHEET_GAP_M * climb), 0.0, 1.0);
         let band = select(smoothstep(0.3, 0.72, fold), 0.5, snowing); // snow hangs even, not in folds
         thick += ends * clamp(core * 1.6 - (1.0 - band) * 0.75, 0.0, 1.0) * (0.35 + 1.0 * band);
         if snowing {
@@ -533,9 +563,9 @@ fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
                 out.drop = 1.0;
                 out.drop_shade = 5;
             }
-        } else if rain_streak(s, lean, 0.20 * rain * core * near, 9.0 + 6.0 * core, 120.0, salt + 2u) {
+        } else if rain_streak(s, lean, 0.20 * sqrt(rain) * core * near, 9.0 + 6.0 * core, 120.0, salt + 2u) {
             // Nearer sheets are later in the walk and brighter.
-            out.drop = max(out.drop, 0.30 + 0.06 * f32(min(i, 4)));
+            out.drop = max(out.drop, mix(STREAK_SHADE * (0.4 + 0.6 * core), 0.30 + 0.06 * f32(min(i, 4)), severe));
         }
     }
     let share = 1.0 - exp(-thick * sky * CURTAIN_THICK * wet * select(1.0, 0.5, snowing));

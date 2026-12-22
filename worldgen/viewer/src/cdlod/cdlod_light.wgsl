@@ -414,7 +414,10 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     li.id = id;
     li.tone = ltone;
     li.sun = sun_level(n, u.sun.xyz);
-    li.sun_vis = sunlit(light_pos, n);
+    // People (class 0.88) take shade from what is about them, not from their own hats and arms,
+    // and no dark outline: they are a few dabs across.
+    let person = surf_class > 0.86 && surf_class < 0.9;
+    li.sun_vis = sunlit(light_pos + select(vec3<f32>(0.0), u.sun.xyz * 2.0, person), n);
     li.sky_vis = sky_vis;
     li.contact = contact;
     li.ground = surf_class < 0.85;
@@ -445,7 +448,7 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     // Silhouette edge on the side turned from the sun, where the thing is at least two
     // pixels thick there (so small crowns are not swallowed by their own outline).
     li.outline = false;
-    if surf_class > 0.84 {
+    if surf_class > 0.84 && !person {
         let sun2 = vec2<f32>(dot(u.sun.xyz, u.cam_right.xyz), dot(u.sun.xyz, u.cam_up.xyz));
         let offs = array<vec2<i32>, 4>(
             vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
