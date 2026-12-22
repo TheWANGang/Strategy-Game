@@ -235,14 +235,15 @@ impl RiverLevels {
                 y[i] = y[i].max(base[i]);
             }
         }
-        // A fall wears back upstream until its face can stand: about 2:1 in hard rock, a ramp
-        // in soft. From the bottom up, so the whole reach above grades down to it.
+        // A fall wears back upstream by stream power: big rivers grade gorges back to gentle
+        // ramps, while tiny headwater brooks (`q < 1 m^3/s`) lack the erosive power to saw deep
+        // slots back into coastal cliffs and instead tumble over them as natural cascades.
         for &i in order.iter().rev() {
             let nd = &self.nodes[i as usize];
             if nd.down != u32::MAX && !outlet[i as usize].is_finite() {
                 let dn = &self.nodes[nd.down as usize];
                 let len = ((dn.p[0] - nd.p[0]).powi(2) + (dn.p[1] - nd.p[1]).powi(2)).sqrt();
-                let steepest = 0.4 + 2.0 * nd.hard;
+                let steepest = (0.4 + 2.0 * nd.hard) + 2.2 / (1.0 + nd.q * 0.85);
                 y[i as usize] = y[i as usize].min(y[nd.down as usize] + steepest * len);
             }
         }
@@ -573,35 +574,78 @@ pub fn extract_river_network(
         }
     }
 
-    // A river cell says only that the stream passes somewhere through that cell, so its point
-    // is free within the cell. It settles like a string along the path with some give: drawn
-    // to the middle of its neighbours, and to a resting place of its own in the cell, which
-    // keeps a bend here and there. (Held at the cells' centres it drew the grid: right angles
-    // and staircases.)
-    let rest: Vec<[f32; 2]> = (0..w * h)
-        .map(|i| {
-            let c = centre(i);
-            let r = |salt: u32| {
-                let h = (i as u32).wrapping_mul(0x9E37_79B1) ^ salt.wrapping_mul(0x27D4_EB2F);
-                let h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
-                ((h ^ (h >> 12)) >> 8) as f32 / 16_777_216.0 - 0.5
-            };
-            [c[0] + r(1) * 0.8 * cell, c[1] + r(2) * 0.8 * cell]
+    // Count incoming donors per cell so confluences & springs stay anchored during smoothing.
+    let mut in_deg = vec![0u8; w * h];
+    for &i in &cells {
+        let ni = next[i];
+        if ni != usize::MAX {
+            in_deg[ni] = in_deg[ni].saturating_add(1);
+        }
+    }
+    // Spatially coherent low-frequency sub-cell meander offsets break collinear 0°/45°/90° grid
+    // runs smoothly without uncorrelated cell-to-cell jumps (which bent short headwater rills
+    // into hairpin loops!).
+    let cell_hash = |ix: i32, iy: i32, salt: u32| -> f32 {
+        let mut h_u = (ix as u32)
+            .wrapping_mul(0x9E37_79B1)
+            ^ (iy as u32).wrapping_mul(0x85EB_CA77)
+            ^ salt.wrapping_mul(0xC2B2_AE3D);
+        h_u ^= h_u >> 15;
+        h_u = h_u.wrapping_mul(0x2C1B_3C6D);
+        h_u ^= h_u >> 12;
+        (h_u >> 8) as f32 / 16_777_216.0
+    };
+    let smooth_offset = |idx: usize, salt: u32| -> f32 {
+        let fx = (idx % w) as f32 * 0.42 + 0.17;
+        let fy = (idx / w) as f32 * 0.42 + 0.31;
+        let ix = fx.floor() as i32;
+        let iy = fy.floor() as i32;
+        let tx = fx - fx.floor();
+        let ty = fy - fy.floor();
+        let sx = tx * tx * (3.0 - 2.0 * tx);
+        let sy = ty * ty * (3.0 - 2.0 * ty);
+        let a = cell_hash(ix, iy, salt);
+        let b = cell_hash(ix + 1, iy, salt);
+        let c = cell_hash(ix, iy + 1, salt);
+        let d = cell_hash(ix + 1, iy + 1, salt);
+        let ab = a + (b - a) * sx;
+        let cd = c + (d - c) * sx;
+        (ab + (cd - ab) * sy) - 0.5
+    };
+    let mut pos: Vec<[f32; 2]> = (0..w * h)
+        .map(|idx| {
+            let c = centre(idx);
+            if !t.is_land(idx) || t.bathymetry_m[idx] > 0.0 {
+                c
+            } else {
+                let amp = cell * 0.56;
+                [c[0] + smooth_offset(idx, 17) * amp, c[1] + smooth_offset(idx, 31) * amp]
+            }
         })
         .collect();
-    let mut pos: Vec<[f32; 2]> = (0..w * h).map(centre).collect();
     let mut next_pos = pos.clone();
-    for _ in 0..24 {
-        for &i in &cells {
-            let (ni, pr) = (next[i], trib[i]);
-            let c = centre(i);
-            for k in 0..2 {
-                let mid = if pr != usize::MAX { 0.5 * (pos[pr][k] + pos[ni][k]) } else { pos[i][k] };
-                let to = mid + (rest[i][k] - mid) * 0.15;
-                next_pos[i][k] = to.clamp(c[k] - 0.48 * cell, c[k] + 0.48 * cell);
+    for _ in 0..3 {
+        for &w_step in &[0.40_f32, -0.41_f32] {
+            for &i in &cells {
+                let ni = next[i];
+                let pr = trib[i];
+                let dominant_trunk = pr != usize::MAX
+                    && (in_deg[i] == 1
+                        || t.flow_accum[pr].saturating_mul(5)
+                            >= t.flow_accum[i].saturating_mul(3));
+                if dominant_trunk && ni != usize::MAX && in_network(ni) {
+                    let a = pos[pr];
+                    let c = pos[i];
+                    let b = pos[ni];
+                    let mx = 0.5 * (a[0] + b[0]) - c[0];
+                    let mz = 0.5 * (a[1] + b[1]) - c[1];
+                    next_pos[i] = [c[0] + w_step * mx, c[1] + w_step * mz];
+                } else {
+                    next_pos[i] = pos[i];
+                }
             }
+            std::mem::swap(&mut pos, &mut next_pos);
         }
-        std::mem::swap(&mut pos, &mut next_pos);
     }
 
     // Surface height & downstream accumulation order.
@@ -754,7 +798,10 @@ pub fn extract_river_network(
         let before = if trib[i] != usize::MAX {
             pos[trib[i]]
         } else {
-            [2.0 * pa[0] - pb[0], 2.0 * pa[1] - pb[1]]
+            let dx = pb[0] - pa[0];
+            let dz = pb[1] - pa[1];
+            let sway = smooth_offset(i, 73) * 0.42;
+            [pa[0] - dx + (-dz) * sway, pa[1] - dz + dx * sway]
         };
         let after = if next[ni] != usize::MAX && in_network(ni) {
             pos[next[ni]]

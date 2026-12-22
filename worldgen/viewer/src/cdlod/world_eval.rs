@@ -771,8 +771,9 @@ fn evaluate_correctness(
     }
 }
 
-/// Scans sliding land windows for cookie-cutter circular scarps/craters/domes by measuring
-/// radial gradient alignment `|<|grad e · r_hat|>|` across 360° around candidate centres.
+/// Scans sliding land windows for closed circular ridges/trenches. A real annular feature has
+/// opposite radial slopes on its inner and outer sides; one-sided slopes around a valley, hill,
+/// or island are not rings, even when their gradients happen to point toward a common centre.
 fn detect_local_ring_anomalies(t: &Terrain, cell_m: f32) -> (usize, f32) {
     let (w, h) = (t.width, t.height);
     if w < 24 || h < 24 {
@@ -796,13 +797,18 @@ fn detect_local_ring_anomalies(t: &Terrain, cell_m: f32) -> (usize, f32) {
             }
             for &rad in &[4.5f32, 6.5, 8.5] {
                 let ri = (rad + 1.5).ceil() as isize;
-                let mut signed_rad_sum = 0.0f32;
-                let mut mag_sum = 0.0f32;
+                let mut inside_rad_sum = 0.0f32;
+                let mut inside_rad_mag = 0.0f32;
+                let mut outside_rad_sum = 0.0f32;
+                let mut outside_rad_mag = 0.0f32;
                 let mut inner_mag_sum = 0.0f32;
                 let mut inner_pts = 0usize;
-                let mut pos_octants = 0u8;
-                let mut neg_octants = 0u8;
-                let mut steep_pts = 0usize;
+                let mut inside_pos_octants = 0u8;
+                let mut inside_neg_octants = 0u8;
+                let mut outside_pos_octants = 0u8;
+                let mut outside_neg_octants = 0u8;
+                let mut inside_pts = 0usize;
+                let mut outside_pts = 0usize;
                 for dy in -ri..=ri {
                     for dx in -ri..=ri {
                         let r = ((dx * dx + dy * dy) as f32).sqrt();
@@ -815,38 +821,55 @@ fn detect_local_ring_anomalies(t: &Terrain, cell_m: f32) -> (usize, f32) {
                             inner_pts += 1;
                             continue;
                         }
-                        if (r - rad).abs() > 1.35 || r < 1.0 {
+                        if r < 1.0 {
                             continue;
                         }
                         if mag < 0.14 {
                             continue;
                         }
-                        steep_pts += 1;
                         let rx = dx as f32 / r;
                         let ry = dy as f32 / r;
-                        // Signed radial gradient (`> 0` inward crater bowl, `< 0` outward mesa/dome):
-                        // hyperbolic mountain passes/saddles (`z = x^2 - y^2`) cancel out instead of false-firing.
                         let s_align = (g_x * rx + g_y * ry) / mag;
-                        signed_rad_sum += s_align * mag;
-                        mag_sum += mag;
                         let ang = (dy as f32).atan2(dx as f32).rem_euclid(2.0 * PI);
                         let oct = ((ang / (2.0 * PI)) * 8.0).floor() as u8 % 8;
-                        if s_align > 0.78 {
-                            pos_octants |= 1 << oct;
-                        } else if s_align < -0.78 {
-                            neg_octants |= 1 << oct;
+
+                        // Sample both walls of the annulus separately. A circular moat has
+                        // falling ground on one side and rising ground on the other; a bowl,
+                        // dome, river valley, or coast has the same radial slope sign on both.
+                        if r >= rad - 1.5 && r < rad - 0.55 {
+                            inside_rad_sum += s_align * mag;
+                            inside_rad_mag += mag;
+                            inside_pts += 1;
+                            if s_align > 0.72 {
+                                inside_pos_octants |= 1 << oct;
+                            } else if s_align < -0.72 {
+                                inside_neg_octants |= 1 << oct;
+                            }
+                        } else if r > rad + 0.55 && r <= rad + 1.5 {
+                            outside_rad_sum += s_align * mag;
+                            outside_rad_mag += mag;
+                            outside_pts += 1;
+                            if s_align > 0.72 {
+                                outside_pos_octants |= 1 << oct;
+                            } else if s_align < -0.72 {
+                                outside_neg_octants |= 1 << oct;
+                            }
                         }
                     }
                 }
-                let ring_mean = mag_sum / steep_pts.max(1) as f32;
                 let inner_mean = inner_mag_sum / inner_pts.max(1) as f32;
-                let same_sign_octs = pos_octants.count_ones().max(neg_octants.count_ones());
-                if steep_pts >= 14
-                    && same_sign_octs >= 7
-                    && mag_sum > 1e-3
-                    && inner_mean < ring_mean * 0.55
-                {
-                    let score = signed_rad_sum.abs() / mag_sum;
+                let inside_alignment = inside_rad_sum / inside_rad_mag.max(1e-3);
+                let outside_alignment = outside_rad_sum / outside_rad_mag.max(1e-3);
+                let inside_octs = inside_pos_octants.count_ones().max(inside_neg_octants.count_ones());
+                let outside_octs = outside_pos_octants.count_ones().max(outside_neg_octants.count_ones());
+                let closes_annulus = inside_pts >= 8
+                    && outside_pts >= 8
+                    && inside_octs >= 6
+                    && outside_octs >= 6
+                    && inside_alignment * outside_alignment < -0.35
+                    && inner_mean < (inside_rad_mag / inside_pts.max(1) as f32) * 0.55;
+                if closes_annulus {
+                    let score = inside_alignment.abs().min(outside_alignment.abs());
                     max_score = max_score.max(score);
                     if score > 0.80 {
                         if hits.iter().all(|&(hx, hy, _)| {
@@ -1917,6 +1940,105 @@ fn write_diagnostic_maps(out_dir: &str, seed: u64, world: &World, scale: &ScaleC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn terrain_from_elevation(width: usize, height: usize, elevation_m: Vec<f32>) -> Terrain {
+        let n = width * height;
+        let f32s = || vec![0.0; n];
+        let u8s = || vec![0; n];
+        Terrain {
+            width,
+            height,
+            wrap_x: false,
+            sea_level_m: 0.0,
+            elevation_m,
+            water_level_m: f32s(),
+            bathymetry_m: f32s(),
+            slope: f32s(),
+            temperature_c: f32s(),
+            moisture: f32s(),
+            wind_x: f32s(),
+            wind_y: f32s(),
+            flow_accum: vec![0; n],
+            basin_id: vec![0; n],
+            plate_id: vec![0; n],
+            flow_dir: u8s(),
+            material_id: u8s(),
+            biome_id: u8s(),
+            resource_mask: u8s(),
+            flags: vec![flags::IS_LAND; n],
+            shade_seed: u8s(),
+            parcel_id: vec![0; n],
+            cover: u8s(),
+            canopy: u8s(),
+            species_a: u8s(),
+            species_b: u8s(),
+            species_mix: u8s(),
+            stand_age: u8s(),
+            precip_mm: f32s(),
+            warm_month_c: f32s(),
+            cold_month_c: f32s(),
+            rock: u8s(),
+            deposit: u8s(),
+            soil_texture: u8s(),
+            soil_base: u8s(),
+            soil_depth: u8s(),
+            drainage: u8s(),
+            flood: u8s(),
+            landform: u8s(),
+            habitat: u8s(),
+            heat_load: u8s(),
+            exposure: u8s(),
+            cold_pool: u8s(),
+        }
+    }
+
+    #[test]
+    fn ring_audit_detects_a_closed_annular_trench() {
+        let (w, h) = (64usize, 64usize);
+        let (cx, cy, radius, width) = (32.0f32, 32.0f32, 6.5f32, 0.9f32);
+        let elevation = (0..w * h)
+            .map(|i| {
+                let dx = i % w;
+                let dy = i / w;
+                let r = ((dx as f32 - cx).powi(2) + (dy as f32 - cy).powi(2)).sqrt();
+                100.0 - 30.0 * (-((r - radius) / width).powi(2)).exp()
+            })
+            .collect();
+        let terrain = terrain_from_elevation(w, h, elevation);
+
+        let (count, score) = detect_local_ring_anomalies(&terrain, 100.0);
+        assert!(
+            count > 0,
+            "the synthetic circular trench should be detected"
+        );
+        assert!(
+            score > 0.80,
+            "the trench should have a strong closed-ring score, got {score:.3}"
+        );
+    }
+
+    #[test]
+    fn ring_audit_ignores_one_sided_radial_slopes() {
+        let (w, h) = (64usize, 64usize);
+        let (cx, cy) = (32.0f32, 32.0f32);
+        for radial_slope in [20.0f32, -20.0] {
+            let elevation = (0..w * h)
+                .map(|i| {
+                    let dx = i % w;
+                    let dy = i / w;
+                    let r = ((dx as f32 - cx).powi(2) + (dy as f32 - cy).powi(2)).sqrt();
+                    100.0 + radial_slope * r
+                })
+                .collect();
+            let terrain = terrain_from_elevation(w, h, elevation);
+
+            let (count, _) = detect_local_ring_anomalies(&terrain, 100.0);
+            assert_eq!(
+                count, 0,
+                "a monotonic bowl or dome is not a closed annular feature"
+            );
+        }
+    }
 
     #[test]
     fn psd_detects_periodic_ring_spike() {
