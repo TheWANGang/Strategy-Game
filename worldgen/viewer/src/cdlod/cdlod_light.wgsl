@@ -220,6 +220,31 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
 fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
     let size = vec2<i32>(textureDimensions(g_albedo));
+    // The air between the ground and the camera (art/weather.wgsl): falling rain and snow, then
+    // the cloud layer over them. The camera is orthographic, so a pixel's place across the
+    // view is the same all along its ray, and the pattern stays put in the world.
+    let d = textureLoad(g_depth, px, 0);
+    var ground = local_at(px, size, min(d, 0.9999)) + u.origin.xyz;
+    if d >= 1.0 {
+        ground -= u.eye.xyz * (ground.y - u.world.w) / max(u.eye.y, 0.1); // sky: down to the sea
+    }
+    let air = vec2<f32>(dot(ground, u.cam_right.xyz), dot(ground, u.cam_up.xyz));
+    let cloud = cloud_seen(air, ground.y);
+    let ink = cloud_ink(cloud.x);
+    let cloud_col = shade(ink.x, i32(ink.y));
+    if cloud.y >= 1.0 {
+        return vec4<f32>(cloud_col, 1.0);
+    }
+    var col = scene_px(px, size);
+    let fall = falling(air, ground);
+    let snowing = u.weather.z > u.weather.y;
+    col = vec4<f32>(mix(col.rgb, shade(select(MAT_SMOKE, MAT_SNOW, snowing), fall.wash_shade), fall.wash), 1.0);
+    col = vec4<f32>(mix(col.rgb, shade(MAT_SNOW, fall.drop_shade), fall.drop), 1.0);
+    col = vec4<f32>(mix(col.rgb, shade(MAT_SNOW, 5), bolt_seen(air, ground)), 1.0);
+    return vec4<f32>(mix(col.rgb, cloud_col, cloud.y), 1.0);
+}
+
+fn scene_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let dab = textureLoad(g_dab, px, 0);
     if dab.w > 2.5 && textureLoad(g_depth, px, 0) < 1.0 {
         // Ground lit once per dab by the lattice (cdlod.wgsl `cs_light_dab`).
@@ -238,12 +263,12 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let d = textureLoad(g_depth, px, 0);
     if d >= 1.0 {
         let t = clamp((f32(px.y) + 0.5) / max(f32(size.y), 1.0), 0.0, 1.0);
-        return vec4<f32>(sky_colour(t), 1.0);
+        return vec4<f32>(weather_sky(sky_colour(t)), 1.0);
     }
 
     let g = albedo_at(px, size);
     let nk = normal_at(px, size);
-    let id = u32(round(g.r * 255.0));
+    var id = u32(round(g.r * 255.0));
     let tone = (g.g - 0.5) * 8.0;
     let surf_class = nk.w;
     if id == 0u {
@@ -264,6 +289,10 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let dl = textureLoad(g_depth, lp, 0);
     let n = normalize(nk.xyz * 2.0 - 1.0);
     let ltone = tone;
+    let world = light_pos + u.origin.xyz;
+    if id != MAT_SMOKE && snow_covers(n, world.xz, u.eye.w) {
+        id = MAT_SNOW;
+    }
     let contact = clamp(g.a, 0.0, 0.48);
 
     // Directional sky occlusion from the depth buffer (8 taps at 2 and 9 art pixels): used only
@@ -313,6 +342,8 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     li.pos = light_pos;
     li.hearth = u.hearth;
     li.half_width_m = u.sun.w;
+    li.cloud = cloud_at(world);
+    li.lift = weather_lift(id, world.xz, li.cloud, 0.5);
     // The surface's broad light, from the normals of the neighbouring art pixels on the same
     // surface, for the contrast budget.
     {

@@ -6,6 +6,7 @@ use eframe::egui_wgpu::wgpu;
 use crate::cdlod::borders::{self, HoverKind};
 use crate::cdlod::config::ScaleConfig;
 use crate::cdlod::{self, CdlodRenderer};
+use crate::cdlod::weather::Weather;
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
 use crate::regions;
@@ -41,6 +42,9 @@ pub struct ViewerApp {
     hover_parcel: Option<sim::ParcelId>,
     /// Draw every parcel's border, for judging worldgen's parcels.
     show_parcels: bool,
+    /// View > Weather: whether it is drawn, and which kind.
+    weather_on: bool,
+    weather: Weather,
     /// Game state, and the region the player is editing.
     game: Option<sim::GameState>,
     selected: Option<sim::RegionId>,
@@ -137,6 +141,11 @@ impl ViewerApp {
             hover: None,
             hover_parcel: None,
             show_parcels: false,
+            weather_on: Weather::from_env() != Weather::CLEAR,
+            weather: Some(Weather::from_env())
+                .filter(|w| *w != Weather::CLEAR)
+                .or_else(|| Weather::preset("cloudy"))
+                .unwrap_or_default(),
             game: None,
             selected: None,
             spec: None,
@@ -458,6 +467,19 @@ impl ViewerApp {
             .show(ui, |ui| {
                 ui.checkbox(&mut self.railways, "Railways")
                     .on_hover_text("Lines between the villages, with trains: a stand-in for the industrial age");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.weather_on, "Weather")
+                        .on_hover_text("Clouds, rain, storms and snow over the world");
+                    let now = Weather::PRESETS.iter().find(|(_, w)| *w == self.weather).map_or("custom", |(n, _)| *n);
+                    ui.add_enabled_ui(self.weather_on, |ui| {
+                        egui::ComboBox::from_id_salt("weather kind").selected_text(now).show_ui(ui, |ui| {
+                            for (name, w) in Weather::PRESETS.into_iter().filter(|(_, w)| *w != Weather::CLEAR) {
+                                ui.selectable_value(&mut self.weather, w, name);
+                            }
+                        });
+                    });
+                });
+                self.cdlod.weather = if self.weather_on { self.weather } else { Weather::CLEAR };
                 if ui
                     .button("Home")
                     .on_hover_text("Back to the start (R)")

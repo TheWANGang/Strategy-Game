@@ -15,6 +15,7 @@ pub mod railway;
 pub mod river_sdf;
 pub mod settlement;
 pub mod shaders;
+pub mod weather;
 mod gpu;
 mod forest;
 mod ground;
@@ -126,6 +127,7 @@ struct FrameUniform {
     cam_right: [f32; 4],
     cam_up: [f32; 4],
     hearth: [f32; 4],
+    weather: [[f32; 4]; 2],
 }
 
 #[repr(C)]
@@ -267,6 +269,7 @@ pub struct CdlodRenderer {
     settlements_rev: u32,
     clock: web_time::Instant,
     time_override_s: Option<f32>,
+    pub weather: weather::Weather,
     light_pipeline: wgpu::RenderPipeline,
     shadow_tex: wgpu::Texture,
     shadow_view: wgpu::TextureView,
@@ -282,7 +285,7 @@ pub struct CdlodRenderer {
     /// What the last frame was drawn from, its clock aside.
     last_inputs: Option<(FrameUniform, Box<DecoUniform>, Vec<HouseInst>)>,
     /// The last frame's `look_key`, view_proj and origin (`GroundView::was`).
-    last_look: Option<([f32; 10], [[f32; 4]; 4], [f32; 4])>,
+    last_look: Option<([f32; 17], [[f32; 4]; 4], [f32; 4])>,
     macro_view: Option<wgpu::TextureView>,
     /// Bedrock per cell for the tile's fine relief (`rock_texture`).
     rock_view: Option<wgpu::TextureView>,
@@ -504,6 +507,7 @@ impl CdlodRenderer {
                 .unwrap_or(settlement::DEFAULT_DENSITY),
             clock: web_time::Instant::now(),
             time_override_s: None,
+            weather: weather::Weather::from_env(),
             light_pipeline,
             shadow_tex,
             shadow_view,
@@ -1289,6 +1293,7 @@ impl CdlodRenderer {
             cam_right: [cam_right.x, cam_right.y, cam_right.z, 0.0],
             cam_up: [cam_up.x, cam_up.y, cam_up.z, 1.0 / SHADOW_RES as f32],
             hearth,
+            weather: self.weather.uniform(),
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
@@ -1322,6 +1327,14 @@ impl CdlodRenderer {
             hearth[0] + frame.origin[0],
             hearth[2] + frame.origin[2],
             hearth[3],
+            // Weather wets, whitens and shades the ground.
+            frame.weather[0][0],
+            frame.weather[0][1],
+            frame.weather[0][2],
+            frame.weather[0][3],
+            frame.weather[1][0],
+            frame.weather[1][1],
+            frame.weather[1][2],
         ];
         let was = self.last_look.filter(|(k, ..)| *k == look_key).map(|(_, vp, o)| (vp, o));
         self.last_look = Some((look_key, frame.view_proj, frame.origin));
