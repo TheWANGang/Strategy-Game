@@ -2,6 +2,7 @@
 //! side by side, and how fast the water's pattern is seen to move against how fast it flows.
 
 use super::world_eval::river_closeups;
+use super::weather::Weather;
 use super::{CdlodRenderer, ScaleConfig, shaders};
 use crate::world;
 use std::path::Path;
@@ -11,6 +12,8 @@ const GAP_PX: usize = 4;
 
 /// `worldgen-viewer --anim-ab out_dir [--a viewer_dir] [--b viewer_dir] [--seed 42]
 /// [--sites cascade,bend] [--zooms 20,60] [--seconds 4] [--fps 12] [--size 640x360]`
+///
+/// `--weather-a clear --weather-b storm` sets each side's weather (weather.rs `PRESETS`).
 ///
 /// A is drawn left, B right; each reads its shaders from the given viewer crate dir (say a
 /// worktree of another commit), or the built-in ones. Writes an animated png per reach and
@@ -56,7 +59,7 @@ pub fn run_anim_ab(args: &[String]) -> Result<(), String> {
     .map_err(|e| format!("no device: {e}"))?;
 
     let mut sides = Vec::new();
-    for dir in [opt("--a"), opt("--b")] {
+    for (dir, sky) in [(opt("--a"), opt("--weather-a")), (opt("--b"), opt("--weather-b"))] {
         if let Some(d) = &dir {
             if !Path::new(d).join("src/cdlod/synth.wgsl").exists() {
                 return Err(format!("{d}: no viewer shaders there"));
@@ -64,6 +67,9 @@ pub fn run_anim_ab(args: &[String]) -> Result<(), String> {
         }
         *shaders::OVERRIDE_DIR.lock().unwrap() = dir;
         let mut r = CdlodRenderer::new(&device, ScaleConfig::default());
+        if let Some(s) = sky {
+            r.weather = Weather::preset(&s).ok_or(format!("no weather {s}"))?;
+        }
         r.load_world(&device, &queue, &world);
         sides.push(r);
     }

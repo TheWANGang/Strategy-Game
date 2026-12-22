@@ -38,6 +38,7 @@ pub const DUMP_FORMAT: &str = "worldgen-viewer/view-dump";
 /// (TREE_SEASON is read once per process, so before anything renders).
 pub const RENDER_ENV: &[&str] = &[
     "TREE_SEASON",
+    "VIEWER_WEATHER",
     "CDLOD_SUN",
     "CDLOD_NO_TREES",
     "CDLOD_REGIONS",
@@ -162,6 +163,8 @@ pub struct FrameRecord {
     pub time_fixed: bool,
     /// 0 summer, 1 autumn, 2 winter, 3 spring.
     pub season: i32,
+    #[serde(default)]
+    pub weather: weather::Weather,
     pub river_count: u32,
     pub world_m: [f64; 2],
     pub sea_level_m: f32,
@@ -657,6 +660,7 @@ pub(super) fn record_frame(
         time_s: asked.time_s,
         time_fixed,
         season: season(),
+        weather: r.weather,
         river_count: r.river_count,
         world_m: [ww, wh],
         sea_level_m: r.sea_level_m,
@@ -890,6 +894,7 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
     let f = &dump.frame;
     let target = DVec3::from_array(f.target_m);
     renderer.time_override_s = Some(f.time_s);
+    renderer.weather = f.weather;
     if !f.time_fixed {
         notes.push(format!(
             "the original frame ran on the wall clock; replayed at its recorded time {:.4} s",

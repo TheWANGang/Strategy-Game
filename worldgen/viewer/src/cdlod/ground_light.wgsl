@@ -54,7 +54,7 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let g = unpack4x8unorm(pt.pk.x);
     let nk = unpack4x8unorm(pt.pk.y);
-    let id = u32(round(g.r * 255.0));
+    var id = u32(round(g.r * 255.0));
     let tone = (g.g - 0.5) * 8.0;
     let sclass = nk.w;
     var col = vec3<f32>(1.0, 0.0, 1.0);
@@ -75,12 +75,19 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         if wl < 4.5 && lt_sunlit(pos, u.sun.xyz) < 0.5 {
             wl -= 1.0;
         }
+        // Passing clouds would mottle water (docs/art/README.md): only a closed sky dims it.
+        if wl < 4.5 {
+            wl += splash(xz, art) + lightning() - select(0.0, 1.0, u.weather.x > 0.85);
+        }
         col = lt_shade(id, clamp(water_shade(i32(floor(wl + 0.5))), 0, 5));
     } else {
         let n0 = normalize(nk.xyz * 2.0 - 1.0);
         // Facets: the ground is lit as world-fixed cells (never under an art pixel), each
         // tilted its own way at three nested sizes, the way a crown's leaf cells each face
         // the sun their own way. How faceted a material is is art's (art/ground.wgsl).
+        if snow_covers(n0, xz, art) {
+            id = MAT_SNOW;
+        }
         let n = ground_facet(id, n0, xz, art);
         let top0 = y0 + select(0.0, CANOPY_TOP_M, sclass > 0.85);
         // Sky: the horizon over the stored ground in eight directions, near (2 art px) and
@@ -129,6 +136,8 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         li.pos = pos;
         li.hearth = u.hearth;
         li.half_width_m = u.sun.w;
+        li.cloud = cloud_at(vec3<f32>(xz.x, y0, xz.y));
+        li.lift = LIGHTNING_LIFT * lightning() + splash(xz, art) - select(WET_DROP * u.weather_ground.x, 0.0, id == MAT_SNOW);
         // Broad light: the normals of the dabs two art pixels round, on the same surface.
         var nsum = n;
         let offs = array<vec2<f32>, 4>(right * 2.0, -right * 2.0, up * 2.0, -up * 2.0);

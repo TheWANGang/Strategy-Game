@@ -14,6 +14,7 @@ pub mod palette;
 pub mod river_sdf;
 pub mod settlement;
 pub mod shaders;
+pub mod weather;
 mod gpu;
 mod forest;
 mod ground;
@@ -125,6 +126,7 @@ struct FrameUniform {
     cam_right: [f32; 4],
     cam_up: [f32; 4],
     hearth: [f32; 4],
+    weather: [[f32; 4]; 2],
 }
 
 #[repr(C)]
@@ -248,6 +250,7 @@ pub struct CdlodRenderer {
     pub village_density: f32,
     clock: web_time::Instant,
     time_override_s: Option<f32>,
+    pub weather: weather::Weather,
     light_pipeline: wgpu::RenderPipeline,
     shadow_view: wgpu::TextureView,
     shadow_samp: wgpu::Sampler,
@@ -458,6 +461,7 @@ impl CdlodRenderer {
                 .unwrap_or(settlement::DEFAULT_DENSITY),
             clock: web_time::Instant::now(),
             time_override_s: None,
+            weather: weather::Weather::from_env(),
             light_pipeline,
             shadow_view,
             shadow_samp,
@@ -1099,6 +1103,7 @@ impl CdlodRenderer {
             cam_right: [cam_right.x, cam_right.y, cam_right.z, 0.0],
             cam_up: [cam_up.x, cam_up.y, cam_up.z, 1.0 / SHADOW_RES as f32],
             hearth,
+            weather: self.weather.uniform(),
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 

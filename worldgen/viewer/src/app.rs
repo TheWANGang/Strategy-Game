@@ -6,6 +6,7 @@ use eframe::egui_wgpu::wgpu;
 use crate::cdlod::borders::{self, HoverKind};
 use crate::cdlod::config::ScaleConfig;
 use crate::cdlod::{self, CdlodRenderer};
+use crate::cdlod::weather::Weather;
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
 use crate::regions;
@@ -453,6 +454,13 @@ impl ViewerApp {
         egui::CollapsingHeader::new("View")
             .default_open(false)
             .show(ui, |ui| {
+                let sky = &mut self.cdlod.weather;
+                let now = Weather::PRESETS.iter().find(|(_, w)| w == sky).map_or("custom", |(n, _)| *n);
+                egui::ComboBox::from_label("Weather").selected_text(now).show_ui(ui, |ui| {
+                    for (name, w) in Weather::PRESETS {
+                        ui.selectable_value(sky, w, name);
+                    }
+                });
                 if ui
                     .button("Home")
                     .on_hover_text("Back to the start (R)")
