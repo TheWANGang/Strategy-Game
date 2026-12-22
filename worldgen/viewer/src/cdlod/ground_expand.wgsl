@@ -18,7 +18,7 @@ struct Lattice {
     a: vec4<i32>, // window's first lattice index x, z; its sides nx, nz (lattice points)
     b: vec4<f32>, // fine spacing (m), k, grow (0..1), mesh step m (lattice points)
     s: vec4<f32>, // target size (px); the window's lean (points across per point along); 1: rows run along x
-    d: vec4<i32>, // the store's sides (lattice points, at least the window's)
+    d: vec4<i32>, // the store's sides (lattice points, at least the window's); 1 in a still view with still shadows
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
@@ -73,6 +73,12 @@ fn lat_clamp(c: vec2<i32>) -> vec2<i32> {
 // The window's point `i`, counted from its first.
 fn lat_point_of(i: vec2<i32>) -> vec2<i32> {
     return lat_row_lo(lat.a.xy + i) + i;
+}
+
+// Nothing but the clock moved since the last frame, and it leaves this point as it was: only
+// water's look moves with time (ground_material.wgsl), so all other dabs hold.
+fn lat_holds(idx: u32) -> bool {
+    return lat.d.z == 1 && u32(round(unpack4x8unorm(lat_out[idx].pk.x).r * 255.0)) != MAT_WATER;
 }
 
 // A point's weight in `dab_at` (coarse points 1; finer ones grow in over the zoom).

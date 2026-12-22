@@ -494,8 +494,9 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless camera sweep for the look audit (`scripts/look_audit.py`), one world, many frames:
 /// `worldgen-viewer --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
-/// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density [site [seconds]]]`: a frame centred
-/// `dx, dz` metres from the focus site, or from a railway `site` (railway.rs). Frames are written as `out_dir/name.ppm`, in order, so
+/// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density] [parcel:purpose:level ...]
+/// [rail site] [seconds]`: a frame centred `dx, dz` metres from the focus site, or from a railway's site
+/// (railway.rs `site`), at that second. Frames are written as `out_dir/name.ppm`, in order, so
 /// a sweep exercises the same renderer state changes a player's camera does.
 pub fn run_sweep(args: &[String]) -> Result<(), String> {
     let shots_path = args.first().ok_or("missing shots file")?;
@@ -543,14 +544,23 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
         let f: Vec<&str> = line.split_whitespace().collect();
         let num = |i: usize| f.get(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
         let name = f.first().ok_or("empty shot")?;
-        if f.len() > 8 {
-            renderer.time_override_s = Some(num(8) as f32);
-        }
-        let at = f.get(7).and_then(|tag| renderer.railway_site(tag)).unwrap_or(DVec3::new(focus.x, 0.0, focus.z));
-        let target = at + DVec3::new(num(4), 0.0, num(5));
         if f.len() > 6 {
-            renderer.village_density = num(6) as f32;
+            renderer.grow_villages(num(6) as f32);
         }
+        let mut site = None;
+        for word in f.iter().skip(7) {
+            if let Ok(seconds) = word.parse::<f32>() {
+                renderer.time_override_s = Some(seconds);
+            } else if word.starts_with("rail") {
+                site = Some(*word);
+            } else {
+                let (parcel, state) = parcel_change(word).ok_or_else(|| format!("bad parcel: {word}"))?;
+                renderer.set_parcel(0, parcel, state);
+            }
+        }
+        // Looked up last: a train is where the shot's second has it.
+        let at = site.and_then(|tag| renderer.railway_site(tag)).unwrap_or(DVec3::new(focus.x, 0.0, focus.z));
+        let target = at + DVec3::new(num(4), 0.0, num(5));
         let rgba = renderer.render_snapshot(
             &device,
             &queue,
@@ -843,4 +853,21 @@ pub(super) fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
         max_buffer_size: a.max_buffer_size,
         ..wgpu::Limits::default()
     }
+}
+
+/// `12:market:80`: parcel 12 of the first settlement (0 is its square, then its plots, then
+/// its fields) becomes a market, 80 percent built up.
+#[cfg(not(target_arch = "wasm32"))]
+fn parcel_change(text: &str) -> Option<(usize, settlement::ParcelState)> {
+    use settlement::Purpose;
+    let mut f = text.split(':');
+    let parcel = f.next()?.parse().ok()?;
+    let purpose = match f.next()? {
+        "residential" => Purpose::Residential,
+        "market" => Purpose::Market,
+        "square" => Purpose::Square,
+        "farmland" => Purpose::Farmland,
+        _ => return None,
+    };
+    Some((parcel, settlement::ParcelState { purpose, level: f.next()?.parse().ok()? }))
 }

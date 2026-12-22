@@ -40,6 +40,11 @@ pub(super) struct GroundView {
     pub art_px_m: f32,
     pub out: [u32; 2],
     pub reach: GroundReach,
+    /// Nothing but the clock changed since the last frame.
+    pub still: bool,
+    /// Something that moves by itself casts a shadow, now or in the last frame, so the light
+    /// on the ground is not kept.
+    pub shadows_move: bool,
 }
 
 /// The strip of ground a view can show: a rectangle lying along the line of sight.
@@ -190,6 +195,7 @@ pub(super) struct GroundFrame {
     store_bg: wgpu::BindGroup,
     instances: u32,
     groups: [u32; 2],
+    still: bool,
 }
 
 impl Ground {
@@ -411,7 +417,7 @@ impl Ground {
         bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[fine, k, grow, MESH_STEP as f32]));
         let along_x = if win.along_x { 1.0f32 } else { 0.0 };
         bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[v.out[0] as f32, v.out[1] as f32, win.lean, along_x]));
-        bytes[48..64].copy_from_slice(bytemuck::cast_slice(&[sides[0], sides[1], 0, 0]));
+        bytes[48..64].copy_from_slice(bytemuck::cast_slice(&[sides[0], sides[1], (v.still && !v.shadows_move) as i32, 0]));
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
@@ -438,6 +444,7 @@ impl Ground {
             store_bg,
             instances: ((win.n[0] / Window::TILE) * (win.n[1] / Window::TILE)) as u32,
             groups: win.n.map(|n| (n as u32).div_ceil(8)),
+            still: v.still,
         }
     }
 
@@ -454,10 +461,13 @@ impl Ground {
             label: Some("cdlod lattice expand"),
             timestamp_writes: timestamps,
         });
-        cpass.set_pipeline(&self.expand_pipeline);
         cpass.set_bind_group(0, scene_bg, &[]);
         cpass.set_bind_group(1, &f.store_bg, &[]);
-        cpass.dispatch_workgroups(f.groups[0], f.groups[1], 1);
+        // A still window has all its points already.
+        if !f.still {
+            cpass.set_pipeline(&self.expand_pipeline);
+            cpass.dispatch_workgroups(f.groups[0], f.groups[1], 1);
+        }
         cpass.set_pipeline(&self.look_pipeline);
         cpass.dispatch_workgroups(f.groups[0], f.groups[1], 1);
     }

@@ -55,6 +55,8 @@ pub(super) struct ForestView {
     pub focus_local: Vec3,
     /// Top of the forest layer: the highest ground round the view plus the tallest tree.
     pub top_m: f32,
+    /// Nothing but the clock changed since the last frame.
+    pub still: bool,
 }
 
 impl Forest {
@@ -423,7 +425,8 @@ impl Forest {
 
         // Slots: every house's floor, then the props, which only show close up.
         let props = half_width_m <= 2_800.0;
-        if props || house_count > 0 {
+        // Nothing in them moves with time, so a still view keeps them.
+        if !v.still && (props || house_count > 0) {
             let slots = MAX_HOUSES as u32 + if props { 1 + PROP_SIDE * PROP_SIDE } else { 0 };
             let out_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cdlod prop sites bg"),

@@ -249,8 +249,8 @@ pub struct CdlodRenderer {
     elev_cells: Vec<f32>,
     deco_buf: wgpu::Buffer,
     settlements: Vec<settlement::Settlement>,
-    /// How built-up the settlements are, 0 to 1: stands in for the game's value.
-    pub village_density: f32,
+    /// How far settlements have grown by themselves, 0 to 1, until the game says otherwise.
+    village_density: f32,
     /// Railways are shown: stands in for the game's industrial age (`set_railways`).
     railways_on: bool,
     railways: railway::Railways,
@@ -277,6 +277,8 @@ pub struct CdlodRenderer {
     synth_buf: wgpu::Buffer,
     cached_tile_rect: [f32; 4],
     cached_shadow_key: [f32; 6],
+    /// What the last frame was drawn from, its clock aside.
+    last_inputs: Option<(FrameUniform, Box<DecoUniform>, Vec<HouseInst>)>,
     macro_view: Option<wgpu::TextureView>,
     /// Bedrock per cell for the tile's fine relief (`rock_texture`).
     rock_view: Option<wgpu::TextureView>,
@@ -485,7 +487,7 @@ impl CdlodRenderer {
             elev_cells: Vec::new(),
             deco_buf,
             settlements: Vec::new(),
-            railways_on: std::env::var_os("RAILWAYS").is_some(),
+            railways_on: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
             railways: railway::Railways::default(),
             rail_survey: None,
             rail_pending: None,
@@ -508,6 +510,7 @@ impl CdlodRenderer {
             synth_buf,
             cached_tile_rect: [f32::NAN; 4],
             cached_shadow_key: [f32::NAN; 6],
+            last_inputs: None,
             macro_view: None,
             rock_view: None,
             drain_view: None,
@@ -551,6 +554,22 @@ impl CdlodRenderer {
     pub fn world_size_m(&self) -> (f64, f64) {
         self.scale
             .world_size_m(self.world_w_cells, self.world_h_cells)
+    }
+
+    /// Sets every settlement's parcels as if it had grown by itself to `density`, 0 to 1.
+    pub fn grow_villages(&mut self, density: f32) {
+        self.village_density = density;
+        for s in &mut self.settlements {
+            s.grow(density);
+        }
+    }
+
+    /// Sets one parcel of a settlement. The game's way in; for now only the tools call it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn set_parcel(&mut self, settlement: usize, parcel: usize, state: settlement::ParcelState) {
+        if let Some(s) = self.settlements.get_mut(settlement) {
+            s.set_parcel(parcel, state);
+        }
     }
 
     /// Upload immutable macro world fields (including Beven & Kirkby Topographic Wetness Index
@@ -691,6 +710,7 @@ impl CdlodRenderer {
                 )
             })
             .collect();
+        self.grow_villages(self.village_density);
         self.upload_rivers(device, segs);
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
@@ -787,6 +807,7 @@ impl CdlodRenderer {
         self.rail_ground_buf = rail_ground_buffer(device, &railways.ground_words(self.world_size_m()));
         self.stations = railways.stations();
         self.railways = railways;
+        self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
         self.forest.invalidate();
         self.ground.forget();
@@ -1168,27 +1189,24 @@ impl CdlodRenderer {
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
                 [l.x, l.z]
             };
-            let density = self.village_density;
             // Laid out at HOUSE_SCALE; drawn at the shared exaggeration, in place.
             let k = SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
-            for street in &st.streets {
+            for street in st.worn() {
                 let mut group = DecoGroup::new(&deco);
-                for (w, from) in street.points.windows(2).zip(&street.from[1..]) {
-                    if *from <= density {
-                        group.seg(&mut deco, loc(w[0]), loc(w[1]));
-                    }
+                for (a, b) in street {
+                    group.seg(&mut deco, loc(a), loc(b));
                 }
                 group.close(&mut deco, deco_margin);
             }
-            for row in st.plots.chunk_by(|a, b| a.group == b.group) {
+            for cluster in st.plots() {
                 let mut group = DecoGroup::new(&deco);
-                for pl in row.iter().filter(|p| p.span.holds(density)) {
+                for pl in cluster {
                     let half = [pl.half[0] * k, pl.half[1] * k];
                     group.plot(&mut deco, loc(pl.pos), pl.yaw, half, pl.kind);
                 }
                 group.close(&mut deco, deco_margin);
             }
-            for h in st.houses.iter().filter(|h| h.span.holds(density)) {
+            for h in st.houses() {
                 if houses.len() < MAX_HOUSES {
                     let c = loc(h.pos);
                     houses.push(HouseInst {
@@ -1266,6 +1284,24 @@ impl CdlodRenderer {
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
+        // A still view: everything drawn from is as it was in the last frame but the clock, so
+        // only what moves by itself (water, smoke) is worked out again. A new world or new
+        // river levels clear `cached_tile_rect`, which rebuilds the tile.
+        let mut timeless = frame;
+        timeless.focus[3] = 0.0;
+        let still = !tile_rebuilt
+            && self.last_inputs.as_ref().is_some_and(|(f, d, h)| {
+                bytemuck::bytes_of(f) == bytemuck::bytes_of(&timeless)
+                    && bytemuck::bytes_of(&**d) == bytemuck::bytes_of(&deco)
+                    && bytemuck::cast_slice::<_, u8>(h) == bytemuck::cast_slice::<_, u8>(&houses)
+            });
+        if !still {
+            self.last_inputs = Some((timeless, Box::new(deco), houses));
+        }
+
+        // Trains move while the view stands, and their shadows with them.
+        let trains = rail_all > rail_still;
+
         // The ground's lattice window over the view (ground.rs).
         let reach = self.ground_reach(target_world, eye_dir, cam_right, cam_up, half_width_m, out_w, out_h);
         let gf = self.ground.prepare(
@@ -1275,6 +1311,8 @@ impl CdlodRenderer {
                 art_px_m,
                 out: [out_w, out_h],
                 reach,
+                still,
+                shadows_move: trains || self.trains_shadowed,
             },
             &self.shadow_view,
             &self.shadow_samp,
@@ -1310,6 +1348,7 @@ impl CdlodRenderer {
                 has_cover: self.cover_view.is_some(),
                 focus_local,
                 top_m: forest_top_m,
+                still,
             },
             &self.prof,
         );
@@ -1332,6 +1371,7 @@ impl CdlodRenderer {
             shadow_cell[2],
         ];
         let shadow_redrawn = trees_changed || self.cached_shadow_key != shadow_key;
+        debug_assert!(!(still && shadow_redrawn), "the kept light was made with another shadow map");
         if shadow_redrawn {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
@@ -1354,8 +1394,7 @@ impl CdlodRenderer {
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, true);
             self.cached_shadow_key = shadow_key;
         }
-        // Trains move while the view stands: they are drawn over a copy of the kept map.
-        let trains = rail_all > rail_still;
+        // Trains are drawn over a copy of the kept map.
         if shadow_redrawn || trains || self.trains_shadowed {
             encoder.copy_texture_to_texture(
                 self.still_shadow_tex.as_image_copy(),

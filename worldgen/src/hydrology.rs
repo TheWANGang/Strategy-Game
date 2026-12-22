@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
 
-use crate::grid::{D4_DX, D4_DY, D8_DX, D8_DY, WorldGrid};
+use crate::grid::{D4_DX, D4_DY, D8_DX, D8_DY, WorldGrid, drain_dist};
 use crate::types::{BasinInfo, WorldParams, cell_flags};
 
 #[derive(Debug, Clone, Copy)]
@@ -99,7 +99,7 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
                 let warp = 1.0
                     + 0.30 * meander.sample3(nx as f32 * 0.085, ny as f32 * 0.085, 0.37)
                     + 0.14 * meander.sample3(nx as f32 * 0.23 + 7.1, ny as f32 * 0.23 - 3.9, 1.81);
-                let step_eps = eps * crate::grid::D8_DIST[d] * warp.clamp(0.58, 1.45);
+                let step_eps = eps * drain_dist(x, y, d, nx, ny) * warp.clamp(0.58, 1.45);
                 filled[ni] = if e <= node.elev { node.elev + step_eps } else { e };
                 heap.push(HeapNode {
                     elev: filled[ni],
@@ -234,7 +234,7 @@ pub fn run_hydrology(grid: &mut WorldGrid, params: &WorldParams) -> (f32, u32) {
                     if filled[ni] >= cur {
                         continue;
                     }
-                    let dist = crate::grid::D8_DIST[d];
+                    let dist = drain_dist(x, y, d, nx, ny);
                     let drop = (cur - filled[ni]) / dist;
                     let slope = drop / cell_m;
                     let flat_t = (1.0 - (slope / 0.035).clamp(0.0, 1.0)).powi(2);

@@ -81,6 +81,8 @@ Judged against the hamlet, river valley and lake-map references.
 | 28   | `snapshots/28-steep-ground.png` (cliff, fell field, scree, a 60 degree face; left before, right after) | Steep ground is whole: no more sky under a mountainside with its boulders afloat. The ground drawn was a square round the target, and on a steep face a close view covers a long narrow strip that ran out of it. The window of ground points now leans along the line of sight (`Window` in `ground.rs`, `lat_shift` in `ground_expand.wgsl`), and how far it must reach comes from the finished ground's own heights, read once per world (`GroundHeights` in `river_level.rs`), not from the 100 m map. `EVAL_STEEP=1` with `--world-eval` measures it. |
 | 29   | `snapshots/25-villages.png` (175 m; density 0.1, 0.34, 0.61, 0.92) | Villages are streets, rows of hedged plots and buildings that fill them in stages, all from a seed and one density (`settlement.rs`; `docs/research/place-generation.md`). Growth only adds. Some places are founded at a stream crossing, with bridges, bank streets and a paved promenade; others keep off the water. Roofs, walls and hedges are laid in object-fixed cells of at least a pixel, as foliage is (`art/houses.wgsl`), and the thatch ramp is muted so roofs are no longer the brightest thing on the map. |
 | 30   | `snapshots/30-cliff-joints.png` (cliff, 70 m; left before, right after) | No more fine parallel lines combed down cliffs. The rock's joint blocks were laid out by dividing the place by a spacing that itself varies, which slid the lattice along under them: far from the origin the blocks were drawn out into lines. They now lie on fixed lattices, one per doubling of the spacing, that give way to each other (`joint_blocks_at` in `synth.wgsl`). |
+| 31   | `snapshots/31-river-bends.png` (world 4001, 2.5 and 6 km half-widths; left before, right after) | Rivers and valleys wander and branch instead of running dead straight along the grid and turning at square corners. Each cell now drains from a point scattered within it (`drain_dist` in `worldgen/src/grid.rs`), so no grid direction is favoured, and the drawn line rounds its bends (`river_sdf.rs`). Every seed's land changes. |
+| 32   | `snapshots/32-parcels.png` (200 m: grown by itself, then with single parcels changed; 80 m: as a village, as a town) | Every plot of a settlement is a parcel with a purpose (residential, market, square, farmland) and a level, 0 to 100: that is all the game holds, and changing one redraws that one only. A square lies at the middle with plots round it. New: market stalls, covered market, well, ricks. A street beside a stream wears the bank down to the water, and in a town one paving covers both. |
 
 ## Look audit
 
@@ -92,18 +94,19 @@ turns. Re-run it after a visual change and compare with the last numbers.
 
 ## Settlements
 
-`cdlod/settlement.rs` lays out a settlement at each start hearth, deterministically from the
-seed: paths first (wandering out from the hearth, stopping at rivers), then plots along
-them, a house per plot with its door to the path, a worn yard, and a garden behind.
-Houses are drawn at 3× true size, like the trees (ADR 0026 §7). Zoomed out, the whole
-layout scales about its hearth by `(half_width / 650 m)^0.55`, so the village stays a
-readable cluster at valley zoom.
+`cdlod/settlement.rs` lays out a settlement at each start: a square, streets from it, and
+parcels fronting both, once, from the place and a seed. The rules and their sources are in its
+header and in `docs/research/place-generation.md`.
 
-`cdlod/houses.wgsl` instances one unit cottage mesh per house. Faces are flat-shaded
-from screen derivatives, so each wall and roof slope is one ramp shade. Detail (thatch
-courses, posts, door, windows) is drawn in whole art pixels and drops out when the house
-is too small to carry it. Paths, yards, gardens and the green are painted by the terrain
-shader from a small storage buffer.
+What changes over time is two numbers per parcel (`ParcelState`): its purpose and its level.
+`Settlement::set_parcel` changes one, `Settlement::grow` sets them all as if the place had grown
+by itself. Streets, bridges and promenades follow from which parcels are in use. To try it:
+`worldgen-viewer --cdlod-sweep shots.txt out continents 9`, where a line of `shots.txt` is
+`name 200 45 36 0 0 0.42 6:market:80` (the last part, repeatable, is parcel:purpose:level).
+
+Buildings, hedges, stalls and bridges are distance fields traced per pixel (`art/houses.wgsl`),
+laid in cells fixed to the object. Paths, yards, paving and fields are painted by the ground
+shader (`art/ground.wgsl`) from a small storage buffer.
 
 Is it beautiful? Up close it reads as a hamlet: warm thatch with dark courses, a bright
 gable against a shaded side, worn yards, tilled rows. Step 05 added smoke, the
