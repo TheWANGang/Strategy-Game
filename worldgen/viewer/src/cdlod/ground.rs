@@ -12,6 +12,8 @@ use super::gpu::*;
 const MESH_STEP: i32 = 4;
 /// Indices of one 8x8-quad tile.
 const TILE_INDICES: u32 = 384;
+/// The point store's sides grow in steps of this many lattice points.
+const STORE_STEP: i32 = 256;
 
 pub(super) struct Ground {
     surface_pipeline: wgpu::RenderPipeline,
@@ -23,8 +25,11 @@ pub(super) struct Ground {
     store_bgl: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
     tile_ib: wgpu::Buffer,
-    /// The lattice point store (ground_expand.wgsl `LatPoint`, 64 bytes) and its sides.
+    /// The lattice point store (ground_expand.wgsl `LatPoint`, 64 bytes) and its sides: slots
+    /// are laid out by them, and the buffer has room for at least that many points.
     store: Option<(wgpu::Buffer, [i32; 2])>,
+    /// The last frame's window into it.
+    window: Option<Window>,
 }
 
 /// The most points the store holds (~300 MB at 64 bytes each).
@@ -75,8 +80,8 @@ impl Window {
     }
 
     /// The smallest leaning window over `reach` with `margin` metres round it, lattice spacing
-    /// `fine`; at least `keep` points a side (the store's present size).
-    fn over(reach: &GroundReach, margin: f32, fine: f32, keep: [i32; 2]) -> Window {
+    /// `fine`.
+    fn over(reach: &GroundReach, margin: f32, fine: f32) -> Window {
         let [dx, dz] = reach.toward_eye;
         let half = reach.half_across + margin;
         let corners: Vec<[f32; 2]> = [reach.along[0] - margin, reach.along[1] + margin]
@@ -90,7 +95,7 @@ impl Window {
             corners.iter().map(f).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)))
         };
         let (l0, l1) = span(&|p| p[l]);
-        let tiles_l = (((l1 - l0) / Self::TILE as f32).ceil() as i32 + 1).max(keep[l] / Self::TILE);
+        let tiles_l = ((l1 - l0) / Self::TILE as f32).ceil() as i32 + 1;
         // World-fixed starts (whole 8-point blocks), so panning keeps the mesh's vertices.
         let start = |lo: f32, hi: f32, tiles: i32| {
             let slack = (tiles * Self::TILE) as f32 - (hi - lo);
@@ -105,7 +110,7 @@ impl Window {
             let (c0, c1) = span(&|p| p[c] - lean * (p[l] - lo_l as f32));
             let off = lean.abs() * Self::TILE as f32 + MESH_STEP as f32;
             let (c0, c1) = (c0 - off, c1 + off);
-            let tiles_c = (((c1 - c0) / Self::TILE as f32).ceil() as i32 + 1).max(keep[c] / Self::TILE);
+            let tiles_c = ((c1 - c0) / Self::TILE as f32).ceil() as i32 + 1;
             let mut w = Window { lo: [0; 2], n: [0; 2], lean, along_x };
             w.lo[l] = lo_l;
             w.lo[c] = start(c0, c1, tiles_c);
@@ -122,21 +127,27 @@ impl Window {
         self.n[0] as i64 * self.n[1] as i64
     }
 
-    /// The window for a view, within `max_points`: the present store's size where that fits
-    /// (a new size re-keys every slot), else as much margin as there is room for.
-    fn place(reach: &GroundReach, fine: f32, have: [i32; 2], max_points: i64) -> Window {
-        let whole = Self::over(reach, reach.margin, fine, [0; 2]);
-        let kept = Self::over(reach, reach.margin, fine, have);
-        if kept.points() <= max_points && kept.points() <= 2 * whole.points() {
-            return kept;
-        }
+    /// The window's point `i` (counted from its first): each row starts where the lean puts it
+    /// (`lat_shift`, `lat_point_of`).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn point(&self, i: [i32; 2]) -> [i32; 2] {
+        let (l, c) = if self.along_x { (0, 1) } else { (1, 0) };
+        let row = (i[l] / Self::TILE) as f32;
+        let mut p = [self.lo[0] + i[0], self.lo[1] + i[1]];
+        p[c] += MESH_STEP * (self.lean * 8.0 * row).round_ties_even() as i32;
+        p
+    }
+
+    /// The window for a view, within `max_points`: with as much margin as there is room for.
+    fn place(reach: &GroundReach, fine: f32, max_points: i64) -> Window {
+        let whole = Self::over(reach, reach.margin, fine);
         if whole.points() <= max_points {
             return whole;
         }
         // The least margin: the neighbours a dab's light and slope read.
         let least = 12.0 * fine;
         for k in (0..8).rev() {
-            let w = Self::over(reach, least + (reach.margin - least).max(0.0) * k as f32 / 8.0, fine, [0; 2]);
+            let w = Self::over(reach, least + (reach.margin - least).max(0.0) * k as f32 / 8.0, fine);
             if w.points() <= max_points {
                 return w;
             }
@@ -146,11 +157,30 @@ impl Window {
         loop {
             let cut = 0.02 * (r.along[1] - r.along[0]);
             r.along = [r.along[0] + cut, r.along[1] - cut];
-            let w = Self::over(&r, least, fine, [0; 2]);
+            let w = Self::over(&r, least, fine);
             if w.points() <= max_points || r.along[1] - r.along[0] < fine {
                 return w;
             }
         }
+    }
+}
+
+/// The store's sides for a window of sides `want`: the present ones while it fits them, else
+/// grown in steps of STORE_STEP, as far as `max_points` allows.
+fn store_sides(have: [i32; 2], want: [i32; 2], max_points: i64) -> [i32; 2] {
+    if want[0] <= have[0] && want[1] <= have[1] {
+        return have;
+    }
+    let points = |n: [i32; 2]| n[0] as i64 * n[1] as i64;
+    let step = want.map(|n| (n + STORE_STEP - 1) / STORE_STEP * STORE_STEP);
+    let grown = [step[0].max(have[0]), step[1].max(have[1])];
+    // A strip that turned from one axis to the other needs no square to hold both.
+    if points(grown) <= max_points && points(grown) <= 2 * points(step) {
+        grown
+    } else if points(step) <= max_points {
+        step
+    } else {
+        want
     }
 }
 
@@ -291,7 +321,7 @@ impl Ground {
         });
         let lattice_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod lattice"),
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -321,13 +351,22 @@ impl Ground {
             uniform: lattice_buf,
             tile_ib: lattice_ib,
             store: None,
+            window: None,
         }
     }
 
     /// Drops every synthesised point, so the next frame synthesises the window afresh (a new
     /// world, or new river levels).
     pub fn forget(&mut self) {
-        self.store = None;
+        self.drop_store();
+    }
+
+    /// Frees the store at once. Dropping the handle is not enough in the browser, which frees a
+    /// buffer only when its garbage collector runs: hundreds of MB each, they filled the GPU.
+    fn drop_store(&mut self) {
+        if let Some((buf, _)) = self.store.take() {
+            buf.destroy();
+        }
     }
 
     /// Places the lattice over the ground the view can show (spacing and growth as `dab_at`)
@@ -347,24 +386,32 @@ impl Ground {
         let grow = k - f;
         // Never past what one storage binding holds (64 B a point).
         let max_points = STORE_MAX_POINTS.min((device.limits().max_storage_buffer_binding_size as i64) / 64);
+        let win = Window::place(&v.reach, fine, max_points);
+        self.window = Some(win);
+        // The window's sides change with every bit of zoom, so the store has its own. New sides
+        // move every slot (each point says which it is, so what is left behind is synthesised
+        // again); only a store that is too small is allocated anew.
         let have = self.store.as_ref().map_or([0; 2], |(_, n)| *n);
-        let win = Window::place(&v.reach, fine, have, max_points);
-        // A new size re-keys every slot, so everything is synthesised again.
-        if self.store.as_ref().is_none_or(|(_, n)| *n != win.n) {
+        let sides = store_sides(have, win.n, max_points);
+        let bytes_wanted = sides[0] as u64 * sides[1] as u64 * 64;
+        if self.store.as_ref().is_none_or(|(b, _)| b.size() < bytes_wanted) {
+            self.drop_store();
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cdlod lattice points"),
-                size: win.points() as u64 * 64,
+                size: bytes_wanted,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
-            self.store = Some((buf, win.n));
+            self.store = Some((buf, sides));
         }
-        let store = &self.store.as_ref().unwrap().0;
-        let mut bytes = [0u8; 48];
+        let (store, held) = self.store.as_mut().unwrap();
+        *held = sides;
+        let mut bytes = [0u8; 64];
         bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[win.lo[0], win.lo[1], win.n[0], win.n[1]]));
         bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[fine, k, grow, MESH_STEP as f32]));
         let along_x = if win.along_x { 1.0f32 } else { 0.0 };
         bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[v.out[0] as f32, v.out[1] as f32, win.lean, along_x]));
+        bytes[48..64].copy_from_slice(bytemuck::cast_slice(&[sides[0], sides[1], 0, 0]));
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
@@ -451,15 +498,15 @@ impl Ground {
         pass.draw_indexed(0..TILE_INDICES, 0, 0..f.instances);
     }
 
-    /// Reads back the current GPU lattice point store (`ground_expand.wgsl` `LatPoint`) for
-    /// sub-cell evaluation tools. Zero overhead when unused.
+    /// Reads back the last frame's window of the point store (`ground_expand.wgsl` `LatPoint`)
+    /// for sub-cell evaluation tools. Zero overhead when unused.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read_store(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<Option<Vec<LatPointCpu>>, String> {
-        let Some((store_buf, _)) = &self.store else {
+        let (Some((store_buf, sides)), Some(win)) = (&self.store, &self.window) else {
             return Ok(None);
         };
         let byte_size = store_buf.size();
@@ -488,7 +535,14 @@ impl Ground {
         let data = slice
             .get_mapped_range()
             .map_err(|e| format!("lattice map range failed: {e}"))?;
-        let pts: Vec<LatPointCpu> = bytemuck::cast_slice(&data).to_vec();
+        let all: &[LatPointCpu] = bytemuck::cast_slice(&data);
+        let mut pts = Vec::with_capacity(win.points() as usize);
+        for j in 0..win.n[1] {
+            for i in 0..win.n[0] {
+                let [x, z] = win.point([i, j]);
+                pts.push(all[(z.rem_euclid(sides[1]) * sides[0] + x.rem_euclid(sides[0])) as usize]);
+            }
+        }
         drop(data);
         read_buf.unmap();
         Ok(Some(pts))
@@ -514,17 +568,11 @@ pub struct LatPointCpu {
 mod tests {
     use super::*;
 
-    /// `lat_shift` of ground_expand.wgsl.
-    fn shift(w: &Window, l: i32) -> i32 {
-        let row = (l as f32 / Window::TILE as f32).floor();
-        MESH_STEP * (w.lean * 8.0 * row).round() as i32
-    }
-
     fn holds(w: &Window, p: [i32; 2]) -> bool {
         let (l, c) = if w.along_x { (0, 1) } else { (1, 0) };
-        let at = p[l] - w.lo[l];
-        let across = p[c] - w.lo[c] - shift(w, at);
-        (0..w.n[l]).contains(&at) && (0..w.n[c]).contains(&across)
+        let mut first = [0; 2];
+        first[l] = p[l] - w.lo[l];
+        (0..w.n[l]).contains(&first[l]) && (0..w.n[c]).contains(&(p[c] - w.point(first)[c]))
     }
 
     fn reach(yaw_deg: f32, along: [f32; 2]) -> GroundReach {
@@ -539,7 +587,7 @@ mod tests {
         for yaw in (0..360).step_by(15) {
             for (along, fine) in [([-90.0, 90.0], 0.25), ([-500.0, 300.0], 0.25), ([-60.0, 900.0], 0.5)] {
                 let r = reach(yaw as f32, along);
-                let w = Window::over(&r, 10.0, fine, [0; 2]);
+                let w = Window::over(&r, 10.0, fine);
                 for i in 0..=40 {
                     for j in 0..=40 {
                         let a = along[0] - 10.0 + (along[1] - along[0] + 20.0) * i as f32 / 40.0;
@@ -562,7 +610,7 @@ mod tests {
         let max = 2_000_000;
         for yaw in (0..360).step_by(15) {
             for len in [100.0, 500.0, 900.0, 4_000.0] {
-                let w = Window::place(&reach(yaw as f32, [-len * 0.5, len * 0.5]), 0.25, [0; 2], max);
+                let w = Window::place(&reach(yaw as f32, [-len * 0.5, len * 0.5]), 0.25, max);
                 assert!(w.points() <= max, "yaw {yaw}, {len} m: {w:?}");
             }
         }
@@ -573,20 +621,40 @@ mod tests {
     fn a_long_steep_view_fits_whole() {
         for yaw in (0..360).step_by(45) {
             let r = GroundReach { half_across: 40.0, ..reach(yaw as f32, [-520.0, 80.0]) };
-            let w = Window::over(&r, 12.0 * 0.125, 0.125, [0; 2]);
+            let w = Window::over(&r, 12.0 * 0.125, 0.125);
             assert!(w.points() <= STORE_MAX_POINTS, "yaw {yaw}: {} points", w.points());
         }
     }
 
-    /// Panning keeps the store's size, so only new ground is synthesised.
+    /// Panning and zooming keep the store's sides, so points already synthesised hold.
     #[test]
-    fn panning_keeps_the_size() {
+    fn panning_and_zooming_keep_the_store() {
         let mut r = reach(45.0, [-120.0, 110.0]);
-        let first = Window::place(&r, 0.25, [0; 2], STORE_MAX_POINTS);
+        let first = store_sides([0; 2], Window::place(&r, 0.25, STORE_MAX_POINTS).n, STORE_MAX_POINTS);
         for k in 0..50 {
             r.at[0] += 3.7;
-            r.along[1] = 110.0 - (k % 5) as f32;
-            assert_eq!(Window::place(&r, 0.25, first.n, STORE_MAX_POINTS).n, first.n);
+            r.along[1] = 110.0 - k as f32;
+            r.half_across = 70.0 - k as f32 * 0.5;
+            assert_eq!(store_sides(first, Window::place(&r, 0.25, STORE_MAX_POINTS).n, STORE_MAX_POINTS), first);
+        }
+    }
+
+    /// The store holds any window at once: no two of its points share a slot.
+    #[test]
+    fn window_points_have_slots_of_their_own() {
+        let mut have = [0; 2];
+        for yaw in (0..360).step_by(15) {
+            let w = Window::place(&reach(yaw as f32, [-150.0, 60.0]), 0.5, STORE_MAX_POINTS);
+            have = store_sides(have, w.n, STORE_MAX_POINTS);
+            assert!(have[0] as i64 * have[1] as i64 <= STORE_MAX_POINTS);
+            let mut taken = vec![false; (have[0] * have[1]) as usize];
+            for j in 0..w.n[1] {
+                for i in 0..w.n[0] {
+                    let [x, z] = w.point([i, j]);
+                    let slot = (z.rem_euclid(have[1]) * have[0] + x.rem_euclid(have[0])) as usize;
+                    assert!(!std::mem::replace(&mut taken[slot], true), "yaw {yaw}: slot {slot} twice");
+                }
+            }
         }
     }
 }
