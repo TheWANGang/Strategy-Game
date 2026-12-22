@@ -31,7 +31,7 @@ this folder, with the records kept as the history of why.
 | How many players per game, and is there a solo or AI opponent? | multiplayer (see [ADR 0006](../multiplayer/0006-host-disconnect.md), question 4) |
 | Are games played in one live session, or over days with players taking turns when they can? [ADR 0021](0021-length-winning-and-staying-in.md) proposes a full game can fit in a night, with natural stopping points at era ends. | multiplayer, net |
 | Is unexplored geography hidden at the start? (See [ADR 0019](0019-generated-geography.md) for this and other generation questions.) | sim, multiplayer |
-| Detailed rules for seeing and scouting (the principle is proposed in ADR 0007) | sim, multiplayer |
+| Detailed rules for seeing and scouting (the principle is proposed in ADR 0007; presentation treatment is proposed in [ADR 0034](../presentation/0034-fog-of-war-and-high-ground.md)) | sim, multiplayer, presentation |
 | Rules of war: how wars are fought, won and ended | sim, presentation |
 | Barbarians: strength, supply, regaining a foothold, recovery (see [ADR 0021](0021-length-winning-and-staying-in.md)) | sim, multiplayer |
 | Logistics details: resource limits, how cut-off forces weaken, foraging, stockpiles, rights of passage (see [ADR 0022](0022-logistics-model.md)) | sim |
