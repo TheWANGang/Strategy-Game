@@ -39,7 +39,7 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let c = lat_point_of(vec2<i32>(gid.xy));
     let idx = lat_slot(c);
-    if lat_holds(idx) || lat_weight(c) <= 0.01 {
+    if lat_weight(c) <= 0.01 || light_holds(c, idx) {
         return;
     }
     let pt = lat_out[idx];
@@ -47,8 +47,7 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     let y0 = surface_y(pt.f0);
     let pos = vec3<f32>(xz.x - u.origin.x, y0, xz.y - u.origin.z);
     let clip = u.view_proj * vec4<f32>(pos, 1.0);
-    // Taller than wide: a point's height moves it up or down the screen, never sideways.
-    if any(abs(clip.xy) > vec2<f32>(1.18, 1.85)) {
+    if any(abs(clip.xy) > LAT_SEEN) {
         return;
     }
     let g = unpack4x8unorm(pt.pk.x);

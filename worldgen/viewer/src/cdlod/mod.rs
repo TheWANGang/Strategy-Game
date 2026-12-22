@@ -261,6 +261,8 @@ pub struct CdlodRenderer {
     cached_shadow_key: [f32; 6],
     /// What the last frame was drawn from, its clock aside.
     last_inputs: Option<(FrameUniform, Box<DecoUniform>, Vec<HouseInst>)>,
+    /// The last frame's `look_key`, view_proj and origin (`GroundView::was`).
+    last_look: Option<([f32; 10], [[f32; 4]; 4], [f32; 4])>,
     macro_view: Option<wgpu::TextureView>,
     /// Bedrock per cell for the tile's fine relief (`rock_texture`).
     rock_view: Option<wgpu::TextureView>,
@@ -474,6 +476,7 @@ impl CdlodRenderer {
             cached_tile_rect: [f32::NAN; 4],
             cached_shadow_key: [f32::NAN; 6],
             last_inputs: None,
+            last_look: None,
             macro_view: None,
             rock_view: None,
             drain_view: None,
@@ -1144,6 +1147,23 @@ impl CdlodRenderer {
             self.last_inputs = Some((timeless, Box::new(deco), houses));
         }
 
+        // What the look and light of the ground depend on besides the place and the shadow map
+        // (a new world, or new river levels, make the ground's store anew).
+        let look_key = [
+            yaw_deg,
+            pitch_deg,
+            half_width_m,
+            out_w as f32,
+            out_h as f32,
+            self.village_density,
+            season() as f32,
+            hearth[0] + frame.origin[0],
+            hearth[2] + frame.origin[2],
+            hearth[3],
+        ];
+        let was = self.last_look.filter(|(k, ..)| *k == look_key).map(|(_, vp, o)| (vp, o));
+        self.last_look = Some((look_key, frame.view_proj, frame.origin));
+
         // The ground's lattice window over the view (ground.rs).
         let reach = self.ground_reach(target_world, eye_dir, cam_right, cam_up, half_width_m, out_w, out_h);
         let gf = self.ground.prepare(
@@ -1154,6 +1174,7 @@ impl CdlodRenderer {
                 out: [out_w, out_h],
                 reach,
                 still,
+                was,
             },
             &self.shadow_view,
             &self.shadow_samp,
@@ -1213,6 +1234,9 @@ impl CdlodRenderer {
         ];
         let shadow_redrawn = trees_changed || self.cached_shadow_key != shadow_key;
         debug_assert!(!(still && shadow_redrawn), "the kept light was made with another shadow map");
+        if !shadow_redrawn && was.is_some() {
+            self.ground.keep_light(queue);
+        }
         if shadow_redrawn {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
