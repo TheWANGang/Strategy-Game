@@ -39,7 +39,9 @@ struct GroundSite {
 fn relief_look(id: u32, g: GroundSite) -> vec2<f32> {
     var amp = 1.0;
     switch id { case 4u, 6u: { amp = 0.0; } case 2u, 10u: { amp = 0.5; } default: {} }
-    let cav = g.cavity;
+    // From far off a dab is a whole hillside: its bend is the landform's, which the light shows.
+    let far = far_view(g.art_px_m);
+    let cav = g.cavity * (1.0 - 0.8 * far);
     var mat = id;
     let turf = id == MAT_GRASS || id == MAT_HEATHER || id == MAT_STEPPE || id == MAT_TURF || id == MAT_LING || id == MAT_MOOR;
     if turf && cav < -RELIEF_STONE_CAV && g.slope > 0.12 {
@@ -71,6 +73,7 @@ fn clump_cell(xz: vec2<f32>, sz: f32, k: i32) -> vec2<i32> {
 fn ground_facet(id: u32, n: vec3<f32>, xz: vec2<f32>, px: f32) -> vec3<f32> {
     var amp = GROUND_FACET_TILT;
     switch id { case 4u, 6u: { amp = 0.0; } case 2u, 10u: { amp *= 0.6; } case 15u: { amp = 0.0; } default: {} }
+    amp *= 1.0 - 0.65 * far_view(px);
     if amp <= 0.0 || (id >= MAT_CONIFER && id != MAT_FLOOR && id < MAT_LING) {
         return n;
     }
@@ -627,7 +630,7 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
     o.canopy = 0.0;
     o.from_cover = false;
     let pick = o.pick;
-    let habitat = habitat_at(g.xz);
+    let habitat = habitat_at(g.xz, g.art_px_m);
 
     if g.bank_dist < -0.35 && g.bed > g.sea + 1.5 {
         // Emergent mid-stream boulder or cobble bar inside an active river channel: wet dark river stone!
@@ -719,7 +722,8 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
                     o.mat = MAT_GRASS;
                 }
                 if canopy + pick * 1.4 > select(0.5, 0.85, bare) {
-                    o.mat = habitat_pick(habitat_floor(habitat), g.xz, g.art_px_m, o.cell_seed);
+                    // From far off the floor is only the shade at a wood's edge.
+                    o.mat = select(habitat_pick(habitat_floor(habitat), g.xz, g.art_px_m, o.cell_seed), MAT_FLOOR, far_view(g.art_px_m) > o.cell_seed);
                 }
                 o.canopy = canopy;
             }
@@ -857,7 +861,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     // Land stays completely still (no time-varying tone shimmer/crawling).
     let rl = relief_look(mat, g);
     mat = u32(rl.x);
-    let tone = ground_marks(mat, xz, art_px_m) + rl.y + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone;
+    let tone = ground_marks(mat, xz, art_px_m) * (1.0 - 0.5 * far_view(art_px_m)) + rl.y + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone;
 
     var out: GOut;
     out.albedo = gbuf(mat, tone, ao);

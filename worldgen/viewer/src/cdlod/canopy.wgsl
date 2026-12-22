@@ -95,13 +95,15 @@ fn canopy_at_px(world: vec2<f32>, local_xz: vec2<f32>, px: f32, ok: bool) -> Can
     o.occ = select(-1.0, dens - 0.5 + fbm * 1.4, ok && cv.sp_a != SP_NONE);
     let hs = 36.0 * (0.5 + 0.5 * smoothstep(0.0, 0.6, cv.age)) * (0.75 + 0.25 * smoothstep(0.15, 0.8, c));
     // Crown groups at four scales, from stands down to the trees themselves.
-    let fs = smoothstep(2.0, 4.0, 192.0 / px);
-    let f0 = smoothstep(2.0, 4.0, 96.0 / px);
+    let fs = smoothstep(2.5, 6.0, 192.0 / px);
+    let f0 = smoothstep(2.5, 6.0, 96.0 / px);
     let f1 = smoothstep(2.0, 4.0, 48.0 / px);
     let f2 = smoothstep(1.4, 2.6, TREE_SPACING_M / px);
-    var bump = 0.0;
+    // From far away the regular lattices read as a weave; a loose roll of the canopy instead.
+    let far = far_view(px);
+    var bump = 0.6 * far * (cv_noise(world / 430.0, 404u) * 0.6 + cv_noise(world / 210.0, 405u) * 0.4 - 0.5);
     if fs > 0.0 {
-        bump += 0.5 * fs * (domes(world, 192.0, 400u) - 0.5);
+        bump += 0.5 * fs * (1.0 - far) * (domes(world, 192.0, 400u) - 0.5);
     }
     if f0 > 0.0 {
         bump += 0.4 * f0 * (domes(world, 96.0, 410u) - 0.5);
@@ -113,11 +115,16 @@ fn canopy_at_px(world: vec2<f32>, local_xz: vec2<f32>, px: f32, ok: bool) -> Can
         bump += 0.35 * f2 * (tree_domes(world, dens) - 0.5);
     }
     o.top = hs * (1.0 + bump * 0.7);
-    // The stand's two species in world-fixed patches; low parts of the canopy lie in its own
+    // The stand's two species in world-fixed patches, broader from far away, where the wood's
+    // own leading colour takes over (art/materials.wgsl `wood_mat`); low parts of the canopy lie in its own
     // shade, so gaps between crown groups step darker.
-    let sp = select(cv.sp_b, cv.sp_a, cv_noise(world / 70.0, 406u) < cv.mix || cv.sp_b == SP_NONE);
+    let patchy = mix(cv_noise(world / 70.0, 406u), cv_noise(world / 330.0, 407u), far);
+    let sp = select(cv.sp_b, cv.sp_a, patchy < cv.mix || cv.sp_b == SP_NONE);
     o.mat = foliage_mat(sp);
-    o.tone = (cv_noise(world / 130.0, 408u) - 0.5) * 0.5 + bump * 2.2 - 2.1;
+    if patchy < far * 0.72 {
+        o.mat = wood_mat(habitat_at(world, px), o.mat);
+    }
+    o.tone = (cv_noise_px(world, 130.0, 408u, px) - 0.5) * 0.5 + bump * 2.2 - 2.1;
     // Deciduous stands follow the season like their trees: turned in autumn, and in winter
     // bare crowns in the floor's muted tones, as single bare trees over their floor read.
     if species_is_deciduous(sp) && sp != SP_LARCH {

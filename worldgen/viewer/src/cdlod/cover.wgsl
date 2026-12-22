@@ -113,31 +113,56 @@ fn cover_at(world_xz: vec2<f32>) -> Cover {
     return o;
 }
 
+// How far out the view is, by its art pixel (m): 0 up close, 1 where a 100 m cell spans a few
+// pixels. Detail finer than a few pixels settles as this grows, a little at a time, so a far
+// view shows whole stands and habitats instead of their speckle.
+fn far_view(px: f32) -> f32 {
+    return smoothstep(7.0, 24.0, px);
+}
+
+// Noise of wavelength `lam` (m) that gives way to its mean where it is under ~3 art pixels.
+fn cv_noise_px(world_xz: vec2<f32>, lam: f32, salt: u32, px: f32) -> f32 {
+    return mix(0.5, cv_noise(world_xz / lam, salt), smoothstep(1.5, 3.5, lam / px));
+}
+
 // The habitat whose ground lies at a point. Ground gives way in clumps, not along a line: the
-// four cells round the point each pull by nearness, cells of one habitat together, and each
+// cells round the point each pull by nearness, cells of one habitat together, and each
 // habitat's own patchy noise tips the balance, so borders interleave and corners round off.
-fn habitat_at(world_xz: vec2<f32>) -> u32 {
+// The pull reaches further as the view widens, so a lone cell gives way to its surroundings.
+fn habitat_at(world_xz: vec2<f32>, px: f32) -> u32 {
     let q = (world_xz + cover_warp(world_xz)) / cover_cell_m() - 0.5;
     let i0 = vec2<i32>(floor(q));
-    let f = fract(q);
-    var h: array<u32, 4>;
-    var w = array<f32, 4>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-    for (var k = 0; k < 4; k++) {
-        h[k] = cover_texel(i0 + vec2<i32>(k & 1, k >> 1u)).a & 255u;
-    }
-    var best = h[0];
-    var best_score = -1.0;
-    for (var k = 0; k < 4; k++) {
-        var pull = 0.0;
-        for (var j = 0; j < 4; j++) {
-            pull += select(0.0, w[j], h[j] == h[k]);
+    let reach = 1.0 + far_view(px);
+    var pull: array<f32, 64>;
+    var hs: array<u32, 16>;
+    var sum = 0.0;
+    for (var k = 0; k < 16; k++) {
+        let c = i0 + vec2<i32>(k & 3, k >> 2u) - 1;
+        let d = max(1.0 - abs(vec2<f32>(c) - q) / reach, vec2<f32>(0.0));
+        let w = d.x * d.y;
+        hs[k] = 64u;
+        if w > 0.0 {
+            let h = min(cover_texel(c).a & 255u, 63u);
+            hs[k] = h;
+            pull[h] += w;
+            sum += w;
         }
-        let patchy = cv_noise(world_xz / 41.0, 311u + h[k]) * 0.45 + cv_noise(world_xz / 15.0, 411u + h[k]) * 0.3
-            + cv_noise(world_xz / 4.5, 511u + h[k]) * 0.25;
-        let score = pull + (patchy - 0.5) * 1.6 * smoothstep(0.0, 0.3, pull);
+    }
+    var best = 0u;
+    var best_score = -1.0;
+    for (var k = 0; k < 16; k++) {
+        let h = hs[k];
+        if h > 63u || pull[h] <= 0.0 {
+            continue;
+        }
+        let share = pull[h] / sum;
+        pull[h] = 0.0; // weighed once
+        let patchy = cv_noise_px(world_xz, 41.0, 311u + h, px) * 0.45 + cv_noise_px(world_xz, 15.0, 411u + h, px) * 0.3
+            + cv_noise_px(world_xz, 4.5, 511u + h, px) * 0.25;
+        let score = share + (patchy - 0.5) * 1.6 * smoothstep(0.0, 0.3, share);
         if score > best_score {
             best_score = score;
-            best = h[k];
+            best = h;
         }
     }
     return best;

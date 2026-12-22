@@ -75,7 +75,7 @@ fn prop_site(ii: u32) -> Site {
     }
     // Most sites end here, before the ground is evaluated.
     var g: PlantSite;
-    g.habitat = habitat_at(world_xz);
+    g.habitat = habitat_at(world_xz, u.eye.w);
     g.clump = cv_noise(world_xz / 19.0, 341u) * 0.65 + cv_noise(world_xz / 7.0, 342u) * 0.35;
     if r2 >= PLANT_MOST {
         return s;

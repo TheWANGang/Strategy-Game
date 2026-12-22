@@ -85,6 +85,22 @@ fn foliage_mat(sp: u32) -> u32 {
     }
 }
 
+// The colour a wood is known by from far away, by habitat (worldgen landscape.rs `Habitat`);
+// `own` is the colour of the stand's own species, for ground that is no wood.
+fn wood_mat(habitat: u32, own: u32) -> u32 {
+    switch habitat {
+        case 14u, 15u: { return MAT_WILLOW; }     // swamp and riverside wood
+        case 16u: { return MAT_BROADLEAF; }       // mixed broadleaf
+        case 17u: { return MAT_BEECH; }
+        case 18u: { return MAT_OAK; }             // oak and birch
+        case 19u: { return MAT_PINE; }
+        case 20u: { return MAT_HOLM; }            // temperate rainforest: deep, dull green
+        case 21u, 23u: { return MAT_CONIFER; }    // mountain conifers, taiga
+        case 24u, 25u: { return MAT_HOLM; }       // evergreen oak, maquis
+        default: { return own; }
+    }
+}
+
 // Tree forms: the silhouette family a species grows into (art/trees.wgsl draws each).
 const FORM_BROADLEAF: u32 = 0u;
 const FORM_CONIFER: u32 = 1u;
