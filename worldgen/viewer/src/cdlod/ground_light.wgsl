@@ -44,7 +44,8 @@ fn cs_light_dab(
     let idx = lat_slot(c);
     // Clouds, rain and lightning change the light on land even when the view is still.
     let weather_moves = max(u.weather.x, max(u.weather.y, u.weather.w)) * sky_share() > 0.0;
-    if on && lat_weight(c) > 0.01
+    // (A dab newly grown in whose look is still to come stays unlit: its pixels show the next.)
+    if on && lat_weight(c) > 0.01 && lat_out[idx].pk.y != 0u
         && (weather_moves || abs(blocks[slot].rev.y) != lat.d.w || is_water_dab(lat_out[idx].pk.x)) {
         light_dab(c, idx);
     }

@@ -21,7 +21,7 @@ struct Lattice {
     s: vec4<f32>, // target size (px); the window's lean (points across per point along); 1: rows run along x
     d: vec4<i32>, // the store's sides (lattice points, whole blocks); the looks' and the light's revision
     e: vec4<i32>, // the store's layout and spacing (`Block` key); the window in blocks, along and across; room of a work list
-    f: vec4<i32>, // twice a count of frames, and 1 if the window is not the last frame's; how many frames a zoom step's synthesis, looks (with their light) and water are spread over
+    f: vec4<i32>, // twice a count of frames, and 1 if the window is not the last frame's; how many frames a zoom step's synthesis, looks and water are spread over
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
@@ -244,10 +244,11 @@ fn cs_blocks_work(@builtin(global_invocation_id) gid: vec3<u32>) {
     let blk = blocks[slot];
     // Clouds, rain and lightning change the light on land even when the view is still.
     let weather_moves = max(u.weather.x, max(u.weather.y, u.weather.w)) * sky_share() > 0.0;
+    // (Light is never spread: shadows moved on in some blocks and not in others show as a chequer.)
     let turn = block_turn(b.xy, lat.f.z);
     let water = blk.water == 1u && block_turn(b.xy, lat.f.w);
     let first = any(blk.rev == vec2<i32>(0));
-    if blk.seen == 1u && (first || water || (turn && (abs(blk.rev.y) != lat.d.w || weather_moves))) {
+    if blk.seen == 1u && (first || water || abs(blk.rev.y) != lat.d.w || weather_moves) {
         hand_on(TO_LIGHT, b.xy);
     }
     if !(blk.rev.x == 0 || water || (turn && abs(blk.rev.x) != lat.d.z)) {

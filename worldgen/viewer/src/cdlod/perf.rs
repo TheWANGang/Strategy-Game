@@ -45,7 +45,22 @@ fn tile_hashes(px: &[u8], w: usize, h: usize) -> String {
 /// The camera at frame `f` of a move: where it looks (from `at`), half width and yaw.
 fn camera(kind: &str, f: usize, step: f64, at: DVec3, half: f32) -> (DVec3, f32, f32) {
     let t = f as f64 * step;
+    // Hard moves, for what is spread over frames: each lasts 0.6 s, then rests.
+    let s = t.min(0.6);
+    let zoomed = |octaves: f64| (half as f64 * octaves.exp2()).clamp(MIN_HALF_W_M as f64, MAX_HALF_W_M as f64) as f32;
+    // Three screens a second.
+    let flung = at + DVec3::new(5.0, 0.0, -3.3) * half as f64 * s;
+    // The turn keys, eased as in view.rs `settle`, pressed again every 0.2 s.
+    let keyed = 45.0 + 45.0 * ((s / 0.2).floor() + 1.0 - (-12.0 * (s % 0.2)).exp()) as f32;
     match kind {
+        "fling" => (flung, half, 45.0),
+        // Eight times closer, or farther, in half a second and a bit.
+        "dive" => (at, zoomed(-5.0 * s), 45.0),
+        "rise" => (at, zoomed(5.0 * s), 45.0),
+        // In and out, twice over.
+        "yoyo" => (at, zoomed(1.2 * (s / 0.3 * std::f64::consts::TAU).sin()), 45.0),
+        "keys" => (at, half, keyed),
+        "whip" => (flung, zoomed(3.0 * s), keyed),
         // Across the view and a little down it: a screen's width in about three seconds.
         "pan" => (at + DVec3::new(0.62, 0.0, 0.16) * half as f64 * t, half, 45.0),
         // Twice as close, or as far, in a second.

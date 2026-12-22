@@ -59,7 +59,7 @@ const STORE_ROOM_POINTS: i64 = 2560 * 2560;
 pub struct GroundSpread {
     /// A zoom step's synthesis: until its turn a block keeps the last step's points.
     pub synth: i32,
-    /// Looks and light after a zoom or a turn.
+    /// Looks after a zoom or a turn (their light is made anew each frame).
     pub look: i32,
     /// Moving water.
     pub water: i32,
