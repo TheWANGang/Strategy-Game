@@ -165,7 +165,7 @@ fn cs_look(
     let slot = block_slot(b);
     let c = b * 8 + vec2<i32>(lid.xy);
     let idx = lat_slot(c);
-    if on && lat_weight(c) > 0.01 && (blocks[slot].rev.x != lat.d.z || is_water_dab(lat_out[idx].pk.x)) {
+    if on && lat_weight(c) > 0.01 && (abs(blocks[slot].rev.x) != lat.d.z || is_water_dab(lat_out[idx].pk.x)) {
         let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
         let f = fields_lat(c, xz);
         let g = ground_from(xz, f[0], f[1], f[2], f[3]);
@@ -175,13 +175,13 @@ fn cs_look(
         if is_water_dab(pkx) {
             atomicStore(&wg_water, 1u);
         }
-    } else if on && blocks[slot].rev.x != lat.d.z {
+    } else if on && abs(blocks[slot].rev.x) != lat.d.z {
         // Not grown in at this zoom: no look left over from another, which light would read.
         lat_out[idx].pk = vec4<u32>(0u, 0u, 0u, lat_out[idx].pk.w);
     }
     workgroupBarrier();
     if on && li == 0u {
-        blocks[slot].rev.x = select(0, lat.d.z, block_whole(b));
+        blocks[slot].rev.x = select(-lat.d.z, lat.d.z, blocks[slot].whole == 1u);
         blocks[slot].water = atomicLoad(&wg_water);
     }
 }

@@ -20,6 +20,21 @@ const CLOUD_PACE: f32 = 3.0;
 const CLOUD_DROP: f32 = 1.6;
 const CLOUD_SHADOW_KEEP: f32 = 0.45;
 const CLOUD_FLATTEN: f32 = 0.35;
+// The sky parts as the camera comes down to the land: half-widths of the view (m) where the
+// weather is gone and where it is whole. Clouds shrink back from the middle of the view and break
+// into puffs, their shadows shrink with them, rain thins and a storm's gloom lifts. What lies on
+// the ground, wet and settled snow, stays.
+const SKY_GONE_M: f32 = 480.0;
+const SKY_WHOLE_M: f32 = 2300.0;
+// Depth (as in `cloud_depth`) that clouds lose as they part, and that takes a whole shadow.
+const CLOUD_PARTS: f32 = 0.2;
+const SHADOW_PARTS: f32 = 0.42;
+
+// How much of the weather is left at this zoom: 0 close to the land .. 1.
+fn sky_share() -> f32 {
+    return smoothstep(log2(SKY_GONE_M), log2(SKY_WHOLE_M), log2(max(u.sun.w, 1.0))); // even over a zoom
+}
+
 // How deep inside a cloud a point of the layer is: under 0 outside, about 0.3 at the heart.
 fn cloud_depth(xz: vec2<f32>) -> f32 {
     return cloud_depth_then(xz, u.focus.w);
@@ -38,10 +53,11 @@ fn cloud_depth_then(xz: vec2<f32>, time: f32) -> f32 {
 // The cloud between `p` (world metres, y: height) and the sun: 0 in sun, 0.5 on the shadow's
 // rim, 1 inside it.
 fn cloud_at(p: vec3<f32>) -> f32 {
-    if u.weather.x <= 0.0 || p.y >= CLOUD_HEIGHT_M {
+    let sky = sky_share();
+    if u.weather.x <= 0.0 || sky <= 0.0 || p.y >= CLOUD_HEIGHT_M {
         return 0.0;
     }
-    let d = cloud_depth(p.xz + u.sun.xz / max(u.sun.y, 0.2) * (CLOUD_HEIGHT_M - p.y));
+    let d = cloud_depth(p.xz + u.sun.xz / max(u.sun.y, 0.2) * (CLOUD_HEIGHT_M - p.y)) - SHADOW_PARTS * pow(1.0 - sky, 1.6);
     return floor(clamp(d / 0.05 + 0.5, 0.0, 1.0) * 2.0 + 0.5) * 0.5;
 }
 
@@ -57,10 +73,6 @@ const PUFF_BIG_M: f32 = 400.0;
 const PUFF_SMALL_M: f32 = 210.0;
 const PUFF_FINE_M: f32 = 105.0;
 const CLOUD_TALLEST_M: f32 = 760.0;
-// The camera sinks through the layer as it zooms in: half-widths (m) where the clouds are
-// gone and where they are whole. Their shadows and rain stay.
-const CLOUD_NEAR_M: f32 = 450.0;
-const CLOUD_FULL_M: f32 = 1500.0;
 
 struct Puff {
     t: f32,        // distance down the ray, 1e9: none
@@ -82,6 +94,9 @@ fn first_puff(o: vec3<f32>, dir: vec3<f32>, cell: f32, small: bool, before: Puff
     let tilt = select(way.x / way.y, way.y / way.x, x_major);
     let c0 = select(begin.x, begin.y, x_major);
     var best = before;
+    let parted = 1.0 - sky_share();
+    // Where the middle of the view crosses the layer.
+    let middle = u.focus.xz + dir.xz / dir.y * (CLOUD_HEIGHT_M - u.focus.y);
     let flat = max(length(dir.xz), 0.05);
     let ahead = dir.xz / flat;
     // Nearest first, so a hit rules out the puffs behind it.
@@ -105,7 +120,9 @@ fn first_puff(o: vec3<f32>, dir: vec3<f32>, cell: f32, small: bool, before: Puff
             if (over - tallest) * flat > widest || -over * flat > widest || t_mid - widest * (1.0 - dir.y / flat) > best.t {
                 continue;
             }
-            let d = cloud_depth(at);
+            // The middle opens first; each puff goes a little before or after its neighbours.
+            let edge = min(distance(at, middle) / (1.3 * u.sun.w), 1.0);
+            let d = cloud_depth(at) - CLOUD_PARTS * clamp(parted * (1.6 + 0.5 * h) - 0.75 * edge, 0.0, 1.0);
             if d <= 0.03 { // no stray puffs on their own
                 continue;
             }
@@ -133,7 +150,7 @@ fn first_puff(o: vec3<f32>, dir: vec3<f32>, cell: f32, small: bool, before: Puff
 // `air`: the pixel's place across the view (world metres along the camera's right and up);
 // `ground_y`: height of what lies behind.
 fn cloud_seen(air: vec2<f32>, ground_y: f32) -> vec2<f32> {
-    let near = smoothstep(CLOUD_NEAR_M, CLOUD_FULL_M, u.sun.w);
+    let near = smoothstep(0.0, 0.75, sky_share()); // what is left thins to nothing
     if u.weather.x <= 0.0 || near <= 0.0 {
         return vec2<f32>(0.0);
     }
@@ -236,7 +253,7 @@ fn strike_in(cell: vec2<i32>) -> Strike {
 
 // The light of the strikes round a place, 0 .. 1.
 fn lightning_at(xz: vec2<f32>) -> f32 {
-    if u.weather.w <= 0.0 {
+    if u.weather.w <= 0.0 || sky_share() <= 0.0 {
         return 0.0;
     }
     let c = vec2<i32>(floor(xz / STRIKE_SQUARE_M));
@@ -249,7 +266,7 @@ fn lightning_at(xz: vec2<f32>) -> f32 {
             light += s.power / (1.0 + far * far) * (1.0 - smoothstep(0.7, 1.0, far * STRIKE_REACH_M / STRIKE_SQUARE_M));
         }
     }
-    return min(light, 1.0);
+    return min(light, 1.0) * sky_share();
 }
 
 // A crooked line: straight runs between random elbows `step` metres apart.
@@ -266,7 +283,7 @@ fn bolt_path(y: f32, seed: i32) -> f32 {
 // `cloud_seen`; `ground`: what the pixel shows. A bolt stands upright and faces the camera, so
 // hills in front of it hide its foot.
 fn bolt_seen(air: vec2<f32>, ground: vec3<f32>) -> f32 {
-    if u.weather.w <= 0.0 || ground.y >= CLOUD_HEIGHT_M {
+    if u.weather.w <= 0.0 || sky_share() <= 0.0 || ground.y >= CLOUD_HEIGHT_M {
         return 0.0;
     }
     let unit = air_unit();
@@ -307,7 +324,7 @@ fn bolt_seen(air: vec2<f32>, ground: vec3<f32>) -> f32 {
             seen = max(seen, select(0.16, 0.36, off < 2.2));
         }
     }
-    return seen;
+    return seen * sky_share();
 }
 
 // --- Wet ground and settled snow ---
@@ -331,7 +348,7 @@ fn weather_lift(id: u32, xz: vec2<f32>, cloud: f32, wet_share: f32) -> f32 {
         let roll = 0.65 * vnoise(xz / 34.0, 323u) + 0.35 * vnoise(xz / 9.0, 324u);
         return flash + CLOUD_DROP * cloud + (roll - 0.4) * 2.4;
     }
-    return flash - STORM_GLOOM * u.weather.w - WET_DROP * wet_share * u.weather_ground.x;
+    return flash - STORM_GLOOM * u.weather.w * sky_share() - WET_DROP * wet_share * u.weather_ground.x;
 }
 
 // A drop landing on this dab: one dab flashes a shade lighter for a moment.
@@ -358,7 +375,7 @@ const SHEET_GAP_M: f32 = 330.0;
 
 // Drops stay readable up to here; from higher up the clouds and the ground tell the weather.
 fn falling_share() -> f32 {
-    return 1.0 - smoothstep(3000.0, 8000.0, u.sun.w);
+    return (1.0 - smoothstep(3000.0, 8000.0, u.sun.w)) * sky_share();
 }
 
 // A power of two near the art pixel, so zooming doesn't slide the pattern.
@@ -405,7 +422,8 @@ const RAIN_MIST: f32 = 0.5;
 fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
     var out = Fall(0.0, 1, 0.0, 3);
     let wet = max(u.weather.y, u.weather.z);
-    if wet <= 0.0 || ground.y >= CLOUD_HEIGHT_M {
+    let sky = sky_share();
+    if wet <= 0.0 || sky <= 0.0 || ground.y >= CLOUD_HEIGHT_M {
         return out;
     }
     let snowing = u.weather.z > u.weather.y;
@@ -459,8 +477,9 @@ fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
             out.drop = max(out.drop, 0.30 + 0.06 * f32(min(i, 4)));
         }
     }
-    let share = 1.0 - exp(-thick * CURTAIN_THICK * wet * select(1.0, 0.5, snowing));
+    let share = 1.0 - exp(-thick * sky * CURTAIN_THICK * wet * select(1.0, 0.5, snowing));
     out.wash = floor(share * CURTAIN_STEPS + 0.5) / CURTAIN_STEPS * 0.8;
+    out.drop *= smoothstep(0.0, 0.6, sky);
     out.wash_shade = select(select(2, 1, u.weather.w > 0.5), 4, snowing || lightning_at(ground.xz) > 0.35);
     return out;
 }

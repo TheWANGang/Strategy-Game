@@ -495,6 +495,7 @@ impl Ground {
         let bound = (device.limits().max_storage_buffer_binding_size as i64) / 64;
         // (Whole blocks round a window take a few percent more points than it has.)
         let win = Window::place(&v.reach, fine, STORE_MAX_POINTS.min(bound * 9 / 10));
+        let moved = self.window != Some(win);
         self.window = Some(win);
         // The window's sides change with every bit of zoom, so the store has its own. New sides
         // move every slot (each point says which it is, so what is left behind is synthesised
@@ -530,7 +531,7 @@ impl Ground {
         self.frame = (self.frame + 1) % (1 << 20);
         self.at_rest = if v.same_look && v.still { self.at_rest + 1 } else { 0 };
         // (Once spread synthesis is all in, looks are worked out from the whole of it.)
-        if !v.same_look || self.settles() {
+        if !v.same_look || (self.settles() && self.at_rest == self.spread.synth + 1) {
             self.look_rev += 1;
         }
         self.light_rev += 1; // unless `keep_light` takes it back
@@ -550,7 +551,7 @@ impl Ground {
         let layout = self.layout_rev * 256 + k as i32 + 128;
         bytes[64..80].copy_from_slice(bytemuck::cast_slice(&[layout, along, across, list_room]));
         let s = self.spread;
-        bytes[80..96].copy_from_slice(bytemuck::cast_slice(&[self.frame, s.synth, s.look, s.water]));
+        bytes[80..96].copy_from_slice(bytemuck::cast_slice(&[self.frame * 2 + moved as i32, s.synth, s.look, s.water]));
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
@@ -583,9 +584,11 @@ impl Ground {
         }
     }
 
-    /// Whether this frame is the first after a move's spread synthesis has all come in.
-    fn settles(&self) -> bool {
-        self.spread.synth > 1 && self.at_rest == self.spread.synth + 1
+    /// Whether what a move spread over frames has just come in: its synthesis, or then the
+    /// looks, which the light round them reads. The light, and the shadow map, are made anew.
+    pub fn settles(&self) -> bool {
+        let s = self.spread;
+        (s.synth > 1 || s.look > 1) && (self.at_rest == s.synth + 1 || self.at_rest == s.synth + 1 + s.look)
     }
 
     /// Lets dabs that keep their look keep their light too: the shadow map is the last frame's.

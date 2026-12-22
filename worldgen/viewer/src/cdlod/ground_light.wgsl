@@ -43,14 +43,14 @@ fn cs_light_dab(
     let c = b * 8 + vec2<i32>(lid.xy);
     let idx = lat_slot(c);
     // Clouds, rain and lightning change the light on land even when the view is still.
-    let weather_moves = max(u.weather.x, max(u.weather.y, u.weather.w)) > 0.0;
+    let weather_moves = max(u.weather.x, max(u.weather.y, u.weather.w)) * sky_share() > 0.0;
     if on && lat_weight(c) > 0.01
-        && (weather_moves || blocks[slot].rev.y != lat.d.w || is_water_dab(lat_out[idx].pk.x)) {
+        && (weather_moves || abs(blocks[slot].rev.y) != lat.d.w || is_water_dab(lat_out[idx].pk.x)) {
         light_dab(c, idx);
     }
     workgroupBarrier();
     if on && li == 0u {
-        blocks[slot].rev.y = select(0, lat.d.w, block_whole(b));
+        blocks[slot].rev.y = select(-lat.d.w, lat.d.w, blocks[slot].whole == 1u);
     }
 }
 
@@ -84,7 +84,7 @@ fn light_dab(c: vec2<i32>, idx: u32) {
         }
         // A cloud takes one whole shade off water, with no rim, so the shape stays clean.
         if wl < 4.5 {
-            wl += splash(xz, y0, art) + 3.0 * lightning_at(xz) - STORM_GLOOM * u.weather.w - floor(cloud_at(vec3<f32>(xz.x, y0, xz.y)));
+            wl += splash(xz, y0, art) + 3.0 * lightning_at(xz) - STORM_GLOOM * u.weather.w * sky_share() - floor(cloud_at(vec3<f32>(xz.x, y0, xz.y)));
         }
         col = lt_shade(id, clamp(water_shade(i32(floor(wl + 0.5))), 0, 5));
     } else {
