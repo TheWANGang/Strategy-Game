@@ -37,6 +37,12 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
     let cell_m = scale.cell_m as f32;
     let (ww_m, wh_m) = scale.world_size_m(w, h);
 
+    // A place by its world metres (`at:8638,13176`), the same whatever is drawn there.
+    let place = focus_tag.strip_prefix("at:").and_then(|p| p.split_once(','));
+    if let Some((x, z)) = place.and_then(|(x, z)| Some((x.parse::<f64>().ok()?, z.parse::<f64>().ok()?))) {
+        let cell = |v: f64, n: usize| ((v / scale.cell_m) as usize).min(n - 1);
+        return DVec3::new(x, t.surface_m(cell(z, h) * w + cell(x, w)) as f64, z);
+    }
     if focus_tag == "wood" || focus_tag == "spruce" {
         // Open woodland nearest the start, broadleaf (oak, beech, lime) or spruce and fir:
         // single trees with ground between them, for judging trees close up.
@@ -417,7 +423,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless animated sequence renderer on the hardware GPU (Vulkan HighPerformance):
-/// `worldgen-viewer --cdlod-anim out_dir [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak] [frames] [fps] [from_s]`
+/// `worldgen-viewer --cdlod-anim out_dir [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak|at:x,z|rail..] [frames] [fps] [from_s]`
 pub fn run_anim(args: &[String]) -> Result<(), String> {
     let out_dir = args.first().cloned().unwrap_or_else(|| "anim_frames".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
@@ -465,6 +471,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
     if let Some(p) = renderer.railway_site(focus_tag) {
         target = p;
     }
+    println!("focus at:{:.0},{:.0}", target.x, target.z);
     let pitch = 36.0_f32;
     let t0 = std::time::Instant::now();
     for f in 0..frames {

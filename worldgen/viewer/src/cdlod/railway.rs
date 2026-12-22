@@ -18,6 +18,8 @@ use crate::world::{World, flags};
 
 /// Spacing of the stored centreline (m): one track piece at the closest zoom.
 const STEP_M: f64 = 16.0;
+/// Ground readings per step: 4 m apart, closer than the narrowest stream is wide.
+const READS: usize = 4;
 /// Steepest climb (rise over run).
 const MAX_GRADE: f64 = 0.028;
 /// Half the levelled strip (m, as drawn: twice true size, like everything on the ground), and
@@ -94,7 +96,7 @@ pub struct Line {
     pub step: f64,
     /// Rail level at each point (m).
     pub level: Vec<f64>,
-    /// The ground as it was at each point (m).
+    /// The lowest ground about each point as it was (m).
     pub ground: Vec<f64>,
     /// How each stretch between two points is carried.
     pub way: Vec<Way>,
@@ -185,7 +187,14 @@ impl Survey {
 
     /// Where to read the drawn ground.
     pub fn probes(&self) -> Vec<[f32; 2]> {
-        self.paths.iter().flatten().map(|p| [p.x as f32, p.y as f32]).collect()
+        let mut out = Vec::new();
+        for path in &self.paths {
+            for w in path.windows(2) {
+                out.extend((0..READS).map(|k| w[0].lerp(w[1], k as f64 / READS as f64)));
+            }
+            out.extend(path.last());
+        }
+        out.iter().map(|p| [p.x as f32, p.y as f32]).collect()
     }
 
     /// Sets the levels from the ground read at `probes`: x bed, y water level, z bank distance.
@@ -193,22 +202,30 @@ impl Survey {
         let mut at = 0;
         let mut lines = Vec::new();
         for points in self.paths {
-            let g = &read[at..at + points.len()];
-            at += points.len();
+            let count = (points.len() - 1) * READS + 1;
+            let g = &read[at..at + count];
+            at += count;
             lines.push(level_line(points, g));
         }
         Railways { lines }
     }
 }
 
-/// Gives a centreline its rail level and what carries it.
+/// Gives a centreline its rail level and what carries it, from `READS` readings a step.
 fn level_line(points: Vec<DVec2>, read: &[[f32; 4]]) -> Line {
     let n = points.len();
     let step = STEP_M;
-    let ground: Vec<f64> = read.iter().map(|r| r[0] as f64).collect();
-    let wet = |i: usize| read[i][1] > read[i][0] && read[i][1] > -1.0e4;
+    // Each point answers for the ground up to its neighbours: the lowest of it, and the
+    // highest water on it.
+    let about = |i: usize| &read[(i * READS).saturating_sub(READS - 1)..(i * READS + READS).min(read.len())];
+    let ground: Vec<f64> = (0..n).map(|i| about(i).iter().map(|r| r[0] as f64).fold(f64::MAX, f64::min)).collect();
+    let water: Vec<Option<f64>> = (0..n)
+        .map(|i| about(i).iter().filter(|r| r[1] > r[0] && r[1] > -1.0e4).map(|r| r[1] as f64).reduce(f64::max))
+        .collect();
+    let wet = |i: usize| water[i].is_some();
     // The land the line crosses: over water the banks count, not the bed.
-    let land: Vec<f64> = (0..n).map(|i| if wet(i) { read[i][1] as f64 + WATER_CLEAR_M } else { ground[i] }).collect();
+    let land: Vec<f64> =
+        (0..n).map(|i| water[i].map_or(read[i * READS][0] as f64, |y| y + WATER_CLEAR_M)).collect();
     // The level midway between the lowest and the highest line of the allowed grade that
     // stay over and under the ground: it has that grade everywhere and balances cut and fill.
     let grade = MAX_GRADE * step;
@@ -243,7 +260,7 @@ fn level_line(points: Vec<DVec2>, read: &[[f32; 4]]) -> Line {
     let mut way: Vec<Way> = (0..n - 1)
         .map(|i| {
             let fill = (level[i] - ground[i]).max(level[i + 1] - ground[i + 1]);
-            let cut = (ground[i] - level[i]).min(ground[i + 1] - level[i + 1]);
+            let cut = (land[i] - level[i]).min(land[i + 1] - level[i + 1]);
             if fill > MAX_FILL_M || wet(i) || wet(i + 1) {
                 Way::Viaduct
             } else if cut > MAX_CUT_M {
@@ -562,8 +579,13 @@ impl Train {
             let id = (newest as i64 - k) as u32;
             let r0 = (hash(self.seed, id) & 1023) as f64 / 1023.0;
             let r1 = (hash(self.seed ^ 0x55, id) & 1023) as f64 / 1023.0;
-            // The exhaust beats: four blasts a turn of the wheels, run together at speed.
-            let beat = 0.55 + 0.45 * (mid * 0.55).sin();
+            // Working hard the exhaust beats: four blasts a turn of the wheels, run together at
+            // speed. Coasting it drifts out as one thin ribbon, sooner gone.
+            let life = PUFF_LIFE_S * (0.55 + 0.45 * pull);
+            if age_s >= life {
+                continue;
+            }
+            let beat = 0.65 + 0.45 * pull * (mid * 0.55).sin();
             // At rest it only simmers.
             if (v == 0.0 && r0 > 0.12) || r0 > 0.35 + beat {
                 continue;
@@ -580,9 +602,9 @@ impl Train {
             let c = p
                 + dir * carry
                 + DVec3::new(0.57 * blow + (r0 - 0.5) * (0.6 + age_s * 1.1), up + (r1 - 0.5) * (0.3 + age_s * 0.9), -0.82 * blow + (hash(id, 9) % 100) as f64 * 0.01 * (0.6 + age_s * 1.1));
-            let a = age_s / PUFF_LIFE_S;
+            let a = age_s / life;
             let grow = 0.6 + (1.2 + 1.5 * pull) * (1.0 - (-age_s * 0.7).exp());
-            let r = grow * (0.55 + 0.9 * r1) * (1.0 - a).sqrt() * (0.62 + 0.38 * pull);
+            let r = grow * (0.8 - 0.25 * pull + (0.5 + 0.4 * pull) * r1) * (1.0 - a).sqrt() * (0.72 + 0.28 * pull);
             let l = origin.to_local(c);
             out.puffs.push(Puff { centre: [l.x, l.y, l.z, r as f32], age: [a as f32, r0 as f32, pull as f32, 0.0] });
         }
@@ -846,8 +868,8 @@ mod tests {
 
     fn hilly(n: usize) -> Line {
         let points = (0..n).map(|i| DVec2::new(i as f64 * STEP_M, 0.0)).collect();
-        let read: Vec<[f32; 4]> = (0..n)
-            .map(|i| [100.0 + 30.0 * (i as f32 * 0.05).sin(), -1.0e5, 1.0e4, 0.0])
+        let read: Vec<[f32; 4]> = (0..(n - 1) * READS + 1)
+            .map(|i| [100.0 + 30.0 * (i as f32 / READS as f32 * 0.05).sin(), -1.0e5, 1.0e4, 0.0])
             .collect();
         level_line(points, &read)
     }
@@ -860,16 +882,19 @@ mod tests {
         }
     }
 
+    /// However narrow the stream, and wherever between two points it runs.
     #[test]
     fn a_line_clears_the_water_it_crosses() {
-        let points = (0..200).map(|i| DVec2::new(i as f64 * STEP_M, 0.0)).collect();
-        let read: Vec<[f32; 4]> = (0..200)
-            .map(|i| if (95..105).contains(&i) { [8.0, 11.0, -5.0, 0.0] } else { [11.5, -1.0e5, 40.0, 0.0] })
-            .collect();
-        let l = level_line(points, &read);
-        for i in 95..105 {
-            assert!(l.level[i] > 11.0 + 2.0, "level {} at {i}", l.level[i]);
-            assert_eq!(l.way[i], Way::Viaduct);
+        for (from, to) in [(380, 420), (401, 402), (402, 404)] {
+            let points = (0..200).map(|i| DVec2::new(i as f64 * STEP_M, 0.0)).collect();
+            let read: Vec<[f32; 4]> = (0..199 * READS + 1)
+                .map(|i| if (from..to).contains(&i) { [8.0, 11.0, -5.0, 0.0] } else { [11.5, -1.0e5, 40.0, 0.0] })
+                .collect();
+            let l = level_line(points, &read);
+            for i in from / READS..to.div_ceil(READS) {
+                assert!(l.level[i] > 11.0 + 2.0, "level {} at {i}", l.level[i]);
+                assert_eq!(l.way[i], Way::Viaduct);
+            }
         }
     }
 

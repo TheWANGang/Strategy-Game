@@ -11,6 +11,7 @@ const WAY_TUNNEL: f32 = 2.0;
 // Rise over run of the sides, and how far out the earthworks are looked for (REACH_M).
 const CUT_SLOPE: f32 = 0.85;
 const BANK_SLOPE: f32 = 0.60;
+const EARTH_WORN_M: f32 = 2.4;
 const RAIL_REACH_M: f32 = 64.0;
 const FELLED_M: f32 = 30.0;
 const FELLED_VIADUCT_M: f32 = 46.0;
@@ -66,11 +67,15 @@ fn rail_earthworks(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
     var o = g;
     let out = max(r.d - r.hw, 0.0);
     let bed = r.level - RAIL_BED_M;
-    o.x = min(o.x, bed + out * CUT_SLOPE);
+    // Where a side meets the ground as it was, rain rounds the edge over; the strip stays true.
+    let worn = max(EARTH_WORN_M * smoothstep(0.0, 4.0, out), 0.01);
+    o.x = smin(o.x, bed + out * CUT_SLOPE, worn);
     let bank = bed - out * BANK_SLOPE;
-    if r.way == WAY_EARTH && o.x < bank {
-        o.x = bank;
-        o.z = max(o.z, 26.0); // made ground is no river bank
+    if r.way == WAY_EARTH {
+        if o.x < bank {
+            o.z = max(o.z, 26.0); // made ground is no river bank
+        }
+        o.x = smax(o.x, bank, worn);
     }
     return o;
 }
