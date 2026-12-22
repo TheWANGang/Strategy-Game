@@ -35,7 +35,7 @@
 
 use glam::DVec2;
 
-use super::river_sdf::{RiverSegment, drawn_at};
+use super::river_sdf::{RiverSegment, drawn_at, gnoise};
 use crate::world::{World, flags};
 
 /// Size exaggeration of houses and trees, and the spacing the layout is made at.
@@ -584,7 +584,41 @@ pub fn river_site(world: &World, cell_m: f64, rivers: &[RiverSegment], near: DVe
 }
 
 impl Land<'_> {
+    /// The point of the map whose ground is drawn at `p`: the CPU mirror of `sample_macro` in
+    /// synth.wgsl, which bends the land near water so that shores wander.
+    fn mapped(&self, p: DVec2) -> DVec2 {
+        let t = &self.world.terrain;
+        let q = p / self.cell_m - 0.5;
+        let (x, y) = (q.x.floor(), q.y.floor());
+        let spline = |f: f64| {
+            let g = 1.0 - f;
+            [g * g * g, 3.0 * f * f * f - 6.0 * f * f + 4.0, 3.0 * g * g * g - 6.0 * g * g + 4.0, f * f * f]
+        };
+        let (wx, wy) = (spline(q.x - x), spline(q.y - y));
+        let mut share = 0.0;
+        for (j, wy) in wy.iter().enumerate() {
+            for (i, wx) in wx.iter().enumerate() {
+                let c = t.index(x as i64 + i as i64 - 1, y as i64 + j as i64 - 1);
+                if c.is_some_and(|c| t.bathymetry_m[c] > 0.0 || t.elevation_m[c] < t.sea_level_m) {
+                    share += wx * wy / 36.0;
+                }
+            }
+        }
+        if share <= 0.0 {
+            return p;
+        }
+        let (mut w, mut lam) = (DVec2::ZERO, 300.0);
+        for k in 0..4 {
+            let at = |salt| f64::from(gnoise((p.x / lam) as f32, (p.y / lam) as f32, salt)) - 0.5;
+            w += DVec2::new(at(43 + k * 2), at(44 + k * 2)) * lam * 0.55;
+            lam *= 0.4;
+        }
+        let s = (share / 0.3).min(1.0);
+        p + w * s * s * (3.0 - 2.0 * s)
+    }
+
     fn cell(&self, p: DVec2) -> Option<usize> {
+        let p = self.mapped(p);
         self.world
             .terrain
             .index((p.x / self.cell_m).floor() as i64, (p.y / self.cell_m).floor() as i64)
@@ -614,7 +648,7 @@ impl Land<'_> {
     /// above the lake beside it, or the sea (m).
     fn freeboard(&self, p: DVec2) -> f64 {
         let t = &self.world.terrain;
-        let q = p / self.cell_m - 0.5;
+        let q = self.mapped(p) / self.cell_m - 0.5;
         let (x, y) = (q.x.floor(), q.y.floor());
         let (fx, fy) = (q.x - x, q.y - y);
         let (mut bed, mut water) = (0.0, f64::from(t.sea_level_m));
@@ -633,7 +667,7 @@ impl Land<'_> {
     }
 
     fn height(&self, p: DVec2) -> f64 {
-        let q = p / self.cell_m - 0.5;
+        let q = self.mapped(p) / self.cell_m - 0.5;
         let (x, y) = (q.x.floor(), q.y.floor());
         let (fx, fy) = (q.x - x, q.y - y);
         let at = |dx: i64, dy: i64| {
