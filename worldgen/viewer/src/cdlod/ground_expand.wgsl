@@ -5,17 +5,20 @@
 // The ground in three layers.
 //   Expand (`cs_expand`): the world's synthesis at every point of a world-fixed square lattice
 //     (spacing `fine`, nested by zoom as in `dab_at`), kept in a world-anchored ring: point c
-//     lives in slot c mod the store's side, keyed by c, the spacing and the zoom steps it was
+//     lives in slot c mod the store's sides, keyed by c, the spacing and the zoom steps it was
 //     synthesised for, so a frame synthesises only the points that newly came into the window
-//     (a strip when panning or zooming out; everything after a zoom step).
+//     (a strip when panning or zooming out; everything after a zoom step). The window leans
+//     along the line of sight (`lat_shift`): on steep ground the view covers a long narrow
+//     strip, which an upright square would mostly miss.
 //   Look (`cs_look`): each lattice point that can show this frame decides its look once.
 //   Surface (`vs_lattice`/`fs_lattice`): a coarse grid on the same lattice (a vertex every
 //     `m` points) gives each pixel its ground point; the pixel takes the dab nearest on screen
 //     (`dab_at`) and reads that dab's look. No pixel shades the ground.
 struct Lattice {
-    a: vec4<i32>, // store window's first lattice index x, z; mesh tiles per row; window side n
+    a: vec4<i32>, // window's first lattice index x, z; its sides nx, nz (lattice points)
     b: vec4<f32>, // fine spacing (m), k, grow (0..1), mesh step m (lattice points)
-    s: vec4<f32>, // target size (px); store side (lattice points, at least n); 1 in a still view
+    s: vec4<f32>, // target size (px); the window's lean (points across per point along); 1: rows run along x
+    d: vec4<i32>, // the store's sides (lattice points, at least the window's); 1 in a still view
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
@@ -31,15 +34,51 @@ struct LatPoint {
 @group(1) @binding(2) var<storage, read_write> lat_out: array<LatPoint>;
 
 fn lat_slot(c: vec2<i32>) -> u32 {
-    let n = i32(lat.s.z);
+    let n = lat.d.xy;
     let s = ((c % n) + n) % n;
-    return u32(s.y * n + s.x);
+    return u32(s.y * n.x + s.x);
+}
+
+// The window's lean: how far its row at lattice index `l` along the long axis is shifted
+// across. One shift per mesh tile, in whole mesh steps, so the mesh stays one sheet.
+fn lat_shift(l: i32) -> i32 {
+    let m = lat.b.w;
+    let row = floor(f32(l) / (8.0 * m));
+    return i32(m) * i32(round(lat.s.z * 8.0 * row));
+}
+
+// The first lattice point of the window's row through `c`.
+fn lat_row_lo(c: vec2<i32>) -> vec2<i32> {
+    let lo = lat.a.xy;
+    if lat.s.w > 0.5 {
+        return vec2<i32>(lo.x, lo.y + lat_shift(c.x - lo.x));
+    }
+    return vec2<i32>(lo.x + lat_shift(c.y - lo.y), lo.y);
+}
+
+// The nearest lattice point of the window, along its row.
+fn lat_clamp(c: vec2<i32>) -> vec2<i32> {
+    let lo = lat.a.xy;
+    let hi = lo + lat.a.zw - 1;
+    var q = c;
+    if lat.s.w > 0.5 {
+        q.x = clamp(c.x, lo.x, hi.x);
+    } else {
+        q.y = clamp(c.y, lo.y, hi.y);
+    }
+    let r = lat_row_lo(q);
+    return clamp(q, r, r + lat.a.zw - 1);
+}
+
+// The window's point `i`, counted from its first.
+fn lat_point_of(i: vec2<i32>) -> vec2<i32> {
+    return lat_row_lo(lat.a.xy + i) + i;
 }
 
 // Nothing but the clock moved since the last frame, and it leaves this point as it was: only
 // water's look moves with time (ground_material.wgsl), so all other dabs hold.
 fn lat_holds(idx: u32) -> bool {
-    return lat.s.w > 0.5 && u32(round(unpack4x8unorm(lat_out[idx].pk.x).r * 255.0)) != MAT_WATER;
+    return lat.d.z == 1 && u32(round(unpack4x8unorm(lat_out[idx].pk.x).r * 255.0)) != MAT_WATER;
 }
 
 // A point's weight in `dab_at` (coarse points 1; finer ones grow in over the zoom).
@@ -55,11 +94,11 @@ fn surface_y(f0: vec4<f32>) -> f32 {
 
 @compute @workgroup_size(8, 8)
 fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = lat.a.w;
-    if i32(gid.x) >= n || i32(gid.y) >= n {
+    let n = lat.a.zw;
+    if any(vec2<i32>(gid.xy) >= n) {
         return;
     }
-    let c = lat.a.xy + vec2<i32>(gid.xy);
+    let c = lat_point_of(vec2<i32>(gid.xy));
     let idx = lat_slot(c);
     // All of the view that `synth_at` depends on; never 0, which marks an empty slot.
     let steps = (1000 + ground_band_step()) * 4096 + 1000 + river_zoom_step();

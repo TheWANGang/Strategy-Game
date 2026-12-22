@@ -60,20 +60,21 @@ impl RiverGround {
         Self { pipeline, bgl }
     }
 
-    /// Reads the ground where the stream line through each of `points` is drawn (synth.wgsl
-    /// `river_warp`); `scene_bg` must hold this world.
+    /// Reads the ground at each of `points`, or with `on_streams` where the stream line
+    /// through it is drawn (synth.wgsl `river_warp`); `scene_bg` must hold this world.
     pub fn start(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene_bg: &wgpu::BindGroup,
         points: &[[f32; 2]],
+        on_streams: bool,
     ) -> Pending {
         let n = points.len().max(1);
         let probes: Vec<[f32; 4]> = (0..n)
             .map(|i| {
                 let p = points.get(i).copied().unwrap_or([0.0, 0.0]);
-                [p[0], p[1], PROBE_TEXEL_M, 0.0]
+                [p[0], p[1], PROBE_TEXEL_M, if on_streams { 1.0 } else { 0.0 }]
             })
             .collect();
         let probe_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -152,5 +153,58 @@ impl Pending {
             self.read.unmap();
             Ok(v)
         }))
+    }
+}
+
+/// The finished ground's heights on a world grid, read once per world: how high the ground a
+/// view looks at stands. (The world map's cells are 100 m wide and miss a crag by its height.)
+pub(super) struct GroundHeights {
+    step_m: f32,
+    n: [usize; 2],
+    /// Heights (m, relief scale in); empty until the read is back.
+    y: Vec<f32>,
+}
+
+impl GroundHeights {
+    /// Grid spacing (m); wider only where a world would need more points than one read holds.
+    const STEP_M: f32 = 25.0;
+    const MAX_POINTS: f32 = 4.0e6;
+    /// How far the ground between grid points reaches past them (m): tors and ledges above,
+    /// stream cuts below.
+    const ABOVE_M: f32 = 20.0;
+    const BELOW_M: f32 = 30.0;
+
+    pub fn over(world_m: [f32; 2]) -> Self {
+        let step_m = Self::STEP_M.max((world_m[0] * world_m[1] / Self::MAX_POINTS).sqrt());
+        let n = world_m.map(|m| (m / step_m).ceil() as usize + 1);
+        Self { step_m, n, y: Vec::new() }
+    }
+
+    pub fn points(&self) -> Vec<[f32; 2]> {
+        let at = |i: usize| [(i % self.n[0]) as f32 * self.step_m, (i / self.n[0]) as f32 * self.step_m];
+        (0..self.n[0] * self.n[1]).map(at).collect()
+    }
+
+    pub fn fill(&mut self, y: Vec<f32>) {
+        if y.len() == self.n[0] * self.n[1] {
+            self.y = y;
+        }
+    }
+
+    /// The lowest and highest the ground may stand round a world point, once read.
+    pub fn band(&self, x: f32, z: f32) -> Option<(f32, f32)> {
+        if self.y.is_empty() {
+            return None;
+        }
+        let cell = |v: f32, n: usize| ((v / self.step_m).max(0.0) as usize).min(n.saturating_sub(2));
+        let (i, j) = (cell(x, self.n[0]), cell(z, self.n[1]));
+        let k = j * self.n[0] + i;
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        for q in [k, k + 1, k + self.n[0], k + self.n[0] + 1] {
+            let y = self.y.get(q).copied()?;
+            low = low.min(y);
+            high = high.max(y);
+        }
+        Some((low - Self::BELOW_M, high + Self::ABOVE_M))
     }
 }

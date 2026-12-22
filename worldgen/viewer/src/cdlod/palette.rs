@@ -43,6 +43,21 @@ pub const MATERIALS: &[&str] = &[
     "larch",
     // Pale, dark-banded birch bark (baked into the tree atlas).
     "birchbark",
+    // Ground by habitat (art/ground.wgsl `habitat_mix`).
+    "ling",
+    "moor",
+    "bracken",
+    "litter",
+    "needles",
+    "moss",
+    "peat",
+    "reed",
+    "marram",
+    "turf",
+    "lichen",
+    "rubble",
+    "wrack",
+    "bloom",
     // Fired clay roof tiles.
     "tile",
 ];
@@ -160,6 +175,21 @@ pub const SWATCH_PNGS: &[(&str, &[u8])] = &[
     ("mud", include_bytes!("../../art/swatches/mud.png")),
     // Forest floor shares the lush clusters (moss and leaf litter) until it gets its own.
     ("floor", include_bytes!("../../art/swatches/lush.png")),
+    // Ground by habitat: each borrows the clusters nearest its own habit.
+    ("ling", include_bytes!("../../art/swatches/heather.png")),
+    ("moor", include_bytes!("../../art/swatches/grass.png")),
+    ("bracken", include_bytes!("../../art/swatches/lush.png")),
+    ("litter", include_bytes!("../../art/swatches/soil.png")),
+    ("needles", include_bytes!("../../art/swatches/soil.png")),
+    ("moss", include_bytes!("../../art/swatches/lush.png")),
+    ("peat", include_bytes!("../../art/swatches/mud.png")),
+    ("reed", include_bytes!("../../art/swatches/marsh.png")),
+    ("marram", include_bytes!("../../art/swatches/grass.png")),
+    ("turf", include_bytes!("../../art/swatches/grass.png")),
+    ("lichen", include_bytes!("../../art/swatches/heather.png")),
+    ("rubble", include_bytes!("../../art/swatches/rock.png")),
+    ("wrack", include_bytes!("../../art/swatches/marsh.png")),
+    ("bloom", include_bytes!("../../art/swatches/heather.png")),
 ];
 
 /// Decodes one swatch to `SWATCH²` grey bytes (8-bit greyscale or RGB(A); red is used).

@@ -33,11 +33,11 @@ const CANOPY_TOP_M: f32 = 12.0;
 
 @compute @workgroup_size(8, 8)
 fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n_side = lat.a.w;
-    if i32(gid.x) >= n_side || i32(gid.y) >= n_side {
+    let n = lat.a.zw;
+    if any(vec2<i32>(gid.xy) >= n) {
         return;
     }
-    let c = lat.a.xy + vec2<i32>(gid.xy);
+    let c = lat_point_of(vec2<i32>(gid.xy));
     let idx = lat_slot(c);
     if lat_holds(idx) || lat_weight(c) <= 0.01 {
         return;

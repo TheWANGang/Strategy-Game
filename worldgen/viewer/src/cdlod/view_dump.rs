@@ -150,7 +150,10 @@ pub struct FrameRecord {
     pub tree_side: u32,
     pub tree_share: f32,
     pub forest_top_m: f32,
-    pub relief_margin_m: f32,
+    /// The ground the view can show: first and last metre along the line of sight from the
+    /// target, towards the eye (zeros in dumps from before it was recorded).
+    #[serde(default)]
+    pub ground_along_m: [f32; 2],
     /// Nearest hearth in view (local metres, w = 1 when there is one).
     pub hearth: [f32; 4],
     pub landmarks: usize,
@@ -598,7 +601,7 @@ pub(super) fn record_frame(
     landmarks: usize,
     houses: u32,
     deco: [u32; 3],
-    relief_margin_m: f32,
+    ground_along_m: [f32; 2],
     forest_top_m: f32,
     time_fixed: bool,
     caches: (bool, bool, bool),
@@ -649,7 +652,7 @@ pub(super) fn record_frame(
         tree_side,
         tree_share: tree_share(art_px_m),
         forest_top_m,
-        relief_margin_m,
+        ground_along_m,
         hearth,
         landmarks,
         houses,
@@ -906,7 +909,7 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
 
     // The ground lattice behind the frame, one point a row, for measuring what was drawn.
     if let Ok(csv) = std::env::var("VIEW_LATTICE") {
-        if let Some((_, pts)) = renderer.read_ground_lattice(&device, &queue)? {
+        if let Some(pts) = renderer.read_ground_lattice(&device, &queue)? {
             let mut text = String::from("x_m,z_m,bed_m,water_m,bank_m,moist,flow_x,flow_z,bank_feat,white\n");
             for p in pts.iter().filter(|p| p.key[3] != 0) {
                 let sp = f32::from_bits(p.key[2] as u32);

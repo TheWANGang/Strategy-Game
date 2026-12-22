@@ -47,7 +47,22 @@ const MAT_WILLOW: u32 = 25u;
 const MAT_HOLM: u32 = 26u;
 const MAT_LARCH: u32 = 27u;
 const MAT_BIRCHBARK: u32 = 28u;
-const MAT_TILE: u32 = 29u;
+// Ground by habitat (art/ground.wgsl `habitat_mix`).
+const MAT_LING: u32 = 29u;
+const MAT_MOOR: u32 = 30u;
+const MAT_BRACKEN: u32 = 31u;
+const MAT_LITTER: u32 = 32u;
+const MAT_NEEDLES: u32 = 33u;
+const MAT_MOSS: u32 = 34u;
+const MAT_PEAT: u32 = 35u;
+const MAT_REED: u32 = 36u;
+const MAT_MARRAM: u32 = 37u;
+const MAT_TURF: u32 = 38u;
+const MAT_LICHEN: u32 = 39u;
+const MAT_RUBBLE: u32 = 40u;
+const MAT_WRACK: u32 = 41u;
+const MAT_BLOOM: u32 = 42u;
+const MAT_TILE: u32 = 43u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).
@@ -68,6 +83,22 @@ fn foliage_mat(sp: u32) -> u32 {
         case 16u: { return MAT_HOLM; }         // holm oak
         case 4u: { return MAT_LARCH; }
         default: { return MAT_BROADLEAF; }     // lime, alder, palm, tropical
+    }
+}
+
+// The colour a wood is known by from far away, by habitat (worldgen landscape.rs `Habitat`);
+// `own` is the colour of the stand's own species, for ground that is no wood.
+fn wood_mat(habitat: u32, own: u32) -> u32 {
+    switch habitat {
+        case 14u, 15u: { return MAT_WILLOW; }     // swamp and riverside wood
+        case 16u: { return MAT_BROADLEAF; }       // mixed broadleaf
+        case 17u: { return MAT_BEECH; }
+        case 18u: { return MAT_OAK; }             // oak and birch
+        case 19u: { return MAT_PINE; }
+        case 20u: { return MAT_HOLM; }            // temperate rainforest: deep, dull green
+        case 21u, 23u: { return MAT_CONIFER; }    // mountain conifers, taiga
+        case 24u, 25u: { return MAT_HOLM; }       // evergreen oak, maquis
+        default: { return own; }
     }
 }
 

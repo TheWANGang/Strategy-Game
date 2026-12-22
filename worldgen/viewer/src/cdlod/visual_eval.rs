@@ -216,21 +216,21 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
         for (zl, half_w, pitch) in zooms {
             let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
             if matches!(zl, "superclose" | "vclose" | "close") {
-                if let Some((_, pts)) = renderer.read_ground_lattice(&device, &queue)? {
+                if let Some(pts) = renderer.read_ground_lattice(&device, &queue)? {
                     let (n, edges) = unheld_water(&pts);
                     unheld = (unheld.0 + n, unheld.1 + edges);
                 }
             }
             if zl == "superclose" {
                 if matches!(tag.as_str(), "ford" | "mouth" | "outlet" | "beach" | "peak" | "source" | "stony" | "waterfall") {
-                    if let Some((n, pts)) = renderer.read_ground_lattice(&device, &queue)? {
+                    if let Some(pts) = renderer.read_ground_lattice(&device, &queue)? {
                         // The sun this frame was lit by (the view dump's frame record), not a
                         // copy of it that can drift from the renderer's.
                         let sun_dir = renderer
                             .last_frame()
                             .map(|f| glam::Vec3::from_array(f.sun_dir))
                             .ok_or("no frame record")?;
-                        phys_align = Some(analyze_lattice_physics(zl, n, &pts, sun_dir));
+                        phys_align = Some(analyze_lattice_physics(zl, &pts, sun_dir));
                     }
                 }
             } else if zl == "close" {
@@ -837,9 +837,9 @@ fn analyze_temporal(seq: &[Vec<u8>], w: u32, h: u32) -> TemporalReport {
 
 // --- Physics-to-pixel alignment on GPU LatPoint ---
 
-fn analyze_lattice_physics(zoom: &str, n: i32, pts: &[LatPointCpu], sun: glam::Vec3) -> PhysicsAlignmentReport {
+fn analyze_lattice_physics(zoom: &str, pts: &[LatPointCpu], sun: glam::Vec3) -> PhysicsAlignmentReport {
     use std::collections::VecDeque;
-    if n <= 2 || pts.len() != (n as usize) * (n as usize) {
+    if pts.is_empty() {
         return PhysicsAlignmentReport {
             zoom: zoom.to_string(),
             wet_dabs: 0,
