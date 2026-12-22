@@ -43,6 +43,8 @@ pub const MATERIALS: &[&str] = &[
     "larch",
     // Pale, dark-banded birch bark (baked into the tree atlas).
     "birchbark",
+    // Fired clay roof tiles.
+    "tile",
 ];
 
 pub const MATERIALS_GPL: &str = include_str!("../../art/palettes/materials.gpl");

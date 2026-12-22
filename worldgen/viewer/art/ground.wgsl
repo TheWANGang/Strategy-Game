@@ -537,6 +537,11 @@ const PLOT_GARDEN: f32 = 2.0;
 const PLOT_GREEN: f32 = 3.0;
 const PLOT_FOOTPRINT: f32 = 4.0;
 const PLOT_FIELD: f32 = 5.0;
+const PLOT_TOFT: f32 = 6.0;
+// A field strip as ploughed (m, as drawn), and how far its ends swing: teams of oxen turned
+// early, which bent old strips into a long S.
+const STRIP_M: f32 = 14.0;
+const STRIP_SWING: f32 = 0.09;
 
 // The last word on a ground dab, after the engine has drawn far crowns over it
 // (`on_canopy`; their tone is already in `look.tone`): wet stream margins, snow, settlement
@@ -603,24 +608,71 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                     }
                     continue;
                 }
-                if kind == PLOT_FIELD && out_d + fray < 0.0 {
-                    // Field strips: long furrows, alternating crop and soil, one crop per field.
-                    let row = i32(floor((q.y + half.y) / max(2.4, art_px_m * 1.5)));
-                    let crop = select(MAT_GRASS, MAT_STEPPE, hash2(vec2<i32>(i32(deco.plots[k * 2u].x), i32(deco.plots[k * 2u].y)), 91u) > 0.5);
-                    mat = select(MAT_SOIL, crop, row % 3 != 0);
-                    deco_tone = select(-0.4, 0.4, row % 3 == 1);
+                if kind == PLOT_FIELD && out_d + fray * 1.5 < 0.0 {
+                    // A furlong: strips side by side, each household's its own crop, ridged
+                    // along their length; the grass balks between them hold the lines.
+                    let bend = STRIP_SWING * half.x * sin(q.x / half.x * 3.14159);
+                    let v = (q.y + half.y + bend) / STRIP_M;
+                    let strip = floor(v);
+                    let from_balk = (0.5 - abs(v - strip - 0.5)) * STRIP_M;
+                    let headland = half.x - abs(q.x) < 5.0;
+                    // The plot's own size is as good a name as any, and stays put.
+                    let crop = hash2(vec2<i32>(i32(strip), i32(half.x * 64.0) ^ i32(half.y * 4096.0)), 91u);
+                    if headland || from_balk + fray * 0.4 < max(0.9, art_px_m * 0.5) {
+                        mat = MAT_GRASS;
+                        deco_tone = -0.35;
+                        continue;
+                    }
+                    let furrow = max(2.0, art_px_m * 2.0);
+                    let ridge = fract((q.y + bend) / furrow) - 0.5;
+                    let ridged = smoothstep(4.0, 1.5, art_px_m) * sign(ridge) * 0.4;
+                    if crop < 0.34 {
+                        mat = MAT_THATCH; // ripe corn
+                        deco_tone = 0.25 + ridged * 0.7 + (cell_seed - 0.5) * 0.5;
+                    } else if crop < 0.58 {
+                        mat = MAT_SOIL; // ploughed
+                        deco_tone = -0.5 + ridged;
+                    } else if crop < 0.82 {
+                        mat = MAT_LUSH; // beans, peas, young corn
+                        deco_tone = 0.2 + ridged * 0.8;
+                    } else {
+                        mat = MAT_GRASS; // fallow, grazed
+                        deco_tone = 0.3;
+                    }
                     continue;
                 }
                 if out_d + fray < 0.0 {
-                    if kind == PLOT_GARDEN {
-                        // Tilled rows across the plot, crops on every other row, a worn rim.
-                        let row = i32(floor((q.y + half.y) / max(1.6, art_px_m * 1.5)));
-                        mat = select(MAT_SOIL, MAT_LUSH, row % 2 == 0 && out_d < -1.0);
-                        deco_tone = select(-0.5, 0.0, row % 2 == 0);
+                    if kind == PLOT_TOFT {
+                        // Grazed close: an even green, with the hedge's line along its edges
+                        // (which stands in for the hedge once that is too thin to draw).
+                        mat = select(MAT_GRASS, MAT_LUSH, vnoise(xz / 9.0, 93u) > 0.55);
+                        deco_tone = 0.1;
+                        if out_d > -max(1.2, art_px_m * 0.8) && q.y > -half.y + 6.0 {
+                            mat = MAT_LUSH;
+                            deco_tone = -0.9;
+                            ao = max(ao, 0.12);
+                        }
+                    } else if kind == PLOT_GARDEN {
+                        // Beds with trodden ways between, each bed one crop in rows.
+                        let bed = vec2<f32>(4.6, 6.4);
+                        let b = (q + half) / bed;
+                        let edge = (0.5 - abs(fract(b) - 0.5)) * bed;
+                        let kind_b = hash2(vec2<i32>(floor(b)) + vec2<i32>(i32(half.x * 64.0), 0), 94u);
+                        let row = fract(q.y / max(1.3, art_px_m * 2.0)) < 0.5;
+                        mat = MAT_SOIL;
+                        deco_tone = -0.4;
+                        if min(edge.x, edge.y) < max(0.5, art_px_m * 0.4) {
+                            deco_tone = 0.5;
+                        } else if row && kind_b > 0.25 {
+                            mat = select(select(MAT_LUSH, MAT_MARSH, kind_b > 0.6), MAT_HEATHER, kind_b > 0.88);
+                            deco_tone = 0.3;
+                        }
                     } else if kind == PLOT_YARD {
-                        mat = select(MAT_GRASS, MAT_SOIL, cell_seed < 0.55 || out_d < -half.y * 0.4);
-                        if mat == MAT_SOIL {
-                            deco_tone = 0.55;
+                        // Worn from the street to the door, thinning into the grass.
+                        let wear = -out_d / max(min(half.x, half.y), 0.1) + (vnoise(xz / 3.5, 95u) - 0.5) * 0.9;
+                        if wear + (cell_seed - 0.5) * 0.5 > 0.42 {
+                            mat = MAT_SOIL;
+                            deco_tone = 0.35;
                         }
                     } else if kind == PLOT_GREEN {
                         if length(q) < 4.0 * deco.plots[k * 2u + 1u].z + fray {

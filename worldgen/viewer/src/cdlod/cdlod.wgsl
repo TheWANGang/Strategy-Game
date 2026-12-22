@@ -26,9 +26,9 @@ fn gbuf(id: u32, tone: f32, ao: f32) -> vec4<f32> {
 // Settlement decoration (settlement.rs): path segments and plots in local metres.
 struct Deco {
     counts: vec4<u32>,                 // x: segments, y: plots
-    segs: array<vec4<f32>, 256>,       // p0.xz, p1.xz
-    plots: array<vec4<f32>, 128>,      // [cx, cz, yaw, kind], [half x, half z, 0, 0]
-    groups: array<vec4<f32>, 64>,      // per settlement: [box min xz, box max xz], [seg0, seg1, plot0, plot1]
+    segs: array<vec4<f32>, 512>,       // p0.xz, p1.xz
+    plots: array<vec4<f32>, 1536>,      // [cx, cz, yaw, kind], [half x, half z, 0, 0]
+    groups: array<vec4<f32>, 256>,     // per street or row of plots: [box min xz, box max xz], [seg0, seg1, plot0, plot1]
 }
 @group(0) @binding(6) var<storage, read> deco: Deco;
 

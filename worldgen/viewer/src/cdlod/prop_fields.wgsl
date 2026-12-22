@@ -266,12 +266,17 @@ struct SmokeV {
 fn vs_smoke(@builtin(vertex_index) vi: u32, h: HouseF) -> SmokeV {
     var o: SmokeV;
     let k = vi / 6u;
+    // Not every hearth is lit at once.
+    if !house_style(h).chimney || house_rnd(h, 8u) < 0.4 {
+        o.clip = NO_CLIP;
+        return o;
+    }
     let f = house_frame(h);
-    let scale = h.dims.y / 2.4; // house scale relative to a true-size cottage
+    let scale = 0.62 * PROP_SCALE;
     let phase = f32(h.seed.x % 997u) / 997.0;
     let age = fract(f32(k) / f32(SMOKE_PUFFS) + u.focus.w * 0.06 + phase);
-    let top_xz = f.c + f.along * (0.34 * h.pos_yaw.w) + f.across * (0.12 * h.dims.x);
-    let top = vec3<f32>(top_xz.x, f.floor_y + h.dims.y + 1.3 * h.dims.z, top_xz.y);
+    let top_xz = f.c + f.along * chimney_x(h);
+    let top = vec3<f32>(top_xz.x, f.floor_y + h.dims.y + 1.16 * h.dims.z, top_xz.y);
     // Rises a little, then is carried off downwind as a long thin wisp (hamlet reference).
     let rise = (1.0 - exp(-age * 6.0)) * 3.2 * scale + age * 1.2 * scale;
     let drift = (age * 8.0 + age * age * 3.0) * scale;
@@ -299,6 +304,12 @@ fn fs_smoke(i: SmokeV) -> GOut {
         discard;
     }
     let p = ray[0] + ray[1] * h.t;
+    // It breaks up as it drifts, cell by cell, as a crown frays into leaves.
+    let cs = max(1.0, u.eye.w);
+    let cell = vec3<i32>(floor((p - c) / cs));
+    if hash2(vec2<i32>(cell.x ^ (cell.z * 7919), cell.y), u32(i.age * 97.0)) < i.age * 1.1 - 0.1 {
+        discard;
+    }
     // Mostly flat to the eye: a wisp, not a stack of lit balls.
     let q = vec2<f32>(dot(h.n, u.cam_right.xyz), dot(h.n, u.cam_up.xyz));
     let z = sqrt(max(1.0 - dot(q, q), 0.0));

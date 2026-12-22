@@ -9,8 +9,8 @@
 // Settlement decoration (settlement.rs): path segments and plots in local metres.
 struct Deco {
     counts: vec4<u32>,                 // x: segments, y: plots
-    segs: array<vec4<f32>, 256>,       // p0.xz, p1.xz
-    plots: array<vec4<f32>, 128>,      // [cx, cz, yaw, kind], [half x, half z, 0, 0]
+    segs: array<vec4<f32>, 512>,       // p0.xz, p1.xz
+    plots: array<vec4<f32>, 1536>,      // [cx, cz, yaw, kind], [half x, half z, 0, 0]
 }
 @group(0) @binding(6) var<storage, read> deco: Deco;
 
@@ -30,13 +30,13 @@ fn plot_local(p: vec2<f32>, k: u32) -> vec2<f32> {
 
 fn cleared(local_xz: vec2<f32>) -> bool {
     var hit = u.hearth.w > 0.5 && length(local_xz - u.hearth.xz) < 28.0;
-    let n_plots = min(deco.counts.y, 64u);
+    let n_plots = min(deco.counts.y, 768u);
     for (var k = 0u; k < n_plots; k++) {
         let q = plot_local(local_xz, k);
         let half = deco.plots[k * 2u + 1u].xy + vec2<f32>(6.0);
         hit = hit || (abs(q.x) < half.x && abs(q.y) < half.y);
     }
-    let n_segs = min(deco.counts.x, 256u);
+    let n_segs = min(deco.counts.x, 512u);
     for (var k = 0u; k < n_segs; k++) {
         let sg = deco.segs[k];
         hit = hit || seg_dist(local_xz, sg.xy, sg.zw) < 9.0;

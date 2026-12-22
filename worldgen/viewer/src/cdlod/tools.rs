@@ -284,7 +284,9 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
     }
 
     if let Some(s) = world.manifest.starts.first() {
-        snap_dry_hearth_site(world, scale, s.x as i64, s.y as i64)
+        let rivers = extract_river_network(world, scale, MAX_RIVER_SEGMENTS).0;
+        let channels = settlement::channel_cells(&rivers, scale.cell_m);
+        snap_dry_hearth_site(world, scale, &channels, s.x as i64, s.y as i64)
     } else {
         DVec3::new(ww_m * 0.5, 0.0, wh_m * 0.5)
     }
@@ -477,7 +479,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless camera sweep for the look audit (`scripts/look_audit.py`), one world, many frames:
 /// `worldgen-viewer --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
-/// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz`: a frame centred
+/// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density]`: a frame centred
 /// `dx, dz` metres from the focus site. Frames are written as `out_dir/name.ppm`, in order, so
 /// a sweep exercises the same renderer state changes a player's camera does.
 pub fn run_sweep(args: &[String]) -> Result<(), String> {
@@ -527,6 +529,9 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
         let num = |i: usize| f.get(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
         let name = f.first().ok_or("empty shot")?;
         let target = DVec3::new(focus.x + num(4), 0.0, focus.z + num(5));
+        if f.len() > 6 {
+            renderer.village_density = num(6) as f32;
+        }
         let rgba = renderer.render_snapshot(
             &device,
             &queue,

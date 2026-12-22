@@ -94,12 +94,12 @@ Columns: 6
  50 134 186	water 3
  74 162 198	water 4
 232 244 246	water 5
- 74  62  58	thatch 0
-122 100  64	thatch 1
-176 151  79	thatch 2
-216 192 112	thatch 3
-230 212 138	thatch 4
-244 232 176	thatch 5
+ 62  54  60	thatch 0
+ 98  80  68	thatch 1
+126 104  74	thatch 2
+153 129  84	thatch 3
+182 158 104	thatch 4
+208 187 138	thatch 5
  92  88 102	plaster 0
 138 132 128	plaster 1
 176 167 150	plaster 2
@@ -172,3 +172,9 @@ Columns: 6
 196 192 182	birchbark 3
 222 218 204	birchbark 4
 240 238 226	birchbark 5
+ 58  38  50	tile 0
+ 92  54  54	tile 1
+126  72  58	tile 2
+156  94  68	tile 3
+182 118  84	tile 4
+206 150 112	tile 5

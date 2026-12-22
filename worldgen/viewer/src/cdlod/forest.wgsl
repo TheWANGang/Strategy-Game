@@ -57,16 +57,20 @@ fn shade_house(p: vec3<f32>, h: HouseF) -> GOut {
     let ex = vec3<f32>(e, 0.0, 0.0);
     let ey = vec3<f32>(0.0, e, 0.0);
     let ez = vec3<f32>(0.0, 0.0, e);
-    let nl = normalize(vec3<f32>(
+    var nl = normalize(vec3<f32>(
         house_sdf(q + ex, h, px).x - house_sdf(q - ex, h, px).x,
         house_sdf(q + ey, h, px).x - house_sdf(q - ey, h, px).x,
         house_sdf(q + ez, h, px).x - house_sdf(q - ez, h, px).x,
     ));
+    if house_style(h).kind == KIND_HEDGE {
+        // Lit as a rounded row, not leaf by leaf (the leaves carry their own tone).
+        nl = normalize(vec3<f32>(0.0, clamp(q.y / h.dims.y, 0.15, 1.0), q.z / max(h.dims.x * 0.5, px)));
+    }
     let part = u32(house_sdf(q, h, px).y);
     let look = house_paint(q, nl, part, h, px);
     let n = normalize(vec3<f32>(nl.x * f.along.x + nl.z * f.across.x, nl.y, nl.x * f.along.y + nl.z * f.across.y));
     var o: GOut;
-    o.albedo = gbuf(u32(look.x), look.y, 0.0);
+    o.albedo = gbuf(look.mat, look.tone, look.ao);
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
