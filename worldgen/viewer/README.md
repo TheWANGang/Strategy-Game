@@ -25,7 +25,7 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 
 - View > Railways (or `RAILWAYS=1`): lines between the settlements with trains running on
   them, off by default
-  ([ADR 0034](../../docs/adr/presentation/0034-railways-as-a-drawn-layer.md)).
+  ([ADR 0035](../../docs/adr/presentation/0035-railways-as-a-drawn-layer.md)).
 
 ## Run locally
 
