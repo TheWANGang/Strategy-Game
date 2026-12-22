@@ -113,6 +113,8 @@ pub struct Citizen {
     pub child: bool,
     /// How far they have walked (m): their feet follow the ground, not the clock.
     pub walked: f64,
+    /// How far they are into it (0..1): their pace, or how settled at what they do ([`settled`]).
+    pub pace: f64,
 }
 
 /// One person, in floating-origin local metres. Keep in step with `CitizenF` in
@@ -179,12 +181,68 @@ impl Crowd {
         });
         self.people.push(CitizenInst {
             pos_yaw: [p.x, p.y, p.z, c.ahead.to_angle() as f32],
-            gait: [(c.walked / (STRIDE * tall)).rem_euclid(1.0) as f32, 1.0, tall as f32, footing],
+            gait: [(c.walked / (STRIDE * tall)).rem_euclid(1.0) as f32, c.pace as f32, tall as f32, footing],
             who: [c.id, c.act as u32 | (c.load as u32) << 4 | (c.dress as u32) << 8, 0, 0],
             deck,
             deck_size,
         });
     }
+}
+
+/// Time taken to get up to walking speed, to stop, or to turn to something (s).
+const EASE_S: f64 = 0.9;
+
+fn ease_s(length: f64, speed: f64) -> f64 {
+    EASE_S.min(length / speed)
+}
+
+/// How long a way of `length` takes on foot, from standing to standing.
+pub fn walk_s(length: f64, speed: f64) -> f64 {
+    length / speed + ease_s(length, speed)
+}
+
+/// How far along it somebody is after `t` seconds, and how full their pace is.
+pub fn stroll(t: f64, length: f64, speed: f64) -> (f64, f64) {
+    let ease = ease_s(length, speed);
+    let all = walk_s(length, speed);
+    let t = t.clamp(0.0, all);
+    let edge = t.min(all - t);
+    if edge < ease {
+        let s = speed * edge * edge / (2.0 * ease);
+        return (if t < all * 0.5 { s } else { length - s }, edge / ease);
+    }
+    (speed * (t - ease * 0.5), 1.0)
+}
+
+/// The same for a way they are already walking when they come onto it, and stop at the end of.
+/// It takes `half_s`; one they set out on and walk off the end of takes as long.
+pub fn arrive(t: f64, length: f64, speed: f64) -> (f64, f64) {
+    let (s, pace) = stroll(t + half_s(length, speed), length * 2.0, speed);
+    (s - length, pace)
+}
+
+pub fn half_s(length: f64, speed: f64) -> f64 {
+    walk_s(length * 2.0, speed) * 0.5
+}
+
+/// Where somebody stands at a place others come to as well: a step to one side or the other of
+/// its middle, as they face it, so two there at once are beside and not inside each other.
+/// Strangers stand `back_m` further off. `left_m` is how far they still are from it: they make for their own side on the way.
+pub fn own_side(id: u32, place: DVec2, facing: DVec2, back_m: f64, left_m: f64) -> DVec2 {
+    let t = 1.0 - (left_m / 5.0).clamp(0.0, 1.0);
+    let to = (facing - place).normalize_or_zero();
+    (to.perp() * (share(id, 70) - 0.5) * 2.4 - to * back_m) * t * t * (3.0 - 2.0 * t)
+}
+
+/// How settled somebody is at what they do, `since` they came and `left` before they go (s).
+pub fn settled(since: f64, left: f64) -> f64 {
+    let t = (since.min(left) / EASE_S).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// From one heading round to another, the short way.
+pub fn turn(from: DVec2, to: DVec2, t: f64) -> DVec2 {
+    DVec2::from_angle(from.angle_to(to) * t).rotate(from)
 }
 
 /// Mixes two numbers into an id.
@@ -269,6 +327,23 @@ mod tests {
             assert!(p.distance(last) < 0.16, "jump at {k}: {last} -> {p}");
             last = p;
         }
+    }
+
+    #[test]
+    fn people_start_and_stop_without_a_jerk() {
+        for length in [0.4, 3.0, 60.0] {
+            let all = walk_s(length, 2.4);
+            assert_eq!(stroll(0.0, length, 2.4), (0.0, 0.0));
+            assert!((stroll(all, length, 2.4).0 - length).abs() < 1e-9);
+            let mut last = (0.0, 0.0);
+            for k in 1..=(all / 0.01) as usize {
+                let now = stroll(k as f64 * 0.01, length, 2.4);
+                let speed = (now.0 - last.0) / 0.01;
+                assert!((speed - 2.4 * 0.5 * (now.1 + last.1)).abs() < 0.05, "{length} m, {k}: {speed}");
+                last = now;
+            }
+        }
+        assert!(turn(DVec2::X, DVec2::NEG_Y, 1.0).distance(DVec2::NEG_Y) < 1e-9);
     }
 
     #[test]
