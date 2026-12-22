@@ -32,26 +32,34 @@ fn lt_at(xz: vec2<f32>) -> LatPoint {
 const CANOPY_TOP_M: f32 = 12.0;
 
 @compute @workgroup_size(8, 8)
-fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = lat.a.zw;
-    if any(vec2<i32>(gid.xy) >= n) {
-        return;
-    }
-    let c = lat_point_of(vec2<i32>(gid.xy));
+fn cs_light_dab(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let on = is_handed(TO_LIGHT, wid);
+    let b = work.list[handed(TO_LIGHT, wid)];
+    let slot = block_slot(b);
+    let c = b * 8 + vec2<i32>(lid.xy);
     let idx = lat_slot(c);
     // Clouds, rain and lightning change the light on land even when the view is still.
     let weather_moves = max(u.weather.x, max(u.weather.y, u.weather.w)) * sky_share() > 0.0;
-    if lat_weight(c) <= 0.01 || (light_holds(c, idx) && !weather_moves) {
-        return;
+    // (A dab newly grown in whose look is still to come stays unlit: its pixels show the next.)
+    if on && lat_weight(c) > 0.01 && lat_out[idx].pk.y != 0u
+        && (weather_moves || abs(blocks[slot].rev.y) != lat.d.w || is_water_dab(lat_out[idx].pk.x)) {
+        light_dab(c, idx);
     }
+    workgroupBarrier();
+    if on && li == 0u {
+        blocks[slot].rev.y = select(-lat.d.w, lat.d.w, blocks[slot].whole == 1u);
+    }
+}
+
+fn light_dab(c: vec2<i32>, idx: u32) {
     let pt = lat_out[idx];
     let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
     let y0 = surface_y(pt.f0);
     let pos = vec3<f32>(xz.x - u.origin.x, y0, xz.y - u.origin.z);
-    let clip = u.view_proj * vec4<f32>(pos, 1.0);
-    if any(abs(clip.xy) > LAT_SEEN) {
-        return;
-    }
     let g = unpack4x8unorm(pt.pk.x);
     let nk = unpack4x8unorm(pt.pk.y);
     var id = u32(round(g.r * 255.0));
@@ -63,7 +71,7 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         lat_out[idx].pk.z = pack4x8unorm(vec4<f32>(col, level / 8.0));
         return;
     }
-    let art = max(u.eye.w, 0.25);
+    let art = max(u.eye.w, GROUND_PX_MIN_M);
     if g.b > 0.5 {
         col = lt_shade(id, emissive_shade(tone));
     } else if id == MAT_WATER {
@@ -88,7 +96,10 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         if snow_covers(n0, xz, art) {
             id = MAT_SNOW;
         }
-        let n = ground_facet(id, n0, xz, art);
+        var n = n0;
+        if sclass < 0.53 || sclass > 0.57 { // worked ground (SURF_WORKED) has a shape of its own
+            n = ground_facet(id, n0, xz, art);
+        }
         let top0 = y0 + select(0.0, CANOPY_TOP_M, sclass > 0.85);
         // Sky: the horizon over the stored ground in eight directions, near (2 art px) and
         // far (9 art px), as the depth taps measured it.

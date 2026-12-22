@@ -13,6 +13,7 @@ const PROP_FERN: u32 = 5u;    // a ring of drooping fronds
 const PROP_BOULDER: u32 = 6u;
 const PROP_LOG: u32 = 7u;     // a fallen trunk; driftwood on a beach
 const PROP_GORSE: u32 = 8u;   // a dark bush in flower
+const PROP_SEAT: u32 = 9u;    // a log to sit on by the fire
 const PROP_NONE: u32 = 99u;
 
 // What the engine measured at a site.
@@ -307,22 +308,44 @@ fn prop_prim(s: Site, k: u32) -> Prim {
                 p.tone = (j - 0.5) * 0.6;
             }
         }
-        default: { // hearth: a ring of stones round a fire
-            if k < 5u {
-                let ang = f32(k) * 1.2566 + s.seed;
-                let r = w * 0.16;
-                p.c = s.base + vec3<f32>(cos(ang), 0.0, sin(ang)) * w * 0.42 + vec3<f32>(0.0, r * 0.3, 0.0);
+        case 9u: { // seat: a log lying across the way to the fire (`seed`: where it stands round it)
+            if k < 1u {
+                let round = s.seed * 6.2831853;
+                p.kind = PART_LIMB;
+                p.r = 0.36;
+                p.ry = 1.15;
+                p.axis = vec3<f32>(-sin(round), 0.0, cos(round));
+                p.c = s.base + vec3<f32>(0.0, 0.36, 0.0);
+                p.mat = MAT_BARK;
+                p.tone = 0.7;
+            }
+        }
+        default: { // hearth: a ring of stones round a stack of logs (its fire: art/fire.wgsl)
+            if k < 9u {
+                let ang = f32(k) * 0.698 + j * 0.25;
+                let r = w * (0.075 + 0.035 * j);
+                p.c = s.base + vec3<f32>(cos(ang), 0.0, sin(ang)) * w * 0.40 + vec3<f32>(0.0, r * 0.35, 0.0);
                 p.r = r;
-                p.ry = r * 0.7;
+                p.ry = r * 0.8;
                 p.mat = MAT_ROCK;
-                p.tone = -0.8;
-            } else {
-                p.kind = PART_CONE;
-                p.r = w * 0.34;
-                p.ry = w * 0.45;
-                p.c = s.base + vec3<f32>(0.0, w * 0.45, 0.0);
+                p.tone = -0.2 - 1.2 * j; // sooted
+            } else if k < 13u {
+                // Leant together, charred towards the top.
+                let ang = f32(k) * 1.65;
+                let out = vec3<f32>(cos(ang), 0.0, sin(ang));
+                p.kind = PART_LIMB;
+                p.axis = normalize(vec3<f32>(0.0, 0.42, 0.0) - out * 0.85);
+                p.r = w * 0.052;
+                p.ry = w * 0.17;
+                p.c = s.base + out * w * 0.11 + vec3<f32>(0.0, w * 0.10, 0.0);
+                p.mat = MAT_BARK;
+                p.tone = -1.6;
+            } else if k == 13u {
+                p.r = w * 0.27; // the bed of embers
+                p.ry = w * 0.045;
+                p.c = s.base;
                 p.mat = MAT_EMBER;
-                p.tone = 0.6;
+                p.tone = -2.0;
             }
         }
     }

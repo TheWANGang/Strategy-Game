@@ -48,7 +48,7 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
 }
 
 /// The headless tools (`--cdlod`, `--cdlod-anim`, `--coast-eval`, `--cdlod-sweep`,
-/// `--world-eval`, `--visual-eval`, `--view-replay`). Returns
+/// `--world-eval`, `--visual-eval`, `--view-replay`, `--perf`). Returns
 /// false when `args` names none of them.
 #[cfg(not(target_arch = "wasm32"))]
 fn run_tool(args: &[String]) -> bool {
@@ -97,6 +97,13 @@ fn run_tool(args: &[String]) -> bool {
     if args.get(1).map(String::as_str) == Some("--world-eval") {
         if let Err(e) = cdlod::run_world_eval(&args[2..]) {
             eprintln!("world eval failed: {e}");
+            std::process::exit(1);
+        }
+        return true;
+    }
+    if args.get(1).map(String::as_str) == Some("--perf") {
+        if let Err(e) = cdlod::run_perf(&args[2..]) {
+            eprintln!("perf failed: {e}");
             std::process::exit(1);
         }
         return true;

@@ -26,7 +26,8 @@ pub const TERRAIN: &str = concat!(
     include_str!("ground_expand.wgsl"),
     include_str!("ground_material.wgsl"),
     include_str!("ground_light.wgsl"),
-    include_str!("ground_surface.wgsl")
+    include_str!("ground_surface.wgsl"),
+    include_str!("ground_plants.wgsl")
 );
 
 pub const LIGHT: &str = concat!(
@@ -75,6 +76,7 @@ pub const FOREST: &str = concat!(
     art!("railway.wgsl"),
     art!("canal.wgsl"),
     art!("props.wgsl"),
+    art!("fire.wgsl"),
     art!("citizens.wgsl"),
     include_str!("house_fields.wgsl"),
     include_str!("forest.wgsl"),
@@ -90,7 +92,7 @@ pub const ALL: [&str; 5] = [TERRAIN, LIGHT, TREE_PARTS, FOREST, CROSSINGS];
 
 /// The files of each module, relative to the viewer crate, in the order of the consts above.
 const FILES: [&[&str]; 5] = [
-    &["art/materials.wgsl", "art/light.wgsl", "art/weather.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/works_layout.wgsl", "src/cdlod/works.wgsl", "src/cdlod/rail_ground.wgsl", "src/cdlod/canal_ground.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/deco.wgsl", "src/cdlod/cdlod.wgsl", "src/cdlod/ground_expand.wgsl", "src/cdlod/ground_material.wgsl", "src/cdlod/ground_light.wgsl", "src/cdlod/ground_surface.wgsl"],
+    &["art/materials.wgsl", "art/light.wgsl", "art/weather.wgsl", "art/ground.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/works_layout.wgsl", "src/cdlod/works.wgsl", "src/cdlod/rail_ground.wgsl", "src/cdlod/canal_ground.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/deco.wgsl", "src/cdlod/cdlod.wgsl", "src/cdlod/ground_expand.wgsl", "src/cdlod/ground_material.wgsl", "src/cdlod/ground_light.wgsl", "src/cdlod/ground_surface.wgsl", "src/cdlod/ground_plants.wgsl"],
     &["art/materials.wgsl", "art/light.wgsl", "art/weather.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/cdlod_light.wgsl"],
     &[
         "art/materials.wgsl",
@@ -119,6 +121,7 @@ const FILES: [&[&str]; 5] = [
         "art/houses.wgsl",
         "art/railway.wgsl", "art/canal.wgsl",
         "art/props.wgsl",
+        "art/fire.wgsl",
         "art/citizens.wgsl",
         "src/cdlod/house_fields.wgsl",
         "src/cdlod/forest.wgsl",

@@ -42,9 +42,6 @@ fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>, art_px_m: f32) -> vec2<f32> {
     return best;
 }
 
-// Screen pixels per art pixel: the side of a dab (ART_SCALE in mod.rs).
-const DAB_SIDE_PX: f32 = 3.0;
-
 // The coarse mesh's height at lattice point c: the stored ground averaged over the mesh's own
 // spacing. The store holds detail down to the art pixel; read at every `m`-th point it
 // aliased into spikes and sawtooth ridges (the detail lives in the dabs' light instead).
@@ -114,7 +111,7 @@ fn fs_lattice(i: GridOut) -> GOut {
     let jy = dpdy(i.world_xz);
     let det = jx.x * jy.y - jy.x * jx.y;
     let to_px = mat2x2<f32>(vec2<f32>(jy.y, -jx.y), vec2<f32>(-jy.x, jx.x)) * (1.0 / select(det, 1e-6, abs(det) < 1e-9));
-    let art = max(u.eye.w, 0.25);
+    let art = max(u.eye.w, GROUND_PX_MIN_M);
     let xz = dab_at(i.world_xz, to_px, art);
     let fine = lat.b.x;
     let c = vec2<i32>(round(xz / fine));

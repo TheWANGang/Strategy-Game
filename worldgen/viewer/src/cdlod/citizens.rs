@@ -39,6 +39,8 @@ pub enum Act {
     Draw = 5,
     /// Working with a mallet on something in front of them.
     Build = 6,
+    /// Putting wood on a fire, then warming their hands at it.
+    Warm = 7,
 }
 
 /// Keep in step with `LOAD_*` in art/citizens.wgsl.
@@ -53,6 +55,8 @@ pub enum Load {
     /// A pedlar's pack.
     Pack = 6,
     Staff = 7,
+    /// A log for the fire.
+    Wood = 8,
 }
 
 /// What somebody wears, by what they are. Keep in step with `DRESS_*` in art/citizens.wgsl.

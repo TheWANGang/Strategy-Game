@@ -528,7 +528,9 @@ impl Canal {
             let trough = self.troughs.iter().any(|t| x > t.0 - 12.0 && x < t.1 + 12.0);
             (x - s).abs() + 6.0 * near_lock + 4.0 * ends + 8.0 * (self.half(x) - g.half) + 6.0 * (near_stream + near_rail + near_bridge) + if trough { 2000.0 } else { 0.0 }
         };
-        let places = (0..=((self.to - self.from) / 4.0) as usize).map(|k| self.from + k as f64 * 4.0);
+        // (The mouth widens into the other water: nothing spans it. canal_mouth_m in the shader.)
+        let mouth = 2.4 * g.half + 16.0;
+        let places = (0..=((self.to - self.from) / 4.0) as usize).map(|k| self.from + k as f64 * 4.0).filter(|x| self.own(*x) > mouth);
         let s = places.min_by(|a, b| costs(*a).total_cmp(&costs(*b))).unwrap_or(s);
         let (half, bank, path) = self.section(s);
         BridgeSite { s, pos: self.at(s), ahead: self.along(s, STEP_M), half, path, bank }
@@ -1567,14 +1569,15 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Result<Canal, Trouble> {
     // The waters it opens into: from the end to the first shore that is not just a bar.
     let shore = |at: &dyn Fn(usize) -> usize| {
         let mut last = 0;
-        for k in 0..n / 2 {
+        for k in 0..n {
             if wet(at(k)) {
                 last = k;
             } else if k > last + 6 {
-                break;
+                return last;
             }
         }
-        last
+        // (Water all the way: half of it is each end's.)
+        last.min(n / 2)
     };
     let from = start.unwrap_or_else(|| if open[0] { shore(&|k| k) } else { 0 });
     let to = n - 1 - if open[1] { shore(&|k| n - 1 - k) } else { 0 };

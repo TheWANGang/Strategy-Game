@@ -7,10 +7,11 @@
 //     (spacing `fine`, nested by zoom as in `dab_at`), kept in a world-anchored ring: point c
 //     lives in slot c mod the store's sides, keyed by c, the spacing and the zoom steps it was
 //     synthesised for, so a frame synthesises only the points that newly came into the window
-//     (a strip when panning or zooming out; everything after a zoom step). The window leans
+//     (a strip when panning or zooming out; everything after a zoom step). Work goes by blocks
+//     of 8x8 points (`Block`): each pass is handed only the blocks that need it. The window leans
 //     along the line of sight (`lat_shift`): on steep ground the view covers a long narrow
 //     strip, which an upright square would mostly miss.
-//   Look (`cs_look`): each lattice point that can show this frame decides its look once.
+//   Look (`cs_look`): the points of each block that can show decide their look once.
 //   Surface (`vs_lattice`/`fs_lattice`): a coarse grid on the same lattice (a vertex every
 //     `m` points) gives each pixel its ground point; the pixel takes the dab nearest on screen
 //     (`dab_at`) and reads that dab's look. No pixel shades the ground.
@@ -18,9 +19,9 @@ struct Lattice {
     a: vec4<i32>, // window's first lattice index x, z; its sides nx, nz (lattice points)
     b: vec4<f32>, // fine spacing (m), k, grow (0..1), mesh step m (lattice points)
     s: vec4<f32>, // target size (px); the window's lean (points across per point along); 1: rows run along x
-    d: vec4<i32>, // the store's sides (lattice points, at least the window's); 1: looks hold; 1: light holds
-    was: mat4x4<f32>,     // the last frame's view_proj
-    was_origin: vec4<f32>, // and its origin (world m)
+    d: vec4<i32>, // the store's sides (lattice points, whole blocks); the looks' and the light's revision
+    e: vec4<i32>, // the store's layout and spacing (`Block` key); the window in blocks, along and across; room of a work list
+    f: vec4<i32>, // twice a count of frames, and 1 if the window is not the last frame's; how many frames a zoom step's synthesis, looks and water are spread over
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
@@ -77,33 +78,191 @@ fn lat_point_of(i: vec2<i32>) -> vec2<i32> {
     return lat_row_lo(lat.a.xy + i) + i;
 }
 
-// The part of the view, and of a margin round it, whose dabs are worked out (clip space).
-// Taller than wide: a point's height moves it up or down the screen, never sideways.
-const LAT_SEEN: vec2<f32> = vec2<f32>(1.18, 1.85);
+// Blocks: 8x8 lattice points, fixed to the lattice (block b holds points 8b to 8b + 7), kept
+// in a ring of their own beside the points'. A dab's look and light belong to its place,
+// whatever the camera's: they change only with the zoom, the turn, the season and the like,
+// each of which raises a revision (ground.rs), so a block at the present one keeps them and a
+// pan works out only the strip that comes into view. Water alone moves with time.
+struct Block {
+    key: vec4<i32>, // block xz; the zoom steps its points were synthesised for; `lat.e.x`
+    y: vec2<f32>,   // its lowest and highest surface (m)
+    rev: vec2<i32>, // the revisions its look and its light were worked out at (0: not yet; negative: short of ground the window cut off, good until it moves)
+    water: u32,     // 1: holds water, whose look and light move
+    seen: u32,      // 1: can show this frame
+    whole: u32,     // 1: all the ground its look and light read is there (`block_whole`)
+}
+@group(1) @binding(6) var<storage, read_write> blocks: array<Block>;
 
-// A dab's look and light belong to its place, whatever the camera's: they change only with the
-// zoom, the turn, the season and the like (`lat.d`), so a dab that had them in the last frame
-// keeps them, and a pan works out only the strip that comes into view. Water alone moves with
-// time (ground_material.wgsl). A point synthesised since has neither yet (`cs_expand`).
-fn lat_held(c: vec2<i32>, idx: u32, inside: vec2<f32>) -> bool {
-    if u32(round(unpack4x8unorm(lat_out[idx].pk.x).r * 255.0)) == MAT_WATER {
-        return false;
+// The blocks each pass is handed: to synthesise, to look at, to light. 256 workgroups a row (a
+// dispatch takes 65535 at most on a side).
+struct BlockArgs {
+    x: u32,
+    y: atomic<u32>,
+    z: u32,
+    count: atomic<u32>,
+}
+struct BlockWork {
+    args: array<BlockArgs, 3>,
+    list: array<vec2<i32>>, // three lists, `lat.e.w` long each
+}
+@group(1) @binding(7) var<storage, read_write> work: BlockWork;
+const TO_EXPAND: u32 = 0u;
+const TO_LOOK: u32 = 1u;
+const TO_LIGHT: u32 = 2u;
+
+fn hand_on(to: u32, b: vec2<i32>) {
+    let i = atomicAdd(&work.args[to].count, 1u);
+    if i % 256u == 0u {
+        atomicAdd(&work.args[to].y, 1u);
     }
-    let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz) - lat.was_origin.xz;
-    let clip = lat.was * vec4<f32>(xz.x, surface_y(lat_out[idx].f0), xz.y, 1.0);
-    return all(abs(clip.xy) <= inside);
+    work.list[to * u32(lat.e.w) + i] = b;
 }
 
-fn look_holds(c: vec2<i32>, idx: u32) -> bool {
-    return lat.d.z == 1 && lat_out[idx].pk.y != 0u && lat_held(c, idx, LAT_SEEN);
+// The place in its list of the block a workgroup is to do.
+fn handed(to: u32, wid: vec3<u32>) -> u32 {
+    return to * u32(lat.e.w) + wid.y * 256u + wid.x;
+}
+fn is_handed(to: u32, wid: vec3<u32>) -> bool {
+    return wid.y * 256u + wid.x < atomicLoad(&work.args[to].count);
 }
 
-// Light also reads the looks round a dab (up to 15 art pixels away, ground_light.wgsl), so it
-// holds only where those had been worked out too.
-fn light_holds(c: vec2<i32>, idx: u32) -> bool {
-    let r = 15.0 * u.eye.w / u.sun.w;
-    return lat.d.w == 1 && lat_out[idx].pk.z != 0u
-        && lat_held(c, idx, LAT_SEEN - vec2<f32>(r, r * lat.s.x / lat.s.y + 0.2));
+fn block_slot(b: vec2<i32>) -> u32 {
+    let n = lat.d.xy / 8;
+    let s = ((b % n) + n) % n;
+    return u32(s.y * n.x + s.x);
+}
+
+// All of the view that `synth_at` depends on; never 0, which marks an empty slot.
+fn synth_steps() -> i32 {
+    return (1000 + ground_band_step()) * 4096 + 1000 + river_zoom_step();
+}
+
+fn block_key(b: vec2<i32>) -> vec4<i32> {
+    return vec4<i32>(b, synth_steps(), lat.e.x);
+}
+
+// The window's block `i` (along its rows, across them), and whether there is one: a row of
+// blocks may take in two rows of mesh tiles, each with a shift of its own.
+fn window_block(i: vec2<i32>) -> vec3<i32> {
+    let along_x = lat.s.w > 0.5;
+    let lo = select(lat.a.yx, lat.a.xy, along_x);
+    let n = select(lat.a.wz, lat.a.zw, along_x);
+    let bl = (lo.x >> 3u) + i.x;
+    let s0 = lat_shift(max(bl * 8, lo.x) - lo.x);
+    let s1 = lat_shift(min(bl * 8 + 7, lo.x + n.x - 1) - lo.x);
+    let bc = ((lo.y + min(s0, s1)) >> 3u) + i.y;
+    let inside = bl * 8 < lo.x + n.x && bc * 8 < lo.y + max(s0, s1) + n.y;
+    return vec3<i32>(select(vec2<i32>(bc, bl), vec2<i32>(bl, bc), along_x), select(0, 1, inside));
+}
+
+// Whether all the ground a block's look and light read is there: the window's edge can cut it
+// off, and what is worked out short of it is kept only until the window moves. (The window is convex, so the blocks
+// at the reach's ends speak for those between.)
+fn block_whole(b: vec2<i32>) -> bool {
+    var whole = true;
+    for (var k = 0; k < 9; k++) {
+        let q = b + 4 * vec2<i32>(k % 3 - 1, k / 3 - 1);
+        whole = whole && block_usable(q);
+    }
+    return whole;
+}
+
+// Whether a block's points can be read: they are its own, at this spacing. Where synthesis is
+// spread over frames they may still be the last zoom step's.
+fn block_usable(b: vec2<i32>) -> bool {
+    let have = blocks[block_slot(b)].key;
+    let want = block_key(b);
+    return all(have.xyw == want.xyw) && (have.z == want.z || (lat.f.y > 1 && have.z != 0));
+}
+
+// Whether it is a block's turn, for work spread over `n` frames (1: always).
+fn block_turn(b: vec2<i32>, n: i32) -> bool {
+    return n <= 1 || (i32(hash2(b, 977u) * 4096.0) + (lat.f.x >> 1u)) % n == 0;
+}
+
+fn block_of_group(gid: vec3<u32>) -> vec3<i32> {
+    if any(vec2<i32>(gid.xy) >= lat.e.yz) {
+        return vec3<i32>(0);
+    }
+    return window_block(vec2<i32>(gid.xy));
+}
+
+// Blocks that newly entered the window.
+@compute @workgroup_size(8, 8)
+fn cs_blocks_new(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let b = block_of_group(gid);
+    if b.z == 1 && any(blocks[block_slot(b.xy)].key != block_key(b.xy))
+        && (!block_usable(b.xy) || block_turn(b.xy, lat.f.y)) {
+        hand_on(TO_EXPAND, b.xy);
+    }
+}
+
+// Blocks that can show. A pixel shows the dab nearest its place on the mesh, whose height is
+// smoothed over the points round it (ground_surface.wgsl `mesh_y`): the block is looked for at
+// every height it and its neighbours have.
+@compute @workgroup_size(8, 8)
+fn cs_blocks_see(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let b = block_of_group(gid);
+    if b.z == 0 {
+        return;
+    }
+    let slot = block_slot(b.xy);
+    if (lat.f.x & 1) == 1 {
+        blocks[slot].rev = max(blocks[slot].rev, vec2<i32>(0));
+    }
+    var y = blocks[slot].y;
+    for (var k = 0; k < 9; k++) {
+        let q = b.xy + vec2<i32>(k % 3 - 1, k / 3 - 1);
+        let qs = block_slot(q);
+        if block_usable(q) {
+            y = vec2<f32>(min(y.x, blocks[qs].y.x), max(y.y, blocks[qs].y.y));
+        }
+    }
+    let lo = clamp(vec2<f32>(b.xy * 8 - 2) * lat.b.x, vec2<f32>(0.0), u.world.yz) - u.origin.xz;
+    let hi = clamp(vec2<f32>(b.xy * 8 + 9) * lat.b.x, vec2<f32>(0.0), u.world.yz) - u.origin.xz;
+    var mn = vec2<f32>(1e9);
+    var mx = vec2<f32>(-1e9);
+    for (var k = 0u; k < 8u; k++) {
+        let at = vec3<f32>(select(lo.x, hi.x, (k & 1u) != 0u), select(y.x, y.y, (k & 2u) != 0u), select(lo.y, hi.y, (k & 4u) != 0u));
+        let c = (u.view_proj * vec4<f32>(at, 1.0)).xy;
+        mn = min(mn, c);
+        mx = max(mx, c);
+    }
+    blocks[slot].whole = select(0u, 1u, block_whole(b.xy));
+    blocks[slot].seen = select(0u, 1u, all(mx >= vec2<f32>(-1.01)) && all(mn <= vec2<f32>(1.01)));
+}
+
+// Hands blocks on to be looked at and lit. Light reads the looks round a dab, up to 15 art
+// pixels (30 points, 4 blocks) away (ground_light.wgsl), so those are worked out too.
+@compute @workgroup_size(8, 8)
+fn cs_blocks_work(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let b = block_of_group(gid);
+    if b.z == 0 {
+        return;
+    }
+    let slot = block_slot(b.xy);
+    let blk = blocks[slot];
+    // Clouds, rain and lightning change the light on land even when the view is still.
+    let weather_moves = max(u.weather.x, max(u.weather.y, u.weather.w)) * sky_share() > 0.0;
+    // (Light is never spread: shadows moved on in some blocks and not in others show as a chequer.)
+    let turn = block_turn(b.xy, lat.f.z);
+    let water = blk.water == 1u && block_turn(b.xy, lat.f.w);
+    let first = any(blk.rev == vec2<i32>(0));
+    if blk.seen == 1u && (first || water || abs(blk.rev.y) != lat.d.w || weather_moves) {
+        hand_on(TO_LIGHT, b.xy);
+    }
+    if !(blk.rev.x == 0 || water || (turn && abs(blk.rev.x) != lat.d.z)) {
+        return;
+    }
+    var near = blk.seen == 1u;
+    for (var k = 0; k < 81 && !near; k++) {
+        let q = b.xy + vec2<i32>(k % 9 - 4, k / 9 - 4);
+        let qs = block_slot(q);
+        near = blocks[qs].seen == 1u && block_usable(q);
+    }
+    if near {
+        hand_on(TO_LOOK, b.xy);
+    }
 }
 
 // A point's weight in `dab_at` (coarse points 1; finer ones grow in over the zoom).
@@ -117,24 +276,32 @@ fn surface_y(f0: vec4<f32>) -> f32 {
     return select(f0.x, max(f0.x, f0.y), f0.y > NO_WATER * 0.5);
 }
 
+var<workgroup> wg_y: array<f32, 64>;
+
 @compute @workgroup_size(8, 8)
-fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = lat.a.zw;
-    if any(vec2<i32>(gid.xy) >= n) {
-        return;
+fn cs_expand(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let on = is_handed(TO_EXPAND, wid);
+    let b = work.list[handed(TO_EXPAND, wid)];
+    if on {
+        let c = b * 8 + vec2<i32>(lid.xy);
+        let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
+        let f = synth_at(xz, ground_band());
+        lat_out[lat_slot(c)] =
+            LatPoint(f[0], f[1], vec4<i32>(c, bitcast<i32>(lat.b.x), synth_steps()), vec4<u32>(0u, 0u, 0u, g_stream));
+        wg_y[li] = surface_y(f[0]);
     }
-    let c = lat_point_of(vec2<i32>(gid.xy));
-    let idx = lat_slot(c);
-    // All of the view that `synth_at` depends on; never 0, which marks an empty slot.
-    let steps = (1000 + ground_band_step()) * 4096 + 1000 + river_zoom_step();
-    let key = vec4<i32>(c, bitcast<i32>(lat.b.x), steps);
-    if all(lat_out[idx].key == key) {
-        return;
+    workgroupBarrier();
+    if on && li == 0u {
+        var y = vec2<f32>(wg_y[0]);
+        for (var k = 1; k < 64; k++) {
+            y = vec2<f32>(min(y.x, wg_y[k]), max(y.y, wg_y[k]));
+        }
+        blocks[block_slot(b)] = Block(block_key(b), y, vec2<i32>(0), 0u, 0u, 0u);
     }
-    let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
-    let texel = ground_band();
-    let f = synth_at(xz, texel);
-    lat_out[idx] = LatPoint(f[0], f[1], key, vec4<u32>(0u, 0u, 0u, g_stream));
 }
 
 // Bed and bank distance at a world point, bilinear over the stored lattice points.
