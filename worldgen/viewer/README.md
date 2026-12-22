@@ -82,7 +82,7 @@ Open `out_dir/index.html` to watch them. A worktree of another commit serves as 
 sides share this build's engine, so compare shaders, not Rust changes.
 
 `--weather-a clear --weather-b storm` sets each side's weather: clear, cloudy, overcast, rain,
-storm or snow. Anywhere else, `VIEWER_WEATHER=storm` or View > Weather does.
+storm or snow. Anywhere else, `VIEWER_WEATHER=storm` or the View > Weather tick box does.
 
 `EVAL_RIVERS=1` adds river close-ups to `--world-eval` (`EVAL_RIVERS=only` skips the rest): one
 reach of each kind (steepest, cascade, gentle, head, bend, confluence, widest, mouth, and the

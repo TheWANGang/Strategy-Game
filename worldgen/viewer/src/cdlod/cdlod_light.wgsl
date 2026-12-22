@@ -230,19 +230,17 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let air = vec2<f32>(dot(ground, u.cam_right.xyz), dot(ground, u.cam_up.xyz));
     let cloud = cloud_seen(air, ground.y);
-    let cloud_col = shade(MAT_SNOW, i32(cloud.x));
+    let ink = cloud_ink(cloud.x);
+    let cloud_col = shade(ink.x, i32(ink.y));
     if cloud.y >= 1.0 {
         return vec4<f32>(cloud_col, 1.0);
     }
-    var col = vec4<f32>(0.0);
-    let drop = falling(air, ground);
-    if drop.x != 0u {
-        col = lit(drop.x, i32(drop.y));
-    } else {
-        col = scene_px(px, size);
-        let wash = curtain(ground);
-        col = vec4<f32>(mix(col.rgb, shade(MAT_SMOKE, 1), wash), 1.0);
-    }
+    var col = scene_px(px, size);
+    let fall = falling(air, ground);
+    let snowing = u.weather.z > u.weather.y;
+    col = vec4<f32>(mix(col.rgb, shade(select(MAT_SMOKE, MAT_SNOW, snowing), fall.wash_shade), fall.wash), 1.0);
+    col = vec4<f32>(mix(col.rgb, shade(MAT_SNOW, fall.drop_shade), fall.drop), 1.0);
+    col = vec4<f32>(mix(col.rgb, shade(MAT_SNOW, 5), bolt_seen(air, ground)), 1.0);
     return vec4<f32>(mix(col.rgb, cloud_col, cloud.y), 1.0);
 }
 

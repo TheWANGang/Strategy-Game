@@ -22,7 +22,11 @@ const CLOUD_SHADOW_KEEP: f32 = 0.45;
 const CLOUD_FLATTEN: f32 = 0.35;
 // How deep inside a cloud a point of the layer is: under 0 outside, about 0.3 at the heart.
 fn cloud_depth(xz: vec2<f32>) -> f32 {
-    let run = WEATHER_WIND * u.weather_ground.z * CLOUD_PACE * u.focus.w;
+    return cloud_depth_then(xz, u.focus.w);
+}
+
+fn cloud_depth_then(xz: vec2<f32>, time: f32) -> f32 {
+    let run = WEATHER_WIND * u.weather_ground.z * CLOUD_PACE * time;
     // The small octaves run at their own pace, so clouds change shape as they go.
     let n = 0.56 * vnoise((xz - run) / CLOUD_SIZE_M, 301u)
         + 0.27 * vnoise((xz - run * 1.15) / (CLOUD_SIZE_M * 0.42), 302u)
@@ -162,25 +166,148 @@ fn cloud_seen(air: vec2<f32>, ground_y: f32) -> vec2<f32> {
         + clamp(open * 9.0, -1.0, 0.8);
     level += (vnoise(w / 60.0, 329u) - 0.5) * 0.8; // brushed edges between the shades
     // The more a cloud carries, and the more closed the sky, the heavier it looks.
-    level -= 0.5 * u.weather.y + 0.6 * u.weather.w + 0.8 * u.weather.z + 5.0 * max(u.weather.x - 0.38, 0.0);
-    level += 2.0 * lightning();
-    return vec2<f32>(clamp(floor(level + 0.5), 1.0, 5.0), near);
+    level -= 0.5 * u.weather.y + 2.1 * u.weather.w + 0.8 * u.weather.z + 5.0 * max(u.weather.x - 0.38, 0.0);
+    level += 4.6 * lightning_at(p.xz); // lit from within by its own strikes
+    return vec2<f32>(clamp(floor(level + 0.5), select(1.0, 0.0, u.weather.w > 0.5), 5.0), near);
 }
 
-// --- Lightning: a double blink every few seconds, lifting the whole view's light ---
-const LIGHTNING_EVERY_S: f32 = 6.0;
-const LIGHTNING_LIFT: f32 = 1.7;
+// The palette entry of a cloud shade: white through lavender, or in a storm slate over violet
+// black.
+fn cloud_ink(level: f32) -> vec2<u32> {
+    if u.weather.w > 0.5 && level >= 2.0 {
+        return vec2<u32>(MAT_SMOKE, u32(level) - 1u);
+    }
+    return vec2<u32>(MAT_SNOW, u32(level));
+}
 
-fn lightning() -> f32 {
+// --- Lightning: strikes that belong to a cloud ---
+// The world is cut into squares, each with its own clock. When a square's turn comes, the
+// best cloud in it strikes the ground below: a double blink and an afterglow. The bolt runs
+// from the cloud's base to the ground, and its light falls off with distance.
+const STRIKE_SQUARE_M: f32 = 3600.0;
+const STRIKE_EVERY_S: f32 = 7.0;
+// How far a strike lights cloud and land to half its strength.
+const STRIKE_REACH_M: f32 = 1050.0;
+const LIGHTNING_LIFT: f32 = 4.2;
+// Steps a storm darkens the whole land by, sunlit gaps included.
+const STORM_GLOOM: f32 = 1.3;
+
+struct Strike {
+    xz: vec2<f32>,
+    power: f32, // 0: none now
+    seed: i32,
+}
+
+fn strike_in(cell: vec2<i32>) -> Strike {
+    var s = Strike(vec2<f32>(0.0), 0.0, 0);
+    let clock = u.focus.w / STRIKE_EVERY_S + hash2(cell, 311u);
+    let d = fract(clock) * STRIKE_EVERY_S;
+    if d < 0.10 || (d >= 0.20 && d < 0.36) {
+        s.power = u.weather.w;
+    } else if d >= 0.36 && d < 0.65 {
+        s.power = 0.4 * u.weather.w;
+    } else {
+        return s;
+    }
+    s.seed = i32(floor(clock)) * 7 + cell.x * 131 + cell.y * 977;
+    // The best of a few tries, as the sky stood when the strike began: under a cloud, with open
+    // sky towards the camera, or the cloud would hide its own bolt.
+    let e = normalize(u.eye.xz);
+    let then = u.focus.w - d;
+    var best = -0.12;
+    var found = false;
+    for (var k = 0; k < 14; k++) {
+        let at = vec2<f32>(hash2(vec2<i32>(s.seed, k), 312u), hash2(vec2<i32>(s.seed, k), 313u));
+        let xz = (vec2<f32>(cell) + at) * STRIKE_SQUARE_M;
+        let depth = cloud_depth_then(xz, then);
+        if depth < 0.05 {
+            continue;
+        }
+        let score = min(depth, 0.12) - cloud_depth_then(xz + e * 750.0, then) - cloud_depth_then(xz + e * 1400.0, then);
+        if score > best {
+            best = score;
+            s.xz = xz;
+            found = true;
+        }
+    }
+    s.power = select(0.0, s.power, found);
+    return s;
+}
+
+// The light of the strikes round a place, 0 .. 1.
+fn lightning_at(xz: vec2<f32>) -> f32 {
     if u.weather.w <= 0.0 {
         return 0.0;
     }
-    let slot = floor(u.focus.w / LIGHTNING_EVERY_S);
-    let d = u.focus.w - slot * LIGHTNING_EVERY_S - hash2(vec2<i32>(i32(slot), 7), 311u) * 4.5;
-    if (d >= 0.0 && d < 0.10) || (d >= 0.22 && d < 0.36) {
-        return u.weather.w;
+    let c = vec2<i32>(floor(xz / STRIKE_SQUARE_M));
+    var light = 0.0;
+    for (var k = 0; k < 9; k++) {
+        let s = strike_in(c + vec2<i32>(k % 3 - 1, k / 3 - 1));
+        if s.power > 0.0 {
+            let far = distance(s.xz, xz) / STRIKE_REACH_M;
+            // Gone by one square away, where the next squares stop being looked at.
+            light += s.power / (1.0 + far * far) * (1.0 - smoothstep(0.7, 1.0, far * STRIKE_REACH_M / STRIKE_SQUARE_M));
+        }
     }
-    return select(0.0, 0.4 * u.weather.w, d >= 0.36 && d < 0.6);
+    return min(light, 1.0);
+}
+
+// A crooked line: straight runs between random elbows `step` metres apart.
+fn elbows(y: f32, step: f32, seed: i32, salt: u32) -> f32 {
+    let i = floor(y / step);
+    return mix(hash2(vec2<i32>(i32(i), seed), salt), hash2(vec2<i32>(i32(i) + 1, seed), salt), y / step - i) - 0.5;
+}
+
+fn bolt_path(y: f32, seed: i32) -> f32 {
+    return elbows(y, 230.0, seed, 314u) * 210.0 + elbows(y, 75.0, seed, 315u) * 80.0;
+}
+
+// The bolt over a pixel: 1 on its core, less in its glow, 0 elsewhere. `air` as for
+// `cloud_seen`; `ground`: what the pixel shows. A bolt stands upright and faces the camera, so
+// hills in front of it hide its foot.
+fn bolt_seen(air: vec2<f32>, ground: vec3<f32>) -> f32 {
+    if u.weather.w <= 0.0 || ground.y >= CLOUD_HEIGHT_M {
+        return 0.0;
+    }
+    let unit = air_unit();
+    let a = (floor(air / unit) + 0.5) * unit;
+    let e = normalize(u.eye.xz);
+    // Half way along the pixel's ray between the ground and the clouds.
+    let mid = ground.xz + e * (CLOUD_HEIGHT_M - ground.y) * 0.5 * length(u.eye.xz) / max(u.eye.y, 0.1);
+    let c = vec2<i32>(floor(mid / STRIKE_SQUARE_M));
+    var seen = 0.0;
+    for (var k = 0; k < 9; k++) {
+        let s = strike_in(c + vec2<i32>(k % 3 - 1, k / 3 - 1));
+        if s.power <= 0.0 || dot(s.xz - ground.xz, e) < 0.0 {
+            continue;
+        }
+        let y = (a.y - dot(s.xz, u.cam_up.xz)) / max(u.cam_up.y, 0.1);
+        if y > CLOUD_HEIGHT_M + 60.0 {
+            continue;
+        }
+        let x = a.x - dot(s.xz, u.cam_right.xz);
+        // The trunk, thicker than its forks.
+        var off = abs(x - bolt_path(y, s.seed)) / unit;
+        // Forks leave it at three heights and thin out as they go.
+        for (var f = 1; f <= 3; f++) {
+            let fs = vec2<i32>(s.seed, f + 20);
+            let top = CLOUD_HEIGHT_M * (0.3 + 0.6 * hash2(fs, 316u));
+            let drop = top - y;
+            let long = 180.0 + 330.0 * hash2(fs, 317u);
+            if drop > 0.0 && drop < long {
+                let side = select(-0.75, 0.75, hash2(fs, 318u) > 0.5);
+                let at = bolt_path(top, s.seed) + side * drop + elbows(drop, 60.0, s.seed + f, 319u) * 70.0 * min(drop / 60.0, 1.0);
+                off = min(off, abs(x - at) / unit + 0.35 + 0.5 * drop / long);
+            }
+        }
+        let full = s.power >= 0.9;
+        if off < select(0.6, 1.05, full) {
+            seen = max(seen, select(0.6, 1.0, full));
+        } else if off < 4.0 && full {
+            seen = max(seen, select(0.16, 0.36, off < 2.2));
+        }
+    }
+    return seen;
 }
 
 // --- Wet ground and settled snow ---
@@ -199,12 +326,12 @@ fn snow_covers(n: vec3<f32>, xz: vec2<f32>, art: f32) -> bool {
 // What the weather adds to a surface's light, in steps. Snow stays bright under cloud (its
 // lower shades are violet and read as shadow) and rolls gently in drifts.
 fn weather_lift(id: u32, xz: vec2<f32>, cloud: f32, wet_share: f32) -> f32 {
-    let flash = LIGHTNING_LIFT * lightning();
+    let flash = LIGHTNING_LIFT * lightning_at(xz);
     if id == MAT_SNOW {
         let roll = 0.65 * vnoise(xz / 34.0, 323u) + 0.35 * vnoise(xz / 9.0, 324u);
         return flash + CLOUD_DROP * cloud + (roll - 0.4) * 2.4;
     }
-    return flash - WET_DROP * wet_share * u.weather_ground.x;
+    return flash - STORM_GLOOM * u.weather.w - WET_DROP * wet_share * u.weather_ground.x;
 }
 
 // A drop landing on this dab: one dab flashes a shade lighter for a moment.
@@ -259,24 +386,44 @@ fn snow_flake(q: vec2<f32>, lean: f32, share: f32, speed: f32, salt: u32) -> boo
     return hash2(vec2<i32>(c), salt + 2u) < share && all(floor(p - c * 9.0) == at);
 }
 
-// The palette entry (material, shade) of the drop or flake over this pixel; material 0: none.
+// What hangs in the air over a pixel. `wash`: share of the rain curtain (MAT_SMOKE, or MAT_SNOW
+// for snowfall) over what lies behind; `drop`: share of a streak or flake on top of it.
+struct Fall {
+    wash: f32,
+    wash_shade: i32,
+    drop: f32,
+    drop_shade: i32,
+}
+
+// How thick a curtain gets, per sheet, and the flat steps it is drawn in.
+const CURTAIN_THICK: f32 = 0.62;
+const CURTAIN_STEPS: f32 = 14.0;
+// Rain meeting the ground throws up mist.
+const RAIN_MIST: f32 = 0.5;
+
 // `air` as for `cloud_seen`; `ground`: what the pixel shows, world metres.
-fn falling(air: vec2<f32>, ground: vec3<f32>) -> vec2<u32> {
-    let share = falling_share();
-    if share <= 0.0 || u.weather.y + u.weather.z <= 0.0 || ground.y >= CLOUD_HEIGHT_M {
-        return vec2<u32>(0u);
+fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
+    var out = Fall(0.0, 1, 0.0, 3);
+    let wet = max(u.weather.y, u.weather.z);
+    if wet <= 0.0 || ground.y >= CLOUD_HEIGHT_M {
+        return out;
     }
-    let q = air / air_unit();
-    let wind = dot(vec3<f32>(WEATHER_WIND.x, 0.0, WEATHER_WIND.y), u.cam_right.xyz) * u.weather_ground.z;
-    let lean = clamp(wind * 0.035, -0.6, 0.6);
-    let rain = u.weather.y * share;
-    let snow = u.weather.z * share;
+    let snowing = u.weather.z > u.weather.y;
+    let q = floor(air / air_unit());
+    let t = u.focus.w;
+    // Rain always leans a little: dead upright lines read as a pattern, not as weather.
+    let wind = dot(vec3<f32>(WEATHER_WIND.x, 0.0, WEATHER_WIND.y), u.cam_right.xyz) * u.weather_ground.z * 0.035;
+    let lean = clamp(wind + select(-0.16, 0.16, wind >= 0.0), -0.6, 0.6);
+    let near = falling_share();
     // From the ground up the ray, towards the camera, sheet by sheet to the cloud layer.
     let flat = max(length(u.eye.xz), 0.05);
     let e = u.eye.xz / flat;
     let climb = u.eye.y / flat;
     let s0 = dot(ground.xz, e);
-    var hit = vec2<u32>(0u);
+    // Mist drifts over the ground where the rain lands.
+    let core0 = smoothstep(0.03, 0.14, cloud_depth(ground.xz));
+    let drift = ground.xz + WEATHER_WIND * t * -9.0;
+    var thick = RAIN_MIST * core0 * (0.4 + 1.2 * vnoise(drift / 210.0, 344u) * vnoise(drift / 70.0, 345u) * 2.0);
     for (var i = 0; i < 9; i++) {
         let k = ceil(s0 / SHEET_GAP_M) + f32(i);
         let run = k * SHEET_GAP_M - s0;
@@ -284,45 +431,42 @@ fn falling(air: vec2<f32>, ground: vec3<f32>) -> vec2<u32> {
         if y >= CLOUD_HEIGHT_M {
             break;
         }
-        let salt = 341u + (bitcast<u32>(i32(k)) & 255u) * 8u;
-        let shift = hash2(vec2<i32>(i32(k), 5), 340u) * 64.0;
-        var drop = vec2<u32>(0u);
-        if rain > 0.0 && rain_streak(q + shift, lean, 0.30 * rain, 7.0, 85.0, salt) {
-            // Not the lightest shade: that is foam's. Every other sheet is dimmer.
-            drop = vec2<u32>(MAT_WATER, select(3u, 4u, (i32(k) & 1) == 0));
-        } else if snow > 0.0 && snow_flake(q + shift, lean * 1.5, 0.5 * snow, 13.0, salt) {
-            drop = vec2<u32>(MAT_SNOW, 5u);
+        // The drop left its cloud upwind of here.
+        let from_x = u.cam_right.xz * (-lean) * (CLOUD_HEIGHT_M - y);
+        let core = smoothstep(0.02, 0.13, cloud_depth(ground.xz + e * run + from_x));
+        if core <= 0.0 {
+            continue;
         }
-        if drop.x != 0u {
-            // The drop left its cloud upwind of here.
-            let from_x = u.cam_right.xz * (-lean) * (CLOUD_HEIGHT_M - y);
-            if cloud_rains(ground.xz + e * run + from_x) {
-                hit = drop; // the nearest sheet wins
+        let ki = i32(k);
+        let salt = 341u + (bitcast<u32>(ki) & 255u) * 8u;
+        let s = q + hash2(vec2<i32>(ki, 5), 340u) * 64.0;
+        // Folds: long soft bands along the fall, sliding down at two paces. They eat into the
+        // thin edge of the shaft, so it frays, and barely touch the core.
+        let x = s.x + s.y * lean;
+        let fold = 0.6 * vnoise(vec2<f32>(x / 13.0, (s.y + t * 38.0) / 110.0), salt)
+            + 0.4 * vnoise(vec2<f32>(x / 4.5, (s.y + t * 64.0) / 60.0), salt + 1u);
+        // A sheet comes in from nothing at the ground and at the clouds, so its ends don't show.
+        let ends = min(run / SHEET_GAP_M, 1.0) * clamp((CLOUD_HEIGHT_M - y) / (SHEET_GAP_M * climb), 0.0, 1.0);
+        let band = select(smoothstep(0.3, 0.72, fold), 0.5, snowing); // snow hangs even, not in folds
+        thick += ends * clamp(core * 1.6 - (1.0 - band) * 0.75, 0.0, 1.0) * (0.35 + 1.0 * band);
+        if snowing {
+            if snow_flake(s, lean * 1.5, 0.6 * u.weather.z * core * near, 13.0, salt + 2u) {
+                out.drop = 1.0;
+                out.drop_shade = 5;
             }
+        } else if rain_streak(s, lean, 0.20 * u.weather.y * core * near, 9.0 + 6.0 * core, 120.0, salt + 2u) {
+            // Nearer sheets are later in the walk and brighter.
+            out.drop = max(out.drop, 0.30 + 0.06 * f32(min(i, 4)));
         }
     }
-    return hit;
-}
-
-// The rain curtain below a cloud, seen as a wash over what is behind it: its share, in whole
-// steps, from how many sheets of rain the pixel looks through.
-const CURTAIN_PER_SHEET: f32 = 0.12;
-
-fn curtain(ground: vec3<f32>) -> f32 {
-    let wet = max(u.weather.y, 0.6 * u.weather.z);
-    if wet <= 0.0 || ground.y >= CLOUD_HEIGHT_M {
-        return 0.0;
-    }
-    let run = u.eye.xz / max(u.eye.y, 0.1) * (CLOUD_HEIGHT_M - ground.y) * 0.25;
-    var sheets = 0.0;
-    for (var i = 0; i < 4; i++) {
-        sheets += select(0.0, 1.0, cloud_rains(ground.xz + run * (f32(i) + 0.5)));
-    }
-    return sheets * CURTAIN_PER_SHEET * wet;
+    let share = 1.0 - exp(-thick * CURTAIN_THICK * wet * select(1.0, 0.5, snowing));
+    out.wash = floor(share * CURTAIN_STEPS + 0.5) / CURTAIN_STEPS * 0.8;
+    out.wash_shade = select(select(2, 1, u.weather.w > 0.5), 4, snowing || lightning_at(ground.xz) > 0.35);
+    return out;
 }
 
 const SKY_OVERCAST: vec3<f32> = vec3<f32>(0.47, 0.52, 0.58);
 
 fn weather_sky(clear: vec3<f32>) -> vec3<f32> {
-    return mix(clear, SKY_OVERCAST, u.weather.x * u.weather.x) + 0.25 * lightning();
+    return mix(clear, SKY_OVERCAST, u.weather.x * u.weather.x);
 }

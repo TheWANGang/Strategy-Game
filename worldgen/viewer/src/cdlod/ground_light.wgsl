@@ -78,7 +78,7 @@ fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         // A cloud takes one whole shade off water, with no rim, so the shape stays clean.
         if wl < 4.5 {
-            wl += splash(xz, y0, art) + lightning() - floor(cloud_at(vec3<f32>(xz.x, y0, xz.y)));
+            wl += splash(xz, y0, art) + 3.0 * lightning_at(xz) - STORM_GLOOM * u.weather.w - floor(cloud_at(vec3<f32>(xz.x, y0, xz.y)));
         }
         col = lt_shade(id, clamp(water_shade(i32(floor(wl + 0.5))), 0, 5));
     } else {
