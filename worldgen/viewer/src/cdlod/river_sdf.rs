@@ -582,7 +582,7 @@ pub fn extract_river_network(
             in_deg[ni] = in_deg[ni].saturating_add(1);
         }
     }
-    // Spatially coherent low-frequency sub-cell meander offsets break collinear 0°/45°/90° grid
+    // Spatially coherent low-frequency sub-cell meander offsets soften collinear 0°/45°/90° grid
     // runs smoothly without uncorrelated cell-to-cell jumps (which bent short headwater rills
     // into hairpin loops!).
     let cell_hash = |ix: i32, iy: i32, salt: u32| -> f32 {
@@ -624,28 +624,25 @@ pub fn extract_river_network(
         })
         .collect();
     let mut next_pos = pos.clone();
-    for _ in 0..3 {
-        for &w_step in &[0.40_f32, -0.41_f32] {
-            for &i in &cells {
-                let ni = next[i];
-                let pr = trib[i];
-                let dominant_trunk = pr != usize::MAX
-                    && (in_deg[i] == 1
-                        || t.flow_accum[pr].saturating_mul(5)
-                            >= t.flow_accum[i].saturating_mul(3));
-                if dominant_trunk && ni != usize::MAX && in_network(ni) {
-                    let a = pos[pr];
-                    let c = pos[i];
-                    let b = pos[ni];
-                    let mx = 0.5 * (a[0] + b[0]) - c[0];
-                    let mz = 0.5 * (a[1] + b[1]) - c[1];
-                    next_pos[i] = [c[0] + w_step * mx, c[1] + w_step * mz];
-                } else {
-                    next_pos[i] = pos[i];
+    // Each point goes halfway to the middle of its neighbours, twice: cell to cell the line can
+    // only turn by eighths of a circle, and a river sweeps round a bend. (More rounds would
+    // pull its wandering straight.)
+    for _ in 0..2 {
+        for &i in &cells {
+            let ni = next[i];
+            let pr = trib[i];
+            let dominant_trunk = pr != usize::MAX
+                && (in_deg[i] == 1
+                    || t.flow_accum[pr].saturating_mul(5) >= t.flow_accum[i].saturating_mul(3));
+            next_pos[i] = pos[i];
+            if dominant_trunk && ni != usize::MAX && in_network(ni) {
+                let (a, b) = (pos[pr], pos[ni]);
+                for k in 0..2 {
+                    next_pos[i][k] = 0.5 * pos[i][k] + 0.25 * (a[k] + b[k]);
                 }
             }
-            std::mem::swap(&mut pos, &mut next_pos);
         }
+        std::mem::swap(&mut pos, &mut next_pos);
     }
 
     // Surface height & downstream accumulation order.

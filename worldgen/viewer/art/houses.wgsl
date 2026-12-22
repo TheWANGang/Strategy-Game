@@ -20,6 +20,9 @@ const KIND_BUILDING: u32 = 0u;
 const KIND_HEDGE: u32 = 1u;
 const KIND_BRIDGE: u32 = 2u;
 const KIND_QUAY: u32 = 3u;
+const KIND_STALL: u32 = 4u;
+const KIND_ARCADE: u32 = 5u;
+const KIND_WELL: u32 = 6u;
 const ROOF_THATCH: u32 = 0u;
 const ROOF_TILE: u32 = 1u;
 const WALL_TIMBER: u32 = 0u;
@@ -38,6 +41,10 @@ const PARAPET_M: f32 = 1.4;
 const PART_WALL: u32 = 0u;
 const PART_ROOF: u32 = 1u;
 const PART_CHIMNEY: u32 = 2u;
+const PART_COUNTER: u32 = 3u;
+
+// The share of its height that an arcade stands open below.
+const ARCADE_OPEN: f32 = 0.44;
 
 struct HouseStyle {
     kind: u32,
@@ -110,6 +117,54 @@ fn bridge_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> f32 {
     return min(min(deck, max(post, abs(q.x) - water)), bars) * 0.8;
 }
 
+// A thin roof on posts: two slopes from a ridge along x, `half` its plan.
+fn awning_sdf(q: vec3<f32>, half: vec2<f32>, eaves: f32, rise: f32, px: f32) -> f32 {
+    let y = eaves + rise * (1.0 - abs(q.z) / half.y);
+    let thick = max(0.16, px * 0.45);
+    return max(abs(q.y - y) - thick, max(abs(q.x) - half.x, abs(q.z) - half.y)) * 0.8;
+}
+
+// A stall: the awning, four posts and a counter on the side it sells from.
+fn stall_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
+    let half = vec2<f32>(h.pos_yaw.w, h.dims.x) * 0.5;
+    let wall = h.dims.y;
+    // Posts too thin for a pixel are left out: the awning alone carries the stall from afar.
+    let post = select(max(0.15, px * 0.35), -1.0, px > 0.9);
+    let corner = abs(q.xz) - half + 0.35;
+    let posts = max(max(abs(corner.x), abs(corner.y)) - post, max(q.y - wall, -1.0 - q.y));
+    let top = 0.45 * wall;
+    let counter = sd_box(
+        q - vec3<f32>(0.0, top * 0.5 - 0.5, h.dims.w * half.y * 0.4),
+        vec3<f32>(half.x * 0.86, top * 0.5 + 0.5, half.y * 0.42),
+    );
+    var out = vec2<f32>(awning_sdf(q, half, wall, h.dims.z, px), f32(PART_ROOF));
+    if posts < out.x {
+        out = vec2<f32>(posts, f32(PART_WALL));
+    }
+    if counter < out.x {
+        out = vec2<f32>(counter, f32(PART_COUNTER));
+    }
+    return out;
+}
+
+// A well: a stone ring under a small roof on two posts.
+fn well_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
+    let half = vec2<f32>(h.pos_yaw.w, h.dims.x) * 0.5;
+    let wall = h.dims.y;
+    let r = half.y * 0.8;
+    let from_mid = length(q.xz);
+    let ring = max(max(from_mid - r, abs(q.y - 0.1) - 1.5), min(r * 0.66 - from_mid, q.y - 0.7));
+    let posts = max(max(abs(abs(q.x) - r * 0.85), abs(q.z)) - max(0.18, px * 0.4), max(q.y - wall - h.dims.z * 0.5, -q.y));
+    var out = vec2<f32>(awning_sdf(q, half, wall, h.dims.z, px), f32(PART_ROOF));
+    if posts < out.x {
+        out = vec2<f32>(posts, f32(PART_WALL));
+    }
+    if ring < out.x {
+        out = vec2<f32>(ring, f32(PART_COUNTER));
+    }
+    return out;
+}
+
 // x: distance, y: part.
 fn house_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
     let st = house_style(h);
@@ -138,9 +193,26 @@ fn house_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
         let half = vec3<f32>(len * 0.5, (wall + 2.0) * 0.5, max(wid, px) * 0.5);
         return vec2<f32>(sd_box(q - vec3<f32>(0.0, (wall - 2.0) * 0.5, 0.0), half), 0.0);
     }
+    if st.kind == KIND_STALL {
+        return stall_sdf(q, h, px);
+    }
+    if st.kind == KIND_WELL {
+        return well_sdf(q, h, px);
+    }
     // Walls, with a footing running a little below the floor.
     let foot = 2.0;
-    let walls = sd_box(q - vec3<f32>(0.0, (wall - foot) * 0.5, 0.0), vec3<f32>(len * 0.5, (wall + foot) * 0.5, wid * 0.5));
+    var walls = sd_box(q - vec3<f32>(0.0, (wall - foot) * 0.5, 0.0), vec3<f32>(len * 0.5, (wall + foot) * 0.5, wid * 0.5));
+
+    if st.kind == KIND_ARCADE {
+        // The storey above, on posts at every bay.
+        let open = wall * ARCADE_OPEN;
+        let thick = max(0.34, px * 0.45);
+        let bay = (len - 2.0 * thick) / max(round(len / 4.6), 1.0);
+        let to_post = abs(fract((q.x + len * 0.5 - thick) / bay + 0.5) - 0.5) * bay;
+        let posts = max(max(to_post, abs(abs(q.z) - wid * 0.5 + thick)) - thick, max(q.y - open, -foot - q.y));
+        let upper = sd_box(q - vec3<f32>(0.0, (wall + open) * 0.5, 0.0), vec3<f32>(len, wall - open, wid) * 0.5);
+        walls = min(upper, max(posts, abs(q.x) - len * 0.5));
+    }
 
     // Roof: two slopes from a ridge that sags with age, over the walls by the eaves.
     let eave = house_eave(h, px);
@@ -280,6 +352,9 @@ fn wall_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) ->
     let wall = h.dims.y;
     let salt = 230u + (h.seed.x & 0xffffu);
     let long_wall = abs(n.z) > 0.7;
+    if st.kind == KIND_ARCADE && (q.y < wall * ARCADE_OPEN || n.y < -0.5) {
+        return Paint(MAT_BARK, 0.5, select(0.0, 0.3, n.y < -0.5));
+    }
     // Along this face from its middle, and half its length.
     let x = select(q.z, q.x, long_wall);
     let half = select(wid, len, long_wall) * 0.5;
@@ -398,6 +473,43 @@ fn bridge_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) 
     return o;
 }
 
+// Awnings striped in the dyes a village has, and goods heaped on the counter.
+fn stall_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, px: f32) -> Paint {
+    if part == PART_ROOF {
+        if n.y < 0.0 {
+            return Paint(MAT_BARK, -0.6, 0.3);
+        }
+        let stripe = max(0.95, px * 1.05);
+        if (i32(floor(q.x / stripe + 0.5)) & 1) == 0 {
+            return Paint(MAT_PLASTER, -0.15, 0.0);
+        }
+        let dye = house_rnd(h, 12u);
+        let mat = select(select(select(MAT_THATCH, MAT_HEATHER, dye < 0.75), MAT_PINE, dye < 0.6), MAT_TILE, dye < 0.4);
+        return Paint(mat, 0.3, 0.0);
+    }
+    if part == PART_COUNTER && n.y > 0.6 {
+        let c = vec2<i32>(floor(q.xz / max(0.6, px)));
+        let r = hash2(c, 270u + (h.seed.x & 0xffffu));
+        let mat = select(select(select(MAT_SOIL, MAT_THATCH, r < 0.8), MAT_LUSH, r < 0.55), MAT_TILE, r < 0.28);
+        return Paint(mat, 0.5, 0.05);
+    }
+    return Paint(MAT_BARK, 0.6, 0.1 * (1.0 - smoothstep(0.0, 1.0, q.y)));
+}
+
+fn well_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, px: f32) -> Paint {
+    if part == PART_COUNTER {
+        if length(q.xz) < h.dims.x * 0.28 {
+            return Paint(MAT_ROCK, -1.4, 0.4); // down the shaft
+        }
+        return masonry(vec2<f32>(atan2(q.z, q.x) * h.dims.x * 0.4, -q.y), h, px);
+    }
+    if part == PART_ROOF && n.y > 0.0 {
+        let c = laid(q.xz, TILE_CELL_M, 0.0, px, 272u);
+        return Paint(MAT_TILE, (c.x - 0.5) * 0.9, 0.0);
+    }
+    return Paint(MAT_BARK, 0.2, 0.0);
+}
+
 fn house_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, px: f32) -> Paint {
     let st = house_style(h);
     if st.kind == KIND_HEDGE {
@@ -408,6 +520,12 @@ fn house_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, px: f32) -> Pai
     }
     if st.kind == KIND_QUAY {
         return masonry(vec2<f32>(q.x, select(-q.y, q.z, n.y > 0.6)), h, px);
+    }
+    if st.kind == KIND_STALL {
+        return stall_paint(q, n, part, h, px);
+    }
+    if st.kind == KIND_WELL {
+        return well_paint(q, n, part, h, px);
     }
     if part == PART_ROOF {
         return roof_paint(q, n, h, st, px);

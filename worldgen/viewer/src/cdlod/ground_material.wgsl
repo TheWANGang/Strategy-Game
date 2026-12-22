@@ -75,7 +75,7 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
     g.white_plume = f3.w;
     g.art_px_m = max(u.eye.w, 0.25);
     g.sea = u.world.w;
-    g.time_s = u.focus.w;
+    g.time_s = u.focus.w; // for `water_look` only: land is kept while the view is still (lat_holds)
     g.stream = lat_out[lat_slot(vec2<i32>(round(xz / lat.b.x)))].pk.w;
 
     // Physical depth (`wet_depth > 0`) is the single source of truth for water; `bank_dist < 0`
@@ -155,7 +155,7 @@ fn cs_look(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let c = lat_point_of(vec2<i32>(gid.xy));
     let idx = lat_slot(c);
-    if lat_weight(c) <= 0.01 {
+    if lat_holds(idx) || lat_weight(c) <= 0.01 {
         return;
     }
     let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);

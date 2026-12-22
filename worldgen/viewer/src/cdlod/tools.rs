@@ -478,7 +478,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless camera sweep for the look audit (`scripts/look_audit.py`), one world, many frames:
 /// `worldgen-viewer --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
-/// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density]`: a frame centred
+/// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density] [parcel:purpose:level ...]`: a frame centred
 /// `dx, dz` metres from the focus site. Frames are written as `out_dir/name.ppm`, in order, so
 /// a sweep exercises the same renderer state changes a player's camera does.
 pub fn run_sweep(args: &[String]) -> Result<(), String> {
@@ -529,7 +529,11 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
         let name = f.first().ok_or("empty shot")?;
         let target = DVec3::new(focus.x + num(4), 0.0, focus.z + num(5));
         if f.len() > 6 {
-            renderer.village_density = num(6) as f32;
+            renderer.grow_villages(num(6) as f32);
+        }
+        for change in f.iter().skip(7) {
+            let (parcel, state) = parcel_change(change).ok_or_else(|| format!("bad parcel: {change}"))?;
+            renderer.set_parcel(0, parcel, state);
         }
         let rgba = renderer.render_snapshot(
             &device,
@@ -823,4 +827,21 @@ pub(super) fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
         max_buffer_size: a.max_buffer_size,
         ..wgpu::Limits::default()
     }
+}
+
+/// `12:market:80`: parcel 12 of the first settlement (0 is its square, then its plots, then
+/// its fields) becomes a market, 80 percent built up.
+#[cfg(not(target_arch = "wasm32"))]
+fn parcel_change(text: &str) -> Option<(usize, settlement::ParcelState)> {
+    use settlement::Purpose;
+    let mut f = text.split(':');
+    let parcel = f.next()?.parse().ok()?;
+    let purpose = match f.next()? {
+        "residential" => Purpose::Residential,
+        "market" => Purpose::Market,
+        "square" => Purpose::Square,
+        "farmland" => Purpose::Farmland,
+        _ => return None,
+    };
+    Some((parcel, settlement::ParcelState { purpose, level: f.next()?.parse().ok()? }))
 }
