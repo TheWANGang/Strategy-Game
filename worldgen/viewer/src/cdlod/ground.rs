@@ -112,7 +112,9 @@ impl Window {
             .iter()
             .flat_map(|a| [-half, half].map(|b| [(reach.at[0] + dx * a - dz * b) / fine, (reach.at[1] + dz * a + dx * b) / fine]))
             .collect();
-        let along_x = dx.abs() > dz.abs();
+        // (Clearly nearer: at 45 degrees, where the camera rests, the last bits would settle it
+        // anew each frame, and turning the window over moves every point's slot.)
+        let along_x = dx.abs() > dz.abs() * 1.001;
         let (l, c) = if along_x { (0, 1) } else { (1, 0) };
         let full = if along_x { dz / dx } else { dx / dz };
         let span = |f: &dyn Fn(&[f32; 2]) -> f32| {
@@ -211,7 +213,9 @@ fn store_sides(have: [i32; 2], want: [i32; 2], max_points: i64) -> [i32; 2] {
         return have;
     }
     let points = |n: [i32; 2]| n[0] as i64 * n[1] as i64;
-    let step = want.map(|n| (n + STORE_STEP - 1) / STORE_STEP * STORE_STEP);
+    // A quarter to spare where there is room: zooming within an octave takes that much more.
+    let up = |spare: i32| want.map(|n| (n + n / 4 * spare + STORE_STEP - 1) / STORE_STEP * STORE_STEP);
+    let step = if points(up(1)) <= max_points { up(1) } else { up(0) };
     let grown = [step[0].max(have[0]), step[1].max(have[1])];
     // A strip that turned from one axis to the other needs no square to hold both.
     if points(grown) <= max_points && points(grown) <= 2 * points(step) {
@@ -471,9 +475,6 @@ impl Ground {
         // again), so they leave it room to spare; only a store that is too small is allocated anew.
         let have = self.store.as_ref().map_or([0; 2], |(_, n)| *n);
         let sides = store_sides(have, win.room(), STORE_ROOM_POINTS.min(bound));
-        if std::env::var_os("PERF_LOG").is_some() {
-            eprintln!("window {:?} lean {:.2} fine {fine} store {:?}{}", win.n, win.lean, sides, if sides != have { " NEW" } else { "" });
-        }
         let bytes_wanted = sides[0] as u64 * sides[1] as u64 * 64;
         if self.store.as_ref().is_none_or(|(b, _)| b.size() < bytes_wanted) {
             self.drop_store();
