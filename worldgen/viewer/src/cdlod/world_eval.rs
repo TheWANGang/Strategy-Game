@@ -313,8 +313,12 @@ pub fn run_world_eval(args: &[String]) -> Result<(), String> {
                 }
             }
             // `EVAL_HABITATS=1`: a near and a middle view of every habitat the world has.
-            if std::env::var("EVAL_HABITATS").is_ok() {
+            // (`EVAL_HABITATS=Cliff,Scree`: only those.)
+            if let Ok(only) = std::env::var("EVAL_HABITATS") {
                 for (name, target) in habitat_sites(&world, scale.cell_m as f32) {
+                    if only != "1" && !only.split(',').any(|o| o == name) {
+                        continue;
+                    }
                     for (zl, half_w) in [("70m", 70.0_f32), ("400m", 400.0)] {
                         let rgba = renderer.render_snapshot(device, queue, target, half_w, 20.0, 36.0, w, h)?;
                         write_png(&Path::new(&out_dir).join(format!("{seed}-hab-{name}-{zl}.png")), w, h, &rgba)?;
