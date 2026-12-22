@@ -277,8 +277,18 @@ pub struct Canal {
     /// How deep the ground lies under the water at each point (m; below 0 in a cutting).
     fill: Vec<f64>,
     stones: Vec<Stone>,
+    /// Where streams pass under it (m along), and half their widths.
+    streams: Vec<(f64, f64)>,
     boats: Vec<Boat>,
     seed: u32,
+}
+
+/// A lock-keeper's way over the canal and back to the lock.
+pub struct Towpath {
+    pub s: f64,
+    pub points: Vec<DVec2>,
+    /// The last point before it crosses.
+    pub last: usize,
 }
 
 /// A boat at work between two turning places, locks and all.
@@ -301,6 +311,8 @@ struct Leg {
     s1: f64,
 }
 
+/// So near its end a canal's water and that which it opens into are one (m).
+const JOIN_M: f64 = 50.0;
 const TURN_S: f64 = 16.0;
 const REST_S: f64 = 2.0;
 
@@ -428,6 +440,16 @@ pub struct BridgeSite {
 }
 
 impl Canal {
+    pub fn line(&self) -> &[DVec2] {
+        &self.points
+    }
+
+    /// Whether it lies in the ground at point `k` of its line, and not over it or in a river.
+    pub fn is_dug(&self, k: usize) -> bool {
+        let s = k as f64 * STEP_M;
+        s > self.from && s < self.to && !self.troughs.iter().any(|t| s > t.0 && s < t.1)
+    }
+
     /// Where `way` crosses it: how far along each (points of `way`; m).
     pub fn crossed(&self, way: &[DVec2]) -> Vec<(f64, f64)> {
         // Under an aqueduct a road passes as a stream does.
@@ -460,13 +482,82 @@ impl Canal {
         let costs = |x: f64| {
             let near_lock = self.locks.iter().map(|l| (clear - (l.s - x).abs()).max(0.0)).fold(0.0, f64::max);
             let ends = (clear * 0.6 - (x - self.from).min(self.to - x)).max(0.0);
+            let near_stream = self.streams.iter().map(|(at, hw)| (hw + 34.0 - (at - x).abs()).max(0.0)).fold(0.0, f64::max);
             let trough = self.troughs.iter().any(|t| x > t.0 - 12.0 && x < t.1 + 12.0);
-            (x - s).abs() + 6.0 * near_lock + 4.0 * ends + 8.0 * (self.half(x) - g.half) + if trough { 2000.0 } else { 0.0 }
+            (x - s).abs() + 6.0 * near_lock + 4.0 * ends + 8.0 * (self.half(x) - g.half) + 6.0 * near_stream + if trough { 2000.0 } else { 0.0 }
         };
         let places = (0..=((self.to - self.from) / 4.0) as usize).map(|k| self.from + k as f64 * 4.0);
         let s = places.min_by(|a, b| costs(*a).total_cmp(&costs(*b))).unwrap_or(s);
         let (half, bank, path) = self.section(s);
         BridgeSite { s, pos: self.at(s), ahead: self.along(s, STEP_M), half, path, bank }
+    }
+
+    /// The locks with a keeper's house: one to a flight.
+    fn kept(&self) -> Vec<&Lock> {
+        let mut out: Vec<&Lock> = Vec::new();
+        for l in &self.locks {
+            if out.last().is_none_or(|k| l.s - k.s >= 420.0) {
+                out.push(l);
+            }
+        }
+        out
+    }
+
+    /// For each keeper, the ways on foot from the house over the water and back to the lock's
+    /// other side, where each crosses (m along) and the last point before it does: above the
+    /// lock and below it. `more`: roadway beyond the channel, and straight way up to that. None
+    /// over a ship canal, where a keeper goes by the gates.
+    pub fn towpaths(&self, more: (f64, f64)) -> Vec<Vec<Towpath>> {
+        let g = &self.gauge;
+        if g.class == Class::Ship {
+            return Vec::new();
+        }
+        let clear = g.lock_reach() + g.boat_long * 1.5 + 12.0;
+        let to = |l: &Lock, dir: f64| {
+            let site = self.bridge_site(l.s + dir * clear);
+            let long = (site.s - l.s).abs();
+            if (site.s - l.s) * dir < clear * 0.6 || long > clear + 60.0 {
+                return None;
+            }
+            // (Nor over a stream on the way.)
+            let (lo, hi) = (site.s.min(l.s) - 12.0, site.s.max(l.s) + 12.0);
+            if self.streams.iter().any(|(s, _)| (lo..hi).contains(s)) {
+                return None;
+            }
+            let (reach, end) = (site.half + more.0, site.half + more.0 + more.1);
+            let over = |out: f64, side: f64| site.pos + DVec2::new(-site.ahead.y, site.ahead.x) * side * out;
+            // Along the bank as the canal bends, and out to the foot of the bridge.
+            let bank = |s: f64, side: f64| {
+                let d = self.along(s, 4.0);
+                let beside = if (s - l.s).abs() < g.chamber_long { g.inside() + g.wall + 2.5 } else { self.half(s) + g.path * 0.6 };
+                let out = beside + (end - beside) * ease01(((s - l.s).abs() / long - 0.35) / 0.55);
+                self.at(s) + DVec2::new(-d.y, d.x) * side * out
+            };
+            let n = (long / 5.0).ceil() as usize;
+            let half = |side: f64| {
+                let mut p: Vec<DVec2> = (0..n).map(|k| bank(l.s + (site.s - l.s) * k as f64 / n as f64, side)).collect();
+                p.push(over(end, side));
+                for _ in 0..4 {
+                    let q = p.clone();
+                    (1..n).for_each(|k| p[k] = (q[k - 1] + q[k] * 2.0 + q[k + 1]) * 0.25);
+                }
+                p.push(over(reach, side));
+                p
+            };
+            let mut points = half(-1.0);
+            let last = points.len() - 1;
+            points.extend(half(1.0).into_iter().rev());
+            Some(Towpath { s: site.s, points, last })
+        };
+        self.kept().into_iter().map(|l| [-1.0, 1.0].into_iter().filter_map(|dir| to(l, dir)).collect()).collect()
+    }
+
+    /// How far along `way` (one step) it meets the canal, away from the canal's own ends.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn crossed_midway(&self, way: &[DVec2; 2]) -> Vec<f64> {
+        let ends = JOIN_M + self.gauge.half;
+        let met = self.crossed(way).into_iter().filter(|(_, s)| (s - self.from).min(self.to - s) > ends);
+        met.map(|(t, _)| t).collect()
     }
 
     fn length(&self) -> f64 {
@@ -1159,6 +1250,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Option<Canal> {
         troughs: Vec::new(),
         fill: Vec::new(),
         stones: stones.clone(),
+        streams: Vec::new(),
         boats: Vec::new(),
         seed,
     };
@@ -1194,6 +1286,7 @@ fn dig(plan: Plan, read: &[[f32; 4]], seed: u32) -> Option<Canal> {
         first,
         troughs: Vec::new(),
         stones,
+        streams: Vec::new(),
         boats: Vec::new(),
         seed,
     };
@@ -1336,10 +1429,33 @@ impl Canals {
                     water as f32, sa.1 as f32, sb.1 as f32, sa.0 as f32, sb.0 as f32,
                     sa.2 as f32, sb.2 as f32,
                     way as u32 as f32, c.gauge.class as u32 as f32, c.stone(mid) as u32 as f32, id as f32,
+                    f32::from(u8::from((mid - c.from).min(c.to - mid) < JOIN_M + c.gauge.half)),
                 ];
                 let reach_m = REACH_M + sa.0.max(sb.0) + sa.2.max(sb.2);
                 out.push(Item { layer: Layer::Canal, reach_m, words });
             }
+        }
+    }
+
+    /// Whether a place lies about the locks of one of the larger canals.
+    pub fn is_yard(&self, p: DVec2) -> bool {
+        self.canals.iter().filter(|c| c.gauge.class != Class::Narrow).any(|c| c.locks.iter().any(|l| c.at(l.s).distance(p) < c.gauge.lock_reach() + 130.0))
+    }
+
+    /// Tells the canals which streams they meet, so that bridges keep clear of them.
+    pub fn mark_streams(&mut self, rivers: &[RiverSegment]) {
+        let ends = rivers.iter().map(|r| ([r.p0, r.p1].map(super::river_sdf::drawn_at), r.half_width_m[0].max(r.half_width_m[1])));
+        let lines: Vec<([DVec2; 2], f64)> = ends
+            .filter(|(_, hw)| *hw > 0.6)
+            .map(|(e, hw)| (e.map(|[x, z]| DVec2::new(f64::from(x), f64::from(z))), f64::from(hw)))
+            .collect();
+        for c in &mut self.canals {
+            let lo = c.points.iter().fold(DVec2::INFINITY, |m, p| m.min(*p));
+            let hi = c.points.iter().fold(DVec2::NEG_INFINITY, |m, p| m.max(*p));
+            let near = lines.iter().filter(|(l, _)| l[0].min(l[1]).cmple(hi).all() && l[0].max(l[1]).cmpge(lo).all());
+            c.streams = near
+                .flat_map(|(l, hw)| super::road_lead::meets(l, &c.points).into_iter().map(|(_, j)| (j * STEP_M, *hw)))
+                .collect();
         }
     }
 
@@ -1349,12 +1465,7 @@ impl Canals {
         let mut out = Vec::new();
         for c in &self.canals {
             let g = &c.gauge;
-            let mut last = f64::MIN;
-            for (k, l) in c.locks.iter().enumerate() {
-                if l.s - last < 420.0 {
-                    continue;
-                }
-                last = l.s;
+            for l in c.kept() {
                 let d = c.along(l.s, 4.0);
                 let right = DVec2::new(-d.y, d.x);
                 let up = if l.down { -1.0 } else { 1.0 };
@@ -1384,7 +1495,7 @@ impl Canals {
                     age: 0.3,
                     chimney: true,
                     door: true,
-                    seed: hash(c.seed, k as u32 + 900),
+                    seed: hash(c.seed, l.s as u32 + 900),
                     span: settlement::Span { from: 0.0, until: 2.0 },
                     built: 1.0,
                     ruin: 0.0,

@@ -1439,13 +1439,6 @@ fn bridge(a: DVec2, b: DVec2, seed: u32) -> Pieces {
     Pieces { houses: vec![timber, stone], plots: vec![shade] }
 }
 
-/// A bridge that carries a road from `a` to `b` out in the country, and the shade under it:
-/// timber over a stream, stone over a river.
-pub(super) fn road_bridge(a: DVec2, b: DVec2, seed: u32) -> (House, Plot) {
-    let p = bridge(a, b, seed);
-    (p.houses[usize::from(a.distance(b) > 26.0)], p.plots[0])
-}
-
 /// A seed for what stands at a place.
 pub(super) fn hash_at(p: DVec2) -> u32 {
     (hash01(p.x as i64 as u32, p.y as i64 as u32, 90) * 4_294_967_295.0) as u32

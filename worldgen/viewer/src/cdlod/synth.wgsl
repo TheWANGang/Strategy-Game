@@ -1254,8 +1254,17 @@ fn synth_at(world_xz: vec2<f32>, texel: f32) -> array<vec4<f32>, 2> {
         }
     }
 
+    let before = road_ramps(world_xz, vec4<f32>(bed, water, bank_dist, eco_moist));
+    let left = canal_leaves(world_xz, before);
+    if left < 1.0 {
+        flow_vec *= left;
+        white_plume *= left;
+        if left <= 0.0 {
+            g_stream = 0u;
+        }
+    }
     return array<vec4<f32>, 2>(
-        rail_earthworks(world_xz, canal_cut(world_xz, road_ramps(world_xz, vec4<f32>(bed, water, bank_dist, eco_moist)))),
+        rail_earthworks(world_xz, canal_cut(world_xz, before)),
         vec4<f32>(flow_vec.x, flow_vec.y, bank_feat, white_plume),
     );
 }

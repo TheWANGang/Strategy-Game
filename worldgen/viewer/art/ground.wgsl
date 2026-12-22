@@ -252,7 +252,6 @@ fn flow_fbm(q: vec2<f32>, v: vec2<f32>, t: f32, salt: u32, l0: f32, px: f32) -> 
 //  - glints: single marks an art pixel wide, carried at the water's speed, each drawn out by
 //    the way it goes in a quarter second, so fast water has long quick ones and slow water
 //    short slow ones; more of them the faster it runs;
-//  - scum lines: thin broken threads of bubbles, carried along;
 //  - bank ripples: held up by the bank, they stand still while the water runs past. The
 //    slowest a ripple can travel is 0.23 m/s (capillary-gravity waves), so faster water
 //    trails them off the bank at the angle whose sine is 0.23 / v, sharper as it speeds up.
@@ -284,22 +283,6 @@ fn current_marks(sn: vec2<f32>, v: f32, t: f32, px: f32, edge_m: f32) -> f32 {
         mark = 1.0;
     }
 
-    let lam = max(2.5, px * 14.0);
-    let q = vec2<f32>(sn.x / 4.0, sn.y);
-    for (var k = 0; k < 2; k++) {
-        let period = 6.0;
-        let tk = t / period + f32(k) * 0.5;
-        let lk = fract(tk);
-        let qk = (q - vec2<f32>(v * period * (lk - 0.5) / 4.0, 0.0)) / lam;
-        let sk = 853u + u32((i32(floor(tk)) * 2 + k) & 1023) * 11u;
-        let thread = abs(gnoise(qk, sk) - 0.5);
-        let patchy = gnoise(qk * 0.7 + vec2<f32>(3.7, 9.1), sk + 5u);
-        let show = 1.0 - abs(lk * 2.0 - 1.0);
-        if thread < 0.45 * px / lam && patchy > mix(0.85, 0.56, show) {
-            mark = 1.0;
-        }
-    }
-
     if v > 0.25 && edge_m > 0.0 {
         let reach = 0.6 + v * 0.9;
         let si = 0.23 / v;
@@ -313,6 +296,9 @@ fn current_marks(sn: vec2<f32>, v: f32, t: f32, px: f32, edge_m: f32) -> f32 {
     }
     return mark * far;
 }
+
+// How far white water is drawn out along the stream.
+const FOAM_STRETCH: f32 = 1.9;
 
 fn water_look(g: GroundSite) -> GOut {
     var out: GOut;
@@ -354,7 +340,6 @@ fn water_look(g: GroundSite) -> GOut {
     //    flow (Perlin & Neyret flow noise) and slide downstream at its speed.
     let q = vec2<f32>(s_m / CARRY_STRETCH, n_m);
     let v = vec2<f32>(v_sn.x / CARRY_STRETCH, v_sn.y);
-    let lines = flow_fbm(q, v, g.time_s, 73u, 4.0, px);
     // Depth shades meet along the current, not at fixed contours: the same carried pattern
     // pushes each band edge up- or down-stream, so edges fray into streaks that drift.
     // (Broad streaks only: fine ones turn band edges into speckle.)
@@ -381,7 +366,7 @@ fn water_look(g: GroundSite) -> GOut {
     }
     // Foam (white_plume: synth.wgsl river_rules - Froude, collars, wakes, falls - and the
     // surf zone, where waves break at depth < H / 0.78) is the same carried pattern pushed
-    // past a lower threshold: slicks thicken into foam lines, then into sheets, so white
+    // past a lower threshold: clots crowd into rafts, so white
     // drifts, clumps and thins with the current and its edges are never straight.
     var foam = max(g.white_plume, 0.0);
     if is_open_coast {
@@ -397,22 +382,21 @@ fn water_look(g: GroundSite) -> GOut {
             foam = max(foam, select(0.25, 0.8, roll < mix(0.45, 0.15, x)) * (1.0 - x * 0.6));
         }
     }
-    // Foam covers a share of the water that grows with the white amount: even full white
-    // leaves the troughs of the carried pattern showing, so it reads as streaming foam.
-    // Where the air is decides, the pattern only breaks it up.
-    // White water hangs together in tongues and rafts: only the pattern's broad shapes cut it
-    // (down to single dabs it was confetti).
-    let froth = flow_fbm(q, v, g.time_s, 83u, 4.0, px * 2.0);
-    let carry = froth * 0.6 + foam * 0.9;
-    // Thin foam is swept off each upwelling into the lines between them, so it lies in broken
-    // threads as wide as there is foam to fill them, and packs into sheets where it is thick.
-    let cells = flow_fbm(q, v, g.time_s, 89u, max(2.0, px * 10.0), px);
-    let patchy = valve_flow(q, v, 9.0, g.time_s, 97u);
-    let lace = 1.0 - abs(cells - 0.5) * 2.0;
-    let laced = min(foam, 0.6) * (0.4 + 1.2 * smoothstep(0.35, 0.65, patchy));
-    if foam > 0.03 && (carry > 1.0 || lace > 1.0 - laced * 0.45) {
+    // White water is what a boat's wake is (`wake_paint` in art/canal.wgsl): soft clots that the
+    // current carries, a pale rim round a white heart, crowding where the water is stirred and
+    // thinning to flecks as it settles. They are drawn out along the stream only a little, and
+    // never into lines.
+    let drawn = vec2<f32>(s_m / FOAM_STRETCH, n_m);
+    let sweep = vec2<f32>(v_sn.x / FOAM_STRETCH, v_sn.y);
+    let clots = valve_flow(drawn, sweep, max(3.4, px * 6.0), g.time_s, 83u) * 0.65
+        + valve_flow(drawn, sweep, max(1.15, px * 2.4), g.time_s, 89u) * 0.35;
+    let boil = clamp((clots - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+    // It comes and goes along the stream in reaches, so no rapid is one even sheet.
+    let reach = valve_flow(drawn, sweep, max(11.0, px * 14.0), g.time_s, 97u);
+    let stir = min(foam, 0.85) * (0.55 + 0.9 * smoothstep(0.3, 0.7, reach));
+    if foam > 0.03 && boil < stir * 0.55 {
         level = 5.0;
-    } else if foam > 0.03 && (carry > 0.85 || lace > 1.0 - laced * 0.75) {
+    } else if foam > 0.03 && boil < 0.1 + stir * 0.68 {
         level = max(level, 4.0);
     } else if in_stream && f_spd > 0.08 {
         // Calm water keeps its own colour; what moves on it is small and thin.
@@ -937,7 +921,9 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
         if !in_box(lp, deco_group(grp, 0u)) {
             continue;
         }
-        let rng = vec4<u32>(deco_group(grp, 1u));
+        let row = deco_group(grp, 1u);
+        let rng = vec4<u32>(row);
+        let path_hw = select(3.45, fract(row.x) * 16.0, fract(row.x) > 0.0);
         if gi < groups {
             for (var k = rng.z; k < rng.w; k++) {
                 let q = plot_local(lp, k);
@@ -1066,7 +1052,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
             for (var k = rng.x; k < rng.y; k++) {
                 let sg = deco_seg(k);
                 let d = seg_dist(lp, sg.xy, sg.zw);
-                let hw = max(3.45, art_px_m * 0.75);
+                let hw = max(path_hw, art_px_m * 0.75);
                 if d + fray < hw && !paved {
                     let centre_wear = d + fray * 0.45 < hw * 0.48;
                     mat = select(MAT_SOIL, MAT_SAND, centre_wear && cell_seed > 0.35);

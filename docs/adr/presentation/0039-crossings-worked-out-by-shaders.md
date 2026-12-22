@@ -14,7 +14,7 @@ should not have to hold, or be told of, how two things look where they meet.
 
 ## Decision
 
-**State holds lines and movers, nothing else.** Railways, canals and roads as stretches, and where
+**State holds lines and movers, nothing else.** Railways, canals, rivers and roads as stretches, and where
 the boats and trains are. A crossing is no one's state: it follows from the lines.
 
 **One index for all that is built** (`works.rs`, `works_layout.wgsl`). A point is looked up once
@@ -22,18 +22,29 @@ the boats and trains are. A crossing is no one's state: it follows from the line
 whether a tree may stand. Open country costs one read. A new layer adds its stretches and a case
 in one loop.
 
-**A compute pass finds the crossings** (`crossings.wgsl`), when a line changes and not before. It
-settles what stands there by one table and writes it into the same index:
+**Each layer states facts; one rule settles every meeting.** A compute pass (`crossings.wgsl`) runs
+when a line changes and not before. For whatever a road meets, `facts` gives the level of its
+rails or water, the land beside it, its width, the room needed over it, and whether masts need
+more. `settle` looks at those and at what the road is for, never at which layer it is:
 
-| Road meets | Built |
-| ---------- | ----- |
-| narrow canal | humped arch |
-| barge canal | timber drawbridge |
-| ship canal | iron bascule between pier houses |
-| railway near the ground | boards and gates |
-| railway in a cutting | arch over it |
-| railway on a high bank | arch through the bank |
-| viaduct, tunnel, aqueduct | nothing: there is room |
+| What is met | Built for a lane | for a footpath | for cars |
+| ----------- | ---------------- | -------------- | -------- |
+| water, nothing tall on it (rivers) | arches | arch | arches |
+| water with small boats | humped arch | swing bridge | swing bridge |
+| water with barges' masts | timber drawbridge | swing bridge | swing bridge |
+| water with ships | iron bascule | bascule | bascule |
+| dry, level with the road | boards and gates | the same | the same |
+| dry, in a cutting | arch over it | the same | the same |
+| dry, on a high bank | arch through the bank | the same | the same |
+| in a tunnel, on a viaduct or aqueduct | nothing: there is room | | |
+
+A new kind of line adds a row of facts. Only a new kind of structure needs a new shape.
+
+**Streams and canals go by level.** One lying more than 1.5 m under a canal's water passes below it
+in a culvert; a higher one runs in through the bank, and out again on the far side if it goes on.
+In the country the mouth is as the water made it, with planks for the towpath. In and about
+villages, and by the larger locks, it is walled, with a sluice and a stone footbridge. Each side is
+settled for itself. Rivers are in the index only near something built.
 
 The road is graded up or down to it, and only stretches near a crossing are marked for the ground
 to look at.
@@ -46,12 +57,15 @@ near a boat or a train on that line is. It draws them indirectly; nothing is rea
 - Building or removing a line needs no bookkeeping: the crossings are worked out anew.
 - What the simulation must know, it has to decide itself: a train held at a bridge, what a crossing
   costs, whether one may be built. No answer comes back from the shaders.
-- Until the game lays roads, `road_lead.rs` stands in: it leads them square across and clear of
-  locks, and keeps one that strays over a railway on its side. It also makes the viewer's own
+- Until the game lays roads, `road_lead.rs` stands in: it leads them square across, clear of locks
+  and stream mouths, and keeps one that strays over a railway or canal on its side. It gives the
+  lock-keepers footpaths, and calls a road one for cars if two or more settlements on either side
+  have no other way. It also makes the viewer's own
   walkers wait, by the distances the shader opens at. A test holds the two together.
 - Two ways that meet at less than some 20 degrees get no crossing; the game's roads must avoid that.
 - Any change to a line rebuilds the whole index. A game that builds all the time may want it in
   parts.
+- Railways still plan their own bridges over rivers and canals; they do not go by `settle` yet.
 - A road under a viaduct may run into a pier.
 - The cost on a GPU has not been measured.
 
@@ -59,5 +73,7 @@ near a boat or a train on that line is. It draws them indirectly; nothing is rea
 
 - **Crossings planned on the CPU.** Tried first. It draws the same, but they become something to
   store, time and keep in step with the lines.
+- **A rule for each pair of layers.** How this began. Every new layer would have needed one for
+  each before it, and rivers, left out, ran straight through canals.
 - **Every layer testing for every other in its own shader.** Costs a lookup per layer at each dab,
   and no shader could grade a road toward a bridge it has not reached.

@@ -28,6 +28,14 @@ const CANAL_BOW: u32 = 4u;
 const CANAL_ARCH: u32 = 5u;
 const CANAL_LEAVES: u32 = 6u;
 const CANAL_LEVEL: u32 = 7u;
+// A swing bridge. Also state.y: how far its approaches climb; reach.x, y: how far on from the
+// solid's middle that of the opening is, and the length of the tail behind the pivot.
+const CANAL_SWING: u32 = 8u;
+// Where a stream meets a canal: x runs along the canal, y up from its bank; dims.y: how far off
+// its middle the solid reaches; works.w: half the channel; state.z: the bank's width; state.w: a
+// stream above this runs into the canal, a lower one goes under; reach.x, y: its level on
+// the side of +z and of -z. Class 1: walled in, as in towns.
+const CANAL_CULVERT: u32 = 9u;
 const CLASS_NARROW: u32 = 0u;
 const CLASS_BROAD: u32 = 1u;
 const CLASS_SHIP: u32 = 2u;
@@ -57,6 +65,7 @@ const CP_LAMP: u32 = 15u;
 const CP_ROAD: u32 = 16u;
 const CP_WHITE: u32 = 17u;
 const CP_DISC: u32 = 18u;
+const CP_VOID: u32 = 19u;
 
 // Half its length and width on the ground.
 fn canal_half(c: CanalF, px: f32) -> vec2<f32> {
@@ -68,6 +77,8 @@ fn canal_half(c: CanalF, px: f32) -> vec2<f32> {
         case CANAL_TROUGH: { return vec2<f32>(c.dims.x + 0.1 + c.works.z * abs(c.state.x) * c.dims.x, c.works.z + 4.5 + 0.5 * abs(c.state.x) * c.dims.x * c.dims.x); }
         case CANAL_ARCH: { return vec2<f32>(c.dims.x + 0.1, c.dims.y + 1.2 + px * 0.5); }
         case CANAL_LEAVES: { return vec2<f32>(c.dims.x + 0.1, c.dims.y + select(2.0, 12.0, c.look.y == CLASS_SHIP) + px * 0.5); }
+        case CANAL_CULVERT: { return vec2<f32>(c.dims.x + abs(c.works.z) * c.dims.y + 0.4, c.dims.y + 1.2 + px * 0.5); }
+        case CANAL_SWING: { return vec2<f32>(c.dims.x + 0.1, 2.0 * c.dims.z / c.works.x + 2.0 * c.dims.y + 1.5 + px * 0.5); }
         case CANAL_LEVEL: { return vec2<f32>(c.dims.x + 2.5 + px * 0.5, c.dims.y + 2.0 + px * 0.5); }
         case CANAL_WAKE: { return vec2<f32>(c.dims.x + 0.05, max(c.dims.y, px)); }
         case CANAL_BOW: { return vec2<f32>(c.dims.x * 1.1 + px, c.dims.y * 2.6 + px); }
@@ -445,6 +456,138 @@ fn leaves_sdf(q: vec3<f32>, c: CanalF, px: f32) -> vec2<f32> {
     return vec2<f32>(o.x * 0.85, o.y);
 }
 
+// Where a stream meets a canal, each side for itself. One that goes under has a headwall with as
+// many low arches as it needs. One that joins runs in through a gap in the bank: in the country
+// that is left as the water made it, with planks for the towpath; where people live it is walled,
+// with a sluice at its mouth and a stone footbridge.
+fn culvert_sdf(q: vec3<f32>, c: CanalF, px: f32) -> vec2<f32> {
+    let water = select(c.reach.y, c.reach.x, q.z > 0.0);
+    let z = abs(q.z);
+    let x = q.x - q.z * c.works.z;
+    let ax_ = abs(x);
+    let half = c.dims.z / c.works.x;
+    let thin = max(0.13, px * 0.42);
+    if water > c.state.w {
+        if half > 7.0 {
+            return vec2<f32>(1e3, 0.0); // a river of its own
+        }
+        let mid = c.works.w + c.state.z * 0.55;
+        if c.look.y == 0u {
+            // Two planks wide, on a trestle either side.
+            let long = half + 1.6;
+            var o = vec2<f32>(sd_box(vec3<f32>(x, q.y - 0.42, z - mid), vec3<f32>(long, 0.14, 0.95)), f32(CP_DECK));
+            o = nearer(o, max(max(abs(abs(z - mid) - 0.9) - thin, abs(q.y - 1.45) - thin), ax_ - long), CP_BEAM);
+            o = nearer(o, max(max(abs(abs(z - mid) - 0.9) - thin, abs(ax_ - long * 0.62) - thin), abs(q.y - 0.2) - 1.3), CP_BEAM);
+            return vec2<f32>(o.x * 0.75, o.y);
+        }
+        let on = c.works.w + c.state.z + 2.0;
+        // Its walls, from the canal's edge out past the bank.
+        let run = abs(z - (c.works.w + on) * 0.5 - 0.1) - (on - c.works.w) * 0.5;
+        var o = vec2<f32>(max(max(abs(ax_ - half - 0.45) - 0.5, q.y - 0.25), run), f32(CP_WALL));
+        o = nearer(o, max(max(abs(ax_ - half - 0.45) - 0.65, abs(q.y - 0.3) - max(0.16, thin)), run - 0.1), CP_COPING);
+        // The footbridge: a slab on the walls between low parapets.
+        let slab = max(ax_ - half - 0.9, abs(z - mid) - 1.35);
+        o = nearer(o, max(slab, abs(q.y - 0.35) - 0.2), CP_ROAD);
+        o = nearer(o, max(max(slab, 1.05 - abs(z - mid)), abs(q.y - 0.85) - 0.45), CP_COPING);
+        // The sluice: a frame over the mouth and its paddle, drawn up.
+        let gate = abs(z - on + 1.2);
+        o = nearer(o, max(max(abs(ax_ - half + 0.1) - max(0.2, thin), gate - max(0.2, thin)), abs(q.y - 0.6) - 2.6), CP_BEAM);
+        o = nearer(o, max(max(ax_ - half - 0.3, gate - max(0.22, thin)), abs(q.y - 3.2) - max(0.22, thin)), CP_BEAM);
+        o = nearer(o, max(max(ax_ - half + 0.2, gate - 0.1), abs(q.y - 1.5) - 0.8), CP_DECK);
+        o = nearer(o, max(max(abs(x) - thin, gate - thin), abs(q.y - 2.7) - 0.6), CP_IRON);
+        return vec2<f32>(o.x * 0.75, o.y);
+    }
+    let top = min(water + CULVERT_HEAD_M, max(0.0, water + 1.6));
+    let b = z - c.works.w - c.state.z - culvert_out(0.0, water);
+    let bays = max(ceil(half / 3.6), 1.0);
+    let bay = half / bays; // half of each
+    let k = clamp(floor(x / (2.0 * bay) + 0.5 * bays), 0.0, bays - 1.0);
+    let ax = x - (k + 0.5) * 2.0 * bay + half;
+    let clear = max(bay - 0.3, 0.45);
+    let rise = min(clear * 0.9, top - water - 0.7);
+    let up = max(q.y - water, 0.0) / rise;
+    let hole = (length(vec2<f32>(ax / clear, up)) - 1.0) * min(clear, rise);
+    let wall = max(max(abs(b) - 0.55, q.y - top), ax_ - half - 2.2);
+    var o = vec2<f32>(max(wall, -hole), f32(CP_WALL));
+    o = nearer(o, max(hole, abs(b + 0.35) - 0.15), CP_VOID);
+    o = nearer(o, max(max(abs(b) - 0.75, abs(q.y - top) - max(0.22, thin)), ax_ - half - 2.4), CP_COPING);
+    return vec2<f32>(o.x * 0.75, o.y);
+}
+
+// A swing bridge's approaches: up to the deck over the last 4 m of either.
+fn swing_top(x: f32, c: CanalF) -> f32 {
+    return -c.state.y * clamp(1.0 - (c.dims.x - abs(x)) / 4.0, 0.0, 1.0);
+}
+
+// Metres along a swing bridge's leaf from its pivot, and across it, however it is turned.
+fn swing_leaf(q: vec3<f32>, c: CanalF) -> vec2<f32> {
+    let turn = c.state.x * 1.5708;
+    let dir = vec2<f32>(cos(turn), sin(turn));
+    let rel = vec2<f32>(q.x - c.reach.x + c.dims.z / c.works.x + c.dims.y + 0.5, q.z);
+    return vec2<f32>(dot(rel, dir), rel.y * dir.x - rel.x * dir.y);
+}
+
+// A bridge that turns aside on a pivot on the bank until it lies along the water. A footpath's
+// is white timber hung from two posts; a car road's is green iron, deepest over the pivot, and
+// has a barrier at each end that comes down before it moves.
+fn swing_sdf(q: vec3<f32>, c: CanalF, px: f32) -> vec2<f32> {
+    let hw = c.dims.y;
+    let foot = hw < 2.5;
+    let az = abs(q.z);
+    let gap = c.dims.z / c.works.x;
+    let tail = c.reach.y;
+    let thin = max(0.1, px * 0.42);
+    let x = q.x - c.reach.x - q.z * c.works.z; // from the middle of the water
+    let back = c.reach.x - gap - hw - 0.5 - tail; // where the leaf's tail ends
+    // The banks' masonry: low under the leaf and its tail, up to the road beyond.
+    let top = select(-1.0, swing_top(q.x, c), q.x < back - 0.1 || x > 0.0);
+    var o = vec2<f32>(max(max(az - hw - 0.7, q.y - top), max(gap - abs(x), abs(q.x) - c.dims.x)), select(f32(CP_WALL), f32(CP_ROAD), q.y > top - 0.3 && az < hw && top > -0.95));
+    let l = swing_leaf(q, c);
+    let a = l.x;
+    let ab = abs(l.y);
+    let long = 2.0 * gap + hw + 0.4;
+    let mid = (long - tail) * 0.5;
+    let reach = (long + tail) * 0.5;
+    o = nearer(o, max(length(vec2<f32>(a, l.y)) - hw * 0.8, abs(q.y + 0.7) - 0.4), CP_IRON);
+    o = nearer(o, sd_box(vec3<f32>(a - mid, q.y + 0.22, l.y), vec3<f32>(reach, 0.22, hw)), CP_DECK);
+    let ends = abs(a - mid) - reach;
+    if foot {
+        var rail = max(min(abs(q.y - 1.2), abs(q.y - 0.6)) - thin, ends);
+        rail = min(rail, max(abs(abs(fract(a / 2.4) - 0.5) - 0.5) * 2.4 - thin, max(ends, abs(q.y - 0.6) - 0.6)));
+        o = nearer(o, max(rail, abs(ab - hw + 0.1) - thin), CP_WHITE);
+        // The posts over the pivot, and the rods that hold up nose and tail.
+        o = nearer(o, max(max(abs(a), abs(ab - hw - 0.05)) - max(0.2, thin), abs(q.y - 2.2) - 2.2), CP_WHITE);
+        o = nearer(o, max(max(abs(a), abs(q.y - 4.3)) - max(0.17, thin), ab - hw - 0.1), CP_WHITE);
+        let run = select(tail * 0.9, long * 0.8, a > 0.0);
+        let rod = max(abs(q.y - 4.3 * (1.0 - abs(a) / run)) * 0.8 - max(0.05, px * 0.3), max(abs(ab - hw - 0.05) - max(0.05, px * 0.3), -q.y));
+        o = nearer(o, rod, CP_IRON);
+        o = nearer(o, sd_box(vec3<f32>(a + tail - 0.7, q.y - 0.2, ab - hw - 0.2), vec3<f32>(0.7, 0.5, 0.35)), CP_BEAM);
+        return vec2<f32>(o.x * 0.8, o.y);
+    }
+    let k = clamp(1.0 - abs(a) / select(tail * 1.6, long, a > 0.0), 0.0, 1.0);
+    let tall = 1.0 + 2.3 * k * k;
+    var girder = max(max(abs(ab - hw + 0.05) - max(0.18, thin), q.y - tall), max(-0.6 - q.y, ends));
+    if px < 0.5 {
+        // Open work between the ribs.
+        let w = abs(fract(a / 2.6) - 0.5) * 2.6;
+        girder = max(girder, -max(max(w - 1.05, q.y - tall + 0.35), 0.3 - q.y));
+    }
+    o = nearer(o, girder, CP_IRON);
+    o = nearer(o, sd_box(vec3<f32>(a + tail - 1.2, q.y - 0.5, ab - hw - 0.45), vec3<f32>(1.2, 1.0, 0.45)), CP_WALL);
+    // The barriers: up while the road is open.
+    let near = q.x < c.reach.x;
+    let bx = select(q.x - c.reach.x - gap - 1.2, q.x - back + 1.2, near);
+    let bz = select(-q.z, q.z, near) + hw + 0.45;
+    let lift = 1.4 * (1.0 - smoothstep(0.0, 0.12, c.state.x));
+    let up = vec2<f32>(cos(lift), sin(lift));
+    let pole = vec2<f32>(bz * up.x + (q.y - 1.3) * up.y, (q.y - 1.3) * up.x - bz * up.y);
+    let span = 2.0 * hw + 0.6;
+    o = nearer(o, sd_box(vec3<f32>(bx, q.y - 0.7, bz), vec3<f32>(max(0.28, thin), 0.9, max(0.28, thin))), CP_WHITE);
+    let red = abs(fract(pole.x / 2.4) - 0.5) < 0.2;
+    o = nearer(o, max(max(abs(bx), abs(pole.y)) - max(0.13, thin), abs(pole.x - span * 0.5) - span * 0.5), select(CP_WHITE, CP_DISC, red));
+    return vec2<f32>(o.x * 0.8, o.y);
+}
+
 // A level crossing: boards between the rails, and two white gates that close either the road
 // or the line.
 fn level_sdf(q_in: vec3<f32>, c: CanalF, px: f32) -> vec2<f32> {
@@ -480,19 +623,21 @@ fn crossing_paint(q: vec3<f32>, n: vec3<f32>, part: u32, c: CanalF, px: f32) -> 
     switch part {
         case CP_WHITE: { return Paint(MAT_PLASTER, 0.9, 0.0); }
         case CP_DISC: { return Paint(MAT_TILE, 0.3, 0.0); }
+        case CP_VOID: { return Paint(MAT_ENGINE, -2.0, 0.4); }
         case CP_IRON: { return Paint(MAT_ENGINE, 0.5, 0.0); }
         case CP_BEAM: { return Paint(MAT_BARK, 0.0, 0.0); }
         case CP_ROOF: { return Paint(MAT_ENGINE, 0.9, 0.0); }
         case CP_COPING: { return coping_paint(q.x, c.look.z, c.look.y, px); }
         case CP_ROAD: {
             let k = hash2(vec2<i32>(floor(q.xz / max(0.9, px))), 311u);
-            if c.works.w > 0.0 {
+            if c.look.x == CANAL_ARCH && c.works.w > 0.0 {
                 return Paint(MAT_BALLAST, (k - 0.5) * 0.7, 0.0); // it carries the railway
             }
             return Paint(MAT_SOIL, 0.75 + (k - 0.5) * 0.7, 0.0);
         }
         case CP_DECK: {
-            let k = hash2(vec2<i32>(i32(floor(q.x / max(0.7, px))), 5), 312u);
+            let x = select(q.x, swing_leaf(q, c).x, c.look.x == CANAL_SWING);
+            let k = hash2(vec2<i32>(i32(floor(x / max(0.7, px))), 5), 312u);
             return Paint(MAT_BARK, 0.75 + (k - 0.5) * 1.0, 0.0);
         }
         default: {}
@@ -505,7 +650,7 @@ fn crossing_paint(q: vec3<f32>, n: vec3<f32>, part: u32, c: CanalF, px: f32) -> 
             return Paint(MAT_PLASTER, -0.1 + (hash2(vec2<i32>(i32(k), 9), 313u) - 0.5) * 0.6, 0.0);
         }
     }
-    let wet = select(0.0, 0.6, c.look.x != CANAL_LEVEL && q.y < 0.9 - c.works.y);
+    let wet = select(0.0, 0.6, c.look.x != CANAL_LEVEL && q.y < 0.9 - c.works.y && (c.look.x != CANAL_CULVERT || q.y < 0.9 + select(c.reach.y, c.reach.x, q.z > 0.0)));
     var o = canal_stone(vec2<f32>(along, -q.y), c.look.z, c.look.y, wet, px);
     o.ao = 0.2 * (1.0 - smoothstep(0.0, 0.5, abs(n.z))) * step(q.y, -0.5);
     return o;
@@ -517,6 +662,8 @@ fn canal_sdf(q: vec3<f32>, c: CanalF, px: f32, still: bool) -> vec2<f32> {
         case CANAL_TROUGH: { return trough_sdf(q, c, px); }
         case CANAL_ARCH: { return arch_sdf(q, c, px); }
         case CANAL_LEAVES: { return leaves_sdf(q, c, px); }
+        case CANAL_CULVERT: { return culvert_sdf(q, c, px); }
+        case CANAL_SWING: { return swing_sdf(q, c, px); }
         case CANAL_LEVEL: { return level_sdf(q, c, px); }
         case CANAL_WAKE, CANAL_BOW: { return vec2<f32>(q.y, f32(CP_WATER)); }
         default: {}
@@ -886,7 +1033,7 @@ fn canal_paint(q: vec3<f32>, n: vec3<f32>, part: u32, c: CanalF, px: f32, sun: v
     switch c.look.x {
         case CANAL_LOCK: { return lock_paint(q, n, part, c, px, sun, time_s); }
         case CANAL_TROUGH: { return trough_paint(q, n, part, c, px, time_s); }
-        case CANAL_ARCH, CANAL_LEAVES, CANAL_LEVEL: { return crossing_paint(q, n, part, c, px); }
+        case CANAL_ARCH, CANAL_LEAVES, CANAL_LEVEL, CANAL_SWING, CANAL_CULVERT: { return crossing_paint(q, n, part, c, px); }
         case CANAL_WAKE: { return wake_paint(q, c, px); }
         case CANAL_BOW: { return bow_paint(q, c, px); }
         default: { return boat_paint(q, n, part, c, px); }

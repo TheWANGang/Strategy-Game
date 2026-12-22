@@ -215,6 +215,16 @@ struct DecoGroup {
     hi: [f32; 2],
 }
 
+impl Deco {
+    /// Gives the last group's segments the width of `way`: in the fraction of their first's
+    /// number, as sixteenths of half of it (none: a street's).
+    fn widen(&mut self, way: roads::Way) {
+        if let (Some(g), true) = (self.groups.last_mut(), way != roads::Way::Lane) {
+            g[1][0] += way.half_m() as f32 / 16.0;
+        }
+    }
+}
+
 impl DecoGroup {
     fn new(deco: &Deco) -> Self {
         Self { seg0: deco.segs.len(), plot0: deco.plots.len(), lo: [f32::MAX; 2], hi: [f32::MIN; 2] }
@@ -907,7 +917,8 @@ impl CdlodRenderer {
         self.canal_survey.is_none() && self.canal_pending.is_none()
     }
 
-    fn adopt_canals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, canals: canal::Canals) {
+    fn adopt_canals(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mut canals: canal::Canals) {
+        canals.mark_streams(&self.river_segs[..self.river_count as usize]);
         if canals.canals.is_empty() && self.canals.canals.is_empty() {
             return;
         }
@@ -999,6 +1010,7 @@ impl CdlodRenderer {
         self.road_sites.clear();
         if self.roads_shown && !surveying {
             self.road_sites = road_lead::lead(&mut roads, &railways, &self.canals);
+            road_lead::footpaths(&mut roads, &mut self.road_sites, &railways, &self.canals);
             road_lead::waits(&self.road_sites, &mut roads, &railways, &self.canals);
             log::info!("cdlod roads led over: {}", road_lead::summary(&self.road_sites, &roads));
         }
@@ -1016,22 +1028,70 @@ impl CdlodRenderer {
         let mut items = Vec::new();
         self.railways.stretches(&mut items);
         self.canals.stretches(&mut items);
-        let built = items.len();
-        if roads && built > 0 {
-            self.roads.iter().enumerate().for_each(|(k, r)| r.stretches(k, &mut items));
+        let mut ways = Vec::new();
+        if roads {
+            self.roads.iter().enumerate().for_each(|(k, r)| r.stretches(k, &mut ways));
         }
+        let lines = items.len();
+        items.extend(ways);
+        // Banks are walled in and about the villages, and where the big locks are.
+        let walled = |p: glam::DVec2| {
+            self.settlements.iter().any(|s| s.hearth.distance(p) < s.radius() + 120.0) || self.canals.is_yard(p)
+        };
+        let rivers = works::rivers(&self.river_segs[..self.river_count as usize], &items, walled);
+        // (In the order of the layers, the roads last.)
+        let ways = items.split_off(lines);
+        let goers = (rivers.len() + ways.len()) as u32;
+        items.extend(rivers);
+        items.extend(ways);
         self.rail_ground_buf = works_buffer(device, &works::index(&items, self.world_size_m()));
-        self.crossings.work_out(device, queue, &self.rail_ground_buf, (items.len() - built) as u32);
+        self.crossings.work_out(device, queue, &self.rail_ground_buf, goers);
         self.cached_tile_rect = [f32::NAN; 4];
         self.cached_shadow_key = [f32::NAN; 6];
         self.forest.invalidate();
         self.ground.forget();
     }
 
+    /// For the headless tools: where a road (`river-road[:n]`) or a canal (`river-canal[:n]`)
+    /// meets a river, the widest first, or the river falls fastest (`river-white[:n]`).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn river_site(&self, tag: &str) -> Option<DVec3> {
+        let (tag, nth) = tag.split_once(':').map_or((tag, 0), |(t, n)| (t, n.parse().unwrap_or(0)));
+        let ways: Vec<&[glam::DVec2]> = match tag {
+            "river-road" => self.roads.iter().map(|r| &r.points[..]).collect(),
+            "river-canal" | "river-white" => Vec::new(),
+            _ => return None,
+        };
+        let mut found: Vec<(f64, DVec3)> = Vec::new();
+        for r in &self.river_segs[..self.river_count as usize] {
+            let [a, b] = [r.p0, r.p1].map(river_sdf::drawn_at).map(|e| glam::DVec2::new(f64::from(e[0]), f64::from(e[1])));
+            let hw = f64::from(r.half_width_m[0]);
+            let put = |t: f64| {
+                let p = a.lerp(b, t);
+                DVec3::new(p.x, f64::from(r.water_y_m[0]) * (1.0 - t) + f64::from(r.water_y_m[1]) * t, p.y)
+            };
+            if tag == "river-canal" {
+                let met = self.canals.canals.iter().flat_map(|c| c.crossed_midway(&[a, b]));
+                found.extend(met.filter(|_| hw > 0.8).map(|t| (hw, put(t))));
+            } else if ways.is_empty() {
+                let fall = f64::from(r.water_y_m[0] - r.water_y_m[1]) / a.distance(b).max(1.0);
+                if hw > 5.0 {
+                    found.push((fall, put(0.5)));
+                }
+            }
+            for w in &ways {
+                found.extend(road_lead::meets(&[a, b], w).into_iter().filter(|_| hw > 1.6).map(|(t, _)| (hw, put(t))));
+            }
+        }
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        found.dedup_by(|a, b| a.1.distance(b.1) < 200.0);
+        found.get(nth).map(|f| f.1)
+    }
+
     /// Where a railway view for the headless tools should look (railway.rs `site`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
-        road_lead::site(&self.road_sites, tag).or_else(|| self.railways.site(tag, self.time_override_s.unwrap_or(0.0) as f64))
+        road_lead::site(&self.road_sites, tag).or_else(|| self.river_site(tag)).or_else(|| self.railways.site(tag, self.time_override_s.unwrap_or(0.0) as f64))
     }
 
     /// The river segments as drawn (levels from the ground, once settled).
@@ -1426,18 +1486,7 @@ impl CdlodRenderer {
                     group.seg(&mut deco, loc(a), loc(b));
                 }
                 group.close(&mut deco, deco_margin);
-            }
-            let k = SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
-            for (h, pl) in road.bridges.iter().zip(road.shades()).filter(|(h, _)| h.pos.distance(here) < view_r) {
-                let mut group = DecoGroup::new(&deco);
-                group.plot(&mut deco, loc(pl.pos), [pl.half[0] * k, pl.half[1] * k], &pl);
-                group.close(&mut deco, deco_margin);
-                let c = loc(h.pos);
-                houses.push(HouseInst {
-                    pos_yaw: [c[0], c[1], h.yaw, h.length * k],
-                    dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
-                    seed: [h.seed & 0xffff, 0, h.style(), 0],
-                });
+                deco.widen(road.way);
             }
             deco.close_town(group0, deco.groups.len());
         }

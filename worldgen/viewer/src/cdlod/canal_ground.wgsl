@@ -30,6 +30,7 @@ fn canal_take(s: u32, t: f32, d: f32, side: f32, long: f32) {
         g_canal.way = works_f(s + 11u);
         g_canal.class_ = works_f(s + 12u);
         g_canal.stone = works_f(s + 13u);
+        g_canal.joins = works_f(s + 15u);
         g_canal.side = side;
         g_canal.s = t * long;
     }
@@ -38,6 +39,11 @@ fn canal_take(s: u32, t: f32, d: f32, side: f32, long: f32) {
 fn canal_near(xz: vec2<f32>) -> CanalNear {
     works_find(xz);
     return g_canal;
+}
+
+// Whether the water at a point is a stream's that runs into the canal here.
+fn canal_joined(c: CanalNear, g: vec4<f32>) -> bool {
+    return c.way == CUT_EARTH && c.joins < 0.5 && g.y > g.x && g.y > c.water - JOIN_BELOW_M;
 }
 
 // The ground with the canals in it: bed, water, bank distance and moisture in and out.
@@ -62,13 +68,27 @@ fn canal_cut(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
     let out = max(edge - c.path, 0.0);
     let worn = max(2.4 * smoothstep(0.0, 4.0, out), 0.01);
     // Near its mouth the land may already lie under the river it opens into.
-    if !(wet && g.y > c.water - 0.3 && g.y < c.water + 0.3) {
+    if edge >= 0.0 && canal_joined(c, g) {
+        // The bank is open: the stream comes down through it to the canal's level.
+        let y = min(g.y, c.water + max(edge - 1.0, 0.0) * 0.3);
+        o.y = y;
+        o.x = min(g.x, y - clamp(g.y - g.x, 0.3, 1.4));
+        return o;
+    }
+    let joined = c.joins > 0.5 && wet && g.y > c.water - 0.3 && g.y < c.water + 0.3;
+    if !joined {
         o.x = smin(o.x, c.bank + canal_ease(out) * CANAL_CUT_SLOPE, worn);
         let bank = c.bank - canal_ease(out) * CANAL_BANK_SLOPE;
-        if o.x < bank {
-            o.z = max(o.z, 26.0); // made ground is no river bank
+        // A stream runs free up to the mouth of the culvert that takes it under the canal.
+        if !(wet && out > culvert_out(c.bank, g.y)) {
+            if o.x < bank {
+                o.z = max(o.z, 26.0); // made ground is no river bank
+            }
+            o.x = smax(o.x, bank, worn);
         }
-        o.x = smax(o.x, bank, worn);
+        if wet {
+            o.y = min(g.y, o.x + g.y - g.x); // one that comes from above runs down the cutting
+        }
         if o.y < o.x || edge < c.path {
             o.y = NO_WATER;
         }
@@ -92,6 +112,19 @@ fn canal_cut(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
         o.z = min(o.z, edge);
     }
     return o;
+}
+
+// How much is left of the current of whatever water ran at `xz` before the canal (`g`: the
+// ground then). A stream that joins runs on some way into the canal and dies away there.
+fn canal_leaves(xz: vec2<f32>, g: vec4<f32>) -> f32 {
+    let c = canal_near(xz);
+    if c.way == CUT_TROUGH || c.way == CUT_MOUTH || c.joins > 0.5 || c.d >= c.hw + c.path {
+        return 1.0;
+    }
+    if !canal_joined(c, g) {
+        return 0.0;
+    }
+    return 1.0 - smoothstep(0.0, min(c.hw * 0.9, 9.0), c.hw - c.d);
 }
 
 // Whether a point lies in a canal's channel, on its bank, or within `margin_m` of that.

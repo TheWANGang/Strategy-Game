@@ -6,17 +6,21 @@ use glam::{DVec2, DVec3};
 
 use super::canal::{Canals, Class};
 use super::railway::Railways;
-use super::roads::Road;
+use super::roads::{Road, Way};
 use super::waits::{Gate, Openings};
 
 /// Straight run up to a crossing (m).
 const RUN_M: f64 = 16.0;
+const FOOT_RUN_M: f64 = 5.0;
+/// From the water to the end of a footpath's swing bridge, as in crossings.wgsl `swing`: gap,
+/// pivot, tail and approach (m).
+const FOOT_MORE_M: f64 = 0.6 + 2.1 + 4.0 + 4.0;
 /// A road that would cross a line and come back within this stays on its side (m).
 const STRAY_M: f64 = 60.0;
 
 /// How near a boat or a train is when what it passes begins to open (m). Keep in step with
 /// `opens` in crossings.wgsl.
-pub const OPENS_M: [(&str, f64); 3] = [("broad", 46.0), ("ship", 120.0), ("level", 130.0)];
+pub const OPENS_M: [(&str, f64); 5] = [("foot", 60.0), ("swing", 60.0), ("broad", 46.0), ("ship", 120.0), ("level", 130.0)];
 
 /// Where a road was led over something.
 #[derive(Debug, Clone)]
@@ -77,7 +81,11 @@ pub fn lead(roads: &mut [Road], rails: &Railways, canals: &Canals) -> Vec<Site> 
     let mut out = Vec::new();
     for (k, road) in roads.iter_mut().enumerate() {
         for line in &rails.lines {
-            keep_side(road, &line.points, |j| line.on_earth(j));
+            keep_side(road, &line.points, 17.0, |j| line.on_earth(j));
+        }
+        for canal in &canals.canals {
+            road.free_near(canal.line(), canal.gauge.half + 40.0);
+            keep_side(road, canal.line(), canal.gauge.half + canal.gauge.path + 8.0, |j| canal.is_dug(j));
         }
         // Leading it over one may bring it over another.
         for round in 0..4 {
@@ -103,7 +111,7 @@ pub fn lead(roads: &mut [Road], rails: &Railways, canals: &Canals) -> Vec<Site> 
                 let (i, of) = (hits[n].0 as usize, hits[n].1);
                 let after = if n == 0 { 0 } else { hits[n - 1].0 as usize + 1 };
                 let along = road.points[(i + 3).min(road.points.len() - 1)] - road.points[i.saturating_sub(2)];
-                let (pos, level, way, half, of, name) = place(of, rails, canals);
+                let (pos, level, way, half, of, name) = place(of, road.way, rails, canals);
                 let ahead = if way.perp().dot(along) < 0.0 { -way.perp() } else { way.perp() };
                 before = road.lead_over(i, (after, before), pos, ahead, half, RUN_M);
                 out.push(Site { road: k, pos, level, half, of, name });
@@ -113,8 +121,30 @@ pub fn lead(roads: &mut [Road], rails: &Railways, canals: &Canals) -> Vec<Site> 
     out
 }
 
+/// Footpaths for the lock-keepers: from the lock along the bank, over the canal and back on the
+/// other side to where the towpath meets the lock.
+pub fn footpaths(roads: &mut Vec<Road>, sites: &mut Vec<Site>, rails: &Railways, canals: &Canals) {
+    let met = roads.len();
+    for (c, canal) in canals.canals.iter().enumerate() {
+        for ways in canal.towpaths((FOOT_MORE_M, FOOT_RUN_M)) {
+            for way in ways {
+                let (pos, level, _, half, of, name) = place(Of::Canal(c, way.s), Way::Foot, rails, canals);
+                let free = sites.iter().all(|x| x.pos.distance(pos) > x.half + 40.0)
+                    && rails.lines.iter().all(|l| meets(&way.points, &l.points).is_empty())
+                    && canals.canals.iter().enumerate().all(|(k, o)| o.crossed(&way.points).len() == usize::from(k == c))
+                    && roads[..met].iter().all(|r| meets(&way.points, &r.points).is_empty());
+                if free {
+                    sites.push(Site { road: roads.len(), pos, level, half, of, name });
+                    roads.push(Road::along(way.points, Way::Foot, Some(way.last + 1)));
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// The place to cross at, the way what is crossed runs there, and how much road that takes.
-fn place(of: Of, rails: &Railways, canals: &Canals) -> (DVec2, f64, DVec2, f64, Of, &'static str) {
+fn place(of: Of, road: Way, rails: &Railways, canals: &Canals) -> (DVec2, f64, DVec2, f64, Of, &'static str) {
     match of {
         Of::Rail(l, s) => {
             let line = &rails.lines[l];
@@ -131,6 +161,8 @@ fn place(of: Of, rails: &Railways, canals: &Canals) -> (DVec2, f64, DVec2, f64, 
         Of::Canal(c, s) => {
             let site = canals.canals[c].bridge_site(s);
             let (more, name) = match canals.canals[c].gauge.class {
+                Class::Narrow | Class::Broad if road == Way::Foot => (FOOT_MORE_M, "foot"),
+                Class::Narrow | Class::Broad if road == Way::Car => (0.6 + 4.9 + 6.0 + 5.5, "swing"),
                 Class::Narrow => (site.path + 3.7, "narrow"),
                 Class::Broad => (site.path * 0.5 + 3.8, "broad"),
                 Class::Ship => (site.path * 0.5 + 6.5, "ship"),
@@ -141,7 +173,7 @@ fn place(of: Of, rails: &Railways, canals: &Canals) -> (DVec2, f64, DVec2, f64, 
 }
 
 /// A road that strays over a line and soon comes back keeps to its own side instead.
-fn keep_side(road: &mut Road, line: &[DVec2], counts: impl Fn(usize) -> bool) {
+fn keep_side(road: &mut Road, line: &[DVec2], off_m: f64, counts: impl Fn(usize) -> bool) {
     let hits = meets(&road.points, line);
     let mut n = 0;
     while n + 1 < hits.len() {
@@ -163,7 +195,7 @@ fn keep_side(road: &mut Road, line: &[DVec2], counts: impl Fn(usize) -> bool) {
         let side = (road.points[from - 1] - line[k0]).dot(ahead(k0).perp()).signum();
         for k in from..to {
             let j = near(road.points[k]);
-            road.points[k] = line[j] + ahead(j).perp() * side * 17.0;
+            road.points[k] = line[j] + ahead(j).perp() * side * off_m;
         }
         n += 2;
     }
@@ -184,7 +216,7 @@ pub fn waits(sites: &[Site], roads: &mut [Road], rails: &Railways, canals: &Cana
     }
 }
 
-/// For the headless tools: `road-<narrow|broad|ship|level|over|under>[:n]`.
+/// For the headless tools: `road-<foot|swing|narrow|broad|ship|level|over|under>[:n]`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn site(all: &[Site], tag: &str) -> Option<DVec3> {
     let (tag, nth) = tag.split_once(':').map_or((tag, 0), |(t, n)| (t, n.parse().unwrap_or(0)));
@@ -210,14 +242,14 @@ mod tests {
     #[test]
     fn a_road_that_strays_over_a_line_keeps_to_its_side() {
         let line: Vec<DVec2> = (0..60).map(|k| DVec2::new(f64::from(k) * 16.0, 0.0)).collect();
-        let way = |f: &dyn Fn(f64) -> f64| Road::along((0..60).map(|k| DVec2::new(f64::from(k) * 14.0, f(f64::from(k)))).collect());
+        let way = |f: &dyn Fn(f64) -> f64| Road::along((0..60).map(|k| DVec2::new(f64::from(k) * 14.0, f(f64::from(k)))).collect(), Way::Lane, None);
         let mut strays = way(&|k| 30.0 - 45.0 * (-(k - 30.0).powi(2) / 40.0).exp());
         assert_eq!(meets(&strays.points, &line).len(), 2);
-        keep_side(&mut strays, &line, |_| true);
+        keep_side(&mut strays, &line, 17.0, |_| true);
         assert!(meets(&strays.points, &line).is_empty());
         // One that goes to the other side still does, once, and square after it is led over.
         let mut over = way(&|k| 30.0 - k * 1.2);
-        keep_side(&mut over, &line, |_| true);
+        keep_side(&mut over, &line, 17.0, |_| true);
         let hits = meets(&over.points, &line);
         assert_eq!(hits.len(), 1);
         let at = DVec2::new(hits[0].1 * 16.0, 0.0);

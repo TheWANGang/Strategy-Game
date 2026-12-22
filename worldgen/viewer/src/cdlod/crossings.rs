@@ -45,7 +45,7 @@ pub struct Crossings {
     /// `CanalInst`s in view: `MOST` that stand still, then as many that open.
     pub shown: wgpu::Buffer,
     pub draws: wgpu::Buffer,
-    /// Whether there are roads for anything to cross.
+    /// Whether there is anything that crosses.
     pub any: bool,
 }
 
@@ -115,7 +115,8 @@ impl Crossings {
         device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("cdlod crossings"), layout: &self.layout, entries: &entries })
     }
 
-    /// Works out every crossing anew: after any line in `works` changed. `stretches`: of road.
+    /// Works out every crossing anew: after any line in `works` changed. `stretches`: of road
+    /// and of river.
     pub fn work_out(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, works: &wgpu::Buffer, stretches: u32) {
         self.any = stretches > 0;
         if !self.any {

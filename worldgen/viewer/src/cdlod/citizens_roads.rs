@@ -11,8 +11,8 @@ use std::collections::VecDeque;
 use glam::DVec2;
 
 use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, mix, share};
-use super::citizens_village::{Life, Task, deck};
-use super::roads::Road;
+use super::citizens_village::{Life, Task};
+use super::roads::{Road, Way};
 use super::waits::Gate;
 
 /// Most roads on one trip.
@@ -42,6 +42,8 @@ struct Trip {
     /// Where they may have to wait, and how far along; the longest that all of it can take (s).
     gates: Vec<(f64, Gate)>,
     held_s: f64,
+    /// How far beside the middle of the way they may keep (m).
+    aside: f64,
     /// Middle, radius, and how far along it starts and ends.
     stretches: Vec<(DVec2, f64, f64, f64)>,
     /// The two villages: middle and radius.
@@ -87,6 +89,7 @@ impl Traffic {
                 }
             }
         }
+        trips.extend(roads.iter().enumerate().filter(|(_, r)| r.way == Way::Foot).filter_map(|(k, r)| Trip::stroll(k, r)));
         Self { trips }
     }
 
@@ -103,6 +106,33 @@ impl Traffic {
 }
 
 impl Trip {
+    /// Somebody who goes along a footpath and back.
+    fn stroll(k: usize, path: &Road) -> Option<Self> {
+        let way = Route::new(path.points.clone());
+        let l = way.length();
+        let (a, b) = (way.point(0.0), way.point(l));
+        let (from, on) = ((a - way.point(3.0)).normalize_or_zero(), (b - way.point(l - 3.0)).normalize_or_zero());
+        let seed = mix(k as u32, 977);
+        let speed = 2.0 + 0.4 * share(seed, 1);
+        let gates: Vec<(f64, Gate)> = path.gates.iter().map(|g| (way.nearest(g.pos), g.clone())).collect();
+        (l > 0.0).then(|| Self {
+            seed,
+            speed,
+            every_s: 75.0,
+            lead_s: 5.0 / speed,
+            stay_s: 40.0,
+            towns: [(a, 12.0), (b, 12.0)],
+            homes: vec![Route::new(vec![a + from * 5.0, a])],
+            stops: vec![(Route::new(vec![b, b + on * 5.0]), Task::At(Act::Stand, a))],
+            decks: Vec::new(),
+            held_s: gates.iter().map(|g| g.1.longest(speed)).sum(),
+            gates,
+            aside: 0.8,
+            stretches: vec![(way.point(l * 0.5), l * 0.5 + 10.0, 0.0, l)],
+            way,
+        })
+    }
+
     fn new(roads: &[Road], lives: &[Life], towns: [usize; 2], by: &[usize], pace: u32) -> Option<Self> {
         let mut points: Vec<DVec2> = Vec::new();
         let mut decks: Vec<Deck> = Vec::new();
@@ -121,7 +151,6 @@ impl Trip {
                 points.extend(r.points.iter().rev());
                 at = r.towns[0];
             }
-            decks.extend(r.bridges.iter().map(deck));
             gates.extend(r.gates.iter().cloned());
             decks.extend(&lives[at].decks);
             came = Some(k);
@@ -162,6 +191,7 @@ impl Trip {
             decks,
             gates,
             held_s,
+            aside: 1.6,
             stretches,
         })
     }
@@ -252,7 +282,7 @@ impl Trip {
             4 => (Load::Sack, Load::None, Dress::Farmer),
             _ => (Load::Basket, Load::Basket, Dress::Village),
         };
-        let aside = 0.6 + 1.0 * share(id, 7);
+        let aside = self.aside * (0.4 + 0.6 * share(id, 7));
         let s = t * self.speed;
         let stay = self.stay_s * self.speed;
         let base = Citizen {
@@ -329,6 +359,7 @@ mod tests {
             decks: Vec::new(),
             gates: Vec::new(),
             held_s: 0.0,
+            aside: 1.6,
             stretches: (0..n as u32)
                 .map(|k| {
                     let (s0, s1) = (l * f64::from(k) / n, l * f64::from(k + 1) / n);

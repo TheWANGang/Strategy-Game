@@ -26,6 +26,7 @@ struct CanalNear {
     way: f32,
     class_: f32,
     stone: f32,
+    joins: f32, // 1 where it opens into other water
     side: f32,  // + right of the canal's heading, - left
     s: f32,     // metres along its stretch
 }
@@ -46,7 +47,7 @@ fn works_find(xz: vec2<f32>) {
     }
     g_works_at = xz;
     g_rail = RailNear(1e4, 0.0, 0.0, 0.0);
-    g_canal = CanalNear(1e4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    g_canal = CanalNear(1e4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     g_ramp = vec2<f32>(-1e5, 1e5);
     g_under = 1e4;
     g_open = 1e4;
@@ -55,7 +56,7 @@ fn works_find(xz: vec2<f32>) {
     }
     let dims = vec2<i32>(vec2<u32>(works_words[0], works_words[1]));
     let b = clamp(vec2<i32>(floor(xz / WORKS_BIN_M)), vec2<i32>(0), dims - 1);
-    let at = 8u + u32(b.y * dims.x + b.x);
+    let at = WORKS_HEAD + u32(b.y * dims.x + b.x);
     let first = works_words[2];
     for (var k = works_words[at]; k < works_words[at + 1u]; k++) {
         let entry = works_words[k];
@@ -72,6 +73,7 @@ fn works_find(xz: vec2<f32>) {
         let d = length(rel);
         switch entry >> 28u {
             case WORKS_RAIL: { rail_take(s, t, d, ba.x * rel.y - ba.y * rel.x > 0.0); }
+            case WORKS_RIVER: {}
             case WORKS_CANAL: { canal_take(s, t, d, sign(ba.x * rel.y - ba.y * rel.x), sqrt(len2)); }
             default: { road_take(s, t, d); }
         }
@@ -83,12 +85,11 @@ fn works_find(xz: vec2<f32>) {
 
 // --- Roads -----------------------------------------------------------------------------------
 
-const RAMP_HALF_M: f32 = 3.4;
 const RAMP_CUT_SLOPE: f32 = 0.8;
 const RAMP_BANK_SLOPE: f32 = 0.6;
 
 fn road_take(s: u32, t: f32, d: f32) {
-    let out = max(d - RAMP_HALF_M, 0.0);
+    let out = max(d - way_half(works_f(s + 12u)) - 0.2, 0.0);
     if out > RAMP_REACH_M {
         return;
     }
@@ -119,7 +120,7 @@ fn road_ramps(xz: vec2<f32>, g: vec4<f32>) -> vec4<f32> {
 
 // The height somebody at `xz` stands at: the ground's, or that of the roadway they are on.
 fn crossing_floor(xz: vec2<f32>, ground: f32) -> f32 {
-    if works_words[5] == 0u {
+    if works_words[7] == 0u {
         return ground;
     }
     for (var n = 0u; n < min(works_words[7], CROSS_MOST); n++) {
@@ -132,7 +133,9 @@ fn crossing_floor(xz: vec2<f32>, ground: f32) -> f32 {
         let yaw = works_f(c + 3u);
         let x = dot(d, vec2<f32>(cos(yaw), sin(yaw))) / half;
         if abs(x) <= 1.0 {
-            return works_f(c + 1u) + works_f(c + 7u) * (1.0 - x * x);
+            // (Only a swing bridge's approaches climb: `swing_top` in art/canal.wgsl.)
+            let climb = works_f(c + 13u) * clamp(1.0 - (1.0 - abs(x)) * half / 4.0, 0.0, 1.0);
+            return works_f(c + 1u) + works_f(c + 7u) * (1.0 - x * x) - climb;
         }
     }
     return ground;

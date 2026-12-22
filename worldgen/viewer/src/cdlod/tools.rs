@@ -471,7 +471,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
     if let Some(p) = renderer.railway_site(focus_tag).or_else(|| renderer.canal_site(focus_tag)) {
         target = p;
     }
-    println!("focus at:{:.0},{:.0}", target.x, target.z);
+    println!("focus at:{:.0},{:.0} y {:.1}", target.x, target.z, target.y);
     let pitch: f32 = args.get(11).and_then(|s| s.parse().ok()).unwrap_or(36.0);
     let t0 = std::time::Instant::now();
     for f in 0..frames {

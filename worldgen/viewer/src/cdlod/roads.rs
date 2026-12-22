@@ -16,7 +16,7 @@ use crate::world::World;
 use super::waits::Gate;
 use super::works::{Item, Layer};
 use super::river_sdf::RiverSegment;
-use super::settlement::{self, House, Land, Plot, Settlement};
+use super::settlement::{self, Land, Settlement};
 
 /// Fine grid (m), and how far either side of the coarse way it looks.
 const FINE_M: f64 = 14.0;
@@ -25,25 +25,47 @@ const CORRIDOR_M: f64 = 190.0;
 const EASY_GRADE: f64 = 0.09;
 /// Steps to one stretch: what is looked at, and drawn, together.
 const STRETCH: usize = 16;
+/// A road that so many settlements on either side of it depend on is laid out for cars.
+const CAR_TOWNS: usize = 2;
+
+/// What goes on a road. Keep in step with `WAY_*` in works_layout.wgsl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// A footpath.
+    Foot = 0,
+    Lane = 1,
+    /// Wide and level enough for cars.
+    Car = 2,
+}
+
+impl Way {
+    /// Half the width worn or laid on the ground (m).
+    pub fn half_m(self) -> f64 {
+        match self {
+            Self::Foot => 1.7,
+            Self::Lane => 3.45,
+            Self::Car => 4.5,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Road {
+    pub way: Way,
     /// The settlements it joins, in the order of its points.
     pub towns: [usize; 2],
     pub points: Vec<DVec2>,
     /// Set where the step to a point is a bridge.
     over: Vec<bool>,
-    pub bridges: Vec<House>,
-    shades: Vec<Plot>,
     /// What is shut to walkers at times (crossings.rs).
     pub gates: Vec<Gate>,
 }
 
 impl Road {
-    #[cfg(test)]
-    pub fn along(points: Vec<DVec2>) -> Self {
-        let over = vec![false; points.len()];
-        Self { towns: [0, 1], points, over, bridges: Vec::new(), shades: Vec::new(), gates: Vec::new() }
+    /// One with no settlement at its ends. `over`: the point it comes to by a bridge.
+    pub fn along(points: Vec<DVec2>, way: Way, over: Option<usize>) -> Self {
+        let over = (0..points.len()).map(|k| Some(k) == over).collect();
+        Self { way, towns: [usize::MAX; 2], points, over, gates: Vec::new() }
     }
 
     pub fn length(&self) -> f64 {
@@ -53,6 +75,17 @@ impl Road {
     /// Whether the step to point `k` is a bridge or a crossing.
     pub fn is_over(&self, k: usize) -> bool {
         self.over.get(k).copied().unwrap_or(false)
+    }
+
+    /// Takes up its plan for the streams it crosses within `reach_m` of `line`: what is built
+    /// there decides anew where it crosses.
+    pub fn free_near(&mut self, line: &[DVec2], reach_m: f64) {
+        for k in (1..self.points.len()).filter(|k| self.over[*k]).collect::<Vec<_>>() {
+            let mid = self.points[k - 1].lerp(self.points[k], 0.5);
+            if line.iter().any(|p| p.distance(mid) < reach_m) {
+                self.over[k] = false;
+            }
+        }
     }
 
     /// Leads it square over what it crosses on the step after point `i`: straight for `run`
@@ -135,7 +168,7 @@ impl Road {
                 let (s0, s1) = (s + long * k as f64 / n, s + long * (k + 1) as f64 / n);
                 let words = vec![
                     a.x as f32, a.y as f32, b.x as f32, b.y as f32, -1e5, 1e5, -1e5, 1e5,
-                    f32::from_bits(id as u32), s0 as f32, s1 as f32, 0.0,
+                    f32::from_bits(id as u32), s0 as f32, s1 as f32, 0.0, self.way as u32 as f32,
                 ];
                 out.push(Item { layer: Layer::Road, reach_m: 34.0, words });
             }
@@ -143,17 +176,13 @@ impl Road {
         }
     }
 
-    pub fn shades(&self) -> &[Plot] {
-        &self.shades
-    }
 }
 
-/// What was laid: each road's ends, length, bridges and middle.
+/// What was laid: each road's sort, ends, length and middle.
 pub fn summary(roads: &[Road]) -> String {
     let one = |r: &Road| {
         let m = r.points[r.points.len() / 2];
-        let b: Vec<String> = r.bridges.iter().map(|b| format!("{:.0},{:.0}", b.pos.x, b.pos.y)).collect();
-        format!("{:?} {:.1} km past {:.0},{:.0}, bridges [{}]", r.towns, r.length() / 1e3, m.x, m.y, b.join(" "))
+        format!("{:?} {:?} {:.1} km past {:.0},{:.0}", r.way, r.towns, r.length() / 1e3, m.x, m.y)
     };
     roads.iter().map(one).collect::<Vec<_>>().join("; ")
 }
@@ -178,7 +207,30 @@ pub fn plan(world: &World, cell_m: f64, rivers: &[RiverSegment], towns: &mut [Se
         let (from, to) = (group[b], group[a]);
         group.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
     }
+    let busy: Vec<bool> = (0..roads.len()).map(|k| between(&roads, k) >= CAR_TOWNS).collect();
+    roads.iter_mut().zip(busy).filter(|(_, b)| *b).for_each(|(r, _)| r.way = Way::Car);
     roads
+}
+
+/// How many settlements have no other way than road `k` to those beyond it, on the side with
+/// fewer.
+fn between(roads: &[Road], k: usize) -> usize {
+    let side = |from: usize| {
+        let mut seen = vec![from];
+        let mut n = 0;
+        while n < seen.len() {
+            for (_, r) in roads.iter().enumerate().filter(|(j, _)| *j != k) {
+                if let Some(end) = r.towns.iter().position(|t| *t == seen[n])
+                    && !seen.contains(&r.towns[1 - end])
+                {
+                    seen.push(r.towns[1 - end]);
+                }
+            }
+            n += 1;
+        }
+        seen.len()
+    };
+    roads[k].towns.map(side).into_iter().min().unwrap_or(0)
 }
 
 /// The map's cells, by what they cost to cross.
@@ -312,7 +364,7 @@ fn ease(way: &[DVec2], a: DVec2, b: DVec2) -> Vec<DVec2> {
 
 /// The road along `line`, with a bridge square across wherever it comes over a stream.
 fn span(land: &Land, line: &[DVec2], towns: [usize; 2]) -> Road {
-    let mut road = Road { towns, points: Vec::new(), over: Vec::new(), bridges: Vec::new(), shades: Vec::new(), gates: Vec::new() };
+    let mut road = Road { way: Way::Lane, towns, points: Vec::new(), over: Vec::new(), gates: Vec::new() };
     let mut put = |p: DVec2, over: bool| {
         road.points.push(p);
         road.over.push(over);
@@ -338,9 +390,6 @@ fn span(land: &Land, line: &[DVec2], towns: [usize; 2]) -> Road {
         let (a, b) = (c.p - over * reach, c.p + over * reach);
         put(a, false);
         put(b, true);
-        let (house, shade) = settlement::road_bridge(a, b, settlement::hash_at(a));
-        road.bridges.push(house);
-        road.shades.push(shade);
         // On from the first point well past the far end.
         i += 1;
         while i < line.len() && (line[i] - b).dot(over) < 4.0 && line[i].distance(b) < 60.0 {
