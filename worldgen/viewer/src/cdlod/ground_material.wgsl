@@ -146,26 +146,42 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
     return out;
 }
 
-// Each lattice point that can show this frame (on screen, grown in) decides its look once.
+// Whether a dab shows water, by its packed material (`LatPoint` pk.x).
+fn is_water_dab(pkx: u32) -> bool {
+    return u32(round(unpack4x8unorm(pkx).r * 255.0)) == MAT_WATER;
+}
+
+var<workgroup> wg_water: atomic<u32>;
+
+// Each grown-in point of a block that can show decides its look, and its water again each frame.
 @compute @workgroup_size(8, 8)
-fn cs_look(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = lat.a.zw;
-    if any(vec2<i32>(gid.xy) >= n) {
-        return;
-    }
-    let c = lat_point_of(vec2<i32>(gid.xy));
+fn cs_look(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let on = is_handed(TO_LOOK, wid);
+    let b = work.list[handed(TO_LOOK, wid)];
+    let slot = block_slot(b);
+    let c = b * 8 + vec2<i32>(lid.xy);
     let idx = lat_slot(c);
-    if lat_weight(c) <= 0.01 || look_holds(c, idx) {
-        return;
+    if on && lat_weight(c) > 0.01 && (abs(blocks[slot].rev.x) != lat.d.z || is_water_dab(lat_out[idx].pk.x)) {
+        let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
+        let f = fields_lat(c, xz);
+        let g = ground_from(xz, f[0], f[1], f[2], f[3]);
+        let pkx = pack4x8unorm(g.albedo);
+        lat_out[idx].pk.x = pkx;
+        lat_out[idx].pk.y = pack4x8unorm(g.normal);
+        if is_water_dab(pkx) {
+            atomicStore(&wg_water, 1u);
+        }
+    } else if on && abs(blocks[slot].rev.x) != lat.d.z {
+        // Not grown in at this zoom: no look left over from another, which light would read.
+        lat_out[idx].pk = vec4<u32>(0u, 0u, 0u, lat_out[idx].pk.w);
     }
-    let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
-    let f0 = lat_out[idx].f0;
-    let clip = u.view_proj * vec4<f32>(xz.x - u.origin.x, surface_y(f0), xz.y - u.origin.z, 1.0);
-    if any(abs(clip.xy) > LAT_SEEN) {
-        return;
+    workgroupBarrier();
+    if on && li == 0u {
+        blocks[slot].rev.x = select(-lat.d.z, lat.d.z, blocks[slot].whole == 1u);
+        blocks[slot].water = atomicLoad(&wg_water);
     }
-    let f = fields_lat(c, xz);
-    let g = ground_from(xz, f[0], f[1], f[2], f[3]);
-    lat_out[idx].pk.x = pack4x8unorm(g.albedo);
-    lat_out[idx].pk.y = pack4x8unorm(g.normal);
 }

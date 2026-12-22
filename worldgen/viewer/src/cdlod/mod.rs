@@ -32,6 +32,8 @@ pub mod view_dump;
 mod anim_ab;
 mod river_level;
 #[cfg(not(target_arch = "wasm32"))]
+mod perf;
+#[cfg(not(target_arch = "wasm32"))]
 mod visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
 mod world_eval;
@@ -46,6 +48,8 @@ pub use ground::LatPointCpu;
 pub use anim_ab::run_anim_ab;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tools::{run_anim, run_coast_eval, run_fog_eval, run_snapshot, run_sweep};
+#[cfg(not(target_arch = "wasm32"))]
+pub use perf::run_perf;
 #[cfg(not(target_arch = "wasm32"))]
 pub use visual_eval::run_visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
@@ -254,7 +258,7 @@ struct ForestUniform {
     inv_sun_vp: [[f32; 4]; 4],
     cull_vp: [[f32; 4]; 4],
     map: [f32; 4],   // xy: corner of texel (0, 0) (local m), z: spacing, w: side
-    cell0: [i32; 4], // xy: global cell of texel (0, 0), z: landmark count
+    cell0: [i32; 4], // xy: global cell of texel (0, 0), z: landmark count, w: trees' places as of
     view: [f32; 4],  // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses
     size: [f32; 4],  // xy: G-buffer size, zw: shadow map size
     landmarks: [[f32; 4]; 8],
@@ -333,8 +337,8 @@ pub struct CdlodRenderer {
     cached_shadow_key: [f32; 6],
     /// What the last frame was drawn from, its clock aside.
     last_inputs: Option<(FrameUniform, Deco, Vec<HouseInst>)>,
-    /// The last frame's `look_key`, view_proj and origin (`GroundView::was`).
-    last_look: Option<([f32; 21], [[f32; 4]; 4], [f32; 4])>,
+    /// The last frame's `look_key` (`GroundView::same_look`).
+    last_look: Option<[f32; 21]>,
     macro_view: Option<wgpu::TextureView>,
     /// Bedrock per cell for the tile's fine relief (`rock_texture`).
     rock_view: Option<wgpu::TextureView>,
@@ -366,6 +370,12 @@ pub struct CdlodRenderer {
 }
 
 impl CdlodRenderer {
+    /// Spreads the ground's work over frames while the view moves. Tools that draw single
+    /// pictures leave it off, so that each is exact.
+    pub fn spread_ground_work(&mut self) {
+        self.ground.spread = ground::GroundSpread::PLAY;
+    }
+
     pub fn new(device: &wgpu::Device, scale: ScaleConfig) -> Self {
 
         let shadow_desc = wgpu::TextureDescriptor {
@@ -1580,8 +1590,8 @@ impl CdlodRenderer {
             frame.weather[2][2],
             frame.weather[2][3],
         ];
-        let was = self.last_look.filter(|(k, ..)| *k == look_key).map(|(_, vp, o)| (vp, o));
-        self.last_look = Some((look_key, frame.view_proj, frame.origin));
+        let was = self.last_look == Some(look_key);
+        self.last_look = Some(look_key);
 
         // The ground's lattice window over the view (ground.rs).
         let reach = self.ground_reach(target_world, eye_dir, cam_right, cam_up, half_width_m, out_w, out_h);
@@ -1593,7 +1603,7 @@ impl CdlodRenderer {
                 out: [out_w, out_h],
                 reach,
                 still,
-                was,
+                same_look: was,
             },
             &self.shadow_view,
             &self.shadow_samp,
@@ -1639,7 +1649,7 @@ impl CdlodRenderer {
         // Ground stages 1-2: lattice points that newly entered the window (`cs_expand`), then
         // the look of each dab that can show (`cs_look`). Before the shadow pass, which draws
         // the ground from the same store.
-        self.ground.expand(&mut encoder, &scene_bg, &gf, self.prof_c(4));
+        self.ground.expand(&mut encoder, &scene_bg, &gf, self.prof_c(4), self.prof_c(0));
 
         // Pass 1: Shadow map (cached across stationary camera frames!).
         // Keyed on the window's step, the zoom and the part refinement (yaw, art pixel): the
@@ -1653,10 +1663,10 @@ impl CdlodRenderer {
             art_px_m,
             shadow_cell[2],
         ];
-        let shadow_redrawn = trees_changed || fog_moved || self.cached_shadow_key != shadow_key;
-        debug_assert!(!(still && shadow_redrawn), "the kept light was made with another shadow map");
+        let shadow_redrawn = trees_changed || fog_moved || self.cached_shadow_key != shadow_key || self.ground.settles();
+        debug_assert!(!(still && shadow_redrawn && !self.ground.settles()), "the kept light was made with another shadow map");
         // A moving shadow leaves the ground lit where it lay in the last frame.
-        if !shadow_redrawn && was.is_some() && !movers && !self.movers_shadowed {
+        if !shadow_redrawn && was && !movers && !self.movers_shadowed {
             self.ground.keep_light(queue);
         }
         if shadow_redrawn {
@@ -1775,7 +1785,7 @@ impl CdlodRenderer {
             self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
         }
 
-        self.fog.draw(device, &mut encoder, &self.frame_buf, self.prof_r(0));
+        self.fog.draw(device, &mut encoder, &self.frame_buf, self.prof_r(9));
 
         // Pass 3: compose the picture from the G-buffer.
         let light_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {

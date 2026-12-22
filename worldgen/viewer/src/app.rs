@@ -154,6 +154,8 @@ impl ViewerApp {
             request.size = size.min(world::ROOMS.len() - 1);
         }
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        let mut cdlod = CdlodRenderer::new(&rs.device, ScaleConfig::default());
+        cdlod.spread_ground_work();
         Self {
             world: None,
             pending: Some((request.clone(), 2)),
@@ -161,7 +163,7 @@ impl ViewerApp {
             status: String::new(),
             show_panel: true,
             cam: None,
-            cdlod: CdlodRenderer::new(&rs.device, ScaleConfig::default()),
+            cdlod,
             railways: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
             citizens: std::env::var("CITIZENS").is_ok_and(|v| v != "0"),
             cdlod_texture: None,

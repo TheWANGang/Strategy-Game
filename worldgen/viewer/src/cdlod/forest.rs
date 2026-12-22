@@ -14,7 +14,17 @@ use super::*;
 pub(super) struct Forest {
     forest_bgl: wgpu::BindGroupLayout,
     parts_cs_out_bgl: wgpu::BindGroupLayout,
+    tree_sites_pipeline: wgpu::ComputePipeline,
+    tree_make_pipeline: wgpu::ComputePipeline,
     tree_parts_pipeline: wgpu::ComputePipeline,
+    /// What stands on each cell of the tree lattice (tree_parts.wgsl `TreeSite`), and what it
+    /// was worked out from: a change of that makes every cell's answer stale.
+    tree_sites_buf: wgpu::Buffer,
+    tree_places: Option<TreePlaces>,
+    tree_places_rev: i32,
+    /// The cells the tree passes hand on (tree_parts.wgsl `WorkList`), and its dispatch sizes.
+    tree_work_buf: wgpu::Buffer,
+    tree_work_args: wgpu::Buffer,
     tree_pipeline: wgpu::RenderPipeline,
     tree_shadow_pipeline: wgpu::RenderPipeline,
     house_pipeline: wgpu::RenderPipeline,
@@ -39,6 +49,17 @@ pub(super) struct Forest {
     forest_buf: wgpu::Buffer,
     cached_parts_key: [f32; 18],
     cached_cell0: [i64; 2],
+}
+
+/// What a tree's place and kind depend on besides its cell: the zoom's detail steps (frame.wgsl
+/// `ground_band_step`, synth.wgsl `river_zoom_step`), the settlements and the nearest hearth.
+#[derive(PartialEq)]
+struct TreePlaces {
+    steps: [i32; 2],
+    settlements: [u32; 3],
+    /// Decimetres: a hearth's local place, brought back to the world, wavers in its last bits.
+    hearth: [i64; 3],
+    landmarks: usize,
 }
 
 /// What the forest needs to know about the frame.
@@ -96,6 +117,8 @@ impl Forest {
                 uniform_entry(0, wgpu::ShaderStages::COMPUTE),
                 storage_rw_entry(4),
                 storage_rw_entry(5),
+                storage_rw_entry(6),
+                storage_rw_entry(7),
             ],
         });
         // Trees as part hierarchies: each visible tree refined into solids no finer than a
@@ -109,15 +132,38 @@ impl Forest {
             bind_group_layouts: &[Some(&scene_bgl), Some(&parts_cs_out_bgl)],
             immediate_size: 0,
         });
-        let tree_parts_pipeline =
+        let tree_pass = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("cdlod tree parts pipeline"),
+                label: Some(entry),
                 layout: Some(&tree_parts_layout),
                 module: &tree_parts_shader,
-                entry_point: Some("cs_tree_parts"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
-            });
+            })
+        };
+        let tree_sites_pipeline = tree_pass("cs_tree_sites");
+        let tree_make_pipeline = tree_pass("cs_tree_make");
+        let tree_parts_pipeline = tree_pass("cs_tree_parts");
+        let cells = TREE_WINDOW_MAX as u64 * TREE_WINDOW_MAX as u64;
+        let tree_sites_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod tree sites"),
+            size: cells * 32,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let tree_work_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod tree work"),
+            size: 32 + 2 * cells * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let tree_work_args = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod tree work args"),
+            size: 32,
+            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let forest_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cdlod forest"),
             source: wgpu::ShaderSource::Wgsl(shaders::source(3)),
@@ -288,7 +334,14 @@ impl Forest {
         Self {
             forest_bgl,
             parts_cs_out_bgl,
+            tree_sites_pipeline,
+            tree_make_pipeline,
             tree_parts_pipeline,
+            tree_sites_buf,
+            tree_places: None,
+            tree_places_rev: 0,
+            tree_work_buf,
+            tree_work_args,
             tree_pipeline,
             tree_shadow_pipeline,
             house_pipeline,
@@ -317,6 +370,7 @@ impl Forest {
     /// Forget the cached parts (a new world, or a reset).
     pub fn invalidate(&mut self) {
         self.cached_parts_key = [f32::NAN; 18];
+        self.tree_places = None;
         self.prop_ground_stale = true;
     }
 
@@ -370,6 +424,21 @@ impl Forest {
             (target_world.z / snap_m).round() * snap_m,
         );
         let (cull_vp, ..) = origin.ortho_view_proj(snapped, yaw_deg, v.pitch_deg, half_width_m * 1.15, aspect);
+        let quarter = |v: f32| (v.log2() * 4.0).round() as i32;
+        let places = TreePlaces {
+            steps: [quarter((tile_rect[2] / TILE_RES as f32).max(0.01)), quarter(art_px_m.max(0.25))],
+            settlements: v.marks,
+            hearth: [
+                ((hearth[0] as f64 + origin.origin_m.x) * 10.0).round() as i64,
+                ((hearth[2] as f64 + origin.origin_m.z) * 10.0).round() as i64,
+                hearth[3] as i64,
+            ],
+            landmarks: landmark_count,
+        };
+        if self.tree_places.as_ref() != Some(&places) {
+            self.tree_places = Some(places);
+            self.tree_places_rev += 1; // from 1: 0 marks an empty slot
+        }
         let forest = ForestUniform {
             inv_sun_vp: sun_vp.inverse().to_cols_array_2d(),
             cull_vp: cull_vp.to_cols_array_2d(),
@@ -379,7 +448,7 @@ impl Forest {
                 FOREST_SPACING_M as f32,
                 side as f32,
             ],
-            cell0: [cell0[0] as i32, cell0[1] as i32, landmark_count as i32, 0],
+            cell0: [cell0[0] as i32, cell0[1] as i32, landmark_count as i32, self.tree_places_rev],
             view: [top_m, art_px_m, tree_share(art_px_m), house_count as f32],
             size: [
                 out_w as f32,
@@ -451,8 +520,11 @@ impl Forest {
                         binding: 5,
                         resource: self.parts_buf.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry { binding: 6, resource: self.tree_sites_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 7, resource: self.tree_work_buf.as_entire_binding() },
                 ],
             });
+            queue.write_buffer(&self.tree_work_buf, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0, 0, 1, 1, 0]));
             queue.write_buffer(
                 &self.part_args_buf,
                 0,
@@ -460,14 +532,30 @@ impl Forest {
             );
             // No single trees at this zoom (the canopy shows the forest): leave the list empty.
             if tree_share(art_px_m) > 0.0 {
-                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("cdlod tree parts pass"),
-                    timestamp_writes: compute_times(prof, 2),
-                });
-                cpass.set_pipeline(&self.tree_parts_pipeline);
-                cpass.set_bind_group(0, scene_bg, &[]);
-                cpass.set_bind_group(1, &out_bg, &[]);
-                cpass.dispatch_workgroups((side * side).div_ceil(64), 1, 1);
+                // Each pass takes the cells the one before it handed on; the timer spans all.
+                let passes = [&self.tree_sites_pipeline, &self.tree_make_pipeline, &self.tree_parts_pipeline];
+                for (k, pipeline) in passes.into_iter().enumerate() {
+                    if k > 0 {
+                        encoder.copy_buffer_to_buffer(&self.tree_work_buf, 0, &self.tree_work_args, 0, 32);
+                    }
+                    let timestamp_writes = compute_times(prof, 2).map(|mut t| {
+                        t.beginning_of_pass_write_index = t.beginning_of_pass_write_index.filter(|_| k == 0);
+                        t.end_of_pass_write_index = t.end_of_pass_write_index.filter(|_| k == 2);
+                        t
+                    });
+                    let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("cdlod tree pass"),
+                        timestamp_writes: timestamp_writes.filter(|_| k != 1),
+                    });
+                    cpass.set_pipeline(pipeline);
+                    cpass.set_bind_group(0, scene_bg, &[]);
+                    cpass.set_bind_group(1, &out_bg, &[]);
+                    if k == 0 {
+                        cpass.dispatch_workgroups((side * side).div_ceil(64), 1, 1);
+                    } else {
+                        cpass.dispatch_workgroups_indirect(&self.tree_work_args, 16 * (k as u64 - 1));
+                    }
+                }
             }
             self.cached_parts_key = parts_key;
         }

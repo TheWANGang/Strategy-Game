@@ -13,7 +13,7 @@ const WEATHER_WIND: vec2<f32> = vec2<f32>(0.57, -0.82);
 // The same field is drawn as clouds, casts the shadows and drops the rain, so the three
 // always belong together. Ground above the layer stands clear of all of them.
 const CLOUD_SIZE_M: f32 = 1900.0;
-const CLOUD_HEIGHT_M: f32 = 1200.0;
+const CLOUD_HEIGHT_M: f32 = 600.0;
 // Clouds run this much faster than the wind on the ground, so a view shows them moving.
 const CLOUD_PACE: f32 = 3.0;
 // Steps the light drops under a cloud. Sun shadows and relief soften there too.
@@ -125,7 +125,7 @@ fn cloud_rains(xz: vec2<f32>) -> bool {
 const PUFF_BIG_M: f32 = 400.0;
 const PUFF_SMALL_M: f32 = 210.0;
 const PUFF_FINE_M: f32 = 105.0;
-const CLOUD_TALLEST_M: f32 = 760.0;
+const CLOUD_TALLEST_M: f32 = 560.0;
 
 struct Puff {
     t: f32,        // distance down the ray, 1e9: none
@@ -177,7 +177,7 @@ fn first_puff(o: vec3<f32>, dir: vec3<f32>, cell: f32, small: bool, before: Puff
                 continue;
             }
             let t_mid = dot(to, ahead) / flat;
-            let tallest = select(110.0, 60.0 + 440.0 * hash2(i, salt + 3u), small);
+            let tallest = select(80.0, 40.0 + 300.0 * hash2(i, salt + 3u), small);
             let over = o.y + dir.y * t_mid - CLOUD_HEIGHT_M;
             if (over - tallest) * flat > widest || -over * flat > widest || t_mid - widest * (1.0 - dir.y / flat) > best.t {
                 continue;
@@ -494,7 +494,7 @@ const CURTAIN_STEPS: f32 = 14.0;
 // so all rain in view hangs from a cloud in view, and the land under it stays clear. How far
 // down it shows, as a share of the view's half-width and in metres. Splashes and wet ground tell
 // the rest. A disaster's rain falls all the way.
-const TRAIL_SHARE: f32 = 0.38;
+const TRAIL_SHARE: f32 = 0.3;
 const TRAIL_LEAST_M: f32 = 260.0;
 const STREAK_SHADE: f32 = 0.4;
 // Rain meeting the ground throws up mist, in a disaster.
@@ -524,7 +524,7 @@ fn falling(air: vec2<f32>, ground: vec3<f32>) -> Fall {
     let s0 = dot(ground.xz, e);
     // Mist drifts over the ground where the rain lands.
     let core0 = severe * smoothstep(0.03, 0.14, cloud_depth(ground.xz));
-    let trail = clamp(TRAIL_SHARE * u.sun.w, TRAIL_LEAST_M, 0.75 * CLOUD_HEIGHT_M);
+    let trail = clamp(TRAIL_SHARE * u.sun.w, TRAIL_LEAST_M, 0.95 * CLOUD_HEIGHT_M);
     let middle = sky_middle();
     let drift = ground.xz + WEATHER_WIND * t * -9.0;
     var thick = RAIN_MIST * core0 * (0.4 + 1.2 * vnoise(drift / 210.0, 344u) * vnoise(drift / 70.0, 345u) * 2.0);

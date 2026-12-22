@@ -32,26 +32,34 @@ fn lt_at(xz: vec2<f32>) -> LatPoint {
 const CANOPY_TOP_M: f32 = 12.0;
 
 @compute @workgroup_size(8, 8)
-fn cs_light_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = lat.a.zw;
-    if any(vec2<i32>(gid.xy) >= n) {
-        return;
-    }
-    let c = lat_point_of(vec2<i32>(gid.xy));
+fn cs_light_dab(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let on = is_handed(TO_LIGHT, wid);
+    let b = work.list[handed(TO_LIGHT, wid)];
+    let slot = block_slot(b);
+    let c = b * 8 + vec2<i32>(lid.xy);
     let idx = lat_slot(c);
     // Clouds, rain and lightning change the light on land even when the view is still.
     let weather_moves = any_weather();
-    if lat_weight(c) <= 0.01 || (light_holds(c, idx) && !weather_moves) {
-        return;
+    // (A dab newly grown in whose look is still to come stays unlit: its pixels show the next.)
+    if on && lat_weight(c) > 0.01 && lat_out[idx].pk.y != 0u
+        && (weather_moves || abs(blocks[slot].rev.y) != lat.d.w || is_water_dab(lat_out[idx].pk.x)) {
+        light_dab(c, idx);
     }
+    workgroupBarrier();
+    if on && li == 0u {
+        blocks[slot].rev.y = select(-lat.d.w, lat.d.w, blocks[slot].whole == 1u);
+    }
+}
+
+fn light_dab(c: vec2<i32>, idx: u32) {
     let pt = lat_out[idx];
     let xz = clamp(vec2<f32>(c) * lat.b.x, vec2<f32>(0.0), u.world.yz);
     let y0 = surface_y(pt.f0);
     let pos = vec3<f32>(xz.x - u.origin.x, y0, xz.y - u.origin.z);
-    let clip = u.view_proj * vec4<f32>(pos, 1.0);
-    if any(abs(clip.xy) > LAT_SEEN) {
-        return;
-    }
     let g = unpack4x8unorm(pt.pk.x);
     let nk = unpack4x8unorm(pt.pk.y);
     var id = u32(round(g.r * 255.0));

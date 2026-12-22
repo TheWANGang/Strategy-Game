@@ -105,8 +105,8 @@ pub(super) fn sampler_entry(
 }
 
 /// The passes `GpuTimes` measures, in query order (begin, end per pass).
-pub(super) const PROF_PASSES: [&str; 9] =
-    ["fog", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light"];
+pub(super) const PROF_PASSES: [&str; 10] =
+    ["ground look", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light", "fog"];
 
 /// Timestamp queries round each pass, read back by the snapshot tool.
 pub(super) struct GpuTimes {
@@ -114,6 +114,8 @@ pub(super) struct GpuTimes {
     resolve: wgpu::Buffer,
     read: wgpu::Buffer,
     period_ns: f32,
+    /// The last read's stamps: a pass that did not run since still holds its old ones.
+    seen: std::cell::RefCell<Vec<u64>>,
 }
 
 impl CdlodRenderer {
@@ -139,6 +141,7 @@ impl CdlodRenderer {
                 mapped_at_creation: false,
             }),
             period_ns: queue.get_timestamp_period(),
+            seen: Default::default(),
         });
         true
     }
@@ -163,7 +166,8 @@ impl CdlodRenderer {
         })
     }
 
-    /// GPU ms per pass of the last frame (passes that didn't run read as 0).
+    /// GPU ms per pass of the last frame (passes that didn't run read as 0), and of the frame as
+    /// a whole, first pass begun to last pass ended ("frame").
     pub fn gpu_times(&self, device: &wgpu::Device) -> Option<Vec<(&'static str, f64)>> {
         let p = self.prof.as_ref()?;
         let slice = p.read.slice(..);
@@ -172,15 +176,20 @@ impl CdlodRenderer {
         let out = {
             let d = slice.get_mapped_range().ok()?;
             let t: &[u64] = bytemuck::cast_slice(&d);
-            PROF_PASSES
+            let mut seen = p.seen.borrow_mut();
+            let ms = |a: u64, b: u64| b.saturating_sub(a) as f64 * p.period_ns as f64 / 1e6;
+            let ran = |i: usize| t[2 * i + 1] > t[2 * i] && seen.get(2 * i) != Some(&t[2 * i]);
+            let mut out: Vec<_> = PROF_PASSES
                 .iter()
                 .enumerate()
-                .map(|(i, n)| {
-                    let (a, b) = (t[2 * i], t[2 * i + 1]);
-                    let ms = if b > a { (b - a) as f64 * p.period_ns as f64 / 1e6 } else { 0.0 };
-                    (*n, ms)
-                })
-                .collect()
+                .map(|(i, n)| (*n, if ran(i) { ms(t[2 * i], t[2 * i + 1]) } else { 0.0 }))
+                .collect();
+            let ran_all = || (0..PROF_PASSES.len()).filter(|&i| ran(i));
+            let begun = ran_all().map(|i| t[2 * i]).min().unwrap_or(0);
+            let ended = ran_all().map(|i| t[2 * i + 1]).max().unwrap_or(0);
+            out.push(("frame", ms(begun, ended)));
+            *seen = t.to_vec();
+            out
         };
         p.read.unmap();
         Some(out)

@@ -18,6 +18,9 @@ const STORE_STEP: i32 = 256;
 pub(super) struct Ground {
     surface_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
+    blocks_new_pipeline: wgpu::ComputePipeline,
+    blocks_see_pipeline: wgpu::ComputePipeline,
+    blocks_work_pipeline: wgpu::ComputePipeline,
     expand_pipeline: wgpu::ComputePipeline,
     look_pipeline: wgpu::ComputePipeline,
     light_pipeline: wgpu::ComputePipeline,
@@ -28,12 +31,57 @@ pub(super) struct Ground {
     /// The lattice point store (ground_expand.wgsl `LatPoint`, 64 bytes) and its sides: slots
     /// are laid out by them, and the buffer has room for at least that many points.
     store: Option<(wgpu::Buffer, [i32; 2])>,
+    /// Its blocks (ground_expand.wgsl `Block`) and the lists of those to work on (`BlockWork`).
+    blocks: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    work_args: wgpu::Buffer,
+    /// Goes up when the store is laid out anew, which leaves every block to be synthesised.
+    layout_rev: i32,
+    /// Go up when every dab's look, or its light, must be worked out again.
+    look_rev: i32,
+    light_rev: i32,
+    pub spread: GroundSpread,
+    /// Frames drawn, and those since the view last moved.
+    frame: i32,
+    at_rest: i32,
     /// The last frame's window into it.
     window: Option<Window>,
 }
 
-/// The most points the store holds (~300 MB at 64 bytes each).
+/// The most points a window holds (~300 MB at 64 bytes each).
 const STORE_MAX_POINTS: i64 = 2164 * 2164;
+/// The most points the store grows to (~420 MB): room for a window near the most to change its
+/// shape, as it does with every bit of pan and turn, without moving every point's slot.
+const STORE_ROOM_POINTS: i64 = 2560 * 2560;
+
+/// Frames that work on the ground is spread over while the view moves, block by block: 1 does
+/// it all at once, and every frame is then what a still view would show.
+#[derive(Clone, Copy)]
+pub struct GroundSpread {
+    /// A zoom step's synthesis: until its turn a block keeps the last step's points.
+    pub synth: i32,
+    /// Looks after a zoom or a turn (their light is made anew each frame).
+    pub look: i32,
+    /// Moving water.
+    pub water: i32,
+}
+
+impl Default for GroundSpread {
+    fn default() -> Self {
+        Self { synth: 1, look: 1, water: 1 }
+    }
+}
+
+impl GroundSpread {
+    /// For play: a fast move's frames cost about a fifth less, and what they show late (small
+    /// streams, finer rock) comes within a few frames. A still view is exact.
+    pub const PLAY: Self = Self { synth: 8, look: 4, water: 1 };
+}
+
+/// Points a block's side holds.
+const BLOCK: i32 = 8;
+/// ground_expand.wgsl `Block`, and `BlockWork`'s header: three passes' dispatch sizes.
+const BLOCK_BYTES: u64 = 48;
+const WORK_ARGS_BYTES: u64 = 48;
 
 /// What the ground needs to know about the view.
 pub(super) struct GroundView {
@@ -42,9 +90,9 @@ pub(super) struct GroundView {
     pub reach: GroundReach,
     /// Nothing but the clock changed since the last frame.
     pub still: bool,
-    /// The last frame's view_proj and origin, if all that a dab's look depends on besides its
-    /// place (zoom, turn, season, settlements) is as it was then.
-    pub was: Option<([[f32; 4]; 4], [f32; 4])>,
+    /// All that a dab's look depends on besides its place (zoom, turn, season, settlements) is
+    /// as it was in the last frame.
+    pub same_look: bool,
 }
 
 /// The strip of ground a view can show: a rectangle lying along the line of sight.
@@ -93,7 +141,9 @@ impl Window {
             .iter()
             .flat_map(|a| [-half, half].map(|b| [(reach.at[0] + dx * a - dz * b) / fine, (reach.at[1] + dz * a + dx * b) / fine]))
             .collect();
-        let along_x = dx.abs() > dz.abs();
+        // (Clearly nearer: at 45 degrees, where the camera rests, the last bits would settle it
+        // anew each frame, and turning the window over moves every point's slot.)
+        let along_x = dx.abs() > dz.abs() * 1.001;
         let (l, c) = if along_x { (0, 1) } else { (1, 0) };
         let full = if along_x { dz / dx } else { dx / dz };
         let span = |f: &dyn Fn(&[f32; 2]) -> f32| {
@@ -130,6 +180,21 @@ impl Window {
 
     fn points(&self) -> i64 {
         self.n[0] as i64 * self.n[1] as i64
+    }
+
+    /// The blocks to go through to find all of the window's, along its rows and across them
+    /// (ground_expand.wgsl `window_block`).
+    fn blocks(&self) -> [i32; 2] {
+        let (l, c) = if self.along_x { (0, 1) } else { (1, 0) };
+        // One row of blocks may straddle two rows of tiles, shifted by one tile's lean.
+        let shift = (self.lean.abs() * Self::TILE as f32).ceil() as i32 + MESH_STEP;
+        [self.n[l] / BLOCK + 2, (self.n[c] + shift) / BLOCK + 2]
+    }
+
+    /// The store's least sides (x, z) for each of those blocks to have a slot of its own.
+    fn room(&self) -> [i32; 2] {
+        let [l, c] = self.blocks().map(|n| n * BLOCK);
+        if self.along_x { [l, c] } else { [c, l] }
     }
 
     /// The window's point `i` (counted from its first): each row starts where the lean puts it
@@ -177,7 +242,9 @@ fn store_sides(have: [i32; 2], want: [i32; 2], max_points: i64) -> [i32; 2] {
         return have;
     }
     let points = |n: [i32; 2]| n[0] as i64 * n[1] as i64;
-    let step = want.map(|n| (n + STORE_STEP - 1) / STORE_STEP * STORE_STEP);
+    // A quarter to spare where there is room: zooming within an octave takes that much more.
+    let up = |spare: i32| want.map(|n| (n + n / 4 * spare + STORE_STEP - 1) / STORE_STEP * STORE_STEP);
+    let step = if points(up(1)) <= max_points { up(1) } else { up(0) };
     let grown = [step[0].max(have[0]), step[1].max(have[1])];
     // A strip that turned from one axis to the other needs no square to hold both.
     if points(grown) <= max_points && points(grown) <= 2 * points(step) {
@@ -240,6 +307,8 @@ impl Ground {
                     },
                     count: None,
                 },
+                storage_rw_entry(6),
+                storage_rw_entry(7),
             ],
         });
         let expand_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -253,6 +322,29 @@ impl Ground {
             entry_point: Some("cs_expand"),
             compilation_options: Default::default(),
             cache: None,
+        });
+        let block_pass = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("cdlod lattice blocks layout"),
+                    bind_group_layouts: &[Some(scene_bgl), Some(&expand_bgl)],
+                    immediate_size: 0,
+                })),
+                module: terrain_shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let blocks_new_pipeline = block_pass("cs_blocks_new");
+        let blocks_see_pipeline = block_pass("cs_blocks_see");
+        let blocks_work_pipeline = block_pass("cs_blocks_work");
+        let work_args = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod lattice work args"),
+            size: WORK_ARGS_BYTES,
+            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let look_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("cdlod lattice look"),
@@ -327,7 +419,7 @@ impl Ground {
         });
         let lattice_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod lattice"),
-            size: 144,
+            size: 96,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -349,6 +441,9 @@ impl Ground {
         Self {
             surface_pipeline: lattice_pipeline,
             shadow_pipeline: lattice_shadow_pipeline,
+            blocks_new_pipeline,
+            blocks_see_pipeline,
+            blocks_work_pipeline,
             expand_pipeline,
             look_pipeline,
             light_pipeline: light_dab_pipeline,
@@ -357,6 +452,14 @@ impl Ground {
             uniform: lattice_buf,
             tile_ib: lattice_ib,
             store: None,
+            blocks: None,
+            work_args,
+            layout_rev: 0,
+            look_rev: 0,
+            light_rev: 0,
+            spread: GroundSpread::default(),
+            frame: 0,
+            at_rest: 0,
             window: None,
         }
     }
@@ -372,6 +475,10 @@ impl Ground {
     fn drop_store(&mut self) {
         if let Some((buf, _)) = self.store.take() {
             buf.destroy();
+        }
+        if let Some((blocks, work)) = self.blocks.take() {
+            blocks.destroy();
+            work.destroy();
         }
     }
 
@@ -391,14 +498,16 @@ impl Ground {
         let fine = (k - 1.0).exp2();
         let grow = k - f;
         // Never past what one storage binding holds (64 B a point).
-        let max_points = STORE_MAX_POINTS.min((device.limits().max_storage_buffer_binding_size as i64) / 64);
-        let win = Window::place(&v.reach, fine, max_points);
+        let bound = (device.limits().max_storage_buffer_binding_size as i64) / 64;
+        // (Whole blocks round a window take a few percent more points than it has.)
+        let win = Window::place(&v.reach, fine, STORE_MAX_POINTS.min(bound * 9 / 10));
+        let moved = self.window != Some(win);
         self.window = Some(win);
         // The window's sides change with every bit of zoom, so the store has its own. New sides
         // move every slot (each point says which it is, so what is left behind is synthesised
-        // again); only a store that is too small is allocated anew.
+        // again), so they leave it room to spare; only a store that is too small is allocated anew.
         let have = self.store.as_ref().map_or([0; 2], |(_, n)| *n);
-        let sides = store_sides(have, win.n, max_points);
+        let sides = store_sides(have, win.room(), STORE_ROOM_POINTS.min(bound));
         let bytes_wanted = sides[0] as u64 * sides[1] as u64 * 64;
         if self.store.as_ref().is_none_or(|(b, _)| b.size() < bytes_wanted) {
             self.drop_store();
@@ -409,19 +518,46 @@ impl Ground {
                 mapped_at_creation: false,
             });
             self.store = Some((buf, sides));
+            let of = |label, size, usage| {
+                device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+            };
+            let n = bytes_wanted / 64 / (BLOCK * BLOCK) as u64;
+            self.blocks = Some((
+                of("cdlod lattice blocks", n * BLOCK_BYTES, wgpu::BufferUsages::STORAGE),
+                of(
+                    "cdlod lattice work",
+                    WORK_ARGS_BYTES + 3 * n * 8,
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                ),
+            ));
         }
+        if sides != have {
+            self.layout_rev += 1;
+        }
+        self.frame = (self.frame + 1) % (1 << 20);
+        self.at_rest = if v.same_look && v.still { self.at_rest + 1 } else { 0 };
+        // (Once spread synthesis is all in, looks are worked out from the whole of it.)
+        if !v.same_look || (self.settles() && self.at_rest == self.spread.synth + 1) {
+            self.look_rev += 1;
+        }
+        self.light_rev += 1; // unless `keep_light` takes it back
         let (store, held) = self.store.as_mut().unwrap();
         *held = sides;
-        let mut bytes = [0u8; 144];
+        let (blocks, work) = self.blocks.as_ref().unwrap();
+        let list_room = (blocks.size() / BLOCK_BYTES) as i32;
+        let args = [[256u32, 0, 1, 0]; 3];
+        queue.write_buffer(work, 0, bytemuck::cast_slice(&args));
+        let [along, across] = win.blocks();
+        let mut bytes = [0u8; 96];
         bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[win.lo[0], win.lo[1], win.n[0], win.n[1]]));
         bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[fine, k, grow, MESH_STEP as f32]));
         let along_x = if win.along_x { 1.0f32 } else { 0.0 };
         bytes[32..48].copy_from_slice(bytemuck::cast_slice(&[v.out[0] as f32, v.out[1] as f32, win.lean, along_x]));
-        bytes[48..64].copy_from_slice(bytemuck::cast_slice(&[sides[0], sides[1], v.was.is_some() as i32, 0]));
-        if let Some((view_proj, origin)) = &v.was {
-            bytes[64..128].copy_from_slice(bytemuck::cast_slice(view_proj));
-            bytes[128..144].copy_from_slice(bytemuck::cast_slice(origin));
-        }
+        bytes[48..64].copy_from_slice(bytemuck::cast_slice(&[sides[0], sides[1], self.look_rev, self.light_rev]));
+        let layout = self.layout_rev * 256 + k as i32 + 128;
+        bytes[64..80].copy_from_slice(bytemuck::cast_slice(&[layout, along, across, list_room]));
+        let s = self.spread;
+        bytes[80..96].copy_from_slice(bytemuck::cast_slice(&[self.frame * 2 + moved as i32, s.synth, s.look, s.water]));
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
@@ -438,6 +574,8 @@ impl Ground {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: store.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: blocks.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: work.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(shadow_view) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(shadow_samp) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(palette_view) },
@@ -447,14 +585,55 @@ impl Ground {
             surface_bg,
             store_bg,
             instances: ((win.n[0] / Window::TILE) * (win.n[1] / Window::TILE)) as u32,
-            groups: win.n.map(|n| (n as u32).div_ceil(8)),
-            still: v.still,
+            groups: win.blocks().map(|n| (n as u32).div_ceil(8)),
+            still: v.still && (self.spread.synth <= 1 || self.at_rest > self.spread.synth),
         }
     }
 
+    /// Whether what a move spread over frames has just come in: its synthesis, or then the
+    /// looks, which the light round them reads. The light, and the shadow map, are made anew.
+    pub fn settles(&self) -> bool {
+        let s = self.spread;
+        (s.synth > 1 || s.look > 1) && (self.at_rest == s.synth + 1 || self.at_rest == s.synth + 1 + s.look)
+    }
+
     /// Lets dabs that keep their look keep their light too: the shadow map is the last frame's.
-    pub fn keep_light(&self, queue: &wgpu::Queue) {
-        queue.write_buffer(&self.uniform, 60, bytemuck::bytes_of(&1i32));
+    pub fn keep_light(&mut self, queue: &wgpu::Queue) {
+        if self.settles() {
+            return;
+        }
+        self.light_rev -= 1;
+        queue.write_buffer(&self.uniform, 60, bytemuck::bytes_of(&self.light_rev));
+    }
+
+    /// Makes the block lists' counts the next pass's dispatch sizes.
+    fn hand_on(&self, encoder: &mut wgpu::CommandEncoder) {
+        let (_, work) = self.blocks.as_ref().unwrap();
+        encoder.copy_buffer_to_buffer(work, 0, &self.work_args, 0, WORK_ARGS_BYTES);
+    }
+
+    /// One ground compute pass: `pipelines` over the window's blocks, or (`list`) over the
+    /// blocks handed on in that list.
+    fn pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene_bg: &wgpu::BindGroup,
+        f: &GroundFrame,
+        pipelines: &[&wgpu::ComputePipeline],
+        list: Option<u64>,
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) {
+        let mut cpass = encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("cdlod lattice pass"), timestamp_writes });
+        cpass.set_bind_group(0, scene_bg, &[]);
+        cpass.set_bind_group(1, &f.store_bg, &[]);
+        for p in pipelines {
+            cpass.set_pipeline(p);
+            match list {
+                Some(i) => cpass.dispatch_workgroups_indirect(&self.work_args, 16 * i),
+                None => cpass.dispatch_workgroups(f.groups[0], f.groups[1], 1),
+            }
+        }
     }
 
     /// Stages 1-2: lattice points that newly entered the window (`cs_expand`), then the look
@@ -464,21 +643,26 @@ impl Ground {
         encoder: &mut wgpu::CommandEncoder,
         scene_bg: &wgpu::BindGroup,
         f: &GroundFrame,
-        timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        expand_times: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        look_times: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
-        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("cdlod lattice expand"),
-            timestamp_writes: timestamps,
-        });
-        cpass.set_bind_group(0, scene_bg, &[]);
-        cpass.set_bind_group(1, &f.store_bg, &[]);
+        // Each timer spans a pass over the window's blocks and the pass over those it hands on.
+        type Times<'a> = Option<wgpu::ComputePassTimestampWrites<'a>>;
+        fn ends(t: Times<'_>) -> (Times<'_>, Times<'_>) {
+            let first = t.clone().map(|t| wgpu::ComputePassTimestampWrites { end_of_pass_write_index: None, ..t });
+            (first, t.map(|t| wgpu::ComputePassTimestampWrites { beginning_of_pass_write_index: None, ..t }))
+        }
         // A still window has all its points already.
         if !f.still {
-            cpass.set_pipeline(&self.expand_pipeline);
-            cpass.dispatch_workgroups(f.groups[0], f.groups[1], 1);
+            let (first, last) = ends(expand_times);
+            self.pass(encoder, scene_bg, f, &[&self.blocks_new_pipeline], None, first);
+            self.hand_on(encoder);
+            self.pass(encoder, scene_bg, f, &[&self.expand_pipeline], Some(0), last);
         }
-        cpass.set_pipeline(&self.look_pipeline);
-        cpass.dispatch_workgroups(f.groups[0], f.groups[1], 1);
+        let (first, last) = ends(look_times);
+        self.pass(encoder, scene_bg, f, &[&self.blocks_see_pipeline, &self.blocks_work_pipeline], None, first);
+        self.hand_on(encoder);
+        self.pass(encoder, scene_bg, f, &[&self.look_pipeline], Some(1), last);
     }
 
     /// Stage 3: light each dab (after the shadow map).
@@ -489,14 +673,7 @@ impl Ground {
         f: &GroundFrame,
         timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
-        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("cdlod lattice light"),
-            timestamp_writes: timestamps,
-        });
-        cpass.set_pipeline(&self.light_pipeline);
-        cpass.set_bind_group(0, scene_bg, &[]);
-        cpass.set_bind_group(1, &f.store_bg, &[]);
-        cpass.dispatch_workgroups(f.groups[0], f.groups[1], 1);
+        self.pass(encoder, scene_bg, f, &[&self.light_pipeline], Some(2), timestamps);
     }
 
     /// Stage 4: the surface mesh into the G-buffer (scene group 0 already bound).
@@ -649,12 +826,12 @@ mod tests {
     #[test]
     fn panning_and_zooming_keep_the_store() {
         let mut r = reach(45.0, [-120.0, 110.0]);
-        let first = store_sides([0; 2], Window::place(&r, 0.25, STORE_MAX_POINTS).n, STORE_MAX_POINTS);
+        let first = store_sides([0; 2], Window::place(&r, 0.25, STORE_MAX_POINTS).room(), STORE_ROOM_POINTS);
         for k in 0..50 {
             r.at[0] += 3.7;
             r.along[1] = 110.0 - k as f32;
             r.half_across = 70.0 - k as f32 * 0.5;
-            assert_eq!(store_sides(first, Window::place(&r, 0.25, STORE_MAX_POINTS).n, STORE_MAX_POINTS), first);
+            assert_eq!(store_sides(first, Window::place(&r, 0.25, STORE_MAX_POINTS).room(), STORE_ROOM_POINTS), first);
         }
     }
 
@@ -664,8 +841,8 @@ mod tests {
         let mut have = [0; 2];
         for yaw in (0..360).step_by(15) {
             let w = Window::place(&reach(yaw as f32, [-150.0, 60.0]), 0.5, STORE_MAX_POINTS);
-            have = store_sides(have, w.n, STORE_MAX_POINTS);
-            assert!(have[0] as i64 * have[1] as i64 <= STORE_MAX_POINTS);
+            have = store_sides(have, w.room(), STORE_ROOM_POINTS);
+            assert!(have[0] as i64 * have[1] as i64 <= STORE_ROOM_POINTS);
             let mut taken = vec![false; (have[0] * have[1]) as usize];
             for j in 0..w.n[1] {
                 for i in 0..w.n[0] {

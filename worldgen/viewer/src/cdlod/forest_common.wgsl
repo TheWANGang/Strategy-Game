@@ -18,7 +18,7 @@ struct Forest {
     // short pan needs no new expansion.
     cull_vp: mat4x4<f32>,
     map: vec4<f32>,       // xy: corner of texel (0, 0) (local m), z: lattice spacing (m), w: side
-    cell0: vec4<i32>,     // xy: global lattice cell of texel (0, 0), z: landmark count
+    cell0: vec4<i32>,     // xy: global lattice cell of texel (0, 0), z: landmark count, w: trees' places as of (tree_parts.wgsl)
     view: vec4<f32>,      // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses
     size: vec4<f32>,      // xy: G-buffer size, zw: shadow map size
     landmarks: array<vec4<f32>, 8>, // xz: local position, w: height (m)
