@@ -8,7 +8,8 @@
 //! Options: `--sites start,wood,peak,mouth`, `--zooms 70,300,...` (half widths, m),
 //! `--moves still,pan,zoom,turn`, `--frames 12`, `--size 1920x1080`, `--seed 42`,
 //! `--preset continents`, `--repeat 1`, `--no-hash`, `--dump dir` (raw RGBA frames),
-//! `--fps 60` (the clock's and the moves' step).
+//! `--fps 60` (the clock's and the moves' step), `--fresh` (forget all that is kept between
+//! frames before each one: what a frame shows must not depend on the frames before it).
 
 use std::fmt::Write as _;
 
@@ -66,6 +67,7 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
     let repeat = num("--repeat", 1.0) as usize;
     let step = 1.0 / num("--fps", 60.0).max(1.0);
     let want_hash = !args.iter().any(|a| a == "--no-hash");
+    let fresh = args.iter().any(|a| a == "--fresh");
     let dump = opt("--dump");
     let (w, h) = opt("--size")
         .unwrap_or_else(|| "1920x1080".into())
@@ -126,6 +128,11 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
                         let k = f.saturating_sub(1);
                         let (mut at, hw, yaw) = camera(kind, k, step, focus, half);
                         at.y = ground(focus, half);
+                        if fresh {
+                            r.ground.forget();
+                            r.forest.invalidate();
+                            r.cached_tile_rect = [f32::NAN; 4];
+                        }
                         r.time_override_s = Some(100.0 + (f as f64 * step) as f32);
                         let tc = std::time::Instant::now();
                         r.render_live(&device, &queue, at, hw, yaw, PITCH_DEG, w, h);
