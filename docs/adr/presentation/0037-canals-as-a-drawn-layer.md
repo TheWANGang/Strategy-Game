@@ -38,10 +38,17 @@ boat never meets a shut gate. A pair of ship locks works against itself: one emp
 bigger boats, and bridges it by its own rules. No pier stands in a canal: an iron bowstring
 girder spans it, its arch as high as the span asks.
 
+**Tall boats have the right of way.** Clearing masts would take railway ramps over a kilometre
+long, so over barge and ship canals the span rises between two towers instead. The boats' timetable
+says when it must be up; the trains' is laid out around that, with a wait at the signal where a
+crossing would not fit. Narrowboats pass under a fixed span.
+
 ## Consequences
 
 - The canals' words share the railways' storage buffer, as a shader stage may bind only few.
-- Ships' masts still pass through a viaduct: clearing them would take ramps over a kilometre long.
+- A bridge that lets ships by holds trains up, and a train's timetable depends on every bridge it
+  crosses. Boats that pass under one keep to rounds of 600 or 900 s, doubled as needed, so the
+  whole still repeats and stays a function of time.
 - Canals are not part of the simulation: they carry nothing.
 - The cost on a GPU has not been measured.
 

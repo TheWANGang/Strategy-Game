@@ -902,8 +902,8 @@ impl CdlodRenderer {
         match res {
             Ok(ground) => {
                 let railways = survey.level(bytemuck::cast_slice(&ground));
-                log::info!("cdlod railways: {}", railways.summary());
                 self.adopt_railways(device, railways);
+                log::info!("cdlod railways: {}", self.railways.summary());
             }
             Err(e) => log::warn!("cdlod railways: the ground read failed ({e}); none are laid"),
         }
@@ -915,6 +915,7 @@ impl CdlodRenderer {
             return;
         }
         railways.span(|p| self.canals.wants_clear(p));
+        railways.timetable(|deck| self.canals.passage(deck));
         self.stations = railways.stations();
         self.railways = railways;
         self.ground_reworked(device);

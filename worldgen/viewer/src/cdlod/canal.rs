@@ -281,6 +281,8 @@ struct Boat {
     /// Lock, and when the boat comes to rest in it on its way out.
     stops: Vec<(usize, f64)>,
     out_s: f64,
+    /// There and back, turning and waiting included.
+    round_s: f64,
     phase: f64,
     seed: u32,
 }
@@ -330,6 +332,12 @@ fn ease01(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The next longer of 600 s, 900 s and their doubles: any few of these soon repeat together.
+fn on_beat(s: f64) -> f64 {
+    let up = |base: f64| base * (s / base).log2().ceil().max(0.0).exp2();
+    up(600.0).min(up(900.0))
+}
+
 /// Where a boat is and how it moves.
 struct Sail {
     s: f64,
@@ -351,13 +359,16 @@ impl Boat {
         }
         legs.push(Leg { t, s0: at, s1: to });
         t += run_s(to - at, g);
-        Self { legs, stops, out_s: t, phase: (hash(seed, 71) % 1000) as f64 / 1000.0, seed }
+        // Boats that bridges open for keep to a beat, so that trains can be timed by them.
+        let need = 2.0 * (t + TURN_S);
+        let round_s = if g.class == Class::Narrow { need } else { on_beat(need) };
+        Self { legs, stops, out_s: t, round_s, phase: (hash(seed, 71) % 1000) as f64 / 1000.0, seed }
     }
 
     /// The moment of its way out that it is at (it runs on past both ends while turning), and
     /// whether it is on its way back.
     fn clock(&self, time_s: f64) -> (f64, bool) {
-        let half = self.out_s + TURN_S;
+        let half = self.round_s * 0.5;
         let t = (time_s + self.phase * 2.0 * half).rem_euclid(2.0 * half);
         if t < half { (t, false) } else { (self.out_s - (t - half), true) }
     }
@@ -528,8 +539,7 @@ impl Canal {
     fn pass(&self) -> Option<(usize, f64)> {
         let b = self.boats.first()?;
         let (lock, stop) = *b.stops.get(b.stops.len() / 2)?;
-        let round = 2.0 * (b.out_s + TURN_S);
-        Some((lock, (stop - b.phase * round).rem_euclid(round)))
+        Some((lock, (stop - b.phase * b.round_s).rem_euclid(b.round_s)))
     }
 
     fn lock_state(&self, k: usize, time_s: f64) -> [f64; 4] {
@@ -1162,6 +1172,15 @@ pub struct Canals {
     pub canals: Vec<Canal>,
 }
 
+/// Tall boats passing one place.
+#[derive(Debug, Clone)]
+pub struct Passage {
+    /// How high their masts reach (m).
+    pub top: f64,
+    /// Each boat's round (s), and when in it the boat is there.
+    pub boats: Vec<(f64, Vec<(f64, f64)>)>,
+}
+
 /// Everything of the canals that a view shows.
 #[derive(Default)]
 pub struct Drawn {
@@ -1407,6 +1426,53 @@ impl Canals {
             .nth(nth)
     }
 
+    /// When tall boats pass under a bridge over `deck`, points along it. None if none do.
+    pub fn passage(&self, deck: &[DVec2]) -> Option<Passage> {
+        let mut out: Option<Passage> = None;
+        for c in self.canals.iter().filter(|c| c.gauge.class != Class::Narrow) {
+            let g = &c.gauge;
+            let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+            for p in deck {
+                let near = (0..c.points.len()).min_by(|a, b| {
+                    c.points[*a].distance_squared(*p).total_cmp(&c.points[*b].distance_squared(*p))
+                });
+                let s = near.map_or(0.0, |k| k as f64 * STEP_M);
+                if c.at(s).distance(*p) < g.half {
+                    (lo, hi) = (lo.min(s), hi.max(s));
+                }
+            }
+            if lo > hi {
+                continue;
+            }
+            let water = c.locks.iter().filter(|l| l.s > lo - g.lock_reach() && l.s < hi + g.lock_reach());
+            let water = water.map(|l| l.upper).fold(c.level(lo).max(c.level(hi)), f64::max);
+            let mast = if g.class == Class::Ship { 27.5 } else { 22.0 };
+            for b in &c.boats {
+                let clear = g.boat_long + 4.0;
+                let steps = (b.round_s * 2.0) as usize;
+                let under = |k: usize| {
+                    let s = b.sail(k as f64 * 0.5, g).s;
+                    s > lo - clear && s < hi + clear
+                };
+                let mut busy: Vec<(f64, f64)> = Vec::new();
+                for k in (0..steps).filter(|k| under(*k)) {
+                    let t = k as f64 * 0.5;
+                    match busy.last_mut() {
+                        Some(r) if t - r.1 < 0.6 => r.1 = t,
+                        _ => busy.push((t, t)),
+                    }
+                }
+                if busy.is_empty() {
+                    continue;
+                }
+                let o = out.get_or_insert(Passage { top: f64::MIN, boats: Vec::new() });
+                o.top = o.top.max(water + mast);
+                o.boats.push((b.round_s, busy));
+            }
+        }
+        out
+    }
+
     /// Whether `p` lies over a canal or the edge its boats and towpath want clear.
     pub fn wants_clear(&self, p: DVec2) -> bool {
         self.canals.iter().any(|c| {
@@ -1588,5 +1654,24 @@ mod tests {
         for k in 0..c.locks.len() {
             assert!(c.boats.iter().filter(|b| b.stops.iter().any(|s| s.0 == k)).count() <= 1);
         }
+    }
+
+    #[test]
+    fn a_bridge_hears_of_every_tall_boat() {
+        let c = hill(100.0);
+        let b = c.boats[0].clone();
+        let g = c.gauge.clone();
+        let s = b.legs[0].s0 * 0.5 + b.legs[0].s1 * 0.5;
+        let deck = [c.at(s)];
+        let all = Canals { canals: vec![c] };
+        let p = all.passage(&deck).expect("ships pass here");
+        let (round, busy) = &p.boats[0];
+        assert!([600.0, 900.0].iter().any(|b| (round / b).log2().fract() == 0.0));
+        for k in 0..(round * 2.0) as usize {
+            let t = k as f64 * 0.5;
+            let near = (b.sail(t, &g).s - s).abs() < g.boat_long;
+            assert!(!near || busy.iter().any(|u| u.0 <= t && t <= u.1), "unseen at {t}");
+        }
+        assert!(all.passage(&[DVec2::splat(1.0e6)]).is_none());
     }
 }

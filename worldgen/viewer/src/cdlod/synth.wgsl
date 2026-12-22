@@ -838,11 +838,11 @@ fn cs_rail_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     var g = synth_at(rg_probe[i].xz, rg_probe[i].texel)[0];
-    // A canal is water even where only a lock or an aqueduct holds it, and a bridge must
-    // clear its boats: the bigger the canal, the taller they are.
+    // A canal is water even where only a lock or an aqueduct holds it. A bridge over a large
+    // one clears its works; for masts it opens (railway.rs `Lift`).
     let c = canal_near(rg_probe[i].xz);
     if c.d < c.hw + 2.0 && c.way != CUT_MOUTH {
-        g.y = max(g.y, select(c.water, c.bank, c.way != CUT_EARTH) + 4.0 * c.class_);
+        g.y = max(g.y, select(c.water, c.bank, c.way != CUT_EARTH) + 4.0 * min(c.class_, 1.0));
         g.x = min(g.x, g.y - 1.0);
     }
     for (var k = 0u; k < 4u; k++) {

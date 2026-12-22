@@ -126,7 +126,7 @@ fn fs_rail(i: RailV) -> GOut {
     // Track is part of the ground: no outline round it. The rest stands.
     o.normal = vec4<f32>(n * 0.5 + 0.5, select(0.92, 0.50, r.look.x == RAIL_TRACK));
     // The ground under it is drawn in dabs a pixel or two proud of its true height.
-    let near = u.eye.xyz * select(0.0, 1.5 * px, r.look.x == RAIL_TRACK || r.look.x >= RAIL_LOCO);
+    let near = u.eye.xyz * select(0.0, 1.5 * px, r.look.x == RAIL_TRACK || (r.look.x >= RAIL_LOCO && r.look.x <= RAIL_WAGON));
     let clip = u.view_proj * vec4<f32>(p + near, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
     o.dab = vec4<f32>(p, 1.0);

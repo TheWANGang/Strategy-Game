@@ -32,7 +32,8 @@ reads the ground (dabs, shadows, trees, props) follows.
 the houses (`rail_fields.wgsl`); their look is in `art/railway.wgsl`.
 
 **Trains are a function of time.** Position, speed and every puff of steam follow from the
-clock, so a frame can be drawn again from its view dump.
+clock, so a frame can be drawn again from its view dump. Where a bridge lifts for ships, the
+timetable allows for it ([ADR 0037](0037-canals-as-a-drawn-layer.md)).
 
 **Moving shadows.** The shadow map of what stands is kept; trains are drawn over a copy of it.
 While a train is in view, the ground's light is worked out every frame.

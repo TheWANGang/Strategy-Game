@@ -22,6 +22,8 @@ const RAIL_LOCO: u32 = 5u;
 const RAIL_TENDER: u32 = 6u;
 const RAIL_COACH: u32 = 7u;
 const RAIL_WAGON: u32 = 8u;
+const RAIL_TOWER: u32 = 9u;
+const RAIL_SIGNAL: u32 = 10u;
 
 const GAUGE_HALF_M: f32 = 1.45;
 const SLEEPER_HALF_M: f32 = 2.6;
@@ -55,6 +57,8 @@ fn rail_half(r: RailF, px: f32) -> vec3<f32> {
         case RAIL_PORTAL: { return vec3<f32>(2.0, 13.0, 13.0); }
         case RAIL_PLATFORM: { return vec3<f32>(hl + 0.05, 9.0, PLATFORM_OUT_M + 0.5); }
         case RAIL_POLE: { return vec3<f32>(1.0 + px, 14.0, 10.5 + px); }
+        case RAIL_TOWER: { return vec3<f32>(3.0 + px, tower_top(r) + 3.5 + px, 8.0 + px); }
+        case RAIL_SIGNAL: { return vec3<f32>(1.0 + px, 11.5 + px, 9.5 + px); }
         default: { return vec3<f32>(hl + px * 0.5, 9.4 + px, max(3.3, px)); }
     }
 }
@@ -187,6 +191,82 @@ fn platform_sdf(q: vec3<f32>, r: RailF, px: f32) -> vec2<f32> {
     return vec2<f32>(o.x * 0.9, o.y);
 }
 
+// A lift bridge's tower (`look.y`: how far the span rises, `look.w`: how far it has risen,
+// f32 bits): four braced posts on stone feet, sheaves on top, a counterweight on cables that
+// sinks as the span goes up.
+fn tower_top(r: RailF) -> f32 {
+    return bitcast<f32>(r.look.y) + 12.0;
+}
+
+const TOWER_Z_M: f32 = 6.1;
+
+fn tower_sdf(q: vec3<f32>, r: RailF, px: f32) -> vec2<f32> {
+    let top = tower_top(r);
+    let t = max(0.34, px * 0.42);
+    let z = abs(q.z) - TOWER_Z_M;
+    let shaft = max(q.y - top, -DECK_M - q.y);
+    // Feet of stone down to the ground, clear of the line's own masonry.
+    var o = vec2<f32>(max(sd_box2(vec2<f32>(q.x, z), vec2<f32>(2.5, 1.2)), q.y + DECK_M), f32(RP_BODY));
+    let posts = max(sd_box2(vec2<f32>(abs(q.x) - 1.7, z), vec2<f32>(t)), shaft);
+    o = nearer(o, posts, RP_RED);
+    // Bracing up the sides, and portals across above the trains.
+    let step = 5.0;
+    let y = (fract((q.y + DECK_M) / step) - 0.5) * step;
+    let thin = max(0.15, px * 0.34);
+    let brace = min(abs(y - q.x * 1.45), abs(y + q.x * 1.45)) * 0.57 - thin;
+    let rung = step * 0.5 - abs(y) - thin;
+    o = nearer(o, max(max(min(brace, rung), max(abs(z) - thin, abs(q.x) - 1.7)), shaft), RP_RED);
+    let across = max(max(rung, abs(abs(q.x) - 1.7) - thin), abs(q.z) - TOWER_Z_M);
+    o = nearer(o, max(across, max(10.0 - q.y, q.y - top)), RP_RED);
+    // The head: a platform, and a sheave over each girder.
+    o = nearer(o, sd_box(q - vec3<f32>(0.0, top, 0.0), vec3<f32>(2.7, max(0.4, px * 0.5), TOWER_Z_M + 0.9)), RP_RED);
+    let wheel = max(length(vec2<f32>(q.x, q.y - top - 1.3)) - 1.7, abs(abs(q.z) - VIADUCT_HALF_M) - max(0.35, px * 0.45));
+    o = nearer(o, wheel, RP_IRON);
+    let hang = top - 2.6 - bitcast<f32>(r.look.w);
+    o = nearer(o, sd_box(q - vec3<f32>(0.0, hang, 0.0), vec3<f32>(1.0, 1.7, 4.2)), RP_LOAD);
+    let rope = max(length(vec2<f32>(q.x, abs(q.z) - 3.4)) - max(0.1, px * 0.3), max(hang - q.y, q.y - top));
+    o = nearer(o, rope, RP_IRON);
+    return vec2<f32>(o.x * 0.85, o.y);
+}
+
+fn tower_paint(q: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px: f32) -> Paint {
+    let k = hash2(vec2<i32>(floor(vec2<f32>(q.x + q.z, q.y) / max(1.2, px))), 277u);
+    switch part {
+        case RP_BODY: { return Paint(MAT_ROCK, 0.5 + (k - 0.5) * 0.7, 0.0); }
+        case RP_IRON: { return Paint(MAT_IRON, 0.2, 0.0); }
+        case RP_LOAD: { return Paint(MAT_ROCK, -0.4 + (k - 0.5) * 0.4, 0.0); }
+        default: { return Paint(MAT_TILE, select(-1.0, 0.1, n.y > 0.5) + (k - 0.5) * 0.7, 0.0); }
+    }
+}
+
+// A semaphore beside the line (`look.y` 1: clear): its arm lies level to hold a train.
+const SIGNAL_Z_M: f32 = -6.2;
+const SIGNAL_ARM_M: f32 = 9.0;
+
+fn signal_sdf(q: vec3<f32>, r: RailF, px: f32) -> vec2<f32> {
+    let t = max(0.2, px * 0.45);
+    let p = q - vec3<f32>(0.0, 0.0, SIGNAL_Z_M);
+    var o = vec2<f32>(sd_post(p - vec3<f32>(0.0, 3.5, 0.0), t, 6.7), f32(RP_BODY));
+    let droop = select(0.0, 0.9, r.look.y == 1u);
+    let a = p - vec3<f32>(-t, SIGNAL_ARM_M, 0.0);
+    let along = vec2<f32>(-cos(droop), -sin(droop));
+    let arm = vec2<f32>(dot(a.zy, along), dot(a.zy, vec2<f32>(-along.y, along.x)));
+    o = nearer(o, sd_box(vec3<f32>(a.x, arm.y, arm.x - 1.4), vec3<f32>(max(0.12, px * 0.4), max(0.36, px * 0.5), 1.6)), RP_RED);
+    o = nearer(o, length(a - vec3<f32>(0.0, -0.1, 0.55)) - max(0.32, px * 0.5), RP_BRASS);
+    return vec2<f32>(o.x * 0.9, o.y);
+}
+
+fn signal_paint(q: vec3<f32>, part: u32, r: RailF, px: f32) -> Paint {
+    if part == RP_RED {
+        let out = SIGNAL_Z_M - q.z;
+        return Paint(select(MAT_CRIMSON, MAT_PLASTER, px < 0.5 && abs(out - 2.2) < 0.25), 0.8, 0.0);
+    }
+    if part == RP_BRASS {
+        return Paint(select(MAT_EMBER, MAT_LUSH, r.look.y == 1u), 0.9, 0.0);
+    }
+    return Paint(MAT_PLASTER, 0.3, 0.0);
+}
+
 fn pole_sdf(q: vec3<f32>, px: f32) -> f32 {
     let t = max(0.17, px * 0.45);
     let p = q - vec3<f32>(0.0, 5.0, -9.0);
@@ -315,6 +395,8 @@ fn rail_sdf(q_in: vec3<f32>, r: RailF, px: f32) -> vec2<f32> {
         case RAIL_PORTAL: { return portal_sdf(q_in, r, px); }
         case RAIL_PLATFORM: { return platform_sdf(q_in, r, px); }
         case RAIL_POLE: { return vec2<f32>(pole_sdf(q_in, px), 0.0); }
+        case RAIL_TOWER: { return tower_sdf(q_in, r, px); }
+        case RAIL_SIGNAL: { return signal_sdf(q_in, r, px); }
         default: {}
     }
     // Rolling stock keeps at least a dab's width across and up, so far off a train is still a
@@ -605,6 +687,8 @@ fn rail_paint(q_in: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px_in: f32) ->
         case RAIL_PORTAL: { return portal_paint(q_in, n, part, px_in); }
         case RAIL_PLATFORM: { return platform_paint(q_in, n, part, r, px_in); }
         case RAIL_POLE: { return Paint(MAT_BARK, 0.3, 0.0); }
+        case RAIL_TOWER: { return tower_paint(q_in, n, part, r, px_in); }
+        case RAIL_SIGNAL: { return signal_paint(q_in, part, r, px_in); }
         default: {}
     }
     let fat = max(px_in * 0.62 / CAR_HALF_M, 1.0);
