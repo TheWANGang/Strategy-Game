@@ -19,6 +19,7 @@ const CANAL_LOCK: u32 = 0u;
 const CANAL_TROUGH: u32 = 1u;
 const CANAL_BOAT: u32 = 2u;
 const CANAL_WAKE: u32 = 3u;
+const CANAL_BOW: u32 = 4u;
 const CLASS_NARROW: u32 = 0u;
 const CLASS_BROAD: u32 = 1u;
 const CLASS_SHIP: u32 = 2u;
@@ -54,7 +55,8 @@ fn canal_half(c: CanalF, px: f32) -> vec2<f32> {
             return vec2<f32>(c.dims.x + max(c.reach.x, c.reach.y), max(c.works.z, c.dims.z + c.dims.y) + c.works.x + select(beam, 2.0, c.look.y == CLASS_SHIP));
         }
         case CANAL_TROUGH: { return vec2<f32>(c.dims.x + 0.1 + c.works.z * abs(c.state.x) * c.dims.x, c.works.z + 4.5 + 0.5 * abs(c.state.x) * c.dims.x * c.dims.x); }
-        case CANAL_WAKE: { return vec2<f32>(c.dims.x * 3.4, max(c.dims.y * 4.0, px)); }
+        case CANAL_WAKE: { return vec2<f32>(c.dims.x + 0.05, max(c.dims.y, px)); }
+        case CANAL_BOW: { return vec2<f32>(c.dims.x * 1.1 + px, c.dims.y * 1.7 + px); }
         default: { return vec2<f32>(c.dims.x + px * 0.5, max(c.dims.y + select(0.6, 7.0, c.look.y == CLASS_BROAD), px)); }
     }
 }
@@ -341,7 +343,7 @@ fn canal_sdf(q: vec3<f32>, c: CanalF, px: f32, still: bool) -> vec2<f32> {
     switch c.look.x {
         case CANAL_LOCK: { return lock_sdf(q, c, px, still); }
         case CANAL_TROUGH: { return trough_sdf(q, c, px); }
-        case CANAL_WAKE: { return vec2<f32>(q.y, f32(CP_WATER)); }
+        case CANAL_WAKE, CANAL_BOW: { return vec2<f32>(q.y, f32(CP_WATER)); }
         default: {}
     }
     var o: vec2<f32>;
@@ -648,38 +650,89 @@ fn boat_paint(q: vec3<f32>, n: vec3<f32>, part: u32, c: CanalF, px: f32) -> Pain
     }
 }
 
-// What a boat leaves on the water: a bow wave spreading either side and churned water astern.
-// Material 0 is a hole.
-fn wake_paint(q: vec3<f32>, c: CanalF, px: f32, time_s: f32) -> Paint {
-    let none = Paint(0u, 0.0, 0.0);
-    let hl = c.dims.x;
-    let half = c.dims.y;
-    let force = clamp(c.state.x / 4.0, 0.0, 1.3);
-    let back = hl - 1.0 - q.x; // from the stem aft
-    if back < 0.0 || abs(q.z) > c.works.z - 0.6 {
-        return none;
+// Where a wave that has run to `z` across the water is, sent back by the sides `lo` and `hi`
+// (y: how often).
+fn between_sides(z: f32, lo: f32, hi: f32) -> vec2<f32> {
+    let w = hi - lo;
+    let turns = floor((z - lo) / w);
+    let m = z - lo - turns * w;
+    return vec2<f32>(lo + select(m, w - m, fract(turns * 0.5) > 0.25), abs(turns));
+}
+
+// What a boat leaves on the water: a bow wave spreading either side, thrown back weaker by
+// each bank, and churned water astern. A piece (canal.rs `wake`) lies along the canal's middle.
+// `dims`: half length, half width, metres astern at each end; `works`: the water's sides, the
+// boat's line at each end; `state`: how far the wave has run at each end, force, boat's half
+// width. Material 0 is a hole.
+fn wake_paint(q: vec3<f32>, c: CanalF, px: f32) -> Paint {
+    let t = clamp(q.x / max(c.dims.x, 0.01) * 0.5 + 0.5, 0.0, 1.0);
+    let lo = c.works.x + 0.5;
+    let hi = c.works.y - 0.5;
+    if q.z < lo || q.z > hi || abs(q.x) > c.dims.x {
+        return Paint(0u, 0.0, 0.0);
     }
+    let line = mix(c.works.z, c.works.w, t);
+    let run = mix(c.state.x, c.state.y, t);
+    let half = c.state.w;
     // World-fixed grain, so the wake slides past the boat and not along with it.
     let along = vec2<f32>(cos(c.pos_yaw.w), sin(c.pos_yaw.w));
     let w = c.pos_yaw.xz + u.origin.xz + along * q.x + vec2<f32>(-along.y, along.x) * q.z;
     let grain = vnoise(w / max(1.3, px * 2.0), 311u);
-    let fade = 1.0 - smoothstep(hl * 0.8, hl * 4.2, back);
-    let arm = abs(abs(q.z) - half * 0.35 - back * 0.2 );
-    if arm < max(0.35 + back * 0.006, px * 0.55) && grain < force * fade * 1.1 {
-        return Paint(MAT_WATER, select(1.0, 2.0, grain < force * fade * 0.5), 0.0);
+    let thick = max(0.35 + run * 0.03, px * 0.55);
+    for (var side = -1.0; side < 2.0; side += 2.0) {
+        let at = between_sides(line + side * run, lo, hi);
+        // It slaps up white where it meets the side.
+        let slap = 1.0 - smoothstep(0.5, 2.5, min(at.x - lo, hi - at.x));
+        let force = c.state.z * pow(0.8, at.y) * (1.0 + 0.5 * slap);
+        if abs(q.z - at.x) < thick && grain < force * 1.1 {
+            return Paint(MAT_WATER, select(1.0, 2.0, grain < force * 0.5), 0.0);
+        }
     }
-    let astern = -q.x - hl * 0.92;
-    if astern > 0.0 && abs(q.z) < half * (0.55 + astern * 0.012) && grain < force * (1.0 - smoothstep(0.0, hl * 2.0, astern)) * 0.85 {
-        return Paint(MAT_WATER, select(1.0, 2.0, grain < 0.3 * force), 0.0);
+    let astern = mix(c.dims.z, c.dims.w, t);
+    let churn = c.state.z * (1.0 - smoothstep(0.0, half * 14.0, astern)) * 0.95;
+    if astern > 0.0 && abs(q.z - line) < half * (0.55 + astern * 0.012) && grain < churn {
+        return Paint(MAT_WATER, select(1.0, 2.0, grain < churn * 0.35), 0.0);
     }
-    return none;
+    return Paint(0u, 0.0, 0.0);
+}
+
+// The wave a boat pushes up at its stem and sheds along its bows: a white moustache, higher
+// and longer the faster it goes (`dims.z`: how hard it works the water).
+fn bow_paint(q: vec3<f32>, c: CanalF, px: f32, time_s: f32) -> Paint {
+    let half = c.dims.y;
+    let force = c.dims.z;
+    let aft = (c.dims.x - q.x) / half; // from the stem, in half beams
+    let long = 1.2 + 2.6 * force;
+    let ahead = 0.22 * force;
+    if aft < -ahead || aft > long {
+        return Paint(0u, 0.0, 0.0);
+    }
+    // The bows' line, and how far the crest stands off it: it curls away as it runs aft.
+    let s = clamp((aft + ahead) / (long + ahead), 0.0, 1.0);
+    var bow = 3.4;
+    if c.look.y == CLASS_BROAD {
+        bow = 5.0;
+    } else if c.look.y == CLASS_SHIP {
+        bow = c.dims.x * 0.42;
+    }
+    let line = hull_half(min(q.x, c.dims.x), c.dims.x, half, bow, 1.6);
+    let crest = line + half * 0.42 * force * s;
+    let thick = max(half * 0.26 * force * (1.0 - s * s), px * 0.6 * force);
+    let off = abs(q.z) - crest;
+    let beat = vnoise(vec2<f32>(q.x * 0.9 / half * 4.0 + time_s * 3.0, sign(q.z) * 7.0 + q.z), 312u);
+    if off > thick || off < -thick * 1.6 - half * 0.15 || beat > 1.15 - s * 0.75 {
+        return Paint(0u, 0.0, 0.0);
+    }
+    // White on the crest, broken water behind it.
+    return Paint(MAT_WATER, select(1.0, 2.0, off > -thick && beat < 0.75), 0.0);
 }
 
 fn canal_paint(q: vec3<f32>, n: vec3<f32>, part: u32, c: CanalF, px: f32, sun: vec3<f32>, time_s: f32) -> Paint {
     switch c.look.x {
         case CANAL_LOCK: { return lock_paint(q, n, part, c, px, sun, time_s); }
         case CANAL_TROUGH: { return trough_paint(q, n, part, c, px, time_s); }
-        case CANAL_WAKE: { return wake_paint(q, c, px, time_s); }
+        case CANAL_WAKE: { return wake_paint(q, c, px); }
+        case CANAL_BOW: { return bow_paint(q, c, px, time_s); }
         default: { return boat_paint(q, n, part, c, px); }
     }
 }

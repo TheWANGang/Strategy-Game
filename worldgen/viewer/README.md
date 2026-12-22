@@ -26,8 +26,11 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 - View > Railways (or `RAILWAYS=1`): lines between the settlements with trains running on
   them, off by default
   ([ADR 0035](../../docs/adr/presentation/0035-railways-as-a-drawn-layer.md)).
+- View > People (or `CITIZENS=1`; off by default): roads between the villages, travellers on
+  them, villagers about their errands, and passengers where
+  railways run ([ADR 0037](../../docs/adr/presentation/0037-people-one-look-many-movers.md)).
 - View > Canals (or `CANALS=1`): cuts between waters with locks and boats sized to them, off
-  by default ([ADR 0037](../../docs/adr/presentation/0037-canals-as-a-drawn-layer.md)).
+  by default ([ADR 0038](../../docs/adr/presentation/0038-canals-as-a-drawn-layer.md)).
 
 ## Run locally
 

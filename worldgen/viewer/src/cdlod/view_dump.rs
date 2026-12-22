@@ -45,6 +45,7 @@ pub const RENDER_ENV: &[&str] = &[
     "SHOW_PARCELS",
     "RAILWAYS",
     "CANALS",
+    "CITIZENS",
     "VILLAGE_DENSITY",
     "VIEWER_SHADER_DIR",
 ];
@@ -528,6 +529,10 @@ impl CdlodRenderer {
         // Railways are switched while running too (View > Railways): what was drawn counts.
         let mut env = render_env();
         env.remove("RAILWAYS");
+        env.remove("CITIZENS");
+        if self.citizens_on {
+            env.insert("CITIZENS".into(), "1".into());
+        }
         if self.railways_on {
             env.insert("RAILWAYS".into(), "1".into());
         }

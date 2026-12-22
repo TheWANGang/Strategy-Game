@@ -272,7 +272,8 @@ fn covered(q: vec3<f32>, u: f32, h: HouseF, st: HouseStyle, px: f32) -> bool {
     let cs = max(select(TILE_CELL_M, THATCH_CELL_M, st.roof == ROOF_THATCH), vec2<f32>(px));
     let c = floor(vec2<f32>(q.x, q.y) / cs);
     let own = hash2(vec2<i32>(c), salt);
-    if st.undone > 0.0 && u + (own - 0.5) * 0.14 > turn(1.0 - st.undone, 0.62, 0.97) * 1.1 {
+    // (From below the lowest bundle's own share, or the eaves would hang there from the first day.)
+    if st.undone > 0.0 && u + (own - 0.5) * 0.14 > turn(1.0 - st.undone, 0.62, 0.97) * 1.18 - 0.08 {
         return false;
     }
     if st.ruin > 0.0 {

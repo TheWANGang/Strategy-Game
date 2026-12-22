@@ -1,4 +1,4 @@
-# ADR 0037: Canals as a drawn layer over the world
+# ADR 0038: Canals as a drawn layer over the world
 
 Status: Proposed
 

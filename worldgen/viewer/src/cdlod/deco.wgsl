@@ -1,8 +1,8 @@
 // Settlement ground marks (`Deco` in mod.rs), in local metres: path segments and plots, in
-// groups (a street or a row of plots), in towns.
+// groups (a street or a row of plots), in towns; and the roofs of buildings too far off to trace.
 struct Deco {
     counts: vec4<u32>, // segments, plots, groups, towns
-    rows: array<vec4<f32>>, // the segments, then two rows each for the others, in that order
+    rows: array<vec4<f32>>, // the segments, then two rows each for the others and the roofs, in that order
 }
 @group(0) @binding(6) var<storage, read> deco: Deco;
 
@@ -21,9 +21,15 @@ fn deco_group(k: u32, row: u32) -> vec4<f32> {
     return deco.rows[deco.counts.x + (deco.counts.y + k) * 2u + row];
 }
 
-// [box min xz, box max xz], [group0, group1, 0, 0]
+// [box min xz, box max xz], [group0, group1, group2, 0]: groups of marks, then of roofs, whose
+// groups end in [roof0, roof1, 0, 0]
 fn deco_town(k: u32, row: u32) -> vec4<f32> {
     return deco.rows[deco.counts.x + (deco.counts.y + deco.counts.z + k) * 2u + row];
+}
+
+// [cx, cz, yaw, half length], [half width, wall, roof (m), look (`House::far_style`)]
+fn deco_roof(k: u32, row: u32) -> vec4<f32> {
+    return deco.rows[deco.counts.x + (deco.counts.y + deco.counts.z + deco.counts.w + k) * 2u + row];
 }
 
 fn in_box(p: vec2<f32>, b: vec4<f32>) -> bool {

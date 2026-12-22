@@ -39,7 +39,9 @@ const PLATFORM_M: f64 = 128.0;
 const SECTION_M: f64 = 3_200.0;
 const TOP_SPEED: f64 = 21.0;
 const ACCEL: f64 = 0.55;
+/// How long goods stand at a halt, and passengers, who have to get off and on.
 const DWELL_S: f64 = 9.0;
+pub const BOARDING_S: f64 = 26.0;
 /// Steam: seconds between puffs and a puff's life.
 const PUFF_EVERY_S: f64 = 0.075;
 const PUFF_LIFE_S: f64 = 6.5;
@@ -167,7 +169,7 @@ impl Line {
     }
 
     /// Position (y = rail level) at distance `s`.
-    fn at(&self, s: f64) -> DVec3 {
+    pub fn at(&self, s: f64) -> DVec3 {
         let n = self.points.len();
         let q = (s / self.step).clamp(0.0, (n - 1) as f64);
         let i = (q.floor() as usize).min(n - 2);
@@ -655,6 +657,10 @@ struct Train {
     from_s: f64,
     period: f64,
     runs: Vec<Run>,
+    /// Where its middle stands at either end, and when it comes to rest there and leaves again,
+    /// by the timetable's clock: at the far end first, then turn about.
+    ends: (f64, f64),
+    halts: Vec<(f64, f64)>,
     goods: bool,
     cars: Vec<Vehicle>,
     seed: u32,
@@ -668,13 +674,19 @@ impl Train {
         } else {
             vec![VAN, COACH, COACH, COACH]
         };
-        let mut o = Self { s0, s1, from_s: 0.0, period: 1.0, runs: Vec::new(), goods, cars, seed };
+        let (runs, halts) = (Vec::new(), Vec::new());
+        let mut o = Self { s0, s1, from_s: 0.0, period: 1.0, runs, ends: (0.0, 0.0), halts, goods, cars, seed };
         o.plan(lifts);
+        o.halts = o.list_halts();
         o
     }
 
     fn length(&self) -> f64 {
         2.0 * (ENGINE_M + TENDER_M) + self.cars.iter().map(|c| c.2).sum::<f64>()
+    }
+
+    fn dwell(&self) -> f64 {
+        if self.goods { DWELL_S } else { BOARDING_S }
     }
 
     fn top(&self, dist: f64) -> f64 {
@@ -723,10 +735,11 @@ impl Train {
         }
         let lifts: Vec<&Lift> = lifts.into_iter().filter(|l| l.a > a && l.b < b).collect();
         self.runs = vec![Run { t: 0.0, x0: a, x1: a }];
+        self.ends = (a, b);
         if b <= a {
             return;
         }
-        let there = self.takes(b - a) + DWELL_S;
+        let there = self.takes(b - a) + self.dwell();
         if lifts.is_empty() {
             self.period = 2.0 * there;
             self.from_s = -phase * self.period;
@@ -742,17 +755,30 @@ impl Train {
         self.from_s = -phase * all;
         for times in 1..=4 {
             self.period = all * times as f64;
-            let trips = self.trips(a, b, &lifts, DWELL_S);
+            let trips = self.trips(a, b, &lifts, self.dwell());
             if trips.0 == 0 {
                 continue;
             }
             // What is left over lengthens the stops, as far as every trip still fits.
             let spare = (self.period - trips.2) / (2.0 * trips.0 as f64);
-            let eased = [0.9, 0.6, 0.3].iter().map(|f| self.trips(a, b, &lifts, DWELL_S + spare * f));
+            let eased = [0.9, 0.6, 0.3].iter().map(|f| self.trips(a, b, &lifts, self.dwell() + spare * f));
             let best = eased.into_iter().find(|t| t.0 == trips.0);
             self.runs = best.unwrap_or(trips).1;
             return;
         }
+    }
+
+    fn list_halts(&self) -> Vec<(f64, f64)> {
+        let (a, b) = self.ends;
+        let mut out = Vec::new();
+        for (k, r) in self.runs.iter().enumerate() {
+            // Not the stops on the way, at a signal.
+            if r.x0 != r.x1 && (r.x1 == a || r.x1 == b) {
+                let next = self.runs.get(k + 1).map_or(self.period + self.runs[0].t, |n| n.t);
+                out.push((r.t + self.takes((r.x1 - r.x0).abs()), next));
+            }
+        }
+        out
     }
 
     /// As many trips there and back as the period holds: their number, runs, and end.
@@ -851,11 +877,12 @@ impl Train {
             debug_assert!(k < 2 || k < last || matches!(kind, Kind::Loco | Kind::Tender));
             let l = origin.to_local(m);
             let flip = if turned { -1.0 } else { 1.0 };
+            let riders = if *kind == Kind::Coach && *variant == 0 { self.riders(k as u32, time_s) } else { (0, 0) };
             out.solids.push(RailInst {
                 pos_yaw: [l.x, l.y, l.z, (flip * d.z).atan2(flip * d.x) as f32],
                 run: [*len as f32, (flip * d.y / run) as f32, 0.0, (flip * c) as f32],
                 anchor: [l.x, l.y, l.z, 0.6],
-                look: [*kind as u32, *variant, hash(self.seed, k as u32) & 0xffff, 0],
+                look: [*kind as u32, *variant | riders.0 << 8, hash(self.seed, k as u32) & 0xffff, riders.1],
             });
         }
     }
@@ -904,6 +931,113 @@ impl Train {
             let l = origin.to_local(c);
             out.puffs.push(Puff { centre: [l.x, l.y, l.z, r as f32], age: [a as f32, r0 as f32, pull as f32, 0.0] });
         }
+    }
+}
+
+/// The compartments of a coach (`coach_paint` in art/railway.wgsl) and how long each is (m).
+pub const BAYS: u32 = 6;
+const BAY_M: f64 = 3.4;
+
+/// A passenger train at a platform, for whoever moves the passengers.
+pub struct Call<'a> {
+    pub line: &'a Line,
+    train: &'a Train,
+    /// The run that ends here, counted from the start of time, and the one that left last
+    /// from a platform before it: who that carried gets off here.
+    pub run: i64,
+    pub run_before: i64,
+    pub stops_s: f64,
+    pub leaves_s: f64,
+    /// Along the line: the middle of the train as it stands, and the station's door.
+    middle: f64,
+    pub exit: f64,
+}
+
+impl Call<'_> {
+    /// Who has the seat by the window of compartment `seat`, if anybody travels in it, when
+    /// the train leaves at the end of `run`.
+    pub fn rider(&self, run: i64, seat: u32) -> Option<u32> {
+        self.train.rider(run, seat)
+    }
+
+    pub fn seats(&self) -> u32 {
+        self.train.coaches().count() as u32 * BAYS
+    }
+
+    /// Where along the line the door of a compartment stands.
+    pub fn door(&self, seat: u32) -> f64 {
+        let (_, middle) = self.train.coaches().nth((seat / BAYS) as usize).expect("a seat is in a coach");
+        self.middle + middle + (f64::from(seat % BAYS) + 0.5 - f64::from(BAYS) * 0.5) * BAY_M
+    }
+
+    /// When whoever has `seat` climbs in, and whoever had it is down on the platform.
+    pub fn boards_s(&self, seat: u32) -> f64 {
+        self.stops_s + BOARDS_AFTER_S + f64::from(hash(seat, 5) % 100) * 0.05
+    }
+
+    pub fn alights_s(&self, seat: u32) -> f64 {
+        self.stops_s + ALIGHTS_AFTER_S + f64::from(hash(seat, 6) % 100) * 0.03
+    }
+}
+
+const ALIGHTS_AFTER_S: f64 = 1.2;
+const BOARDS_AFTER_S: f64 = 8.0;
+
+impl Train {
+    /// Each passenger coach: which vehicle of the train, and its middle from the train's (m).
+    fn coaches(&self) -> impl Iterator<Item = (u32, f64)> + '_ {
+        let mut at = -self.length() * 0.5 + ENGINE_M + TENDER_M;
+        self.cars.iter().enumerate().filter_map(move |(k, (kind, variant, len))| {
+            at += len;
+            (*kind == Kind::Coach && *variant == 0).then_some((k as u32 + 2, at - len * 0.5))
+        })
+    }
+
+    fn rider(&self, run: i64, seat: u32) -> Option<u32> {
+        let id = hash(hash(self.seed ^ 0x51ED, run as i32 as u32), seat / BAYS).wrapping_add(seat % BAYS * 0x1_0001);
+        (hash(id, 3) % 100 < 58).then_some(id)
+    }
+
+    /// Whether the end it halts at after `run` has a platform.
+    fn has_platform(&self, run: i64, line: &Line) -> bool {
+        if run.rem_euclid(2) == 0 { self.s1 >= line.length() - 1.0 } else { self.s0 <= 1.0 }
+    }
+
+    /// The run that ends at the halt at or after `time_s`, and when that halt begins and ends.
+    fn next_halt(&self, time_s: f64) -> (i64, f64, f64) {
+        let t = time_s - self.from_s;
+        let cycle = (t / self.period).floor() as i64;
+        // The last halt of a cycle may run on into the next.
+        for c in cycle - 1..=cycle + 1 {
+            let start = c as f64 * self.period;
+            if let Some(k) = self.halts.iter().position(|h| start + h.1 > t) {
+                let (stops, leaves) = self.halts[k];
+                let run = c * self.halts.len() as i64 + k as i64;
+                return (run, self.from_s + start + stops, self.from_s + start + leaves);
+            }
+        }
+        (0, f64::INFINITY, f64::INFINITY)
+    }
+
+    /// The seats taken in the coach that is vehicle `k`, as bits, and what their riders' ids
+    /// count from. Those who board at a halt appear as they climb in.
+    fn riders(&self, k: u32, time_s: f64) -> (u32, u32) {
+        let Some(coach) = self.coaches().position(|c| c.0 == k) else { return (0, 0) };
+        let (run, stops, _) = self.next_halt(time_s);
+        let since = time_s - stops;
+        // During a halt first the old riders leave, then the new come.
+        let aboard = if since > BOARDS_AFTER_S { run } else { run - 1 };
+        let mut seated = 0;
+        for bay in 0..BAYS {
+            let seat = coach as u32 * BAYS + bay;
+            let there = if since > BOARDS_AFTER_S {
+                since > BOARDS_AFTER_S + f64::from(hash(seat, 5) % 100) * 0.05 + 0.6
+            } else {
+                since < ALIGHTS_AFTER_S + f64::from(hash(seat, 6) % 100) * 0.03
+            };
+            seated |= u32::from(there && self.rider(aboard, seat).is_some()) << bay;
+        }
+        (seated, hash(hash(self.seed ^ 0x51ED, aboard as i32 as u32), coach as u32))
     }
 }
 
@@ -965,6 +1099,32 @@ impl Railways {
 
     fn trains(&self) -> impl Iterator<Item = (&Line, &Train)> + '_ {
         self.trains.iter().map(|(i, t)| (&self.lines[*i], t))
+    }
+
+    /// Every halt of a passenger train at a platform between `from_s` and `to_s`.
+    pub fn calls(&self, from_s: f64, to_s: f64, visit: &mut dyn FnMut(&Call)) {
+        for (line, train) in self.trains() {
+            if train.goods || line.points.len() < 24 {
+                continue;
+            }
+            let (a, b) = train.ends;
+            let mut at = from_s;
+            loop {
+                let (run, stops_s, leaves_s) = train.next_halt(at);
+                if stops_s > to_s {
+                    break;
+                }
+                if train.has_platform(run, line) {
+                    let end = run.rem_euclid(2) == 0;
+                    let run_before = if train.has_platform(run - 1, line) { run - 1 } else { run - 2 };
+                    // `stations`: the building's middle, and its door's bay.
+                    let exit = if end { line.length() - PLATFORM_M * 0.5 } else { PLATFORM_M * 0.5 } + 1.9;
+                    let middle = if end { b } else { a };
+                    visit(&Call { line, train, run, run_before, stops_s, leaves_s, middle, exit });
+                }
+                at = leaves_s + 0.5;
+            }
+        }
     }
 
     /// The line's marks on the ground for the shaders (rail_ground.wgsl): a coarse grid of
@@ -1242,6 +1402,17 @@ impl Railways {
             })
             .collect::<Vec<_>>()
             .join(", ")
+            + &self.first_calls()
+    }
+
+    /// When passenger trains first stand at each platform, for the headless tools' clock.
+    fn first_calls(&self) -> String {
+        let mut out = String::from("; first at a platform:");
+        self.calls(0.0, 600.0, &mut |c| {
+            let door = c.line.at(c.exit);
+            out += &format!(" {:.0} s at {:.0},{:.0};", c.stops_s, door.x, door.z);
+        });
+        out
     }
 }
 
@@ -1291,6 +1462,33 @@ mod tests {
         }
     }
 
+    /// Whoever is in a window when a train leaves one platform gets off at the next.
+    #[test]
+    fn riders_stay_who_they_are() {
+        let line = hilly(200);
+        let mut railways = Railways { lines: vec![line], trains: Vec::new() };
+        railways.timetable(|_| None);
+        let mut left: Option<(i64, Vec<Option<u32>>)> = None;
+        let mut calls = 0;
+        railways.calls(0.0, 3_000.0, &mut |c| {
+            let on: Vec<_> = (0..c.seats()).map(|s| c.rider(c.run, s)).collect();
+            assert!(on.iter().flatten().count() > 4);
+            let (seated, base) = c.train.riders(4, c.stops_s + BOARDING_S - 0.5);
+            for bay in 0..BAYS {
+                let there = (seated >> bay & 1 == 1).then_some(base.wrapping_add(bay * 0x1_0001));
+                let coach = c.train.coaches().position(|k| k.0 == 4).unwrap() as u32;
+                assert_eq!(there, on[(coach * BAYS + bay) as usize]);
+            }
+            if let Some((run, was)) = left.replace((c.run, on)) {
+                assert_eq!(run, c.run_before);
+                let off: Vec<_> = (0..c.seats()).map(|s| c.rider(c.run_before, s)).collect();
+                assert_eq!(was, off);
+            }
+            calls += 1;
+        });
+        assert!(calls > 3, "{calls} calls");
+    }
+
     #[test]
     fn trains_run_smoothly_and_stay_on_their_stretch() {
         for seed in 0..4 {
@@ -1326,6 +1524,19 @@ mod tests {
                 was = s;
             }
             assert!(crossed > 0);
+            // Who boards and alights goes by the halts: the train stands still at every one, at
+            // either end by turns, and long enough.
+            let mut at = -50.0;
+            for _ in 0..t.halts.len() * 2 + 1 {
+                let (run, stops, leaves) = t.next_halt(at);
+                assert!(leaves > at && leaves - stops >= t.dwell() - 1e-6);
+                let end = if run.rem_euclid(2) == 0 { t.ends.1 } else { t.ends.0 };
+                for now in [stops + 0.01, leaves - 0.01] {
+                    assert!((t.motion(now).0 - end).abs() < 0.01, "not at the platform at {now}");
+                }
+                assert_eq!(t.next_halt(leaves + 0.01).0, run + 1);
+                at = leaves + 0.01;
+            }
         }
     }
 }

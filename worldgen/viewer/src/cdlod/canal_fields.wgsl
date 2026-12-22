@@ -47,7 +47,7 @@ fn canal_vertex(vi: u32, c: CanalF, vp: mat4x4<f32>, size: vec2<f32>, shadow: bo
     o.state = c.state;
     o.reach = c.reach;
     o.look = c.look;
-    if shadow && c.look.x == CANAL_WAKE {
+    if shadow && (c.look.x == CANAL_WAKE || c.look.x == CANAL_BOW) {
         o.clip = NO_CLIP;
         return o;
     }

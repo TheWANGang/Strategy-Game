@@ -172,6 +172,12 @@ impl Gauge {
         }
     }
 
+    /// How hard a boat at `speed` works the water: hardly at a crawl, steeply more towards its
+    /// best.
+    fn wash(&self, speed: f64) -> f64 {
+        (self.speed / 4.0).clamp(0.65, 1.3) * (speed / self.speed).powf(1.7)
+    }
+
     /// Half the lock's inside width, both chambers and the pier between.
     fn inside(&self) -> f64 {
         self.twin + self.chamber_half
@@ -205,6 +211,7 @@ pub enum Kind {
     Trough = 1,
     Boat = 2,
     Wake = 3,
+    Bow = 4,
 }
 
 /// One solid, in floating-origin local metres. Keep in step with `CanalF` in canal_fields.wgsl.
@@ -339,6 +346,7 @@ fn on_beat(s: f64) -> f64 {
 }
 
 /// Where a boat is and how it moves.
+#[derive(Debug, Clone, Copy)]
 struct Sail {
     s: f64,
     speed: f64,
@@ -574,7 +582,91 @@ impl Canal {
     fn lane(&self, s: f64) -> f64 {
         let g = &self.gauge;
         let near = self.locks.iter().map(|l| (s - l.s).abs() - g.chamber_long).fold(f64::MAX, f64::min);
-        g.twin * (1.0 - ease01((near - g.boat_long * 1.2) / (g.boat_long * 2.5)))
+        // Straight by the time its bow is between the gates; steered over gently before.
+        g.twin * (1.0 - ease01((near - g.boat_long * 1.7) / (g.boat_long * 3.5)))
+    }
+
+    /// Where a boat's middle passes at `s`.
+    fn course(&self, s: f64) -> DVec2 {
+        let d = self.along(s, self.gauge.boat_long * 0.7);
+        self.at(s) + DVec2::new(-d.y, d.x) * self.lane(s)
+    }
+
+    /// Where a boat is and its heading: it points the way it is steered.
+    fn pose(&self, sail: &Sail) -> (DVec2, f64) {
+        let reach = self.gauge.boat_long * 0.6;
+        let (a, b) = ((sail.s - reach).max(0.0), (sail.s + reach).min(self.length()));
+        let d = self.course(b) - self.course(a);
+        (self.course(sail.s), d.y.atan2(d.x) + sail.turn)
+    }
+
+    /// The water's sides at `s` where boats go, left and right of the middle (m).
+    fn sides(&self, s: f64) -> (f64, f64) {
+        let g = &self.gauge;
+        let locked = self.locks.iter().any(|l| (l.s - s).abs() < g.chamber_long + g.point());
+        if locked {
+            (g.twin - g.chamber_half, g.twin + g.chamber_half)
+        } else if s < self.from || s > self.to {
+            (-1.0e3, 1.0e3) // open water
+        } else {
+            (-self.half(s), self.half(s))
+        }
+    }
+
+    /// The waves a boat has left: a piece for each stretch its bow has lately passed. They
+    /// run out from there on their own and come back off the sides (art/canal.wgsl
+    /// `wake_paint`), whatever the boat does since.
+    fn wake(&self, b: &Boat, time_s: f64, origin: &FloatingOrigin, out: &mut Vec<CanalInst>) {
+        let g = &self.gauge;
+        let life = 8.0 * g.boat_long / g.speed;
+        let every = life / 32.0;
+        let now = b.sail(time_s, g).s;
+        // Where the bow was, how fast it went, and how long ago.
+        let bow = |t: f64| {
+            let sail = b.sail(t, g);
+            let fore = if sail.turn.cos() < 0.0 { -1.0 } else { 1.0 };
+            ((sail.s + fore * (g.boat_long - 1.0)).clamp(0.0, self.length()), sail)
+        };
+        let last = (time_s / every).floor() * every;
+        let mut new = (time_s, bow(time_s));
+        for k in 0..32 {
+            let t = last - k as f64 * every;
+            let old = (t, bow(t));
+            let (late, early) = (new, old);
+            new = (t, bow(t));
+            let ((s1, _), (s0, sail)) = (late.1, early.1);
+            // Not while it swings round, nor at rest.
+            if (s1 - s0).abs() < 0.05 || (s1 - s0).abs() > g.speed * every * 1.5 {
+                continue;
+            }
+            let of = |t: f64, s: f64| {
+                let age = time_s - t;
+                // Waves run at a pace of their own: a fast boat trails a narrow V, a slow one a
+                // wide one.
+                let spread = g.boat_half * 0.35 + 0.22 * g.speed * age;
+                (s, spread, (now - s).abs() - 0.92 * g.boat_long)
+            };
+            let (mut p, mut q) = (of(early.0, s0), of(late.0, s1));
+            if p.0 > q.0 {
+                std::mem::swap(&mut p, &mut q);
+            }
+            let mid = (p.0 + q.0) * 0.5;
+            let (a, d) = (self.at(p.0), self.at(q.0) - self.at(p.0));
+            let l = origin.to_local(DVec3::new(a.x + d.x * 0.5, 0.0, a.y + d.y * 0.5));
+            let lock = self.locks.iter().position(|l| (l.s - mid).abs() < g.chamber_long);
+            let y = lock.map_or(self.level_side(mid), |k| self.locks[k].lower + self.lock_state(k, time_s)[0]);
+            let (lo, hi) = self.sides(mid);
+            let force = g.wash(sail.speed) * (1.0 - ease01((time_s - t) / life * 1.5 - 0.5));
+            let wide = (self.lane(mid).abs() + p.1.max(q.1) + 2.0).min(lo.abs().max(hi));
+            out.push(CanalInst {
+                pos_yaw: [l.x, y as f32, l.z, d.y.atan2(d.x) as f32],
+                dims: [(d.length() * 0.5) as f32, wide as f32, p.2 as f32, q.2 as f32],
+                works: [lo as f32, hi as f32, self.lane(p.0) as f32, self.lane(q.0) as f32],
+                state: [p.1 as f32, q.1 as f32, force as f32, g.boat_half as f32],
+                reach: [0.0, 0.0, 0.3, 0.3],
+                look: [Kind::Wake as u32, g.class as u32, 0, b.seed & 0xffff],
+            });
+        }
     }
 }
 
@@ -1357,15 +1449,12 @@ impl Canals {
             let g = &c.gauge;
             for b in &c.boats {
                 let sail = b.sail(time_s, g);
-                let d = c.along(sail.s, g.boat_long * 0.7);
-                let right = DVec2::new(-d.y, d.x);
-                let p = c.at(sail.s) + right * c.lane(sail.s);
-                if !near(p, g.boat_long * 5.0) {
+                let (p, yaw) = c.pose(&sail);
+                if !near(p, g.boat_long * 8.0) {
                     continue;
                 }
                 let y = c.water_at(sail.s, time_s);
-                let yaw = d.y.atan2(d.x) + sail.turn;
-                let mut boat = CanalInst {
+                let boat = CanalInst {
                     pos_yaw: place(p, y, yaw),
                     dims: [g.boat_long as f32, g.boat_half as f32, 0.0, 0.0],
                     works: [0.0, g.free as f32, c.half(sail.s) as f32, g.depth as f32],
@@ -1374,10 +1463,16 @@ impl Canals {
                     look: [Kind::Boat as u32, g.class as u32, 0, b.seed & 0xffff],
                 };
                 out.solids.push(boat);
-                if sail.speed > 0.2 && px < 6.0 {
-                    boat.look[0] = Kind::Wake as u32;
-                    boat.reach = [0.0, 0.0, 0.3, 0.3];
-                    out.solids.push(boat);
+                if px < 6.0 {
+                    c.wake(b, time_s, origin, &mut out.solids);
+                    // The wave it pushes up at the stem.
+                    let mut bow = boat;
+                    bow.dims[2] = g.wash(sail.speed) as f32;
+                    bow.look[0] = Kind::Bow as u32;
+                    bow.reach = [0.0, 0.0, 0.3, 0.3];
+                    if bow.dims[2] > 0.08 {
+                        out.solids.push(bow);
+                    }
                 }
                 if g.class != Class::Broad && px < 6.0 {
                     smoke(c, b, time_s, origin, &mut out.puffs);
@@ -1521,12 +1616,11 @@ fn smoke(c: &Canal, b: &Boat, time_s: f64, origin: &FloatingOrigin, out: &mut Ve
         if r(3) > 0.35 + pull {
             continue;
         }
-        let d = c.along(sail.s, g.boat_long * 0.7);
-        let head = d.y.atan2(d.x) + sail.turn;
+        let (mid, head) = c.pose(&sail);
         let fore = DVec2::new(head.cos(), head.sin());
         // Keep in step with the funnel and the chimney in art/canal.wgsl.
         let (at, high) = if ship { (-0.1, 21.5) } else { (-0.62, 3.6) };
-        let p = c.at(sail.s) + DVec2::new(-d.y, d.x) * c.lane(sail.s) + fore * (at * g.boat_long);
+        let p = mid + fore * (at * g.boat_long);
         let size = if ship { 1.0 } else { 0.22 };
         // Up, then off on the wind (prop_fields WIND).
         let up = high + size * (7.0 * (1.0 - (-age_s * 1.1).exp()) + 1.1 * age_s);
@@ -1673,5 +1767,24 @@ mod tests {
             assert!(!near || busy.iter().any(|u| u.0 <= t && t <= u.1), "unseen at {t}");
         }
         assert!(all.passage(&[DVec2::splat(1.0e6)]).is_none());
+    }
+
+    #[test]
+    fn boats_go_where_they_point() {
+        for size in [8.0, 25.0, 100.0] {
+            let c = hill(size);
+            let g = &c.gauge;
+            for b in &c.boats {
+                for k in 0..(b.round_s * 2.0) as usize {
+                    let t = k as f64 * 0.5;
+                    let (was, now) = (b.sail(t, g), b.sail(t + 0.5, g));
+                    let ((p, yaw), (q, _)) = (c.pose(&was), c.pose(&now));
+                    if p.distance(q) > 0.3 {
+                        let aside = (q - p).normalize().perp_dot(DVec2::new(yaw.cos(), yaw.sin()));
+                        assert!(aside.abs() < 0.06, "slides sideways at {t}: {aside}");
+                    }
+                }
+            }
+        }
     }
 }
