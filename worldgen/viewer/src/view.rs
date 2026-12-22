@@ -58,6 +58,11 @@ impl Camera {
         let goal = ground_goal(self.target, self.half_m, ground);
         if self.grounded {
             self.target.y += (goal - self.target.y) * (dt as f64 * 2.0).min(1.0);
+            // It arrives once the rest is under half a pixel: an ease alone never quite does,
+            // and a view that still creeps is drawn afresh every frame (cdlod `still`).
+            if (goal - self.target.y).abs() < self.half_m as f64 * 5e-4 {
+                self.target.y = goal;
+            }
         } else {
             self.target.y = goal;
             self.grounded = true;
