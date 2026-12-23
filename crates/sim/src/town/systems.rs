@@ -1,14 +1,10 @@
 //! The village demo's rules, in the order [`schedule`] runs them, once a day.
 
-use std::collections::BTreeMap;
+use super::components::{BuildingKind, Education, Good, Group, Job, Need};
+use super::{Event, LEARNS_AT, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, Town, WELCOMING};
+use crate::ecs::{Permille, Schedule};
 
-use super::components::{BuildingKind, Education, Good, Home, Job, Need, Peasant};
-use super::{
-    BEDS, Event, LEARNING_DAYS, LEARNS_AT, LEAVES_AFTER, NEWCOMER_EVERY, SCHOOLED, Town, WELCOMING,
-};
-use crate::ecs::{Entity, Permille, Schedule};
-
-/// How fast a need recovers in a day when it is met, and wears away when it is not.
+/// How far a need recovers, and wears away, in a day at most.
 const RECOVERS: Permille = Permille::new(100);
 const WEARS: Permille = Permille::new(60);
 
@@ -18,7 +14,6 @@ pub fn schedule() -> Schedule<Town, Event> {
     Schedule::default()
         .then("build", build)
         .then("work", work)
-        .then("house", house)
         .then("consume", consume)
         .then("services", services)
         .then("learn", learn)
@@ -70,65 +65,34 @@ pub fn work(w: &mut Town, _: &mut Vec<Event>) {
     }
 }
 
-/// People without a home move into free beds, first come first served.
-pub fn house(w: &mut Town, _: &mut Vec<Event>) {
-    let mut lodgers: BTreeMap<Entity, u32> = BTreeMap::new();
-    for (_, h) in w.homes.iter() {
-        *lodgers.entry(h.0).or_default() += 1;
-    }
-    let houses = w.finished(BuildingKind::House).map(|(e, _)| e);
-    let free: Vec<Entity> = houses
-        .flat_map(|e| {
-            let taken = lodgers.get(&e).copied().unwrap_or(0);
-            (taken..BEDS).map(move |_| e)
-        })
-        .collect();
-    let homeless: Vec<Entity> = w
-        .peasants
-        .entities()
-        .filter(|p| !w.homes.contains(*p))
-        .collect();
-    for (p, house) in homeless.into_iter().zip(free) {
-        w.homes.insert(p, Home(house));
+/// Moves a need of every group a day on towards the share of people who have it met. Whatever
+/// is short is short for everybody alike, so the share is the same for every group.
+fn shift(w: &mut Town, need: Need, have: u32) {
+    let share = Permille::ratio(have, w.population());
+    for (_, g) in w.groups.iter_mut() {
+        let now = g.need(need);
+        let to = if now < share {
+            now.saturating_add(RECOVERS).min(share)
+        } else {
+            now.saturating_sub(WEARS).max(share)
+        };
+        g.set_need(need, to);
     }
 }
 
-/// Moves a need towards met or unmet by a day.
-fn shift(p: &mut Peasant, need: Need, met: bool) {
-    let now = p.need(need);
-    let to = if met {
-        now.saturating_add(RECOVERS)
-    } else {
-        now.saturating_sub(WEARS)
-    };
-    p.set_need(need, to);
-}
-
-/// Everybody, those who lack `need` most first, so that what is short is shared round.
-fn neediest_first(w: &Town, need: Need) -> Vec<Entity> {
-    let mut by: Vec<(Permille, Entity)> =
-        w.peasants.iter().map(|(e, p)| (p.need(need), e)).collect();
-    by.sort_unstable();
-    by.into_iter().map(|(_, e)| e).collect()
-}
-
-/// Everybody draws their ration of each good from the stock. The first day somebody goes
-/// without is told, and not again until there has been enough for all.
+/// Everybody draws their ration of each good from the stock, as far as it goes. The first day
+/// somebody goes without is told, and not again until there has been enough for all.
 pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     for (good, need) in [
         (Good::Grain, Need::Grain),
         (Good::Wood, Need::Wood),
         (Good::Meat, Need::Meat),
     ] {
-        let mut short = false;
-        for e in neediest_first(w, need) {
-            let fed = w.take_stock(good, good.ration());
-            short |= !fed;
-            if let Some(p) = w.peasants.get_mut(e) {
-                shift(p, need, fed);
-            }
-        }
-        if w.set_short(good, short) {
+        let people = w.population();
+        let fed = people.min(w.stock().get(good) / good.ration());
+        w.take_stock(good, fed * good.ration());
+        shift(w, need, fed);
+        if w.set_short(good, fed < people) {
             events.push(Event::RanOut { good });
         }
     }
@@ -138,65 +102,62 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
 /// does for the whole village.
 pub fn services(w: &mut Town, _: &mut Vec<Event>) {
     let market = w.finished(BuildingKind::Marketplace).next().is_some();
-    let mut seats = w.seats();
-    for e in neediest_first(w, Need::Church) {
-        let housed = w.homes.contains(e);
-        if let Some(p) = w.peasants.get_mut(e) {
-            shift(p, Need::Home, housed);
-            shift(p, Need::Church, seats > 0);
-            shift(p, Need::Marketplace, market);
-        }
-        seats = seats.saturating_sub(1);
-    }
+    shift(w, Need::Home, w.beds());
+    shift(w, Need::Church, w.seats());
+    shift(
+        w,
+        Need::Marketplace,
+        if market { w.population() } else { 0 },
+    );
 }
 
 /// People learn to read and write one at a time. A priest who cannot yet teaches themself;
 /// apart from that the churches teach the content, until [`SCHOOLED`] of those they serve can.
 pub fn learn(w: &mut Town, events: &mut Vec<Event>) {
-    let is_new = |e: &Entity| w.peasants.get(*e).is_some_and(|p| !p.is_educated());
-    let priests = w.jobs.iter().filter(|(_, j)| **j == Job::Priest);
-    let alone = priests.map(|(e, _)| e).find(is_new);
-    let served = w.seats().min(w.population());
-    let at_church = || {
-        let room = w.educated() < SCHOOLED.of(served);
-        // Who has begun goes on, so that nobody's days are wasted.
-        let pupils = w
-            .peasants
-            .iter()
-            .filter(|(_, p)| room && !p.is_educated() && p.contentment() >= LEARNS_AT);
-        pupils
-            .max_by_key(|(e, p)| (p.learning, std::cmp::Reverse(*e)))
-            .map(|(e, _)| e)
+    let new = |g: &Group| !g.kind.is_educated();
+    let alone = |g: &Group| new(g) && g.kind.job == Some(Job::Priest);
+    let priest = w.groups.iter().find(|(_, g)| alone(g)).map(|(e, _)| e);
+    let room = w.educated() < SCHOOLED.of(w.seats().min(w.population()));
+    let pupils = w.groups.iter().filter(|(_, g)| room && new(g));
+    let pupil = pupils
+        .filter(|(_, g)| g.contentment() >= LEARNS_AT)
+        .max_by_key(|(e, g)| (g.amount, std::cmp::Reverse(*e)))
+        .map(|(e, _)| e);
+    // A lesson at church waits while a priest is still learning.
+    let (which, from) = if priest.is_some() {
+        (0, priest)
+    } else {
+        (1, pupil)
     };
-    let Some(e) = alone.or_else(at_church) else {
+    let Some(from) = from else {
         return;
     };
-    if let Some(p) = w.peasants.get_mut(e) {
-        p.learning += 1;
-        if p.learning >= LEARNING_DAYS {
-            p.education = Education::Basic;
-            events.push(Event::Learnt);
-        }
+    if w.has_learnt(which)
+        && let Some(mut g) = w.take_out(from, 1)
+    {
+        g.kind.education = Education::Basic;
+        w.join(g);
+        events.push(Event::Learnt);
     }
 }
 
-/// Going without grain or wood altogether, or without most things, is misery. After
+/// When few have had grain or wood of late, or most things are lacking, life is too hard. After
 /// [`LEAVES_AFTER`] days of it people leave: one a day, so there is time to put things right.
 pub fn leave(w: &mut Town, events: &mut Vec<Event>) {
-    for (_, p) in w.peasants.iter_mut() {
-        let without = |n: Need| p.need(n) == Permille::ZERO;
-        let hard =
-            without(Need::Grain) || without(Need::Wood) || p.contentment() < Permille::new(300);
-        p.misery = if hard { p.misery + 1 } else { 0 };
+    for (_, g) in w.groups.iter_mut() {
+        let hard = g.need(Need::Grain) < SCARCE
+            || g.need(Need::Wood) < SCARCE
+            || g.contentment() < Permille::new(300);
+        g.misery = if hard { g.misery + 1 } else { 0 };
     }
+    // The worst off first, and of those the ones without a job.
     let worst = w
-        .peasants
+        .groups
         .iter()
-        .filter(|(_, p)| p.misery >= LEAVES_AFTER)
-        .max_by_key(|(e, p)| (p.misery, std::cmp::Reverse(*e)))
+        .filter(|(_, g)| g.misery >= LEAVES_AFTER)
+        .max_by_key(|(e, g)| (g.misery, g.kind.job.is_none(), std::cmp::Reverse(*e)))
         .map(|(e, _)| e);
-    if let Some(e) = worst {
-        w.despawn(e);
+    if worst.and_then(|e| w.take_out(e, 1)).is_some() {
         events.push(Event::Left);
     }
 }
@@ -214,6 +175,6 @@ pub fn arrive(w: &mut Town, events: &mut Vec<Event>) {
         return;
     }
     w.set_since_arrival(0);
-    w.add_peasant();
+    w.add_people(1);
     events.push(Event::Arrived);
 }

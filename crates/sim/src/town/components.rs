@@ -221,18 +221,14 @@ impl Need {
     }
 }
 
-/// A peasant: how well each need is met (0 not at all, 1 fully), and how many days in a row
-/// life here has been too hard. And what they have learnt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Peasant {
-    met: [Permille; Need::ALL.len()],
-    pub misery: u32,
-    /// Days of learning towards a basic education so far.
-    pub learning: u32,
-    pub education: Education,
+/// What people are, which decides what they need and what they may do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Class {
+    #[default]
+    Peasant,
 }
 
-/// What somebody has learnt.
+/// What people have learnt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Education {
     #[default]
@@ -241,20 +237,66 @@ pub enum Education {
     Basic,
 }
 
-impl Peasant {
+/// How people feel: contentment in four stages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Happiness {
+    Rebellious,
+    Unhappy,
+    Content,
+    Happy,
+}
+
+impl Happiness {
+    /// The stage a contentment falls in: a quarter each.
     #[must_use]
-    pub const fn new(met: Permille) -> Self {
-        Self {
-            met: [met; Need::ALL.len()],
-            misery: 0,
-            learning: 0,
-            education: Education::None,
+    pub const fn at(contentment: Permille) -> Self {
+        match contentment.get() {
+            0..250 => Self::Rebellious,
+            250..500 => Self::Unhappy,
+            500..750 => Self::Content,
+            _ => Self::Happy,
         }
     }
+}
 
+/// What sets one group of people apart from another. There is one group of each kind at most.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Kind {
+    pub class: Class,
+    pub education: Education,
+    /// What they do, if anything.
+    pub job: Option<Job>,
+}
+
+impl Kind {
     #[must_use]
     pub fn is_educated(&self) -> bool {
         self.education >= Education::Basic
+    }
+}
+
+/// A group of people of one kind. What cannot be counted off in whole people, how well each
+/// need is met and how long life has been too hard, is held as the average over the group; it
+/// stays right as people come and go because groups mix by their size ([`Group::mix`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub kind: Kind,
+    pub amount: u32,
+    met: [Permille; Need::ALL.len()],
+    /// Days in a row that life here has been too hard.
+    pub misery: u32,
+}
+
+impl Group {
+    /// `amount` people with every need met this far.
+    #[must_use]
+    pub const fn new(kind: Kind, amount: u32, met: Permille) -> Self {
+        Self {
+            kind,
+            amount,
+            met: [met; Need::ALL.len()],
+            misery: 0,
+        }
     }
 
     #[must_use]
@@ -275,11 +317,31 @@ impl Peasant {
             .sum();
         Permille::ratio(sum, 10_000)
     }
-}
 
-/// The house a peasant lives in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Home(pub Entity);
+    #[must_use]
+    pub fn happiness(&self) -> Happiness {
+        Happiness::at(self.contentment())
+    }
+
+    /// Takes in the people of `other`, whatever kind they were: the averages come to lie
+    /// between the two, nearer the larger group's.
+    pub(super) fn mix(&mut self, other: &Self) {
+        let (a, b) = (u64::from(self.amount), u64::from(other.amount));
+        let all = a + b;
+        if all == 0 {
+            return;
+        }
+        // To the nearest, so that moving people one by one does not wear the average down.
+        let mean = |x: u64, y: u64| (x * a + y * b + all / 2) / all;
+        for (mine, theirs) in self.met.iter_mut().zip(other.met) {
+            let to = mean(u64::from(mine.get()), u64::from(theirs.get()));
+            *mine = Permille::new(u16::try_from(to).unwrap_or(1000));
+        }
+        let misery = mean(u64::from(self.misery), u64::from(other.misery));
+        self.misery = u32::try_from(misery).unwrap_or(u32::MAX);
+        self.amount = self.amount.saturating_add(other.amount);
+    }
+}
 
 /// What the village holds, shared by everybody.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -322,6 +384,8 @@ pub struct Village {
     pub short: [bool; Good::ALL.len()],
     /// Whether farms are started by themselves when more farmers are asked for.
     pub builds_farms: bool,
+    /// Days the one who is learning to read alone, and the one at church, have been at it.
+    pub learning: [u32; 2],
 }
 
 impl StateHash for Plot {
@@ -342,26 +406,16 @@ impl StateHash for Building {
     }
 }
 
-impl StateHash for Job {
+impl StateHash for Group {
     fn hash_into(&self, h: &mut Fnv) {
-        h.write_u8(*self as u8);
-    }
-}
-
-impl StateHash for Peasant {
-    fn hash_into(&self, h: &mut Fnv) {
+        h.write_u8(self.kind.class as u8);
+        h.write_u8(self.kind.education as u8);
+        h.write_u8(self.kind.job.map_or(0, |j| j as u8 + 1));
+        h.write_u32(self.amount);
         for m in self.met {
             m.hash_into(h);
         }
         h.write_u32(self.misery);
-        h.write_u32(self.learning);
-        h.write_u8(self.education as u8);
-    }
-}
-
-impl StateHash for Home {
-    fn hash_into(&self, h: &mut Fnv) {
-        self.0.hash_into(h);
     }
 }
 
@@ -375,5 +429,8 @@ impl StateHash for Village {
             s.hash_into(h);
         }
         self.builds_farms.hash_into(h);
+        for days in self.learning {
+            h.write_u32(days);
+        }
     }
 }

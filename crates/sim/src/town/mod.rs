@@ -2,6 +2,9 @@
 //! what they need. One village and one class of people: the peasant tier of Iulia's town
 //! building proposal.
 //!
+//! People are not modelled one by one but in groups ([`Group`]): everybody of the same class,
+//! education and job is one entry with an amount.
+//!
 //! One tick is one day. The sim does not know how long a day lasts on screen or whether it is
 //! paused; the presentation decides when to call [`Town::step`].
 //!
@@ -36,7 +39,9 @@ pub const GAME_RANGE_M: u32 = 150;
 /// How much of the game each of them drives off.
 pub const GAME_LOST: Permille = Permille::new(100);
 /// Days of misery in a row before somebody leaves.
-pub const LEAVES_AFTER: u32 = 10;
+pub const LEAVES_AFTER: u32 = 16;
+/// Life is too hard when fewer than this share of a group have had grain, or wood, of late.
+pub const SCARCE: Permille = Permille::new(350);
 /// Days between newcomers while the village is welcoming.
 pub const NEWCOMER_EVERY: u32 = 4;
 /// The average contentment at which newcomers come.
@@ -52,9 +57,7 @@ crate::define_world! {
         village: Village,
         plots: Plot,
         buildings: Building,
-        peasants: Peasant,
-        homes: Home,
-        jobs: Job,
+        groups: Group,
     }
 }
 
@@ -149,10 +152,7 @@ impl Town {
             let b = w.spawn();
             w.buildings.insert(b, Building { kind, plot, work });
         }
-        for _ in 0..FIRST_PEOPLE {
-            w.add_peasant();
-        }
-        systems::house(&mut w, &mut Vec::new());
+        w.add_people(FIRST_PEOPLE);
         w
     }
 
@@ -185,15 +185,6 @@ impl Town {
                     .building_on(plot)
                     .ok_or(CommandError::NothingThere(plot))?;
                 self.despawn(b);
-                let out: Vec<Entity> = self
-                    .homes
-                    .iter()
-                    .filter(|(_, h)| h.0 == b)
-                    .map(|(p, _)| p)
-                    .collect();
-                for p in out {
-                    self.homes.remove(p);
-                }
                 // Those there is no longer a place for are idle again.
                 if let Some((job, _)) = old.kind.places() {
                     let left = self.most(job).unwrap_or(u32::MAX);
@@ -216,17 +207,9 @@ impl Town {
             self.lay_off(job, now - count);
             return Ok(());
         }
-        let wanted = (count - now) as usize;
-        let mut idle: Vec<(bool, Entity)> = self
-            .peasants
-            .iter()
-            .filter(|(e, _)| !self.jobs.contains(*e))
-            .map(|(e, p)| (p.is_educated() != (job == Job::Priest), e))
-            .collect();
-        // Those who can read are kept for where it is needed.
-        idle.sort_unstable();
+        let wanted = count - now;
         if self.most(job).is_none_or(|n| count <= n) {
-            if idle.len() < wanted {
+            if self.idle() < wanted {
                 return Err(CommandError::NobodyFree);
             }
         } else {
@@ -234,14 +217,14 @@ impl Town {
             if job != Job::Farmer || !self.builds_farms() {
                 return Err(CommandError::NoPlaces { job, places: most });
             }
-            if idle.len() < wanted {
+            if self.idle() < wanted {
                 return Err(CommandError::NobodyFree);
             }
             self.start_farms(count - most)?;
         }
-        for (_, p) in idle.into_iter().take(wanted) {
-            self.jobs.insert(p, job);
-        }
+        // Those who can read are kept for where it is needed.
+        let order = |k: &Kind| k.is_educated() != (job == Job::Priest);
+        self.change_job(None, Some(job), wanted, order);
         Ok(())
     }
 
@@ -323,7 +306,7 @@ impl Town {
 
     #[must_use]
     pub fn population(&self) -> u32 {
-        count(self.peasants.iter())
+        self.people(|_| true)
     }
 
     /// Beds in finished houses, taken or not.
@@ -334,19 +317,25 @@ impl Town {
 
     #[must_use]
     pub fn workers(&self, job: Job) -> u32 {
-        count(self.jobs.iter().filter(|(_, j)| **j == job))
+        self.people(|k| k.job == Some(job))
     }
 
     /// People without a job.
     #[must_use]
     pub fn idle(&self) -> u32 {
-        self.population() - count(self.jobs.iter())
+        self.people(|k| k.job.is_none())
     }
 
     /// People with a basic education.
     #[must_use]
     pub fn educated(&self) -> u32 {
-        count(self.peasants.iter().filter(|(_, p)| p.is_educated()))
+        self.people(Kind::is_educated)
+    }
+
+    /// How many people are of the kinds that `which` picks.
+    fn people(&self, which: impl Fn(&Kind) -> bool) -> u32 {
+        let of = self.groups.iter().filter(|(_, g)| which(&g.kind));
+        of.map(|(_, g)| g.amount).sum()
     }
 
     /// Whether the village starts farms by itself when more farmers are asked for.
@@ -429,11 +418,9 @@ impl Town {
     /// How many people the churches serve: each priest who can read has a share of the seats.
     #[must_use]
     pub fn seats(&self) -> u32 {
-        let able = self.jobs.iter().filter(|(e, j)| {
-            **j == Job::Priest && self.peasants.get(*e).is_some_and(Peasant::is_educated)
-        });
+        let able = self.people(|k| k.job == Some(Job::Priest) && k.is_educated());
         let each = SEATS / BuildingKind::Church.places().map_or(1, |(_, n)| n);
-        let priests = count(able).min(self.places(Job::Priest).unwrap_or(0));
+        let priests = able.min(self.places(Job::Priest).unwrap_or(0));
         priests.saturating_mul(each)
     }
 
@@ -446,16 +433,16 @@ impl Town {
     /// The average contentment.
     #[must_use]
     pub fn contentment(&self) -> Permille {
-        self.average(Peasant::contentment)
+        self.average(Group::contentment)
     }
 
-    fn average(&self, of: impl Fn(&Peasant) -> Permille) -> Permille {
-        let sum: u32 = self
-            .peasants
-            .iter()
-            .map(|(_, p)| u32::from(of(p).get()))
+    fn average(&self, of: impl Fn(&Group) -> Permille) -> Permille {
+        let all = self.groups.iter();
+        let sum: u64 = all
+            .map(|(_, g)| u64::from(of(g).get()) * u64::from(g.amount))
             .sum();
-        Permille::ratio(sum, self.population().saturating_mul(1000))
+        let mean = sum.checked_div(u64::from(self.population())).unwrap_or(0);
+        Permille::new(u16::try_from(mean).unwrap_or(1000))
     }
 
     /// What the village holds.
@@ -495,6 +482,19 @@ impl Town {
         })
     }
 
+    /// Adds a day to what whoever is learning has learnt, alone (0) or at church (1). True if
+    /// they are done.
+    fn has_learnt(&mut self, which: usize) -> bool {
+        self.village.iter_mut().next().is_some_and(|(_, v)| {
+            v.learning[which] += 1;
+            let done = v.learning[which] >= LEARNING_DAYS;
+            if done {
+                v.learning[which] = 0;
+            }
+            done
+        })
+    }
+
     fn since_arrival(&self) -> u32 {
         self.village
             .iter()
@@ -508,26 +508,65 @@ impl Town {
         }
     }
 
-    fn add_peasant(&mut self) -> Entity {
-        let p = self.spawn();
-        self.peasants.insert(p, Peasant::new(Permille::new(700)));
-        p
+    /// `n` peasants who can do nothing yet move in.
+    fn add_people(&mut self, n: u32) {
+        self.join(Group::new(Kind::default(), n, Permille::new(700)));
     }
 
-    /// Makes `n` of those doing `job` idle, the last to come first, but priests who cannot read
-    /// yet before those who can.
-    fn lay_off(&mut self, job: Job, n: u32) {
-        let able = |e| job == Job::Priest && self.peasants.get(e).is_some_and(Peasant::is_educated);
-        let mut doing: Vec<(bool, std::cmp::Reverse<Entity>)> = self
-            .jobs
-            .iter()
-            .filter(|(_, j)| **j == job)
-            .map(|(p, _)| (able(p), std::cmp::Reverse(p)))
-            .collect();
-        doing.sort_unstable();
-        for (_, std::cmp::Reverse(p)) in doing.into_iter().take(n as usize) {
-            self.jobs.remove(p);
+    /// Adds people to the group of their kind, or makes it if there is none.
+    fn join(&mut self, new: Group) {
+        if new.amount == 0 {
+            return;
         }
+        let mut all = self.groups.iter_mut();
+        if let Some((_, g)) = all.find(|(_, g)| g.kind == new.kind) {
+            g.mix(&new);
+            return;
+        }
+        drop(all);
+        let e = self.spawn();
+        self.groups.insert(e, new);
+    }
+
+    /// Takes up to `n` people out of a group, as they are. An empty group is gone.
+    fn take_out(&mut self, from: Entity, n: u32) -> Option<Group> {
+        let g = self.groups.get_mut(from)?;
+        let mut out = *g;
+        out.amount = n.min(g.amount);
+        g.amount -= out.amount;
+        if g.amount == 0 {
+            self.despawn(from);
+        }
+        Some(out)
+    }
+
+    /// Gives `n` of those doing `from` the job `to`, the kinds that `order` puts first first.
+    fn change_job<O: Ord>(
+        &mut self,
+        from: Option<Job>,
+        to: Option<Job>,
+        n: u32,
+        order: impl Fn(&Kind) -> O,
+    ) {
+        let doing = self.groups.iter().filter(|(_, g)| g.kind.job == from);
+        let mut doing: Vec<(O, Entity)> = doing.map(|(e, g)| (order(&g.kind), e)).collect();
+        doing.sort_unstable();
+        let mut left = n;
+        for (_, e) in doing {
+            let Some(mut g) = self.take_out(e, left).filter(|_| left > 0) else {
+                break;
+            };
+            left -= g.amount;
+            g.kind.job = to;
+            self.join(g);
+        }
+    }
+
+    /// Makes `n` of those doing `job` idle: priests who cannot read yet before those who can,
+    /// but otherwise those who can, who may be wanted as priests.
+    fn lay_off(&mut self, job: Job, n: u32) {
+        let order = |k: &Kind| k.is_educated() == (job == Job::Priest);
+        self.change_job(Some(job), None, n, order);
     }
 }
 

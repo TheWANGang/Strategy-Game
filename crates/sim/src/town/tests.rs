@@ -59,7 +59,7 @@ fn settled() -> Town {
 fn a_village_starts_housed_and_idle() {
     let w = village();
     assert_eq!((w.population(), w.idle(), w.beds()), (8, 8, 8));
-    assert_eq!(w.homes.len(), 8);
+    assert_eq!(w.groups.len(), 1, "all alike");
     assert_eq!(w.buildings.len(), 2);
 }
 
@@ -155,7 +155,6 @@ fn a_well_run_village_keeps_its_people_and_grows() {
     let events = days(&mut w, 60);
     assert!(events.contains(&Event::Arrived));
     assert_eq!(w.population(), 12);
-    assert_eq!(w.homes.len(), 12);
 }
 
 #[test]
@@ -252,9 +251,7 @@ fn farms_are_started_for_farmers_who_have_none() {
     set(&mut w, Job::Farmer, 0);
     build(&mut w, 12, BuildingKind::Farm);
     build(&mut w, 13, BuildingKind::Farm);
-    for _ in 0..20 {
-        w.add_peasant();
-    }
+    w.add_people(20);
     let was = w.clone();
     let c = Command::SetWorkers {
         job: Job::Farmer,
@@ -298,18 +295,12 @@ fn a_church_teaches_a_tenth_of_the_content() {
     set(&mut w, Job::Farmer, 4);
     set(&mut w, Job::Priest, 2);
     days(&mut w, 40);
-    for _ in 0..32 {
-        w.add_peasant();
-    }
-    let ids: Vec<Entity> = w.peasants.entities().collect();
+    w.add_people(32);
     let keep = |w: &mut Town, met, n| {
         for _ in 0..n {
-            for e in &ids {
+            for (_, g) in w.groups.iter_mut() {
                 for need in Need::ALL {
-                    w.peasants
-                        .get_mut(*e)
-                        .expect("lives here")
-                        .set_need(need, met);
+                    g.set_need(need, met);
                 }
             }
             w.step(&[]);
@@ -371,19 +362,14 @@ fn a_marketplace_serves_everybody() {
 
 #[test]
 fn what_is_short_is_shared_round() {
-    let mut w = village();
-    // Enough wood for some of them, some of the time.
-    build(&mut w, 2, BuildingKind::WoodcuttersHut);
-    set(&mut w, Job::Builder, 8);
-    days(&mut w, 2);
-    set(&mut w, Job::Builder, 0);
+    let mut w = settled();
     set(&mut w, Job::Woodcutter, 1);
-    days(&mut w, 60);
-    let met = w.peasants.iter().map(|(_, p)| p.need(Need::Wood));
-    let (lo, hi) = met.fold((Permille::ONE, Permille::ZERO), |(lo, hi), m| {
-        (lo.min(m), hi.max(m))
-    });
-    assert!(hi.saturating_sub(lo) <= Permille::new(200), "{lo:?} {hi:?}");
+    days(&mut w, 100);
+    // One brings in five a day, for eight.
+    for (_, g) in w.groups.iter() {
+        assert_eq!(g.need(Need::Wood), Permille::new(625), "{:?}", g.kind);
+    }
+    assert_eq!(w.population(), 8, "they put up with that");
 }
 
 #[test]
@@ -400,8 +386,7 @@ fn running_out_is_told_once_and_only_when_somebody_goes_without() {
 
     // Ten people and just enough made for ten.
     let mut w = settled();
-    w.add_peasant();
-    w.add_peasant();
+    w.add_people(2);
     assert_eq!(w.flow(Good::Wood), (10, 10));
     assert_eq!(ran_out(&days(&mut w, 200), Good::Wood), 0);
 }
@@ -412,9 +397,8 @@ fn taking_down_a_workplace_or_a_home_turns_people_out() {
     order(&mut w, Command::Demolish { plot: PlotId(10) });
     assert_eq!((w.workers(Job::Farmer), w.idle()), (0, 6));
     order(&mut w, Command::Demolish { plot: PlotId(0) });
-    assert_eq!(w.homes.len(), 4);
     days(&mut w, 30);
-    assert!(w.need(Need::Home) < Permille::new(700));
+    assert_eq!(w.need(Need::Home), Permille::new(500), "beds for half");
     let nothing = CommandError::NothingThere(PlotId(10));
     let again = Command::Demolish { plot: PlotId(10) };
     assert_eq!(w.apply(&again), Err(nothing));
@@ -438,6 +422,61 @@ fn same_orders_same_village() {
 #[test]
 fn need_weights_add_up() {
     assert_eq!(Need::ALL.iter().map(|n| n.weight()).sum::<u32>(), 10);
-    let content = Peasant::new(Permille::ONE).contentment();
+    let content = Group::new(Kind::default(), 1, Permille::ONE).contentment();
     assert_eq!(content, Permille::ONE);
+}
+
+/// Whatever is done to them, there is one group of a kind, none empty, and nobody is lost.
+fn check_groups(w: &Town, people: u32) {
+    let mut kinds: Vec<Kind> = w.groups.iter().map(|(_, g)| g.kind).collect();
+    let n = kinds.len();
+    kinds.sort_unstable();
+    kinds.dedup();
+    assert_eq!(kinds.len(), n);
+    assert!(w.groups.iter().all(|(_, g)| g.amount > 0));
+    assert_eq!(w.population(), people);
+}
+
+#[test]
+fn people_alike_are_one_group_whatever_they_did_before() {
+    let mut w = settled();
+    check_groups(&w, 8);
+    assert_eq!(w.groups.len(), 3, "farmers, woodcutters and one idle");
+    let before = w.contentment();
+    for n in [0, 3, 1, 5, 2, 4, 0] {
+        set(&mut w, Job::Farmer, n);
+        check_groups(&w, 8);
+    }
+    set(&mut w, Job::Woodcutter, 0);
+    assert_eq!(w.groups.len(), 1);
+    assert_eq!(w.contentment(), before, "changing jobs costs nothing");
+    // A crowd is no more entries than a handful.
+    w.add_people(10_000);
+    check_groups(&w, 10_008);
+    assert_eq!(w.groups.len(), 1);
+}
+
+#[test]
+fn groups_mix_by_their_size() {
+    let of = |n, met| Group::new(Kind::default(), n, Permille::new(met));
+    let mut g = of(3, 1000);
+    g.mix(&of(1, 200));
+    assert_eq!((g.amount, g.need(Need::Meat)), (4, Permille::new(800)));
+    // Newcomers one by one come to the same as all at once, near enough.
+    let (mut one_by_one, mut at_once) = (of(10, 900), of(10, 900));
+    for _ in 0..30 {
+        one_by_one.mix(&of(1, 700));
+    }
+    at_once.mix(&of(30, 700));
+    let (a, b) = (one_by_one.need(Need::Meat), at_once.need(Need::Meat));
+    assert!(a.get().abs_diff(b.get()) <= 5, "{a:?} {b:?}");
+}
+
+#[test]
+fn happiness_has_four_stages() {
+    let at = |n| Happiness::at(Permille::new(n));
+    assert_eq!([at(0), at(249)], [Happiness::Rebellious; 2]);
+    assert_eq!([at(250), at(499)], [Happiness::Unhappy; 2]);
+    assert_eq!([at(500), at(749)], [Happiness::Content; 2]);
+    assert_eq!([at(750), at(1000)], [Happiness::Happy; 2]);
 }
