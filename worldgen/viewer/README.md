@@ -49,6 +49,9 @@ a marketplace. Content villages with a free bed grow; people leave after long mi
   starts a farm by itself, which those farmers build; there is a switch for it.
 - A church needs priests who can read. If nobody can, one at a time teaches themself; after that
   the church teaches one in ten of those it serves.
+- People are groups, not individuals: everybody with the same class, education and job is one
+  entry with an amount ("Groups" in the panel). A need's bar settles at the share of people who
+  have it met. When under a third have had grain or wood for some two weeks, people leave.
 - Building graphics are placeholders: whatever the renderer already had.
 
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;

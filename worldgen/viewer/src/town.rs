@@ -8,7 +8,7 @@ use eframe::egui;
 use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::{
-    BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, Good, Ground, Job, Need, PlotId, SEATS, Town,
+    BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, Good, Ground, Group, Happiness, Job, Need, PlotId, SEATS, Town,
 };
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
@@ -312,6 +312,26 @@ impl TownPlay {
                 };
                 bar(ui, need_name(n), t.need(n), hint.to_string());
             }
+        });
+        egui::CollapsingHeader::new(format!("Groups · {}", t.groups.len())).id_salt("groups").show(ui, |ui| {
+            egui::Grid::new("groups").num_columns(3).show(ui, |ui| {
+                let mut groups: Vec<&Group> = t.groups.iter().map(|(_, g)| g).collect();
+                groups.sort_by_key(|g| g.kind);
+                for g in groups {
+                    let does = g.kind.job.map_or("Idle", job_name);
+                    let reads = if g.kind.is_educated() { ", can read" } else { "" };
+                    ui.label(g.amount.to_string());
+                    ui.label(format!("{does}{reads}"));
+                    let (name, colour) = match g.happiness() {
+                        Happiness::Happy => ("Happy", GOOD),
+                        Happiness::Content => ("Content", GOOD),
+                        Happiness::Unhappy => ("Unhappy", FAIR),
+                        Happiness::Rebellious => ("Rebellious", POOR),
+                    };
+                    ui.colored_label(colour, format!("{name} {}%", g.contentment().get() / 10));
+                    ui.end_row();
+                }
+            });
         });
     }
 
