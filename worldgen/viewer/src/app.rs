@@ -10,7 +10,8 @@ use crate::cdlod::weather::Weather;
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
 use crate::regions;
-use crate::town::TownPlay;
+use crate::resources;
+use crate::town::{Spot, TownPlay};
 use crate::view::{self, Camera};
 use crate::world::{self, World};
 
@@ -205,13 +206,14 @@ impl ViewerApp {
     fn found_town(&mut self) {
         self.start_town = false;
         let Some(world) = &self.world else { return };
-        let Some(first) = self.cdlod.first_village().filter(|v| !v.sites.is_empty()) else {
+        let Some(first) = self.cdlod.first_village(world).filter(|v| !v.sites.is_empty()) else {
             self.status = "This world has no settlement to play".into();
             return;
         };
         let cell_m = ScaleConfig::default().cell_m;
         let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
-        self.town = Some(TownPlay::new(self.request.seed, first, trees));
+        let has = first.parcel.map_or_else(Default::default, |p| resources::of_parcel(world, p));
+        self.town = Some(TownPlay::new(self.request.seed, first, has, trees));
         self.people_before = std::mem::replace(&mut self.citizens, true);
         self.show_panel = false;
         self.go_home();
@@ -222,11 +224,12 @@ impl ViewerApp {
     fn found_more(&mut self) {
         let (Some(town), Some(world)) = (&mut self.town, &self.world) else { return };
         if let Some(place) = town.chosen_place()
-            && let Some((village, road)) = self.cdlod.found_village(place)
+            && let Some((village, road)) = self.cdlod.found_village(world, place)
         {
             let cell_m = ScaleConfig::default().cell_m;
             let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
-            town.founded(self.request.seed, village, road, trees);
+            let has = village.parcel.map_or_else(Default::default, |p| resources::of_parcel(world, p));
+            town.founded(self.request.seed, village, road, has, trees);
             if let Some(cam) = &mut self.cam {
                 cam.half_m = view::HOME_HALF_W_M;
             }
@@ -239,10 +242,16 @@ impl ViewerApp {
             }
             return;
         }
-        if let Some((settlement, parcel)) = town.next_parcel()
-            && let Looked::Known(place) = self.cdlod.village_place(world, settlement, parcel)
-        {
-            town.looked(place);
+        if let Some((settlement, parcel)) = town.next_parcel() {
+            match self.cdlod.village_place(world, settlement, parcel) {
+                Looked::More => {}
+                Looked::Found(place) => {
+                    let wooded = crate::town::trees_round(&world.terrain, ScaleConfig::default().cell_m, place.hearth);
+                    let has = resources::of_parcel(world, parcel.0);
+                    town.add_spot(Spot { place, has, wooded });
+                }
+                Looked::Done => town.parcel_done(),
+            }
         }
     }
 

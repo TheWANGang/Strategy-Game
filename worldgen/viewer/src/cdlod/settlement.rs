@@ -1070,6 +1070,11 @@ fn channel_points(rivers: &[RiverSegment]) -> impl Iterator<Item = Channel> + '_
     })
 }
 
+/// How far it is to the middle of the nearest stream (m).
+pub fn nearest_stream_m(rivers: &[RiverSegment], at: DVec2) -> f64 {
+    channel_points(rivers).map(|c| c.p.distance(at)).fold(f64::INFINITY, f64::min)
+}
+
 /// The grid cells a drawn channel runs through.
 pub fn channel_cells(rivers: &[RiverSegment], cell_m: f64) -> std::collections::HashSet<(i64, i64)> {
     channel_points(rivers)
@@ -2887,7 +2892,7 @@ pub(super) mod tests {
         let rivers = super::super::extract_river_network(&w, &scale, super::super::MAX_RIVER_SEGMENTS).0;
         // Drawn to water, whatever this start's own pull is: the most to get wrong.
         let (x, y) = (s.x as i64, s.y as i64);
-        let snapped = super::super::hearth_site(&w, &scale, &rivers, x, y, 1.0, |_, _| true);
+        let snapped = super::super::hearth_site(&w, &scale, &rivers, x, y, 1.0, 0.0, |_, _| true);
         let hearth = DVec2::new(snapped.x, snapped.z);
         let a = layout(&w, scale.cell_m, &rivers, hearth, 7);
         assert_eq!(a, layout(&w, scale.cell_m, &rivers, hearth, 7), "same seed, same plan");

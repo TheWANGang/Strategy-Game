@@ -84,6 +84,8 @@ pub enum CommandError {
     PlotTaken(PlotId),
     /// The building needs this kind of ground.
     WrongGround(Ground),
+    /// The village's parcel does not have what the building needs.
+    NoResource(Resource),
     NothingThere(PlotId),
     /// There are only this many places to do the job.
     NoPlaces {
@@ -166,6 +168,22 @@ impl Town {
         }
         w.add_people(people);
         w
+    }
+
+    /// The same village in a parcel with these resources. Without this there are none.
+    #[must_use]
+    pub fn with_resources(mut self, resources: Resources) -> Self {
+        if let Some((_, v)) = self.village.iter_mut().next() {
+            v.resources = resources;
+        }
+        self
+    }
+
+    /// Whether the village's parcel has a resource.
+    #[must_use]
+    pub fn has(&self, r: Resource) -> bool {
+        let mut all = self.village.iter();
+        all.next().is_some_and(|(_, v)| v.resources.has(r))
     }
 
     /// Apply `commands` in order, then live through one day. Returns what happened.
@@ -302,6 +320,9 @@ impl Town {
         }
         if p.ground != kind.ground() {
             return Err(CommandError::WrongGround(kind.ground()));
+        }
+        if let Some(r) = kind.needs().filter(|r| !self.has(*r)) {
+            return Err(CommandError::NoResource(r));
         }
         let needs = kind.wood();
         if self.stock().get(Good::Wood) < needs {

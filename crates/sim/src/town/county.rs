@@ -8,7 +8,7 @@
 //! The player starts with one village. Any village with enough grain, wood and idle people can
 //! found another, joined to it by a road ([`County::found`]).
 
-use super::{BuildingKind, FIRST_PEOPLE, FIRST_STOCK, Good, Plot, Stock, Town};
+use super::{BuildingKind, FIRST_PEOPLE, FIRST_STOCK, Good, Plot, Resources, Stock, Town};
 use crate::ecs::Fnv;
 
 /// How far goods get along a road in a day, in metres.
@@ -110,7 +110,7 @@ impl County {
         Ok(())
     }
 
-    /// Founds a village on `plots` (as for [`Town::found`]), at the end of a new road of
+    /// Founds a village on `plots` (as for [`Town::found`]) in a parcel with `resources`, at the end of a new road of
     /// `road_m` metres from `from`. [`FIRST_PEOPLE`] of the idle there move to it, the least
     /// educated first, with [`FOUNDING_GOODS`]. It has houses for them, and nothing that people
     /// only want. Returns its number.
@@ -122,6 +122,7 @@ impl County {
         from: usize,
         seed: u64,
         plots: impl IntoIterator<Item = Plot>,
+        resources: Resources,
         road_m: u32,
     ) -> Result<usize, FoundError> {
         self.can_found(from)?;
@@ -131,7 +132,7 @@ impl County {
             old.take_stock(good, n);
             stock.add(good, n);
         }
-        let mut new = Town::with(seed, plots, 0, stock);
+        let mut new = Town::with(seed, plots, 0, stock).with_resources(resources);
         new.tick = old.tick;
         old.move_idle(&mut new, FIRST_PEOPLE);
         self.towns.push(new);

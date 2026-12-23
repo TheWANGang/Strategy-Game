@@ -287,12 +287,14 @@ struct ForestUniform {
     landmarks: [[f32; 4]; 8],
 }
 
-/// How far the search for a place in a parcel has come.
+/// How far the search for places in a parcel has come.
 #[cfg_attr(not(feature = "ui"), allow(dead_code))]
 pub enum Looked {
     More,
-    /// The place, if there is any.
-    Known(Option<VillagePlace>),
+    /// A place; there may be more in the parcel.
+    Found(VillagePlace),
+    /// There is no other.
+    Done,
 }
 
 /// A place where the demo could found a village.
@@ -303,6 +305,10 @@ pub struct VillagePlace {
     pub radius_m: f64,
     /// How long the road to it would be (m).
     pub road_m: f64,
+    /// How many fields it would have.
+    pub fields: usize,
+    /// It lies by a stream.
+    pub by_stream: bool,
 }
 
 /// A village of the demo, ready to be built up.
@@ -311,6 +317,8 @@ pub struct PlayedVillage {
     /// Its number, for `set_parcel` and `set_folk`.
     pub settlement: usize,
     pub hearth: glam::DVec2,
+    /// The map parcel it lies in.
+    pub parcel: Option<u32>,
     /// What can be built on, the nearest first.
     pub sites: Vec<settlement::Site>,
 }
@@ -730,14 +738,14 @@ impl CdlodRenderer {
     /// Gets the first settlement ready to be built up by the demo (`Settlement::clear_for_game`).
     /// `load_world` puts back what was there.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn first_village(&mut self) -> Option<PlayedVillage> {
+    pub fn first_village(&mut self, world: &World) -> Option<PlayedVillage> {
         // Only the demo's own roads lead out of it.
         self.settlements.first_mut()?.close_streets();
-        self.play(0)
+        self.play(world, 0)
     }
 
     /// Clears a settlement for the game.
-    fn play(&mut self, settlement: usize) -> Option<PlayedVillage> {
+    fn play(&mut self, world: &World, settlement: usize) -> Option<PlayedVillage> {
         self.settlements_rev += 1;
         let st = self.settlements.get_mut(settlement)?;
         let sites = st.clear_for_game();
@@ -745,6 +753,7 @@ impl CdlodRenderer {
         Some(PlayedVillage {
             settlement,
             hearth: st.hearth,
+            parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
             sites,
         })
     }
@@ -767,24 +776,32 @@ impl CdlodRenderer {
         parcels
     }
 
-    /// Goes on looking for a place in one of those parcels where a village could be founded from
-    /// the one in `settlement`: a little at a time, to be asked again next frame till it is known.
+    /// Goes on looking for places in one of those parcels where a village could be founded from
+    /// the one in `settlement`: a little at a time, to be asked again next frame till it is done.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     pub fn village_place(&mut self, world: &World, settlement: usize, parcel: (u32, glam::DVec2)) -> Looked {
         let kept: Vec<&roads::Road> = self.played_roads.iter().filter_map(|k| self.roads.get(*k)).collect();
-        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &kept };
+        let found: Vec<glam::DVec2> = self.offers.iter().map(|o| o.settlement.hearth).collect();
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &kept, found: &found };
         let mut look = self.look.take().filter(|l| l.parcel() == parcel.0).unwrap_or_else(|| neighbour::Look::new(parcel));
         match look.step(&on, &mut self.settlements, settlement) {
             neighbour::Step::More => {
                 self.look = Some(look);
                 Looked::More
             }
-            neighbour::Step::Nothing => Looked::Known(None),
+            neighbour::Step::Done => Looked::Done,
             neighbour::Step::Found(o) => {
-                let place =
-                    VillagePlace { hearth: o.settlement.hearth, radius_m: o.settlement.radius(), road_m: o.road.length() };
+                let st = &o.settlement;
+                let place = VillagePlace {
+                    hearth: st.hearth,
+                    radius_m: st.radius(),
+                    road_m: o.road.length(),
+                    fields: st.room().1,
+                    by_stream: neighbour::by_stream(&self.offer_rivers, st.hearth),
+                };
                 self.offers.push(*o);
-                Looked::Known(Some(place))
+                self.look = Some(look);
+                Looked::Found(place)
             }
         }
     }
@@ -792,7 +809,7 @@ impl CdlodRenderer {
     /// Lays out the village at the `place`th of the places found, ready to be built up,
     /// and the road to it, whose points are returned from the old village to the new.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn found_village(&mut self, place: usize) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+    pub fn found_village(&mut self, world: &World, place: usize) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
         if place >= self.offers.len() {
             return None;
         }
@@ -813,7 +830,7 @@ impl CdlodRenderer {
         self.life.clear();
         self.played_roads.push(self.roads.len());
         self.roads.push(road);
-        let village = self.play(self.settlements.len() - 1)?;
+        let village = self.play(world, self.settlements.len() - 1)?;
         Some((village, points))
     }
 
@@ -2492,10 +2509,11 @@ fn snap_dry_hearth_site(
     sy: i64,
 ) -> DVec3 {
     let pull = settlement::water_pull(world.manifest.chosen_seed, sx, sy);
-    hearth_site(world, scale, rivers, sx, sy, pull, |_, _| true)
+    hearth_site(world, scale, rivers, sx, sy, pull, 0.0, |_, _| true)
 }
 
-/// `snap_dry_hearth_site` for a people with a given pull to water, 0 to 1, who look only at
+/// `snap_dry_hearth_site` for a people with a given pull to water, 0 to 1, and to woods (away
+/// from them if it is below 0), who look only at
 /// cells that are `allowed` (the hearth may lie a little outside, by a stream).
 fn hearth_site(
     world: &World,
@@ -2504,6 +2522,7 @@ fn hearth_site(
     sx: i64,
     sy: i64,
     pull: f64,
+    woods: f32,
     allowed: impl Fn(i64, i64) -> bool,
 ) -> DVec3 {
     const REACH: i64 = 9;
@@ -2517,11 +2536,12 @@ fn hearth_site(
             && t.elevation_m[i] - t.sea_level_m > settlement::BUILD_M as f32
     };
     let interest = |x: i64, y: i64, i: usize| {
-        let (mut room, mut n, mut water) = (0.0_f32, 0.0_f32, f32::MAX);
+        let (mut room, mut n, mut water, mut trees) = (0.0_f32, 0.0_f32, f32::MAX, 0.0_f32);
         for dy in -ROOM..=ROOM {
             for dx in -ROOM..=ROOM {
                 n += 1.0;
                 let Some(j) = t.index(x + dx, y + dy) else { continue };
+                trees += f32::from(t.canopy[j]) / 255.0;
                 if dry(x + dx, y + dy, j) {
                     let climb = (t.elevation_m[j] - t.elevation_m[i]).abs();
                     let grade = climb / (scale.cell_m as f32 * ((dx * dx + dy * dy) as f32).sqrt().max(1.0));
@@ -2533,7 +2553,7 @@ fn hearth_site(
         }
         let far = (((x - sx).pow(2) + (y - sy).pow(2)) as f32).sqrt();
         let over_sea = ((t.elevation_m[i] - t.sea_level_m) / 10.0).clamp(0.0, 1.0);
-        3.0 * room / n + 2.2 * pull as f32 / water.max(1.0) + t.moisture[i] + 0.5 * over_sea - 0.15 * far
+        3.0 * room / n + 2.2 * pull as f32 / water.max(1.0) + t.moisture[i] + 0.5 * over_sea - 0.15 * far + woods * trees / n
     };
     let best = (-REACH..=REACH)
         .flat_map(|dy| (-REACH..=REACH).map(move |dx| (sx + dx, sy + dy)))

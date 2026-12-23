@@ -738,7 +738,7 @@ fn two() -> county::County {
     first.add_stock(Good::Wood, 480);
     first.add_stock(Good::Meat, 200);
     let mut c = county::County::new(first);
-    assert_eq!(c.found(0, 3, plots(), 550), Ok(1));
+    assert_eq!(c.found(0, 3, plots(), Resources::default(), 550), Ok(1));
     c.towns[1].add_stock(Good::Meat, 100);
     c
 }
@@ -761,7 +761,10 @@ fn founding_a_village_takes_what_it_starts_with_and_eight_idle_people() {
         good: Good::Wood,
         needs: 240,
     };
-    assert_eq!(c.found(0, 3, plots(), 900), Err(short));
+    assert_eq!(
+        c.found(0, 3, plots(), Resources::default(), 900),
+        Err(short)
+    );
     assert_eq!(c.can_found(1), Err(FoundError::UnknownVillage));
     assert_eq!(c, was, "a refusal changes nothing");
 
@@ -770,7 +773,7 @@ fn founding_a_village_takes_what_it_starts_with_and_eight_idle_people() {
     c.towns[0].add_stock(Good::Grain, 100);
     c.towns[0].add_stock(Good::Wood, 100);
     let had = c.towns[0].stock();
-    assert_eq!(c.found(0, 3, plots(), 900), Ok(1));
+    assert_eq!(c.found(0, 3, plots(), Resources::default(), 900), Ok(1));
     let (old, new) = (&c.towns[0], &c.towns[1]);
     assert_eq!(
         new.stock(),
@@ -811,7 +814,48 @@ fn a_well_run_village_can_save_up_to_found_another() {
         "not in 300 days: {:?}",
         c.towns[0].stock()
     );
-    assert_eq!(c.found(0, 3, plots(), 900), Ok(1));
+    assert_eq!(c.found(0, 3, plots(), Resources::default(), 900), Ok(1));
+}
+
+#[test]
+fn only_a_parcel_with_fish_has_fisheries_and_they_are_the_cheapest_meat() {
+    let mut inland = village();
+    let fishery = Command::Build {
+        plot: PlotId(2),
+        kind: BuildingKind::Fishery,
+    };
+    let no = CommandError::NoResource(Resource::Fish);
+    assert_eq!(inland.apply(&fishery), Err(no));
+
+    let fish = Resources::default().and(Resource::Fish);
+    let mut w = village().with_resources(fish);
+    let before = w.stock();
+    order(&mut w, fishery);
+    assert_eq!(w.stock(), before, "it takes no wood");
+    set(&mut w, Job::Builder, 8);
+    days(&mut w, 2);
+    set(&mut w, Job::Builder, 0);
+    set(&mut w, Job::Fisher, 2);
+    assert_eq!(w.makes(Job::Fisher), FEEDS, "two feed ten");
+    let (_, hunters) = BuildingKind::HuntsmansCabin.places().expect("staffed");
+    assert!(hunters > 2, "hunting takes more hands");
+    assert_eq!(BuildingKind::Fishery.uses(), None, "and animals eat grain");
+    let had = w.stock().get(Good::Meat);
+    days(&mut w, 10);
+    assert_eq!(w.stock().get(Good::Meat), had + 10 * (FEEDS - 8));
+}
+
+#[test]
+fn a_new_village_has_what_its_own_parcel_has() {
+    let mut w = village();
+    w.add_people(1);
+    let mut c = county::County::new(w);
+    let fish = Resources::default().and(Resource::Fish);
+    assert_eq!(c.found(0, 3, plots(), fish, 900), Ok(1));
+    assert_eq!(
+        [0, 1].map(|k| c.towns[k].has(Resource::Fish)),
+        [false, true]
+    );
 }
 
 #[test]
@@ -824,14 +868,16 @@ fn settlers_keep_what_they_know_and_readers_stay_if_they_can() {
     };
     w.join(Group::new(reader, 3, Permille::ONE));
     let mut c = county::County::new(w);
-    c.found(0, 3, plots(), 900).expect("eleven are idle");
+    c.found(0, 3, plots(), Resources::default(), 900)
+        .expect("eleven are idle");
     assert_eq!((c.towns[0].educated(), c.towns[1].educated()), (3, 0));
     let mut w = c.towns[0].clone();
     w.add_people(6);
     w.add_stock(Good::Grain, 400);
     w.add_stock(Good::Wood, 400);
     let mut c = county::County::new(w);
-    c.found(0, 3, plots(), 900).expect("nine are idle");
+    c.found(0, 3, plots(), Resources::default(), 900)
+        .expect("nine are idle");
     assert_eq!((c.towns[0].educated(), c.towns[1].educated()), (1, 2));
 }
 
@@ -839,7 +885,7 @@ fn settlers_keep_what_they_know_and_readers_stay_if_they_can() {
 fn goods_find_the_way_through_other_villages() {
     let mut c = two();
     c.towns[1].add_people(4);
-    assert_eq!(c.found(1, 4, plots(), 1_000), Ok(2));
+    assert_eq!(c.found(1, 4, plots(), Resources::default(), 1_000), Ok(2));
     assert_eq!(c.way(0, 2), Some((vec![0, 1, 2], 1_550)));
     assert_eq!(c.way(2, 0), Some((vec![2, 1, 0], 1_550)));
     assert_eq!((c.days(0, 1), c.days(0, 2)), (Some(3), Some(8)));

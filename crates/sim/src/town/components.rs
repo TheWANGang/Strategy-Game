@@ -37,6 +37,35 @@ impl Plot {
     }
 }
 
+/// Something a parcel has by nature, that some buildings cannot do without.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Resource {
+    /// There is sea to fish in.
+    Fish,
+}
+
+impl Resource {
+    pub const ALL: [Self; 1] = [Self::Fish];
+}
+
+/// Which resources a parcel has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Resources([bool; Resource::ALL.len()]);
+
+impl Resources {
+    /// These and one more.
+    #[must_use]
+    pub const fn and(mut self, r: Resource) -> Self {
+        self.0[r as usize] = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn has(self, r: Resource) -> bool {
+        self.0[r as usize]
+    }
+}
+
 /// Grain animals eat for each unit of meat they give.
 pub const GRAIN_PER_MEAT: u32 = 3;
 
@@ -49,17 +78,20 @@ pub enum BuildingKind {
     AnimalFarm,
     WoodcuttersHut,
     HuntsmansCabin,
+    /// Meat for few hands and nothing else, where there is fish.
+    Fishery,
     Church,
     Marketplace,
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::House,
         Self::Farm,
         Self::AnimalFarm,
         Self::WoodcuttersHut,
         Self::HuntsmansCabin,
+        Self::Fishery,
         Self::Church,
         Self::Marketplace,
     ];
@@ -79,7 +111,7 @@ impl BuildingKind {
         match self {
             Self::House => 24,
             Self::Farm | Self::AnimalFarm => 20,
-            Self::WoodcuttersHut | Self::HuntsmansCabin => 16,
+            Self::WoodcuttersHut | Self::HuntsmansCabin | Self::Fishery => 16,
             Self::Church => 90,
             Self::Marketplace => 60,
         }
@@ -89,7 +121,7 @@ impl BuildingKind {
     #[must_use]
     pub const fn wood(self) -> u32 {
         match self {
-            Self::House | Self::WoodcuttersHut | Self::HuntsmansCabin => 0,
+            Self::House | Self::WoodcuttersHut | Self::HuntsmansCabin | Self::Fishery => 0,
             Self::Farm | Self::AnimalFarm => 10,
             Self::Church => 60,
             Self::Marketplace => 120,
@@ -105,6 +137,7 @@ impl BuildingKind {
             Self::AnimalFarm => Some((Job::Herder, 2)),
             Self::WoodcuttersHut => Some((Job::Woodcutter, 2)),
             Self::HuntsmansCabin => Some((Job::Hunter, 3)),
+            Self::Fishery => Some((Job::Fisher, 2)),
             Self::Church => Some((Job::Priest, 2)),
             Self::House | Self::Marketplace => None,
         }
@@ -116,8 +149,17 @@ impl BuildingKind {
         match self {
             Self::Farm => Some(Good::Grain),
             Self::WoodcuttersHut => Some(Good::Wood),
-            Self::HuntsmansCabin | Self::AnimalFarm => Some(Good::Meat),
+            Self::HuntsmansCabin | Self::AnimalFarm | Self::Fishery => Some(Good::Meat),
             Self::House | Self::Church | Self::Marketplace => None,
+        }
+    }
+
+    /// The resource its parcel must have, if any.
+    #[must_use]
+    pub const fn needs(self) -> Option<Resource> {
+        match self {
+            Self::Fishery => Some(Resource::Fish),
+            _ => None,
         }
     }
 
@@ -160,17 +202,19 @@ pub enum Job {
     Herder,
     Woodcutter,
     Hunter,
+    Fisher,
     /// Has to have a basic education to do any good.
     Priest,
     Builder,
 }
 
 impl Job {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Farmer,
         Self::Herder,
         Self::Woodcutter,
         Self::Hunter,
+        Self::Fisher,
         Self::Priest,
         Self::Builder,
     ];
@@ -183,6 +227,7 @@ impl Job {
             Self::Herder => Some(BuildingKind::AnimalFarm),
             Self::Woodcutter => Some(BuildingKind::WoodcuttersHut),
             Self::Hunter => Some(BuildingKind::HuntsmansCabin),
+            Self::Fisher => Some(BuildingKind::Fishery),
             Self::Priest => Some(BuildingKind::Church),
             Self::Builder => None,
         }
@@ -456,6 +501,8 @@ impl Stock {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Village {
     pub stock: Stock,
+    /// What its parcel has by nature.
+    pub resources: Resources,
     /// Days since somebody last moved in or the village last put newcomers off.
     pub since_arrival: u32,
     /// Of each good, whether somebody went without yesterday.
@@ -507,6 +554,9 @@ impl StateHash for Village {
     fn hash_into(&self, h: &mut Fnv) {
         for n in self.stock.0 {
             h.write_u32(n);
+        }
+        for r in self.resources.0 {
+            r.hash_into(h);
         }
         h.write_u32(self.since_arrival);
         for s in self.short {
