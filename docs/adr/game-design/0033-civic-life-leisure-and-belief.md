@@ -41,7 +41,7 @@ Keep the following as candidate directions for future design and playtesting:
   by this proposal.
 - A first, presentation-only version is in the world viewer (View > People; `art/cats.wgsl`):
   yard cats in ordinary coats, and in each village one everybody knows, Parson Puss, black with
-  a white collar. Two things come from Jamaican folk tales as collected: the name, from "Parson
+  a white collar, bib, muzzle and socks. Two things come from Jamaican folk tales as collected: the name, from "Parson
   Puss and Parson Dog" in Jekyll's *Jamaican Song and Story*, and the cats' hunting of lizards,
   which "Puss and Dog" in Beckwith's *Jamaica Anansi Stories* accounts for. Both were found by a
   web search for their titles and summaries only; nobody who knows Jamaica has reviewed this yet.

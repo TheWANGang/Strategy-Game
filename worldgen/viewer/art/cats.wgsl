@@ -3,7 +3,7 @@
 // in `DRESS_CAT`, so they cost and are lit and shaded as people are.
 //
 // Lean, short-haired yard cats, in every coat such cats have. One in each village is Parson
-// Puss, black with a white collar, after the title in Jekyll's "Jamaican Song and Story"; and
+// Puss, black with a white collar and bib, muzzle and socks, after the title in Jekyll's "Jamaican Song and Story"; and
 // they are after lizards, as "Puss and Dog" in Beckwith's "Jamaica Anansi Stories" explains.
 //
 // At the closest zoom one is a dozen dabs long, so it is drawn as a sprite would be: a big head
@@ -34,6 +34,7 @@ fn cat_fur(coat: u32) -> Paint {
         case COAT_TABBY: { return Paint(MAT_THATCH, -0.3, 0.0); }
         case COAT_GREY: { return Paint(MAT_STEEL, -0.9, 0.0); }
         case COAT_PATCHED: { return Paint(MAT_LINEN, -0.4, 0.0); }
+        case COAT_PARSON: { return Paint(MAT_IRON, -1.0, 0.0); }
         default: { return Paint(MAT_IRON, -0.4, 0.0); }
     }
 }
@@ -154,8 +155,8 @@ fn cat_figure(id: u32, act: u32, dress: u32, stride: f32, pace: f32, t: f32, tal
             b[10u + i] = taper(at - vec3<f32>(0.0, hr * 0.4, 0.0), at + vec3<f32>(0.0, hr * 0.35, 0.0), hr * 0.34, hr * 0.16, 1.0, fur.mat, fur.tone - 0.3);
         }
     }
-    if tall > 18.0 {
-        b[12] = blob(j[2] + face * hr * 0.75 - vec3<f32>(0.0, hr * 0.3, 0.0), hr * 0.42, hr * 0.32, select(fur.mat, MAT_LINEN, coat != COAT_BLACK && coat != COAT_PARSON), select(fur.tone + 0.4, 0.0, coat != COAT_BLACK && coat != COAT_PARSON));
+    if tall > 9.0 {
+        b[12] = blob(j[2] + face * hr * 0.75 - vec3<f32>(0.0, hr * 0.3, 0.0), hr * 0.42, hr * 0.32, select(fur.mat, MAT_LINEN, coat != COAT_BLACK), select(fur.tone + 0.4, 0.0, coat != COAT_BLACK));
     }
     if hunt > 0.9 && tall > 7.0 && beat < 0.86 {
         // Still, a few quick steps, still; then off for good.
@@ -174,6 +175,9 @@ fn cat_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, dab: f
     if bone.what == BONE_CAT_BODY {
         if striped && dab < 0.09 && n.y > -0.3 && fract(along * 5.5 + citizen_rnd(id, 4u)) < 0.4 {
             o.tone -= 1.0;
+        }
+        if coat == COAT_PARSON && n.x > 0.25 && along > -0.04 {
+            return Paint(MAT_LINEN, 0.2, 0.0);
         }
         if coat == COAT_PATCHED {
             let p = citizen_rnd(id, 5u) * 6.0;
@@ -198,7 +202,7 @@ fn cat_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, dab: f
         }
     } else if bone.what == BONE_CAT_PAW {
         // White socks on some.
-        if dab < 0.1 && along > bone.ry * 0.45 && (coat == COAT_PATCHED || (striped && citizen_rnd(id, 6u) < 0.5)) {
+        if dab < 0.1 && along > bone.ry * 0.45 && (coat == COAT_PATCHED || coat == COAT_PARSON || (striped && citizen_rnd(id, 6u) < 0.5)) {
             return Paint(MAT_LINEN, -0.3, 0.0);
         }
     } else if bone.what == BONE_CAT_TAIL && striped && dab < 0.05 && fract(along * 9.0) < 0.4 {
