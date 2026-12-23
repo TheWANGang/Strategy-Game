@@ -22,6 +22,8 @@ pub mod river_sdf;
 mod road_lead;
 mod roads;
 mod room;
+mod route;
+mod soil;
 mod waits;
 pub mod waters;
 mod works;
@@ -346,6 +348,9 @@ pub struct CdlodRenderer {
     /// Where boats can go: rivers, lakes and seas alike.
     waters: waters::Waters,
     canals_drawn: Vec<canal::Sketch>,
+    /// The land for planning by hand, and what stands on it (none until it is wanted).
+    soil: soil::Soil,
+    country: Option<canal::Country>,
     canal_pending: Option<(canal::Survey, river_level::Pending)>,
     /// The lock keepers' houses, drawn with the houses.
     cottages: Vec<settlement::House>,
@@ -613,6 +618,8 @@ impl CdlodRenderer {
             canals_planned: canal::Survey::default(),
             waters: waters::Waters::default(),
             canals_drawn: Vec::new(),
+            soil: soil::Soil::default(),
+            country: None,
             canal_pending: None,
             cottages: Vec::new(),
             movers_shadowed: false,
@@ -881,6 +888,8 @@ impl CdlodRenderer {
         }
         self.dump.world = view_dump::WorldPrint::of(world, self.river_count);
         self.canals_drawn.clear();
+        self.soil = soil::Soil::default();
+        self.country = None;
         self.waters = waters::Waters::new(world, self.scale.cell_m, &self.river_segs[..self.river_count as usize]);
         log::info!("waters: {}", self.waters.summary());
         self.dig_canals(device, queue, world);
@@ -917,25 +926,32 @@ impl CdlodRenderer {
         self.lay_railways(device, queue, world);
     }
 
-    /// Finds the way for a canal drawn by `pins` (`canal::Sketch::find`).
-    pub fn find_canal(
-        &self,
+    /// Lays out a canal drawn by `pins` (`canal::lay`). None while the land there is still being
+    /// read.
+    pub fn lay_canal(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         world: &World,
         pins: &[glam::DVec2],
         class: canal::Class,
-        before: Option<&canal::Sketch>,
-    ) -> Result<canal::Sketch, canal::Trouble> {
+    ) -> Option<Result<canal::Draft, canal::Stop>> {
+        let wait = cfg!(not(target_arch = "wasm32"));
+        self.soil.take(device, false);
+        let missing = self.soil.missing(pins, canal::ASIDE_M);
+        if !missing.is_empty() {
+            if !self.soil.is_waiting() {
+                let pending = self.read_ground(device, queue, &soil::Soil::probes(&missing), true);
+                self.soil.ask(missing, pending);
+                self.soil.take(device, wait);
+            }
+            if self.soil.is_waiting() {
+                return None;
+            }
+        }
         let rivers = &self.river_segs[..self.river_count as usize];
-        canal::Sketch::find(
-            world,
-            self.scale.cell_m,
-            &self.waters,
-            rivers,
-            &self.settlements,
-            pins,
-            class,
-            before,
-        )
+        let country = self.country.get_or_insert_with(|| canal::Country::new(rivers, &self.settlements));
+        Some(canal::lay(world, self.scale.cell_m, &self.waters, country, &self.soil, pins, class))
     }
 
     /// Digs the canals drawn by hand, and fills in those no longer among them. The railways stay
@@ -956,13 +972,6 @@ impl CdlodRenderer {
         self.cross(device, queue);
     }
 
-    /// The last canal drawn, with the locks it was given.
-    pub fn settled_canal(&mut self) -> Option<canal::Sketch> {
-        let last = self.canals_drawn.last_mut()?;
-        self.canals.settle(last);
-        Some(last.clone())
-    }
-
     /// Shows the last canal drawn dug only as far as `to_m` along it (`Canals::dig_to`).
     pub fn dig_to(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, to_m: f64) {
         self.canals.dig_to(to_m);
@@ -980,7 +989,7 @@ impl CdlodRenderer {
     }
 
     /// Reads the finished ground at `probes`, at its finest band whatever view was drawn last.
-    fn read_ground(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, probes: &[[f32; 2]]) -> river_level::Pending {
+    fn read_ground(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, probes: &[[f32; 2]], bare: bool) -> river_level::Pending {
         let mut frame = FrameUniform::zeroed();
         let (w_m, h_m) = self.world_size_m();
         frame.world = [TILE_RES as f32, w_m as f32, h_m as f32, self.sea_level_m];
@@ -988,7 +997,7 @@ impl CdlodRenderer {
         self.write_synth_params(queue, [0.0; 4]);
         self.cached_tile_rect = [f32::NAN; 4];
         let scene_bg = self.scene_bind_group(device);
-        self.river_ground.start_rail(device, queue, &scene_bg, probes)
+        self.river_ground.start_rail(device, queue, &scene_bg, probes, bare)
     }
 
     /// Carries planned canals on, like `step_railways`. True once none are waited for.
@@ -997,7 +1006,7 @@ impl CdlodRenderer {
             if let Some(survey) = self.canal_survey.take() {
                 let probes = survey.probes();
                 if !probes.is_empty() {
-                    let pending = self.read_ground(device, queue, &probes);
+                    let pending = self.read_ground(device, queue, &probes, false);
                     self.canal_pending = Some((survey, pending));
                 }
             }
@@ -1073,7 +1082,7 @@ impl CdlodRenderer {
                 survey.give_room(&self.room_taken());
                 let probes = survey.probes();
                 if !probes.is_empty() {
-                    let pending = self.read_ground(device, queue, &probes);
+                    let pending = self.read_ground(device, queue, &probes, false);
                     self.rail_pending = Some((survey, pending));
                 } else {
                     self.cross(device, queue);

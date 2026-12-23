@@ -552,25 +552,18 @@ pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
     let first = pins.first().copied().ok_or("no pins")?;
     build.hand.put(first);
     let steps = each * (pins.len() - 1);
-    // (The last stretch is dug to its end before it is done.)
-    let done = steps + (4.5 * fps) as usize;
+    // The whole route is looked at for a moment before the word is given.
+    let done = steps + (1.2 * fps) as usize;
     let mut time_s = from_s;
     let mut finished = false;
     for f in 0..=done + after {
         // Then it runs for a while, faster than life.
         time_s += if finished { 0.4 } else { 1.0 / fps };
         renderer.time_override_s = Some(time_s);
-        // The hand comes to rest at each pin for a third of the time, while it is dug.
-        let (leg, t) = (
-            f / each.max(1),
-            (f % each.max(1)) as f64 / each.max(1) as f64,
-        );
-        let t = ((t - 0.33) / 0.62).clamp(0.0, 1.0);
-        let at = if f < steps {
-            pins[leg].lerp(pins[leg + 1], t * t * (3.0 - 2.0 * t))
-        } else {
-            pins[pins.len() - 1]
-        };
+        // The hand comes to rest for a moment at each pin.
+        let (leg, t) = (f / each.max(1), (f % each.max(1)) as f64 / each.max(1) as f64);
+        let t = ((t - 0.12) / 0.8).clamp(0.0, 1.0);
+        let at = if f < steps { pins[leg].lerp(pins[leg + 1], t * t * (3.0 - 2.0 * t)) } else { pins[pins.len() - 1] };
         if f > 0 && f <= steps && f % each == 0 {
             build.hand.put(at);
         }
@@ -583,14 +576,17 @@ pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
             world: &world,
         };
         if f == done {
-            build.close();
+            build.dig();
         }
         if !finished {
             build.step(&mut on, &[], f64::from(1.0 / fps));
-            finished = build.done(&mut on).is_some();
+            finished = build.done().is_some();
         }
-        if let Some(e) = build.trouble {
-            println!("frame {f}: {}", e.say());
+        if let Some(e) = build.stop() {
+            println!("frame {f}: {} at {:.0},{:.0}", e.why.say(), e.at.x, e.at.y);
+        }
+        if f == done {
+            println!("{}", build.draft().map_or("nothing laid".into(), super::canal::Draft::say));
         }
         log::info!("frame {f}: drawn in {} ms", t0.elapsed().as_millis());
         let rgba = renderer.render_snapshot(&device, &queue, target, half_w, yaw, pitch, w, h)?;
@@ -609,7 +605,7 @@ pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
             });
         }
         let mut mark = |p: glam::DVec2, r: f32, fill: [u8; 3]| {
-            let rim = if r < 2.0 { 0.0 } else { 2.0 };
+            let rim = if r < 3.5 { 0.0 } else { 2.0 };
             let (cx, cy) = shows(p);
             for y in (cy - r - 2.0).max(0.0) as u32..((cy + r + 3.0).max(0.0) as u32).min(h) {
                 for x in (cx - r - 2.0).max(0.0) as u32..((cx + r + 3.0).max(0.0) as u32).min(w) {
@@ -621,16 +617,39 @@ pub fn run_draw_anim(args: &[String]) -> Result<(), String> {
                 }
             }
         };
-        if f <= steps {
-            for [a, b] in build.dashes(f64::from(half_w) / 50.0) {
-                (0..12).for_each(|k| mark(a.lerp(b, f64::from(k) / 11.0), 1.3, [246, 238, 214]));
+        for m in build.marks() {
+            let r = if m.meets == Some(super::canal::Meets::Lock) { 3.2 } else { 1.6 };
+            let n = ((m.line[0].distance(m.line[1]) * f64::from(w) / f64::from(half_w) / 2.0).ceil() as usize).clamp(1, 200);
+            (0..=n).for_each(|k| mark(m.line[0].lerp(m.line[1], k as f64 / n as f64), r, crate::draw::Mark::colour(m.meets)));
+        }
+        if f < done {
+            build.hand.pins().iter().for_each(|p| mark(*p, 4.0, [246, 238, 214]));
+            if let Some(stop) = build.stop() {
+                mark(stop.at, 6.0, crate::draw::Mark::colour(None));
             }
-            build
-                .hand
-                .pins()
-                .iter()
-                .for_each(|p| mark(*p, 4.0, [246, 238, 214]));
-            mark(at, 5.0, [240, 150, 60]);
+            if f < steps {
+                mark(at, 5.0, [240, 150, 60]);
+            }
+        }
+        // From the side, along the foot of the picture.
+        let tall = h / 5;
+        for (x, c) in build.side(w as usize).iter().enumerate() {
+            for y in 0..tall {
+                let v = y as f32 / tall as f32;
+                let between = v > c.land.min(c.water) && v < c.land.max(c.water);
+                let moved = !matches!(c.meets, super::canal::Meets::Level | super::canal::Meets::Open);
+                let fill = if (v - c.water).abs() < 1.6 / tall as f32 {
+                    [52, 134, 190]
+                } else if between && moved {
+                    crate::draw::Mark::colour(Some(c.meets))
+                } else if v < c.land {
+                    [98, 84, 62]
+                } else {
+                    [30, 26, 34]
+                };
+                let k = (((h - 1 - y) * w) as usize + x) * 3;
+                rgb[k..k + 3].copy_from_slice(&fill);
+            }
         }
         let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
         ppm.extend(rgb);

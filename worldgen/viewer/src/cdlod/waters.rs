@@ -254,6 +254,26 @@ impl Waters {
         })
     }
 
+    /// The nearest place within `far_m` where a canal can open into the water.
+    pub fn haven(&self, p: DVec2, far_m: f64) -> Option<Place> {
+        let all = self.about(p, far_m).filter(|i| {
+            let q = &self.places[*i as usize];
+            !q.fast && (!q.open || self.sizes[&q.body] > 0.0)
+        });
+        let far = |i: &u32| self.places[*i as usize].at.distance(p);
+        all.min_by(|a, b| far(a).total_cmp(&far(b)).then(a.cmp(b))).map(|i| self.places[i as usize])
+    }
+
+    /// The water for boats that a wet place belongs to, if to any. Where one of `ours` comes as
+    /// near as others do, it is that.
+    pub fn body_at(&self, p: DVec2, ours: &[u32]) -> Option<u32> {
+        let far = |i: &u32| self.places[*i as usize].at.distance(p) - f64::from(self.places[*i as usize].room);
+        let near = self.about(p, self.cell_m * 1.2).filter(|i| self.places[*i as usize].open || far(i) < 25.0);
+        let theirs = |i: &u32| !ours.contains(&self.places[*i as usize].body);
+        near.min_by(|a, b| theirs(a).cmp(&theirs(b)).then(far(a).total_cmp(&far(b))).then(a.cmp(b)))
+            .map(|i| self.places[i as usize].body)
+    }
+
     /// The way over the water from `from`, for a boat that wants `room_m` to either side: to the
     /// nearest of `havens` on the same body, or else as far out as `far_m` where there is most
     /// room. The places it goes by.

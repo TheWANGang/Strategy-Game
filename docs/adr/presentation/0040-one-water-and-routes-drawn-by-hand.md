@@ -31,19 +31,31 @@ what is linked is one body.
   widens and runs into the other one, with no end wall and no line between them.
 - No bank is ever built over a river. Canals keep 110 m away from a drop when they open into one.
 
-**The player puts down a few points and the game finds the way between them.** It follows the land
-as that kind of route must, and goes through every point. A poor way is allowed. One that cannot
-be dug says why.
+**The player draws the line, and the land gives way to it, within limits.** The line runs straight
+from point to point, with rounded corners. It does not hunt for contours. What a canal needs is level
+water, so between locks the land is dug down or banked up to meet it. How much depends on its size:
 
-- While the player points, the way is only staked out: a dashed line that glides after the pointer.
-- A point put down has the canal dug up to it, steadily outward, each lock built whole.
-- What is dug stays, line and locks, when more points follow. The last bit before the newest point
-  stays staked out until it is known which way the canal turns there.
-- Moving a point, or taking one back, digs anew only from the first point that changed.
+| Size   | Dug down at most | Banked up at most | One lock lifts | Bends aside at most |
+| ------ | ---------------- | ----------------- | -------------- | ------------------- |
+| Narrow | 5 m              | 5 m               | 4 m            | 140 m               |
+| Broad  | 8 m              | 6.5 m             | 6.5 m          | 180 m               |
+| Ship   | 22 m             | 10 m              | 17 m           | 240 m               |
 
-**What is kept is the kind, the points and the finished line, in whole decimetres,**
-with the locks already built. Every client
-then digs the same canal, and a later change to the way-finding moves none already built.
+- Digging, banking, locks, arches and bends all have a price, and the cheapest whole is taken. So a
+  small hump is cut through, a long rise gets locks, and the line bends only round what would cost
+  more to go through. Ship canals take no arches.
+- Where nothing within the limits works, the line is red, with a mark at the place and the reason.
+- **It shows why.** The line is pale where the land lies right, orange where it is dug down, blue where
+  it is banked up, purple on arches and pink at locks. A view from the side shows land and water.
+- **First the whole route is laid, then it is dug.** Laying touches nothing. It is dug on the player's
+  word, all of it, from one end to the other, exactly as it was shown.
+- The line answers the hand at once. It does not glide or trail behind.
+- The land is judged on the drawn ground, a height every 16 m, without what was built on it. The
+  world's own 100 m heights are too coarse to judge a few metres of digging.
+
+**What is kept is the kind, the points, the finished line, the level at the start and each lock,**
+in whole decimetres and centimetres. Every client then digs the same canal, and a later change to
+the way-finding moves none already built.
 
 ## Consequences
 
@@ -55,14 +67,21 @@ then digs the same canal, and a later change to the way-finding moves none alrea
 - A canal cannot yet join another canal.
 - A small canal drawn close beside rapids can still end up on arches over the river's edge.
 - On the web the field is read before the rivers' levels have settled to the drawn ground.
-- The locks of the stretch ahead are not shown before it is dug, so nor is its price.
-- The time to dig while drawing has not been measured on a GPU.
+- The depth of digging, the banks and the locks are known before anything is dug, so a price can be
+  put on them. There is none yet.
+- The limits are first guesses, to be tuned by playing.
+- The first line over new land waits for the ground to be read back. How long that takes has not been
+  measured on a player's GPU.
 
 ## Alternatives considered
 
 - **A list of links per kind of water** (river to canal, canal to sea). One more rule for each
   pair, and a drop in a river would have had no place in it.
 - **Free splines.** The player would have to find the contours; most results would look wrong.
+- **A line that follows the contours.** It was built and dropped: it wandered for reasons nobody could
+  see, and ignored that builders move the land.
+- **Digging up to each point as it is put down.** Built and dropped: the player could not look at the
+  whole route before committing to it.
 - **Digging the real canal as the pointer moves.** It was built and dropped: the whole canal and its
   locks jumped about with every move of the hand.
 - **Keeping only the points.** Smaller, but any change to the way-finding would move old canals.

@@ -1,13 +1,12 @@
-//! The hand that draws a canal: pins put down one after another, the last one following the
-//! pointer until it is put down too. Up to the pointer the way is only staked out, and glides
-//! after it. A pin put down has the stretch behind it dug, from where the digging stood; what
-//! is dug already stays as it is, line and locks. The last bit before the pin waits, staked
-//! out, until it is known which way it goes on.
+//! The hand that draws a canal, in two steps. First the whole route is laid: pins put down one
+//! after another, the last one following the pointer. The line shows at once where the canal
+//! would run and what it would do to the land; nothing is touched yet. Then, on the player's
+//! word, all of it is dug from one end to the other.
 
 use glam::DVec2;
 
 use crate::cdlod::CdlodRenderer;
-use crate::cdlod::canal::{Class, Sketch, Trouble};
+use crate::cdlod::canal::{Class, Draft, Meets, Sketch, Stop, Trouble};
 use crate::world::World;
 
 /// The pointer has to come this much further before the way is found again (m).
@@ -80,24 +79,21 @@ impl Hand {
     }
 }
 
-/// Points the staked line is kept in.
-const STAKES: usize = 96;
+/// How fast the digging goes along (m/s), and how long it takes at least and at most (s).
+const DIG_MPS: f64 = 220.0;
+const DIG_S: [f64; 2] = [1.5, 8.0];
 
-/// A canal in the making: the hand, the line staked out before it and the digging behind it.
+/// A canal in the making.
 pub struct Build {
     pub hand: Hand,
-    /// The staked line as shown, and as it is meant to become.
-    stakes: Vec<DVec2>,
-    aim: Vec<DVec2>,
-    /// The canal by the first two pins, the first three and so on: None where it could not be dug.
-    laid: Vec<Option<Sketch>>,
-    pins: Vec<DVec2>,
-    /// How far it is dug (m along).
-    dug: f64,
-    /// From where to where the digging goes (m along), and for how long it has (s).
-    digging: Option<(f64, f64, f64)>,
-    closing: bool,
-    pub trouble: Option<Trouble>,
+    /// The route by the pins as they are now, with the pointer's; none while there is only one.
+    laid: Option<Result<Draft, Stop>>,
+    /// The land there is still being read.
+    waits: bool,
+    /// The player has given the word.
+    word: bool,
+    digging: Option<(Draft, f64)>,
+    done: Option<Sketch>,
 }
 
 /// Where the renderer digs.
@@ -108,227 +104,141 @@ pub struct Ground<'a> {
     pub world: &'a World,
 }
 
+/// A piece of the line to show, and what the canal does there.
+pub struct Mark {
+    pub line: [DVec2; 2],
+    pub meets: Option<Meets>,
+}
+
+impl Mark {
+    /// Pale where the land lies right, warm where it is dug down, blue where it is banked up. Locks stand
+    /// out from all of it.
+    pub fn colour(meets: Option<Meets>) -> [u8; 3] {
+        match meets {
+            None => [226, 52, 44],
+            Some(Meets::Level) => [246, 238, 214],
+            Some(Meets::Cut) => [242, 146, 52],
+            Some(Meets::Bank) => [96, 206, 255],
+            Some(Meets::Arches) => [206, 140, 255],
+            Some(Meets::Lock) => [255, 70, 150],
+            Some(Meets::Open) => [150, 200, 230],
+        }
+    }
+}
+
+/// One column of the side view: heights from 0 (bottom) to 1.
+pub struct Column {
+    pub land: f32,
+    pub water: f32,
+    pub meets: Meets,
+}
+
 impl Build {
     pub fn new(class: Class) -> Self {
-        Self {
-            hand: Hand::new(class),
-            stakes: Vec::new(),
-            aim: Vec::new(),
-            laid: Vec::new(),
-            pins: Vec::new(),
-            dug: 0.0,
-            digging: None,
-            closing: false,
-            trouble: None,
-        }
+        Self { hand: Hand::new(class), laid: None, waits: false, word: false, digging: None, done: None }
+    }
+
+    /// Whether the whole route is laid and can be dug.
+    pub fn is_ready(&self) -> bool {
+        self.digging.is_none() && self.hand.pins().len() > 1 && !self.waits && matches!(self.laid, Some(Ok(_)))
+    }
+
+    pub fn is_digging(&self) -> bool {
+        self.digging.is_some()
+    }
+
+    pub fn draft(&self) -> Option<&Draft> {
+        self.digging.as_ref().map(|d| &d.0).or(self.laid.as_ref()?.as_ref().ok())
+    }
+
+    /// What is in the way, and where. A line only just begun is not in trouble yet.
+    pub fn stop(&self) -> Option<Stop> {
+        self.laid.as_ref()?.as_ref().err().copied().filter(|s| s.why != Trouble::Short || self.hand.pins().len() > 1)
+    }
+
+    /// The word to dig the route as it is laid: by the pins, not on to the pointer.
+    pub fn dig(&mut self) {
+        self.word = self.digging.is_none() && self.hand.pins().len() > 1;
     }
 
     /// Lets `dt` seconds go by. `others`: the canals drawn before.
     pub fn step(&mut self, on: &mut Ground, others: &[Sketch], dt: f64) {
-        if !self.hand.is_holding() && self.hand.pins() != self.pins {
-            self.dig(on, others);
-        }
-        if let Some(pins) = self.hand.draft(false) {
-            let ahead = pins.len() > self.hand.pins().len();
-            if ahead || self.hand.is_holding() {
-                self.aim.clear();
-            }
-            if pins.len() > 1 && (ahead || self.hand.is_holding()) {
-                let found = on.cdlod.find_canal(
-                    on.world,
-                    &pins,
-                    self.hand.class,
-                    self.laid.last().and_then(Option::as_ref).filter(|_| ahead),
-                );
-                self.trouble = found.as_ref().err().copied();
-                // Only what is not dug yet; a straight line where there is no way.
-                self.aim = match (found, ahead) {
-                    (Ok(s), false) => s.points(),
-                    (Ok(s), true) => {
-                        let line = s.points();
-                        let from = (self.dug / 8.0) as usize;
-                        line[from.min(line.len() - 2)..].to_vec()
-                    }
-                    (Err(_), _) => {
-                        let front = self
-                            .laid
-                            .last()
-                            .and_then(Option::as_ref)
-                            .map(|s| s.points()[(self.dug / 8.0) as usize]);
-                        front
-                            .into_iter()
-                            .chain(pins[pins.len() - 2..].iter().copied())
-                            .collect()
-                    }
-                };
-            }
-        }
-        self.glide(dt);
-        if let Some((from, to, t)) = &mut self.digging {
+        if let Some((draft, t)) = &mut self.digging {
             *t += dt;
-            let x = (*t / ((*to - *from) / 260.0).clamp(0.8, 4.0)).min(1.0);
-            self.dug = *from + (*to - *from) * x * x * (3.0 - 2.0 * x);
-            on.cdlod.dig_to(on.device, on.queue, self.dug);
+            let long = draft.sketch.long_m();
+            let x = *t / (long / DIG_MPS).clamp(DIG_S[0], DIG_S[1]);
+            on.cdlod.dig_to(on.device, on.queue, if x < 1.0 { long * x } else { f64::MAX });
             if x >= 1.0 {
-                self.digging = None;
+                self.done = self.digging.take().map(|d| d.0.sketch);
             }
-        }
-    }
-
-    /// Digs by the pins as they now are, going on from as many as were there before.
-    fn dig(&mut self, on: &mut Ground, others: &[Sketch]) {
-        let now = self.hand.pins().to_vec();
-        let same = now
-            .iter()
-            .zip(&self.pins)
-            .take_while(|(a, b)| a == b)
-            .count();
-        self.laid.truncate(same.saturating_sub(1));
-        self.pins = now;
-        // Where the digging stood, if that is still part of it.
-        let stood = self
-            .laid
-            .iter()
-            .rev()
-            .flatten()
-            .next()
-            .map_or(0.0, Sketch::settled)
-            .min(self.dug);
-        self.trouble = None;
-        let show = |on: &mut Ground, s: Option<&Sketch>| {
-            on.cdlod.set_drawn_canals(
-                on.device,
-                on.queue,
-                on.world,
-                others.iter().chain(s).cloned().collect(),
-            );
-        };
-        while self.laid.len() + 1 < self.pins.len() {
-            let pins = &self.pins[..self.laid.len() + 2];
-            let before = self.laid.last().and_then(Option::as_ref);
-            let found = on.cdlod.find_canal(on.world, pins, self.hand.class, before);
-            self.trouble = found.as_ref().err().copied();
-            let mut dug = None;
-            if let Ok(s) = found {
-                show(on, Some(&s));
-                self.trouble = on.cdlod.canal_trouble();
-                dug = if self.trouble.is_none() {
-                    on.cdlod.settled_canal()
-                } else {
-                    None
-                };
-            }
-            self.laid.push(dug);
-        }
-        // What cannot be led on stays as it was.
-        let last = self.laid.iter().rev().flatten().next();
-        show(on, last);
-        self.digging = None;
-        self.dug = stood;
-        if let Some(s) = last {
-            on.cdlod.dig_to(on.device, on.queue, stood);
-            if s.settled() > stood + 1.0 {
-                self.digging = Some((stood, s.settled(), 0.0));
-            }
-        }
-        // The rest of the way to the last pin stays staked out.
-        self.aim = last
-            .map(|s| s.points()[(s.settled() / 8.0) as usize..].to_vec())
-            .unwrap_or_default();
-    }
-
-    /// The staked line goes a part of the way to where it should be; its end is always at the
-    /// pointer.
-    fn glide(&mut self, dt: f64) {
-        if self.aim.len() < 2 {
-            self.stakes.clear();
             return;
         }
-        let aim = evenly(&self.aim, STAKES);
-        if self.stakes.is_empty() {
-            self.stakes = vec![aim[0]; STAKES];
-        }
-        let k = 1.0 - (-dt * 8.0).exp();
-        self.stakes
-            .iter_mut()
-            .zip(&aim)
-            .for_each(|(s, a)| *s = s.lerp(*a, k));
-        if let (Some(p), false) = (
-            self.hand.pointer,
-            self.hand.is_holding() || self.hand.given.len() <= self.hand.pins.len(),
-        ) {
-            let off = p - self.stakes[STAKES - 1];
-            for (i, s) in self.stakes.iter_mut().enumerate() {
-                let t = i as f64 / (STAKES - 1) as f64;
-                *s += off * t * t * t;
+        if let Some(pins) = self.hand.draft(self.word) {
+            self.waits = true;
+            if pins.len() < 2 {
+                (self.laid, self.waits) = (None, false);
             }
         }
+        if self.waits
+            && let Some(laid) = on.cdlod.lay_canal(on.device, on.queue, on.world, &self.hand.given, self.hand.class)
+        {
+            (self.laid, self.waits) = (Some(laid), false);
+        }
+        if !self.word || self.waits {
+            return;
+        }
+        self.word = false;
+        let Some(Ok(draft)) = &self.laid else { return };
+        let draft = draft.clone();
+        let all = others.iter().chain([&draft.sketch]).cloned().collect();
+        on.cdlod.set_drawn_canals(on.device, on.queue, on.world, all);
+        if let Some(why) = on.cdlod.canal_trouble() {
+            on.cdlod.set_drawn_canals(on.device, on.queue, on.world, others.to_vec());
+            self.laid = Some(Err(Stop { why, at: self.hand.given[self.hand.given.len() - 1] }));
+            return;
+        }
+        on.cdlod.dig_to(on.device, on.queue, 0.0);
+        self.digging = Some((draft, 0.0));
     }
 
-    /// The staked line as dashes `dash_m` long.
-    pub fn dashes(&self, dash_m: f64) -> Vec<[DVec2; 2]> {
-        let long: f64 = self.stakes.windows(2).map(|w| w[0].distance(w[1])).sum();
-        let n = (long / dash_m).floor() as usize;
-        if n < 2 {
-            return Vec::new();
-        }
-        let p = evenly(&self.stakes, n + 1);
-        p.windows(2).step_by(2).map(|w| [w[0], w[1]]).collect()
-    }
-
-    /// No more pins: the rest is dug too, and then `done` gives it away.
-    pub fn close(&mut self) {
-        self.closing = true;
-        self.stakes.clear();
-        self.aim.clear();
-        self.hand.point(None);
-        if let (None, Some(s)) = (self.digging, self.laid.iter().rev().flatten().next()) {
-            let to = (s.points().len() - 1) as f64 * 8.0;
-            self.digging = (to > self.dug + 1.0).then_some((self.dug, to, 0.0));
-        }
-    }
-
-    /// The canal, once it is closed and dug to its end.
-    pub fn done(&mut self, on: &mut Ground) -> Option<Sketch> {
-        if !self.closing {
-            return None;
-        }
-        let Some(done) = self.laid.iter().rev().flatten().next().cloned() else {
-            self.closing = false;
-            return None;
-        };
-        if self.digging.is_some() {
-            return None;
-        }
-        if self.dug + 9.0 < (done.points().len() - 1) as f64 * 8.0 {
-            self.close();
-            return None;
-        }
-        on.cdlod.dig_to(on.device, on.queue, f64::MAX);
+    /// The canal, once it is dug to its end.
+    pub fn done(&mut self) -> Option<Sketch> {
+        let done = self.done.take()?;
         *self = Self::new(self.hand.class);
         Some(done)
     }
-}
 
-/// `n` points at even distances along a line.
-fn evenly(line: &[DVec2], n: usize) -> Vec<DVec2> {
-    let mut far = vec![0.0];
-    line.windows(2)
-        .for_each(|w| far.push(far[far.len() - 1] + w[0].distance(w[1])));
-    let long = far[far.len() - 1].max(1e-6);
-    let mut k = 0;
-    (0..n)
-        .map(|i| {
-            let s = long * i as f64 / (n - 1) as f64;
-            while k + 2 < far.len() && far[k + 1] < s {
-                k += 1;
+    /// The line to show while the route is being laid.
+    pub fn marks(&self) -> Vec<Mark> {
+        match &self.laid {
+            _ if self.digging.is_some() => Vec::new(),
+            Some(Ok(d)) => d.crosses.windows(2).map(|w| Mark { line: [w[0].at, w[1].at], meets: Some(w[1].meets) }).collect(),
+            // As it was drawn, in red where something is in the way.
+            Some(Err(_)) => {
+                let meets = self.stop().is_none().then_some(Meets::Level);
+                self.hand.given.windows(2).map(|w| Mark { line: [w[0], w[1]], meets }).collect()
             }
-            line[k].lerp(
-                line[k + 1],
-                ((s - far[k]) / (far[k + 1] - far[k]).max(1e-6)).clamp(0.0, 1.0),
-            )
-        })
-        .collect()
+            None => Vec::new(),
+        }
+    }
+
+    /// The canal from the side, `n` columns wide: how the land and the water lie along it.
+    pub fn side(&self, n: usize) -> Vec<Column> {
+        let Some(d) = self.draft().filter(|_| n > 1) else { return Vec::new() };
+        let all = d.crosses.iter().flat_map(|c| [c.land, c.water]);
+        let (lo, hi) = all.fold((f64::MAX, f64::MIN), |(a, b), y| (a.min(y), b.max(y)));
+        // Small canals on flat land do not look like mountain railways.
+        let tall = (hi - lo).max(16.0);
+        let up = |y: f64| (0.12 + 0.76 * (y - lo) / tall) as f32;
+        (0..n)
+            .map(|i| {
+                let q = i as f64 / (n - 1) as f64 * (d.crosses.len() - 1) as f64;
+                let (a, b) = (&d.crosses[q as usize], &d.crosses[(q as usize + 1).min(d.crosses.len() - 1)]);
+                let c = if q.fract() < 0.5 { a } else { b };
+                Column { land: up(a.land + (b.land - a.land) * q.fract()), water: up(c.water), meets: c.meets }
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -358,26 +268,11 @@ mod tests {
     }
 
     #[test]
-    fn the_staked_line_glides_and_ends_at_the_pointer() {
+    fn nothing_can_be_dug_before_the_route_is_laid() {
         let mut b = Build::new(Class::Narrow);
-        let to = DVec2::new(600.0, 0.0);
-        b.aim = vec![DVec2::ZERO, DVec2::new(300.0, 80.0), to];
+        assert!(!b.is_ready());
         b.hand.put(DVec2::ZERO);
-        b.hand.point(Some(to));
-        b.hand.draft(false);
-        b.glide(0.03);
-        let first = b.stakes.clone();
-        b.glide(0.03);
-        assert_eq!(b.stakes[STAKES - 1], to);
-        assert!(
-            first
-                .iter()
-                .zip(&b.stakes)
-                .all(|(p, q)| p.distance(*q) < 90.0),
-            "no jumps"
-        );
-        (0..200).for_each(|_| b.glide(0.03));
-        assert!(b.stakes[STAKES / 2].distance(DVec2::new(300.0, 80.0)) < 12.0);
-        assert!(b.dashes(20.0).len() > 10);
+        b.dig();
+        assert!(!b.is_ready() && !b.is_digging());
     }
 }

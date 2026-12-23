@@ -77,19 +77,20 @@ impl RiverGround {
         points: &[[f32; 2]],
         on_streams: bool,
     ) -> Pending {
-        self.read(device, queue, scene_bg, points, on_streams, &self.pipeline, 1)
+        self.read(device, queue, scene_bg, points, if on_streams { 1.0 } else { 0.0 }, &self.pipeline, 1)
     }
 
     /// Reads the drawn ground, streams included, at each of `points`: four values a point (bed,
-    /// water level, bank distance, moisture).
+    /// water level, bank distance, moisture). `bare`: as it was before anything was built.
     pub fn start_rail(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene_bg: &wgpu::BindGroup,
         points: &[[f32; 2]],
+        bare: bool,
     ) -> Pending {
-        self.read(device, queue, scene_bg, points, false, &self.rail_pipeline, 4)
+        self.read(device, queue, scene_bg, points, if bare { 2.0 } else { 0.0 }, &self.rail_pipeline, 4)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -99,7 +100,7 @@ impl RiverGround {
         queue: &wgpu::Queue,
         scene_bg: &wgpu::BindGroup,
         points: &[[f32; 2]],
-        on_streams: bool,
+        what: f32,
         pipeline: &wgpu::ComputePipeline,
         values: usize,
     ) -> Pending {
@@ -107,7 +108,7 @@ impl RiverGround {
         let probes: Vec<[f32; 4]> = (0..n)
             .map(|i| {
                 let p = points.get(i).copied().unwrap_or([0.0, 0.0]);
-                [p[0], p[1], PROBE_TEXEL_M, if on_streams { 1.0 } else { 0.0 }]
+                [p[0], p[1], PROBE_TEXEL_M, what]
             })
             .collect();
         let probe_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

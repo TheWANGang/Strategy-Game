@@ -41,6 +41,9 @@ var<private> g_under: f32;
 var<private> g_open: f32;
 var<private> g_works_at: vec2<f32> = vec2<f32>(1e30, 1e30);
 
+// Asked for the land as it was before anything was built.
+var<private> g_bare: bool;
+
 fn works_find(xz: vec2<f32>) {
     if all(xz == g_works_at) {
         return;
@@ -51,7 +54,7 @@ fn works_find(xz: vec2<f32>) {
     g_ramp = vec2<f32>(-1e5, 1e5);
     g_under = 1e4;
     g_open = 1e4;
-    if works_words[3] == 0u {
+    if works_words[3] == 0u || g_bare {
         return;
     }
     let dims = vec2<i32>(vec2<u32>(works_words[0], works_words[1]));

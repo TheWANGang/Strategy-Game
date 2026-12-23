@@ -806,7 +806,7 @@ fn river_warp(xz: vec2<f32>) -> vec2<f32> {
 struct RiverProbe {
     xz: vec2<f32>,
     texel: f32,
-    on_stream: f32, // 1: where the stream line through xz is drawn; 0: xz itself
+    on_stream: f32, // 1: where the stream line through xz is drawn; 0: xz itself; 2: without any works
 }
 @group(2) @binding(0) var<storage, read> rg_probe: array<RiverProbe>;
 @group(2) @binding(1) var<storage, read_write> rg_ground: array<f32>;
@@ -837,6 +837,7 @@ fn cs_rail_ground(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i >= arrayLength(&rg_ground) / 4u {
         return;
     }
+    g_bare = rg_probe[i].on_stream > 1.5;
     var g = synth_at(rg_probe[i].xz, rg_probe[i].texel)[0];
     // A canal is water even where only a lock or an aqueduct holds it. A bridge over a large
     // one clears its works; for masts it opens (railway.rs `Lift`).

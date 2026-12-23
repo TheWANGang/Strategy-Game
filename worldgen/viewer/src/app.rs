@@ -7,12 +7,16 @@ use crate::cdlod::borders::{self, HoverKind};
 use crate::cdlod::config::ScaleConfig;
 use crate::cdlod::{self, CdlodRenderer, canal};
 use crate::cdlod::weather::Weather;
-use crate::draw::{Build, Ground};
+use crate::draw::{Build, Ground, Mark};
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
 use crate::regions;
 use crate::view::{self, Camera};
 use crate::world::{self, World};
+
+/// Colours of the side view.
+const SIDE_LAND: [u8; 3] = [98, 84, 62];
+const SIDE_WATER: [u8; 3] = [52, 134, 190];
 
 #[derive(Debug, Clone, PartialEq)]
 struct GenRequest {
@@ -884,10 +888,10 @@ impl ViewerApp {
                             world: w,
                         };
                         if self.finish_canal {
-                            build.close();
+                            build.dig();
                         }
                         build.step(&mut on, &self.drawn, f64::from(dt));
-                        self.drawn.extend(build.done(&mut on));
+                        self.drawn.extend(build.done());
                     }
                     None => {
                         self.cdlod
@@ -955,11 +959,14 @@ impl ViewerApp {
                 let at = cam.shows(screen, glam::DVec3::new(p.x, ground(p), p.y));
                 avail.min + egui::vec2(at[0], at[1]) / ppp
             };
-            for [a, b] in build.dashes(f64::from(cam.half_m) / 60.0) {
-                paint.line_segment(
-                    [shows(a), shows(b)],
-                    egui::Stroke::new(3.0, egui::Color32::from_rgb(246, 238, 214)),
-                );
+            for m in build.marks() {
+                let [r, g, b] = Mark::colour(m.meets);
+                let wide = if m.meets == Some(canal::Meets::Lock) { 7.0 } else { 3.5 };
+                paint.line_segment(m.line.map(shows), egui::Stroke::new(wide, egui::Color32::from_rgb(r, g, b)));
+            }
+            if let Some(stop) = build.stop() {
+                let [r, g, b] = Mark::colour(None);
+                paint.circle_stroke(shows(stop.at), 11.0, egui::Stroke::new(3.0, egui::Color32::from_rgb(r, g, b)));
             }
             for p in build.hand.pins() {
                 let y = view::ground_m(
@@ -971,6 +978,28 @@ impl ViewerApp {
                 let at = cam.shows(screen, glam::DVec3::new(p.x, y, p.y));
                 let at = avail.min + egui::vec2(at[0], at[1]) / ppp;
                 paint.circle(at, 6.0, egui::Color32::from_rgb(246, 238, 214), egui::Stroke::new(2.0, egui::Color32::from_rgb(30, 26, 34)));
+            }
+            // The canal from the side: what it does to the land, and why.
+            let wide = (avail.width() * 0.6).min(760.0);
+            let foot = egui::Rect::from_min_size(
+                egui::pos2(avail.center().x - wide * 0.5, avail.bottom() - 132.0),
+                egui::vec2(wide, 120.0),
+            );
+            let columns = build.side(wide as usize);
+            if !columns.is_empty() {
+                paint.rect_filled(foot, 4.0, egui::Color32::from_rgba_unmultiplied(30, 26, 34, 225));
+            }
+            for (i, c) in columns.iter().enumerate() {
+                let x = foot.left() + i as f32 + 0.5;
+                let y = |v: f32| foot.bottom() - v * foot.height();
+                let bar = |a: f32, b: f32, [r, g, k]: [u8; 3]| {
+                    paint.line_segment([egui::pos2(x, y(a)), egui::pos2(x, y(b))], egui::Stroke::new(1.0, egui::Color32::from_rgb(r, g, k)));
+                };
+                bar(0.0, c.land, SIDE_LAND);
+                if c.meets != canal::Meets::Level && c.meets != canal::Meets::Open {
+                    bar(c.land, c.water, Mark::colour(Some(c.meets)));
+                }
+                bar(c.water - 0.02, c.water + 0.02, SIDE_WATER);
             }
         }
         if self.hover.is_some() {
@@ -1000,10 +1029,24 @@ impl ViewerApp {
                     }
                 }
             });
-            if let Some(build) = &self.build {
-                ui.label(egui::RichText::new("Click to start and to bend it on the way. Drag a point to move it, right-click to take the last one back. Enter: build · Esc: leave").weak().small());
-                if let Some(t) = build.trouble {
-                    ui.colored_label(egui::Color32::YELLOW, t.say());
+            if let Some(build) = &mut self.build {
+                ui.label(egui::RichText::new("1. Lay the route: click from point to point. Drag a point to move it, right-click to take the last one back. The canal keeps to your line and moves the land for it; it bends aside only where that would take more than its size allows.").weak().small());
+                ui.horizontal_wrapped(|ui| {
+                    use canal::Meets::{Arches, Bank, Cut, Level, Lock};
+                    for (meets, name) in [(Level, "as it lies"), (Cut, "dug down"), (Bank, "banked up"), (Arches, "arches"), (Lock, "lock")] {
+                        let [r, g, b] = Mark::colour(Some(meets));
+                        ui.label(egui::RichText::new(name).small().color(egui::Color32::from_rgb(r, g, b)));
+                    }
+                });
+                if let Some(d) = build.draft() {
+                    ui.label(d.say());
+                }
+                if let Some(stop) = build.stop() {
+                    ui.colored_label(egui::Color32::from_rgb(200, 70, 60), stop.why.say());
+                }
+                let word = egui::Button::new(if build.is_digging() { "Digging…" } else { "2. Dig it (Enter)" });
+                if ui.add_enabled(build.is_ready(), word).clicked() {
+                    build.dig();
                 }
             } else if !self.drawn.is_empty() && ui.button("Fill in the last canal").clicked() {
                 self.drawn.pop();
@@ -1013,9 +1056,10 @@ impl ViewerApp {
 
     /// Clicks and drags while a canal is being drawn. `at`: the ground under the pointer.
     fn act_on_canal(&mut self, response: &egui::Response, at: Option<glam::DVec2>, reach_m: f64) {
-        let Some(Build { hand, .. }) = &mut self.build else {
+        let Some(build) = self.build.as_mut().filter(|b| !b.is_digging()) else {
             return;
         };
+        let hand = &mut build.hand;
         if response.drag_started_by(egui::PointerButton::Primary) {
             hand.hold(at.and_then(|p| hand.pin_at(p, reach_m)));
         }
