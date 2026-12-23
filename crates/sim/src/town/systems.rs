@@ -215,12 +215,11 @@ pub fn leave(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// While people are content on average, there is a bed to spare and a trading post joins the village
-/// to the world, somebody moves in every few days.
+/// While people are content on average and there is a bed to spare, somebody moves in every few
+/// days. Whether that should take a trading post (Iulia's table says so) is still open.
 pub fn arrive(w: &mut Town, events: &mut Vec<Event>) {
-    let joined = w.finished(BuildingKind::TradingPost).next().is_some();
     let content = Mood::at(w.happiness()) >= Mood::Content;
-    let welcoming = joined && content && w.beds() > w.population();
+    let welcoming = content && w.beds() > w.population();
     if !welcoming {
         w.set_since_arrival(0);
         return;

@@ -41,7 +41,7 @@ browser) empties the first village for you to build up, and lets you found more:
 [ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Give peasants jobs (farmer,
 tree keeper, herder, woodcutter, hunter, fisher, priest, builder) and put up houses, farms, orchards, animal farms, woodcutter's huts, huntsman's
 cabins, fisheries, churches and a trading post, so that everybody has food of two kinds,
-warmth, a home, a church and a trading post. Content villages with a trading post and a free bed grow.
+warmth, a home, a church and a trading post. Content villages with a free bed grow.
 
 Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
 
@@ -70,7 +70,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   have it met.
 - Food, warmth and a home are needs; a second kind of food, a church, drinks (not made yet) and a trading post wants. Needs make 35% of
   happiness and wants the rest. Below 50% people work 10% slower, below 25% 20%; from 50%
-  newcomers come if there is a trading post, and from 75% people learn at church.
+  newcomers come, and from 75% people learn at church.
 - People without work, and builders with nothing to build, gather their own food and wood. Only
   those who go without a need for some two weeks leave; the panel says who and when.
 - Building graphics are placeholders: whatever the renderer already had.

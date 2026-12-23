@@ -687,7 +687,7 @@ impl TownPlay {
         };
         egui::Grid::new("needs").num_columns(2).show(ui, |ui| {
             let mood = mood_name(Mood::at(t.happiness())).0;
-            let hint = "Needs make 35% of it, wants the rest. From 50% on newcomers come if there is a trading post and a free bed";
+            let hint = "Needs make 35% of it, wants the rest. From 50% on newcomers come if there is a free bed";
             bar(ui, "Happiness", t.happiness(), format!("{mood}. {hint}"));
             // Needs first, then wants.
             let (needs, wants): (Vec<Need>, Vec<Need>) = Need::ALL.iter().partition(|n| n.is_basic());
@@ -699,7 +699,7 @@ impl TownPlay {
                     Need::Variety => "Want. One more food a day each, of a second kind: grain, fruit or meat",
                     Need::Community => "Want. A seat in a church. Each priest who can read serves 25",
                     Need::Drinks => "Want. Beer, wine or mead. Nothing makes any yet",
-                    Need::Connection => "Want. A finished trading post does for everybody. Without one nobody moves in",
+                    Need::Connection => "Want. A finished trading post does for everybody",
                 };
                 let kind = if n.is_basic() { "" } else { " (want)" };
                 bar(ui, &format!("{}{kind}", need_name(n)), t.need(n), hint.to_string());

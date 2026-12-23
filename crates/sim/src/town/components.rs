@@ -322,7 +322,7 @@ pub enum Need {
     Community,
     /// Beer, wine or mead. Nothing makes any yet.
     Drinks,
-    /// A trading post. Without one nobody moves in either ([`super::systems::arrive`]).
+    /// A trading post.
     Connection,
 }
 

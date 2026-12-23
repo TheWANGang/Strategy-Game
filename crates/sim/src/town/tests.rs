@@ -383,7 +383,7 @@ fn a_church_teaches_a_tenth_of_the_content() {
 }
 
 /// The plain things to do first, on land as wooded as it is round a village, are enough to
-/// live on, even when a good part of the wood goes on a church. With a trading post they grow.
+/// live on and grow, even when a good part of the wood goes on a church or a trading post.
 #[test]
 fn a_plain_opening_is_forgiven_a_luxury() {
     for luxury in [
@@ -413,8 +413,7 @@ fn a_plain_opening_is_forgiven_a_luxury() {
         after.extend(days(&mut w, 100));
         assert!(!after.contains(&Event::Left), "{luxury:?}");
         let grew = w.population() > FIRST_PEOPLE;
-        let joined = luxury == Some(BuildingKind::TradingPost);
-        assert_eq!(grew, joined, "{luxury:?}: {}", w.population());
+        assert_eq!(grew, luxury.is_some(), "{luxury:?}: {}", w.population());
     }
 }
 
@@ -550,20 +549,22 @@ fn orchards_grow_where_fruit_does() {
 }
 
 #[test]
-fn nobody_moves_in_without_a_trading_post() {
-    let grows = |post| {
-        let mut w = Town::with(7, plots(), 8, Stock::new(9000, 9000, 9000));
+fn any_one_want_brings_people_in_and_it_need_not_be_a_trading_post() {
+    let grows = |church| {
+        let mut w = Town::with(7, plots(), 8, Stock::new(9000, 9000, 0));
+        // They come in good spirits, which has to wear off first.
+        days(&mut w, 40);
         build(&mut w, 4, BuildingKind::House);
-        build(&mut w, 5, BuildingKind::Church);
-        if post {
-            build(&mut w, 6, BuildingKind::TradingPost);
+        if church {
+            build(&mut w, 5, BuildingKind::Church);
         }
         set(&mut w, Job::Builder, 8);
         days(&mut w, 25);
         set(&mut w, Job::Builder, 0);
-        set(&mut w, Job::Priest, 2);
+        if church {
+            set(&mut w, Job::Priest, 2);
+        }
         days(&mut w, 100);
-        assert!(w.happiness() >= Permille::new(500));
         w.population() > 8
     };
     assert_eq!([grows(false), grows(true)], [false, true]);

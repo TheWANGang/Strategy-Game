@@ -52,8 +52,8 @@ more in the parcels around it.
 
 - **Give people jobs** with + and −. People without a job gather their own food and wood, so
   the village looks after itself until you ask something of it.
-- **To grow,** build a trading post, then houses. Nobody moves in without a trading post. It takes 120
-  wood, so don't spend the first wood on a church.
+- **To grow,** build a house and provide one want: a second kind of food, a church with priests, or a
+  trading post.
 - **To make people happy,** provide three wants: a trading post, a church with priests, and a second
   kind of food. Beer, wine and mead can't be made yet.
 - **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
@@ -136,7 +136,7 @@ all of them are used equally.
 | Varied food (want), once the need is met | As for food | +1 | +1 | +1 |
 | Community (want) | Church, alehouse | 1 | 2 | 1 |
 | Drinks (want) | Beer, wine, mead | 1 | 2 | 2 |
-| Connection (want) | Trading post. Without one nobody moves in | 1 | 1 | 1 |
+| Connection (want) | Trading post | 1 | 1 | 1 |
 | Crafts (want) | Workshop | 0 | 1 | 0 |
 
 In the demo so far, for peasants:
@@ -315,7 +315,8 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 9. Does sending goods take people or carts, and can a load be sent again every few days by itself?
 10. Can people move from one village to another?
 11. Which other resources are there, and can fish run out too?
-12. Should a woodcutter's hut still make 10 wood? A home burns 1 a day, so one hut heats 40 people and
+12. Should it take a trading post for people to move in? For now it doesn't.
+13. Should a woodcutter's hut still make 10 wood? A home burns 1 a day, so one hut heats 40 people and
     the rest piles up.
 
 ## For developers
