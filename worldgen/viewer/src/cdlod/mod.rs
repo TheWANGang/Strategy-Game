@@ -17,6 +17,7 @@ mod citizens_flock;
 mod citizens_railway;
 mod citizens_roads;
 mod citizens_village;
+mod citizens_wolves;
 pub mod river_sdf;
 mod roads;
 pub mod settlement;
@@ -324,6 +325,9 @@ pub struct CdlodRenderer {
     pub warships_on: bool,
     /// Some fields are pasture with sheep on it, seen with People on. Not used in the app yet.
     sheep_on: bool,
+    /// Packs of wolves about the villages, with or without People. Not used in the app yet.
+    wolves_on: bool,
+    packs: Vec<citizens_wolves::Pack>,
     ships: ships::Ships,
     rail_pending: Option<(railway::Survey, river_level::Pending)>,
     /// The lines' earthworks for `synth_at` (rail_ground.wgsl).
@@ -581,6 +585,8 @@ impl CdlodRenderer {
             rail_survey: None,
             warships_on: std::env::var("WARSHIPS").is_ok_and(|v| v != "0"),
             sheep_on: std::env::var("SHEEP").is_ok_and(|v| v != "0"),
+            wolves_on: std::env::var("WOLVES").is_ok_and(|v| v != "0"),
+            packs: Vec::new(),
             ships: ships::Ships::default(),
             rail_pending: None,
             rail_ground_buf,
@@ -825,6 +831,7 @@ impl CdlodRenderer {
                 st.lay_to_grass();
             }
         }
+        self.packs = if self.wolves_on { citizens_wolves::packs(world, self.scale.cell_m, &segs, &self.settlements) } else { Vec::new() };
         self.grow_villages(self.village_density);
         self.settle_villages();
         self.upload_rivers(device, segs);
@@ -932,13 +939,21 @@ impl CdlodRenderer {
     }
 
     /// Where a view of a railway (railway.rs `site`), of the `ship` or of the n-th flock of sheep
-    /// (`flock3`) should look, for the headless tools.
+    /// (`flock3`) or pack of wolves (`pack0`) should look, for the headless tools.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
         let time_s = self.time_override_s.unwrap_or(0.0) as f64;
         if let Some(n) = tag.strip_prefix("flock") {
             let mut all = self.settlements.iter().flat_map(citizens_flock::flocks);
             return all.nth(n.parse().unwrap_or(0)).map(|f| f.site(time_s));
+        }
+        if let Some(n) = tag.strip_prefix("pack") {
+            return self.packs.get(n.parse().unwrap_or(0)).map(|p| {
+                let at = p.site(time_s);
+                // They den in the hills, where a view aimed at sea level looks past them.
+                let y = self.heights.band(at.x as f32, at.z as f32).map_or(0.0, |(lo, hi)| f64::from(lo + hi) * 0.5 + 6.0);
+                DVec3::new(at.x, y, at.z)
+            });
         }
         if tag == "ship" { self.ships.site(time_s) } else { self.railways.site(tag, time_s) }
     }
@@ -1501,6 +1516,9 @@ impl CdlodRenderer {
             }
             self.traffic.people(&mut crowd);
             citizens_railway::people(&self.railways, &mut crowd);
+        }
+        if crowd.is_seen() {
+            self.packs.iter().for_each(|p| p.wolves(&mut crowd));
         }
         // Who has fed the fire in view, and when, sets how it burns.
         let mut fire_heat = 1.0;

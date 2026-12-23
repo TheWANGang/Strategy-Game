@@ -29,6 +29,13 @@ const CAT_STRIDE: f64 = 0.6;
 /// A sheep's unit of height (m), about its length: life size, doubled as people are.
 const SHEEP_M: f64 = 2.6;
 const SHEEP_STRIDE: f64 = 0.48;
+/// A wolf's unit of height (m), about its length from nose to rump: a fifth over life size as
+/// people are drawn, so that it is feared beside them. A leader is bigger still.
+const WOLF_M: f64 = 3.5;
+const ALPHA_M: f64 = 4.1;
+const WOLF_STRIDE: f64 = 0.95;
+/// A double step at the run covers this many at the trot.
+const RUN_STRIDES: f64 = 2.1;
 /// Heights in dabs between which people come into view, each at their own.
 const SEEN_FROM: f64 = 2.0;
 const ALL_SEEN: f64 = 3.6;
@@ -55,6 +62,10 @@ pub enum Act {
     /// Sheep: head down in the grass, and lambs leaping about.
     Graze = 11,
     Frisk = 12,
+    /// Wolves: muzzle to the sky, flat out, and at bay with their teeth bare.
+    Howl = 13,
+    Run = 14,
+    Snarl = 15,
 }
 
 /// Keep in step with `LOAD_*` in art/citizens.wgsl.
@@ -95,6 +106,9 @@ pub enum Dress {
     Sheep = 11,
     Ram = 12,
     Lamb = 13,
+    /// Wolves (art/wolves.wgsl), and the leader of a pack. 14 to 16 are kept for cattle.
+    Wolf = 17,
+    Alpha = 18,
 }
 
 impl Dress {
@@ -107,6 +121,8 @@ impl Dress {
         match self {
             Self::Cat | Self::ParsonPuss => (CAT_M, CAT_STRIDE),
             Self::Sheep | Self::Ram | Self::Lamb => (SHEEP_M, SHEEP_STRIDE),
+            Self::Wolf => (WOLF_M, WOLF_STRIDE),
+            Self::Alpha => (ALPHA_M, WOLF_STRIDE),
             _ => (TALL_M, STRIDE),
         }
     }
@@ -204,6 +220,7 @@ impl Crowd {
 
     pub fn add(&mut self, c: &Citizen) {
         let (tall, stride) = c.dress.size();
+        let stride = if c.act == Act::Run { stride * RUN_STRIDES } else { stride };
         let tall = tall * (0.94 + 0.14 * share(c.id, 1)) * if c.child { 0.62 } else { 1.0 };
         // Each comes into view at a zoom of their own.
         let from = SEEN_FROM + (ALL_SEEN - SEEN_FROM) * share(c.id, 2);
