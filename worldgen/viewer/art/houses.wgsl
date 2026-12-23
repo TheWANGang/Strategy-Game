@@ -28,11 +28,17 @@ const ROOF_THATCH: u32 = 0u;
 const ROOF_TILE: u32 = 1u;
 const WALL_TIMBER: u32 = 0u;
 const WALL_STONE: u32 = 1u;
+const WALL_BOARDS: u32 = 2u;
+const FRAME_CLOSE: u32 = 1u;
+const FRAME_CROSSED: u32 = 2u;
+const FRAME_COB: u32 = 3u;
 
 // Cells (m, as drawn): a bundle of thatch across and down the slope, a tile, a stone.
 const THATCH_CELL_M: vec2<f32> = vec2<f32>(0.62, 1.15);
 const TILE_CELL_M: vec2<f32> = vec2<f32>(0.5, 0.6);
 const STONE_CELL_M: vec2<f32> = vec2<f32>(1.1, 0.6);
+// How far an upper storey stands out over the lower (m).
+const JETTY_M: f32 = 0.65;
 const HEDGE_CELL_M: f32 = 0.55;
 // Bridges: how far piers reach below the banks, the bank at either end, a parapet's height.
 const BRIDGE_DEEP_M: f32 = 9.0;
@@ -45,6 +51,8 @@ const PART_CHIMNEY: u32 = 2u;
 const PART_COUNTER: u32 = 3u;
 const PART_FRAME: u32 = 4u;  // bare timbers, scaffolding, a stack of beams
 const PART_RUBBLE: u32 = 5u; // what has fallen in
+const PART_DORMER: u32 = 6u;
+const PART_PORCH: u32 = 7u;  // its little roof
 
 // The share of its height that an arcade stands open below.
 const ARCADE_OPEN: f32 = 0.44;
@@ -75,6 +83,32 @@ fn house_style(h: HouseF) -> HouseStyle {
     o.undone = f32((s >> 17u) & 127u) / 127.0;
     o.ruin = f32((s >> 24u) & 127u) / 127.0;
     return o;
+}
+
+struct HouseTrim {
+    wash: u32,
+    frame: u32,
+    shade: u32,
+    shutters: u32,
+    dormers: u32,
+    stack: u32, // chimney: 0 through the ridge, 1 up one end, 2 up both
+    porch: bool,
+    jetty: bool,
+    outshot: bool,
+}
+
+// Unpacks `Trim::packed` (settlement.rs).
+fn house_trim(h: HouseF) -> HouseTrim {
+    let s = h.seed.y;
+    return HouseTrim(s & 3u, (s >> 2u) & 3u, (s >> 4u) & 3u, (s >> 6u) & 3u, (s >> 8u) & 3u, (s >> 10u) & 3u,
+        ((s >> 12u) & 1u) == 1u, ((s >> 13u) & 1u) == 1u, ((s >> 14u) & 1u) == 1u);
+}
+
+// Where along the street side the door is (`doorstep` in citizens_village.rs).
+fn door_x(h: HouseF) -> f32 {
+    let len = h.pos_yaw.w;
+    let bays = max(round(len / 3.6), 1.0);
+    return (floor(bays * 0.5) + 0.5) * len / bays - len * 0.5;
 }
 
 // A random value in 0..1 that belongs to the building.
@@ -299,7 +333,8 @@ fn works_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
     let up = 1.0 - st.undone;
     let foot = 2.0;
     let ax = abs(q.x);
-    let az = abs(q.z);
+    // (A lower storey set back under the upper one.)
+    let az = abs(q.z) + select(0.0, JETTY_M, house_trim(h).jetty && q.y < wall * 0.5);
     let b = max(0.2, px * 0.45); // half a timber
     let planes = roof_planes(q, h, st, px);
     let over = max(planes.x, planes.y); // above the roof's surface
@@ -364,7 +399,7 @@ fn works_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
         let full = wall + roof * 1.16;
         let high = full * turn(up, 0.3, 0.7) * (1.0 - 0.8 * smoothstep(0.72, 1.0, st.ruin));
         if high > 0.5 && 2.0 * cw > px {
-            let stack = sd_box(q - vec3<f32>(chimney_x(h), high * 0.5 - 0.5, 0.0), vec3<f32>(cw * 1.25, high * 0.5 + 0.5, cw));
+            let stack = sd_box(to_stack(q, h) - vec3<f32>(0.0, high * 0.5 - 0.5, 0.0), vec3<f32>(cw * 1.25, high * 0.5 + 0.5, cw));
             out = works_add(out, stack, PART_CHIMNEY);
         }
     }
@@ -397,7 +432,58 @@ fn works_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
         let high = 0.16 * wid * smoothstep(0.2, 0.75, st.ruin) * (1.0 - 0.6 * smoothstep(0.75, 1.0, st.ruin)) * (heap - 0.25);
         out = works_add(out, max(q.y - high, max(out2 - 0.7, -foot - q.y)) * 0.7, PART_RUBBLE);
     }
+    // Dormers, porch and back room come last and go first.
+    let more = trim_sdf(q, h, turn(up, 0.7, 0.97) * (1.0 - turn(st.ruin, 0.05, 0.4)), px);
+    out = works_add(out, more.x, u32(more.y));
     return vec2<f32>(out.x * 0.75, out.y);
+}
+
+// What is built on to the plain gabled shape, `there` of the way to its full size. Each part
+// also shrinks away before it is too small for the pixels.
+fn trim_sdf(q: vec3<f32>, h: HouseF, there: f32, px: f32) -> vec2<f32> {
+    var out = vec2<f32>(1e3, f32(PART_WALL));
+    let tr = house_trim(h);
+    let k = there * (1.0 - smoothstep(0.7, 1.3, px));
+    if (h.seed.y >> 8u) == 0u || k < 0.03 {
+        return out;
+    }
+    let hl = h.pos_yaw.w * 0.5;
+    let hw = h.dims.x * 0.5;
+    let wall = h.dims.y;
+    let roof = h.dims.z;
+    // To the street.
+    let z = q.z * sign(h.dims.w);
+    if tr.outshot {
+        // One long slope at the back, down over a low room.
+        let deep = 0.24 * h.dims.x * k;
+        let out_z = -z - hw;
+        let top = (q.y - wall + 0.15 + out_z * 0.55) * 0.87;
+        let body = max(max(abs(q.x) - hl * 0.86, max(out_z - deep, -out_z - 0.3)), max(top, -2.0 - q.y));
+        out = vec2<f32>(body, f32(PART_WALL));
+    }
+    if tr.dormers > 0u {
+        let x = abs(select(abs(q.x) - hl * 0.5, q.x, tr.dormers == 1u));
+        let half = 1.2 * k;
+        let front = hw * 0.76;
+        let eaves = wall + roof * 0.24 + 1.45 * k;
+        let gable = eaves + 1.15 * k * (1.0 - x / (half + 0.01));
+        let d = max(max(x - half, max(z - front, -z)), max((q.y - gable) * 0.7, wall - q.y));
+        out = works_add(out, d, PART_DORMER);
+    }
+    if tr.porch {
+        let x = abs(q.x - door_x(h));
+        let from_wall = z - hw + select(0.0, JETTY_M, tr.jetty);
+        let deep = 2.4 * k;
+        let half = 1.8 * k;
+        let eaves = min(3.7, wall * 0.72);
+        let y = eaves + 1.3 * k * (1.0 - x / half);
+        let lid = max(abs(q.y - y) - max(0.17, px * 0.45), max(x - half, max(from_wall - deep, -from_wall - 0.2)));
+        out = works_add(out, lid * 0.75, PART_PORCH);
+        let post = max(0.15, px * 0.4);
+        let posts = max(max(abs(x - half + 0.3), abs(from_wall - deep + 0.3)) - post, max(q.y - eaves - 0.2, -1.5 - q.y));
+        out = works_add(out, posts, PART_FRAME);
+    }
+    return out;
 }
 
 // x: distance, y: part.
@@ -442,7 +528,9 @@ fn house_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
     }
     // Walls, with a footing running a little below the floor.
     let foot = 2.0;
-    var walls = sd_box(q - vec3<f32>(0.0, (wall - foot) * 0.5, 0.0), vec3<f32>(len * 0.5, (wall + foot) * 0.5, wid * 0.5));
+    // They end a little way up under the eaves, or their tops would show where a roof sags.
+    let plate = wall - 0.5 * house_eave(h, px);
+    var walls = sd_box(q - vec3<f32>(0.0, (plate - foot) * 0.5, 0.0), vec3<f32>(len * 0.5, (plate + foot) * 0.5, wid * 0.5));
 
     if st.kind == KIND_ARCADE {
         // The storey above, on posts at every bay.
@@ -453,6 +541,10 @@ fn house_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
         let posts = max(max(to_post, abs(abs(q.z) - wid * 0.5 + thick)) - thick, max(q.y - open, -foot - q.y));
         let upper = sd_box(q - vec3<f32>(0.0, (wall + open) * 0.5, 0.0), vec3<f32>(len, wall - open, wid) * 0.5);
         walls = min(upper, max(posts, abs(q.x) - len * 0.5));
+    } else if house_trim(h).jetty {
+        let low = wall * 0.5;
+        let upper = sd_box(q - vec3<f32>(0.0, (plate + low) * 0.5, 0.0), vec3<f32>(len, plate - low, wid) * 0.5);
+        walls = min(upper, sd_box(q - vec3<f32>(0.0, (low - foot) * 0.5, 0.0), vec3<f32>(len * 0.5, (low + foot) * 0.5, wid * 0.5 - JETTY_M)));
     }
 
     let planes = roof_planes(q, h, st, px);
@@ -467,20 +559,29 @@ fn house_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
         let cw = 0.055 * wid;
         let show = smoothstep(1.0, 2.0, 2.0 * cw / px);
         let top = wall + roof * mix(0.7, 1.16, show);
-        let stack = sd_box(
-            q - vec3<f32>(chimney_x(h), (wall + top) * 0.5, 0.0),
-            vec3<f32>(cw * 1.25, (top - wall) * 0.5, cw),
-        );
+        // Up an end wall it starts from the ground, broad enough for the hearth inside.
+        let base = select(wall, -2.0, house_trim(h).stack > 0u);
+        let at = to_stack(q, h);
+        let hearth = select(1.0, 1.7, base < 0.0 && q.y < wall * 0.75);
+        let stack = sd_box(at - vec3<f32>(0.0, (base + top) * 0.5, 0.0), vec3<f32>(cw * 1.25, (top - base) * 0.5, cw * hearth));
         if show > 0.0 && stack < out.x {
             out = vec2<f32>(stack, f32(PART_CHIMNEY));
         }
     }
-    return out;
+    let more = trim_sdf(q, h, 1.0, px);
+    return works_add(out, more.x, u32(more.y));
 }
 
 // Where along the ridge the chimney stands (the smoke starts there too).
 fn chimney_x(h: HouseF) -> f32 {
-    return select(-0.24, 0.24, house_rnd(h, 2u) < 0.5) * h.pos_yaw.w;
+    let at = select(0.24, 0.49, house_trim(h).stack > 0u);
+    return select(-at, at, house_rnd(h, 2u) < 0.5) * h.pos_yaw.w;
+}
+
+// From the foot of the nearest chimney.
+fn to_stack(q: vec3<f32>, h: HouseF) -> vec3<f32> {
+    let x = chimney_x(h);
+    return vec3<f32>(select(q.x - x, abs(q.x) - abs(x), house_trim(h).stack == 2u), q.y, q.z);
 }
 
 // What a surface point looks like.
@@ -516,6 +617,7 @@ fn roof_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) ->
     let p = vec2<f32>(select(q.x, q.z, on_hip), down);
     let from_ridge = select(abs(q.z), 1e3, on_hip);
     let own = house_rnd(h, 3u) - 0.5;
+    let cover = roof_cover(st.roof, house_trim(h).shade);
     if n.y < 0.05 && st.undone + st.ruin > 0.0 {
         return Paint(select(MAT_BARK, MAT_THATCH, st.roof == ROOF_THATCH), -1.0, 0.3); // seen from inside, or its cut edge
     }
@@ -536,9 +638,11 @@ fn roof_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) ->
     if st.roof == ROOF_THATCH {
         let c = laid(p, THATCH_CELL_M, 0.55, px, salt);
         let grain = smoothstep(0.9, 1.6, c.z);
-        o.mat = MAT_THATCH;
+        // Ripe straw among the grey: most of a new roof, a little of an old one.
+        o.mat = select(MAT_THATCH, MAT_WHEAT, c.x > 0.35 + 0.5 * st.age);
         // Fresh straw is pale; old thatch greys and darkens, unevenly.
-        o.tone = 0.35 - 0.9 * st.age + own * 0.4 + (c.x - 0.5) * mix(0.7, 1.5, grain);
+        o.tone = cover.tone + 0.55 - 0.75 * st.age + own * 0.4 + (c.x - 0.5) * mix(0.7, 1.5, grain);
+        o.tone -= select(0.0, 0.3, o.mat == MAT_WHEAT);
         // Each course throws a thin shade on the one below.
         o.ao = 0.11 * grain * step(1.0 - 1.0 / max(c.z, 1.0), c.y) * step(0.3, c.x);
         // The ridge is capped by a thicker roll with a cut edge.
@@ -551,17 +655,16 @@ fn roof_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) ->
         }
         // Moss takes hold low on an old roof, in patches of whole bundles.
         let moss = vnoise(p / 2.6 + f32(h.seed.x & 255u), 211u) + (c.x - 0.5) * 0.35 + down / (wid * 3.0);
-        if moss > 1.32 - 0.5 * st.age {
+        if moss > 1.42 - 0.45 * st.age {
             o.mat = MAT_MARSH;
             o.tone = (c.x - 0.5) * 0.9;
         }
         return o;
     }
-    let tile = st.roof == ROOF_TILE;
     let c = laid(p, TILE_CELL_M, 0.0, px, salt);
     let grain = smoothstep(0.9, 1.6, c.z);
-    o.mat = select(MAT_ROCK, MAT_TILE, tile);
-    o.tone = own * 0.5 - 0.3 * st.age + (c.x - 0.5) * mix(0.5, 1.1, grain);
+    o.mat = cover.mat;
+    o.tone = cover.tone + own * 0.5 - 0.3 * st.age + (c.x - 0.5) * mix(0.5, 1.1, grain);
     o.ao = 0.07 * grain * step(1.0 - 1.0 / max(c.z, 1.0), c.y);
     if from_ridge < max(0.045 * wid, px * 0.6) {
         o.tone += 0.6;
@@ -586,7 +689,15 @@ fn wall_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) ->
     let face = u32(select(select(0.0, 1.0, n.x > 0.0), select(2.0, 3.0, n.z > 0.0), long_wall));
     // Shade: under the eaves, and where the wall meets the ground.
     let under_eave = select(0.0, 1.0 - smoothstep(0.0, 0.3 * wall, wall - q.y), long_wall && q.y < wall);
+    let tr = house_trim(h);
     o.ao = 0.2 * under_eave + 0.1 * (1.0 - smoothstep(0.0, 0.14 * wall, q.y));
+
+    if tr.jetty && q.y < wall * 0.5 {
+        o.ao += 0.2 * smoothstep(0.3 * wall, 0.5 * wall, q.y);
+        if n.y < -0.5 {
+            return Paint(MAT_BARK, -0.8, 0.35);
+        }
+    }
 
     let stones = laid(vec2<f32>(x, -q.y), STONE_CELL_M, 0.0, px, salt + face);
     if q.y < 0.14 * h.dims.x * 0.5 || st.wall == WALL_STONE {
@@ -596,7 +707,7 @@ fn wall_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) ->
     } else if st.wall == WALL_TIMBER {
         // Lime plaster, patched and weathered, between timbers.
         let patch_c = laid(vec2<f32>(x, -q.y), vec2<f32>(0.9, 0.9), 0.0, px, salt + face);
-        o.mat = MAT_PLASTER;
+        o.mat = wash_mat(tr.wash);
         o.tone = -0.35 - 0.5 * st.age + (house_rnd(h, 4u) - 0.5) * 0.6 + (patch_c.x - 0.5) * 0.55;
     } else {
         // Upright boards, each its own grey-brown.
@@ -613,7 +724,7 @@ fn wall_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) ->
     let in_bay = x + half - (bay + 0.5) * bay_w; // from the bay's middle
     let shown = bay_w > px * 5.0;
     let beam = max(0.3, px * 0.9);
-    if st.wall == WALL_TIMBER && shown {
+    if st.wall == WALL_TIMBER && tr.frame != FRAME_COB && shown {
         let post = bay_w * 0.5 - abs(in_bay) < beam * 0.5 || half - abs(x) < beam;
         // Gables carry a tie beam and a king post up to the ridge.
         let storey = select(wall, wall * 0.5, wall > 7.0);
@@ -622,8 +733,14 @@ fn wall_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) ->
         // A brace in each corner bay.
         let corner = bay == 0.0 || bay == bays - 1.0;
         let brace_y = 0.14 * wall + (0.5 + sign(x) * in_bay / bay_w) * wall * 0.62;
-        let brace = corner && bays > 1.0 && bay_w > px * 9.0 && abs(q.y - brace_y) < beam * 0.7 && q.y < storey;
-        if (post && q.y < wall) || rail || king || brace {
+        let studs = tr.frame == FRAME_CLOSE && px < 0.32 && q.y < wall && abs(fract((x + half) / bay_w * 3.0 + 0.5) - 0.5) * bay_w / 3.0 < beam * 0.4;
+        // A cross fills the panel over the rail of a tall wall, or the whole of a low one.
+        let foot_y = select(0.14 * wall, storey, wall > 7.0);
+        let cross_y = (q.y - foot_y) / (wall - foot_y) - 0.5;
+        let crossed = tr.frame == FRAME_CROSSED && (u32(bay) & 1u) == 0u && bay_w > px * 7.0 && abs(cross_y) < 0.5
+            && abs(abs(cross_y) - abs(in_bay) / bay_w) * bay_w < beam * 0.6;
+        let brace = tr.frame == 0u && corner && bays > 1.0 && bay_w > px * 9.0 && abs(q.y - brace_y) < beam * 0.7 && q.y < storey;
+        if (post && q.y < wall) || rail || king || brace || studs || crossed {
             o.mat = MAT_BARK;
             o.tone = 0.6;
         }
@@ -641,15 +758,15 @@ fn wall_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) ->
     let storeys = select(1.0, 2.0, wall > 7.0);
     let sy = fract(clamp(q.y / wall, 0.0, 0.999) * storeys);
     let level = floor(clamp(q.y / wall, 0.0, 0.999) * storeys);
-    let glazed = st.wall != 2u && hash2(vec2<i32>(i32(bay + level * 16.0), i32(face)), salt + 9u) < select(0.35, 0.62, long_wall);
+    let glazed = st.wall != WALL_BOARDS && hash2(vec2<i32>(i32(bay + level * 16.0), i32(face)), salt + 9u) < select(0.35, 0.62, long_wall);
     if glazed && q.y < wall && shown && abs(in_bay) < 0.62 && sy > 0.4 && sy < 0.76 {
         // Shutters stand open either side; the opening itself is dark.
         o.mat = MAT_ROCK;
         o.tone = -1.0;
         o.ao = 0.36;
     } else if glazed && q.y < wall && shown && abs(in_bay) < 1.05 && sy > 0.38 && sy < 0.78 && px < 0.45 {
-        o.mat = select(MAT_BARK, MAT_PINE, house_rnd(h, 5u) < 0.4);
-        o.tone = 0.8;
+        o.mat = select(select(select(MAT_WOAD, MAT_MADDER, tr.shutters == 2u), MAT_PINE, tr.shutters == 1u), MAT_BARK, tr.shutters == 0u);
+        o.tone = select(0.0, 0.8, tr.shutters < 2u);
     }
     return o;
 }
@@ -748,6 +865,9 @@ fn works_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, st: HouseStyle,
         let new_cut = Paint(MAT_THATCH, 0.25 + (own - 0.5) * 0.5, 0.0);
         return select_paint(new_cut, Paint(MAT_BARK, 0.7 + (own - 0.5) * 0.6, 0.0), st.ruin > 0.0);
     }
+    if part == PART_DORMER || part == PART_PORCH {
+        return trim_paint(q, n, part, h, st, px);
+    }
     if part == PART_RUBBLE {
         if green > 0.62 {
             return Paint(select(MAT_GRASS, MAT_LUSH, own > 0.6), 0.2 + (own - 0.5) * 1.2, 0.0);
@@ -777,7 +897,7 @@ fn works_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, st: HouseStyle,
         return Paint(mat, 0.4 + (own - 0.5) * 0.9, select(0.0, 0.22, inside && n.y < 0.6));
     }
     var o = wall_paint(q, n, h, st, px);
-    if o.mat == MAT_PLASTER && st.wall == WALL_TIMBER {
+    if o.mat == wash_mat(house_trim(h).wash) && st.wall == WALL_TIMBER {
         // Daub is brown until it is limed, and shows again where the lime has come off.
         let coat = vnoise(vec2<f32>(q.x + q.z, q.y) / 2.2, salt) * 0.8 + own * 0.2;
         if coat > min(turn(1.0 - st.undone, 0.7, 0.92) * 1.1, 1.05 - 1.1 * st.ruin) {
@@ -787,6 +907,29 @@ fn works_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, st: HouseStyle,
     }
     o.tone -= 0.3 * st.ruin;
     return o;
+}
+
+// A dormer or the roof of a porch.
+fn trim_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, st: HouseStyle, px: f32) -> Paint {
+    let cover = roof_cover(st.roof, house_trim(h).shade);
+    let c = laid(vec2<f32>(q.z, q.x), select(TILE_CELL_M, THATCH_CELL_M * 0.7, st.roof == ROOF_THATCH), 0.0, px, 330u + (h.seed.x & 0xffffu));
+    if n.y > 0.25 {
+        let aged = select(-0.3, -0.6, st.roof == ROOF_THATCH) * st.age;
+        return Paint(cover.mat, cover.tone + 0.25 + aged + (c.x - 0.5) * 0.9, 0.0);
+    }
+    if part == PART_PORCH {
+        return Paint(MAT_BARK, 0.3, select(0.0, 0.2, n.y < -0.3));
+    }
+    // The dormer's face: a dark window in a limed gable; its cheeks are boarded.
+    if abs(n.z) < 0.6 {
+        return Paint(MAT_BARK, 0.2 + (c.x - 0.5) * 0.6, 0.1);
+    }
+    let x = abs(select(abs(q.x) - h.pos_yaw.w * 0.25, q.x, house_trim(h).dormers == 1u));
+    let up = q.y - h.dims.y - h.dims.z * 0.24;
+    if x < 0.62 && up > 0.3 && up < 1.5 {
+        return Paint(MAT_ROCK, -1.0, 0.3);
+    }
+    return Paint(select(wash_mat(house_trim(h).wash), MAT_BARK, st.wall == WALL_BOARDS), -0.3, 0.05);
 }
 
 fn select_paint(a: Paint, b: Paint, second: bool) -> Paint {
@@ -824,7 +967,28 @@ fn house_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, px: f32) -> Pai
     }
     if part == PART_CHIMNEY {
         let c = laid(vec2<f32>(q.x + q.z, -q.y), vec2<f32>(0.6, 0.45), 0.0, px, 250u);
+        // Brick on tiled houses, stone on the rest.
+        if st.roof == ROOF_TILE {
+            return Paint(MAT_TILE, -0.7 + (c.x - 0.5) * 0.9, 0.0);
+        }
         return Paint(MAT_ROCK, 0.4 + (c.x - 0.5) * 1.2, 0.0);
+    }
+    if part == PART_FRAME {
+        return Paint(MAT_BARK, 0.7, 0.0);
+    }
+    if part == PART_DORMER || part == PART_PORCH {
+        return trim_paint(q, n, part, h, st, px);
+    }
+    let out_z = -q.z * sign(h.dims.w) - h.dims.x * 0.5;
+    if house_trim(h).outshot && out_z > -0.1 {
+        // The roof runs on over the back room; its edge, and the crease where the two meet.
+        if n.y > 0.3 {
+            return roof_paint(q, n, h, st, px);
+        }
+        if q.y > h.dims.y - 0.65 - out_z * 0.55 {
+            let cover = roof_cover(st.roof, house_trim(h).shade);
+            return Paint(cover.mat, cover.tone - 0.5, 0.15);
+        }
     }
     return wall_paint(q, n, h, st, px);
 }

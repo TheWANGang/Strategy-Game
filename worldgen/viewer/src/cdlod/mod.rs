@@ -1348,7 +1348,7 @@ impl CdlodRenderer {
                 houses.push(HouseInst {
                     pos_yaw: [c[0], c[1], h.yaw, h.length * k],
                     dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
-                    seed: [h.seed & 0xffff, 0, h.style(), 0],
+                    seed: [h.seed & 0xffff, h.trim.packed(), h.style(), 0],
                 });
             }
             deco.close_town(group0, deco.groups.len());
@@ -1403,7 +1403,7 @@ impl CdlodRenderer {
                 houses.push(HouseInst {
                     pos_yaw: [c[0], c[1], h.yaw, h.length * k],
                     dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
-                    seed: [h.seed & 0xffff, 0, h.style(), 0],
+                    seed: [h.seed & 0xffff, h.trim.packed(), h.style(), 0],
                 });
             }
             deco.add_roofs(&roofs, roof_lean, deco_px_m);
@@ -1415,7 +1415,7 @@ impl CdlodRenderer {
                 houses.push(HouseInst {
                     pos_yaw: [l.x, l.z, h.yaw, h.length],
                     dims: [h.width, h.wall_m, h.roof_m, h.door_side],
-                    seed: [h.seed & 0xffff, 0, h.style(), 0],
+                    seed: [h.seed & 0xffff, h.trim.packed(), h.style(), 0],
                 });
             }
         }
