@@ -74,13 +74,15 @@ pub const FOREST: &str = concat!(
     art!("cats.wgsl"),
     art!("sheep.wgsl"),
     art!("cattle.wgsl"),
+    art!("birds.wgsl"),
     art!("wolves.wgsl"),
     include_str!("house_fields.wgsl"),
     include_str!("forest.wgsl"),
     include_str!("rail_fields.wgsl"),
     include_str!("ship_fields.wgsl"),
     include_str!("prop_fields.wgsl"),
-    include_str!("citizen_fields.wgsl")
+    include_str!("citizen_fields.wgsl"),
+    include_str!("bird_fields.wgsl")
 );
 
 pub const ALL: [&str; 4] = [TERRAIN, LIGHT, TREE_PARTS, FOREST];
@@ -123,6 +125,7 @@ const FILES: [&[&str]; 4] = [
         "art/cats.wgsl",
         "art/sheep.wgsl",
         "art/cattle.wgsl",
+        "art/birds.wgsl",
         "art/wolves.wgsl",
         "src/cdlod/house_fields.wgsl",
         "src/cdlod/forest.wgsl",
@@ -130,6 +133,7 @@ const FILES: [&[&str]; 4] = [
         "src/cdlod/ship_fields.wgsl",
         "src/cdlod/prop_fields.wgsl",
         "src/cdlod/citizen_fields.wgsl",
+        "src/cdlod/bird_fields.wgsl",
     ],
 ];
 
