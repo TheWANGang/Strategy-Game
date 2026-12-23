@@ -243,7 +243,7 @@ fn cs_blocks_work(@builtin(global_invocation_id) gid: vec3<u32>) {
     let slot = block_slot(b.xy);
     let blk = blocks[slot];
     // Clouds, rain and lightning change the light on land even when the view is still.
-    let weather_moves = max(u.weather.x, max(u.weather.y, u.weather.w)) * sky_share() > 0.0;
+    let weather_moves = any_weather();
     // (Light is never spread: shadows moved on in some blocks and not in others show as a chequer.)
     let turn = block_turn(b.xy, lat.f.z);
     let water = blk.water == 1u && block_turn(b.xy, lat.f.w);

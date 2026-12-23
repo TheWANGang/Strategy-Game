@@ -32,7 +32,7 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 
 - View > Fog of the unknown (F, or `?fog=1`; off by default): cloud over land the player has
   not seen, land out of sight drawn from memory. "Scout with the pointer" tries it out.
-- View > Weather: general weather, a few solid clouds with rain below them and open land between. "Try a disaster
+- View > Weather: general weather, a few solid clouds with rain below them and open land between; close by, their shadows and light rain over the view. "Try a disaster
   here": a storm that does hide it, and clears off what it wrecked.
 
 ## Run locally
