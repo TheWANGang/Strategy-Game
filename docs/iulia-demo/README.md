@@ -57,7 +57,7 @@ more in the parcels around it.
 - **To make people happy,** provide two wants.
 - **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
   in doubt, take their jobs away and they will feed themselves.
-- **For meat,** hunt where there is hunt, fish by the sea, or keep animals. Hunting brings in the
+- **For meat,** hunt where there is hunt, fish by the sea (on a plot by water), or keep animals. Hunting brings in the
   most, but the game can run out for good: take hunters off when the panel warns of overhunting.
 - **An animal farm** turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
@@ -182,7 +182,7 @@ on the resources available in the future.
 | **Woodcutter's hut** | Wood | 2 woodcutters | 10× a peasant's need for wood, in proportion to the trees around it | – |
 | **Farm** | Grain | 5 farmers | 10× a peasant's need for grain; affected by fertility in the future | A bit of wood |
 | **Huntsman's cabin** | Meat | 3 hunters | 20× a peasant's need for meat, in proportion to how few buildings are around it. Needs hunt, and uses it up | – |
-| **Fishery** | Meat | 2 fishers | 10× a peasant's need for meat. Needs fish | – |
+| **Fishery** | Meat | 2 fishers | 10× a peasant's need for meat. Needs fish, and a plot by a river, a lake or the sea | – |
 | **Church** | Church, and basic education | 2 priests, with basic education | Serves 50 pops; educates 10% of them | A moderate amount of wood |
 | **Marketplace** | Marketplace | – | Serves the whole village | A lot of wood |
 
@@ -214,6 +214,10 @@ own rule for where it is found, apart from the deposits that world generation pu
 |----------|----------|--------|----------|
 | **Fish** | Every parcel that touches the sea; lakes don't count | Fisheries | No |
 | **Hunt** | Parcels with a large forest: 60 ha or more, some 2 in 5 of them | Huntsman's cabins | Yes |
+
+**Fisheries** also need a plot no further than 40 m from water: a river, a lake or the sea. Each has
+a landing stage at the water, if there is room, and two boats at sea off the village (six at most).
+The boats are the canal barge of another branch, the landing stage a footbridge: both placeholders.
 
 **Hunt** starts at 1500 meat, and everything hunters bring in comes out of it. It grows back by
 itself, fastest when half is left (15 a day) and slower the nearer it is to full or empty. Once the
@@ -294,6 +298,8 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   the traders.
 - **Resources:** [`resources.rs`](../../worldgen/viewer/src/resources.rs) has the rule for where each
   is found. The list is `Resource` in `components.rs`.
+- **Fishing boats:** [`boats.rs`](../../worldgen/viewer/src/cdlod/boats.rs). The landing stage is
+  `find_dock` in `settlement.rs`.
 - **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
   panel, the clicks, and which placeholder graphic each building uses.
 - **Tests:**

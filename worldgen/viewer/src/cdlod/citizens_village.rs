@@ -40,6 +40,7 @@ pub enum Trade {
     Herder,
     Woodcutter,
     Hunter,
+    Fisher,
     Priest,
     Builder,
 }
@@ -371,6 +372,8 @@ enum SpotKind {
     /// The game's workplaces: where timber is worked, a huntsman's, a church and a pasture.
     Timber,
     Lodge,
+    /// A fishery and its landing stage.
+    Dock,
     Church,
     Flock,
     /// Any parcel, on no business in particular.
@@ -672,7 +675,9 @@ impl<'a> Town<'a> {
             let across = DVec2::from_angle(d.yaw).perp();
             for (k, side) in [(0.0, 1.0), (0.12, -1.0), (-0.1, 1.0)] {
                 let at = d.pos + DVec2::from_angle(d.yaw) * d.length * k + across * side * (d.width * 0.5 - 1.3);
-                found.push((SpotKind::Bridge, at, Task::At(Act::Stand, at + across * side)));
+                let dock = st.parcels().iter().filter_map(|p| p.dock).any(|(p, _)| p.distance(d.pos) < 1.0);
+                let kind = if dock { SpotKind::Dock } else { SpotKind::Bridge };
+                found.push((kind, at, Task::At(Act::Stand, at + across * side)));
             }
         }
         for (_, (step, out)) in self.homes(st) {
@@ -690,6 +695,7 @@ impl<'a> Town<'a> {
             let (kind, act) = match p.drawn_as() {
                 Purpose::Woodcutter => (SpotKind::Timber, Act::Build),
                 Purpose::Huntsman => (SpotKind::Lodge, Act::Stand),
+                Purpose::Fishery => (SpotKind::Dock, Act::Stand),
                 Purpose::Church => (SpotKind::Church, Act::Talk),
                 Purpose::Pasture => (SpotKind::Flock, Act::Stand),
                 _ => continue,
@@ -857,6 +863,7 @@ impl<'a> Town<'a> {
             Trade::Herder => (Some(SpotKind::Flock), Dress::Wayfarer),
             Trade::Woodcutter => (Some(SpotKind::Timber), Dress::Village),
             Trade::Hunter => (Some(SpotKind::Lodge), Dress::Pedlar),
+            Trade::Fisher => (Some(SpotKind::Dock), Dress::Pedlar),
             Trade::Priest => (Some(SpotKind::Church), Dress::Travel),
             Trade::Builder => (Some(SpotKind::Site), Dress::Builder),
         };
@@ -976,7 +983,7 @@ mod tests {
         let sites = st.clear_for_game();
         let mut homes = Vec::new();
         let mut plots = sites.iter().filter(|s| !s.is_field);
-        for purpose in [Purpose::Residential, Purpose::Residential, Purpose::Woodcutter, Purpose::Huntsman, Purpose::Church] {
+        for purpose in [Purpose::Residential, Purpose::Residential, Purpose::Woodcutter, Purpose::Huntsman, Purpose::Fishery, Purpose::Church] {
             let s = plots.next().expect("a plot");
             if purpose == Purpose::Residential {
                 homes.push(s.parcel);
@@ -994,14 +1001,15 @@ mod tests {
             (Trade::Herder, Some(Act::Stand)),
             (Trade::Woodcutter, Some(Act::Build)),
             (Trade::Hunter, Some(Act::Stand)),
+            (Trade::Fisher, Some(Act::Stand)),
             (Trade::Priest, Some(Act::Talk)),
             (Trade::Builder, Some(Act::Build)),
         ];
-        let folk = (0..14u32).map(|k| Folk { id: mix(k, 3), trade: trades[k as usize % 7].0, home: homes.get(k as usize / 4).copied() });
+        let folk = (0..16u32).map(|k| Folk { id: mix(k, 3), trade: trades[k as usize % 8].0, home: homes.get(k as usize / 4).copied() });
         st.folk = Some(folk.collect());
         let life = Life::new(&st, &[]);
         let people: Vec<&Resident> = life.residents.iter().filter(|r| !r.dress.is_cat()).collect();
-        assert_eq!(people.len(), 14, "six of them without a house");
+        assert_eq!(people.len(), 16, "eight of them without a house");
         assert!(life.keepers.is_empty());
         for f in st.folk.iter().flatten() {
             let r = people.iter().find(|r| r.id == f.id).expect("there");
@@ -1032,7 +1040,22 @@ mod tests {
             (true, Purpose::Pasture, Trade::Herder, Act::Stand),
             (false, Purpose::Woodcutter, Trade::Woodcutter, Act::Build),
             (false, Purpose::Church, Trade::Priest, Act::Talk),
+            (false, Purpose::Fishery, Trade::Fisher, Act::Stand),
         ];
+        // By the water a fishery has a landing stage at its edge, on nobody's land.
+        let mut docks = 0;
+        for s in sites.iter().filter(|s| !s.is_field) {
+            if !st.by_water(&world, scale.cell_m, s.parcel) {
+                continue;
+            }
+            st.find_dock(&world, scale.cell_m, s.parcel);
+            let Some((at, _)) = st.parcels()[s.parcel].dock else { continue };
+            let bank = st.streams().iter().map(|(p, hw)| (p.distance(at) - hw).abs()).fold(f64::INFINITY, f64::min);
+            assert!(bank < 4.0, "{bank:.1} m from the bank");
+            assert!(st.parcels().iter().all(|p| p.distance(at) > 1.0));
+            docks += 1;
+        }
+        assert!(docks > 0, "a village by a stream");
         for s in sites.iter().filter(|s| s.parcel != home).step_by(3) {
             for (_, purpose, trade, act) in uses.iter().filter(|u| u.0 == s.is_field) {
                 let before = st.parcels()[s.parcel].state;
@@ -1040,7 +1063,11 @@ mod tests {
                 st.settle();
                 st.folk = Some(vec![Folk { id: 7, trade: *trade, home: Some(home) }]);
                 let life = Life::new(&st, &[]);
-                let there = |r: &Resident| r.errands.iter().any(|e| matches!(e.task, Task::At(a, _) if a == *act) && st.parcels()[s.parcel].distance(e.way.point(1e9)) < 3.0);
+                // On the plot, or on its landing stage.
+                let p = &st.parcels()[s.parcel];
+                let dock = p.dock.filter(|_| *purpose == Purpose::Fishery);
+                let is_there = |at: DVec2| p.distance(at) < 3.0 || dock.is_some_and(|(d, _)| d.distance(at) < 13.0);
+                let there = |r: &Resident| r.errands.iter().any(|e| matches!(e.task, Task::At(a, _) if a == *act) && is_there(e.way.point(1e9)));
                 let ok = life.residents.iter().filter(|r| !r.dress.is_cat()).any(there);
                 all[usize::from(s.is_field)] += 1;
                 found[usize::from(s.is_field)] += usize::from(ok);

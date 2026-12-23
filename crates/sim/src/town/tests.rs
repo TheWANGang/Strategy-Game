@@ -1,6 +1,7 @@
 use super::*;
 
-/// Ten village plots (0 to 9) and four fields (10 to 13), 200 m apart in deep forest.
+/// Ten village plots (0 to 9) and four fields (10 to 13), 200 m apart in deep forest. Plot 2 is by
+/// water.
 fn village() -> Town {
     let plots = (0..14).map(|i| {
         let ground = if i < 10 {
@@ -13,6 +14,7 @@ fn village() -> Town {
             ground,
             at: (i32::try_from(i).expect("small") * 200, 0),
             trees: Permille::ONE,
+            by_water: i == 2,
         }
     });
     Town::found(7, plots).with_resources(hunt())
@@ -833,6 +835,11 @@ fn only_a_parcel_with_fish_has_fisheries_and_they_are_cheap() {
 
     let fish = Resources::default().and(Resource::Fish);
     let mut w = village().with_resources(fish);
+    let inland = Command::Build {
+        plot: PlotId(3),
+        kind: BuildingKind::Fishery,
+    };
+    assert_eq!(w.apply(&inland), Err(CommandError::NotByWater));
     let before = w.stock();
     order(&mut w, fishery);
     assert_eq!(w.stock(), before, "it takes no wood");

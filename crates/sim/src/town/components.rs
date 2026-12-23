@@ -25,6 +25,8 @@ pub struct Plot {
     pub at: (i32, i32),
     /// How much of the land round it is under trees: 1 is closed forest.
     pub trees: Permille,
+    /// It lies by a river, a lake or the sea.
+    pub by_water: bool,
 }
 
 impl Plot {
@@ -88,7 +90,7 @@ pub enum BuildingKind {
     AnimalFarm,
     WoodcuttersHut,
     HuntsmansCabin,
-    /// Meat for few hands and nothing else, where there is fish.
+    /// Meat for few hands and nothing else, where there is fish, on a plot by water.
     Fishery,
     Church,
     Marketplace,
@@ -162,6 +164,12 @@ impl BuildingKind {
             Self::HuntsmansCabin | Self::AnimalFarm | Self::Fishery => Some(Good::Meat),
             Self::House | Self::Church | Self::Marketplace => None,
         }
+    }
+
+    /// Whether it can only stand by water.
+    #[must_use]
+    pub const fn by_water(self) -> bool {
+        matches!(self, Self::Fishery)
     }
 
     /// The resource its parcel must have, if any.
@@ -549,6 +557,7 @@ impl StateHash for Plot {
         h.write_u32(self.at.0.cast_unsigned());
         h.write_u32(self.at.1.cast_unsigned());
         self.trees.hash_into(h);
+        self.by_water.hash_into(h);
     }
 }
 

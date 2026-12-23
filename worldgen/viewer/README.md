@@ -50,7 +50,8 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   with a marketplace can send goods to others by road, 200 m a day (`sim::town::county`), and
   traders are drawn on the way (`cdlod/citizens_traders.rs`). V goes to the next village.
 - A parcel has resources, each with its own rule for where it is found (`src/resources.rs`).
-  Fisheries need fish (parcels by the sea), cabins hunt (parcels with a large forest). Hunt is used
+  Fisheries need fish (parcels by the sea) and a plot within 40 m of any water; they have a landing
+  stage there and boats at sea (`cdlod/boats.rs`). Cabins need hunt (parcels with a large forest). Hunt is used
   up and grows back, but once it is all gone it never does, and the cabins are ruins
   (`Town::is_ruin`; drawn by `ParcelState::condition`).
 - A fully staffed farm (5), hut (2) or fishery (2) provides for ten, a cabin (3) for twenty. A hut makes less where there

@@ -92,6 +92,8 @@ pub enum CommandError {
     WrongGround(Ground),
     /// The village's parcel does not have what the building needs.
     NoResource(Resource),
+    /// The building needs a plot by water.
+    NotByWater,
     NothingThere(PlotId),
     /// There are only this many places to do the job.
     NoPlaces {
@@ -405,6 +407,9 @@ impl Town {
         }
         if let Some(r) = kind.needs().filter(|r| !self.has(*r)) {
             return Err(CommandError::NoResource(r));
+        }
+        if kind.by_water() && !p.by_water {
+            return Err(CommandError::NotByWater);
         }
         let needs = kind.wood();
         if self.stock().get(Good::Wood) < needs {

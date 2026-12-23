@@ -351,6 +351,8 @@ pub enum Purpose {
     Woodcutter,
     /// A huntsman's lodge, with a smokehouse and a fenced run for the dogs.
     Huntsman,
+    /// The same lodge, and a landing stage at the water where there is some near.
+    Fishery,
 }
 
 /// A parcel the game can build on.
@@ -361,6 +363,8 @@ pub struct Site {
     /// Open land, not a plot along a street.
     pub is_field: bool,
     pub middle: DVec2,
+    /// A stream, a lake or the sea is near (`by_water`).
+    pub by_water: bool,
     /// The corners of its land, in turn.
     pub outline: Vec<DVec2>,
 }
@@ -430,6 +434,8 @@ pub struct Parcel {
     hall: Option<Rect>,
     /// For a field: the street it is reached from over dry ground, and the point of it.
     pub(super) way_in: Option<(usize, usize)>,
+    /// Where a fishery's landing stage would lie, and along which way.
+    pub(super) dock: Option<(DVec2, f64)>,
     /// A field left to grass, for a flock (citizens_flock.rs).
     grass: bool,
     pub(super) seed: u32,
@@ -458,7 +464,7 @@ impl Parcel {
         let (street, hall, pieces) = (None, None, Pieces::default());
         // What is ploughed up among the houses is small.
         let farm = [Farm::Garden, Farm::Orchard, Farm::Strips, Farm::Pasture][(hash01(seed, 0, 95) * 4.0) as usize];
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, grass: false, seed, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, dock: None, grass: false, seed, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
     }
 
     /// The sides of its land in its own frame: outward, distance from the middle.
@@ -589,6 +595,10 @@ impl Parcel {
             Purpose::Church => build_nave(&mut out, &self.rect, self.seed, 0.05),
             Purpose::Woodcutter => build_woodcutter(&mut out, self),
             Purpose::Huntsman => build_huntsman(&mut out, self),
+            Purpose::Fishery => {
+                build_huntsman(&mut out, self);
+                out.houses.extend(self.dock.map(|(at, yaw)| landing_stage(at, yaw, self.seed)));
+            }
         }
         self.pieces = out;
     }
@@ -697,7 +707,7 @@ impl Settlement {
             } else {
                 p.land.iter().map(|(q, _)| p.rect.at(q.x, q.y)).collect()
             };
-            Site { parcel, is_field: parcel > rows, middle: p.rect.c, outline }
+            Site { parcel, is_field: parcel > rows, middle: p.rect.c, by_water: false, outline }
         };
         order.into_iter().map(site).collect()
     }
@@ -885,6 +895,58 @@ impl Settlement {
         key.finish()
     }
 
+    /// Whether a parcel is by water.
+    pub fn by_water(&self, world: &World, cell_m: f64, parcel: usize) -> bool {
+        self.to_water_m(world, cell_m, parcel, BY_WATER_M).is_some()
+    }
+
+    /// Finds the place for a landing stage by a parcel: along the nearest bank or shore, most of it
+    /// over the water. Its height is the ground's at its ends, so it cannot run out from the land.
+    pub fn find_dock(&mut self, world: &World, cell_m: f64, parcel: usize) {
+        let Some(r) = self.parcels.get(parcel).map(|p| p.rect) else { return };
+        let land = Land { world, cell_m, streams: Vec::new() };
+        let stream = self.streams.iter().map(|(p, hw)| {
+            let out = (*p - r.nearest(*p)).normalize_or(DVec2::X);
+            (r.distance(*p) - hw, *p - out * *hw, out)
+        });
+        let open = (0..24).filter_map(|k| {
+            let way = unit(f64::from(k) * std::f64::consts::TAU / 24.0);
+            let reach = r.half.length() + BY_WATER_M;
+            let line = (1..=reach as u32).map(|i| r.c + way * f64::from(i));
+            let at = line.into_iter().find(|p| land.freeboard(*p) < DOCK_OVER_M)?;
+            // Down the slope of the shore.
+            let rise = |d: DVec2| land.freeboard(at + d * 6.0) - land.freeboard(at - d * 6.0);
+            let out = -DVec2::new(rise(DVec2::X), rise(DVec2::Y)).normalize_or(-way);
+            Some((r.distance(at), at, out))
+        });
+        let near = stream.chain(open).filter(|s| s.0 < BY_WATER_M).min_by(|a, b| a.0.total_cmp(&b.0));
+        let dock = near.map(|(_, edge, out)| (edge + out * 1.5, angle(out.perp())));
+        let free = |at: DVec2| self.parcels.iter().all(|p| p.distance(at) > 1.0);
+        let dock = dock.filter(|(at, yaw)| [-0.5, 0.0, 0.5].iter().all(|k| free(*at + unit(*yaw) * DOCK_LONG_M * *k)));
+        self.parcels[parcel].dock = dock;
+    }
+
+    /// How many plots along the streets are.
+    pub fn plots_by_water(&self, world: &World, cell_m: f64) -> usize {
+        (1..=self.rows).filter(|p| self.by_water(world, cell_m, *p)).count()
+    }
+
+    /// How far a parcel is from the nearest stream, lake or sea (m), if it is nearer than
+    /// `within`.
+    fn to_water_m(&self, world: &World, cell_m: f64, parcel: usize, within: f64) -> Option<f64> {
+        let r = &self.parcels.get(parcel)?.rect;
+        let streams = self.streams.iter().map(|(p, hw)| r.distance(*p) - hw);
+        let land = Land { world, cell_m, streams: Vec::new() };
+        let reach = r.half.length() + within;
+        // The first open water each way.
+        let open = (0..24).filter_map(|k| {
+            let way = unit(f64::from(k) * std::f64::consts::TAU / 24.0);
+            let out = (1..=(reach / 8.0) as u32).map(|i| r.c + way * f64::from(i) * 8.0);
+            out.into_iter().find(|p| land.freeboard(*p) < 0.0).map(|p| r.distance(p))
+        });
+        streams.chain(open).min_by(f64::total_cmp).filter(|d| *d < within)
+    }
+
     pub(super) fn streams(&self) -> &[(DVec2, f64)] {
         &self.streams
     }
@@ -970,6 +1032,14 @@ impl Rect {
         })
     }
 
+    /// The point of it nearest to a place.
+    fn nearest(&self, p: DVec2) -> DVec2 {
+        let a = unit(self.yaw);
+        let d = p - self.c;
+        let q = DVec2::new(d.dot(a), d.dot(a.perp())).clamp(-self.half, self.half);
+        self.at(q.x, q.y)
+    }
+
     fn corners(&self) -> [DVec2; 4] {
         let h = self.half;
         [self.at(-h.x, -h.y), self.at(h.x, -h.y), self.at(h.x, h.y), self.at(-h.x, h.y)]
@@ -1009,6 +1079,11 @@ pub(super) const BANK_M: f64 = 9.0;
 /// From the channel's edge to the middle of a riverside street, and to the hearth (m).
 const RIVERSIDE_M: f64 = 15.0;
 const HEARTH_BACK_M: f64 = 38.0;
+/// A plot no further than this (m) from a bank or a shore is by water.
+const BY_WATER_M: f64 = 40.0;
+/// A fishery's landing stage: its length, and how far a shore stands over the water there (m).
+const DOCK_LONG_M: f64 = 25.0;
+const DOCK_OVER_M: f64 = 0.5;
 /// The same for a settlement that only touches the water at one edge.
 const SET_BACK_M: f64 = 210.0;
 
@@ -1757,6 +1832,13 @@ fn bridge(a: DVec2, b: DVec2, seed: u32) -> Pieces {
         sides: Vec::new(),
     };
     Pieces { houses: vec![timber, stone], plots: vec![shade] }
+}
+
+/// A fishery's landing stage along the water. PLACEHOLDER: a timber footbridge that crosses nothing.
+fn landing_stage(at: DVec2, yaw: f64, seed: u32) -> House {
+    let along = unit(yaw) * DOCK_LONG_M * 0.5;
+    let p = bridge(at - along, at + along, seed);
+    House { wall_m: 1.3, width: 6.0, span: Span::from(0.6), ..p.houses[0].clone() }
 }
 
 /// A bridge that carries a road from `a` to `b` out in the country, and the shade under it:

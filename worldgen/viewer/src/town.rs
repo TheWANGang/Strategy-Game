@@ -60,7 +60,9 @@ impl Spot {
             0.5.. => "Thin woods",
             _ => "Open land",
         };
-        let has = resource_names(self.has);
+        // Fish are no use without a place for a fishery.
+        let has = if self.place.by_water > 0 { self.has } else { self.has.without(Resource::Fish) };
+        let has = resource_names(has);
         if has.is_empty() { lies.to_string() } else { format!("{lies} · {has}") }
     }
 
@@ -69,6 +71,9 @@ impl Spot {
         format!("{}\n{} fields · {trees}% wooded\n{:.1} km by road", self.name(), p.fields, p.road_m / 1000.0)
     }
 }
+
+/// Boats at sea for each fishery.
+const BOATS: usize = 2;
 
 /// How well kept a ruin is, in percent: some of its walls still stand.
 const RUIN: u8 = 25;
@@ -396,6 +401,12 @@ impl TownPlay {
             }
         }
         out
+    }
+
+    /// How many fishing boats are out off each settlement: some for each fishery.
+    pub fn boats(&self) -> Vec<(usize, usize)> {
+        let of = |t: &Town| t.finished(BuildingKind::Fishery).count() * BOATS;
+        self.villages.iter().zip(&self.county.towns).map(|(v, t)| (v.settlement, of(t))).collect()
     }
 
     pub fn people_s(&self) -> f64 {
@@ -888,9 +899,13 @@ impl TownPlay {
             for kind in BuildingKind::ALL {
                 let tool = Tool::Build(kind);
                 let lacks = kind.needs().filter(|r| !self.town().has(*r));
+                let shore = !kind.by_water() || self.plots().iter().any(|p| p.site.by_water);
+                let why = match lacks {
+                    Some(r) => refusal(CommandError::NoResource(r)),
+                    None => "No plot in this village is by water".into(),
+                };
                 let b = egui::Button::selectable(self.tool == Some(tool), building_name(kind));
-                let b = ui.add_enabled(lacks.is_none(), b).on_hover_text(building_hint(kind));
-                let why = lacks.map(|r| refusal(CommandError::NoResource(r))).unwrap_or_default();
+                let b = ui.add_enabled(lacks.is_none() && shore, b).on_hover_text(building_hint(kind));
                 if b.on_disabled_hover_text(why).clicked() {
                     pick = Some(tool);
                 }
@@ -920,6 +935,7 @@ impl TownPlay {
         let small = |ui: &mut egui::Ui, text: &str| ui.label(egui::RichText::new(text).weak().small());
         match self.tool {
             Some(Tool::Build(kind)) if kind.ground() == Ground::Field => small(ui, "Click a marked field. Esc: stop"),
+            Some(Tool::Build(kind)) if kind.by_water() => small(ui, "Click a marked plot by water. Esc: stop"),
             Some(Tool::Build(_)) => small(ui, "Click a marked plot by a street. Esc: stop"),
             Some(Tool::Demolish) => small(ui, "Click a building to take it down. Esc: stop"),
             Some(Tool::Found) => match (&self.search.left, self.search.places.len()) {
@@ -952,6 +968,7 @@ fn plots_of(v: &PlayedVillage, trees: impl Fn(DVec2) -> f64) -> Vec<sim::town::P
             ground: if s.is_field { Ground::Field } else { Ground::Village },
             at: (at.x as i32, at.y as i32),
             trees: Permille::new((trees(s.middle).clamp(0.0, 1.0) * 1000.0).round() as u16),
+            by_water: s.by_water,
         }
     };
     v.sites.iter().map(plot).collect()
@@ -1036,7 +1053,8 @@ fn look(b: &Building, ruin: bool) -> ParcelState {
         BuildingKind::Farm => (Purpose::Farmland, 100),
         BuildingKind::AnimalFarm => (Purpose::Pasture, 100),
         BuildingKind::WoodcuttersHut => (Purpose::Woodcutter, 100),
-        BuildingKind::HuntsmansCabin | BuildingKind::Fishery => (Purpose::Huntsman, 100),
+        BuildingKind::HuntsmansCabin => (Purpose::Huntsman, 100),
+        BuildingKind::Fishery => (Purpose::Fishery, 100),
         BuildingKind::Church => (Purpose::Church, 100),
         BuildingKind::Marketplace => (Purpose::Market, 100),
     };
@@ -1091,7 +1109,7 @@ fn building_hint(k: BuildingKind) -> String {
             let most = match k {
                 BuildingKind::WoodcuttersHut => ", less where there are fewer trees".to_string(),
                 BuildingKind::HuntsmansCabin => ", a tenth less for each building near it. Hunted too hard, the game is gone for good".to_string(),
-                BuildingKind::Fishery => ". Only in parcels by the sea".to_string(),
+                BuildingKind::Fishery => ". Only in parcels by the sea, on a plot by a river or the shore".to_string(),
                 BuildingKind::AnimalFarm => format!(". The animals eat {GRAIN_PER_MEAT} grain for each meat"),
                 _ => String::new(),
             };
@@ -1107,8 +1125,9 @@ fn trade(j: Option<Job>) -> Trade {
         Some(Job::Farmer) => Trade::Farmer,
         Some(Job::Herder) => Trade::Herder,
         Some(Job::Woodcutter) => Trade::Woodcutter,
-        // PLACEHOLDER: fishers look like hunters.
-        Some(Job::Hunter | Job::Fisher) => Trade::Hunter,
+        Some(Job::Hunter) => Trade::Hunter,
+        // PLACEHOLDER: they are dressed like hunters.
+        Some(Job::Fisher) => Trade::Fisher,
         Some(Job::Priest) => Trade::Priest,
         Some(Job::Builder) => Trade::Builder,
     }
@@ -1169,6 +1188,7 @@ fn refusal(why: CommandError) -> String {
         CommandError::WrongGround(Ground::Village) => "That needs a plot by a street".into(),
         CommandError::NoResource(Resource::Fish) => "That needs fish: only parcels by the sea have it".into(),
         CommandError::NoResource(Resource::Hunt) => "There is nothing to hunt here: only parcels with a large forest have game, until it is hunted out".into(),
+        CommandError::NotByWater => "That needs a plot by water: a river, a lake or the sea".into(),
         CommandError::NothingThere(_) => "There is nothing there to take down".into(),
         CommandError::NoPlaces { job, places } => {
             format!("There are only {places} places for {}", job_name(job).to_lowercase())
@@ -1191,7 +1211,7 @@ mod tests {
             let is_field = parcel > 6;
             let c = DVec2::new(parcel as f64 * 20.0, if is_field { 100.0 } else { 0.0 });
             let corners = [(-8.0, -8.0), (8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)];
-            Site { parcel, is_field, middle: c, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec() }
+            Site { parcel, is_field, middle: c, by_water: false, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec() }
         };
         let village = |settlement| PlayedVillage { settlement, hearth: DVec2::ZERO, parcel: None, sites: (1..10).map(site).collect() };
         (village(0), village(4))
@@ -1355,6 +1375,7 @@ mod tests {
             road_m: 900.0,
             fields: 20,
             by_stream: false,
+            by_water: 1,
         };
         let spot = Spot { place, has: Resources::default().and(Resource::Fish), wooded: 0.9 };
         assert_eq!(spot.name(), "In the woods · fish");

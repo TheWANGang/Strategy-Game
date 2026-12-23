@@ -23,6 +23,7 @@ const SHIP_HAWK: u32 = 6u;    // early-warning aircraft, a dish on its back
 const SHIP_TRACTOR: u32 = 7u;
 const SHIP_CREW: u32 = 8u;
 const SHIP_BLAST: u32 = 9u;   // raised blast deflector
+const SHIP_BOAT: u32 = 10u;   // a fishing boat under sail (boats.rs); its frame starts at the water
 
 const DECK_Y: f32 = 23.0; // DECK_M in ships.rs
 const SHIP_BOW: f32 = 166.0;
@@ -49,6 +50,7 @@ const SP_FIN: u32 = 5u;
 const SP_ROOF: u32 = 6u;
 const SP_DARK: u32 = 7u;
 const SP_BAY: u32 = 8u;
+const SP_SAIL: u32 = 9u;
 
 struct ShipBox {
     lo: vec3<f32>,
@@ -66,6 +68,7 @@ fn ship_box(kind: u32, px: f32) -> ShipBox {
         case SHIP_TRACTOR: { return ShipBox(vec3<f32>(-1.8, 0.0, -1.1) - g, vec3<f32>(1.8, 1.9, 1.1) + g); }
         case SHIP_CREW: { return ShipBox(vec3<f32>(-0.45, 0.0, -0.45) - g, vec3<f32>(0.45, 2.0, 0.45) + g); }
         case SHIP_BLAST: { return ShipBox(vec3<f32>(-3.0, 0.0, -7.0) - g, vec3<f32>(3.0, 5.4, 7.0) + g); }
+        case SHIP_BOAT: { return ShipBox(vec3<f32>(-17.4, -1.5, -5.4) - g, vec3<f32>(17.4, 22.2, 5.4) + g); }
         default: { return ShipBox(vec3<f32>(-1.8, -3.0, -1.8) - g, vec3<f32>(1.8, 4.4, 1.8) + g); }
     }
 }
@@ -275,6 +278,46 @@ fn dome_sdf(q: vec3<f32>, px: f32) -> vec2<f32> {
     return nearer(o, max(length(q - vec3<f32>(0.0, clamp(q.y, 0.6, 2.4), 0.0)) - r, -q.y), SP_WHITE);
 }
 
+// --- Fishing boat --------------------------------------------------------------------------
+
+// PLACEHOLDER: the sailing barge of the canals branch (`barge_sdf` and `boat_paint` in its
+// art/canal.wgsl), until fishing boats have a look of their own.
+const FISHING_LONG: f32 = 17.0; // half the hull's length, and its width
+const FISHING_WIDE: f32 = 4.0;
+
+// Flat and broad, a tan mainsail spread by its sprit, a small foresail.
+fn fishing_boat_sdf(q: vec3<f32>, px: f32) -> vec2<f32> {
+    let hl = FISHING_LONG;
+    let bow = clamp((q.x - (hl - 5.0)) / 5.0, 0.0, 1.0);
+    let stern = clamp((-q.x - (hl - 2.6)) / 2.6, 0.0, 1.0);
+    let w = FISHING_WIDE * sqrt(max(1.0 - bow * bow, 0.0)) * sqrt(max(1.0 - 0.75 * stern * stern, 0.0));
+    let sheer = 1.7 + 0.9 * pow(abs(q.x) / hl, 3.0);
+    // Closed at both ends and below, so that no ray slips through the drawn-in stem.
+    let ends = max(abs(q.x) - hl, -1.5 - q.y);
+    var o = vec2<f32>(max(max(abs(q.z) - w, q.y - sheer) * 0.8, ends), f32(SP_BODY));
+    o = nearer(o, sd_box(q - vec3<f32>(-hl * 0.12, 2.0, 0.0), vec3<f32>(hl * 0.3, 0.6, FISHING_WIDE * 0.6)), SP_DECK);
+    o = nearer(o, sd_box(q - vec3<f32>(-hl * 0.7, 2.2, 0.0), vec3<f32>(hl * 0.12, 0.8, FISHING_WIDE * 0.5)), SP_ROOF);
+    let mast_x = hl * 0.36;
+    let t = max(0.24, px * 0.42);
+    o = nearer(o, sd_post(q - vec3<f32>(mast_x, 11.5, 0.0), t, 10.5), SP_MAST);
+    // Mainsail: from the mast aft, its peak held high by the sprit; the wind bellies it.
+    let a = (mast_x - q.x) / (hl * 0.95);
+    let v = (q.y - 4.0) / 15.0;
+    let belly = 2.6 * sin(clamp(a, 0.0, 1.0) * 2.6) * (1.0 - 0.5 * clamp(v, 0.0, 1.0)) + a * 2.2;
+    let head = 11.5 + 5.5 * a;
+    let leaf = max(
+        abs(q.z - belly) - max(0.14, px * 0.4),
+        max(max(-a, a - 0.92 + 0.22 * v) * hl * 0.95, max(3.6 + 0.8 * a - q.y, q.y - head)),
+    );
+    o = nearer(o, leaf * 0.62, SP_SAIL);
+    let f = (q.x - mast_x) / (hl * 0.55);
+    let fore = max(
+        abs(q.z - 1.5 * sin(clamp(f, 0.0, 1.0) * 3.1)) - max(0.12, px * 0.4),
+        max(-f * hl * 0.5 + 0.3, max(3.2 - q.y, (q.y - 14.5 + 11.5 * f) * 0.7)),
+    );
+    return nearer(o, fore * 0.62, SP_SAIL);
+}
+
 // x: distance, y: part.
 fn ship_sdf(q: vec3<f32>, kind: u32, variant: u32, px: f32) -> vec2<f32> {
     switch kind {
@@ -285,6 +328,7 @@ fn ship_sdf(q: vec3<f32>, kind: u32, variant: u32, px: f32) -> vec2<f32> {
         case SHIP_HAWK: { return hawk_sdf(q, px); }
         case SHIP_TRACTOR: { return tractor_sdf(q); }
         case SHIP_CREW: { return crew_sdf(q, px); }
+        case SHIP_BOAT: { return fishing_boat_sdf(q, px); }
         case SHIP_BLAST: {
             // A plate leaning back from the jet in front of it.
             let p = vec2<f32>(q.x * 0.819 + (q.y - 2.5) * 0.574, (q.y - 2.5) * 0.819 - q.x * 0.574);
@@ -508,6 +552,29 @@ fn aircraft_paint(q: vec3<f32>, n: vec3<f32>, part: u32, kind: u32, seed: u32, p
     return Paint(MAT_HAZE, 1.1, 0.0);
 }
 
+fn fishing_boat_paint(q: vec3<f32>, part: u32, seed: u32, px: f32) -> Paint {
+    let own = hash2(vec2<i32>(i32(seed & 0xffffu), 5), 305u);
+    let trim = select(MAT_CRIMSON, MAT_WOAD, own > 0.5);
+    switch part {
+        case SP_BODY: {
+            // Tarred below, a painted strake along the gunwale and a bright stem.
+            if q.y > 1.15 {
+                return Paint(select(trim, MAT_THATCH, q.x > FISHING_LONG * 0.8), 0.8, 0.0);
+            }
+            let plank = hash2(vec2<i32>(i32(floor(q.x / max(1.6, px))), i32(floor(q.y / max(0.45, px)))), 306u);
+            return Paint(MAT_BARK, -0.9 + (plank - 0.5) * 0.6, 0.1);
+        }
+        case SP_ROOF: { return Paint(MAT_THATCH, 0.7, 0.0); }
+        case SP_SAIL: {
+            // Cloth dressed with ochre and oil: seams from head to foot.
+            let seam = fract(q.x / 1.9) * 1.9 < max(0.2, px * 0.7);
+            let old = vnoise(q.xy / 3.5, 309u);
+            return Paint(MAT_TILE, 0.7 + (old - 0.5) - select(0.0, 0.6, seam), 0.0);
+        }
+        default: { return Paint(MAT_BARK, 0.7, 0.0); }
+    }
+}
+
 fn ship_paint(q: vec3<f32>, n: vec3<f32>, part: u32, kind: u32, seed: u32, number: u32, px: f32) -> Paint {
     switch kind {
         case SHIP_HULL: { return hull_paint(q, n, part, number, px); }
@@ -516,6 +583,7 @@ fn ship_paint(q: vec3<f32>, n: vec3<f32>, part: u32, kind: u32, seed: u32, numbe
         case SHIP_TRACTOR: { return Paint(select(MAT_WELD, MAT_IRON, part == SP_DARK), 0.6, 0.0); }
         case SHIP_CREW: { return Paint(shirt(seed), 0.8, 0.0); }
         case SHIP_BLAST: { return Paint(MAT_STEEL, -0.7, 0.0); }
+        case SHIP_BOAT: { return fishing_boat_paint(q, part, seed, px); }
         default: { return Paint(select(MAT_HAZE, MAT_STEEL, part == SP_WHITE), 0.9, 0.0); }
     }
 }

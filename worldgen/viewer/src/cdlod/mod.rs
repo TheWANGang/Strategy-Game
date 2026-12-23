@@ -25,6 +25,7 @@ mod neighbour;
 mod roads;
 pub mod settlement;
 pub mod shaders;
+mod boats;
 mod ships;
 pub mod weather;
 mod gpu;
@@ -309,6 +310,8 @@ pub struct VillagePlace {
     pub fields: usize,
     /// It lies by a stream.
     pub by_stream: bool,
+    /// How many of its plots are by water of any kind.
+    pub by_water: usize,
 }
 
 /// A village of the demo, ready to be built up.
@@ -382,6 +385,8 @@ pub struct CdlodRenderer {
     /// Some fields are pasture with sheep on it, seen with People on. Not used in the app yet.
     sheep_on: bool,
     ships: ships::Ships,
+    /// Fishing boats off the villages of the game (`set_boats`).
+    boats: boats::Boats,
     rail_pending: Option<(railway::Survey, river_level::Pending)>,
     /// The lines' earthworks for `synth_at` (rail_ground.wgsl).
     rail_ground_buf: wgpu::Buffer,
@@ -640,6 +645,7 @@ impl CdlodRenderer {
             warships_on: std::env::var("WARSHIPS").is_ok_and(|v| v != "0"),
             sheep_on: std::env::var("SHEEP").is_ok_and(|v| v != "0"),
             ships: ships::Ships::default(),
+            boats: boats::Boats::default(),
             rail_pending: None,
             rail_ground_buf,
             stations: Vec::new(),
@@ -748,7 +754,13 @@ impl CdlodRenderer {
     fn play(&mut self, world: &World, settlement: usize) -> Option<PlayedVillage> {
         self.settlements_rev += 1;
         let st = self.settlements.get_mut(settlement)?;
-        let sites = st.clear_for_game();
+        let mut sites = st.clear_for_game();
+        for s in &mut sites {
+            s.by_water = !s.is_field && st.by_water(world, self.scale.cell_m, s.parcel);
+            if s.by_water {
+                st.find_dock(world, self.scale.cell_m, s.parcel);
+            }
+        }
         st.settle();
         Some(PlayedVillage {
             settlement,
@@ -798,6 +810,7 @@ impl CdlodRenderer {
                     road_m: o.road.length(),
                     fields: st.room().1,
                     by_stream: neighbour::by_stream(&self.offer_rivers, st.hearth),
+                    by_water: st.plots_by_water(world, self.scale.cell_m),
                 };
                 self.offers.push(*o);
                 self.look = Some(look);
@@ -841,6 +854,13 @@ impl CdlodRenderer {
             s.set_parcel(parcel, state);
             self.settlements_rev += 1;
         }
+    }
+
+    /// How many fishing boats are out off each settlement; the rest have none.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_boats(&mut self, world: &World, out: &[(usize, usize)]) {
+        let hearth = |k: usize| self.settlements.get(k).map(|s| s.hearth);
+        self.boats.set(world, self.scale.cell_m, self.scale.relief_scale as f64, out, hearth);
     }
 
     /// Says who lives in a settlement (`Folk`), in place of the few to every home there are otherwise.
@@ -998,6 +1018,7 @@ impl CdlodRenderer {
             })
             .collect();
         self.goods.clear();
+        self.boats = boats::Boats::default();
         self.trade_ways.clear();
         self.played_roads.clear();
         self.offers.clear();
@@ -1640,12 +1661,13 @@ impl CdlodRenderer {
         };
         let rail_buf = vertex_buf("cdlod rail solids", bytemuck::cast_slice(&rail.solids));
         let (rail_still, rail_all) = (rail.still as u32, rail.solids.len() as u32);
-        let (ships, steam) = if self.warships_on {
+        let (mut ships, steam) = if self.warships_on {
             self.ships.draw(target_world, view_r, art_px_m, time_s as f64, &origin)
         } else {
             Default::default()
         };
         rail.puffs.extend(steam);
+        self.boats.draw(target_world, view_r, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
         let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
         let ship_buf = vertex_buf("cdlod ships", bytemuck::cast_slice(&ships));
         let ship_count = ships.len() as u32;

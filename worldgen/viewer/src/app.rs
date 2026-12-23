@@ -806,6 +806,10 @@ impl ViewerApp {
             }
         }
         self.cdlod.people_s = self.town.as_ref().map(TownPlay::people_s);
+        if let Some(world) = &self.world {
+            let out = self.town.as_ref().map(TownPlay::boats).unwrap_or_default();
+            self.cdlod.set_boats(world, &out);
+        }
         self.cdlod.goods = self.town.as_ref().map(TownPlay::goods).unwrap_or_default();
         let (Some(world), Some(cam)) = (&self.world, &mut self.cam) else {
             ui.painter().text(
