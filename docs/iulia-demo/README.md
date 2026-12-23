@@ -2,7 +2,7 @@
 
 A playable demo about running a small medieval town: give people jobs, put up buildings, and
 keep everybody fed, warm and happy. It is being built towards a **full vertical demo** on the
-branch `claude/farming-town-demo-628015`.
+branch `iulia-demo`.
 
 This describes the demo, not the finished game. It is not a decision record, and nothing here
 binds the rest of the project. It is a high-level overview, so expect the details to change.
