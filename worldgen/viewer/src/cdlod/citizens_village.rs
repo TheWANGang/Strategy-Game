@@ -1043,16 +1043,27 @@ mod tests {
             (false, Purpose::Fishery, Trade::Fisher, Act::Stand),
         ];
         // By the water a fishery has a landing stage at its edge, on nobody's land.
+        let land = super::super::settlement::Land::within(&world, scale.cell_m, &[], DVec2::ZERO, DVec2::ZERO);
         let mut docks = 0;
         for s in sites.iter().filter(|s| !s.is_field) {
             if !st.by_water(&world, scale.cell_m, s.parcel) {
                 continue;
             }
             st.find_dock(&world, scale.cell_m, s.parcel);
-            let Some((at, _)) = st.parcels()[s.parcel].dock else { continue };
+            let Some((at, yaw)) = st.parcels()[s.parcel].dock else { continue };
             let bank = st.streams().iter().map(|(p, hw)| (p.distance(at) - hw).abs()).fold(f64::INFINITY, f64::min);
-            assert!(bank < 4.0, "{bank:.1} m from the bank");
+            let out = DVec2::from_angle(yaw).perp() * 5.0;
+            let open = [out, -out].iter().any(|o| land.freeboard(at + *o) < 0.0);
+            assert!(bank < 4.0 || open, "{bank:.1} m from the bank");
             assert!(st.parcels().iter().all(|p| p.distance(at) > 1.0));
+            // Not across the bridge.
+            for d in st.houses().filter(|h| h.kind == Kind::Bridge).map(|h| deck(&h)) {
+                for k in -5..=5 {
+                    let q = at + DVec2::from_angle(yaw) * 2.5 * f64::from(k) - d.pos;
+                    let (x, z) = (q.dot(DVec2::from_angle(d.yaw)), q.dot(DVec2::from_angle(d.yaw).perp()));
+                    assert!(x.abs() > d.length * 0.5 || z.abs() > d.width * 0.5, "a landing stage across the bridge");
+                }
+            }
             docks += 1;
         }
         assert!(docks > 0, "a village by a stream");

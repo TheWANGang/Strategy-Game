@@ -905,9 +905,12 @@ impl Settlement {
     pub fn find_dock(&mut self, world: &World, cell_m: f64, parcel: usize) {
         let Some(r) = self.parcels.get(parcel).map(|p| p.rect) else { return };
         let land = Land { world, cell_m, streams: Vec::new() };
-        let stream = self.streams.iter().map(|(p, hw)| {
-            let out = (*p - r.nearest(*p)).normalize_or(DVec2::X);
-            (r.distance(*p) - hw, *p - out * *hw, out)
+        // Along the stream, by the next point of it.
+        let stream = self.streams.windows(2).filter(|w| w[0].0.distance(w[1].0) < 6.0).map(|w| {
+            let (p, hw) = w[0];
+            let across = (w[1].0 - p).normalize_or(DVec2::X).perp();
+            let out = if across.dot(p - r.nearest(p)) < 0.0 { -across } else { across };
+            (r.distance(p) - hw, p - out * hw, out)
         });
         let open = (0..24).filter_map(|k| {
             let way = unit(f64::from(k) * std::f64::consts::TAU / 24.0);
@@ -917,12 +920,21 @@ impl Settlement {
             // Down the slope of the shore.
             let rise = |d: DVec2| land.freeboard(at + d * 6.0) - land.freeboard(at - d * 6.0);
             let out = -DVec2::new(rise(DVec2::X), rise(DVec2::Y)).normalize_or(-way);
-            Some((r.distance(at), at, out))
+            (land.freeboard(at + out * 6.0) < 0.0).then(|| (r.distance(at), at, out))
         });
-        let near = stream.chain(open).filter(|s| s.0 < BY_WATER_M).min_by(|a, b| a.0.total_cmp(&b.0));
-        let dock = near.map(|(_, edge, out)| (edge + out * 1.5, angle(out.perp())));
-        let free = |at: DVec2| self.parcels.iter().all(|p| p.distance(at) > 1.0);
-        let dock = dock.filter(|(at, yaw)| [-0.5, 0.0, 0.5].iter().all(|k| free(*at + unit(*yaw) * DOCK_LONG_M * *k)));
+        let mut near: Vec<_> = stream.chain(open).filter(|s| s.0 < BY_WATER_M).collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // The nearest that is on nobody's land and clear of the bridges, and best of other stages.
+        let line = |at: DVec2, yaw: f64, long: f64| (-5..=5).map(move |k| at + unit(yaw) * long * f64::from(k) * 0.1);
+        let bridges = self.houses().filter(|h| h.kind == Kind::Bridge);
+        let bridges: Vec<DVec2> = bridges.flat_map(|h| line(h.pos, f64::from(h.yaw), f64::from(h.length))).collect();
+        let others = self.parcels.iter().enumerate().filter(|(k, _)| *k != parcel).filter_map(|(_, p)| p.dock);
+        let others: Vec<DVec2> = others.flat_map(|(at, yaw)| line(at, yaw, DOCK_LONG_M)).collect();
+        let clear = |(at, yaw): &(DVec2, f64), of: &[DVec2]| line(*at, *yaw, DOCK_LONG_M).all(|p| of.iter().all(|o| o.distance(p) > DOCK_CLEAR_M));
+        let free = |d: &(DVec2, f64)| line(d.0, d.1, DOCK_LONG_M).all(|p| self.parcels.iter().all(|o| o.distance(p) > 1.0));
+        let docks = near.into_iter().map(|(_, edge, out)| (edge + out * 1.5, angle(out.perp())));
+        let docks: Vec<_> = docks.filter(|d| clear(d, &bridges) && free(d)).collect();
+        let dock = docks.iter().find(|d| clear(d, &others)).or(docks.first()).copied();
         self.parcels[parcel].dock = dock;
     }
 
@@ -1084,6 +1096,8 @@ const BY_WATER_M: f64 = 40.0;
 /// A fishery's landing stage: its length, and how far a shore stands over the water there (m).
 const DOCK_LONG_M: f64 = 25.0;
 const DOCK_OVER_M: f64 = 0.5;
+/// Kept between it and a bridge or another one, from middle to middle (m).
+const DOCK_CLEAR_M: f64 = 8.0;
 /// The same for a settlement that only touches the water at one edge.
 const SET_BACK_M: f64 = 210.0;
 
