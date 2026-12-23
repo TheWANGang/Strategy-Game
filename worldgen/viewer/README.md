@@ -59,7 +59,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   any; each home of four burns one wood. A hut makes less where there
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
 - Happy peasants who can read become townsfolk once a house is made into a townhouse for them. That opens
-  the brewery, alehouse, workshop, iron mine and blacksmith; the quarry comes a little earlier, for the stone.
+  the brewery, alehouse, workshop, iron mine, blacksmith and schoolhouse; the quarry comes a little earlier, for the stone.
   Quarries need stone (parcels with hills), mines iron (some with mountains). Tools double farms and
   quarries.
 - An animal farm (2 herders) makes 10 meat a day out of 3 grain for each. Animals get only what is

@@ -129,10 +129,12 @@ pub enum BuildingKind {
     IronMine,
     /// Tools from iron.
     Blacksmith,
+    /// Teaches far more people to read than a church.
+    Schoolhouse,
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::House,
         Self::Farm,
         Self::Orchard,
@@ -149,6 +151,7 @@ impl BuildingKind {
         Self::Workshop,
         Self::IronMine,
         Self::Blacksmith,
+        Self::Schoolhouse,
     ];
 
     /// How far the player must have come to build it. For a townhouse there must also be somebody
@@ -157,9 +160,12 @@ impl BuildingKind {
     pub const fn stage(self) -> Stage {
         match self {
             Self::Townhouse | Self::Quarry => Stage::Rising,
-            Self::Brewery | Self::Alehouse | Self::Workshop | Self::IronMine | Self::Blacksmith => {
-                Stage::Townsfolk
-            }
+            Self::Brewery
+            | Self::Alehouse
+            | Self::Workshop
+            | Self::IronMine
+            | Self::Blacksmith
+            | Self::Schoolhouse => Stage::Townsfolk,
             _ => Stage::Peasants,
         }
     }
@@ -185,7 +191,11 @@ impl BuildingKind {
             Self::Church => 90,
             Self::TradingPost => 60,
             Self::Quarry | Self::IronMine => 30,
-            Self::Brewery | Self::Alehouse | Self::Workshop | Self::Blacksmith => 40,
+            Self::Brewery
+            | Self::Alehouse
+            | Self::Workshop
+            | Self::Blacksmith
+            | Self::Schoolhouse => 40,
         }
     }
 
@@ -201,7 +211,8 @@ impl BuildingKind {
             | Self::Brewery
             | Self::Alehouse
             | Self::Workshop
-            | Self::Blacksmith => 60,
+            | Self::Blacksmith
+            | Self::Schoolhouse => 60,
             Self::TradingPost => 120,
             Self::Townhouse => 4,
         }
@@ -212,6 +223,7 @@ impl BuildingKind {
     pub const fn stone(self) -> u32 {
         match self {
             Self::Townhouse => 4,
+            Self::Schoolhouse => 20,
             Self::Brewery | Self::Alehouse | Self::Workshop | Self::Blacksmith => 60,
             _ => 0,
         }
@@ -235,6 +247,7 @@ impl BuildingKind {
             Self::Workshop => Some((Job::Crafter, 4)),
             Self::IronMine => Some((Job::Miner, 10)),
             Self::Blacksmith => Some((Job::Smith, 2)),
+            Self::Schoolhouse => Some((Job::Teacher, 2)),
             Self::House | Self::TradingPost | Self::Townhouse => None,
         }
     }
@@ -252,9 +265,12 @@ impl BuildingKind {
             Self::Workshop => Some(Good::Crafts),
             Self::IronMine => Some(Good::Iron),
             Self::Blacksmith => Some(Good::Tools),
-            Self::House | Self::Church | Self::TradingPost | Self::Townhouse | Self::Alehouse => {
-                None
-            }
+            Self::House
+            | Self::Church
+            | Self::TradingPost
+            | Self::Townhouse
+            | Self::Alehouse
+            | Self::Schoolhouse => None,
         }
     }
 
@@ -291,7 +307,12 @@ impl BuildingKind {
             Self::HuntsmansCabin | Self::IronMine => 20,
             Self::Quarry | Self::Brewery => 40,
             Self::Workshop => 60,
-            Self::House | Self::Church | Self::TradingPost | Self::Townhouse | Self::Alehouse => 0,
+            Self::House
+            | Self::Church
+            | Self::TradingPost
+            | Self::Townhouse
+            | Self::Alehouse
+            | Self::Schoolhouse => 0,
         }
     }
 
@@ -376,10 +397,12 @@ pub enum Job {
     Bartender,
     Crafter,
     Smith,
+    /// Has to have a high education to do any good.
+    Teacher,
 }
 
 impl Job {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Farmer,
         Self::TreeKeeper,
         Self::Herder,
@@ -394,6 +417,7 @@ impl Job {
         Self::Bartender,
         Self::Crafter,
         Self::Smith,
+        Self::Teacher,
     ];
 
     /// Where it is done, unless it is done anywhere.
@@ -413,6 +437,7 @@ impl Job {
             Self::Bartender => Some(BuildingKind::Alehouse),
             Self::Crafter => Some(BuildingKind::Workshop),
             Self::Smith => Some(BuildingKind::Blacksmith),
+            Self::Teacher => Some(BuildingKind::Schoolhouse),
             Self::Builder => None,
         }
     }
@@ -420,7 +445,10 @@ impl Job {
     /// Whether only townsfolk who can read may do it.
     #[must_use]
     pub const fn is_for_townsfolk(self) -> bool {
-        matches!(self, Self::Brewer | Self::Crafter | Self::Smith)
+        matches!(
+            self,
+            Self::Brewer | Self::Crafter | Self::Smith | Self::Teacher
+        )
     }
 
     /// Whether it is not for everybody ([`Job::suits`]).
@@ -429,14 +457,20 @@ impl Job {
         matches!(self, Self::Priest) || self.is_for_townsfolk()
     }
 
-    /// Whether people of a kind are of any use at it. A priest who cannot read yet may be given
-    /// the job all the same, and learns.
+    /// Whether people of a kind may be given it, of any use or not yet.
+    #[must_use]
+    pub fn is_open_to(self, k: &Kind) -> bool {
+        !self.is_for_townsfolk() || k.class == Class::Townsfolk && k.is_educated()
+    }
+
+    /// Whether people of a kind are of any use at it. A priest who cannot read yet and a teacher
+    /// without a high education may be given the job all the same, and learn.
     #[must_use]
     pub fn suits(self, k: &Kind) -> bool {
         match self {
             Self::Priest => k.is_educated(),
-            _ if self.is_for_townsfolk() => k.class == Class::Townsfolk && k.is_educated(),
-            _ => true,
+            Self::Teacher => self.is_open_to(k) && k.education >= Education::High,
+            _ => self.is_open_to(k),
         }
     }
 
@@ -566,6 +600,23 @@ pub enum Education {
     None,
     /// Can read and write.
     Basic,
+    /// Knows a lot about the world as well. Only teachers have it so far.
+    High,
+}
+
+/// Where people learn. In each somebody can be learning at the same time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Lessons {
+    /// A priest who cannot read, alone.
+    Priest,
+    Church,
+    /// A teacher without a high education, alone.
+    Teacher,
+    School,
+}
+
+impl Lessons {
+    pub const COUNT: usize = 4;
 }
 
 /// How much more work people do for each level of education, in thousandths of a day's work.
@@ -578,6 +629,16 @@ impl Education {
         match self {
             Self::None => 0,
             Self::Basic => 1,
+            Self::High => 2,
+        }
+    }
+
+    /// The one above it, or the highest.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::None => Self::Basic,
+            Self::Basic | Self::High => Self::High,
         }
     }
 }
@@ -788,8 +849,8 @@ pub struct Village {
     pub stage: Stage,
     /// Whether farms are started by themselves when more farmers or herders are asked for.
     pub builds_farms: bool,
-    /// Days the one who is learning to read alone, and the one at church, have been at it.
-    pub learning: [u32; 2],
+    /// Days of lessons so far for whoever is next to learn, by [`Lessons`].
+    pub learning: [u32; Lessons::COUNT],
     /// Thousandths of a day's work left over from yesterday, of farmers building their farm, of
     /// builders and of herders building theirs: work goes into a building by whole days, whatever
     /// people's speed. Then of meat still on the hoof, and of tree keepers planting theirs.

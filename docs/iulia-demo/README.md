@@ -85,13 +85,14 @@ more in the parcels around it.
 |------|-------|
 | Peasant tier: all its buildings and their jobs, with a fishery and an orchard | Done |
 | Needs, wants and the four stages of happiness | Done for peasants, except drinks, shenanigans, and warmth by season and temperature |
-| Basic education, priests teaching themselves, work speed from literacy | Done |
+| Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
 | Decrees and laws | Not started: jobs are set by number, and most buildings placed by hand |
 | Refugees | Not started: people who leave just disappear |
 | Townsfolk tier: townhouses and all its buildings, jobs and demands | Done, except wine and mead |
-| Clerics, schools, universities | Not started |
+| Schoolhouses | Done |
+| Clerics, universities | Not started: only teachers get a high education, by themselves |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
@@ -174,13 +175,13 @@ With all needs supplied a pop has **35%** happiness. Wants fill the rest.
 
 A pop's literacy rises if it attends an **education centre** and is happy enough. Each kind of
 centre has a cap on how many people it can educate in its local community. For churches it is
-10%: at most 10% of a congregation becomes literate.
+10%: at most 10% of a congregation becomes literate. For schoolhouses it is 50%.
 
 | Level | Means | Gained through |
 |-------|-------|----------------|
 | Illiterate | The default | – |
 | Basic education | Functional literacy | Schools and churches |
-| High education | Literate, and knows a lot about the world | Universities |
+| High education | Literate, and knows a lot about the world | Universities. For now, teachers by themselves |
 
 Each level above illiterate gives **+10% work speed**, whatever the job.
 
@@ -252,6 +253,7 @@ since the first townhouse takes stone.
 | **Workshop** | Crafts | 4 crafters, townsfolk who can read | 60 crafts, for 1 stone and 1 wood per 10 | 60 stone, 60 wood |
 | **Iron mine** | Iron | 10 miners | 20 iron. Needs iron, and takes a field | 60 wood |
 | **Blacksmith** | Tools | 2 smiths, townsfolk who can read | 10 tools, for 1 iron each | 60 stone, 60 wood |
+| **Schoolhouse** | Basic education | 2 teachers, townsfolk with a high education | Serves 50 pops; educates 50% of them | 20 stone, 60 wood |
 
 - **Townhouse:** made out of a house, which is lived in all the while. Happy peasants who can read rise
   by themselves when there is room in one, and keep their jobs. Anybody can live in any house, and
@@ -259,6 +261,10 @@ since the first townhouse takes stone.
 - **Tools** double what farms and quarries make. Each that is worked in wears out one a day, farms first.
 - **Beer** is drunk at home first, one each; the alehouse pours what is left.
 - **Brewers and crafters** get only the grain and wood that is left when 5 days' worth is put by for people, as animals do.
+- **Schoolhouse:** if a teacher is requested and no townsperson with a high education is available, one who
+  can read educates themselves to fill the role, one at a time, in 20 days. Each teacher then teaches one
+  happy pop at a time to read, also in 20 days. A church still teaches 10% of the pops the schools have no
+  place for.
 - **Stone** and bricks are one good.
 
 Clerics will be described later.
@@ -351,14 +357,14 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 5. Is water a need of its own? Pops can't live without it, but no class lists it.
 6. Which animals are kept, do they give more than meat, and are sausages made from it? Is 3 grain
    for 1 meat too dear, now that fruit does as well?
-7. How high are the education caps of schools and universities?
+7. How high is the education cap of universities?
 8. Which buildings besides farms are built automatically?
 9. Does sending goods take people or carts, and can a load be sent again every few days by itself?
 10. Can people move from one village to another?
 11. Which other resources are there, and can fish run out too?
 12. Should it take a trading post for people to move in? For now it doesn't.
-13. One in ten of a congregation can read, priests included. Of 50 people that is 5, so a brewery, a
-    workshop and a blacksmith fully staffed take some 100 people. Is that meant?
+13. One in ten of a congregation can read, priests included. Of 50 people that is 5: enough
+    to get going, but it takes a schoolhouse to staff all the townsfolk's buildings. Is that the right pace?
 14. Should a woodcutter's hut still make 10 wood? A home burns 1 a day, so one hut heats 40 people and
     the rest piles up.
 

@@ -1436,7 +1436,7 @@ fn only_townsfolk_brew_smith_and_make_crafts() {
     assert_eq!(w.apply(&third), Err(no));
     assert_eq!(w, was);
     check_groups(&w, 5);
-    for job in [Job::Brewer, Job::Smith, Job::Crafter] {
+    for job in [Job::Brewer, Job::Smith, Job::Crafter, Job::Teacher] {
         assert!(job.is_for_townsfolk());
     }
     for job in [Job::Bartender, Job::Digger, Job::Miner] {
@@ -1710,4 +1710,127 @@ fn a_peasant_village_can_come_to_have_a_brewery() {
     set(&mut w, Job::Priest, 1);
     set(&mut w, Job::Brewer, 1);
     until(&mut w, "beer", |w| w.need(Need::Drinks) > Permille::ZERO);
+}
+
+/// A village of `n` townsfolk with a schoolhouse, in which everybody is kept happy.
+fn with_a_school(n: u32) -> Town {
+    let mut w = risen(n);
+    works(&mut w, 5, BuildingKind::Schoolhouse);
+    w
+}
+
+fn happy_days(w: &mut Town, n: u32) {
+    for _ in 0..n {
+        feel(w, 1000);
+        w.step(&[]);
+    }
+}
+
+fn learned(w: &Town) -> u32 {
+    w.people(|k| k.education == Education::High)
+}
+
+#[test]
+fn a_schoolhouse_comes_with_townsfolk_and_takes_some_stone() {
+    let mut w = hopeful(1);
+    let why = no_build(&mut w, 5, BuildingKind::Schoolhouse);
+    assert_eq!(why, CommandError::NotYet(Stage::Townsfolk));
+    let mut w = risen(1);
+    let had = (has(&w, Good::Wood), has(&w, Good::Stone));
+    build(&mut w, 5, BuildingKind::Schoolhouse);
+    let has = (has(&w, Good::Wood), has(&w, Good::Stone));
+    assert_eq!((had.0 - has.0, had.1 - has.1), (60, 20));
+}
+
+#[test]
+fn teachers_are_townsfolk_who_teach_themselves_first() {
+    let mut w = with_a_school(2);
+    w.add_people(10);
+    set(&mut w, Job::Teacher, 2);
+    assert_eq!(
+        w.people(|k| k.job == Some(Job::Teacher) && k.class == Class::Townsfolk),
+        2
+    );
+    // One at a time, and nobody is taught meanwhile.
+    happy_days(&mut w, 19);
+    assert_eq!((learned(&w), w.pupils()), (0, 0));
+    happy_days(&mut w, 1);
+    assert_eq!((learned(&w), w.pupils(), w.educated()), (1, 25, 2));
+    happy_days(&mut w, 20);
+    assert_eq!((learned(&w), w.pupils()), (2, 50));
+    // They work faster still, and are the ones kept and called back.
+    let speed = |w: &Town, e| {
+        w.groups
+            .iter()
+            .find(|(_, g)| g.kind.education == e)
+            .map(|(_, g)| g.speed())
+    };
+    assert_eq!(speed(&w, Education::High), Some(1200));
+    set(&mut w, Job::Teacher, 0);
+    set(&mut w, Job::Teacher, 1);
+    assert_eq!(w.pupils(), 25);
+}
+
+#[test]
+fn a_peasant_cannot_teach_and_a_townsperson_is_found_at_other_work() {
+    let mut w = with_a_school(1);
+    w.add_people(4);
+    works(&mut w, 11, BuildingKind::Quarry);
+    set(&mut w, Job::Digger, 1);
+    assert_eq!(
+        w.people(|k| k.job == Some(Job::Digger) && k.class == Class::Townsfolk),
+        1
+    );
+    set(&mut w, Job::Teacher, 1);
+    assert_eq!(
+        w.people(|k| k.job == Some(Job::Teacher) && k.class == Class::Townsfolk),
+        1
+    );
+    assert_eq!(w.workers(Job::Digger), 1);
+    let was = w.clone();
+    let two = Command::SetWorkers {
+        job: Job::Teacher,
+        count: 2,
+    };
+    let no = CommandError::NeedsTownsfolk { job: Job::Teacher };
+    assert_eq!((w.apply(&two), &w), (Err(no), &was));
+}
+
+#[test]
+fn a_school_teaches_half_and_nobody_who_is_not_happy() {
+    let mut w = with_a_school(2);
+    w.add_people(38);
+    set(&mut w, Job::Teacher, 2);
+    happy_days(&mut w, 40);
+    assert_eq!(w.teachers(), 2);
+    for _ in 0..60 {
+        feel(&mut w, 600);
+        w.step(&[]);
+    }
+    let start = w.educated();
+    assert!(start < 20);
+    // Two teachers have two pupils.
+    happy_days(&mut w, 20);
+    assert_eq!(w.educated(), start + 2);
+    happy_days(&mut w, 300);
+    assert_eq!(w.educated(), w.population() / 2);
+    assert_eq!(
+        w.most_educated(),
+        w.population() / 2,
+        "a church adds nothing where all go to school"
+    );
+}
+
+#[test]
+fn a_church_teaches_a_tenth_of_those_the_school_has_no_place_for() {
+    let mut w = with_a_school(2);
+    works(&mut w, 6, BuildingKind::Church);
+    w.add_people(98);
+    set(&mut w, Job::Teacher, 2);
+    set(&mut w, Job::Priest, 2);
+    happy_days(&mut w, 40);
+    assert_eq!((w.pupils(), w.seats()), (50, 50));
+    let n = w.population();
+    assert!(n >= 100, "{n}");
+    assert_eq!(w.most_educated(), 25 + 5);
 }

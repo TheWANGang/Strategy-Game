@@ -1,7 +1,7 @@
 //! The village demo's rules, in the order [`schedule`] runs them, once a day.
 
 use super::components::{
-    BuildingKind, Class, Education, GRAIN_PER_MEAT, Good, Group, Job, Kind, Mood, Need, Stage,
+    BuildingKind, Class, GRAIN_PER_MEAT, Good, Group, Job, Kind, Lessons, Mood, Need, Stage,
 };
 use super::{Event, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, TOWNHOUSE_BEDS, Town, met};
 use crate::ecs::{Entity, Permille, Schedule};
@@ -202,31 +202,50 @@ pub fn services(w: &mut Town, _: &mut Vec<Event>) {
     shift(w, Need::Connection, |_| post);
 }
 
-/// People learn to read and write one at a time. A priest who cannot yet teaches themself;
-/// apart from that the churches teach the happy, until [`SCHOOLED`] of those they serve can.
+/// People learn one at a time in each place. A priest who cannot read yet teaches themself, and so
+/// does a teacher without a high education. The happy learn to read at church, until [`SCHOOLED`]
+/// of those it serves can, and at school, where each teacher has a pupil of their own, until
+/// [`Town::most_educated`] can.
 pub fn learn(w: &mut Town, events: &mut Vec<Event>) {
-    let new = |g: &Group| !g.kind.is_educated();
-    let alone = |g: &Group| new(g) && g.kind.job == Some(Job::Priest);
-    let priest = w.groups.iter().find(|(_, g)| alone(g)).map(|(e, _)| e);
-    let room = w.educated() < SCHOOLED.of(w.seats().min(w.population()));
-    let pupils = w.groups.iter().filter(|(_, g)| room && new(g));
-    let pupil = pupils
-        .filter(|(_, g)| g.mood() == Mood::Happy)
-        .max_by_key(|(e, g)| (g.amount, std::cmp::Reverse(*e)))
-        .map(|(e, _)| e);
+    let alone = |w: &Town, job: Job| {
+        let all = w.groups.iter();
+        let mut new = all.filter(|(_, g)| g.kind.job == Some(job) && !job.suits(&g.kind));
+        new.next().map(|(e, _)| e)
+    };
     // A lesson at church waits while a priest is still learning.
-    let (which, from) = if priest.is_some() {
-        (0, priest)
-    } else {
-        (1, pupil)
-    };
-    let Some(from) = from else {
-        return;
-    };
-    if w.has_learnt(which)
+    if let Some(priest) = alone(w, Job::Priest) {
+        lesson(w, events, Lessons::Priest, 1, priest);
+    } else if w.educated() < SCHOOLED.of(w.seats().min(w.population()))
+        && let Some(pupil) = next_pupil(w)
+    {
+        lesson(w, events, Lessons::Church, 1, pupil);
+    }
+    if let Some(teacher) = alone(w, Job::Teacher) {
+        lesson(w, events, Lessons::Teacher, 1, teacher);
+    }
+    let teachers = w.teachers();
+    if teachers > 0
+        && w.educated() < w.most_educated()
+        && let Some(pupil) = next_pupil(w)
+    {
+        lesson(w, events, Lessons::School, teachers, pupil);
+    }
+}
+
+/// One of the largest group of happy people who cannot read.
+fn next_pupil(w: &Town) -> Option<Entity> {
+    let all = w.groups.iter();
+    all.filter(|(_, g)| !g.kind.is_educated() && g.mood() == Mood::Happy)
+        .max_by_key(|(e, g)| (g.amount, std::cmp::Reverse(*e)))
+        .map(|(e, _)| e)
+}
+
+/// So many days of lessons for one of a group, who is a level further when they have had enough.
+fn lesson(w: &mut Town, events: &mut Vec<Event>, at: Lessons, days: u32, from: Entity) {
+    if w.has_learnt(at, days)
         && let Some(mut g) = w.take_out(from, 1)
     {
-        g.kind.education = Education::Basic;
+        g.kind.education = g.kind.education.next();
         w.join(g);
         events.push(Event::Learnt);
     }

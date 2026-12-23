@@ -40,7 +40,11 @@ pub const SEATS: u32 = 50;
 pub const SCHOOLED: Permille = Permille::new(100);
 /// Days' worth of grain and firewood for everybody that is kept from animals and workshops.
 pub const KEPT_DAYS: u32 = 5;
-/// Days it takes to learn to read and write, at church or alone.
+/// How many people a schoolhouse serves with all its teachers.
+pub const PUPILS: u32 = 50;
+/// How many of those a schoolhouse serves can have a basic education.
+pub const SCHOOLED_AT_SCHOOL: Permille = Permille::new(500);
+/// Days it takes to learn to read and write, or alone to get any level of education.
 pub const LEARNING_DAYS: u32 = 20;
 /// Buildings this near a huntsman's cabin, in metres, drive off game.
 pub const GAME_RANGE_M: u32 = 150;
@@ -360,29 +364,30 @@ impl Town {
             return Err(CommandError::NeedsTownsfolk { job });
         }
         if job.is_choosy() {
-            self.free_for(job, wanted);
+            self.free_for(|k| job.suits(k), wanted);
+            self.free_for(|k| job.is_open_to(k), wanted);
         }
         // The best educated do the most.
-        let order = |k: &Kind| std::cmp::Reverse((job.suits(k), k.education));
+        let order = |k: &Kind| std::cmp::Reverse((job.suits(k), job.is_open_to(k), k.education));
         self.change_job(None, Some(job), wanted, order);
         Ok(())
     }
 
-    /// How many who suit a job are idle, or do something that anybody could take over.
+    /// How many who may do a job are idle, or do something that anybody could take over.
     #[must_use]
     pub fn to_be_had(&self, job: Job) -> u32 {
-        self.people(|k| job.suits(k) && k.job.is_none_or(|j| !j.is_choosy()))
+        self.people(|k| job.is_open_to(k) && k.job.is_none_or(|j| !j.is_choosy()))
     }
 
-    /// Sees to it that `n` of the idle suit a job, if so many do at all: idle people who do not
-    /// take over the jobs of those who do.
-    fn free_for(&mut self, job: Job, n: u32) {
-        let idle = |w: &Self, suits| w.people(|k| k.job.is_none() && job.suits(k) == suits);
+    /// Sees to it that `n` of the idle are `fit`, if so many are at all: idle people who are not
+    /// take over the jobs of those who are.
+    fn free_for(&mut self, fit: impl Fn(&Kind) -> bool, n: u32) {
+        let idle = |w: &Self, is| w.people(|k| k.job.is_none() && fit(k) == is);
         for other in Job::ALL.into_iter().filter(|j| !j.is_choosy()) {
-            let suited = self.people(|k| k.job == Some(other) && job.suits(k));
+            let suited = self.people(|k| k.job == Some(other) && fit(k));
             let short = n.saturating_sub(idle(self, true));
             let swap = short.min(suited).min(idle(self, false));
-            let order = |k: &Kind| (job.suits(k), k.education);
+            let order = |k: &Kind| (fit(k), k.education);
             self.change_job(Some(other), None, swap, |k| std::cmp::Reverse(order(k)));
             self.change_job(None, Some(other), swap, order);
         }
@@ -816,6 +821,29 @@ impl Town {
         priests.saturating_mul(each)
     }
 
+    /// The teachers who can teach: those with a high education and a place in a schoolhouse.
+    #[must_use]
+    pub fn teachers(&self) -> u32 {
+        let able = self.people(|k| k.job == Some(Job::Teacher) && Job::Teacher.suits(k));
+        able.min(self.places(Job::Teacher).unwrap_or(0))
+    }
+
+    /// How many people the schoolhouses serve: each able teacher has a share of the pupils.
+    #[must_use]
+    pub fn pupils(&self) -> u32 {
+        let each = PUPILS / BuildingKind::Schoolhouse.places().map_or(1, |(_, n)| n);
+        self.teachers().saturating_mul(each)
+    }
+
+    /// How many people can have a basic education: [`SCHOOLED_AT_SCHOOL`] of those the
+    /// schoolhouses serve, and [`SCHOOLED`] of those among the rest whom the churches do.
+    #[must_use]
+    pub fn most_educated(&self) -> u32 {
+        let at_school = self.pupils().min(self.population());
+        let at_church = self.seats().min(self.population() - at_school);
+        SCHOOLED_AT_SCHOOL.of(at_school) + SCHOOLED.of(at_church)
+    }
+
     /// How well a need is met, averaged over everybody who has it. Zero if nobody does.
     #[must_use]
     pub fn need(&self, n: Need) -> Permille {
@@ -998,14 +1026,14 @@ impl Town {
         })
     }
 
-    /// Adds a day to what whoever is learning has learnt, alone (0) or at church (1). True if
-    /// they are done.
-    fn has_learnt(&mut self, which: usize) -> bool {
+    /// Adds `days` to what whoever is learning there has learnt. True if they are done.
+    fn has_learnt(&mut self, at: Lessons, days: u32) -> bool {
+        let which = at as usize;
         self.village.iter_mut().next().is_some_and(|(_, v)| {
-            v.learning[which] += 1;
+            v.learning[which] += days;
             let done = v.learning[which] >= LEARNING_DAYS;
             if done {
-                v.learning[which] = 0;
+                v.learning[which] -= LEARNING_DAYS;
             }
             done
         })

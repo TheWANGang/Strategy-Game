@@ -10,8 +10,8 @@ use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
 use sim::town::{
-    ALEHOUSE_SEATS, BEDS, Building, BuildingKind, CRAFTS_PER_LOT, Class, Command, CommandError, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS,
-    LEAVES_AFTER, Mood, Need, PlotId, Resource, Resources, SCARCE, SEATS, Stage, TOWNHOUSE_BEDS, Town,
+    ALEHOUSE_SEATS, BEDS, Building, BuildingKind, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS,
+    LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, TOWNHOUSE_BEDS, Town,
 };
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
@@ -681,7 +681,7 @@ impl TownPlay {
         let townsfolk = if folk > 0 { format!("{folk} townsfolk · ") } else { String::new() };
         let text = format!("{} peasants · {townsfolk}{} beds · {} can read", t.of_class(Class::Peasant), t.beds(), t.educated());
         ui.label(egui::RichText::new(text).strong())
-            .on_hover_text("Those who can read work 10% faster. Priests need it, and teach themselves if they must. A church teaches one in ten of the happy");
+            .on_hover_text("Those who can read work 10% faster. Priests need it, and teach themselves if they must. A church teaches one in ten of the happy, a schoolhouse half");
         let bar = |ui: &mut egui::Ui, name: &str, v: Permille, hint: String| {
             let v = f32::from(v.get()) / 1000.0;
             let colour = if v >= 0.6 { GOOD } else if v >= 0.3 { FAIR } else { POOR };
@@ -720,6 +720,7 @@ impl TownPlay {
                 for g in groups {
                     let does = g.kind.job.map_or("Idle", job_name);
                     let reads = match g.kind.class {
+                        Class::Townsfolk if g.kind.education == Education::High => ", townsfolk, high education",
                         Class::Townsfolk => ", townsfolk",
                         Class::Peasant if g.kind.is_educated() => ", can read",
                         Class::Peasant => "",
@@ -728,7 +729,7 @@ impl TownPlay {
                     ui.label(format!("{does}{reads}"));
                     let (name, colour) = mood_name(g.mood());
                     ui.colored_label(colour, format!("{name} {}%", g.happiness().get() / 10))
-                        .on_hover_text(format!("Works at {}% speed: slower if unhappy, 10% faster if they can read", g.speed() / 10));
+                        .on_hover_text(format!("Works at {}% speed: slower if unhappy, 10% faster if they can read, 20% with a high education", g.speed() / 10));
                     ui.end_row();
                 }
             });
@@ -919,6 +920,9 @@ impl TownPlay {
         }
         if self.town().workers(Job::Priest) > 0 && self.town().seats() == 0 {
             ui.colored_label(FAIR, "The priest is still learning to read");
+        }
+        if self.town().workers(Job::Teacher) > 0 && self.town().teachers() == 0 {
+            ui.colored_label(FAIR, "The teacher is still getting a high education").on_hover_text(format!("That takes {LEARNING_DAYS} days, one teacher at a time"));
         }
         if let Some(c) = order {
             self.order(c);
@@ -1129,6 +1133,7 @@ fn look(b: &Building, ruin: bool) -> ParcelState {
         BuildingKind::Workshop => (Purpose::Workshop, 100),
         BuildingKind::IronMine => (Purpose::Mine, 100),
         BuildingKind::Blacksmith => (Purpose::Blacksmith, 100),
+        BuildingKind::Schoolhouse => (Purpose::Schoolhouse, 100),
     };
     // A plot is pegged out as soon as it is taken.
     let level = 1 + b.progress().of(full - 1);
@@ -1176,6 +1181,7 @@ fn building_name(k: BuildingKind) -> &'static str {
         BuildingKind::Workshop => "Workshop",
         BuildingKind::IronMine => "Iron mine",
         BuildingKind::Blacksmith => "Blacksmith",
+        BuildingKind::Schoolhouse => "Schoolhouse",
     }
 }
 
@@ -1185,6 +1191,7 @@ fn building_hint(k: BuildingKind) -> String {
         BuildingKind::Church => format!("Serves {SEATS} with 2 priests, and teaches one in ten to read"),
         BuildingKind::Townhouse => format!("Beds for {TOWNHOUSE_BEDS}. Made out of a finished house, which is lived in all the while. Happy peasants who can read become townsfolk in it"),
         BuildingKind::Alehouse => format!("Company for {ALEHOUSE_SEATS} with 2 bartenders, who pour each guest a beer from the stock"),
+        BuildingKind::Schoolhouse => format!("Serves {PUPILS} with 2 teachers, townsfolk only, and teaches half of them to read. Teachers need a high education, and teach themselves first"),
         BuildingKind::TradingPost => "One serves the whole village, and can send goods to others; needs no staff".to_string(),
         _ => {
             let (job, n) = k.places().map_or(("", 0), |(job, n)| (job_name(job), n));
@@ -1228,6 +1235,7 @@ fn trade(j: Option<Job>) -> Trade {
         Some(Job::Bartender) => Trade::Bartender,
         Some(Job::Crafter) => Trade::Crafter,
         Some(Job::Smith) => Trade::Smith,
+        Some(Job::Teacher) => Trade::Teacher,
     }
 }
 
@@ -1247,6 +1255,7 @@ fn job_name(j: Job) -> &'static str {
         Job::Bartender => "Bartenders",
         Job::Crafter => "Crafters",
         Job::Smith => "Smiths",
+        Job::Teacher => "Teachers",
     }
 }
 
@@ -1334,7 +1343,7 @@ fn refusal(why: CommandError) -> String {
         CommandError::NotYet(Stage::Townsfolk) => "That takes townsfolk: turn a house into a townhouse first".into(),
         CommandError::NotYet(_) => "That comes once a peasant can read and is happy".into(),
         CommandError::NoHouse(_) => "A townhouse is made out of a finished house".into(),
-        CommandError::NobodyRises => "No peasant here is happy and can read, to live in it. A church teaches".into(),
+        CommandError::NobodyRises => "No peasant here is happy and can read, to live in it. Churches and schoolhouses teach".into(),
         CommandError::NeedsTownsfolk { job } => format!("Only townsfolk can be {}, and too few are free", job_name(job).to_lowercase()),
         CommandError::NotByWater => "That needs a plot by water: a river, a lake or the sea".into(),
         CommandError::NothingThere(_) => "There is nothing there to take down".into(),
@@ -1513,7 +1522,7 @@ mod tests {
         p.county.step();
         assert_eq!(here(p.changes()), [(1, ParcelState::sound(Purpose::Townhouse, 100))]);
         let open = read_panel(&mut p);
-        for what in ["3 townsfolk", "Brewers", "Bartenders", "Smiths", "Crafts (want)", "Tools", "Iron mine"] {
+        for what in ["3 townsfolk", "Brewers", "Bartenders", "Smiths", "Teachers", "Schoolhouse", "Crafts (want)", "Tools", "Iron mine"] {
             assert!(open.contains(what), "{what} in {open}");
         }
         let one = |p: &mut TownPlay, x: f64, y: f64, kind| {

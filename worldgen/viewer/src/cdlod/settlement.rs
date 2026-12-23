@@ -370,6 +370,8 @@ pub enum Purpose {
     Mine,
     /// A low slated forge with a tall smoking stack, and an open shed.
     Blacksmith,
+    /// A timbered hall under slate with a little bell tower at its end, behind a paved yard.
+    Schoolhouse,
 }
 
 impl Purpose {
@@ -647,6 +649,7 @@ impl Parcel {
             Purpose::Workshop => build_workshop(&mut out, self),
             Purpose::Mine => build_mine(&mut out, self),
             Purpose::Blacksmith => build_blacksmith(&mut out, self),
+            Purpose::Schoolhouse => build_schoolhouse(&mut out, self),
         }
         self.pieces = out;
     }
@@ -2518,6 +2521,26 @@ fn build_workshop(out: &mut Pieces, t: &Parcel) {
     }
 }
 
+/// A schoolhouse. PLACEHOLDER: made of parts there are already.
+fn build_schoolhouse(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let flip = if hash01(seed, 0, 57) < 0.5 { -1.0 } else { 1.0 };
+    push_croft(out, t);
+
+    let yard = 4.6 * s;
+    push_ground(out, on, PlotKind::Paved, DVec2::new(0.0, -h.y + yard * 0.5), DVec2::new(h.x - 1.2 * s, yard * 0.5), 0.3);
+    let wide = 2.6 * s;
+    let (length, width) = ((h.x * 2.0 - 3.0 * s - wide).min(11.0 * s), 5.6 * s);
+    let hall = Volume { x: -flip * wide * 0.5, y: -h.y + yard + width * 0.5, turn: 0.0, length, width, wall: 3.4 * s, pitch: 0.85 };
+    let look = House { roof: Roof::Slate, age: 0.3, chimney: true, door: true, seed: lit(seed), ..PLAIN };
+    push_volume(out, on, &hall, look);
+    let tower = Volume { x: hall.x + flip * (length + wide) * 0.5, y: hall.y, turn: 0.0, length: wide, width: wide, wall: 6.6 * s, pitch: 1.3 };
+    push_volume(out, on, &tower, House { hip: 1.0, wall: Wall::Stone, chimney: false, door: false, seed: seed ^ 0x61, span: Span::from(0.45), ..look });
+    let shed = Volume { x: -flip * (h.x - 3.0 * s), y: hall.y + width * 0.5 + 3.4 * s, turn: 0.0, length: 4.0 * s, width: 3.0 * s, wall: 2.0 * s, pitch: 0.5 };
+    push_volume(out, on, &shed, House { wall: Wall::Boards, door: false, chimney: false, age: 0.8, seed: seed ^ 0x62, span: Span::from(0.65), ..look });
+}
+
 /// A blacksmith's: a low slated forge of stone with a stack that stands well over it and always
 /// smokes, an open shed for shoeing, and a charcoal store.
 /// PLACEHOLDER in part: there is no anvil, nor any glow from the fire.
@@ -3528,11 +3551,11 @@ pub(super) mod tests {
     fn townsfolk_buildings_stand_on_their_parcels_and_fall_to_ruin() {
         let mut a = sample();
         let sites = a.clear_for_game();
-        let on_plots = [Purpose::Townhouse, Purpose::Brewery, Purpose::Alehouse, Purpose::Workshop, Purpose::Blacksmith, Purpose::Quarry, Purpose::Mine];
+        let on_plots = [Purpose::Townhouse, Purpose::Brewery, Purpose::Alehouse, Purpose::Workshop, Purpose::Blacksmith, Purpose::Schoolhouse, Purpose::Quarry, Purpose::Mine];
         let ground = |h: &House| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
         let mut wrong = Vec::new();
         for s in &sites {
-            let all = if s.is_field { &on_plots[5..] } else { &on_plots[..] };
+            let all = if s.is_field { &on_plots[6..] } else { &on_plots[..] };
             for &purpose in all {
                 let mut check = |ok: bool, what: &str| {
                     if !ok {
