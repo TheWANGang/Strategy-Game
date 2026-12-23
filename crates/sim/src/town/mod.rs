@@ -219,10 +219,26 @@ impl Town {
             }
             self.start_farms(count - most)?;
         }
-        // Those who can read are kept for where it is needed.
-        let order = |k: &Kind| k.is_educated() != (job == Job::Priest);
+        if job == Job::Priest {
+            self.free_readers(wanted);
+        }
+        // The best educated do the most.
+        let order = |k: &Kind| std::cmp::Reverse(k.education);
         self.change_job(None, Some(job), wanted, order);
         Ok(())
+    }
+
+    /// Sees to it that `n` of the idle can read, if so many can at all: idle people who cannot
+    /// take over the jobs of others who can.
+    fn free_readers(&mut self, n: u32) {
+        let idle = |w: &Self, reads| w.people(|k| k.job.is_none() && k.is_educated() == reads);
+        for job in Job::ALL.into_iter().filter(|j| *j != Job::Priest) {
+            let reading = self.people(|k| k.job == Some(job) && k.is_educated());
+            let short = n.saturating_sub(idle(self, true));
+            let swap = short.min(reading).min(idle(self, false));
+            self.change_job(Some(job), None, swap, |k| std::cmp::Reverse(k.education));
+            self.change_job(None, Some(job), swap, |k| k.education);
+        }
     }
 
     /// Starts as many farms as it takes for `farmers` more, on the best placed free fields. All
@@ -460,12 +476,10 @@ impl Town {
         self.average(Group::happiness)
     }
 
-    /// Those doing a job, in thousandths of somebody working at full speed.
+    /// What those doing a job get done together, in thousandths of a day's work.
     fn hands(&self, job: Job) -> u32 {
         let doing = self.groups.iter().filter(|(_, g)| g.kind.job == Some(job));
-        doing
-            .map(|(_, g)| g.amount.saturating_mul(g.mood().speed().get().into()))
-            .sum()
+        doing.map(|(_, g)| g.amount.saturating_mul(g.speed())).sum()
     }
 
     fn average(&self, of: impl Fn(&Group) -> Permille) -> Permille {
@@ -614,11 +628,9 @@ impl Town {
         }
     }
 
-    /// Makes `n` of those doing `job` idle: priests who cannot read yet before those who can,
-    /// but otherwise those who can, who may be wanted as priests.
+    /// Makes `n` of those doing `job` idle, the least educated first.
     fn lay_off(&mut self, job: Job, n: u32) {
-        let order = |k: &Kind| k.is_educated() == (job == Job::Priest);
-        self.change_job(Some(job), None, n, order);
+        self.change_job(Some(job), None, n, |k| k.education);
     }
 }
 

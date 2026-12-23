@@ -585,3 +585,74 @@ fn happiness_has_four_stages() {
     assert_eq!([at(500), at(749)], [Mood::Content; 2]);
     assert_eq!([at(750), at(1000)], [Mood::Happy; 2]);
 }
+
+/// Makes `n` of the idle able to read.
+fn teach(w: &mut Town, n: u32) {
+    let idle = Kind::default();
+    let e = w.groups.iter().find(|(_, g)| g.kind == idle);
+    let (e, _) = e.expect("somebody idle");
+    let mut g = w.take_out(e, n).expect("lives here");
+    assert_eq!(g.amount, n);
+    g.kind.education = Education::Basic;
+    w.join(g);
+}
+
+fn feel(w: &mut Town, met: u16) {
+    for (_, g) in w.groups.iter_mut() {
+        for n in Need::ALL {
+            g.set_need(n, Permille::new(met));
+        }
+    }
+}
+
+#[test]
+fn who_can_read_does_a_tenth_more_whatever_the_job() {
+    let mut w = village();
+    build(&mut w, 10, BuildingKind::Farm);
+    build(&mut w, 2, BuildingKind::WoodcuttersHut);
+    build(&mut w, 6, BuildingKind::HuntsmansCabin);
+    set(&mut w, Job::Builder, 8);
+    days(&mut w, 8);
+    set(&mut w, Job::Builder, 0);
+    teach(&mut w, 5);
+    for (job, n, full) in [
+        (Job::Farmer, 5, 20_000),
+        (Job::Woodcutter, 2, 10_000),
+        (Job::Hunter, 3, 10_000),
+    ] {
+        set(&mut w, job, n);
+        // The happy at 110%, the unhappy at 100% and the rebellious at 90%.
+        for (met, speed) in [(1000, 1100), (400, 1000), (100, 900)] {
+            feel(&mut w, met);
+            assert_eq!(w.makes_thousandths(job), full / 1000 * speed, "{job:?}");
+        }
+        set(&mut w, job, 0);
+    }
+    feel(&mut w, 1000);
+    set(&mut w, Job::Builder, 5);
+    assert_eq!(w.hands(Job::Builder), 5500);
+    // Three more who cannot read do no more than a day's work each.
+    set(&mut w, Job::Builder, 8);
+    assert_eq!(w.hands(Job::Builder), 8500);
+}
+
+#[test]
+fn who_can_read_works_first_and_is_still_found_for_a_priest() {
+    let mut w = settled();
+    build(&mut w, 5, BuildingKind::Church);
+    set(&mut w, Job::Builder, 1);
+    days(&mut w, 110);
+    for job in Job::ALL {
+        set(&mut w, job, 0);
+    }
+    teach(&mut w, 1);
+    set(&mut w, Job::Farmer, 3);
+    let reads = |w: &Town, job| w.people(|k| k.job == Some(job) && k.is_educated());
+    assert_eq!(reads(&w, Job::Farmer), 1);
+    set(&mut w, Job::Farmer, 1);
+    assert_eq!(reads(&w, Job::Farmer), 1, "and is the last to go");
+    set(&mut w, Job::Priest, 1);
+    assert_eq!((reads(&w, Job::Priest), w.seats()), (1, 25), "at once");
+    assert_eq!(w.workers(Job::Farmer), 1, "somebody took over the farm");
+    check_groups(&w, 8);
+}

@@ -240,6 +240,20 @@ pub enum Education {
     Basic,
 }
 
+/// How much more work people do for each level of education, in thousandths of a day's work.
+pub const PER_LEVEL: u32 = 100;
+
+impl Education {
+    /// How many levels it is above none.
+    #[must_use]
+    pub const fn level(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Basic => 1,
+        }
+    }
+}
+
 /// How people feel: their happiness in four stages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mood {
@@ -261,7 +275,7 @@ impl Mood {
         }
     }
 
-    /// How much of a day's work people do in a day.
+    /// How much of a day's work people do in a day, before their education counts.
     #[must_use]
     pub const fn speed(self) -> Permille {
         match self {
@@ -344,6 +358,13 @@ impl Group {
     #[must_use]
     pub fn mood(&self) -> Mood {
         Mood::at(self.happiness())
+    }
+
+    /// How much work each of them does, in thousandths of a day's work: less if unhappy, more for
+    /// each level of education, whatever the job. The two add up.
+    #[must_use]
+    pub fn speed(&self) -> u32 {
+        u32::from(self.mood().speed().get()) + PER_LEVEL * self.kind.education.level()
     }
 
     /// Whether something they cannot live without has been met for less than `share` of them.

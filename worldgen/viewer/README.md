@@ -48,7 +48,8 @@ a marketplace. Content villages with a free bed grow.
 - Farms, churches and marketplaces cost wood. Asking for more farmers than there are places
   starts a farm by itself, which those farmers build; there is a switch for it.
 - A church needs priests who can read. If nobody can, one at a time teaches themself; after that
-  the church teaches one in ten of those it serves.
+  the church teaches one in ten of those it serves. Each level of education makes people work
+  10% faster in any job (there is one level so far); they are given work first.
 - People are groups, not individuals: everybody with the same class, education and job is one
   entry with an amount ("Groups" in the panel). A need's bar settles at the share of people who
   have it met.

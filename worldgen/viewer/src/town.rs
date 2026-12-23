@@ -292,7 +292,7 @@ impl TownPlay {
         let t = &self.town;
         ui.label(egui::RichText::new(format!("{} peasants · {} beds", t.population(), t.beds())).strong());
         ui.label(format!("{} with a basic education", t.educated()))
-            .on_hover_text("Priests need one, and teach themselves if they must. A church teaches one in ten of the happy");
+            .on_hover_text("They work 10% faster. Priests need it, and teach themselves if they must. A church teaches one in ten of the happy");
         let bar = |ui: &mut egui::Ui, name: &str, v: Permille, hint: String| {
             let v = f32::from(v.get()) / 1000.0;
             let colour = if v >= 0.6 { GOOD } else if v >= 0.3 { FAIR } else { POOR };
@@ -329,9 +329,8 @@ impl TownPlay {
                     ui.label(g.amount.to_string());
                     ui.label(format!("{does}{reads}"));
                     let (name, colour) = mood_name(g.mood());
-                    let slower = 100 - g.mood().speed().get() / 10;
                     ui.colored_label(colour, format!("{name} {}%", g.happiness().get() / 10))
-                        .on_hover_text(if slower > 0 { format!("Works {slower}% slower") } else { "Works at full speed".into() });
+                        .on_hover_text(format!("Works at {}% speed: slower if unhappy, 10% faster if they can read", g.speed() / 10));
                     ui.end_row();
                 }
             });
