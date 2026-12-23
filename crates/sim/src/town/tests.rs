@@ -128,8 +128,22 @@ fn buildings_go_on_free_plots_of_their_ground() {
 }
 
 #[test]
-fn a_neglected_village_empties_one_by_one() {
+fn people_with_nothing_to_do_look_after_themselves() {
     let mut w = village();
+    let events = days(&mut w, 1000);
+    assert!(!events.contains(&Event::Left));
+    assert_eq!(w.population(), 8);
+    assert_eq!(w.need(Need::Meat), Permille::ZERO, "but no more than that");
+    assert_eq!(w.stock().get(Good::Grain), FIRST_STOCK.get(Good::Grain));
+    // Builders with nothing to build are no worse off.
+    set(&mut w, Job::Builder, 8);
+    assert!(!days(&mut w, 1000).contains(&Event::Left));
+}
+
+#[test]
+fn only_those_who_go_without_leave() {
+    let mut w = village();
+    set(&mut w, Job::Farmer, 5); // and nobody cuts wood
     let first = (1..200)
         .find(|_| w.step(&[]).contains(&Event::Left))
         .map(|_| w.tick);
@@ -138,10 +152,51 @@ fn a_neglected_village_empties_one_by_one() {
         "there is time to act: {first:?}"
     );
     assert_eq!(w.population(), 7);
-    days(&mut w, 60);
-    assert_eq!(w.population(), 0);
-    days(&mut w, 60);
-    assert_eq!(w.population(), 0, "and nobody comes to an empty village");
+    days(&mut w, 200);
+    assert_eq!(w.workers(Job::Farmer), 0);
+    assert!(w.idle() >= 3, "those who gather stay");
+}
+
+/// Two hundred players who build and give out jobs at random, but put people out of work when
+/// those run short of something they need: none of them loses anybody.
+#[test]
+fn no_opening_is_a_dead_end() {
+    for seed in 1..=200u64 {
+        let mut state = seed * 7919;
+        let mut roll = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % 1000).expect("small") % n
+        };
+        let mut w = village();
+        for day in 0..200 {
+            if day % 25 == 0 {
+                let kind = BuildingKind::ALL[roll(6)];
+                let free = (0..14).map(PlotId).find(|p| w.can_build(*p, kind).is_ok());
+                if let Some(plot) = free {
+                    order(&mut w, Command::Build { plot, kind });
+                }
+            }
+            if day % 5 == 0 {
+                let hungry = w.groups.iter().filter(|(_, g)| g.lacks(Permille::new(500)));
+                let hungry: Vec<Job> = hungry.filter_map(|(_, g)| g.kind.job).collect();
+                for job in &hungry {
+                    set(&mut w, *job, 0);
+                }
+                if hungry.is_empty() {
+                    let job = Job::ALL[roll(5)];
+                    let count = w.workers(job) + 1;
+                    // Refused if there is no place, wood or anybody idle.
+                    let _ = w.apply(&Command::SetWorkers { job, count });
+                }
+            }
+            assert!(
+                !w.step(&[]).contains(&Event::Left),
+                "seed {seed}, day {day}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -364,10 +419,11 @@ fn a_marketplace_serves_everybody() {
 fn what_is_short_is_shared_round() {
     let mut w = settled();
     set(&mut w, Job::Woodcutter, 1);
-    days(&mut w, 100);
-    // One brings in five a day, for eight.
+    days(&mut w, 400);
+    // One brings in five a day, for the six who work.
     for (_, g) in w.groups.iter() {
-        assert_eq!(g.need(Need::Wood), Permille::new(625), "{:?}", g.kind);
+        let share = if g.kind.job.is_some() { 833 } else { 1000 };
+        assert_eq!(g.need(Need::Wood), Permille::new(share), "{:?}", g.kind);
     }
     assert_eq!(w.population(), 8, "they put up with that");
 }
@@ -384,10 +440,12 @@ fn running_out_is_told_once_and_only_when_somebody_goes_without() {
     assert_eq!(ran_out(&events, Good::Meat), 0, "but everybody had some");
     assert_eq!(ran_out(&days(&mut w, 20), Good::Meat), 1);
 
-    // Ten people and just enough made for ten.
+    // Seven at work and just enough made for seven.
     let mut w = settled();
-    w.add_people(2);
-    assert_eq!(w.flow(Good::Wood), (10, 10));
+    for (_, p) in w.plots.iter_mut() {
+        p.trees = Permille::new(700);
+    }
+    assert_eq!(w.flow(Good::Wood), (7, 7));
     assert_eq!(ran_out(&days(&mut w, 200), Good::Wood), 0);
 }
 

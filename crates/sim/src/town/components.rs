@@ -179,6 +179,12 @@ pub enum Good {
 impl Good {
     pub const ALL: [Self; 3] = [Self::Grain, Self::Wood, Self::Meat];
 
+    /// Whether people without work can gather it for themselves.
+    #[must_use]
+    pub const fn is_gathered(self) -> bool {
+        matches!(self, Self::Grain | Self::Wood)
+    }
+
     /// What one peasant uses each day.
     #[must_use]
     pub const fn ration(self) -> u32 {
@@ -209,6 +215,13 @@ impl Need {
         Self::Church,
         Self::Marketplace,
     ];
+
+    /// Whether it is something people cannot live without. The others are wants: they make
+    /// life better, and nobody leaves for lack of them.
+    #[must_use]
+    pub const fn is_basic(self) -> bool {
+        matches!(self, Self::Grain | Self::Wood | Self::Home)
+    }
 
     /// How much it counts towards contentment. The weights add up to 10.
     #[must_use]
@@ -316,6 +329,13 @@ impl Group {
             .map(|&n| n.weight() * u32::from(self.need(n).get()))
             .sum();
         Permille::ratio(sum, 10_000)
+    }
+
+    /// Whether something they cannot live without has been met for less than `share` of them.
+    #[must_use]
+    pub fn lacks(&self, share: Permille) -> bool {
+        let mut basic = Need::ALL.iter().filter(|n| n.is_basic());
+        basic.any(|n| self.need(*n) < share)
     }
 
     #[must_use]

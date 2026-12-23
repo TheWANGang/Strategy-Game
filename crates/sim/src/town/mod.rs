@@ -40,7 +40,8 @@ pub const GAME_RANGE_M: u32 = 150;
 pub const GAME_LOST: Permille = Permille::new(100);
 /// Days of misery in a row before somebody leaves.
 pub const LEAVES_AFTER: u32 = 16;
-/// Life is too hard when fewer than this share of a group have had grain, or wood, of late.
+/// Life is too hard when fewer than this share of a group have had something they cannot live
+/// without of late: grain, wood or a home.
 pub const SCARCE: Permille = Permille::new(350);
 /// Days between newcomers while the village is welcoming.
 pub const NEWCOMER_EVERY: u32 = 4;
@@ -326,6 +327,23 @@ impl Town {
         self.people(|k| k.job.is_none())
     }
 
+    /// Whether people of a kind gather their own grain and wood: those without a job, and builders
+    /// while there is nothing to build. It is just enough for themselves.
+    #[must_use]
+    pub fn gathers(&self, kind: &Kind) -> bool {
+        match kind.job {
+            None => true,
+            Some(Job::Builder) => self.buildings.iter().all(|(_, b)| b.is_finished()),
+            Some(_) => false,
+        }
+    }
+
+    /// How many people live off the village's stock of a good.
+    #[must_use]
+    pub fn draws(&self, g: Good) -> u32 {
+        self.people(|k| !(g.is_gathered() && self.gathers(k)))
+    }
+
     /// People with a basic education.
     #[must_use]
     pub fn educated(&self) -> u32 {
@@ -460,7 +478,7 @@ impl Town {
     pub fn flow(&self, g: Good) -> (u32, u32) {
         let at_it = |j: &Job| j.workplace().and_then(BuildingKind::makes) == Some(g);
         let made = Job::ALL.into_iter().filter(at_it).map(|j| self.makes(j));
-        (made.sum(), self.population().saturating_mul(g.ration()))
+        (made.sum(), self.draws(g).saturating_mul(g.ration()))
     }
 
     fn add_stock(&mut self, g: Good, n: u32) {

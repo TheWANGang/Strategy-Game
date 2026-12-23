@@ -1,6 +1,6 @@
 //! The village demo's rules, in the order [`schedule`] runs them, once a day.
 
-use super::components::{BuildingKind, Education, Good, Group, Job, Need};
+use super::components::{BuildingKind, Education, Good, Group, Job, Kind, Need};
 use super::{Event, LEARNS_AT, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, Town, WELCOMING};
 use crate::ecs::{Permille, Schedule};
 
@@ -65,12 +65,10 @@ pub fn work(w: &mut Town, _: &mut Vec<Event>) {
     }
 }
 
-/// Moves a need of every group a day on towards the share of people who have it met. Whatever
-/// is short is short for everybody alike, so the share is the same for every group.
-fn shift(w: &mut Town, need: Need, have: u32) {
-    let share = Permille::ratio(have, w.population());
+/// Moves a need of every group a day on towards the share of its people who have it met.
+fn shift(w: &mut Town, need: Need, share: impl Fn(&Group) -> Permille) {
     for (_, g) in w.groups.iter_mut() {
-        let now = g.need(need);
+        let (now, share) = (g.need(need), share(g));
         let to = if now < share {
             now.saturating_add(RECOVERS).min(share)
         } else {
@@ -80,7 +78,8 @@ fn shift(w: &mut Town, need: Need, have: u32) {
     }
 }
 
-/// Everybody draws their ration of each good from the stock, as far as it goes. The first day
+/// People draw their ration of each good from the stock, as far as it goes and all alike, but
+/// for those who gather their own ([`Town::gathers`]): they always have it. The first day
 /// somebody goes without is told, and not again until there has been enough for all.
 pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     for (good, need) in [
@@ -88,10 +87,21 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
         (Good::Wood, Need::Wood),
         (Good::Meat, Need::Meat),
     ] {
-        let people = w.population();
+        let people = w.draws(good);
         let fed = people.min(w.stock().get(good) / good.ration());
         w.take_stock(good, fed * good.ration());
-        shift(w, need, fed);
+        let share = Permille::ratio(fed, people);
+        let kinds = w.groups.iter().map(|(_, g)| g.kind);
+        let own: Vec<Kind> = kinds
+            .filter(|k| good.is_gathered() && w.gathers(k))
+            .collect();
+        shift(w, need, |g| {
+            if own.contains(&g.kind) {
+                Permille::ONE
+            } else {
+                share
+            }
+        });
         if w.set_short(good, fed < people) {
             events.push(Event::RanOut { good });
         }
@@ -102,13 +112,19 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
 /// does for the whole village.
 pub fn services(w: &mut Town, _: &mut Vec<Event>) {
     let market = w.finished(BuildingKind::Marketplace).next().is_some();
-    shift(w, Need::Home, w.beds());
-    shift(w, Need::Church, w.seats());
-    shift(
-        w,
-        Need::Marketplace,
-        if market { w.population() } else { 0 },
+    let people = w.population();
+    let (homes, seats) = (
+        Permille::ratio(w.beds(), people),
+        Permille::ratio(w.seats(), people),
     );
+    let market = if market {
+        Permille::ONE
+    } else {
+        Permille::ZERO
+    };
+    shift(w, Need::Home, |_| homes);
+    shift(w, Need::Church, |_| seats);
+    shift(w, Need::Marketplace, |_| market);
 }
 
 /// People learn to read and write one at a time. A priest who cannot yet teaches themself;
@@ -141,14 +157,12 @@ pub fn learn(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// When few have had grain or wood of late, or most things are lacking, life is too hard. After
-/// [`LEAVES_AFTER`] days of it people leave: one a day, so there is time to put things right.
+/// When few have had grain, wood or a home of late, life is too hard. After [`LEAVES_AFTER`]
+/// days of it people leave: one a day, so there is time to put things right. Nobody whose
+/// needs are met ever leaves, whatever else they want.
 pub fn leave(w: &mut Town, events: &mut Vec<Event>) {
     for (_, g) in w.groups.iter_mut() {
-        let hard = g.need(Need::Grain) < SCARCE
-            || g.need(Need::Wood) < SCARCE
-            || g.contentment() < Permille::new(300);
-        g.misery = if hard { g.misery + 1 } else { 0 };
+        g.misery = if g.lacks(SCARCE) { g.misery + 1 } else { 0 };
     }
     // The worst off first, and of those the ones without a job.
     let worst = w
