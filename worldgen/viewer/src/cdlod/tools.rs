@@ -495,7 +495,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 /// Headless camera sweep for the look audit (`scripts/look_audit.py`), one world, many frames:
 /// `worldgen-viewer --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
 /// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density] [parcel:purpose:level ...]
-/// [rail site|ship|farm0..9|flock0] [seconds] [glide]`: a frame centred `dx, dz` metres from the focus site, or from a railway's site
+/// [rail site|ship|farm0..9|flock0|bird-kite] [seconds] [glide]`: a frame centred `dx, dz` metres from the focus site, or from a railway's site
 /// (railway.rs `site`) or the first farm of a kind (settlement.rs `Farm`), at that second. Villages are shown as asked, or with `glide` on their way
 /// there from the shot before, by the seconds between. Frames are written as `out_dir/name.ppm`, in order, so
 /// a sweep exercises the same renderer state changes a player's camera does.
@@ -553,7 +553,7 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
         for word in f.iter().skip(7) {
             if let Ok(seconds) = word.parse::<f32>() {
                 renderer.time_override_s = Some(seconds);
-            } else if word.starts_with("rail") || word.starts_with("farm") || word.starts_with("flock") || *word == "ship" {
+            } else if word.starts_with("rail") || word.starts_with("farm") || word.starts_with("flock") || word.starts_with("bird-") || *word == "ship" {
                 site = Some(*word);
             } else if *word == "glide" {
                 glide = true;

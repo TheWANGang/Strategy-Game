@@ -34,6 +34,7 @@ pub struct ViewerApp {
     /// Lines and trains are shown (View > Railways).
     railways: bool,
     citizens: bool,
+    birds: bool,
     cdlod_texture: Option<egui::TextureId>,
     cdlod_loaded: bool,
     /// The generated cell under the pointer.
@@ -140,6 +141,7 @@ impl ViewerApp {
             cdlod,
             railways: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
             citizens: std::env::var("CITIZENS").is_ok_and(|v| v != "0"),
+            birds: std::env::var("BIRDS").is_ok_and(|v| v != "0"),
             cdlod_texture: None,
             cdlod_loaded: false,
             hover: None,
@@ -473,6 +475,8 @@ impl ViewerApp {
                     .on_hover_text("Lines between the villages, with trains: a stand-in for the industrial age");
                 ui.checkbox(&mut self.citizens, "People")
                     .on_hover_text("Roads between the villages, and people on them, in the villages and on the platforms");
+                ui.checkbox(&mut self.birds, "Birds")
+                    .on_hover_text("Birds over the land, each kind where it belongs, and leaves and butterflies close to");
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.weather_on, "Weather")
                         .on_hover_text("Clouds, rain, storms and snow over the world");
@@ -840,6 +844,7 @@ impl ViewerApp {
 
         if self.cdlod.is_loaded() {
             self.cdlod.citizens_on = self.citizens;
+            self.cdlod.birds_on = self.birds;
             if let Some(w) = &self.world {
                 self.cdlod.set_railways(&rs.device, &rs.queue, w, self.railways);
             }

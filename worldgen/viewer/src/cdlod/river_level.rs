@@ -224,6 +224,23 @@ impl GroundHeights {
         }
     }
 
+    /// The ground at a world point (m), once read.
+    pub fn at(&self, p: glam::DVec2) -> Option<f64> {
+        let g = p / f64::from(self.step_m);
+        if g.x < 0.0 || g.y < 0.0 {
+            return None;
+        }
+        let (i, j) = (g.x as usize, g.y as usize);
+        if i + 1 >= self.n[0] || j + 1 >= self.n[1] {
+            return None;
+        }
+        let y = |i: usize, j: usize| self.y.get(j * self.n[0] + i).map(|y| f64::from(*y));
+        let (fx, fz) = (g.x - i as f64, g.y - j as f64);
+        let near = y(i, j)? * (1.0 - fx) + y(i + 1, j)? * fx;
+        let far = y(i, j + 1)? * (1.0 - fx) + y(i + 1, j + 1)? * fx;
+        Some(near * (1.0 - fz) + far * fz)
+    }
+
     /// The lowest and highest the ground may stand round a world point, once read.
     pub fn band(&self, x: f32, z: f32) -> Option<(f32, f32)> {
         if self.y.is_empty() {
