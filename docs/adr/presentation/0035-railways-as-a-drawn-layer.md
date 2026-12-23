@@ -18,11 +18,19 @@ nor to draw anything that moves and casts a shadow.
 from the world and its settlements (`railway.rs`), and are off by default. The checkbox stands
 in for the game, which will own where lines run.
 
-**Planned as a surveyor would.** A least-cost way between two settlements, eased into curves.
-The drawn ground is read back along it every 4 m, closer than the narrowest stream is wide.
-The level never climbs steeper than 2.8 %, balances cut and fill, and clears all water by 5 m.
-What carries the line follows from that level: earthworks, a viaduct over water and where the
-fill passes 7 m, a tunnel where the cut passes 13 m.
+**Planned as a surveyor would.** A least-construction-cost way between two settlements, eased
+into curves. The route cost includes distance and steep grades, prices shallow cuts and likely
+tunnels from local ridge prominence, and charges more for river and open-water bridges than
+for ordinary land. Coastal cells carry a surcharge so a beach is not treated as a free
+corridor. A low valley is not treated as a viaduct merely because it is lower than its
+neighbours. Water remains traversable where a bridge is worth its cost. Candidate routes are
+levelled with the same grade-limited profile used by the final line; estimated structure costs
+are fed back into the search, which keeps the least-cost profile found. These estimates use the
+generated terrain before the drawn ground is read back along the chosen route every 4 m, closer
+than the narrowest stream is wide. The final level never climbs steeper than 2.8 %, is biased
+3 m toward cut because fill becomes a viaduct at 7 m while a cut becomes a tunnel at 13 m, and
+clears all water by 5 m. What carries the line is classified from that final level: earthworks,
+a viaduct over water and where the fill passes 7 m, a tunnel where the cut passes 13 m.
 
 **One rule for earthworks.** `synth_at` asks the railway last: near a line the ground lies no
 higher than a cutting's slope and no lower than a bank's (`rail_ground.wgsl`). Everything that

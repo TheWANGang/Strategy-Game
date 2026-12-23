@@ -72,7 +72,9 @@ picture's hash.
 
 - Window: **F9** or View > Dump view (native: `view-dumps/view-<ms>.view.json` + `.png`; in
   the browser the json goes to the clipboard and the console).
-- `--cdlod out.ppm ...` writes `out.ppm.view.json` beside the picture.
+- `--cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [site] [players] [room]`
+  writes `out.ppm.view.json` beside the picture. Set `players` and `room` to match the app
+  world when reproducing a route (the snapshot defaults are 6 players, room 1).
 - Any headless tool with `VIEW_DUMP_DIR=dir` writes every frame it renders as `dir/NNNN.png` +
   `dir/NNNN.view.json` (visual and world evals, sweeps, animations).
 

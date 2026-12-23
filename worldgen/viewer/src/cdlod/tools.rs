@@ -299,7 +299,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless snapshot CLI:
-/// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|wood|ford|plateau|peak|source|mouth]`
+/// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [site] [players] [room]`
 pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     let out = args.first().cloned().unwrap_or_else(|| "cdlod.ppm".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
@@ -309,9 +309,11 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     let half_w: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(4500.0);
     let yaw: f32 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(45.0);
     let focus_tag = args.get(7).map(String::as_str).unwrap_or("start");
+    let players: u32 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(6);
+    let room: usize = args.get(9).and_then(|s| s.parse().ok()).unwrap_or(1);
 
     let t0 = std::time::Instant::now();
-    let world = world::generate(&preset, seed, 6, 1, &world::Shape::default())
+    let world = world::generate(&preset, seed, players, room, &world::Shape::default())
         .map_err(|e| e.to_string())?;
     let scale = ScaleConfig::default();
     let (ww_m, wh_m) = scale.world_size_m(world.terrain.width, world.terrain.height);
@@ -356,7 +358,10 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
         println!("gpu times: adapter has no timestamp queries");
     }
     renderer.load_world(&device, &queue, &world);
-    renderer.set_recipe(recipe(&preset, seed));
+    let mut recipe = recipe(&preset, seed);
+    recipe.players = players;
+    recipe.room = room;
+    renderer.set_recipe(recipe);
     if std::env::var_os("CDLOD_REGIONS").is_some() {
         let (game, sel) = crate::regions::dummy_game(&world);
         renderer.set_borders(&queue, Some(&game), sel, None, std::env::var_os("SHOW_PARCELS").is_some());
