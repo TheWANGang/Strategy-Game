@@ -77,7 +77,10 @@ const MAT_MADDER: u32 = 53u;
 const MAT_WOAD: u32 = 54u;
 const MAT_WELD: u32 = 55u;
 const MAT_RUSSET: u32 = 56u;
-const MAT_FOG: u32 = 57u;
+// Warships (art/ships.wgsl): haze grey, and the flight deck's dark non-skid.
+const MAT_HAZE: u32 = 57u;
+const MAT_DECK: u32 = 58u;
+const MAT_FOG: u32 = 59u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).

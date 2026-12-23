@@ -75,6 +75,9 @@ pub const MATERIALS: &[&str] = &[
     "woad",
     "weld",
     "russet",
+    // Warships (art/ships.wgsl): haze grey, and the flight deck's dark non-skid.
+    "haze",
+    "deck",
     // Cloud over land nobody has seen (art/fog.wgsl).
     "fog",
 ];

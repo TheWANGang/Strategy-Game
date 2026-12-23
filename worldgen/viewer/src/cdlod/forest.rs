@@ -42,6 +42,8 @@ pub(super) struct Forest {
     rail_pipeline: wgpu::RenderPipeline,
     rail_shadow_pipeline: wgpu::RenderPipeline,
     puff_pipeline: wgpu::RenderPipeline,
+    ship_pipeline: wgpu::RenderPipeline,
+    ship_shadow_pipeline: wgpu::RenderPipeline,
     citizen_pipeline: wgpu::RenderPipeline,
     citizen_shadow_pipeline: wgpu::RenderPipeline,
     pub(super) part_args_buf: wgpu::Buffer,
@@ -295,6 +297,16 @@ impl Forest {
         };
         let puff_pipeline =
             field_pipeline("cdlod steam pipeline", "vs_puff", "fs_puff", &[Some(puff_inst_layout.clone())], false);
+        // Warships and their wakes (ship_fields.wgsl).
+        let ship_inst_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<ships::ShipInst>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32x4],
+        };
+        let ship_pipeline =
+            field_pipeline("cdlod ship pipeline", "vs_ship", "fs_ship", &[Some(ship_inst_layout.clone())], false);
+        let ship_shadow_pipeline =
+            field_pipeline("cdlod ship shadow pipeline", "vs_ship_shadow", "fs_ship_shadow", &[Some(ship_inst_layout.clone())], true);
         // People, wherever they are (citizen_fields.wgsl).
         let citizen_inst_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<citizens::CitizenInst>() as u64,
@@ -357,6 +369,8 @@ impl Forest {
             rail_pipeline,
             rail_shadow_pipeline,
             puff_pipeline,
+            ship_pipeline,
+            ship_shadow_pipeline,
             citizen_pipeline,
             citizen_shadow_pipeline,
             part_args_buf,
@@ -612,6 +626,23 @@ impl Forest {
         pass.set_pipeline(if shadow { &self.rail_shadow_pipeline } else { &self.rail_pipeline });
         pass.set_vertex_buffer(0, buf.slice(..));
         pass.draw(0..6, which);
+    }
+
+    /// Ships' parts into the bound pass.
+    pub fn draw_ships(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        forest_bg: &wgpu::BindGroup,
+        buf: &wgpu::Buffer,
+        count: u32,
+        shadow: bool,
+    ) {
+        if count > 0 {
+            pass.set_bind_group(1, forest_bg, &[]);
+            pass.set_pipeline(if shadow { &self.ship_shadow_pipeline } else { &self.ship_pipeline });
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..6, 0..count);
+        }
     }
 
     /// People into the bound pass.

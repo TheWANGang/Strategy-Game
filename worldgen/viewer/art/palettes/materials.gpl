@@ -340,6 +340,18 @@ Columns: 6
 136 100  80	russet 3
 164 128 104	russet 4
 192 160 136	russet 5
+ 52  60  78	haze 0
+ 78  88 106	haze 1
+106 118 132	haze 2
+136 149 157	haze 3
+170 180 181	haze 4
+210 215 208	haze 5
+ 30  34  46	deck 0
+ 44  50  62	deck 1
+ 60  67  79	deck 2
+ 80  88  98	deck 3
+106 113 119	deck 4
+142 147 146	deck 5
  50  56  86	fog 0
  78  88 122	fog 1
 116 128 158	fog 2
