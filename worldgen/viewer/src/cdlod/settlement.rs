@@ -699,6 +699,7 @@ impl Settlement {
                 p.build();
             }
         }
+        self.landmark_tree = None; // it hides the market
         self.hold_market();
         self.join_up();
         self.settle();
@@ -3128,6 +3129,7 @@ pub(super) mod tests {
         let mut a = sample();
         let sites = a.clear_for_game();
         assert_eq!(sites.len(), a.parcels.len() - 1, "all but the green");
+        assert_eq!(a.landmark_tree, None);
         assert!(sites.iter().filter(|s| s.is_field).count() >= 8);
         assert!(a.houses().all(|h| matches!(h.kind, Kind::Well | Kind::Bridge | Kind::Quay | Kind::Stall)));
         let stalls: Vec<House> = a.houses().filter(|h| h.kind == Kind::Stall).collect();
