@@ -592,6 +592,14 @@ impl Settlement {
         self.join_up();
     }
 
+    /// Leaves the second field, and every fourth from there, to grass for a flock.
+    pub(super) fn lay_to_grass(&mut self) {
+        for p in self.parcels[self.rows + 1..].iter_mut().skip(1).step_by(4) {
+            p.grass = true;
+            p.build();
+        }
+    }
+
     /// Whether the ways out are worn to where the roads begin.
     pub(super) fn show_ways_out(&mut self, on: bool) {
         if self.ways_out != on {
@@ -1941,9 +1949,7 @@ fn fields(
         // By itself a village ploughs the nearest first.
         let taken = 0.03 + 0.036 * n as f32;
         let ps = seed ^ (i + 1).wrapping_mul(0x27D4_EB2F);
-        let mut field = Parcel::new(r, Purpose::Farmland, taken, first_cluster + n, ps);
-        field.grass = n % 4 == 1; // the second field, and every fourth from there
-        parcels.push(field);
+        parcels.push(Parcel::new(r, Purpose::Farmland, taken, first_cluster + n, ps));
         n += 1;
         if n >= 24 {
             break;

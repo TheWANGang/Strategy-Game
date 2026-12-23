@@ -316,6 +316,8 @@ pub struct CdlodRenderer {
     rail_survey: Option<railway::Survey>,
     /// Warships are shown: stands in for the game's modern age.
     pub warships_on: bool,
+    /// Some fields are pasture with sheep on it, seen with People on. Not used in the app yet.
+    sheep_on: bool,
     ships: ships::Ships,
     rail_pending: Option<(railway::Survey, river_level::Pending)>,
     /// The lines' earthworks for `synth_at` (rail_ground.wgsl).
@@ -572,6 +574,7 @@ impl CdlodRenderer {
             railways: railway::Railways::default(),
             rail_survey: None,
             warships_on: std::env::var("WARSHIPS").is_ok_and(|v| v != "0"),
+            sheep_on: std::env::var("SHEEP").is_ok_and(|v| v != "0"),
             ships: ships::Ships::default(),
             rail_pending: None,
             rail_ground_buf,
@@ -812,6 +815,9 @@ impl CdlodRenderer {
         log::info!("cdlod roads: {}", roads::summary(&self.roads));
         for st in &mut self.settlements {
             st.show_ways_out(self.citizens_on);
+            if self.sheep_on {
+                st.lay_to_grass();
+            }
         }
         self.grow_villages(self.village_density);
         self.settle_villages();

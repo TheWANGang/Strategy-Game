@@ -174,6 +174,8 @@ mod tests {
 
     fn some() -> Vec<Flock> {
         let mut st = sample();
+        assert!(flocks(&st).is_empty(), "flocks only where asked for");
+        st.lay_to_grass();
         st.grow(0.6);
         st.settle();
         let all = flocks(&st);
@@ -229,6 +231,7 @@ mod tests {
         let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
         let mut count = 0;
         for (k, mut st) in super::super::settlement::tests::towns_of(&world, &scale, &rivers).into_iter().enumerate() {
+            st.lay_to_grass();
             st.grow(0.42);
             st.settle();
             for f in flocks(&st) {
