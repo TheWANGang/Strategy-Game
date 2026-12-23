@@ -333,7 +333,7 @@ fn is_fen(h: u8) -> bool {
 impl Birds {
     pub fn new(world: &World, cell_m: f64, relief: f64, villages: &[DVec2]) -> Self {
         let t = &world.terrain;
-        let (w, h) = (t.width as usize, t.height as usize);
+        let (w, h) = (t.width, t.height);
         let seed = world.manifest.chosen_seed as u32 ^ 0xB19D;
         // The highest thing to clear within `r` cells: the ground, or water lying on it.
         let top = |x: usize, y: usize, r: usize| {
@@ -458,11 +458,11 @@ impl Birds {
         let run = time_s * Kind::Goose.habit().speed;
         let mut out = Vec::new();
         for lane in ((aside - reach) / LANE_M).floor() as i64..=((aside + reach) / LANE_M).ceil() as i64 {
-            let own = share(mix(0x600_5E, lane as u32), 1) * APART_M;
+            let own = share(mix(0x6005E, lane as u32), 1) * APART_M;
             let first = ((along - reach - run - own) / APART_M).floor() as i64;
             let last = ((along + reach - run - own) / APART_M).ceil() as i64;
             for n in first..=last {
-                let seed = mix(mix(0x600_5E, lane as u32), n as u32);
+                let seed = mix(mix(0x6005E, lane as u32), n as u32);
                 let from = ahead * (own + n as f64 * APART_M) + ahead.perp() * (lane as f64 + 0.6 * share(seed, 3)) * LANE_M;
                 out.push(Skein { seed, from, ahead, count: 9 + (share(seed, 4) * 14.0) as u32 });
             }

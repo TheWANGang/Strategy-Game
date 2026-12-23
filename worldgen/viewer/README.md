@@ -34,6 +34,10 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 - `SHEEP=1`, `CATTLE=1` or both, with People on (not used in the app yet; no menu entry): beasts on village
   pastures (`src/cdlod/citizens_flock.rs`, `art/sheep.wgsl`, `art/cattle.wgsl`).
   `--cdlod-anim` and sweep shots take `flock0`, `flock1`, ... as a site.
+- View > Birds (or `BIRDS=1`; off by default): birds, each kind where it belongs, and close to
+  the ground butterflies, thistledown, spring petals and autumn leaves (`src/cdlod/birds.rs`,
+  `art/birds.wgsl`). The headless tools take `bird-kite`, `bird-kite2`, ... as a site: rook, gull,
+  kite, eagle, goose, swallow, dove, starling, stork or swan.
 
 ## Run locally
 
