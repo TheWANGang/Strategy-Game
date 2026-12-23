@@ -31,6 +31,8 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
   railways run ([ADR 0037](../../docs/adr/presentation/0037-people-one-look-many-movers.md)).
 - `WARSHIPS=1` (not used in the app yet; no menu entry): an aircraft carrier steaming in open water
   (`src/cdlod/ships.rs`, `art/ships.wgsl`). `--cdlod` and sweep shots take `ship` as a site.
+- Sheep graze a village's pastures with People on (`src/cdlod/citizens_flock.rs`, `art/sheep.wgsl`).
+  `--cdlod-anim` and sweep shots take `flock0`, `flock1`, ... as a site.
 
 ## Run locally
 

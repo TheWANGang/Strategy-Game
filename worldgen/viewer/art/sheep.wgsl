@@ -2,7 +2,7 @@
 // whose solids they are made of: like the cats, a sheep is one more citizen to the engine, in
 // `DRESS_SHEEP`, `DRESS_RAM` or `DRESS_LAMB`. Where they graze is citizens_flock.rs.
 //
-// At the closest zoom one is some twenty dabs long, in a normal view of a village five. So it is
+// At the closest zoom one is some thirty dabs long, in a normal view of a village five. So it is
 // a cloud on four pegs with a face hung on the front: the fleece is one pale mass with a lumpy
 // outline, lit from above and dull below, and face and legs are what tells one breed from
 // another. A whole flock is of one breed and wears its owner's mark, a dab of dye on the rump.
