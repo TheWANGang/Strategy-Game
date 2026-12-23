@@ -47,7 +47,8 @@ fn put_up(
     which: impl Fn(BuildingKind) -> bool,
     events: &mut Vec<Event>,
 ) {
-    let sites = w.buildings.iter().filter(|(_, b)| which(b.kind));
+    let sites = w.buildings.iter();
+    let sites = sites.filter(|(_, b)| which(b.kind) && w.is_going_up(b));
     let mut sites: Vec<(u32, Entity)> = sites
         .map(|(e, b)| (b.kind.labour().saturating_sub(b.work), e))
         .filter(|(todo, _)| *todo > 0)
@@ -70,7 +71,8 @@ fn put_up(
 }
 
 /// Everybody whose job makes a good out of nothing else adds a day's worth to the village's stock.
-/// What hunters bring in comes out of the parcel's game, which then wins some of it back.
+/// What hunters bring in comes out of the parcel's game, which then wins some of it back. When
+/// that is all gone they are out of work.
 pub fn work(w: &mut Town, events: &mut Vec<Event>) {
     let killed = w.makes_thousandths(Job::Hunter);
     for job in Job::ALL {
@@ -80,6 +82,7 @@ pub fn work(w: &mut Town, events: &mut Vec<Event>) {
         }
     }
     if w.thin_out(killed) {
+        w.lay_off(Job::Hunter, u32::MAX);
         events.push(Event::HuntedOut);
     }
 }

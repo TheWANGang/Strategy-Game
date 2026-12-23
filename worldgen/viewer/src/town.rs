@@ -70,6 +70,9 @@ impl Spot {
     }
 }
 
+/// How well kept a ruin is, in percent: some of its walls still stand.
+const RUIN: u8 = 25;
+
 /// How far round a spot its mark is drawn, and may be clicked (m).
 const MARK_M: f64 = 170.0;
 
@@ -380,7 +383,7 @@ impl TownPlay {
         for (v, town) in self.villages.iter_mut().zip(&self.county.towns) {
             for p in &mut v.plots {
                 let now = match town.building_on(p.id()) {
-                    Some((_, b)) => look(&b),
+                    Some((_, b)) => look(&b, town.is_ruin(&b)),
                     None => ParcelState { level: 0, ..p.shown },
                 };
                 if now != p.shown {
@@ -406,7 +409,7 @@ impl TownPlay {
         let (text, colour) = match e {
             Event::Finished { kind, .. } => (format!("{} finished", building_name(kind)), GOOD),
             Event::RanOut { good } => (format!("The village ran out of {}", good_name(good).to_lowercase()), POOR),
-            Event::HuntedOut => ("The last of the game was killed: there is no more hunting here".to_string(), POOR),
+            Event::HuntedOut => ("The last of the game was killed: the cabins are left to ruin".to_string(), POOR),
             Event::Learnt => ("Somebody learnt to read and write".to_string(), GOOD),
             Event::Arrived => ("Somebody moved in".to_string(), GOOD),
             Event::Left => ("Somebody left: life here was too hard".to_string(), POOR),
@@ -526,12 +529,15 @@ impl TownPlay {
                 label(painter, to_screen(p.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), FREE);
             }
             if let Some(b) = on.filter(|_| !far) {
-                let text = if b.is_finished() {
+                let ruin = self.town().is_ruin(&b);
+                let text = if ruin {
+                    format!("Ruined {}", building_name(b.kind).to_lowercase())
+                } else if b.is_finished() {
                     building_name(b.kind).to_string()
                 } else {
                     format!("{} {}%", building_name(b.kind), b.progress().get() / 10)
                 };
-                let colour = if b.is_finished() { egui::Color32::WHITE } else { FAIR };
+                let colour = if b.is_finished() && !ruin { egui::Color32::WHITE } else { FAIR };
                 label(painter, to_screen(p.site.middle), text, colour);
             }
         }
@@ -815,8 +821,8 @@ impl TownPlay {
             .on_hover_text("The idle gather grain and wood, just enough for themselves. So do builders with nothing to build");
         let mut order = None;
         egui::Grid::new("jobs").num_columns(4).show(ui, |ui| {
-            // Jobs that need what the parcel does not have are left out, once nobody is at them.
-            let can = |j: &Job| j.workplace().and_then(BuildingKind::needs).is_none_or(|r| self.town().has(r)) || self.town().workers(*j) > 0;
+            // Jobs that need what the parcel does not have are left out.
+            let can = |j: &Job| j.workplace().and_then(BuildingKind::needs).is_none_or(|r| self.town().has(r));
             for job in Job::ALL.into_iter().filter(can) {
                 let (now, places) = (self.town().workers(job), self.town().places(job));
                 let set = |count| Some(Command::SetWorkers { job, count });
@@ -854,8 +860,6 @@ impl TownPlay {
         if let Some(days) = self.town().hunt_lasts() {
             let hint = "With fewer hunters the game grows back, fastest when half of it is left. Once it is gone it never does";
             ui.colored_label(POOR, format!("Overhunting: the game is gone in {days} days")).on_hover_text(hint);
-        } else if self.town().workers(Job::Hunter) > 0 && !self.town().has(Resource::Hunt) {
-            ui.colored_label(POOR, "The hunters have nothing left to hunt");
         }
         if self.town().workers(Job::Priest) > 0 && self.town().seats() == 0 {
             ui.colored_label(FAIR, "The priest is still learning to read");
@@ -923,7 +927,7 @@ impl TownPlay {
             None => small(ui, "Pick a building, then a plot"),
         };
         small(ui, "Building graphics are placeholders");
-        let sites = self.town().buildings.iter().filter(|(_, b)| !b.is_finished()).count();
+        let sites = self.town().buildings.iter().filter(|(_, b)| self.town().is_going_up(b)).count();
         if sites > 0 && self.town().workers(Job::Builder) == 0 {
             ui.colored_label(FAIR, "Nobody is building: assign a builder");
         }
@@ -1017,7 +1021,7 @@ fn village_label(painter: &egui::Painter, at: egui::Pos2, name: &str, t: &Town) 
 
 /// How a building looks: what stands on its parcel, and how far it is built up.
 /// PLACEHOLDER: all of these are what the renderer happens to have; the art comes later.
-fn look(b: &Building) -> ParcelState {
+fn look(b: &Building, ruin: bool) -> ParcelState {
     let (purpose, full) = match b.kind {
         // Further on a cottage makes way for a tall tiled house, which is no peasant's.
         BuildingKind::House => (Purpose::Residential, 45),
@@ -1030,7 +1034,7 @@ fn look(b: &Building) -> ParcelState {
     };
     // A plot is pegged out as soon as it is taken.
     let level = 1 + b.progress().of(full - 1);
-    ParcelState::sound(purpose, level as u8)
+    ParcelState { condition: if ruin { RUIN } else { 100 }, ..ParcelState::sound(purpose, level as u8) }
 }
 
 /// The place a share of the way along a line, from 0 to 1.

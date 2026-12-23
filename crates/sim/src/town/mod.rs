@@ -123,7 +123,7 @@ pub enum Event {
     RanOut {
         good: Good,
     },
-    /// The last of the game was killed: there will never be any again.
+    /// The last of the game was killed: there will never be any again, and the cabins are ruins.
     HuntedOut,
     /// Somebody got a basic education, at church or by themselves.
     Learnt,
@@ -430,11 +430,24 @@ impl Town {
         all.find(|(_, b)| b.plot == at).map(|(e, b)| (e, *b))
     }
 
-    /// Finished buildings of a kind, oldest first.
+    /// Whether a building has gone to ruin, finished or not: its parcel no longer has the resource
+    /// it needs. It is of no use to anybody, and in the way until it is taken down.
+    #[must_use]
+    pub fn is_ruin(&self, b: &Building) -> bool {
+        b.kind.needs().is_some_and(|r| !self.has(r))
+    }
+
+    /// Whether there is work left to do on a building.
+    #[must_use]
+    pub fn is_going_up(&self, b: &Building) -> bool {
+        !b.is_finished() && !self.is_ruin(b)
+    }
+
+    /// Finished buildings of a kind that are not in ruins, oldest first.
     pub fn finished(&self, kind: BuildingKind) -> impl Iterator<Item = (Entity, &Building)> {
         self.buildings
             .iter()
-            .filter(move |(_, b)| b.kind == kind && b.is_finished())
+            .filter(move |(_, b)| b.kind == kind && b.is_finished() && !self.is_ruin(b))
     }
 
     #[must_use]
@@ -465,7 +478,7 @@ impl Town {
     pub fn gathers(&self, kind: &Kind) -> bool {
         match kind.job {
             None => true,
-            Some(Job::Builder) => self.buildings.iter().all(|(_, b)| b.is_finished()),
+            Some(Job::Builder) => !self.buildings.iter().any(|(_, b)| self.is_going_up(b)),
             Some(_) => false,
         }
     }

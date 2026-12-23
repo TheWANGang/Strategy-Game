@@ -218,6 +218,10 @@ itself, fastest when half is left (15 a day) and slower the nearer it is to full
 last of it is killed it never comes back. A cabin close to other buildings can hunt for ever; a full
 one on its own, or two, will empty the parcel in some months.
 
+**A building that its parcel no longer supports turns to ruins,** finished or not. This goes for
+every resource that can run out, now and in the future. Those who worked there are idle again, and
+the ruin takes up its plot until it is demolished.
+
 ### Villages and trade
 
 Each parcel has its own town, with its own people and its own resources. Towns share nothing by

@@ -880,7 +880,7 @@ fn woods_hunted_too_hard_are_empty_for_good() {
     let took = w.tick - start;
     assert!(took.abs_diff(u64::from(lasts)) < 40, "{took}, not {lasts}");
     assert_eq!((w.hunt(), w.makes(Job::Hunter)), (0, 0));
-    set(&mut w, Job::Hunter, 0);
+    assert_eq!((w.workers(Job::Hunter), w.idle()), (0, 8), "out of work");
     assert!(!days(&mut w, 1000).contains(&Event::HuntedOut), "told once");
     assert!(
         w.hunt() == 0 && !w.has(Resource::Hunt),
@@ -892,6 +892,34 @@ fn woods_hunted_too_hard_are_empty_for_good() {
     };
     let no = CommandError::NoResource(Resource::Hunt);
     assert_eq!(w.apply(&cabin), Err(no));
+}
+
+#[test]
+fn cabins_are_ruins_once_the_game_is_gone() {
+    let mut w = hunting(3);
+    build(&mut w, 5, BuildingKind::HuntsmansCabin);
+    let ruins = |w: &Town| w.buildings.iter().filter(|(_, b)| w.is_ruin(b)).count();
+    assert_eq!(ruins(&w), 0);
+    while !w.step(&[]).contains(&Event::HuntedOut) {
+        assert!(w.tick < 400);
+    }
+    assert_eq!(ruins(&w), 2, "the half-built one too");
+    assert_eq!(w.places(Job::Hunter), Some(0));
+    // Nobody goes on building one: builders gather for themselves.
+    set(&mut w, Job::Builder, 8);
+    let done = days(&mut w, 30);
+    assert!(!done.iter().any(|e| matches!(e, Event::Finished { .. })));
+    assert_eq!(w.draws(Good::Grain), 0);
+    // The plot is of use again once it is cleared.
+    let church = Command::Build {
+        plot: PlotId(6),
+        kind: BuildingKind::Church,
+    };
+    let taken = CommandError::PlotTaken(PlotId(6));
+    assert_eq!(w.apply(&church), Err(taken));
+    order(&mut w, Command::Demolish { plot: PlotId(6) });
+    order(&mut w, church);
+    assert_eq!(ruins(&w), 1);
 }
 
 #[test]
