@@ -57,10 +57,13 @@ more in the parcels around it.
 - **To make people happy,** provide two wants.
 - **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
   in doubt, take their jobs away and they will feed themselves.
-- **For meat,** hunt, or keep animals: an animal farm turns 3 grain into 1 meat. Animals only get
+- **For meat,** hunt where there is hunt, fish by the sea, or keep animals. Hunting brings in the
+  most, but the game can run out for good: take hunters off when the panel warns of overhunting.
+- **An animal farm** turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
-  new village" and click one of the marked places.
+  new village" and click one of the marked places. Hover over one to see its fields, how wooded it
+  is, what resources it has and how long the road is.
 - **To send goods** to another village, build a marketplace, then use the buttons beside your
   stock. They leave at once and arrive some days later. Only the sender needs a marketplace.
 - Zoom out to see each village's name, with how many live there and how happy they are.
@@ -71,7 +74,7 @@ more in the parcels around it.
 
 | Part | State |
 |------|-------|
-| Peasant tier: all seven buildings and their jobs | Done |
+| Peasant tier: all seven buildings and their jobs, and a fishery | Done |
 | Needs, wants and the four stages of happiness | Done, except shenanigans |
 | Basic education, priests teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
@@ -81,6 +84,7 @@ more in the parcels around it.
 | Townfolk and clerics, town houses, schools, universities | Not started |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
+| Resources of parcels | Fish and hunt so far |
 | Standing trade routes | Not started |
 | Production chains, fertility | Not started |
 | Animal husbandry | Done, for meat only |
@@ -175,7 +179,8 @@ on the resources available in the future.
 | **Animal farm** | Meat | 2 herders | 10× a peasant's need for meat, for 3 grain each | A bit of wood |
 | **Woodcutter's hut** | Wood | 2 woodcutters | 10× a peasant's need for wood, in proportion to the trees around it | – |
 | **Farm** | Grain | 5 farmers | 10× a peasant's need for grain; affected by fertility in the future | A bit of wood |
-| **Huntsman's cabin** | Meat | 3 hunters | 10× a peasant's need for meat, in proportion to how few buildings are around it | – |
+| **Huntsman's cabin** | Meat | 3 hunters | 20× a peasant's need for meat, in proportion to how few buildings are around it. Needs hunt, and uses it up | – |
+| **Fishery** | Meat | 2 fishers | 10× a peasant's need for meat. Needs fish | – |
 | **Church** | Church, and basic education | 2 priests, with basic education | Serves 50 pops; educates 10% of them | A moderate amount of wood |
 | **Marketplace** | Marketplace | – | Serves the whole village | A lot of wood |
 
@@ -191,12 +196,27 @@ The other tiers will be described later.
 
 ### Animal husbandry
 
-Meat is hard to get by hunting, which is good: it leaves husbandry its place as the dependable
-source when a town grows. An **animal farm** is much like a farm, but keeps animals: it turns grain
+Hunting is limited by the game in the parcel, and fishing to the coast. That leaves husbandry its
+place as the dependable source when a town grows. An **animal farm** is much like a farm, but keeps animals: it turns grain
 into meat at **3 to 1**.
 
 By the numbers so far that is dear. Growing the feed takes far more hands than herding: of 40
-people who all work, some 11 can have meat from animals, against 25 from hunting with three buildings near each cabin.
+people who all work, some 11 can have meat from animals.
+
+### Resources
+
+Each parcel has its own resources, which decide what a village there can do. Each resource has its
+own rule for where it is found, apart from the deposits that world generation puts in the ground.
+
+| Resource | Found in | Allows | Runs out |
+|----------|----------|--------|----------|
+| **Fish** | Every parcel that touches the sea; lakes don't count | Fisheries | No |
+| **Hunt** | Parcels with a large forest: 60 ha or more, some 2 in 5 of them | Huntsman's cabins | Yes |
+
+**Hunt** starts at 1500 meat, and everything hunters bring in comes out of it. It grows back by
+itself, fastest when half is left (15 a day) and slower the nearer it is to full or empty. Once the
+last of it is killed it never comes back. A cabin close to other buildings can hunt for ever; a full
+one on its own, or two, will empty the parcel in some months.
 
 ### Villages and trade
 
@@ -204,7 +224,8 @@ Each parcel has its own town, with its own people and its own resources. Towns s
 themselves. A town with a marketplace can send any of its goods to another along the road.
 
 The demo starts with one. Any village can found another in a parcel that borders on its own and has
-no village yet; there is only ever one to a parcel. It costs what a village needs to start: 320
+no village yet; there is only ever one to a parcel. Up to three places are offered in each: by a
+stream, on open land and in the woods, as far as the parcel has them. It costs what a village needs to start: 320
 grain, 240 wood and 8 idle people, the least educated first. They all go to the new village, which
 has 2 houses for them, but no meat or anything else that people only want. At least one person has
 to stay behind. A road is laid between the two.
@@ -254,6 +275,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 8. Which buildings besides farms are built automatically?
 9. Does sending goods take people or carts, and can a load be sent again every few days by itself?
 10. Can people move from one village to another?
+11. Which other resources are there, and can fish run out too?
 
 ## For developers
 
@@ -264,6 +286,8 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   what is on those. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
   new ones, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
   the traders.
+- **Resources:** [`resources.rs`](../../worldgen/viewer/src/resources.rs) has the rule for where each
+  is found. The list is `Resource` in `components.rs`.
 - **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
   panel, the clicks, and which placeholder graphic each building uses.
 - **Tests:**

@@ -6,9 +6,14 @@
 
 use sim::town::{Resource, Resources};
 
+use crate::cdlod::config::ScaleConfig;
 use crate::world::World;
 
-/// What a parcel has.
+/// Game lives in parcels with at least this much forest (ha): some 2 in 5 of them.
+const HUNT_FOREST_HA: f64 = 60.0;
+
+/// What a parcel has when the world is made. What is used up since then is the village's own
+/// (`sim::town::Town::hunt`).
 pub fn of_parcel(world: &World, parcel: u32) -> Resources {
     let all = Resource::ALL.into_iter().filter(|r| is_found(*r, world, parcel));
     all.fold(Resources::default(), Resources::and)
@@ -18,7 +23,16 @@ pub fn of_parcel(world: &World, parcel: u32) -> Resources {
 fn is_found(r: Resource, world: &World, parcel: u32) -> bool {
     match r {
         Resource::Fish => is_by_sea(world, parcel),
+        Resource::Hunt => forest_ha(world, parcel) >= HUNT_FOREST_HA,
     }
+}
+
+/// How much of a parcel is forest for the rules (ha).
+fn forest_ha(world: &World, parcel: u32) -> f64 {
+    let t = &world.terrain;
+    let cells = (0..t.parcel_id.len()).filter(|i| t.parcel_id[*i] == parcel && t.canopy[*i] >= 128);
+    let cell_m = ScaleConfig::default().cell_m;
+    cells.count() as f64 * cell_m * cell_m / 10_000.0
 }
 
 /// Whether any land of a parcel touches the sea. Lakes do not count.
@@ -35,6 +49,16 @@ fn is_by_sea(world: &World, parcel: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_lives_in_some_parcels_and_not_in_most() {
+        for seed in [42, 7] {
+            let world = crate::world::generate("continents", seed, 6, 1, &crate::world::Shape::default()).unwrap();
+            let land: Vec<u32> = world.manifest.parcels.iter().filter(|p| !p.water).map(|p| p.id).collect();
+            let with = land.iter().filter(|p| of_parcel(&world, **p).has(Resource::Hunt)).count();
+            assert!((land.len() / 5..land.len() / 2).contains(&with), "{seed}: {with} of {}", land.len());
+        }
+    }
 
     #[test]
     fn parcels_have_fish_where_they_border_on_the_sea() {

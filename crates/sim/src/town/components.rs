@@ -1,5 +1,6 @@
 //! Components of the village demo. Each is plain data; the rules live in [`super::systems`].
 
+use super::FEEDS;
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
 /// A plot's number in whatever laid out the village. The sim never looks behind it.
@@ -42,10 +43,12 @@ impl Plot {
 pub enum Resource {
     /// There is sea to fish in.
     Fish,
+    /// Game in the woods, which hunting uses up ([`super::Town::hunt`]).
+    Hunt,
 }
 
 impl Resource {
-    pub const ALL: [Self; 1] = [Self::Fish];
+    pub const ALL: [Self; 2] = [Self::Fish, Self::Hunt];
 }
 
 /// Which resources a parcel has.
@@ -57,6 +60,13 @@ impl Resources {
     #[must_use]
     pub const fn and(mut self, r: Resource) -> Self {
         self.0[r as usize] = true;
+        self
+    }
+
+    /// These but for one.
+    #[must_use]
+    pub const fn without(mut self, r: Resource) -> Self {
+        self.0[r as usize] = false;
         self
     }
 
@@ -159,7 +169,18 @@ impl BuildingKind {
     pub const fn needs(self) -> Option<Resource> {
         match self {
             Self::Fishery => Some(Resource::Fish),
+            Self::HuntsmansCabin => Some(Resource::Hunt),
             _ => None,
+        }
+    }
+
+    /// How many people it provides for, fully staffed on the best ground, if it makes a good.
+    #[must_use]
+    pub const fn feeds(self) -> u32 {
+        match self {
+            // Twice the rest, while the game lasts.
+            Self::HuntsmansCabin => 2 * FEEDS,
+            _ => FEEDS,
         }
     }
 
@@ -503,6 +524,8 @@ pub struct Village {
     pub stock: Stock,
     /// What its parcel has by nature.
     pub resources: Resources,
+    /// Thousandths of meat still running about in its woods.
+    pub hunt: u32,
     /// Days since somebody last moved in or the village last put newcomers off.
     pub since_arrival: u32,
     /// Of each good, whether somebody went without yesterday.
@@ -558,6 +581,7 @@ impl StateHash for Village {
         for r in self.resources.0 {
             r.hash_into(h);
         }
+        h.write_u32(self.hunt);
         h.write_u32(self.since_arrival);
         for s in self.short {
             s.hash_into(h);

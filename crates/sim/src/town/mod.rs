@@ -25,7 +25,13 @@ use crate::ecs::{Entity, Permille};
 
 /// How many people a house has beds for.
 pub const BEDS: u32 = 4;
-/// How many people a building that makes a good provides for, fully staffed on the best ground.
+/// The meat there is to hunt in a parcel that nobody has hunted in, and the most there can be.
+pub const HUNT_FULL: u32 = 1500;
+/// What hunted woods win back in a day, as a share of what is left, when hardly any is. It falls
+/// evenly to nothing in full woods, so they win back most when half full: 15 meat a day.
+const HUNT_GROWS: Permille = Permille::new(40);
+/// How many people a building that makes a good provides for, fully staffed on the best ground:
+/// all but huntsman's cabins ([`BuildingKind::feeds`]).
 pub const FEEDS: u32 = 10;
 /// How many people a church serves with all its priests.
 pub const SEATS: u32 = 50;
@@ -117,6 +123,8 @@ pub enum Event {
     RanOut {
         good: Good,
     },
+    /// The last of the game was killed: there will never be any again.
+    HuntedOut,
     /// Somebody got a basic education, at church or by themselves.
     Learnt,
     Arrived,
@@ -175,6 +183,11 @@ impl Town {
     pub fn with_resources(mut self, resources: Resources) -> Self {
         if let Some((_, v)) = self.village.iter_mut().next() {
             v.resources = resources;
+            v.hunt = if resources.has(Resource::Hunt) {
+                HUNT_FULL * 1000
+            } else {
+                0
+            };
         }
         self
     }
@@ -184,6 +197,75 @@ impl Town {
     pub fn has(&self, r: Resource) -> bool {
         let mut all = self.village.iter();
         all.next().is_some_and(|(_, v)| v.resources.has(r))
+    }
+
+    fn hunt_thousandths(&self) -> u32 {
+        self.village.iter().next().map_or(0, |(_, v)| v.hunt)
+    }
+
+    /// The meat still to be hunted in the parcel, of [`HUNT_FULL`] at most.
+    #[must_use]
+    pub fn hunt(&self) -> u32 {
+        self.hunt_thousandths().div_ceil(1000)
+    }
+
+    /// What `now` thousandths of meat in the woods win back in a day. As long as any is left that
+    /// is something; once none is, nothing.
+    fn hunt_grows(now: u32) -> u32 {
+        let (now, full) = (u64::from(now), u64::from(HUNT_FULL) * 1000);
+        if now == 0 || now >= full {
+            return 0;
+        }
+        let grown = now * (full - now) * u64::from(HUNT_GROWS.get()) / (full * 1000);
+        u32::try_from(grown.clamp(1, full - now)).unwrap_or(u32::MAX)
+    }
+
+    /// What is left of `now` thousandths of meat in the woods when `killed` are taken in a day.
+    fn hunt_after(now: u32, killed: u32) -> u32 {
+        match now.saturating_sub(killed) {
+            0 => 0,
+            left => (left + Self::hunt_grows(now)).min(HUNT_FULL * 1000),
+        }
+    }
+
+    /// In how many days the last of the game will be killed if hunting goes on as it does now, if
+    /// that is within a few hundred.
+    #[must_use]
+    pub fn hunt_lasts(&self) -> Option<u32> {
+        let killed = self.makes_thousandths(Job::Hunter);
+        let mut left = self.hunt_thousandths();
+        if killed == 0 {
+            return None;
+        }
+        (1..=400).find(|_| {
+            left = Self::hunt_after(left, killed);
+            left == 0
+        })
+    }
+
+    /// By how much the game in the woods grows (or shrinks, if below 0) in a day.
+    #[must_use]
+    pub fn hunt_flow(&self) -> i32 {
+        let whole = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        (whole(Self::hunt_grows(self.hunt_thousandths()))
+            - whole(self.makes_thousandths(Job::Hunter)))
+            / 1000
+    }
+
+    /// The game wins back a day's worth, after `killed` thousandths of meat have been taken.
+    /// True if that was the last of it.
+    fn thin_out(&mut self, killed: u32) -> bool {
+        let Some((_, v)) = self.village.iter_mut().next() else {
+            return false;
+        };
+        if v.hunt == 0 {
+            return false;
+        }
+        v.hunt = Self::hunt_after(v.hunt, killed);
+        if v.hunt == 0 {
+            v.resources = v.resources.without(Resource::Hunt);
+        }
+        v.hunt == 0
     }
 
     /// Apply `commands` in order, then live through one day. Returns what happened.
@@ -486,9 +568,13 @@ impl Town {
         if workers == 0 {
             return 0;
         }
-        let full = share * u64::from(FEEDS * good.ration()) * u64::from(self.hands(job));
+        let full = share * u64::from(kind.feeds() * good.ration()) * u64::from(self.hands(job));
         let made = full / (u64::from(places) * u64::from(workers) * 1000);
-        u32::try_from(made).unwrap_or(u32::MAX)
+        let made = u32::try_from(made).unwrap_or(u32::MAX);
+        match job {
+            Job::Hunter => made.min(self.hunt_thousandths()),
+            _ => made,
+        }
     }
 
     /// How many people the churches serve: each priest who can read has a share of the seats.

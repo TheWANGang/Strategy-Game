@@ -15,7 +15,11 @@ fn village() -> Town {
             trees: Permille::ONE,
         }
     });
-    Town::found(7, plots)
+    Town::found(7, plots).with_resources(hunt())
+}
+
+fn hunt() -> Resources {
+    Resources::default().and(Resource::Hunt)
 }
 
 fn order(w: &mut Town, c: Command) {
@@ -218,23 +222,23 @@ fn a_well_run_village_keeps_its_people_and_grows() {
 }
 
 #[test]
-fn a_full_workplace_provides_for_ten() {
+fn a_full_workplace_provides_for_ten_and_a_cabin_for_twenty() {
     let mut w = village();
     build(&mut w, 10, BuildingKind::Farm);
     build(&mut w, 2, BuildingKind::WoodcuttersHut);
     build(&mut w, 6, BuildingKind::HuntsmansCabin);
     set(&mut w, Job::Builder, 8);
     days(&mut w, 7);
-    for (job, n, good) in [
-        (Job::Farmer, 5, Good::Grain),
-        (Job::Woodcutter, 2, Good::Wood),
-        (Job::Hunter, 3, Good::Meat),
+    for (job, n, good, feeds) in [
+        (Job::Farmer, 5, Good::Grain, 10),
+        (Job::Woodcutter, 2, Good::Wood, 10),
+        (Job::Hunter, 3, Good::Meat, 20),
     ] {
         set(&mut w, Job::Builder, 0);
         set(&mut w, job, n);
-        assert_eq!(w.makes(job), 10 * good.ration(), "{job:?}");
+        assert_eq!(w.makes(job), feeds * good.ration(), "{job:?}");
         set(&mut w, job, 1);
-        assert_eq!(w.makes(job), 10 * good.ration() / n, "one does a share");
+        assert_eq!(w.makes(job), feeds * good.ration() / n, "one does a share");
         set(&mut w, job, 0);
     }
 }
@@ -618,7 +622,7 @@ fn who_can_read_does_a_tenth_more_whatever_the_job() {
     for (job, n, full) in [
         (Job::Farmer, 5, 20_000),
         (Job::Woodcutter, 2, 10_000),
-        (Job::Hunter, 3, 10_000),
+        (Job::Hunter, 3, 20_000),
     ] {
         set(&mut w, job, n);
         // The happy at 110%, the unhappy at 100% and the rebellious at 90%.
@@ -818,7 +822,7 @@ fn a_well_run_village_can_save_up_to_found_another() {
 }
 
 #[test]
-fn only_a_parcel_with_fish_has_fisheries_and_they_are_the_cheapest_meat() {
+fn only_a_parcel_with_fish_has_fisheries_and_they_are_cheap() {
     let mut inland = village();
     let fishery = Command::Build {
         plot: PlotId(2),
@@ -838,11 +842,83 @@ fn only_a_parcel_with_fish_has_fisheries_and_they_are_the_cheapest_meat() {
     set(&mut w, Job::Fisher, 2);
     assert_eq!(w.makes(Job::Fisher), FEEDS, "two feed ten");
     let (_, hunters) = BuildingKind::HuntsmansCabin.places().expect("staffed");
-    assert!(hunters > 2, "hunting takes more hands");
+    assert!(hunters > 2, "a cabin takes more hands");
     assert_eq!(BuildingKind::Fishery.uses(), None, "and animals eat grain");
     let had = w.stock().get(Good::Meat);
     days(&mut w, 10);
     assert_eq!(w.stock().get(Good::Meat), had + 10 * (FEEDS - 8));
+}
+
+/// A village that hunts with `n` hunters, and somebody to put the cabin up first.
+fn hunting(n: u32) -> Town {
+    // Enough put by that nobody leaves.
+    let stock = Stock::new(50_000, 50_000, 0);
+    let mut w = Town::with(7, plots(), 8, stock).with_resources(hunt());
+    build(&mut w, 6, BuildingKind::HuntsmansCabin);
+    set(&mut w, Job::Builder, 8);
+    days(&mut w, 2);
+    set(&mut w, Job::Builder, 0);
+    set(&mut w, Job::Hunter, n);
+    w
+}
+
+#[test]
+fn woods_hunted_too_hard_are_empty_for_good() {
+    let mut w = hunting(3);
+    assert!(w.makes(Job::Hunter) > FEEDS, "far more than other work");
+    assert_eq!(w.hunt(), HUNT_FULL);
+    let lasts = w.hunt_lasts().expect("three are too many");
+    let start = w.tick;
+    let mut events = Vec::new();
+    while !events.contains(&Event::HuntedOut) {
+        assert!(w.tick < 400, "{} left", w.hunt());
+        assert!(w.has(Resource::Hunt));
+        events = days(&mut w, 1);
+    }
+    assert!(lasts > 60, "there is time to see it coming: {lasts}");
+    // They grow happier, or less so, on the way.
+    let took = w.tick - start;
+    assert!(took.abs_diff(u64::from(lasts)) < 40, "{took}, not {lasts}");
+    assert_eq!((w.hunt(), w.makes(Job::Hunter)), (0, 0));
+    set(&mut w, Job::Hunter, 0);
+    assert!(!days(&mut w, 1000).contains(&Event::HuntedOut), "told once");
+    assert!(
+        w.hunt() == 0 && !w.has(Resource::Hunt),
+        "it never comes back"
+    );
+    let cabin = Command::Build {
+        plot: PlotId(5),
+        kind: BuildingKind::HuntsmansCabin,
+    };
+    let no = CommandError::NoResource(Resource::Hunt);
+    assert_eq!(w.apply(&cabin), Err(no));
+}
+
+#[test]
+fn woods_left_alone_in_time_fill_up_again() {
+    let mut w = hunting(3);
+    while w.hunt() > 50 {
+        assert!(w.tick < 400, "{} left", w.hunt());
+        days(&mut w, 1);
+    }
+    set(&mut w, Job::Hunter, 0);
+    let mut before = w.hunt();
+    while w.hunt() < HUNT_FULL {
+        assert!(w.hunt_flow() >= 0 && w.tick < 2000);
+        days(&mut w, 20);
+        assert!(w.hunt() > before);
+        before = w.hunt();
+    }
+    days(&mut w, 10);
+    assert_eq!(w.hunt(), HUNT_FULL, "and no more");
+}
+
+#[test]
+fn a_few_hunters_can_hunt_for_ever() {
+    let mut w = hunting(2);
+    assert_eq!(w.hunt_lasts(), None);
+    assert!(!days(&mut w, 2000).contains(&Event::HuntedOut));
+    assert!(w.hunt() > HUNT_FULL / 2, "{}", w.hunt());
 }
 
 #[test]

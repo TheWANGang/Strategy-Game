@@ -39,8 +39,8 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 "Play the village demo" in the World panel (or `VIEWER_TOWN=1` natively, `?town=1` in the
 browser) empties the first village for you to build up, and lets you found more: the first step of
 [ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Give peasants jobs (farmer,
-herder, woodcutter, hunter, priest, builder) and put up houses, farms, animal farms, woodcutter's huts, huntsman's
-cabins, churches and a marketplace, so that everybody has grain, wood, meat, a home, a church and
+herder, woodcutter, hunter, fisher, priest, builder) and put up houses, farms, animal farms, woodcutter's huts, huntsman's
+cabins, fisheries, churches and a marketplace, so that everybody has grain, wood, meat, a home, a church and
 a marketplace. Content villages with a free bed grow.
 
 Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
@@ -49,7 +49,10 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
   with a marketplace can send goods to others by road, 200 m a day (`sim::town::county`), and
   traders are drawn on the way (`cdlod/citizens_traders.rs`). V goes to the next village.
-- A fully staffed farm (5), hut (2) or cabin (3) provides for ten. A hut makes less where there
+- A parcel has resources, each with its own rule for where it is found (`src/resources.rs`).
+  Fisheries need fish (parcels by the sea), cabins hunt (parcels with a large forest). Hunt is used
+  up and grows back, but once it is all gone it never does.
+- A fully staffed farm (5), hut (2) or fishery (2) provides for ten, a cabin (3) for twenty. A hut makes less where there
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
 - An animal farm (2 herders) makes meat for ten out of 3 grain for each. Animals get only what is
   left when 5 days' grain is put by for people.

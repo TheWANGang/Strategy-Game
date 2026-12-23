@@ -10,7 +10,7 @@ use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
 use sim::town::{
-    BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, Job, KEPT_DAYS,
+    BEDS, Building, BuildingKind, Command, CommandError, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS,
     LEAVES_AFTER, Mood, Need, PlotId, Resource, Resources, SCARCE, SEATS, Town,
 };
 
@@ -406,6 +406,7 @@ impl TownPlay {
         let (text, colour) = match e {
             Event::Finished { kind, .. } => (format!("{} finished", building_name(kind)), GOOD),
             Event::RanOut { good } => (format!("The village ran out of {}", good_name(good).to_lowercase()), POOR),
+            Event::HuntedOut => ("The last of the game was killed: there is no more hunting here".to_string(), POOR),
             Event::Learnt => ("Somebody learnt to read and write".to_string(), GOOD),
             Event::Arrived => ("Somebody moved in".to_string(), GOOD),
             Event::Left => ("Somebody left: life here was too hard".to_string(), POOR),
@@ -521,7 +522,7 @@ impl TownPlay {
                 && let Some(good) = kind.makes().filter(|_| kind.ground() == Ground::Village)
             {
                 let suits = self.town().suits(p.id(), kind);
-                let makes = suits.of(FEEDS * good.ration());
+                let makes = suits.of(kind.feeds() * good.ration());
                 label(painter, to_screen(p.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), FREE);
             }
             if let Some(b) = on.filter(|_| !far) {
@@ -776,6 +777,17 @@ impl TownPlay {
                 }
                 ui.end_row();
             }
+            if self.town().has(Resource::Hunt) {
+                let net = self.town().hunt_flow();
+                ui.label("Hunt").on_hover_text("The meat still running about in the woods of this parcel");
+                ui.label(self.town().hunt().to_string()).on_hover_text(format!("{HUNT_FULL} at most"));
+                ui.colored_label(if net < 0 { POOR } else { GOOD }, format!("{net:+} a day"))
+                    .on_hover_text(match self.town().hunt_lasts() {
+                        None if net < 0 => "What grows back, less what the hunters kill. It will level off: this many hunters can go on for ever",
+                        _ => "What grows back, less what the hunters kill",
+                    });
+                ui.end_row();
+            }
         });
         let loads = self.county.shipments();
         if !loads.is_empty() {
@@ -803,8 +815,8 @@ impl TownPlay {
             .on_hover_text("The idle gather grain and wood, just enough for themselves. So do builders with nothing to build");
         let mut order = None;
         egui::Grid::new("jobs").num_columns(4).show(ui, |ui| {
-            // Jobs that need what the parcel does not have are left out.
-            let can = |j: &Job| j.workplace().and_then(BuildingKind::needs).is_none_or(|r| self.town().has(r));
+            // Jobs that need what the parcel does not have are left out, once nobody is at them.
+            let can = |j: &Job| j.workplace().and_then(BuildingKind::needs).is_none_or(|r| self.town().has(r)) || self.town().workers(*j) > 0;
             for job in Job::ALL.into_iter().filter(can) {
                 let (now, places) = (self.town().workers(job), self.town().places(job));
                 let set = |count| Some(Command::SetWorkers { job, count });
@@ -839,6 +851,12 @@ impl TownPlay {
             let hint = format!("Animals get only the grain that is left when {KEPT_DAYS} days' worth is put by for people");
             ui.colored_label(FAIR, format!("Too little grain to spare for the animals: {raised} meat a day, not {most}")).on_hover_text(hint);
         }
+        if let Some(days) = self.town().hunt_lasts() {
+            let hint = "With fewer hunters the game grows back, fastest when half of it is left. Once it is gone it never does";
+            ui.colored_label(POOR, format!("Overhunting: the game is gone in {days} days")).on_hover_text(hint);
+        } else if self.town().workers(Job::Hunter) > 0 && !self.town().has(Resource::Hunt) {
+            ui.colored_label(POOR, "The hunters have nothing left to hunt");
+        }
         if self.town().workers(Job::Priest) > 0 && self.town().seats() == 0 {
             ui.colored_label(FAIR, "The priest is still learning to read");
         }
@@ -855,7 +873,7 @@ impl TownPlay {
             let text = if has.is_empty() { "This parcel has no resources".into() } else { format!("This parcel has {has}") };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(text).weak().small())
-                    .on_hover_text("Some buildings need a resource. Fish: any parcel by the sea has it");
+                    .on_hover_text("Some buildings need a resource. Fish: any parcel by the sea has it. Hunt: any parcel with a large forest, until it is hunted out");
             });
         });
         let mut pick = None;
@@ -937,6 +955,7 @@ fn founding_cost() -> String {
 fn resource_names(has: Resources) -> String {
     let names = Resource::ALL.into_iter().filter(|r| has.has(*r)).map(|r| match r {
         Resource::Fish => "fish",
+        Resource::Hunt => "hunt",
     });
     names.collect::<Vec<_>>().join(", ")
 }
@@ -1059,12 +1078,12 @@ fn building_hint(k: BuildingKind) -> String {
             let (job, n) = k.places().map_or(("", 0), |(job, n)| (job_name(job), n));
             let most = match k {
                 BuildingKind::WoodcuttersHut => ", less where there are fewer trees".to_string(),
-                BuildingKind::HuntsmansCabin => ", a tenth less for each building near it".to_string(),
+                BuildingKind::HuntsmansCabin => ", a tenth less for each building near it. Hunted too hard, the game is gone for good".to_string(),
                 BuildingKind::Fishery => ". Only in parcels by the sea".to_string(),
                 BuildingKind::AnimalFarm => format!(". The animals eat {GRAIN_PER_MEAT} grain for each meat"),
                 _ => String::new(),
             };
-            format!("Provides for {FEEDS} with {n} {}{most}", job.to_lowercase())
+            format!("Provides for {} with {n} {}{most}", k.feeds(), job.to_lowercase())
         }
     };
     format!("{what}\nCosts {} wood and {} days' work for one builder", k.wood(), k.labour())
@@ -1137,6 +1156,7 @@ fn refusal(why: CommandError) -> String {
         CommandError::WrongGround(Ground::Field) => "That needs a field outside the village".into(),
         CommandError::WrongGround(Ground::Village) => "That needs a plot by a street".into(),
         CommandError::NoResource(Resource::Fish) => "That needs fish: only parcels by the sea have it".into(),
+        CommandError::NoResource(Resource::Hunt) => "There is nothing to hunt here: only parcels with a large forest have game, until it is hunted out".into(),
         CommandError::NothingThere(_) => "There is nothing there to take down".into(),
         CommandError::NoPlaces { job, places } => {
             format!("There are only {places} places for {}", job_name(job).to_lowercase())

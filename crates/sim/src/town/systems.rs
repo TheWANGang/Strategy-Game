@@ -70,12 +70,17 @@ fn put_up(
 }
 
 /// Everybody whose job makes a good out of nothing else adds a day's worth to the village's stock.
-pub fn work(w: &mut Town, _: &mut Vec<Event>) {
+/// What hunters bring in comes out of the parcel's game, which then wins some of it back.
+pub fn work(w: &mut Town, events: &mut Vec<Event>) {
+    let killed = w.makes_thousandths(Job::Hunter);
     for job in Job::ALL {
         let place = job.workplace().filter(|k| k.uses().is_none());
         if let Some(good) = place.and_then(BuildingKind::makes) {
             w.add_thousandths(good, w.makes_thousandths(job));
         }
+    }
+    if w.thin_out(killed) {
+        events.push(Event::HuntedOut);
     }
 }
 
