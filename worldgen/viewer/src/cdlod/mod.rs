@@ -246,6 +246,12 @@ impl DecoGroup {
 
     fn plot(&mut self, deco: &mut Deco, c: [f32; 2], half: [f32; 2], p: &settlement::Plot) {
         deco.plots.push([[c[0], c[1], p.yaw, p.kind as u32 as f32], [half[0], half[1], p.amount, p.look as f32]]);
+        // A farm's outline (`farm_inside` in deco.wgsl).
+        for s in p.sides.chunks(3) {
+            let side = |j: usize| s.get(j).copied().unwrap_or([0.0, 1e4]);
+            let ([a0, d0], [a1, d1], [a2, d2]) = (side(0), side(1), side(2));
+            deco.plots.push([[a0, d0, a1, 9.0], [d1, a2, d2, 0.0]]);
+        }
         self.grow(c, half[0].hypot(half[1]));
     }
 

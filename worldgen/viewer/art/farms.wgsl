@@ -257,10 +257,13 @@ fn meadow_flower(xz: vec2<f32>, px: f32) -> u32 {
     return select(select(MAT_BLOOM, MAT_WELD, kind > 0.45), MAT_MADDER, kind > 0.62);
 }
 
-// Farmland at `q` (plot-local, m; x along the rows) in a plot of `half` its size. `code`: kind
+// Farmland at `straight` (plot-local, m; x along the rows), which its strayed outline and what
+// is ploughed to it see as `bent`, `edge` metres inside, with its gate at `gate`, in a plot of `half` its size. `code`: kind
 // (4 bits), random (8), how far it is reaped (4, sixteenths). `there`: how much of it is in use.
-fn farm_look(q: vec2<f32>, half: vec2<f32>, xz: vec2<f32>, code: u32, there: f32, px: f32, own: f32, fray: f32) -> FarmLook {
+fn farm_look(straight: vec2<f32>, bent: vec2<f32>, edge: f32, gate: vec2<f32>, half: vec2<f32>, xz: vec2<f32>, code: u32, there: f32, px: f32, own: f32, fray: f32) -> FarmLook {
     let kind = code & 15u;
+    // What is planted stands in true rows; what is ploughed follows the land.
+    let q = select(bent, straight, kind == FARM_ORCHARD || kind == FARM_VINEYARD || kind == FARM_HOPS);
     let seed = (code >> 4u) & 255u;
     let reaped = f32((code >> 12u) & 15u) / 15.0;
     let salt = 330u + seed;
@@ -272,14 +275,6 @@ fn farm_look(q: vec2<f32>, half: vec2<f32>, xz: vec2<f32>, code: u32, there: f32
     let band = i32(floor(v));
     let furthest = clamp((there * 1.6 - hash2(vec2<i32>(band, 5), salt)) / 0.6, 0.0, 1.0);
     if q.x + fray > (furthest * 2.0 - 1.0) * (half.x + px * 3.0) {
-        return o;
-    }
-    // Ploughs, feet and scythes keep to no ruler: corners round off and sides wander.
-    let round = min(9.0, min(half.x, half.y) * 0.4);
-    let corner = length(max(abs(q) - half + round, vec2<f32>(0.0))) - round;
-    let stray = (vnoise(xz / 15.0, 332u) - 0.5) * 5.0 + (vnoise(xz / 4.0, 333u) - 0.5) * 1.8;
-    let edge = -max(corner, max(abs(q.x) - half.x, abs(q.y) - half.y)) - max(stray, -0.5) - 0.8;
-    if edge + fray * 0.4 < 0.0 {
         return o;
     }
     let line = max(0.9, px * 0.5);
@@ -295,7 +290,7 @@ fn farm_look(q: vec2<f32>, half: vec2<f32>, xz: vec2<f32>, code: u32, there: f32
     switch kind {
         case FARM_STRIPS: {
             let from_balk = (0.5 - abs(fract(v) - 0.5)) * STRIP_M;
-            if half.x - abs(q.x) < 5.0 || from_balk + fray * 0.4 < line {
+            if edge < 4.5 || from_balk + fray * 0.4 < line {
                 return sward;
             }
             let r = hash2(vec2<i32>(band, 6), salt);
@@ -347,11 +342,11 @@ fn farm_look(q: vec2<f32>, half: vec2<f32>, xz: vec2<f32>, code: u32, there: f32
             let alley = abs(s.to.y) > ORCHARD_M.y * 0.3;
             o = FarmLook(select(MAT_LUSH, MAT_GRASS, alley), select(-0.15, 0.3, alley) + (own - 0.5) * 0.5, 0.0, true);
             let grows = hash2(s.id, salt) > 0.07;
-            if grows && px > 2.4 {
+            if grows && px > 2.4 && edge > 5.0 {
                 // Too small to trace: a crown apiece, lit on one side.
                 let lit = dot(s.to, u.sun.xz) / 4.0;
                 if r < max(3.7, px * 0.8) {
-                    o.mat = select(MAT_BEECH, MAT_OAK, own > 0.6);
+                    o.mat = select(select(MAT_BEECH, MAT_OAK, own > 0.6), MAT_BARK, season() == 2);
                     o.tone = clamp(lit, -0.8, 0.6);
                 } else if length(s.to + normalize(u.sun.xz) * 4.0) < 3.7 {
                     o.ao = 0.3;
@@ -365,7 +360,7 @@ fn farm_look(q: vec2<f32>, half: vec2<f32>, xz: vec2<f32>, code: u32, there: f32
         }
         case FARM_VINEYARD: {
             let s = planted_spot(q, half, VINE_M);
-            let within = edge > HEADLAND_M - 2.0;
+            let within = edge > 3.5;
             let stony = vnoise(xz / 5.0, 340u) + (own - 0.5) * 0.6;
             o = FarmLook(select(MAT_SOIL, MAT_RUBBLE, stony > 0.95), 0.25 + (vnoise(xz / 9.0, 341u) - 0.5) + (own - 0.5) * 0.4, 0.0, true);
             if !within {
@@ -376,9 +371,19 @@ fn farm_look(q: vec2<f32>, half: vec2<f32>, xz: vec2<f32>, code: u32, there: f32
                 // to a row and every other one stands for both.
                 let gap = row_gap(VINE_M.y, px);
                 let across = fract((q.y + 0.25 * gap) / gap);
-                if across < 0.5 {
-                    o.mat = MAT_BROADLEAF;
-                    o.tone = 0.5 + (own - 0.5) * 0.5;
+                if across < 0.6 {
+                    // The vine's own colour (art/farm_plants.wgsl).
+                    let red = (seed & 1u) == 0u;
+                    o.mat = select(MAT_BIRCH, MAT_BROADLEAF, red);
+                    if season() == 1 {
+                        o.mat = select(MAT_AUTUMN, MAT_CRIMSON, red);
+                    }
+                    if season() == 2 {
+                        o.mat = MAT_BARK;
+                    }
+                    o.tone = -0.25 + (own - 0.5) * 0.7;
+                } else if across < 0.85 {
+                    o.ao = 0.3; // their shade
                 }
             } else if abs(s.to.y) < 0.9 {
                 o.ao = 0.14;
@@ -391,10 +396,11 @@ fn farm_look(q: vec2<f32>, half: vec2<f32>, xz: vec2<f32>, code: u32, there: f32
                 o.mat = MAT_TURF;
             }
             // Trodden bare where they wait at the gate, and a path from it.
-            let gate = vec2<f32>((hash2(vec2<i32>(3, 3), salt) - 0.5) * half.x, -half.y + 2.0);
             let to = q - gate;
-            let path = abs(to.x - 5.0 * sin(to.y * 0.07) - to.y * 0.3);
-            if length(to * vec2<f32>(0.6, 1.0)) + (own - 0.5) * 3.0 < 7.0 || (path < 0.9 && to.y < half.y * 1.2 && own < 0.8) {
+            let inward = -normalize(gate);
+            let far = dot(to, inward);
+            let path = abs(dot(to, vec2<f32>(-inward.y, inward.x)) - 4.0 * sin(far * 0.07));
+            if length(to) + (own - 0.5) * 3.0 < 6.0 || (path < 0.9 && far < length(gate) * 1.3 && far > 0.0 && own < 0.8) {
                 o.mat = MAT_SOIL;
                 o.tone = 0.3;
             }
@@ -417,7 +423,7 @@ fn farm_look(q: vec2<f32>, half: vec2<f32>, xz: vec2<f32>, code: u32, there: f32
             let start = i32(seed & 3u);
             let n = 2 + i32((seed >> 2u) & 1u);
             let from_balk = (0.5 - abs(fract(v) - 0.5)) * STRIP_M;
-            if half.x - abs(q.x) < 4.0 || from_balk + fray * 0.3 < line * 0.8 {
+            if edge < 3.5 || from_balk + fray * 0.3 < line * 0.8 {
                 return sward;
             }
             var hues = array<u32, 4>(CROP_LAVENDER, CROP_FLAX, CROP_MUSTARD, CROP_LAVENDER);
@@ -426,7 +432,7 @@ fn farm_look(q: vec2<f32>, half: vec2<f32>, xz: vec2<f32>, code: u32, there: f32
         }
         default: {
             // Hops: earthed up along the rows, a mound to each pole.
-            if edge < HEADLAND_M - 3.0 {
+            if edge < 3.0 {
                 return sward;
             }
             let s = planted_spot(q, half, HOP_M);

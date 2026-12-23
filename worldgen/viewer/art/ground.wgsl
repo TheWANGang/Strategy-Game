@@ -1054,10 +1054,19 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
         let rng = vec4<u32>(deco_group(grp, 1u));
         if gi < groups {
             for (var k = rng.z; k < rng.w; k++) {
-                let q = plot_local(lp, k);
+                var q = plot_local(lp, k);
                 let half = deco_plot(k, 1u).xy;
                 let there = deco_plot(k, 1u).z; // how much of it is there
                 let kind = deco_plot(k, 0u).w;
+                if kind == PLOT_SIDES {
+                    continue;
+                }
+                if kind == PLOT_TOFT && all(abs(q) < half + 10.0) {
+                    q = croft_bent(q, half, deco_plot(k, 0u).z, xz);
+                } else if kind == PLOT_GARDEN {
+                    // Dug by eye.
+                    q += (vec2<f32>(vnoise(xz / 9.0, 147u), vnoise(xz / 9.0, 148u)) - 0.5) * 3.4;
+                }
                 let out_d = max(abs(q.x) - half.x, abs(q.y) - half.y);
                 if kind == PLOT_FOOTPRINT {
                     // Contact shade: a crisp one-to-two pixel dark band hugging the walls, while
@@ -1067,8 +1076,14 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                     }
                     continue;
                 }
-                if kind == PLOT_FIELD && out_d + fray * 1.5 < 0.0 {
-                    let f = farm_look(q, half, xz, u32(deco_plot(k, 1u).w), there, art_px_m, cell_seed, fray);
+                if kind == PLOT_FIELD && out_d < 10.0 {
+                    let bent = plot_local(lp + farm_warp(xz), k);
+                    let inside = farm_inside(bent, k);
+                    if inside + fray * 0.4 < 0.0 {
+                        continue;
+                    }
+                    let gate = deco_plot(k + 1u, 0u).xy;
+                    let f = farm_look(q, bent, inside, vec2<f32>(cos(gate.x), sin(gate.x)) * gate.y, half, xz, u32(deco_plot(k, 1u).w), there, art_px_m, cell_seed, fray);
                     if f.mat != 0u {
                         mat = f.mat;
                         deco_tone = f.tone;
@@ -1082,7 +1097,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 // Beds are dug one by one, a yard wears outwards: the rest comes in patches.
                 let whole = kind == PLOT_GARDEN || kind == PLOT_YARD;
                 // What feet and carts made has no corners.
-                let trodden = kind == PLOT_PAVED || kind == PLOT_GREEN || kind == PLOT_BANK;
+                let trodden = kind == PLOT_GARDEN || kind == PLOT_PAVED || kind == PLOT_GREEN || kind == PLOT_BANK;
                 let round = min(7.0, min(half.x, half.y) * 0.6);
                 let corner = length(max(abs(q) - half + round, vec2<f32>(0.0))) - round;
                 let edge_d = select(out_d, max(out_d, corner) + wander, trodden);

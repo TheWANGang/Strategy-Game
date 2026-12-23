@@ -431,7 +431,7 @@ impl<'a> Town<'a> {
             for i in 0..=n.x as u32 {
                 for j in 0..=n.y as u32 {
                     let at = p.rect.at(half.x * (f64::from(i) / n.x * 2.0 - 1.0), half.y * (f64::from(j) / n.y * 2.0 - 1.0));
-                    if self.clear_by(at, at, ROOM_M) && at.distance(st.hearth) > GREEN_RING_M * 0.8 {
+                    if p.distance(at) <= 0.0 && self.clear_by(at, at, ROOM_M) && at.distance(st.hearth) > GREEN_RING_M * 0.8 {
                         self.node(at);
                     }
                 }
@@ -607,7 +607,7 @@ impl<'a> Town<'a> {
         }
         for p in st.parcels().iter().filter(|p| p.is_shown()) {
             // Somewhere on it that is open.
-            let on = |k: u32| p.rect.at(p.rect.half.x * (share(p.seed, 80 + k) * 1.6 - 0.8), p.rect.half.y * (share(p.seed, 90 + k) * 1.6 - 0.8));
+            let on = |k: u32| p.spot(share(p.seed, 80 + k) * 1.6 - 0.8, share(p.seed, 90 + k) * 1.6 - 0.8);
             if let Some(at) = (0..6).map(on).find(|at| self.clear_by(*at, *at, ELBOW_M)) {
                 found.push((SpotKind::About, at, Task::At(Act::Stand, p.rect.c)));
             }
@@ -625,9 +625,9 @@ impl<'a> Town<'a> {
             let node = first[street] + at;
             for k in 0..5 {
                 let r = |n: u32| share(mix(p.seed, k), n) * 1.6 - 0.8;
-                let pos = p.rect.at(p.rect.half.x * r(1), p.rect.half.y * r(2));
+                let pos = p.spot(r(1), r(2));
                 // Along the furrow.
-                let facing = p.rect.at(p.rect.half.x * r(1) + if r(3) < 0.0 { -9.0 } else { 9.0 }, p.rect.half.y * r(2));
+                let facing = pos + DVec2::from_angle(p.rect.yaw) * if r(3) < 0.0 { -9.0 } else { 9.0 };
                 let node = if self.clear(self.nodes[node], pos) { Some(node) } else { self.nearest(pos) };
                 if let Some(node) = node {
                     self.spots.push(Spot { kind: SpotKind::Field, node, pos, task: Task::At(Act::Hoe, facing) });

@@ -70,7 +70,9 @@ fn grown_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
             }
             let leaf = (leaf_cell(q, cs, salt) - 0.55) * min(cs, 0.9);
             let trunk = max(length(q.xz) - max(0.32 * k, px * 0.4), max(q.y - stem - top * 0.3, -1.0 - q.y));
-            let d = crown - leaf * 0.7;
+            // In winter only twigs are left, with light between them.
+            let gone = season() == 2 && leaf_cell(q, cs, salt + 5u) > 0.34;
+            let d = select(crown - leaf * 0.7, max(crown, 0.0) + 0.3, gone);
             return select(vec2<f32>(trunk, f32(PART_STEM)), vec2<f32>(d * 0.75, f32(PART_LEAF)), d < trunk);
         }
         case GROWN_VINE: {
@@ -79,7 +81,8 @@ fn grown_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
             let stock = cos(q.x * 6.2832 / 2.25);
             let half = vec3<f32>(len * 0.5, top * 0.5, max(wid * 0.5 * (0.8 + 0.25 * stock), px * 0.5));
             let leaf = (leaf_cell(q, cs, salt) - 0.6) * 0.6;
-            let wall = (sd_box(q - vec3<f32>(0.0, stem + top * 0.5, 0.0), half * 0.8) - half.z * 0.25 - leaf) * 0.7;
+            let gone = season() == 2 && leaf_cell(q, cs, salt + 5u) > 0.3;
+            let wall = select(0.0, 0.3, gone) + (sd_box(q - vec3<f32>(0.0, stem + top * 0.5, 0.0), half * 0.8) - half.z * 0.25 - leaf) * 0.7;
             let to_stake = abs(fract(q.x / 4.5) - 0.5) * 4.5;
             let stake = max(max(2.25 - thin - to_stake, abs(q.z) - thin), max(q.y - stem - top - 0.4, max(-1.0 - q.y, abs(q.x) - len * 0.5)));
             return select(vec2<f32>(wall, f32(PART_LEAF)), vec2<f32>(stake * 0.9, f32(PART_STEM)), stake < wall && px < 0.7);
@@ -199,6 +202,9 @@ fn grown_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, st: HouseStyle,
             if s == 3 && own > 0.3 {
                 o.mat = select(MAT_LINEN, MAT_FAIR, sorts == 0u && own > 0.75); // in blossom
                 o.tone = 0.1 + (own - 0.6) * 1.2;
+            } else if s == 2 {
+                o.mat = MAT_BARK;
+                o.tone += 0.5;
             } else if s == 1 && own > 0.45 {
                 o.mat = MAT_AUTUMN;
             } else if s < 2 && dot_ > 0.87 && st.undone < 0.1 && px < 1.1 {
@@ -212,10 +218,13 @@ fn grown_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, st: HouseStyle,
             if season() == 1 && own > 0.35 {
                 o.mat = select(MAT_AUTUMN, MAT_CRIMSON, (variety & 1u) == 0u);
             }
+            if season() == 2 {
+                return Paint(MAT_BARK, o.tone + 0.4, 0.0);
+            }
             let low = q.y < (h.dims.y + h.dims.z * 0.45) * k;
             if low {
                 o.ao = 0.12;
-                if own > 0.7 && px < 0.6 && season() < 2 {
+                if own > 0.86 && px < 0.4 && season() < 2 {
                     o = Paint(select(MAT_LAVENDER, MAT_WELD, (variety & 1u) == 1u), -0.4, 0.0); // grapes
                 }
             }
