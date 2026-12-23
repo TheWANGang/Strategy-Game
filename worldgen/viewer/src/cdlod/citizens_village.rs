@@ -619,7 +619,7 @@ impl<'a> Town<'a> {
             }
         }
         // Fields have a way in from a street, found when they were laid out.
-        for p in st.parcels().iter().filter(|p| p.state.purpose == Purpose::Farmland && !p.is_pasture() && p.state.level > 0 && p.state.condition >= 60) {
+        for p in st.parcels().iter().filter(|p| p.state.purpose == Purpose::Farmland && p.stock().is_none() && p.state.level > 0 && p.state.condition >= 60) {
             let Some((street, at)) = p.way_in.filter(|(k, j)| *j <= st.streets()[*k].walked() && st.streets()[*k].walked() > 0) else {
                 continue;
             };

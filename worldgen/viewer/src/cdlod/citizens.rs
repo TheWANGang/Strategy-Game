@@ -29,6 +29,9 @@ const CAT_STRIDE: f64 = 0.6;
 /// A sheep's unit of height (m), about its length: life size, doubled as people are.
 const SHEEP_M: f64 = 2.6;
 const SHEEP_STRIDE: f64 = 0.48;
+/// The same for cattle.
+const COW_M: f64 = 4.6;
+const COW_STRIDE: f64 = 0.52;
 /// Heights in dabs between which people come into view, each at their own.
 const SEEN_FROM: f64 = 2.0;
 const ALL_SEEN: f64 = 3.6;
@@ -52,7 +55,7 @@ pub enum Act {
     Nap = 8,
     Groom = 9,
     Hunt = 10,
-    /// Sheep: head down in the grass, and lambs leaping about.
+    /// Sheep and cattle: head down in the grass, and the young leaping about.
     Graze = 11,
     Frisk = 12,
 }
@@ -95,6 +98,10 @@ pub enum Dress {
     Sheep = 11,
     Ram = 12,
     Lamb = 13,
+    /// Cattle (art/cattle.wgsl).
+    Cow = 14,
+    Bull = 15,
+    Calf = 16,
 }
 
 impl Dress {
@@ -107,6 +114,7 @@ impl Dress {
         match self {
             Self::Cat | Self::ParsonPuss => (CAT_M, CAT_STRIDE),
             Self::Sheep | Self::Ram | Self::Lamb => (SHEEP_M, SHEEP_STRIDE),
+            Self::Cow | Self::Bull | Self::Calf => (COW_M, COW_STRIDE),
             _ => (TALL_M, STRIDE),
         }
     }

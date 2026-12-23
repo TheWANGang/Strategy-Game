@@ -47,6 +47,7 @@ pub const RENDER_ENV: &[&str] = &[
     "CITIZENS",
     "WARSHIPS",
     "SHEEP",
+    "CATTLE",
     "VILLAGE_DENSITY",
     "VIEWER_SHADER_DIR",
 ];

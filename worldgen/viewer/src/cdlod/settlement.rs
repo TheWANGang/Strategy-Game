@@ -262,6 +262,13 @@ impl Plot {
     }
 }
 
+/// What grazes a pasture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stock {
+    Sheep,
+    Cattle,
+}
+
 /// What a parcel is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
@@ -340,8 +347,8 @@ pub struct Parcel {
     hall: Option<Rect>,
     /// For a field: the street it is reached from over dry ground, and the point of it.
     pub(super) way_in: Option<(usize, usize)>,
-    /// A field left to grass, for a flock (citizens_flock.rs).
-    grass: bool,
+    /// A field left to grass, for these (citizens_flock.rs).
+    grass: Option<Stock>,
     pub(super) seed: u32,
     /// How far the settlement has grown, 0 to 1, when it is first used if it grows by itself.
     taken: f32,
@@ -358,16 +365,16 @@ impl Parcel {
         let state = ParcelState::sound(purpose, 0);
         let shown = Shown { purpose, level: 0.0, condition: 1.0 };
         let (street, hall, pieces) = (None, None, Pieces::default());
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, grass: false, seed, taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, grass: None, seed, taken, cluster, state, shown, pieces }
     }
 
     fn in_use(&self) -> bool {
         self.state.level > 0
     }
 
-    /// Grazed, not ploughed.
-    pub(super) fn is_pasture(&self) -> bool {
-        self.grass && self.shown.purpose == Purpose::Farmland
+    /// What grazes it, if it is pasture and not ploughed.
+    pub(super) fn stock(&self) -> Option<Stock> {
+        self.grass.filter(|_| self.shown.purpose == Purpose::Farmland)
     }
 
     /// In use, as drawn.
@@ -592,10 +599,12 @@ impl Settlement {
         self.join_up();
     }
 
-    /// Leaves the second field, and every fourth from there, to grass for a flock.
-    pub(super) fn lay_to_grass(&mut self) {
-        for p in self.parcels[self.rows + 1..].iter_mut().skip(1).step_by(4) {
-            p.grass = true;
+    /// Leaves the second field, and every fourth from there, to grass, for each kind of `stock`
+    /// in turn.
+    pub(super) fn lay_to_grass(&mut self, stock: &[Stock]) {
+        let fields = self.parcels[self.rows + 1..].iter_mut().skip(1).step_by(4);
+        for (p, kind) in fields.zip(stock.iter().cycle()) {
+            p.grass = Some(*kind);
             p.build();
         }
     }
@@ -1776,11 +1785,11 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
     let s = HOUSE_SCALE;
     let (on, h) = (&t.rect, t.rect.half);
     let r = |k: u32| hash01(t.seed, k, 90);
-    push_ground(out, on, if t.grass { PlotKind::Toft } else { PlotKind::Field }, DVec2::ZERO, h, 0.0);
+    push_ground(out, on, if t.grass.is_some() { PlotKind::Toft } else { PlotKind::Field }, DVec2::ZERO, h, 0.0);
     if t.street.is_some() {
         hedge(out, on, t.first, 0.02, t.seed);
     }
-    if t.grass {
+    if t.grass.is_some() {
         return;
     }
     // Ricks at one end of its long side, the barn at the other.

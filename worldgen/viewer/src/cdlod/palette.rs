@@ -78,6 +78,8 @@ pub const MATERIALS: &[&str] = &[
     // Warships (art/ships.wgsl): haze grey, and the flight deck's dark non-skid.
     "haze",
     "deck",
+    // The hide of red cattle (art/cattle.wgsl).
+    "chestnut",
 ];
 
 pub const MATERIALS_GPL: &str = include_str!("../../art/palettes/materials.gpl");

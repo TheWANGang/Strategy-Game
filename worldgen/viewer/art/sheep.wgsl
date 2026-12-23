@@ -10,7 +10,7 @@
 // Frame as a person's: x ahead, y up, z to the left. One unit is `SHEEP_M` in citizens.rs, about
 // the length of a ewe.
 
-// Bits of the id, so that a flock is of a piece. Keep in step with `sheep_id` in citizens_flock.rs.
+// Bits of the id, so that a flock is of a piece. Keep in step with `beast_id` in citizens_flock.rs.
 const BREED_BLACKFACE: u32 = 0u; // cream, with coal face and legs
 const BREED_WHITEFACE: u32 = 1u; // cream all over
 const BREED_GREY: u32 = 2u;      // slate fleece, hoar-frosted face: a hill sheep
