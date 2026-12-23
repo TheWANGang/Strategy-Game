@@ -43,6 +43,8 @@ woodcutter, hunter, priest, builder) and put up houses, farms, woodcutter's huts
 cabins, churches and a marketplace, so that everybody has grain, wood, meat, a home, a church and
 a marketplace. Content villages with a free bed grow.
 
+Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
+
 - A fully staffed farm (5), hut (2) or cabin (3) provides for ten. A hut makes less where there
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
 - Farms, churches and marketplaces cost wood. Asking for more farmers than there are places
@@ -59,7 +61,6 @@ a marketplace. Content villages with a free bed grow.
 - People without work, and builders with nothing to build, gather their own grain and wood. Only
   those who go without a need for some two weeks leave; the panel says who and when.
 - Building graphics are placeholders: whatever the renderer already had.
-
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
   right-click or Esc puts the tool away.
 - The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the

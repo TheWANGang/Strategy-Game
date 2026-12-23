@@ -1,0 +1,240 @@
+# Iulia's town-building demo
+
+A playable demo about running a small medieval town: give people jobs, put up buildings, and
+keep everybody fed, warm and happy. It is being built towards a **full vertical demo** on the
+branch `claude/farming-town-demo-628015`.
+
+This describes the demo, not the finished game. It is not a decision record, and nothing here
+binds the rest of the project. It is a high-level overview, so expect the details to change.
+
+- [Run it](#run-it)
+- [How to play](#how-to-play)
+- [Where it stands](#where-it-stands)
+- [The design](#the-design)
+- [Open questions](#open-questions)
+- [For developers](#for-developers)
+
+## Run it
+
+You need [Rust](https://rustup.rs) and a graphics card with Vulkan, Metal or DirectX 12. From the
+root of the repository, on macOS or Linux:
+
+```bash
+VIEWER_TOWN=1 cargo run --profile fast --manifest-path worldgen/viewer/Cargo.toml -- continents 42
+```
+
+The first build takes a few minutes. On Windows, or to pick your own world, leave out
+`VIEWER_TOWN=1` and click **Play the village demo** in the World panel at the top left.
+
+`continents` is the kind of world and `42` its seed. The demo is tried out on this one; others
+should work, as long as the world has a settlement.
+
+It also compiles for the browser (add `?town=1` to the address, see the
+[viewer's README](../../worldgen/viewer/README.md#run-locally)), but nobody has played it there
+yet.
+
+## How to play
+
+The game starts paused, with 8 peasants, 2 houses and some supplies.
+
+| Control | Does |
+|---------|------|
+| Space | Pause and go on |
+| 1 / 2 / 3 | Speed: 1×, 3×, 10× |
+| Click a building in the panel, then a marked plot | Build |
+| Right-click or Esc | Put the tool away |
+| Drag, right-drag, scroll | Pan, rotate, zoom |
+
+- **Give people jobs** with + and −. People without a job gather their own grain and wood, so
+  the village looks after itself until you ask something of it.
+- **To grow,** build a house and provide one want: meat, a church with a priest, or a
+  marketplace.
+- **To make people happy,** provide two wants.
+- **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
+  in doubt, take their jobs away and they will feed themselves.
+- Hover over things in the panel for their numbers.
+
+## Where it stands
+
+| Part | State |
+|------|-------|
+| Peasant tier: all six buildings and their jobs | Done |
+| Needs, wants and the four stages of happiness | Done, except shenanigans |
+| Basic education, priests teaching themselves, work speed from literacy | Done |
+| Population as groups | Done |
+| Farms built automatically, with a toggle | Done |
+| Decrees and laws | Not started: jobs are set by number, and most buildings placed by hand |
+| Refugees | Not started: people who leave just disappear |
+| Townfolk and clerics, town houses, schools, universities | Not started |
+| Production chains, fertility, trade routes | Not started |
+| Animal husbandry | Not started |
+| Villagers on screen matching the population and its jobs | Not started: View > People is only a picture |
+| Building graphics | Placeholders |
+| Interface | Barebones on purpose |
+| Saving and multiplayer | Not started |
+
+## The design
+
+A **pop** is one person in the simulated population.
+
+### Overview
+
+This is a logistics, town-building and management game. It should be completable in **2 hours**,
+so most decisions are made at the macro level through **decrees and laws**, rather than by
+managing individual people or buildings.
+
+- Players set decrees such as "build 10 more houses" or "expand wood production" instead of
+  doing these things by hand.
+- The existing parcel system is great for this, as it already lets towns grow organically.
+- Villagers follow decrees perfectly for now. In the future there should be a system for
+  **disobedience**.
+
+The short-term goal is to keep people happy, by providing goods and services according to their
+needs. A pop that is satisfied enough and has access to education can rise in class, which lets
+it take more advanced jobs.
+
+### Needs, wants and happiness
+
+- **Needs** are what pops can't live without: food, water, shelter, warmth. Without them pops
+  **leave, creating refugees**. Pops whose needs are met never leave.
+- **Wants** are luxuries. They raise happiness and let pops advance in class. They differ by
+  class.
+
+With all needs supplied a pop has **35%** happiness. Wants fill the rest.
+
+| Stage | Happiness | Effect |
+|-------|-----------|--------|
+| Happy | 75–100% | Rises to higher-class jobs and gains literacy, if there are slots available |
+| Content | 50–75% | None: the default level |
+| Unhappy | 25–50% | −10% work speed |
+| Rebellious | 0–25% | −20% work speed, and a chance of causing **shenanigans** |
+
+### Literacy
+
+A pop's literacy rises if it attends an **education centre** and is happy enough. Each kind of
+centre has a cap on how many people it can educate in its local community. For churches it is
+10%: at most 10% of a congregation becomes literate.
+
+| Level | Means | Gained through |
+|-------|-------|----------------|
+| Illiterate | The default | – |
+| Basic education | Functional literacy | Schools and churches |
+| High education | Literate, and knows a lot about the world | Universities |
+
+Each level above illiterate gives **+10% work speed**, whatever the job.
+
+### Classes
+
+| Class | How pops join it | Needs | Wants |
+|-------|------------------|-------|-------|
+| **Peasant** | Starting class | Grain, house, firewood | Church, meat, marketplace |
+| **Townfolk** | From peasant, with basic education and Happy | A peasant's, plus sausages and beer | A peasant's, plus wine, books, crafts, alehouse and school |
+| **Cleric** | From any class, with high education and Happy | Grain, house, firewood, church | Herbs, books, religious monuments |
+
+Houses of townfolk are upgraded to **town houses**, which house more people.
+
+### Supply
+
+- Goods and services are produced by jobs in buildings.
+- **Production:** some goods are primary and need nothing first. Others will have complex
+  production chains.
+- **Job requirements:** some jobs require a level of literacy or a class.
+- **Service buildings** can use up resources.
+- **People without a job** gather just enough for their own basic needs. The game should not
+  require a very specific build to start.
+
+### Jobs and buildings
+
+Compared with other strategy games, some buildings are also built automatically when demand for
+a job grows, with a toggle for each village.
+
+Inputs and outputs aren't final, and most are given as ratios of other values. Some will depend
+on the resources available in the future.
+
+**Peasant tier**
+
+| Building | Provides | Jobs required | Output | Building cost |
+|----------|----------|---------------|--------|---------------|
+| **House** | A home for a family of 4 pops | – | – | – |
+| **Woodcutter's hut** | Wood | 2 woodcutters | 10× a peasant's need for wood, in proportion to the trees around it | – |
+| **Farm** | Grain | 5 farmers | 10× a peasant's need for grain; affected by fertility in the future | A bit of wood |
+| **Huntsman's cabin** | Meat | 3 hunters | 10× a peasant's need for meat, in proportion to how few buildings are around it | – |
+| **Church** | Church, and basic education | 2 priests, with basic education | Serves 50 pops; educates 10% of them | A moderate amount of wood |
+| **Marketplace** | Marketplace | – | Serves the whole village | A lot of wood |
+
+- **Woodcutter's hut:** trees aren't depleted in the simulation, but showing them being cut and
+  replanted would be nice.
+- **Farm:** placed automatically if more farmers are needed.
+- **Church:** if a priest is requested and no pop with basic education is available, pops
+  educate themselves to fill the role, one at a time.
+- **Marketplace:** will be a centre of trade when trade routes are added, and will be expanded in
+  the future.
+
+The other tiers will be described later.
+
+### Animal husbandry, later
+
+We need some form of animal husbandry. Meat is hard to get by hunting, which is good: it leaves
+husbandry its place as the dependable source when a town grows.
+
+### Population
+
+Population is modelled as **groups**, not individuals. Three pops with the same characteristics
+are a single entry with amount 3, not three entries. The demo tracks:
+
+- education level
+- class
+- happiness level
+- needs and wants
+- job
+
+Needs and wants are less discrete than the others. The demo holds them as the group's average,
+which moves each day towards the share of its people who are supplied. When people move between
+groups, the averages mix by size.
+
+In the future, **notable characters** will be tracked, each part of a particular group.
+
+On screen, little pops should run around doing their jobs. They are eye candy and don't stand for
+particular simulated pops, but their number should roughly match the population.
+
+### Scope
+
+- It is a demo, not a finished product.
+- **No new graphics:** that is somebody else's job. Use existing graphics and label them as
+  placeholders.
+- **A barebones, functional interface.** The final UX and UI are made in a different sprint.
+
+## Open questions
+
+1. What are shenanigans, and how likely are they?
+2. Which decrees and laws are there?
+3. Where do refugees go?
+4. What else does a house do, besides housing a family?
+5. Is water a need of its own? Pops can't live without it, but no class lists it.
+6. How does animal husbandry work: which animals, what land and jobs, and are sausages made from
+   its meat?
+7. How high are the education caps of schools and universities?
+8. Which buildings besides farms are built automatically?
+
+## For developers
+
+- **Rules:** [`crates/sim/src/town`](../../crates/sim/src/town/mod.rs), pure and deterministic, one
+  step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
+  `components.rs`. Wood costs, distances and days are first guesses.
+- **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
+  panel, the clicks, and which placeholder graphic each building uses.
+- **Tests:**
+
+  ```bash
+  cargo test -p sim town
+  ```
+
+  `no_opening_is_a_dead_end` plays 200 random openings and checks that a player who reacts to
+  shortages loses nobody. Run it after changing any number.
+- **Before merging to `main`,** the design needs decision records
+  ([CONTRIBUTING.md](../../CONTRIBUTING.md)). It differs from current proposals on game length
+  ([ADR 0027](../adr/game-design/0027-tiers-of-play-and-timescales.md)), the number of goods
+  ([ADR 0007](../adr/game-design/0007-design-pillars.md)), when to automate
+  ([ADR 0032](../adr/game-design/0032-core-gameplay-loop.md)), forests running out
+  ([ADR 0025](../adr/game-design/0025-deforestation-and-forestry.md)) and commanding workers
+  ([ADR 0026](../adr/game-design/0026-scale-time-and-units.md)).

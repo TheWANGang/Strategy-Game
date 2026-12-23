@@ -3,6 +3,20 @@
 A turn-based strategy game with hidden information, written in Rust, playable
 natively. Mesh transport is specified in [docs/net](docs/net/README.md).
 
+## Play the town-building demo
+
+This branch holds a playable demo about running a small medieval town. You need
+[Rust](https://rustup.rs). On macOS or Linux:
+
+```bash
+VIEWER_TOWN=1 cargo run --profile fast --manifest-path worldgen/viewer/Cargo.toml -- continents 42
+```
+
+The first build takes a few minutes. On Windows, leave out `VIEWER_TOWN=1` and click **Play the
+village demo** in the World panel instead. The game starts paused: press Space to begin.
+
+How to play, what is done and what comes next: [docs/iulia-demo](docs/iulia-demo/README.md).
+
 ## Where to start
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): how the program is divided, and the rules
