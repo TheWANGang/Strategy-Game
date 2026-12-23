@@ -855,14 +855,10 @@ const PLOT_YARD: f32 = 1.0;
 const PLOT_GARDEN: f32 = 2.0;
 const PLOT_GREEN: f32 = 3.0;
 const PLOT_FOOTPRINT: f32 = 4.0;
-const PLOT_FIELD: f32 = 5.0;
+const PLOT_FIELD: f32 = 5.0; // art/farms.wgsl
 const PLOT_TOFT: f32 = 6.0;
 const PLOT_PAVED: f32 = 7.0;
 const PLOT_BANK: f32 = 8.0;
-// A field strip as ploughed (m, as drawn), and how far its ends swing: teams of oxen turned
-// early, which bent old strips into a long S.
-const STRIP_M: f32 = 14.0;
-const STRIP_SWING: f32 = 0.09;
 
 // How far from the water the bank stays green (m): a rush-grown edge that swells and pinches
 // out along the stream, not a collar of one width.
@@ -1072,41 +1068,14 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                     continue;
                 }
                 if kind == PLOT_FIELD && out_d + fray * 1.5 < 0.0 {
-                    // A furlong: strips side by side, each household's its own crop, ridged
-                    // along their length; the grass balks between them hold the lines.
-                    let bend = STRIP_SWING * half.x * sin(q.x / half.x * 3.14159);
-                    let v = (q.y + half.y + bend) / STRIP_M;
-                    let strip = floor(v);
-                    let from_balk = (0.5 - abs(v - strip - 0.5)) * STRIP_M;
-                    let headland = half.x - abs(q.x) < 5.0;
-                    // The plot's own size is as good a name as any, and stays put.
-                    let name = vec2<i32>(i32(strip), i32(half.x * 64.0) ^ i32(half.y * 4096.0));
-                    // Broken strip by strip, each from one end to the other.
-                    let furthest = clamp((there * 1.6 - hash2(name, 92u)) / 0.6, 0.0, 1.0);
-                    if q.x + fray > (furthest * 2.0 - 1.0) * (half.x + art_px_m * 3.0) {
-                        continue;
-                    }
-                    let crop = hash2(name, 91u);
-                    if headland || from_balk + fray * 0.4 < max(0.9, art_px_m * 0.5) {
-                        mat = MAT_GRASS;
-                        deco_tone = -0.35;
-                        continue;
-                    }
-                    let furrow = max(2.0, art_px_m * 2.0);
-                    let ridge = fract((q.y + bend) / furrow) - 0.5;
-                    let ridged = smoothstep(4.0, 1.5, art_px_m) * sign(ridge) * 0.4;
-                    if crop < 0.34 {
-                        mat = MAT_THATCH; // ripe corn
-                        deco_tone = 0.25 + ridged * 0.7 + (cell_seed - 0.5) * 0.5;
-                    } else if crop < 0.58 {
-                        mat = MAT_SOIL; // ploughed
-                        deco_tone = -0.5 + ridged;
-                    } else if crop < 0.82 {
-                        mat = MAT_LUSH; // beans, peas, young corn
-                        deco_tone = 0.2 + ridged * 0.8;
-                    } else {
-                        mat = MAT_GRASS; // fallow, grazed
-                        deco_tone = 0.3;
+                    let f = farm_look(q, half, xz, u32(deco_plot(k, 1u).w), there, art_px_m, cell_seed, fray);
+                    if f.mat != 0u {
+                        mat = f.mat;
+                        deco_tone = f.tone;
+                        ao = max(ao, f.ao);
+                        earth = false;
+                        worked = f.worked;
+                        tilt = vec2<f32>(0.0);
                     }
                     continue;
                 }

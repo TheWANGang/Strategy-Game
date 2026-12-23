@@ -244,7 +244,7 @@ impl DecoGroup {
     }
 
     fn plot(&mut self, deco: &mut Deco, c: [f32; 2], half: [f32; 2], p: &settlement::Plot) {
-        deco.plots.push([[c[0], c[1], p.yaw, p.kind as u32 as f32], [half[0], half[1], p.amount, 0.0]]);
+        deco.plots.push([[c[0], c[1], p.yaw, p.kind as u32 as f32], [half[0], half[1], p.amount, p.look as f32]]);
         self.grow(c, half[0].hypot(half[1]));
     }
 
@@ -925,6 +925,12 @@ impl CdlodRenderer {
         if tag == "ship" { self.ships.site(time_s) } else { self.railways.site(tag, time_s) }
     }
 
+    /// The nearest farm to the middle of the first village that has one of the kind (settlement.rs `Farm`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn farm_site(&self, kind: u32) -> Option<DVec3> {
+        self.settlements.iter().find_map(|st| st.farm_site(kind)).map(|p| DVec3::new(p.x, 0.0, p.y))
+    }
+
     /// The river segments as drawn (levels from the ground, once settled).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn drawn_rivers(&self) -> &[RiverSegment] {
@@ -1372,8 +1378,8 @@ impl CdlodRenderer {
                     ]);
                     continue;
                 }
-                // Stalls and wells are too small to show from there.
-                if far && matches!(h.kind, settlement::Kind::Stall | settlement::Kind::Well) {
+                // Stalls and wells are too small to show from there, and the ground draws crops.
+                if far && matches!(h.kind, settlement::Kind::Stall | settlement::Kind::Well | settlement::Kind::Grown) {
                     continue;
                 }
                 houses.push(HouseInst {

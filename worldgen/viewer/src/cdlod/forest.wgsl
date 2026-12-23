@@ -66,6 +66,9 @@ fn shade_house(p: vec3<f32>, h: HouseF, ground: vec2<f32>) -> GOut {
         nl = normalize(vec3<f32>(0.0, clamp(q.y / h.dims.y, 0.15, 1.0), q.z / max(h.dims.x * 0.5, px)));
     }
     let part = u32(house_sdf(q, h, px).y);
+    if house_style(h).kind == KIND_GROWN {
+        nl = grown_normal(q, nl, part, h, house_style(h), px);
+    }
     let look = house_paint(q, nl, part, h, px);
     let n = normalize(vec3<f32>(nl.x * f.along.x + nl.z * f.across.x, nl.y, nl.x * f.along.y + nl.z * f.across.y));
     var o: GOut;

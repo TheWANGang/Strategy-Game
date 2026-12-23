@@ -80,6 +80,12 @@ const MAT_RUSSET: u32 = 56u;
 // Warships (art/ships.wgsl): haze grey, and the flight deck's dark non-skid.
 const MAT_HAZE: u32 = 57u;
 const MAT_DECK: u32 = 58u;
+// Farms (art/farms.wgsl): ripe corn and its straw, young growth, blue-green leaves, lavender.
+const MAT_WHEAT: u32 = 59u;
+const MAT_BARLEY: u32 = 60u;
+const MAT_SPROUT: u32 = 61u;
+const MAT_KALE: u32 = 62u;
+const MAT_LAVENDER: u32 = 63u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).

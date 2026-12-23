@@ -11,7 +11,7 @@ fn deco_seg(k: u32) -> vec4<f32> {
     return deco.rows[k];
 }
 
-// [cx, cz, yaw, kind], [half x, half z, how much of it is there, 0]
+// [cx, cz, yaw, kind], [half x, half z, how much of it is there, a farm's look (`Plot::look`)]
 fn deco_plot(k: u32, row: u32) -> vec4<f32> {
     return deco.rows[deco.counts.x + k * 2u + row];
 }

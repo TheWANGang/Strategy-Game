@@ -15,7 +15,7 @@ use std::cmp::Reverse;
 use glam::DVec2;
 
 use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, mix, own_side, settled, share, stroll, turn, walk_s};
-use super::settlement::{hash_at, House, Kind, Purpose, Settlement};
+use super::settlement::{Grown, hash_at, House, Kind, Purpose, Settlement};
 
 /// The hearth keeps the middle of the green clear.
 const GREEN_RING_M: f64 = 12.0;
@@ -351,6 +351,8 @@ impl<'a> Town<'a> {
             Kind::Bridge | Kind::Quay => false,
             // Open to walk under, once it is up.
             Kind::Arcade => h.built < 1.0,
+            // They know their way among what they planted.
+            Kind::Grown => h.grown == Grown::Fence,
             _ => true,
         });
         let mut t = Self { nodes: Vec::new(), links: Vec::new(), walls: walls.collect(), spots: Vec::new() };

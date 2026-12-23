@@ -79,6 +79,56 @@ pub enum Kind {
     Arcade = 5,
     /// A roofed well.
     Well = 6,
+    /// Something a farm plants or puts up (`Grown`).
+    Grown = 7,
+}
+
+/// What stands on a farm. Keep in step with `GROWN_*` in art/farm_plants.wgsl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grown {
+    Fruit = 0,
+    Vine = 1,
+    Stook = 2,
+    Hay = 3,
+    Hop = 4,
+    Scarecrow = 5,
+    Fence = 6,
+    Hive = 7,
+}
+
+/// How a piece of farmland is worked. Keep in step with `FARM_*` in art/farms.wgsl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Farm {
+    /// Ribbons of ploughland, a household to each.
+    Strips = 0,
+    /// One field split into small hedged ones.
+    Closes = 1,
+    /// A single great cornfield, partly reaped.
+    Grain = 2,
+    Meadow = 3,
+    Orchard = 4,
+    Vineyard = 5,
+    Pasture = 6,
+    /// Beds of vegetables for the market.
+    Garden = 7,
+    /// Flowers for the dyer.
+    Dye = 8,
+    Hops = 9,
+}
+
+impl Farm {
+    const ALL: [Farm; 10] = [
+        Farm::Strips,
+        Farm::Closes,
+        Farm::Grain,
+        Farm::Meadow,
+        Farm::Orchard,
+        Farm::Vineyard,
+        Farm::Pasture,
+        Farm::Garden,
+        Farm::Dye,
+        Farm::Hops,
+    ];
 }
 
 /// Keep in step with `ROOF_*` in art/houses.wgsl.
@@ -113,6 +163,8 @@ pub struct House {
     pub door_side: f32,
     pub roof: Roof,
     pub wall: Wall,
+    /// For `Kind::Grown`, whose variety is its `age` in fifteenths.
+    pub grown: Grown,
     /// How far the gable ends lean in: 0 a plain gable, 1 a full hip.
     pub hip: f32,
     /// 0 new, 1 old: weathered, mossy, sagging.
@@ -139,6 +191,7 @@ impl House {
             Kind::Quay => 0.1,
             Kind::Bridge => 0.25,
             Kind::Building | Kind::Arcade if self.wall == Wall::Stone => 0.2,
+            Kind::Grown => 0.15,
             Kind::Building | Kind::Arcade => 0.12,
         };
         // The first bridge is as far along as its crossing, however small the place.
@@ -177,7 +230,9 @@ impl House {
     /// (`far_roof` in art/ground.wgsl), and no longer traced: about two pixels to its width,
     /// each at a moment of its own.
     pub fn far_px(&self) -> f32 {
-        self.width / (1.7 + 0.8 * hash01(self.seed, 5, 42) as f32)
+        // A fence is all length: it goes by its height.
+        let size = if self.kind == Kind::Grown && self.grown == Grown::Fence { self.wall_m } else { self.width };
+        size / (1.7 + 0.8 * hash01(self.seed, 5, 42) as f32)
     }
 
     /// The look packed for the ground: whole numbers a float holds exactly.
@@ -195,9 +250,9 @@ impl House {
     pub fn style(&self) -> u32 {
         let q = |v: f32| (v.clamp(0.0, 1.0) * 15.0).round() as u32;
         let part = |v: f32| (v.clamp(0.0, 1.0) * 127.0).round() as u32;
+        let made = if self.kind == Kind::Grown { self.grown as u32 } else { self.roof as u32 | (self.wall as u32) << 2 };
         self.kind as u32
-            | (self.roof as u32) << 3
-            | (self.wall as u32) << 5
+            | made << 3
             | (self.chimney as u32) << 7
             | (self.door as u32) << 8
             | q(self.hip) << 9
@@ -216,7 +271,7 @@ pub enum PlotKind {
     Green = 3,
     /// A building's exact footprint, for contact shade on the ground around its walls.
     Footprint = 4,
-    /// A furlong: a bundle of field strips.
+    /// Farmland, worked as its `look` says.
     Field = 5,
     /// The whole plot behind its hedge: grazed grass.
     Toft = 6,
@@ -236,6 +291,9 @@ pub struct Plot {
     pub span: Span,
     /// How much of it is there, 0 to 1: it spreads, and is lost, patch by patch.
     pub amount: f32,
+    /// Of a field: its `Farm`, a random number and how far it is reaped (`farm_look` in
+    /// art/farms.wgsl).
+    pub look: u32,
 }
 
 impl Plot {
@@ -271,7 +329,7 @@ pub enum Purpose {
     Market,
     /// The common ground at the middle, with its well and hall.
     Square,
-    /// Field strips, and in time ricks and a barn.
+    /// Worked in one of many ways (`Farm`), in time with ricks and a barn.
     Farmland,
 }
 
@@ -341,6 +399,8 @@ pub struct Parcel {
     /// For a field: the street it is reached from over dry ground, and the point of it.
     pub(super) way_in: Option<(usize, usize)>,
     pub(super) seed: u32,
+    /// How it is worked, as farmland.
+    farm: Farm,
     /// How far the settlement has grown, 0 to 1, when it is first used if it grows by itself.
     taken: f32,
     /// Parcels drawn together, for culling: the ground tests their box first.
@@ -356,7 +416,9 @@ impl Parcel {
         let state = ParcelState::sound(purpose, 0);
         let shown = Shown { purpose, level: 0.0, condition: 1.0 };
         let (street, hall, pieces) = (None, None, Pieces::default());
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, seed, taken, cluster, state, shown, pieces }
+        // What is ploughed up among the houses is small.
+        let farm = [Farm::Garden, Farm::Orchard, Farm::Strips, Farm::Pasture][(hash01(seed, 0, 95) * 4.0) as usize];
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, seed, farm, taken, cluster, state, shown, pieces }
     }
 
     fn in_use(&self) -> bool {
@@ -571,6 +633,12 @@ impl Settlement {
             };
             c.iter().flat_map(marks).collect()
         }))
+    }
+
+    /// Where a farm of the kind numbered `kind` lies, the first by age.
+    pub(super) fn farm_site(&self, kind: u32) -> Option<DVec2> {
+        let farms = self.parcels[self.rows + 1..].iter();
+        farms.filter(|p| p.state.purpose == Purpose::Farmland).find(|p| p.farm as u32 == kind).map(|p| p.rect.c)
     }
 
     /// The far ends of the streets, for roads to leave by.
@@ -1435,6 +1503,7 @@ fn bridge(a: DVec2, b: DVec2, seed: u32) -> Pieces {
         kind: PlotKind::Footprint,
         span: Span::from(-1.0),
         amount: 1.0,
+        look: 0,
     };
     Pieces { houses: vec![timber, stone], plots: vec![shade] }
 }
@@ -1473,6 +1542,7 @@ fn push_volume(out: &mut Pieces, on: &Rect, v: &Volume, look: House) {
         kind: PlotKind::Footprint,
         span: look.span,
         amount: 1.0,
+        look: 0,
     });
     out.houses.push(House {
         pos,
@@ -1493,6 +1563,7 @@ fn push_ground(out: &mut Pieces, on: &Rect, kind: PlotKind, c: DVec2, half: DVec
         kind,
         span: Span::from(from),
         amount: 1.0,
+        look: 0,
     });
 }
 
@@ -1507,6 +1578,7 @@ const PLAIN: House = House {
     door_side: -1.0,
     roof: Roof::Thatch,
     wall: Wall::Timber,
+    grown: Grown::Fruit,
     hip: 0.0,
     age: 0.5,
     chimney: false,
@@ -1755,48 +1827,203 @@ fn build_market(out: &mut Pieces, t: &Parcel) {
     }
 }
 
-/// Strips under the plough; ricks on the headland once there is a surplus, then a barn. Among
-/// the houses a field keeps its hedge.
+/// Spacing along and across the rows, and the headland left round them (m, as drawn). Keep in
+/// step with art/farms.wgsl, which draws the same plants from further off.
+const ORCHARD_M: [f32; 2] = [11.0, 12.0];
+const VINE_M: [f32; 2] = [9.0, 5.0];
+const HOP_M: [f32; 2] = [6.0, 7.0];
+const HEADLAND_M: f32 = 7.0;
+
+/// The lattice a farm is planted on (`planted_spot` in art/farms.wgsl): each spot's number and
+/// place.
+fn planted(h: DVec2, gap: [f32; 2]) -> impl Iterator<Item = (u32, u32, f64, f64)> {
+    let most = |h: f64, gap: f32| ((h as f32 - HEADLAND_M) * 2.0 / gap).floor().max(0.0);
+    let at = move |i: u32, n: f32, gap: f32| f64::from((i as f32 - 0.5 * n) * gap);
+    let (nx, ny) = (most(h.x, gap[0]), most(h.y, gap[1]));
+    (0..=nx as u32).flat_map(move |i| (0..=ny as u32).map(move |j| (i, j, at(i, nx, gap[0]), at(j, ny, gap[1]))))
+}
+
+/// Farmland, worked in its own way (`Farm`): the ground is drawn by art/farms.wgsl, what stands
+/// on it by art/farm_plants.wgsl. Among the houses a field keeps its hedge.
 fn build_farmland(out: &mut Pieces, t: &Parcel) {
     let s = HOUSE_SCALE;
     let (on, h) = (&t.rect, t.rect.half);
     let r = |k: u32| hash01(t.seed, k, 90);
+    let small = t.street.is_some();
+    let byte = (r(20) * 256.0) as u32;
+    let reaped = 3 + (r(21) * 10.0) as u32;
     push_ground(out, on, PlotKind::Field, DVec2::ZERO, h, 0.0);
-    if t.street.is_some() {
+    if let Some(p) = out.plots.last_mut() {
+        p.look = t.farm as u32 | byte << 4 | reaped << 12;
+    }
+    if small {
         hedge(out, on, t.first, 0.02, t.seed);
     }
-    // Ricks at one end of its long side, the barn at the other.
+
+    // The farm's buildings, at one end or the other of its long side.
     let end = if r(0) < 0.5 { -1.0 } else { 1.0 };
     let wide = h.x > h.y;
     let place = |far: f64, across: f64| if wide { (far, across) } else { (across, far) };
     let far = h.max_element();
-    let look = House { wall: Wall::Boards, seed: t.seed, ..PLAIN };
-    for k in 0..3u32 {
-        let width = (3.0 + 0.8 * r(k + 1)) * s;
-        let (x, y) = place(end * (far - 3.2 * s), (f64::from(k) - 1.0) * 4.6 * s + (r(k + 5) - 0.5) * s);
-        let rick = Volume {
-            x,
-            y,
-            turn: r(k + 9),
-            length: width * 1.1,
-            width,
-            wall: 0.9 * s,
-            pitch: 0.6,
-        };
-        let look = House { hip: 1.0, age: 0.1, seed: t.seed ^ (k + 1), span: Span::from(0.25 + 0.1 * k as f32), ..look };
-        push_volume(out, on, &rick, look);
-    }
-    let (x, y) = place(-end * (far - 4.0 * s), 0.0);
-    let barn = Volume {
-        x,
-        y,
-        turn: if wide { std::f64::consts::FRAC_PI_2 } else { 0.0 },
-        length: (10.0 * s).min(h.min_element() * 1.4),
-        width: 5.4 * s,
-        wall: 2.7 * s,
-        pitch: 0.62,
+    let barn_at = place(-end * (far - 4.0 * s), (r(22) - 0.5) * h.min_element() * 0.8);
+    let rick_at = |k: u32| place(end * (far - 3.2 * s), (f64::from(k) - 1.0) * 4.6 * s + (r(k + 5) - 0.5) * s);
+    let has_barn = !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
+    let has_ricks = matches!(t.farm, Farm::Strips | Farm::Closes | Farm::Pasture);
+    let clear = |x: f64, y: f64, room: f64| {
+        let off = |(a, b): (f64, f64), m: f64| (x - a).abs().max((y - b).abs()) > m * s + room;
+        (!has_barn || off(barn_at, 5.5)) && (!has_ricks || (0..3).all(|k| off(rick_at(k), 2.2)))
     };
-    push_volume(out, on, &barn, House { door_side: end as f32, age: 0.6, span: Span::from(0.6), ..look });
+
+    // What is planted and put up.
+    let variety = (r(23) * 16.0) as u32 as f32 / 15.0;
+    let mut put = |x: f64, y: f64, turn: f64, size: [f64; 4], grown: Grown, from: f32| {
+        let seed = t.seed ^ (out.houses.len() as u32 + 1).wrapping_mul(0x85EB_CA77);
+        out.houses.push(House {
+            kind: Kind::Grown,
+            pos: on.at(x, y),
+            yaw: (on.yaw + turn) as f32,
+            length: size[0] as f32,
+            width: size[1] as f32,
+            wall_m: size[2] as f32,
+            roof_m: size[3] as f32,
+            age: variety,
+            grown,
+            seed,
+            span: Span::from(from),
+            ..PLAIN
+        });
+    };
+    let front = -h.x + 2.0 * h.x * f64::from(reaped) / 15.0;
+    // Set down by eye: a lattice with every piece a little off it, and some left out.
+    let strewn = |gap: [f32; 2], salt: u32| {
+        planted(h, gap).filter_map(move |(i, j, x, y)| {
+            let k = |n: u32| hash01(i * 64 + j, n, salt ^ t.seed);
+            (k(1) > 0.14).then(|| (x + (k(2) - 0.5) * 3.0, y + (k(3) - 0.5) * 3.0, k(4)))
+        })
+    };
+    let mut fence = false;
+    match t.farm {
+        Farm::Strips | Farm::Closes => {
+            if r(24) < 0.55 {
+                put(h.x * (r(25) - 0.5), h.y * (r(26) - 0.5), r(27) * 6.0, [3.4, 3.2, 0.0, 5.0], Grown::Scarecrow, 0.05);
+            }
+        }
+        Farm::Grain => {
+            for (x, y, a) in strewn([10.0, 9.0], 96).filter(|p| p.0 < front - 6.0 && clear(p.0, p.1, 1.0)) {
+                put(x, y, a * 6.0, [2.5, 2.5, 0.0, 2.7 + 0.5 * a], Grown::Stook, 0.1);
+            }
+        }
+        Farm::Meadow => {
+            for (x, y, a) in strewn([17.0, 14.0], 97).filter(|p| p.0 < front - 6.0) {
+                let w = 4.2 + 1.6 * a;
+                put(x, y, a * 6.0, [w, w, 0.0, 3.0 + 1.2 * a], Grown::Hay, 0.1);
+            }
+        }
+        Farm::Orchard => {
+            for (i, j, x, y) in planted(h, ORCHARD_M) {
+                if hash01(i, j, 330 + byte) > 0.07 && clear(x, y, 3.0) {
+                    let w = 6.6 + 1.9 * hash01(i, j, 98);
+                    put(x, y, 0.0, [w, w, 2.4, w * 0.86], Grown::Fruit, 0.02);
+                }
+            }
+            for k in 0..(r(28) * 5.0) as u32 {
+                put(h.x * 0.3 + f64::from(k) * 3.4, -h.y + 3.0, std::f64::consts::PI, [2.0, 2.0, 0.9, 1.7], Grown::Hive, 0.1);
+            }
+        }
+        Farm::Vineyard => {
+            for (_, _, x, y) in planted(h, VINE_M).filter(|p| clear(p.2, p.3, 2.0)) {
+                put(x, y, 0.0, [f64::from(VINE_M[0]), 1.8, 0.9, 2.0], Grown::Vine, 0.02);
+            }
+        }
+        Farm::Hops => {
+            for (i, j, x, y) in planted(h, HOP_M).filter(|p| clear(p.2, p.3, 1.5)) {
+                put(x, y, 0.0, [2.3, 2.3, 0.0, 8.5 + 1.5 * hash01(i, j, 99)], Grown::Hop, 0.02);
+            }
+        }
+        Farm::Pasture => {
+            fence = true;
+            // A tree or two left for the shade.
+            for k in 0..1 + (r(29) * 2.0) as u32 {
+                let (x, y) = (h.x * (r(30 + k) - 0.5) * 1.3, h.y * (r(33 + k) - 0.5) * 1.2);
+                if clear(x, y, 5.0) {
+                    let w = 11.0 + 4.0 * r(36 + k);
+                    put(x, y, 0.0, [w, w, 4.4, w * 0.85], Grown::Fruit, 0.0);
+                }
+            }
+        }
+        Farm::Garden => {
+            fence = true;
+            put(0.0, 0.0, r(27) * 6.0, [3.4, 3.2, 0.0, 5.0], Grown::Scarecrow, 0.05);
+            // Beans up their poles, a row to a bed.
+            for k in 0..4u32 {
+                let (x, y) = (15.0 * ((r(40 + k) * 3.0).floor() - 1.0) + 3.0, 9.0 * ((r(44 + k) * 3.0).floor() - 1.0) + 4.5);
+                for i in 0..4 {
+                    let x = x + f64::from(i) * 2.6;
+                    if x.abs() < h.x - 3.0 && y.abs() < h.y - 3.0 {
+                        put(x, y, 0.0, [1.3, 1.3, 0.0, 4.2], Grown::Hop, 0.08);
+                    }
+                }
+            }
+            for k in 0..(r(28) * 4.0) as u32 {
+                put(-h.x + 4.0 + f64::from(k) * 3.4, h.y - 3.0, 0.0, [2.0, 2.0, 0.9, 1.7], Grown::Hive, 0.1);
+            }
+        }
+        Farm::Dye => {}
+    }
+    if fence && !small {
+        // All round, but for the gate, where the ground is trodden (art/farms.wgsl).
+        let gate = (hash01(3, 3, 330 + byte) - 0.5) * h.x;
+        let corners = [DVec2::new(-h.x, -h.y), DVec2::new(h.x, -h.y), h, DVec2::new(-h.x, h.y)];
+        for (k, a) in corners.iter().enumerate() {
+            let b = corners[(k + 1) % 4];
+            let n = (a.distance(b) / 9.0).round().max(1.0);
+            for j in 0..n as u32 {
+                let c = a.lerp(b, (f64::from(j) + 0.5) / n);
+                if k == 0 && (c.x - gate).abs() < 6.0 {
+                    continue;
+                }
+                put(c.x, c.y, angle(b - *a), [a.distance(b) / n, 0.5, 2.2, 0.0], Grown::Fence, 0.0);
+            }
+        }
+    }
+
+    let look = House { wall: Wall::Boards, seed: t.seed, ..PLAIN };
+    if has_ricks {
+        for k in 0..3u32 {
+            let width = (3.0 + 0.8 * r(k + 1)) * s;
+            let (x, y) = rick_at(k);
+            let rick = Volume { x, y, turn: r(k + 9), length: width * 1.1, width, wall: 0.9 * s, pitch: 0.6 };
+            let look = House { hip: 1.0, age: 0.1, seed: t.seed ^ (k + 1), span: Span::from(0.25 + 0.1 * k as f32), ..look };
+            push_volume(out, on, &rick, look);
+        }
+    }
+    if has_barn {
+        // Each farm builds in its own way: long or short, boards or stone, thatch or tile.
+        let turn = if wide { std::f64::consts::FRAC_PI_2 } else { 0.0 };
+        let length = ((8.0 + 4.0 * r(50)) * s).min(h.min_element() * 1.4);
+        let barn = Volume {
+            x: barn_at.0,
+            y: barn_at.1,
+            turn,
+            length,
+            width: (4.8 + 1.1 * r(51)) * s,
+            wall: (2.4 + 0.7 * r(52)) * s,
+            pitch: 0.56 + 0.14 * r(53),
+        };
+        let look = House {
+            door_side: end as f32,
+            age: 0.2 + 0.7 * r(54) as f32,
+            roof: if r(55) < 0.35 { Roof::Tile } else { Roof::Thatch },
+            wall: if r(56) < 0.3 { Wall::Stone } else { Wall::Boards },
+            hip: [0.0, 0.0, 0.5][(r(57) * 3.0) as usize],
+            span: Span::from(0.35 + 0.25 * r(58) as f32),
+            ..look
+        };
+        let yard = DVec2::splat(8.0 * s).min(h);
+        let mid = DVec2::new(barn_at.0, barn_at.1).clamp(yard - h, h - yard);
+        push_ground(out, on, PlotKind::Yard, mid, yard, look.span.from);
+        push_volume(out, on, &barn, look);
+    }
 }
 
 /// The ground between a street and any stream it runs beside, worn by the same feet, so that
@@ -1818,7 +2045,7 @@ fn banks(land: &Land, path: &Path) -> Vec<(usize, Plot)> {
         let (along, across) = if across.dot(to_water) > 0.0 { (along, across) } else { (-along, -across) };
         let half = [(a.distance(b) * 0.5 + 3.0) as f32, (depth * 0.5) as f32];
         let pos = m + across * depth * 0.5;
-        Some((j, Plot { pos, yaw: angle(along) as f32, half, kind: PlotKind::Bank, span: Span::from(0.0), amount: 1.0 }))
+        Some((j, Plot { pos, yaw: angle(along) as f32, half, kind: PlotKind::Bank, span: Span::from(0.0), amount: 1.0, look: 0 }))
     };
     (1..path.points.len()).filter_map(stretch).collect()
 }
@@ -1863,6 +2090,7 @@ fn promenades(land: &Land, streets: &[Path], bridges: &[Bridge], seed: u32) -> V
                 kind: PlotKind::Paved,
                 span,
                 amount: 1.0,
+                look: 0,
             });
             out.houses.push(House {
                 kind: Kind::Quay,
@@ -1895,7 +2123,34 @@ fn way_in(land: &Land, field: &Rect, streets: &[Path]) -> Option<(usize, usize)>
     by.into_iter().take(12).find(|(_, _, _, p)| dry(*p)).map(|(_, k, j, _)| (k, j))
 }
 
-/// Furlongs round the plots: each turned to run along the contour, the nearest first.
+/// How well each way of working it suits the ground at `c`, whose slope is `tan`: corn on the
+/// level, vines on warm slopes, hay by the water, gardens and fruit by the houses. Every village
+/// has its own leaning, so one is known for its orchards and the next for its lavender.
+fn suits(land: &Land, c: DVec2, tan: f64, from_hearth: f64, seed: u32) -> [f64; 10] {
+    let warm = land.cell(c).map_or(10.0, |i| f64::from(land.world.terrain.temperature_c[i]));
+    let wet = land.channel(c, 0.0).is_some_and(|w| w.edge(c) < 110.0);
+    let near = (1.0 - from_hearth / (260.0 * HOUSE_SCALE)).clamp(0.0, 1.0);
+    let level = (1.0 - tan / 0.2).clamp(0.1, 1.0);
+    let ok = |yes: bool| f64::from(u8::from(yes));
+    let mut w = [
+        2.4 * level,
+        1.8 * level,
+        1.6 * level,
+        0.6 + 1.6 * ok(wet),
+        0.7 + 1.0 * near,
+        ok(warm > 7.0) * (0.5 + 9.0 * tan),
+        0.8 + 5.0 * tan,
+        0.3 + 1.6 * near,
+        0.7 * level,
+        ok(warm > 5.0) * 0.7,
+    ];
+    for (k, w) in w.iter_mut().enumerate() {
+        *w *= 0.35 + 1.9 * hash01(seed, k as u32, 63).powi(2);
+    }
+    w
+}
+
+/// Farms round the plots: each turned to run along the contour, the nearest first.
 fn fields(
     parcels: &mut Vec<Parcel>,
     land: &Land,
@@ -1904,21 +2159,39 @@ fn fields(
     first_cluster: u32,
     seed: u32,
 ) {
+    const MOST: u32 = 30;
     let s = HOUSE_SCALE;
     let mut n = 0;
-    for i in 0..400u32 {
+    let mut had = [0u32; 10];
+    for i in 0..600u32 {
         // Sunflower order: candidates spread evenly outwards from the green.
-        let d = (38.0 + 13.0 * f64::from(i).sqrt()) * s;
+        let d = (38.0 + 11.0 * f64::from(i).sqrt()) * s;
         let c = hearth + unit(f64::from(i) * 2.399_963 + f64::from(seed % 628) * 0.01) * d;
         let g = land.gradient(c);
         if g.length() > 0.3 {
             continue;
         }
+        // The more of one kind there are, the less another is wanted.
+        let mut w = suits(land, c, g.length(), d, seed);
+        w.iter_mut().zip(had).for_each(|(w, had)| *w /= f64::from(1 + had));
+        let mut at = hash01(seed, i, 62) * w.iter().sum::<f64>();
+        let kind = w.iter().position(|w| {
+            at -= w;
+            at < 0.0
+        });
+        let kind = kind.unwrap_or(0);
+        let farm = Farm::ALL[kind];
+
         // Nearly flat land has no contour to follow: there strips point at the green.
         let flat = angle(hearth - c);
         let contour = angle(DVec2::new(-g.y, g.x));
         let yaw = if g.length() > 0.03 { contour } else { flat };
         let half = DVec2::new(26.0 + 16.0 * hash01(seed, i, 60), 14.0 + 12.0 * hash01(seed, i, 61)) * s;
+        let half = match farm {
+            Farm::Garden => half * DVec2::new(0.62, 0.8),
+            Farm::Grain | Farm::Pasture | Farm::Closes => half * DVec2::new(1.1, 1.35),
+            _ => half,
+        };
         let r = Rect { c, yaw, half };
         let clear = !parcels
             .iter()
@@ -1928,12 +2201,15 @@ fn fields(
         if !clear || !land.dry(&r) {
             continue;
         }
+        had[kind] += 1;
         // By itself a village ploughs the nearest first.
-        let taken = 0.03 + 0.036 * n as f32;
+        let taken = 0.03 + 0.029 * n as f32;
         let ps = seed ^ (i + 1).wrapping_mul(0x27D4_EB2F);
-        parcels.push(Parcel::new(r, Purpose::Farmland, taken, first_cluster + n, ps));
+        let mut p = Parcel::new(r, Purpose::Farmland, taken, first_cluster + n, ps);
+        p.farm = farm;
+        parcels.push(p);
         n += 1;
-        if n >= 24 {
+        if n >= MOST {
             break;
         }
     }

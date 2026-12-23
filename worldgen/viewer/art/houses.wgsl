@@ -23,6 +23,7 @@ const KIND_QUAY: u32 = 3u;
 const KIND_STALL: u32 = 4u;
 const KIND_ARCADE: u32 = 5u;
 const KIND_WELL: u32 = 6u;
+const KIND_GROWN: u32 = 7u; // art/farm_plants.wgsl
 const ROOF_THATCH: u32 = 0u;
 const ROOF_TILE: u32 = 1u;
 const WALL_TIMBER: u32 = 0u;
@@ -433,6 +434,9 @@ fn house_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
     if st.kind == KIND_WELL {
         return well_sdf(q, h, st, px);
     }
+    if st.kind == KIND_GROWN {
+        return grown_sdf(q, h, st, px);
+    }
     if st.undone > 0.0 || st.ruin > 0.0 {
         return works_sdf(q, h, st, px);
     }
@@ -808,6 +812,9 @@ fn house_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, px: f32) -> Pai
     }
     if st.kind == KIND_WELL {
         return well_paint(q, n, part, h, px);
+    }
+    if st.kind == KIND_GROWN {
+        return grown_paint(q, n, part, h, st, px);
     }
     if part != PART_CHIMNEY && st.undone + st.ruin > 0.0 {
         return works_paint(q, n, part, h, st, px);
