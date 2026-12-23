@@ -41,7 +41,7 @@ browser) empties the first village for you to build up, the first step of
 [ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Give peasants jobs (farmer,
 woodcutter, hunter, priest, builder) and put up houses, farms, woodcutter's huts, huntsman's
 cabins, churches and a marketplace, so that everybody has grain, wood, meat, a home, a church and
-a marketplace. Content villages with a free bed grow; people leave after long misery.
+a marketplace. Content villages with a free bed grow.
 
 - A fully staffed farm (5), hut (2) or cabin (3) provides for ten. A hut makes less where there
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
@@ -51,7 +51,12 @@ a marketplace. Content villages with a free bed grow; people leave after long mi
   the church teaches one in ten of those it serves.
 - People are groups, not individuals: everybody with the same class, education and job is one
   entry with an amount ("Groups" in the panel). A need's bar settles at the share of people who
-  have it met. When under a third have had grain or wood for some two weeks, people leave.
+  have it met.
+- Grain, wood and a home are needs, meat, a church and a marketplace wants. Needs make 35% of
+  happiness and wants the rest. Below 50% people work 10% slower, below 25% 20%; from 50%
+  newcomers come, and from 75% people learn at church.
+- People without work, and builders with nothing to build, gather their own grain and wood. Only
+  those who go without a need for some two weeks leave; the panel says who and when.
 - Building graphics are placeholders: whatever the renderer already had.
 
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;

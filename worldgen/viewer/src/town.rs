@@ -8,7 +8,8 @@ use eframe::egui;
 use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::{
-    BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, Good, Ground, Group, Happiness, Job, Need, PlotId, SEATS, Town,
+    BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, Good, Ground, Group, Job, LEAVES_AFTER, Mood, Need,
+    PlotId, SCARCE, SEATS, Town,
 };
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
@@ -274,6 +275,7 @@ impl TownPlay {
         self.jobs(ui);
         ui.separator();
         self.buildings(ui);
+        self.warnings(ui);
         if let Some(why) = &self.refusal {
             ui.colored_label(FAIR, why);
         }
@@ -290,7 +292,7 @@ impl TownPlay {
         let t = &self.town;
         ui.label(egui::RichText::new(format!("{} peasants · {} beds", t.population(), t.beds())).strong());
         ui.label(format!("{} with a basic education", t.educated()))
-            .on_hover_text("Priests need one, and teach themselves if they must. A church teaches one in ten of the content");
+            .on_hover_text("Priests need one, and teach themselves if they must. A church teaches one in ten of the happy");
         let bar = |ui: &mut egui::Ui, name: &str, v: Permille, hint: String| {
             let v = f32::from(v.get()) / 1000.0;
             let colour = if v >= 0.6 { GOOD } else if v >= 0.3 { FAIR } else { POOR };
@@ -299,18 +301,22 @@ impl TownPlay {
             ui.end_row();
         };
         egui::Grid::new("needs").num_columns(2).show(ui, |ui| {
-            let hint = "Newcomers come while this is 60% or more and there is a free bed";
-            bar(ui, "Contentment", t.contentment(), hint.to_string());
-            for n in Need::ALL {
+            let mood = mood_name(Mood::at(t.happiness())).0;
+            let hint = "Needs make 35% of it, wants the rest. From 50% on newcomers come if there is a free bed";
+            bar(ui, "Happiness", t.happiness(), format!("{mood}. {hint}"));
+            // Needs first, then wants.
+            let (needs, wants): (Vec<Need>, Vec<Need>) = Need::ALL.iter().partition(|n| n.is_basic());
+            for n in needs.into_iter().chain(wants) {
                 let hint = match n {
-                    Need::Grain => "Grown by farmers. People leave if they go without for long",
-                    Need::Wood => "Cut by woodcutters. People leave if they go without for long",
-                    Need::Meat => "Brought in by hunters",
-                    Need::Home => "A bed in a finished house",
-                    Need::Church => "A seat in a church. Each priest who can read serves 25",
-                    Need::Marketplace => "A finished marketplace does for everybody",
+                    Need::Grain => "Need. Grown by farmers; people without work gather their own",
+                    Need::Wood => "Need. Cut by woodcutters; people without work gather their own",
+                    Need::Meat => "Want. Brought in by hunters",
+                    Need::Home => "Need. A bed in a finished house",
+                    Need::Church => "Want. A seat in a church. Each priest who can read serves 25",
+                    Need::Marketplace => "Want. A finished marketplace does for everybody",
                 };
-                bar(ui, need_name(n), t.need(n), hint.to_string());
+                let kind = if n.is_basic() { "" } else { " (want)" };
+                bar(ui, &format!("{}{kind}", need_name(n)), t.need(n), hint.to_string());
             }
         });
         egui::CollapsingHeader::new(format!("Groups · {}", t.groups.len())).id_salt("groups").show(ui, |ui| {
@@ -322,17 +328,34 @@ impl TownPlay {
                     let reads = if g.kind.is_educated() { ", can read" } else { "" };
                     ui.label(g.amount.to_string());
                     ui.label(format!("{does}{reads}"));
-                    let (name, colour) = match g.happiness() {
-                        Happiness::Happy => ("Happy", GOOD),
-                        Happiness::Content => ("Content", GOOD),
-                        Happiness::Unhappy => ("Unhappy", FAIR),
-                        Happiness::Rebellious => ("Rebellious", POOR),
-                    };
-                    ui.colored_label(colour, format!("{name} {}%", g.contentment().get() / 10));
+                    let (name, colour) = mood_name(g.mood());
+                    let slower = 100 - g.mood().speed().get() / 10;
+                    ui.colored_label(colour, format!("{name} {}%", g.happiness().get() / 10))
+                        .on_hover_text(if slower > 0 { format!("Works {slower}% slower") } else { "Works at full speed".into() });
                     ui.end_row();
                 }
             });
         });
+    }
+
+    /// Who goes short of what they need. The bars are averages, in which the well fed hide the
+    /// hungry. Shown at the bottom, so that no button moves when it comes.
+    fn warnings(&self, ui: &mut egui::Ui) {
+        let t = &self.town;
+        for (_, g) in t.groups.iter() {
+            let short = Permille::new(500);
+            if !g.lacks(short) {
+                continue;
+            }
+            let who = g.kind.job.map_or("People without work", job_name);
+            let lacking = Need::ALL.iter().filter(|n| n.is_basic() && g.need(**n) < short);
+            let what: Vec<String> = lacking.map(|n| need_name(*n).to_lowercase()).collect();
+            let mut text = format!("{who} go short of {}", what.join(" and "));
+            if g.lacks(SCARCE) {
+                text += &format!(" and leave in {} days", LEAVES_AFTER.saturating_sub(g.misery));
+            }
+            ui.colored_label(POOR, text).on_hover_text("People without work gather their own grain and wood");
+        }
     }
 
     fn stock(&self, ui: &mut egui::Ui) {
@@ -352,7 +375,8 @@ impl TownPlay {
 
     fn jobs(&mut self, ui: &mut egui::Ui) {
         let idle = self.town.idle();
-        ui.label(egui::RichText::new(format!("Jobs · {idle} idle")).strong());
+        ui.label(egui::RichText::new(format!("Jobs · {idle} idle")).strong())
+            .on_hover_text("The idle gather grain and wood, just enough for themselves. So do builders with nothing to build");
         let mut order = None;
         egui::Grid::new("jobs").num_columns(4).show(ui, |ui| {
             for job in Job::ALL {
@@ -519,7 +543,7 @@ fn job_name(j: Job) -> &'static str {
 
 fn job_hint(j: Job) -> String {
     match j.workplace() {
-        None => "Put up buildings, the oldest first".to_string(),
+        None => "Put up buildings, what is quickest first".to_string(),
         Some(k) => format!("{}\n{}", building_name(k), building_hint(k)),
     }
 }
@@ -529,6 +553,15 @@ fn good_name(g: Good) -> &'static str {
         Good::Grain => "Grain",
         Good::Wood => "Wood",
         Good::Meat => "Meat",
+    }
+}
+
+fn mood_name(m: Mood) -> (&'static str, egui::Color32) {
+    match m {
+        Mood::Happy => ("Happy", GOOD),
+        Mood::Content => ("Content", GOOD),
+        Mood::Unhappy => ("Unhappy", FAIR),
+        Mood::Rebellious => ("Rebellious", POOR),
     }
 }
 
