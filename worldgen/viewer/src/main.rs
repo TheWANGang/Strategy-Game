@@ -7,6 +7,8 @@ mod cdlod;
 #[cfg(feature = "ui")]
 mod net;
 mod regions;
+#[cfg(feature = "ui")]
+mod town;
 mod view;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
 mod world;

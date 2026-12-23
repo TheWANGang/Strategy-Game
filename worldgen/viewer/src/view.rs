@@ -88,6 +88,19 @@ impl Camera {
         self.target += right * (-dx * m) as f64 + fwd * (dy as f64 * m as f64 / pitch);
     }
 
+    /// The screen pixel a point of the world is drawn at: undoes `pick`.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn project(&self, screen: [u32; 2], p: DVec3) -> [f32; 2] {
+        let (w, h) = (f64::from(screen[0].max(1)), f64::from(screen[1].max(1)));
+        let (sy, cy) = f64::from(self.yaw_deg).to_radians().sin_cos();
+        let (sp, cp) = f64::from(PITCH_DEG).to_radians().sin_cos();
+        let right = DVec3::new(cy, 0.0, -sy);
+        let up = right.cross(-DVec3::new(cp * sy, sp, cp * cy));
+        let d = p - self.target;
+        let px = w * 0.5 / f64::from(self.half_m);
+        [(w * 0.5 + d.dot(right) * px) as f32, (h * 0.5 - d.dot(up) * px) as f32]
+    }
+
     /// The ground point under screen pixel `at` (world metres): a ray from the camera,
     /// stepped onto the ground a few times.
     pub fn pick(&self, screen: [u32; 2], at: [f32; 2], ground: impl Fn(f64, f64) -> f64) -> DVec3 {
@@ -188,6 +201,8 @@ mod tests {
             let p = DVec3::new(4_400.0, ground(4_400.0, 2_700.0), 2_700.0);
             let s = screen_of(&cam, p, w, h);
             let hit = cam.pick([w as u32, h as u32], [s.x, s.y], ground);
+            let at = cam.project([w as u32, h as u32], p);
+            assert!((glam::Vec2::from(at) - s).length() < 0.5, "yaw {yaw}: {at:?}, drawn at {s:?}");
             assert!(
                 (hit - p).length() < 1.0,
                 "yaw {yaw}: picked {hit:?}, drawn at {p:?}"

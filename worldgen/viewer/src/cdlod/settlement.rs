@@ -342,6 +342,24 @@ pub enum Purpose {
     Square,
     /// Worked in one of many ways (`Farm`), in time with ricks and a barn.
     Farmland,
+    /// A stone church with a tower, in its own hedged yard.
+    Church,
+    /// A woodcutter's hut, with an open shed and stacked timber.
+    Woodcutter,
+    /// A huntsman's lodge, with a smokehouse and a fenced run for the dogs.
+    Huntsman,
+}
+
+/// A parcel the game can build on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Site {
+    /// Its number, for `Settlement::set_parcel`.
+    pub parcel: usize,
+    /// Open land, not a plot along a street.
+    pub is_field: bool,
+    pub middle: DVec2,
+    /// The corners of its land, in turn.
+    pub outline: Vec<DVec2>,
 }
 
 /// What the game holds for a parcel: all that ever needs saving or sending.
@@ -546,6 +564,9 @@ impl Parcel {
             Purpose::Market => build_market(&mut out, self),
             Purpose::Square => build_square(&mut out, self),
             Purpose::Farmland => build_farmland(&mut out, self),
+            Purpose::Church => build_nave(&mut out, &self.rect, self.seed, 0.05),
+            Purpose::Woodcutter => build_woodcutter(&mut out, self),
+            Purpose::Huntsman => build_huntsman(&mut out, self),
         }
         self.pieces = out;
     }
@@ -617,6 +638,41 @@ impl Settlement {
         let Some(p) = self.parcels.get_mut(parcel) else { return };
         p.state = ParcelState { level: state.level.min(100), condition: state.condition.min(100), ..state };
         self.join_up();
+    }
+
+    /// Empties it for the game to build up: a bare green with its well, plots along the streets
+    /// and cornfields round them, all unused. Returns what can be built on, the nearest first.
+    pub fn clear_for_game(&mut self) -> Vec<Site> {
+        let rows = self.rows;
+        for (i, p) in self.parcels.iter_mut().enumerate() {
+            p.state = match i {
+                0 => ParcelState::sound(Purpose::Square, 14),
+                i if i <= rows => ParcelState::sound(Purpose::Residential, 0),
+                _ => ParcelState::sound(Purpose::Farmland, 0),
+            };
+            if i == 0 {
+                p.hall = None; // nobody has built one
+                p.build();
+            } else if i > rows {
+                p.grass = false;
+                p.farm = [Farm::Strips, Farm::Closes, Farm::Grain][(hash01(p.seed, 0, 96) * 3.0) as usize];
+                p.build();
+            }
+        }
+        self.join_up();
+        self.settle();
+        let mut order: Vec<usize> = (1..self.parcels.len()).collect();
+        order.sort_by(|a, b| self.parcels[*a].taken.total_cmp(&self.parcels[*b].taken));
+        let site = |parcel: usize| {
+            let p = &self.parcels[parcel];
+            let outline = if p.land.is_empty() {
+                p.rect.corners().to_vec()
+            } else {
+                p.land.iter().map(|(q, _)| p.rect.at(q.x, q.y)).collect()
+            };
+            Site { parcel, is_field: parcel > rows, middle: p.rect.c, outline }
+        };
+        order.into_iter().map(site).collect()
     }
 
     /// Moves what is drawn on towards the state of the parcels, `dt` seconds' worth, so that a
@@ -1910,11 +1966,25 @@ fn build_square(out: &mut Pieces, t: &Parcel) {
 
 /// The hall: stone, slated, with a tower, on a walled green of its own.
 fn build_hall(out: &mut Pieces, on: &Rect, seed: u32) {
-    let s = HOUSE_SCALE;
     let h = on.half;
     push_ground(out, on, PlotKind::Toft, DVec2::ZERO, h, 0.0);
     hedge(out, on, true, 0.1, seed);
-    let at = 0.45;
+    push_nave(out, on, seed, 0.45);
+}
+
+/// A church: the same, on a house plot, its nave begun when the place is `at` built up.
+fn build_nave(out: &mut Pieces, on: &Rect, seed: u32, at: f32) {
+    push_ground(out, on, PlotKind::Toft, DVec2::ZERO, on.half, 0.0);
+    hedge(out, on, true, 0.02, seed);
+    let s = HOUSE_SCALE;
+    push_ground(out, on, PlotKind::Yard, DVec2::new(0.0, -on.half.y + 3.0 * s), DVec2::new(2.5 * s, 3.0 * s), 0.0);
+    push_nave(out, on, seed, at);
+}
+
+/// A long stone building with a tower at the end by the street, begun at level `at`.
+fn push_nave(out: &mut Pieces, on: &Rect, seed: u32, at: f32) {
+    let s = HOUSE_SCALE;
+    let h = on.half;
     let look = House {
         roof: Roof::Slate,
         wall: Wall::Stone,
@@ -1933,6 +2003,113 @@ fn build_hall(out: &mut Pieces, on: &Rect, seed: u32) {
     let y = y - length * 0.5 - tw * 0.4;
     let look = House { hip: 1.0, span: Span::from(at + 0.15), ..look };
     push_volume(out, on, &Volume { x: 0.0, y, turn, length: tw, width: tw * 0.98, wall: 15.0 * s, pitch: 1.5 }, look);
+}
+
+/// A woodcutter's: a low boarded hut by the street, and behind it an open shed and stacks of
+/// timber, one after another.
+fn build_woodcutter(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let r = |k: u32| hash01(seed, k, 51);
+    let flip = if r(0) < 0.5 { -1.0 } else { 1.0 };
+    push_ground(out, on, PlotKind::Toft, DVec2::ZERO, h, 0.0);
+    hedge(out, on, t.first, 0.02, seed);
+    push_ground(out, on, PlotKind::Yard, DVec2::new(0.0, -h.y * 0.15), DVec2::new(h.x * 0.85, h.y * 0.8), 0.0);
+
+    let (length, width) = (7.5 * s, 4.8 * s);
+    let hut = Volume {
+        x: flip * (h.x - length * 0.5 - 1.2 * s),
+        y: -h.y + width * 0.5 + 2.0 * s,
+        turn: 0.0,
+        length,
+        width,
+        wall: 2.5 * s,
+        pitch: 0.6,
+    };
+    let look = House { wall: Wall::Boards, age: 0.5, chimney: true, door: true, seed, ..PLAIN };
+    push_volume(out, on, &hut, look);
+    let back = hut.y + width * 0.5;
+    let shed = Volume {
+        x: -flip * (h.x - 2.6 * s),
+        y: back + 5.5 * s,
+        turn: std::f64::consts::FRAC_PI_2,
+        length: 7.5 * s,
+        width: 4.0 * s,
+        wall: 2.6 * s,
+        pitch: 0.4,
+    };
+    let look = House { kind: Kind::Arcade, wall: Wall::Boards, seed: seed ^ 0x51, span: Span::from(0.3), ..PLAIN };
+    push_volume(out, on, &shed, look);
+    for k in 0..4u32 {
+        let stack = Volume {
+            x: flip * h.x * 0.38 + (r(k + 2) - 0.5) * s,
+            y: back + (2.6 + 2.5 * f64::from(k)) * s,
+            turn: (r(k + 6) - 0.5) * 0.14,
+            length: 4.6 * s,
+            width: 1.3 * s,
+            wall: 1.0 * s,
+            pitch: 0.3,
+        };
+        if stack.y + s < h.y {
+            let look = House { wall: Wall::Boards, age: 0.1, seed: seed ^ (k + 2), span: Span::from(0.5 + 0.1 * k as f32), ..PLAIN };
+            push_volume(out, on, &stack, look);
+        }
+    }
+}
+
+/// A huntsman's: a hipped stone lodge, a tall narrow smokehouse and a fenced run.
+fn build_huntsman(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let r = |k: u32| hash01(seed, k, 52);
+    let flip = if r(0) < 0.5 { -1.0 } else { 1.0 };
+    push_ground(out, on, PlotKind::Toft, DVec2::ZERO, h, 0.0);
+    hedge(out, on, t.first, 0.02, seed);
+    push_ground(out, on, PlotKind::Yard, DVec2::new(0.0, -h.y * 0.35), DVec2::new(h.x * 0.8, h.y * 0.6), 0.0);
+
+    let (length, width) = (9.0 * s, 5.4 * s);
+    let lodge = Volume {
+        x: flip * (h.x - length * 0.5 - 1.2 * s),
+        y: -h.y + width * 0.5 + 2.0 * s,
+        turn: 0.0,
+        length,
+        width,
+        wall: 2.8 * s,
+        pitch: 0.7,
+    };
+    let look = House { wall: Wall::Stone, hip: 0.6, age: 0.6, chimney: true, door: true, seed, ..PLAIN };
+    push_volume(out, on, &lodge, look);
+    let back = lodge.y + width * 0.5;
+    let smokehouse = Volume {
+        x: -flip * (h.x - 2.6 * s),
+        y: back + 3.5 * s,
+        turn: 0.0,
+        length: 3.0 * s,
+        width: 2.8 * s,
+        wall: 4.2 * s,
+        pitch: 0.9,
+    };
+    let look = House { wall: Wall::Boards, chimney: true, age: 0.8, seed: seed ^ 0x51, span: Span::from(0.4), ..PLAIN };
+    push_volume(out, on, &smokehouse, look);
+    // The run: posts and rails round a square of the plot's back.
+    let half = (h.x * 0.45).min((h.y - back) * 0.4);
+    let c = DVec2::new(flip * h.x * 0.38, (h.y - half - 1.5 * s).max(back + half + s));
+    for k in 0..4 {
+        let out_to = unit(f64::from(k) * std::f64::consts::FRAC_PI_2) * half;
+        let at = c + out_to;
+        out.houses.push(House {
+            kind: Kind::Grown,
+            grown: Grown::Fence,
+            pos: on.at(at.x, at.y),
+            yaw: (on.yaw + angle(out_to) + std::f64::consts::FRAC_PI_2) as f32,
+            length: (half * 2.0) as f32,
+            width: 0.5,
+            wall_m: 2.2,
+            seed: seed ^ (k as u32 + 3),
+            span: Span::from(0.6),
+            ..PLAIN
+        });
+    }
 }
 
 /// A market: stalls down both sides of an open way, then paving, then a covered hall at the
@@ -2718,6 +2895,32 @@ pub(super) mod tests {
             .collect();
         assert!(counts.windows(2).all(|w| w[0] <= w[1]), "{counts:?}");
         assert!(counts[50] > counts[10]);
+    }
+
+    /// For the game a village starts bare, and any plot can take any of its buildings.
+    #[test]
+    fn the_game_builds_on_a_bare_village() {
+        let mut a = sample();
+        let sites = a.clear_for_game();
+        assert_eq!(sites.len(), a.parcels.len() - 1, "all but the green");
+        assert!(sites.iter().filter(|s| s.is_field).count() >= 8);
+        assert!(a.houses().all(|h| matches!(h.kind, Kind::Well | Kind::Bridge | Kind::Quay)));
+        for s in &sites {
+            assert!(s.outline.len() >= 3);
+            assert!(a.parcels[s.parcel].distance(s.middle) == 0.0);
+        }
+        for s in sites.iter().filter(|s| !s.is_field) {
+            for purpose in [Purpose::Church, Purpose::Woodcutter, Purpose::Huntsman] {
+                a.set_parcel(s.parcel, ParcelState::sound(purpose, 100));
+                a.settle();
+                let p = &a.parcels[s.parcel];
+                for h in p.pieces.houses.iter().filter(|h| h.kind != Kind::Hedge) {
+                    assert!(p.rect.distance(h.pos) == 0.0, "{purpose:?}: {:?} off its plot", h.kind);
+                }
+                let up = |h: &&House| h.kind == Kind::Building && h.at(&Standing { pieces: &p.pieces, level: 1.0, condition: 1.0, built: 1.0 }).is_up();
+                assert!(p.pieces.houses.iter().filter(up).count() >= 2, "{purpose:?} is finished");
+            }
+        }
     }
 
     /// The ground draws from afar what is traced close to: both must plant alike.

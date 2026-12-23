@@ -670,8 +670,16 @@ impl CdlodRenderer {
         }
     }
 
-    /// Sets one parcel of a settlement. The game's way in; for now only the tools call it.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// Empties the first settlement for the game to build up (`Settlement::clear_for_game`).
+    /// `load_world` puts back what grew there by itself.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn clear_for_game(&mut self) -> Vec<settlement::Site> {
+        self.settlements_rev += 1;
+        self.settlements.first_mut().map(settlement::Settlement::clear_for_game).unwrap_or_default()
+    }
+
+    /// Sets one parcel of a settlement: the game's way in (town.rs), and the tools'.
+    #[cfg_attr(all(target_arch = "wasm32", not(feature = "ui")), allow(dead_code))]
     pub fn set_parcel(&mut self, settlement: usize, parcel: usize, state: settlement::ParcelState) {
         if let Some(s) = self.settlements.get_mut(settlement) {
             s.set_parcel(parcel, state);

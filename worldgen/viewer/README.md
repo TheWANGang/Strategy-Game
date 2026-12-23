@@ -34,6 +34,23 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 - `SHEEP=1` with People on (not used in the app yet; no menu entry): sheep on village pastures (`src/cdlod/citizens_flock.rs`, `art/sheep.wgsl`).
   `--cdlod-anim` and sweep shots take `flock0`, `flock1`, ... as a site.
 
+## The village demo
+
+"Play the village demo" in the World panel (or `VIEWER_TOWN=1` natively, `?town=1` in the
+browser) empties the first village for you to build up, the first step of
+[ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Give peasants jobs (farmer,
+woodcutter, hunter, builder) and put up houses, farms, woodcutter's huts, huntsman's houses and
+churches, so that everybody has wheat, firewood, meat, a home and a church. Content villages
+with a free bed grow; people leave after long misery.
+
+- It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
+  right-click or Esc puts the tool away.
+- The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the
+  clock, the panel and the clicks. Buildings go on the plots the settlement was planned with
+  (`Settlement::clear_for_game`, `CdlodRenderer::set_parcel`).
+- Not shared in multiplayer, not saved, and the villagers shown by View > People are still
+  only a picture: they do not follow the jobs.
+
 ## Run locally
 
 ```bash

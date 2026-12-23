@@ -875,6 +875,9 @@ fn parcel_change(text: &str) -> Option<(usize, settlement::ParcelState)> {
         "market" => Purpose::Market,
         "square" => Purpose::Square,
         "farmland" => Purpose::Farmland,
+        "church" => Purpose::Church,
+        "woodcutter" => Purpose::Woodcutter,
+        "huntsman" => Purpose::Huntsman,
         _ => return None,
     };
     let level = f.next()?.parse().ok()?;

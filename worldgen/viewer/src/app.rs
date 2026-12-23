@@ -10,6 +10,7 @@ use crate::cdlod::weather::Weather;
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
 use crate::regions;
+use crate::town::TownPlay;
 use crate::view::{self, Camera};
 use crate::world::{self, World};
 
@@ -49,6 +50,10 @@ pub struct ViewerApp {
     /// Game state, and the region the player is editing.
     game: Option<sim::GameState>,
     selected: Option<sim::RegionId>,
+    /// The village demo, while it is being played (town.rs).
+    town: Option<TownPlay>,
+    /// Start the village demo once the world is drawn.
+    start_town: bool,
     /// What the current world was generated from (shared with other players).
     spec: Option<WorldSpec>,
     /// The shared table, and the mesh under it while connected.
@@ -127,6 +132,8 @@ impl ViewerApp {
             request.seed = seed;
             request.size = size.min(world::ROOMS.len() - 1);
         }
+        // Whatever the system's theme: the panels are dark.
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let mut cdlod = CdlodRenderer::new(&rs.device, ScaleConfig::default());
         cdlod.spread_ground_work();
@@ -152,6 +159,8 @@ impl ViewerApp {
                 .unwrap_or_default(),
             game: None,
             selected: None,
+            town: None,
+            start_town: query_param("town").is_some_and(|v| v != "0"),
             spec: None,
             client: Client::new(driver::random_peer_id()),
             net: None,
@@ -170,6 +179,7 @@ impl ViewerApp {
         let Some(w) = &self.world else { return };
         self.cdlod.reset();
         self.cdlod_loaded = false;
+        self.town = None;
         // A new world opens on its own home, unless the old view is wanted.
         if !keep_camera || self.cam.is_none() {
             self.cam = Some(home_camera(w));
@@ -183,6 +193,27 @@ impl ViewerApp {
             self.request.players = spec.players;
             self.request.shape = spec.shape.clone();
         }
+    }
+
+    /// Starts the village demo on the first settlement, once the renderer has laid it out.
+    fn found_town(&mut self) {
+        self.start_town = false;
+        let sites = self.cdlod.clear_for_game();
+        if sites.is_empty() {
+            self.status = "This world has no settlement to play".into();
+            return;
+        }
+        self.town = Some(TownPlay::new(self.request.seed, sites));
+        self.show_panel = false;
+        self.go_home();
+    }
+
+    /// Ends the demo: the world's own villages come back.
+    fn end_town(&mut self) {
+        self.town = None;
+        self.cdlod.reset();
+        self.cdlod_loaded = false;
+        self.show_panel = true;
     }
 
     fn connect(&mut self) {
@@ -439,7 +470,15 @@ impl ViewerApp {
                 });
             });
 
-        self.multiplayer(ui);
+        let playing = self.town.is_some();
+        // The demo is not shared with other players yet.
+        let can_play = !playing && self.net.is_none() && self.pending.is_none();
+        let play = ui.add_enabled(can_play, egui::Button::new("Play the village demo"));
+        if play.on_hover_text("Give people jobs and build up the first village (ADR 0032)").clicked() {
+            self.start_town = true;
+        }
+
+        ui.add_enabled_ui(!playing, |ui| self.multiplayer(ui));
 
         if let Some(game) = &self.game {
             egui::CollapsingHeader::new("Regions").default_open(true).show(ui, |ui| {
@@ -704,6 +743,15 @@ impl ViewerApp {
                 self.cdlod_loaded = true;
             }
         }
+        if self.start_town && self.cdlod_loaded && self.net.is_none() {
+            self.found_town();
+        }
+        if let Some(town) = &mut self.town {
+            town.advance(ui.input(|i| i.unstable_dt));
+            for (parcel, state) in town.changes() {
+                self.cdlod.set_parcel(0, parcel, state);
+            }
+        }
         let (Some(world), Some(cam)) = (&self.world, &mut self.cam) else {
             ui.painter().text(
                 avail.center(),
@@ -789,6 +837,9 @@ impl ViewerApp {
                 if i.key_pressed(egui::Key::Tab) {
                     self.show_panel = !self.show_panel;
                 }
+                if let Some(town) = &mut self.town {
+                    town.keys(i);
+                }
             });
         }
         if home {
@@ -812,7 +863,19 @@ impl ViewerApp {
         self.hover_parcel = hit.and_then(|hit| {
             borders::smooth_parcel(world, cell_m as f32, hit.x as f32, hit.z as f32)
         });
-        self.act_on_parcels(&response);
+        if let Some(town) = &mut self.town {
+            // The village is played on its own plots; regions wait.
+            self.hover_parcel = None;
+            self.grow_key = false;
+            town.point_at(hit.map(|h| glam::DVec2::new(h.x, h.z)));
+            if response.clicked() {
+                town.click();
+            } else if response.secondary_clicked() {
+                town.put_tool_away();
+            }
+        } else {
+            self.act_on_parcels(&response);
+        }
         let hover = self.hover_parcel.map(|p| {
             let kind = match &self.game {
                 Some(game) => {
@@ -831,7 +894,7 @@ impl ViewerApp {
         });
         self.cdlod.set_borders(
             &rs.queue,
-            self.game.as_ref(),
+            self.game.as_ref().filter(|_| self.town.is_none()),
             self.selected,
             hover,
             self.show_parcels,
@@ -886,7 +949,14 @@ impl ViewerApp {
                 );
             }
         }
-        if self.hover.is_some() {
+        if let (Some(town), Some(w)) = (&self.town, &self.world) {
+            town.overlay(&ui.painter_at(avail), |p| {
+                let y = view::ground_m(w, cell_m, p.x, p.y);
+                let [x, y] = cam.project(screen, glam::DVec3::new(p.x, y, p.y));
+                avail.min + egui::vec2(x, y) / ppp
+            });
+        }
+        if self.hover.is_some() && self.town.is_none() {
             egui::Area::new(ui.scope_id().with("hover"))
                 .fixed_pos(avail.right_top() + egui::vec2(-12.0, 12.0))
                 .pivot(egui::Align2::RIGHT_TOP)
@@ -986,6 +1056,23 @@ impl eframe::App for ViewerApp {
                         self.show_panel = true;
                     }
                 });
+        }
+        let mut end = false;
+        if let Some(town) = &mut self.town {
+            egui::Window::new("Village")
+                .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
+                .default_size([270.0, ctx.content_rect().height() - 50.0])
+                .resizable(false)
+                .title_bar(false)
+                .frame(egui::Frame::window(&ctx.global_style()).fill(egui::Color32::from_black_alpha(205)))
+                .show(&ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(ctx.content_rect().height() - 50.0)
+                        .show(ui, |ui| end = town.panel(ui));
+                });
+        }
+        if end {
+            self.end_town();
         }
         egui::Area::new(ui.scope_id().with("status"))
             .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -10.0])
