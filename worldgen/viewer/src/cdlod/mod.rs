@@ -893,7 +893,12 @@ impl CdlodRenderer {
         if !self.railways_on {
             return;
         }
-        self.rail_survey = Some(railway::Survey::new(world, self.scale.cell_m, &self.settlements));
+        self.rail_survey = Some(railway::Survey::new(
+            world,
+            self.scale.cell_m,
+            &self.settlements,
+            Some(&self.heights),
+        ));
         // Natively the read is back at once, so the first frame already has the lines.
         self.step_railways(device, queue, cfg!(not(target_arch = "wasm32")));
     }
@@ -927,7 +932,7 @@ impl CdlodRenderer {
         let Some((survey, _)) = self.rail_pending.take() else { return };
         match res {
             Ok(ground) => {
-                let railways = survey.level(bytemuck::cast_slice(&ground));
+                let railways = survey.level(bytemuck::cast_slice(&ground), Some(&self.heights));
                 log::info!("cdlod railways: {}", railways.summary());
                 self.adopt_railways(device, railways);
             }

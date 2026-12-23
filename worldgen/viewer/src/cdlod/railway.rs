@@ -32,9 +32,13 @@ const MAX_CUT_M: f64 = 13.0;
 /// Clear height over water (m).
 const WATER_CLEAR_M: f64 = 5.0;
 /// Relative route-cost surcharge per cell of bridge or viaduct.
-const BRIDGE_COST: f32 = 80.0;
+const BRIDGE_COST: f32 = 240.0;
+/// Additional surcharge per cell-width of viaduct height.
+const VIADUCT_HEIGHT_COST: f32 = 4_000.0;
 const TUNNEL_COST: f32 = 80.0;
-const PROFILE_REFINEMENT_ROUNDS: usize = 16;
+const PROFILE_REFINEMENT_BASE_ROUNDS: usize = 16;
+const PROFILE_REFINEMENT_ROUNDS: usize = 64;
+const PROFILE_REFINEMENT_VIADUCT_SHARE: f64 = 0.75;
 const BEACH_COST: f32 = 2.5;
 /// Cost of shallow excavation or fill, per unit of relief relative to cell width.
 const EARTHWORK_COST: f32 = 18.0;
@@ -169,11 +173,17 @@ pub struct Drawn {
 /// Lines laid out but not yet levelled: they wait for the ground read along them.
 pub struct Survey {
     paths: Vec<Vec<DVec2>>,
+    cell_m: f64,
 }
 
 impl Survey {
     /// Settlement pairs are considered shortest-first; each takes its least-cost land route.
-    pub fn new(world: &World, cell_m: f64, towns: &[Settlement]) -> Self {
+    pub(super) fn new(
+        world: &World,
+        cell_m: f64,
+        towns: &[Settlement],
+        drawn_ground: Option<&super::river_level::GroundHeights>,
+    ) -> Self {
         let mut pairs: Vec<(usize, usize)> =
             (0..towns.len()).flat_map(|a| (a + 1..towns.len()).map(move |b| (a, b))).collect();
         pairs.sort_by(|p, q| {
@@ -181,7 +191,7 @@ impl Survey {
             d(*p).total_cmp(&d(*q))
         });
         let mut group: Vec<usize> = (0..towns.len()).collect();
-        let mut field = CostField::new(world, cell_m, towns);
+        let mut field = CostField::new(world, cell_m, towns, drawn_ground);
         let mut paths = Vec::new();
         for (a, b) in pairs {
             if group[a] == group[b] {
@@ -189,11 +199,12 @@ impl Survey {
             }
             let Some(cells) = field.way(&towns[a], &towns[b]) else { continue };
             field.occupy(&cells);
-            paths.push(ease(&cells, cell_m));
+            let points = ease(&cells, cell_m);
+            paths.push(points);
             let (from, to) = (group[b], group[a]);
             group.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
         }
-        Self { paths }
+        Self { paths, cell_m }
     }
 
     /// Where to read the drawn ground.
@@ -209,36 +220,62 @@ impl Survey {
     }
 
     /// Sets the levels from the ground read at `probes`: x bed, y water level, z bank distance.
-    pub fn level(self, read: &[[f32; 4]]) -> Railways {
+    pub(super) fn level(
+        self,
+        read: &[[f32; 4]],
+        drawn_ground: Option<&super::river_level::GroundHeights>,
+    ) -> Railways {
         let mut at = 0;
         let mut lines = Vec::new();
         for points in self.paths {
-            let count = (points.len() - 1) * READS + 1;
-            let g = &read[at..at + count];
-            at += count;
-            lines.push(level_line(points, g));
+            let mut g = Vec::with_capacity((points.len() - 1) * READS + 1);
+            for span in points.windows(2) {
+                for k in 0..READS {
+                    let p = span[0].lerp(span[1], k as f64 / READS as f64);
+                    g.push(route_ground_read(read[at], p, drawn_ground));
+                    at += 1;
+                }
+            }
+            g.push(route_ground_read(read[at], *points.last().expect("a route has points"), drawn_ground));
+            at += 1;
+            let line = level_line(points, &g, self.cell_m);
+            lines.push(line);
         }
         Railways { lines }
     }
 }
 
+fn route_ground_read(
+    mut sample: [f32; 4],
+    p: DVec2,
+    drawn_ground: Option<&super::river_level::GroundHeights>,
+) -> [f32; 4] {
+    if sample[1] <= sample[0] {
+        if let Some(y) = drawn_ground.and_then(|ground| ground.at(p)) {
+            sample[0] = y as f32;
+        }
+    }
+    sample
+}
+
 /// Gives a centreline its rail level and what carries it, from `READS` readings a step.
-fn level_line(points: Vec<DVec2>, read: &[[f32; 4]]) -> Line {
+fn level_line(points: Vec<DVec2>, read: &[[f32; 4]], cell_m: f64) -> Line {
     let n = points.len();
     let step = STEP_M;
-    // Each point answers for the ground up to its neighbours: the lowest of it, and the
-    // highest water on it.
+    // Each point stands for a stretch of ground: average the fine relief in that stretch but
+    // keep the highest water level, so a narrow rough patch does not force a whole viaduct.
     let about = |i: usize| &read[(i * READS).saturating_sub(READS - 1)..(i * READS + READS).min(read.len())];
-    let ground: Vec<f64> = (0..n).map(|i| about(i).iter().map(|r| r[0] as f64).fold(f64::MAX, f64::min)).collect();
+    let ground: Vec<f64> = (0..n)
+        .map(|i| about(i).iter().map(|r| r[0] as f64).sum::<f64>() / about(i).len() as f64)
+        .collect();
     let water: Vec<Option<f64>> = (0..n)
         .map(|i| about(i).iter().filter(|r| r[1] > r[0] && r[1] > -1.0e4).map(|r| r[1] as f64).reduce(f64::max))
         .collect();
     let wet = |i: usize| water[i].is_some();
     // The land the line crosses: over water the banks count, not the bed.
-    let land: Vec<f64> =
-        (0..n).map(|i| water[i].map_or(read[i * READS][0] as f64, |y| y + WATER_CLEAR_M)).collect();
-    // The grade-feasible envelopes bracket profiles above and below terrain. Bias their midpoint
-    // toward cutting because shallow fill becomes a viaduct sooner than a cut becomes a tunnel.
+    let land: Vec<f64> = (0..n).map(|i| water[i].map_or(ground[i], |y| y + WATER_CLEAR_M)).collect();
+    // Constant blends of these grade-feasible envelopes also obey the grade limit. Try several
+    // blends and keep the one with the least construction cost.
     let grade = MAX_GRADE * step;
     let reach = |v: &[f64], up: f64| {
         let mut e: Vec<f64> = v.iter().map(|y| y * up).collect();
@@ -251,54 +288,169 @@ fn level_line(points: Vec<DVec2>, read: &[[f32; 4]]) -> Line {
         e.iter().map(|y| y * up).collect::<Vec<f64>>()
     };
     let eased = blur(&land, 6.0);
-    let (hi, lo) = (reach(&eased, 1.0), reach(&eased, -1.0));
-    let fill_bias = (MAX_CUT_M - MAX_FILL_M) * 0.5;
-    let mut level: Vec<f64> = hi
-        .iter()
-        .zip(&lo)
-        .map(|(a, b)| (a + b) * 0.5 - fill_bias)
-        .collect();
-    // Stations stand level.
+    let (mut hi, mut lo) = (reach(&eased, 1.0), reach(&eased, -1.0));
     let flat = ((PLATFORM_M + 60.0) / step) as usize;
-    if n > 2 * flat + 2 {
-        let start = level[flat];
-        level[..flat].fill(start);
-        let end = level[n - 1 - flat];
-        level[n - flat..].fill(end);
-    }
     // Clear of the water, on approaches of the allowed grade.
     let clear: Vec<f64> = (0..n).map(|i| if wet(i) { land[i] } else { -1.0e4 }).collect();
     let clear = reach(&clear, 1.0);
+    let fill_bias = (MAX_CUT_M - MAX_FILL_M) * 0.5;
     for i in 0..n {
-        level[i] = level[i].max(clear[i]);
+        lo[i] = lo[i] - fill_bias;
+        hi[i] = hi[i] - fill_bias;
+        lo[i] = lo[i].max(clear[i]);
+        hi[i] = hi[i].max(clear[i]);
     }
-    let level = blur(&level, 3.0);
-    let mut way: Vec<Way> = (0..n - 1)
-        .map(|i| {
-            let fill = (level[i] - ground[i]).max(level[i + 1] - ground[i + 1]);
-            let cut = (land[i] - level[i]).min(land[i + 1] - level[i + 1]);
-            if fill > MAX_FILL_M || wet(i) || wet(i + 1) {
-                Way::Viaduct
-            } else if cut > MAX_CUT_M {
-                Way::Tunnel
-            } else {
-                Way::Earth
-            }
-        })
-        .collect();
-    // A structure is built whole: short gaps of earth between two of a kind join them.
-    for kind in [Way::Viaduct, Way::Tunnel] {
-        let mut last: Option<usize> = None;
-        for i in 0..way.len() {
-            if way[i] == kind {
-                if let Some(l) = last.filter(|l| i - l <= 4 && way[l + 1..i].iter().all(|w| *w == Way::Earth)) {
-                    way[l + 1..i].fill(kind);
+    let mut best: Option<(f32, Line)> = None;
+    for mix in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let mut level: Vec<f64> = lo
+            .iter()
+            .zip(&hi)
+            .map(|(low, high)| low + (high - low) * mix)
+            .collect();
+        // Stations stand level.
+        if n > 2 * flat + 2 {
+            let start = level[flat];
+            level[..flat].fill(start);
+            let end = level[n - 1 - flat];
+            level[n - flat..].fill(end);
+        }
+        let mut level = blur(&level, 3.0);
+        optimize_profile(&mut level, &lo, &hi, &clear, &ground, &land, &water, flat, cell_m);
+        let mut way: Vec<Way> = (0..n - 1)
+            .map(|i| classify_segment(level[i], level[i + 1], ground[i], ground[i + 1], land[i], land[i + 1], wet(i), wet(i + 1)))
+            .collect();
+        // A structure is built whole: short gaps of earth between two of a kind join them.
+        for kind in [Way::Viaduct, Way::Tunnel] {
+            let mut last: Option<usize> = None;
+            for i in 0..way.len() {
+                if way[i] == kind {
+                    if let Some(l) = last.filter(|l| i - l <= 4 && way[l + 1..i].iter().all(|w| *w == Way::Earth)) {
+                        way[l + 1..i].fill(kind);
+                    }
+                    last = Some(i);
                 }
-                last = Some(i);
             }
         }
+        let line = Line {
+            points: points.clone(),
+            step,
+            level,
+            ground: ground.clone(),
+            way,
+        };
+        let cost = line_construction_cost(&line, cell_m);
+        if best.as_ref().map_or(true, |(best_cost, _)| cost < *best_cost) {
+            best = Some((cost, line));
+        }
     }
-    Line { points, step, level, ground, way }
+    best.expect("at least one grade-feasible profile").1
+}
+
+fn line_construction_cost(line: &Line, cell_m: f64) -> f32 {
+    (0..line.way.len())
+        .map(|i| line_construction_surcharge(line, i, cell_m))
+        .sum::<f32>()
+        * (line.step / cell_m) as f32
+}
+
+fn line_construction_surcharge(line: &Line, i: usize, cell_m: f64) -> f32 {
+    segment_construction_surcharge(
+        line.way[i],
+        line.level[i],
+        line.level[i + 1],
+        line.ground[i],
+        line.ground[i + 1],
+        cell_m,
+    )
+}
+
+fn classify_segment(level_a: f64, level_b: f64, ground_a: f64, ground_b: f64, land_a: f64, land_b: f64, wet_a: bool, wet_b: bool) -> Way {
+    let fill = (level_a - ground_a).max(level_b - ground_b);
+    let cut = (land_a - level_a).min(land_b - level_b);
+    if fill > MAX_FILL_M || wet_a || wet_b {
+        Way::Viaduct
+    } else if cut > MAX_CUT_M {
+        Way::Tunnel
+    } else {
+        Way::Earth
+    }
+}
+
+fn segment_construction_surcharge(way: Way, level_a: f64, level_b: f64, ground_a: f64, ground_b: f64, cell_m: f64) -> f32 {
+    match way {
+        Way::Viaduct => {
+            let height = (level_a - ground_a).max(level_b - ground_b).max(0.0);
+            BRIDGE_COST + height as f32 / cell_m as f32 * VIADUCT_HEIGHT_COST
+        }
+        Way::Tunnel => TUNNEL_COST,
+        Way::Earth => {
+            let depth = (level_a - ground_a).abs().max((level_b - ground_b).abs());
+            depth as f32 / cell_m as f32 * EARTHWORK_COST
+        }
+    }
+}
+
+fn optimize_profile(
+    level: &mut [f64],
+    lo: &[f64],
+    hi: &[f64],
+    clear: &[f64],
+    ground: &[f64],
+    land: &[f64],
+    water: &[Option<f64>],
+    flat: usize,
+    cell_m: f64,
+) {
+    let n = level.len();
+    let grade = MAX_GRADE * STEP_M;
+    let station_flat = n > 2 * flat + 2;
+    for _ in 0..4 {
+        for i in (1..n - 1).chain((1..n - 1).rev()) {
+            if station_flat && (i < flat || i >= n - flat) {
+                continue;
+            }
+            let mut low = lo[i].max(clear[i]);
+            let mut high = hi[i].max(clear[i]);
+            low = low.max(level[i - 1] - grade).max(level[i + 1] - grade);
+            high = high.min(level[i - 1] + grade).min(level[i + 1] + grade);
+            if low > high {
+                continue;
+            }
+
+            let candidates = [
+                low,
+                high,
+                level[i],
+                ground[i],
+                ground[i] + MAX_FILL_M,
+                land[i] - MAX_CUT_M,
+            ];
+            let mut best_level = level[i];
+            let mut best_cost = profile_vertex_cost(i, level[i], level, ground, land, water, cell_m);
+            for candidate in candidates {
+                let candidate = candidate.clamp(low, high);
+                let cost = profile_vertex_cost(i, candidate, level, ground, land, water, cell_m);
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_level = candidate;
+                }
+            }
+            level[i] = best_level;
+        }
+    }
+}
+
+fn profile_vertex_cost(i: usize, candidate: f64, level: &[f64], ground: &[f64], land: &[f64], water: &[Option<f64>], cell_m: f64) -> f32 {
+    let mut cost = 0.0;
+    if i > 0 {
+        let way = classify_segment(level[i - 1], candidate, ground[i - 1], ground[i], land[i - 1], land[i], water[i - 1].is_some(), water[i].is_some());
+        cost += segment_construction_surcharge(way, level[i - 1], candidate, ground[i - 1], ground[i], cell_m);
+    }
+    if i + 1 < level.len() {
+        let way = classify_segment(candidate, level[i + 1], ground[i], ground[i + 1], land[i], land[i + 1], water[i].is_some(), water[i + 1].is_some());
+        cost += segment_construction_surcharge(way, candidate, level[i + 1], ground[i], ground[i + 1], cell_m);
+    }
+    cost
 }
 
 /// Gaussian smoothing along a line, `sigma` in samples; the ends hold.
@@ -347,10 +499,11 @@ fn ease(cells: &[DVec2], cell_m: f64) -> Vec<DVec2> {
 }
 
 /// What it costs to build over each world cell.
-struct CostField {
+struct CostField<'a> {
     w: usize,
     h: usize,
     cell_m: f64,
+    drawn_ground: Option<&'a super::river_level::GroundHeights>,
     /// Raw ground and the water surface where one is present (`-1e5` otherwise).
     ground: Vec<f32>,
     water: Vec<f32>,
@@ -362,8 +515,13 @@ struct CostField {
     extra: Vec<f32>,
 }
 
-impl CostField {
-    fn new(world: &World, cell_m: f64, towns: &[Settlement]) -> Self {
+impl<'a> CostField<'a> {
+    fn new(
+        world: &World,
+        cell_m: f64,
+        towns: &[Settlement],
+        drawn_ground: Option<&'a super::river_level::GroundHeights>,
+    ) -> Self {
         let t = &world.terrain;
         let (w, h) = (t.width, t.height);
         let mut ground = vec![0.0; w * h];
@@ -382,7 +540,17 @@ impl CostField {
                     t.water_level_m[i]
                 };
             }
-            height[i] = if water[i] > -1.0e4 { water[i] + WATER_CLEAR_M as f32 } else { ground[i] };
+            let p = DVec2::new(((i % w) as f64 + 0.5) * cell_m, ((i / w) as f64 + 0.5) * cell_m);
+            let route_ground = if land[i] && water[i] <= ground[i] {
+                drawn_ground.and_then(|g| g.at(p)).unwrap_or(f64::from(ground[i])) as f32
+            } else {
+                ground[i]
+            };
+            height[i] = if water[i] > route_ground {
+                water[i] + WATER_CLEAR_M as f32
+            } else {
+                route_ground
+            };
             let relief = if land[i] { local_relief(t, i) } else { 0.0 };
             extra[i] = construction_cost(land[i], t.flags[i], relief, cell_m as f32);
         }
@@ -403,7 +571,7 @@ impl CostField {
                 }
             }
         }
-        Self { w, h, cell_m, ground, water, height, land, extra }
+        Self { w, h, cell_m, drawn_ground, ground, water, height, land, extra }
     }
 
     /// Later lines keep off this one.
@@ -445,7 +613,6 @@ impl CostField {
 
     /// Cheapest way from one village's edge to another's (cell centres, in cells).
     fn way(&mut self, from: &Settlement, to: &Settlement) -> Option<Vec<DVec2>> {
-        log::debug!("rail settlements {:?} to {:?}", from.hearth, to.hearth);
         let (starts, ends) = (self.ring(from), self.ring(to));
         self.route_with_profile_refinement(&starts, &ends)
     }
@@ -467,31 +634,20 @@ impl CostField {
         let mut profile_cost = vec![0.0; self.extra.len()];
         let mut best = path.clone();
         let mut best_cost = f32::INFINITY;
-        for _ in 0..PROFILE_REFINEMENT_ROUNDS {
+        for round in 0..PROFILE_REFINEMENT_ROUNDS {
             let points = ease(&path, self.cell_m);
             let line = self.estimate_line(&points);
             let cost = self.profile_cost(&line);
-            let viaduct_m = line.way.iter().filter(|w| **w == Way::Viaduct).count() as f64 * line.step;
-            let water_m = line
-                .way
-                .iter()
-                .enumerate()
-                .filter(|(i, w)| {
-                    **w == Way::Viaduct
-                        && (line.level[*i] - line.ground[*i]).max(line.level[*i + 1] - line.ground[*i + 1])
-                            <= MAX_FILL_M
-                })
-                .count() as f64
-                * line.step;
-            log::debug!(
-                "rail candidate {:.1} km: {:.0} m viaduct ({water_m:.0} water), {:.0} m tunnel ({cost:.1})",
-                line.length() / 1000.0,
-                viaduct_m,
-                line.way.iter().filter(|w| **w == Way::Tunnel).count() as f64 * line.step
-            );
             if cost < best_cost {
                 best_cost = cost;
                 best.clone_from(&path);
+            }
+            if round + 1 == PROFILE_REFINEMENT_BASE_ROUNDS {
+                let best_line = self.estimate_line(&ease(&best, self.cell_m));
+                let viaduct_m = best_line.way.iter().filter(|w| **w == Way::Viaduct).count() as f64 * best_line.step;
+                if viaduct_m / best_line.length() <= PROFILE_REFINEMENT_VIADUCT_SHARE {
+                    break;
+                }
             }
             self.price_profile(&points, &line, &mut profile_cost);
             let Some(next) = self.route_with_profile(starts, ends, &profile_cost) else {
@@ -503,7 +659,8 @@ impl CostField {
             path = next;
         }
         let points = ease(&path, self.cell_m);
-        if self.profile_cost(&self.estimate_line(&points)) < best_cost {
+        let final_line = self.estimate_line(&points);
+        if self.profile_cost(&final_line) < best_cost {
             best = path;
         }
         Some(best)
@@ -533,17 +690,20 @@ impl CostField {
         let mut cost = vec![f32::INFINITY; self.w * self.h];
         let mut back = vec![u32::MAX; self.w * self.h];
         let mut open = BinaryHeap::new();
+        let (min_x, max_x, min_y, max_y) = ends.iter().fold(
+            (self.w as f32, 0.0_f32, self.h as f32, 0.0_f32),
+            |(min_x, max_x, min_y, max_y), &end| {
+                let x = (end % self.w) as f32 + 0.5;
+                let y = (end / self.w) as f32 + 0.5;
+                (min_x.min(x), max_x.max(x), min_y.min(y), max_y.max(y))
+            },
+        );
         let left = |i: usize| -> f32 {
-            let p = DVec2::new((i % self.w) as f64 + 0.5, (i / self.w) as f64 + 0.5);
-            ends
-                .iter()
-                .map(|&end| {
-                    p.distance(DVec2::new(
-                        (end % self.w) as f64 + 0.5,
-                        (end / self.w) as f64 + 0.5,
-                    ))
-                })
-                .fold(f64::INFINITY, f64::min) as f32
+            let x = (i % self.w) as f32 + 0.5;
+            let y = (i / self.w) as f32 + 0.5;
+            let dx = (min_x - x).max(0.0) + (x - max_x).max(0.0);
+            let dy = (min_y - y).max(0.0) + (y - max_y).max(0.0);
+            (dx * dx + dy * dy).sqrt()
         };
         // Costs are finite and positive, so their bits order as they do.
         for &i in starts {
@@ -668,6 +828,11 @@ impl CostField {
     }
 
     fn estimate_line(&self, points: &[DVec2]) -> Line {
+        let read = self.terrain_samples(points);
+        level_line(points.to_vec(), &read, self.cell_m)
+    }
+
+    fn terrain_samples(&self, points: &[DVec2]) -> Vec<[f32; 4]> {
         let mut read = Vec::with_capacity((points.len() - 1) * READS + 1);
         for span in points.windows(2) {
             for k in 0..READS {
@@ -675,7 +840,7 @@ impl CostField {
             }
         }
         read.push(self.terrain_read(*points.last().expect("a route has at least two points")));
-        level_line(points.to_vec(), &read)
+        read
     }
 
     fn terrain_read(&self, p: DVec2) -> [f32; 4] {
@@ -684,28 +849,20 @@ impl CostField {
         let x = x.clamp(0, self.w as i64 - 1) as usize;
         let y = y.clamp(0, self.h as i64 - 1) as usize;
         let i = y * self.w + x;
-        [self.ground[i], self.water[i], 0.0, 0.0]
+        let ground = if self.land[i] && self.water[i] <= self.ground[i] {
+            self.drawn_ground.and_then(|g| g.at(p)).unwrap_or(f64::from(self.ground[i])) as f32
+        } else {
+            self.ground[i]
+        };
+        [ground, self.water[i], 0.0, 0.0]
     }
 
     fn profile_cost(&self, line: &Line) -> f32 {
-        let mut cost = (line.length() / self.cell_m) as f32;
-        for i in 0..line.way.len() {
-            cost += self.profile_surcharge(line, i) * (line.step / self.cell_m) as f32;
-        }
-        cost
+        (line.length() / self.cell_m) as f32 + line_construction_cost(line, self.cell_m)
     }
 
     fn profile_surcharge(&self, line: &Line, i: usize) -> f32 {
-        match line.way[i] {
-            Way::Viaduct => BRIDGE_COST,
-            Way::Tunnel => TUNNEL_COST,
-            Way::Earth => {
-                let depth = (line.level[i] - line.ground[i])
-                    .abs()
-                    .max((line.level[i + 1] - line.ground[i + 1]).abs());
-                depth as f32 / self.cell_m as f32 * EARTHWORK_COST
-            }
-        }
+        line_construction_surcharge(line, i, self.cell_m)
     }
 
     fn price_profile(&self, points: &[DVec2], line: &Line, profile_cost: &mut [f32]) {
@@ -1353,11 +1510,12 @@ impl Railways {
 mod tests {
     use super::*;
 
-    fn flat_cost_field(w: usize, h: usize) -> CostField {
+    fn flat_cost_field(w: usize, h: usize) -> CostField<'static> {
         CostField {
             w,
             h,
             cell_m: 100.0,
+            drawn_ground: None,
             ground: vec![0.0; w * h],
             water: vec![-1.0e5; w * h],
             height: vec![0.0; w * h],
@@ -1385,7 +1543,7 @@ mod tests {
         let read: Vec<[f32; 4]> = (0..(n - 1) * READS + 1)
             .map(|i| [100.0 + 30.0 * (i as f32 / READS as f32 * 0.05).sin(), -1.0e5, 1.0e4, 0.0])
             .collect();
-        level_line(points, &read)
+        level_line(points, &read, 100.0)
     }
 
     #[test]
@@ -1476,19 +1634,25 @@ mod tests {
             .refine_path(&[cell(w, 1, 5)], &[cell(w, 23, 5)], direct)
             .unwrap();
         let line = field.estimate_line(&ease(&path, field.cell_m));
-        let viaduct_length = |line: &Line| {
-            line.way.iter().filter(|way| **way == Way::Viaduct).count() as f64 * line.step
+        let structure_length = |line: &Line| {
+            line.way
+                .iter()
+                .filter(|way| matches!(way, Way::Viaduct | Way::Tunnel))
+                .count() as f64
+                * line.step
         };
+        let direct_cost = field.profile_cost(&direct_line);
+        let route_cost = field.profile_cost(&line);
 
         assert!(
-            viaduct_length(&direct_line) > 1_000.0,
-            "test corridor should require a substantial viaduct"
+            structure_length(&direct_line) > 500.0,
+            "test corridor should require a substantial structure"
         );
         assert!(
-            viaduct_length(&line) < viaduct_length(&direct_line) * 0.25,
-            "refinement kept the low corridor: {:.0} m vs {:.0} m",
-            viaduct_length(&line),
-            viaduct_length(&direct_line)
+            route_cost < direct_cost * 0.25,
+            "refinement should choose a lower-cost route: {:.1} vs {:.1}",
+            route_cost,
+            direct_cost
         );
         assert!(
             line.length() > direct_line.length(),
@@ -1507,6 +1671,11 @@ mod tests {
 
         assert!(plain < cutting && cutting < tunnel);
         assert!(plain < bridge);
+        assert!(tunnel < bridge);
+        assert!(
+            segment_construction_surcharge(Way::Viaduct, 110.0, 110.0, 0.0, 0.0, 100.0)
+                > segment_construction_surcharge(Way::Viaduct, 10.0, 10.0, 0.0, 0.0, 100.0)
+        );
         assert_eq!(construction_cost(true, 0, -20.0, 100.0), plain);
         assert!(construction_cost(true, flags::IS_RIVER, 0.0, 100.0) > plain);
         assert!(construction_cost(true, flags::IS_COAST, 0.0, 100.0) > plain);
@@ -1528,7 +1697,7 @@ mod tests {
             let read: Vec<[f32; 4]> = (0..199 * READS + 1)
                 .map(|i| if (from..to).contains(&i) { [8.0, 11.0, -5.0, 0.0] } else { [11.5, -1.0e5, 40.0, 0.0] })
                 .collect();
-            let l = level_line(points, &read);
+            let l = level_line(points, &read, 100.0);
             for i in from / READS..to.div_ceil(READS) {
                 assert!(l.level[i] > 11.0 + 2.0, "level {} at {i}", l.level[i]);
                 assert_eq!(l.way[i], Way::Viaduct);
