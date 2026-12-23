@@ -1038,6 +1038,8 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     var tilt = vec2<f32>(0.0);
     // Marks spread, and are lost, in patches: at each spot at its own moment.
     let moment = clamp((vnoise(xz / 7.0, 99u) * 0.75 + cell_seed * 0.25 - 0.1) / 0.8, 0.0, 0.99);
+    // Farms reach in under house plots and end at their hedges: what is drawn first stays.
+    var held = false;
     // Only the towns and groups whose box holds this pixel, plots first and then paths, so
     // later marks win.
     for (var t = 0u; t < deco.counts.w; t++) {
@@ -1079,12 +1081,13 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 if kind == PLOT_FIELD && out_d < 10.0 {
                     let bent = plot_local(lp + farm_warp(xz), k);
                     let inside = farm_inside(bent, k);
-                    if inside + fray * 0.4 < 0.0 {
+                    if held || inside + fray * 0.4 < 0.0 {
                         continue;
                     }
                     let gate = deco_plot(k + 1u, 0u).xy;
                     let f = farm_look(q, bent, inside, vec2<f32>(cos(gate.x), sin(gate.x)) * gate.y, half, xz, u32(deco_plot(k, 1u).w), there, art_px_m, cell_seed, fray);
                     if f.mat != 0u {
+                        held = true;
                         mat = f.mat;
                         deco_tone = f.tone;
                         ao = max(ao, f.ao);
@@ -1102,6 +1105,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 let corner = length(max(abs(q) - half + round, vec2<f32>(0.0))) - round;
                 let edge_d = select(out_d, max(out_d, corner) + wander, trodden);
                 if edge_d + fray < 0.0 && (whole || moment < there) {
+                    held = true;
                     earth = false;
                     worked = false;
                     tilt = vec2<f32>(0.0);

@@ -120,6 +120,11 @@ pub enum Farm {
 }
 
 impl Farm {
+    /// Fenced all round, to keep beasts in or out.
+    fn is_fenced(self) -> bool {
+        matches!(self, Farm::Pasture | Farm::Garden)
+    }
+
     const ALL: [Farm; 10] = [
         Farm::Strips,
         Farm::Closes,
@@ -410,8 +415,11 @@ pub struct Parcel {
     /// How it is worked, as farmland.
     farm: Farm,
     /// The corners of a farm's land about the middle of `rect`, in its frame and in turn, and
-    /// whether the side from each to the next has a hedge. Empty where the rect is all of it.
+    /// whether this farm puts up the hedge or fence from each to the next. Empty where the rect is all of it.
+    /// The gate is in the first side.
     land: Vec<(DVec2, bool)>,
+    /// House plots its land runs up to. It reaches in under them, and ends at their hedges.
+    against: Vec<Rect>,
     /// How far the settlement has grown, 0 to 1, when it is first used if it grows by itself.
     taken: f32,
     /// Parcels drawn together, for culling: the ground tests their box first.
@@ -429,7 +437,7 @@ impl Parcel {
         let (street, hall, pieces) = (None, None, Pieces::default());
         // What is ploughed up among the houses is small.
         let farm = [Farm::Garden, Farm::Orchard, Farm::Strips, Farm::Pasture][(hash01(seed, 0, 95) * 4.0) as usize];
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, grass: false, seed, farm, land: Vec::new(), taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, grass: false, seed, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
     }
 
     /// The sides of its land in its own frame: outward, distance from the middle.
@@ -450,7 +458,36 @@ impl Parcel {
     /// Somewhere on it: `x` and `y` run from -1 to 1 along its rect, drawn in to its land.
     pub(super) fn spot(&self, x: f64, y: f64) -> DVec2 {
         let q = self.fit(DVec2::new(x, y) * self.rect.half, self.rect.half.min_element() * 0.15);
+        let q = self.drawn_in(q, 3.0);
         self.rect.at(q.x, q.y)
+    }
+
+    /// Whether a place (own frame) is `room` clear of the house plots it runs up to.
+    fn is_free(&self, q: DVec2, room: f64) -> bool {
+        let p = self.rect.at(q.x, q.y);
+        !self.against.iter().any(|r| r.holds(p, room))
+    }
+
+    /// `q` brought in towards the middle until it is free.
+    fn drawn_in(&self, q: DVec2, room: f64) -> DVec2 {
+        (0..10).map(|k| q * (1.0 - f64::from(k) / 10.0)).find(|q| self.is_free(*q, room)).unwrap_or(DVec2::ZERO)
+    }
+
+    /// Whether it puts up the boundary nearest to a place.
+    fn puts_up(&self, p: DVec2) -> bool {
+        let d = p - self.rect.c;
+        let a = unit(self.rect.yaw);
+        let q = DVec2::new(d.dot(a), d.dot(a.perp()));
+        let sides = self.sides().into_iter().zip(&self.land).map(|((n, d), l)| (d - q.dot(n), l.1));
+        sides.min_by(|a, b| a.0.total_cmp(&b.0)).is_some_and(|s| s.1)
+    }
+
+    /// The middle of the side with the gate (art/farms.wgsl): the first of a farm's.
+    fn gate(&self) -> DVec2 {
+        let sides = self.sides();
+        let near = sides.iter().min_by(|a, b| a.1.total_cmp(&b.1));
+        let side = if self.land.is_empty() { near } else { sides.first() };
+        side.map_or(DVec2::ZERO, |(n, d)| *n * *d)
     }
 
     /// `q` (own frame) brought in towards the middle until it is `room` inside.
@@ -708,6 +745,7 @@ impl Settlement {
         for p in self.parcels[self.rows + 1..].iter_mut().skip(1).step_by(4) {
             p.grass = true;
             p.farm = Farm::Pasture;
+            p.land.iter_mut().for_each(|(_, fenced)| *fenced = true);
             p.build();
         }
     }
@@ -792,6 +830,20 @@ impl Rect {
     pub(super) fn at(&self, x: f64, y: f64) -> DVec2 {
         let a = unit(self.yaw);
         self.c + a * x + DVec2::new(-a.y, a.x) * y
+    }
+
+    /// Whether a place is on a house plot as its hedges really run, or within `room` of it.
+    fn holds(&self, p: DVec2, room: f64) -> bool {
+        let a = unit(self.yaw);
+        let d = p - self.c;
+        let q = DVec2::new(d.dot(a), d.dot(a.perp()));
+        if (q.abs() - self.half).max_element() > room + 10.0 {
+            return false;
+        }
+        let t = ((q.y + self.half.y) / 26.0).clamp(0.0, 1.0);
+        let w = farm_warp(p) * 0.75 * t * t * (3.0 - 2.0 * t);
+        let q = q + DVec2::new(w.dot(a), w.dot(a.perp()));
+        (q.abs() - self.half).max_element() < room
     }
 
     /// Where the point `q` of a house plot really lies (own frame): its front is on the street,
@@ -1975,7 +2027,7 @@ impl Parcel {
             (0..32).all(|i| {
                 let d = DVec2::from_angle(f64::from(i) * std::f64::consts::TAU / 32.0);
                 let q = d * (half.x / d.x.abs().max(1e-9)).min(half.y / d.y.abs().max(1e-9));
-                self.inside(self.bent(q)) > 0.0
+                self.inside(self.bent(q)) > 0.0 && self.is_free(q, 1.0)
             })
         };
         let half = (4..=20).rev().map(sized).find(within).unwrap_or_else(|| sized(4));
@@ -2017,8 +2069,10 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
     if let Some(p) = out.plots.last_mut() {
         p.look = t.farm as u32 | byte << 4 | reaped << 12;
         p.sides = t.sides().iter().map(|(n, d)| [angle(*n) as f32, *d as f32 - if small { 4.0 } else { 0.0 }]).collect();
-        let first = (0..p.sides.len()).min_by(|a, b| p.sides[*a][1].total_cmp(&p.sides[*b][1])).unwrap_or(0);
-        p.sides.rotate_left(first);
+        if small {
+            let first = (0..p.sides.len()).min_by(|a, b| p.sides[*a][1].total_cmp(&p.sides[*b][1])).unwrap_or(0);
+            p.sides.rotate_left(first);
+        }
     }
     if small {
         hedge(out, on, t.first, 0.02, t.seed);
@@ -2030,7 +2084,7 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
     let place = |far: f64, across: f64| if wide { (far, across) } else { (across, far) };
     let far = h.max_element();
     let fit = |(x, y): (f64, f64), room: f64| {
-        let q = t.fit(DVec2::new(x, y), room);
+        let q = t.drawn_in(t.fit(DVec2::new(x, y), room), room);
         (q.x, q.y)
     };
     let barn_at = fit(place(-end * far, (r(22) - 0.5) * h.min_element()), 7.5 * s);
@@ -2041,17 +2095,22 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
     };
     // A flock has its pasture to itself.
     let has_barn = !t.grass && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
-    let has_ricks = !t.grass && matches!(t.farm, Farm::Strips | Farm::Closes | Farm::Pasture);
+    let has_ricks = !t.grass
+        && matches!(t.farm, Farm::Strips | Farm::Closes | Farm::Pasture)
+        && DVec2::from(ricks).distance(barn_at.into()) > 13.0 * s;
     let clear = |x: f64, y: f64, room: f64| {
         let off = |(a, b): (f64, f64), m: f64| (x - a).abs().max((y - b).abs()) > m * s + room;
         // In true rows on land whose edges stray.
         let q = DVec2::new(x, y);
-        t.inside(t.bent(q)) > 5.0 && (!has_barn || off(barn_at, 5.5)) && (!has_ricks || (0..3).all(|k| off(rick_at(k), 2.2)))
+        t.inside(t.bent(q)) > 5.0 && t.is_free(q, room + 2.0) && (!has_barn || off(barn_at, 5.5)) && (!has_ricks || (0..3).all(|k| off(rick_at(k), 2.2)))
     };
 
     // What is planted and put up.
     let variety = (byte & 15) as f32 / 15.0;
     let mut put = |x: f64, y: f64, turn: f64, size: [f64; 4], grown: Grown, from: f32| {
+        if !t.is_free(DVec2::new(x, y), 1.0) {
+            return;
+        }
         let seed = t.seed ^ (out.houses.len() as u32 + 1).wrapping_mul(0x85EB_CA77);
         out.houses.push(House {
             kind: Kind::Grown,
@@ -2076,7 +2135,7 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
             (k(1) > 0.14).then(|| (x + (k(2) - 0.5) * 3.0, y + (k(3) - 0.5) * 3.0, k(4)))
         })
     };
-    let mut fence = false;
+    let fence = t.farm.is_fenced();
     let mut hedges = Vec::new();
     match t.farm {
         Farm::Strips | Farm::Closes => {
@@ -2121,7 +2180,6 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
             }
         }
         Farm::Pasture => {
-            fence = true;
             // A tree or two left for the shade.
             for k in 0..if t.grass { 0 } else { 1 + (r(29) * 2.0) as u32 } {
                 let (x, y) = (h.x * (r(30 + k) - 0.5) * 1.3, h.y * (r(33 + k) - 0.5) * 1.2);
@@ -2132,7 +2190,6 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
             }
         }
         Farm::Garden => {
-            fence = true;
             put(0.0, 0.0, r(27) * 6.0, [3.4, 3.2, 0.0, 5.0], Grown::Scarecrow, 0.05);
             // Beans up their poles, a row to a bed.
             for k in 0..4u32 {
@@ -2152,10 +2209,10 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         Farm::Dye => {}
     }
     // The boundary: a fence all round, or a hedge along what was hedged, set out along the line as
-    // it strays. The gate is in the middle of the nearest side (art/farms.wgsl).
-    let gate = t.sides().into_iter().min_by(|a, b| a.1.total_cmp(&b.1)).map_or(DVec2::ZERO, |(n, d)| n * d);
-    for (k, &(a, hedged)) in t.land.iter().enumerate() {
-        if !fence && !hedged {
+    // it strays. Along a house plot, that plot's own hedge is the boundary.
+    let gate = t.gate();
+    for (k, &(a, ours)) in t.land.iter().enumerate() {
+        if !ours {
             continue;
         }
         let b = t.land[(k + 1) % t.land.len()].0;
@@ -2166,7 +2223,9 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
             let (c, long) = (p.lerp(q, 0.5), p.distance(q));
             let hs = t.seed ^ (k as u32 * 97 + j + 1).wrapping_mul(0x27D4_EB2F);
             let kind = hash01(hs, 1, 40);
-            if c.distance(gate) < 9.0 || (!fence && kind < 0.12) {
+            // Nor does it run in between two house plots.
+            let near = t.against.iter().filter(|r| r.holds(on.at(c.x, c.y), 6.0)).count();
+            if c.distance(gate) < 9.0 || near > 1 || !t.is_free(c, 1.0) || (!fence && kind < 0.12) {
                 continue;
             }
             if fence {
@@ -2389,6 +2448,9 @@ fn fields(
     /// Room for the boundary to stray in (`farm_warp`).
     const STRAY: f64 = 8.0;
     const MOST_SIDES: usize = 15;
+    /// How far it reaches in under house plots, from behind and from beside: enough that the
+    /// straight sides leave nothing over behind a row of plots that are not in line.
+    const UNDER: DVec2 = DVec2::new(10.0, 22.0);
     let s = HOUSE_SCALE;
 
     // What farms keep off, and how far.
@@ -2399,11 +2461,21 @@ fn fields(
     }
     taken_up.extend(street_points.last().map(|p| (*p, 5.0 + STRAY)));
     let plots: Vec<Rect> = parcels.iter().flat_map(|p| std::iter::once(p.rect).chain(p.hall)).collect();
+    // Those with hedges, which farms run right up to.
+    let hedged: Vec<Rect> = parcels
+        .iter()
+        .flat_map(|p| (p.state.purpose == Purpose::Residential).then_some(p.rect).into_iter().chain(p.hall))
+        .collect();
     for r in &plots {
-        let c = r.corners();
+        let (c, out) = if hedged.iter().any(|h| h.c == r.c) {
+            let (x, y) = (r.half.x - UNDER.x.min(r.half.x * 0.6), r.half.y - UNDER.y.min(r.half.y * 1.2));
+            ([r.at(-x, -r.half.y), r.at(x, -r.half.y), r.at(x, y), r.at(-x, y)], 0.5)
+        } else {
+            (r.corners(), 2.0 + STRAY)
+        };
         for k in 0..4 {
             let n = (c[k].distance(c[(k + 1) % 4]) / 6.0).ceil();
-            taken_up.extend((0..n as u32).map(|j| (c[k].lerp(c[(k + 1) % 4], f64::from(j) / n), 2.0 + STRAY)));
+            taken_up.extend((0..n as u32).map(|j| (c[k].lerp(c[(k + 1) % 4], f64::from(j) / n), out)));
         }
     }
     taken_up.extend(land.streams.iter().map(|c| (c.p, c.hw + BANK_M + STRAY * 0.5)));
@@ -2430,6 +2502,7 @@ fn fields(
 
     let mut n = 0;
     let mut had = [0u32; 10];
+    let mut made: Vec<(DVec2, usize)> = Vec::new(); // the middles that became farms
     for (i, &c) in middles.iter().enumerate() {
         let i = i as u32;
         let r = |k: u32| hash01(seed ^ i.wrapping_mul(0x9E37_79B1), k, 64);
@@ -2475,7 +2548,9 @@ fn fields(
         }
         let c = origin + mid / area;
         let narrow = (0..shape.len()).map(|k| side(shape[k] - c, shape[(k + 1) % shape.len()] - c).1).fold(f64::MAX, f64::min);
-        if narrow < 15.0 {
+        let against: Vec<Rect> =
+            hedged.iter().filter(|r| r.distance(c) < REACH * 1.5).copied().collect();
+        if narrow < 15.0 || against.iter().any(|r| r.holds(c, 16.0)) {
             continue;
         }
 
@@ -2508,14 +2583,28 @@ fn fields(
         let ps = seed ^ (i + 1).wrapping_mul(0x27D4_EB2F);
         let mut p = Parcel::new(Rect { c, yaw, half }, Purpose::Farmland, taken, first_cluster + n, ps);
         p.farm = Farm::ALL[kind];
-        // Whoever came first set the hedge two share; some boundaries are only a balk.
+        // Whoever came first set the hedge two share, or left only a balk. Beasts and gardens are
+        // fenced all round, but no boundary is put up twice.
         p.land = (0..own.len())
             .map(|k| {
                 let m = shape[k].lerp(shape[(k + 1) % shape.len()], 0.5);
-                let shared = middles[..i as usize].iter().any(|o| (o.distance(m) - origin.distance(m)).abs() < 1.0);
-                (own[k], !shared && hash01(ps, k as u32, 65) < 0.72)
+                let mut shared = made.iter().filter(|(o, _)| (o.distance(m) - origin.distance(m)).abs() < 1.0).peekable();
+                let ours = if p.farm.is_fenced() {
+                    !shared.any(|(_, at)| parcels[*at].puts_up(m))
+                } else {
+                    shared.peek().is_none() && hash01(ps, k as u32, 65) < 0.72
+                };
+                (own[k], ours)
             })
             .collect();
+        made.push((origin, parcels.len()));
+        // The gate is where one can get to it.
+        let sides = p.sides();
+        let ends = |k: usize| shape[k].lerp(shape[(k + 1) % shape.len()], 0.5);
+        let shut = |k: usize| against.iter().any(|r| r.holds(ends(k), 6.0));
+        let gate = (0..sides.len()).min_by(|a, b| shut(*a).cmp(&shut(*b)).then(sides[*a].1.total_cmp(&sides[*b].1)));
+        p.land.rotate_left(gate.unwrap_or(0));
+        p.against = against;
         parcels.push(p);
         n += 1;
     }
@@ -2588,11 +2677,34 @@ pub(super) mod tests {
                 let q = DVec2::new(f64::from(x) / 10.0 - 1.0, f64::from(y) / 10.0 - 1.0) * f.rect.half;
                 if f.inside(q) > 0.5 {
                     let p = f.rect.at(q.x, q.y);
-                    assert!(rects.iter().all(|r| r.distance(p) > 0.0), "a farm on a plot");
                     assert!(farms[i + 1..].iter().all(|o| o.distance(p) > 0.0), "farms overlap");
                 }
             }
         }
+        // They end at the hedges of house plots, with nothing over between, and build on none.
+        let homes: Vec<Rect> = a.parcels[..=a.rows].iter().filter(|p| p.state.purpose == Purpose::Residential).map(|p| p.rect).collect();
+        for h in farms.iter().flat_map(|f| &f.pieces.houses) {
+            assert!(!homes.iter().any(|r| r.holds(h.pos, 0.0)), "{:?} of a farm on a plot", h.kind);
+        }
+        let on_farm = |p: DVec2| {
+            farms.iter().any(|f| {
+                let (d, along) = (p - f.rect.c, unit(f.rect.yaw));
+                f.inside(f.bent(DVec2::new(d.dot(along), d.dot(along.perp())))) > 0.0
+            })
+        };
+        let (mut met, mut near) = (0, 0);
+        for (r, x) in homes.iter().flat_map(|r| (-4..=4).map(move |x| (r, f64::from(x) / 5.0 * r.half.x))) {
+            let behind = |m: f64| {
+                let q = r.croft(DVec2::new(x, r.half.y + m));
+                r.at(q.x, q.y)
+            };
+            if on_farm(behind(16.0)) && !homes.iter().any(|o| o.holds(behind(8.0), 0.0)) {
+                near += 1;
+                met += u32::from(on_farm(behind(1.5)));
+            }
+        }
+        println!("{met} of {near} places behind houses meet the farm there");
+        assert!(near > 20 && met * 10 >= near * 9, "{met} of {near}");
         let of = |p: Purpose| a.parcels.iter().filter(|q| q.state.purpose == p).count();
         assert_eq!((of(Purpose::Square), of(Purpose::Market)), (1, 1));
         assert!(of(Purpose::Farmland) > 0);
