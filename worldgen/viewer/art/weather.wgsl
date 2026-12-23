@@ -44,6 +44,7 @@ const AIR_STEPS: f32 = 10.0;
 const DISASTER_GONE_M: f32 = 600.0;
 const DISASTER_WHOLE_M: f32 = 2200.0;
 const DISASTER_COVER: f32 = 0.66;
+const DISASTER_PARTS: f32 = 0.45; // depth its clouds lose in the middle of the view
 const DISASTER_GLOOM: f32 = 2.0;
 
 // The disaster over a place, 0..1. Its rim is ragged.
@@ -135,8 +136,12 @@ fn sky_middle() -> vec2<f32> {
 
 // Depth a cloud has lost at this zoom. `own`: 0..1, a puff goes a little before or after others.
 fn cloud_parted(xz: vec2<f32>, middle: vec2<f32>, own: f32) -> f32 {
-    let edge = min(distance(xz, middle) / (1.3 * u.sun.w), 1.0);
-    return CLOUD_PARTS * clamp((1.0 - sky_at(xz)) * (1.4 + 0.4 * own) - 0.9 * edge, 0.0, 1.0);
+    let way = distance(xz, middle) / u.sun.w;
+    let general = CLOUD_PARTS * clamp((1.0 - sky_at(xz)) * (1.4 + 0.4 * own) - 0.9 * min(way / 1.3, 1.0), 0.0, 1.0);
+    // A disaster's clouds stand round what the player looks at, never over all of it.
+    let look = distance(xz, middle - normalize(u.eye.xz + vec2<f32>(1e-4, 0.0)) * 0.55 * u.sun.w) / u.sun.w;
+    let eye = (1.0 - smoothstep(0.55, 1.25, look + 0.25 * own)) * (1.0 - smoothstep(2500.0, 5000.0, u.sun.w));
+    return max(general, DISASTER_PARTS * disaster_at(xz) * eye);
 }
 
 // The first puff of one size the ray meets, in closed form. `o`: on the plane over the tallest
@@ -243,7 +248,7 @@ fn cloud_seen(air: vec2<f32>, ground_y: f32) -> vec3<f32> {
     // The more a cloud carries, and the more closed the sky, the heavier it looks.
     let storm = storm_at(p.xz);
     level -= 0.5 * rain_at(p.xz) + 1.3 * storm + 0.8 * u.weather.z + 5.0 * clamp(sky_cover_at(p.xz) - 0.38, 0.0, 0.14);
-    level += 4.6 * lightning_at(p.xz); // lit from within by its own strikes
+    level += 1.8 * lightning_at(p.xz); // lit from within by its own strikes
     let share = near;
     return vec3<f32>(clamp(floor(level + 0.5), select(1.0, 0.0, storm > 0.5), 5.0), floor(share * AIR_STEPS + 0.5) / AIR_STEPS,
         max(storm, smoothstep(0.1, 0.4, rain_at(p.xz)))); // rain clouds are grey, storm clouds darker still
@@ -266,7 +271,7 @@ const STRIKE_SQUARE_M: f32 = 3600.0;
 const STRIKE_EVERY_S: f32 = 7.0;
 // How far a strike lights cloud and land to half its strength.
 const STRIKE_REACH_M: f32 = 1050.0;
-const LIGHTNING_LIFT: f32 = 4.2;
+const LIGHTNING_LIFT: f32 = 2.1;
 // Steps a storm darkens the whole land by, sunlit gaps included.
 const STORM_GLOOM: f32 = 0.9;
 

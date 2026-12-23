@@ -589,12 +589,48 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The `tour` of `--fog-eval`: (second, value) keys, passed smoothly by `track`. Half-widths are
+/// log2 of metres, so the zoom goes at an even pace.
+#[cfg(not(target_arch = "wasm32"))]
+const TOUR_S: f32 = 86.0;
+#[cfg(not(target_arch = "wasm32"))]
+const TOUR_DISASTER_S: f32 = 44.0;
+#[cfg(not(target_arch = "wasm32"))]
+const TOUR_ZOOM: [(f32, f32); 11] =
+    [(0.0, 12.7), (8.0, 12.3), (20.0, 11.2), (28.0, 10.2), (36.0, 8.4), (45.0, 8.2), (53.0, 10.7), (57.0, 10.7), (65.0, 8.4), (71.0, 8.3), (83.0, 12.0)];
+#[cfg(not(target_arch = "wasm32"))]
+const TOUR_AWAY: [(f32, f32); 2] = [(73.0, 0.0), (84.0, 0.8)];
+#[cfg(not(target_arch = "wasm32"))]
+const TOUR_CLOUD: [(f32, f32); 6] = [(9.0, 0.0), (15.0, 0.42), (36.0, 0.45), (40.0, 0.5), (54.0, 0.5), (62.0, 0.0)];
+#[cfg(not(target_arch = "wasm32"))]
+const TOUR_RAIN: [(f32, f32); 6] = [(17.0, 0.0), (21.0, 0.6), (36.0, 0.6), (40.0, 1.0), (52.0, 1.0), (60.0, 0.0)];
+#[cfg(not(target_arch = "wasm32"))]
+const TOUR_LIGHTNING: [(f32, f32); 4] = [(36.0, 0.0), (40.0, 1.0), (52.0, 1.0), (60.0, 0.0)];
+#[cfg(not(target_arch = "wasm32"))]
+const TOUR_WET: [(f32, f32); 5] = [(18.0, 0.0), (24.0, 0.7), (40.0, 1.0), (62.0, 1.0), (76.0, 0.0)];
+
+/// Straight lines between keys, averaged over 3 s so the pace never jumps.
+#[cfg(not(target_arch = "wasm32"))]
+fn track(keys: &[(f32, f32)], t: f32) -> f32 {
+    let at = |t: f32| {
+        let next = keys.partition_point(|k| k.0 <= t);
+        if next == 0 || next == keys.len() {
+            return keys[next.min(keys.len() - 1)].1;
+        }
+        let (a, b) = (keys[next - 1], keys[next]);
+        a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0)
+    };
+    (0..31).map(|k| at(t + (k as f32 - 15.0) * 0.1)).sum::<f32>() / 31.0
+}
+
+
 #[cfg(not(target_arch = "wasm32"))]
 /// Fog of the unknown (fog.rs) on a made-up scouting trip:
 /// `worldgen-viewer --fog-eval out_dir [preset] [seed] [w] [h] [shots]`
 /// `shots` picks among `still` (a zoom ladder), `scout` (the scout walks and the bank rolls
 /// back), `drift` (nothing changes but the wind), `zoom`, `peak` (known land 1.8 km short of the
-/// highest mountain) and `disaster` (one gathers over the largest village and clears off its ruins);
+/// highest mountain) and `disaster` (one gathers over the largest village and clears off its ruins)
+/// and `tour` (one take past all of it; `TOUR_FROM`, `TOUR_TO` (s) and `TOUR_FPS` draw a part);
 /// `VIEWER_WEATHER` sets the general weather; clips are numbered PNGs in their
 /// own folders, 12 frames a second. `FOG_OFF=1` draws the same without fog, for comparison;
 /// `FOG_YAW` turns the view and `FOG_HALF` sets the half-width of `scout` and `disaster` (m);
@@ -720,6 +756,68 @@ pub fn run_fog_eval(args: &[String]) -> Result<(), String> {
                     shoot(&mut renderer, format!("{out_dir}/disaster/{f:04}.png"), None, DVec3::new(at.x, 0.0, at.y), half, t)?;
                 }
                 renderer.weather.disaster = weather::Disaster::default();
+            }
+            "tour" => {
+                renderer.grow_villages(1.0);
+                renderer.settle_villages();
+                // A fair-sized village with the highest mountain just past what is known, for the
+                // way out, and both well clear of the world's edge.
+                let land = &world.terrain;
+                let inland = |x: f64, y: f64, by: f64| x > by && y > by && x < land.width as f64 - by && y < land.height as f64 - by;
+                let (at, (px, py), m) = renderer
+                    .settlements
+                    .iter()
+                    .filter(|s| s.radius() > 90.0)
+                    .filter_map(|s| {
+                        let (hx, hy) = (s.hearth.x / scale.cell_m, s.hearth.y / scale.cell_m);
+                        let top = (0..land.elevation_m.len())
+                            .map(|i| ((i % land.width) as f64 + 0.5, (i / land.width) as f64 + 0.5, land.elevation_m[i]))
+                            .filter(|(x, y, _)| (34.0..52.0).contains(&(x - hx).hypot(y - hy)) && inland(*x, *y, 60.0))
+                            .max_by(|a, b| a.2.total_cmp(&b.2))?;
+                        inland(hx, hy, 75.0).then_some((s.hearth, (top.0, top.1), top.2))
+                    })
+                    .max_by(|a, b| a.2.total_cmp(&b.2))
+                    .ok_or("no village near a mountain here")?;
+                let (hx, hy) = (at.x / scale.cell_m, at.y / scale.cell_m);
+                println!("village at {hx:.0},{hy:.0}; mountain at {px:.0},{py:.0}, {m:.0} m");
+                let env = |name: &str, or: f32| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+                let fps = env("TOUR_FPS", 20.0);
+                let (from, to) = (env("TOUR_FROM", 0.0), env("TOUR_TO", TOUR_S).min(TOUR_S));
+                let mut standing = true;
+                for f in (from * fps).round() as usize..(to * fps).round() as usize {
+                    let t = f as f32 / fps;
+                    let known = on.then(|| {
+                        let mut v = fog::Vision::unknown(land.width, land.height);
+                        // Scouts look round one after another, and each view stays remembered.
+                        for (k, (dx, dy)) in [(0.0, 0.0), (14.0, 4.0), (-6.0, 15.0), (-15.0, -5.0), (5.0, -15.0)].into_iter().enumerate() {
+                            if k == 0 || t >= 1.5 + 1.2 * k as f32 {
+                                v.reveal(hx + dx, hy + dy, 17.0, Sight::Remembered);
+                            }
+                        }
+                        v.reveal(hx, hy, if t < 2.7 { 13.0 } else { 24.0 }, Sight::Seen);
+                        v
+                    });
+                    let general = track(&TOUR_RAIN, t);
+                    renderer.weather = weather::Weather {
+                        cloud: track(&TOUR_CLOUD, t),
+                        rain: general,
+                        snow: 0.0,
+                        lightning: track(&TOUR_LIGHTNING, t),
+                        wet: track(&TOUR_WET, t),
+                        snow_cover: 0.0,
+                        wind: 9.0, // one wind throughout: clouds are placed by it
+                        disaster: weather::Disaster::made_up([at.x as f32, at.y as f32], 2200.0, t - TOUR_DISASTER_S),
+                    };
+                    if standing && t >= TOUR_DISASTER_S + weather::Disaster::HEIGHT_S {
+                        renderer.wreck(at, 2200.0, 45);
+                        renderer.settle_villages();
+                        standing = false;
+                    }
+                    let half = track(&TOUR_ZOOM, t).exp2();
+                    let away = f64::from(track(&TOUR_AWAY, t));
+                    let target = place((hx + (px - hx) * away, hy + (py - hy) * away));
+                    shoot(&mut renderer, format!("{out_dir}/tour/{f:05}.png"), known, target, half, t)?;
+                }
             }
             other => return Err(format!("unknown shot `{other}`")),
         }

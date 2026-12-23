@@ -99,6 +99,8 @@ storm or snow. Anywhere else, `VIEWER_WEATHER=storm` or the View > Weather tick 
 `--fog-eval out_dir [preset] [seed] [w] [h] [shots]` draws the fog of the unknown on a made-up
 scouting trip; shots are `still`, `scout`, `drift`, `zoom`, `peak` and `disaster`, comma
 separated. `FOG_OFF=1` draws the same without fog.
+Its `tour` shot is one take past all of it, fog to rain to disaster and out again (`TOUR_FPS`,
+`TOUR_FROM`, `TOUR_TO` draw a part, so parts can be drawn side by side).
 
 `EVAL_RIVERS=1` adds river close-ups to `--world-eval` (`EVAL_RIVERS=only` skips the rest): one
 reach of each kind (steepest, cascade, gentle, head, bend, confluence, widest, mouth, and the
