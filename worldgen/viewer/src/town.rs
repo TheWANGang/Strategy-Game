@@ -1107,15 +1107,12 @@ fn village_label(painter: &egui::Painter, at: egui::Pos2, name: &str, t: &Town) 
     painter.galley(egui::pos2(left(under.size().x), below), under, colour);
 }
 
-/// How far a peasant house is built up when it is finished. Further on a cottage makes way for a
-/// tall tiled house, which is no peasant's.
-const COTTAGE: u32 = 45;
-
 /// How a building looks: what stands on its parcel, and how far it is built up.
 /// PLACEHOLDER: all of these are what the renderer happens to have; the art comes later.
 fn look(b: &Building, ruin: bool) -> ParcelState {
     let (purpose, full) = match b.kind {
-        BuildingKind::House => (Purpose::Residential, COTTAGE),
+        // Further on a cottage makes way for a tall tiled house, which is no peasant's.
+        BuildingKind::House => (Purpose::Residential, 45),
         BuildingKind::Farm => (Purpose::Farmland, 100),
         BuildingKind::Orchard => (Purpose::Orchard, 100),
         BuildingKind::AnimalFarm => (Purpose::Pasture, 100),
@@ -1124,24 +1121,17 @@ fn look(b: &Building, ruin: bool) -> ParcelState {
         BuildingKind::Fishery => (Purpose::Fishery, 100),
         BuildingKind::Church => (Purpose::Church, 100),
         BuildingKind::TradingPost => (Purpose::Market, 100),
-        // PLACEHOLDER: the tall tiled house that a cottage makes way for.
-        BuildingKind::Townhouse => (Purpose::Residential, 100),
-        // PLACEHOLDER: a yard with a barn. At 100 it would have a flock on it.
-        BuildingKind::Quarry => (Purpose::Pasture, 99),
-        // PLACEHOLDER: a hut with an open shed.
-        BuildingKind::Brewery => (Purpose::Woodcutter, 100),
-        // PLACEHOLDER: a huntsman's lodge.
-        BuildingKind::Alehouse => (Purpose::Huntsman, 100),
-        // PLACEHOLDER: a hut with an open shed.
-        BuildingKind::Workshop => (Purpose::Woodcutter, 100),
-        // PLACEHOLDER: a yard with a barn, as for a quarry.
-        BuildingKind::IronMine => (Purpose::Pasture, 99),
-        // PLACEHOLDER: a hut with an open shed.
-        BuildingKind::Blacksmith => (Purpose::Woodcutter, 100),
+        // At its lowest it is the cottage that it is made out of.
+        BuildingKind::Townhouse => (Purpose::Townhouse, 100),
+        BuildingKind::Quarry => (Purpose::Quarry, 100),
+        BuildingKind::Brewery => (Purpose::Brewery, 100),
+        BuildingKind::Alehouse => (Purpose::Alehouse, 100),
+        BuildingKind::Workshop => (Purpose::Workshop, 100),
+        BuildingKind::IronMine => (Purpose::Mine, 100),
+        BuildingKind::Blacksmith => (Purpose::Blacksmith, 100),
     };
-    // A plot is pegged out as soon as it is taken. A townhouse starts as the house it was.
-    let from = if b.kind == BuildingKind::Townhouse { COTTAGE } else { 1 };
-    let level = from + b.progress().of(full - from);
+    // A plot is pegged out as soon as it is taken.
+    let level = 1 + b.progress().of(full - 1);
     ParcelState { condition: if ruin { RUIN } else { 100 }, ..ParcelState::sound(purpose, level as u8) }
 }
 
@@ -1232,10 +1222,12 @@ fn trade(j: Option<Job>) -> Trade {
         Some(Job::Fisher) => Trade::Fisher,
         Some(Job::Priest) => Trade::Priest,
         Some(Job::Builder) => Trade::Builder,
-        // PLACEHOLDER: dressed and at work like those whose buildings theirs look like (`look`).
-        Some(Job::Digger | Job::Miner) => Trade::Herder,
-        Some(Job::Brewer | Job::Crafter | Job::Smith) => Trade::Woodcutter,
-        Some(Job::Bartender) => Trade::Hunter,
+        Some(Job::Digger) => Trade::Digger,
+        Some(Job::Miner) => Trade::Miner,
+        Some(Job::Brewer) => Trade::Brewer,
+        Some(Job::Bartender) => Trade::Bartender,
+        Some(Job::Crafter) => Trade::Crafter,
+        Some(Job::Smith) => Trade::Smith,
     }
 }
 
@@ -1511,7 +1503,7 @@ mod tests {
         p.point_at(Some(DVec2::new(20.0, 3.0)));
         p.click();
         assert_eq!(p.refusal, None);
-        assert!(here(p.changes()).is_empty(), "it still looks like the house it was");
+        assert_eq!(here(p.changes()), [(1, ParcelState::sound(Purpose::Townhouse, 1))], "still the cottage it was");
         folk(&mut p).expect("three");
         assert!(p.villages[0].folk.iter().all(|f| f.home.is_some()), "and is lived in");
         // It is up, and they have moved in.
@@ -1519,7 +1511,7 @@ mod tests {
             b.work = b.kind.labour();
         }
         p.county.step();
-        assert_eq!(here(p.changes()), [(1, ParcelState::sound(Purpose::Residential, 100))]);
+        assert_eq!(here(p.changes()), [(1, ParcelState::sound(Purpose::Townhouse, 100))]);
         let open = read_panel(&mut p);
         for what in ["3 townsfolk", "Brewers", "Bartenders", "Smiths", "Crafts (want)", "Tools", "Iron mine"] {
             assert!(open.contains(what), "{what} in {open}");
@@ -1551,7 +1543,9 @@ mod tests {
         p.order(Command::SetWorkers { job: Job::Miner, count: 1 });
         assert!(p.refusal.is_some(), "nobody is idle");
         let busy = folk(&mut p).expect("at work");
-        assert_eq!(busy.iter().filter(|f| f.trade == Trade::Woodcutter).count(), 3);
+        for trade in [Trade::Brewer, Trade::Crafter, Trade::Smith] {
+            assert_eq!(busy.iter().filter(|f| f.trade == trade).count(), 1);
+        }
     }
 
     #[test]

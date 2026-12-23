@@ -61,7 +61,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - Happy peasants who can read become townsfolk once a house is made into a townhouse for them. That opens
   the brewery, alehouse, workshop, iron mine and blacksmith; the quarry comes a little earlier, for the stone.
   Quarries need stone (parcels with hills), mines iron (some with mountains). Tools double farms and
-  quarries. Their graphics are stand-ins (`look` in `town.rs`).
+  quarries.
 - An animal farm (2 herders) makes 10 meat a day out of 3 grain for each. Animals get only what is
   left when 5 days' grain is put by for people.
 - Farms, orchards, animal farms, churches and trading posts cost wood. Asking for more farmers, keepers or herders than
