@@ -5,6 +5,9 @@ natively. Mesh transport is specified in [docs/net](docs/net/README.md).
 
 ## Play the town-building demo
 
+**[Play it in the browser](https://andreighita2002.github.io/Strategy-Game/iulia-demo/?town=1)** (needs WebGPU: a recent Chrome or Edge, or Safari 26), or run it
+yourself, which is faster.
+
 This branch holds a playable demo about running a small medieval town. You need
 [Rust](https://rustup.rs). On macOS or Linux:
 

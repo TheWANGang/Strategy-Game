@@ -16,6 +16,9 @@ binds the rest of the project. It is a high-level overview, so expect the detail
 
 ## Run it
 
+**[Play it in the browser](https://andreighita2002.github.io/Strategy-Game/iulia-demo/?town=1)**: it needs WebGPU, so a recent Chrome or Edge, or Safari 26. Running it
+yourself is faster:
+
 You need [Rust](https://rustup.rs) and a graphics card with Vulkan, Metal or DirectX 12. From the
 root of the repository, on macOS or Linux:
 
