@@ -352,6 +352,42 @@ Columns: 6
  80  88  98	deck 3
 106 113 119	deck 4
 142 147 146	deck 5
+ 66  52  60	wheat 0
+104  82  64	wheat 1
+150 120  66	wheat 2
+194 160  76	wheat 3
+220 190 104	wheat 4
+240 218 144	wheat 5
+ 78  64  66	barley 0
+122 104  84	barley 1
+168 148 104	barley 2
+208 188 128	barley 3
+230 214 156	barley 4
+246 236 190	barley 5
+ 34  60  62	sprout 0
+ 56  92  60	sprout 1
+ 88 130  56	sprout 2
+126 168  64	sprout 3
+164 198  86	sprout 4
+200 222 124	sprout 5
+ 28  50  64	kale 0
+ 44  78  82	kale 1
+ 68 110  98	kale 2
+ 98 144 116	kale 3
+136 176 140	kale 4
+178 206 170	kale 5
+ 52  42  84	lavender 0
+ 82  64 122	lavender 1
+114  90 158	lavender 2
+146 120 186	lavender 3
+178 154 206	lavender 4
+212 194 226	lavender 5
+ 84  66  72	ochre 0
+136 106  84	ochre 1
+184 148 100	ochre 2
+216 182 124	ochre 3
+236 210 156	ochre 4
+248 232 192	ochre 5
  42  26  38	chestnut 0
  72  38  42	chestnut 1
 106  54  44	chestnut 2

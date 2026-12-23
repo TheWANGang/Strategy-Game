@@ -38,6 +38,13 @@ struct Ways {
     herder: Dress,
 }
 
+impl Ways {
+    /// How far from the middle the `n`-th place can be (m).
+    fn round(&self, n: u32) -> f64 {
+        place(n).length() * self.apart_m * 1.15 + 1.0
+    }
+}
+
 const SHEEP: Ways = Ways {
     bite_s: 80.0,
     dawdle_s: 24.0,
@@ -144,7 +151,7 @@ fn beast_id(flock: u32, k: u32) -> u32 {
 
 pub fn flocks(st: &Settlement) -> Vec<Flock> {
     let grazed = st.parcels().iter().filter(|p| p.is_shown()).filter_map(|p| p.stock().map(|kind| (p, kind)));
-    grazed.map(|(p, kind)| Flock::new(kind, p.rect, mix(p.seed, hash_at(st.hearth)))).collect()
+    grazed.map(|(p, kind)| Flock::new(kind, p.grazing(), mix(p.seed, hash_at(st.hearth)))).collect()
 }
 
 /// The `k`-th place about the middle, for beasts a metre apart.
@@ -158,14 +165,13 @@ impl Flock {
             Stock::Sheep => &SHEEP,
             Stock::Cattle => &CATTLE,
         };
-        let round = |n: u32| place(n).length() * ways.apart_m * 1.15 + 1.0;
         let room = pasture.half.min_element() - ways.edge_m;
         let (least, most) = ways.count;
         let mut grown = least + (share(seed, 1) * f64::from(most - least)) as u32;
-        while grown > 4 && round(grown) > room * 0.8 {
+        while grown > 4 && ways.round(grown) > room * 0.8 {
             grown -= 1;
         }
-        let roam = (pasture.half - ways.edge_m - round(grown)).max(DVec2::ZERO);
+        let roam = (pasture.half - ways.edge_m - ways.round(grown)).max(DVec2::ZERO);
         let young = (f64::from(grown) * ways.young * share(seed, 2)) as u32;
         Self { ways, seed, pasture, roam, grown, young, minded: share(seed, 3) < 0.7 }
     }
@@ -308,7 +314,9 @@ impl Flock {
             let r = |k: u32| share(mix(own, i), k);
             let to = if ends { home } else { home + DVec2::from_angle(r(3) * std::f64::consts::TAU) * self.ways.reach_m * (0.3 + 0.7 * r(4)) };
             let far = here.distance(to);
-            let dash = Dash::new(here, to, (r(5) - 0.5) * 0.5 * far, (r(6) - 0.5) * 0.14 * far);
+            // A short run bends less: there is no room in it to turn.
+            let bend = far * (far / self.ways.fast).min(1.0);
+            let dash = Dash::new(here, to, (r(5) - 0.5) * 0.5 * bend, (r(6) - 0.5) * 0.14 * bend);
             let room = (0..=Dash::STEPS).map(|k| {
                 let p = dash.point(k);
                 let near = grown.iter().map(|g| g.distance(p)).fold(f64::MAX, f64::min);
@@ -328,7 +336,10 @@ impl Flock {
 
     /// Whoever minds them stands a little way off and looks on, leaning on a staff.
     fn herder(&self, time_s: f64) -> Citizen {
-        let k = self.grown + 5;
+        // As far off as there is room for.
+        let room = (self.pasture.half - self.roam).min_element();
+        let fits = |k: &u32| self.ways.round(*k) < room;
+        let k = (self.grown..=self.grown + 5).rev().find(fits).unwrap_or(self.grown);
         let (pos, ahead, walked, pace, act, ..) = self.at(k, time_s, DVec2::ZERO, 2.0);
         let act = if act == Act::Walk { act } else { Act::Stand };
         let (dress, load) = (self.ways.herder, Load::Staff);

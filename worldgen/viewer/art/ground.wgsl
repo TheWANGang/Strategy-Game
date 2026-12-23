@@ -855,14 +855,10 @@ const PLOT_YARD: f32 = 1.0;
 const PLOT_GARDEN: f32 = 2.0;
 const PLOT_GREEN: f32 = 3.0;
 const PLOT_FOOTPRINT: f32 = 4.0;
-const PLOT_FIELD: f32 = 5.0;
+const PLOT_FIELD: f32 = 5.0; // art/farms.wgsl
 const PLOT_TOFT: f32 = 6.0;
 const PLOT_PAVED: f32 = 7.0;
 const PLOT_BANK: f32 = 8.0;
-// A field strip as ploughed (m, as drawn), and how far its ends swing: teams of oxen turned
-// early, which bent old strips into a long S.
-const STRIP_M: f32 = 14.0;
-const STRIP_SWING: f32 = 0.09;
 
 // How far from the water the bank stays green (m): a rush-grown edge that swells and pinches
 // out along the stream, not a collar of one width.
@@ -930,10 +926,10 @@ fn far_roof(lp: vec2<f32>, px: f32, cell_seed: f32) -> FarRoof {
                 let a = deco_roof(k, 0u);
                 let b = deco_roof(k, 1u);
                 let look = u32(b.w);
-                let undone = f32((look >> 4u) & 31u) / 31.0;
-                let ruin = f32((look >> 9u) & 31u) / 31.0;
-                let age = f32((look >> 14u) & 31u) / 31.0;
-                let own = f32((look >> 19u) & 31u) / 31.0 - 0.5;
+                let undone = f32((look >> 4u) & 15u) / 15.0;
+                let ruin = f32((look >> 8u) & 15u) / 15.0;
+                let age = f32((look >> 12u) & 15u) / 15.0;
+                let own = f32((look >> 16u) & 15u) / 15.0 - 0.5;
                 // Swollen as a trace swells it (house_fields.wgsl `trace_house`), and never under
                 // a pixel, so the roofs of a street run together into rows.
                 let pitch = b.z / b.x;
@@ -968,15 +964,20 @@ fn far_roof(lp: vec2<f32>, px: f32, cell_seed: f32) -> FarRoof {
                 o.n = vec3<f32>(along.x * hit.y + across.x * hit.w, hit.z, along.y * hit.y + across.y * hit.w);
                 if hit.z > 0.05 && undone < 0.25 && ruin < 0.35 {
                     let kind = look & 3u;
-                    o.mat = select(select(MAT_ROCK, MAT_TILE, kind == 1u), MAT_THATCH, kind == 0u);
-                    o.tone = select(-0.3 * age, 0.35 - 0.9 * age, kind == 0u) + own * 0.45 + (cell_seed - 0.5) * 0.3;
+                    let cover = roof_cover(kind, (look >> 22u) & 3u);
+                    // (The straw as near to: `roof_paint` in art/houses.wgsl.)
+                    o.mat = select(cover.mat, MAT_WHEAT, kind == 0u && cell_seed > 0.35 + 0.5 * age);
+                    o.tone = cover.tone + select(-0.3 * age, 0.55 - 0.75 * age, kind == 0u) + own * 0.45 + (cell_seed - 0.5) * 0.3;
                 } else if hit.z > 0.05 {
                     // Bare rafters, or what is left of them.
                     o.mat = MAT_BARK;
                     o.tone = own * 0.5 - 0.2;
                 } else {
                     let kind = (look >> 2u) & 3u;
-                    o.mat = select(MAT_PLASTER, MAT_BARK, kind == 2u);
+                    o.mat = select(wash_mat((look >> 20u) & 3u), MAT_BARK, kind == 2u);
+                    if kind == 1u {
+                        o.mat = MAT_PLASTER;
+                    }
                     if kind == 1u && cell_seed < 0.4 {
                         o.mat = MAT_ROCK;
                     }
@@ -1042,6 +1043,8 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     var tilt = vec2<f32>(0.0);
     // Marks spread, and are lost, in patches: at each spot at its own moment.
     let moment = clamp((vnoise(xz / 7.0, 99u) * 0.75 + cell_seed * 0.25 - 0.1) / 0.8, 0.0, 0.99);
+    // Farms reach in under house plots and end at their hedges: what is drawn first stays.
+    var held = false;
     // Only the towns and groups whose box holds this pixel, plots first and then paths, so
     // later marks win.
     for (var t = 0u; t < deco.counts.w; t++) {
@@ -1058,10 +1061,19 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
         let rng = vec4<u32>(deco_group(grp, 1u));
         if gi < groups {
             for (var k = rng.z; k < rng.w; k++) {
-                let q = plot_local(lp, k);
+                var q = plot_local(lp, k);
                 let half = deco_plot(k, 1u).xy;
                 let there = deco_plot(k, 1u).z; // how much of it is there
                 let kind = deco_plot(k, 0u).w;
+                if kind == PLOT_SIDES {
+                    continue;
+                }
+                if kind == PLOT_TOFT && all(abs(q) < half + 10.0) {
+                    q = croft_bent(q, half, deco_plot(k, 0u).z, xz);
+                } else if kind == PLOT_GARDEN {
+                    // Dug by eye.
+                    q += (vec2<f32>(vnoise(xz / 9.0, 147u), vnoise(xz / 9.0, 148u)) - 0.5) * 3.4;
+                }
                 let out_d = max(abs(q.x) - half.x, abs(q.y) - half.y);
                 if kind == PLOT_FOOTPRINT {
                     // Contact shade: a crisp one-to-two pixel dark band hugging the walls, while
@@ -1071,53 +1083,34 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                     }
                     continue;
                 }
-                if kind == PLOT_FIELD && out_d + fray * 1.5 < 0.0 {
-                    // A furlong: strips side by side, each household's its own crop, ridged
-                    // along their length; the grass balks between them hold the lines.
-                    let bend = STRIP_SWING * half.x * sin(q.x / half.x * 3.14159);
-                    let v = (q.y + half.y + bend) / STRIP_M;
-                    let strip = floor(v);
-                    let from_balk = (0.5 - abs(v - strip - 0.5)) * STRIP_M;
-                    let headland = half.x - abs(q.x) < 5.0;
-                    // The plot's own size is as good a name as any, and stays put.
-                    let name = vec2<i32>(i32(strip), i32(half.x * 64.0) ^ i32(half.y * 4096.0));
-                    // Broken strip by strip, each from one end to the other.
-                    let furthest = clamp((there * 1.6 - hash2(name, 92u)) / 0.6, 0.0, 1.0);
-                    if q.x + fray > (furthest * 2.0 - 1.0) * (half.x + art_px_m * 3.0) {
+                if kind == PLOT_FIELD && out_d < 10.0 {
+                    let bent = plot_local(lp + farm_warp(xz), k);
+                    let inside = farm_inside(bent, k);
+                    if held || inside + fray * 0.4 < 0.0 {
                         continue;
                     }
-                    let crop = hash2(name, 91u);
-                    if headland || from_balk + fray * 0.4 < max(0.9, art_px_m * 0.5) {
-                        mat = MAT_GRASS;
-                        deco_tone = -0.35;
-                        continue;
-                    }
-                    let furrow = max(2.0, art_px_m * 2.0);
-                    let ridge = fract((q.y + bend) / furrow) - 0.5;
-                    let ridged = smoothstep(4.0, 1.5, art_px_m) * sign(ridge) * 0.4;
-                    if crop < 0.34 {
-                        mat = MAT_THATCH; // ripe corn
-                        deco_tone = 0.25 + ridged * 0.7 + (cell_seed - 0.5) * 0.5;
-                    } else if crop < 0.58 {
-                        mat = MAT_SOIL; // ploughed
-                        deco_tone = -0.5 + ridged;
-                    } else if crop < 0.82 {
-                        mat = MAT_LUSH; // beans, peas, young corn
-                        deco_tone = 0.2 + ridged * 0.8;
-                    } else {
-                        mat = MAT_GRASS; // fallow, grazed
-                        deco_tone = 0.3;
+                    let gate = deco_plot(k + 1u, 0u).xy;
+                    let f = farm_look(q, bent, inside, vec2<f32>(cos(gate.x), sin(gate.x)) * gate.y, half, xz, u32(deco_plot(k, 1u).w), there, art_px_m, cell_seed, fray);
+                    if f.mat != 0u {
+                        held = true;
+                        mat = f.mat;
+                        deco_tone = f.tone;
+                        ao = max(ao, f.ao);
+                        earth = false;
+                        worked = f.worked;
+                        tilt = vec2<f32>(0.0);
                     }
                     continue;
                 }
                 // Beds are dug one by one, a yard wears outwards: the rest comes in patches.
                 let whole = kind == PLOT_GARDEN || kind == PLOT_YARD;
                 // What feet and carts made has no corners.
-                let trodden = kind == PLOT_PAVED || kind == PLOT_GREEN || kind == PLOT_BANK;
+                let trodden = kind == PLOT_GARDEN || kind == PLOT_PAVED || kind == PLOT_GREEN || kind == PLOT_BANK;
                 let round = min(7.0, min(half.x, half.y) * 0.6);
                 let corner = length(max(abs(q) - half + round, vec2<f32>(0.0))) - round;
                 let edge_d = select(out_d, max(out_d, corner) + wander, trodden);
                 if edge_d + fray < 0.0 && (whole || moment < there) {
+                    held = true;
                     earth = false;
                     worked = false;
                     tilt = vec2<f32>(0.0);

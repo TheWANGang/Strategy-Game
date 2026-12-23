@@ -845,6 +845,8 @@ impl Railways {
                     door_side: -1.0,
                     roof: settlement::Roof::Tile,
                     wall: settlement::Wall::Stone,
+                    grown: settlement::Grown::Fruit,
+                    trim: settlement::Trim::NONE,
                     hip: 0.35,
                     age: 0.1,
                     chimney: true,

@@ -175,7 +175,7 @@ impl<'a> Map<'a> {
             let r = p.rect.half.length() + 6.0;
             if p.rect.c.cmpge(lo - r).all() && p.rect.c.cmple(hi + r).all() {
                 grid.disc(p.rect.c, r, |i| {
-                    if p.rect.distance(grid.middle(i)) < 6.0 {
+                    if p.distance(grid.middle(i)) < 6.0 {
                         state[i] |= BLOCKED;
                     }
                 });

@@ -11,9 +11,50 @@ fn deco_seg(k: u32) -> vec4<f32> {
     return deco.rows[k];
 }
 
-// [cx, cz, yaw, kind], [half x, half z, how much of it is there, 0]
+// [cx, cz, yaw, kind], [half x, half z, how much of it is there, a farm's look (`Plot::look`)]
 fn deco_plot(k: u32, row: u32) -> vec4<f32> {
     return deco.rows[deco.counts.x + k * 2u + row];
+}
+
+// A farm's outline follows its plot as further rows: three sides to each, as the angle a side
+// faces and its distance from the plot's middle, [a0, d0, a1, PLOT_SIDES], [d1, a2, d2, 0].
+const PLOT_SIDES: f32 = 9.0;
+const PLOT_LAND: f32 = 5.0;
+
+// How far the boundaries of the land stray from the straight (m). It is the place that strays and
+// not the farm, so neighbours still share one line. Keep in step with `farm_warp` in settlement.rs.
+fn farm_warp(xz: vec2<f32>) -> vec2<f32> {
+    return (vec2<f32>(vnoise(xz / 46.0, 401u), vnoise(xz / 46.0, 402u)) - 0.5) * 15.0
+        + (vec2<f32>(vnoise(xz / 13.0, 403u), vnoise(xz / 13.0, 404u)) - 0.5) * 3.6;
+}
+
+// The same for a house plot, whose front stays on its street: the further back, the more it goes
+// with the land. `q`: its own point. Keep in step with `Rect::croft` in settlement.rs.
+fn croft_bent(q: vec2<f32>, half: vec2<f32>, yaw: f32, xz: vec2<f32>) -> vec2<f32> {
+    let w = farm_warp(xz) * 0.75 * smoothstep(0.0, 26.0, q.y + half.y);
+    let cs = cos(yaw);
+    let sn = sin(yaw);
+    return q + vec2<f32>(w.x * cs + w.y * sn, w.y * cs - w.x * sn);
+}
+
+// How far inside the farm of plot `k` its own point `q` lies (m; below 0 outside).
+fn farm_inside(q: vec2<f32>, k: u32) -> f32 {
+    var out = -1e4;
+    for (var s = k + 1u; s < min(k + 6u, deco.counts.y); s++) {
+        let a = deco_plot(s, 0u);
+        if a.w != PLOT_SIDES {
+            break;
+        }
+        let b = deco_plot(s, 1u);
+        for (var j = 0; j < 3; j++) {
+            let side = select(select(b.yz, vec2<f32>(a.z, b.x), j == 1), a.xy, j == 0);
+            let d = dot(q, vec2<f32>(cos(side.x), sin(side.x))) - side.y;
+            // Corners round off.
+            let h = max(9.0 - abs(out - d), 0.0) / 9.0;
+            out = max(out, d) + h * h * 2.25;
+        }
+    }
+    return -out;
 }
 
 // [box min xz, box max xz], [seg0, seg1, plot0, plot1]
@@ -74,8 +115,13 @@ fn clearing(local_xz: vec2<f32>, plot_m: f32, path_m: f32) -> f32 {
             }
             for (var k = rng.z; k < rng.w; k++) {
                 let size = deco_plot(k, 1u);
-                let q = abs(plot_local(local_xz, k));
-                if all(q < size.xy + plot_m) {
+                let kind = deco_plot(k, 0u).w;
+                if kind == PLOT_SIDES {
+                    continue;
+                }
+                let p = plot_local(local_xz, k);
+                let q = abs(p);
+                if all(q < size.xy + plot_m) && (kind != PLOT_LAND || farm_inside(p, k) > -plot_m) {
                     used = max(used, size.z);
                 }
             }

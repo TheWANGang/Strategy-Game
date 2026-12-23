@@ -78,6 +78,14 @@ pub const MATERIALS: &[&str] = &[
     // Warships (art/ships.wgsl): haze grey, and the flight deck's dark non-skid.
     "haze",
     "deck",
+    // Farms (art/farms.wgsl): ripe corn and its straw, young growth, blue-green leaves, lavender.
+    "wheat",
+    "barley",
+    "sprout",
+    "kale",
+    "lavender",
+    // Houses (art/houses.wgsl): walls limed yellow.
+    "ochre",
     // The hide of red cattle (art/cattle.wgsl).
     "chestnut",
 ];

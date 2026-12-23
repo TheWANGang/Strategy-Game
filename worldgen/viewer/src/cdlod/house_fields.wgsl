@@ -10,7 +10,7 @@ struct HouseF {
     @location(2) pos_yaw: vec4<f32>, // local x, local z, yaw, length (m)
     @location(3) dims: vec4<f32>,    // width, wall height, roof height (m), door side (+1 / -1)
     // x: random (16 bits; the hedge's slope above them once in a fragment), z: style
-    // (settlement.rs `House::style`).
+    // (settlement.rs `House::style`), y: trim (`Trim::packed`).
     @location(4) seed: vec4<u32>,
 }
 
@@ -33,7 +33,7 @@ fn house_frame(h: HouseF, ground: vec2<f32>) -> HouseFrame {
     f.across = vec2<f32>(-f.along.y, f.along.x);
     f.floor_y = ground.x;
     let kind = house_style(h).kind;
-    f.slope = select(0.0, ground.y, kind >= KIND_HEDGE && kind <= KIND_QUAY);
+    f.slope = select(0.0, ground.y, (kind >= KIND_HEDGE && kind <= KIND_QUAY) || kind == KIND_GROWN);
     return f;
 }
 
@@ -53,11 +53,11 @@ struct HouseV {
     @location(0) @interpolate(flat) pos_yaw: vec4<f32>,
     @location(1) @interpolate(flat) dims: vec4<f32>,
     @location(2) @interpolate(flat) floor_y: f32,
-    @location(3) @interpolate(flat) look: vec2<u32>, // random + slope, style
+    @location(3) @interpolate(flat) look: vec3<u32>, // random + slope, style, trim
 }
 
 fn house_of(i: HouseV) -> HouseF {
-    return HouseF(i.pos_yaw, i.dims, vec4<u32>(i.look.x, 0u, i.look.y, 0u));
+    return HouseF(i.pos_yaw, i.dims, vec4<u32>(i.look.x, i.look.z, i.look.y, 0u));
 }
 
 fn ground_of(i: HouseV) -> vec2<f32> {
@@ -79,7 +79,7 @@ fn house_vertex(vi: u32, ii: u32, h: HouseF, vp: mat4x4<f32>, size: vec2<f32>) -
     o.dims = h.dims;
     let f = house_frame(h, house_ground(ii));
     o.floor_y = f.floor_y;
-    o.look = vec2<u32>((h.seed.x & 0xffffu) | (u32((f.slope + 4.0) * SLOPE_STEPS) << 16u), h.seed.z);
+    o.look = vec3<u32>((h.seed.x & 0xffffu) | (u32((f.slope + 4.0) * SLOPE_STEPS) << 16u), h.seed.z, h.seed.y);
     // A hedge hands over to the line its plot draws on the ground, each run at its own moment.
     let kind = house_style(h).kind;
     if (kind == KIND_HEDGE || kind == KIND_QUAY) && h.dims.x < fu.view.y * (0.55 + 0.35 * house_rnd(h, 9u)) {
