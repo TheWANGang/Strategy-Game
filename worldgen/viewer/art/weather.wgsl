@@ -207,6 +207,23 @@ fn first_puff(o: vec3<f32>, dir: vec3<f32>, cell: f32, small: bool, before: Puff
     return best;
 }
 
+// Round bumps, lit from above left: bright on their tops and upper sides.
+fn cloud_billow(at: vec2<f32>, salt: u32) -> f32 {
+    let c = vec2<i32>(floor(at));
+    var best = vec2<f32>(0.0);
+    var close = 9.0;
+    for (var k = 0; k < 9; k++) {
+        let i = c + vec2<i32>(k % 3 - 1, k / 3 - 1);
+        let to = at - (vec2<f32>(i) + 0.15 + 0.7 * vec2<f32>(hash2(i, salt), hash2(i, salt + 1u)));
+        let d = dot(to, to);
+        if d < close {
+            close = d;
+            best = to;
+        }
+    }
+    return clamp(0.32 - close, -0.2, 0.32) + 0.65 * dot(best, vec2<f32>(-0.55, 0.8));
+}
+
 // The cloud a pixel shows: its shade (`cloud_ink`), its share (0: no cloud) and how much of a
 // storm it is.
 // `air`: the pixel's place across the view (world metres along the camera's right and up);
@@ -242,12 +259,19 @@ fn cloud_seen(air: vec2<f32>, ground_y: f32) -> vec3<f32> {
     let high = (p.y - CLOUD_HEIGHT_M) / CLOUD_TALLEST_M;
     let depth = cloud_depth(p.xz);
     let open = depth - cloud_depth(p.xz + normalize(u.sun.xz) * 420.0);
+    // Seen from close by a puff is itself made of smaller billows: they turn its face to and from
+    // the light, so no shade lies flat over a wide patch.
+    let near_by = 1.0 - smoothstep(1100.0, 3200.0, u.sun.w);
+    let q = p - vec3<f32>(run.x, 0.0, run.y);
+    let face = vec2<f32>(dot(q, u.cam_right.xyz), dot(q, u.cam_up.xyz));
+    let billow = 1.2 * cloud_billow(face / 105.0, 351u) + 0.6 * cloud_billow(face / 44.0, 353u);
     var level = 1.55 + 1.15 * dot(hit.n, light) + 3.3 * sqrt(clamp(high, 0.0, 1.0)) * (0.55 + 0.45 * high)
         + clamp(open * 9.0, -1.0, 0.8);
     level += (vnoise(w / 60.0, 329u) - 0.5) * 0.8; // brushed edges between the shades
     // The more a cloud carries, and the more closed the sky, the heavier it looks.
     let storm = storm_at(p.xz);
     level -= 0.5 * rain_at(p.xz) + 1.3 * storm + 0.8 * u.weather.z + 5.0 * clamp(sky_cover_at(p.xz) - 0.38, 0.0, 0.14);
+    level = max(level, 0.45) + near_by * 1.3 * billow;
     level += 1.8 * lightning_at(p.xz); // lit from within by its own strikes
     let share = near;
     return vec3<f32>(clamp(floor(level + 0.5), select(1.0, 0.0, storm > 0.5), 5.0), floor(share * AIR_STEPS + 0.5) / AIR_STEPS,
