@@ -64,8 +64,9 @@ fn a_village_starts_housed_and_idle() {
 }
 
 #[test]
-fn builders_finish_the_oldest_building_first() {
+fn builders_finish_what_is_quickest_first() {
     let mut w = village();
+    build(&mut w, 5, BuildingKind::Church);
     build(&mut w, 2, BuildingKind::WoodcuttersHut);
     build(&mut w, 3, BuildingKind::HuntsmansCabin);
     assert!(days(&mut w, 5).is_empty(), "nobody is building");
@@ -208,6 +209,10 @@ fn a_well_run_village_keeps_its_people_and_grows() {
     build(&mut w, 4, BuildingKind::House);
     set(&mut w, Job::Builder, 1);
     let events = days(&mut w, 60);
+    assert!(!events.contains(&Event::Arrived), "life here is too plain");
+    assert_eq!(w.population(), 8);
+    build(&mut w, 5, BuildingKind::Marketplace);
+    let events = days(&mut w, 150);
     assert!(events.contains(&Event::Arrived));
     assert_eq!(w.population(), 12);
 }
@@ -386,22 +391,19 @@ fn a_plain_opening_is_forgiven_a_luxury() {
         build(&mut w, 2, BuildingKind::WoodcuttersHut);
         set(&mut w, Job::Farmer, 5);
         set(&mut w, Job::Builder, 3);
-        let first = if luxury == Some(BuildingKind::Church) {
-            36
-        } else {
-            26
-        };
-        days(&mut w, first);
+        days(&mut w, 26);
         set(&mut w, Job::Builder, 1);
         set(&mut w, Job::Woodcutter, 2);
         build(&mut w, 3, BuildingKind::House);
-        let after = days(&mut w, 100);
+        let mut after = days(&mut w, 100);
+        if luxury == Some(BuildingKind::Church) {
+            set(&mut w, Job::Builder, 0);
+            set(&mut w, Job::Priest, 1);
+        }
+        after.extend(days(&mut w, 100));
         assert!(!after.contains(&Event::Left), "{luxury:?}");
-        assert!(
-            w.population() > FIRST_PEOPLE,
-            "{luxury:?}: {}",
-            w.population()
-        );
+        let grew = w.population() > FIRST_PEOPLE;
+        assert_eq!(grew, luxury.is_some(), "{luxury:?}: {}", w.population());
     }
 }
 
@@ -411,7 +413,7 @@ fn a_marketplace_serves_everybody() {
     days(&mut w, 30); // to save up the wood
     build(&mut w, 5, BuildingKind::Marketplace);
     set(&mut w, Job::Builder, 1);
-    days(&mut w, 75);
+    days(&mut w, 90);
     assert_eq!(w.need(Need::Marketplace), Permille::ONE);
 }
 
@@ -420,10 +422,15 @@ fn what_is_short_is_shared_round() {
     let mut w = settled();
     set(&mut w, Job::Woodcutter, 1);
     days(&mut w, 400);
-    // One brings in five a day, for the six who work.
+    // One, unhappy, brings in four or five a day, for the six who work.
     for (_, g) in w.groups.iter() {
-        let share = if g.kind.job.is_some() { 833 } else { 1000 };
-        assert_eq!(g.need(Need::Wood), Permille::new(share), "{:?}", g.kind);
+        let met = g.need(Need::Wood).get();
+        let share = if g.kind.job.is_some() {
+            666..=834
+        } else {
+            1000..=1000
+        };
+        assert!(share.contains(&met), "{met} {:?}", g.kind);
     }
     assert_eq!(w.population(), 8, "they put up with that");
 }
@@ -478,10 +485,50 @@ fn same_orders_same_village() {
 }
 
 #[test]
-fn need_weights_add_up() {
-    assert_eq!(Need::ALL.iter().map(|n| n.weight()).sum::<u32>(), 10);
-    let content = Group::new(Kind::default(), 1, Permille::ONE).contentment();
-    assert_eq!(content, Permille::ONE);
+fn needs_make_a_third_of_happiness_and_wants_the_rest() {
+    let with = |met: &[Need]| {
+        let mut g = Group::new(Kind::default(), 1, Permille::ZERO);
+        for n in met {
+            g.set_need(*n, Permille::ONE);
+        }
+        (g.happiness().get(), g.mood())
+    };
+    let needs = [Need::Grain, Need::Wood, Need::Home];
+    assert_eq!(with(&[]), (0, Mood::Rebellious));
+    assert_eq!(with(&needs), (350, Mood::Unhappy));
+    let [a, b, c] = needs;
+    assert_eq!(with(&[a, b, c, Need::Marketplace]), (566, Mood::Content));
+    let two = [a, b, c, Need::Marketplace, Need::Church];
+    assert_eq!(with(&two), (783, Mood::Happy));
+    assert_eq!(with(&Need::ALL), (1000, Mood::Happy));
+}
+
+#[test]
+fn the_unhappy_work_slower() {
+    let mut w = settled();
+    let mut at = |met| {
+        for (_, g) in w.groups.iter_mut() {
+            for n in Need::ALL {
+                g.set_need(n, Permille::new(met));
+            }
+        }
+        w.makes(Job::Farmer)
+    };
+    assert_eq!([at(1000), at(500), at(499), at(249)], [20, 20, 18, 16]);
+    // One builder at 90% does nine days' work in ten, no more and no less.
+    let mut w = village();
+    build(&mut w, 2, BuildingKind::Church);
+    set(&mut w, Job::Builder, 1);
+    for day in 1..=20u32 {
+        for (_, g) in w.groups.iter_mut() {
+            for n in Need::ALL {
+                g.set_need(n, Permille::new(400));
+            }
+        }
+        w.step(&[]);
+        let (_, b) = w.building_on(PlotId(2)).expect("a church");
+        assert_eq!(b.work, day * 9 / 10);
+    }
 }
 
 /// Whatever is done to them, there is one group of a kind, none empty, and nobody is lost.
@@ -500,14 +547,14 @@ fn people_alike_are_one_group_whatever_they_did_before() {
     let mut w = settled();
     check_groups(&w, 8);
     assert_eq!(w.groups.len(), 3, "farmers, woodcutters and one idle");
-    let before = w.contentment();
+    let before = w.happiness();
     for n in [0, 3, 1, 5, 2, 4, 0] {
         set(&mut w, Job::Farmer, n);
         check_groups(&w, 8);
     }
     set(&mut w, Job::Woodcutter, 0);
     assert_eq!(w.groups.len(), 1);
-    assert_eq!(w.contentment(), before, "changing jobs costs nothing");
+    assert_eq!(w.happiness(), before, "changing jobs costs nothing");
     // A crowd is no more entries than a handful.
     w.add_people(10_000);
     check_groups(&w, 10_008);
@@ -532,9 +579,9 @@ fn groups_mix_by_their_size() {
 
 #[test]
 fn happiness_has_four_stages() {
-    let at = |n| Happiness::at(Permille::new(n));
-    assert_eq!([at(0), at(249)], [Happiness::Rebellious; 2]);
-    assert_eq!([at(250), at(499)], [Happiness::Unhappy; 2]);
-    assert_eq!([at(500), at(749)], [Happiness::Content; 2]);
-    assert_eq!([at(750), at(1000)], [Happiness::Happy; 2]);
+    let at = |n| Mood::at(Permille::new(n));
+    assert_eq!([at(0), at(249)], [Mood::Rebellious; 2]);
+    assert_eq!([at(250), at(499)], [Mood::Unhappy; 2]);
+    assert_eq!([at(500), at(749)], [Mood::Content; 2]);
+    assert_eq!([at(750), at(1000)], [Mood::Happy; 2]);
 }

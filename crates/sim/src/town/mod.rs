@@ -30,8 +30,6 @@ pub const FEEDS: u32 = 10;
 pub const SEATS: u32 = 50;
 /// How many of those a church serves can have a basic education.
 pub const SCHOOLED: Permille = Permille::new(100);
-/// How content somebody has to be to learn at church.
-pub const LEARNS_AT: Permille = Permille::new(750);
 /// Days it takes to learn to read and write, at church or alone.
 pub const LEARNING_DAYS: u32 = 20;
 /// Buildings this near a huntsman's cabin, in metres, drive off game.
@@ -45,8 +43,6 @@ pub const LEAVES_AFTER: u32 = 16;
 pub const SCARCE: Permille = Permille::new(350);
 /// Days between newcomers while the village is welcoming.
 pub const NEWCOMER_EVERY: u32 = 4;
-/// The average contentment at which newcomers come.
-pub const WELCOMING: Permille = Permille::new(600);
 /// Who is there on the first day.
 pub const FIRST_PEOPLE: u32 = 8;
 /// What there is on the first day: twenty days' worth, and wood to build with.
@@ -408,9 +404,14 @@ impl Town {
         }
     }
 
-    /// What everybody doing a job makes in a day. They go to the best places first.
+    /// What everybody doing a job makes in a day, to the unit below. They go to the best places
+    /// first.
     #[must_use]
     pub fn makes(&self, job: Job) -> u32 {
+        self.makes_thousandths(job) / 1000
+    }
+
+    fn makes_thousandths(&self, job: Job) -> u32 {
         let Some(kind) = job.workplace() else {
             return 0;
         };
@@ -422,15 +423,20 @@ impl Town {
             .filter_map(|(_, b)| Some(self.suits_at(b.plot, self.plots.get(b.plot)?, kind)))
             .collect();
         at.sort_unstable_by(|a, b| b.cmp(a));
-        let mut hands = self.workers(job);
-        let mut share = 0u32;
+        let workers = self.workers(job);
+        let mut hands = workers;
+        let mut share = 0u64;
         for suits in at {
             let here = hands.min(places);
             hands -= here;
-            share = share.saturating_add(here * u32::from(suits.get()));
+            share += u64::from(here) * u64::from(suits.get());
         }
-        // Divided once, at the end, so that no more than a part of one unit is lost.
-        share.saturating_mul(FEEDS * good.ration()) / (places * 1000)
+        if workers == 0 {
+            return 0;
+        }
+        let full = share * u64::from(FEEDS * good.ration()) * u64::from(self.hands(job));
+        let made = full / (u64::from(places) * u64::from(workers) * 1000);
+        u32::try_from(made).unwrap_or(u32::MAX)
     }
 
     /// How many people the churches serve: each priest who can read has a share of the seats.
@@ -448,10 +454,18 @@ impl Town {
         self.average(|p| p.need(n))
     }
 
-    /// The average contentment.
+    /// The average happiness.
     #[must_use]
-    pub fn contentment(&self) -> Permille {
-        self.average(Group::contentment)
+    pub fn happiness(&self) -> Permille {
+        self.average(Group::happiness)
+    }
+
+    /// Those doing a job, in thousandths of somebody working at full speed.
+    fn hands(&self, job: Job) -> u32 {
+        let doing = self.groups.iter().filter(|(_, g)| g.kind.job == Some(job));
+        doing
+            .map(|(_, g)| g.amount.saturating_mul(g.mood().speed().get().into()))
+            .sum()
     }
 
     fn average(&self, of: impl Fn(&Group) -> Permille) -> Permille {
@@ -487,6 +501,16 @@ impl Town {
         }
     }
 
+    /// Adds `thousandths` of a good; what does not make a whole one is kept for tomorrow.
+    fn add_thousandths(&mut self, g: Good, thousandths: u32) {
+        let whole = self.village.iter_mut().next().map_or(0, |(_, v)| {
+            let all = v.spare_goods[g as usize].saturating_add(thousandths);
+            v.spare_goods[g as usize] = all % 1000;
+            all / 1000
+        });
+        self.add_stock(g, whole);
+    }
+
     fn take_stock(&mut self, g: Good, n: u32) -> bool {
         let mut all = self.village.iter_mut();
         all.next().is_some_and(|(_, v)| v.stock.take(g, n))
@@ -510,6 +534,16 @@ impl Town {
                 v.learning[which] = 0;
             }
             done
+        })
+    }
+
+    /// Whole days of work out of `thousandths`; the rest is kept for tomorrow. `which` is
+    /// [`Village::spare_work`]'s.
+    fn whole_days(&mut self, which: usize, thousandths: u32) -> u32 {
+        self.village.iter_mut().next().map_or(0, |(_, v)| {
+            let all = v.spare_work[which].saturating_add(thousandths);
+            v.spare_work[which] = all % 1000;
+            all / 1000
         })
     }
 

@@ -222,16 +222,6 @@ impl Need {
     pub const fn is_basic(self) -> bool {
         matches!(self, Self::Grain | Self::Wood | Self::Home)
     }
-
-    /// How much it counts towards contentment. The weights add up to 10.
-    #[must_use]
-    pub const fn weight(self) -> u32 {
-        match self {
-            Self::Grain => 3,
-            Self::Wood | Self::Home => 2,
-            Self::Meat | Self::Church | Self::Marketplace => 1,
-        }
-    }
 }
 
 /// What people are, which decides what they need and what they may do.
@@ -250,24 +240,34 @@ pub enum Education {
     Basic,
 }
 
-/// How people feel: contentment in four stages.
+/// How people feel: their happiness in four stages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Happiness {
+pub enum Mood {
     Rebellious,
     Unhappy,
     Content,
     Happy,
 }
 
-impl Happiness {
-    /// The stage a contentment falls in: a quarter each.
+impl Mood {
+    /// The stage a happiness falls in: a quarter each.
     #[must_use]
-    pub const fn at(contentment: Permille) -> Self {
-        match contentment.get() {
+    pub const fn at(happiness: Permille) -> Self {
+        match happiness.get() {
             0..250 => Self::Rebellious,
             250..500 => Self::Unhappy,
             500..750 => Self::Content,
             _ => Self::Happy,
+        }
+    }
+
+    /// How much of a day's work people do in a day.
+    #[must_use]
+    pub const fn speed(self) -> Permille {
+        match self {
+            Self::Rebellious => Permille::new(800),
+            Self::Unhappy => Permille::new(900),
+            Self::Content | Self::Happy => Permille::ONE,
         }
     }
 }
@@ -287,6 +287,9 @@ impl Kind {
         self.education >= Education::Basic
     }
 }
+
+/// How happy people are who have all they cannot live without, and nothing else.
+pub const FROM_NEEDS: Permille = Permille::new(350);
 
 /// A group of people of one kind. What cannot be counted off in whole people, how well each
 /// need is met and how long life has been too hard, is held as the average over the group; it
@@ -321,14 +324,26 @@ impl Group {
         self.met[n as usize] = to;
     }
 
-    /// All the needs together, by weight.
+    /// From 0 to 1: [`FROM_NEEDS`] when they have all they cannot live without, and the rest
+    /// when they have all they want as well.
     #[must_use]
-    pub fn contentment(&self) -> Permille {
-        let sum: u32 = Need::ALL
-            .iter()
-            .map(|&n| n.weight() * u32::from(self.need(n).get()))
-            .sum();
-        Permille::ratio(sum, 10_000)
+    pub fn happiness(&self) -> Permille {
+        let average = |basic: bool| {
+            let of = Need::ALL.iter().filter(|n| n.is_basic() == basic);
+            let (sum, n) = of.fold((0, 0), |(sum, n), need| {
+                (sum + u32::from(self.need(*need).get()), n + 1000)
+            });
+            (sum, n)
+        };
+        let part = |(sum, n): (u32, u32), counts: Permille| sum * u32::from(counts.get()) / n;
+        let wants = Permille::ONE.saturating_sub(FROM_NEEDS);
+        let all = part(average(true), FROM_NEEDS) + part(average(false), wants);
+        Permille::new(u16::try_from(all).unwrap_or(1000))
+    }
+
+    #[must_use]
+    pub fn mood(&self) -> Mood {
+        Mood::at(self.happiness())
     }
 
     /// Whether something they cannot live without has been met for less than `share` of them.
@@ -336,11 +351,6 @@ impl Group {
     pub fn lacks(&self, share: Permille) -> bool {
         let mut basic = Need::ALL.iter().filter(|n| n.is_basic());
         basic.any(|n| self.need(*n) < share)
-    }
-
-    #[must_use]
-    pub fn happiness(&self) -> Happiness {
-        Happiness::at(self.contentment())
     }
 
     /// Takes in the people of `other`, whatever kind they were: the averages come to lie
@@ -406,6 +416,11 @@ pub struct Village {
     pub builds_farms: bool,
     /// Days the one who is learning to read alone, and the one at church, have been at it.
     pub learning: [u32; 2],
+    /// Thousandths of a day's work left over from yesterday, of farmers building their farm and
+    /// of builders: work goes into a building by whole days, whatever people's speed.
+    pub spare_work: [u32; 2],
+    /// The same of each good.
+    pub spare_goods: [u32; Good::ALL.len()],
 }
 
 impl StateHash for Plot {
@@ -449,7 +464,12 @@ impl StateHash for Village {
             s.hash_into(h);
         }
         self.builds_farms.hash_into(h);
-        for days in self.learning {
+        for days in self
+            .learning
+            .into_iter()
+            .chain(self.spare_work)
+            .chain(self.spare_goods)
+        {
             h.write_u32(days);
         }
     }

@@ -1,8 +1,8 @@
 //! The village demo's rules, in the order [`schedule`] runs them, once a day.
 
-use super::components::{BuildingKind, Education, Good, Group, Job, Kind, Need};
-use super::{Event, LEARNS_AT, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, Town, WELCOMING};
-use crate::ecs::{Permille, Schedule};
+use super::components::{BuildingKind, Education, Good, Group, Job, Kind, Mood, Need};
+use super::{Event, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, Town};
+use crate::ecs::{Entity, Permille, Schedule};
 
 /// How far a need recovers, and wears away, in a day at most.
 const RECOVERS: Permille = Permille::new(100);
@@ -21,13 +21,20 @@ pub fn schedule() -> Schedule<Town, Event> {
         .then("arrive", arrive)
 }
 
-/// Every builder does a day's work, on the oldest unfinished building first. Farmers who have
+/// Every builder does a day's work, less if they are unhappy, on whatever is
+/// nearest to being finished first, so that a church does not hold up a hut. Farmers who have
 /// no farm yet do the same, on farms only.
 pub fn build(w: &mut Town, events: &mut Vec<Event>) {
     let farms = w.places(Job::Farmer).unwrap_or(0);
-    let waiting = w.workers(Job::Farmer).saturating_sub(farms);
-    put_up(w, waiting, |k| k == BuildingKind::Farm, events);
-    put_up(w, w.workers(Job::Builder), |_| true, events);
+    let farmers = w.workers(Job::Farmer);
+    let waiting = farmers.saturating_sub(farms);
+    if waiting > 0 {
+        let share = Permille::ratio(waiting, farmers).of(w.hands(Job::Farmer));
+        let days = w.whole_days(0, share);
+        put_up(w, days, |k| k == BuildingKind::Farm, events);
+    }
+    let days = w.whole_days(1, w.hands(Job::Builder));
+    put_up(w, days, |_| true, events);
 }
 
 fn put_up(
@@ -36,14 +43,16 @@ fn put_up(
     which: impl Fn(BuildingKind) -> bool,
     events: &mut Vec<Event>,
 ) {
-    for (e, b) in w.buildings.iter_mut().filter(|(_, b)| which(b.kind)) {
-        if hands == 0 {
+    let sites = w.buildings.iter().filter(|(_, b)| which(b.kind));
+    let mut sites: Vec<(u32, Entity)> = sites
+        .map(|(e, b)| (b.kind.labour().saturating_sub(b.work), e))
+        .filter(|(todo, _)| *todo > 0)
+        .collect();
+    sites.sort_unstable();
+    for (todo, e) in sites {
+        let Some(b) = w.buildings.get_mut(e).filter(|_| hands > 0) else {
             break;
-        }
-        let todo = b.kind.labour().saturating_sub(b.work);
-        if todo == 0 {
-            continue;
-        }
+        };
         let done = todo.min(hands);
         hands -= done;
         b.work += done;
@@ -60,7 +69,7 @@ fn put_up(
 pub fn work(w: &mut Town, _: &mut Vec<Event>) {
     for job in Job::ALL {
         if let Some(good) = job.workplace().and_then(BuildingKind::makes) {
-            w.add_stock(good, w.makes(job));
+            w.add_thousandths(good, w.makes_thousandths(job));
         }
     }
 }
@@ -128,7 +137,7 @@ pub fn services(w: &mut Town, _: &mut Vec<Event>) {
 }
 
 /// People learn to read and write one at a time. A priest who cannot yet teaches themself;
-/// apart from that the churches teach the content, until [`SCHOOLED`] of those they serve can.
+/// apart from that the churches teach the happy, until [`SCHOOLED`] of those they serve can.
 pub fn learn(w: &mut Town, events: &mut Vec<Event>) {
     let new = |g: &Group| !g.kind.is_educated();
     let alone = |g: &Group| new(g) && g.kind.job == Some(Job::Priest);
@@ -136,7 +145,7 @@ pub fn learn(w: &mut Town, events: &mut Vec<Event>) {
     let room = w.educated() < SCHOOLED.of(w.seats().min(w.population()));
     let pupils = w.groups.iter().filter(|(_, g)| room && new(g));
     let pupil = pupils
-        .filter(|(_, g)| g.contentment() >= LEARNS_AT)
+        .filter(|(_, g)| g.mood() == Mood::Happy)
         .max_by_key(|(e, g)| (g.amount, std::cmp::Reverse(*e)))
         .map(|(e, _)| e);
     // A lesson at church waits while a priest is still learning.
@@ -176,9 +185,9 @@ pub fn leave(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// While people are content and there is a bed to spare, somebody moves in every few days.
+/// While people are content on average and there is a bed to spare, somebody moves in every few days.
 pub fn arrive(w: &mut Town, events: &mut Vec<Event>) {
-    let welcoming = w.contentment() >= WELCOMING && w.beds() > w.population();
+    let welcoming = Mood::at(w.happiness()) >= Mood::Content && w.beds() > w.population();
     if !welcoming {
         w.set_since_arrival(0);
         return;
