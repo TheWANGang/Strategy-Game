@@ -4,12 +4,13 @@
 //! A flock drifts. Time is cut into bites: at each the whole flock has a middle a little further
 //! on, and every beast a place of its own about it, always on the same side, so that they move
 //! off one after the other, much the same way, and never stand in each other. Between two moves
-//! they graze or lie and chew. The young keep to their mothers' sides, and some play. As with
+//! they graze or lie and chew. The young keep to their mothers' sides, and some play:
+//! a few dashes this way and that, no two alike, with a stop to look about after each. As with
 //! everybody else, where one is follows from the clock alone.
 
 use glam::DVec2;
 
-use super::citizens::{mix, settled, share, stroll, turn, walk_s, Act, Citizen, Crowd, Dress, Footing, Load};
+use super::citizens::{mix, settled, share, stroll, turn, walk_s, Act, Citizen, Crowd, Dress, Footing, Load, EASE_S};
 use super::settlement::{hash_at, Rect, Settlement, Stock};
 
 /// How each kind of beast keeps to its herd.
@@ -28,9 +29,9 @@ struct Ways {
     young: f64,
     /// How many bites of a hundred they spend lying down.
     lie: f64,
-    /// From a mother to her young, the ring it plays in, and how fast it runs.
+    /// From a mother to her young, how far it runs from there in play, and how fast.
     beside_m: f64,
-    ring_m: f64,
+    reach_m: f64,
     fast: f64,
     /// Mother, father and young.
     dress: [Dress; 3],
@@ -47,7 +48,7 @@ const SHEEP: Ways = Ways {
     young: 0.6,
     lie: 0.24,
     beside_m: 1.75,
-    ring_m: 0.95,
+    reach_m: 4.0,
     fast: 2.6,
     dress: [Dress::Sheep, Dress::Ram, Dress::Lamb],
     herder: Dress::Wayfarer,
@@ -63,7 +64,7 @@ const CATTLE: Ways = Ways {
     young: 0.5,
     lie: 0.32,
     beside_m: 2.5,
-    ring_m: 1.5,
+    reach_m: 7.0,
     fast: 3.4,
     dress: [Dress::Cow, Dress::Bull, Dress::Calf],
     herder: Dress::Farmer,
@@ -71,6 +72,58 @@ const CATTLE: Ways = Ways {
 
 /// How much slower one turns to graze than people turn to what they do.
 const TURN: f64 = 3.0;
+
+/// One run of a young one at play: a bent way from one stop to the next.
+struct Dash {
+    from: DVec2,
+    to: DVec2,
+    /// How far it bows to one side, and swings to both (m).
+    bow: f64,
+    weave: f64,
+    /// Distance along at each of its steps.
+    along: [f64; Dash::STEPS + 1],
+}
+
+impl Dash {
+    const STEPS: usize = 16;
+
+    fn new(from: DVec2, to: DVec2, bow: f64, weave: f64) -> Self {
+        let mut d = Self { from, to, bow, weave, along: [0.0; Self::STEPS + 1] };
+        for i in 1..=Self::STEPS {
+            d.along[i] = d.along[i - 1] + d.point(i - 1).distance(d.point(i));
+        }
+        d
+    }
+
+    fn side(&self) -> DVec2 {
+        (self.to - self.from).normalize_or(DVec2::X).perp()
+    }
+
+    /// `u` from 0 to 1 along it.
+    fn pos(&self, u: f64) -> DVec2 {
+        self.from.lerp(self.to, u) + self.side() * (self.bow * 4.0 * u * (1.0 - u) + self.weave * (u * std::f64::consts::TAU).sin())
+    }
+
+    fn ahead(&self, u: f64) -> DVec2 {
+        let swing = self.weave * std::f64::consts::TAU * (u * std::f64::consts::TAU).cos();
+        (self.to - self.from + self.side() * (self.bow * 4.0 * (1.0 - 2.0 * u) + swing)).normalize_or(DVec2::X)
+    }
+
+    fn point(&self, step: usize) -> DVec2 {
+        self.pos(step as f64 / Self::STEPS as f64)
+    }
+
+    fn length(&self) -> f64 {
+        self.along[Self::STEPS]
+    }
+
+    /// The `u` that is `s` metres along.
+    fn at(&self, s: f64) -> f64 {
+        let i = self.along.partition_point(|a| *a <= s).clamp(1, Self::STEPS);
+        let (a, b) = (self.along[i - 1], self.along[i]);
+        (((s - a) / (b - a).max(1e-9)).min(1.0) + (i - 1) as f64) / Self::STEPS as f64
+    }
+}
 
 pub struct Flock {
     ways: &'static Ways,
@@ -145,7 +198,7 @@ impl Flock {
         glam::DVec3::new(m.x, 0.0, m.y)
     }
 
-    fn at(&self, k: u32, time_s: f64, beside: DVec2, late_s: f64) -> (DVec2, DVec2, f64, f64, Act, f64, f64) {
+    fn at(&self, k: u32, time_s: f64, beside: DVec2, late_s: f64) -> (DVec2, DVec2, f64, f64, Act, f64, f64, i64) {
         let (n, t) = self.bite(time_s);
         let id = beast_id(self.seed, k);
         let sets_off = |n: i64| share(mix(id, n as u32), 10) * self.ways.dawdle_s + late_s;
@@ -160,7 +213,7 @@ impl Flock {
         let walking = walk_s(length, self.ways.speed);
         if since < walking {
             let (s, pace) = stroll(since, length, self.ways.speed);
-            return (from + came * s, came, s, pace, Act::Walk, 0.0, 0.0);
+            return (from + came * s, came, s, pace, Act::Walk, 0.0, 0.0, n);
         }
         let busy = since - walking;
         let left = self.ways.bite_s + sets_off(n + 1) - sets_off(n) - since;
@@ -169,7 +222,7 @@ impl Flock {
         let own = DVec2::from_angle((share(mix(id, n as u32), 11) - 0.5) * 2.4).rotate(came);
         let from = if busy < left { came } else { (next - to).normalize_or(came) };
         let act = if share(mix(id, n as u32), 12) < self.ways.lie { Act::Nap } else { Act::Graze };
-        (to, turn(from, own, sets), 0.0, settled(busy, left), act, busy, left)
+        (to, turn(from, own, sets), 0.0, settled(busy, left), act, busy, left, n)
     }
 
     fn citizen(&self, k: u32, time_s: f64) -> Citizen {
@@ -178,27 +231,99 @@ impl Flock {
         Citizen { id: beast_id(self.seed, k), pos, ahead, footing: Footing::Ground, act, load: Load::None, dress, child: false, walked, pace }
     }
 
-    /// The `k`-th mother's young: at her side, off a moment after her, and at times beside itself.
+    /// The `k`-th mother's young: at her side, off a moment after her, and at times at play.
     fn little(&self, k: u32, time_s: f64) -> Citizen {
-        const LAPS: f64 = 3.0;
-        let (ring_m, fast) = (self.ways.ring_m, self.ways.fast);
         let id = beast_id(self.seed, 100 + k);
         let out = DVec2::from_angle(share(id, 13) * std::f64::consts::TAU);
-        let (pos, ahead, walked, pace, act, busy, left) = self.at(k, time_s, out * self.ways.beside_m, 1.3);
+        let (pos, ahead, walked, pace, act, busy, left, n) = self.at(k, time_s, out * self.ways.beside_m, 1.3);
         let base = Citizen { id, pos, ahead, footing: Footing::Ground, act, load: Load::None, dress: self.ways.dress[2], child: true, walked, pace };
-        // Rounds of a small ring, away from her and back to where it stood.
-        let length = LAPS * std::f64::consts::TAU * ring_m;
-        let from_s = 4.0 + 12.0 * share(id, 14);
-        let run = busy - from_s;
-        if act == Act::Graze && run > 0.0 && left > 2.0 && run < walk_s(length, fast) && mix(id, (time_s / self.ways.bite_s) as i64 as u32 / 64) % 3 != 0 {
-            let (s, pace) = stroll(run, length, fast);
-            let gone = DVec2::from_angle(s / ring_m);
-            let round = gone.rotate(-out);
-            // It turns to the ring as it starts, and back from it as it stops.
-            let ahead = gone.rotate(turn(ahead, (-out).perp(), pace));
-            return Citizen { pos: pos + (out + round) * ring_m, ahead, act: Act::Frisk, walked: s, pace, ..base };
+        // Some are livelier than others, and none plays every time.
+        let bite = mix(id, n as u32);
+        if act != Act::Graze || share(bite, 15) > 0.2 + 0.5 * share(id, 15) {
+            return base;
         }
-        base
+        self.play(n, base, busy, busy + left).unwrap_or(base)
+    }
+
+    /// Where one at play is, `busy` seconds into the `all` it has before it moves on. It ends
+    /// where it began.
+    fn play(&self, n: i64, base: Citizen, busy: f64, all: f64) -> Option<Citizen> {
+        /// Long enough to have turned to graze, and to turn back.
+        const EDGE_S: f64 = 5.0;
+        /// It turns to where it will run at the end of a stop.
+        const TURN_S: f64 = 0.9;
+        let ways = self.ways;
+        let bite = mix(base.id, n as u32);
+        let begins = EDGE_S + 0.4 * all * share(bite, 14);
+        let mut t = busy - begins;
+        let grazing = |to_go: f64| Citizen { pace: base.pace.min(settled(to_go, f64::MAX)), ..base };
+        if t < 0.0 {
+            return Some(grazing(-t));
+        }
+        // The way there and back, at its longest and slowest.
+        let back_s = 2.0 * walk_s(ways.reach_m * 3.0, ways.fast * 0.55) + EDGE_S;
+        let runs = 2 + mix(bite, 16) % 5;
+        let grown: Vec<DVec2> = (0..self.grown).map(|k| self.spot(k, n)).collect();
+        let (mut here, mut ahead) = (base.pos, base.ahead);
+        let mut walked = 20.0 * share(bite, 17);
+        for i in 0..=runs {
+            let own = mix(bite, 200 + i);
+            // Mostly off again at once, now and then after a good look round.
+            let wait = TURN_S + 5.0 * share(own, 1).powi(3);
+            let home = i == runs || busy - t + wait + back_s > all;
+            let dash = self.dash(own, here, base.pos, home, &grown);
+            let towards = dash.ahead(0.0);
+            if t < wait {
+                let ahead = turn(ahead, towards, settled((t - wait + TURN_S).max(0.0) * EASE_S / TURN_S, f64::MAX));
+                return Some(Citizen { pos: here, ahead, act: Act::Stand, walked, pace: 0.0, ..base });
+            }
+            t -= wait;
+            let fast = ways.fast * (0.55 + 0.6 * share(own, 2));
+            let run_s = walk_s(dash.length(), fast);
+            if t < run_s {
+                let (s, pace) = stroll(t, dash.length(), fast);
+                let u = dash.at(s);
+                return Some(Citizen { pos: dash.pos(u), ahead: dash.ahead(u), act: Act::Frisk, walked: walked + s, pace, ..base });
+            }
+            t -= run_s;
+            walked += dash.length();
+            (here, ahead) = (dash.to, dash.ahead(1.0));
+            if home {
+                break;
+            }
+        }
+        if t < TURN_S {
+            let ahead = turn(ahead, base.ahead, settled(t * EASE_S / TURN_S, f64::MAX));
+            return Some(Citizen { ahead, act: Act::Stand, pace: 0.0, ..base });
+        }
+        Some(grazing(t - TURN_S))
+    }
+
+    /// A run from `here`: `home`, or to somewhere about it. Of a few it takes the first that
+    /// goes clear of the `grown`, or else the clearest.
+    fn dash(&self, own: u32, here: DVec2, home: DVec2, ends: bool, grown: &[DVec2]) -> Dash {
+        let clear_m = self.ways.beside_m * 0.65;
+        let mut best = (f64::MIN, None);
+        for i in 0..5 {
+            let r = |k: u32| share(mix(own, i), k);
+            let to = if ends { home } else { home + DVec2::from_angle(r(3) * std::f64::consts::TAU) * self.ways.reach_m * (0.3 + 0.7 * r(4)) };
+            let far = here.distance(to);
+            let dash = Dash::new(here, to, (r(5) - 0.5) * 0.5 * far, (r(6) - 0.5) * 0.14 * far);
+            let room = (0..=Dash::STEPS).map(|k| {
+                let p = dash.point(k);
+                let near = grown.iter().map(|g| g.distance(p)).fold(f64::MAX, f64::min);
+                near - 10.0 * self.pasture.distance(p)
+            });
+            // Hardly a run at all counts against it too.
+            let room = room.fold(f64::MAX, f64::min) - if !ends && far < self.ways.reach_m * 0.35 { clear_m } else { 0.0 };
+            if room > best.0 {
+                best = (room, Some(dash));
+            }
+            if room > clear_m {
+                break;
+            }
+        }
+        best.1.expect("there are some to choose from")
     }
 
     /// Whoever minds them stands a little way off and looks on, leaning on a staff.
@@ -260,6 +385,34 @@ mod tests {
                     last = now;
                 }
             }
+        }
+    }
+
+    /// Bouts of play differ in length and in where they go, and turn both ways.
+    #[test]
+    fn no_two_games_are_alike() {
+        for f in some().iter().filter(|f| f.young > 0) {
+            let (mut runs, mut left, mut right) = (Vec::new(), 0, 0);
+            for k in 0..f.young {
+                let (mut last, mut began) = (f.little(k, 0.0), None);
+                for i in 1..30_000 {
+                    let now = f.little(k, f64::from(i) * 0.1);
+                    if now.act == Act::Frisk {
+                        began.get_or_insert(now.pos);
+                        let bend = last.ahead.angle_to(now.ahead);
+                        left += u32::from(bend > 0.01);
+                        right += u32::from(bend < -0.01);
+                    } else if let Some(from) = began.take() {
+                        runs.push(now.pos.distance(from));
+                    }
+                    last = now;
+                }
+            }
+            let mean = runs.iter().sum::<f64>() / runs.len() as f64;
+            let spread = (runs.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / runs.len() as f64).sqrt();
+            println!("{} runs, {mean:.1} m, spread {spread:.1}, bends {left} {right}", runs.len());
+            assert!(runs.len() > 5 && spread > mean * 0.2, "{} runs of {mean} m, spread {spread}", runs.len());
+            assert!(left.min(right) * 4 > left.max(right), "{left} bends one way, {right} the other");
         }
     }
 

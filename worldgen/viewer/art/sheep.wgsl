@@ -82,7 +82,7 @@ fn sheep_figure(id: u32, act: u32, dress: u32, stride: f32, pace: f32, t: f32, t
     let walk = select(0.0, pace, act == ACT_WALK || act == ACT_FRISK);
     let graze = select(0.0, pace, act == ACT_GRAZE);
     let rest = select(0.0, pace, act == ACT_NAP);
-    let frisk = select(0.0, pace, act == ACT_FRISK);
+    let frisk = select(0.0, pace * gambol(id, stride), act == ACT_FRISK);
 
     // A lamb is all leg, a ewe all wool.
     let wool = select(1.0, 0.72, lamb) * (0.95 + 0.12 * citizen_rnd(id, 7u));
@@ -138,7 +138,7 @@ fn sheep_figure(id: u32, act: u32, dress: u32, stride: f32, pace: f32, t: f32, t
             // Diagonal pairs, as a sheep trots.
             let ph = turn + select(0.0, 3.14159265, (i == 0u) || (i == 3u));
             let hip = select(rump + vec3<f32>(0.03, 0.0, 0.0), chest - vec3<f32>(0.02, 0.0, 0.0), front);
-            let gait = vec3<f32>(0.12 * sin(ph), 0.05 * max(cos(ph), 0.0), 0.0) * walk * (1.0 - frisk);
+            let gait = vec3<f32>(0.12 * sin(ph), 0.05 * max(cos(ph), 0.0), 0.0) * walk * (1.0 - min(frisk, 1.0));
             let fling = vec3<f32>(select(-0.14, 0.14, front), 0.0, 0.0) * bound;
             var hoof = vec3<f32>(hip.x, 0.02, z) + gait + fling;
             hoof.y += 0.2 * bound;

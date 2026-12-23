@@ -56,7 +56,7 @@ fn cow_figure(id: u32, act: u32, dress: u32, stride: f32, pace: f32, t: f32, tal
     let shaggy = breed == CATTLE_HIGHLAND;
     let turn = stride * 6.2831853;
     let walk = select(0.0, pace, act == ACT_WALK || act == ACT_FRISK);
-    let frisk = select(0.0, pace, act == ACT_FRISK);
+    let frisk = select(0.0, pace * gambol(id, stride), act == ACT_FRISK);
     let graze = select(0.0, pace, act == ACT_GRAZE);
     let rest = select(0.0, pace, act == ACT_NAP);
 
@@ -115,7 +115,7 @@ fn cow_figure(id: u32, act: u32, dress: u32, stride: f32, pace: f32, t: f32, tal
             let ph = turn + f32(i & 1u) * 3.14159265 - select(0.0, 1.5707963, fore);
             let z = s * 0.08 * girth;
             let top = select(hips + vec3<f32>(0.0, -0.09, z), withers + vec3<f32>(0.01, -0.11, z), fore);
-            let going = vec3<f32>(0.13 * sin(ph), 0.055 * max(cos(ph), 0.0), 0.0) * walk * (1.0 - frisk);
+            let going = vec3<f32>(0.13 * sin(ph), 0.055 * max(cos(ph), 0.0), 0.0) * walk * (1.0 - min(frisk, 1.0));
             var hoof = vec3<f32>(top.x + select(-0.015, 0.015, fore), 0.02, z) + going;
             hoof += vec3<f32>(select(-0.13, 0.12, fore), 0.09, 0.0) * bound;
             var knee = mix(top, hoof, 0.52) + vec3<f32>(select(-0.03, 0.012, fore) + 0.25 * going.x * select(0.0, 1.0, fore), 0.0, 0.0);

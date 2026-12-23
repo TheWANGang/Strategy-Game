@@ -231,7 +231,7 @@ impl Crowd {
         });
         self.people.push(CitizenInst {
             pos_yaw: [p.x, p.y, p.z, c.ahead.to_angle() as f32],
-            gait: [(c.walked / (stride * tall)).rem_euclid(1.0) as f32, c.pace as f32, tall as f32, footing],
+            gait: [(c.walked / (stride * tall)).rem_euclid(if c.act == Act::Frisk { 64.0 } else { 1.0 }) as f32, c.pace as f32, tall as f32, footing],
             who: [c.id, c.act as u32 | (c.load as u32) << 4 | (c.dress as u32) << 8, 0, 0],
             deck,
             deck_size,
@@ -240,7 +240,7 @@ impl Crowd {
 }
 
 /// Time taken to get up to walking speed, to stop, or to turn to something (s).
-const EASE_S: f64 = 0.9;
+pub const EASE_S: f64 = 0.9;
 
 fn ease_s(length: f64, speed: f64) -> f64 {
     EASE_S.min(length / speed)

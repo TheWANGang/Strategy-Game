@@ -256,6 +256,16 @@ fn bell(foot: vec3<f32>, top: vec3<f32>, r_foot: f32, r_top: f32, flat: f32, mat
     return o;
 }
 
+// How high one at play springs at this stride (0: it only runs). Strides are counted to 64 for
+// `ACT_FRISK`, so that each can differ.
+fn gambol(id: u32, stride: f32) -> f32 {
+    let n = u32(max(stride, 0.0));
+    let a = citizen_rnd(id, 64u + n % 64u);
+    let b = citizen_rnd(id, 64u + (n + 1u) % 64u);
+    let spring = select(vec2<f32>(0.0), 0.35 + (vec2<f32>(a, b) - 0.45) * 1.7, vec2<f32>(a, b) > vec2<f32>(0.45));
+    return mix(spring.x, spring.y, smoothstep(0.55, 1.0, fract(stride)));
+}
+
 // `tall`: the figure's height in dabs, which decides how much of it is drawn. `stride` counts
 // double steps, `pace` how far it is into what it does (0: just standing, 1: in full stride or
 // hard at work), so nobody snaps from one pose to another; `t` is the clock.
