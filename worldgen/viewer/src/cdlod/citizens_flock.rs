@@ -7,7 +7,7 @@
 //! they graze or lie and chew. Lambs keep to their mothers' sides, and some play. As with
 //! everybody else, where a sheep is follows from the clock alone.
 
-use glam::{DVec2, DVec3};
+use glam::DVec2;
 
 use super::citizens::{mix, settled, share, stroll, turn, walk_s, Act, Citizen, Crowd, Dress, Footing, Load};
 use super::settlement::{hash_at, Rect, Settlement};
@@ -83,10 +83,10 @@ impl Flock {
 
     /// Where to look to see it.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn site(&self, time_s: f64) -> DVec3 {
+    pub fn site(&self, time_s: f64) -> glam::DVec3 {
         let m = self.middle(self.bite(time_s).0);
         log::info!("flock at {:.0} {:.0}: {} sheep, {} lambs, breed {}", m.x, m.y, self.sheep, self.lambs, sheep_id(self.seed, 0) & 3);
-        DVec3::new(m.x, 0.0, m.y)
+        glam::DVec3::new(m.x, 0.0, m.y)
     }
 
     fn at(&self, k: u32, time_s: f64, beside: DVec2, late_s: f64) -> (DVec2, DVec2, f64, f64, Act, f64, f64) {
