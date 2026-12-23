@@ -134,6 +134,7 @@ impl County {
         }
         let mut new = Town::with(seed, plots, 0, stock).with_resources(resources);
         new.tick = old.tick;
+        new.reach(old.stage());
         old.move_idle(&mut new, FIRST_PEOPLE);
         self.towns.push(new);
         let to = self.towns.len() - 1;
@@ -228,6 +229,9 @@ impl County {
         for (k, t) in self.towns.iter_mut().enumerate() {
             events.extend(t.step(&[]).into_iter().map(|e| (k, e)));
         }
+        // What can be built is the same everywhere.
+        let stage = self.towns.iter().map(Town::stage).max().unwrap_or_default();
+        self.towns.iter_mut().for_each(|t| t.reach(stage));
         for s in &mut self.shipments {
             s.left = s.left.saturating_sub(1);
         }

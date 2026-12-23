@@ -1,9 +1,9 @@
 //! The village demo's rules, in the order [`schedule`] runs them, once a day.
 
 use super::components::{
-    BuildingKind, Education, GRAIN_PER_MEAT, Good, Group, Job, Kind, Mood, Need,
+    BuildingKind, Class, Education, GRAIN_PER_MEAT, Good, Group, Job, Kind, Mood, Need, Stage,
 };
-use super::{BEDS, Event, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, Town};
+use super::{Event, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, TOWNHOUSE_BEDS, Town, met};
 use crate::ecs::{Entity, Permille, Schedule};
 
 /// How far a need recovers, and wears away, in a day at most.
@@ -17,9 +17,11 @@ pub fn schedule() -> Schedule<Town, Event> {
         .then("build", build)
         .then("work", work)
         .then("raise", raise)
+        .then("craft", craft)
         .then("consume", consume)
         .then("services", services)
         .then("learn", learn)
+        .then("rise", rise)
         .then("leave", leave)
         .then("arrive", arrive)
 }
@@ -71,35 +73,52 @@ fn put_up(
 }
 
 /// Everybody whose job makes a good out of nothing else adds a day's worth to the village's stock.
-/// What hunters bring in comes out of the parcel's game, which then wins some of it back. When
-/// that is all gone they are out of work.
+/// Farms and quarries wear out the tools they have. What hunters bring in comes out of the
+/// parcel's game, which then wins some of it back. Whoever works at something the parcel no
+/// longer has, such as game when that is all gone, is out of work.
 pub fn work(w: &mut Town, events: &mut Vec<Event>) {
     let killed = w.makes_thousandths(Job::Hunter);
     for job in Job::ALL {
-        let place = job.workplace().filter(|k| k.uses().is_none());
+        let place = job.workplace().filter(|k| k.uses().is_empty());
         if let Some(good) = place.and_then(BuildingKind::makes) {
             w.add_thousandths(good, w.makes_thousandths(job));
         }
     }
+    let worn: u32 = Job::ALL.into_iter().map(|j| w.wears_out(j).0).sum();
+    w.take_stock(Good::Tools, worn);
     if w.thin_out(killed) {
-        w.lay_off(Job::Hunter, u32::MAX);
         events.push(Event::HuntedOut);
+    }
+    for job in Job::ALL {
+        let needs = job.workplace().and_then(BuildingKind::needs);
+        if needs.is_some_and(|r| !w.has(r)) {
+            w.lay_off(job, u32::MAX);
+        }
     }
 }
 
-/// Herders turn grain into meat, as far as there is grain to spare ([`Town::feed`]): animals
+/// Herders turn grain into meat, as far as there is grain to spare ([`Town::spare`]): animals
 /// never eat what people will need in the next few days.
 pub fn raise(w: &mut Town, _: &mut Vec<Event>) {
     let ready = w.whole(3, w.makes_thousandths(Job::Herder));
-    let meat = ready.min(w.feed(0) / GRAIN_PER_MEAT);
+    let meat = ready.min(w.lots(&w.stock(), BuildingKind::AnimalFarm));
     if w.take_stock(Good::Grain, meat * GRAIN_PER_MEAT) {
         w.add_stock(Good::Meat, meat);
     }
 }
 
-/// Moves a need of every group a day on towards the share of its people who have it met.
+/// Beer, crafts and tools are made out of other goods, as far as there are any to spare. Grain
+/// goes to the animals before it goes to the brewers.
+pub fn craft(w: &mut Town, _: &mut Vec<Event>) {
+    for job in [Job::Brewer, Job::Crafter, Job::Smith] {
+        w.turn(job);
+    }
+}
+
+/// Moves a need of every group that has it a day on towards the share of its people who have it
+/// met.
 fn shift(w: &mut Town, need: Need, share: impl Fn(&Group) -> Permille) {
-    for (_, g) in w.groups.iter_mut() {
+    for (_, g) in w.groups.iter_mut().filter(|(_, g)| g.asks(need)) {
         let (now, share) = (g.need(need), share(g));
         let to = if now < share {
             now.saturating_add(RECOVERS).min(share)
@@ -110,38 +129,49 @@ fn shift(w: &mut Town, need: Need, share: impl Fn(&Group) -> Permille) {
     }
 }
 
-/// People eat ([`Town::meal`]) and homes burn wood ([`Town::hearths`]) from the stock, as far as
-/// it goes and all alike, but for those who gather their own ([`Town::gathers`]): they always
-/// have something to live on and a fire. The first day there is no longer enough of a good for
-/// all who would have it is told, and not again until there has been.
+/// People eat ([`Town::meal`]), homes burn wood ([`Town::hearths`]), and people have a beer each
+/// and new crafts, from the stock, as far as it goes and all alike. Those who gather their own
+/// ([`Town::gathers`]) always have the food they need and a fire. The first day there is no
+/// longer enough of a good for all who would have it is told, and not again until there has been.
 pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     let kinds = w.groups.iter().map(|(_, g)| g.kind);
     let own: Vec<Kind> = kinds.filter(|k| w.gathers(k)).collect();
-    let but_for_own = |share: Permille| {
+    let but_for_own = |share: [Permille; Class::ALL.len()]| {
         let own = own.clone();
         move |g: &Group| {
             if own.contains(&g.kind) {
                 Permille::ONE
             } else {
-                share
+                share[g.kind.class as usize]
             }
         }
     };
 
-    let meal = w.meal(&w.stock());
-    let (homes, people) = (w.hearths(), w.draws());
-    let burnt = homes.min(w.stock().get(Good::Wood));
-    let warm = people.min(burnt * BEDS);
+    let stock = w.stock();
+    let meal = w.meal(&stock);
+    let homes = w.hearths();
+    let burnt = homes.min(stock.get(Good::Wood));
+    let warm = w.warm(burnt);
+    let (people, crafts) = (w.population(), w.wants_crafts());
+    let drunk = people.min(stock.get(Good::Beer));
+    let taken = crafts.min(stock.get(Good::Crafts));
     shift(w, Need::Food, but_for_own(meal.fed));
-    shift(w, Need::Variety, |_| meal.varied);
-    // Nothing makes beer, wine or mead yet.
-    shift(w, Need::Drinks, |_| Permille::ZERO);
-    shift(w, Need::Warmth, but_for_own(Permille::ratio(warm, people)));
+    shift(w, Need::Variety, |g| meal.varied[g.kind.class as usize]);
+    shift(w, Need::Warmth, but_for_own(warm));
+    // Nothing makes wine or mead yet.
+    let beer = Permille::ratio(drunk, people);
+    shift(w, Need::Drinks, |g| met(g.kind.class, Need::Drinks, [beer]));
+    shift(w, Need::Crafts, |_| Permille::ratio(taken, crafts));
 
     let food = Good::FOOD
         .into_iter()
         .zip(meal.eaten.into_iter().zip(meal.wanted));
-    for (good, (used, wanted)) in food.chain([(Good::Wood, (burnt, homes))]) {
+    let others = [
+        (Good::Wood, (burnt, homes)),
+        (Good::Beer, (drunk, people)),
+        (Good::Crafts, (taken, crafts)),
+    ];
+    for (good, (used, wanted)) in food.chain(others) {
         // Of what there is none of, nobody expects any.
         let enough = used == wanted && w.stock().get(good) > 0;
         w.take_stock(good, used);
@@ -151,18 +181,24 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// A home, a seat in a church with priests and a trading post are had or not. One trading post
-/// does for the whole village.
+/// A home, a seat in a church with priests or in an alehouse with bartenders and beer, and a
+/// trading post are had or not. One trading post does for the whole village. The alehouses pour
+/// what beer is left when people have had theirs at home.
 pub fn services(w: &mut Town, _: &mut Vec<Event>) {
     let post = w.finished(BuildingKind::TradingPost).next().is_some();
     let people = w.population();
-    let (homes, seats) = (
+    let poured = w.poured(w.stock().get(Good::Beer));
+    w.take_stock(Good::Beer, poured);
+    let (homes, seats, ale) = (
         Permille::ratio(w.beds(), people),
         Permille::ratio(w.seats(), people),
+        Permille::ratio(poured, people),
     );
     let post = if post { Permille::ONE } else { Permille::ZERO };
     shift(w, Need::Shelter, |_| homes);
-    shift(w, Need::Community, |_| seats);
+    shift(w, Need::Community, |g| {
+        met(g.kind.class, Need::Community, [seats, ale])
+    });
     shift(w, Need::Connection, |_| post);
 }
 
@@ -193,6 +229,42 @@ pub fn learn(w: &mut Town, events: &mut Vec<Event>) {
         g.kind.education = Education::Basic;
         w.join(g);
         events.push(Event::Learnt);
+    }
+}
+
+/// Happy peasants who can read become townsfolk, whatever their job, as long as there is a bed in
+/// a finished townhouse for them. Once there is anybody who would, or who has, the player can
+/// build more ([`Stage`]).
+pub fn rise(w: &mut Town, events: &mut Vec<Event>) {
+    let rising = w.rising();
+    let homes = w.finished(BuildingKind::Townhouse);
+    let room: u32 = homes.map(|_| TOWNHOUSE_BEDS).sum();
+    let count = rising.min(room.saturating_sub(w.of_class(Class::Townsfolk)));
+    if count > 0 {
+        events.push(Event::Rose { count });
+    }
+    let ready = w.groups.iter().filter(|(_, g)| Town::would_rise(g));
+    let ready: Vec<Entity> = ready.map(|(e, _)| e).collect();
+    let mut left = count;
+    for e in ready {
+        let Some(mut g) = w.take_out(e, left).filter(|_| left > 0) else {
+            break;
+        };
+        left -= g.amount;
+        g.kind.class = Class::Townsfolk;
+        // What they never asked for before they have not had.
+        for n in Need::ALL {
+            if Class::Peasant.asks(n) == 0 {
+                g.set_need(n, Permille::ZERO);
+            }
+        }
+        w.join(g);
+    }
+    if rising > 0 {
+        w.reach(Stage::Rising);
+    }
+    if w.of_class(Class::Townsfolk) > 0 {
+        w.reach(Stage::Townsfolk);
     }
 }
 

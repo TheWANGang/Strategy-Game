@@ -1,6 +1,6 @@
 //! The village demo (ADR 0032, step 5): give people jobs and put up buildings so that they get
-//! what they need. One class of people: the peasant tier of Iulia's town building proposal. A
-//! [`Town`] is one village; a [`county::County`] is several that send each other goods.
+//! what they need. Two classes of people: the peasant and townsfolk tiers of Iulia's town building
+//! proposal. A [`Town`] is one village; a [`county::County`] is several that send each other goods.
 //!
 //! People are not modelled one by one but in groups ([`Group`]): everybody of the same class,
 //! education and job is one entry with an amount.
@@ -25,6 +25,10 @@ use crate::ecs::{Entity, Permille};
 
 /// How many people a house has beds for.
 pub const BEDS: u32 = 4;
+/// How many people a townhouse has beds for.
+pub const TOWNHOUSE_BEDS: u32 = 8;
+/// How many people an alehouse serves with all its bartenders.
+pub const ALEHOUSE_SEATS: u32 = 70;
 /// The meat there is to hunt in a parcel that nobody has hunted in, and the most there can be.
 pub const HUNT_FULL: u32 = 1500;
 /// What hunted woods win back in a day, as a share of what is left, when hardly any is. It falls
@@ -34,7 +38,7 @@ const HUNT_GROWS: Permille = Permille::new(40);
 pub const SEATS: u32 = 50;
 /// How many of those a church serves can have a basic education.
 pub const SCHOOLED: Permille = Permille::new(100);
-/// Days' worth of grain for everybody that is kept from the animals.
+/// Days' worth of grain and firewood for everybody that is kept from animals and workshops.
 pub const KEPT_DAYS: u32 = 5;
 /// Days it takes to learn to read and write, at church or alone.
 pub const LEARNING_DAYS: u32 = 20;
@@ -67,7 +71,8 @@ crate::define_world! {
 /// What the player asks for. The only way anything outside the sim changes the state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Start a building on a free plot. Builders do the rest.
+    /// Start a building on a free plot. Builders do the rest. A townhouse is made out of a
+    /// finished house instead, for peasants who can read and are happy ([`Town::rising`]).
     Build { plot: PlotId, kind: BuildingKind },
     /// Take down whatever is on a plot, finished or not.
     Demolish { plot: PlotId },
@@ -103,6 +108,20 @@ pub enum CommandError {
     NotEnoughWood {
         needs: u32,
     },
+    /// As with wood.
+    NotEnoughStone {
+        needs: u32,
+    },
+    /// The player has not come so far yet.
+    NotYet(Stage),
+    /// A townhouse can only be made out of a finished house.
+    NoHouse(PlotId),
+    /// There is no happy peasant here who can read, to live in a townhouse.
+    NobodyRises,
+    /// Only townsfolk who can read may do the job, and there are too few.
+    NeedsTownsfolk {
+        job: Job,
+    },
     /// More farms are needed and there is no free field for them.
     NoFieldLeft,
 }
@@ -126,6 +145,10 @@ pub enum Event {
     HuntedOut,
     /// Somebody got a basic education, at church or by themselves.
     Learnt,
+    /// Peasants became townsfolk.
+    Rose {
+        count: u32,
+    },
     Arrived,
     Left,
 }
@@ -333,25 +356,35 @@ impl Town {
             }
             self.start_workplaces(job, count - most)?;
         }
-        if job == Job::Priest {
-            self.free_readers(wanted);
+        if job.is_for_townsfolk() && self.to_be_had(job) < wanted {
+            return Err(CommandError::NeedsTownsfolk { job });
+        }
+        if job.is_choosy() {
+            self.free_for(job, wanted);
         }
         // The best educated do the most.
-        let order = |k: &Kind| std::cmp::Reverse(k.education);
+        let order = |k: &Kind| std::cmp::Reverse((job.suits(k), k.education));
         self.change_job(None, Some(job), wanted, order);
         Ok(())
     }
 
-    /// Sees to it that `n` of the idle can read, if so many can at all: idle people who cannot
-    /// take over the jobs of others who can.
-    fn free_readers(&mut self, n: u32) {
-        let idle = |w: &Self, reads| w.people(|k| k.job.is_none() && k.is_educated() == reads);
-        for job in Job::ALL.into_iter().filter(|j| *j != Job::Priest) {
-            let reading = self.people(|k| k.job == Some(job) && k.is_educated());
+    /// How many who suit a job are idle, or do something that anybody could take over.
+    #[must_use]
+    pub fn to_be_had(&self, job: Job) -> u32 {
+        self.people(|k| job.suits(k) && k.job.is_none_or(|j| !j.is_choosy()))
+    }
+
+    /// Sees to it that `n` of the idle suit a job, if so many do at all: idle people who do not
+    /// take over the jobs of those who do.
+    fn free_for(&mut self, job: Job, n: u32) {
+        let idle = |w: &Self, suits| w.people(|k| k.job.is_none() && job.suits(k) == suits);
+        for other in Job::ALL.into_iter().filter(|j| !j.is_choosy()) {
+            let suited = self.people(|k| k.job == Some(other) && job.suits(k));
             let short = n.saturating_sub(idle(self, true));
-            let swap = short.min(reading).min(idle(self, false));
-            self.change_job(Some(job), None, swap, |k| std::cmp::Reverse(k.education));
-            self.change_job(None, Some(job), swap, |k| k.education);
+            let swap = short.min(suited).min(idle(self, false));
+            let order = |k: &Kind| (job.suits(k), k.education);
+            self.change_job(Some(other), None, swap, |k| std::cmp::Reverse(order(k)));
+            self.change_job(None, Some(other), swap, order);
         }
     }
 
@@ -385,10 +418,13 @@ impl Town {
         Ok(())
     }
 
-    /// Pays for a building and pegs it out.
+    /// Pays for a building and pegs it out, in place of what may stand there.
     fn start(&mut self, plot: Entity, kind: BuildingKind) {
         self.take_stock(Good::Wood, kind.wood());
-        let b = self.spawn();
+        self.take_stock(Good::Stone, kind.stone());
+        let old = self.buildings.iter().find(|(_, b)| b.plot == plot);
+        let old = old.map(|(e, _)| e);
+        let b = old.unwrap_or_else(|| self.spawn());
         let work = 0;
         self.buildings.insert(b, Building { kind, plot, work });
     }
@@ -399,8 +435,18 @@ impl Town {
     /// Returns why it could not.
     pub fn can_build(&self, plot: PlotId, kind: BuildingKind) -> Result<Entity, CommandError> {
         let (at, p) = self.plot(plot).ok_or(CommandError::UnknownPlot(plot))?;
-        if self.is_taken(at) {
+        if kind == BuildingKind::Townhouse {
+            let on = self.building_on(plot).map(|(_, b)| b);
+            if !on.is_some_and(|b| b.kind == BuildingKind::House && b.is_finished()) {
+                return Err(CommandError::NoHouse(plot));
+            }
+            if self.rising() == 0 {
+                return Err(CommandError::NobodyRises);
+            }
+        } else if self.is_taken(at) {
             return Err(CommandError::PlotTaken(plot));
+        } else if self.stage() < kind.stage() {
+            return Err(CommandError::NotYet(kind.stage()));
         }
         if p.ground != kind.ground() {
             return Err(CommandError::WrongGround(kind.ground()));
@@ -415,7 +461,37 @@ impl Town {
         if self.stock().get(Good::Wood) < needs {
             return Err(CommandError::NotEnoughWood { needs });
         }
+        let needs = kind.stone();
+        if self.stock().get(Good::Stone) < needs {
+            return Err(CommandError::NotEnoughStone { needs });
+        }
         Ok(at)
+    }
+
+    /// How far the player has come, which decides what can be built.
+    #[must_use]
+    pub fn stage(&self) -> Stage {
+        let mut all = self.village.iter();
+        all.next().map_or(Stage::Peasants, |(_, v)| v.stage)
+    }
+
+    /// Notes that the player has come this far, here or elsewhere.
+    fn reach(&mut self, stage: Stage) {
+        if let Some((_, v)) = self.village.iter_mut().next() {
+            v.stage = v.stage.max(stage);
+        }
+    }
+
+    /// Whether people like these would become townsfolk if they had a place in a townhouse.
+    fn would_rise(g: &Group) -> bool {
+        g.kind.class == Class::Peasant && g.kind.is_educated() && g.mood() == Mood::Happy
+    }
+
+    /// Peasants who can read, are happy and only want a townhouse to become townsfolk.
+    #[must_use]
+    pub fn rising(&self) -> u32 {
+        let of = self.groups.iter().filter(|(_, g)| Self::would_rise(g));
+        of.map(|(_, g)| g.amount).sum()
     }
 
     fn is_taken(&self, plot: Entity) -> bool {
@@ -460,10 +536,17 @@ impl Town {
         self.people(|_| true)
     }
 
-    /// Beds in finished houses, taken or not.
+    /// Beds in finished houses, taken or not. Anybody can have any of them. A house that is being
+    /// made into a townhouse keeps those it had.
     #[must_use]
     pub fn beds(&self) -> u32 {
-        count(self.finished(BuildingKind::House)).saturating_mul(BEDS)
+        self.buildings.iter().map(|(_, b)| b.beds()).sum()
+    }
+
+    /// How many live here of a class.
+    #[must_use]
+    pub fn of_class(&self, class: Class) -> u32 {
+        self.people(|k| k.class == class)
     }
 
     #[must_use]
@@ -494,36 +577,109 @@ impl Town {
         self.people(|k| !self.gathers(k))
     }
 
-    /// What people would eat in a day from `stock`. Each eats one thing to live on and, if there
-    /// is enough for that, one more of another kind because they want it. Of the kinds there
-    /// are, as much of each is eaten, as far as it goes. Those who gather their own live on
-    /// grain, and take only the other kind from the stock.
+    /// How many of a class live off the village's stock.
+    fn draws_of(&self, class: Class) -> u32 {
+        self.people(|k| k.class == class && !self.gathers(k))
+    }
+
+    /// What people would eat in a day from `stock`. First each eats one thing to live on; then
+    /// those whose class needs two kinds a second one; then each one more because they want it.
+    /// Of the kinds there are, as much of each is eaten, as far as it goes. Those who gather
+    /// their own have what they need, and take only what they want from the stock, no grain.
     #[must_use]
     pub fn meal(&self, stock: &Stock) -> Meal {
         let (all, drawing) = (self.population(), self.draws());
+        let there = Good::FOOD.map(|g| stock.get(g));
         let most = Good::FOOD.map(|g| match (stock.get(g), g) {
             (0, _) => 0,
             (_, Good::Grain) => drawing,
             _ => all,
         });
-        let there = Good::FOOD.map(|g| stock.get(g));
-        let asked = drawing + all;
+        // Nobody asks for one kind more than there are. Townsfolk need two, and want a third.
+        let is_there = |g: &&Good| stock.get(**g) > 0;
+        let kinds = count(Good::FOOD.iter().filter(is_there));
+        let but_grain = count(
+            Good::FOOD
+                .iter()
+                .filter(is_there)
+                .filter(|g| **g != Good::Grain),
+        );
+        let townsfolk = |asks: bool, n| if asks { n } else { 0 };
+        let second = townsfolk(kinds > 1, self.draws_of(Class::Townsfolk));
+        let third = townsfolk(but_grain > 1, self.of_class(Class::Townsfolk));
+        let want = self.of_class(Class::Peasant) + third;
+
+        let asked = drawing + second + want;
         let eaten = share_out(asked, [0, 1, 2].map(|k| most[k].min(there[k])));
         let sum: u32 = eaten.iter().sum();
-        let fed = sum.min(drawing);
+        let firsts = sum.min(drawing);
+        let seconds = (sum - firsts).min(second);
+        let varied = Permille::ratio(sum - firsts - seconds, want);
+        let have = [
+            Permille::ratio(firsts, drawing),
+            Permille::ratio(seconds, second),
+        ];
         Meal {
             eaten,
             wanted: share_out(asked, most),
-            fed: Permille::ratio(fed, drawing),
-            varied: Permille::ratio(sum - fed, all),
+            fed: Class::ALL.map(|c| met(c, Need::Food, have)),
+            varied: [varied, if third > 0 { varied } else { Permille::ZERO }],
         }
     }
 
-    /// The homes that burn the village's wood: one for every [`BEDS`] people who do not gather
-    /// their own. Each burns one a day.
+    /// The homes of a class that burn the village's wood: one for as many as share one
+    /// ([`Class::share_a_home`]) of those who do not gather their own.
+    fn hearths_of(&self, class: Class) -> u32 {
+        self.draws_of(class).div_ceil(class.share_a_home())
+    }
+
+    /// The homes that burn the village's wood. Each burns one a day.
     #[must_use]
     pub fn hearths(&self) -> u32 {
-        self.draws().div_ceil(BEDS)
+        Class::ALL.into_iter().map(|c| self.hearths_of(c)).sum()
+    }
+
+    /// The share of each class, but for those who gather their own, who have a fire at home when
+    /// `wood` is burnt, shared alike by all homes.
+    fn warm(&self, wood: u32) -> [Permille; Class::ALL.len()] {
+        // Whole homes; the odd one goes to peasants.
+        let in_town = (wood * self.hearths_of(Class::Townsfolk))
+            .checked_div(self.hearths())
+            .unwrap_or(0);
+        let burnt = [wood - in_town, in_town];
+        Class::ALL.map(|c| {
+            let people = self.draws_of(c);
+            Permille::ratio(burnt[c as usize] * c.share_a_home(), people)
+        })
+    }
+
+    /// Crafts that people take home in a day, if there are enough.
+    fn wants_crafts(&self) -> u32 {
+        self.people(|k| k.class.asks(Need::Crafts) > 0)
+    }
+
+    /// How many people the alehouses have room for, with the bartenders there are.
+    #[must_use]
+    pub fn alehouse_seats(&self) -> u32 {
+        let (_, each) = BuildingKind::Alehouse
+            .places()
+            .unwrap_or((Job::Bartender, 1));
+        let places = self.places(Job::Bartender).unwrap_or(0);
+        let bartenders = self.workers(Job::Bartender).min(places);
+        bartenders.saturating_mul(ALEHOUSE_SEATS / each)
+    }
+
+    /// How many people the alehouses will serve in a day as things are.
+    #[must_use]
+    pub fn alehouse_guests(&self) -> u32 {
+        let beer = self.day().stock.get(Good::Beer);
+        self.poured(beer.saturating_sub(self.population()))
+    }
+
+    /// How many people the alehouses serve in a day out of `beer`: each has one there, besides
+    /// what they have at home.
+    fn poured(&self, beer: u32) -> u32 {
+        self.alehouse_seats().min(self.population()).min(beer)
     }
 
     /// People with a basic education.
@@ -595,6 +751,27 @@ impl Town {
         self.makes_thousandths(job) / 1000
     }
 
+    /// The tools that places where a job is done wear out in a day, one for each that is worked
+    /// in, and how many they would if there were enough. Farms get theirs before quarries.
+    #[must_use]
+    pub fn wears_out(&self, job: Job) -> (u32, u32) {
+        let mut left = self.stock().get(Good::Tools);
+        for (j, kind) in Job::ALL.map(|j| (j, j.workplace())) {
+            let Some(kind) = kind.filter(|k| k.takes_tools()) else {
+                continue;
+            };
+            let each = kind.places().map_or(1, |(_, n)| n);
+            let at_it = self.workers(j).min(self.places(j).unwrap_or(0));
+            let wanted = at_it.div_ceil(each);
+            let used = wanted.min(left);
+            left -= used;
+            if j == job {
+                return (used, wanted);
+            }
+        }
+        (0, 0)
+    }
+
     fn makes_thousandths(&self, job: Job) -> u32 {
         let Some(kind) = job.workplace() else {
             return 0;
@@ -620,6 +797,9 @@ impl Town {
         }
         let full = share * u64::from(kind.output()) * u64::from(self.hands(job));
         let made = full / (u64::from(places) * u64::from(workers) * 1000);
+        // Twice as much where there are tools.
+        let (tools, wanted) = self.wears_out(job);
+        let made = made + made * u64::from(tools) / u64::from(wanted.max(1));
         let made = u32::try_from(made).unwrap_or(u32::MAX);
         match job {
             Job::Hunter => made.min(self.hunt_thousandths()),
@@ -636,16 +816,28 @@ impl Town {
         priests.saturating_mul(each)
     }
 
-    /// How well a need is met, averaged over everybody. Zero in an empty village.
+    /// How well a need is met, averaged over everybody who has it. Zero if nobody does.
     #[must_use]
     pub fn need(&self, n: Need) -> Permille {
-        self.average(|p| p.need(n))
+        self.average(|g| g.asks(n), |g| g.need(n))
+    }
+
+    /// The same for one class.
+    #[must_use]
+    pub fn need_of(&self, class: Class, n: Need) -> Permille {
+        self.average(|g| g.kind.class == class && g.asks(n), |g| g.need(n))
     }
 
     /// The average happiness.
     #[must_use]
     pub fn happiness(&self) -> Permille {
-        self.average(Group::happiness)
+        self.average(|_| true, Group::happiness)
+    }
+
+    /// The average happiness of a class.
+    #[must_use]
+    pub fn happiness_of(&self, class: Class) -> Permille {
+        self.average(|g| g.kind.class == class, Group::happiness)
     }
 
     /// What those doing a job get done together, in thousandths of a day's work.
@@ -654,12 +846,13 @@ impl Town {
         doing.map(|(_, g)| g.amount.saturating_mul(g.speed())).sum()
     }
 
-    fn average(&self, of: impl Fn(&Group) -> Permille) -> Permille {
-        let all = self.groups.iter();
-        let sum: u64 = all
-            .map(|(_, g)| u64::from(of(g).get()) * u64::from(g.amount))
-            .sum();
-        let mean = sum.checked_div(u64::from(self.population())).unwrap_or(0);
+    fn average(&self, whose: impl Fn(&Group) -> bool, of: impl Fn(&Group) -> Permille) -> Permille {
+        let all = self.groups.iter().filter(|(_, g)| whose(g));
+        let (sum, n) = all.fold((0u64, 0u64), |(sum, n), (_, g)| {
+            let amount = u64::from(g.amount);
+            (sum + u64::from(of(g).get()) * amount, n + amount)
+        });
+        let mean = sum.checked_div(n).unwrap_or(0);
         Permille::new(u16::try_from(mean).unwrap_or(1000))
     }
 
@@ -673,46 +866,87 @@ impl Town {
             .unwrap_or_default()
     }
 
-    /// Grain there is for the animals when `coming` more is in: what is left over when
-    /// [`KEPT_DAYS`] of grain for everybody are put by.
-    #[must_use]
-    pub fn feed(&self, coming: u32) -> u32 {
-        let kept = self.population() * KEPT_DAYS;
-        (self.stock().get(Good::Grain) + coming).saturating_sub(kept)
+    /// What there is of a good in `stock` for animals and workshops: what is left over when
+    /// [`KEPT_DAYS`] of grain and firewood for everybody are put by.
+    fn spare(&self, stock: &Stock, g: Good) -> u32 {
+        let kept = match g {
+            Good::Grain => self.population() * KEPT_DAYS,
+            Good::Wood => self.hearths() * KEPT_DAYS,
+            _ => 0,
+        };
+        stock.get(g).saturating_sub(kept)
     }
 
-    /// The meat herders get out of their animals in a day: less than they could
-    /// ([`Town::makes`]) if there is too little feed.
+    /// How many lots a kind of building could make of what `stock` has to spare.
+    fn lots(&self, stock: &Stock, kind: BuildingKind) -> u32 {
+        let uses = kind.uses().iter();
+        let most = uses.map(|(g, n)| self.spare(stock, *g) / n).min();
+        most.unwrap_or(u32::MAX)
+    }
+
+    /// What a job makes in a day as things are: less than it could ([`Town::makes`]) if there is
+    /// too little of what it takes.
+    #[must_use]
+    pub fn turns_out(&self, job: Job) -> u32 {
+        self.day().made[job as usize]
+    }
+
+    /// The meat herders get out of their animals in a day.
     #[must_use]
     pub fn raised(&self) -> u32 {
-        let feed = self.feed(self.makes(Job::Farmer));
-        self.makes(Job::Herder).min(feed / GRAIN_PER_MEAT)
+        self.turns_out(Job::Herder)
     }
 
-    /// What comes in of a good in a day.
-    fn comes_in(&self, g: Good) -> u32 {
-        let at_it = |j: &Job| j.workplace().and_then(BuildingKind::makes) == Some(g);
-        let made = Job::ALL.into_iter().filter(at_it).map(|j| match j {
-            Job::Herder => self.raised(),
-            _ => self.makes(j),
-        });
-        made.sum()
+    /// What a day's work brings and takes, as things are.
+    fn day(&self) -> Day {
+        let mut day = Day {
+            made: [0; Job::ALL.len()],
+            stock: self.stock(),
+            used: Stock::default(),
+        };
+        let makers = Job::ALL.map(|j| (j, j.workplace().and_then(|k| Some((k, k.makes()?)))));
+        // What takes nothing comes first: the others may take it.
+        for raw in [true, false] {
+            for (job, (kind, good)) in makers.iter().filter_map(|(j, m)| Some((*j, (*m)?))) {
+                if kind.uses().is_empty() != raw {
+                    continue;
+                }
+                let most = self.lots(&day.stock, kind).saturating_mul(kind.lot());
+                let made = self.makes(job).min(most);
+                for (g, n) in kind.uses() {
+                    let used = (made * n).div_ceil(kind.lot());
+                    day.stock.take(*g, used);
+                    day.used.add(*g, used);
+                }
+                day.stock.add(good, made);
+                day.used.add(Good::Tools, self.wears_out(job).0);
+                day.made[job as usize] = made;
+            }
+        }
+        day
     }
 
     /// What a good gains and loses in a day, as things are.
     #[must_use]
     pub fn flow(&self, g: Good) -> (u32, u32) {
-        let fodder = self.raised() * GRAIN_PER_MEAT;
-        let mut stock = self.stock();
-        for g in Good::ALL {
-            stock.add(g, self.comes_in(g));
-        }
-        stock.take(Good::Grain, fodder);
-        let used = match Good::FOOD.iter().position(|f| *f == g) {
-            None => self.hearths(),
-            Some(k) => self.meal(&stock).eaten[k] + if g == Good::Grain { fodder } else { 0 },
+        let day = self.day();
+        let makes = |j: &Job| j.workplace().and_then(BuildingKind::makes) == Some(g);
+        let made = Job::ALL.into_iter().filter(makes);
+        let made = made.map(|j| day.made[j as usize]).sum();
+        let there = day.stock.get(g);
+        let consumed = match g {
+            Good::Wood => self.hearths(),
+            Good::Beer => {
+                let home = self.population().min(there);
+                home + self.poured(there - home)
+            }
+            Good::Crafts => self.wants_crafts().min(there),
+            _ => match Good::FOOD.iter().position(|f| *f == g) {
+                Some(k) => self.meal(&day.stock).eaten[k],
+                None => 0,
+            },
         };
-        (self.comes_in(g), used)
+        (made, consumed + day.used.get(g))
     }
 
     fn add_stock(&mut self, g: Good, n: u32) {
@@ -734,6 +968,26 @@ impl Town {
     fn take_stock(&mut self, g: Good, n: u32) -> bool {
         let mut all = self.village.iter_mut();
         all.next().is_some_and(|(_, v)| v.stock.take(g, n))
+    }
+
+    /// Has everybody who does a job that takes other goods make what they can out of what there is.
+    /// What does not make a whole lot is kept for tomorrow, but no work that there was nothing for.
+    fn turn(&mut self, job: Job) {
+        let Some((kind, good)) = job.workplace().and_then(|k| Some((k, k.makes()?))) else {
+            return;
+        };
+        let made = self.makes_thousandths(job);
+        let lot = kind.lot() * 1000;
+        let ready = self.village.iter_mut().next().map_or(0, |(_, v)| {
+            let all = v.spare_goods[good as usize].saturating_add(made);
+            v.spare_goods[good as usize] = all % lot;
+            all / lot
+        });
+        let lots = ready.min(self.lots(&self.stock(), kind));
+        for (g, n) in kind.uses() {
+            self.take_stock(*g, lots * n);
+        }
+        self.add_stock(good, lots * kind.lot());
     }
 
     /// Notes whether there was enough of a good today. True if there no longer is.
@@ -863,9 +1117,27 @@ pub struct Meal {
     /// What they would eat if there were enough of every kind there is any of.
     pub wanted: [u32; Good::FOOD.len()],
     /// How many of those who live off the stock have something to live on.
-    pub fed: Permille,
-    /// How many of all have a second kind.
-    pub varied: Permille,
+    /// By class, as those of one that needs two kinds may have half of it.
+    pub fed: [Permille; Class::ALL.len()],
+    /// How many of all of each class have one kind more than they need.
+    pub varied: [Permille; Class::ALL.len()],
+}
+
+/// What a day's work brings and takes ([`Town::day`]).
+struct Day {
+    /// By job.
+    made: [u32; Job::ALL.len()],
+    /// What there is after it, before anybody eats.
+    stock: Stock,
+    used: Stock,
+}
+
+/// How far a class has a need met, when the shares of its people who have each of the things
+/// that meet it are `have`. The things make up for each other, up to as many as it asks for.
+fn met<const N: usize>(class: Class, n: Need, have: [Permille; N]) -> Permille {
+    let sum: u32 = have.iter().map(|p| u32::from(p.get())).sum();
+    let met = sum.checked_div(class.asks(n)).unwrap_or(0);
+    Permille::new(u16::try_from(met).unwrap_or(1000))
 }
 
 /// Shares `n` out as evenly as can be, with no more than `most` of each.
