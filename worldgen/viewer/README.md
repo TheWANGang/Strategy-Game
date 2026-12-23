@@ -39,9 +39,9 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 "Play the village demo" in the World panel (or `VIEWER_TOWN=1` natively, `?town=1` in the
 browser) empties the first village for you to build up, and lets you found more: the first step of
 [ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Give peasants jobs (farmer,
-herder, woodcutter, hunter, fisher, priest, builder) and put up houses, farms, animal farms, woodcutter's huts, huntsman's
-cabins, fisheries, churches and a trading post, so that everybody has grain, wood, meat, a home, a church and
-a trading post. Content villages with a free bed grow.
+tree keeper, herder, woodcutter, hunter, fisher, priest, builder) and put up houses, farms, orchards, animal farms, woodcutter's huts, huntsman's
+cabins, fisheries, churches and a trading post, so that everybody has food of two kinds,
+warmth, a home, a church and a trading post. Content villages with a trading post and a free bed grow.
 
 Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
 
@@ -51,14 +51,16 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   traders are drawn on the way (`cdlod/citizens_traders.rs`). V goes to the next village.
 - A parcel has resources, each with its own rule for where it is found (`src/resources.rs`).
   Fisheries need fish (parcels by the sea) and a plot within 40 m of any water; they have a landing
-  stage there and boats at sea (`cdlod/boats.rs`). Cabins need hunt (parcels with a large forest). Hunt is used
+  stage there and boats at sea (`cdlod/boats.rs`). Orchards need fruit (parcels with warm summers). Cabins need hunt (parcels with a large forest). Hunt is used
   up and grows back, but once it is all gone it never does, and the cabins are ruins
   (`Town::is_ruin`; drawn by `ParcelState::condition`).
-- A fully staffed farm (5), hut (2) or fishery (2) provides for ten, a cabin (3) for twenty. A hut makes less where there
+- Made in a day, fully staffed: farm (4) 15 grain, orchard (4) 12 fruit, hut (2) 10 wood, fishery (2) 10
+  meat, cabin (3) 20 meat. Each person eats one food a day and one more of another kind if there is
+  any; each home of four burns one wood. A hut makes less where there
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
-- An animal farm (2 herders) makes meat for ten out of 3 grain for each. Animals get only what is
+- An animal farm (2 herders) makes 10 meat a day out of 3 grain for each. Animals get only what is
   left when 5 days' grain is put by for people.
-- Farms, animal farms, churches and trading posts cost wood. Asking for more farmers or herders than
+- Farms, orchards, animal farms, churches and trading posts cost wood. Asking for more farmers, keepers or herders than
   there are places starts a farm by itself, which they build; there is a switch for it.
 - A church needs priests who can read. If nobody can, one at a time teaches themself; after that
   the church teaches one in ten of those it serves. Each level of education makes people work
@@ -66,10 +68,10 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - People are groups, not individuals: everybody with the same class, education and job is one
   entry with an amount ("Groups" in the panel). A need's bar settles at the share of people who
   have it met.
-- Grain, wood and a home are needs, meat, a church and a trading post wants. Needs make 35% of
+- Food, warmth and a home are needs; a second kind of food, a church, drinks (not made yet) and a trading post wants. Needs make 35% of
   happiness and wants the rest. Below 50% people work 10% slower, below 25% 20%; from 50%
-  newcomers come, and from 75% people learn at church.
-- People without work, and builders with nothing to build, gather their own grain and wood. Only
+  newcomers come if there is a trading post, and from 75% people learn at church.
+- People without work, and builders with nothing to build, gather their own food and wood. Only
   those who go without a need for some two weeks leave; the panel says who and when.
 - Building graphics are placeholders: whatever the renderer already had.
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;

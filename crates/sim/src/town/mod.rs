@@ -30,9 +30,6 @@ pub const HUNT_FULL: u32 = 1500;
 /// What hunted woods win back in a day, as a share of what is left, when hardly any is. It falls
 /// evenly to nothing in full woods, so they win back most when half full: 15 meat a day.
 const HUNT_GROWS: Permille = Permille::new(40);
-/// How many people a building that makes a good provides for, fully staffed on the best ground:
-/// all but huntsman's cabins ([`BuildingKind::feeds`]).
-pub const FEEDS: u32 = 10;
 /// How many people a church serves with all its priests.
 pub const SEATS: u32 = 50;
 /// How many of those a church serves can have a basic education.
@@ -48,13 +45,13 @@ pub const GAME_LOST: Permille = Permille::new(100);
 /// Days of misery in a row before somebody leaves.
 pub const LEAVES_AFTER: u32 = 16;
 /// Life is too hard when fewer than this share of a group have had something they cannot live
-/// without of late: grain, wood or a home.
+/// without of late: food, warmth or a home.
 pub const SCARCE: Permille = Permille::new(350);
 /// Days between newcomers while the village is welcoming.
 pub const NEWCOMER_EVERY: u32 = 4;
 /// Who is there on the first day.
 pub const FIRST_PEOPLE: u32 = 8;
-/// What there is on the first day: twenty days' worth, and wood to build with.
+/// What there is on the first day: food for the first weeks, and wood to build with.
 pub const FIRST_STOCK: Stock = Stock::new(320, 240, 160);
 
 crate::define_world! {
@@ -75,10 +72,10 @@ pub enum Command {
     /// Take down whatever is on a plot, finished or not.
     Demolish { plot: PlotId },
     /// Have `count` people do a job, taking more from the idle or making some idle.
-    /// Farmers and herders beyond the places there are get farms started for them, if the village
+    /// Farmers, tree keepers and herders beyond the places there are get farms started for them, if the village
     /// does that.
     SetWorkers { job: Job, count: u32 },
-    /// Whether the village starts farms by itself when more farmers or herders are asked for.
+    /// Whether the village starts farms by itself when more people are asked for who work on one.
     SetBuildsFarms { on: bool },
 }
 
@@ -364,6 +361,9 @@ impl Town {
         let Some(kind) = job.workplace() else {
             return Ok(());
         };
+        if let Some(r) = kind.needs().filter(|r| !self.has(*r)) {
+            return Err(CommandError::NoResource(r));
+        }
         let farms = workers.div_ceil(kind.places().map_or(1, |(_, n)| n));
         let free: Vec<Entity> = self
             .plots
@@ -488,10 +488,42 @@ impl Town {
         }
     }
 
-    /// How many people live off the village's stock of a good.
+    /// How many people live off the village's stock, and do not gather for themselves.
     #[must_use]
-    pub fn draws(&self, g: Good) -> u32 {
-        self.people(|k| !(g.is_gathered() && self.gathers(k)))
+    pub fn draws(&self) -> u32 {
+        self.people(|k| !self.gathers(k))
+    }
+
+    /// What people would eat in a day from `stock`. Each eats one thing to live on and, if there
+    /// is enough for that, one more of another kind because they want it. Of the kinds there
+    /// are, as much of each is eaten, as far as it goes. Those who gather their own live on
+    /// grain, and take only the other kind from the stock.
+    #[must_use]
+    pub fn meal(&self, stock: &Stock) -> Meal {
+        let (all, drawing) = (self.population(), self.draws());
+        let most = Good::FOOD.map(|g| match (stock.get(g), g) {
+            (0, _) => 0,
+            (_, Good::Grain) => drawing,
+            _ => all,
+        });
+        let there = Good::FOOD.map(|g| stock.get(g));
+        let asked = drawing + all;
+        let eaten = share_out(asked, [0, 1, 2].map(|k| most[k].min(there[k])));
+        let sum: u32 = eaten.iter().sum();
+        let fed = sum.min(drawing);
+        Meal {
+            eaten,
+            wanted: share_out(asked, most),
+            fed: Permille::ratio(fed, drawing),
+            varied: Permille::ratio(sum - fed, all),
+        }
+    }
+
+    /// The homes that burn the village's wood: one for every [`BEDS`] people who do not gather
+    /// their own. Each burns one a day.
+    #[must_use]
+    pub fn hearths(&self) -> u32 {
+        self.draws().div_ceil(BEDS)
     }
 
     /// People with a basic education.
@@ -506,7 +538,7 @@ impl Town {
         of.map(|(_, g)| g.amount).sum()
     }
 
-    /// Whether the village starts farms by itself when more farmers or herders are asked for.
+    /// Whether the village starts farms by itself when more people are asked for who work on one.
     #[must_use]
     pub fn builds_farms(&self) -> bool {
         self.village
@@ -522,8 +554,8 @@ impl Town {
         Some(count(self.finished(kind)).saturating_mul(kind.places().map_or(0, |(_, n)| n)))
     }
 
-    /// How many can be given a job. Where farms are started by themselves farmers and
-    /// herders build theirs first, so there it counts those going up.
+    /// How many can be given a job. Where farms are started by themselves those
+    /// who work on them build theirs first, so there it counts those going up.
     #[must_use]
     pub fn most(&self, job: Job) -> Option<u32> {
         if !job.builds_own() || !self.builds_farms() {
@@ -567,7 +599,7 @@ impl Town {
         let Some(kind) = job.workplace() else {
             return 0;
         };
-        let (Some(good), Some((_, places))) = (kind.makes(), kind.places()) else {
+        let Some((_, places)) = kind.places().filter(|_| kind.makes().is_some()) else {
             return 0;
         };
         let mut at: Vec<Permille> = self
@@ -586,7 +618,7 @@ impl Town {
         if workers == 0 {
             return 0;
         }
-        let full = share * u64::from(kind.feeds() * good.ration()) * u64::from(self.hands(job));
+        let full = share * u64::from(kind.output()) * u64::from(self.hands(job));
         let made = full / (u64::from(places) * u64::from(workers) * 1000);
         let made = u32::try_from(made).unwrap_or(u32::MAX);
         match job {
@@ -642,10 +674,10 @@ impl Town {
     }
 
     /// Grain there is for the animals when `coming` more is in: what is left over when
-    /// [`KEPT_DAYS`] of everybody's rations are put by.
+    /// [`KEPT_DAYS`] of grain for everybody are put by.
     #[must_use]
     pub fn feed(&self, coming: u32) -> u32 {
-        let kept = self.population() * Good::Grain.ration() * KEPT_DAYS;
+        let kept = self.population() * KEPT_DAYS;
         (self.stock().get(Good::Grain) + coming).saturating_sub(kept)
     }
 
@@ -657,20 +689,30 @@ impl Town {
         self.makes(Job::Herder).min(feed / GRAIN_PER_MEAT)
     }
 
-    /// What a good gains and loses in a day at full rations.
-    #[must_use]
-    pub fn flow(&self, g: Good) -> (u32, u32) {
+    /// What comes in of a good in a day.
+    fn comes_in(&self, g: Good) -> u32 {
         let at_it = |j: &Job| j.workplace().and_then(BuildingKind::makes) == Some(g);
         let made = Job::ALL.into_iter().filter(at_it).map(|j| match j {
             Job::Herder => self.raised(),
             _ => self.makes(j),
         });
-        let eaten = match g {
-            Good::Grain => self.raised() * GRAIN_PER_MEAT,
-            _ => 0,
+        made.sum()
+    }
+
+    /// What a good gains and loses in a day, as things are.
+    #[must_use]
+    pub fn flow(&self, g: Good) -> (u32, u32) {
+        let fodder = self.raised() * GRAIN_PER_MEAT;
+        let mut stock = self.stock();
+        for g in Good::ALL {
+            stock.add(g, self.comes_in(g));
+        }
+        stock.take(Good::Grain, fodder);
+        let used = match Good::FOOD.iter().position(|f| *f == g) {
+            None => self.hearths(),
+            Some(k) => self.meal(&stock).eaten[k] + if g == Good::Grain { fodder } else { 0 },
         };
-        let used = self.draws(g).saturating_mul(g.ration()) + eaten;
-        (made.sum(), used)
+        (self.comes_in(g), used)
     }
 
     fn add_stock(&mut self, g: Good, n: u32) {
@@ -694,11 +736,11 @@ impl Town {
         all.next().is_some_and(|(_, v)| v.stock.take(g, n))
     }
 
-    /// Notes whether somebody went without a good today. True if that is news.
-    fn set_short(&mut self, g: Good, short: bool) -> bool {
+    /// Notes whether there was enough of a good today. True if there no longer is.
+    fn set_enough(&mut self, g: Good, enough: bool) -> bool {
         self.village.iter_mut().next().is_some_and(|(_, v)| {
-            let was = std::mem::replace(&mut v.short[g as usize], short);
-            short && !was
+            let was = std::mem::replace(&mut v.enough[g as usize], enough);
+            was && !enough
         })
     }
 
@@ -812,6 +854,31 @@ impl Town {
     fn lay_off(&mut self, job: Job, n: u32) {
         self.change_job(Some(job), None, n, |k| k.education);
     }
+}
+
+/// What people eat in a day, of [`Good::FOOD`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Meal {
+    pub eaten: [u32; Good::FOOD.len()],
+    /// What they would eat if there were enough of every kind there is any of.
+    pub wanted: [u32; Good::FOOD.len()],
+    /// How many of those who live off the stock have something to live on.
+    pub fed: Permille,
+    /// How many of all have a second kind.
+    pub varied: Permille,
+}
+
+/// Shares `n` out as evenly as can be, with no more than `most` of each.
+fn share_out<const N: usize>(n: u32, most: [u32; N]) -> [u32; N] {
+    let mut order: Vec<usize> = (0..N).collect();
+    order.sort_by_key(|k| most[*k]);
+    let (mut left, mut shares) = (n, [0; N]);
+    // From the scarcest up: what it falls short is made up by the others.
+    for (kinds, k) in (1..=u32::try_from(N).unwrap_or(1)).rev().zip(order) {
+        shares[k] = most[k].min(left.div_ceil(kinds));
+        left -= shares[k];
+    }
+    shares
 }
 
 fn count<T>(all: impl Iterator<Item = T>) -> u32 {

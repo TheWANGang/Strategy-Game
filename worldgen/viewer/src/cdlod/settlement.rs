@@ -345,6 +345,8 @@ pub enum Purpose {
     Farmland,
     /// Fenced grass with a barn, and in time a flock on it.
     Pasture,
+    /// Fruit trees in rows, with a barn.
+    Orchard,
     /// A stone church with a tower, in its own hedged yard.
     Church,
     /// A woodcutter's hut, with an open shed and stacked timber.
@@ -592,6 +594,7 @@ impl Parcel {
                 let land = self.land.iter().map(|(at, _)| (*at, true)).collect();
                 build_farmland(&mut out, &Self { grass: true, farm: Farm::Pasture, land, ..self.clone() });
             }
+            Purpose::Orchard => build_farmland(&mut out, &Self { grass: false, farm: Farm::Orchard, ..self.clone() }),
             Purpose::Church => build_nave(&mut out, &self.rect, self.seed, 0.05),
             Purpose::Woodcutter => build_woodcutter(&mut out, self),
             Purpose::Huntsman => build_huntsman(&mut out, self),
@@ -799,7 +802,7 @@ impl Settlement {
 
     /// Works out what the parcels share: the size of the town, and how far each street goes.
     fn join_up(&mut self) {
-        let town = |p: &&Parcel| p.in_use() && !matches!(p.state.purpose, Purpose::Farmland | Purpose::Pasture);
+        let town = |p: &&Parcel| p.in_use() && !matches!(p.state.purpose, Purpose::Farmland | Purpose::Pasture | Purpose::Orchard);
         let used = self.parcels[1..=self.rows].iter().filter(town).count();
         self.size = FULL_AT * used as f32 / self.rows.max(1) as f32;
         let lived_in = self.parcels.iter().any(Parcel::in_use);
@@ -3177,6 +3180,24 @@ pub(super) mod tests {
         a.set_parcel(k, ParcelState::sound(Purpose::Farmland, 100));
         a.settle();
         assert!(!a.parcels[k].is_pasture());
+    }
+
+    /// An orchard has its trees whatever was grown on the field before, and none once it is a field.
+    #[test]
+    fn an_orchard_is_planted_with_fruit_trees() {
+        let mut a = sample();
+        let fields: Vec<Site> = a.clear_for_game().into_iter().filter(|s| s.is_field).collect();
+        for s in &fields {
+            let trees = |a: &Settlement| a.parcels[s.parcel].pieces.houses.iter().filter(|h| h.kind == Kind::Grown && h.grown == Grown::Fruit).count();
+            assert_eq!(trees(&a), 0);
+            a.set_parcel(s.parcel, ParcelState::sound(Purpose::Orchard, 100));
+            a.settle();
+            assert!(trees(&a) >= if s.outline.len() > 4 { 20 } else { 3 }, "{} trees", trees(&a));
+            assert!(!a.parcels[s.parcel].has_flock());
+        }
+        a.set_parcel(fields[0].parcel, ParcelState::sound(Purpose::Farmland, 100));
+        a.settle();
+        assert!(a.parcels[fields[0].parcel].pieces.houses.iter().all(|h| h.kind != Kind::Grown || h.grown != Grown::Fruit));
     }
 
     /// The ground draws from afar what is traced close to: both must plant alike.

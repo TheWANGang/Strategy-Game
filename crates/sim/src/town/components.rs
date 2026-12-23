@@ -1,6 +1,5 @@
 //! Components of the village demo. Each is plain data; the rules live in [`super::systems`].
 
-use super::FEEDS;
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
 /// A plot's number in whatever laid out the village. The sim never looks behind it.
@@ -47,10 +46,12 @@ pub enum Resource {
     Fish,
     /// Game in the woods, which hunting uses up ([`super::Town::hunt`]).
     Hunt,
+    /// Fruit trees do well here.
+    Fruit,
 }
 
 impl Resource {
-    pub const ALL: [Self; 2] = [Self::Fish, Self::Hunt];
+    pub const ALL: [Self; 3] = [Self::Fish, Self::Hunt, Self::Fruit];
 }
 
 /// Which resources a parcel has.
@@ -86,6 +87,8 @@ pub const GRAIN_PER_MEAT: u32 = 3;
 pub enum BuildingKind {
     House,
     Farm,
+    /// Fruit trees, where the parcel suits them.
+    Orchard,
     /// Animals kept for meat, fed on grain.
     AnimalFarm,
     WoodcuttersHut,
@@ -97,9 +100,10 @@ pub enum BuildingKind {
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::House,
         Self::Farm,
+        Self::Orchard,
         Self::AnimalFarm,
         Self::WoodcuttersHut,
         Self::HuntsmansCabin,
@@ -112,7 +116,7 @@ impl BuildingKind {
     #[must_use]
     pub const fn ground(self) -> Ground {
         match self {
-            Self::Farm | Self::AnimalFarm => Ground::Field,
+            Self::Farm | Self::Orchard | Self::AnimalFarm => Ground::Field,
             _ => Ground::Village,
         }
     }
@@ -122,7 +126,7 @@ impl BuildingKind {
     pub const fn labour(self) -> u32 {
         match self {
             Self::House => 24,
-            Self::Farm | Self::AnimalFarm => 20,
+            Self::Farm | Self::Orchard | Self::AnimalFarm => 20,
             Self::WoodcuttersHut | Self::HuntsmansCabin | Self::Fishery => 16,
             Self::Church => 90,
             Self::TradingPost => 60,
@@ -134,7 +138,7 @@ impl BuildingKind {
     pub const fn wood(self) -> u32 {
         match self {
             Self::House | Self::WoodcuttersHut | Self::HuntsmansCabin | Self::Fishery => 0,
-            Self::Farm | Self::AnimalFarm => 10,
+            Self::Farm | Self::Orchard | Self::AnimalFarm => 10,
             Self::Church => 60,
             Self::TradingPost => 120,
         }
@@ -145,7 +149,8 @@ impl BuildingKind {
     #[must_use]
     pub const fn places(self) -> Option<(Job, u32)> {
         match self {
-            Self::Farm => Some((Job::Farmer, 5)),
+            Self::Farm => Some((Job::Farmer, 4)),
+            Self::Orchard => Some((Job::TreeKeeper, 4)),
             Self::AnimalFarm => Some((Job::Herder, 2)),
             Self::WoodcuttersHut => Some((Job::Woodcutter, 2)),
             Self::HuntsmansCabin => Some((Job::Hunter, 3)),
@@ -160,6 +165,7 @@ impl BuildingKind {
     pub const fn makes(self) -> Option<Good> {
         match self {
             Self::Farm => Some(Good::Grain),
+            Self::Orchard => Some(Good::Fruit),
             Self::WoodcuttersHut => Some(Good::Wood),
             Self::HuntsmansCabin | Self::AnimalFarm | Self::Fishery => Some(Good::Meat),
             Self::House | Self::Church | Self::TradingPost => None,
@@ -178,17 +184,22 @@ impl BuildingKind {
         match self {
             Self::Fishery => Some(Resource::Fish),
             Self::HuntsmansCabin => Some(Resource::Hunt),
+            Self::Orchard => Some(Resource::Fruit),
             _ => None,
         }
     }
 
-    /// How many people it provides for, fully staffed on the best ground, if it makes a good.
+    /// What it makes in a day, fully staffed on the best ground, if it makes a good. A person
+    /// eats one of each kind of food they have, and a home burns one wood.
     #[must_use]
-    pub const fn feeds(self) -> u32 {
+    pub const fn output(self) -> u32 {
         match self {
-            // Twice the rest, while the game lasts.
-            Self::HuntsmansCabin => 2 * FEEDS,
-            _ => FEEDS,
+            Self::Farm => 15,
+            Self::Orchard => 12,
+            Self::WoodcuttersHut | Self::AnimalFarm | Self::Fishery => 10,
+            // Twice the other meat, while the game lasts.
+            Self::HuntsmansCabin => 20,
+            Self::House | Self::Church | Self::TradingPost => 0,
         }
     }
 
@@ -227,6 +238,8 @@ impl Building {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Job {
     Farmer,
+    /// Looks after an orchard.
+    TreeKeeper,
     /// Looks after animals.
     Herder,
     Woodcutter,
@@ -238,8 +251,9 @@ pub enum Job {
 }
 
 impl Job {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Farmer,
+        Self::TreeKeeper,
         Self::Herder,
         Self::Woodcutter,
         Self::Hunter,
@@ -253,6 +267,7 @@ impl Job {
     pub const fn workplace(self) -> Option<BuildingKind> {
         match self {
             Self::Farmer => Some(BuildingKind::Farm),
+            Self::TreeKeeper => Some(BuildingKind::Orchard),
             Self::Herder => Some(BuildingKind::AnimalFarm),
             Self::Woodcutter => Some(BuildingKind::WoodcuttersHut),
             Self::Hunter => Some(BuildingKind::HuntsmansCabin),
@@ -275,53 +290,58 @@ pub enum Good {
     Grain,
     Wood,
     Meat,
+    Fruit,
 }
 
 impl Good {
-    pub const ALL: [Self; 3] = [Self::Grain, Self::Wood, Self::Meat];
+    pub const ALL: [Self; 4] = [Self::Grain, Self::Wood, Self::Meat, Self::Fruit];
+    /// Those people eat.
+    pub const FOOD: [Self; 3] = [Self::Grain, Self::Fruit, Self::Meat];
 
     /// Whether people without work can gather it for themselves.
     #[must_use]
     pub const fn is_gathered(self) -> bool {
         matches!(self, Self::Grain | Self::Wood)
     }
-
-    /// What one peasant uses each day.
-    #[must_use]
-    pub const fn ration(self) -> u32 {
-        match self {
-            Self::Grain => 2,
-            Self::Wood | Self::Meat => 1,
-        }
-    }
 }
 
-/// What a peasant wants. Goods are used up; the others are places to have.
+/// What a peasant asks of the village. Each can be met by one or more goods or buildings; a
+/// peasant is content with one of them for each (Iulia's table of demands: other classes will
+/// ask for more).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Need {
-    Grain,
-    Wood,
-    Meat,
-    Home,
-    Church,
-    TradingPost,
+    /// Any one kind of food.
+    Food,
+    /// Wood for the fire at home.
+    Warmth,
+    /// A bed in a house.
+    Shelter,
+    /// A second kind of food.
+    Variety,
+    /// A church to go to.
+    Community,
+    /// Beer, wine or mead. Nothing makes any yet.
+    Drinks,
+    /// A trading post. Without one nobody moves in either ([`super::systems::arrive`]).
+    Connection,
 }
 
 impl Need {
-    pub const ALL: [Self; 6] = [
-        Self::Grain,
-        Self::Wood,
-        Self::Meat,
-        Self::Home,
-        Self::Church,
-        Self::TradingPost,
+    pub const ALL: [Self; 7] = [
+        Self::Food,
+        Self::Warmth,
+        Self::Shelter,
+        Self::Variety,
+        Self::Community,
+        Self::Drinks,
+        Self::Connection,
     ];
 
     /// Whether it is something people cannot live without. The others are wants: they make
     /// life better, and nobody leaves for lack of them.
     #[must_use]
     pub const fn is_basic(self) -> bool {
-        matches!(self, Self::Grain | Self::Wood | Self::Home)
+        matches!(self, Self::Food | Self::Warmth | Self::Shelter)
     }
 }
 
@@ -500,9 +520,10 @@ impl Group {
 pub struct Stock([u32; Good::ALL.len()]);
 
 impl Stock {
+    /// No fruit: that has to be grown first.
     #[must_use]
     pub const fn new(grain: u32, wood: u32, meat: u32) -> Self {
-        Self([grain, wood, meat])
+        Self([grain, wood, meat, 0])
     }
 
     #[must_use]
@@ -536,16 +557,16 @@ pub struct Village {
     pub hunt: u32,
     /// Days since somebody last moved in or the village last put newcomers off.
     pub since_arrival: u32,
-    /// Of each good, whether somebody went without yesterday.
-    pub short: [bool; Good::ALL.len()],
+    /// Of each good, whether there was enough yesterday for all who would have had it.
+    pub enough: [bool; Good::ALL.len()],
     /// Whether farms are started by themselves when more farmers or herders are asked for.
     pub builds_farms: bool,
     /// Days the one who is learning to read alone, and the one at church, have been at it.
     pub learning: [u32; 2],
     /// Thousandths of a day's work left over from yesterday, of farmers building their farm, of
     /// builders and of herders building theirs: work goes into a building by whole days, whatever
-    /// people's speed. The last is of meat still on the hoof.
-    pub spare_work: [u32; 4],
+    /// people's speed. Then of meat still on the hoof, and of tree keepers planting theirs.
+    pub spare_work: [u32; 5],
     /// The same of each good.
     pub spare_goods: [u32; Good::ALL.len()],
 }
@@ -592,7 +613,7 @@ impl StateHash for Village {
         }
         h.write_u32(self.hunt);
         h.write_u32(self.since_arrival);
-        for s in self.short {
+        for s in self.enough {
             s.hash_into(h);
         }
         self.builds_farms.hash_into(h);

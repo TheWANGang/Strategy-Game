@@ -37,6 +37,7 @@ const GREEN_CATS: u32 = 5;
 pub enum Trade {
     None,
     Farmer,
+    TreeKeeper,
     Herder,
     Woodcutter,
     Hunter,
@@ -369,13 +370,14 @@ enum SpotKind {
     Bridge,
     Play,
     Site,
-    /// The game's workplaces: where timber is worked, a huntsman's, a church and a pasture.
+    /// The game's workplaces: where timber is worked, a huntsman's, a church, a pasture and an orchard.
     Timber,
     Lodge,
     /// A fishery and its landing stage.
     Dock,
     Church,
     Flock,
+    Orchard,
     /// Any parcel, on no business in particular.
     About,
 }
@@ -698,6 +700,7 @@ impl<'a> Town<'a> {
                 Purpose::Fishery => (SpotKind::Dock, Act::Stand),
                 Purpose::Church => (SpotKind::Church, Act::Talk),
                 Purpose::Pasture => (SpotKind::Flock, Act::Stand),
+                Purpose::Orchard => (SpotKind::Orchard, Act::Stand),
                 _ => continue,
             };
             let on = |k: u32| p.spot(share(p.seed, 120 + k) * 1.7 - 0.85, share(p.seed, 160 + k) * 1.7 - 0.85);
@@ -860,6 +863,7 @@ impl<'a> Town<'a> {
         let (at, dress) = match f.trade {
             Trade::None => (None, Dress::Village),
             Trade::Farmer => (Some(SpotKind::Field), Dress::Farmer),
+            Trade::TreeKeeper => (Some(SpotKind::Orchard), Dress::Farmer),
             Trade::Herder => (Some(SpotKind::Flock), Dress::Wayfarer),
             Trade::Woodcutter => (Some(SpotKind::Timber), Dress::Village),
             Trade::Hunter => (Some(SpotKind::Lodge), Dress::Pedlar),
@@ -993,7 +997,7 @@ mod tests {
             st.set_parcel(s.parcel, ParcelState::sound(purpose, if purpose == Purpose::Residential { 45 } else { 100 }));
         }
         st.set_parcel(plots.next().expect("a plot").parcel, ParcelState::sound(Purpose::Church, 30));
-        for (s, purpose) in sites.iter().filter(|s| s.is_field && st.parcels()[s.parcel].way_in.is_some()).map(|s| s.parcel).collect::<Vec<_>>().into_iter().zip([Purpose::Farmland, Purpose::Pasture]) {
+        for (s, purpose) in sites.iter().filter(|s| s.is_field && st.parcels()[s.parcel].way_in.is_some()).map(|s| s.parcel).collect::<Vec<_>>().into_iter().zip([Purpose::Farmland, Purpose::Pasture, Purpose::Orchard]) {
             st.set_parcel(s, ParcelState::sound(purpose, 100));
         }
         st.settle();
@@ -1006,12 +1010,13 @@ mod tests {
             (Trade::Fisher, Some(Act::Stand)),
             (Trade::Priest, Some(Act::Talk)),
             (Trade::Builder, Some(Act::Build)),
+            (Trade::TreeKeeper, Some(Act::Stand)),
         ];
-        let folk = (0..16u32).map(|k| Folk { id: mix(k, 3), trade: trades[k as usize % 8].0, home: homes.get(k as usize / 4).copied() });
+        let folk = (0..18u32).map(|k| Folk { id: mix(k, 3), trade: trades[if k < 16 { k as usize % 8 } else { 8 }].0, home: homes.get(k as usize / 4).copied() });
         st.folk = Some(folk.collect());
         let life = Life::new(&st, &[]);
         let people: Vec<&Resident> = life.residents.iter().filter(|r| !r.dress.is_cat()).collect();
-        assert_eq!(people.len(), 16, "eight of them without a house");
+        assert_eq!(people.len(), 18, "ten of them without a house");
         assert!(life.keepers.is_empty());
         for f in st.folk.iter().flatten() {
             let r = people.iter().find(|r| r.id == f.id).expect("there");
@@ -1040,6 +1045,7 @@ mod tests {
         let uses = [
             (true, Purpose::Farmland, Trade::Farmer, Act::Hoe),
             (true, Purpose::Pasture, Trade::Herder, Act::Stand),
+            (true, Purpose::Orchard, Trade::TreeKeeper, Act::Stand),
             (false, Purpose::Woodcutter, Trade::Woodcutter, Act::Build),
             (false, Purpose::Church, Trade::Priest, Act::Talk),
             (false, Purpose::Fishery, Trade::Fisher, Act::Stand),

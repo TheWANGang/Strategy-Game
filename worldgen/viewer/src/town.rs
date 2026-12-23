@@ -330,6 +330,7 @@ impl TownPlay {
                     Good::Grain => Freight::Grain,
                     Good::Wood => Freight::Wood,
                     Good::Meat => Freight::Meat,
+                    Good::Fruit => Freight::Fruit,
                 },
             }
         });
@@ -539,7 +540,7 @@ impl TownPlay {
                 && let Some(good) = kind.makes().filter(|_| kind.ground() == Ground::Village)
             {
                 let suits = self.town().suits(p.id(), kind);
-                let makes = suits.of(kind.feeds() * good.ration());
+                let makes = suits.of(kind.output());
                 label(painter, to_screen(p.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), FREE);
             }
             if let Some(b) = on.filter(|_| !far && (self.labels || hovered)) {
@@ -686,18 +687,19 @@ impl TownPlay {
         };
         egui::Grid::new("needs").num_columns(2).show(ui, |ui| {
             let mood = mood_name(Mood::at(t.happiness())).0;
-            let hint = "Needs make 35% of it, wants the rest. From 50% on newcomers come if there is a free bed";
+            let hint = "Needs make 35% of it, wants the rest. From 50% on newcomers come if there is a trading post and a free bed";
             bar(ui, "Happiness", t.happiness(), format!("{mood}. {hint}"));
             // Needs first, then wants.
             let (needs, wants): (Vec<Need>, Vec<Need>) = Need::ALL.iter().partition(|n| n.is_basic());
             for n in needs.into_iter().chain(wants) {
                 let hint = match n {
-                    Need::Grain => "Need. Grown by farmers; people without work gather their own",
-                    Need::Wood => "Need. Cut by woodcutters; people without work gather their own",
-                    Need::Meat => "Want. Brought in by hunters, raised by herders on grain, or caught by fishers",
-                    Need::Home => "Need. A bed in a finished house",
-                    Need::Church => "Want. A seat in a church. Each priest who can read serves 25",
-                    Need::TradingPost => "Want. A finished trading post does for everybody",
+                    Need::Food => "Need. One grain, fruit or meat a day each; people without work gather their own",
+                    Need::Warmth => "Need. One wood a day for every home of four; people without work gather their own",
+                    Need::Shelter => "Need. A bed in a finished house",
+                    Need::Variety => "Want. One more food a day each, of a second kind: grain, fruit or meat",
+                    Need::Community => "Want. A seat in a church. Each priest who can read serves 25",
+                    Need::Drinks => "Want. Beer, wine or mead. Nothing makes any yet",
+                    Need::Connection => "Want. A finished trading post does for everybody. Without one nobody moves in",
                 };
                 let kind = if n.is_basic() { "" } else { " (want)" };
                 bar(ui, &format!("{}{kind}", need_name(n)), t.need(n), hint.to_string());
@@ -737,7 +739,7 @@ impl TownPlay {
             if g.lacks(SCARCE) {
                 text += &format!(" and leave in {} days", LEAVES_AFTER.saturating_sub(g.misery));
             }
-            ui.colored_label(POOR, text).on_hover_text("People without work gather their own grain and wood");
+            ui.colored_label(POOR, text).on_hover_text("People without work gather their own food and wood");
         }
     }
 
@@ -775,14 +777,16 @@ impl TownPlay {
         });
         let mut send = None;
         egui::Grid::new("stock").num_columns(4).show(ui, |ui| {
-            for g in Good::ALL {
+            // Fruit only where there is any or could be.
+            let known = |g: &Good| *g != Good::Fruit || self.town().has(Resource::Fruit) || self.town().stock().get(*g) > 0;
+            for g in Good::ALL.into_iter().filter(known) {
                 let (made, used) = self.town().flow(g);
                 let net = i64::from(made) - i64::from(used);
                 let has = self.town().stock().get(g);
                 ui.label(good_name(g));
                 ui.label(has.to_string());
                 ui.colored_label(if net < 0 { POOR } else { GOOD }, format!("{net:+} a day"))
-                    .on_hover_text(format!("{made} made, {used} wanted"));
+                    .on_hover_text(format!("{made} made, {used} used. Every kind of food there is gets eaten equally"));
                 if open {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
@@ -832,7 +836,7 @@ impl TownPlay {
     fn jobs(&mut self, ui: &mut egui::Ui) {
         let idle = self.town().idle();
         ui.label(egui::RichText::new(format!("Jobs · {idle} idle")).strong())
-            .on_hover_text("The idle gather grain and wood, just enough for themselves. So do builders with nothing to build");
+            .on_hover_text("The idle gather food and wood, just enough for themselves. So do builders with nothing to build");
         let mut order = None;
         egui::Grid::new("jobs").num_columns(4).show(ui, |ui| {
             // Jobs that need what the parcel does not have are left out.
@@ -856,8 +860,8 @@ impl TownPlay {
             }
         });
         let mut farms = self.town().builds_farms();
-        let hint = "A farm or animal farm is started by itself when you ask for more farmers or herders than there are places";
-        if ui.checkbox(&mut farms, "Start farms for new farmers and herders").on_hover_text(hint).changed() {
+        let hint = "A farm, orchard or animal farm is started by itself when you ask for more farmers, tree keepers or herders than there are places";
+        if ui.checkbox(&mut farms, "Start farms for new farmers, keepers and herders").on_hover_text(hint).changed() {
             order = Some(Command::SetBuildsFarms { on: farms });
         }
         for job in Job::ALL.into_iter().filter(|j| j.builds_own()) {
@@ -891,7 +895,7 @@ impl TownPlay {
             let text = if has.is_empty() { "This parcel has no resources".into() } else { format!("This parcel has {has}") };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(text).weak().small())
-                    .on_hover_text("Some buildings need a resource. Fish: any parcel by the sea has it. Hunt: any parcel with a large forest, until it is hunted out");
+                    .on_hover_text("Some buildings need a resource. Fish: any parcel by the sea has it. Hunt: any parcel with a large forest, until it is hunted out. Fruit: any parcel with warm summers");
             });
         });
         let mut pick = None;
@@ -985,6 +989,7 @@ fn resource_names(has: Resources) -> String {
     let names = Resource::ALL.into_iter().filter(|r| has.has(*r)).map(|r| match r {
         Resource::Fish => "fish",
         Resource::Hunt => "hunt",
+        Resource::Fruit => "fruit",
     });
     names.collect::<Vec<_>>().join(", ")
 }
@@ -1051,6 +1056,7 @@ fn look(b: &Building, ruin: bool) -> ParcelState {
         // Further on a cottage makes way for a tall tiled house, which is no peasant's.
         BuildingKind::House => (Purpose::Residential, 45),
         BuildingKind::Farm => (Purpose::Farmland, 100),
+        BuildingKind::Orchard => (Purpose::Orchard, 100),
         BuildingKind::AnimalFarm => (Purpose::Pasture, 100),
         BuildingKind::WoodcuttersHut => (Purpose::Woodcutter, 100),
         BuildingKind::HuntsmansCabin => (Purpose::Huntsman, 100),
@@ -1090,6 +1096,7 @@ fn building_name(k: BuildingKind) -> &'static str {
     match k {
         BuildingKind::House => "House",
         BuildingKind::Farm => "Farm",
+        BuildingKind::Orchard => "Orchard",
         BuildingKind::AnimalFarm => "Animal farm",
         BuildingKind::WoodcuttersHut => "Woodcutter's hut",
         BuildingKind::HuntsmansCabin => "Huntsman's cabin",
@@ -1110,10 +1117,12 @@ fn building_hint(k: BuildingKind) -> String {
                 BuildingKind::WoodcuttersHut => ", less where there are fewer trees".to_string(),
                 BuildingKind::HuntsmansCabin => ", a tenth less for each building near it. Hunted too hard, the game is gone for good".to_string(),
                 BuildingKind::Fishery => ". Only in parcels by the sea, on a plot by a river or the shore".to_string(),
+                BuildingKind::Orchard => ". Only in parcels with warm summers".to_string(),
                 BuildingKind::AnimalFarm => format!(". The animals eat {GRAIN_PER_MEAT} grain for each meat"),
                 _ => String::new(),
             };
-            format!("Provides for {} with {n} {}{most}", k.feeds(), job.to_lowercase())
+            let good = k.makes().map_or("", good_name).to_lowercase();
+            format!("Makes {} {good} a day with {n} {}{most}", k.output(), job.to_lowercase())
         }
     };
     format!("{what}\nCosts {} wood and {} days' work for one builder", k.wood(), k.labour())
@@ -1123,6 +1132,7 @@ fn trade(j: Option<Job>) -> Trade {
     match j {
         None => Trade::None,
         Some(Job::Farmer) => Trade::Farmer,
+        Some(Job::TreeKeeper) => Trade::TreeKeeper,
         Some(Job::Herder) => Trade::Herder,
         Some(Job::Woodcutter) => Trade::Woodcutter,
         Some(Job::Hunter) => Trade::Hunter,
@@ -1136,6 +1146,7 @@ fn trade(j: Option<Job>) -> Trade {
 fn job_name(j: Job) -> &'static str {
     match j {
         Job::Farmer => "Farmers",
+        Job::TreeKeeper => "Tree keepers",
         Job::Herder => "Herders",
         Job::Woodcutter => "Woodcutters",
         Job::Hunter => "Hunters",
@@ -1157,6 +1168,7 @@ fn good_name(g: Good) -> &'static str {
         Good::Grain => "Grain",
         Good::Wood => "Wood",
         Good::Meat => "Meat",
+        Good::Fruit => "Fruit",
     }
 }
 
@@ -1171,12 +1183,13 @@ fn mood_name(m: Mood) -> (&'static str, egui::Color32) {
 
 fn need_name(n: Need) -> &'static str {
     match n {
-        Need::Grain => "Grain",
-        Need::Wood => "Wood",
-        Need::Meat => "Meat",
-        Need::Home => "Home",
-        Need::Church => "Church",
-        Need::TradingPost => "Trading post",
+        Need::Food => "Food",
+        Need::Warmth => "Warmth",
+        Need::Shelter => "Shelter",
+        Need::Variety => "Varied food",
+        Need::Community => "Community",
+        Need::Drinks => "Drinks",
+        Need::Connection => "Connection",
     }
 }
 
@@ -1188,6 +1201,7 @@ fn refusal(why: CommandError) -> String {
         CommandError::WrongGround(Ground::Village) => "That needs a plot by a street".into(),
         CommandError::NoResource(Resource::Fish) => "That needs fish: only parcels by the sea have it".into(),
         CommandError::NoResource(Resource::Hunt) => "There is nothing to hunt here: only parcels with a large forest have game, until it is hunted out".into(),
+        CommandError::NoResource(Resource::Fruit) => "Fruit trees do not do well here: only parcels with warm summers have them".into(),
         CommandError::NotByWater => "That needs a plot by water: a river, a lake or the sea".into(),
         CommandError::NothingThere(_) => "There is nothing there to take down".into(),
         CommandError::NoPlaces { job, places } => {

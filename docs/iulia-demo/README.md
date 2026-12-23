@@ -50,13 +50,15 @@ more in the parcels around it.
 | Right-click or Esc | Put the tool away |
 | Drag, right-drag, scroll | Pan, rotate, zoom |
 
-- **Give people jobs** with + and −. People without a job gather their own grain and wood, so
+- **Give people jobs** with + and −. People without a job gather their own food and wood, so
   the village looks after itself until you ask something of it.
-- **To grow,** build a house and provide one want: meat, a church with a priest, or a
-  trading post.
-- **To make people happy,** provide two wants.
+- **To grow,** build a trading post, then houses. Nobody moves in without a trading post. It takes 120
+  wood, so don't spend the first wood on a church.
+- **To make people happy,** provide three wants: a trading post, a church with priests, and a second
+  kind of food. Beer, wine and mead can't be made yet.
 - **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
   in doubt, take their jobs away and they will feed themselves.
+- **For a second kind of food,** plant an orchard where there is fruit, or get meat.
 - **For meat,** hunt where there is hunt, fish by the sea (on a plot by water), or keep animals. Hunting brings in the
   most, but the game can run out for good: take hunters off when the panel warns of overhunting.
 - **An animal farm** turns 3 grain into 1 meat. Animals only get
@@ -76,17 +78,17 @@ more in the parcels around it.
 
 | Part | State |
 |------|-------|
-| Peasant tier: all seven buildings and their jobs, and a fishery | Done |
-| Needs, wants and the four stages of happiness | Done, except shenanigans |
+| Peasant tier: all its buildings and their jobs, with a fishery and an orchard | Done |
+| Needs, wants and the four stages of happiness | Done for peasants, except drinks, shenanigans, and warmth by season and temperature |
 | Basic education, priests teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
-| Farms and animal farms built automatically, with a toggle | Done |
+| Farms, orchards and animal farms built automatically, with a toggle | Done |
 | Decrees and laws | Not started: jobs are set by number, and most buildings placed by hand |
 | Refugees | Not started: people who leave just disappear |
 | Townfolk and clerics, town houses, schools, universities | Not started |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
-| Resources of parcels | Fish and hunt so far |
+| Resources of parcels | Fish, hunt and fruit so far |
 | Standing trade routes | Not started |
 | Production chains, fertility | Not started |
 | Animal husbandry | Done, for meat only |
@@ -122,6 +124,28 @@ it take more advanced jobs.
 - **Wants** are luxuries. They raise happiness and let pops advance in class. They differ by
   class.
 
+Each demand can be met by several goods or services. Classes differ in how many different ones they
+ask for. With fewer than that, the demand is met in part; with more, it is still met just once, and
+all of them are used equally.
+
+| Demand | Met by | Peasant | Townfolk | Cleric |
+|--------|--------|---------|----------|--------|
+| Food (need) | Grain, fruit, meat | 1 | 2 | 1 |
+| Warmth (need) | Wood, by the house | ¼ | ⅛ | ¼ |
+| Shelter (need) | A home | – | – | – |
+| Varied food (want), once the need is met | As for food | +1 | +1 | +1 |
+| Community (want) | Church, alehouse | 1 | 2 | 1 |
+| Drinks (want) | Beer, wine, mead | 1 | 2 | 2 |
+| Connection (want) | Trading post. Without one nobody moves in | 1 | 1 | 1 |
+| Crafts (want) | Workshop | 0 | 1 | 0 |
+
+In the demo so far, for peasants:
+
+- Each eats 1 food a day to live on and 1 more of another kind if there is any, 2 in all. Everybody
+  is fed before anybody has a second kind.
+- Each home of 4 burns 1 wood a day, whatever the season and temperature.
+- Nothing makes drinks yet, so happiness can't go above 84%.
+
 With all needs supplied a pop has **35%** happiness. Wants fill the rest.
 
 | Stage | Happiness | Effect |
@@ -147,13 +171,13 @@ Each level above illiterate gives **+10% work speed**, whatever the job.
 
 ### Classes
 
-| Class | How pops join it | Needs | Wants |
-|-------|------------------|-------|-------|
-| **Peasant** | Starting class | Grain, house, firewood | Church, meat, trading post |
-| **Townfolk** | From peasant, with basic education and Happy | A peasant's, plus sausages and beer | A peasant's, plus wine, books, crafts, alehouse and school |
-| **Cleric** | From any class, with high education and Happy | Grain, house, firewood, church | Herbs, books, religious monuments |
+| Class | How pops join it |
+|-------|------------------|
+| **Peasant** | Starting class |
+| **Townfolk** | From peasant, with basic education and Happy |
+| **Cleric** | From any class, with high education and Happy |
 
-Houses of townfolk are upgraded to **town houses**, which house more people.
+What each wants is in the table [above](#needs-wants-and-happiness). Houses of townfolk are upgraded to **town houses**, which house more people.
 
 ### Supply
 
@@ -170,25 +194,26 @@ Houses of townfolk are upgraded to **town houses**, which house more people.
 Compared with other strategy games, some buildings are also built automatically when demand for
 a job grows, with a toggle for each village.
 
-Inputs and outputs aren't final, and most are given as ratios of other values. Some will depend
-on the resources available in the future.
+Inputs and outputs aren't final. Outputs are for a day, fully staffed; with fewer people a building does
+its share.
 
 **Peasant tier**
 
 | Building | Provides | Jobs required | Output | Building cost |
 |----------|----------|---------------|--------|---------------|
 | **House** | A home for a family of 4 pops | – | – | – |
-| **Animal farm** | Meat | 2 herders | 10× a peasant's need for meat, for 3 grain each | A bit of wood |
-| **Woodcutter's hut** | Wood | 2 woodcutters | 10× a peasant's need for wood, in proportion to the trees around it | – |
-| **Farm** | Grain | 5 farmers | 10× a peasant's need for grain; affected by fertility in the future | A bit of wood |
-| **Huntsman's cabin** | Meat | 3 hunters | 20× a peasant's need for meat, in proportion to how few buildings are around it. Needs hunt, and uses it up | – |
-| **Fishery** | Meat | 2 fishers | 10× a peasant's need for meat. Needs fish, and a plot by a river, a lake or the sea | – |
+| **Animal farm** | Meat | 2 herders | 10 meat, for 3 grain each | A bit of wood |
+| **Woodcutter's hut** | Wood | 2 woodcutters | 10 wood, in proportion to the trees around it | – |
+| **Farm** | Grain | 4 farmers | 15 grain; affected by fertility in the future | A bit of wood |
+| **Orchard** | Fruit | 4 tree keepers | 12 fruit. Needs fruit | A bit of wood |
+| **Huntsman's cabin** | Meat | 3 hunters | 20 meat, in proportion to how few buildings are around it. Needs hunt, and uses it up | – |
+| **Fishery** | Meat | 2 fishers | 10 meat. Needs fish, and a plot by a river, a lake or the sea | – |
 | **Church** | Church, and basic education | 2 priests, with basic education | Serves 50 pops; educates 10% of them | A moderate amount of wood |
 | **Trading post** | Trading post | – | Serves the whole village | A lot of wood |
 
 - **Woodcutter's hut:** trees aren't depleted in the simulation, but showing them being cut and
   replanted would be nice.
-- **Farm:** placed automatically if more farmers are needed.
+- **Farm, orchard, animal farm:** placed automatically if more people are needed there.
 - **Church:** if a priest is requested and no pop with basic education is available, pops
   educate themselves to fill the role, one at a time.
 - **Village centre:** every village has a market in the middle from the start: stalls round the well
@@ -205,8 +230,8 @@ Hunting is limited by the game in the parcel, and fishing to the coast. That lea
 place as the dependable source when a town grows. An **animal farm** is much like a farm, but keeps animals: it turns grain
 into meat at **3 to 1**.
 
-By the numbers so far that is dear. Growing the feed takes far more hands than herding: of 40
-people who all work, some 11 can have meat from animals.
+By the numbers so far that is dear: a full animal farm eats what two farms grow, so 10 meat a day take
+10 people. An orchard gives 12 fruit for 4.
 
 ### Resources
 
@@ -217,6 +242,7 @@ own rule for where it is found, apart from the deposits that world generation pu
 |----------|----------|--------|----------|
 | **Fish** | Every parcel that touches the sea; lakes don't count | Fisheries | No |
 | **Hunt** | Parcels with a large forest: 60 ha or more, some 2 in 5 of them | Huntsman's cabins | Yes |
+| **Fruit** | Parcels with warm summers: 15 °C or more on average in the warmest month, some half of them | Orchards | No |
 
 **Fisheries** also need a plot no further than 40 m from water: a river, a lake or the sea. Each has
 a landing stage at the water, if there is room, and two boats at sea off the village (six at most).
@@ -283,12 +309,14 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 4. What else does a house do, besides housing a family?
 5. Is water a need of its own? Pops can't live without it, but no class lists it.
 6. Which animals are kept, do they give more than meat, and are sausages made from it? Is 3 grain
-   for 1 meat too dear?
+   for 1 meat too dear, now that fruit does as well?
 7. How high are the education caps of schools and universities?
 8. Which buildings besides farms are built automatically?
 9. Does sending goods take people or carts, and can a load be sent again every few days by itself?
 10. Can people move from one village to another?
 11. Which other resources are there, and can fish run out too?
+12. Should a woodcutter's hut still make 10 wood? A home burns 1 a day, so one hut heats 40 people and
+    the rest piles up.
 
 ## For developers
 

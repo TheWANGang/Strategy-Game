@@ -11,6 +11,9 @@ use crate::world::World;
 
 /// Game lives in parcels with at least this much forest (ha): some 2 in 5 of them.
 const HUNT_FOREST_HA: f64 = 60.0;
+/// Fruit grows in parcels whose warmest month is at least this warm on average (°C): some half of
+/// them, in the lowlands and the south.
+const FRUIT_SUMMER_C: f64 = 15.0;
 
 /// What a parcel has when the world is made. What is used up since then is the village's own
 /// (`sim::town::Town::hunt`).
@@ -24,7 +27,16 @@ fn is_found(r: Resource, world: &World, parcel: u32) -> bool {
     match r {
         Resource::Fish => is_by_sea(world, parcel),
         Resource::Hunt => forest_ha(world, parcel) >= HUNT_FOREST_HA,
+        Resource::Fruit => summer_c(world, parcel) >= FRUIT_SUMMER_C,
     }
+}
+
+/// How warm the warmest month is, on average over a parcel's land (°C).
+fn summer_c(world: &World, parcel: u32) -> f64 {
+    let t = &world.terrain;
+    let own = (0..t.parcel_id.len()).filter(|i| t.parcel_id[*i] == parcel && t.is_land(*i));
+    let (sum, n) = own.fold((0.0, 0.0), |(sum, n), i| (sum + f64::from(t.warm_month_c[i]), n + 1.0));
+    sum / f64::max(n, 1.0)
 }
 
 /// How much of a parcel is forest for the rules (ha).
@@ -57,6 +69,16 @@ mod tests {
             let land: Vec<u32> = world.manifest.parcels.iter().filter(|p| !p.water).map(|p| p.id).collect();
             let with = land.iter().filter(|p| of_parcel(&world, **p).has(Resource::Hunt)).count();
             assert!((land.len() / 5..land.len() / 2).contains(&with), "{seed}: {with} of {}", land.len());
+        }
+    }
+
+    #[test]
+    fn fruit_grows_in_about_half_of_the_parcels() {
+        for seed in [42, 7] {
+            let world = crate::world::generate("continents", seed, 6, 1, &crate::world::Shape::default()).unwrap();
+            let land: Vec<u32> = world.manifest.parcels.iter().filter(|p| !p.water).map(|p| p.id).collect();
+            let with = land.iter().filter(|p| of_parcel(&world, **p).has(Resource::Fruit)).count();
+            assert!((land.len() / 4..land.len() * 3 / 4).contains(&with), "{seed}: {with} of {}", land.len());
         }
     }
 

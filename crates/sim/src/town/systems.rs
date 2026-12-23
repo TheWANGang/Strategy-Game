@@ -3,7 +3,7 @@
 use super::components::{
     BuildingKind, Education, GRAIN_PER_MEAT, Good, Group, Job, Kind, Mood, Need,
 };
-use super::{Event, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, Town};
+use super::{BEDS, Event, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, Town};
 use crate::ecs::{Entity, Permille, Schedule};
 
 /// How far a need recovers, and wears away, in a day at most.
@@ -25,10 +25,10 @@ pub fn schedule() -> Schedule<Town, Event> {
 }
 
 /// Every builder does a day's work, less if they are unhappy, on whatever is
-/// nearest to being finished first, so that a church does not hold up a hut. Farmers and herders
-/// who have no farm yet do the same, on their own kind of farm only.
+/// nearest to being finished first, so that a church does not hold up a hut. Those who
+/// work on a farm and have none yet do the same, on their own kind of farm only.
 pub fn build(w: &mut Town, events: &mut Vec<Event>) {
-    for (spare, job) in [(0, Job::Farmer), (2, Job::Herder)] {
+    for (spare, job) in [(0, Job::Farmer), (2, Job::Herder), (4, Job::TreeKeeper)] {
         let workers = w.workers(job);
         let waiting = workers.saturating_sub(w.places(job).unwrap_or(0));
         if waiting > 0 {
@@ -110,31 +110,42 @@ fn shift(w: &mut Town, need: Need, share: impl Fn(&Group) -> Permille) {
     }
 }
 
-/// People draw their ration of each good from the stock, as far as it goes and all alike, but
-/// for those who gather their own ([`Town::gathers`]): they always have it. The first day
-/// somebody goes without is told, and not again until there has been enough for all.
+/// People eat ([`Town::meal`]) and homes burn wood ([`Town::hearths`]) from the stock, as far as
+/// it goes and all alike, but for those who gather their own ([`Town::gathers`]): they always
+/// have something to live on and a fire. The first day there is no longer enough of a good for
+/// all who would have it is told, and not again until there has been.
 pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
-    for (good, need) in [
-        (Good::Grain, Need::Grain),
-        (Good::Wood, Need::Wood),
-        (Good::Meat, Need::Meat),
-    ] {
-        let people = w.draws(good);
-        let fed = people.min(w.stock().get(good) / good.ration());
-        w.take_stock(good, fed * good.ration());
-        let share = Permille::ratio(fed, people);
-        let kinds = w.groups.iter().map(|(_, g)| g.kind);
-        let own: Vec<Kind> = kinds
-            .filter(|k| good.is_gathered() && w.gathers(k))
-            .collect();
-        shift(w, need, |g| {
+    let kinds = w.groups.iter().map(|(_, g)| g.kind);
+    let own: Vec<Kind> = kinds.filter(|k| w.gathers(k)).collect();
+    let but_for_own = |share: Permille| {
+        let own = own.clone();
+        move |g: &Group| {
             if own.contains(&g.kind) {
                 Permille::ONE
             } else {
                 share
             }
-        });
-        if w.set_short(good, fed < people) {
+        }
+    };
+
+    let meal = w.meal(&w.stock());
+    let (homes, people) = (w.hearths(), w.draws());
+    let burnt = homes.min(w.stock().get(Good::Wood));
+    let warm = people.min(burnt * BEDS);
+    shift(w, Need::Food, but_for_own(meal.fed));
+    shift(w, Need::Variety, |_| meal.varied);
+    // Nothing makes beer, wine or mead yet.
+    shift(w, Need::Drinks, |_| Permille::ZERO);
+    shift(w, Need::Warmth, but_for_own(Permille::ratio(warm, people)));
+
+    let food = Good::FOOD
+        .into_iter()
+        .zip(meal.eaten.into_iter().zip(meal.wanted));
+    for (good, (used, wanted)) in food.chain([(Good::Wood, (burnt, homes))]) {
+        // Of what there is none of, nobody expects any.
+        let enough = used == wanted && w.stock().get(good) > 0;
+        w.take_stock(good, used);
+        if w.set_enough(good, enough) {
             events.push(Event::RanOut { good });
         }
     }
@@ -150,9 +161,9 @@ pub fn services(w: &mut Town, _: &mut Vec<Event>) {
         Permille::ratio(w.seats(), people),
     );
     let post = if post { Permille::ONE } else { Permille::ZERO };
-    shift(w, Need::Home, |_| homes);
-    shift(w, Need::Church, |_| seats);
-    shift(w, Need::TradingPost, |_| post);
+    shift(w, Need::Shelter, |_| homes);
+    shift(w, Need::Community, |_| seats);
+    shift(w, Need::Connection, |_| post);
 }
 
 /// People learn to read and write one at a time. A priest who cannot yet teaches themself;
@@ -185,7 +196,7 @@ pub fn learn(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// When few have had grain, wood or a home of late, life is too hard. After [`LEAVES_AFTER`]
+/// When few have had food, warmth or a home of late, life is too hard. After [`LEAVES_AFTER`]
 /// days of it people leave: one a day, so there is time to put things right. Nobody whose
 /// needs are met ever leaves, whatever else they want.
 pub fn leave(w: &mut Town, events: &mut Vec<Event>) {
@@ -204,9 +215,12 @@ pub fn leave(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// While people are content on average and there is a bed to spare, somebody moves in every few days.
+/// While people are content on average, there is a bed to spare and a trading post joins the village
+/// to the world, somebody moves in every few days.
 pub fn arrive(w: &mut Town, events: &mut Vec<Event>) {
-    let welcoming = Mood::at(w.happiness()) >= Mood::Content && w.beds() > w.population();
+    let joined = w.finished(BuildingKind::TradingPost).next().is_some();
+    let content = Mood::at(w.happiness()) >= Mood::Content;
+    let welcoming = joined && content && w.beds() > w.population();
     if !welcoming {
         w.set_since_arrival(0);
         return;

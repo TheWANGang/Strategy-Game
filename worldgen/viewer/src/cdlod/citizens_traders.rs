@@ -19,9 +19,9 @@ use super::roads::Road;
 /// From one person to the next in a line, on average (m).
 const APART_M: f64 = 47.0;
 /// How far back from their even place somebody may walk, as a part of that. Two are then
-/// 35 to 59 m apart; and as each kind of goods has a line of its own, a third of the way behind
-/// the one before, people of two lines are never closer than 3.9 m.
-const UNEVEN: f64 = 0.25;
+/// 40 to 54 m apart; and as each kind of goods has a line of its own, a fourth of the way behind
+/// the one before, people of two lines are never closer than 4.7 m.
+const UNEVEN: f64 = 0.15;
 
 /// What is carried. Each looks different from afar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,10 +29,11 @@ pub enum Freight {
     Grain,
     Wood,
     Meat,
+    Fruit,
 }
 
 impl Freight {
-    const ALL: [Self; 3] = [Self::Grain, Self::Wood, Self::Meat];
+    const ALL: [Self; 4] = [Self::Grain, Self::Wood, Self::Meat, Self::Fruit];
 
     /// What they carry it in, and who they are.
     fn look(self) -> (Load, Dress) {
@@ -41,6 +42,7 @@ impl Freight {
             Self::Wood => (Load::Wood, Dress::Builder),
             // What shows over the basket's rim is red, and a trader has a white apron.
             Self::Meat => (Load::Basket, Dress::Trader),
+            Self::Fruit => (Load::Basket, Dress::Village),
         }
     }
 }
