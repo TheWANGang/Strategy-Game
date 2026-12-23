@@ -52,23 +52,25 @@ The game starts paused, with 8 peasants, 2 houses and some supplies.
 - **To make people happy,** provide two wants.
 - **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
   in doubt, take their jobs away and they will feed themselves.
+- **For meat,** hunt, or keep animals: an animal farm turns 3 grain into 1 meat. Animals only get
+  the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
 - Hover over things in the panel for their numbers.
 
 ## Where it stands
 
 | Part | State |
 |------|-------|
-| Peasant tier: all six buildings and their jobs | Done |
+| Peasant tier: all seven buildings and their jobs | Done |
 | Needs, wants and the four stages of happiness | Done, except shenanigans |
 | Basic education, priests teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
-| Farms built automatically, with a toggle | Done |
+| Farms and animal farms built automatically, with a toggle | Done |
 | Decrees and laws | Not started: jobs are set by number, and most buildings placed by hand |
 | Refugees | Not started: people who leave just disappear |
 | Townfolk and clerics, town houses, schools, universities | Not started |
 | Production chains, fertility, trade routes | Not started |
-| Animal husbandry | Not started |
-| Villagers on screen matching the population and its jobs | Not started: View > People is only a picture |
+| Animal husbandry | Done, for meat only |
+| Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
 | Building graphics | Placeholders |
 | Interface | Barebones on purpose |
 | Saving and multiplayer | Not started |
@@ -156,6 +158,7 @@ on the resources available in the future.
 | Building | Provides | Jobs required | Output | Building cost |
 |----------|----------|---------------|--------|---------------|
 | **House** | A home for a family of 4 pops | – | – | – |
+| **Animal farm** | Meat | 2 herders | 10× a peasant's need for meat, for 3 grain each | A bit of wood |
 | **Woodcutter's hut** | Wood | 2 woodcutters | 10× a peasant's need for wood, in proportion to the trees around it | – |
 | **Farm** | Grain | 5 farmers | 10× a peasant's need for grain; affected by fertility in the future | A bit of wood |
 | **Huntsman's cabin** | Meat | 3 hunters | 10× a peasant's need for meat, in proportion to how few buildings are around it | – |
@@ -172,10 +175,14 @@ on the resources available in the future.
 
 The other tiers will be described later.
 
-### Animal husbandry, later
+### Animal husbandry
 
-We need some form of animal husbandry. Meat is hard to get by hunting, which is good: it leaves
-husbandry its place as the dependable source when a town grows.
+Meat is hard to get by hunting, which is good: it leaves husbandry its place as the dependable
+source when a town grows. An **animal farm** is much like a farm, but keeps animals: it turns grain
+into meat at **3 to 1**.
+
+By the numbers so far that is dear. Growing the feed takes far more hands than herding: of 40
+people who all work, some 11 can have meat from animals, against 25 from hunting with three buildings near each cabin.
 
 ### Population
 
@@ -195,7 +202,8 @@ groups, the averages mix by size.
 In the future, **notable characters** will be tracked, each part of a particular group.
 
 On screen, little pops should run around doing their jobs. They are eye candy and don't stand for
-particular simulated pops, but their number should roughly match the population.
+particular simulated pops, but their number should roughly match the population. In the demo there is
+one for each person, dressed for their job and mostly at it. They stand still while it is paused.
 
 ### Scope
 
@@ -211,8 +219,8 @@ particular simulated pops, but their number should roughly match the population.
 3. Where do refugees go?
 4. What else does a house do, besides housing a family?
 5. Is water a need of its own? Pops can't live without it, but no class lists it.
-6. How does animal husbandry work: which animals, what land and jobs, and are sausages made from
-   its meat?
+6. Which animals are kept, do they give more than meat, and are sausages made from it? Is 3 grain
+   for 1 meat too dear?
 7. How high are the education caps of schools and universities?
 8. Which buildings besides farms are built automatically?
 

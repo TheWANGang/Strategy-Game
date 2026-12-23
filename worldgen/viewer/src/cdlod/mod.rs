@@ -17,6 +17,8 @@ mod citizens_flock;
 mod citizens_railway;
 mod citizens_roads;
 mod citizens_village;
+#[cfg_attr(not(feature = "ui"), allow(unused_imports))]
+pub use citizens_village::{Folk, Trade};
 pub mod river_sdf;
 mod roads;
 pub mod settlement;
@@ -311,6 +313,9 @@ pub struct CdlodRenderer {
     railways_on: bool,
     /// People are shown, and the roads between the villages that they travel.
     pub citizens_on: bool,
+    /// The clock people and beasts go by (s), where it is not the picture's: the game's stands
+    /// still when it is paused.
+    pub people_s: Option<f64>,
     /// Who lives in each settlement and where they go, and the `settlements_rev` it is for.
     life: Vec<citizens_village::Life>,
     life_rev: Option<u32>,
@@ -573,6 +578,7 @@ impl CdlodRenderer {
             settlements: Vec::new(),
             railways_on: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
             citizens_on: std::env::var("CITIZENS").is_ok_and(|v| v != "0"),
+            people_s: None,
             life: Vec::new(),
             life_rev: None,
             roads: Vec::new(),
@@ -685,6 +691,22 @@ impl CdlodRenderer {
             s.set_parcel(parcel, state);
             self.settlements_rev += 1;
         }
+    }
+
+    /// Says who lives in a settlement (`Folk`), in place of the few to every home there are otherwise.
+    /// The roads between the villages and the travellers on them are then left out.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_folk(&mut self, settlement: usize, folk: Vec<Folk>) {
+        if let Some(s) = self.settlements.get_mut(settlement) {
+            s.folk = Some(folk);
+            self.life_rev = None;
+        }
+    }
+
+    /// Whether the roads and who travels them are shown: with people, but not in the game, which
+    /// knows of neither.
+    fn roads_on(&self) -> bool {
+        self.citizens_on && self.settlements.iter().all(|s| s.folk.is_none())
     }
 
     /// Upload immutable macro world fields (including Beven & Kirkby Topographic Wetness Index
@@ -1316,8 +1338,9 @@ impl CdlodRenderer {
         let dt = (time_s - self.eased_to_s).clamp(0.0, 0.25);
         self.eased_to_s = time_s;
         self.at_work.clear();
+        let roads_on = self.roads_on();
         for st in &mut self.settlements {
-            st.show_ways_out(self.citizens_on);
+            st.show_ways_out(roads_on);
             let moved = st.ease(dt);
             self.at_work.push(moved);
             self.settlements_rev += u32::from(moved);
@@ -1333,7 +1356,7 @@ impl CdlodRenderer {
         let deco_margin = 10.0 + 3.0 * deco_px_m;
         let here = glam::DVec2::new(target_world.x, target_world.z);
         // The roads are there for the people on them.
-        for road in self.roads.iter().filter(|_| self.citizens_on) {
+        for road in self.roads.iter().filter(|_| roads_on) {
             let group0 = deco.groups.len();
             let loc = |p: glam::DVec2| {
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
@@ -1473,7 +1496,7 @@ impl CdlodRenderer {
         let ship_count = ships.len() as u32;
 
         // People in view. Each place moves its own; all are drawn alike.
-        let mut crowd = citizens::Crowd::new(target_world, half_width_m, art_px_m, time_s as f64, origin);
+        let mut crowd = citizens::Crowd::new(target_world, half_width_m, art_px_m, self.people_s.unwrap_or(f64::from(time_s)), origin);
         if self.citizens_on && crowd.is_seen() {
             if self.life_rev != Some(self.settlements_rev) {
                 self.life_rev = Some(self.settlements_rev);
@@ -1507,7 +1530,9 @@ impl CdlodRenderer {
             for life in &self.life {
                 life.people(&mut crowd);
             }
-            self.traffic.people(&mut crowd);
+            if roads_on {
+                self.traffic.people(&mut crowd);
+            }
             citizens_railway::people(&self.railways, &mut crowd);
         }
         // Who has fed the fire in view, and when, sets how it burns.
@@ -1515,7 +1540,7 @@ impl CdlodRenderer {
         if self.citizens_on && hearth[3] > 0.5 {
             let at = glam::DVec2::new(origin.origin_m.x + f64::from(hearth[0]), origin.origin_m.z + f64::from(hearth[2]));
             if let Some(life) = self.life.iter().find(|l| l.middle.distance(at) < 1.0) {
-                fire_heat = life.fire_heat(time_s as f64) as f32;
+                fire_heat = life.fire_heat(crowd.time_s) as f32;
             }
         }
         let citizen_count = crowd.people.len() as u32;

@@ -1,6 +1,8 @@
 //! The village demo's rules, in the order [`schedule`] runs them, once a day.
 
-use super::components::{BuildingKind, Education, Good, Group, Job, Kind, Mood, Need};
+use super::components::{
+    BuildingKind, Education, GRAIN_PER_MEAT, Good, Group, Job, Kind, Mood, Need,
+};
 use super::{Event, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, Town};
 use crate::ecs::{Entity, Permille, Schedule};
 
@@ -14,6 +16,7 @@ pub fn schedule() -> Schedule<Town, Event> {
     Schedule::default()
         .then("build", build)
         .then("work", work)
+        .then("raise", raise)
         .then("consume", consume)
         .then("services", services)
         .then("learn", learn)
@@ -22,18 +25,19 @@ pub fn schedule() -> Schedule<Town, Event> {
 }
 
 /// Every builder does a day's work, less if they are unhappy, on whatever is
-/// nearest to being finished first, so that a church does not hold up a hut. Farmers who have
-/// no farm yet do the same, on farms only.
+/// nearest to being finished first, so that a church does not hold up a hut. Farmers and herders
+/// who have no farm yet do the same, on their own kind of farm only.
 pub fn build(w: &mut Town, events: &mut Vec<Event>) {
-    let farms = w.places(Job::Farmer).unwrap_or(0);
-    let farmers = w.workers(Job::Farmer);
-    let waiting = farmers.saturating_sub(farms);
-    if waiting > 0 {
-        let share = Permille::ratio(waiting, farmers).of(w.hands(Job::Farmer));
-        let days = w.whole_days(0, share);
-        put_up(w, days, |k| k == BuildingKind::Farm, events);
+    for (spare, job) in [(0, Job::Farmer), (2, Job::Herder)] {
+        let workers = w.workers(job);
+        let waiting = workers.saturating_sub(w.places(job).unwrap_or(0));
+        if waiting > 0 {
+            let share = Permille::ratio(waiting, workers).of(w.hands(job));
+            let days = w.whole(spare, share);
+            put_up(w, days, |k| job.workplace() == Some(k), events);
+        }
     }
-    let days = w.whole_days(1, w.hands(Job::Builder));
+    let days = w.whole(1, w.hands(Job::Builder));
     put_up(w, days, |_| true, events);
 }
 
@@ -65,12 +69,23 @@ fn put_up(
     }
 }
 
-/// Everybody whose job makes a good adds a day's worth to the village's stock.
+/// Everybody whose job makes a good out of nothing else adds a day's worth to the village's stock.
 pub fn work(w: &mut Town, _: &mut Vec<Event>) {
     for job in Job::ALL {
-        if let Some(good) = job.workplace().and_then(BuildingKind::makes) {
+        let place = job.workplace().filter(|k| k.uses().is_none());
+        if let Some(good) = place.and_then(BuildingKind::makes) {
             w.add_thousandths(good, w.makes_thousandths(job));
         }
+    }
+}
+
+/// Herders turn grain into meat, as far as there is grain to spare ([`Town::feed`]): animals
+/// never eat what people will need in the next few days.
+pub fn raise(w: &mut Town, _: &mut Vec<Event>) {
+    let ready = w.whole(3, w.makes_thousandths(Job::Herder));
+    let meat = ready.min(w.feed(0) / GRAIN_PER_MEAT);
+    if w.take_stock(Good::Grain, meat * GRAIN_PER_MEAT) {
+        w.add_stock(Good::Meat, meat);
     }
 }
 

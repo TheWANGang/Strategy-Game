@@ -52,6 +52,8 @@ pub struct ViewerApp {
     selected: Option<sim::RegionId>,
     /// The village demo, while it is being played (town.rs).
     town: Option<TownPlay>,
+    /// Whether people were shown before the demo, which shows them.
+    people_before: bool,
     /// Start the village demo once the world is drawn.
     start_town: bool,
     /// What the current world was generated from (shared with other players).
@@ -160,6 +162,7 @@ impl ViewerApp {
             game: None,
             selected: None,
             town: None,
+            people_before: false,
             start_town: query_param("town").is_some_and(|v| v != "0"),
             spec: None,
             client: Client::new(driver::random_peer_id()),
@@ -207,6 +210,7 @@ impl ViewerApp {
         let cell_m = ScaleConfig::default().cell_m;
         let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
         self.town = Some(TownPlay::new(self.request.seed, sites, trees));
+        self.people_before = std::mem::replace(&mut self.citizens, true);
         self.show_panel = false;
         self.go_home();
     }
@@ -214,6 +218,7 @@ impl ViewerApp {
     /// Ends the demo: the world's own villages come back.
     fn end_town(&mut self) {
         self.town = None;
+        self.citizens = self.people_before;
         self.cdlod.reset();
         self.cdlod_loaded = false;
         self.show_panel = true;
@@ -754,7 +759,11 @@ impl ViewerApp {
             for (parcel, state) in town.changes() {
                 self.cdlod.set_parcel(0, parcel, state);
             }
+            if let Some(folk) = town.new_folk() {
+                self.cdlod.set_folk(0, folk);
+            }
         }
+        self.cdlod.people_s = self.town.as_ref().map(TownPlay::people_s);
         let (Some(world), Some(cam)) = (&self.world, &mut self.cam) else {
             ui.painter().text(
                 avail.center(),

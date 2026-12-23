@@ -875,6 +875,7 @@ fn parcel_change(text: &str) -> Option<(usize, settlement::ParcelState)> {
         "market" => Purpose::Market,
         "square" => Purpose::Square,
         "farmland" => Purpose::Farmland,
+        "pasture" => Purpose::Pasture,
         "church" => Purpose::Church,
         "woodcutter" => Purpose::Woodcutter,
         "huntsman" => Purpose::Huntsman,

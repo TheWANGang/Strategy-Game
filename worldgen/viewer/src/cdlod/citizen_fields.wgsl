@@ -26,7 +26,7 @@ fn citizen_vertex(vi: u32, ii: u32, c: CitizenF, vp: mat4x4<f32>, size: vec2<f32
     let feet = vec3<f32>(c.pos_yaw.x, prop_sites[ii * 2u].x + lift, c.pos_yaw.z);
     let h = c.gait.z;
     let what = c.who.y;
-    var bones = citizen_figure(c.who.x, what & 15u, (what >> 4u) & 15u, what >> 8u, c.gait.x, c.gait.y, u.focus.w, h / fu.view.y);
+    var bones = citizen_figure(c.who.x, what & 15u, (what >> 4u) & 15u, what >> 8u, c.gait.x, c.gait.y, bitcast<f32>(c.who.z), h / fu.view.y);
     let b = bones[vi / 6u];
     if b.r <= 0.0 {
         o.clip = NO_CLIP;

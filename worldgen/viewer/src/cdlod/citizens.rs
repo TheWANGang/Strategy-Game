@@ -224,7 +224,7 @@ impl Crowd {
         self.people.push(CitizenInst {
             pos_yaw: [p.x, p.y, p.z, c.ahead.to_angle() as f32],
             gait: [(c.walked / (stride * tall)).rem_euclid(1.0) as f32, c.pace as f32, tall as f32, footing],
-            who: [c.id, c.act as u32 | (c.load as u32) << 4 | (c.dress as u32) << 8, 0, 0],
+            who: [c.id, c.act as u32 | (c.load as u32) << 4 | (c.dress as u32) << 8, (self.time_s as f32).to_bits(), 0],
             deck,
             deck_size,
         });

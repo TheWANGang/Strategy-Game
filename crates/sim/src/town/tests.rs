@@ -173,7 +173,7 @@ fn no_opening_is_a_dead_end() {
         let mut w = village();
         for day in 0..200 {
             if day % 25 == 0 {
-                let kind = BuildingKind::ALL[roll(6)];
+                let kind = BuildingKind::ALL[roll(BuildingKind::ALL.len())];
                 let free = (0..14).map(PlotId).find(|p| w.can_build(*p, kind).is_ok());
                 if let Some(plot) = free {
                     order(&mut w, Command::Build { plot, kind });
@@ -186,7 +186,7 @@ fn no_opening_is_a_dead_end() {
                     set(&mut w, *job, 0);
                 }
                 if hungry.is_empty() {
-                    let job = Job::ALL[roll(5)];
+                    let job = Job::ALL[roll(Job::ALL.len())];
                     let count = w.workers(job) + 1;
                     // Refused if there is no place, wood or anybody idle.
                     let _ = w.apply(&Command::SetWorkers { job, count });
@@ -655,4 +655,70 @@ fn who_can_read_works_first_and_is_still_found_for_a_priest() {
     assert_eq!((reads(&w, Job::Priest), w.seats()), (1, 25), "at once");
     assert_eq!(w.workers(Job::Farmer), 1, "somebody took over the farm");
     check_groups(&w, 8);
+}
+
+/// A village of eight with an animal farm and two herders, and the rest at `farmers` and idle.
+fn herding(farmers: u32) -> Town {
+    let mut w = village();
+    build(&mut w, 11, BuildingKind::AnimalFarm);
+    build(&mut w, 10, BuildingKind::Farm);
+    set(&mut w, Job::Builder, 8);
+    days(&mut w, 5);
+    set(&mut w, Job::Builder, 0);
+    set(&mut w, Job::Herder, 2);
+    set(&mut w, Job::Farmer, farmers);
+    w
+}
+
+#[test]
+fn animals_turn_three_grain_into_one_meat() {
+    let mut w = herding(0);
+    let before = (w.stock().get(Good::Grain), w.stock().get(Good::Meat));
+    // The two herders eat four grain and everybody a meat.
+    assert_eq!(w.makes(Job::Herder), 10, "enough for ten");
+    assert_eq!(w.flow(Good::Grain), (0, 34));
+    assert_eq!(w.flow(Good::Meat), (10, 8));
+    days(&mut w, 1);
+    let after = (w.stock().get(Good::Grain), w.stock().get(Good::Meat));
+    assert_eq!((before.0 - after.0, after.1 - before.1), (34, 2));
+}
+
+#[test]
+fn animals_leave_people_their_grain() {
+    let mut w = herding(0);
+    days(&mut w, 8);
+    // Five days for eight people is 80, which only the herders eat from then on.
+    let left = w.stock().get(Good::Grain);
+    assert!((60..=80).contains(&left), "{left}");
+    assert_eq!((w.raised(), w.makes(Job::Herder)), (0, 10));
+    days(&mut w, 1);
+    assert_eq!(w.stock().get(Good::Grain), left - 4);
+    // With farmers at it the surplus goes to the animals and the store stays.
+    let mut w = herding(5);
+    let events = days(&mut w, 300);
+    let short = Event::RanOut { good: Good::Grain };
+    assert!(!events.contains(&short));
+    let kept = w.stock().get(Good::Grain);
+    assert!((60..=85).contains(&kept), "{kept}");
+}
+
+#[test]
+fn herders_put_up_their_own_farm() {
+    let mut w = village();
+    set(&mut w, Job::Herder, 2);
+    let (_, b) = w.building_on(PlotId(10)).expect("the nearest field");
+    assert_eq!(b.kind, BuildingKind::AnimalFarm);
+    assert!(!days(&mut w, 11).is_empty(), "they build it themselves");
+    assert_eq!(w.places(Job::Herder), Some(2));
+    // Farmers do not work on it, nor herders on theirs.
+    set(&mut w, Job::Farmer, 1);
+    days(&mut w, 3);
+    let (_, farm) = w.building_on(PlotId(11)).expect("a farm");
+    assert_eq!((farm.kind, farm.work), (BuildingKind::Farm, 3));
+    order(&mut w, Command::SetBuildsFarms { on: false });
+    let more = Command::SetWorkers {
+        job: Job::Herder,
+        count: 3,
+    };
+    assert!(w.apply(&more).is_err());
 }

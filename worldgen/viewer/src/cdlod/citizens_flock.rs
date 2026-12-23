@@ -10,7 +10,7 @@
 use glam::DVec2;
 
 use super::citizens::{mix, settled, share, stroll, turn, walk_s, Act, Citizen, Crowd, Dress, Footing, Load};
-use super::settlement::{hash_at, Rect, Settlement};
+use super::settlement::{hash_at, Parcel, Rect, Settlement};
 
 /// From one move to the next (s), and the longest a sheep dawdles before it follows.
 const BITE_S: f64 = 80.0;
@@ -41,7 +41,12 @@ fn sheep_id(flock: u32, k: u32) -> u32 {
 }
 
 pub fn flocks(st: &Settlement) -> Vec<Flock> {
-    st.parcels().iter().filter(|p| p.is_pasture() && p.is_shown()).map(|p| Flock::new(p.grazing(), mix(p.seed, hash_at(st.hearth)))).collect()
+    let flock = |p: &Parcel| {
+        let f = Flock::new(p.grazing(), mix(p.seed, hash_at(st.hearth)));
+        // Where the game says who lives here its herders mind them.
+        Flock { minded: f.minded && st.folk.is_none(), ..f }
+    };
+    st.parcels().iter().filter(|p| p.has_flock()).map(flock).collect()
 }
 
 fn place(k: u32) -> DVec2 {

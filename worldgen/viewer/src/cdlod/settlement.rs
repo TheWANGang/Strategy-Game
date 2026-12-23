@@ -41,6 +41,7 @@
 
 use glam::DVec2;
 
+use super::citizens_village::Folk;
 use super::river_sdf::{RiverSegment, drawn_at, gnoise};
 use crate::world::{Terrain, World, flags};
 
@@ -342,6 +343,8 @@ pub enum Purpose {
     Square,
     /// Worked in one of many ways (`Farm`), in time with ricks and a barn.
     Farmland,
+    /// Fenced grass with a barn, and in time a flock on it.
+    Pasture,
     /// A stone church with a tower, in its own hedged yard.
     Church,
     /// A woodcutter's hut, with an open shed and stacked timber.
@@ -527,7 +530,22 @@ impl Parcel {
 
     /// Grazed, not ploughed.
     pub(super) fn is_pasture(&self) -> bool {
-        self.grass && self.shown.purpose == Purpose::Farmland
+        self.shown.purpose == Purpose::Pasture || self.grass && self.shown.purpose == Purpose::Farmland
+    }
+
+    /// There is a flock on it: not before the game's animal farms are finished.
+    pub(super) fn has_flock(&self) -> bool {
+        self.is_pasture() && self.is_shown() && (self.shown.purpose != Purpose::Pasture || self.is_whole())
+    }
+
+    /// Built up all the way, as drawn.
+    pub(super) fn is_whole(&self) -> bool {
+        self.shown.level >= 1.0
+    }
+
+    /// What it is drawn as.
+    pub(super) fn drawn_as(&self) -> Purpose {
+        self.shown.purpose
     }
 
     /// In use, as drawn.
@@ -564,6 +582,10 @@ impl Parcel {
             Purpose::Market => build_market(&mut out, self),
             Purpose::Square => build_square(&mut out, self),
             Purpose::Farmland => build_farmland(&mut out, self),
+            Purpose::Pasture => {
+                let land = self.land.iter().map(|(at, _)| (*at, true)).collect();
+                build_farmland(&mut out, &Self { grass: true, farm: Farm::Pasture, land, ..self.clone() });
+            }
             Purpose::Church => build_nave(&mut out, &self.rect, self.seed, 0.05),
             Purpose::Woodcutter => build_woodcutter(&mut out, self),
             Purpose::Huntsman => build_huntsman(&mut out, self),
@@ -630,6 +652,10 @@ pub struct Settlement {
     pub landmark_tree: Option<DVec2>,
     /// Points along the streams among it, with their half-widths.
     streams: Vec<(DVec2, f64)>,
+    /// The game builds it up (`clear_for_game`): a path is worn to every field in use.
+    pub(super) played: bool,
+    /// Who lives here, if the game says. If not, a few to every home.
+    pub(super) folk: Option<Vec<Folk>>,
 }
 
 impl Settlement {
@@ -644,6 +670,7 @@ impl Settlement {
     /// and cornfields round them, all unused. Returns what can be built on, the nearest first.
     pub fn clear_for_game(&mut self) -> Vec<Site> {
         let rows = self.rows;
+        self.played = true;
         for (i, p) in self.parcels.iter_mut().enumerate() {
             p.state = match i {
                 0 => ParcelState::sound(Purpose::Square, 14),
@@ -717,7 +744,7 @@ impl Settlement {
 
     /// Works out what the parcels share: the size of the town, and how far each street goes.
     fn join_up(&mut self) {
-        let town = |p: &&Parcel| p.in_use() && p.state.purpose != Purpose::Farmland;
+        let town = |p: &&Parcel| p.in_use() && !matches!(p.state.purpose, Purpose::Farmland | Purpose::Pasture);
         let used = self.parcels[1..=self.rows].iter().filter(town).count();
         self.size = FULL_AT * used as f32 / self.rows.max(1) as f32;
         let lived_in = self.parcels.iter().any(Parcel::in_use);
@@ -726,6 +753,10 @@ impl Settlement {
             s.reach = if lived_in { least } else { 0 };
         }
         for (k, at) in self.parcels.iter().filter(|p| p.in_use()).filter_map(|p| p.street) {
+            self.streets[k].reach = self.streets[k].reach.max(at);
+        }
+        let fields = self.parcels.iter().filter(|p| self.played && p.in_use());
+        for (k, at) in fields.filter_map(|p| p.way_in) {
             self.streets[k].reach = self.streets[k].reach.max(at);
         }
         // A side street is no use without the way to it; it always comes after its parent.
@@ -821,7 +852,8 @@ impl Settlement {
         let mut key = DefaultHasher::new();
         (self.hearth.x.to_bits(), self.hearth.y.to_bits()).hash(&mut key);
         self.streets.iter().for_each(|s| s.walked().hash(&mut key));
-        self.parcels.iter().for_each(|p| p.is_shown().hash(&mut key));
+        self.parcels.iter().for_each(|p| (p.is_shown(), p.has_flock()).hash(&mut key));
+        self.folk.hash(&mut key);
         for h in self.houses() {
             (h.pos.x.to_bits(), h.pos.y.to_bits(), h.kind as u32, h.is_up(), h.is_sound()).hash(&mut key);
         }
@@ -1631,6 +1663,8 @@ pub fn layout(
         ways_out: false,
         landmark_tree: None,
         streams: Vec::new(),
+        played: false,
+        folk: None,
     };
     let r = out.radius();
     out.streams = land.streams.iter().filter(|c| c.p.distance(hearth) < r).map(|c| (c.p, c.hw)).collect();
@@ -2197,18 +2231,41 @@ impl Parcel {
         q + DVec2::new(w.dot(a), w.dot(a.perp()))
     }
 
-    /// The largest rect about its middle, of the shape of its own, that lies within its fence.
+    /// Just inside its gate, and just outside.
+    pub(super) fn through_gate(&self) -> [DVec2; 2] {
+        let gate = self.gate();
+        let out = gate.normalize_or(DVec2::NEG_Y) * 5.0;
+        [gate - out, gate + out].map(|q| {
+            let q = self.unbent(q);
+            self.rect.at(q.x, q.y)
+        })
+    }
+
+    /// The largest rect of the shape of its own that lies within its fence, about its middle or,
+    /// where there is a barn, to one side of that.
     pub(super) fn grazing(&self) -> Rect {
-        let sized = |k: u32| self.rect.half * (f64::from(k) / 20.0);
-        let within = |half: &DVec2| {
+        let barns = self.pieces.houses.iter().filter(|h| h.kind == Kind::Building);
+        let barns: Vec<Rect> = barns
+            .map(|h| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 })
+            .collect();
+        let sized = |k: u32, (x, y): (i32, i32)| {
+            let off = self.rect.half * DVec2::new(f64::from(x), f64::from(y)) * 0.1;
+            Rect { c: self.rect.at(off.x, off.y), half: self.rect.half * (f64::from(k) / 20.0), yaw: self.rect.yaw }
+        };
+        let within = |r: &Rect| {
+            let off = DVec2::from_angle(-self.rect.yaw).rotate(r.c - self.rect.c);
             (0..32).all(|i| {
                 let d = DVec2::from_angle(f64::from(i) * std::f64::consts::TAU / 32.0);
-                let q = d * (half.x / d.x.abs().max(1e-9)).min(half.y / d.y.abs().max(1e-9));
+                let q = off + d * (r.half.x / d.x.abs().max(1e-9)).min(r.half.y / d.y.abs().max(1e-9));
                 self.inside(self.bent(q)) > 0.0 && self.is_free(q, 1.0)
-            })
+            }) && !barns.iter().any(|b| b.overlaps(r, -2.0))
         };
-        let half = (4..=20).rev().map(sized).find(within).unwrap_or_else(|| sized(4));
-        Rect { half, ..self.rect }
+        let mut about = vec![(0, 0)];
+        if !barns.is_empty() {
+            about.extend((-5..=5).flat_map(|x| (-5..=5).map(move |y| (x, y))));
+        }
+        let all = (4..=20).rev().flat_map(|k| about.iter().map(move |o| sized(k, *o)));
+        all.into_iter().find(within).unwrap_or_else(|| sized(4, (0, 0)))
     }
 
     /// The place that `bent` takes to `q`.
@@ -2270,8 +2327,8 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         let (x, y) = place(0.0, (f64::from(k) - 1.0) * 4.6 * s);
         (ricks.0 + x, ricks.1 + y + (r(k + 5) - 0.5) * s)
     };
-    // A flock has its pasture to itself.
-    let has_barn = !t.grass && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
+    // A flock has its pasture to itself, but for the barn of the game's animal farms.
+    let has_barn = (!t.grass || t.shown.purpose == Purpose::Pasture) && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
     let has_ricks = !t.grass
         && matches!(t.farm, Farm::Strips | Farm::Closes | Farm::Pasture)
         && DVec2::from(ricks).distance(barn_at.into()) > 13.0 * s;
@@ -2921,6 +2978,33 @@ pub(super) mod tests {
                 assert!(p.pieces.houses.iter().filter(up).count() >= 2, "{purpose:?} is finished");
             }
         }
+    }
+
+    /// An animal farm has a barn, a fence, and a flock clear of both once it is finished.
+    #[test]
+    fn an_animal_farm_gets_its_flock_when_it_is_finished() {
+        let mut a = sample();
+        let fields: Vec<Site> = a.clear_for_game().into_iter().filter(|s| s.is_field).collect();
+        for s in &fields {
+            a.set_parcel(s.parcel, ParcelState::sound(Purpose::Pasture, 90));
+            a.settle();
+            assert!(!a.parcels[s.parcel].has_flock());
+            a.set_parcel(s.parcel, ParcelState::sound(Purpose::Pasture, 100));
+            a.settle();
+            let p = &a.parcels[s.parcel];
+            assert!(p.has_flock());
+            let barns: Vec<&House> = p.pieces.houses.iter().filter(|h| h.kind == Kind::Building).collect();
+            assert!(!barns.is_empty(), "no barn");
+            let g = p.grazing();
+            assert!(g.half.min_element() > 8.0, "{:?} to graze", g.half);
+            assert!(g.corners().iter().all(|c| p.distance(*c) < 6.0));
+            assert!(barns.iter().all(|b| g.distance(b.pos) > 2.0), "sheep in the barn");
+        }
+        // Ploughed up again it is a field like any other.
+        let k = fields[0].parcel;
+        a.set_parcel(k, ParcelState::sound(Purpose::Farmland, 100));
+        a.settle();
+        assert!(!a.parcels[k].is_pasture());
     }
 
     /// The ground draws from afar what is traced close to: both must plant alike.

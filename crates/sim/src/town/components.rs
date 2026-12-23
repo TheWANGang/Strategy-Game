@@ -37,11 +37,16 @@ impl Plot {
     }
 }
 
+/// Grain animals eat for each unit of meat they give.
+pub const GRAIN_PER_MEAT: u32 = 3;
+
 /// What can be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BuildingKind {
     House,
     Farm,
+    /// Animals kept for meat, fed on grain.
+    AnimalFarm,
     WoodcuttersHut,
     HuntsmansCabin,
     Church,
@@ -49,9 +54,10 @@ pub enum BuildingKind {
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::House,
         Self::Farm,
+        Self::AnimalFarm,
         Self::WoodcuttersHut,
         Self::HuntsmansCabin,
         Self::Church,
@@ -62,7 +68,7 @@ impl BuildingKind {
     #[must_use]
     pub const fn ground(self) -> Ground {
         match self {
-            Self::Farm => Ground::Field,
+            Self::Farm | Self::AnimalFarm => Ground::Field,
             _ => Ground::Village,
         }
     }
@@ -72,7 +78,7 @@ impl BuildingKind {
     pub const fn labour(self) -> u32 {
         match self {
             Self::House => 24,
-            Self::Farm => 20,
+            Self::Farm | Self::AnimalFarm => 20,
             Self::WoodcuttersHut | Self::HuntsmansCabin => 16,
             Self::Church => 90,
             Self::Marketplace => 60,
@@ -84,7 +90,7 @@ impl BuildingKind {
     pub const fn wood(self) -> u32 {
         match self {
             Self::House | Self::WoodcuttersHut | Self::HuntsmansCabin => 0,
-            Self::Farm => 10,
+            Self::Farm | Self::AnimalFarm => 10,
             Self::Church => 60,
             Self::Marketplace => 120,
         }
@@ -96,6 +102,7 @@ impl BuildingKind {
     pub const fn places(self) -> Option<(Job, u32)> {
         match self {
             Self::Farm => Some((Job::Farmer, 5)),
+            Self::AnimalFarm => Some((Job::Herder, 2)),
             Self::WoodcuttersHut => Some((Job::Woodcutter, 2)),
             Self::HuntsmansCabin => Some((Job::Hunter, 3)),
             Self::Church => Some((Job::Priest, 2)),
@@ -109,8 +116,17 @@ impl BuildingKind {
         match self {
             Self::Farm => Some(Good::Grain),
             Self::WoodcuttersHut => Some(Good::Wood),
-            Self::HuntsmansCabin => Some(Good::Meat),
+            Self::HuntsmansCabin | Self::AnimalFarm => Some(Good::Meat),
             Self::House | Self::Church | Self::Marketplace => None,
+        }
+    }
+
+    /// What it uses up for each unit it makes, if anything.
+    #[must_use]
+    pub const fn uses(self) -> Option<(Good, u32)> {
+        match self {
+            Self::AnimalFarm => Some((Good::Grain, GRAIN_PER_MEAT)),
+            _ => None,
         }
     }
 }
@@ -140,6 +156,8 @@ impl Building {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Job {
     Farmer,
+    /// Looks after animals.
+    Herder,
     Woodcutter,
     Hunter,
     /// Has to have a basic education to do any good.
@@ -148,8 +166,9 @@ pub enum Job {
 }
 
 impl Job {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Farmer,
+        Self::Herder,
         Self::Woodcutter,
         Self::Hunter,
         Self::Priest,
@@ -161,11 +180,19 @@ impl Job {
     pub const fn workplace(self) -> Option<BuildingKind> {
         match self {
             Self::Farmer => Some(BuildingKind::Farm),
+            Self::Herder => Some(BuildingKind::AnimalFarm),
             Self::Woodcutter => Some(BuildingKind::WoodcuttersHut),
             Self::Hunter => Some(BuildingKind::HuntsmansCabin),
             Self::Priest => Some(BuildingKind::Church),
             Self::Builder => None,
         }
+    }
+
+    /// Whether they put up a workplace of their own when there is none for them, if the village
+    /// does that ([`Village::builds_farms`]): those who work a field.
+    #[must_use]
+    pub fn builds_own(self) -> bool {
+        self.workplace().map(BuildingKind::ground) == Some(Ground::Field)
     }
 }
 
@@ -433,13 +460,14 @@ pub struct Village {
     pub since_arrival: u32,
     /// Of each good, whether somebody went without yesterday.
     pub short: [bool; Good::ALL.len()],
-    /// Whether farms are started by themselves when more farmers are asked for.
+    /// Whether farms are started by themselves when more farmers or herders are asked for.
     pub builds_farms: bool,
     /// Days the one who is learning to read alone, and the one at church, have been at it.
     pub learning: [u32; 2],
-    /// Thousandths of a day's work left over from yesterday, of farmers building their farm and
-    /// of builders: work goes into a building by whole days, whatever people's speed.
-    pub spare_work: [u32; 2],
+    /// Thousandths of a day's work left over from yesterday, of farmers building their farm, of
+    /// builders and of herders building theirs: work goes into a building by whole days, whatever
+    /// people's speed. The last is of meat still on the hoof.
+    pub spare_work: [u32; 4],
     /// The same of each good.
     pub spare_goods: [u32; Good::ALL.len()],
 }

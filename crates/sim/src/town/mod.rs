@@ -30,6 +30,8 @@ pub const FEEDS: u32 = 10;
 pub const SEATS: u32 = 50;
 /// How many of those a church serves can have a basic education.
 pub const SCHOOLED: Permille = Permille::new(100);
+/// Days' worth of grain for everybody that is kept from the animals.
+pub const KEPT_DAYS: u32 = 5;
 /// Days it takes to learn to read and write, at church or alone.
 pub const LEARNING_DAYS: u32 = 20;
 /// Buildings this near a huntsman's cabin, in metres, drive off game.
@@ -66,9 +68,10 @@ pub enum Command {
     /// Take down whatever is on a plot, finished or not.
     Demolish { plot: PlotId },
     /// Have `count` people do a job, taking more from the idle or making some idle.
-    /// Farmers beyond the places there are get farms started for them, if the village does that.
+    /// Farmers and herders beyond the places there are get farms started for them, if the village
+    /// does that.
     SetWorkers { job: Job, count: u32 },
-    /// Whether the village starts farms by itself when more farmers are asked for.
+    /// Whether the village starts farms by itself when more farmers or herders are asked for.
     SetBuildsFarms { on: bool },
 }
 
@@ -211,13 +214,13 @@ impl Town {
             }
         } else {
             let most = self.most(job).unwrap_or(0);
-            if job != Job::Farmer || !self.builds_farms() {
+            if !job.builds_own() || !self.builds_farms() {
                 return Err(CommandError::NoPlaces { job, places: most });
             }
             if self.idle() < wanted {
                 return Err(CommandError::NobodyFree);
             }
-            self.start_farms(count - most)?;
+            self.start_workplaces(job, count - most)?;
         }
         if job == Job::Priest {
             self.free_readers(wanted);
@@ -241,11 +244,13 @@ impl Town {
         }
     }
 
-    /// Starts as many farms as it takes for `farmers` more, on the best placed free fields. All
-    /// of them or none.
-    fn start_farms(&mut self, farmers: u32) -> Result<(), CommandError> {
-        let kind = BuildingKind::Farm;
-        let farms = farmers.div_ceil(kind.places().map_or(1, |(_, n)| n));
+    /// Starts as many workplaces as it takes for `workers` more, on the best placed free fields.
+    /// All of them or none.
+    fn start_workplaces(&mut self, job: Job, workers: u32) -> Result<(), CommandError> {
+        let Some(kind) = job.workplace() else {
+            return Ok(());
+        };
+        let farms = workers.div_ceil(kind.places().map_or(1, |(_, n)| n));
         let free: Vec<Entity> = self
             .plots
             .iter()
@@ -368,7 +373,7 @@ impl Town {
         of.map(|(_, g)| g.amount).sum()
     }
 
-    /// Whether the village starts farms by itself when more farmers are asked for.
+    /// Whether the village starts farms by itself when more farmers or herders are asked for.
     #[must_use]
     pub fn builds_farms(&self) -> bool {
         self.village
@@ -384,18 +389,16 @@ impl Town {
         Some(count(self.finished(kind)).saturating_mul(kind.places().map_or(0, |(_, n)| n)))
     }
 
-    /// How many can be given a job. Where farms are started by themselves farmers build
-    /// theirs first, so there it counts those going up.
+    /// How many can be given a job. Where farms are started by themselves farmers and
+    /// herders build theirs first, so there it counts those going up.
     #[must_use]
     pub fn most(&self, job: Job) -> Option<u32> {
-        if job != Job::Farmer || !self.builds_farms() {
+        if !job.builds_own() || !self.builds_farms() {
             return self.places(job);
         }
-        let farms = self
-            .buildings
-            .iter()
-            .filter(|(_, b)| b.kind == BuildingKind::Farm);
-        Some(count(farms).saturating_mul(BuildingKind::Farm.places().map_or(0, |(_, n)| n)))
+        let kind = job.workplace()?;
+        let farms = self.buildings.iter().filter(|(_, b)| b.kind == kind);
+        Some(count(farms).saturating_mul(kind.places().map_or(0, |(_, n)| n)))
     }
 
     /// How good a place `plot` is for a building of a kind: trees round a woodcutter's hut, and
@@ -420,8 +423,8 @@ impl Town {
         }
     }
 
-    /// What everybody doing a job makes in a day, to the unit below. They go to the best places
-    /// first.
+    /// What everybody doing a job makes in a day, to the unit below, given all it takes. They go
+    /// to the best places first.
     #[must_use]
     pub fn makes(&self, job: Job) -> u32 {
         self.makes_thousandths(job) / 1000
@@ -501,12 +504,36 @@ impl Town {
             .unwrap_or_default()
     }
 
+    /// Grain there is for the animals when `coming` more is in: what is left over when
+    /// [`KEPT_DAYS`] of everybody's rations are put by.
+    #[must_use]
+    pub fn feed(&self, coming: u32) -> u32 {
+        let kept = self.population() * Good::Grain.ration() * KEPT_DAYS;
+        (self.stock().get(Good::Grain) + coming).saturating_sub(kept)
+    }
+
+    /// The meat herders get out of their animals in a day: less than they could
+    /// ([`Town::makes`]) if there is too little feed.
+    #[must_use]
+    pub fn raised(&self) -> u32 {
+        let feed = self.feed(self.makes(Job::Farmer));
+        self.makes(Job::Herder).min(feed / GRAIN_PER_MEAT)
+    }
+
     /// What a good gains and loses in a day at full rations.
     #[must_use]
     pub fn flow(&self, g: Good) -> (u32, u32) {
         let at_it = |j: &Job| j.workplace().and_then(BuildingKind::makes) == Some(g);
-        let made = Job::ALL.into_iter().filter(at_it).map(|j| self.makes(j));
-        (made.sum(), self.draws(g).saturating_mul(g.ration()))
+        let made = Job::ALL.into_iter().filter(at_it).map(|j| match j {
+            Job::Herder => self.raised(),
+            _ => self.makes(j),
+        });
+        let eaten = match g {
+            Good::Grain => self.raised() * GRAIN_PER_MEAT,
+            _ => 0,
+        };
+        let used = self.draws(g).saturating_mul(g.ration()) + eaten;
+        (made.sum(), used)
     }
 
     fn add_stock(&mut self, g: Good, n: u32) {
@@ -551,9 +578,10 @@ impl Town {
         })
     }
 
-    /// Whole days of work out of `thousandths`; the rest is kept for tomorrow. `which` is
+    /// Whole days of work, or animals' worth of meat, out of `thousandths`; the rest is kept for
+    /// tomorrow. `which` is
     /// [`Village::spare_work`]'s.
-    fn whole_days(&mut self, which: usize, thousandths: u32) -> u32 {
+    fn whole(&mut self, which: usize, thousandths: u32) -> u32 {
         self.village.iter_mut().next().map_or(0, |(_, v)| {
             let all = v.spare_work[which].saturating_add(thousandths);
             v.spare_work[which] = all % 1000;

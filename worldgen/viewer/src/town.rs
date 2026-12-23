@@ -8,16 +8,19 @@ use eframe::egui;
 use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::{
-    BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, Good, Ground, Group, Job, LEAVES_AFTER, Mood, Need,
-    PlotId, SCARCE, SEATS, Town,
+    BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, GRAIN_PER_MEAT, Good, Ground, Group, Job, KEPT_DAYS,
+    LEAVES_AFTER, Mood, Need, PlotId, SCARCE, SEATS, Town,
 };
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
+use crate::cdlod::{Folk, Trade};
 use crate::world::Terrain;
 
 /// How long a day lasts at normal speed.
 const DAY_S: f32 = 2.0;
 const SPEEDS: [f32; 3] = [1.0, 3.0, 10.0];
+/// How much faster people on screen go at each: at ten times they would be a blur.
+const PACES: [f32; 3] = [1.0, 2.0, 4.0];
 /// No more days than this in one frame, however long it took.
 const MOST_DAYS: u32 = 5;
 const LOG_LINES: usize = 6;
@@ -54,6 +57,12 @@ pub struct TownPlay {
     speed: usize,
     /// Days that have passed on the clock but not yet in the sim.
     owed: f32,
+    /// The clock that people on screen go by (s).
+    people_s: f64,
+    /// Who they are, as last shown to the renderer: as many as live here, at the same jobs.
+    folk: Vec<Folk>,
+    /// How many there have ever been.
+    names: u32,
     tool: Option<Tool>,
     /// The plot under the pointer.
     hover: Option<usize>,
@@ -90,6 +99,9 @@ impl TownPlay {
             paused: true,
             speed: 0,
             owed: 0.0,
+            people_s: 0.0,
+            folk: Vec::new(),
+            names: 0,
             tool: None,
             hover: None,
             refusal: None,
@@ -102,6 +114,7 @@ impl TownPlay {
         if self.paused {
             return;
         }
+        self.people_s += f64::from(dt.min(0.25) * PACES[self.speed]);
         self.owed += dt * SPEEDS[self.speed] / DAY_S;
         for _ in 0..MOST_DAYS {
             if self.owed < 1.0 {
@@ -130,6 +143,63 @@ impl TownPlay {
             }
         }
         out
+    }
+
+    pub fn people_s(&self) -> f64 {
+        self.people_s
+    }
+
+    /// Who is to be seen in the village, if that has changed. The rules know only groups; here
+    /// there is a body for each of their people, and as few as can be change job or house at a
+    /// time, since whoever does is somewhere else at once.
+    pub fn new_folk(&mut self) -> Option<Vec<Folk>> {
+        let trades = [None].into_iter().chain(Job::ALL.map(Some));
+        let mut wanted: Vec<(Trade, u32)> = trades
+            .map(|job| (trade(job), job.map_or(self.town.idle(), |j| self.town.workers(j))))
+            .collect();
+        let (mut folk, mut free) = (Vec::new(), Vec::new());
+        for f in &self.folk {
+            match wanted.iter_mut().find(|(t, n)| *t == f.trade && *n > 0) {
+                Some((_, n)) => {
+                    *n -= 1;
+                    folk.push(*f);
+                }
+                None => free.push(*f),
+            }
+        }
+        for (trade, n) in wanted {
+            for _ in 0..n {
+                let f = free.pop().unwrap_or_else(|| {
+                    self.names += 1;
+                    Folk { id: self.names.wrapping_mul(0x9E37_79B1), trade, home: None }
+                });
+                folk.push(Folk { trade, ..f });
+            }
+        }
+        folk.sort_by_key(|f| f.id);
+        // A bed for everybody, as far as they go; nobody moves who need not.
+        let houses = self.plots.iter().filter(|p| {
+            let on = self.town.building_on(p.id());
+            on.is_some_and(|(_, b)| b.kind == BuildingKind::House && b.is_finished())
+        });
+        let mut beds: Vec<(usize, u32)> = houses.map(|p| (p.site.parcel, BEDS)).collect();
+        for f in &mut folk {
+            let bed = beds.iter_mut().find(|(at, n)| Some(*at) == f.home && *n > 0);
+            f.home = bed.map(|(at, n)| {
+                *n -= 1;
+                *at
+            });
+        }
+        for f in folk.iter_mut().filter(|f| f.home.is_none()) {
+            f.home = beds.iter_mut().find(|(_, n)| *n > 0).map(|(at, n)| {
+                *n -= 1;
+                *at
+            });
+        }
+        (folk != self.folk).then(|| {
+            self.folk.clone_from(&folk);
+            folk
+        })
     }
 
     fn note(&mut self, e: Event) {
@@ -226,7 +296,7 @@ impl TownPlay {
             }
             // How good a place it would be, where that differs.
             if let (true, true, Some(Tool::Build(kind))) = (usable, hovered, self.tool)
-                && let Some(good) = kind.makes().filter(|_| kind != BuildingKind::Farm)
+                && let Some(good) = kind.makes().filter(|_| kind.ground() == Ground::Village)
             {
                 let suits = self.town.suits(p.id(), kind);
                 let makes = suits.of(FEEDS * good.ration());
@@ -310,7 +380,7 @@ impl TownPlay {
                 let hint = match n {
                     Need::Grain => "Need. Grown by farmers; people without work gather their own",
                     Need::Wood => "Need. Cut by woodcutters; people without work gather their own",
-                    Need::Meat => "Want. Brought in by hunters",
+                    Need::Meat => "Want. Brought in by hunters, or raised by herders on grain",
                     Need::Home => "Need. A bed in a finished house",
                     Need::Church => "Want. A seat in a church. Each priest who can read serves 25",
                     Need::Marketplace => "Want. A finished marketplace does for everybody",
@@ -386,7 +456,7 @@ impl TownPlay {
                     order = set(now - 1);
                 }
                 ui.label(places.map_or(now.to_string(), |p| format!("{now} / {p}")));
-                let starts_farm = job == Job::Farmer && self.town.builds_farms();
+                let starts_farm = job.builds_own() && self.town.builds_farms();
                 let more = idle > 0 && (starts_farm || places.is_none_or(|p| now < p));
                 let why = if idle == 0 { "Nobody is idle" } else { "No free places: build another workplace" };
                 let add = ui.add_enabled(more, egui::Button::new("+").min_size([22.0, 0.0].into()));
@@ -397,13 +467,20 @@ impl TownPlay {
             }
         });
         let mut farms = self.town.builds_farms();
-        let hint = "A farm is started by itself when you ask for more farmers than there are places";
-        if ui.checkbox(&mut farms, "Start farms for new farmers").on_hover_text(hint).changed() {
+        let hint = "A farm or animal farm is started by itself when you ask for more farmers or herders than there are places";
+        if ui.checkbox(&mut farms, "Start farms for new farmers and herders").on_hover_text(hint).changed() {
             order = Some(Command::SetBuildsFarms { on: farms });
         }
-        let waiting = self.town.workers(Job::Farmer).saturating_sub(self.town.places(Job::Farmer).unwrap_or(0));
-        if waiting > 0 {
-            ui.colored_label(FAIR, format!("Farmers still building their farm: {waiting}"));
+        for job in Job::ALL.into_iter().filter(|j| j.builds_own()) {
+            let waiting = self.town.workers(job).saturating_sub(self.town.places(job).unwrap_or(0));
+            if waiting > 0 {
+                ui.colored_label(FAIR, format!("{} still building their farm: {waiting}", job_name(job)));
+            }
+        }
+        let (raised, most) = (self.town.raised(), self.town.makes(Job::Herder));
+        if raised < most {
+            let hint = format!("Animals get only the grain that is left when {KEPT_DAYS} days' worth is put by for people");
+            ui.colored_label(FAIR, format!("Too little grain to spare for the animals: {raised} meat a day, not {most}")).on_hover_text(hint);
         }
         if self.town.workers(Job::Priest) > 0 && self.town.seats() == 0 {
             ui.colored_label(FAIR, "The priest is still learning to read");
@@ -482,6 +559,7 @@ fn look(b: &Building) -> ParcelState {
         // Further on a cottage makes way for a tall tiled house, which is no peasant's.
         BuildingKind::House => (Purpose::Residential, 45),
         BuildingKind::Farm => (Purpose::Farmland, 100),
+        BuildingKind::AnimalFarm => (Purpose::Pasture, 100),
         BuildingKind::WoodcuttersHut => (Purpose::Woodcutter, 100),
         BuildingKind::HuntsmansCabin => (Purpose::Huntsman, 100),
         BuildingKind::Church => (Purpose::Church, 100),
@@ -505,6 +583,7 @@ fn building_name(k: BuildingKind) -> &'static str {
     match k {
         BuildingKind::House => "House",
         BuildingKind::Farm => "Farm",
+        BuildingKind::AnimalFarm => "Animal farm",
         BuildingKind::WoodcuttersHut => "Woodcutter's hut",
         BuildingKind::HuntsmansCabin => "Huntsman's cabin",
         BuildingKind::Church => "Church",
@@ -520,9 +599,10 @@ fn building_hint(k: BuildingKind) -> String {
         _ => {
             let (job, n) = k.places().map_or(("", 0), |(job, n)| (job_name(job), n));
             let most = match k {
-                BuildingKind::WoodcuttersHut => ", less where there are fewer trees",
-                BuildingKind::HuntsmansCabin => ", a tenth less for each building near it",
-                _ => "",
+                BuildingKind::WoodcuttersHut => ", less where there are fewer trees".to_string(),
+                BuildingKind::HuntsmansCabin => ", a tenth less for each building near it".to_string(),
+                BuildingKind::AnimalFarm => format!(". The animals eat {GRAIN_PER_MEAT} grain for each meat"),
+                _ => String::new(),
             };
             format!("Provides for {FEEDS} with {n} {}{most}", job.to_lowercase())
         }
@@ -530,9 +610,22 @@ fn building_hint(k: BuildingKind) -> String {
     format!("{what}\nCosts {} wood and {} days' work for one builder", k.wood(), k.labour())
 }
 
+fn trade(j: Option<Job>) -> Trade {
+    match j {
+        None => Trade::None,
+        Some(Job::Farmer) => Trade::Farmer,
+        Some(Job::Herder) => Trade::Herder,
+        Some(Job::Woodcutter) => Trade::Woodcutter,
+        Some(Job::Hunter) => Trade::Hunter,
+        Some(Job::Priest) => Trade::Priest,
+        Some(Job::Builder) => Trade::Builder,
+    }
+}
+
 fn job_name(j: Job) -> &'static str {
     match j {
         Job::Farmer => "Farmers",
+        Job::Herder => "Herders",
         Job::Woodcutter => "Woodcutters",
         Job::Hunter => "Hunters",
         Job::Priest => "Priests",
@@ -648,6 +741,39 @@ mod tests {
         assert_eq!(p.changes(), [(3, ParcelState::sound(Purpose::Church, 0))]);
         p.point_at(Some(DVec2::new(60.0, 50.0)));
         assert_eq!(p.hover, None);
+    }
+
+    #[test]
+    fn everybody_has_a_body_that_changes_as_little_as_can_be() {
+        let mut p = play();
+        let first = p.new_folk().expect("eight of them");
+        assert_eq!(first.len(), 8);
+        for home in [1, 2] {
+            assert_eq!(first.iter().filter(|f| f.home == Some(home)).count(), 4);
+        }
+        assert!(p.new_folk().is_none(), "nothing is told twice");
+        p.order(Command::SetWorkers { job: Job::Farmer, count: 3 });
+        let now = p.new_folk().expect("some farm");
+        let changed: Vec<_> = first.iter().zip(&now).filter(|(a, b)| a != b).collect();
+        assert_eq!(changed.len(), 3);
+        assert!(changed.iter().all(|(a, b)| a.id == b.id && a.home == b.home && b.trade == Trade::Farmer));
+        // Without a house four have nowhere to go.
+        p.order(Command::Demolish { plot: PlotId(2) });
+        let now = p.new_folk().expect("turned out");
+        assert_eq!(now.iter().filter(|f| f.home.is_none()).count(), 4);
+    }
+
+    #[test]
+    fn people_stand_still_while_the_game_is_paused() {
+        let mut p = play();
+        p.advance(0.1);
+        assert_eq!(p.people_s(), 0.0);
+        p.paused = false;
+        p.advance(0.1);
+        let slow = p.people_s();
+        p.speed = 2;
+        p.advance(0.1);
+        assert!(slow > 0.0 && p.people_s() > slow * 3.0);
     }
 
     #[test]
