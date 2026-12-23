@@ -14,6 +14,7 @@ use std::cmp::Reverse;
 
 use glam::DVec2;
 
+use super::citizens_flock::{flocks, Flock};
 use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, mix, own_side, settled, share, stroll, turn, walk_s};
 use super::settlement::{Grown, hash_at, House, Kind, Purpose, Settlement};
 
@@ -80,6 +81,7 @@ pub struct Life {
     residents: Vec<Resident>,
     /// Who stays at their post: behind a stall.
     keepers: Vec<Citizen>,
+    flocks: Vec<Flock>,
     pub decks: Vec<Deck>,
     gates: Vec<Gate>,
 }
@@ -156,7 +158,7 @@ impl Life {
             }
         });
         let key = st.ways_key();
-        Self { key, made_s: 0.0, middle: st.hearth, radius_m: st.radius(), residents, keepers: keepers.collect(), decks, gates: town.gates(st, roads) }
+        Self { key, made_s: 0.0, middle: st.hearth, radius_m: st.radius(), residents, keepers: keepers.collect(), flocks: flocks(st), decks, gates: town.gates(st, roads) }
     }
 
     pub fn gate(&self, road: usize) -> Option<&Gate> {
@@ -173,6 +175,7 @@ impl Life {
             return;
         }
         self.keepers.iter().for_each(|k| crowd.add(k));
+        self.flocks.iter().for_each(|f| f.people(crowd));
         for r in &self.residents {
             if let Some(c) = r.at(crowd.time_s) {
                 let deck = self.decks.iter().find(|d| d.holds(c.pos));
@@ -618,7 +621,7 @@ impl<'a> Town<'a> {
             }
         }
         // Fields have a way in from a street, found when they were laid out.
-        for p in st.parcels().iter().filter(|p| p.state.purpose == Purpose::Farmland && p.state.level > 0 && p.state.condition >= 60) {
+        for p in st.parcels().iter().filter(|p| p.state.purpose == Purpose::Farmland && !p.is_pasture() && p.state.level > 0 && p.state.condition >= 60) {
             let Some((street, at)) = p.way_in.filter(|(k, j)| *j <= st.streets()[*k].walked() && st.streets()[*k].walked() > 0) else {
                 continue;
             };

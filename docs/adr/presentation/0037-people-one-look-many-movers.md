@@ -26,6 +26,7 @@ what.
 | Settlement | `citizens_village.rs` | who lives in which finished home; errands to the well, market, fields, fire, neighbours, bridge and building sites |
 | Roads | `citizens_roads.rs` | trips from a home in one village to the well, market or fire of another and back, over the roads (`roads.rs`) |
 | Railway | `citizens_railway.rs` | the timetable: who has which seat on which run |
+| Pasture | `citizens_flock.rs` | the flock's middle, which drifts round the field, and each sheep's own place about it |
 
 A new place (ship, mine, battlefield) adds a module and, if needed, an act. It does not touch the
 look or the draw.
@@ -37,6 +38,11 @@ passenger, child. A farmer is still dressed as one beside the fire.
 **Cats are citizens too.** A village's cats (ADR 0033) go through the same crowd, draw and light:
 `Dress::Cat` picks the figure in `art/cats.wgsl`, and `citizens_village.rs` gives them errands of
 their own. They are drawn a third over life size, or they would be a smudge in the smallest dabs.
+
+**So are sheep, when asked for** (`SHEEP=1`, off by default). `Dress::Sheep`, `Ram` and `Lamb` pick the figure in `art/sheep.wgsl`. Then every fourth
+field of a village is pasture (`Parcel::is_pasture`): grass, with no strips, ricks or barn. `citizens_flock.rs`
+moves one flock on each as a function of the clock. Breed and owner's mark are the lowest four bits
+of a sheep's id, so that a flock is of a piece. Pasture is a picture for now, not something the game knows.
 
 **A person is an id.** Where someone is follows from the id and the
 clock, so nothing is stored or sent, and a frame can be drawn again from its view dump. Handing a

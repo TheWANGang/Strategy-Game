@@ -404,6 +404,8 @@ pub struct Parcel {
     hall: Option<Rect>,
     /// For a field: the street it is reached from over dry ground, and the point of it.
     pub(super) way_in: Option<(usize, usize)>,
+    /// A field left to grass, for a flock (citizens_flock.rs).
+    grass: bool,
     pub(super) seed: u32,
     /// How it is worked, as farmland.
     farm: Farm,
@@ -427,7 +429,7 @@ impl Parcel {
         let (street, hall, pieces) = (None, None, Pieces::default());
         // What is ploughed up among the houses is small.
         let farm = [Farm::Garden, Farm::Orchard, Farm::Strips, Farm::Pasture][(hash01(seed, 0, 95) * 4.0) as usize];
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, seed, farm, land: Vec::new(), taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, grass: false, seed, farm, land: Vec::new(), taken, cluster, state, shown, pieces }
     }
 
     /// The sides of its land in its own frame: outward, distance from the middle.
@@ -466,6 +468,11 @@ impl Parcel {
 
     fn in_use(&self) -> bool {
         self.state.level > 0
+    }
+
+    /// Grazed, not ploughed.
+    pub(super) fn is_pasture(&self) -> bool {
+        self.grass && self.shown.purpose == Purpose::Farmland
     }
 
     /// In use, as drawn.
@@ -694,6 +701,15 @@ impl Settlement {
     pub(super) fn open_street(&mut self, street: usize) {
         self.streets[street].way_out = true;
         self.join_up();
+    }
+
+    /// Leaves the second field, and every fourth from there, to grass for a flock.
+    pub(super) fn lay_to_grass(&mut self) {
+        for p in self.parcels[self.rows + 1..].iter_mut().skip(1).step_by(4) {
+            p.grass = true;
+            p.farm = Farm::Pasture;
+            p.build();
+        }
     }
 
     /// Whether the ways out are worn to where the roads begin.
@@ -1952,6 +1968,20 @@ impl Parcel {
         q + DVec2::new(w.dot(a), w.dot(a.perp()))
     }
 
+    /// The largest rect about its middle, of the shape of its own, that lies within its fence.
+    pub(super) fn grazing(&self) -> Rect {
+        let sized = |k: u32| self.rect.half * (f64::from(k) / 20.0);
+        let within = |half: &DVec2| {
+            (0..32).all(|i| {
+                let d = DVec2::from_angle(f64::from(i) * std::f64::consts::TAU / 32.0);
+                let q = d * (half.x / d.x.abs().max(1e-9)).min(half.y / d.y.abs().max(1e-9));
+                self.inside(self.bent(q)) > 0.0
+            })
+        };
+        let half = (4..=20).rev().map(sized).find(within).unwrap_or_else(|| sized(4));
+        Rect { half, ..self.rect }
+    }
+
     /// The place that `bent` takes to `q`.
     fn unbent(&self, q: DVec2) -> DVec2 {
         (0..6).fold(q, |p, _| (p + (q - self.bent(p))).lerp(p, 0.25))
@@ -2009,8 +2039,9 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         let (x, y) = place(0.0, (f64::from(k) - 1.0) * 4.6 * s);
         (ricks.0 + x, ricks.1 + y + (r(k + 5) - 0.5) * s)
     };
-    let has_barn = !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
-    let has_ricks = matches!(t.farm, Farm::Strips | Farm::Closes | Farm::Pasture);
+    // A flock has its pasture to itself.
+    let has_barn = !t.grass && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
+    let has_ricks = !t.grass && matches!(t.farm, Farm::Strips | Farm::Closes | Farm::Pasture);
     let clear = |x: f64, y: f64, room: f64| {
         let off = |(a, b): (f64, f64), m: f64| (x - a).abs().max((y - b).abs()) > m * s + room;
         // In true rows on land whose edges stray.
@@ -2092,7 +2123,7 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         Farm::Pasture => {
             fence = true;
             // A tree or two left for the shade.
-            for k in 0..1 + (r(29) * 2.0) as u32 {
+            for k in 0..if t.grass { 0 } else { 1 + (r(29) * 2.0) as u32 } {
                 let (x, y) = (h.x * (r(30 + k) - 0.5) * 1.3, h.y * (r(33 + k) - 0.5) * 1.2);
                 if clear(x, y, 5.0) {
                     let w = 11.0 + 4.0 * r(36 + k);
