@@ -398,7 +398,9 @@ struct Town<'a> {
 impl<'a> Town<'a> {
     fn new(st: &Settlement, houses: &[&'a House], decks: &[Deck]) -> Self {
         let walls = houses.iter().copied().filter(|h| match h.kind {
-            Kind::Bridge | Kind::Quay => false,
+            Kind::Bridge => false,
+            // The edge of a promenade is stepped over; the rock of a quarry is not.
+            Kind::Quay => h.wall_m > 1.3,
             // Open to walk under, once it is up.
             Kind::Arcade => h.built < 1.0,
             // They know their way among what they planted.
@@ -581,7 +583,7 @@ impl<'a> Town<'a> {
     /// The homes somebody can come out of, with their doorsteps.
     fn homes(&self, st: &Settlement) -> Vec<(&'a House, (DVec2, DVec2))> {
         let mut homes: Vec<&House> = Vec::new();
-        let lived_in: Vec<u32> = st.parcels().iter().filter(|p| p.state.purpose == Purpose::Residential).map(|p| p.seed).collect();
+        let lived_in: Vec<u32> = st.parcels().iter().filter(|p| p.state.purpose.is_home()).map(|p| p.seed).collect();
         for h in &self.walls {
             if h.kind == Kind::Building && h.door && h.chimney && in_use(h) && lived_in.contains(&h.seed) {
                 homes.push(h);
@@ -636,7 +638,8 @@ impl<'a> Town<'a> {
                         found.push((SpotKind::Site, at, Task::At(Act::Build, at - out * side)));
                     }
                 }
-                Kind::Well if in_use(h) => {
+                // (A mine's shaft looks like one.)
+                Kind::Well if in_use(h) && !st.parcels().iter().any(|p| p.drawn_as() == Purpose::Mine && p.distance(h.pos) <= 0.0) => {
                     for k in 0..7 {
                         let a = DVec2::from_angle(f64::from(k) / 7.0 * tau + 0.4);
                         // The windlass side is one person's; the others wait and talk.
