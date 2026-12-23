@@ -63,6 +63,11 @@ more in the parcels around it.
   most, but the game can run out for good: take hunters off when the panel warns of overhunting.
 - **An animal farm** turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
+- **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the panel
+  says so, and quarries can be built in any parcel with stone. With 4 stone and 4 wood, pick
+  "Townhouse" and click a house. The happy who can read become townsfolk in it.
+- **For the townsfolk's own buildings,** you need one townsperson, in any of your villages. Brewers,
+  crafters and smiths have to be townsfolk. A parcel without stone or iron can be sent some from another.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
   new village" and click one of the marked places. Hover over one to see its fields, how wooded it
   is, what resources it has and how long the road is.
@@ -85,12 +90,14 @@ more in the parcels around it.
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
 | Decrees and laws | Not started: jobs are set by number, and most buildings placed by hand |
 | Refugees | Not started: people who leave just disappear |
-| Townfolk and clerics, town houses, schools, universities | Not started |
+| Townsfolk tier: townhouses and all its buildings, jobs and demands | Done, except wine and mead |
+| Clerics, schools, universities | Not started |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
-| Resources of parcels | Fish, hunt and fruit so far |
+| Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
-| Production chains, fertility | Not started |
+| Production chains | Beer, crafts and tools |
+| Fertility | Not started |
 | Animal husbandry | Done, for meat only |
 | Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
 | Building graphics | Placeholders |
@@ -144,7 +151,15 @@ In the demo so far, for peasants:
 - Each eats 1 food a day to live on and 1 more of another kind if there is any, 2 in all. Everybody
   is fed before anybody has a second kind.
 - Each home of 4 burns 1 wood a day, whatever the season and temperature.
-- Nothing makes drinks yet, so happiness can't go above 84%.
+- Nothing makes drinks before there are townsfolk, so until then happiness can't go above 84%.
+
+And for townsfolk:
+
+- Each eats 2 different foods a day and 1 more of the third kind, 3 in all. With one kind only, the need is half met.
+- Eight of them burn 1 wood a day.
+- One beer a day is half of the drinks they want: there is no second drink yet.
+- A church and an alehouse each give half of the community they want. Peasants are content with either.
+- Each takes 1 craft a day.
 
 With all needs supplied a pop has **35%** happiness. Wants fill the rest.
 
@@ -222,7 +237,31 @@ its share.
 - **Trading post:** lets the village send goods to others ([below](#villages-and-trade)), and will be
   expanded in the future.
 
-The other tiers will be described later.
+**Townsfolk tier**
+
+Open for good, in all villages, once one townsperson lives in any of them. Two come sooner: the townhouse, as
+soon as a peasant there is happy and can read, and the quarry, once there has been such a peasant anywhere,
+since the first townhouse takes stone.
+
+| Building | Provides | Jobs required | Output | Building cost |
+|----------|----------|---------------|--------|---------------|
+| **Townhouse** | A home for 8 pops | – | – | 4 stone, 4 wood, and a finished house |
+| **Quarry** | Stone | 10 diggers | 40 stone. Needs stone, and takes a field | 60 wood |
+| **Brewery** | Beer | 2 brewers, townsfolk who can read | 40 beer, for 1 grain each | 60 stone, 60 wood |
+| **Alehouse** | Community | 2 bartenders | Serves 70 pops, and pours each a beer | 60 stone, 60 wood |
+| **Workshop** | Crafts | 4 crafters, townsfolk who can read | 60 crafts, for 1 stone and 1 wood per 10 | 60 stone, 60 wood |
+| **Iron mine** | Iron | 10 miners | 20 iron. Needs iron, and takes a field | 60 wood |
+| **Blacksmith** | Tools | 2 smiths, townsfolk who can read | 10 tools, for 1 iron each | 60 stone, 60 wood |
+
+- **Townhouse:** made out of a house, which is lived in all the while. Happy peasants who can read rise
+  by themselves when there is room in one, and keep their jobs. Anybody can live in any house, and
+  townsfolk never go back to being peasants.
+- **Tools** double what farms and quarries make. Each that is worked in wears out one a day, farms first.
+- **Beer** is drunk at home first, one each; the alehouse pours what is left.
+- **Brewers and crafters** get only the grain and wood that is left when 5 days' worth is put by for people, as animals do.
+- **Stone** and bricks are one good.
+
+Clerics will be described later.
 
 ### Animal husbandry
 
@@ -243,6 +282,8 @@ own rule for where it is found, apart from the deposits that world generation pu
 | **Fish** | Every parcel that touches the sea; lakes don't count | Fisheries | No |
 | **Hunt** | Parcels with a large forest: 60 ha or more, some 2 in 5 of them | Huntsman's cabins | Yes |
 | **Fruit** | Parcels with warm summers: 15 °C or more on average in the warmest month, some half of them | Orchards | No |
+| **Stone** | Parcels with hills: the highest land 80 m or more above the lowest, some 2 in 3 of them | Quarries | No |
+| **Iron** | Half of the parcels with mountains (400 m or more), and always the one nearest to where a player starts | Iron mines | No |
 
 **Fisheries** also need a plot no further than 40 m from water: a river, a lake or the sea. Each has
 a landing stage at the water, if there is room, and two boats at sea off the village (six at most).
@@ -316,7 +357,9 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 10. Can people move from one village to another?
 11. Which other resources are there, and can fish run out too?
 12. Should it take a trading post for people to move in? For now it doesn't.
-13. Should a woodcutter's hut still make 10 wood? A home burns 1 a day, so one hut heats 40 people and
+13. One in ten of a congregation can read, priests included. Of 50 people that is 5, so a brewery, a
+    workshop and a blacksmith fully staffed take some 100 people. Is that meant?
+14. Should a woodcutter's hut still make 10 wood? A home burns 1 a day, so one hut heats 40 people and
     the rest piles up.
 
 ## For developers

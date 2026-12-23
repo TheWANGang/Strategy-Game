@@ -58,6 +58,10 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   meat, cabin (3) 20 meat. Each person eats one food a day and one more of another kind if there is
   any; each home of four burns one wood. A hut makes less where there
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
+- Happy peasants who can read become townsfolk once a house is made into a townhouse for them. That opens
+  the brewery, alehouse, workshop, iron mine and blacksmith; the quarry comes a little earlier, for the stone.
+  Quarries need stone (parcels with hills), mines iron (some with mountains). Tools double farms and
+  quarries. Their graphics are stand-ins (`look` in `town.rs`).
 - An animal farm (2 herders) makes 10 meat a day out of 3 grain for each. Animals get only what is
   left when 5 days' grain is put by for people.
 - Farms, orchards, animal farms, churches and trading posts cost wood. Asking for more farmers, keepers or herders than
