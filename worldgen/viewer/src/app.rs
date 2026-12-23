@@ -203,7 +203,10 @@ impl ViewerApp {
             self.status = "This world has no settlement to play".into();
             return;
         }
-        self.town = Some(TownPlay::new(self.request.seed, sites));
+        let Some(world) = &self.world else { return };
+        let cell_m = ScaleConfig::default().cell_m;
+        let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
+        self.town = Some(TownPlay::new(self.request.seed, sites, trees));
         self.show_panel = false;
         self.go_home();
     }

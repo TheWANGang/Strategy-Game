@@ -6,9 +6,13 @@
 
 use eframe::egui;
 use glam::DVec2;
-use sim::town::{BEDS, Building, BuildingKind, Command, CommandError, Event, Good, Ground, Job, Need, PlotId, SEATS, Town};
+use sim::ecs::Permille;
+use sim::town::{
+    BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, Good, Ground, Job, Need, PlotId, SEATS, Town,
+};
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
+use crate::world::Terrain;
 
 /// How long a day lasts at normal speed.
 const DAY_S: f32 = 2.0;
@@ -60,10 +64,21 @@ pub struct TownPlay {
 
 impl TownPlay {
     /// Founds a village on what `CdlodRenderer::clear_for_game` says can be built on. It
-    /// starts paused, so there is time to look round.
-    pub fn new(seed: u64, sites: Vec<Site>) -> Self {
-        let ground = |s: &Site| if s.is_field { Ground::Field } else { Ground::Village };
-        let town = Town::found(seed, sites.iter().map(|s| (PlotId(s.parcel as u32), ground(s))));
+    /// starts paused, so there is time to look round. `trees` says how much of the land round
+    /// a place is wooded, from 0 to 1 (`trees_round`).
+    pub fn new(seed: u64, sites: Vec<Site>, trees: impl Fn(DVec2) -> f64) -> Self {
+        // The sim has no fractions of a metre, and only distances matter to it.
+        let from = sites.first().map_or(DVec2::ZERO, |s| s.middle);
+        let plot = |s: &Site| {
+            let at = (s.middle - from).round();
+            sim::town::Plot {
+                id: PlotId(s.parcel as u32),
+                ground: if s.is_field { Ground::Field } else { Ground::Village },
+                at: (at.x as i32, at.y as i32),
+                trees: Permille::new((trees(s.middle).clamp(0.0, 1.0) * 1000.0).round() as u16),
+            }
+        };
+        let town = Town::found(seed, sites.iter().map(plot));
         let bare = |site: Site| {
             let purpose = if site.is_field { Purpose::Farmland } else { Purpose::Residential };
             Plot { shown: ParcelState::sound(purpose, 0), site }
@@ -120,6 +135,7 @@ impl TownPlay {
         let (text, colour) = match e {
             Event::Finished { kind, .. } => (format!("{} finished", building_name(kind)), GOOD),
             Event::RanOut { good } => (format!("The village ran out of {}", good_name(good).to_lowercase()), POOR),
+            Event::Learnt => ("Somebody learnt to read and write".to_string(), GOOD),
             Event::Arrived => ("Somebody moved in".to_string(), GOOD),
             Event::Left => ("Somebody left: life here was too hard".to_string(), POOR),
             Event::Refused { why, .. } => (refusal(why), FAIR),
@@ -207,6 +223,14 @@ impl TownPlay {
                 let stroke = egui::Stroke::new(width, colour);
                 painter.add(egui::Shape::convex_polygon(outline(p), colour.gamma_multiply(fill), stroke));
             }
+            // How good a place it would be, where that differs.
+            if let (true, true, Some(Tool::Build(kind))) = (usable, hovered, self.tool)
+                && let Some(good) = kind.makes().filter(|_| kind != BuildingKind::Farm)
+            {
+                let suits = self.town.suits(p.id(), kind);
+                let makes = suits.of(FEEDS * good.ration());
+                label(painter, to_screen(p.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), FREE);
+            }
             if let Some(b) = on {
                 let text = if b.is_finished() {
                     building_name(b.kind).to_string()
@@ -214,10 +238,7 @@ impl TownPlay {
                     format!("{} {}%", building_name(b.kind), b.progress().get() / 10)
                 };
                 let colour = if b.is_finished() { egui::Color32::WHITE } else { FAIR };
-                let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), colour);
-                let at = egui::Align2::CENTER_CENTER.anchor_size(to_screen(p.site.middle), galley.size());
-                painter.rect_filled(at.expand(3.0), 3.0, egui::Color32::from_black_alpha(150));
-                painter.galley(at.min, galley, colour);
+                label(painter, to_screen(p.site.middle), text, colour);
             }
         }
     }
@@ -268,7 +289,9 @@ impl TownPlay {
     fn people(&self, ui: &mut egui::Ui) {
         let t = &self.town;
         ui.label(egui::RichText::new(format!("{} peasants · {} beds", t.population(), t.beds())).strong());
-        let bar = |ui: &mut egui::Ui, name: &str, v: sim::ecs::Permille, hint: String| {
+        ui.label(format!("{} with a basic education", t.educated()))
+            .on_hover_text("Priests need one, and teach themselves if they must. A church teaches one in ten of the content");
+        let bar = |ui: &mut egui::Ui, name: &str, v: Permille, hint: String| {
             let v = f32::from(v.get()) / 1000.0;
             let colour = if v >= 0.6 { GOOD } else if v >= 0.3 { FAIR } else { POOR };
             ui.label(name);
@@ -280,11 +303,12 @@ impl TownPlay {
             bar(ui, "Contentment", t.contentment(), hint.to_string());
             for n in Need::ALL {
                 let hint = match n {
-                    Need::Wheat => "Grown by farmers. People leave if they go without for long",
-                    Need::Firewood => "Cut by woodcutters. People leave if they go without for long",
+                    Need::Grain => "Grown by farmers. People leave if they go without for long",
+                    Need::Wood => "Cut by woodcutters. People leave if they go without for long",
                     Need::Meat => "Brought in by hunters",
                     Need::Home => "A bed in a finished house",
-                    Need::Church => "A seat in a finished church",
+                    Need::Church => "A seat in a church. Each priest who can read serves 25",
+                    Need::Marketplace => "A finished marketplace does for everybody",
                 };
                 bar(ui, need_name(n), t.need(n), hint.to_string());
             }
@@ -319,7 +343,8 @@ impl TownPlay {
                     order = set(now - 1);
                 }
                 ui.label(places.map_or(now.to_string(), |p| format!("{now} / {p}")));
-                let more = idle > 0 && places.is_none_or(|p| now < p);
+                let starts_farm = job == Job::Farmer && self.town.builds_farms();
+                let more = idle > 0 && (starts_farm || places.is_none_or(|p| now < p));
                 let why = if idle == 0 { "Nobody is idle" } else { "No free places: build another workplace" };
                 let add = ui.add_enabled(more, egui::Button::new("+").min_size([22.0, 0.0].into()));
                 if add.on_disabled_hover_text(why).clicked() {
@@ -328,6 +353,18 @@ impl TownPlay {
                 ui.end_row();
             }
         });
+        let mut farms = self.town.builds_farms();
+        let hint = "A farm is started by itself when you ask for more farmers than there are places";
+        if ui.checkbox(&mut farms, "Start farms for new farmers").on_hover_text(hint).changed() {
+            order = Some(Command::SetBuildsFarms { on: farms });
+        }
+        let waiting = self.town.workers(Job::Farmer).saturating_sub(self.town.places(Job::Farmer).unwrap_or(0));
+        if waiting > 0 {
+            ui.colored_label(FAIR, format!("Farmers still building their farm: {waiting}"));
+        }
+        if self.town.workers(Job::Priest) > 0 && self.town.seats() == 0 {
+            ui.colored_label(FAIR, "The priest is still learning to read");
+        }
         if let Some(c) = order {
             self.order(c);
         }
@@ -360,6 +397,7 @@ impl TownPlay {
             Some(Tool::Demolish) => small(ui, "Click a building to take it down. Esc: stop"),
             None => small(ui, "Pick a building, then a plot"),
         };
+        small(ui, "Building graphics are placeholders");
         let sites = self.town.buildings.iter().filter(|(_, b)| !b.is_finished()).count();
         if sites > 0 && self.town.workers(Job::Builder) == 0 {
             ui.colored_label(FAIR, "Nobody is building: assign a builder");
@@ -367,15 +405,44 @@ impl TownPlay {
     }
 }
 
+/// How much of the land round a place is wooded: the share of the renderer's tree sites that
+/// hold a tree (`tree_at` in forest_map.wgsl), averaged over the 200 m round it.
+pub fn trees_round(t: &Terrain, cell_m: f64, at: DVec2) -> f64 {
+    const N: i32 = 4;
+    let (mut sum, mut n) = (0.0, 0.0);
+    for (x, y) in (-N..=N).flat_map(|y| (-N..=N).map(move |x| (x, y))) {
+        let off = DVec2::new(f64::from(x), f64::from(y)) / f64::from(N);
+        if off.length_squared() > 1.0 {
+            continue;
+        }
+        let cell = ((at + off * 200.0) / cell_m).floor();
+        let canopy = t.index(cell.x as i64, cell.y as i64).map_or(0.0, |i| f64::from(t.canopy[i]) / 255.0);
+        let s = ((canopy - 0.03) / (0.72 - 0.03)).clamp(0.0, 1.0);
+        sum += s * s * (3.0 - 2.0 * s);
+        n += 1.0;
+    }
+    sum / n
+}
+
+/// A few words on the ground, dark behind so that they can be read on anything.
+fn label(painter: &egui::Painter, at: egui::Pos2, text: String, colour: egui::Color32) {
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), colour);
+    let at = egui::Align2::CENTER_CENTER.anchor_size(at, galley.size());
+    painter.rect_filled(at.expand(3.0), 3.0, egui::Color32::from_black_alpha(150));
+    painter.galley(at.min, galley, colour);
+}
+
 /// How a building looks: what stands on its parcel, and how far it is built up.
+/// PLACEHOLDER: all of these are what the renderer happens to have; the art comes later.
 fn look(b: &Building) -> ParcelState {
     let (purpose, full) = match b.kind {
         // Further on a cottage makes way for a tall tiled house, which is no peasant's.
         BuildingKind::House => (Purpose::Residential, 45),
         BuildingKind::Farm => (Purpose::Farmland, 100),
         BuildingKind::WoodcuttersHut => (Purpose::Woodcutter, 100),
-        BuildingKind::HuntsmansHouse => (Purpose::Huntsman, 100),
+        BuildingKind::HuntsmansCabin => (Purpose::Huntsman, 100),
         BuildingKind::Church => (Purpose::Church, 100),
+        BuildingKind::Marketplace => (Purpose::Market, 100),
     };
     // A plot is pegged out as soon as it is taken.
     let level = 1 + b.progress().of(full - 1);
@@ -396,18 +463,28 @@ fn building_name(k: BuildingKind) -> &'static str {
         BuildingKind::House => "House",
         BuildingKind::Farm => "Farm",
         BuildingKind::WoodcuttersHut => "Woodcutter's hut",
-        BuildingKind::HuntsmansHouse => "Huntsman's house",
+        BuildingKind::HuntsmansCabin => "Huntsman's cabin",
         BuildingKind::Church => "Church",
+        BuildingKind::Marketplace => "Marketplace",
     }
 }
 
 fn building_hint(k: BuildingKind) -> String {
     let what = match k {
         BuildingKind::House => format!("Beds for {BEDS}"),
-        BuildingKind::Church => format!("Room for {SEATS}; needs no staff"),
-        _ => k.places().map_or(String::new(), |(job, n)| format!("Places for {n}: {}", job_name(job).to_lowercase())),
+        BuildingKind::Church => format!("Serves {SEATS} with 2 priests, and teaches one in ten to read"),
+        BuildingKind::Marketplace => "One serves the whole village; needs no staff".to_string(),
+        _ => {
+            let (job, n) = k.places().map_or(("", 0), |(job, n)| (job_name(job), n));
+            let most = match k {
+                BuildingKind::WoodcuttersHut => ", less where there are fewer trees",
+                BuildingKind::HuntsmansCabin => ", a tenth less for each building near it",
+                _ => "",
+            };
+            format!("Provides for {FEEDS} with {n} {}{most}", job.to_lowercase())
+        }
     };
-    format!("{what}\n{} days' work for one builder", k.labour())
+    format!("{what}\nCosts {} wood and {} days' work for one builder", k.wood(), k.labour())
 }
 
 fn job_name(j: Job) -> &'static str {
@@ -415,31 +492,34 @@ fn job_name(j: Job) -> &'static str {
         Job::Farmer => "Farmers",
         Job::Woodcutter => "Woodcutters",
         Job::Hunter => "Hunters",
+        Job::Priest => "Priests",
         Job::Builder => "Builders",
     }
 }
 
 fn job_hint(j: Job) -> String {
-    j.makes().map_or("Put up buildings, the oldest first".to_string(), |(g, n)| {
-        format!("Each makes {n} {} a day", good_name(g).to_lowercase())
-    })
+    match j.workplace() {
+        None => "Put up buildings, the oldest first".to_string(),
+        Some(k) => format!("{}\n{}", building_name(k), building_hint(k)),
+    }
 }
 
 fn good_name(g: Good) -> &'static str {
     match g {
-        Good::Wheat => "Wheat",
-        Good::Firewood => "Firewood",
+        Good::Grain => "Grain",
+        Good::Wood => "Wood",
         Good::Meat => "Meat",
     }
 }
 
 fn need_name(n: Need) -> &'static str {
     match n {
-        Need::Wheat => "Wheat",
-        Need::Firewood => "Firewood",
+        Need::Grain => "Grain",
+        Need::Wood => "Wood",
         Need::Meat => "Meat",
         Need::Home => "Home",
         Need::Church => "Church",
+        Need::Marketplace => "Marketplace",
     }
 }
 
@@ -454,6 +534,8 @@ fn refusal(why: CommandError) -> String {
             format!("There are only {places} places for {}", job_name(job).to_lowercase())
         }
         CommandError::NobodyFree => "Nobody is idle".into(),
+        CommandError::NotEnoughWood { needs } => format!("That takes {needs} wood"),
+        CommandError::NoFieldLeft => "There is no field left for another farm".into(),
     }
 }
 
@@ -469,7 +551,7 @@ mod tests {
             let corners = [(-8.0, -8.0), (8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)];
             Site { parcel, is_field, middle: c, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec() }
         };
-        TownPlay::new(1, (1..10).map(site).collect())
+        TownPlay::new(1, (1..10).map(site).collect(), |_| 1.0)
     }
 
     #[test]

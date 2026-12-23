@@ -39,15 +39,24 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 "Play the village demo" in the World panel (or `VIEWER_TOWN=1` natively, `?town=1` in the
 browser) empties the first village for you to build up, the first step of
 [ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Give peasants jobs (farmer,
-woodcutter, hunter, builder) and put up houses, farms, woodcutter's huts, huntsman's houses and
-churches, so that everybody has wheat, firewood, meat, a home and a church. Content villages
-with a free bed grow; people leave after long misery.
+woodcutter, hunter, priest, builder) and put up houses, farms, woodcutter's huts, huntsman's
+cabins, churches and a marketplace, so that everybody has grain, wood, meat, a home, a church and
+a marketplace. Content villages with a free bed grow; people leave after long misery.
+
+- A fully staffed farm (5), hut (2) or cabin (3) provides for ten. A hut makes less where there
+  are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
+- Farms, churches and marketplaces cost wood. Asking for more farmers than there are places
+  starts a farm by itself, which those farmers build; there is a switch for it.
+- A church needs priests who can read. If nobody can, one at a time teaches themself; after that
+  the church teaches one in ten of those it serves.
+- Building graphics are placeholders: whatever the renderer already had.
 
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
   right-click or Esc puts the tool away.
 - The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the
   clock, the panel and the clicks. Buildings go on the plots the settlement was planned with
-  (`Settlement::clear_for_game`, `CdlodRenderer::set_parcel`).
+  (`Settlement::clear_for_game`, `CdlodRenderer::set_parcel`). How wooded a plot is comes from
+  worldgen's canopy (`trees_round`).
 - Not shared in multiplayer, not saved, and the villagers shown by View > People are still
   only a picture: they do not follow the jobs.
 
