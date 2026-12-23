@@ -697,7 +697,7 @@ impl TownPlay {
                     Need::Meat => "Want. Brought in by hunters, raised by herders on grain, or caught by fishers",
                     Need::Home => "Need. A bed in a finished house",
                     Need::Church => "Want. A seat in a church. Each priest who can read serves 25",
-                    Need::Marketplace => "Want. A finished marketplace does for everybody",
+                    Need::TradingPost => "Want. A finished trading post does for everybody",
                 };
                 let kind = if n.is_basic() { "" } else { " (want)" };
                 bar(ui, &format!("{}{kind}", need_name(n)), t.need(n), hint.to_string());
@@ -741,7 +741,7 @@ impl TownPlay {
         }
     }
 
-    /// What the village holds. With a marketplace each good can be sent to another village.
+    /// What the village holds. With a trading post each good can be sent to another village.
     fn stock(&mut self, ui: &mut egui::Ui) {
         let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here).collect();
         if !others.contains(&self.send_to) {
@@ -757,7 +757,7 @@ impl TownPlay {
             let hint = format!("It leaves your stock at once and is {days} days on the road");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !open {
-                    ui.label(small("A marketplace can send goods to other villages"));
+                    ui.label(small("A trading post can send goods to other villages"));
                 } else if let [only] = others[..] {
                     ui.label(small(&format!("Send to {}:", self.villages[only].name))).on_hover_text(hint);
                 } else {
@@ -822,7 +822,7 @@ impl TownPlay {
         if let (Some((good, amount)), Some(to)) = (send, to) {
             let sent = self.county.send(self.here, to, good, amount);
             self.refusal = sent.err().map(|e| match e {
-                SendError::NoMarketplace => "That needs a finished marketplace".into(),
+                SendError::NoTradingPost => "That needs a finished trading post".into(),
                 SendError::NotEnough { has } => format!("There is only {has}"),
                 SendError::NowhereToSend => "There is nowhere to send it".into(),
             });
@@ -1056,7 +1056,7 @@ fn look(b: &Building, ruin: bool) -> ParcelState {
         BuildingKind::HuntsmansCabin => (Purpose::Huntsman, 100),
         BuildingKind::Fishery => (Purpose::Fishery, 100),
         BuildingKind::Church => (Purpose::Church, 100),
-        BuildingKind::Marketplace => (Purpose::Market, 100),
+        BuildingKind::TradingPost => (Purpose::Market, 100),
     };
     // A plot is pegged out as soon as it is taken.
     let level = 1 + b.progress().of(full - 1);
@@ -1095,7 +1095,7 @@ fn building_name(k: BuildingKind) -> &'static str {
         BuildingKind::HuntsmansCabin => "Huntsman's cabin",
         BuildingKind::Fishery => "Fishery",
         BuildingKind::Church => "Church",
-        BuildingKind::Marketplace => "Marketplace",
+        BuildingKind::TradingPost => "Trading post",
     }
 }
 
@@ -1103,7 +1103,7 @@ fn building_hint(k: BuildingKind) -> String {
     let what = match k {
         BuildingKind::House => format!("Beds for {BEDS}"),
         BuildingKind::Church => format!("Serves {SEATS} with 2 priests, and teaches one in ten to read"),
-        BuildingKind::Marketplace => "One serves the whole village, and can send goods to others; needs no staff".to_string(),
+        BuildingKind::TradingPost => "One serves the whole village, and can send goods to others; needs no staff".to_string(),
         _ => {
             let (job, n) = k.places().map_or(("", 0), |(job, n)| (job_name(job), n));
             let most = match k {
@@ -1176,7 +1176,7 @@ fn need_name(n: Need) -> &'static str {
         Need::Meat => "Meat",
         Need::Home => "Home",
         Need::Church => "Church",
-        Need::Marketplace => "Marketplace",
+        Need::TradingPost => "Trading post",
     }
 }
 

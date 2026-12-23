@@ -93,7 +93,7 @@ pub enum BuildingKind {
     /// Meat for few hands and nothing else, where there is fish, on a plot by water.
     Fishery,
     Church,
-    Marketplace,
+    TradingPost,
 }
 
 impl BuildingKind {
@@ -105,7 +105,7 @@ impl BuildingKind {
         Self::HuntsmansCabin,
         Self::Fishery,
         Self::Church,
-        Self::Marketplace,
+        Self::TradingPost,
     ];
 
     /// The ground it has to stand on.
@@ -125,7 +125,7 @@ impl BuildingKind {
             Self::Farm | Self::AnimalFarm => 20,
             Self::WoodcuttersHut | Self::HuntsmansCabin | Self::Fishery => 16,
             Self::Church => 90,
-            Self::Marketplace => 60,
+            Self::TradingPost => 60,
         }
     }
 
@@ -136,7 +136,7 @@ impl BuildingKind {
             Self::House | Self::WoodcuttersHut | Self::HuntsmansCabin | Self::Fishery => 0,
             Self::Farm | Self::AnimalFarm => 10,
             Self::Church => 60,
-            Self::Marketplace => 120,
+            Self::TradingPost => 120,
         }
     }
 
@@ -151,7 +151,7 @@ impl BuildingKind {
             Self::HuntsmansCabin => Some((Job::Hunter, 3)),
             Self::Fishery => Some((Job::Fisher, 2)),
             Self::Church => Some((Job::Priest, 2)),
-            Self::House | Self::Marketplace => None,
+            Self::House | Self::TradingPost => None,
         }
     }
 
@@ -162,7 +162,7 @@ impl BuildingKind {
             Self::Farm => Some(Good::Grain),
             Self::WoodcuttersHut => Some(Good::Wood),
             Self::HuntsmansCabin | Self::AnimalFarm | Self::Fishery => Some(Good::Meat),
-            Self::House | Self::Church | Self::Marketplace => None,
+            Self::House | Self::Church | Self::TradingPost => None,
         }
     }
 
@@ -304,7 +304,7 @@ pub enum Need {
     Meat,
     Home,
     Church,
-    Marketplace,
+    TradingPost,
 }
 
 impl Need {
@@ -314,7 +314,7 @@ impl Need {
         Self::Meat,
         Self::Home,
         Self::Church,
-        Self::Marketplace,
+        Self::TradingPost,
     ];
 
     /// Whether it is something people cannot live without. The others are wants: they make

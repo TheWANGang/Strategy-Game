@@ -140,23 +140,19 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// A home, a seat in a church with priests and a marketplace are had or not. One marketplace
+/// A home, a seat in a church with priests and a trading post are had or not. One trading post
 /// does for the whole village.
 pub fn services(w: &mut Town, _: &mut Vec<Event>) {
-    let market = w.finished(BuildingKind::Marketplace).next().is_some();
+    let post = w.finished(BuildingKind::TradingPost).next().is_some();
     let people = w.population();
     let (homes, seats) = (
         Permille::ratio(w.beds(), people),
         Permille::ratio(w.seats(), people),
     );
-    let market = if market {
-        Permille::ONE
-    } else {
-        Permille::ZERO
-    };
+    let post = if post { Permille::ONE } else { Permille::ZERO };
     shift(w, Need::Home, |_| homes);
     shift(w, Need::Church, |_| seats);
-    shift(w, Need::Marketplace, |_| market);
+    shift(w, Need::TradingPost, |_| post);
 }
 
 /// People learn to read and write one at a time. A priest who cannot yet teaches themself;

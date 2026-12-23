@@ -53,7 +53,7 @@ more in the parcels around it.
 - **Give people jobs** with + and −. People without a job gather their own grain and wood, so
   the village looks after itself until you ask something of it.
 - **To grow,** build a house and provide one want: meat, a church with a priest, or a
-  marketplace.
+  trading post.
 - **To make people happy,** provide two wants.
 - **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
   in doubt, take their jobs away and they will feed themselves.
@@ -64,8 +64,8 @@ more in the parcels around it.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
   new village" and click one of the marked places. Hover over one to see its fields, how wooded it
   is, what resources it has and how long the road is.
-- **To send goods** to another village, build a marketplace, then use the buttons beside your
-  stock. They leave at once and arrive some days later. Only the sender needs a marketplace.
+- **To send goods** to another village, build a trading post, then use the buttons beside your
+  stock. They leave at once and arrive some days later. Only the sender needs a trading post.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A village's name in the panel turns red when life there is too hard.
 - Hover over things in the panel for their numbers.
@@ -149,7 +149,7 @@ Each level above illiterate gives **+10% work speed**, whatever the job.
 
 | Class | How pops join it | Needs | Wants |
 |-------|------------------|-------|-------|
-| **Peasant** | Starting class | Grain, house, firewood | Church, meat, marketplace |
+| **Peasant** | Starting class | Grain, house, firewood | Church, meat, trading post |
 | **Townfolk** | From peasant, with basic education and Happy | A peasant's, plus sausages and beer | A peasant's, plus wine, books, crafts, alehouse and school |
 | **Cleric** | From any class, with high education and Happy | Grain, house, firewood, church | Herbs, books, religious monuments |
 
@@ -184,14 +184,17 @@ on the resources available in the future.
 | **Huntsman's cabin** | Meat | 3 hunters | 20× a peasant's need for meat, in proportion to how few buildings are around it. Needs hunt, and uses it up | – |
 | **Fishery** | Meat | 2 fishers | 10× a peasant's need for meat. Needs fish, and a plot by a river, a lake or the sea | – |
 | **Church** | Church, and basic education | 2 priests, with basic education | Serves 50 pops; educates 10% of them | A moderate amount of wood |
-| **Marketplace** | Marketplace | – | Serves the whole village | A lot of wood |
+| **Trading post** | Trading post | – | Serves the whole village | A lot of wood |
 
 - **Woodcutter's hut:** trees aren't depleted in the simulation, but showing them being cut and
   replanted would be nice.
 - **Farm:** placed automatically if more farmers are needed.
 - **Church:** if a priest is requested and no pop with basic education is available, pops
   educate themselves to fill the role, one at a time.
-- **Marketplace:** lets the village send goods to others ([below](#villages-and-trade)), and will be
+- **Village centre:** every village has a market in the middle from the start: stalls round the well
+  and the fire. It is only for show, and people without a job stroll about it. The need for a
+  trading post still takes the building.
+- **Trading post:** lets the village send goods to others ([below](#villages-and-trade)), and will be
   expanded in the future.
 
 The other tiers will be described later.
@@ -231,7 +234,7 @@ the ruin takes up its plot until it is demolished.
 ### Villages and trade
 
 Each parcel has its own town, with its own people and its own resources. Towns share nothing by
-themselves. A town with a marketplace can send any of its goods to another along the road.
+themselves. A town with a trading post can send any of its goods to another along the road.
 
 The demo starts with one. Any village can found another in a parcel that borders on its own and has
 no village yet; there is only ever one to a parcel. Up to three places are offered in each: by a

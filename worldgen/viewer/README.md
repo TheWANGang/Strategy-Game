@@ -40,14 +40,14 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 browser) empties the first village for you to build up, and lets you found more: the first step of
 [ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Give peasants jobs (farmer,
 herder, woodcutter, hunter, fisher, priest, builder) and put up houses, farms, animal farms, woodcutter's huts, huntsman's
-cabins, fisheries, churches and a marketplace, so that everybody has grain, wood, meat, a home, a church and
-a marketplace. Content villages with a free bed grow.
+cabins, fisheries, churches and a trading post, so that everybody has grain, wood, meat, a home, a church and
+a trading post. Content villages with a free bed grow.
 
 Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
 
 - Each village has its own people and stock. For 320 grain, 240 wood and 8 idle people it can found
   another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
-  with a marketplace can send goods to others by road, 200 m a day (`sim::town::county`), and
+  with a trading post can send goods to others by road, 200 m a day (`sim::town::county`), and
   traders are drawn on the way (`cdlod/citizens_traders.rs`). V goes to the next village.
 - A parcel has resources, each with its own rule for where it is found (`src/resources.rs`).
   Fisheries need fish (parcels by the sea) and a plot within 40 m of any water; they have a landing
@@ -58,7 +58,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
 - An animal farm (2 herders) makes meat for ten out of 3 grain for each. Animals get only what is
   left when 5 days' grain is put by for people.
-- Farms, animal farms, churches and marketplaces cost wood. Asking for more farmers or herders than
+- Farms, animal farms, churches and trading posts cost wood. Asking for more farmers or herders than
   there are places starts a farm by itself, which they build; there is a switch for it.
 - A church needs priests who can read. If nobody can, one at a time teaches themself; after that
   the church teaches one in ten of those it serves. Each level of education makes people work
@@ -66,7 +66,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - People are groups, not individuals: everybody with the same class, education and job is one
   entry with an amount ("Groups" in the panel). A need's bar settles at the share of people who
   have it met.
-- Grain, wood and a home are needs, meat, a church and a marketplace wants. Needs make 35% of
+- Grain, wood and a home are needs, meat, a church and a trading post wants. Needs make 35% of
   happiness and wants the rest. Below 50% people work 10% slower, below 25% 20%; from 50%
   newcomers come, and from 75% people learn at church.
 - People without work, and builders with nothing to build, gather their own grain and wood. Only

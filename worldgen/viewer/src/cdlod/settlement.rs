@@ -676,7 +676,7 @@ impl Settlement {
         self.join_up();
     }
 
-    /// Empties it for the game to build up: a bare green with its well, plots along the streets
+    /// Empties it for the game to build up: a market about the well at the middle, plots along the streets
     /// and cornfields round them, all unused. Returns what can be built on, the nearest first.
     pub fn clear_for_game(&mut self) -> Vec<Site> {
         let rows = self.rows;
@@ -696,6 +696,7 @@ impl Settlement {
                 p.build();
             }
         }
+        self.hold_market();
         self.join_up();
         self.settle();
         let mut order: Vec<usize> = (1..self.parcels.len()).collect();
@@ -710,6 +711,50 @@ impl Settlement {
             Site { parcel, is_field: parcel > rows, middle: p.rect.c, by_water: false, outline }
         };
         order.into_iter().map(site).collect()
+    }
+
+    /// Paves the green and sets up stalls along its sides, that sell towards the middle. They keep
+    /// clear of every street, drawn or not, since the roads to other villages come in by those.
+    fn hold_market(&mut self) {
+        let s = HOUSE_SCALE;
+        let (length, width) = (3.3 * s, 2.5 * s);
+        let green = &self.parcels[0];
+        let (on, seed) = (green.rect, green.seed);
+        let half = on.half.max(DVec2::new(12.0, 6.5) * s);
+        let row = half.y - width * 0.5 - 0.8 * s;
+        let end = half.x - width * 0.5 - 0.8 * s;
+        // Where each stands, how it is turned and the side it sells from.
+        let along = (-3..=3).map(|k| f64::from(k) * 4.4 * s).filter(|x| x.abs() + length < end);
+        let mut places: Vec<(DVec2, f64, f32)> = along.flat_map(|x| [(DVec2::new(x, -row), 0.0, 1.0), (DVec2::new(x, row), 0.0, -1.0)]).collect();
+        for y in [-2.3 * s, 2.3 * s] {
+            let turn = std::f64::consts::FRAC_PI_2;
+            places.extend([(DVec2::new(-end, y), turn, -1.0), (DVec2::new(end, y), turn, 1.0)]);
+        }
+        let well: Vec<DVec2> = green.pieces.houses.iter().map(|h| h.pos).collect();
+        let is_free = |at: DVec2| {
+            let far = |p: &DVec2, m: f64| p.distance(at) > m;
+            self.streets.iter().flat_map(|t| &t.points).all(|p| far(p, 3.6 * s))
+                && self.streams.iter().all(|(p, hw)| far(p, hw + 4.0 * s))
+                && self.parcels[1..].iter().all(|p| p.distance(at) > 2.0 * s)
+                && well.iter().chain(&self.landmark_tree).all(|p| far(p, 4.2 * s))
+                && far(&self.hearth, 5.5 * s)
+        };
+        let mut stalls = Pieces::default();
+        for (k, (at, turn, door_side)) in (0u32..).zip(places) {
+            let r = |salt: u32| hash01(seed, k, 110 + salt) - 0.5;
+            let at = at + DVec2::new(r(0), r(1)) * 0.7 * s;
+            if !is_free(on.at(at.x, at.y)) {
+                continue;
+            }
+            let v = Volume { x: at.x, y: at.y, turn: turn + r(2) * 0.16, length, width, wall: (2.05 + 0.3 * r(3)) * s, pitch: 0.3 };
+            push_volume(&mut stalls, &on, &v, House { kind: Kind::Stall, door_side, seed: seed ^ (k + 1).wrapping_mul(0x85EB_CA77), ..PLAIN });
+        }
+        let green = &mut self.parcels[0].pieces;
+        for p in green.plots.iter_mut().filter(|p| p.kind == PlotKind::Paved) {
+            p.span = Span::from(0.0);
+        }
+        green.plots.extend(stalls.plots);
+        green.houses.extend(stalls.houses);
     }
 
     /// Moves what is drawn on towards the state of the parcels, `dt` seconds' worth, so that a
@@ -3081,7 +3126,14 @@ pub(super) mod tests {
         let sites = a.clear_for_game();
         assert_eq!(sites.len(), a.parcels.len() - 1, "all but the green");
         assert!(sites.iter().filter(|s| s.is_field).count() >= 8);
-        assert!(a.houses().all(|h| matches!(h.kind, Kind::Well | Kind::Bridge | Kind::Quay)));
+        assert!(a.houses().all(|h| matches!(h.kind, Kind::Well | Kind::Bridge | Kind::Quay | Kind::Stall)));
+        let stalls: Vec<House> = a.houses().filter(|h| h.kind == Kind::Stall).collect();
+        assert!(stalls.len() >= 3, "{} stalls in the middle", stalls.len());
+        for h in &stalls {
+            assert!(h.is_up());
+            assert!(a.streets.iter().flat_map(|s| &s.points).all(|p| p.distance(h.pos) > 6.0), "a stall in the way");
+            assert!(a.parcels[1..].iter().all(|p| p.distance(h.pos) > 3.0), "a stall on a plot");
+        }
         for s in &sites {
             assert!(s.outline.len() >= 3);
             assert!(a.parcels[s.parcel].distance(s.middle) == 0.0);

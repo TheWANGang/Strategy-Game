@@ -1,7 +1,7 @@
 //! Several villages under one player, each a [`Town`] of its own in its own parcel: they share
 //! no people and no stock. What they can do for each other is send goods along the road.
 //!
-//! A village with a finished marketplace can send what it has to any other. The goods leave its
+//! A village with a finished trading post can send what it has to any other. The goods leave its
 //! stock at once and reach the other's when they have come the whole way; until then nobody has
 //! them. It takes no people and costs nothing, for now.
 //!
@@ -32,8 +32,8 @@ pub struct Shipment {
 pub enum SendError {
     /// There is no such village, or it is the same one.
     NowhereToSend,
-    /// Only a village with a finished marketplace trades.
-    NoMarketplace,
+    /// Only a village with a finished trading post trades.
+    NoTradingPost,
     /// There is less than that, or it was nothing at all.
     NotEnough { has: u32 },
 }
@@ -181,11 +181,11 @@ impl County {
         &self.shipments
     }
 
-    /// Whether a village can send goods: it has a finished marketplace.
+    /// Whether a village can send goods: it has a finished trading post.
     #[must_use]
     pub fn trades(&self, town: usize) -> bool {
         let t = self.towns.get(town);
-        t.is_some_and(|t| t.finished(BuildingKind::Marketplace).next().is_some())
+        t.is_some_and(|t| t.finished(BuildingKind::TradingPost).next().is_some())
     }
 
     /// Sends `amount` of a good on its way. No time passes.
@@ -202,7 +202,7 @@ impl County {
         let days = self.days(from, to).filter(|_| from != to);
         let days = days.ok_or(SendError::NowhereToSend)?;
         if !self.trades(from) {
-            return Err(SendError::NoMarketplace);
+            return Err(SendError::NoTradingPost);
         }
         let town = &mut self.towns[from];
         let has = town.stock().get(good);

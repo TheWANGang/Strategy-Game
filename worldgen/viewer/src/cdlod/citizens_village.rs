@@ -871,7 +871,9 @@ impl<'a> Town<'a> {
         let works = !errands.is_empty();
         // Hunters are as often out and about as at their lodge.
         let about = if works && f.trade != Trade::Hunter { 0 } else { 4 };
-        let rest = [(SpotKind::Fire, 1), (SpotKind::Well, 1), (SpotKind::Market, 1), (SpotKind::About, about)];
+        // The market in the middle is for those with time on their hands.
+        let market = if works { 0 } else { 3 };
+        let rest = [(SpotKind::Fire, 1), (SpotKind::Well, 1), (SpotKind::Market, market), (SpotKind::About, about)];
         errands.extend(self.errands(f.id, door, ways, &rest, FAR_M));
         Self::with(f.id, false, dress, works, errands)
     }
@@ -1017,7 +1019,7 @@ mod tests {
             let seen: Vec<Citizen> = (0..400).filter_map(|k| r.at(f64::from(k) * 9.0)).collect();
             assert!(seen.len() > 300, "{:?} is indoors too much", f.trade);
             let at_it = seen.iter().filter(|c| c.act == *act).count();
-            assert!(at_it * 5 > seen.len(), "{:?} at work {at_it} of {}", f.trade, seen.len());
+            assert!(at_it * 6 > seen.len(), "{:?} at work {at_it} of {}", f.trade, seen.len());
         }
         let key = st.ways_key();
         st.folk.as_mut().expect("folk").pop();

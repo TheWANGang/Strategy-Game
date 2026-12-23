@@ -217,7 +217,7 @@ fn a_well_run_village_keeps_its_people_and_grows() {
     let events = days(&mut w, 60);
     assert!(!events.contains(&Event::Arrived), "life here is too plain");
     assert_eq!(w.population(), 8);
-    build(&mut w, 5, BuildingKind::Marketplace);
+    build(&mut w, 5, BuildingKind::TradingPost);
     let events = days(&mut w, 150);
     assert!(events.contains(&Event::Arrived));
     assert_eq!(w.population(), 12);
@@ -282,13 +282,13 @@ fn some_buildings_cost_wood() {
     let before = w.stock().get(Good::Wood);
     build(&mut w, 2, BuildingKind::House);
     assert_eq!(w.stock().get(Good::Wood), before);
-    build(&mut w, 3, BuildingKind::Marketplace);
+    build(&mut w, 3, BuildingKind::TradingPost);
     assert_eq!(w.stock().get(Good::Wood), before - 120);
     build(&mut w, 4, BuildingKind::Church);
     assert_eq!(w.stock().get(Good::Wood), before - 180);
     let another = Command::Build {
         plot: PlotId(5),
-        kind: BuildingKind::Marketplace,
+        kind: BuildingKind::TradingPost,
     };
     let was = w.clone();
     let short = CommandError::NotEnoughWood { needs: 120 };
@@ -379,13 +379,13 @@ fn a_church_teaches_a_tenth_of_the_content() {
 }
 
 /// The plain things to do first, on land as wooded as it is round a village, are enough to
-/// live on and grow, even when a good part of the wood goes on a church or a marketplace.
+/// live on and grow, even when a good part of the wood goes on a church or a trading post.
 #[test]
 fn a_plain_opening_is_forgiven_a_luxury() {
     for luxury in [
         None,
         Some(BuildingKind::Church),
-        Some(BuildingKind::Marketplace),
+        Some(BuildingKind::TradingPost),
     ] {
         let mut w = village();
         for (_, p) in w.plots.iter_mut() {
@@ -414,13 +414,13 @@ fn a_plain_opening_is_forgiven_a_luxury() {
 }
 
 #[test]
-fn a_marketplace_serves_everybody() {
+fn a_trading_post_serves_everybody() {
     let mut w = settled();
     days(&mut w, 30); // to save up the wood
-    build(&mut w, 5, BuildingKind::Marketplace);
+    build(&mut w, 5, BuildingKind::TradingPost);
     set(&mut w, Job::Builder, 1);
     days(&mut w, 90);
-    assert_eq!(w.need(Need::Marketplace), Permille::ONE);
+    assert_eq!(w.need(Need::TradingPost), Permille::ONE);
 }
 
 #[test]
@@ -503,8 +503,8 @@ fn needs_make_a_third_of_happiness_and_wants_the_rest() {
     assert_eq!(with(&[]), (0, Mood::Rebellious));
     assert_eq!(with(&needs), (350, Mood::Unhappy));
     let [a, b, c] = needs;
-    assert_eq!(with(&[a, b, c, Need::Marketplace]), (566, Mood::Content));
-    let two = [a, b, c, Need::Marketplace, Need::Church];
+    assert_eq!(with(&[a, b, c, Need::TradingPost]), (566, Mood::Content));
+    let two = [a, b, c, Need::TradingPost, Need::Church];
     assert_eq!(with(&two), (783, Mood::Happy));
     assert_eq!(with(&Need::ALL), (1000, Mood::Happy));
 }
@@ -733,10 +733,10 @@ fn plots() -> Vec<Plot> {
     village().plots.iter().map(|(_, p)| *p).collect()
 }
 
-/// A village with a marketplace, and a new one three days from it.
+/// A village with a trading post, and a new one three days from it.
 fn two() -> county::County {
     let mut first = village();
-    build(&mut first, 5, BuildingKind::Marketplace);
+    build(&mut first, 5, BuildingKind::TradingPost);
     set(&mut first, Job::Builder, 8);
     days(&mut first, 8);
     first.add_people(8);
@@ -796,7 +796,7 @@ fn founding_a_village_takes_what_it_starts_with_and_eight_idle_people() {
 #[test]
 fn a_well_run_village_can_save_up_to_found_another() {
     let mut w = settled();
-    build(&mut w, 5, BuildingKind::Marketplace);
+    build(&mut w, 5, BuildingKind::TradingPost);
     set(&mut w, Job::Hunter, 0);
     set(&mut w, Job::Builder, 1);
     let mut c = county::County::new(w);
@@ -1027,13 +1027,13 @@ fn goods_leave_one_village_and_reach_the_other_days_later() {
 }
 
 #[test]
-fn only_a_village_with_a_marketplace_sends_goods_and_only_what_it_has() {
+fn only_a_village_with_a_trading_post_sends_goods_and_only_what_it_has() {
     use county::SendError;
     let mut c = two();
     let was = c.clone();
     let wood = c.towns[0].stock().get(Good::Wood);
     let mut refused = |from, to, amount| c.send(from, to, Good::Wood, amount).expect_err("refused");
-    assert_eq!(refused(1, 0, 5), SendError::NoMarketplace);
+    assert_eq!(refused(1, 0, 5), SendError::NoTradingPost);
     assert_eq!(refused(0, 0, 5), SendError::NowhereToSend);
     assert_eq!(refused(0, 2, 5), SendError::NowhereToSend);
     assert_eq!(refused(0, 1, wood + 1), SendError::NotEnough { has: wood });
