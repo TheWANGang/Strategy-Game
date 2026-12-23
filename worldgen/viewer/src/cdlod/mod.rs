@@ -323,8 +323,8 @@ pub struct CdlodRenderer {
     rail_survey: Option<railway::Survey>,
     /// Warships are shown: stands in for the game's modern age.
     pub warships_on: bool,
-    /// Some fields are pasture with sheep on it, seen with People on. Not used in the app yet.
-    sheep_on: bool,
+    /// Some fields are pasture with these on it, seen with People on. Not used in the app yet.
+    stock: Vec<settlement::Stock>,
     /// Packs of wolves about the villages, with or without People. Not used in the app yet.
     wolves_on: bool,
     packs: Vec<citizens_wolves::Pack>,
@@ -584,7 +584,11 @@ impl CdlodRenderer {
             railways: railway::Railways::default(),
             rail_survey: None,
             warships_on: std::env::var("WARSHIPS").is_ok_and(|v| v != "0"),
-            sheep_on: std::env::var("SHEEP").is_ok_and(|v| v != "0"),
+            stock: [("SHEEP", settlement::Stock::Sheep), ("CATTLE", settlement::Stock::Cattle)]
+                .into_iter()
+                .filter(|(name, _)| std::env::var(name).is_ok_and(|v| v != "0"))
+                .map(|(_, kind)| kind)
+                .collect(),
             wolves_on: std::env::var("WOLVES").is_ok_and(|v| v != "0"),
             packs: Vec::new(),
             ships: ships::Ships::default(),
@@ -827,9 +831,7 @@ impl CdlodRenderer {
         log::info!("cdlod roads: {}", roads::summary(&self.roads));
         for st in &mut self.settlements {
             st.show_ways_out(self.citizens_on);
-            if self.sheep_on {
-                st.lay_to_grass();
-            }
+            st.lay_to_grass(&self.stock);
         }
         self.packs = if self.wolves_on { citizens_wolves::packs(world, self.scale.cell_m, &segs, &self.settlements) } else { Vec::new() };
         self.grow_villages(self.village_density);
@@ -938,8 +940,8 @@ impl CdlodRenderer {
         self.ground.forget();
     }
 
-    /// Where a view of a railway (railway.rs `site`), of the `ship` or of the n-th flock of sheep
-    /// (`flock3`) or pack of wolves (`pack0`) should look, for the headless tools.
+    /// Where a view of a railway (railway.rs `site`), of the `ship`, of the n-th flock or herd
+    /// (`flock3`) or of a pack of wolves (`pack0`) should look, for the headless tools.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
         let time_s = self.time_override_s.unwrap_or(0.0) as f64;

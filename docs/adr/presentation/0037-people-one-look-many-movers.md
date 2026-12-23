@@ -27,6 +27,7 @@ what.
 | Roads | `citizens_roads.rs` | trips from a home in one village to the well, market or fire of another and back, over the roads (`roads.rs`) |
 | Railway | `citizens_railway.rs` | the timetable: who has which seat on which run |
 | Pasture | `citizens_flock.rs` | the flock's middle, which drifts round the field, and each sheep's own place about it |
+| The wild | `citizens_wolves.rs` | the pack's round: den, trail, stalk, rush, at bay, home |
 
 A new place (ship, mine, battlefield) adds a module and, if needed, an act. It does not touch the
 look or the draw.
@@ -39,10 +40,17 @@ passenger, child. A farmer is still dressed as one beside the fire.
 `Dress::Cat` picks the figure in `art/cats.wgsl`, and `citizens_village.rs` gives them errands of
 their own. They are drawn a third over life size, or they would be a smudge in the smallest dabs.
 
-**So are sheep, when asked for** (`SHEEP=1`, off by default). `Dress::Sheep`, `Ram` and `Lamb` pick the figure in `art/sheep.wgsl`. Then every fourth
-field of a village is pasture (`Parcel::is_pasture`): grass, with no strips, ricks or barn. `citizens_flock.rs`
-moves one flock on each as a function of the clock. Breed and owner's mark are the lowest four bits
-of a sheep's id, so that a flock is of a piece. Pasture is a picture for now, not something the game knows.
+**So are sheep and cattle, when asked for** (`SHEEP=1`, `CATTLE=1`, both off by default). `Dress::Sheep`,
+`Ram` and `Lamb` pick the figure in `art/sheep.wgsl`, `Cow`, `Bull` and `Calf` that in `art/cattle.wgsl`.
+Every fourth field of a village is then pasture (`Parcel::stock`), for each kind in turn: grass, with no
+strips, ricks or barn. `citizens_flock.rs` moves one herd on each as a function of the clock. The breed,
+and the sheep's owner's mark, are the lowest four bits of a beast's id, so that a herd is of a piece.
+Pasture is a picture for now, not something the game knows.
+
+**And wolves** (`WOLVES=1`, off by default; they do not need People on). `Dress::Wolf` and `Alpha` pick the figure in
+`art/wolves.wgsl`. `citizens_wolves.rs` gives a village a pack where there is dry, gentle ground from a den to the edge of its land.
+They are an early enemy, but for now only shown: they stop short of the fields and harm nobody. The game will say
+where a pack is and what it is after.
 
 **A person is an id.** Where someone is follows from the id and the
 clock, so nothing is stored or sent, and a frame can be drawn again from its view dump. Handing a

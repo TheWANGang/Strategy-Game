@@ -88,6 +88,8 @@ const MAT_KALE: u32 = 62u;
 const MAT_LAVENDER: u32 = 63u;
 // Houses (art/houses.wgsl): walls limed yellow.
 const MAT_OCHRE: u32 = 64u;
+// Red cattle (cattle.wgsl).
+const MAT_CHESTNUT: u32 = 65u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).

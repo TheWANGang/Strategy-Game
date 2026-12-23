@@ -31,8 +31,11 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
   railways run ([ADR 0037](../../docs/adr/presentation/0037-people-one-look-many-movers.md)).
 - `WARSHIPS=1` (not used in the app yet; no menu entry): an aircraft carrier steaming in open water
   (`src/cdlod/ships.rs`, `art/ships.wgsl`). `--cdlod` and sweep shots take `ship` as a site.
-- `SHEEP=1` with People on (not used in the app yet; no menu entry): sheep on village pastures (`src/cdlod/citizens_flock.rs`, `art/sheep.wgsl`).
+- `SHEEP=1`, `CATTLE=1` or both, with People on (not used in the app yet; no menu entry): beasts on village
+  pastures (`src/cdlod/citizens_flock.rs`, `art/sheep.wgsl`, `art/cattle.wgsl`).
   `--cdlod-anim` and sweep shots take `flock0`, `flock1`, ... as a site.
+- `WOLVES=1` (not used in the app yet; no menu entry): packs of wolves that raid towards the villages (`src/cdlod/citizens_wolves.rs`, `art/wolves.wgsl`).
+  `--cdlod-anim` and sweep shots take `pack0`, `pack1`, ... as a site; with `RUST_LOG=info` they print when the pack does what.
 
 ## Run locally
 
