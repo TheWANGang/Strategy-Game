@@ -833,6 +833,11 @@ impl Settlement {
         self.join_up();
     }
 
+    /// Whether any of its parcels covers a place.
+    pub(super) fn covers(&self, at: DVec2) -> bool {
+        self.parcels.iter().any(|p| p.distance(at) <= 2.0)
+    }
+
     /// Whether any land of another settlement runs into its own, as told by corners and middles.
     pub(super) fn meets(&self, other: &Self) -> bool {
         let near = |a: &Self, b: &Self| {
@@ -2881,14 +2886,8 @@ pub(super) mod tests {
         let scale = super::super::ScaleConfig::default();
         let rivers = super::super::extract_river_network(&w, &scale, super::super::MAX_RIVER_SEGMENTS).0;
         // Drawn to water, whatever this start's own pull is: the most to get wrong.
-        let snapped = super::super::hearth_site(
-            &w,
-            &scale,
-            &rivers,
-            s.x as i64,
-            s.y as i64,
-            1.0,
-        );
+        let (x, y) = (s.x as i64, s.y as i64);
+        let snapped = super::super::hearth_site(&w, &scale, &rivers, x, y, 1.0, |_, _| true);
         let hearth = DVec2::new(snapped.x, snapped.z);
         let a = layout(&w, scale.cell_m, &rivers, hearth, 7);
         assert_eq!(a, layout(&w, scale.cell_m, &rivers, hearth, 7), "same seed, same plan");

@@ -201,22 +201,49 @@ impl ViewerApp {
         }
     }
 
-    /// Starts the village demo on the first settlement and one beside it, once the renderer has laid it out.
+    /// Starts the village demo on the first settlement, once the renderer has laid it out.
     fn found_town(&mut self) {
         self.start_town = false;
         let Some(world) = &self.world else { return };
-        let villages = self.cdlod.found_villages(world);
-        if villages.iter().all(|v| v.sites.is_empty()) {
+        let Some(first) = self.cdlod.first_village().filter(|v| !v.sites.is_empty()) else {
             self.status = "This world has no settlement to play".into();
             return;
-        }
-        let road = self.cdlod.played_road().map(|r| r.points.clone()).unwrap_or_default();
+        };
         let cell_m = ScaleConfig::default().cell_m;
         let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
-        self.town = Some(TownPlay::new(self.request.seed, villages, road, trees));
+        self.town = Some(TownPlay::new(self.request.seed, first, trees));
         self.people_before = std::mem::replace(&mut self.citizens, true);
         self.show_panel = false;
         self.go_home();
+    }
+
+    /// Looks for places where the demo could found a village, a parcel to a frame, and founds
+    /// one where the player says.
+    fn found_more(&mut self) {
+        let (Some(town), Some(world)) = (&mut self.town, &self.world) else { return };
+        if let Some(place) = town.chosen_place()
+            && let Some((village, road)) = self.cdlod.found_village(place)
+        {
+            let cell_m = ScaleConfig::default().cell_m;
+            let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
+            town.founded(self.request.seed, village, road, trees);
+            if let Some(cam) = &mut self.cam {
+                cam.half_m = view::HOME_HALF_W_M;
+            }
+        }
+        if let Some(settlement) = town.wants_parcels() {
+            town.look_in(self.cdlod.parcels_next_door(world, settlement));
+            // The parcels next door reach further than a village is usually seen from.
+            if let Some(cam) = &mut self.cam {
+                cam.half_m = cam.half_m.max(LOOK_HALF_W_M);
+            }
+            return;
+        }
+        if let Some((settlement, parcel)) = town.next_parcel()
+            && let Some(place) = self.cdlod.village_place(world, settlement, parcel)
+        {
+            town.add_place(place);
+        }
     }
 
     /// Ends the demo: the world's own villages come back.
@@ -758,6 +785,8 @@ impl ViewerApp {
         if self.start_town && self.cdlod_loaded && self.net.is_none() {
             self.found_town();
         }
+        // Before the day goes on: what was there when the player chose is then still there.
+        self.found_more();
         if let Some(town) = &mut self.town {
             town.advance(ui.input(|i| i.unstable_dt));
             for (settlement, parcel, state) in town.changes() {
@@ -768,6 +797,7 @@ impl ViewerApp {
             }
         }
         self.cdlod.people_s = self.town.as_ref().map(TownPlay::people_s);
+        self.cdlod.goods = self.town.as_ref().map(TownPlay::goods).unwrap_or_default();
         let (Some(world), Some(cam)) = (&self.world, &mut self.cam) else {
             ui.painter().text(
                 avail.center(),
@@ -1122,6 +1152,9 @@ impl eframe::App for ViewerApp {
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, &rs));
     }
 }
+
+/// Half the width of the view (m) to look for a place for a new village in.
+const LOOK_HALF_W_M: f32 = 2_200.0;
 
 /// The camera a world opens on: its first settlement, close up.
 fn home_camera(w: &World) -> Camera {

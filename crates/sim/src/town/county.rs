@@ -4,8 +4,11 @@
 //! A village with a finished marketplace can send what it has to any other. The goods leave its
 //! stock at once and reach the other's when they have come the whole way; until then nobody has
 //! them. It takes no people and costs nothing, for now.
+//!
+//! The player starts with one village. Any village with enough grain, wood and idle people can
+//! found another, joined to it by a road ([`County::found`]).
 
-use super::{BuildingKind, Good, Town};
+use super::{BuildingKind, FIRST_PEOPLE, FIRST_STOCK, Good, Plot, Stock, Town};
 use crate::ecs::Fnv;
 
 /// How far goods get along a road in a day, in metres.
@@ -35,31 +38,141 @@ pub enum SendError {
     NotEnough { has: u32 },
 }
 
-/// The villages and what is on the road between them.
+/// What it takes to found a village: what a village starts with that nobody can live without.
+/// All of it goes along to the new one.
+pub const FOUNDING_GOODS: [(Good, u32); 2] = [
+    (Good::Grain, FIRST_STOCK.get(Good::Grain)),
+    (Good::Wood, FIRST_STOCK.get(Good::Wood)),
+];
+
+/// Why no village can be founded from another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoundError {
+    UnknownVillage,
+    /// It takes this many people without a job.
+    TooFewIdle {
+        needs: u32,
+    },
+    /// Nobody would be left behind.
+    NobodyLeft,
+    NotEnough {
+        good: Good,
+        needs: u32,
+    },
+}
+
+/// A road, from the village that founded another to that one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Road {
+    ends: [usize; 2],
+    metres: u32,
+}
+
+/// The villages and what is on the roads between them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct County {
     pub towns: Vec<Town>,
     /// The longest sent first.
     shipments: Vec<Shipment>,
-    /// Days from any village to any other.
-    days: u32,
+    /// One to each village but the first, so there is just one way from any to any other.
+    roads: Vec<Road>,
 }
 
 impl County {
-    /// `road_m`: how long the road between the villages is.
+    /// A county with one village.
     #[must_use]
-    pub fn new(towns: Vec<Town>, road_m: u32) -> Self {
+    pub fn new(first: Town) -> Self {
         Self {
-            towns,
+            towns: vec![first],
             shipments: Vec::new(),
-            days: road_m.div_ceil(METRES_A_DAY).max(1),
+            roads: Vec::new(),
         }
     }
 
-    /// Days that goods are on their way.
+    /// Whether a new village can be founded from `from` now.
+    ///
+    /// # Errors
+    /// Returns what is missing.
+    pub fn can_found(&self, from: usize) -> Result<(), FoundError> {
+        let t = self.towns.get(from).ok_or(FoundError::UnknownVillage)?;
+        let needs = FIRST_PEOPLE;
+        if t.idle() < needs {
+            return Err(FoundError::TooFewIdle { needs });
+        }
+        if t.population() == needs {
+            return Err(FoundError::NobodyLeft);
+        }
+        for (good, needs) in FOUNDING_GOODS {
+            if t.stock().get(good) < needs {
+                return Err(FoundError::NotEnough { good, needs });
+            }
+        }
+        Ok(())
+    }
+
+    /// Founds a village on `plots` (as for [`Town::found`]), at the end of a new road of
+    /// `road_m` metres from `from`. [`FIRST_PEOPLE`] of the idle there move to it, the least
+    /// educated first, with [`FOUNDING_GOODS`]. It has houses for them, and nothing that people
+    /// only want. Returns its number.
+    ///
+    /// # Errors
+    /// As [`County::can_found`]; the state is then unchanged.
+    pub fn found(
+        &mut self,
+        from: usize,
+        seed: u64,
+        plots: impl IntoIterator<Item = Plot>,
+        road_m: u32,
+    ) -> Result<usize, FoundError> {
+        self.can_found(from)?;
+        let old = &mut self.towns[from];
+        let mut stock = Stock::default();
+        for (good, n) in FOUNDING_GOODS {
+            old.take_stock(good, n);
+            stock.add(good, n);
+        }
+        let mut new = Town::with(seed, plots, 0, stock);
+        new.tick = old.tick;
+        old.move_idle(&mut new, FIRST_PEOPLE);
+        self.towns.push(new);
+        let to = self.towns.len() - 1;
+        self.roads.push(Road {
+            ends: [from, to],
+            metres: road_m,
+        });
+        Ok(to)
+    }
+
+    /// The villages on the way from one to another, both included, and how long it is in metres.
     #[must_use]
-    pub fn days(&self) -> u32 {
-        self.days
+    pub fn way(&self, from: usize, to: usize) -> Option<(Vec<usize>, u32)> {
+        let mut open = vec![(vec![from], 0u32)];
+        while let Some((way, metres)) = open.pop() {
+            let at = *way.last()?;
+            if at == to {
+                return Some((way, metres));
+            }
+            for r in &self.roads {
+                let next = match r.ends {
+                    [a, b] if a == at => b,
+                    [a, b] if b == at => a,
+                    _ => continue,
+                };
+                if !way.contains(&next) {
+                    let mut on = way.clone();
+                    on.push(next);
+                    open.push((on, metres.saturating_add(r.metres)));
+                }
+            }
+        }
+        None
+    }
+
+    /// Days that goods are on their way from one village to another.
+    #[must_use]
+    pub fn days(&self, from: usize, to: usize) -> Option<u32> {
+        let (_, metres) = self.way(from, to)?;
+        Some(metres.div_ceil(METRES_A_DAY).max(1))
     }
 
     #[must_use]
@@ -85,9 +198,8 @@ impl County {
         good: Good,
         amount: u32,
     ) -> Result<(), SendError> {
-        if from == to || from.max(to) >= self.towns.len() {
-            return Err(SendError::NowhereToSend);
-        }
+        let days = self.days(from, to).filter(|_| from != to);
+        let days = days.ok_or(SendError::NowhereToSend)?;
         if !self.trades(from) {
             return Err(SendError::NoMarketplace);
         }
@@ -101,8 +213,8 @@ impl County {
             to,
             good,
             amount,
-            days: self.days,
-            left: self.days,
+            days,
+            left: days,
         });
         Ok(())
     }
@@ -134,7 +246,11 @@ impl County {
         for t in &self.towns {
             h.write_u64(t.state_hash());
         }
-        h.write_u32(self.days);
+        for r in &self.roads {
+            h.write_u64(r.ends[0] as u64);
+            h.write_u64(r.ends[1] as u64);
+            h.write_u32(r.metres);
+        }
         for s in &self.shipments {
             h.write_u64(s.from as u64);
             h.write_u64(s.to as u64);

@@ -1,5 +1,5 @@
-//! The village demo (ADR 0032): `sim::town` played on the first settlement of the world and one
-//! in the parcel beside it, with a road between them.
+//! The village demo (ADR 0032): `sim::town` played on the first settlement of the world, and on
+//! those that the player founds in the parcels next to it, with roads between them.
 //!
 //! The rules live in the sim, which knows plots only by number. Here is the rest: how long a
 //! day lasts, which plot of the settlement each number is, how a building looks as it goes up
@@ -8,14 +8,14 @@
 use eframe::egui;
 use glam::DVec2;
 use sim::ecs::Permille;
-use sim::town::county::{County, SendError, Shipment};
+use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
 use sim::town::{
-    BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, GRAIN_PER_MEAT, Good, Ground, Group, Job, KEPT_DAYS,
+    BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, Job, KEPT_DAYS,
     LEAVES_AFTER, Mood, Need, PlotId, SCARCE, SEATS, Town,
 };
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
-use crate::cdlod::{Folk, PlayedVillage, Trade};
+use crate::cdlod::{Consignment, Folk, Freight, PlayedVillage, Trade, VillagePlace};
 use crate::world::Terrain;
 
 /// How long a day lasts at normal speed.
@@ -38,6 +38,21 @@ const POOR: egui::Color32 = egui::Color32::from_rgb(225, 95, 75);
 enum Tool {
     Build(BuildingKind),
     Demolish,
+    /// Found a new village.
+    Found,
+}
+
+/// The search for places to found a village: one parcel at a time, as each takes a moment.
+#[derive(Default)]
+struct Search {
+    /// Parcels still to be looked at, or none before it is known which.
+    left: Option<Vec<(u32, DVec2)>>,
+    /// In the order they were found, which the renderer knows them by.
+    places: Vec<VillagePlace>,
+    /// The place under the pointer.
+    hover: Option<usize>,
+    /// The place the player chose.
+    chosen: Option<usize>,
 }
 
 /// A plot, and how it was last shown to the renderer.
@@ -53,14 +68,17 @@ impl Plot {
 }
 
 /// What the villages are called: placeholders, until places have names.
-const NAMES: [&str; 2] = ["Ashby", "Millbrook"];
+const NAMES: [&str; 8] =
+    ["Ashby", "Millbrook", "Thornwick", "Elmsford", "Hartwell", "Oakhollow", "Wrenfield", "Stonebridge"];
 /// How much of a good one click sends; the last button sends all there is.
 const LOADS: [u32; 2] = [10, 50];
 
 /// One of the villages: what the rules do not know of it. Its number is the same as in
 /// `County::towns`.
 struct Village {
-    name: &'static str,
+    name: String,
+    /// The village it was founded from, and the road from there to here.
+    from: Option<(usize, Vec<DVec2>)>,
     /// Its number for the renderer.
     settlement: usize,
     hearth: DVec2,
@@ -72,6 +90,22 @@ struct Village {
 }
 
 impl Village {
+    fn new(number: usize, v: PlayedVillage, from: Option<(usize, Vec<DVec2>)>) -> Self {
+        let bare = |site: Site| {
+            let purpose = if site.is_field { Purpose::Farmland } else { Purpose::Residential };
+            Plot { shown: ParcelState::sound(purpose, 0), site }
+        };
+        let name = NAMES[number % NAMES.len()];
+        Self {
+            name: if number < NAMES.len() { name.into() } else { format!("{name} {}", number / NAMES.len() + 1) },
+            from,
+            settlement: v.settlement,
+            hearth: v.hearth,
+            plots: v.sites.into_iter().map(bare).collect(),
+            folk: Vec::new(),
+            names: 0,
+        }
+    }
     /// Who is to be seen here, if that has changed. The rules know only groups; here
     /// there is a body for each of their people, and as few as can be change job or house at a
     /// time, since whoever does is somewhere else at once.
@@ -94,7 +128,7 @@ impl Village {
             for _ in 0..n {
                 let f = free.pop().unwrap_or_else(|| {
                     self.names += 1;
-                    Folk { id: (self.names * NAMES.len() as u32 + self.settlement.min(1) as u32).wrapping_mul(0x9E37_79B1), trade, home: None }
+                    Folk { id: ((self.settlement as u32) << 20 | self.names).wrapping_mul(0x9E37_79B1), trade, home: None }
                 });
                 folk.push(Folk { trade, ..f });
             }
@@ -131,8 +165,10 @@ pub struct TownPlay {
     villages: Vec<Village>,
     /// The village that the panel and the tools are for.
     here: usize,
-    /// The road between the villages, from the first to the second.
-    road: Vec<DVec2>,
+    /// The number the last village was sent goods to by, where there is a choice.
+    send_to: usize,
+    /// Places for a new village, while `Tool::Found` is in hand.
+    search: Search,
     paused: bool,
     speed: usize,
     /// Days that have passed on the clock but not yet in the sim.
@@ -149,42 +185,16 @@ pub struct TownPlay {
 }
 
 impl TownPlay {
-    /// Founds the villages on what `CdlodRenderer::found_villages` says can be built on, with
-    /// `road` between them. It starts paused, so there is time to look round. `trees` says how
-    /// much of the land round a place is wooded, from 0 to 1 (`trees_round`).
-    pub fn new(seed: u64, played: Vec<PlayedVillage>, road: Vec<DVec2>, trees: impl Fn(DVec2) -> f64) -> Self {
-        let found = |(k, v): (usize, &PlayedVillage)| {
-            // The sim has no fractions of a metre, and only distances matter to it.
-            let plot = |s: &Site| {
-                let at = (s.middle - v.hearth).round();
-                sim::town::Plot {
-                    id: PlotId(s.parcel as u32),
-                    ground: if s.is_field { Ground::Field } else { Ground::Village },
-                    at: (at.x as i32, at.y as i32),
-                    trees: Permille::new((trees(s.middle).clamp(0.0, 1.0) * 1000.0).round() as u16),
-                }
-            };
-            Town::found(seed.wrapping_add(k as u64), v.sites.iter().map(plot))
-        };
-        let towns = played.iter().enumerate().map(found).collect();
-        let road_m: f64 = road.windows(2).map(|w| w[0].distance(w[1])).sum();
-        let bare = |site: Site| {
-            let purpose = if site.is_field { Purpose::Farmland } else { Purpose::Residential };
-            Plot { shown: ParcelState::sound(purpose, 0), site }
-        };
-        let village = |(v, name): (PlayedVillage, &'static str)| Village {
-            name,
-            settlement: v.settlement,
-            hearth: v.hearth,
-            plots: v.sites.into_iter().map(bare).collect(),
-            folk: Vec::new(),
-            names: 0,
-        };
+    /// Founds the first village on what `CdlodRenderer::first_village` says can be built on.
+    /// It starts paused, so there is time to look round. `trees` says how much of the land round
+    /// a place is wooded, from 0 to 1 (`trees_round`).
+    pub fn new(seed: u64, first: PlayedVillage, trees: impl Fn(DVec2) -> f64) -> Self {
         Self {
-            county: County::new(towns, road_m.round() as u32),
-            villages: played.into_iter().zip(NAMES).map(village).collect(),
+            county: County::new(Town::found(seed, plots_of(&first, trees))),
+            villages: vec![Village::new(0, first, None)],
             here: 0,
-            road,
+            send_to: 1,
+            search: Search::default(),
             paused: true,
             speed: 0,
             owed: 0.0,
@@ -194,6 +204,86 @@ impl TownPlay {
             refusal: None,
             log: Vec::new(),
         }
+    }
+
+    /// The settlement whose neighbouring parcels should be looked at for a new village, once.
+    /// Answer with `look_in`.
+    pub fn wants_parcels(&self) -> Option<usize> {
+        let asks = self.tool == Some(Tool::Found) && self.search.left.is_none();
+        asks.then(|| self.villages[self.here].settlement)
+    }
+
+    pub fn look_in(&mut self, parcels: Vec<(u32, DVec2)>) {
+        self.search.left = Some(parcels);
+    }
+
+    /// The next parcel to look at, and the settlement to found from. Answer with `add_place` if
+    /// there is room in it.
+    pub fn next_parcel(&mut self) -> Option<(usize, (u32, DVec2))> {
+        let parcel = self.search.left.as_mut()?.pop()?;
+        Some((self.villages[self.here].settlement, parcel))
+    }
+
+    pub fn add_place(&mut self, place: VillagePlace) {
+        self.search.places.push(place);
+    }
+
+    /// The number of the place where the player has just chosen to found a village. Answer with
+    /// `founded`.
+    pub fn chosen_place(&mut self) -> Option<usize> {
+        self.search.chosen.take()
+    }
+
+    /// A village has been laid out where the player chose, at the end of `road` from this one.
+    pub fn founded(&mut self, seed: u64, v: PlayedVillage, road: Vec<DVec2>, trees: impl Fn(DVec2) -> f64) {
+        let number = self.villages.len();
+        let metres: f64 = road.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let seed = seed.wrapping_add(number as u64);
+        let from = self.here;
+        if let Err(why) = self.county.found(from, seed, plots_of(&v, trees), metres.round() as u32) {
+            self.refusal = Some(cannot_found(why));
+            return;
+        }
+        self.villages.push(Village::new(number, v, Some((from, road))));
+        self.write(number, format!("Founded from {}", self.villages[from].name), GOOD);
+        self.go_to(number);
+    }
+
+    /// The way that goods go from one village to another, along the roads.
+    fn way(&self, from: usize, to: usize) -> Vec<DVec2> {
+        let through = self.county.way(from, to).map_or(Vec::new(), |w| w.0);
+        let mut out = Vec::new();
+        for leg in through.windows(2) {
+            match (&self.villages[leg[0]].from, &self.villages[leg[1]].from) {
+                (_, Some((a, road))) if *a == leg[0] => out.extend(road),
+                (Some((b, road)), _) if *b == leg[1] => out.extend(road.iter().rev()),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// How much of its way a load has come, from 0 to 1.
+    fn come(&self, s: &Shipment) -> f64 {
+        let days = f64::from(s.days - s.left) + f64::from(self.owed.clamp(0.0, 1.0));
+        (days / f64::from(s.days)).min(1.0)
+    }
+
+    /// The goods on the road, for the people who carry them.
+    pub fn goods(&self) -> Vec<Consignment> {
+        let goods = self.county.shipments().iter().map(|s| {
+            let through = self.county.way(s.from, s.to).map_or(Vec::new(), |w| w.0);
+            Consignment {
+                towns: through.into_iter().map(|k| self.villages[k].settlement).collect(),
+                share: self.come(s),
+                freight: match s.good {
+                    Good::Grain => Freight::Grain,
+                    Good::Wood => Freight::Wood,
+                    Good::Meat => Freight::Meat,
+                },
+            }
+        });
+        goods.collect()
     }
 
     /// The village the player is looking after now.
@@ -300,7 +390,12 @@ impl TownPlay {
 
     /// The pointer is over this place on the ground, or not over the world at all.
     pub fn point_at(&mut self, at: Option<DVec2>) {
-        let Some(p) = at else {
+        // The nearest, as places can lie over each other.
+        let away = |p: &VillagePlace| at.map(|at| p.hearth.distance(at)).filter(|d| *d < p.radius_m);
+        let under = self.search.places.iter().enumerate().filter_map(|(k, p)| Some((k, away(p)?)));
+        self.search.hover = under.min_by(|a, b| a.1.total_cmp(&b.1)).map(|p| p.0);
+        // A new village is no matter of plots.
+        let Some(p) = at.filter(|_| self.tool != Some(Tool::Found)) else {
             self.hover = None;
             return;
         };
@@ -319,23 +414,30 @@ impl TownPlay {
         match self.tool {
             Some(Tool::Build(kind)) => self.town().can_build(p.id(), kind).is_ok(),
             Some(Tool::Demolish) => self.town().building_on(p.id()).is_some(),
-            None => false,
+            Some(Tool::Found) | None => false,
         }
     }
 
     /// A click on the world: whatever the tool in hand does to the plot under the pointer.
     pub fn click(&mut self) {
+        if let (Some(Tool::Found), Some(place)) = (self.tool, self.search.hover) {
+            // Things may have changed since the tool was picked up.
+            self.refusal = self.county.can_found(self.here).err().map(cannot_found);
+            self.search.chosen = self.refusal.is_none().then_some(place);
+        }
         let (Some(tool), Some(at)) = (self.tool, self.hover) else { return };
         let plot = self.plots()[at].id();
         self.order(match tool {
             Tool::Build(kind) => Command::Build { plot, kind },
             Tool::Demolish => Command::Demolish { plot },
+            Tool::Found => return,
         });
     }
 
     pub fn put_tool_away(&mut self) {
         self.tool = None;
         self.refusal = None;
+        self.search = Search::default();
     }
 
     pub fn keys(&mut self, i: &egui::InputState) {
@@ -398,15 +500,20 @@ impl TownPlay {
     pub fn far_overlay(&self, painter: &egui::Painter, to_screen: impl Fn(DVec2) -> egui::Pos2) {
         for (k, v) in self.villages.iter().enumerate() {
             if k != self.here {
-                label(painter, to_screen(v.hearth), format!("{} (V to go there)", v.name), egui::Color32::WHITE);
+                label(painter, to_screen(v.hearth), format!("{}", v.name), egui::Color32::WHITE);
             }
         }
+        for (k, p) in self.search.places.iter().enumerate() {
+            let hovered = self.search.hover == Some(k);
+            let rim = (0..48).map(|i| to_screen(p.hearth + DVec2::from_angle(f64::from(i) * std::f64::consts::TAU / 48.0) * p.radius_m));
+            let (width, fill) = if hovered { (3.0, 0.3) } else { (1.5, 0.12) };
+            painter.add(egui::Shape::convex_polygon(rim.collect(), FREE.gamma_multiply(fill), egui::Stroke::new(width, FREE)));
+            label(painter, to_screen(p.hearth), format!("New village · {:.1} km by road", p.road_m / 1000.0), FREE);
+        }
         for (k, s) in self.county.shipments().iter().enumerate() {
-            let gone = (s.days - s.left) as f32 + self.owed.clamp(0.0, 1.0);
-            let share = f64::from(gone / s.days as f32);
-            let at = along(&self.road, if s.from == 0 { share } else { 1.0 - share });
+            let at = along(&self.way(s.from, s.to), self.come(s));
             // Loads sent together would lie on each other.
-            let same = |o: &&Shipment| (o.from, o.left) == (s.from, s.left);
+            let same = |o: &&Shipment| (o.from, o.to, o.left) == (s.from, s.to, s.left);
             let row = self.county.shipments()[..k].iter().filter(same).count();
             let text = format!("{} {} to {}", s.amount, good_name(s.good).to_lowercase(), self.villages[s.to].name);
             label(painter, to_screen(at) + egui::vec2(0.0, row as f32 * 20.0), text, FREE);
@@ -419,14 +526,14 @@ impl TownPlay {
             return;
         }
         let mut to = self.here;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate() {
                 let hard = t.population() == 0 || t.groups.iter().any(|(_, g)| g.lacks(SCARCE));
                 let mut text = egui::RichText::new(format!("{} · {}", v.name, t.population())).strong();
                 if hard {
                     text = text.color(POOR);
                 }
-                let hint = if hard { "Life is too hard there. V: the other village" } else { "V: the other village" };
+                let hint = if hard { "Life is too hard there. V: the next village" } else { "V: the next village" };
                 if ui.selectable_label(k == self.here, text).on_hover_text(hint).clicked() {
                     to = k;
                 }
@@ -485,9 +592,9 @@ impl TownPlay {
 
     fn people(&self, ui: &mut egui::Ui) {
         let t = self.town();
-        ui.label(egui::RichText::new(format!("{} peasants · {} beds", t.population(), t.beds())).strong());
-        ui.label(format!("{} with a basic education", t.educated()))
-            .on_hover_text("They work 10% faster. Priests need it, and teach themselves if they must. A church teaches one in ten of the happy");
+        let text = format!("{} peasants · {} beds · {} can read", t.population(), t.beds(), t.educated());
+        ui.label(egui::RichText::new(text).strong())
+            .on_hover_text("Those who can read work 10% faster. Priests need it, and teach themselves if they must. A church teaches one in ten of the happy");
         let bar = |ui: &mut egui::Ui, name: &str, v: Permille, hint: String| {
             let v = f32::from(v.get()) / 1000.0;
             let colour = if v >= 0.6 { GOOD } else if v >= 0.3 { FAIR } else { POOR };
@@ -552,18 +659,36 @@ impl TownPlay {
         }
     }
 
-    /// What the village holds. With a marketplace each good can be sent to the other village.
+    /// What the village holds. With a marketplace each good can be sent to another village.
     fn stock(&mut self, ui: &mut egui::Ui) {
-        let to = (self.villages.len() > 1).then_some(1 - self.here.min(1));
+        let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here).collect();
+        if !others.contains(&self.send_to) {
+            self.send_to = others.first().copied().unwrap_or(1);
+        }
+        let to = others.contains(&self.send_to).then_some(self.send_to);
         let open = to.is_some() && self.county.trades(self.here);
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Stock").strong());
             let Some(to) = to else { return };
-            let there = self.villages[to].name;
-            let text = if open { format!("Send to {there}:") } else { format!("A marketplace can send to {there}") };
+            let small = |text: &str| egui::RichText::new(text).weak().small();
+            let days = self.county.days(self.here, to).unwrap_or(0);
+            let hint = format!("It leaves your stock at once and is {days} days on the road");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(text).weak().small())
-                    .on_hover_text(format!("It leaves your stock at once and is {} days on the road", self.county.days()));
+                if !open {
+                    ui.label(small("A marketplace can send goods to other villages"));
+                } else if let [only] = others[..] {
+                    ui.label(small(&format!("Send to {}:", self.villages[only].name))).on_hover_text(hint);
+                } else {
+                    let villages = &self.villages;
+                    let choice = egui::ComboBox::from_id_salt("send to").selected_text(small(&villages[to].name));
+                    let choice = choice.show_ui(ui, |ui| {
+                        for k in &others {
+                            ui.selectable_value(&mut self.send_to, *k, villages[*k].name.as_str());
+                        }
+                    });
+                    choice.response.on_hover_text(hint);
+                    ui.label(small("Send to"));
+                }
             });
         });
         let mut send = None;
@@ -591,10 +716,15 @@ impl TownPlay {
                 ui.end_row();
             }
         });
-        for s in self.county.shipments() {
-            let days = if s.left == 1 { "1 day".to_string() } else { format!("{} days", s.left) };
-            let text = format!("{} {} to {}: {days}", s.amount, good_name(s.good).to_lowercase(), self.villages[s.to].name);
-            ui.label(egui::RichText::new(text).small());
+        let loads = self.county.shipments();
+        if !loads.is_empty() {
+            egui::CollapsingHeader::new(format!("On the road · {}", loads.len())).id_salt("loads").show(ui, |ui| {
+                for s in loads {
+                    let days = if s.left == 1 { "1 day".to_string() } else { format!("{} days", s.left) };
+                    let (what, to) = (good_name(s.good).to_lowercase(), &self.villages[s.to].name);
+                    ui.label(egui::RichText::new(format!("{} {what} to {to}: {days}", s.amount)).small());
+                }
+            });
         }
         if let (Some((good, amount)), Some(to)) = (send, to) {
             let sent = self.county.send(self.here, to, good, amount);
@@ -670,15 +800,30 @@ impl TownPlay {
                 pick = Some(Tool::Demolish);
             }
         });
+        let why_not = self.county.can_found(self.here).err();
+        let on = self.tool == Some(Tool::Found);
+        let b = ui.add_enabled(on || why_not.is_none(), egui::Button::new("Found a new village").selected(on));
+        let cost = founding_cost();
+        let hint = format!("In a parcel next to this one. {cost} go there, and build a new life with 2 houses and no meat");
+        let missing = why_not.map(cannot_found).unwrap_or_default();
+        if b.on_hover_text(hint).on_disabled_hover_text(format!("{missing}.\nIt takes {cost}")).clicked() {
+            pick = Some(Tool::Found);
+        }
         if let Some(tool) = pick {
-            self.refusal = None;
-            self.tool = (self.tool != Some(tool)).then_some(tool);
+            let was = self.tool;
+            self.put_tool_away();
+            self.tool = (was != Some(tool)).then_some(tool);
         }
         let small = |ui: &mut egui::Ui, text: &str| ui.label(egui::RichText::new(text).weak().small());
         match self.tool {
             Some(Tool::Build(kind)) if kind.ground() == Ground::Field => small(ui, "Click a marked field. Esc: stop"),
             Some(Tool::Build(_)) => small(ui, "Click a marked plot by a street. Esc: stop"),
             Some(Tool::Demolish) => small(ui, "Click a building to take it down. Esc: stop"),
+            Some(Tool::Found) => match (&self.search.left, self.search.places.len()) {
+                (Some(left), 0) if left.is_empty() => small(ui, "There is no room in the parcels next to this one. Esc: stop"),
+                (Some(left), _) if left.is_empty() => small(ui, "Click a marked place. Esc: stop"),
+                _ => small(ui, "Looking for places…"),
+            },
             None => small(ui, "Pick a building, then a plot"),
         };
         small(ui, "Building graphics are placeholders");
@@ -686,6 +831,36 @@ impl TownPlay {
         if sites > 0 && self.town().workers(Job::Builder) == 0 {
             ui.colored_label(FAIR, "Nobody is building: assign a builder");
         }
+    }
+}
+
+/// The plots of a village, as the rules know them.
+fn plots_of(v: &PlayedVillage, trees: impl Fn(DVec2) -> f64) -> Vec<sim::town::Plot> {
+    // The sim has no fractions of a metre, and only distances matter to it.
+    let plot = |s: &Site| {
+        let at = (s.middle - v.hearth).round();
+        sim::town::Plot {
+            id: PlotId(s.parcel as u32),
+            ground: if s.is_field { Ground::Field } else { Ground::Village },
+            at: (at.x as i32, at.y as i32),
+            trees: Permille::new((trees(s.middle).clamp(0.0, 1.0) * 1000.0).round() as u16),
+        }
+    };
+    v.sites.iter().map(plot).collect()
+}
+
+/// What it takes to found a village, in words.
+fn founding_cost() -> String {
+    let goods = FOUNDING_GOODS.map(|(g, n)| format!("{n} {}", good_name(g).to_lowercase()));
+    format!("{} and {FIRST_PEOPLE} idle people", goods.join(", "))
+}
+
+fn cannot_found(why: FoundError) -> String {
+    match why {
+        FoundError::UnknownVillage => "There is no village to found it from".into(),
+        FoundError::TooFewIdle { needs } => format!("That takes {needs} idle people"),
+        FoundError::NobodyLeft => "Nobody would be left here: it takes one more person".into(),
+        FoundError::NotEnough { good, needs } => format!("That takes {needs} {}", good_name(good).to_lowercase()),
     }
 }
 
@@ -773,7 +948,7 @@ fn building_hint(k: BuildingKind) -> String {
     let what = match k {
         BuildingKind::House => format!("Beds for {BEDS}"),
         BuildingKind::Church => format!("Serves {SEATS} with 2 priests, and teaches one in ten to read"),
-        BuildingKind::Marketplace => "One serves the whole village, and can send goods to the other; needs no staff".to_string(),
+        BuildingKind::Marketplace => "One serves the whole village, and can send goods to others; needs no staff".to_string(),
         _ => {
             let (job, n) = k.places().map_or(("", 0), |(job, n)| (job_name(job), n));
             let most = match k {
@@ -864,10 +1039,12 @@ fn refusal(why: CommandError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use sim::town::Stock;
+
     use super::*;
 
     /// Six plots in a row, then three fields behind them.
-    fn play() -> TownPlay {
+    fn villages() -> (PlayedVillage, PlayedVillage) {
         let site = |parcel: usize| {
             let is_field = parcel > 6;
             let c = DVec2::new(parcel as f64 * 20.0, if is_field { 100.0 } else { 0.0 });
@@ -875,8 +1052,22 @@ mod tests {
             Site { parcel, is_field, middle: c, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec() }
         };
         let village = |settlement| PlayedVillage { settlement, hearth: DVec2::ZERO, sites: (1..10).map(site).collect() };
+        (village(0), village(4))
+    }
+
+    fn play() -> TownPlay {
+        TownPlay::new(1, villages().0, |_| 1.0)
+    }
+
+    /// Two villages: the second founded from the first, 1500 m from it.
+    fn play_two() -> TownPlay {
+        let mut p = play();
+        p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 16, Stock::new(640, 480, 160));
         let road = vec![DVec2::ZERO, DVec2::new(1_000.0, 0.0), DVec2::new(1_000.0, 500.0)];
-        TownPlay::new(1, vec![village(0), village(4)], road, |_| 1.0)
+        p.founded(1, villages().1, road, |_| 1.0);
+        assert_eq!((p.here, p.villages.len()), (1, 2), "it goes to the new one");
+        p.go_to(0);
+        p
     }
 
     /// The changes in the first village.
@@ -984,7 +1175,7 @@ mod tests {
 
     #[test]
     fn each_village_has_its_own_orders_and_its_own_picture() {
-        let mut p = play();
+        let mut p = play_two();
         let first = p.changes();
         assert_eq!(first.iter().filter(|c| c.0 == 4).count(), 2, "two houses there too");
         let bodies = p.new_folk();
@@ -997,11 +1188,35 @@ mod tests {
     }
 
     #[test]
-    fn goods_go_along_the_road() {
-        let p = play();
-        assert_eq!(p.county.days(), 8, "1500 m at 200 a day");
-        assert_eq!(along(&p.road, 0.0), DVec2::ZERO);
-        assert_eq!(along(&p.road, 0.5), DVec2::new(750.0, 0.0));
-        assert_eq!(along(&p.road, 1.0), DVec2::new(1_000.0, 500.0));
+    fn goods_go_along_the_road_either_way() {
+        let p = play_two();
+        assert_eq!(p.county.days(0, 1), Some(8), "1500 m at 200 a day");
+        let way = p.way(0, 1);
+        assert_eq!(along(&way, 0.0), DVec2::ZERO);
+        assert_eq!(along(&way, 0.5), DVec2::new(750.0, 0.0));
+        assert_eq!(along(&way, 1.0), DVec2::new(1_000.0, 500.0));
+        assert_eq!(along(&p.way(1, 0), 0.0), DVec2::new(1_000.0, 500.0));
+    }
+
+    #[test]
+    fn a_place_for_a_new_village_is_looked_for_and_chosen() {
+        let mut p = play();
+        assert_eq!(p.wants_parcels(), None);
+        p.tool = Some(Tool::Found);
+        assert_eq!(p.wants_parcels(), Some(0));
+        p.look_in(vec![(5, DVec2::ZERO), (6, DVec2::ONE)]);
+        assert_eq!(p.wants_parcels(), None, "once is enough");
+        assert_eq!(p.next_parcel().map(|n| n.1.0), Some(6));
+        p.add_place(VillagePlace { hearth: DVec2::new(1_000.0, 0.0), radius_m: 300.0, road_m: 900.0 });
+        p.point_at(Some(DVec2::new(1_100.0, 0.0)));
+        p.click();
+        assert_eq!(p.chosen_place(), None);
+        assert!(p.refusal.is_some(), "all eight would go");
+        p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 9, Stock::new(320, 240, 0));
+        p.click();
+        assert_eq!(p.chosen_place(), Some(0));
+        assert_eq!(p.chosen_place(), None, "founded once");
+        p.put_tool_away();
+        assert!(p.search.places.is_empty() && p.next_parcel().is_none());
     }
 }

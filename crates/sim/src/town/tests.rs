@@ -723,15 +723,132 @@ fn herders_put_up_their_own_farm() {
     assert!(w.apply(&more).is_err());
 }
 
-/// Two villages three days apart, the first with a marketplace.
+fn plots() -> Vec<Plot> {
+    village().plots.iter().map(|(_, p)| *p).collect()
+}
+
+/// A village with a marketplace, and a new one three days from it.
 fn two() -> county::County {
     let mut first = village();
     build(&mut first, 5, BuildingKind::Marketplace);
     set(&mut first, Job::Builder, 8);
     days(&mut first, 8);
-    let mut second = village();
-    days(&mut second, 8);
-    county::County::new(vec![first, second], 550)
+    first.add_people(8);
+    first.add_stock(Good::Grain, 640);
+    first.add_stock(Good::Wood, 480);
+    first.add_stock(Good::Meat, 200);
+    let mut c = county::County::new(first);
+    assert_eq!(c.found(0, 3, plots(), 550), Ok(1));
+    c.towns[1].add_stock(Good::Meat, 100);
+    c
+}
+
+#[test]
+fn founding_a_village_takes_what_it_starts_with_and_eight_idle_people() {
+    use county::FoundError;
+    let mut w = village();
+    w.add_stock(Good::Meat, 500);
+    let mut c = county::County::new(w);
+    assert_eq!(c.can_found(0), Err(FoundError::NobodyLeft));
+    c.towns[0].add_people(2);
+    set(&mut c.towns[0], Job::Builder, 3);
+    assert_eq!(c.can_found(0), Err(FoundError::TooFewIdle { needs: 8 }));
+    set(&mut c.towns[0], Job::Builder, 2);
+    assert_eq!(c.can_found(0), Ok(()));
+    c.towns[0].take_stock(Good::Wood, 1);
+    let was = c.clone();
+    let short = FoundError::NotEnough {
+        good: Good::Wood,
+        needs: 240,
+    };
+    assert_eq!(c.found(0, 3, plots(), 900), Err(short));
+    assert_eq!(c.can_found(1), Err(FoundError::UnknownVillage));
+    assert_eq!(c, was, "a refusal changes nothing");
+
+    c.towns[0].add_stock(Good::Wood, 1);
+    days(&mut c.towns[0], 1);
+    c.towns[0].add_stock(Good::Grain, 100);
+    c.towns[0].add_stock(Good::Wood, 100);
+    let had = c.towns[0].stock();
+    assert_eq!(c.found(0, 3, plots(), 900), Ok(1));
+    let (old, new) = (&c.towns[0], &c.towns[1]);
+    assert_eq!(
+        new.stock(),
+        Stock::new(320, 240, 0),
+        "and nothing people only want"
+    );
+    let left = |g| had.get(g) - new.stock().get(g);
+    assert!(Good::ALL.iter().all(|g| old.stock().get(*g) == left(*g)));
+    assert_eq!((old.population(), old.idle()), (2, 0));
+    assert_eq!((new.population(), new.idle(), new.beds()), (8, 8, 8));
+    assert_eq!(new.tick, old.tick, "it is the same day in both");
+}
+
+#[test]
+fn a_well_run_village_can_save_up_to_found_another() {
+    let mut w = settled();
+    build(&mut w, 5, BuildingKind::Marketplace);
+    set(&mut w, Job::Hunter, 0);
+    set(&mut w, Job::Builder, 1);
+    let mut c = county::County::new(w);
+    let mut houses = 6..10;
+    let founds = (0..300).find(|_| {
+        c.step();
+        let w = &mut c.towns[0];
+        // Another house whenever all are full, and more people at the farms and huts.
+        let building = w.buildings.iter().any(|(_, b)| !b.is_finished());
+        if w.beds() <= w.population()
+            && !building
+            && w.stock().get(Good::Wood) > 60
+            && let Some(plot) = houses.next()
+        {
+            build(w, plot, BuildingKind::House);
+        }
+        c.can_found(0).is_ok()
+    });
+    assert!(
+        founds.is_some(),
+        "not in 300 days: {:?}",
+        c.towns[0].stock()
+    );
+    assert_eq!(c.found(0, 3, plots(), 900), Ok(1));
+}
+
+#[test]
+fn settlers_keep_what_they_know_and_readers_stay_if_they_can() {
+    let mut w = village();
+    w.add_stock(Good::Grain, 100);
+    let reader = Kind {
+        education: Education::Basic,
+        ..Kind::default()
+    };
+    w.join(Group::new(reader, 3, Permille::ONE));
+    let mut c = county::County::new(w);
+    c.found(0, 3, plots(), 900).expect("eleven are idle");
+    assert_eq!((c.towns[0].educated(), c.towns[1].educated()), (3, 0));
+    let mut w = c.towns[0].clone();
+    w.add_people(6);
+    w.add_stock(Good::Grain, 400);
+    w.add_stock(Good::Wood, 400);
+    let mut c = county::County::new(w);
+    c.found(0, 3, plots(), 900).expect("nine are idle");
+    assert_eq!((c.towns[0].educated(), c.towns[1].educated()), (1, 2));
+}
+
+#[test]
+fn goods_find_the_way_through_other_villages() {
+    let mut c = two();
+    c.towns[1].add_people(4);
+    assert_eq!(c.found(1, 4, plots(), 1_000), Ok(2));
+    assert_eq!(c.way(0, 2), Some((vec![0, 1, 2], 1_550)));
+    assert_eq!(c.way(2, 0), Some((vec![2, 1, 0], 1_550)));
+    assert_eq!((c.days(0, 1), c.days(0, 2)), (Some(3), Some(8)));
+    assert_eq!(c.way(0, 3), None);
+    c.send(0, 2, Good::Meat, 10).expect("it trades");
+    (0..8).for_each(|_| drop(c.step()));
+    assert!(c.shipments().is_empty());
+    // It came in the evening, when everybody had eaten.
+    assert_eq!(c.towns[2].stock().get(Good::Meat), 10);
 }
 
 #[test]

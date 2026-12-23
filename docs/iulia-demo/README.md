@@ -37,14 +37,14 @@ To build the browser version yourself, see the
 
 ## How to play
 
-You look after two villages, Ashby and Millbrook, in neighbouring parcels with a road between them.
-The game starts paused; each village has 8 peasants, 2 houses and some supplies of its own.
+The game starts paused, with one village: 8 peasants, 2 houses and some supplies. Later you can found
+more in the parcels around it.
 
 | Control | Does |
 |---------|------|
 | Space | Pause and go on |
 | 1 / 2 / 3 | Speed: 1×, 3×, 10× |
-| V, or a village's name in the panel | Go to the other village |
+| V, or a village's name in the panel | Go to the next village, or to that one |
 | R | Back to the middle of this one |
 | Click a building in the panel, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
@@ -59,7 +59,9 @@ The game starts paused; each village has 8 peasants, 2 houses and some supplies 
   in doubt, take their jobs away and they will feed themselves.
 - **For meat,** hunt, or keep animals: an animal farm turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
-- **To send goods** to the other village, build a marketplace, then use the buttons beside your
+- **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
+  new village" and click one of the marked places.
+- **To send goods** to another village, build a marketplace, then use the buttons beside your
   stock. They leave at once and arrive some days later. Only the sender needs a marketplace.
 - A village's name turns red when life there is too hard.
 - Hover over things in the panel for their numbers.
@@ -76,7 +78,8 @@ The game starts paused; each village has 8 peasants, 2 houses and some supplies 
 | Decrees and laws | Not started: jobs are set by number, and most buildings placed by hand |
 | Refugees | Not started: people who leave just disappear |
 | Townfolk and clerics, town houses, schools, universities | Not started |
-| Two villages, each with its own stock, sending goods by road | Done, one load at a time |
+| Founding villages in the parcels around | Done |
+| Sending goods between villages by road | Done, one load at a time |
 | Standing trade routes | Not started |
 | Production chains, fertility | Not started |
 | Animal husbandry | Done, for meat only |
@@ -199,9 +202,15 @@ people who all work, some 11 can have meat from animals, against 25 from hunting
 Each parcel has its own town, with its own people and its own resources. Towns share nothing by
 themselves. A town with a marketplace can send any of its goods to another along the road.
 
-In the demo there are two, in parcels that touch where there is room. Goods cover 200 m of road a
-day, and sending them takes no people and costs nothing. Their labels show where they are on the
-road; there are no carts yet.
+The demo starts with one. Any village can found another in a parcel that borders on its own and has
+no village yet; there is only ever one to a parcel. It costs what a village needs to start: 320
+grain, 240 wood and 8 idle people, the least educated first. They all go to the new village, which
+has 2 houses for them, but no meat or anything else that people only want. At least one person has
+to stay behind. A road is laid between the two.
+
+Goods cover 200 m of road a day, through other villages if need be. Sending them takes no people and
+costs nothing. Labels show how far they have come, and traders walk the road behind them. The
+traders are only for show: goods travel much faster than anybody walks. There are no carts yet.
 
 ### Population
 
@@ -250,9 +259,10 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 - **Rules:** [`crates/sim/src/town`](../../crates/sim/src/town/mod.rs), pure and deterministic, one
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
-- **Two villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them and what is on the
-  road. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds the second one's place.
-  Where a world has no room for it, the demo is played with one.
+- **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
+  what is on those. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
+  new ones, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
+  the traders.
 - **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
   panel, the clicks, and which placeholder graphic each building uses.
 - **Tests:**

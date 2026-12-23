@@ -126,12 +126,23 @@ impl Town {
     /// `FIRST_PEOPLE / BEDS` with village ground already have a house.
     #[must_use]
     pub fn found(seed: u64, plots: impl IntoIterator<Item = Plot>) -> Self {
+        Self::with(seed, plots, FIRST_PEOPLE, FIRST_STOCK)
+    }
+
+    /// As [`Town::found`], with other numbers of people and goods.
+    #[must_use]
+    pub fn with(
+        seed: u64,
+        plots: impl IntoIterator<Item = Plot>,
+        people: u32,
+        stock: Stock,
+    ) -> Self {
         let mut w = Self::new(seed);
         let v = w.spawn();
         w.village.insert(
             v,
             Village {
-                stock: FIRST_STOCK,
+                stock,
                 builds_farms: true,
                 ..Village::default()
             },
@@ -153,7 +164,7 @@ impl Town {
             let b = w.spawn();
             w.buildings.insert(b, Building { kind, plot, work });
         }
-        w.add_people(FIRST_PEOPLE);
+        w.add_people(people);
         w
     }
 
@@ -621,6 +632,21 @@ impl Town {
         drop(all);
         let e = self.spawn();
         self.groups.insert(e, new);
+    }
+
+    /// Moves `n` of the idle to another village, the least educated first.
+    fn move_idle(&mut self, to: &mut Self, n: u32) {
+        let idle = self.groups.iter().filter(|(_, g)| g.kind.job.is_none());
+        let mut idle: Vec<(Kind, Entity)> = idle.map(|(e, g)| (g.kind, e)).collect();
+        idle.sort_unstable();
+        let mut left = n;
+        for (_, e) in idle {
+            let Some(g) = self.take_out(e, left).filter(|_| left > 0) else {
+                break;
+            };
+            left -= g.amount;
+            to.join(g);
+        }
     }
 
     /// Takes up to `n` people out of a group, as they are. An empty group is gone.

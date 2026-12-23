@@ -56,6 +56,45 @@ pub fn gates(roads: &[Road], town: usize) -> Vec<(usize, DVec2)> {
     roads.iter().enumerate().filter_map(|(k, r)| at(r).map(|p| (k, p))).collect()
 }
 
+/// The way from the first settlement over these roads, one after another, through the villages
+/// between; and the bridges on it. None where they do not join up.
+pub(super) fn way_by(roads: &[Road], lives: &[Life], from: usize, by: &[usize]) -> Option<(Route, Vec<Deck>)> {
+    let mut points: Vec<DVec2> = Vec::new();
+    let mut decks: Vec<Deck> = lives.get(from)?.decks.clone();
+    let mut at = from;
+    let mut came: Option<usize> = None;
+    for &k in by {
+        if let Some(came) = came {
+            points.extend(lives.get(at)?.through(came, k)?);
+        }
+        let r = roads.get(k)?;
+        if r.towns[0] == at {
+            points.extend(&r.points);
+            at = r.towns[1];
+        } else {
+            points.extend(r.points.iter().rev());
+            at = r.towns[0];
+        }
+        decks.extend(r.bridges.iter().map(deck));
+        decks.extend(&lives.get(at)?.decks);
+        came = Some(k);
+    }
+    points.dedup_by(|a, b| a.distance(*b) < 0.01);
+    (points.len() > 1).then(|| (Route::new(points), decks))
+}
+
+/// A way in parts to be looked at together: the middle and radius of each, and how far along
+/// the way it starts and ends.
+pub(super) fn stretches(way: &Route) -> Vec<(DVec2, f64, f64, f64)> {
+    let length = way.length();
+    let n = (length / STRETCH_M).ceil() as u32;
+    let stretch = |k: u32| {
+        let (a, b) = (length * f64::from(k) / f64::from(n), length * f64::from(k + 1) / f64::from(n));
+        (way.point((a + b) * 0.5), (b - a) * 0.5 + 10.0, a, b)
+    };
+    (0..n).map(stretch).collect()
+}
+
 impl Traffic {
     /// `lives`: each settlement's, made with its [`gates`].
     pub fn new(roads: &[Road], lives: &[Life]) -> Self {
@@ -100,28 +139,7 @@ impl Traffic {
 
 impl Trip {
     fn new(roads: &[Road], lives: &[Life], towns: [usize; 2], by: &[usize], pace: u32) -> Option<Self> {
-        let mut points: Vec<DVec2> = Vec::new();
-        let mut decks: Vec<Deck> = Vec::new();
-        let mut at = towns[0];
-        let mut came: Option<usize> = None;
-        for &k in by {
-            if let Some(came) = came {
-                points.extend(lives[at].through(came, k)?);
-            }
-            let r = &roads[k];
-            if r.towns[0] == at {
-                points.extend(&r.points);
-                at = r.towns[1];
-            } else {
-                points.extend(r.points.iter().rev());
-                at = r.towns[0];
-            }
-            decks.extend(r.bridges.iter().map(deck));
-            decks.extend(&lives[at].decks);
-            came = Some(k);
-        }
-        decks.extend(&lives[towns[0]].decks);
-        points.dedup_by(|a, b| a.distance(*b) < 0.01);
+        let (way, decks) = way_by(roads, lives, towns[0], by)?;
         let homes = lives[towns[0]].gate(by[0])?.homes.clone();
         let stops = lives[towns[1]].gate(by[by.len() - 1])?.stops.clone();
         if homes.is_empty() || stops.is_empty() {
@@ -129,15 +147,6 @@ impl Trip {
         }
         let seed = mix(mix(towns[0] as u32, towns[1] as u32), 900 + pace);
         let speed = if pace == 0 { 2.2 } else { 2.75 } + 0.3 * share(seed, 1);
-        let way = Route::new(points);
-        let length = way.length();
-        let n = (length / STRETCH_M).ceil() as u32;
-        let stretches = (0..n).map(|k| {
-            let (a, b) = (length * f64::from(k) / f64::from(n), length * f64::from(k + 1) / f64::from(n));
-            let middle = way.point((a + b) * 0.5);
-            (middle, (b - a) * 0.5 + 10.0, a, b)
-        });
-        let stretches = stretches.collect();
         let longest = |l: f64, r: &Route| l.max(r.length());
         let far = stops.iter().map(|s| &s.0).fold(0.0, longest);
         Some(Self {
@@ -147,11 +156,11 @@ impl Trip {
             lead_s: homes.iter().fold(0.0, longest) / speed,
             stay_s: VISIT_S + 2.0 * far / speed,
             towns: towns.map(|t| (lives[t].middle, lives[t].radius_m)),
+            stretches: stretches(&way),
             way,
             homes,
             stops,
             decks,
-            stretches,
         })
     }
 

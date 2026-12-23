@@ -101,29 +101,8 @@ pub fn plan(world: &World, cell_m: f64, rivers: &[RiverSegment], towns: &mut [Se
     roads
 }
 
-/// Lays one road between two villages, if it comes to no more than `most_m`, and makes it their
-/// only way out.
-pub fn join(
-    world: &World,
-    cell_m: f64,
-    rivers: &[RiverSegment],
-    towns: &mut [Settlement],
-    pair: [usize; 2],
-    most_m: f64,
-) -> Option<Road> {
-    let (road, streets) = Map::new(world, cell_m, rivers).road(rivers, towns, pair)?;
-    if road.length() > most_m {
-        return None;
-    }
-    for (town, street) in pair.into_iter().zip(streets) {
-        towns[town].close_streets();
-        towns[town].open_street(street);
-    }
-    Some(road)
-}
-
 /// The map's cells, by what they cost to cross.
-struct Map<'a> {
+pub(super) struct Map<'a> {
     world: &'a World,
     cell_m: f64,
     size: DVec2,
@@ -133,7 +112,7 @@ struct Map<'a> {
 }
 
 impl<'a> Map<'a> {
-    fn new(world: &'a World, cell_m: f64, rivers: &[RiverSegment]) -> Self {
+    pub(super) fn new(world: &'a World, cell_m: f64, rivers: &[RiverSegment]) -> Self {
         let t = &world.terrain;
         let height = (0..t.width * t.height)
             .map(|i| if settlement::open_water(t, i) { f32::NAN } else { t.elevation_m[i] })
@@ -142,7 +121,8 @@ impl<'a> Map<'a> {
         Self { world, cell_m, size, height, streams: settlement::channel_cells(rivers, cell_m) }
     }
 
-    fn road(&self, rivers: &[RiverSegment], towns: &[Settlement], pair: [usize; 2]) -> Option<(Road, [usize; 2])> {
+    /// The road between two villages, and the street of each that it leaves by.
+    pub(super) fn road(&self, rivers: &[RiverSegment], towns: &[Settlement], pair: [usize; 2]) -> Option<(Road, [usize; 2])> {
         let [from, to] = pair.map(|k| towns[k].road_ends());
         let grid = Grid { corner: DVec2::ZERO, step: self.cell_m, w: self.size.x as i64, h: self.size.y as i64 };
         let cells = |ends: &[(usize, DVec2)]| ends.iter().filter_map(|e| grid.cell(e.1)).collect::<Vec<_>>();
