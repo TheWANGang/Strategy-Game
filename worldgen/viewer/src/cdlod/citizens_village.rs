@@ -25,6 +25,11 @@ const ELBOW_M: f64 = 0.9;
 /// The longest errand (m), one way.
 const FAR_M: f64 = 330.0;
 
+/// How far a cat strays from where it sleeps (m).
+const CAT_FAR_M: f64 = 140.0;
+/// Cats of no house, that live off the market and the green.
+const GREEN_CATS: u32 = 5;
+
 /// What is done at the end of a way.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Task {
@@ -106,6 +111,7 @@ impl Life {
         let decks: Vec<Deck> = houses.iter().filter(|h| h.kind == Kind::Bridge && h.is_up()).map(|h| deck(h)).collect();
         let town = Town::new(st, &houses, &decks);
         let mut residents = Vec::new();
+        let mut cats: Vec<Resident> = Vec::new();
         for (home, door) in town.homes(st) {
             let Some(from) = town.reach(door) else { continue };
             let ways = town.ways_from(&from);
@@ -117,7 +123,23 @@ impl Life {
                     residents.push(r);
                 }
             }
+            if share(home.seed, 71) < 0.55 {
+                cats.extend(town.cat(mix(home.seed, 72), door, &ways));
+            }
         }
+        for k in 0..GREEN_CATS {
+            let id = mix(hash_at(st.hearth), 90 + k);
+            let free = |s: &&Spot| matches!(s.kind, SpotKind::Market | SpotKind::Fire | SpotKind::Well) && matches!(s.task, Task::At(Act::Talk | Act::Stand, _));
+            let Some(spot) = town.spots.iter().filter(free).min_by_key(|s| mix(id, hash_at(s.pos))) else { break };
+            let bed = (spot.pos, (spot.pos - st.hearth).normalize_or(DVec2::X));
+            let Some(from) = town.reach(bed) else { continue };
+            cats.extend(town.cat(id, bed, &town.ways_from(&from)));
+        }
+        // The one everybody knows is one of these, where there are any.
+        if let Some(parson) = cats.last_mut() {
+            parson.dress = Dress::ParsonPuss;
+        }
+        residents.append(&mut cats);
         let keepers = houses.iter().filter(|h| h.kind == Kind::Stall && in_use(h) && share(h.seed, 5) < 0.8).map(|h| {
             let out = DVec2::from_angle(f64::from(h.yaw)).perp() * f64::from(h.door_side);
             Citizen {
@@ -178,7 +200,9 @@ impl Resident {
         let e = &self.errands[mix(self.id, round as i64 as u32) as usize % self.errands.len()];
         let length = e.way.length();
         let walk_s = walk_s(length, self.speed);
-        let indoors_s = 6.0 + 0.1 * self.round_s;
+        let cat = self.dress.is_cat();
+        // (A cat spends it asleep by the door.)
+        let indoors_s = 6.0 + if cat { 0.35 } else { 0.1 } * self.round_s;
         let back_at = self.round_s - indoors_s - walk_s;
         let base = Citizen {
             id: self.id,
@@ -194,6 +218,8 @@ impl Resident {
         };
         let (end, came) = e.way.walk(length, 0.0);
         let own = |left_m: f64| match e.task {
+            // Among people's feet, closer in than they stand.
+            Task::At(_, facing) if cat => own_side(self.id, end, facing, -0.7, left_m),
             // (A seat has its one place.)
             Task::At(Act::Sit, _) | Task::Chase(_) => DVec2::ZERO,
             Task::At(_, facing) => own_side(self.id, end, facing, 0.0, left_m),
@@ -206,7 +232,10 @@ impl Resident {
         if t >= back_at {
             let (s, pace) = stroll(t - back_at, length, self.speed);
             if t - back_at >= walk_s {
-                return None;
+                let (pos, out) = e.way.walk(0.0, 0.0);
+                let pace = settled(t - back_at - walk_s, self.round_s - t);
+                let ahead = if self.round_s - t < 1.0 { turn(-out, out, 1.0 - pace) } else { -out };
+                return cat.then_some(Citizen { pos, ahead, act: Act::Nap, pace, ..base });
             }
             let (pos, ahead) = e.way.walk(length - s, -self.aside);
             return Some(Citizen { pos: pos + own(s), ahead: -ahead, load: e.back, walked: s, pace, ..base });
@@ -651,6 +680,53 @@ impl<'a> Town<'a> {
         nodes.iter().map(gate).collect()
     }
 
+    /// A cat: it sleeps by its door, or its corner of the green, and goes to sit by the fire, see what the
+    /// market has, wash itself where people stand talking, and after lizards on open ground.
+    fn cat(&self, id: u32, door: (DVec2, DVec2), ways: &(DVec2, usize, Vec<(usize, f64)>)) -> Option<Resident> {
+        let (yard, start, best) = ways;
+        let mut errands: Vec<Errand> = Vec::new();
+        for (k, kind) in [SpotKind::About, SpotKind::Fire, SpotKind::Market, SpotKind::Well, SpotKind::About, SpotKind::Neighbour].into_iter().enumerate() {
+            let near = |s: &&Spot| s.kind == kind && best[s.node].1 + self.nodes[s.node].distance(s.pos) < CAT_FAR_M;
+            // Not where somebody sits, draws water or feeds the fire.
+            let free = |s: &&Spot| matches!(s.task, Task::At(Act::Talk | Act::Stand, _)) && s.pos.distance(door.0) > 6.0;
+            let liking = mix(id, 40 + k as u32);
+            let Some(spot) = self.spots.iter().filter(near).filter(free).min_by_key(|s| mix(liking, hash_at(s.pos))) else { continue };
+            let Task::At(_, facing) = spot.task else { continue };
+            let act = match kind {
+                SpotKind::About => Act::Hunt,
+                SpotKind::Market => Act::Sit,
+                SpotKind::Fire if share(id, 73) < 0.4 => Act::Nap,
+                _ if share(liking, 1) < 0.5 => Act::Groom,
+                _ => Act::Sit,
+            };
+            let mut points = vec![spot.pos];
+            points.extend(self.back_from(spot.node, *start, best));
+            points.push(*yard);
+            // Its own place, along the wall from the door.
+            points.push(door.0 + door.1 * 0.5 + door.1.perp() * if share(id, 74) < 0.5 { 1.7 } else { -1.7 });
+            points.reverse();
+            errands.push(Errand { way: Route::new(points), task: Task::At(act, facing), out: Load::None, back: Load::None });
+        }
+        let far = errands.iter().map(|e| e.way.length()).reduce(f64::max)?;
+        let speed = 1.5 + 0.7 * share(id, 6);
+        let round_s = 2.0 * far / speed * 1.15 + 100.0 + 80.0 * share(id, 8);
+        Some(Resident { id, dress: Dress::Cat, child: false, speed, aside: 1.4 * (share(id, 7) - 0.5), round_s, errands })
+    }
+
+    /// The ways from `node` back to `start`, as `ways_from` found them.
+    fn back_from(&self, node: usize, start: usize, best: &[(usize, f64)]) -> Vec<DVec2> {
+        let mut points = Vec::new();
+        let mut at = node;
+        while at != usize::MAX {
+            points.push(self.nodes[at]);
+            if at == start {
+                break;
+            }
+            at = best[at].0;
+        }
+        points
+    }
+
     fn resident(&self, id: u32, child: bool, door: (DVec2, DVec2), ways: &(DVec2, usize, Vec<(usize, f64)>)) -> Option<Resident> {
         let (yard, start, best) = ways;
         // What draws them: everybody has a trade of sorts, and the green draws them all.
@@ -677,14 +753,7 @@ impl<'a> Town<'a> {
                 let liking = mix(id, 40 + k + 10 * kind as u32);
                 let Some(spot) = there.iter().min_by_key(|s| mix(liking, hash_at(s.pos))) else { break };
                 let mut points = vec![spot.pos];
-                let mut at = spot.node;
-                while at != usize::MAX {
-                    points.push(self.nodes[at]);
-                    if at == *start {
-                        break;
-                    }
-                    at = best[at].0;
-                }
+                points.extend(self.back_from(spot.node, *start, best));
                 points.push(*yard);
                 points.push(door.0);
                 points.reverse();
@@ -765,6 +834,22 @@ mod tests {
         let at_work = |act| (0..40).filter(|k| life.residents.iter().any(|r| r.at(f64::from(*k) * 31.0).is_some_and(|c| c.act == act))).count();
         assert!(at_work(Act::Hoe) > 20, "hoeing at {} of 40 times", at_work(Act::Hoe));
         assert!(seen > 0 && (inside as f64) < seen as f64 * 0.005, "{inside} of {seen} inside walls");
+    }
+
+    #[test]
+    fn cats_sleep_hunt_and_have_one_parson() {
+        let mut st = sample();
+        st.grow(0.6);
+        st.settle();
+        let life = Life::new(&st, &[]);
+        let cats: Vec<&Resident> = life.residents.iter().filter(|r| r.dress.is_cat()).collect();
+        assert!(cats.len() > 4, "{} cats", cats.len());
+        assert_eq!(cats.iter().filter(|c| c.dress == Dress::ParsonPuss).count(), 1);
+        // Always about somewhere, and seen at each of their occupations.
+        let acts: Vec<Act> = (0..200).flat_map(|k| cats.iter().map(move |c| c.at(f64::from(k) * 7.0).expect("a cat is never indoors").act)).collect();
+        for act in [Act::Walk, Act::Nap, Act::Hunt, Act::Sit] {
+            assert!(acts.contains(&act), "no cat at {act:?}");
+        }
     }
 
     #[test]

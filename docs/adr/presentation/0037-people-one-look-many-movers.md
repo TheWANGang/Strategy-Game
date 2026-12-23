@@ -34,6 +34,10 @@ look or the draw.
 role the place gives (`Dress`): villager, farmer, builder, trader, pedlar, wayfarer, railway staff,
 passenger, child. A farmer is still dressed as one beside the fire.
 
+**Cats are citizens too.** A village's cats (ADR 0033) go through the same crowd, draw and light:
+`Dress::Cat` picks the figure in `art/cats.wgsl`, and `citizens_village.rs` gives them errands of
+their own. They are drawn a third over life size, or they would be a smudge in the smallest dabs.
+
 **A person is an id.** Where someone is follows from the id and the
 clock, so nothing is stored or sent, and a frame can be drawn again from its view dump. Handing a
 person from one place to another is using the same id: the passenger waiting on the platform is the

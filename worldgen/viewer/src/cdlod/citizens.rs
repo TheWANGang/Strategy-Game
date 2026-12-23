@@ -22,6 +22,10 @@ pub const BONES: u32 = 25;
 const TALL_M: f64 = 3.4;
 /// Ground covered by a double step, in heights (`LEG` in art/citizens.wgsl).
 const STRIDE: f64 = 0.86;
+/// A cat's unit of height (m), about its length without the tail, and its double step in it.
+/// Some third over life beside the people, or it would be a smudge in the smallest dabs.
+const CAT_M: f64 = 1.75;
+const CAT_STRIDE: f64 = 0.6;
 /// Heights in dabs between which people come into view, each at their own.
 const SEEN_FROM: f64 = 2.0;
 const ALL_SEEN: f64 = 3.6;
@@ -41,6 +45,10 @@ pub enum Act {
     Build = 6,
     /// Putting wood on a fire, then warming their hands at it.
     Warm = 7,
+    /// What only cats do: sleep curled up, wash, and lie in wait for lizards.
+    Nap = 8,
+    Groom = 9,
+    Hunt = 10,
 }
 
 /// Keep in step with `LOAD_*` in art/citizens.wgsl.
@@ -73,6 +81,16 @@ pub enum Dress {
     Wayfarer = 6,
     Railway = 7,
     Child = 8,
+    /// A cat (art/cats.wgsl), drawn and moved as people are.
+    Cat = 9,
+    /// The one cat in the village everybody knows: black, with a white collar.
+    ParsonPuss = 10,
+}
+
+impl Dress {
+    pub fn is_cat(self) -> bool {
+        matches!(self, Self::Cat | Self::ParsonPuss)
+    }
 }
 
 /// A bridge underfoot: its middle, heading, length, width and hump (m), as its `House`.
@@ -166,7 +184,9 @@ impl Crowd {
     }
 
     pub fn add(&mut self, c: &Citizen) {
-        let tall = TALL_M * (0.94 + 0.14 * share(c.id, 1)) * if c.child { 0.62 } else { 1.0 };
+        let cat = c.dress.is_cat();
+        let (tall, stride) = if cat { (CAT_M, CAT_STRIDE) } else { (TALL_M, STRIDE) };
+        let tall = tall * (0.94 + 0.14 * share(c.id, 1)) * if c.child { 0.62 } else { 1.0 };
         // Each comes into view at a zoom of their own.
         let from = SEEN_FROM + (ALL_SEEN - SEEN_FROM) * share(c.id, 2);
         if self.people.len() >= MAX_CITIZENS || tall < self.px_m * from || !self.sees(c.pos, 0.0) {
@@ -185,7 +205,7 @@ impl Crowd {
         });
         self.people.push(CitizenInst {
             pos_yaw: [p.x, p.y, p.z, c.ahead.to_angle() as f32],
-            gait: [(c.walked / (STRIDE * tall)).rem_euclid(1.0) as f32, c.pace as f32, tall as f32, footing],
+            gait: [(c.walked / (stride * tall)).rem_euclid(1.0) as f32, c.pace as f32, tall as f32, footing],
             who: [c.id, c.act as u32 | (c.load as u32) << 4 | (c.dress as u32) << 8, 0, 0],
             deck,
             deck_size,
