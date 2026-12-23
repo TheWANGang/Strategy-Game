@@ -4,6 +4,8 @@
 //!
 //! To add one: put it in `sim::town::Resource`, and its rule in `is_found`.
 
+use std::collections::BTreeMap;
+
 use sim::town::{Resource, Resources};
 
 use crate::cdlod::config::ScaleConfig;
@@ -14,6 +16,10 @@ const HUNT_FOREST_HA: f64 = 60.0;
 /// Fruit grows in parcels whose warmest month is at least this warm on average (°C): some half of
 /// them, in the lowlands and the south.
 const FRUIT_SUMMER_C: f64 = 15.0;
+/// There is stone where the land rises by this much within a parcel (m): some 2 in 3 of them.
+const HILLS_M: f32 = 80.0;
+/// And this much is mountains, where there may be iron (m): some 1 in 5.
+const MOUNTAINS_M: f32 = 400.0;
 
 /// What a parcel has when the world is made. What is used up since then is the village's own
 /// (`sim::town::Town::hunt`).
@@ -28,7 +34,47 @@ fn is_found(r: Resource, world: &World, parcel: u32) -> bool {
         Resource::Fish => is_by_sea(world, parcel),
         Resource::Hunt => forest_ha(world, parcel) >= HUNT_FOREST_HA,
         Resource::Fruit => summer_c(world, parcel) >= FRUIT_SUMMER_C,
+        Resource::Stone => reliefs(world).get(&parcel).is_some_and(|m| *m >= HILLS_M),
+        Resource::Iron => has_iron(world, parcel),
     }
+}
+
+/// How far the highest land of each parcel lies above its lowest (m).
+fn reliefs(world: &World) -> BTreeMap<u32, f32> {
+    let t = &world.terrain;
+    let mut ends: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
+    for i in (0..t.parcel_id.len()).filter(|i| t.is_land(*i)) {
+        let h = t.elevation_m[i];
+        let (lo, hi) = ends.entry(t.parcel_id[i]).or_insert((h, h));
+        (*lo, *hi) = (lo.min(h), hi.max(h));
+    }
+    ends.into_iter().map(|(p, (lo, hi))| (p, hi - lo)).collect()
+}
+
+/// Every other parcel in the mountains has iron, and so does the one nearest to each place where
+/// a player may start.
+fn has_iron(world: &World, parcel: u32) -> bool {
+    let mut mountains = reliefs(world);
+    mountains.retain(|_, m| *m >= MOUNTAINS_M);
+    if !mountains.contains_key(&parcel) {
+        return false;
+    }
+    // Neighbours have numbers close to each other: this mixes them.
+    if parcel.wrapping_mul(0x9E37_79B1) >> 31 == 0 {
+        return true;
+    }
+    let t = &world.terrain;
+    world.manifest.starts.iter().any(|s| {
+        let away = |i: usize| {
+            let x = (i % t.width).abs_diff(usize::from(s.x));
+            let x = if t.wrap_x { x.min(t.width - x) } else { x };
+            let y = (i / t.width).abs_diff(usize::from(s.y));
+            x * x + y * y
+        };
+        let cells = (0..t.parcel_id.len()).filter(|i| t.is_land(*i) && mountains.contains_key(&t.parcel_id[*i]));
+        let nearest = cells.min_by_key(|i| (away(*i), t.parcel_id[*i]));
+        nearest.is_some_and(|i| t.parcel_id[i] == parcel)
+    })
 }
 
 /// How warm the warmest month is, on average over a parcel's land (°C).
@@ -79,6 +125,32 @@ mod tests {
             let land: Vec<u32> = world.manifest.parcels.iter().filter(|p| !p.water).map(|p| p.id).collect();
             let with = land.iter().filter(|p| of_parcel(&world, **p).has(Resource::Fruit)).count();
             assert!((land.len() / 4..land.len() * 3 / 4).contains(&with), "{seed}: {with} of {}", land.len());
+        }
+    }
+
+    #[test]
+    fn hills_have_stone_and_some_mountains_iron_one_of_them_near_every_start() {
+        for seed in [42, 7] {
+            let world = crate::world::generate("continents", seed, 6, 1, &crate::world::Shape::default()).unwrap();
+            let land: Vec<u32> = world.manifest.parcels.iter().filter(|p| !p.water).map(|p| p.id).collect();
+            let has: Vec<(u32, Resources)> = land.iter().map(|p| (*p, of_parcel(&world, *p))).collect();
+            let with = |r| has.iter().filter(|h| h.1.has(r)).count();
+            let (stone, iron) = (with(Resource::Stone), with(Resource::Iron));
+            assert!((land.len() / 2..land.len() * 4 / 5).contains(&stone), "{seed}: {stone} of {}", land.len());
+            assert!(iron > 0 && iron < land.len() / 5, "{seed}: {iron} of {}", land.len());
+            let relief = reliefs(&world);
+            for (p, has) in &has {
+                assert!(!has.has(Resource::Iron) || relief[p] >= MOUNTAINS_M && has.has(Resource::Stone), "{p}");
+            }
+            // The nearest cell of any mountain to a start is in a parcel with iron.
+            let t = &world.terrain;
+            for s in &world.manifest.starts {
+                let away = |i: &usize| (i % t.width).abs_diff(usize::from(s.x)).pow(2) + (i / t.width).abs_diff(usize::from(s.y)).pow(2);
+                let high = (0..t.parcel_id.len()).filter(|i| t.is_land(*i) && relief[&t.parcel_id[*i]] >= MOUNTAINS_M);
+                let least = high.clone().map(|i| away(&i)).min().expect("mountains");
+                let mut nearest = high.filter(|i| away(i) == least).map(|i| t.parcel_id[i]);
+                assert!(t.wrap_x || nearest.any(|p| has.iter().any(|h| h.0 == p && h.1.has(Resource::Iron))));
+            }
         }
     }
 
