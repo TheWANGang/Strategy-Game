@@ -293,8 +293,9 @@ fn bird_paint(kind: u32, k: u32, id: u32, s: f32, back: f32, above: bool, px: f3
             if tail {
                 return Paint(select(MAT_LINEN, MAT_IRON, back > 0.35 && back < 0.75), 0.2, 0.0);
             }
-            if (arm || hand) && above && back < 0.45 {
-                return Paint(MAT_HAZE, 0.4, 0.0);
+            // Far off they are a line of pale strokes, or the woods below would swallow them.
+            if (arm || hand) && above && (back < 0.45 || px > 0.08) {
+                return Paint(select(MAT_HAZE, MAT_LINEN, px > 0.08), 0.4, 0.0);
             }
             return Paint(select(MAT_RUSSET, MAT_UMBER, arm || hand || k == BP_MORE), -0.2 + shade, 0.0);
         }

@@ -49,9 +49,8 @@ pub enum Kind {
     Down = 13,
 }
 
-/// What a kind is like: drawn size (m: twice life as people are, and a third over that as cats are, or
-/// they would be specks), speed (m/s),
-/// wing beats a second, and the share of the time it glides.
+/// What a kind is like: drawn size (m: twice life as people are, and a third over that as cats
+/// are, or more for the smallest, or they would be specks), speed (m/s), wing beats a second, and the share of the time it glides.
 struct Habit {
     size: f64,
     speed: f64,
@@ -81,10 +80,10 @@ impl Kind {
             Kind::Gull => h(4.2, 9.0, 1.9, 0.65),
             Kind::Kite => h(5.4, 8.0, 1.6, 0.85),
             Kind::Eagle => h(6.8, 9.0, 1.2, 0.92),
-            Kind::Goose => h(4.6, 16.0, 2.2, 0.0),
+            Kind::Goose => h(5.2, 16.0, 2.2, 0.0),
             Kind::Swallow => h(1.6, 11.0, 5.0, 0.5),
             Kind::Dove => h(2.4, 12.0, 4.5, 0.25),
-            Kind::Starling => h(1.4, 13.0, 6.0, 0.3),
+            Kind::Starling => h(1.8, 13.0, 6.0, 0.3),
             Kind::Stork => h(5.6, 8.5, 1.3, 0.9),
             Kind::Swan => h(3.4, 0.45, 0.15, 0.0),
             Kind::Butterfly => h(0.55, 1.2, 3.0, 0.2),
@@ -223,7 +222,7 @@ impl Flock {
             }
             Kind::Swallow => {
                 let p = round(id, t, self.roam_m * (0.4 + 0.6 * share(id, 3)), speed)
-                    + DVec2::new(sway(id, 5, t, 9.0), sway(id, 6, t, 11.0)) * 6.0;
+                    + DVec2::new(sway(id, 5, t, 9.0), sway(id, 6, t, 11.0)) * 4.0;
                 off(p, 4.0 * share(id, 7) + 3.5 * sway(id, 8, t, 6.5))
             }
             // Together: all follow one way round, each in its own place about the middle.
@@ -238,11 +237,13 @@ impl Flock {
                 let q = in_ball(id);
                 let (wide, high) = match self.kind {
                     Kind::Rook => (30.0, 10.0),
-                    Kind::Dove => (8.0, 3.0),
-                    _ => (21.0, 10.0),
+                    Kind::Dove => (13.0, 5.0),
+                    _ => (17.0, 8.0),
                 };
-                let long = 1.0 + 0.55 * sway(self.seed, 10, t, 21.0);
-                let turned = DVec2::from_angle(1.4 * sway(self.seed, 11, t, 34.0)).rotate(DVec2::new(q.x * long, q.z / long));
+                // The wider they are the slower they wheel, or the outermost would race.
+                let slow = f64::max(wide / 9.0, 1.4);
+                let long = 1.0 + 0.55 * sway(self.seed, 10, t, 21.0 * slow);
+                let turned = DVec2::from_angle(1.4 * sway(self.seed, 11, t, 34.0 * slow)).rotate(DVec2::new(q.x * long, q.z / long));
                 let fold = 0.35 * (q.x * 3.0 + t * 0.9).sin();
                 let own = DVec2::new(sway(id, 12, t, 7.0), sway(id, 13, t, 8.0)) * 0.9;
                 off(lead + turned * wide + own, (q.y + fold) * high + 6.0 * sway(self.seed, 14, t, 26.0) + 0.6 * sway(id, 15, t, 5.0))
@@ -379,7 +380,7 @@ impl Birds {
                         let p = sea.map_or(p, |(i, j)| DVec2::new(i as f64 + 0.5, j as f64 + 0.5) * cell_m);
                         settle(Kind::Gull, s, p, top(x, y, 1) + 20.0, 85.0, 8, 22);
                     } else if is_fen(hab) && luck < 0.6 {
-                        settle(Kind::Starling, s, p, top(x, y, 1) + 38.0, 75.0, 150, 280);
+                        settle(Kind::Starling, s, p, top(x, y, 1) + 38.0, 75.0, 220, 380);
                     } else if is_crag(hab) && luck < 0.12 {
                         settle(Kind::Eagle, s, p, top(x, y, 2) + 45.0, 120.0, 1, 2);
                     } else if is_open(hab) && luck < 0.55 {
@@ -477,7 +478,7 @@ impl Birds {
 
     /// What drifts about near the ground, seen from close to: one thing to a square at most.
     fn carried(&self, air: &mut Air, ground: &GroundHeights, season: i32, weather: &Weather) {
-        const SQUARE: f64 = 9.0;
+        const SQUARE: f64 = 6.0;
         if air.px_m > 0.3 {
             return;
         }
