@@ -4,6 +4,7 @@
 pub mod ecs;
 pub mod realm;
 pub mod region;
+pub mod town;
 
 pub use region::{
     Action, ActionError, Colour, GameState, ParcelId, Parcels, PlayerId, Region, RegionId,
