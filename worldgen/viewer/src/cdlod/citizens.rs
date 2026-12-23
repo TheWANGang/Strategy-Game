@@ -26,6 +26,9 @@ const STRIDE: f64 = 0.86;
 /// Some third over life beside the people, or it would be a smudge in the smallest dabs.
 const CAT_M: f64 = 1.75;
 const CAT_STRIDE: f64 = 0.6;
+/// A sheep's unit of height (m), about its length: life size, doubled as people are.
+const SHEEP_M: f64 = 2.6;
+const SHEEP_STRIDE: f64 = 0.48;
 /// Heights in dabs between which people come into view, each at their own.
 const SEEN_FROM: f64 = 2.0;
 const ALL_SEEN: f64 = 3.6;
@@ -49,6 +52,9 @@ pub enum Act {
     Nap = 8,
     Groom = 9,
     Hunt = 10,
+    /// Sheep: head down in the grass, and lambs leaping about.
+    Graze = 11,
+    Frisk = 12,
 }
 
 /// Keep in step with `LOAD_*` in art/citizens.wgsl.
@@ -85,11 +91,24 @@ pub enum Dress {
     Cat = 9,
     /// The one cat in the village everybody knows: black, with a white collar.
     ParsonPuss = 10,
+    /// Sheep (art/sheep.wgsl).
+    Sheep = 11,
+    Ram = 12,
+    Lamb = 13,
 }
 
 impl Dress {
     pub fn is_cat(self) -> bool {
         matches!(self, Self::Cat | Self::ParsonPuss)
+    }
+
+    /// The unit of height they are drawn by (m), and the ground a double step covers in it.
+    fn size(self) -> (f64, f64) {
+        match self {
+            Self::Cat | Self::ParsonPuss => (CAT_M, CAT_STRIDE),
+            Self::Sheep | Self::Ram | Self::Lamb => (SHEEP_M, SHEEP_STRIDE),
+            _ => (TALL_M, STRIDE),
+        }
     }
 }
 
@@ -184,8 +203,7 @@ impl Crowd {
     }
 
     pub fn add(&mut self, c: &Citizen) {
-        let cat = c.dress.is_cat();
-        let (tall, stride) = if cat { (CAT_M, CAT_STRIDE) } else { (TALL_M, STRIDE) };
+        let (tall, stride) = c.dress.size();
         let tall = tall * (0.94 + 0.14 * share(c.id, 1)) * if c.child { 0.62 } else { 1.0 };
         // Each comes into view at a zoom of their own.
         let from = SEEN_FROM + (ALL_SEEN - SEEN_FROM) * share(c.id, 2);

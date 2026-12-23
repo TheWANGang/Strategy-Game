@@ -340,6 +340,8 @@ pub struct Parcel {
     hall: Option<Rect>,
     /// For a field: the street it is reached from over dry ground, and the point of it.
     pub(super) way_in: Option<(usize, usize)>,
+    /// A field left to grass, for a flock (citizens_flock.rs).
+    grass: bool,
     pub(super) seed: u32,
     /// How far the settlement has grown, 0 to 1, when it is first used if it grows by itself.
     taken: f32,
@@ -356,11 +358,16 @@ impl Parcel {
         let state = ParcelState::sound(purpose, 0);
         let shown = Shown { purpose, level: 0.0, condition: 1.0 };
         let (street, hall, pieces) = (None, None, Pieces::default());
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, seed, taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, grass: false, seed, taken, cluster, state, shown, pieces }
     }
 
     fn in_use(&self) -> bool {
         self.state.level > 0
+    }
+
+    /// Grazed, not ploughed.
+    pub(super) fn is_pasture(&self) -> bool {
+        self.grass && self.shown.purpose == Purpose::Farmland
     }
 
     /// In use, as drawn.
@@ -1761,9 +1768,12 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
     let s = HOUSE_SCALE;
     let (on, h) = (&t.rect, t.rect.half);
     let r = |k: u32| hash01(t.seed, k, 90);
-    push_ground(out, on, PlotKind::Field, DVec2::ZERO, h, 0.0);
+    push_ground(out, on, if t.grass { PlotKind::Toft } else { PlotKind::Field }, DVec2::ZERO, h, 0.0);
     if t.street.is_some() {
         hedge(out, on, t.first, 0.02, t.seed);
+    }
+    if t.grass {
+        return;
     }
     // Ricks at one end of its long side, the barn at the other.
     let end = if r(0) < 0.5 { -1.0 } else { 1.0 };
@@ -1931,7 +1941,9 @@ fn fields(
         // By itself a village ploughs the nearest first.
         let taken = 0.03 + 0.036 * n as f32;
         let ps = seed ^ (i + 1).wrapping_mul(0x27D4_EB2F);
-        parcels.push(Parcel::new(r, Purpose::Farmland, taken, first_cluster + n, ps));
+        let mut field = Parcel::new(r, Purpose::Farmland, taken, first_cluster + n, ps);
+        field.grass = n % 4 == 1; // the second field, and every fourth from there
+        parcels.push(field);
         n += 1;
         if n >= 24 {
             break;

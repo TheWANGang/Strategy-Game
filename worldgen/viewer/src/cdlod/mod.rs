@@ -13,6 +13,7 @@ pub mod config;
 pub mod palette;
 pub mod railway;
 mod citizens;
+mod citizens_flock;
 mod citizens_railway;
 mod citizens_roads;
 mod citizens_village;
@@ -917,11 +918,15 @@ impl CdlodRenderer {
         self.ground.forget();
     }
 
-    /// Where a view of a railway (railway.rs `site`) or of the `ship` should look, for the
-    /// headless tools.
+    /// Where a view of a railway (railway.rs `site`), of the `ship` or of the n-th flock of sheep
+    /// (`flock3`) should look, for the headless tools.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
         let time_s = self.time_override_s.unwrap_or(0.0) as f64;
+        if let Some(n) = tag.strip_prefix("flock") {
+            let mut all = self.settlements.iter().flat_map(citizens_flock::flocks);
+            return all.nth(n.parse().unwrap_or(0)).map(|f| f.site(time_s));
+        }
         if tag == "ship" { self.ships.site(time_s) } else { self.railways.site(tag, time_s) }
     }
 

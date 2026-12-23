@@ -26,6 +26,8 @@ const ACT_WARM: u32 = 7u; // feeding a fire, then warming their hands at it
 const ACT_NAP: u32 = 8u; // the last three are cats' (cats.wgsl)
 const ACT_GROOM: u32 = 9u;
 const ACT_HUNT: u32 = 10u;
+const ACT_GRAZE: u32 = 11u; // sheep's (sheep.wgsl), who also nap
+const ACT_FRISK: u32 = 12u; // a lamb's
 const LOAD_NONE: u32 = 0u;
 const LOAD_BUCKET: u32 = 1u;
 const LOAD_BASKET: u32 = 2u;
@@ -46,6 +48,9 @@ const DRESS_RAILWAY: u32 = 7u; // navy, peaked cap with a brass band
 const DRESS_CHILD: u32 = 8u; // one bright smock, bare head
 const DRESS_CAT: u32 = 9u; // not a person at all (cats.wgsl)
 const DRESS_PARSON: u32 = 10u; // the village's Parson Puss
+const DRESS_SHEEP: u32 = 11u; // nor these (sheep.wgsl)
+const DRESS_RAM: u32 = 12u;
+const DRESS_LAMB: u32 = 13u;
 
 const HAT_NONE: u32 = 0u;
 const HAT_STRAW: u32 = 1u;
@@ -252,6 +257,9 @@ fn bell(foot: vec3<f32>, top: vec3<f32>, r_foot: f32, r_top: f32, flat: f32, mat
 // double steps, `pace` how far it is into what it does (0: just standing, 1: in full stride or
 // hard at work), so nobody snaps from one pose to another; `t` is the clock.
 fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f32, t: f32, tall: f32) -> array<Bone, CITIZEN_BONES> {
+    if dress >= DRESS_SHEEP {
+        return sheep_figure(id, act, dress, stride, pace, t, tall);
+    }
     if dress >= DRESS_CAT {
         return cat_figure(id, act, dress, stride, pace, t, tall);
     }
@@ -630,6 +638,9 @@ fn citizen_facing(n: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
 
 // The skin of a hit: `n` in the figure's frame, `dab` the height of a dab in figure heights.
 fn citizen_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, dab: f32) -> Paint {
+    if dress >= DRESS_SHEEP {
+        return sheep_paint(bone, q, n, id, dress, dab);
+    }
     if dress >= DRESS_CAT {
         return cat_paint(bone, q, n, id, dress, dab);
     }
