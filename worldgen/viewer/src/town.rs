@@ -212,6 +212,8 @@ pub struct TownPlay {
     tool: Option<Tool>,
     /// The plot under the pointer.
     hover: Option<usize>,
+    /// Every building has its name on it, not only the one under the pointer.
+    labels: bool,
     /// Why the last order was refused.
     refusal: Option<String>,
     /// What has happened, the latest last.
@@ -235,6 +237,7 @@ impl TownPlay {
             people_s: 0.0,
             tool: None,
             hover: None,
+            labels: true,
             refusal: None,
             log: Vec::new(),
         }
@@ -528,7 +531,7 @@ impl TownPlay {
                 let makes = suits.of(kind.feeds() * good.ration());
                 label(painter, to_screen(p.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), FREE);
             }
-            if let Some(b) = on.filter(|_| !far) {
+            if let Some(b) = on.filter(|_| !far && (self.labels || hovered)) {
                 let ruin = self.town().is_ruin(&b);
                 let text = if ruin {
                     format!("Ruined {}", building_name(b.kind).to_lowercase())
@@ -926,7 +929,12 @@ impl TownPlay {
             },
             None => small(ui, "Pick a building, then a plot"),
         };
-        small(ui, "Building graphics are placeholders");
+        ui.horizontal(|ui| {
+            small(ui, "Building graphics are placeholders");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.checkbox(&mut self.labels, "Labels").on_hover_text("Names on the buildings. Without them, point at a building to see its name");
+            });
+        });
         let sites = self.town().buildings.iter().filter(|(_, b)| self.town().is_going_up(b)).count();
         if sites > 0 && self.town().workers(Job::Builder) == 0 {
             ui.colored_label(FAIR, "Nobody is building: assign a builder");

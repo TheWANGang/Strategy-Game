@@ -69,6 +69,8 @@ more in the parcels around it.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A village's name in the panel turns red when life there is too hard.
 - Hover over things in the panel for their numbers.
+- To hide the names on buildings, untick "Labels" near the bottom of the panel. Pointing at a
+  building still shows its name.
 
 ## Where it stands
 
