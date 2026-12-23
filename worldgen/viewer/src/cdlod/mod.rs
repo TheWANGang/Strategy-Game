@@ -20,6 +20,7 @@ pub mod river_sdf;
 mod roads;
 pub mod settlement;
 pub mod shaders;
+mod ships;
 pub mod weather;
 mod gpu;
 mod forest;
@@ -311,6 +312,9 @@ pub struct CdlodRenderer {
     railways: railway::Railways,
     /// Lines planned, waiting for the streams to settle, then for the ground along them.
     rail_survey: Option<railway::Survey>,
+    /// Warships are shown: stands in for the game's modern age.
+    pub warships_on: bool,
+    ships: ships::Ships,
     rail_pending: Option<(railway::Survey, river_level::Pending)>,
     /// The lines' earthworks for `synth_at` (rail_ground.wgsl).
     rail_ground_buf: wgpu::Buffer,
@@ -565,6 +569,8 @@ impl CdlodRenderer {
             traffic: citizens_roads::Traffic::new(&[], &[]),
             railways: railway::Railways::default(),
             rail_survey: None,
+            warships_on: std::env::var("WARSHIPS").is_ok_and(|v| v != "0"),
+            ships: ships::Ships::default(),
             rail_pending: None,
             rail_ground_buf,
             stations: Vec::new(),
@@ -833,6 +839,8 @@ impl CdlodRenderer {
         }
         self.dump.world = view_dump::WorldPrint::of(world, self.river_count);
         self.lay_railways(device, queue, world);
+        let home = self.starts_world.first().copied().unwrap_or(DVec3::new(ww * 0.5, 0.0, wh * 0.5));
+        self.ships = ships::Ships::new(world, self.scale.cell_m, self.scale.relief_scale as f64, home);
         self.dump.last = None;
         self.dump.frames = 0;
     }
@@ -909,10 +917,12 @@ impl CdlodRenderer {
         self.ground.forget();
     }
 
-    /// Where a railway view for the headless tools should look (railway.rs `site`).
+    /// Where a view of a railway (railway.rs `site`) or of the `ship` should look, for the
+    /// headless tools.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
-        self.railways.site(tag, self.time_override_s.unwrap_or(0.0) as f64)
+        let time_s = self.time_override_s.unwrap_or(0.0) as f64;
+        if tag == "ship" { self.ships.site(time_s) } else { self.railways.site(tag, time_s) }
     }
 
     /// The river segments as drawn (levels from the ground, once settled).
@@ -1410,7 +1420,7 @@ impl CdlodRenderer {
 
         let art_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * dab_px(half_width_m, out_w) as f32;
         // Railways in view: what stands, then the trains, then their steam.
-        let rail = self.railways.draw(target_world, view_r, art_px_m, time_s as f64, &origin);
+        let mut rail = self.railways.draw(target_world, view_r, art_px_m, time_s as f64, &origin);
         let vertex_buf = |label, bytes: &[u8]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -1419,8 +1429,16 @@ impl CdlodRenderer {
             })
         };
         let rail_buf = vertex_buf("cdlod rail solids", bytemuck::cast_slice(&rail.solids));
-        let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
         let (rail_still, rail_all) = (rail.still as u32, rail.solids.len() as u32);
+        let (ships, steam) = if self.warships_on {
+            self.ships.draw(target_world, view_r, art_px_m, time_s as f64, &origin)
+        } else {
+            Default::default()
+        };
+        rail.puffs.extend(steam);
+        let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
+        let ship_buf = vertex_buf("cdlod ships", bytemuck::cast_slice(&ships));
+        let ship_count = ships.len() as u32;
 
         // People in view. Each place moves its own; all are drawn alike.
         let mut crowd = citizens::Crowd::new(target_world, half_width_m, art_px_m, time_s as f64, origin);
@@ -1529,7 +1547,7 @@ impl CdlodRenderer {
 
         // Whatever moves by itself and throws a shadow.
         let shadowed_people = if crowd.throws_shadows() { citizen_count } else { 0 };
-        let movers = rail_all > rail_still || shadowed_people > 0;
+        let movers = rail_all > rail_still || shadowed_people > 0 || ship_count > 0;
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -1678,6 +1696,7 @@ impl CdlodRenderer {
             spass.set_bind_group(0, &scene_bg, &[]);
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, rail_still..rail_all, true);
             self.forest.draw_citizens(&mut spass, &forest_bg, &citizen_buf, shadowed_people, true);
+            self.forest.draw_ships(&mut spass, &forest_bg, &ship_buf, ship_count, true);
         }
         self.movers_shadowed = movers;
 
@@ -1746,6 +1765,7 @@ impl CdlodRenderer {
             self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
             self.forest.draw_rail(&mut rpass, &forest_bg, &rail_buf, 0..rail_all, false);
             self.forest.draw_citizens(&mut rpass, &forest_bg, &citizen_buf, citizen_count, false);
+            self.forest.draw_ships(&mut rpass, &forest_bg, &ship_buf, ship_count, false);
             self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
         }
 

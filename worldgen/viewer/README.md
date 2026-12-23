@@ -29,6 +29,8 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 - View > People (or `CITIZENS=1`; off by default): roads between the villages, travellers on
   them, villagers about their errands, and passengers where
   railways run ([ADR 0037](../../docs/adr/presentation/0037-people-one-look-many-movers.md)).
+- `WARSHIPS=1` (not used in the app yet; no menu entry): an aircraft carrier steaming in open water
+  (`src/cdlod/ships.rs`, `art/ships.wgsl`). `--cdlod` and sweep shots take `ship` as a site.
 
 ## Run locally
 
