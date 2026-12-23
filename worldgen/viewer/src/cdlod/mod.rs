@@ -287,6 +287,14 @@ struct ForestUniform {
     landmarks: [[f32; 4]; 8],
 }
 
+/// How far the search for a place in a parcel has come.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub enum Looked {
+    More,
+    /// The place, if there is any.
+    Known(Option<VillagePlace>),
+}
+
 /// A place where the demo could found a village.
 #[cfg_attr(not(feature = "ui"), allow(dead_code))]
 pub struct VillagePlace {
@@ -355,6 +363,9 @@ pub struct CdlodRenderer {
     played_roads: Vec<usize>,
     /// Villages that the demo could found now (`village_place`).
     offers: Vec<neighbour::Offer>,
+    /// The search for one more, and the rivers round there.
+    look: Option<neighbour::Look>,
+    offer_rivers: Vec<RiverSegment>,
     railways: railway::Railways,
     /// Lines planned, waiting for the streams to settle, then for the ground along them.
     rail_survey: Option<railway::Survey>,
@@ -666,6 +677,8 @@ impl CdlodRenderer {
             trade_ways: Vec::new(),
             played_roads: Vec::new(),
             offers: Vec::new(),
+            look: None,
+            offer_rivers: Vec::new(),
             g_size: [0, 0],
             out_size: [0, 0],
             g_albedo_view: None,
@@ -745,25 +758,35 @@ impl CdlodRenderer {
         settlement: usize,
     ) -> Vec<(u32, glam::DVec2)> {
         self.offers.clear();
-        neighbour::next_door(world, self.scale.cell_m, &self.settlements, settlement)
+        self.look = None;
+        let cell_m = self.scale.cell_m;
+        let parcels = neighbour::next_door(world, cell_m, &self.settlements, settlement);
+        let all = &self.river_segs[..self.river_count as usize];
+        let home = self.settlements.get(settlement).map_or(glam::DVec2::ZERO, |s| s.hearth);
+        self.offer_rivers = neighbour::rivers_near(all, cell_m, home, &parcels);
+        parcels
     }
 
-    /// The place in one of those parcels where a village could be founded from the one in
-    /// `settlement`, if there is any. Takes too long to ask for several in one frame.
+    /// Goes on looking for a place in one of those parcels where a village could be founded from
+    /// the one in `settlement`: a little at a time, to be asked again next frame till it is known.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn village_place(
-        &mut self,
-        world: &World,
-        settlement: usize,
-        parcel: (u32, glam::DVec2),
-    ) -> Option<VillagePlace> {
-        let segs = &self.river_segs[..self.river_count as usize];
+    pub fn village_place(&mut self, world: &World, settlement: usize, parcel: (u32, glam::DVec2)) -> Looked {
         let kept: Vec<&roads::Road> = self.played_roads.iter().filter_map(|k| self.roads.get(*k)).collect();
-        let o = neighbour::offer(world, &self.scale, segs, &mut self.settlements, &kept, settlement, parcel)?;
-        let place =
-            VillagePlace { hearth: o.settlement.hearth, radius_m: o.settlement.radius(), road_m: o.road.length() };
-        self.offers.push(o);
-        Some(place)
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &kept };
+        let mut look = self.look.take().filter(|l| l.parcel() == parcel.0).unwrap_or_else(|| neighbour::Look::new(parcel));
+        match look.step(&on, &mut self.settlements, settlement) {
+            neighbour::Step::More => {
+                self.look = Some(look);
+                Looked::More
+            }
+            neighbour::Step::Nothing => Looked::Known(None),
+            neighbour::Step::Found(o) => {
+                let place =
+                    VillagePlace { hearth: o.settlement.hearth, radius_m: o.settlement.radius(), road_m: o.road.length() };
+                self.offers.push(*o);
+                Looked::Known(Some(place))
+            }
+        }
     }
 
     /// Lays out the village at the `place`th of the places found, ready to be built up,

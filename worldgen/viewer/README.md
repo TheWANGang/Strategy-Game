@@ -46,7 +46,7 @@ a marketplace. Content villages with a free bed grow.
 Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
 
 - Each village has its own people and stock. For 320 grain, 240 wood and 8 idle people it can found
-  another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a parcel a frame). One
+  another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
   with a marketplace can send goods to others by road, 200 m a day (`sim::town::county`), and
   traders are drawn on the way (`cdlod/citizens_traders.rs`). V goes to the next village.
 - A fully staffed farm (5), hut (2) or cabin (3) provides for ten. A hut makes less where there

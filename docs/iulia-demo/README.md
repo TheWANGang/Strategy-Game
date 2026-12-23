@@ -63,7 +63,8 @@ more in the parcels around it.
   new village" and click one of the marked places.
 - **To send goods** to another village, build a marketplace, then use the buttons beside your
   stock. They leave at once and arrive some days later. Only the sender needs a marketplace.
-- A village's name turns red when life there is too hard.
+- Zoom out to see each village's name, with how many live there and how happy they are.
+- A village's name in the panel turns red when life there is too hard.
 - Hover over things in the panel for their numbers.
 
 ## Where it stands

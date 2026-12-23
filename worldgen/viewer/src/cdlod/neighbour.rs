@@ -95,40 +95,101 @@ pub fn next_door(world: &World, cell_m: f64, towns: &[Settlement], from: usize) 
     middles(world, &free)
 }
 
-/// The village that could be founded in a parcel from `from`, clear of all others and of `kept`
-/// roads, with a road between the two. `towns` is left as it was.
-pub fn offer(
-    world: &World,
-    scale: &ScaleConfig,
-    rivers: &[RiverSegment],
-    towns: &mut Vec<Settlement>,
-    kept: &[&Road],
-    from: usize,
+/// How far round the villages and parcels to look for streams (m): a road may go some way about.
+const STREAMS_M: f64 = 4_000.0;
+
+/// The rivers that matter to villages founded from `home` in these parcels. There are far more in
+/// the world, and every step of the search goes through all it is given.
+pub fn rivers_near(rivers: &[RiverSegment], cell_m: f64, home: DVec2, parcels: &[(u32, DVec2)]) -> Vec<RiverSegment> {
+    let middles = || parcels.iter().map(|p| p.1 * cell_m);
+    let lo = middles().fold(home, DVec2::min) - STREAMS_M;
+    let hi = middles().fold(home, DVec2::max) + STREAMS_M;
+    let near = |p: [f32; 2]| {
+        let p = DVec2::new(f64::from(p[0]), f64::from(p[1]));
+        p.cmpge(lo).all() && p.cmple(hi).all()
+    };
+    rivers.iter().filter(|r| near(r.p0) || near(r.p1)).copied().collect()
+}
+
+/// The search for a place in one parcel, in steps short enough for one to a frame.
+pub struct Look {
     parcel: (u32, DVec2),
-) -> Option<Offer> {
-    let map = roads::Map::new(world, scale.cell_m, rivers);
-    let mut last = None;
-    for apart_m in APART_M {
-        let hearth = site(world, scale, rivers, towns, parcel, apart_m)?;
-        // The same place as before fails for the same reason.
-        if last.replace(hearth) == Some(hearth) {
-            continue;
-        }
-        let st = settlement::layout(world, scale.cell_m, rivers, hearth, settlement::hash_at(hearth));
-        let (plots, fields) = st.room();
-        let in_the_way = kept.iter().any(|r| r.points.iter().any(|p| st.covers(*p)));
-        if plots < LEAST_PLOTS || fields < LEAST_FIELDS || in_the_way || towns.iter().any(|t| t.meets(&st)) {
-            continue;
-        }
-        // It is there only while the road is looked for.
-        towns.push(st);
-        let road = map.road(rivers, towns, [from, towns.len() - 1]);
-        let settlement = towns.pop()?;
-        if let Some((road, streets)) = road.filter(|(r, _)| r.length() <= MOST_ROAD_M) {
-            return Some(Offer { settlement, road, streets });
-        }
+    /// How many of `APART_M` have been tried.
+    tried: usize,
+    /// The last place that was looked at, and what was laid out there.
+    at: Option<DVec2>,
+    next: Next,
+}
+
+enum Next {
+    Site,
+    Layout(DVec2),
+    Road(Box<Settlement>),
+}
+
+/// What a step of the search came to.
+pub enum Step {
+    More,
+    /// There is no room in the parcel.
+    Nothing,
+    Found(Box<Offer>),
+}
+
+/// What the search needs to know of the world.
+pub struct Ground<'a> {
+    pub world: &'a World,
+    pub scale: &'a ScaleConfig,
+    /// As from `rivers_near`.
+    pub rivers: &'a [RiverSegment],
+    /// Roads that a new village must keep clear of.
+    pub kept: &'a [&'a Road],
+}
+
+impl Look {
+    pub fn new(parcel: (u32, DVec2)) -> Self {
+        Self { parcel, tried: 0, at: None, next: Next::Site }
     }
-    None
+
+    pub fn parcel(&self) -> u32 {
+        self.parcel.0
+    }
+
+    /// Goes on looking for the village that could be founded in the parcel from `from`, clear of
+    /// all others, with a road between the two. `towns` is left as it was.
+    pub fn step(&mut self, on: &Ground, towns: &mut Vec<Settlement>, from: usize) -> Step {
+        let Ground { world, scale, rivers, kept } = *on;
+        match std::mem::replace(&mut self.next, Next::Site) {
+            Next::Site => {
+                let Some(apart_m) = APART_M.get(self.tried) else { return Step::Nothing };
+                self.tried += 1;
+                let Some(hearth) = site(world, scale, rivers, towns, self.parcel, *apart_m) else { return Step::Nothing };
+                // The same place as before fails for the same reason.
+                if self.at.replace(hearth) != Some(hearth) {
+                    self.next = Next::Layout(hearth);
+                }
+            }
+            Next::Layout(hearth) => {
+                let st = settlement::layout(world, scale.cell_m, rivers, hearth, settlement::hash_at(hearth));
+                let (plots, fields) = st.room();
+                let in_the_way = kept.iter().any(|r| r.points.iter().any(|p| st.covers(*p)));
+                if plots >= LEAST_PLOTS && fields >= LEAST_FIELDS && !in_the_way && !towns.iter().any(|t| t.meets(&st)) {
+                    self.next = Next::Road(Box::new(st));
+                }
+            }
+            Next::Road(st) => {
+                let map = roads::Map::new(world, scale.cell_m, rivers);
+                // It is there only while the road is looked for.
+                towns.push(*st);
+                let road = map.road(rivers, towns, [from, towns.len() - 1]);
+                let settlement = towns.pop();
+                let road = road.filter(|(r, _)| r.length() <= MOST_ROAD_M);
+                if let (Some(settlement), Some((road, streets))) = (settlement, road) {
+                    return Step::Found(Box::new(Offer { settlement, road, streets }));
+                }
+            }
+        }
+        Step::More
+    }
 }
 
 #[cfg(test)]
@@ -164,8 +225,29 @@ mod tests {
             let n = towns.len();
             let kept: Vec<&Road> = roads.iter().collect();
             let parcels = next_door(&world, scale.cell_m, &towns, from);
-            let look = |p| offer(&world, &scale, &rivers, &mut towns, &kept, from, p);
-            let mut all: Vec<Offer> = parcels.into_iter().filter_map(look).collect();
+            let near = rivers_near(&rivers, scale.cell_m, towns[from].hearth, &parcels);
+            assert!(near.len() < rivers.len());
+            let mut look = |rivers: &[RiverSegment]| -> Vec<Offer> {
+                let ground = Ground { world: &world, scale: &scale, rivers, kept: &kept };
+                let mut all = Vec::new();
+                for p in &parcels {
+                    let mut look = Look::new(*p);
+                    loop {
+                        match look.step(&ground, &mut towns, from) {
+                            Step::More => {}
+                            Step::Nothing => break,
+                            Step::Found(o) => {
+                                all.push(*o);
+                                break;
+                            }
+                        }
+                    }
+                }
+                all
+            };
+            let places = |all: &[Offer]| all.iter().map(|o| (o.settlement.hearth, o.road.points.clone())).collect::<Vec<_>>();
+            let mut all = look(&near);
+            assert!(places(&all) == places(&look(&rivers)), "{seed}: rivers further off matter");
             assert_eq!(towns.len(), n, "offers leave the villages as they were");
             assert!(step > 0 || !all.is_empty(), "{seed}: nowhere to go from the first");
             if all.is_empty() {

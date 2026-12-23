@@ -5,7 +5,7 @@ use eframe::egui_wgpu::wgpu;
 
 use crate::cdlod::borders::{self, HoverKind};
 use crate::cdlod::config::ScaleConfig;
-use crate::cdlod::{self, CdlodRenderer};
+use crate::cdlod::{self, CdlodRenderer, Looked};
 use crate::cdlod::weather::Weather;
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
@@ -217,7 +217,7 @@ impl ViewerApp {
         self.go_home();
     }
 
-    /// Looks for places where the demo could found a village, a parcel to a frame, and founds
+    /// Looks for places where the demo could found a village, a little each frame, and founds
     /// one where the player says.
     fn found_more(&mut self) {
         let (Some(town), Some(world)) = (&mut self.town, &self.world) else { return };
@@ -240,9 +240,9 @@ impl ViewerApp {
             return;
         }
         if let Some((settlement, parcel)) = town.next_parcel()
-            && let Some(place) = self.cdlod.village_place(world, settlement, parcel)
+            && let Looked::Known(place) = self.cdlod.village_place(world, settlement, parcel)
         {
-            town.add_place(place);
+            town.looked(place);
         }
     }
 
@@ -1008,8 +1008,9 @@ impl ViewerApp {
                 let [x, y] = cam.project(screen, glam::DVec3::new(p.x, y, p.y));
                 avail.min + egui::vec2(x, y) / ppp
             };
-            town.far_overlay(&ui.painter_at(avail), to_screen);
-            town.overlay(&ui.painter_at(avail), to_screen);
+            let far = cam.half_m > NAMES_HALF_W_M;
+            town.far_overlay(&ui.painter_at(avail), far, to_screen);
+            town.overlay(&ui.painter_at(avail), far, to_screen);
         }
         if self.hover.is_some() && self.town.is_none() {
             egui::Area::new(ui.scope_id().with("hover"))
@@ -1155,6 +1156,9 @@ impl eframe::App for ViewerApp {
 
 /// Half the width of the view (m) to look for a place for a new village in.
 const LOOK_HALF_W_M: f32 = 2_200.0;
+
+/// From half this width of the view (m) up, the demo shows its villages by name only.
+const NAMES_HALF_W_M: f32 = 600.0;
 
 /// The camera a world opens on: its first settlement, close up.
 fn home_camera(w: &World) -> Camera {

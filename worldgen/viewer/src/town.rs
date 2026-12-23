@@ -217,15 +217,19 @@ impl TownPlay {
         self.search.left = Some(parcels);
     }
 
-    /// The next parcel to look at, and the settlement to found from. Answer with `add_place` if
-    /// there is room in it.
-    pub fn next_parcel(&mut self) -> Option<(usize, (u32, DVec2))> {
-        let parcel = self.search.left.as_mut()?.pop()?;
-        Some((self.villages[self.here].settlement, parcel))
+    /// The parcel to look at now, and the settlement to found from. Answer with `looked` when it
+    /// is known if there is room in it.
+    pub fn next_parcel(&self) -> Option<(usize, (u32, DVec2))> {
+        let parcel = self.search.left.as_ref()?.last()?;
+        Some((self.villages[self.here].settlement, *parcel))
     }
 
-    pub fn add_place(&mut self, place: VillagePlace) {
-        self.search.places.push(place);
+    /// The parcel has been looked at, and this is the place found there.
+    pub fn looked(&mut self, place: Option<VillagePlace>) {
+        if let Some(left) = &mut self.search.left {
+            left.pop();
+        }
+        self.search.places.extend(place);
     }
 
     /// The number of the place where the player has just chosen to found a village. Answer with
@@ -458,8 +462,9 @@ impl TownPlay {
     }
 
     /// Plots the tool in hand can be used on, names of what stands there, and what is under
-    /// the pointer. `to_screen` says where a place on the ground is drawn.
-    pub fn overlay(&self, painter: &egui::Painter, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+    /// the pointer. `to_screen` says where a place on the ground is drawn. From `far` off, only
+    /// what the tool in hand needs.
+    pub fn overlay(&self, painter: &egui::Painter, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
         let outline = |p: &Plot| p.site.outline.iter().map(|c| to_screen(*c)).collect::<Vec<_>>();
         for (k, p) in self.plots().iter().enumerate() {
             let on = self.town().building_on(p.id()).map(|(_, b)| b);
@@ -484,7 +489,7 @@ impl TownPlay {
                 let makes = suits.of(FEEDS * good.ration());
                 label(painter, to_screen(p.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), FREE);
             }
-            if let Some(b) = on {
+            if let Some(b) = on.filter(|_| !far) {
                 let text = if b.is_finished() {
                     building_name(b.kind).to_string()
                 } else {
@@ -496,11 +501,15 @@ impl TownPlay {
         }
     }
 
-    /// What is on the road, where it has got to, and what stands in the villages not turned to.
-    pub fn far_overlay(&self, painter: &egui::Painter, to_screen: impl Fn(DVec2) -> egui::Pos2) {
-        for (k, v) in self.villages.iter().enumerate() {
-            if k != self.here {
-                label(painter, to_screen(v.hearth), format!("{}", v.name), egui::Color32::WHITE);
+    /// The other villages, the places for new ones, and how far goods on the road have come. From
+    /// `far` off every village has its name with how many live there and how happy they are, and
+    /// goods are left out.
+    pub fn far_overlay(&self, painter: &egui::Painter, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+        for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate() {
+            if far {
+                village_label(painter, to_screen(v.hearth), &v.name, t);
+            } else if k != self.here {
+                label(painter, to_screen(v.hearth), v.name.clone(), egui::Color32::WHITE);
             }
         }
         for (k, p) in self.search.places.iter().enumerate() {
@@ -509,6 +518,9 @@ impl TownPlay {
             let (width, fill) = if hovered { (3.0, 0.3) } else { (1.5, 0.12) };
             painter.add(egui::Shape::convex_polygon(rim.collect(), FREE.gamma_multiply(fill), egui::Stroke::new(width, FREE)));
             label(painter, to_screen(p.hearth), format!("New village · {:.1} km by road", p.road_m / 1000.0), FREE);
+        }
+        if far {
+            return;
         }
         for (k, s) in self.county.shipments().iter().enumerate() {
             let at = along(&self.way(s.from, s.to), self.come(s));
@@ -891,6 +903,25 @@ fn label(painter: &egui::Painter, at: egui::Pos2, text: String, colour: egui::Co
     painter.galley(at.min, galley, colour);
 }
 
+/// A village seen from far off: its name, and under it how many live there and how happy they are.
+fn village_label(painter: &egui::Painter, at: egui::Pos2, name: &str, t: &Town) {
+    let name = painter.layout_no_wrap(name.to_string(), egui::FontId::proportional(18.0), egui::Color32::WHITE);
+    let (text, colour) = if t.population() == 0 {
+        ("Nobody lives here".to_string(), POOR)
+    } else {
+        let happy = t.happiness();
+        (format!("{} people · {}% happy", t.population(), happy.get() / 10), mood_name(Mood::at(happy)).1)
+    };
+    let under = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), colour);
+    let size = egui::vec2(name.size().x.max(under.size().x), name.size().y + under.size().y);
+    let all = egui::Align2::CENTER_CENTER.anchor_size(at, size);
+    painter.rect_filled(all.expand2(egui::vec2(7.0, 4.0)), 4.0, egui::Color32::from_black_alpha(170));
+    let left = |w: f32| all.center().x - w * 0.5;
+    let below = all.top() + name.size().y;
+    painter.galley(egui::pos2(left(name.size().x), all.top()), name, egui::Color32::WHITE);
+    painter.galley(egui::pos2(left(under.size().x), below), under, colour);
+}
+
 /// How a building looks: what stands on its parcel, and how far it is built up.
 /// PLACEHOLDER: all of these are what the renderer happens to have; the art comes later.
 fn look(b: &Building) -> ParcelState {
@@ -1207,7 +1238,8 @@ mod tests {
         p.look_in(vec![(5, DVec2::ZERO), (6, DVec2::ONE)]);
         assert_eq!(p.wants_parcels(), None, "once is enough");
         assert_eq!(p.next_parcel().map(|n| n.1.0), Some(6));
-        p.add_place(VillagePlace { hearth: DVec2::new(1_000.0, 0.0), radius_m: 300.0, road_m: 900.0 });
+        p.looked(Some(VillagePlace { hearth: DVec2::new(1_000.0, 0.0), radius_m: 300.0, road_m: 900.0 }));
+        assert_eq!(p.next_parcel().map(|n| n.1.0), Some(5));
         p.point_at(Some(DVec2::new(1_100.0, 0.0)));
         p.click();
         assert_eq!(p.chosen_place(), None);
