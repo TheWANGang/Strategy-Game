@@ -1,15 +1,16 @@
 //! The village demo (ADR 0032, step 5): give people jobs and put up buildings so that they get
-//! what they need. One village, one class of people (peasants), five needs.
+//! what they need. One village and one class of people: the peasant tier of Iulia's town
+//! building proposal.
 //!
 //! One tick is one day. The sim does not know how long a day lasts on screen or whether it is
 //! paused; the presentation decides when to call [`Town::step`].
 //!
 //! Plots come from outside as opaque ids ([`PlotId`]) and say only what kind of ground they
-//! are. Where they are, and what a building on them looks like, is up to the presentation.
+//! are, where they are and how wooded it is there. What a building on them looks like is up to
+//! the presentation.
 //!
 //! Kept simple on purpose, to find out what is fun first: the village shares one stock,
-//! nothing is carried about, buildings cost only labour, woods and game never run out, and
-//! there are no seasons. All the numbers are first guesses.
+//! nothing is carried about, woods and game never run out, and there are no seasons. All the numbers are first guesses.
 
 pub mod components;
 pub mod systems;
@@ -20,8 +21,20 @@ use crate::ecs::{Entity, Permille};
 
 /// How many people a house has beds for.
 pub const BEDS: u32 = 4;
-/// How many people a church has room for.
-pub const SEATS: u32 = 30;
+/// How many people a building that makes a good provides for, fully staffed on the best ground.
+pub const FEEDS: u32 = 10;
+/// How many people a church serves with all its priests.
+pub const SEATS: u32 = 50;
+/// How many of those a church serves can have a basic education.
+pub const SCHOOLED: Permille = Permille::new(100);
+/// How content somebody has to be to learn at church.
+pub const LEARNS_AT: Permille = Permille::new(750);
+/// Days it takes to learn to read and write, at church or alone.
+pub const LEARNING_DAYS: u32 = 20;
+/// Buildings this near a huntsman's cabin, in metres, drive off game.
+pub const GAME_RANGE_M: u32 = 150;
+/// How much of the game each of them drives off.
+pub const GAME_LOST: Permille = Permille::new(100);
 /// Days of misery in a row before somebody leaves.
 pub const LEAVES_AFTER: u32 = 10;
 /// Days between newcomers while the village is welcoming.
@@ -30,8 +43,8 @@ pub const NEWCOMER_EVERY: u32 = 4;
 pub const WELCOMING: Permille = Permille::new(600);
 /// Who is there on the first day.
 pub const FIRST_PEOPLE: u32 = 8;
-/// What there is on the first day: twenty days' worth.
-pub const FIRST_STOCK: Stock = Stock::new(320, 160, 160);
+/// What there is on the first day: twenty days' worth, and wood to build with.
+pub const FIRST_STOCK: Stock = Stock::new(320, 240, 160);
 
 crate::define_world! {
     /// The village demo's state.
@@ -53,7 +66,10 @@ pub enum Command {
     /// Take down whatever is on a plot, finished or not.
     Demolish { plot: PlotId },
     /// Have `count` people do a job, taking more from the idle or making some idle.
+    /// Farmers beyond the places there are get farms started for them, if the village does that.
     SetWorkers { job: Job, count: u32 },
+    /// Whether the village starts farms by itself when more farmers are asked for.
+    SetBuildsFarms { on: bool },
 }
 
 /// Why a command was refused. A refused command changes nothing.
@@ -72,6 +88,12 @@ pub enum CommandError {
     },
     /// Nobody is idle.
     NobodyFree,
+    /// It takes this much wood, and there is less.
+    NotEnoughWood {
+        needs: u32,
+    },
+    /// More farms are needed and there is no free field for them.
+    NoFieldLeft,
 }
 
 /// What happened during a day, for the presentation to show.
@@ -89,27 +111,30 @@ pub enum Event {
     RanOut {
         good: Good,
     },
+    /// Somebody got a basic education, at church or by themselves.
+    Learnt,
     Arrived,
     Left,
 }
 
 impl Town {
-    /// A village on its first day: `plots` to build on, of which the first
+    /// A village on its first day: `plots` to build on, the best placed first, of which the first
     /// `FIRST_PEOPLE / BEDS` with village ground already have a house.
     #[must_use]
-    pub fn found(seed: u64, plots: impl IntoIterator<Item = (PlotId, Ground)>) -> Self {
+    pub fn found(seed: u64, plots: impl IntoIterator<Item = Plot>) -> Self {
         let mut w = Self::new(seed);
         let v = w.spawn();
         w.village.insert(
             v,
             Village {
                 stock: FIRST_STOCK,
+                builds_farms: true,
                 ..Village::default()
             },
         );
-        for (id, ground) in plots {
+        for p in plots {
             let e = w.spawn();
-            w.plots.insert(e, Plot { id, ground });
+            w.plots.insert(e, p);
         }
         let sites: Vec<Entity> = w
             .plots
@@ -153,13 +178,7 @@ impl Town {
         match *c {
             Command::Build { plot, kind } => {
                 let at = self.can_build(plot, kind)?;
-                let b = self.spawn();
-                let new = Building {
-                    kind,
-                    plot: at,
-                    work: 0,
-                };
-                self.buildings.insert(b, new);
+                self.start(at, kind);
             }
             Command::Demolish { plot } => {
                 let (b, old) = self
@@ -177,35 +196,86 @@ impl Town {
                 }
                 // Those there is no longer a place for are idle again.
                 if let Some((job, _)) = old.kind.places() {
-                    let left = self.places(job).unwrap_or(u32::MAX);
+                    let left = self.most(job).unwrap_or(u32::MAX);
                     self.lay_off(job, self.workers(job).saturating_sub(left));
                 }
             }
-            Command::SetWorkers { job, count } => {
-                let now = self.workers(job);
-                if count <= now {
-                    self.lay_off(job, now - count);
-                    return Ok(());
-                }
-                if let Some(places) = self.places(job).filter(|p| count > *p) {
-                    return Err(CommandError::NoPlaces { job, places });
-                }
-                let wanted = (count - now) as usize;
-                let hired: Vec<Entity> = self
-                    .peasants
-                    .entities()
-                    .filter(|p| !self.jobs.contains(*p))
-                    .take(wanted)
-                    .collect();
-                if hired.len() < wanted {
-                    return Err(CommandError::NobodyFree);
-                }
-                for p in hired {
-                    self.jobs.insert(p, job);
+            Command::SetWorkers { job, count } => self.set_workers(job, count)?,
+            Command::SetBuildsFarms { on } => {
+                if let Some((_, v)) = self.village.iter_mut().next() {
+                    v.builds_farms = on;
                 }
             }
         }
         Ok(())
+    }
+
+    fn set_workers(&mut self, job: Job, count: u32) -> Result<(), CommandError> {
+        let now = self.workers(job);
+        if count <= now {
+            self.lay_off(job, now - count);
+            return Ok(());
+        }
+        let wanted = (count - now) as usize;
+        let mut idle: Vec<(bool, Entity)> = self
+            .peasants
+            .iter()
+            .filter(|(e, _)| !self.jobs.contains(*e))
+            .map(|(e, p)| (p.is_educated() != (job == Job::Priest), e))
+            .collect();
+        // Those who can read are kept for where it is needed.
+        idle.sort_unstable();
+        if self.most(job).is_none_or(|n| count <= n) {
+            if idle.len() < wanted {
+                return Err(CommandError::NobodyFree);
+            }
+        } else {
+            let most = self.most(job).unwrap_or(0);
+            if job != Job::Farmer || !self.builds_farms() {
+                return Err(CommandError::NoPlaces { job, places: most });
+            }
+            if idle.len() < wanted {
+                return Err(CommandError::NobodyFree);
+            }
+            self.start_farms(count - most)?;
+        }
+        for (_, p) in idle.into_iter().take(wanted) {
+            self.jobs.insert(p, job);
+        }
+        Ok(())
+    }
+
+    /// Starts as many farms as it takes for `farmers` more, on the best placed free fields. All
+    /// of them or none.
+    fn start_farms(&mut self, farmers: u32) -> Result<(), CommandError> {
+        let kind = BuildingKind::Farm;
+        let farms = farmers.div_ceil(kind.places().map_or(1, |(_, n)| n));
+        let free: Vec<Entity> = self
+            .plots
+            .iter()
+            .filter(|(e, p)| p.ground == kind.ground() && !self.is_taken(*e))
+            .map(|(e, _)| e)
+            .take(farms as usize)
+            .collect();
+        if count(free.iter()) < farms {
+            return Err(CommandError::NoFieldLeft);
+        }
+        let needs = kind.wood().saturating_mul(farms);
+        if self.stock().get(Good::Wood) < needs {
+            return Err(CommandError::NotEnoughWood { needs });
+        }
+        for at in free {
+            self.start(at, kind);
+        }
+        Ok(())
+    }
+
+    /// Pays for a building and pegs it out.
+    fn start(&mut self, plot: Entity, kind: BuildingKind) {
+        self.take_stock(Good::Wood, kind.wood());
+        let b = self.spawn();
+        let work = 0;
+        self.buildings.insert(b, Building { kind, plot, work });
     }
 
     /// Whether `kind` could be started on `plot` now, and the plot's entity if so.
@@ -214,13 +284,21 @@ impl Town {
     /// Returns why it could not.
     pub fn can_build(&self, plot: PlotId, kind: BuildingKind) -> Result<Entity, CommandError> {
         let (at, p) = self.plot(plot).ok_or(CommandError::UnknownPlot(plot))?;
-        if self.buildings.iter().any(|(_, b)| b.plot == at) {
+        if self.is_taken(at) {
             return Err(CommandError::PlotTaken(plot));
         }
         if p.ground != kind.ground() {
             return Err(CommandError::WrongGround(kind.ground()));
         }
+        let needs = kind.wood();
+        if self.stock().get(Good::Wood) < needs {
+            return Err(CommandError::NotEnoughWood { needs });
+        }
         Ok(at)
+    }
+
+    fn is_taken(&self, plot: Entity) -> bool {
+        self.buildings.iter().any(|(_, b)| b.plot == plot)
     }
 
     fn plot(&self, id: PlotId) -> Option<(Entity, Plot)> {
@@ -265,15 +343,98 @@ impl Town {
         self.population() - count(self.jobs.iter())
     }
 
-    /// How many can do a job, or `None` if there is no limit.
+    /// People with a basic education.
+    #[must_use]
+    pub fn educated(&self) -> u32 {
+        count(self.peasants.iter().filter(|(_, p)| p.is_educated()))
+    }
+
+    /// Whether the village starts farms by itself when more farmers are asked for.
+    #[must_use]
+    pub fn builds_farms(&self) -> bool {
+        self.village
+            .iter()
+            .next()
+            .is_some_and(|(_, v)| v.builds_farms)
+    }
+
+    /// How many can do a job now, in finished buildings, or `None` if there is no limit.
     #[must_use]
     pub fn places(&self, job: Job) -> Option<u32> {
-        if job == Job::Builder {
-            return None;
+        let kind = job.workplace()?;
+        Some(count(self.finished(kind)).saturating_mul(kind.places().map_or(0, |(_, n)| n)))
+    }
+
+    /// How many can be given a job. Where farms are started by themselves farmers build
+    /// theirs first, so there it counts those going up.
+    #[must_use]
+    pub fn most(&self, job: Job) -> Option<u32> {
+        if job != Job::Farmer || !self.builds_farms() {
+            return self.places(job);
         }
-        let of = |b: &Building| b.kind.places().filter(|(j, _)| *j == job).map(|(_, n)| n);
-        let done = self.buildings.iter().filter(|(_, b)| b.is_finished());
-        Some(done.filter_map(|(_, b)| of(b)).sum())
+        let farms = self
+            .buildings
+            .iter()
+            .filter(|(_, b)| b.kind == BuildingKind::Farm);
+        Some(count(farms).saturating_mul(BuildingKind::Farm.places().map_or(0, |(_, n)| n)))
+    }
+
+    /// How good a place `plot` is for a building of a kind: trees round a woodcutter's hut, and
+    /// few buildings, finished or not, round a huntsman's cabin. Other buildings do not care.
+    #[must_use]
+    pub fn suits(&self, plot: PlotId, kind: BuildingKind) -> Permille {
+        self.plot(plot)
+            .map_or(Permille::ZERO, |(e, p)| self.suits_at(e, &p, kind))
+    }
+
+    fn suits_at(&self, at: Entity, p: &Plot, kind: BuildingKind) -> Permille {
+        match kind {
+            BuildingKind::WoodcuttersHut => p.trees,
+            BuildingKind::HuntsmansCabin => {
+                let near = self.buildings.iter().filter(|(_, b)| {
+                    let other = self.plots.get(b.plot);
+                    b.plot != at && other.is_some_and(|o| p.is_near(o, GAME_RANGE_M))
+                });
+                near.fold(Permille::ONE, |left, _| left.saturating_sub(GAME_LOST))
+            }
+            _ => Permille::ONE,
+        }
+    }
+
+    /// What everybody doing a job makes in a day. They go to the best places first.
+    #[must_use]
+    pub fn makes(&self, job: Job) -> u32 {
+        let Some(kind) = job.workplace() else {
+            return 0;
+        };
+        let (Some(good), Some((_, places))) = (kind.makes(), kind.places()) else {
+            return 0;
+        };
+        let mut at: Vec<Permille> = self
+            .finished(kind)
+            .filter_map(|(_, b)| Some(self.suits_at(b.plot, self.plots.get(b.plot)?, kind)))
+            .collect();
+        at.sort_unstable_by(|a, b| b.cmp(a));
+        let mut hands = self.workers(job);
+        let mut share = 0u32;
+        for suits in at {
+            let here = hands.min(places);
+            hands -= here;
+            share = share.saturating_add(here * u32::from(suits.get()));
+        }
+        // Divided once, at the end, so that no more than a part of one unit is lost.
+        share.saturating_mul(FEEDS * good.ration()) / (places * 1000)
+    }
+
+    /// How many people the churches serve: each priest who can read has a share of the seats.
+    #[must_use]
+    pub fn seats(&self) -> u32 {
+        let able = self.jobs.iter().filter(|(e, j)| {
+            **j == Job::Priest && self.peasants.get(*e).is_some_and(Peasant::is_educated)
+        });
+        let each = SEATS / BuildingKind::Church.places().map_or(1, |(_, n)| n);
+        let priests = count(able).min(self.places(Job::Priest).unwrap_or(0));
+        priests.saturating_mul(each)
     }
 
     /// How well a need is met, averaged over everybody. Zero in an empty village.
@@ -307,13 +468,11 @@ impl Town {
             .unwrap_or_default()
     }
 
-    /// What a good gains and loses in a day at full work and full rations.
+    /// What a good gains and loses in a day at full rations.
     #[must_use]
     pub fn flow(&self, g: Good) -> (u32, u32) {
-        let made = Job::ALL.into_iter().filter_map(|j| {
-            let (good, each) = j.makes()?;
-            (good == g).then(|| self.workers(j).saturating_mul(each))
-        });
+        let at_it = |j: &Job| j.workplace().and_then(BuildingKind::makes) == Some(g);
+        let made = Job::ALL.into_iter().filter(at_it).map(|j| self.makes(j));
         (made.sum(), self.population().saturating_mul(g.ration()))
     }
 
@@ -355,15 +514,18 @@ impl Town {
         p
     }
 
-    /// Makes `n` of those doing `job` idle, the last to come first.
+    /// Makes `n` of those doing `job` idle, the last to come first, but priests who cannot read
+    /// yet before those who can.
     fn lay_off(&mut self, job: Job, n: u32) {
-        let mut doing: Vec<Entity> = self
+        let able = |e| job == Job::Priest && self.peasants.get(e).is_some_and(Peasant::is_educated);
+        let mut doing: Vec<(bool, std::cmp::Reverse<Entity>)> = self
             .jobs
             .iter()
             .filter(|(_, j)| **j == job)
-            .map(|(p, _)| p)
+            .map(|(p, _)| (able(p), std::cmp::Reverse(p)))
             .collect();
-        for p in doing.drain(..).rev().take(n as usize) {
+        doing.sort_unstable();
+        for (_, std::cmp::Reverse(p)) in doing.into_iter().take(n as usize) {
             self.jobs.remove(p);
         }
     }

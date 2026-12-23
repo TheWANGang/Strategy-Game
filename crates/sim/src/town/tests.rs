@@ -1,6 +1,6 @@
 use super::*;
 
-/// Ten village plots (0 to 9) and four fields (10 to 13).
+/// Ten village plots (0 to 9) and four fields (10 to 13), 200 m apart in deep forest.
 fn village() -> Town {
     let plots = (0..14).map(|i| {
         let ground = if i < 10 {
@@ -8,7 +8,12 @@ fn village() -> Town {
         } else {
             Ground::Field
         };
-        (PlotId(i), ground)
+        Plot {
+            id: PlotId(i),
+            ground,
+            at: (i32::try_from(i).expect("small") * 200, 0),
+            trees: Permille::ONE,
+        }
     });
     Town::found(7, plots)
 }
@@ -35,18 +40,18 @@ fn days(w: &mut Town, n: u32) -> Vec<Event> {
     (0..n).flat_map(|_| w.step(&[])).collect()
 }
 
-/// Puts up a farm, a hut and a huntsman's house and staffs them for `FIRST_PEOPLE`.
+/// Puts up a farm, a hut and a huntsman's cabin and staffs them with the first eight: enough
+/// grain and wood for ten.
 fn settled() -> Town {
     let mut w = village();
     build(&mut w, 10, BuildingKind::Farm);
     build(&mut w, 2, BuildingKind::WoodcuttersHut);
-    build(&mut w, 3, BuildingKind::HuntsmansHouse);
+    build(&mut w, 3, BuildingKind::HuntsmansCabin);
     set(&mut w, Job::Builder, 8);
     days(&mut w, 7);
     set(&mut w, Job::Builder, 0);
-    set(&mut w, Job::Farmer, 3);
+    set(&mut w, Job::Farmer, 5);
     set(&mut w, Job::Woodcutter, 2);
-    set(&mut w, Job::Hunter, 2);
     w
 }
 
@@ -62,7 +67,7 @@ fn a_village_starts_housed_and_idle() {
 fn builders_finish_the_oldest_building_first() {
     let mut w = village();
     build(&mut w, 2, BuildingKind::WoodcuttersHut);
-    build(&mut w, 3, BuildingKind::HuntsmansHouse);
+    build(&mut w, 3, BuildingKind::HuntsmansCabin);
     assert!(days(&mut w, 5).is_empty(), "nobody is building");
     set(&mut w, Job::Builder, 5);
     let done: Vec<BuildingKind> = days(&mut w, 7)
@@ -75,13 +80,14 @@ fn builders_finish_the_oldest_building_first() {
     // 32 days of work by five people: the first after four days, both after seven.
     assert_eq!(
         done,
-        [BuildingKind::WoodcuttersHut, BuildingKind::HuntsmansHouse]
+        [BuildingKind::WoodcuttersHut, BuildingKind::HuntsmansCabin]
     );
 }
 
 #[test]
 fn jobs_need_places_and_people() {
     let mut w = village();
+    order(&mut w, Command::SetBuildsFarms { on: false });
     let farmers = |count| Command::SetWorkers {
         job: Job::Farmer,
         count,
@@ -96,11 +102,11 @@ fn jobs_need_places_and_people() {
     set(&mut w, Job::Builder, 8);
     days(&mut w, 3);
     assert_eq!(w.apply(&farmers(1)), Err(CommandError::NobodyFree));
-    set(&mut w, Job::Builder, 4);
-    set(&mut w, Job::Farmer, 3);
-    assert_eq!((w.workers(Job::Farmer), w.idle()), (3, 1));
+    set(&mut w, Job::Builder, 2);
+    set(&mut w, Job::Farmer, 5);
+    assert_eq!((w.workers(Job::Farmer), w.idle()), (5, 1));
     let before = w.clone();
-    assert!(w.apply(&farmers(4)).is_err());
+    assert!(w.apply(&farmers(6)).is_err());
     assert_eq!(w, before, "a refused order changes nothing");
 }
 
@@ -143,9 +149,7 @@ fn a_well_run_village_keeps_its_people_and_grows() {
     let mut w = settled();
     days(&mut w, 200);
     assert_eq!(w.population(), 8, "no beds, no newcomers");
-    for good in Good::ALL {
-        assert!(w.stock().get(good) > 0, "{good:?} ran out");
-    }
+    assert!(w.stock().get(Good::Grain) > 0 && w.stock().get(Good::Wood) > 0);
     build(&mut w, 4, BuildingKind::House);
     set(&mut w, Job::Builder, 1);
     let events = days(&mut w, 60);
@@ -155,30 +159,227 @@ fn a_well_run_village_keeps_its_people_and_grows() {
 }
 
 #[test]
-fn a_church_is_a_need_but_not_one_people_leave_over() {
+fn a_full_workplace_provides_for_ten() {
+    let mut w = village();
+    build(&mut w, 10, BuildingKind::Farm);
+    build(&mut w, 2, BuildingKind::WoodcuttersHut);
+    build(&mut w, 6, BuildingKind::HuntsmansCabin);
+    set(&mut w, Job::Builder, 8);
+    days(&mut w, 7);
+    for (job, n, good) in [
+        (Job::Farmer, 5, Good::Grain),
+        (Job::Woodcutter, 2, Good::Wood),
+        (Job::Hunter, 3, Good::Meat),
+    ] {
+        set(&mut w, Job::Builder, 0);
+        set(&mut w, job, n);
+        assert_eq!(w.makes(job), 10 * good.ration(), "{job:?}");
+        set(&mut w, job, 1);
+        assert_eq!(w.makes(job), 10 * good.ration() / n, "one does a share");
+        set(&mut w, job, 0);
+    }
+}
+
+#[test]
+fn woodcutters_need_trees_and_go_where_most_are() {
+    let mut w = village();
+    let bare = w.plots.entities().nth(3).expect("a plot");
+    w.plots.get_mut(bare).expect("a plot").trees = Permille::new(300);
+    build(&mut w, 3, BuildingKind::WoodcuttersHut);
+    build(&mut w, 4, BuildingKind::WoodcuttersHut);
+    set(&mut w, Job::Builder, 8);
+    days(&mut w, 4);
+    set(&mut w, Job::Builder, 0);
+    set(&mut w, Job::Woodcutter, 2);
+    assert_eq!(w.makes(Job::Woodcutter), 10);
+    set(&mut w, Job::Woodcutter, 4);
+    assert_eq!(w.makes(Job::Woodcutter), 13);
+}
+
+#[test]
+fn buildings_drive_off_game() {
+    let mut w = village();
+    let cabin = BuildingKind::HuntsmansCabin;
+    assert_eq!(w.suits(PlotId(5), cabin), Permille::ONE);
+    // Plot 4 comes to lie right next to it.
+    let near = w.plots.entities().nth(4).expect("a plot");
+    w.plots.get_mut(near).expect("a plot").at = (900, 0);
+    assert_eq!(w.suits(PlotId(5), cabin), Permille::ONE, "it is empty");
+    build(&mut w, 4, BuildingKind::House);
+    assert_eq!(w.suits(PlotId(5), cabin), Permille::new(900));
+    build(&mut w, 5, cabin);
+    assert_eq!(w.suits(PlotId(5), cabin), Permille::new(900), "not itself");
+}
+
+#[test]
+fn some_buildings_cost_wood() {
+    let mut w = village();
+    let before = w.stock().get(Good::Wood);
+    build(&mut w, 2, BuildingKind::House);
+    assert_eq!(w.stock().get(Good::Wood), before);
+    build(&mut w, 3, BuildingKind::Marketplace);
+    assert_eq!(w.stock().get(Good::Wood), before - 120);
+    build(&mut w, 4, BuildingKind::Church);
+    assert_eq!(w.stock().get(Good::Wood), before - 180);
+    let another = Command::Build {
+        plot: PlotId(5),
+        kind: BuildingKind::Marketplace,
+    };
+    let was = w.clone();
+    let short = CommandError::NotEnoughWood { needs: 120 };
+    assert_eq!(w.apply(&another), Err(short));
+    assert_eq!(w, was);
+}
+
+#[test]
+fn farms_are_started_for_farmers_who_have_none() {
+    let mut w = village();
+    let wood = w.stock().get(Good::Wood);
+    set(&mut w, Job::Farmer, 6);
+    let farms = |w: &Town| {
+        let all = w.buildings.iter();
+        all.filter(|(_, b)| b.kind == BuildingKind::Farm).count()
+    };
+    assert_eq!((farms(&w), w.workers(Job::Farmer)), (2, 6));
+    assert_eq!(w.stock().get(Good::Wood), wood - 20);
+    assert!(w.building_on(PlotId(10)).is_some(), "the nearest field");
+    assert_eq!(w.makes(Job::Farmer), 0, "not before it stands");
+    assert!(!days(&mut w, 4).is_empty(), "they build it themselves");
+    assert_eq!(w.places(Job::Farmer), Some(5));
+    set(&mut w, Job::Farmer, 8);
+    assert_eq!(farms(&w), 2, "there is room for these");
+    // Four fields are all there are.
+    set(&mut w, Job::Farmer, 0);
+    build(&mut w, 12, BuildingKind::Farm);
+    build(&mut w, 13, BuildingKind::Farm);
+    for _ in 0..20 {
+        w.add_peasant();
+    }
+    let was = w.clone();
+    let c = Command::SetWorkers {
+        job: Job::Farmer,
+        count: 21,
+    };
+    assert_eq!(w.apply(&c), Err(CommandError::NoFieldLeft));
+    assert_eq!(w, was);
+}
+
+#[test]
+fn a_priest_teaches_themself_before_the_church_serves_anybody() {
     let mut w = settled();
-    days(&mut w, 60);
-    assert_eq!(w.need(Need::Church), Permille::ZERO);
-    assert_eq!(w.population(), 8);
-    let before = w.contentment();
     build(&mut w, 5, BuildingKind::Church);
     set(&mut w, Job::Builder, 1);
-    days(&mut w, 120);
-    assert_eq!(w.need(Need::Church), Permille::ONE);
-    assert!(w.contentment() > before);
+    days(&mut w, 100);
+    assert_eq!((w.seats(), w.need(Need::Church)), (0, Permille::ZERO));
+    set(&mut w, Job::Builder, 0);
+    set(&mut w, Job::Farmer, 4);
+    set(&mut w, Job::Priest, 2);
+    // One at a time.
+    days(&mut w, 19);
+    assert_eq!((w.educated(), w.seats()), (0, 0));
+    assert!(days(&mut w, 1).contains(&Event::Learnt));
+    assert_eq!((w.educated(), w.seats()), (1, 25));
+    days(&mut w, 20);
+    assert_eq!((w.educated(), w.seats()), (2, 50));
+    assert!(w.need(Need::Church) > Permille::ZERO);
+    // Who can read is the one kept, and the one called back.
+    set(&mut w, Job::Priest, 0);
+    set(&mut w, Job::Priest, 1);
+    assert_eq!(w.seats(), 25);
+}
+
+#[test]
+fn a_church_teaches_a_tenth_of_the_content() {
+    let mut w = settled();
+    build(&mut w, 5, BuildingKind::Church);
+    set(&mut w, Job::Builder, 1);
+    days(&mut w, 100);
+    set(&mut w, Job::Builder, 0);
+    set(&mut w, Job::Farmer, 4);
+    set(&mut w, Job::Priest, 2);
+    days(&mut w, 40);
+    for _ in 0..32 {
+        w.add_peasant();
+    }
+    let ids: Vec<Entity> = w.peasants.entities().collect();
+    let keep = |w: &mut Town, met, n| {
+        for _ in 0..n {
+            for e in &ids {
+                for need in Need::ALL {
+                    w.peasants
+                        .get_mut(*e)
+                        .expect("lives here")
+                        .set_need(need, met);
+                }
+            }
+            w.step(&[]);
+        }
+    };
+    keep(&mut w, Permille::new(600), 60);
+    assert_eq!(w.educated(), 2, "nobody is content enough");
+    keep(&mut w, Permille::ONE, 100);
+    assert_eq!((w.population(), w.educated()), (40, 4));
+}
+
+/// The plain things to do first, on land as wooded as it is round a village, are enough to
+/// live on and grow, even when a good part of the wood goes on a church or a marketplace.
+#[test]
+fn a_plain_opening_is_forgiven_a_luxury() {
+    for luxury in [
+        None,
+        Some(BuildingKind::Church),
+        Some(BuildingKind::Marketplace),
+    ] {
+        let mut w = village();
+        for (_, p) in w.plots.iter_mut() {
+            p.trees = Permille::new(810);
+        }
+        if let Some(kind) = luxury {
+            build(&mut w, 5, kind);
+        }
+        build(&mut w, 2, BuildingKind::WoodcuttersHut);
+        set(&mut w, Job::Farmer, 5);
+        set(&mut w, Job::Builder, 3);
+        let first = if luxury == Some(BuildingKind::Church) {
+            36
+        } else {
+            26
+        };
+        days(&mut w, first);
+        set(&mut w, Job::Builder, 1);
+        set(&mut w, Job::Woodcutter, 2);
+        build(&mut w, 3, BuildingKind::House);
+        let after = days(&mut w, 100);
+        assert!(!after.contains(&Event::Left), "{luxury:?}");
+        assert!(
+            w.population() > FIRST_PEOPLE,
+            "{luxury:?}: {}",
+            w.population()
+        );
+    }
+}
+
+#[test]
+fn a_marketplace_serves_everybody() {
+    let mut w = settled();
+    days(&mut w, 30); // to save up the wood
+    build(&mut w, 5, BuildingKind::Marketplace);
+    set(&mut w, Job::Builder, 1);
+    days(&mut w, 75);
+    assert_eq!(w.need(Need::Marketplace), Permille::ONE);
 }
 
 #[test]
 fn what_is_short_is_shared_round() {
     let mut w = village();
-    // Enough firewood for some of them, some of the time.
+    // Enough wood for some of them, some of the time.
     build(&mut w, 2, BuildingKind::WoodcuttersHut);
     set(&mut w, Job::Builder, 8);
     days(&mut w, 2);
     set(&mut w, Job::Builder, 0);
     set(&mut w, Job::Woodcutter, 1);
     days(&mut w, 60);
-    let met = w.peasants.iter().map(|(_, p)| p.need(Need::Firewood));
+    let met = w.peasants.iter().map(|(_, p)| p.need(Need::Wood));
     let (lo, hi) = met.fold((Permille::ONE, Permille::ZERO), |(lo, hi), m| {
         (lo.min(m), hi.max(m))
     });
@@ -193,24 +394,23 @@ fn running_out_is_told_once_and_only_when_somebody_goes_without() {
     };
     let mut w = village();
     let events = days(&mut w, 20);
-    assert_eq!(w.stock(), Stock::default(), "used to the last bit");
+    assert_eq!(w.stock().get(Good::Meat), 0, "used to the last bit");
     assert_eq!(ran_out(&events, Good::Meat), 0, "but everybody had some");
     assert_eq!(ran_out(&days(&mut w, 20), Good::Meat), 1);
 
-    // Twelve people and just enough made for twelve.
+    // Ten people and just enough made for ten.
     let mut w = settled();
-    build(&mut w, 4, BuildingKind::House);
-    set(&mut w, Job::Builder, 1);
-    days(&mut w, 60);
-    assert_eq!((w.population(), w.flow(Good::Meat)), (12, (12, 12)));
-    assert_eq!(ran_out(&days(&mut w, 200), Good::Meat), 0);
+    w.add_peasant();
+    w.add_peasant();
+    assert_eq!(w.flow(Good::Wood), (10, 10));
+    assert_eq!(ran_out(&days(&mut w, 200), Good::Wood), 0);
 }
 
 #[test]
 fn taking_down_a_workplace_or_a_home_turns_people_out() {
     let mut w = settled();
     order(&mut w, Command::Demolish { plot: PlotId(10) });
-    assert_eq!((w.workers(Job::Farmer), w.idle()), (0, 4));
+    assert_eq!((w.workers(Job::Farmer), w.idle()), (0, 6));
     order(&mut w, Command::Demolish { plot: PlotId(0) });
     assert_eq!(w.homes.len(), 4);
     days(&mut w, 30);

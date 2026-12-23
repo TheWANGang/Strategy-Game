@@ -20,6 +20,21 @@ pub enum Ground {
 pub struct Plot {
     pub id: PlotId,
     pub ground: Ground,
+    /// Where it is, in metres from anywhere, as long as it is the same for every plot.
+    pub at: (i32, i32),
+    /// How much of the land round it is under trees: 1 is closed forest.
+    pub trees: Permille,
+}
+
+impl Plot {
+    /// Whether another plot is within `metres` of this one.
+    #[must_use]
+    pub fn is_near(&self, other: &Self, metres: u32) -> bool {
+        let off = |a: i32, b: i32| i64::from(a.abs_diff(b));
+        let (x, y) = (off(self.at.0, other.at.0), off(self.at.1, other.at.1));
+        let far = i64::from(metres);
+        x <= far && y <= far && x * x + y * y <= far * far
+    }
 }
 
 /// What can be built.
@@ -28,17 +43,19 @@ pub enum BuildingKind {
     House,
     Farm,
     WoodcuttersHut,
-    HuntsmansHouse,
+    HuntsmansCabin,
     Church,
+    Marketplace,
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::House,
         Self::Farm,
         Self::WoodcuttersHut,
-        Self::HuntsmansHouse,
+        Self::HuntsmansCabin,
         Self::Church,
+        Self::Marketplace,
     ];
 
     /// The ground it has to stand on.
@@ -56,19 +73,44 @@ impl BuildingKind {
         match self {
             Self::House => 24,
             Self::Farm => 20,
-            Self::WoodcuttersHut | Self::HuntsmansHouse => 16,
+            Self::WoodcuttersHut | Self::HuntsmansCabin => 16,
             Self::Church => 90,
+            Self::Marketplace => 60,
         }
     }
 
-    /// Who works there and how many it has room for, if anybody does.
+    /// The wood it takes, paid when it is started.
+    #[must_use]
+    pub const fn wood(self) -> u32 {
+        match self {
+            Self::House | Self::WoodcuttersHut | Self::HuntsmansCabin => 0,
+            Self::Farm => 10,
+            Self::Church => 60,
+            Self::Marketplace => 120,
+        }
+    }
+
+    /// Who works there and how many it takes to run it fully, if anybody does. With fewer it
+    /// does its share.
     #[must_use]
     pub const fn places(self) -> Option<(Job, u32)> {
         match self {
-            Self::Farm => Some((Job::Farmer, 3)),
+            Self::Farm => Some((Job::Farmer, 5)),
             Self::WoodcuttersHut => Some((Job::Woodcutter, 2)),
-            Self::HuntsmansHouse => Some((Job::Hunter, 2)),
-            Self::House | Self::Church => None,
+            Self::HuntsmansCabin => Some((Job::Hunter, 3)),
+            Self::Church => Some((Job::Priest, 2)),
+            Self::House | Self::Marketplace => None,
+        }
+    }
+
+    /// What it makes, if it makes a good.
+    #[must_use]
+    pub const fn makes(self) -> Option<Good> {
+        match self {
+            Self::Farm => Some(Good::Grain),
+            Self::WoodcuttersHut => Some(Good::Wood),
+            Self::HuntsmansCabin => Some(Good::Meat),
+            Self::House | Self::Church | Self::Marketplace => None,
         }
     }
 }
@@ -100,19 +142,28 @@ pub enum Job {
     Farmer,
     Woodcutter,
     Hunter,
+    /// Has to have a basic education to do any good.
+    Priest,
     Builder,
 }
 
 impl Job {
-    pub const ALL: [Self; 4] = [Self::Farmer, Self::Woodcutter, Self::Hunter, Self::Builder];
+    pub const ALL: [Self; 5] = [
+        Self::Farmer,
+        Self::Woodcutter,
+        Self::Hunter,
+        Self::Priest,
+        Self::Builder,
+    ];
 
-    /// What one worker brings in each day, if the job makes a good.
+    /// Where it is done, unless it is done anywhere.
     #[must_use]
-    pub const fn makes(self) -> Option<(Good, u32)> {
+    pub const fn workplace(self) -> Option<BuildingKind> {
         match self {
-            Self::Farmer => Some((Good::Wheat, 9)),
-            Self::Woodcutter => Some((Good::Firewood, 6)),
-            Self::Hunter => Some((Good::Meat, 6)),
+            Self::Farmer => Some(BuildingKind::Farm),
+            Self::Woodcutter => Some(BuildingKind::WoodcuttersHut),
+            Self::Hunter => Some(BuildingKind::HuntsmansCabin),
+            Self::Priest => Some(BuildingKind::Church),
             Self::Builder => None,
         }
     }
@@ -120,60 +171,74 @@ impl Job {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Good {
-    Wheat,
-    Firewood,
+    Grain,
+    Wood,
     Meat,
 }
 
 impl Good {
-    pub const ALL: [Self; 3] = [Self::Wheat, Self::Firewood, Self::Meat];
+    pub const ALL: [Self; 3] = [Self::Grain, Self::Wood, Self::Meat];
 
     /// What one peasant uses each day.
     #[must_use]
     pub const fn ration(self) -> u32 {
         match self {
-            Self::Wheat => 2,
-            Self::Firewood | Self::Meat => 1,
+            Self::Grain => 2,
+            Self::Wood | Self::Meat => 1,
         }
     }
 }
 
-/// What a peasant wants. Goods are used up; a home and a church are places to have.
+/// What a peasant wants. Goods are used up; the others are places to have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Need {
-    Wheat,
-    Firewood,
+    Grain,
+    Wood,
     Meat,
     Home,
     Church,
+    Marketplace,
 }
 
 impl Need {
-    pub const ALL: [Self; 5] = [
-        Self::Wheat,
-        Self::Firewood,
+    pub const ALL: [Self; 6] = [
+        Self::Grain,
+        Self::Wood,
         Self::Meat,
         Self::Home,
         Self::Church,
+        Self::Marketplace,
     ];
 
     /// How much it counts towards contentment. The weights add up to 10.
     #[must_use]
     pub const fn weight(self) -> u32 {
         match self {
-            Self::Wheat => 3,
-            Self::Firewood | Self::Meat | Self::Home => 2,
-            Self::Church => 1,
+            Self::Grain => 3,
+            Self::Wood | Self::Home => 2,
+            Self::Meat | Self::Church | Self::Marketplace => 1,
         }
     }
 }
 
 /// A peasant: how well each need is met (0 not at all, 1 fully), and how many days in a row
-/// life here has been too hard.
+/// life here has been too hard. And what they have learnt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peasant {
     met: [Permille; Need::ALL.len()],
     pub misery: u32,
+    /// Days of learning towards a basic education so far.
+    pub learning: u32,
+    pub education: Education,
+}
+
+/// What somebody has learnt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Education {
+    #[default]
+    None,
+    /// Can read and write.
+    Basic,
 }
 
 impl Peasant {
@@ -182,7 +247,14 @@ impl Peasant {
         Self {
             met: [met; Need::ALL.len()],
             misery: 0,
+            learning: 0,
+            education: Education::None,
         }
+    }
+
+    #[must_use]
+    pub fn is_educated(&self) -> bool {
+        self.education >= Education::Basic
     }
 
     #[must_use]
@@ -215,8 +287,8 @@ pub struct Stock([u32; Good::ALL.len()]);
 
 impl Stock {
     #[must_use]
-    pub const fn new(wheat: u32, firewood: u32, meat: u32) -> Self {
-        Self([wheat, firewood, meat])
+    pub const fn new(grain: u32, wood: u32, meat: u32) -> Self {
+        Self([grain, wood, meat])
     }
 
     #[must_use]
@@ -248,12 +320,17 @@ pub struct Village {
     pub since_arrival: u32,
     /// Of each good, whether somebody went without yesterday.
     pub short: [bool; Good::ALL.len()],
+    /// Whether farms are started by themselves when more farmers are asked for.
+    pub builds_farms: bool,
 }
 
 impl StateHash for Plot {
     fn hash_into(&self, h: &mut Fnv) {
         h.write_u32(self.id.0);
         h.write_u8(self.ground as u8);
+        h.write_u32(self.at.0.cast_unsigned());
+        h.write_u32(self.at.1.cast_unsigned());
+        self.trees.hash_into(h);
     }
 }
 
@@ -277,6 +354,8 @@ impl StateHash for Peasant {
             m.hash_into(h);
         }
         h.write_u32(self.misery);
+        h.write_u32(self.learning);
+        h.write_u8(self.education as u8);
     }
 }
 
@@ -295,5 +374,6 @@ impl StateHash for Village {
         for s in self.short {
             s.hash_into(h);
         }
+        self.builds_farms.hash_into(h);
     }
 }

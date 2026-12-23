@@ -2,8 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use super::components::{BuildingKind, Good, Home, Job, Need, Peasant};
-use super::{BEDS, Event, LEAVES_AFTER, NEWCOMER_EVERY, SEATS, Town, WELCOMING};
+use super::components::{BuildingKind, Education, Good, Home, Job, Need, Peasant};
+use super::{
+    BEDS, Event, LEARNING_DAYS, LEARNS_AT, LEAVES_AFTER, NEWCOMER_EVERY, SCHOOLED, Town, WELCOMING,
+};
 use crate::ecs::{Entity, Permille, Schedule};
 
 /// How fast a need recovers in a day when it is met, and wears away when it is not.
@@ -18,15 +20,28 @@ pub fn schedule() -> Schedule<Town, Event> {
         .then("work", work)
         .then("house", house)
         .then("consume", consume)
-        .then("shelter and worship", shelter_and_worship)
+        .then("services", services)
+        .then("learn", learn)
         .then("leave", leave)
         .then("arrive", arrive)
 }
 
-/// Every builder does a day's work, on the oldest unfinished building first.
+/// Every builder does a day's work, on the oldest unfinished building first. Farmers who have
+/// no farm yet do the same, on farms only.
 pub fn build(w: &mut Town, events: &mut Vec<Event>) {
-    let mut hands = w.workers(Job::Builder);
-    for (e, b) in w.buildings.iter_mut() {
+    let farms = w.places(Job::Farmer).unwrap_or(0);
+    let waiting = w.workers(Job::Farmer).saturating_sub(farms);
+    put_up(w, waiting, |k| k == BuildingKind::Farm, events);
+    put_up(w, w.workers(Job::Builder), |_| true, events);
+}
+
+fn put_up(
+    w: &mut Town,
+    mut hands: u32,
+    which: impl Fn(BuildingKind) -> bool,
+    events: &mut Vec<Event>,
+) {
+    for (e, b) in w.buildings.iter_mut().filter(|(_, b)| which(b.kind)) {
         if hands == 0 {
             break;
         }
@@ -49,9 +64,8 @@ pub fn build(w: &mut Town, events: &mut Vec<Event>) {
 /// Everybody whose job makes a good adds a day's worth to the village's stock.
 pub fn work(w: &mut Town, _: &mut Vec<Event>) {
     for job in Job::ALL {
-        if let Some((good, each)) = job.makes() {
-            let made = w.workers(job).saturating_mul(each);
-            w.add_stock(good, made);
+        if let Some(good) = job.workplace().and_then(BuildingKind::makes) {
+            w.add_stock(good, w.makes(job));
         }
     }
 }
@@ -102,8 +116,8 @@ fn neediest_first(w: &Town, need: Need) -> Vec<Entity> {
 /// without is told, and not again until there has been enough for all.
 pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     for (good, need) in [
-        (Good::Wheat, Need::Wheat),
-        (Good::Firewood, Need::Firewood),
+        (Good::Grain, Need::Grain),
+        (Good::Wood, Need::Wood),
         (Good::Meat, Need::Meat),
     ] {
         let mut short = false;
@@ -120,27 +134,59 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// A home, and a seat in a church, are had or not.
-pub fn shelter_and_worship(w: &mut Town, _: &mut Vec<Event>) {
-    let churches = u32::try_from(w.finished(BuildingKind::Church).count()).unwrap_or(u32::MAX);
-    let mut seats = churches.saturating_mul(SEATS);
+/// A home, a seat in a church with priests and a marketplace are had or not. One marketplace
+/// does for the whole village.
+pub fn services(w: &mut Town, _: &mut Vec<Event>) {
+    let market = w.finished(BuildingKind::Marketplace).next().is_some();
+    let mut seats = w.seats();
     for e in neediest_first(w, Need::Church) {
         let housed = w.homes.contains(e);
         if let Some(p) = w.peasants.get_mut(e) {
             shift(p, Need::Home, housed);
             shift(p, Need::Church, seats > 0);
+            shift(p, Need::Marketplace, market);
         }
         seats = seats.saturating_sub(1);
     }
 }
 
-/// Going without wheat or firewood altogether, or without most things, is misery. After
+/// People learn to read and write one at a time. A priest who cannot yet teaches themself;
+/// apart from that the churches teach the content, until [`SCHOOLED`] of those they serve can.
+pub fn learn(w: &mut Town, events: &mut Vec<Event>) {
+    let is_new = |e: &Entity| w.peasants.get(*e).is_some_and(|p| !p.is_educated());
+    let priests = w.jobs.iter().filter(|(_, j)| **j == Job::Priest);
+    let alone = priests.map(|(e, _)| e).find(is_new);
+    let served = w.seats().min(w.population());
+    let at_church = || {
+        let room = w.educated() < SCHOOLED.of(served);
+        // Who has begun goes on, so that nobody's days are wasted.
+        let pupils = w
+            .peasants
+            .iter()
+            .filter(|(_, p)| room && !p.is_educated() && p.contentment() >= LEARNS_AT);
+        pupils
+            .max_by_key(|(e, p)| (p.learning, std::cmp::Reverse(*e)))
+            .map(|(e, _)| e)
+    };
+    let Some(e) = alone.or_else(at_church) else {
+        return;
+    };
+    if let Some(p) = w.peasants.get_mut(e) {
+        p.learning += 1;
+        if p.learning >= LEARNING_DAYS {
+            p.education = Education::Basic;
+            events.push(Event::Learnt);
+        }
+    }
+}
+
+/// Going without grain or wood altogether, or without most things, is misery. After
 /// [`LEAVES_AFTER`] days of it people leave: one a day, so there is time to put things right.
 pub fn leave(w: &mut Town, events: &mut Vec<Event>) {
     for (_, p) in w.peasants.iter_mut() {
         let without = |n: Need| p.need(n) == Permille::ZERO;
         let hard =
-            without(Need::Wheat) || without(Need::Firewood) || p.contentment() < Permille::new(300);
+            without(Need::Grain) || without(Need::Wood) || p.contentment() < Permille::new(300);
         p.misery = if hard { p.misery + 1 } else { 0 };
     }
     let worst = w
