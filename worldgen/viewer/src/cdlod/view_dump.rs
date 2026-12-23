@@ -671,7 +671,7 @@ pub(super) fn record_frame(
         near_m,
         far_m,
         m_per_px: [m_across, m_up],
-        art_scale_px: ART_SCALE,
+        art_scale_px: super::dab_px(asked.half_width_m, out_w),
         art_px_m,
         sun_bearing_deg: sun_angles_deg().0,
         sun_height_deg: sun_angles_deg().1,

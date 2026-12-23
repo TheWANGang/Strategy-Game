@@ -22,6 +22,7 @@ const ACT_HOE: u32 = 3u;
 const ACT_SIT: u32 = 4u;
 const ACT_DRAW: u32 = 5u; // hauling water up a well
 const ACT_BUILD: u32 = 6u; // knocking with a mallet
+const ACT_WARM: u32 = 7u; // feeding a fire, then warming their hands at it
 const LOAD_NONE: u32 = 0u;
 const LOAD_BUCKET: u32 = 1u;
 const LOAD_BASKET: u32 = 2u;
@@ -30,6 +31,7 @@ const LOAD_CASE: u32 = 4u;
 const LOAD_HOE: u32 = 5u;
 const LOAD_PACK: u32 = 6u;
 const LOAD_STAFF: u32 = 7u;
+const LOAD_WOOD: u32 = 8u; // a log in both arms
 const DRESS_VILLAGE: u32 = 0u;
 const DRESS_TRAVEL: u32 = 1u; // the railway age: dark coats, hats
 const DRESS_FARMER: u32 = 2u; // straw hat, pale smock, earthy below
@@ -250,7 +252,7 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
     let own = citizen_rnd(id, 11u) * 100.0;
     let turn = stride * 6.2831853;
     let sit = act == ACT_SIT;
-    let labour = act == ACT_HOE || act == ACT_DRAW || act == ACT_BUILD;
+    let labour = act == ACT_HOE || act == ACT_DRAW || act == ACT_BUILD || act == ACT_WARM;
     // Three poses, mixed: walking, standing about, and at work or seated. They sum to 1.
     let walk = select(0.0, pace, act == ACT_WALK);
     let busy = select(0.0, pace, labour || sit);
@@ -276,7 +278,9 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
         let free = 0.5 - 0.5 * side * shift;
         let standing = vec3<f32>(mix(-0.03, 0.2, free), 0.28 * free, mix(0.004, 0.024, free));
         var working = vec3<f32>(select(-0.28, 0.34, s == 0u), 0.2, 0.02);
-        if sit {
+        if act == ACT_WARM {
+            working = standing;
+        } else if sit {
             working = vec3<f32>(1.42, 1.3 + 0.12 * side * rest + 0.05 * sin(t * 0.7 + own + side), 0.012);
         }
         let g = going * walk + standing * still + working * busy;
@@ -301,6 +305,8 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
         stoop = 0.3 + 0.12 * haul;
     } else if act == ACT_BUILD {
         stoop = 0.02 + 0.14 * swing;
+    } else if act == ACT_WARM {
+        stoop = select(0.1 + 0.03 * sin(t * 0.6 + own), 0.3, load == LOAD_WOOD);
     } else if sit {
         stoop = 0.12 + 0.03 * sin(t * 0.5 + own);
     }
@@ -481,7 +487,7 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
             let say = smoothstep(0.0, 0.7, sin(t * 0.8 + own + f32(s) * 2.2)) * talk;
             standing = mix(standing, vec4<f32>(0.32 + 0.12 * sin(t * 2.3 + own), 1.35 + 0.35 * sin(t * 4.3 + own), 0.05, 0.0), say);
             var carrying = vec4<f32>(-1.0);
-            if load == LOAD_BASKET {
+            if load == LOAD_BASKET || load == LOAD_WOOD {
                 carrying = vec4<f32>(0.2, 1.25, 0.03, 0.045);
             } else if s == 0u {
                 if load == LOAD_SACK || load == LOAD_HOE {
@@ -502,6 +508,14 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
             } else if act == ACT_BUILD {
                 // One hand steadies the work, the other knocks.
                 working = select(vec4<f32>(1.0, 0.35, 0.03, 0.05), vec4<f32>(1.75 - 0.8 * swing, 1.0 - 0.6 * swing, 0.03, 0.05), s == 0u);
+            } else if act == ACT_WARM {
+                // Palms to the flames; now and then they rub them together.
+                let rub = smoothstep(0.55, 0.85, sin(t * 0.55 + own));
+                working = vec4<f32>(0.75 + 0.05 * sin(t * 0.9 + own + side), 0.62, 0.02, 0.0);
+                working = mix(working, vec4<f32>(0.5 + 0.07 * side * sin(t * 11.0), 1.0, 0.03, 0.095), rub);
+                if load == LOAD_WOOD {
+                    working = vec4<f32>(0.7, 0.8, 0.03, 0.03);
+                }
             } else if act == ACT_DRAW {
                 working = vec4<f32>(0.7 + 0.5 * select(haul, 1.0 - haul, s == 0u), 0.5, 0.03, 0.07);
             }
@@ -552,6 +566,7 @@ fn citizen_load(load: u32, act: u32, hand: vec3<f32>, neck: vec3<f32>, swing: f3
         case LOAD_BASKET: { return blob(vec3<f32>(hand.x + 0.03, hand.y + 0.0, 0.0), 0.12, 0.075, MAT_WELD, -0.4); }
         case LOAD_SACK: { return blob(neck + vec3<f32>(-0.1, -0.02, 0.05), 0.105, 0.14, MAT_LINEN, -0.7); }
         case LOAD_PACK: { return rod(neck + vec3<f32>(-0.17, -0.2, 0.0), neck + vec3<f32>(-0.15, 0.03, 0.0), 0.105, MAT_LITTER, 0.3); }
+        case LOAD_WOOD: { return rod(vec3<f32>(hand.x + 0.02, hand.y + 0.035, -0.17), vec3<f32>(hand.x + 0.02, hand.y + 0.035, 0.17), 0.042, MAT_BARK, 1.0); }
         case LOAD_STAFF: { return rod(hand + vec3<f32>(0.03, 0.26, 0.0), vec3<f32>(hand.x + 0.02, 0.03, hand.z), 0.018, MAT_BARK, 1.2); }
         case LOAD_CASE: {
             let c = hand - vec3<f32>(0.0, 0.09, 0.0);

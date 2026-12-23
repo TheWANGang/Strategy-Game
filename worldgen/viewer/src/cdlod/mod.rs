@@ -101,11 +101,21 @@ const TREE_WINDOW_STEP: i64 = 8;
 const FOREST_TOP_M: f32 = 60.0;
 /// Prop lattice sites per side (prop_fields.wgsl PROP_SIDE).
 const PROP_SIDE: u32 = 288;
-/// Screen pixels per art pixel, the same at every zoom: the side of a dab. Everything is
+/// Screen pixels per art pixel: the side of a dab, until that is under `DAB_MIN_M` (`dab_px`). Everything is
 /// rendered at screen pixels; a dab is a crisp art-pixel square that belongs to the world
 /// (a ground lattice point or an object) and is placed at screen-pixel precision. Keep in
-/// step with ART_PX in the shaders.
+/// step with `dab_px` in frame.wgsl.
 pub const ART_SCALE: u32 = 3;
+/// The smallest dab (m). Closer in, dabs grow on screen instead of showing finer detail, so the
+/// ground, walls, people and fire all flatten out at one resolution. A person is 3.5 m tall.
+/// A power of two, for the ground's lattice (GROUND_PX_MIN_M in frame.wgsl).
+const DAB_MIN_M: f32 = 0.125;
+
+/// Screen pixels per art pixel in this view: whole pixels, so every dab is the same square.
+fn dab_px(half_width_m: f32, out_w: u32) -> u32 {
+    let px_m = half_width_m * 2.0 / out_w.max(1) as f32;
+    ((DAB_MIN_M / px_m.max(1e-6)).round() as u32).clamp(ART_SCALE, 64)
+}
 /// True height of a mid-sized tree, before `SIZE_EXAGGERATION`.
 const TREE_TRUE_SIZE_M: f32 = 18.0;
 
@@ -1166,7 +1176,7 @@ impl CdlodRenderer {
     ) -> (&wgpu::TextureView, [u32; 2], bool) {
         let out_w = out_w.max(64);
         let out_h = out_h.max(64);
-        // Everything is rendered at screen pixels: a dab is ART_SCALE pixels wide.
+        // Everything is rendered at screen pixels: a dab is `dab_px` pixels wide.
         let (g_w, g_h) = (out_w, out_h);
         // The streams' levels, once their ground read is back (browser: a frame or two in).
         if self.river_pending.is_some() {
@@ -1323,7 +1333,7 @@ impl CdlodRenderer {
         let mut houses: Vec<HouseInst> = Vec::new();
         let view_r = span as f64 * 0.75;
         // Margin round a group's box: widest path half width, worn-edge fray and contact shade.
-        let deco_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * ART_SCALE as f32;
+        let deco_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * dab_px(half_width_m, out_w) as f32;
         // No less than plants keep away (`clearing` in deco.wgsl).
         let deco_margin = 10.0 + 3.0 * deco_px_m;
         let here = glam::DVec2::new(target_world.x, target_world.z);
@@ -1448,7 +1458,7 @@ impl CdlodRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
         });
 
-        let art_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * ART_SCALE as f32;
+        let art_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * dab_px(half_width_m, out_w) as f32;
         // Railways in view: what stands, then the trains, then their steam.
         let rail = self.railways.draw(target_world, view_r, art_px_m, time_s as f64, &origin);
         let vertex_buf = |label, bytes: &[u8]| {
@@ -1500,6 +1510,14 @@ impl CdlodRenderer {
             self.traffic.people(&mut crowd);
             citizens_railway::people(&self.railways, &mut crowd);
         }
+        // Who has fed the fire in view, and when, sets how it burns.
+        let mut fire_heat = 1.0;
+        if self.citizens_on && hearth[3] > 0.5 {
+            let at = glam::DVec2::new(origin.origin_m.x + f64::from(hearth[0]), origin.origin_m.z + f64::from(hearth[2]));
+            if let Some(life) = self.life.iter().find(|l| l.middle.distance(at) < 1.0) {
+                fire_heat = life.fire_heat(time_s as f64) as f32;
+            }
+        }
         let citizen_count = crowd.people.len() as u32;
         let citizen_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cdlod citizens"),
@@ -1531,10 +1549,14 @@ impl CdlodRenderer {
             sun: [sun.x, sun.y, sun.z, half_width_m],
             eye: [eye_dir.x, eye_dir.y, eye_dir.z, art_px_m],
             world: [TILE_RES as f32, ww_m as f32, wh_m as f32, self.sea_level_m],
-            cam_right: [cam_right.x, cam_right.y, cam_right.z, 0.0],
+            cam_right: [cam_right.x, cam_right.y, cam_right.z, dab_px(half_width_m, out_w) as f32],
             cam_up: [cam_up.x, cam_up.y, cam_up.z, 1.0 / SHADOW_RES as f32],
             hearth,
-            weather: self.weather.uniform(),
+            weather: {
+                let mut w = self.weather.uniform();
+                w[1][3] = fire_heat * (1.0 - 0.45 * self.weather.rain);
+                w
+            },
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
@@ -1548,6 +1570,7 @@ impl CdlodRenderer {
         // river levels clear `cached_tile_rect`, which rebuilds the tile.
         let mut timeless = frame;
         timeless.focus[3] = 0.0;
+        timeless.weather[1][3] = 0.0; // the fire flares without the ground being lit again
         let still = !tile_rebuilt
             && !fog_moved
             && self.last_inputs.as_ref().is_some_and(|(f, d, h)| {
@@ -1779,6 +1802,7 @@ impl CdlodRenderer {
             });
             rpass.set_bind_group(0, &scene_bg, &[]);
             self.ground.draw(&mut rpass, &gf);
+            self.ground.draw_plants(&mut rpass, &gf, half_width_m, art_px_m);
             self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
             self.forest.draw_rail(&mut rpass, &forest_bg, &rail_buf, 0..rail_all, false);
             self.forest.draw_citizens(&mut rpass, &forest_bg, &citizen_buf, citizen_count, false);

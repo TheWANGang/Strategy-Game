@@ -18,6 +18,11 @@ const PROP_SPACING_M: f32 = 6.0;
 const PROP_SCALE: f32 = 2.0;
 // Most solids in one prop.
 const PROP_PRIMS: u32 = 6u;
+const HEARTH_PRIMS: u32 = 14u;
+// The logs people sit on round the hearth take the first slots of the lattice, whose sites (its
+// far corner) never come into view. `SEATS` and `SEAT_M` in citizens_village.rs.
+const HEARTH_SEATS: u32 = 3u;
+const HEARTH_SEAT_M: f32 = 5.6;
 
 struct Site {
     ok: bool,
@@ -93,7 +98,8 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     let is_house = !is_citizen && house < houses;
     let ii = house - houses;
     let is_prop = !is_citizen && !is_house;
-    let is_hearth = is_prop && ii == 0u;
+    let is_hearth = is_prop && ii <= HEARTH_SEATS;
+    let seat_round = f32(ii - 1u) / f32(HEARTH_SEATS);
     if (is_prop && ii >= 1u + PROP_SIDE * PROP_SIDE) || (is_citizen && slot >= arrayLength(&citizen_rows)) {
         return;
     }
@@ -147,6 +153,9 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
             return;
         }
         at[0] = u.hearth.xz + u.origin.xz;
+        if ii > 0u {
+            at[0] += vec2<f32>(cos(seat_round * 6.2831853), sin(seat_round * 6.2831853)) * (HEARTH_SEAT_M - 0.25); // (they sit on its middle, leaning in)
+        }
         reads = 1u;
     } else {
         let ix = i32((ii - 1u) % PROP_SIDE) - i32(PROP_SIDE / 2u);
@@ -209,8 +218,12 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     if is_hearth {
-        prop_sites_out[slot * 2u] = vec4<f32>(u.hearth.x, g[0].r, u.hearth.z, 1.6 * PROP_SCALE);
+        let local = at[0] - u.origin.xz;
+        prop_sites_out[slot * 2u] = vec4<f32>(local.x, g[0].r, local.y, 1.6 * PROP_SCALE);
         prop_sites_out[slot * 2u + 1u] = vec4<f32>(f32(PROP_HEARTH), 0.5, f32(MAT_ROCK), 0.0);
+        if ii > 0u {
+            prop_sites_out[slot * 2u + 1u] = vec4<f32>(f32(PROP_SEAT), seat_round, f32(MAT_BARK), 0.0);
+        }
         return;
     }
     if reads > 0u {
@@ -290,6 +303,12 @@ fn prop_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PropV {
     }
     o.base_size = vec4<f32>(s.base, s.size);
     o.kind_seed = vec3<f32>(f32(s.kind), s.seed, f32(s.mat));
+    if s.kind == PROP_HEARTH {
+        // Room for its flames and smoke.
+        let lo = s.base - vec3<f32>(3.4, 0.6, 3.4);
+        o.clip = screen_box(vp, lo, s.base + vec3<f32>(3.4, 9.0, 3.4), vi % 6u, size);
+        return o;
+    }
     let e = s.size * 0.75;
     o.clip = screen_box(vp, s.base - vec3<f32>(e, s.size * 0.3, e), s.base + vec3<f32>(e, s.size * 1.6, e), vi % 6u, size);
     return o;
@@ -317,7 +336,8 @@ fn hit_prop(s: Site, ro: vec3<f32>, rd: vec3<f32>, shadow: bool) -> PropHit {
     var best: PropHit;
     best.ok = false;
     best.t = 1e30;
-    for (var k = 0u; k < PROP_PRIMS; k++) {
+    let prims = select(PROP_PRIMS, HEARTH_PRIMS, s.kind == PROP_HEARTH);
+    for (var k = 0u; k < prims; k++) {
         let p = prop_prim(s, k);
         if p.r <= 0.0 || (shadow && p.mat == MAT_EMBER) {
             continue;
@@ -333,11 +353,87 @@ fn hit_prop(s: Site, ro: vec3<f32>, rd: vec3<f32>, shadow: bool) -> PropHit {
     return best;
 }
 
+struct FireSeen {
+    shade: i32, // of the ember ramp; -1: nothing
+    smoke: f32, // tone of the smoke; < -9: none
+    p: vec3<f32>,
+}
+
+// The fire along a ray, as far as `most` (where something solid is met).
+fn see_fire(s: Site, ro: vec3<f32>, rd: vec3<f32>, most: f32) -> FireSeen {
+    var o = FireSeen(-1, -10.0, s.base);
+    let heat = u.weather_ground.w;
+    let t = fire_clock();
+    // Sparks first: they are single dabs, over everything.
+    for (var k = 0u; k < FIRE_SPARKS; k++) {
+        let sp = spark_at(k, t, heat);
+        let v = s.base + sp.xyz - ro;
+        let along = dot(v, rd);
+        if sp.w < 0.95 && along < most && length(v - rd * along) < 0.56 * fu.view.y {
+            o.shade = select(3, 5, sp.w < 0.4);
+            o.p = s.base + sp.xyz;
+            return o;
+        }
+    }
+    let span = ray_box(ro, rd, s.base + vec3<f32>(-3.2, 0.0, -3.2), s.base + vec3<f32>(3.2, 8.8, 3.2));
+    let end = min(span.y, most);
+    const STEPS: i32 = 40;
+    let dt = (end - span.x) / f32(STEPS);
+    if dt <= 0.0 {
+        return o;
+    }
+    var sum = 0.0;
+    var murk = 0.0;
+    for (var k = 0; k < STEPS; k++) {
+        let p = ro + rd * (span.x + (f32(k) + 0.5) * dt);
+        let q = p - s.base;
+        let f = flame_at(q, t, heat) * dt;
+        if f > 0.0 && sum == 0.0 {
+            o.p = p;
+        }
+        sum += f;
+        if murk == 0.0 || sum == 0.0 {
+            let m = fire_smoke_at(q, t, heat) * dt;
+            if m > 0.0 && murk == 0.0 && sum == 0.0 {
+                o.p = p;
+            }
+            murk += m;
+        }
+    }
+    o.shade = flame_shade(sum);
+    if o.shade < 0 && murk > 0.16 {
+        // Smoke has no half-tones either: thin smoke is a scatter of dabs.
+        let c = vec2<i32>(floor(vec2<f32>(dot(o.p, u.cam_right.xyz), dot(o.p, u.cam_up.xyz)) / fu.view.y));
+        if f32((c.x + c.y) & 1) * 0.35 + 0.16 < murk {
+            o.smoke = -0.3 - 0.9 * clamp(murk, 0.0, 1.0);
+        }
+    }
+    return o;
+}
+
 @fragment
 fn fs_prop(i: PropV) -> GOut {
     let s = site_of(i);
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, s.base), fu.size.xy);
     let h = hit_prop(s, ray[0], ray[1], false);
+    if s.kind == PROP_HEARTH {
+        // Flames wrap round the logs: what burns just behind one also licks over it.
+        let wrap = select(0.0, 0.22, h.ok && h.prim.mat == MAT_BARK);
+        let fire = see_fire(s, ray[0], ray[1], h.t + wrap);
+        if fire.shade >= 0 || fire.smoke > -9.0 {
+            var f: GOut;
+            f.albedo = gbuf(MAT_EMBER, f32(fire.shade) - 3.0, 0.0);
+            f.albedo.b = 1.0;
+            if fire.shade < 0 {
+                f.albedo = gbuf(MAT_SMOKE, fire.smoke, 0.0);
+            }
+            f.normal = vec4<f32>(0.5, 1.0, 0.5, 0.50);
+            let clip = u.view_proj * vec4<f32>(fire.p, 1.0);
+            f.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+            f.dab = vec4<f32>(fire.p, 1.0);
+            return f;
+        }
+    }
     if !h.ok {
         discard;
     }
@@ -348,12 +444,19 @@ fn fs_prop(i: PropV) -> GOut {
     }
     var o: GOut;
     // A little shade where a solid meets the ground.
-    let low = clamp(1.0 - (p.y - s.base.y) / max(s.size * 0.25, 0.1), 0.0, 1.0);
+    let low = select(clamp(1.0 - (p.y - s.base.y) / max(s.size * 0.25, 0.1), 0.0, 1.0), 0.0, s.kind == PROP_HEARTH || s.kind == PROP_SEAT);
     o.albedo = gbuf(skin.mat, skin.tone - low * 1.6, 0.0);
-    if h.prim.mat == MAT_EMBER {
-        o.albedo.b = 1.0; // emissive: unlit
-    }
     o.normal = vec4<f32>(skin.n * 0.5 + 0.5, 0.92);
+    if s.kind == PROP_HEARTH && h.prim.mat != MAT_ROCK {
+        // Coals and logs are one burning heap: glowing lumps (unlit), and char between them.
+        let glow = coal_shade(p - s.base, fire_clock(), u.weather_ground.w, h.prim.mat == MAT_BARK);
+        o.albedo = gbuf(MAT_BARK, -1.6, 0.0);
+        o.normal.w = 0.88; // no outline
+        if glow >= 0 {
+            o.albedo = gbuf(MAT_EMBER, f32(glow) - 3.0, 0.0);
+            o.albedo.b = 1.0;
+        }
+    }
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
     o.dab = vec4<f32>(p, 1.0);

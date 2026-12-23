@@ -15,15 +15,12 @@
 // each dab is the object as seen along the ray through the dab's centre. A dab is one
 // depth, one normal, one colour; the light pass shades it once (g_dab: its centre).
 
-// Screen pixels per art pixel: the side of a dab (ART_SCALE in mod.rs).
-const ART_PX: f32 = 3.0;
-
 // The centre (in pixels) of the dab holding pixel `frag`, on the dab grid anchored at the
 // local point `anchor`.
 fn dab_centre(frag: vec2<f32>, anchor: vec3<f32>) -> vec2<f32> {
     let c = u.view_proj * vec4<f32>(anchor, 1.0);
     let a = round(vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * fu.size.xy);
-    return a + (floor((frag - a) / ART_PX) + 0.5) * ART_PX;
+    return a + (floor((frag - a) / dab_px()) + 0.5) * dab_px();
 }
 
 
@@ -107,7 +104,7 @@ fn screen_box(vp: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>, k: u32, size: vec2<
         mn = min(mn, n);
         mx = max(mx, n);
     }
-    let pad = 2.0 * (ART_PX + 1.0) / size;
+    let pad = 2.0 * (dab_px() + 1.0) / size;
     mn = vec3<f32>(mn.xy - pad, mn.z);
     mx = vec3<f32>(mx.xy + pad, mx.z);
     if any(mx.xy < vec2<f32>(-1.0)) || any(mn.xy > vec2<f32>(1.0)) || mx.z < 0.0 || mn.z > 1.0 {

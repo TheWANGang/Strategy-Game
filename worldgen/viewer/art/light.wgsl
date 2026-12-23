@@ -28,7 +28,8 @@ const LIGHT_TEXTURE_BUDGET: f32 = 1.0;
 // A cast shadow drops this many steps, crisply; foliage lets light through and drops less.
 const SHADOW_DROP: f32 = 2.0;
 const SHADOW_DROP_FOLIAGE: f32 = 1.0;
-// Rock's darkest shades read black, so its shadow stops a half step higher.
+// Rock's darkest shades read black, so its shadow stops a half step higher; earth and paving
+// likewise, or the stones and their joints would fall into one shade.
 const SHADOW_DROP_ROCK: f32 = 1.5;
 // Sky occlusion (gorges, under canopies) and contact shade, in steps at full strength.
 const SKY_SHADE: f32 = 2.2;
@@ -49,7 +50,7 @@ const OUTLINE_MAX_LEVEL: f32 = 1.0;
 const CRAG_LIP_COS: f32 = 0.86;
 const CRAG_LIP_LIFT: f32 = 0.6;
 // Hearth glow: a warm lift round a settlement's fire, only at close zooms.
-const FIRE_GLOW: f32 = 0.9;
+const FIRE_GLOW: f32 = 0.25; // (what flickers and throws shadows is `fire_wash`)
 const FIRE_GLOW_FALLOFF_M2: f32 = 420.0;
 const FIRE_FLAME_HEIGHT_M: f32 = 3.5;
 const FIRE_GLOW_MAX_HALF_WIDTH_M: f32 = 3200.0;
@@ -91,7 +92,7 @@ fn light_level(l: LightIn) -> f32 {
     var shadow = 0.0;
     if l.sun_vis < 0.5 {
         level = min(level, LIGHT_FLAT);
-        shadow = select(select(SHADOW_DROP, SHADOW_DROP_ROCK, l.id == MAT_ROCK), SHADOW_DROP_FOLIAGE, foliage);
+        shadow = select(select(SHADOW_DROP, SHADOW_DROP_ROCK, l.id == MAT_ROCK || l.id == MAT_SOIL || l.id == MAT_RUBBLE), SHADOW_DROP_FOLIAGE, foliage);
         shadow *= mix(1.0, CLOUD_SHADOW_KEEP, l.cloud);
     }
     let sky = (1.0 - l.sky_vis) * select(SKY_SHADE, SKY_SHADE_FOLIAGE, foliage);
@@ -123,4 +124,26 @@ fn emissive_shade(tone: f32) -> i32 {
 // flat colour under trees. The band is the shade.
 fn water_shade(band: i32) -> i32 {
     return max(band, 0);
+}
+
+// --- Firelight ---------------------------------------------------------------------------
+// The fire's own light on what stands and lies about it, over the finished picture, so it can
+// flicker without the ground being lit again. The one light that adds colour: a wash of the
+// fire's, in a few flat steps, strong on dark things and faint on what the sun already lights.
+
+const FIRE_REACH_M: f32 = 15.0;
+const FIRE_WASH_STEPS: f32 = 6.0;
+
+// How bright the fire is just now, `heat` being how well it burns.
+fn fire_flicker(heat: f32, t: f32) -> f32 {
+    let f = floor(t * 14.0) / 14.0;
+    return heat * (0.93 + 0.09 * sin(f * 11.0) * sin(f * 4.3) + 0.06 * sin(f * 23.0));
+}
+
+// `amount`: light that reaches a dab, 0..1 or so; `jitter`: 0..1, fixed to the dab.
+fn fire_wash(col: vec3<f32>, amount: f32, jitter: f32) -> vec3<f32> {
+    let a = floor(amount * FIRE_WASH_STEPS + 0.25 + 0.5 * jitter) / FIRE_WASH_STEPS;
+    let lum = dot(col, vec3<f32>(0.3, 0.6, 0.1));
+    let k = a * mix(1.0, 0.10, smoothstep(0.22, 0.6, lum));
+    return col * (1.0 + k * vec3<f32>(1.15, 0.45, -0.12)) + k * vec3<f32>(0.10, 0.035, 0.0);
 }

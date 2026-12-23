@@ -28,8 +28,9 @@ const B_HEADER: u32 = 8u;
 const B_REGIONS: u32 = 256u;
 
 // Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
-// Screen pixels per art pixel: the side of a dab (ART_SCALE in mod.rs).
-const ART_PX: i32 = 3;
+fn art_px() -> i32 {
+    return i32(dab_px());
+}
 
 @vertex
 fn vs_light(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
@@ -170,7 +171,7 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
     var parcel_edge = false;
     for (var ring = 1; ring <= 3; ring++) {
         for (var k = 0; k < 4; k++) {
-            let q = clamp(lp + dirs[k] * (ART_PX * ring), vec2<i32>(0), size - 1);
+            let q = clamp(lp + dirs[k] * (art_px() * ring), vec2<i32>(0), size - 1);
             let dq = textureLoad(g_dab, q, 0);
             if dq.w > 0.5 {
                 let pq = parcel_at_m(dq.xz + u.origin.xz);
@@ -226,7 +227,7 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if fog_is_on() {
         col = fogged(px, size).rgb;
     } else {
-        col = scene_px(px, size).rgb;
+        col = firelight(px, size, scene_px(px, size)).rgb;
     }
     if !any_weather() {
         return vec4<f32>(col, 1.0);
@@ -308,7 +309,7 @@ fn fogged(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
         return vec4<f32>(veiled(scene_px(px, size).rgb, air, thick, clump, buried), 1.0);
     }
 
-    var c = scene_px(px, size).rgb;
+    var c = firelight(px, size, scene_px(px, size)).rgb;
     if v.x > -900.0 && fog_sun(xz, dab.y) < 0.5 {
         c = under_fog(c);
     }
@@ -321,6 +322,65 @@ fn fogged(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
         c = mix(c, fog, floor(VEIL_THIN * VEIL_STEPS + clump) / VEIL_STEPS);
     }
     return vec4<f32>(c, 1.0);
+}
+
+// The hearth's light on a pixel's dab, less what stands between them: a short walk from the dab
+// to the flames against the depth buffer, so people throw shadows outwards as they come and go.
+fn firelight(px: vec2<i32>, size: vec2<i32>, col: vec4<f32>) -> vec4<f32> {
+    let dab = textureLoad(g_dab, px, 0);
+    if u.hearth.w < 0.5 || u.eye.w > 1.0 || dab.w < 0.5 {
+        return col;
+    }
+    let away = u.hearth.xz - dab.xz;
+    let r = length(away);
+    if r > FIRE_REACH_M {
+        return col;
+    }
+    let is_ground = dab.w > 2.5;
+    if !is_ground {
+        let g = textureLoad(g_albedo, px, 0);
+        if g.b > 0.5 || u32(round(g.r * 255.0)) == MAT_SMOKE {
+            return col;
+        }
+    }
+    let to = vec3<f32>(away.x, 1.3, away.y) / length(vec3<f32>(away.x, 1.3, away.y));
+    var facing = 0.7;
+    if !is_ground {
+        // The true shape, from where the neighbouring dabs lie (people's normals are flattened
+        // for the sun).
+        let lp = pixel_of(dab.xyz, size);
+        let a = textureLoad(g_dab, clamp(lp + vec2<i32>(art_px(), 0), vec2<i32>(0), size - 1), 0).xyz
+            - textureLoad(g_dab, clamp(lp - vec2<i32>(art_px(), 0), vec2<i32>(0), size - 1), 0).xyz;
+        let b = textureLoad(g_dab, clamp(lp - vec2<i32>(0, art_px()), vec2<i32>(0), size - 1), 0).xyz
+            - textureLoad(g_dab, clamp(lp + vec2<i32>(0, art_px()), vec2<i32>(0), size - 1), 0).xyz;
+        var n = cross(a, b);
+        n = select(-n, n, dot(n, u.eye.xyz) > 0.0);
+        n = select(u.eye.xyz, n / max(length(n), 1e-6), length(n) > 1e-6 && max(length(a), length(b)) < 1.2);
+        facing = clamp(0.35 + dot(n, to) * 0.95, 0.0, 1.0);
+    }
+    var clear = 1.0;
+    if r > 1.8 {
+        let foot = dab.xyz + vec3<f32>(0.0, 0.12, 0.0);
+        let start = select(0.45, 0.12, is_ground); // clear of one's own body
+        for (var k = 0; k < 16; k++) {
+            let t = mix(start / r, 1.0 - 1.7 / r, (f32(k) + 0.5) / 16.0);
+            let p = foot + vec3<f32>(away.x * t, 1.1 * t, away.y * t);
+            let q = pixel_of(p, size);
+            let there = textureLoad(g_dab, q, 0);
+            if there.w > 0.5 && there.w < 1.5 {
+                let g = textureLoad(g_albedo, q, 0);
+                let front = dot(there.xyz - p, u.eye.xyz);
+                if front > -0.35 && front < 0.8 && g.b < 0.5 && u32(round(g.r * 255.0)) != MAT_SMOKE {
+                    clear = 0.0;
+                    break;
+                }
+            }
+        }
+    }
+    let edge = 1.0 - smoothstep(0.6, 1.0, r / FIRE_REACH_M);
+    let amount = fire_flicker(u.weather_ground.w, u.focus.w) * 10.0 / (r * r + 10.0) * facing * edge * mix(0.12, 1.0, clear);
+    let jitter = hash2(vec2<i32>(floor((dab.xz + dab.y) / max(u.eye.w, 0.03))), 95u);
+    return vec4<f32>(fire_wash(col.rgb, amount, jitter), col.a);
 }
 
 fn scene_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
@@ -385,7 +445,7 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     var occ_near = 0.0;
     var occ_far = 0.0;
     for (var k = 0; k < 8; k++) {
-        let q0 = clamp(lp + dirs[k] * 2 * ART_PX, vec2<i32>(0), size - 1);
+        let q0 = clamp(lp + dirs[k] * 2 * art_px(), vec2<i32>(0), size - 1);
         let d0 = textureLoad(g_depth, q0, 0);
         if d0 < 1.0 {
             let v0 = local_at(q0, size, d0) - light_pos;
@@ -394,7 +454,7 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
                 occ_near += max(dot(n, v0 / len0) - 0.12, 0.0) * (1.0 - len0 / reach_near);
             }
         }
-        let q1 = clamp(lp + dirs[k] * 9 * ART_PX, vec2<i32>(0), size - 1);
+        let q1 = clamp(lp + dirs[k] * 9 * art_px(), vec2<i32>(0), size - 1);
         let d1 = textureLoad(g_depth, q1, 0);
         if d1 < 1.0 {
             let v1 = local_at(q1, size, d1) - light_pos;
@@ -429,7 +489,7 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     // The surface's broad light, from the normals of the neighbouring art pixels on the same
     // surface, for the contrast budget.
     {
-        let step = ART_PX * 2;
+        let step = art_px() * 2;
         let nb = array<vec2<i32>, 4>(
             vec2<i32>(step, 0), vec2<i32>(-step, 0), vec2<i32>(0, step), vec2<i32>(0, -step),
         );
@@ -454,8 +514,8 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
             vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
         );
         for (var k = 0; k < 4; k++) {
-            let q = clamp(lp + offs[k] * ART_PX, vec2<i32>(0), size - 1);
-            let back = clamp(lp - offs[k] * ART_PX, vec2<i32>(0), size - 1);
+            let q = clamp(lp + offs[k] * art_px(), vec2<i32>(0), size - 1);
+            let back = clamp(lp - offs[k] * art_px(), vec2<i32>(0), size - 1);
             let dq = textureLoad(g_depth, q, 0);
             let db = textureLoad(g_depth, back, 0);
             let behind = dq - dl > 0.0024;
