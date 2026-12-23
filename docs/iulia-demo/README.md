@@ -32,18 +32,20 @@ The first build takes a few minutes. On Windows, or to pick your own world, leav
 `continents` is the kind of world and `42` its seed. The demo is tried out on this one; others
 should work, as long as the world has a settlement.
 
-It also compiles for the browser (add `?town=1` to the address, see the
-[viewer's README](../../worldgen/viewer/README.md#run-locally)), but nobody has played it there
-yet.
+To build the browser version yourself, see the
+[viewer's README](../../worldgen/viewer/README.md#run-locally) and add `?town=1` to the address.
 
 ## How to play
 
-The game starts paused, with 8 peasants, 2 houses and some supplies.
+You look after two villages, Ashby and Millbrook, in neighbouring parcels with a road between them.
+The game starts paused; each village has 8 peasants, 2 houses and some supplies of its own.
 
 | Control | Does |
 |---------|------|
 | Space | Pause and go on |
 | 1 / 2 / 3 | Speed: 1×, 3×, 10× |
+| V, or a village's name in the panel | Go to the other village |
+| R | Back to the middle of this one |
 | Click a building in the panel, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
 | Drag, right-drag, scroll | Pan, rotate, zoom |
@@ -57,6 +59,9 @@ The game starts paused, with 8 peasants, 2 houses and some supplies.
   in doubt, take their jobs away and they will feed themselves.
 - **For meat,** hunt, or keep animals: an animal farm turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
+- **To send goods** to the other village, build a marketplace, then use the buttons beside your
+  stock. They leave at once and arrive some days later. Only the sender needs a marketplace.
+- A village's name turns red when life there is too hard.
 - Hover over things in the panel for their numbers.
 
 ## Where it stands
@@ -71,7 +76,9 @@ The game starts paused, with 8 peasants, 2 houses and some supplies.
 | Decrees and laws | Not started: jobs are set by number, and most buildings placed by hand |
 | Refugees | Not started: people who leave just disappear |
 | Townfolk and clerics, town houses, schools, universities | Not started |
-| Production chains, fertility, trade routes | Not started |
+| Two villages, each with its own stock, sending goods by road | Done, one load at a time |
+| Standing trade routes | Not started |
+| Production chains, fertility | Not started |
 | Animal husbandry | Done, for meat only |
 | Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
 | Building graphics | Placeholders |
@@ -173,8 +180,8 @@ on the resources available in the future.
 - **Farm:** placed automatically if more farmers are needed.
 - **Church:** if a priest is requested and no pop with basic education is available, pops
   educate themselves to fill the role, one at a time.
-- **Marketplace:** will be a centre of trade when trade routes are added, and will be expanded in
-  the future.
+- **Marketplace:** lets the village send goods to others ([below](#villages-and-trade)), and will be
+  expanded in the future.
 
 The other tiers will be described later.
 
@@ -186,6 +193,15 @@ into meat at **3 to 1**.
 
 By the numbers so far that is dear. Growing the feed takes far more hands than herding: of 40
 people who all work, some 11 can have meat from animals, against 25 from hunting with three buildings near each cabin.
+
+### Villages and trade
+
+Each parcel has its own town, with its own people and its own resources. Towns share nothing by
+themselves. A town with a marketplace can send any of its goods to another along the road.
+
+In the demo there are two, in parcels that touch where there is room. Goods cover 200 m of road a
+day, and sending them takes no people and costs nothing. Their labels show where they are on the
+road; there are no carts yet.
 
 ### Population
 
@@ -226,12 +242,17 @@ one for each person, dressed for their job and mostly at it. They stand still wh
    for 1 meat too dear?
 7. How high are the education caps of schools and universities?
 8. Which buildings besides farms are built automatically?
+9. Does sending goods take people or carts, and can a load be sent again every few days by itself?
+10. Can people move from one village to another?
 
 ## For developers
 
 - **Rules:** [`crates/sim/src/town`](../../crates/sim/src/town/mod.rs), pure and deterministic, one
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
+- **Two villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them and what is on the
+  road. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds the second one's place.
+  Where a world has no room for it, the demo is played with one.
 - **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
   panel, the clicks, and which placeholder graphic each building uses.
 - **Tests:**

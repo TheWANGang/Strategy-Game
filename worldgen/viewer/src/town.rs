@@ -1,4 +1,5 @@
-//! The village demo (ADR 0032): `sim::town` played on the first settlement of the world.
+//! The village demo (ADR 0032): `sim::town` played on the first settlement of the world and one
+//! in the parcel beside it, with a road between them.
 //!
 //! The rules live in the sim, which knows plots only by number. Here is the rest: how long a
 //! day lasts, which plot of the settlement each number is, how a building looks as it goes up
@@ -7,13 +8,14 @@
 use eframe::egui;
 use glam::DVec2;
 use sim::ecs::Permille;
+use sim::town::county::{County, SendError, Shipment};
 use sim::town::{
     BEDS, Building, BuildingKind, Command, CommandError, Event, FEEDS, GRAIN_PER_MEAT, Good, Ground, Group, Job, KEPT_DAYS,
     LEAVES_AFTER, Mood, Need, PlotId, SCARCE, SEATS, Town,
 };
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
-use crate::cdlod::{Folk, Trade};
+use crate::cdlod::{Folk, PlayedVillage, Trade};
 use crate::world::Terrain;
 
 /// How long a day lasts at normal speed.
@@ -50,112 +52,33 @@ impl Plot {
     }
 }
 
-pub struct TownPlay {
-    town: Town,
+/// What the villages are called: placeholders, until places have names.
+const NAMES: [&str; 2] = ["Ashby", "Millbrook"];
+/// How much of a good one click sends; the last button sends all there is.
+const LOADS: [u32; 2] = [10, 50];
+
+/// One of the villages: what the rules do not know of it. Its number is the same as in
+/// `County::towns`.
+struct Village {
+    name: &'static str,
+    /// Its number for the renderer.
+    settlement: usize,
+    hearth: DVec2,
     plots: Vec<Plot>,
-    paused: bool,
-    speed: usize,
-    /// Days that have passed on the clock but not yet in the sim.
-    owed: f32,
-    /// The clock that people on screen go by (s).
-    people_s: f64,
-    /// Who they are, as last shown to the renderer: as many as live here, at the same jobs.
+    /// Who lives there, as last shown to the renderer: as many as there are, at the same jobs.
     folk: Vec<Folk>,
     /// How many there have ever been.
     names: u32,
-    tool: Option<Tool>,
-    /// The plot under the pointer.
-    hover: Option<usize>,
-    /// Why the last order was refused.
-    refusal: Option<String>,
-    /// What has happened, the latest last.
-    log: Vec<(u64, String, egui::Color32)>,
 }
 
-impl TownPlay {
-    /// Founds a village on what `CdlodRenderer::clear_for_game` says can be built on. It
-    /// starts paused, so there is time to look round. `trees` says how much of the land round
-    /// a place is wooded, from 0 to 1 (`trees_round`).
-    pub fn new(seed: u64, sites: Vec<Site>, trees: impl Fn(DVec2) -> f64) -> Self {
-        // The sim has no fractions of a metre, and only distances matter to it.
-        let from = sites.first().map_or(DVec2::ZERO, |s| s.middle);
-        let plot = |s: &Site| {
-            let at = (s.middle - from).round();
-            sim::town::Plot {
-                id: PlotId(s.parcel as u32),
-                ground: if s.is_field { Ground::Field } else { Ground::Village },
-                at: (at.x as i32, at.y as i32),
-                trees: Permille::new((trees(s.middle).clamp(0.0, 1.0) * 1000.0).round() as u16),
-            }
-        };
-        let town = Town::found(seed, sites.iter().map(plot));
-        let bare = |site: Site| {
-            let purpose = if site.is_field { Purpose::Farmland } else { Purpose::Residential };
-            Plot { shown: ParcelState::sound(purpose, 0), site }
-        };
-        Self {
-            town,
-            plots: sites.into_iter().map(bare).collect(),
-            paused: true,
-            speed: 0,
-            owed: 0.0,
-            people_s: 0.0,
-            folk: Vec::new(),
-            names: 0,
-            tool: None,
-            hover: None,
-            refusal: None,
-            log: Vec::new(),
-        }
-    }
-
-    /// Lets `dt` seconds pass.
-    pub fn advance(&mut self, dt: f32) {
-        if self.paused {
-            return;
-        }
-        self.people_s += f64::from(dt.min(0.25) * PACES[self.speed]);
-        self.owed += dt * SPEEDS[self.speed] / DAY_S;
-        for _ in 0..MOST_DAYS {
-            if self.owed < 1.0 {
-                break;
-            }
-            self.owed -= 1.0;
-            for e in self.town.step(&[]) {
-                self.note(e);
-            }
-        }
-        // What could not be caught up with is let go.
-        self.owed = self.owed.min(1.0);
-    }
-
-    /// The parcels that should look different from last time, for `CdlodRenderer::set_parcel`.
-    pub fn changes(&mut self) -> Vec<(usize, ParcelState)> {
-        let mut out = Vec::new();
-        for p in &mut self.plots {
-            let now = match self.town.building_on(PlotId(p.site.parcel as u32)) {
-                Some((_, b)) => look(&b),
-                None => ParcelState { level: 0, ..p.shown },
-            };
-            if now != p.shown {
-                p.shown = now;
-                out.push((p.site.parcel, now));
-            }
-        }
-        out
-    }
-
-    pub fn people_s(&self) -> f64 {
-        self.people_s
-    }
-
-    /// Who is to be seen in the village, if that has changed. The rules know only groups; here
+impl Village {
+    /// Who is to be seen here, if that has changed. The rules know only groups; here
     /// there is a body for each of their people, and as few as can be change job or house at a
     /// time, since whoever does is somewhere else at once.
-    pub fn new_folk(&mut self) -> Option<Vec<Folk>> {
+    fn new_folk(&mut self, town: &Town) -> Option<Vec<Folk>> {
         let trades = [None].into_iter().chain(Job::ALL.map(Some));
         let mut wanted: Vec<(Trade, u32)> = trades
-            .map(|job| (trade(job), job.map_or(self.town.idle(), |j| self.town.workers(j))))
+            .map(|job| (trade(job), job.map_or(town.idle(), |j| town.workers(j))))
             .collect();
         let (mut folk, mut free) = (Vec::new(), Vec::new());
         for f in &self.folk {
@@ -171,7 +94,7 @@ impl TownPlay {
             for _ in 0..n {
                 let f = free.pop().unwrap_or_else(|| {
                     self.names += 1;
-                    Folk { id: self.names.wrapping_mul(0x9E37_79B1), trade, home: None }
+                    Folk { id: (self.names * NAMES.len() as u32 + self.settlement.min(1) as u32).wrapping_mul(0x9E37_79B1), trade, home: None }
                 });
                 folk.push(Folk { trade, ..f });
             }
@@ -179,7 +102,7 @@ impl TownPlay {
         folk.sort_by_key(|f| f.id);
         // A bed for everybody, as far as they go; nobody moves who need not.
         let houses = self.plots.iter().filter(|p| {
-            let on = self.town.building_on(p.id());
+            let on = town.building_on(p.id());
             on.is_some_and(|(_, b)| b.kind == BuildingKind::House && b.is_finished())
         });
         let mut beds: Vec<(usize, u32)> = houses.map(|p| (p.site.parcel, BEDS)).collect();
@@ -201,8 +124,156 @@ impl TownPlay {
             folk
         })
     }
+}
 
-    fn note(&mut self, e: Event) {
+pub struct TownPlay {
+    county: County,
+    villages: Vec<Village>,
+    /// The village that the panel and the tools are for.
+    here: usize,
+    /// The road between the villages, from the first to the second.
+    road: Vec<DVec2>,
+    paused: bool,
+    speed: usize,
+    /// Days that have passed on the clock but not yet in the sim.
+    owed: f32,
+    /// The clock that people on screen go by (s).
+    people_s: f64,
+    tool: Option<Tool>,
+    /// The plot under the pointer.
+    hover: Option<usize>,
+    /// Why the last order was refused.
+    refusal: Option<String>,
+    /// What has happened, the latest last.
+    log: Vec<(u64, String, egui::Color32)>,
+}
+
+impl TownPlay {
+    /// Founds the villages on what `CdlodRenderer::found_villages` says can be built on, with
+    /// `road` between them. It starts paused, so there is time to look round. `trees` says how
+    /// much of the land round a place is wooded, from 0 to 1 (`trees_round`).
+    pub fn new(seed: u64, played: Vec<PlayedVillage>, road: Vec<DVec2>, trees: impl Fn(DVec2) -> f64) -> Self {
+        let found = |(k, v): (usize, &PlayedVillage)| {
+            // The sim has no fractions of a metre, and only distances matter to it.
+            let plot = |s: &Site| {
+                let at = (s.middle - v.hearth).round();
+                sim::town::Plot {
+                    id: PlotId(s.parcel as u32),
+                    ground: if s.is_field { Ground::Field } else { Ground::Village },
+                    at: (at.x as i32, at.y as i32),
+                    trees: Permille::new((trees(s.middle).clamp(0.0, 1.0) * 1000.0).round() as u16),
+                }
+            };
+            Town::found(seed.wrapping_add(k as u64), v.sites.iter().map(plot))
+        };
+        let towns = played.iter().enumerate().map(found).collect();
+        let road_m: f64 = road.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let bare = |site: Site| {
+            let purpose = if site.is_field { Purpose::Farmland } else { Purpose::Residential };
+            Plot { shown: ParcelState::sound(purpose, 0), site }
+        };
+        let village = |(v, name): (PlayedVillage, &'static str)| Village {
+            name,
+            settlement: v.settlement,
+            hearth: v.hearth,
+            plots: v.sites.into_iter().map(bare).collect(),
+            folk: Vec::new(),
+            names: 0,
+        };
+        Self {
+            county: County::new(towns, road_m.round() as u32),
+            villages: played.into_iter().zip(NAMES).map(village).collect(),
+            here: 0,
+            road,
+            paused: true,
+            speed: 0,
+            owed: 0.0,
+            people_s: 0.0,
+            tool: None,
+            hover: None,
+            refusal: None,
+            log: Vec::new(),
+        }
+    }
+
+    /// The village the player is looking after now.
+    fn town(&self) -> &Town {
+        &self.county.towns[self.here]
+    }
+
+    fn plots(&self) -> &[Plot] {
+        &self.villages[self.here].plots
+    }
+
+    /// Turns to another village.
+    fn go_to(&mut self, village: usize) {
+        if village != self.here && village < self.villages.len() {
+            self.here = village;
+            self.hover = None;
+            self.put_tool_away();
+        }
+    }
+
+    /// The number of the village turned to, and where it is.
+    pub fn place(&self) -> (usize, DVec2) {
+        (self.here, self.villages[self.here].hearth)
+    }
+
+    /// Lets `dt` seconds pass.
+    pub fn advance(&mut self, dt: f32) {
+        if self.paused {
+            return;
+        }
+        self.people_s += f64::from(dt.min(0.25) * PACES[self.speed]);
+        self.owed += dt * SPEEDS[self.speed] / DAY_S;
+        for _ in 0..MOST_DAYS {
+            if self.owed < 1.0 {
+                break;
+            }
+            self.owed -= 1.0;
+            let (events, delivered) = self.county.step();
+            for (village, e) in events {
+                self.note(village, e);
+            }
+            for d in delivered {
+                let what = format!("{} {} came from {}", d.amount, good_name(d.good).to_lowercase(), self.villages[d.from].name);
+                self.write(d.to, what, GOOD);
+            }
+        }
+        // What could not be caught up with is let go.
+        self.owed = self.owed.min(1.0);
+    }
+
+    /// The parcels that should look different from last time, for `CdlodRenderer::set_parcel`:
+    /// the settlement, the parcel and how it is.
+    pub fn changes(&mut self) -> Vec<(usize, usize, ParcelState)> {
+        let mut out = Vec::new();
+        for (v, town) in self.villages.iter_mut().zip(&self.county.towns) {
+            for p in &mut v.plots {
+                let now = match town.building_on(p.id()) {
+                    Some((_, b)) => look(&b),
+                    None => ParcelState { level: 0, ..p.shown },
+                };
+                if now != p.shown {
+                    p.shown = now;
+                    out.push((v.settlement, p.site.parcel, now));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn people_s(&self) -> f64 {
+        self.people_s
+    }
+
+    /// Who is to be seen in each settlement where that has changed.
+    pub fn new_folk(&mut self) -> Vec<(usize, Vec<Folk>)> {
+        let all = self.villages.iter_mut().zip(&self.county.towns);
+        all.filter_map(|(v, town)| Some((v.settlement, v.new_folk(town)?))).collect()
+    }
+
+    fn note(&mut self, village: usize, e: Event) {
         let (text, colour) = match e {
             Event::Finished { kind, .. } => (format!("{} finished", building_name(kind)), GOOD),
             Event::RanOut { good } => (format!("The village ran out of {}", good_name(good).to_lowercase()), POOR),
@@ -211,14 +282,20 @@ impl TownPlay {
             Event::Left => ("Somebody left: life here was too hard".to_string(), POOR),
             Event::Refused { why, .. } => (refusal(why), FAIR),
         };
-        self.log.push((self.town.tick, text, colour));
+        self.write(village, text, colour);
+    }
+
+    /// Puts a line in the log, with the village's name if there are more.
+    fn write(&mut self, village: usize, text: String, colour: egui::Color32) {
+        let text = if self.villages.len() > 1 { format!("{}: {text}", self.villages[village].name) } else { text };
+        self.log.push((self.county.towns[village].tick, text, colour));
         if self.log.len() > LOG_LINES {
             self.log.remove(0);
         }
     }
 
     fn order(&mut self, c: Command) {
-        self.refusal = self.town.apply(&c).err().map(refusal);
+        self.refusal = self.county.towns[self.here].apply(&c).err().map(refusal);
     }
 
     /// The pointer is over this place on the ground, or not over the world at all.
@@ -229,10 +306,10 @@ impl TownPlay {
         };
         // Farmland reaches in a little under the plots beside it: where two lie over each
         // other it is the one the tool can be used on, or else the one something stands on.
-        let under = (0..self.plots.len()).filter(|k| holds(&self.plots[*k].site.outline, p));
+        let under = (0..self.plots().len()).filter(|k| holds(&self.plots()[*k].site.outline, p));
         self.hover = under.max_by_key(|k| {
-            let plot = &self.plots[*k];
-            let built = self.town.building_on(plot.id()).is_some();
+            let plot = &self.plots()[*k];
+            let built = self.town().building_on(plot.id()).is_some();
             (self.is_usable(plot), built, !plot.site.is_field, std::cmp::Reverse(*k))
         });
     }
@@ -240,8 +317,8 @@ impl TownPlay {
     /// Whether the tool in hand can be used on a plot.
     fn is_usable(&self, p: &Plot) -> bool {
         match self.tool {
-            Some(Tool::Build(kind)) => self.town.can_build(p.id(), kind).is_ok(),
-            Some(Tool::Demolish) => self.town.building_on(p.id()).is_some(),
+            Some(Tool::Build(kind)) => self.town().can_build(p.id(), kind).is_ok(),
+            Some(Tool::Demolish) => self.town().building_on(p.id()).is_some(),
             None => false,
         }
     }
@@ -249,7 +326,7 @@ impl TownPlay {
     /// A click on the world: whatever the tool in hand does to the plot under the pointer.
     pub fn click(&mut self) {
         let (Some(tool), Some(at)) = (self.tool, self.hover) else { return };
-        let plot = self.plots[at].id();
+        let plot = self.plots()[at].id();
         self.order(match tool {
             Tool::Build(kind) => Command::Build { plot, kind },
             Tool::Demolish => Command::Demolish { plot },
@@ -270,6 +347,9 @@ impl TownPlay {
                 (self.speed, self.paused) = (n, false);
             }
         }
+        if i.key_pressed(egui::Key::V) {
+            self.go_to((self.here + 1) % self.villages.len());
+        }
         if i.key_pressed(egui::Key::Escape) {
             self.put_tool_away();
         }
@@ -279,8 +359,8 @@ impl TownPlay {
     /// the pointer. `to_screen` says where a place on the ground is drawn.
     pub fn overlay(&self, painter: &egui::Painter, to_screen: impl Fn(DVec2) -> egui::Pos2) {
         let outline = |p: &Plot| p.site.outline.iter().map(|c| to_screen(*c)).collect::<Vec<_>>();
-        for (k, p) in self.plots.iter().enumerate() {
-            let on = self.town.building_on(p.id()).map(|(_, b)| b);
+        for (k, p) in self.plots().iter().enumerate() {
+            let on = self.town().building_on(p.id()).map(|(_, b)| b);
             let usable = self.is_usable(p);
             let hovered = self.hover == Some(k);
             if usable || (hovered && (on.is_some() || self.tool.is_some())) {
@@ -298,7 +378,7 @@ impl TownPlay {
             if let (true, true, Some(Tool::Build(kind))) = (usable, hovered, self.tool)
                 && let Some(good) = kind.makes().filter(|_| kind.ground() == Ground::Village)
             {
-                let suits = self.town.suits(p.id(), kind);
+                let suits = self.town().suits(p.id(), kind);
                 let makes = suits.of(FEEDS * good.ration());
                 label(painter, to_screen(p.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), FREE);
             }
@@ -314,11 +394,53 @@ impl TownPlay {
         }
     }
 
+    /// What is on the road, where it has got to, and what stands in the villages not turned to.
+    pub fn far_overlay(&self, painter: &egui::Painter, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+        for (k, v) in self.villages.iter().enumerate() {
+            if k != self.here {
+                label(painter, to_screen(v.hearth), format!("{} (V to go there)", v.name), egui::Color32::WHITE);
+            }
+        }
+        for (k, s) in self.county.shipments().iter().enumerate() {
+            let gone = (s.days - s.left) as f32 + self.owed.clamp(0.0, 1.0);
+            let share = f64::from(gone / s.days as f32);
+            let at = along(&self.road, if s.from == 0 { share } else { 1.0 - share });
+            // Loads sent together would lie on each other.
+            let same = |o: &&Shipment| (o.from, o.left) == (s.from, s.left);
+            let row = self.county.shipments()[..k].iter().filter(same).count();
+            let text = format!("{} {} to {}", s.amount, good_name(s.good).to_lowercase(), self.villages[s.to].name);
+            label(painter, to_screen(at) + egui::vec2(0.0, row as f32 * 20.0), text, FREE);
+        }
+    }
+
+    /// The villages, one of which is turned to. Those in trouble show in red.
+    fn choose_village(&mut self, ui: &mut egui::Ui) {
+        if self.villages.len() < 2 {
+            return;
+        }
+        let mut to = self.here;
+        ui.horizontal(|ui| {
+            for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate() {
+                let hard = t.population() == 0 || t.groups.iter().any(|(_, g)| g.lacks(SCARCE));
+                let mut text = egui::RichText::new(format!("{} · {}", v.name, t.population())).strong();
+                if hard {
+                    text = text.color(POOR);
+                }
+                let hint = if hard { "Life is too hard there. V: the other village" } else { "V: the other village" };
+                if ui.selectable_label(k == self.here, text).on_hover_text(hint).clicked() {
+                    to = k;
+                }
+            }
+        });
+        self.go_to(to);
+        ui.separator();
+    }
+
     /// The village's panel. True when the player wants to end the demo.
     pub fn panel(&mut self, ui: &mut egui::Ui) -> bool {
         let mut end = false;
         ui.horizontal(|ui| {
-            ui.heading(format!("Day {}", self.town.tick + 1));
+            ui.heading(format!("Day {}", self.town().tick + 1));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 end = ui.small_button("End demo").clicked();
             });
@@ -335,8 +457,11 @@ impl TownPlay {
             }
         });
         ui.separator();
-        if self.town.population() == 0 {
+        self.choose_village(ui);
+        if self.county.towns.iter().all(|t| t.population() == 0) {
             ui.colored_label(POOR, "Everybody has left. End the demo to start again.");
+        } else if self.town().population() == 0 {
+            ui.colored_label(POOR, "Everybody has left this village.");
         }
         self.people(ui);
         ui.separator();
@@ -359,7 +484,7 @@ impl TownPlay {
     }
 
     fn people(&self, ui: &mut egui::Ui) {
-        let t = &self.town;
+        let t = self.town();
         ui.label(egui::RichText::new(format!("{} peasants · {} beds", t.population(), t.beds())).strong());
         ui.label(format!("{} with a basic education", t.educated()))
             .on_hover_text("They work 10% faster. Priests need it, and teach themselves if they must. A church teaches one in ten of the happy");
@@ -410,7 +535,7 @@ impl TownPlay {
     /// Who goes short of what they need. The bars are averages, in which the well fed hide the
     /// hungry. Shown at the bottom, so that no button moves when it comes.
     fn warnings(&self, ui: &mut egui::Ui) {
-        let t = &self.town;
+        let t = self.town();
         for (_, g) in t.groups.iter() {
             let short = Permille::new(500);
             if !g.lacks(short) {
@@ -427,36 +552,75 @@ impl TownPlay {
         }
     }
 
-    fn stock(&self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("Stock").strong());
-        egui::Grid::new("stock").num_columns(3).show(ui, |ui| {
+    /// What the village holds. With a marketplace each good can be sent to the other village.
+    fn stock(&mut self, ui: &mut egui::Ui) {
+        let to = (self.villages.len() > 1).then_some(1 - self.here.min(1));
+        let open = to.is_some() && self.county.trades(self.here);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Stock").strong());
+            let Some(to) = to else { return };
+            let there = self.villages[to].name;
+            let text = if open { format!("Send to {there}:") } else { format!("A marketplace can send to {there}") };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(text).weak().small())
+                    .on_hover_text(format!("It leaves your stock at once and is {} days on the road", self.county.days()));
+            });
+        });
+        let mut send = None;
+        egui::Grid::new("stock").num_columns(4).show(ui, |ui| {
             for g in Good::ALL {
-                let (made, used) = self.town.flow(g);
+                let (made, used) = self.town().flow(g);
                 let net = i64::from(made) - i64::from(used);
+                let has = self.town().stock().get(g);
                 ui.label(good_name(g));
-                ui.label(self.town.stock().get(g).to_string());
+                ui.label(has.to_string());
                 ui.colored_label(if net < 0 { POOR } else { GOOD }, format!("{net:+} a day"))
                     .on_hover_text(format!("{made} made, {used} wanted"));
+                if open {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        let loads = LOADS.map(|n| (n.to_string(), n)).into_iter().chain([("All".to_string(), has)]);
+                        for (text, n) in loads {
+                            let b = ui.add_enabled(n > 0 && n <= has, egui::Button::new(text).small());
+                            if b.on_disabled_hover_text("There is not that much").clicked() {
+                                send = Some((g, n));
+                            }
+                        }
+                    });
+                }
                 ui.end_row();
             }
         });
+        for s in self.county.shipments() {
+            let days = if s.left == 1 { "1 day".to_string() } else { format!("{} days", s.left) };
+            let text = format!("{} {} to {}: {days}", s.amount, good_name(s.good).to_lowercase(), self.villages[s.to].name);
+            ui.label(egui::RichText::new(text).small());
+        }
+        if let (Some((good, amount)), Some(to)) = (send, to) {
+            let sent = self.county.send(self.here, to, good, amount);
+            self.refusal = sent.err().map(|e| match e {
+                SendError::NoMarketplace => "That needs a finished marketplace".into(),
+                SendError::NotEnough { has } => format!("There is only {has}"),
+                SendError::NowhereToSend => "There is nowhere to send it".into(),
+            });
+        }
     }
 
     fn jobs(&mut self, ui: &mut egui::Ui) {
-        let idle = self.town.idle();
+        let idle = self.town().idle();
         ui.label(egui::RichText::new(format!("Jobs · {idle} idle")).strong())
             .on_hover_text("The idle gather grain and wood, just enough for themselves. So do builders with nothing to build");
         let mut order = None;
         egui::Grid::new("jobs").num_columns(4).show(ui, |ui| {
             for job in Job::ALL {
-                let (now, places) = (self.town.workers(job), self.town.places(job));
+                let (now, places) = (self.town().workers(job), self.town().places(job));
                 let set = |count| Some(Command::SetWorkers { job, count });
                 ui.label(job_name(job)).on_hover_text(job_hint(job));
                 if ui.add_enabled(now > 0, egui::Button::new("−").min_size([22.0, 0.0].into())).clicked() {
                     order = set(now - 1);
                 }
                 ui.label(places.map_or(now.to_string(), |p| format!("{now} / {p}")));
-                let starts_farm = job.builds_own() && self.town.builds_farms();
+                let starts_farm = job.builds_own() && self.town().builds_farms();
                 let more = idle > 0 && (starts_farm || places.is_none_or(|p| now < p));
                 let why = if idle == 0 { "Nobody is idle" } else { "No free places: build another workplace" };
                 let add = ui.add_enabled(more, egui::Button::new("+").min_size([22.0, 0.0].into()));
@@ -466,23 +630,23 @@ impl TownPlay {
                 ui.end_row();
             }
         });
-        let mut farms = self.town.builds_farms();
+        let mut farms = self.town().builds_farms();
         let hint = "A farm or animal farm is started by itself when you ask for more farmers or herders than there are places";
         if ui.checkbox(&mut farms, "Start farms for new farmers and herders").on_hover_text(hint).changed() {
             order = Some(Command::SetBuildsFarms { on: farms });
         }
         for job in Job::ALL.into_iter().filter(|j| j.builds_own()) {
-            let waiting = self.town.workers(job).saturating_sub(self.town.places(job).unwrap_or(0));
+            let waiting = self.town().workers(job).saturating_sub(self.town().places(job).unwrap_or(0));
             if waiting > 0 {
                 ui.colored_label(FAIR, format!("{} still building their farm: {waiting}", job_name(job)));
             }
         }
-        let (raised, most) = (self.town.raised(), self.town.makes(Job::Herder));
+        let (raised, most) = (self.town().raised(), self.town().makes(Job::Herder));
         if raised < most {
             let hint = format!("Animals get only the grain that is left when {KEPT_DAYS} days' worth is put by for people");
             ui.colored_label(FAIR, format!("Too little grain to spare for the animals: {raised} meat a day, not {most}")).on_hover_text(hint);
         }
-        if self.town.workers(Job::Priest) > 0 && self.town.seats() == 0 {
+        if self.town().workers(Job::Priest) > 0 && self.town().seats() == 0 {
             ui.colored_label(FAIR, "The priest is still learning to read");
         }
         if let Some(c) = order {
@@ -518,8 +682,8 @@ impl TownPlay {
             None => small(ui, "Pick a building, then a plot"),
         };
         small(ui, "Building graphics are placeholders");
-        let sites = self.town.buildings.iter().filter(|(_, b)| !b.is_finished()).count();
-        if sites > 0 && self.town.workers(Job::Builder) == 0 {
+        let sites = self.town().buildings.iter().filter(|(_, b)| !b.is_finished()).count();
+        if sites > 0 && self.town().workers(Job::Builder) == 0 {
             ui.colored_label(FAIR, "Nobody is building: assign a builder");
         }
     }
@@ -570,6 +734,20 @@ fn look(b: &Building) -> ParcelState {
     ParcelState::sound(purpose, level as u8)
 }
 
+/// The place a share of the way along a line, from 0 to 1.
+fn along(line: &[DVec2], share: f64) -> DVec2 {
+    let whole: f64 = line.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let mut left = whole * share.clamp(0.0, 1.0);
+    for w in line.windows(2) {
+        let step = w[0].distance(w[1]);
+        if left <= step && step > 0.0 {
+            return w[0].lerp(w[1], left / step);
+        }
+        left -= step;
+    }
+    line.last().copied().unwrap_or_default()
+}
+
 /// Whether a place lies within a shape, whichever way round its corners go.
 fn holds(shape: &[DVec2], p: DVec2) -> bool {
     let next = shape.iter().cycle().skip(1);
@@ -595,7 +773,7 @@ fn building_hint(k: BuildingKind) -> String {
     let what = match k {
         BuildingKind::House => format!("Beds for {BEDS}"),
         BuildingKind::Church => format!("Serves {SEATS} with 2 priests, and teaches one in ten to read"),
-        BuildingKind::Marketplace => "One serves the whole village; needs no staff".to_string(),
+        BuildingKind::Marketplace => "One serves the whole village, and can send goods to the other; needs no staff".to_string(),
         _ => {
             let (job, n) = k.places().map_or(("", 0), |(job, n)| (job_name(job), n));
             let most = match k {
@@ -696,49 +874,60 @@ mod tests {
             let corners = [(-8.0, -8.0), (8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)];
             Site { parcel, is_field, middle: c, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec() }
         };
-        TownPlay::new(1, (1..10).map(site).collect(), |_| 1.0)
+        let village = |settlement| PlayedVillage { settlement, hearth: DVec2::ZERO, sites: (1..10).map(site).collect() };
+        let road = vec![DVec2::ZERO, DVec2::new(1_000.0, 0.0), DVec2::new(1_000.0, 500.0)];
+        TownPlay::new(1, vec![village(0), village(4)], road, |_| 1.0)
+    }
+
+    /// The changes in the first village.
+    fn here(all: Vec<(usize, usize, ParcelState)>) -> Vec<(usize, ParcelState)> {
+        all.into_iter().filter(|c| c.0 == 0).map(|c| (c.1, c.2)).collect()
+    }
+
+    fn folk(p: &mut TownPlay) -> Option<Vec<Folk>> {
+        p.new_folk().into_iter().find(|f| f.0 == 0).map(|f| f.1)
     }
 
     #[test]
     fn the_clock_runs_at_its_speed_and_stops_when_paused() {
         let mut p = play();
         p.advance(100.0);
-        assert_eq!(p.town.tick, 0, "it starts paused");
+        assert_eq!(p.town().tick, 0, "it starts paused");
         p.paused = false;
         (0..100).for_each(|_| p.advance(0.1));
-        assert!((4..=5).contains(&p.town.tick), "{} days in 10 s", p.town.tick);
-        let was = p.town.tick;
+        assert!((4..=5).contains(&p.town().tick), "{} days in 10 s", p.town().tick);
+        let was = p.town().tick;
         p.speed = 1;
         (0..100).for_each(|_| p.advance(0.1));
-        assert!((14..=15).contains(&(p.town.tick - was)));
-        let was = p.town.tick;
+        assert!((14..=15).contains(&(p.town().tick - was)));
+        let was = p.town().tick;
         p.advance(1000.0);
-        assert!(p.town.tick - was <= u64::from(MOST_DAYS) + 1, "a long stall is not made up for");
+        assert!(p.town().tick - was <= u64::from(MOST_DAYS) + 1, "a long stall is not made up for");
     }
 
     #[test]
     fn a_click_builds_and_the_picture_follows() {
         let mut p = play();
         // The two first houses, whole but not grown into town houses.
-        let first = p.changes();
+        let first = here(p.changes());
         assert_eq!(first.iter().map(|c| c.0).collect::<Vec<_>>(), [1, 2]);
         assert!(first.iter().all(|c| c.1 == ParcelState::sound(Purpose::Residential, 45)));
-        assert!(p.changes().is_empty(), "nothing is told twice");
+        assert!(here(p.changes()).is_empty(), "nothing is told twice");
 
         p.tool = Some(Tool::Build(BuildingKind::Church));
         p.point_at(Some(DVec2::new(60.0, 3.0)));
         p.click();
-        assert_eq!(p.changes(), [(3, ParcelState::sound(Purpose::Church, 1))]);
+        assert_eq!(here(p.changes()), [(3, ParcelState::sound(Purpose::Church, 1))]);
         p.click();
         assert!(p.refusal.is_some(), "it is taken now");
         p.order(Command::SetWorkers { job: Job::Builder, count: 8 });
         (p.paused, p.speed) = (false, 2);
         (0..200).for_each(|_| p.advance(0.1));
-        assert_eq!(p.changes(), [(3, ParcelState::sound(Purpose::Church, 100))]);
+        assert_eq!(here(p.changes()), [(3, ParcelState::sound(Purpose::Church, 100))]);
 
         p.tool = Some(Tool::Demolish);
         p.click();
-        assert_eq!(p.changes(), [(3, ParcelState::sound(Purpose::Church, 0))]);
+        assert_eq!(here(p.changes()), [(3, ParcelState::sound(Purpose::Church, 0))]);
         p.point_at(Some(DVec2::new(60.0, 50.0)));
         assert_eq!(p.hover, None);
     }
@@ -746,20 +935,20 @@ mod tests {
     #[test]
     fn everybody_has_a_body_that_changes_as_little_as_can_be() {
         let mut p = play();
-        let first = p.new_folk().expect("eight of them");
+        let first = folk(&mut p).expect("eight of them");
         assert_eq!(first.len(), 8);
         for home in [1, 2] {
             assert_eq!(first.iter().filter(|f| f.home == Some(home)).count(), 4);
         }
-        assert!(p.new_folk().is_none(), "nothing is told twice");
+        assert!(folk(&mut p).is_none(), "nothing is told twice");
         p.order(Command::SetWorkers { job: Job::Farmer, count: 3 });
-        let now = p.new_folk().expect("some farm");
+        let now = folk(&mut p).expect("some farm");
         let changed: Vec<_> = first.iter().zip(&now).filter(|(a, b)| a != b).collect();
         assert_eq!(changed.len(), 3);
         assert!(changed.iter().all(|(a, b)| a.id == b.id && a.home == b.home && b.trade == Trade::Farmer));
         // Without a house four have nowhere to go.
         p.order(Command::Demolish { plot: PlotId(2) });
-        let now = p.new_folk().expect("turned out");
+        let now = folk(&mut p).expect("turned out");
         assert_eq!(now.iter().filter(|f| f.home.is_none()).count(), 4);
     }
 
@@ -780,15 +969,39 @@ mod tests {
     fn where_plots_overlap_the_tool_picks_the_one_it_can_use() {
         let mut p = play();
         // The first field reaches in under plot 3.
-        let place = p.plots[2].site.middle;
-        p.plots[6].site.outline = p.plots[2].site.outline.clone();
+        let place = p.plots()[2].site.middle;
+        let plots = &mut p.villages[0].plots;
+        plots[6].site.outline = plots[2].site.outline.clone();
         let mut over = |tool| {
             p.tool = tool;
             p.point_at(Some(place));
-            p.hover.map(|k| p.plots[k].site.parcel)
+            p.hover.map(|k| p.plots()[k].site.parcel)
         };
         assert_eq!(over(Some(Tool::Build(BuildingKind::Farm))), Some(7));
         assert_eq!(over(Some(Tool::Build(BuildingKind::House))), Some(3));
         assert_eq!(over(None), Some(3));
+    }
+
+    #[test]
+    fn each_village_has_its_own_orders_and_its_own_picture() {
+        let mut p = play();
+        let first = p.changes();
+        assert_eq!(first.iter().filter(|c| c.0 == 4).count(), 2, "two houses there too");
+        let bodies = p.new_folk();
+        assert_eq!(bodies.iter().map(|f| (f.0, f.1.len())).collect::<Vec<_>>(), [(0, 8), (4, 8)]);
+        assert!(bodies[0].1.iter().all(|a| bodies[1].1.iter().all(|b| a.id != b.id)), "nobody is in both");
+        p.go_to(1);
+        p.order(Command::SetWorkers { job: Job::Builder, count: 3 });
+        assert_eq!([0, 1].map(|k| p.county.towns[k].workers(Job::Builder)), [0, 3]);
+        assert_eq!(p.new_folk().iter().map(|f| f.0).collect::<Vec<_>>(), [4]);
+    }
+
+    #[test]
+    fn goods_go_along_the_road() {
+        let p = play();
+        assert_eq!(p.county.days(), 8, "1500 m at 200 a day");
+        assert_eq!(along(&p.road, 0.0), DVec2::ZERO);
+        assert_eq!(along(&p.road, 0.5), DVec2::new(750.0, 0.0));
+        assert_eq!(along(&p.road, 1.0), DVec2::new(1_000.0, 500.0));
     }
 }

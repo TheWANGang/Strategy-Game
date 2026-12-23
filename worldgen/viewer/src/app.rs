@@ -52,6 +52,8 @@ pub struct ViewerApp {
     selected: Option<sim::RegionId>,
     /// The village demo, while it is being played (town.rs).
     town: Option<TownPlay>,
+    /// Which of its villages was turned to in the last frame.
+    town_place: Option<usize>,
     /// Whether people were shown before the demo, which shows them.
     people_before: bool,
     /// Start the village demo once the world is drawn.
@@ -162,6 +164,7 @@ impl ViewerApp {
             game: None,
             selected: None,
             town: None,
+            town_place: None,
             people_before: false,
             start_town: query_param("town").is_some_and(|v| v != "0"),
             spec: None,
@@ -198,18 +201,19 @@ impl ViewerApp {
         }
     }
 
-    /// Starts the village demo on the first settlement, once the renderer has laid it out.
+    /// Starts the village demo on the first settlement and one beside it, once the renderer has laid it out.
     fn found_town(&mut self) {
         self.start_town = false;
-        let sites = self.cdlod.clear_for_game();
-        if sites.is_empty() {
+        let Some(world) = &self.world else { return };
+        let villages = self.cdlod.found_villages(world);
+        if villages.iter().all(|v| v.sites.is_empty()) {
             self.status = "This world has no settlement to play".into();
             return;
         }
-        let Some(world) = &self.world else { return };
+        let road = self.cdlod.played_road().map(|r| r.points.clone()).unwrap_or_default();
         let cell_m = ScaleConfig::default().cell_m;
         let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
-        self.town = Some(TownPlay::new(self.request.seed, sites, trees));
+        self.town = Some(TownPlay::new(self.request.seed, villages, road, trees));
         self.people_before = std::mem::replace(&mut self.citizens, true);
         self.show_panel = false;
         self.go_home();
@@ -756,11 +760,11 @@ impl ViewerApp {
         }
         if let Some(town) = &mut self.town {
             town.advance(ui.input(|i| i.unstable_dt));
-            for (parcel, state) in town.changes() {
-                self.cdlod.set_parcel(0, parcel, state);
+            for (settlement, parcel, state) in town.changes() {
+                self.cdlod.set_parcel(settlement, parcel, state);
             }
-            if let Some(folk) = town.new_folk() {
-                self.cdlod.set_folk(0, folk);
+            for (settlement, folk) in town.new_folk() {
+                self.cdlod.set_folk(settlement, folk);
             }
         }
         self.cdlod.people_s = self.town.as_ref().map(TownPlay::people_s);
@@ -854,8 +858,15 @@ impl ViewerApp {
                 }
             });
         }
-        if home {
-            *cam = home_camera(world);
+        // Turning to a village goes there, and so does asking for home.
+        let place = self.town.as_ref().map(TownPlay::place);
+        let turned = place.is_some_and(|p| self.town_place.is_some_and(|was| was != p.0));
+        self.town_place = place.map(|p| p.0);
+        if home || turned {
+            *cam = match place {
+                Some((_, at)) => Camera { half_m: cam.half_m, ..Camera::looking_at(glam::DVec3::new(at.x, 0.0, at.y)) },
+                None => home_camera(world),
+            };
         }
         // The cell under the pointer.
         let cell_m = ScaleConfig::default().cell_m;
@@ -962,11 +973,13 @@ impl ViewerApp {
             }
         }
         if let (Some(town), Some(w)) = (&self.town, &self.world) {
-            town.overlay(&ui.painter_at(avail), |p| {
+            let to_screen = |p: glam::DVec2| {
                 let y = view::ground_m(w, cell_m, p.x, p.y);
                 let [x, y] = cam.project(screen, glam::DVec3::new(p.x, y, p.y));
                 avail.min + egui::vec2(x, y) / ppp
-            });
+            };
+            town.far_overlay(&ui.painter_at(avail), to_screen);
+            town.overlay(&ui.painter_at(avail), to_screen);
         }
         if self.hover.is_some() && self.town.is_none() {
             egui::Area::new(ui.scope_id().with("hover"))

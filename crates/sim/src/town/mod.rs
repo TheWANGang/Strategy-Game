@@ -1,6 +1,6 @@
 //! The village demo (ADR 0032, step 5): give people jobs and put up buildings so that they get
-//! what they need. One village and one class of people: the peasant tier of Iulia's town
-//! building proposal.
+//! what they need. One class of people: the peasant tier of Iulia's town building proposal. A
+//! [`Town`] is one village; a [`county::County`] is several that send each other goods.
 //!
 //! People are not modelled one by one but in groups ([`Group`]): everybody of the same class,
 //! education and job is one entry with an amount.
@@ -16,6 +16,7 @@
 //! nothing is carried about, woods and game never run out, and there are no seasons. All the numbers are first guesses.
 
 pub mod components;
+pub mod county;
 pub mod systems;
 
 pub use components::*;

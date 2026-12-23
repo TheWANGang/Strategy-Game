@@ -101,6 +101,27 @@ pub fn plan(world: &World, cell_m: f64, rivers: &[RiverSegment], towns: &mut [Se
     roads
 }
 
+/// Lays one road between two villages, if it comes to no more than `most_m`, and makes it their
+/// only way out.
+pub fn join(
+    world: &World,
+    cell_m: f64,
+    rivers: &[RiverSegment],
+    towns: &mut [Settlement],
+    pair: [usize; 2],
+    most_m: f64,
+) -> Option<Road> {
+    let (road, streets) = Map::new(world, cell_m, rivers).road(rivers, towns, pair)?;
+    if road.length() > most_m {
+        return None;
+    }
+    for (town, street) in pair.into_iter().zip(streets) {
+        towns[town].close_streets();
+        towns[town].open_street(street);
+    }
+    Some(road)
+}
+
 /// The map's cells, by what they cost to cross.
 struct Map<'a> {
     world: &'a World,

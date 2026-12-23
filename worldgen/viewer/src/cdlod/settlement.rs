@@ -827,6 +827,26 @@ impl Settlement {
         self.join_up();
     }
 
+    /// Makes no street a way out any more.
+    pub(super) fn close_streets(&mut self) {
+        self.streets.iter_mut().for_each(|s| s.way_out = false);
+        self.join_up();
+    }
+
+    /// Whether any land of another settlement runs into its own, as told by corners and middles.
+    pub(super) fn meets(&self, other: &Self) -> bool {
+        let near = |a: &Self, b: &Self| {
+            let mut places = b.parcels.iter().flat_map(|p| p.rect.corners().into_iter().chain([p.rect.c]));
+            places.any(|q| a.parcels.iter().any(|p| p.distance(q) <= 0.0))
+        };
+        near(self, other) || near(other, self)
+    }
+
+    /// How many plots along the streets there are, and how many fields.
+    pub(super) fn room(&self) -> (usize, usize) {
+        (self.rows, self.parcels.len() - 1 - self.rows)
+    }
+
     /// Leaves the second field, and every fourth from there, to grass for a flock.
     pub(super) fn lay_to_grass(&mut self) {
         for p in self.parcels[self.rows + 1..].iter_mut().skip(1).step_by(4) {

@@ -722,3 +722,67 @@ fn herders_put_up_their_own_farm() {
     };
     assert!(w.apply(&more).is_err());
 }
+
+/// Two villages three days apart, the first with a marketplace.
+fn two() -> county::County {
+    let mut first = village();
+    build(&mut first, 5, BuildingKind::Marketplace);
+    set(&mut first, Job::Builder, 8);
+    days(&mut first, 8);
+    let mut second = village();
+    days(&mut second, 8);
+    county::County::new(vec![first, second], 550)
+}
+
+#[test]
+fn goods_leave_one_village_and_reach_the_other_days_later() {
+    let mut c = two();
+    let has = |c: &county::County, k: usize| c.towns[k].stock().get(Good::Meat);
+    let (here, there) = (has(&c, 0), has(&c, 1));
+    c.send(0, 1, Good::Meat, 30).expect("it trades");
+    assert_eq!((has(&c, 0), has(&c, 1)), (here - 30, there));
+    // Eight people eat eight meat a day in each.
+    for day in 1..=3 {
+        let (_, delivered) = c.step();
+        assert_eq!(delivered.len(), usize::from(day == 3), "day {day}");
+        let come = if day == 3 { 30 } else { 0 };
+        assert_eq!(has(&c, 0), here - 30 - 8 * day);
+        assert_eq!(has(&c, 1), there + come - 8 * day);
+    }
+    assert!(c.shipments().is_empty());
+}
+
+#[test]
+fn only_a_village_with_a_marketplace_sends_goods_and_only_what_it_has() {
+    use county::SendError;
+    let mut c = two();
+    let was = c.clone();
+    let wood = c.towns[0].stock().get(Good::Wood);
+    let mut refused = |from, to, amount| c.send(from, to, Good::Wood, amount).expect_err("refused");
+    assert_eq!(refused(1, 0, 5), SendError::NoMarketplace);
+    assert_eq!(refused(0, 0, 5), SendError::NowhereToSend);
+    assert_eq!(refused(0, 2, 5), SendError::NowhereToSend);
+    assert_eq!(refused(0, 1, wood + 1), SendError::NotEnough { has: wood });
+    assert_eq!(refused(0, 1, 0), SendError::NotEnough { has: wood });
+    assert_eq!(c, was, "a refusal changes nothing");
+    c.send(0, 1, Good::Wood, wood).expect("all of it");
+    assert_ne!(c.state_hash(), was.state_hash());
+}
+
+#[test]
+fn villages_share_nothing_but_what_is_sent() {
+    let mut c = two();
+    let mut alone = c.towns[1].clone();
+    order(
+        &mut c.towns[0],
+        Command::SetWorkers {
+            job: Job::Builder,
+            count: 0,
+        },
+    );
+    for _ in 0..40 {
+        c.step();
+        alone.step(&[]);
+    }
+    assert_eq!(c.towns[1].state_hash(), alone.state_hash());
+}

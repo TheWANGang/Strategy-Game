@@ -20,6 +20,7 @@ mod citizens_village;
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
 pub use citizens_village::{Folk, Trade};
 pub mod river_sdf;
+mod neighbour;
 mod roads;
 pub mod settlement;
 pub mod shaders;
@@ -283,6 +284,16 @@ struct ForestUniform {
     landmarks: [[f32; 4]; 8],
 }
 
+/// A village of the demo, ready to be built up.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub struct PlayedVillage {
+    /// Its number, for `set_parcel` and `set_folk`.
+    pub settlement: usize,
+    pub hearth: glam::DVec2,
+    /// What can be built on, the nearest first.
+    pub sites: Vec<settlement::Site>,
+}
+
 pub struct CdlodRenderer {
     scale: ScaleConfig,
     scene_bgl: wgpu::BindGroupLayout,
@@ -322,6 +333,8 @@ pub struct CdlodRenderer {
     /// The roads between the settlements, and who is on them.
     roads: Vec<roads::Road>,
     traffic: citizens_roads::Traffic,
+    /// Which of the roads joins the villages of the demo, while it is played.
+    played_road: Option<usize>,
     railways: railway::Railways,
     /// Lines planned, waiting for the streams to settle, then for the ground along them.
     rail_survey: Option<railway::Survey>,
@@ -628,6 +641,7 @@ impl CdlodRenderer {
             wrap_x: false,
             sea_level_m: 0.0,
             starts_world: Vec::new(),
+            played_road: None,
             g_size: [0, 0],
             out_size: [0, 0],
             g_albedo_view: None,
@@ -676,12 +690,37 @@ impl CdlodRenderer {
         }
     }
 
-    /// Empties the first settlement for the game to build up (`Settlement::clear_for_game`).
-    /// `load_world` puts back what grew there by itself.
+    /// Gets the demo's villages ready to be built up (`Settlement::clear_for_game`): the first
+    /// settlement, and a new one in a parcel beside it if there is room, joined by a road.
+    /// `load_world` puts back what was there.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn clear_for_game(&mut self) -> Vec<settlement::Site> {
+    pub fn found_villages(&mut self, world: &World) -> Vec<PlayedVillage> {
         self.settlements_rev += 1;
-        self.settlements.first_mut().map(settlement::Settlement::clear_for_game).unwrap_or_default()
+        let segs = &self.river_segs[..self.river_count as usize];
+        let road = neighbour::settle(world, &self.scale, segs, &mut self.settlements);
+        let mut played = vec![0];
+        if let (Some(road), Some(st)) = (road, self.settlements.last()) {
+            log::info!("cdlod demo road: {}", roads::summary(std::slice::from_ref(&road)));
+            self.starts_world.push(DVec3::new(st.hearth.x, 0.0, st.hearth.y));
+            played.push(self.settlements.len() - 1);
+            self.played_road = Some(self.roads.len());
+            self.roads.push(road);
+        }
+        let mut out = Vec::new();
+        for k in played {
+            let Some(st) = self.settlements.get_mut(k) else { continue };
+            let sites = st.clear_for_game();
+            st.show_ways_out(self.played_road.is_some());
+            st.settle();
+            out.push(PlayedVillage { settlement: k, hearth: st.hearth, sites });
+        }
+        out
+    }
+
+    /// The road between the demo's two villages, from the first to the second.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn played_road(&self) -> Option<&roads::Road> {
+        self.roads.get(self.played_road?)
     }
 
     /// Sets one parcel of a settlement: the game's way in (town.rs), and the tools'.
@@ -694,7 +733,7 @@ impl CdlodRenderer {
     }
 
     /// Says who lives in a settlement (`Folk`), in place of the few to every home there are otherwise.
-    /// The roads between the villages and the travellers on them are then left out.
+    /// The travellers between the villages are then left out, and all roads but the demo's own.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     pub fn set_folk(&mut self, settlement: usize, folk: Vec<Folk>) {
         if let Some(s) = self.settlements.get_mut(settlement) {
@@ -703,8 +742,8 @@ impl CdlodRenderer {
         }
     }
 
-    /// Whether the roads and who travels them are shown: with people, but not in the game, which
-    /// knows of neither.
+    /// Whether all the roads and who travels them are shown: with people, but not in the game,
+    /// which has only its own road.
     fn roads_on(&self) -> bool {
         self.citizens_on && self.settlements.iter().all(|s| s.folk.is_none())
     }
@@ -847,6 +886,7 @@ impl CdlodRenderer {
                 )
             })
             .collect();
+        self.played_road = None;
         self.roads = roads::plan(world, self.scale.cell_m, &segs, &mut self.settlements);
         log::info!("cdlod roads: {}", roads::summary(&self.roads));
         for st in &mut self.settlements {
@@ -1340,7 +1380,7 @@ impl CdlodRenderer {
         self.at_work.clear();
         let roads_on = self.roads_on();
         for st in &mut self.settlements {
-            st.show_ways_out(roads_on);
+            st.show_ways_out(roads_on || (st.played && self.played_road.is_some()));
             let moved = st.ease(dt);
             self.at_work.push(moved);
             self.settlements_rev += u32::from(moved);
@@ -1356,7 +1396,8 @@ impl CdlodRenderer {
         let deco_margin = 10.0 + 3.0 * deco_px_m;
         let here = glam::DVec2::new(target_world.x, target_world.z);
         // The roads are there for the people on them.
-        for road in self.roads.iter().filter(|_| roads_on) {
+        let shown = |k: usize| roads_on || self.played_road == Some(k);
+        for (_, road) in self.roads.iter().enumerate().filter(|(k, _)| shown(*k)) {
             let group0 = deco.groups.len();
             let loc = |p: glam::DVec2| {
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
