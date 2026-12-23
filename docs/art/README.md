@@ -95,6 +95,7 @@ Judged against the hamlet, river valley and lake-map references.
 | 42   | `snapshots/42-people-in-the-scene.png` (the green, before left, after right) | People belong to the scene: lit in two flat tones close to the ground's instead of rounded shading, no dark outline, unbleached linen, and shadows that start at their feet. They get up to speed, slow down, turn and settle into what they do; shoulders swing against hips; those standing shift their weight, look about and talk with their hands. Two at one place stand beside each other. |
 | 43   | `snapshots/43-cats.png` (walking, sitting, washing, stalking and asleep) | Cats about the village: ginger, tabby, grey, black and patched, a dozen dabs long, so a big head, two ears, a tail and two colours at most. They sleep by doors and on the green, sit by the stalls and the fire, wash, and stalk lizards. Parson Puss is the black one with a white collar. |
 | 44   | `snapshots/44-parson-puss.png` (left as the game draws him, right with dabs a quarter the size, which it does not) | Parson Puss is properly black and white: collar and bib, muzzle and socks. |
+| 45   | `snapshots/45-finer-dabs.png` (left before, right after) | The smallest dab is 8.3 cm, a third less than the 12.5 cm it was, for everything alike: enough for hands, belts and a cat's tail, and still few enough to be pixel art. |
 
 ## Look audit
 
