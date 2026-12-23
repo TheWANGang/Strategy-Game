@@ -137,9 +137,10 @@ impl Flock {
         let run = busy - from_s;
         if act == Act::Graze && run > 0.0 && left > 2.0 && run < walk_s(length, FAST) && mix(id, (time_s / BITE_S) as i64 as u32 / 64) % 3 != 0 {
             let (s, pace) = stroll(run, length, FAST);
-            let round = DVec2::from_angle(s / ROUND_M).rotate(-out);
+            let gone = DVec2::from_angle(s / ROUND_M);
+            let round = gone.rotate(-out);
             // It turns to the ring as it starts, and back from it as it stops.
-            let ahead = turn(ahead, round.perp(), pace);
+            let ahead = gone.rotate(turn(ahead, (-out).perp(), pace));
             return Citizen { pos: pos + (out + round) * ROUND_M, ahead, act: Act::Frisk, walked: s, pace, ..base };
         }
         base

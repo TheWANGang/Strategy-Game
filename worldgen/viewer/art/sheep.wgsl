@@ -59,7 +59,7 @@ fn sheep_look(id: u32, dress: u32) -> SheepLook {
         o.fleece = Paint(MAT_IRON, 0.4, 0.0);
         o.skin = Paint(MAT_IRON, -0.9, 0.0);
     }
-    var dyes = array<u32, 4>(MAT_MADDER, MAT_WOAD, MAT_MADDER, MAT_MOSS);
+    var dyes = array<u32, 4>(MAT_MADDER, MAT_WOAD, MAT_CRIMSON, MAT_WOAD);
     o.mark = select(dyes[(id >> 2u) & 3u], 0u, dress == DRESS_LAMB);
     if dress == DRESS_LAMB {
         o.fleece.tone += 0.35;
@@ -116,17 +116,18 @@ fn sheep_figure(id: u32, act: u32, dress: u32, stride: f32, pace: f32, t: f32, t
     let tear = 0.014 * sin(t * 5.2 + own) * down;
     let sweep = 0.1 * sin(t * 0.6 + own) * down;
     let up = vec3<f32>(0.4, mid + 0.17, 0.0) + vec3<f32>(0.012 * sin(turn * 2.0) * walk, 0.0, 0.0);
-    let low = vec3<f32>(0.43, 0.115 + tear, sweep);
-    let hr = select(0.082, 0.088, lamb) * mix(1.25, 1.0, smoothstep(6.0, 18.0, tall));
+    let low = vec3<f32>(0.42, 0.19 + tear, sweep);
+    let hr = select(0.092, 0.096, lamb) * mix(1.25, 1.0, smoothstep(6.0, 18.0, tall));
     let head = mix(up, low, down);
-    b[6] = taper(chest + vec3<f32>(0.06, 0.04, 0.0), mix(chest, head, 0.8), r * 0.68, hr * 1.05, 1.0, k.fleece.mat, k.fleece.tone);
+    // Wool to half way down the neck, thick at the shoulder; the rest is face.
+    b[6] = taper(chest + vec3<f32>(0.05, 0.03, 0.0), mix(chest + vec3<f32>(0.05, 0.03, 0.0), head, 0.62), r * 0.7, hr * 1.12, 1.0, k.fleece.mat, k.fleece.tone);
     b[6].what = BONE_FLEECE;
     // The face runs from the poll down to the muzzle: ahead when it looks about, to the ground
     // when it grazes.
     let face = normalize(mix(vec3<f32>(cos(look), -0.5, sin(look)), vec3<f32>(0.42, -1.0, 0.0), down));
     let side = normalize(vec3<f32>(-face.z, 0.0, face.x));
     let chew = 0.006 * sin(t * 7.0 + own) * (1.0 - down) * (1.0 - walk);
-    let muzzle = head + face * hr * 1.35 + vec3<f32>(0.0, chew, 0.0);
+    let muzzle = head + face * hr * 1.6 + vec3<f32>(0.0, chew, 0.0);
     b[7] = taper(head, muzzle, hr * 0.92, hr * 0.56, 1.0, k.skin.mat, k.skin.tone);
     b[7].what = BONE_SHEEP_HEAD;
 
@@ -194,11 +195,10 @@ fn sheep_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, dab:
         }
         // The owner's mark.
         let mark = sheep_look(id, dress).mark;
-        if mark != 0u && bone.what == BONE_RUMP || mark != 0u && q.x < -0.08 {
-            let d = vec2<f32>(q.x + 0.2, (n.y - 0.75) * 0.2);
-            if length(d) < 0.085 {
-                return Paint(mark, 0.6, 0.0);
-            }
+        // (Off the middle, on the side the owner stood.)
+        let side = select(-0.07, 0.07, (id & 4u) == 0u);
+        if mark != 0u && n.y > 0.1 && length(vec2<f32>(q.x + 0.21, q.z - side)) < max(0.075, dab * 0.9) {
+            return Paint(mark, 0.1, 0.0);
         }
         return o;
     }
@@ -206,8 +206,8 @@ fn sheep_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, dab:
         let along = dot(q - bone.c, bone.axis) / bone.ry;
         let across = dot(n, normalize(vec3<f32>(-bone.axis.z, 0.0, bone.axis.x)));
         let pale = bone.mat == MAT_LINEN;
-        if dab < 0.05 && abs(along + 0.35) < 0.35 && abs(across) > 0.6 && n.y > -0.2 {
-            return Paint(select(MAT_WELD, MAT_IRON, pale), select(0.6, -0.8, pale), 0.0); // the eye
+        if dab < 0.045 && abs(along + 0.35) < 0.3 && abs(across) > 0.6 && n.y > -0.2 {
+            return Paint(select(MAT_WELD, MAT_IRON, pale), select(-0.9, -0.8, pale), 0.0); // the eye
         }
         if dab < 0.07 && along > 0.95 {
             o.tone += select(0.9, -1.4, pale); // the nose
