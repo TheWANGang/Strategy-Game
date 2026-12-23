@@ -86,6 +86,8 @@ pub const MATERIALS: &[&str] = &[
     "lavender",
     // Houses (art/houses.wgsl): walls limed yellow.
     "ochre",
+    // The hide of red cattle (art/cattle.wgsl).
+    "chestnut",
 ];
 
 pub const MATERIALS_GPL: &str = include_str!("../../art/palettes/materials.gpl");

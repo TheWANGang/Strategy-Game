@@ -323,8 +323,8 @@ pub struct CdlodRenderer {
     rail_survey: Option<railway::Survey>,
     /// Warships are shown: stands in for the game's modern age.
     pub warships_on: bool,
-    /// Some fields are pasture with sheep on it, seen with People on. Not used in the app yet.
-    sheep_on: bool,
+    /// Some fields are pasture with these on it, seen with People on. Not used in the app yet.
+    stock: Vec<settlement::Stock>,
     ships: ships::Ships,
     /// Birds are shown, and what else is in the air (leaves, butterflies).
     pub birds_on: bool,
@@ -584,7 +584,11 @@ impl CdlodRenderer {
             railways: railway::Railways::default(),
             rail_survey: None,
             warships_on: std::env::var("WARSHIPS").is_ok_and(|v| v != "0"),
-            sheep_on: std::env::var("SHEEP").is_ok_and(|v| v != "0"),
+            stock: [("SHEEP", settlement::Stock::Sheep), ("CATTLE", settlement::Stock::Cattle)]
+                .into_iter()
+                .filter(|(name, _)| std::env::var(name).is_ok_and(|v| v != "0"))
+                .map(|(_, kind)| kind)
+                .collect(),
             ships: ships::Ships::default(),
             birds_on: std::env::var("BIRDS").is_ok_and(|v| v != "0"),
             birds: birds::Birds::default(),
@@ -827,9 +831,7 @@ impl CdlodRenderer {
         log::info!("cdlod roads: {}", roads::summary(&self.roads));
         for st in &mut self.settlements {
             st.show_ways_out(self.citizens_on);
-            if self.sheep_on {
-                st.lay_to_grass();
-            }
+            st.lay_to_grass(&self.stock);
         }
         self.grow_villages(self.village_density);
         self.settle_villages();
@@ -940,7 +942,7 @@ impl CdlodRenderer {
         self.ground.forget();
     }
 
-    /// Where a view of a railway (railway.rs `site`), of the `ship`, of birds (`bird-kite`) or of the n-th flock of sheep
+    /// Where a view of a railway (railway.rs `site`), of the `ship`, of birds (`bird-kite`) or of the n-th flock or herd
     /// (`flock3`) should look, for the headless tools.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {

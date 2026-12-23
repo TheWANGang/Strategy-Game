@@ -395,6 +395,13 @@ impl Plot {
     }
 }
 
+/// What grazes a pasture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stock {
+    Sheep,
+    Cattle,
+}
+
 /// What a parcel is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
@@ -473,8 +480,8 @@ pub struct Parcel {
     hall: Option<Rect>,
     /// For a field: the street it is reached from over dry ground, and the point of it.
     pub(super) way_in: Option<(usize, usize)>,
-    /// A field left to grass, for a flock (citizens_flock.rs).
-    grass: bool,
+    /// A field left to grass, for these (citizens_flock.rs).
+    grass: Option<Stock>,
     pub(super) seed: u32,
     /// The seed of its village, which has ways of building of its own.
     village: u32,
@@ -503,7 +510,7 @@ impl Parcel {
         let (street, hall, pieces) = (None, None, Pieces::default());
         // What is ploughed up among the houses is small.
         let farm = [Farm::Garden, Farm::Orchard, Farm::Strips, Farm::Pasture][(hash01(seed, 0, 95) * 4.0) as usize];
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, grass: false, seed, village: 0, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, grass: None, seed, village: 0, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
     }
 
     /// The sides of its land in its own frame: outward, distance from the middle.
@@ -573,9 +580,9 @@ impl Parcel {
         self.state.level > 0
     }
 
-    /// Grazed, not ploughed.
-    pub(super) fn is_pasture(&self) -> bool {
-        self.grass && self.shown.purpose == Purpose::Farmland
+    /// What grazes it, if it is pasture and not ploughed.
+    pub(super) fn stock(&self) -> Option<Stock> {
+        self.grass.filter(|_| self.shown.purpose == Purpose::Farmland)
     }
 
     /// In use, as drawn.
@@ -806,10 +813,12 @@ impl Settlement {
         self.join_up();
     }
 
-    /// Leaves the second field, and every fourth from there, to grass for a flock.
-    pub(super) fn lay_to_grass(&mut self) {
-        for p in self.parcels[self.rows + 1..].iter_mut().skip(1).step_by(4) {
-            p.grass = true;
+    /// Leaves the second field, and every fourth from there, to grass, for each kind of `stock`
+    /// in turn.
+    pub(super) fn lay_to_grass(&mut self, stock: &[Stock]) {
+        let fields = self.parcels[self.rows + 1..].iter_mut().skip(1).step_by(4);
+        for (p, kind) in fields.zip(stock.iter().cycle()) {
+            p.grass = Some(*kind);
             p.farm = Farm::Pasture;
             p.land.iter_mut().for_each(|(_, fenced)| *fenced = true);
             p.build();
@@ -2363,8 +2372,8 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         (ricks.0 + x, ricks.1 + y + (r(k + 5) - 0.5) * s)
     };
     // A flock has its pasture to itself.
-    let has_barn = !t.grass && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
-    let has_ricks = !t.grass
+    let has_barn = t.grass.is_none() && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
+    let has_ricks = t.grass.is_none()
         && matches!(t.farm, Farm::Strips | Farm::Closes | Farm::Pasture)
         && DVec2::from(ricks).distance(barn_at.into()) > 13.0 * s;
     let clear = |x: f64, y: f64, room: f64| {
@@ -2450,7 +2459,7 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         }
         Farm::Pasture => {
             // A tree or two left for the shade.
-            for k in 0..if t.grass { 0 } else { 1 + (r(29) * 2.0) as u32 } {
+            for k in 0..if t.grass.is_some() { 0 } else { 1 + (r(29) * 2.0) as u32 } {
                 let (x, y) = (h.x * (r(30 + k) - 0.5) * 1.3, h.y * (r(33 + k) - 0.5) * 1.2);
                 if clear(x, y, 5.0) {
                     let w = 11.0 + 4.0 * r(36 + k);
