@@ -22,7 +22,7 @@ pub const COIN: u32 = 100;
 /// a day.
 pub const FIRST_PRICE: u32 = COIN;
 /// The least and the most a good can cost.
-pub const PRICES: (u32, u32) = (COIN / 4, 3 * COIN);
+pub const PRICES: (u32, u32) = (COIN / 10, 3 * COIN);
 /// A good costs [`FIRST_PRICE`] when there is enough of it for so many days: more if there is
 /// less, and less if there is more.
 pub const FAIR_DAYS: u32 = 30;

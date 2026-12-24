@@ -199,7 +199,7 @@ A command economy: the player's treasury owns every good and pays everybody who 
 2. **Prices** are each village's own. All start at 1 coin, which is what a good is worth when there is enough for 30
    days of what people would buy and workshops use. With half of that it is worth twice as much, with twice of that half.
    What the idle gather for themselves counts as wanted. A price moves towards that by 2% a day at most, and stays
-   between 0.25 and 3 coins.
+   between 0.10 and 3 coins.
 3. **Salaries** are set by job and paid each evening. Each is automatic until the player sets it, and can be made so again:
    - What an automatic salary pays follows the price of what the job makes: at 1 coin, twice what people ask for.
    - It changes once every 7 days. Nobody quits in between because living has become a little dearer.
