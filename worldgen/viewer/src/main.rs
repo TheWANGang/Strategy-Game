@@ -14,6 +14,8 @@ mod regions;
 #[cfg(feature = "ui")]
 mod resources;
 #[cfg(feature = "ui")]
+mod style;
+#[cfg(feature = "ui")]
 mod town;
 mod view;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
@@ -159,6 +161,7 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 860.0])
             .with_title("World viewer"),
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native(

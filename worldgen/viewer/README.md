@@ -86,18 +86,22 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   the church teaches one in ten of those it serves. Each level of education makes people work
   10% faster in any job (only teachers go beyond the first); they are given work first.
 - People are groups, not individuals: everybody with the same class, education and job is one
-  entry with an amount ("Groups" in the panel). A need's bar settles at the share of people who
+  entry with an amount ("Who does what" in the ledger). A need's bar settles at the share of people who
   have it met.
 - Food, warmth and a home are needs; a second kind of food, a church, drinks and a trading post wants. Needs make 35% of
   happiness and wants the rest. Below 50% people work 10% slower, below 25% 20%; from 50%
   newcomers come, and from 75% people learn at church.
 - People without work gather their own food and wood, and those who go hungry or cold in a job quit to do the same. Only
-  those who go without a need for some two weeks leave; the panel says who and when.
+  those who go without a need for some two weeks leave; the ledger says who and when.
 - Building graphics are placeholders: whatever the renderer already had.
+- The interface (`src/style.rs`) has a light and a dark look, each with a high contrast version, under Settings
+  (the cog by the clock). The choice is kept between visits. A test checks the contrast of all its text: 4.5 to 1,
+  and 7 to 1 for high contrast. `cargo test --profile fast draws_the_ledger -- --ignored` draws every page
+  in every look to `target/ledger`, without a GPU.
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
   right-click or Esc puts the tool away.
 - The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the
-  clock, the panel and the clicks. Buildings go on the plots the settlement was planned with
+  clock and the clicks, `src/town/ledger.rs` the ledger. Buildings go on the plots the settlement was planned with
   (`Settlement::clear_for_game`, `CdlodRenderer::set_parcel`). How wooded a plot is comes from
   worldgen's canopy (`trees_round`).
 - The people to be seen are the village's own (`TownPlay::new_folk`, `CdlodRenderer::set_folk`): one

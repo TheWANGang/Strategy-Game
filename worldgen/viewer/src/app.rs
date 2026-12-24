@@ -14,6 +14,7 @@ use crate::pacing::{self, Pacing};
 use crate::profile;
 use crate::regions;
 use crate::resources;
+use crate::style::{Look, Style};
 use crate::town::{Chosen, Spot, TownPlay};
 use crate::view::{self, Camera};
 use crate::world::{self, World};
@@ -55,6 +56,9 @@ pub struct ViewerApp {
     /// Game state, and the region the player is editing.
     game: Option<sim::GameState>,
     selected: Option<sim::RegionId>,
+    /// How the interface looks, and what the player chose of it.
+    style: Style,
+    look: Look,
     /// The village demo, while it is being played (town.rs).
     town: Option<TownPlay>,
     /// Which of its villages was turned to in the last frame.
@@ -148,9 +152,8 @@ impl ViewerApp {
             request.seed = seed;
             request.size = size.min(world::ROOMS.len() - 1);
         }
-        // Whatever the system's theme: the panels are dark.
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        let look = Look::load(cc.storage);
+        let style = Style::new(&cc.egui_ctx, look);
         let mut cdlod = CdlodRenderer::new(&rs.device, ScaleConfig::default());
         cdlod.spread_ground_work();
         #[cfg(not(target_arch = "wasm32"))]
@@ -183,6 +186,8 @@ impl ViewerApp {
                 .unwrap_or_default(),
             game: None,
             selected: None,
+            style,
+            look,
             town: None,
             town_place: None,
             people_before: false,
@@ -596,6 +601,10 @@ impl ViewerApp {
         egui::CollapsingHeader::new("View")
             .default_open(false)
             .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.look.dark, "Dark mode");
+                    ui.checkbox(&mut self.look.high_contrast, "High contrast");
+                });
                 ui.checkbox(&mut self.railways, "Railways")
                     .on_hover_text("Lines between the villages, with trains: a stand-in for the industrial age");
                 ui.checkbox(&mut self.citizens, "People")
@@ -955,13 +964,17 @@ impl ViewerApp {
         }
         // Turning to a village goes there, and so does asking for home.
         let place = self.town.as_ref().map(TownPlay::place);
-        let turned = place.is_some_and(|p| self.town_place.is_some_and(|was| was != p.0));
+        let turned = place.is_some_and(|p| self.town_place != Some(p.0));
         self.town_place = place.map(|p| p.0);
         if home || turned {
             *cam = match place {
                 Some((_, at)) => Camera { half_m: cam.half_m, ..Camera::looking_at(glam::DVec3::new(at.x, 0.0, at.y)) },
                 None => home_camera(world),
             };
+            // In the middle of what the ledger leaves to be seen.
+            if let Some(town) = &self.town {
+                cam.pan_pixels(town.covers(ui.ctx()) * 0.5 * ppp, 0.0, 2.0 * cam.half_m / screen[0] as f32);
+            }
         }
         // The cell under the pointer.
         let cell_m = ScaleConfig::default().cell_m;
@@ -1084,8 +1097,9 @@ impl ViewerApp {
                 avail.min + egui::vec2(x, y) / ppp
             };
             let far = cam.half_m > NAMES_HALF_W_M;
-            town.far_overlay(&ui.painter_at(avail), far, to_screen);
-            town.overlay(&ui.painter_at(avail), far, to_screen);
+            let pen = self.style.pen(self.look, 1.0);
+            town.far_overlay(&ui.painter_at(avail), pen, far, to_screen);
+            town.overlay(&ui.painter_at(avail), pen, far, to_screen);
         }
         if self.hover.is_some() && self.town.is_none() {
             egui::Area::new(ui.scope_id().with("hover"))
@@ -1144,6 +1158,11 @@ impl ViewerApp {
 }
 
 impl eframe::App for ViewerApp {
+    /// Only the look is kept from one visit to the next, not where windows were.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let Some(rs) = frame.wgpu_render_state().cloned() else {
             return;
@@ -1165,23 +1184,26 @@ impl eframe::App for ViewerApp {
         }
 
         let ctx = ui.ctx().clone();
+        let look = self.look;
         if self.show_panel {
+            // Clear of the ledger while the demo is played, where it can be dragged by itself.
+            let (id, left) = match &self.town {
+                Some(town) => ("World beside the village", town.covers(&ctx) + 200.0),
+                None => ("World", 12.0),
+            };
             egui::Window::new("World")
-                .default_pos([12.0, 12.0])
+                .id(egui::Id::unique(id))
+                .default_pos([left, 12.0])
                 .default_width(260.0)
                 .resizable(false)
                 .collapsible(true)
                 .title_bar(false)
-                .frame(
-                    egui::Frame::window(&ctx.global_style())
-                        .fill(egui::Color32::from_black_alpha(205)),
-                )
                 .show(&ctx, |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(ctx.content_rect().height() - 80.0)
                         .show(ui, |ui| self.controls(ui));
                 });
-        } else {
+        } else if self.town.is_none() {
             egui::Area::new(ui.scope_id().with("menu button"))
                 .fixed_pos([12.0, 12.0])
                 .show(&ctx, |ui| {
@@ -1190,25 +1212,22 @@ impl eframe::App for ViewerApp {
                     }
                 });
         }
-        let mut end = false;
-        if let Some(town) = &mut self.town {
-            egui::Window::new("Village")
-                .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
-                .default_size([270.0, ctx.content_rect().height() - 50.0])
-                .resizable(false)
-                .title_bar(false)
-                .frame(egui::Frame::window(&ctx.global_style()).fill(egui::Color32::from_black_alpha(205)))
-                .show(&ctx, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(ctx.content_rect().height() - 50.0)
-                        .show(ui, |ui| end = town.panel(ui));
-                });
+        let asks = self.town.as_mut().map(|t| t.show(&ctx, &self.style, &mut self.look)).unwrap_or_default();
+        if self.look != look {
+            self.style.wear(&ctx, self.look);
+            if let Some(storage) = frame.storage_mut() {
+                self.look.save(storage);
+            }
         }
-        if end {
+        if asks.tools {
+            self.show_panel = !self.show_panel;
+        }
+        if asks.end {
             self.end_town();
         }
+        let covered = self.town.as_ref().map_or(0.0, |t| t.covers(&ctx));
         egui::Area::new(ui.scope_id().with("status"))
-            .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -10.0])
+            .anchor(egui::Align2::LEFT_BOTTOM, [covered + 12.0, -10.0])
             .interactable(false)
             .show(&ctx, |ui| {
                 ui.horizontal(|ui| {
