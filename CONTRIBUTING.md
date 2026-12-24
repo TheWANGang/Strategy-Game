@@ -31,9 +31,10 @@ Use the Conventional Commits format for pull request titles and every commit:
 <type>(<scope>): <short description>
 ```
 
-Use the associated issue number as the scope when there is one, without `#`
-(for example, `fix(123): handle empty world files`). Otherwise, use the broad
-feature or subsystem the change belongs to, such as `worldgen`, `simulation`,
+Use the associated issue number as the scope when there is one, using the
+`ISSUE-#<number>` template (for example, `fix(ISSUE-#123): handle empty world
+files`). Otherwise, use the broad feature or subsystem the change belongs to,
+such as `worldgen`, `simulation`,
 or `gameplay`. Keep the description concise and specific; omit the final
 period.
 
@@ -55,7 +56,7 @@ Allowed types:
 Examples:
 
 ```text
-fix(123): handle empty world files
+fix(ISSUE-#123): handle empty world files
 feat(simulation): add seasonal crop yields
 inno(gameplay): prototype village trade routes
 docs(worldgen): explain terrain inputs
