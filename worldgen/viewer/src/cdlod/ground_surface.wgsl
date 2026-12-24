@@ -127,9 +127,11 @@ fn fs_lattice(i: GridOut) -> GOut {
     let fine = lat.b.x;
     let c = vec2<i32>(round(xz / fine));
     var pt = lat_pts[lat_slot(c)];
+    var steep = (pt.pk.x & STEEP_BIT) != 0u;
     if pt.pk.z == 0u {
         // Fallback to nearest coarse even lattice point so extreme cliff edges never flash black.
         pt = lat_pts[lat_slot(vec2<i32>(c.x & ~1, c.y & ~1))];
+        steep = true; // not known here: measure
     }
 
     var albedo = unpack4x8unorm(pt.pk.z);
@@ -139,22 +141,24 @@ fn fs_lattice(i: GridOut) -> GOut {
     // 3D world-anchored vertical dab subdivision on sheer cliffs & waterfalls:
     // Measure steepness from the smooth stored lattice neighbours (NEVER `dpdx(world_y)`, which
     // spikes along coarse 4x4 mesh triangle seams and draws 1-px white wires on flat rivers!).
-    // Water is read over a metre each way: a small step in a stream is no waterfall.
     let raw_g = unpack4x8unorm(pt.pk.x);
     var mat_id = u32(round(raw_g.r * 255.0));
-    let k = select(1, max(i32(round(1.0 / fine)), 1), mat_id == MAT_WATER);
-    let hy_e = surface_y(lat_pts[lat_slot(c + vec2<i32>(k, 0))].f0);
-    let hy_w = surface_y(lat_pts[lat_slot(c - vec2<i32>(k, 0))].f0);
-    let hy_s = surface_y(lat_pts[lat_slot(c + vec2<i32>(0, k))].f0);
-    let hy_n = surface_y(lat_pts[lat_slot(c - vec2<i32>(0, k))].f0);
-    let slope_m = length(vec2<f32>(hy_e - hy_w, hy_s - hy_n)) / max(2.0 * f32(k) * fine, 0.25);
+    var slope_m = 0.0;
+    if steep {
+        let k = steep_reach(mat_id == MAT_WATER);
+        let hy_e = surface_y(lat_pts[lat_slot(c + vec2<i32>(k, 0))].f0);
+        let hy_w = surface_y(lat_pts[lat_slot(c - vec2<i32>(k, 0))].f0);
+        let hy_s = surface_y(lat_pts[lat_slot(c + vec2<i32>(0, k))].f0);
+        let hy_n = surface_y(lat_pts[lat_slot(c - vec2<i32>(0, k))].f0);
+        slope_m = length(vec2<f32>(hy_e - hy_w, hy_s - hy_n)) / max(2.0 * f32(k) * fine, 0.25);
+    }
 
     if pt.pk.z == 0u && mat_id == 0u {
         mat_id = MAT_ROCK;
         albedo = vec4<f32>(lt_shade(MAT_ROCK, 2), 2.0 / 8.0);
     }
 
-    if slope_m > 0.85 && mat_id > 0u {
+    if slope_m > STEEP_FROM && mat_id > 0u {
         let y_cell = i32(floor(i.world_y / fine));
         // Only waterfalls need stepped vertical dabs. Snapping land-cliff dabs to world-height
         // rows made visible terraces across otherwise continuous coastal slopes.

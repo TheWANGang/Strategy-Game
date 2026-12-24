@@ -18,7 +18,13 @@ const TUFT_BLADES: i32 = 5;
 struct TuftV {
     @builtin(position) clip: vec4<f32>,
     @location(0) @interpolate(flat) root: vec4<f32>, // local m, w: height (dabs)
-    @location(1) @interpolate(flat) look: vec4<f32>, // material, light level, flower's material, seed
+    @location(1) @interpolate(flat) look: vec3<f32>, // material, light level, flower's material
+    @location(2) @interpolate(flat) at: vec2<f32>,   // the root on screen (whole pixels)
+    @location(3) @interpolate(flat) b0: vec4<f32>,   // its blades (`tuft_blade`)
+    @location(4) @interpolate(flat) b1: vec4<f32>,
+    @location(5) @interpolate(flat) b2: vec4<f32>,
+    @location(6) @interpolate(flat) b3: vec4<f32>,
+    @location(7) @interpolate(flat) b4: vec4<f32>,
 }
 
 // How tall (m, before the zoom) grass of a material grows, and what share of sites it takes.
@@ -99,53 +105,82 @@ fn cs_tufts(@builtin(global_invocation_id) id: vec3<u32>) {
         Tuft(vec4<f32>(root, tall), vec4<f32>(f32(mat), unpack4x8unorm(pt.pk.z).w * 8.0, flower, seed));
 }
 
+// Blade `k` of a tuft: how far out it stands and how far its tip leans from there (dabs), its
+// height (dabs), its own shade.
+fn tuft_blade(k: i32, tall: f32, seed: vec2<i32>, sway: f32) -> vec4<f32> {
+    let r = hash2(seed + vec2<i32>(0, k), 211u);
+    let r2 = hash2(seed + vec2<i32>(0, k), 212u);
+    let bh = tall * (0.5 + 0.5 * r);
+    let out = (f32(k) - 2.0) * 0.5;
+    let lean = out * 0.42 + (r2 - 0.5) * 0.35 + sway;
+    return vec4<f32>(out * tall * 0.16, lean * bh, bh, (r2 - 0.5) * 0.8);
+}
+
 @vertex
 fn vs_tuft(@builtin(vertex_index) vi: u32, @location(0) at: vec4<f32>, @location(1) look: vec4<f32>) -> TuftV {
     var o: TuftV;
     let root = at.xyz;
     let tall = at.w;
     let px = u.eye.w;
+    // Gusts cross the ground, so a whole patch bends after its neighbour.
+    let world = root.xz + u.origin.xz;
+    let gust = sin(u.focus.w * 1.9 - dot(world, vec2<f32>(0.57, -0.82)) * 0.55 + look.w * 1.5);
+    let sway = (0.10 + 0.012 * u.weather_ground.z) * (0.5 + gust) * dot(vec2<f32>(0.57, -0.82), u.cam_right.xz);
+    let seed = vec2<i32>(i32(look.w * 65536.0), 0);
+    var blades: array<vec4<f32>, TUFT_BLADES>;
+    // The card is cut close round the blades, narrow at the root: most of what it costs goes on
+    // pixels where nothing grows. Blades bend outwards, so a straight edge from the outermost
+    // root past every tip holds them all.
+    let foot = tall * 0.16;
+    var spread = vec2<f32>(0.0); // the edges' run per dab of height, left and right
+    var top = 0.0;
+    for (var k = 0; k < TUFT_BLADES; k++) {
+        let b = tuft_blade(k, tall, seed, sway);
+        blades[k] = b;
+        spread = max(spread, vec2<f32>(-(b.x + b.y) - foot, b.x + b.y - foot) / b.z);
+        top = max(top, b.z);
+    }
+    // Room for a blade's or a petal's own width, and for the dab grid's rounding.
+    let room = max(0.6, tall * 0.075) + 1.5;
     let k = vi % 6u;
-    let corner = vec2<f32>(select(-1.0, 1.0, k == 1u || k == 2u || k == 4u), select(0.0, 1.0, k == 2u || k == 4u || k == 5u));
+    let y = select(-1.0, top + room, k == 2u || k == 4u || k == 5u);
+    let reach = foot + room + spread * max(y, 0.0);
+    let x = select(-reach.x, reach.y, k == 1u || k == 2u || k == 4u);
     let rise = max(u.cam_up.y, 0.3); // screen dabs per dab of height
     // An upright card, a little proud of the ground's own dabs.
-    let p = root + u.cam_right.xyz * corner.x * (tall * 0.75 + 2.0) * px
-        + vec3<f32>(0.0, 1.0, 0.0) * mix(-1.0, tall + 2.0, corner.y) * px / rise + u.eye.xyz * 1.5 * px;
+    let p = root + u.cam_right.xyz * x * px + vec3<f32>(0.0, 1.0, 0.0) * y * px / rise + u.eye.xyz * 1.5 * px;
     o.clip = u.view_proj * vec4<f32>(p, 1.0);
+    // The dab on the root's own grid, as `dab_centre` (forest.wgsl).
+    let c = u.view_proj * vec4<f32>(root, 1.0);
+    o.at = round(vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * lat.s.xy);
     o.root = at;
-    o.look = look;
+    o.look = look.xyz;
+    o.b0 = blades[0];
+    o.b1 = blades[1];
+    o.b2 = blades[2];
+    o.b3 = blades[3];
+    o.b4 = blades[4];
     return o;
 }
 
 @fragment
 fn fs_tuft(i: TuftV) -> GOut {
-    // The dab on the root's own grid, as `dab_centre` (forest.wgsl).
-    let c = u.view_proj * vec4<f32>(i.root.xyz, 1.0);
-    let at = round(vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * lat.s.xy);
-    let d = floor((i.clip.xy - at) / dab_px()) + 0.5;
+    let d = floor((i.clip.xy - i.at) / dab_px()) + 0.5;
     let q = vec2<f32>(d.x, -d.y);
     let tall = i.root.w;
-    let seed = vec2<i32>(i32(i.look.w * 65536.0), 0);
-    let world = i.root.xz + u.origin.xz;
-    // Gusts cross the ground, so a whole patch bends after its neighbour.
-    let gust = sin(u.focus.w * 1.9 - dot(world, vec2<f32>(0.57, -0.82)) * 0.55 + i.look.w * 1.5);
-    let sway = (0.10 + 0.012 * u.weather_ground.z) * (0.5 + gust) * dot(vec2<f32>(0.57, -0.82), u.cam_right.xz);
+    let blades = array<vec4<f32>, TUFT_BLADES>(i.b0, i.b1, i.b2, i.b3, i.b4);
     var hit = -1.0; // how far up its blade
     var shade_by = 0.0;
     var petal = false;
     for (var k = 0; k < TUFT_BLADES; k++) {
-        let r = hash2(seed + vec2<i32>(0, k), 211u);
-        let r2 = hash2(seed + vec2<i32>(0, k), 212u);
-        let bh = tall * (0.5 + 0.5 * r);
-        let t = q.y / bh;
-        let out = (f32(k) - 2.0) * 0.5;
-        let lean = out * 0.42 + (r2 - 0.5) * 0.35 + sway;
-        let x = out * tall * 0.16 + lean * bh * t * t;
+        let b = blades[k];
+        let t = q.y / b.z;
+        let x = b.x + b.y * t * t;
         if t >= 0.0 && t <= 1.0 && abs(q.x - x) < max(0.5, tall * 0.055 * (1.0 - t)) && t > hit {
             hit = t;
-            shade_by = (r2 - 0.5) * 0.8;
+            shade_by = b.w;
         }
-        if i.look.z > 0.0 && k % 2 == 1 && abs(q.x - (out * tall * 0.16 + lean * bh)) < max(0.6, tall * 0.075) && abs(q.y - bh) < max(0.6, tall * 0.07) {
+        if i.look.z > 0.0 && k % 2 == 1 && abs(q.x - (b.x + b.y)) < max(0.6, tall * 0.075) && abs(q.y - b.z) < max(0.6, tall * 0.07) {
             petal = true;
         }
     }

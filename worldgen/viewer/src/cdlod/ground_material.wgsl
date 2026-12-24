@@ -151,6 +151,26 @@ fn is_water_dab(pkx: u32) -> bool {
     return u32(round(unpack4x8unorm(pkx).r * 255.0)) == MAT_WATER;
 }
 
+// How steep the stored ground is at lattice point `c`, as `fs_lattice` measures it. Heights hold
+// still, so each dab finds out once and only the few on cliffs and waterfalls measure per pixel.
+const STEEP_FROM: f32 = 0.85;
+const STEEP_BIT: u32 = 0x10000u; // the lowest bit of pk.x's emissive byte, which is all or nothing
+fn dab_slope(c: vec2<i32>, water: bool) -> f32 {
+    let fine = lat.b.x;
+    let k = steep_reach(water);
+    let hy_e = surface_y(lat_out[lat_slot(c + vec2<i32>(k, 0))].f0);
+    let hy_w = surface_y(lat_out[lat_slot(c - vec2<i32>(k, 0))].f0);
+    let hy_s = surface_y(lat_out[lat_slot(c + vec2<i32>(0, k))].f0);
+    let hy_n = surface_y(lat_out[lat_slot(c - vec2<i32>(0, k))].f0);
+    return length(vec2<f32>(hy_e - hy_w, hy_s - hy_n)) / max(2.0 * f32(k) * fine, 0.25);
+}
+
+// Lattice points each way that steepness is read over. For water, a metre: a small step in a
+// stream is no waterfall.
+fn steep_reach(water: bool) -> i32 {
+    return select(1, max(i32(round(1.0 / lat.b.x)), 1), water);
+}
+
 var<workgroup> wg_water: atomic<u32>;
 
 // Each grown-in point of a block that can show decides its look, and its water again each frame.
@@ -170,7 +190,8 @@ fn cs_look(
         let f = fields_lat(c, xz);
         let g = ground_from(xz, f[0], f[1], f[2], f[3]);
         let pkx = pack4x8unorm(g.albedo);
-        lat_out[idx].pk.x = pkx;
+        let steep = dab_slope(c, is_water_dab(pkx)) > STEEP_FROM - 0.05;
+        lat_out[idx].pk.x = select(pkx, pkx | STEEP_BIT, steep);
         lat_out[idx].pk.y = pack4x8unorm(g.normal);
         if is_water_dab(pkx) {
             atomicStore(&wg_water, 1u);
