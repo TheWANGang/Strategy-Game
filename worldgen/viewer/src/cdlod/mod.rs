@@ -1578,13 +1578,16 @@ impl CdlodRenderer {
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
         // stay pinned to the world while panning (stable shadow maps): a window centred
         // exactly on the focus slid its texels under the ground and every shadow edge crawled.
+        let shadow_wants_m = half_width_m * shadow_reach(sun, cam_right, eye_dir, aspect);
         // A zoom in play keeps the map for a few frames, in the window it was drawn in.
         let zooming = self.ground.spread.look > 1
             && self.last_look.is_some_and(|l| l[0] == yaw_deg && l[2] != half_width_m);
         let kept = self.kept_shadow.filter(|k| {
-            zooming && !self.cached_shadow_key[0].is_nan() && k.serves(target_world, half_width_m, yaw_deg, self.settlements_rev)
+            zooming
+                && !self.cached_shadow_key[0].is_nan()
+                && k.serves(target_world, half_width_m, shadow_wants_m, yaw_deg, self.settlements_rev)
         });
-        let shadow_core_half_m = kept.map_or(half_width_m * if zooming { 1.45 * ZOOM_SHADOW_ROOM } else { 1.45 }, |k| k.core_half_m);
+        let shadow_core_half_m = kept.map_or(shadow_wants_m * if zooming { ZOOM_SHADOW_ROOM } else { 1.0 }, |k| k.core_half_m);
         let shadow_half_m = shadow_core_half_m * SHADOW_RES as f32 / SHADOW_CORE_RES as f32;
         let shadow_target = kept.map_or(target_world, |k| k.target);
         let (shadow_world, shadow_cell) = snap_to_shadow_texels(shadow_target, sun, shadow_core_half_m);
@@ -2581,6 +2584,17 @@ impl CdlodRenderer {
 /// the next few frames too.
 const ZOOM_SHADOW_ROOM: f32 = 1.06;
 
+/// Half the side of the shadow map's window, in half widths of the view: all the ground on
+/// screen lies in it, corners too, whatever the window's shape and the turn.
+fn shadow_reach(sun: Vec3, cam_right: Vec3, eye_dir: Vec3, aspect: f32) -> f32 {
+    let right = (-sun).cross(Vec3::Y).normalize_or(Vec3::X);
+    let up = right.cross(-sun).normalize_or(Vec3::Y);
+    // Half the view's height, laid along the ground.
+    let deep = Vec3::new(eye_dir.x, 0.0, eye_dir.z).normalize_or(Vec3::Z) / (aspect * eye_dir.y.max(0.2));
+    let reach = |axis: Vec3| axis.dot(cam_right).abs() + axis.dot(deep).abs();
+    (reach(right).max(reach(up)) * 1.01).max(1.45)
+}
+
 /// The view that the shadow map was last drawn for.
 #[derive(Clone, Copy)]
 struct KeptShadow {
@@ -2594,9 +2608,9 @@ struct KeptShadow {
 impl KeptShadow {
     /// Whether the map still does for a view zoomed a little since: it is covered, and the
     /// map's texels are not much coarser than its own would be.
-    fn serves(&self, target: DVec3, half_width_m: f32, yaw_deg: f32, settlements_rev: u32) -> bool {
-        let zoom = half_width_m / self.half_width_m;
-        (0.86..=self.core_half_m / (1.45 * self.half_width_m) * 1.02).contains(&zoom)
+    fn serves(&self, target: DVec3, half_width_m: f32, wants_m: f32, yaw_deg: f32, settlements_rev: u32) -> bool {
+        half_width_m >= 0.86 * self.half_width_m
+            && wants_m <= self.core_half_m
             && self.yaw_deg == yaw_deg
             && self.settlements_rev == settlements_rev
             && self.target.distance(target) < 0.03 * f64::from(half_width_m)
@@ -2817,6 +2831,28 @@ fn snap_to_pixels(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The corners of the view have shadows too, in a window of any shape and at any turn.
+    #[test]
+    fn the_shadow_map_covers_the_views_corners() {
+        let (b, h) = sun_angles_deg();
+        let (b, h) = (b.to_radians(), h.to_radians());
+        let sun = Vec3::new(h.cos() * b.sin(), h.sin(), -h.cos() * b.cos()).normalize();
+        let half = 300.0;
+        let origin = FloatingOrigin::snapped(DVec3::ZERO, 16.0);
+        for aspect in [2.4, 1.78, 1.6, 1.33, 1.0, 0.56] {
+            for yaw in (0..360).step_by(15) {
+                let (view_proj, eye, right, _) = origin.ortho_view_proj(DVec3::ZERO, yaw as f32, 36.0, half, aspect);
+                let sun_vp = build_sun_vp(Vec3::ZERO, sun, half * shadow_reach(sun, right, eye, aspect));
+                for corner in [[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]] {
+                    let near = view_proj.inverse().project_point3(Vec3::new(corner[0], corner[1], 0.5));
+                    let ground = near - eye * (near.y / eye.y);
+                    let s = sun_vp.project_point3(ground);
+                    assert!(s.x.abs() <= 1.0 && s.y.abs() <= 1.0, "aspect {aspect}, yaw {yaw}: {s}");
+                }
+            }
+        }
+    }
 
     /// After snapping, a world point lands at the same place within its pixel whatever the
     /// target.
