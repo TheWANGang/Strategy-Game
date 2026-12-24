@@ -639,7 +639,7 @@ pub(super) fn record_frame(
     let eye_m = origin.origin_m + DVec3::new(eye_local.x as f64, eye_local.y as f64, eye_local.z as f64);
     let m_across = 2.0 * asked.half_width_m / out_w.max(1) as f32;
     let m_up = m_across / asked.pitch_deg.to_radians().sin().max(0.05);
-    let (tree_cell0, tree_side) = tree_window(target_snapped, asked.half_width_m, aspect, asked.pitch_deg);
+    let (tree_cell0, tree_side) = tree_window(target_snapped, asked.half_width_m, asked.out_px, asked.pitch_deg);
     let (ww, wh) = r.world_size_m();
     let frame = FrameRecord {
         target_m: asked.target_m,

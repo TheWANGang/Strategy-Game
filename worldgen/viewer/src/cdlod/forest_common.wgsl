@@ -22,7 +22,10 @@ struct Forest {
     view: vec4<f32>,      // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses
     size: vec4<f32>,      // xy: G-buffer size, zw: shadow map size
     landmarks: array<vec4<f32>, 8>, // xz: local position, w: height (m)
-    atlas: vec4<f32>,     // xy: sides of a tile of the things' atlas, z: 1 where they are drawn into it (things.rs)
+    // Where things are drawn into sheets of dabs (things.rs `Sheet`):
+    atlas: vec4<f32>,     // xy: sides of a tile, z: 0 straight into the G-buffer, 1 a sheet, 2 one of a strip, w: what its depths are raised by
+    sheet: vec4<f32>,     // xy: pixels from the screen's to the sheet's, zw: how much of a tile is drawn
+    seen: vec4<f32>,      // the part of the picture (clip space) that is wanted: its low and high corner
 }
 @group(1) @binding(0) var<uniform> fu: Forest;
 

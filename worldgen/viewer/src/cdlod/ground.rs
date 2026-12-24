@@ -167,6 +167,15 @@ impl GroundReach {
         self.half_across = self.half_across.min(most(across).max(500.0));
         self
     }
+
+    /// Its corners (world m), with what shows up to `beyond` metres outside the picture.
+    pub fn corners(&self, beyond: f32) -> [[f32; 2]; 4] {
+        let [dx, dz] = self.toward_eye;
+        // (As much on screen is up to twice as far along the ground, at our pitch.)
+        let [from, to] = [self.along[0] - 2.0 * beyond, self.along[1] + 2.0 * beyond];
+        let half = self.half_across + beyond;
+        [[from, -half], [from, half], [to, -half], [to, half]].map(|[a, b]| [self.at[0] + dx * a - dz * b, self.at[1] + dz * a + dx * b])
+    }
 }
 
 /// Where the lattice window lies: its first point, sides, lean and mesh tiles

@@ -102,6 +102,15 @@ fn trace_rail(ro: vec3<f32>, rd: vec3<f32>, r: RailF) -> f32 {
 
 @fragment
 fn fs_rail(i: RailV) -> GOut {
+    return rail_dab(i);
+}
+
+@fragment
+fn fs_rail_atlas(i: RailV) -> AtlasOut {
+    return atlas_out(rail_dab(i));
+}
+
+fn rail_dab(i: RailV) -> GOut {
     let r = rail_of(i);
     let px = fu.view.y;
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, r.anchor.xyz), fu.size.xy);
