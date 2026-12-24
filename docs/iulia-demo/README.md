@@ -52,7 +52,7 @@ more in the parcels around it.
 
 - **Put up buildings, and people staff them.** Each opens posts; + and − open more or fewer. People pick jobs
   themselves: the best paid of what is open to them. Those without one gather their own food and wood.
-- **You pay everybody who works,** and get what they spend at the market. Salaries follow prices by themselves, so people
+- **You pay everybody who works,** and get what they spend at the market. Once a week salaries follow prices by themselves, so people
   go where something is short. Drag a salary to set it yourself, and tick "auto" to let it go again.
 - **Growing too much is no disaster:** farmers keep their jobs and get enough to live on. Food just gets cheap, so you
   earn less from it, and some goes bad.
@@ -79,7 +79,9 @@ more in the parcels around it.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
   new village" and click one of the marked places. Hover over one to see its fields, how wooded it
   is, what resources it has and how long the road is.
-- **To send goods** to another village, build a trading post, then use the buttons beside your
+- **Merchants trade for you.** One comes with every village you found. They buy what one village can do without and
+  sell it where it is dear, so let each village make what its land is good for.
+- **To send goods** yourself to another village, build a trading post, then use the buttons beside your
   stock. They leave at once and arrive some days later. Only the sender needs a trading post.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A village's name in the panel turns red when life there is too hard.
@@ -107,6 +109,7 @@ more in the parcels around it.
 | Clerics, universities | Not started: only teachers get a high education, by themselves |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
+| Merchants who trade between villages | Done |
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
 | Production chains | Cider, beer, crafts and tools |
@@ -196,6 +199,7 @@ A command economy: the player's treasury owns every good and pays everybody who 
    between 0.25 and 3 coins.
 3. **Salaries** are set by job and paid each evening. Each is automatic until the player sets it, and can be made so again:
    - What an automatic salary pays follows the price of what the job makes: at 1 coin, twice what people ask for.
+   - It changes once every 7 days. Nobody quits in between because living has become a little dearer.
    - Priests, builders and bartenders, who make nothing that has a price, get 4 coins, and teachers 8.
    - It is never less than people will work for, however much there is of what they make.
    - While the treasury holds less than 20 days of salaries, automatic ones come down towards that.
@@ -372,6 +376,23 @@ Goods cover 200 m of road a day, through other villages if need be. Sending them
 costs nothing. Labels show how far they have come, and traders walk the road behind them. The
 traders are only for show: goods travel much faster than anybody walks. There are no carts yet.
 
+#### Merchants
+
+Merchants belong to no village. One comes with each village that is founded, so there are none while there is only one.
+
+- They carry up to 120 goods, go as fast as other goods do, and stay 3 days in each village. No trading post is needed.
+- They go where they earn the most for each day it takes. If there is nothing to buy where they are, they fetch it from
+  another village, and if there is nothing anywhere, they go on to the next.
+- They take only what costs at least 0.25 coins more elsewhere, and only as much as is of use there: up to 30 days'
+  worth, less what is on its way already.
+- They leave a village 30 days of what it uses, and never less than 320 grain, 240 wood and 40 stone, so
+  that it can still build and found another.
+- The treasury pays for what they sell and gets what they pay, at the prices of each village. It buys nothing with
+  the money for the next 5 days of salaries; they then keep what they have and try elsewhere.
+- They come with 100 coins and keep no more than that. The rest they spend where they sell, which goes to the
+  treasury. So trade takes no money from the player in the long run.
+- They do not bring building materials to a village that only wants to build with them. That takes a trading post.
+
 ### Population
 
 Population is modelled as **groups**, not individuals. Three pops with the same characteristics
@@ -426,7 +447,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
 - **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
-  what is on those. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
+  what is on those, and [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
   new ones, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
   the traders.
 - **Resources:** [`resources.rs`](../../worldgen/viewer/src/resources.rs) has the rule for where each

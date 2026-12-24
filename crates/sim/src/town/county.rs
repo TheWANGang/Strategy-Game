@@ -7,8 +7,10 @@
 //! them. It takes no people and costs nothing, for now.
 //!
 //! The player starts with one village. Any village with enough grain, wood and idle people can
-//! found another, joined to it by a road ([`County::found`]).
+//! found another, joined to it by a road ([`County::found`]). A merchant comes along, who then
+//! trades between all of them ([`super::merchants`]).
 
+use super::merchants::{Deal, Merchant};
 use super::{BuildingKind, FIRST_PEOPLE, FIRST_STOCK, Good, Plot, Resources, Stock, Town};
 use crate::ecs::Fnv;
 
@@ -69,6 +71,15 @@ struct Road {
     metres: u32,
 }
 
+/// What happened in a day.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct News {
+    /// In each village, by its number.
+    pub events: Vec<(usize, super::Event)>,
+    pub delivered: Vec<Shipment>,
+    pub deals: Vec<Deal>,
+}
+
 /// The villages and what is on the roads between them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct County {
@@ -77,6 +88,7 @@ pub struct County {
     shipments: Vec<Shipment>,
     /// One to each village but the first, so there is just one way from any to any other.
     roads: Vec<Road>,
+    pub(super) merchants: Vec<Merchant>,
 }
 
 impl County {
@@ -87,6 +99,7 @@ impl County {
             towns: vec![first],
             shipments: Vec::new(),
             roads: Vec::new(),
+            merchants: Vec::new(),
         }
     }
 
@@ -144,6 +157,8 @@ impl County {
             ends: [from, to],
             metres: road_m,
         });
+        let days = self.days(from, to).unwrap_or(1);
+        self.merchants.push(Merchant::new(from, to, days));
         Ok(to)
     }
 
@@ -182,6 +197,12 @@ impl County {
     #[must_use]
     pub fn shipments(&self) -> &[Shipment] {
         &self.shipments
+    }
+
+    /// One for each village founded.
+    #[must_use]
+    pub fn merchants(&self) -> &[Merchant] {
+        &self.merchants
     }
 
     /// Whether a village can send goods: it has a finished trading post.
@@ -224,9 +245,8 @@ impl County {
     }
 
     /// One day in every village, and on the road: what gets there in the evening can be used
-    /// from the next day on. Returns what happened in each village, by its number, and what
-    /// was delivered.
-    pub fn step(&mut self) -> (Vec<(usize, super::Event)>, Vec<Shipment>) {
+    /// from the next day on. Merchants come and go last.
+    pub fn step(&mut self) -> News {
         let mut events = Vec::new();
         // The player has one treasury: it goes round the villages, and all know what is in it.
         let mut treasury = self.towns.first().map_or(0, Town::treasury);
@@ -248,7 +268,11 @@ impl County {
         for s in &delivered {
             self.towns[s.to].add_stock(s.good, s.amount);
         }
-        (events, delivered)
+        News {
+            events,
+            delivered,
+            deals: self.trade(),
+        }
     }
 
     /// A hash of the whole state, for checking that two copies agree.
@@ -269,6 +293,16 @@ impl County {
             h.write_u8(s.good as u8);
             for n in [s.amount, s.days, s.left] {
                 h.write_u32(n);
+            }
+        }
+        for m in &self.merchants {
+            h.write_u64(m.from as u64);
+            h.write_u64(m.to as u64);
+            for n in [m.days, m.left, m.stays, m.purse] {
+                h.write_u32(n);
+            }
+            for g in Good::ALL {
+                h.write_u32(m.cargo.get(g));
             }
         }
         h.finish()

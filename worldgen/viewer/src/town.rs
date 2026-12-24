@@ -10,13 +10,14 @@ use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
+use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
-    LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, TOWNHOUSE_BEDS, Town,
+    LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
 };
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
-use crate::cdlod::{Consignment, Folk, Freight, PlayedVillage, Trade, VillagePlace};
+use crate::cdlod::{Caravan, Consignment, Folk, Freight, PlayedVillage, Trade, VillagePlace};
 use crate::world::Terrain;
 
 /// How long a day lasts at normal speed.
@@ -338,6 +339,28 @@ impl TownPlay {
         goods.collect()
     }
 
+    /// How much of their way a merchant has come. Those in a village are at its end.
+    fn merchant_come(&self, m: &Merchant) -> f64 {
+        if m.left == 0 {
+            return 1.0;
+        }
+        let days = f64::from(m.days - m.left) + f64::from(self.owed.clamp(0.0, 1.0));
+        (days / f64::from(m.days)).min(1.0)
+    }
+
+    /// The merchants, for the map.
+    pub fn merchants(&self) -> Vec<Caravan> {
+        let all = self.county.merchants().iter().zip(0..);
+        let caravan = |(m, id): (&Merchant, u32)| Caravan {
+            id,
+            towns: self.county.way(m.from, m.to).map_or(Vec::new(), |w| w.0).into_iter().map(|k| self.villages[k].settlement).collect(),
+            share: self.merchant_come(m),
+            market: m.is_in().map(|k| self.villages[k].hearth),
+            laden: m.load() > 0,
+        };
+        all.map(caravan).collect()
+    }
+
     /// The village the player is looking after now.
     fn town(&self) -> &Town {
         &self.county.towns[self.here]
@@ -373,11 +396,16 @@ impl TownPlay {
                 break;
             }
             self.owed -= 1.0;
-            let (events, delivered) = self.county.step();
-            for (village, e) in events {
+            let news = self.county.step();
+            for (village, e) in news.events {
                 self.note(village, e);
             }
-            for d in delivered {
+            for d in news.deals {
+                let did = if d.bought { "A merchant bought" } else { "A merchant sold us" };
+                let text = format!("{did} {} for {}", list(&d.goods), coins(d.coins));
+                self.write(d.village, text, FREE);
+            }
+            for d in news.delivered {
                 let what = format!("{} {} came from {}", d.amount, good_name(d.good).to_lowercase(), self.villages[d.from].name);
                 self.write(d.to, what, GOOD);
             }
@@ -608,6 +636,16 @@ impl TownPlay {
             let text = format!("{} {} to {}", s.amount, good_name(s.good).to_lowercase(), self.villages[s.to].name);
             label(painter, to_screen(at) + egui::vec2(0.0, row as f32 * 20.0), text, FREE);
         }
+        for (k, m) in self.county.merchants().iter().enumerate() {
+            let on_road = || along(&self.way(m.from, m.to), self.merchant_come(m));
+            let at = m.is_in().map_or_else(on_road, |k| self.villages[k].hearth);
+            // Several may be in a village: over its name, and clear of the people at the fire.
+            let same = |o: &&Merchant| m.left == 0 && (o.to, o.left) == (m.to, 0);
+            let row = self.county.merchants()[..k].iter().filter(same).count();
+            let up = if m.left == 0 { -45.0 - row as f32 * 20.0 } else { 0.0 };
+            let text = if m.left == 0 { "Merchant".to_string() } else { format!("Merchant to {}", self.villages[m.to].name) };
+            label(painter, to_screen(at) + egui::vec2(0.0, up), text, FAIR);
+        }
     }
 
     /// The villages, one of which is turned to. Those in trouble show in red.
@@ -686,16 +724,18 @@ impl TownPlay {
     fn money(&mut self, ui: &mut egui::Ui) {
         let sum = |of: fn(&Books) -> u32| self.county.towns.iter().map(|t| of(&t.books())).sum::<u32>();
         let (sales, tax, paid) = (sum(|b| b.sales), sum(|b| b.tax), sum(|b| b.paid));
+        let trade = i64::from(sum(|b| b.sold)) - i64::from(sum(|b| b.bought));
         let treasury = self.town().treasury();
-        let net = i64::from(sales) + i64::from(tax) - i64::from(paid);
+        let net = i64::from(sales) + i64::from(tax) + trade - i64::from(paid);
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(format!("Treasury · {} coins", treasury / COIN)).strong())
                 .on_hover_text("Yours, for all villages. It gets what people spend at the market and the tax on what they save, and pays everybody who works. While it holds less than 20 days of salaries, those on auto come down");
             ui.colored_label(if net < 0 { POOR } else { GOOD }, format!("{} a day", signed(net)));
         });
         let small = |text: String| egui::RichText::new(text).weak().small();
-        ui.label(small(format!("Yesterday: sales {} · savings {} · salaries {}", signed(sales.into()), signed(tax.into()), signed(-i64::from(paid)))))
-            .on_hover_text("What people spent at the market, what you took of their savings, and what you paid them");
+        let merchants = if trade == 0 { String::new() } else { format!(" · merchants {}", signed(trade)) };
+        ui.label(small(format!("Yesterday: sales {} · savings {} · salaries {}{merchants}", signed(sales.into()), signed(tax.into()), signed(-i64::from(paid)))))
+            .on_hover_text("What people spent at the market, what you took of their savings, what you paid them, and what merchants paid you less what you paid them");
         let mut order = None;
         for class in Class::ALL.into_iter().filter(|c| self.town().of_class(*c) > 0) {
             let each = self.town().purses_of(class) / self.town().of_class(class).max(1);
@@ -891,6 +931,22 @@ impl TownPlay {
                 }
             });
         }
+        let merchants = self.county.merchants();
+        if !merchants.is_empty() {
+            let hint = format!("One comes with every village you found. They buy what a village can do without where it is cheap, up to {CARRIES} goods at a time, and sell it to you where it is dear. They keep {} coins to trade with and spend the rest", MERCHANTS_PURSE / COIN);
+            egui::CollapsingHeader::new(format!("Merchants · {}", merchants.len())).id_salt("merchants").default_open(true).show(ui, |ui| {
+                for m in merchants {
+                    let to = &self.villages[m.to].name;
+                    let where_to = match (m.is_in(), m.left) {
+                        (Some(_), _) => format!("In {to}"),
+                        (None, 1) => format!("To {to}, 1 day"),
+                        (None, n) => format!("To {to}, {n} days"),
+                    };
+                    let has = if m.load() > 0 { list(&m.cargo) } else { "nothing".into() };
+                    ui.label(egui::RichText::new(format!("{where_to}, with {has}")).small()).on_hover_text(&hint);
+                }
+            }).header_response.on_hover_text(&hint);
+        }
         if let (Some((good, amount)), Some(to)) = (send, to) {
             let sent = self.county.send(self.here, to, good, amount);
             self.refusal = sent.err().map(|e| match e {
@@ -915,7 +971,7 @@ impl TownPlay {
             ui.label(small("at work")).on_hover_text("How many do it, of the posts there are");
             ui.label("");
             ui.label(small("you pay")).on_hover_text("Coins a day for each, out of the treasury");
-            ui.label(small("auto")).on_hover_text("Whether a salary follows the price of what they make, by itself");
+            ui.label(small("auto")).on_hover_text("Whether a salary follows the price of what they make, by itself. It then changes once a week");
             ui.end_row();
             // Jobs that need what the parcel does not have are left out.
             // So are those the player has not come to yet.
@@ -1243,6 +1299,14 @@ fn along(line: &[DVec2], share: f64) -> DVec2 {
     line.last().copied().unwrap_or_default()
 }
 
+/// Goods in words, those there are most of first.
+fn list(goods: &Stock) -> String {
+    let mut all: Vec<Good> = Good::ALL.into_iter().filter(|g| goods.get(*g) > 0).collect();
+    all.sort_by_key(|g| std::cmp::Reverse(goods.get(*g)));
+    let each = all.iter().map(|g| format!("{} {}", goods.get(*g), good_name(*g).to_lowercase()));
+    each.collect::<Vec<_>>().join(", ")
+}
+
 /// Whether a place lies within a shape, whichever way round its corners go.
 fn holds(shape: &[DVec2], p: DVec2) -> bool {
     let next = shape.iter().cycle().skip(1);
@@ -1478,7 +1542,6 @@ fn refusal(why: CommandError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use sim::town::Stock;
 
     use super::*;
 
@@ -1766,6 +1829,25 @@ mod tests {
         assert_eq!(along(&way, 0.5), DVec2::new(750.0, 0.0));
         assert_eq!(along(&way, 1.0), DVec2::new(1_000.0, 500.0));
         assert_eq!(along(&p.way(1, 0), 0.0), DVec2::new(1_000.0, 500.0));
+    }
+
+    #[test]
+    fn a_merchant_comes_with_a_new_village_and_goes_about() {
+        assert!(play().merchants().is_empty());
+        let mut p = play_two();
+        let m = p.merchants();
+        assert_eq!((m.len(), m[0].share, m[0].laden), (1, 1.0, false));
+        assert_eq!(m[0].towns.len(), 2);
+        p.paused = false;
+        let mut shares = Vec::new();
+        for _ in 0..200 {
+            p.advance(0.1);
+            shares.push(p.merchants()[0].share);
+        }
+        assert!(shares.iter().any(|s| *s > 0.0 && *s < 1.0), "it never left");
+        // Never back along a way, but for the start of the next.
+        assert!(shares.windows(2).all(|s| s[1] >= s[0] || s[0] == 1.0), "{shares:?}");
+        assert_eq!(list(&Stock::new(3, 40, 0)), "40 wood, 3 grain");
     }
 
     #[test]

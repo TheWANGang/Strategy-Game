@@ -8,6 +8,9 @@
 //! Where each person is depends on the clock alone and never on the goods, so nobody jumps when
 //! goods are sent, delivered or overtaken by others. As with travellers, whoever is on a stretch
 //! of road is found by dividing: a view costs the people in it.
+//!
+//! A merchant is somebody in particular, so they are where the game has them, with a few helpers
+//! close behind. They cover the ground as fast as goods do, with the step of people who walk.
 
 use glam::DVec2;
 
@@ -57,6 +60,25 @@ pub struct Consignment {
     pub freight: Freight,
 }
 
+/// A merchant and their helpers, as told by the game each frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Caravan {
+    pub id: u32,
+    /// The settlements they go through, first and last included.
+    pub towns: Vec<usize>,
+    /// How much of the way they have come, 0 to 1.
+    pub share: f64,
+    /// The market where they stand about, if they are in a village.
+    pub market: Option<DVec2>,
+    pub laden: bool,
+}
+
+/// How many go with a merchant, them included, and how far apart (m).
+const PARTY: u32 = 4;
+const PARTY_APART_M: f64 = 2.6;
+/// How far from the middle of a market they stand (m).
+const MARKET_M: f64 = 5.0;
+
 pub struct Traders {
     ways: Vec<Way>,
 }
@@ -99,6 +121,49 @@ impl Traders {
             }
         }
     }
+
+    /// Adds the merchants in view.
+    pub fn merchants(&self, all: &[Caravan], crowd: &mut Crowd) {
+        for c in all {
+            if let Some(market) = c.market {
+                (0..PARTY).for_each(|k| crowd.add(&c.at_market(market, k)));
+            } else if let Some(way) = self.ways.iter().find(|w| w.towns == c.towns) {
+                let time_s = crowd.time_s;
+                (0..PARTY).filter_map(|k| way.merchant(c, k, time_s)).for_each(|c| crowd.add(&c));
+            }
+        }
+    }
+}
+
+impl Caravan {
+    /// The `k`-th of the party, standing with the others about the middle of a market.
+    fn at_market(&self, market: DVec2, k: u32) -> Citizen {
+        let id = mix(mix(2_900, self.id), k);
+        // Each party has its own quarter, as far as there are.
+        let angle = f64::from(self.id) * 1.6 + f64::from(k) * 0.4;
+        let out = DVec2::from_angle(angle);
+        let pos = market + out * (MARKET_M + 0.8 * share(id, 7));
+        self.member(k, pos, -out, Footing::Ground, Act::Stand, 0.0)
+    }
+
+    fn member(&self, k: u32, pos: DVec2, ahead: DVec2, footing: Footing, act: Act, walked: f64) -> Citizen {
+        Citizen {
+            id: mix(mix(2_900, self.id), k),
+            pos,
+            ahead,
+            footing,
+            act,
+            load: match (self.laden, k) {
+                (true, 0) => Load::Pack,
+                (true, _) => Load::Sack,
+                (false, _) => Load::Staff,
+            },
+            dress: if k == 0 { Dress::Pedlar } else { Dress::Wayfarer },
+            child: false,
+            walked,
+            pace: 1.0,
+        }
+    }
 }
 
 impl Way {
@@ -131,6 +196,18 @@ impl Way {
                 }
             }
         }
+    }
+
+    /// The `k`-th of a merchant's party, the merchant first, if they have set out already.
+    fn merchant(&self, c: &Caravan, k: u32, time_s: f64) -> Option<Citizen> {
+        let s = self.route.length() * c.share.clamp(0.0, 1.0) - f64::from(k) * PARTY_APART_M;
+        if s < 0.0 {
+            return None;
+        }
+        let (pos, ahead) = self.route.walk(s, 0.6 + 0.8 * share(mix(c.id, k), 7));
+        let deck = self.decks.iter().find(|d| d.holds(pos));
+        let footing = deck.map_or(Footing::Ground, |d| Footing::Bridge(*d));
+        Some(c.member(k, pos, ahead, footing, Act::Walk, self.speed * time_s))
     }
 
     /// Who is the `k`-th in the line for these goods.
@@ -312,6 +389,38 @@ mod tests {
         };
         let (near, far) = (goods(&[0, 1], 0.3, Freight::Meat), goods(&[0, 1], 0.8, Freight::Meat));
         assert_eq!(count(&[near, far.clone()]), count(&[far]));
+    }
+
+    #[test]
+    fn a_merchant_is_where_the_game_has_them() {
+        let t = Traders { ways: vec![way(&[0, 1])] };
+        let length = t.ways[0].route.length();
+        let caravan = |to: usize, share: f64, market| Caravan { id: 1, towns: vec![0, to], share, market, laden: true };
+        let party = |share: f64| {
+            let c = caravan(1, share, None);
+            (0..PARTY).filter_map(|k| t.ways[0].merchant(&c, k, 9_000.0)).collect::<Vec<_>>()
+        };
+        assert_eq!(party(0.0).len(), 1, "the others follow");
+        for share in [0.3, 0.7, 1.0] {
+            let all = party(share);
+            assert_eq!(all.len(), PARTY as usize);
+            assert!(all[0].pos.distance(t.ways[0].route.walk(length * share, 0.0).0) < 2.0);
+            assert!(all.windows(2).all(|w| w[0].pos.distance(w[1].pos) > 1.5));
+        }
+        let at = DVec2::new(2_100.0, 0.0);
+        let count = |c: Caravan| {
+            let mut crowd = crowd(at, 5_000.0, 100.0);
+            t.merchants(&[c], &mut crowd);
+            crowd.people.len()
+        };
+        assert_eq!(count(caravan(1, 0.5, None)), PARTY as usize);
+        assert_eq!(count(caravan(7, 0.5, None)), 0, "nobody knows that way");
+        // In a village they are at the market, whatever the way there.
+        let c = caravan(7, 1.0, Some(at));
+        assert_eq!(count(c.clone()), PARTY as usize);
+        let all: Vec<Citizen> = (0..PARTY).map(|k| c.at_market(at, k)).collect();
+        assert!(all.iter().all(|p| p.act == Act::Stand && p.pos.distance(at) < 6.0));
+        assert!(all.windows(2).all(|w| w[0].pos.distance(w[1].pos) > 1.0));
     }
 
     #[test]

@@ -179,6 +179,7 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     if let Some((_, v)) = w.village.iter_mut().next() {
         v.treasury = v.treasury.saturating_add(sales);
         v.books.sales = sales;
+        (v.books.sold, v.books.bought) = (0, 0);
     }
 
     let food = Good::FOOD

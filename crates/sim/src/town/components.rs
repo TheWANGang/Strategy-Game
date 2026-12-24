@@ -985,6 +985,7 @@ impl StateHash for Village {
             .chain(self.spoilt)
             .chain([self.books.sales, self.books.tax])
             .chain([self.books.paid, self.books.owed])
+            .chain([self.books.sold, self.books.bought])
         {
             h.write_u32(days);
         }

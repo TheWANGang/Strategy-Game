@@ -45,6 +45,8 @@ const WORTH_MOVING: u32 = COIN / 10;
 /// While the treasury holds less than so many days of salaries, those that are automatic come
 /// down towards the least people will work for.
 const RESERVE_DAYS: u32 = 20;
+/// Automatic salaries change once in so many days.
+pub const PAY_DAYS: u64 = 7;
 
 /// What an automatic salary is for those who make nothing that has a price.
 const fn service_salary(job: Job) -> u32 {
@@ -92,6 +94,9 @@ pub struct Books {
     pub paid: u32,
     /// What it should have paid.
     pub owed: u32,
+    /// What merchants paid it and spent here, and what it paid them.
+    pub sold: u32,
+    pub bought: u32,
 }
 
 /// What people of one kind get at the market in a day, as shares of them that have each thing.
@@ -197,7 +202,7 @@ fn sell(
 
 impl Shopping {
     /// How much of a good people would buy if there were enough.
-    fn wanted(&self, g: Good) -> u32 {
+    pub(super) fn wanted(&self, g: Good) -> u32 {
         match g {
             Good::Wood => self.wood_wanted,
             Good::Crafts => self.crafts_wanted,
@@ -413,6 +418,21 @@ impl Town {
         }
     }
 
+    pub(super) fn price_all_alike(&mut self) {
+        if let Some((_, v)) = self.village.iter_mut().next() {
+            v.prices = [FIRST_PRICE; Good::ALL.len()];
+        }
+    }
+
+    /// Notes what a merchant paid the treasury, and what it paid them.
+    pub(super) fn trades_with_merchant(&mut self, sold: u32, bought: u32) {
+        if let Some((_, v)) = self.village.iter_mut().next() {
+            v.treasury = v.treasury.saturating_add(sold).saturating_sub(bought);
+            v.books.sold += sold;
+            v.books.bought += bought;
+        }
+    }
+
     /// Yesterday's income and expenses.
     #[must_use]
     pub fn books(&self) -> Books {
@@ -495,17 +515,34 @@ impl Town {
         (least + u32::try_from(more).unwrap_or(0)).min(MOST_PAY)
     }
 
-    /// Sets what every job pays that the player has left to itself.
+    /// Sets what a job pays, if the player has left that to itself.
+    pub(super) fn set_fair_salary(&mut self, job: Job) {
+        self.set_fair_salaries_of(&[job]);
+    }
+
     pub(super) fn set_fair_salaries(&mut self) {
-        let fair = Job::ALL.map(|j| {
-            if self.is_auto_pay(j) {
-                self.fair_salary(j)
-            } else {
-                self.salary(j)
-            }
-        });
+        self.set_fair_salaries_of(&Job::ALL);
+    }
+
+    fn set_fair_salaries_of(&mut self, jobs: &[Job]) {
+        // All from the same bill, before any of them changes.
+        let fair: Vec<(Job, u32)> = jobs.iter().map(|j| (*j, self.fair_salary(*j))).collect();
         if let Some((_, v)) = self.village.iter_mut().next() {
-            v.salaries = fair;
+            for (job, pay) in fair {
+                if v.auto_pay[job as usize] {
+                    v.salaries[job as usize] = pay;
+                }
+            }
+        }
+    }
+
+    /// What people hold a job's pay to be when they ask whether it is enough. An automatic salary
+    /// may be a little too low for a few days, but they know that it will be put right.
+    pub(super) fn seems_to_pay(&self, job: Job) -> u32 {
+        if self.is_auto_pay(job) {
+            u32::MAX
+        } else {
+            self.salary(job)
         }
     }
 
@@ -589,21 +626,23 @@ impl Town {
     }
 }
 
-/// People see what work there is, and what it pays today. Some of those who get less than they
+/// Once a week salaries change that the player has not set. People see what work there is, and what it pays. Some of those who get less than they
 /// expect quit, and some of everybody if the treasury could not pay them, or who go hungry or
 /// cold. The others without a job take, one by one, the best paid of the open posts, and of those
 /// that pay the same the one that makes what is dearest. One person a day leaves a job for a
 /// better paid one.
 pub fn hire(w: &mut Town, _: &mut Vec<Event>) {
-    w.set_fair_salaries();
+    if w.tick.is_multiple_of(PAY_DAYS) {
+        w.set_fair_salaries();
+    }
     let (broke, living) = (w.is_broke(), w.living());
     for job in Job::ALL {
         if w.workers(job) == 0 {
             continue;
         }
-        let earn = w.salary(job);
+        let seems = w.seems_to_pay(job);
         let suffering = w.suffering(job);
-        let wronged = |k: &Kind| broke || earn < expects(k, living) || suffering.contains(k);
+        let wronged = |k: &Kind| broke || seems < expects(k, living) || suffering.contains(k);
         let n = w.people(|k| k.job == Some(job) && wronged(k));
         w.move_some(Some(job), None, n.div_ceil(QUIT_ONE_IN), wronged, |k| {
             k.education
@@ -644,7 +683,8 @@ pub fn hire(w: &mut Town, _: &mut Vec<Event>) {
         .collect();
     worse.sort_unstable();
     for (earn, job) in better {
-        let fit = |k: &Kind| job.is_open_to(k) && earn >= expects(k, living);
+        let seems = w.seems_to_pay(job);
+        let fit = |k: &Kind| job.is_open_to(k) && seems >= expects(k, living);
         let from = worse.iter().find(|(now, j)| {
             now + WORTH_MOVING <= earn && w.people(|k| k.job == Some(*j) && fit(k)) > 0
         });

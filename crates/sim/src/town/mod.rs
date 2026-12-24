@@ -18,6 +18,7 @@
 pub mod components;
 pub mod county;
 pub mod market;
+pub mod merchants;
 pub mod systems;
 
 pub use components::*;
@@ -359,7 +360,7 @@ impl Town {
                 if let Some((_, v)) = self.village.iter_mut().next() {
                     v.auto_pay[job as usize] = true;
                 }
-                self.set_fair_salaries();
+                self.set_fair_salary(job);
             }
             Command::SetBuildsFarms { on } => {
                 if let Some((_, v)) = self.village.iter_mut().next() {
@@ -388,9 +389,8 @@ impl Town {
 
     /// Up to `n` of the idle who would take a job do, the most use first.
     fn fill(&mut self, job: Job, n: u32) {
-        let earn = self.salary(job);
-        let living = self.living();
-        let would = |k: &Kind| job.is_open_to(k) && earn >= expects(k, living);
+        let (seems, living) = (self.seems_to_pay(job), self.living());
+        let would = |k: &Kind| job.is_open_to(k) && seems >= expects(k, living);
         if job.is_choosy() {
             self.free_for(|k| would(k) && job.suits(k), n);
             self.free_for(would, n);
@@ -875,6 +875,20 @@ impl Town {
             _ => 0,
         };
         stock.get(g).saturating_sub(kept)
+    }
+
+    /// What workshops and farms would use of a good in a day if there were enough.
+    fn works_up(&self, g: Good) -> u32 {
+        let worn: u32 = match g {
+            Good::Tools => Job::ALL.iter().map(|j| self.wears_out(*j).1).sum(),
+            _ => 0,
+        };
+        let takes = |job: &Job| {
+            let kind = job.workplace()?;
+            let (_, n) = kind.uses().iter().find(|u| u.0 == g)?;
+            Some(self.makes_thousandths(*job).div_ceil(kind.lot() * 1000) * n)
+        };
+        worn + Job::ALL.iter().filter_map(takes).sum::<u32>()
     }
 
     /// How many lots a kind of building could make of what `stock` has to spare.

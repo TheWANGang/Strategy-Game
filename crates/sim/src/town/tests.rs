@@ -1168,7 +1168,7 @@ fn goods_leave_one_village_and_reach_the_other_days_later() {
     let gone = |had: u32, now: u32| (8..=13).contains(&(had - now));
     let mut was = [here - 30, there];
     for day in 1..=3 {
-        let (_, delivered) = c.step();
+        let delivered = c.step().delivered;
         assert_eq!(delivered.len(), usize::from(day == 3), "day {day}");
         let come = if day == 3 { 30 } else { 0 };
         let now = [has(&c, 0), has(&c, 1)];
@@ -2310,4 +2310,136 @@ fn fresh_food_goes_bad_sooner_than_grain_and_drinks_keep() {
     // Less than one a day adds up.
     days(&mut w, 9);
     assert!((8..10).contains(&has(&w, Good::Fruit)));
+}
+
+#[test]
+fn automatic_salaries_change_once_a_week() {
+    let mut w = settled();
+    order(&mut w, Command::SetAutoSalary { job: Job::Farmer });
+    w.add_stock(Good::Grain, PLENTY);
+    let mut last = w.salary(Job::Farmer);
+    let mut changes = Vec::new();
+    for _ in 0..70 {
+        let day = w.tick;
+        days(&mut w, 1);
+        if w.salary(Job::Farmer) != last {
+            last = w.salary(Job::Farmer);
+            changes.push(day);
+        }
+    }
+    assert!(changes.len() > 2, "{changes:?}");
+    let on_time = |d: &u64| d.is_multiple_of(market::PAY_DAYS);
+    assert!(changes.iter().all(on_time), "{changes:?}");
+}
+
+/// What all have together: the treasury, the people and the merchants.
+fn all_money(c: &county::County) -> u32 {
+    let people: u32 = c.towns.iter().map(Town::purses).sum();
+    let merchants: u32 = c.merchants().iter().map(|m| m.purse).sum();
+    c.towns[0].treasury() + people + merchants
+}
+
+fn all_of(c: &county::County, g: Good) -> u32 {
+    let there: u32 = c.towns.iter().map(|t| t.stock().get(g)).sum();
+    there + c.merchants().iter().map(|m| m.cargo.get(g)).sum::<u32>()
+}
+
+/// Two villages: meat is cheap in the first, which has plenty, and dear in the second, which has none.
+fn cheap_and_dear() -> county::County {
+    let mut c = two();
+    assert_eq!(c.merchants().len(), 1, "one comes with each new village");
+    c.towns[0].add_stock(Good::Meat, 5_000);
+    let gone = has(&c.towns[1], Good::Meat);
+    c.towns[1].take_stock(Good::Meat, gone);
+    costs(&mut c.towns[0], Good::Meat, market::PRICES.0);
+    costs(&mut c.towns[1], Good::Meat, market::PRICES.1);
+    c
+}
+
+#[test]
+fn merchants_take_goods_from_where_they_are_cheap_to_where_they_are_dear() {
+    use merchants::CARRIES;
+    let mut c = cheap_and_dear();
+    assert_eq!(
+        c.merchants()[0].is_in(),
+        Some(1),
+        "it starts in the new one"
+    );
+    let (mut taken, mut brought) = (0, 0);
+    for _ in 0..60 {
+        let before = c.merchants()[0];
+        for d in c.step().deals {
+            assert!(d.coins > 0);
+            let n = d.goods.get(Good::Meat);
+            match (d.village, d.bought) {
+                (0, true) => taken += n,
+                (1, false) => brought += n,
+                other => assert_eq!(n, 0, "meat the wrong way: {other:?}"),
+            }
+        }
+        let m = c.merchants()[0];
+        assert!(m.load() <= CARRIES && m.purse <= merchants::MERCHANTS_PURSE);
+        // They go the whole way, a day at a time.
+        assert!(before.left == 0 || m.left == before.left - 1);
+    }
+    assert!(brought > 0 && (brought..=brought + CARRIES).contains(&taken));
+}
+
+#[test]
+fn merchants_leave_a_village_what_it_needs() {
+    let mut c = two();
+    for (good, needs) in county::FOUNDING_GOODS {
+        costs(&mut c.towns[0], good, market::PRICES.0);
+        costs(&mut c.towns[1], good, market::PRICES.1);
+        let has = has(&c.towns[0], good);
+        c.towns[0].take_stock(good, has.saturating_sub(needs));
+    }
+    let mut been = Vec::new();
+    for _ in 0..40 {
+        let sold = c.step().deals;
+        been.extend(c.merchants()[0].is_in());
+        let took = |g| {
+            sold.iter()
+                .any(|d| d.village == 0 && d.bought && d.goods.get(g) > 0)
+        };
+        assert!(!took(Good::Grain) && !took(Good::Wood), "{sold:?}");
+    }
+    // With nothing to trade they still go about.
+    assert!(been.contains(&0) && been.contains(&1));
+}
+
+#[test]
+fn trade_makes_and_loses_no_money_or_goods() {
+    let mut c = cheap_and_dear();
+    let (money, crafts) = (all_money(&c), all_of(&c, Good::Crafts));
+    for _ in 0..80 {
+        let people: u32 = c.towns.iter().map(Town::population).sum();
+        c.step();
+        let now: u32 = c.towns.iter().map(Town::population).sum();
+        assert_eq!(people, now, "or money would come and go with them");
+        assert_eq!(all_money(&c), money);
+        assert_eq!(all_of(&c, Good::Crafts), crafts);
+    }
+    let (sold, bought) = c.towns.iter().fold((0, 0), |n, t| {
+        (n.0 + t.books().sold, n.1 + t.books().bought)
+    });
+    assert!(sold < money && bought < money);
+}
+
+#[test]
+fn a_poor_treasury_buys_nothing_from_merchants() {
+    let mut c = cheap_and_dear();
+    c.towns.iter_mut().for_each(|t| t.set_treasury(0));
+    for t in &mut c.towns {
+        // So that nobody spends anything either.
+        t.groups.iter_mut().for_each(|(_, g)| g.purse = 0);
+    }
+    let m = &mut c.merchants[0];
+    m.cargo = Stock::default().with(Good::Crafts, 20);
+    (m.from, m.to, m.days, m.left) = (0, 1, 1, 1);
+    assert_eq!(c.step().deals, []);
+    assert_eq!(
+        (c.merchants[0].is_in(), c.merchants[0].load()),
+        (Some(1), 20)
+    );
 }

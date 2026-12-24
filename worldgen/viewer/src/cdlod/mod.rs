@@ -44,7 +44,7 @@ mod visual_eval;
 mod world_eval;
 
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
-pub use citizens_traders::{Consignment, Freight};
+pub use citizens_traders::{Caravan, Consignment, Freight};
 use gpu::*;
 #[allow(unused_imports)]
 pub use tools::pick_focus_site;
@@ -367,6 +367,7 @@ pub struct CdlodRenderer {
     traffic: citizens_roads::Traffic,
     /// Goods on their way between the demo's villages, for the people who carry them.
     pub goods: Vec<Consignment>,
+    pub merchants: Vec<Caravan>,
     traders: citizens_traders::Traders,
     /// The ways that `traders` knows.
     trade_ways: Vec<Vec<usize>>,
@@ -687,6 +688,7 @@ impl CdlodRenderer {
             sea_level_m: 0.0,
             starts_world: Vec::new(),
             goods: Vec::new(),
+            merchants: Vec::new(),
             traders: citizens_traders::Traders::new(&[], &[], &[]),
             trade_ways: Vec::new(),
             played_roads: Vec::new(),
@@ -1018,6 +1020,7 @@ impl CdlodRenderer {
             })
             .collect();
         self.goods.clear();
+        self.merchants.clear();
         self.boats = boats::Boats::default();
         self.trade_ways.clear();
         self.played_roads.clear();
@@ -1704,7 +1707,7 @@ impl CdlodRenderer {
                     log::info!("cdlod roads: {} people on the way", self.traffic.count());
                 }
             }
-            let mut ways: Vec<Vec<usize>> = self.goods.iter().map(|g| g.towns.clone()).collect();
+            let mut ways: Vec<Vec<usize>> = self.goods.iter().map(|g| &g.towns).chain(self.merchants.iter().map(|m| &m.towns)).cloned().collect();
             ways.sort_unstable();
             ways.dedup();
             if changed || ways != self.trade_ways {
@@ -1715,6 +1718,7 @@ impl CdlodRenderer {
                 life.people(&mut crowd);
             }
             self.traders.people(&self.goods, &mut crowd);
+            self.traders.merchants(&self.merchants, &mut crowd);
             if roads_on {
                 self.traffic.people(&mut crowd);
             }

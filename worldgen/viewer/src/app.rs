@@ -811,6 +811,7 @@ impl ViewerApp {
             self.cdlod.set_boats(world, &out);
         }
         self.cdlod.goods = self.town.as_ref().map(TownPlay::goods).unwrap_or_default();
+        self.cdlod.merchants = self.town.as_ref().map(TownPlay::merchants).unwrap_or_default();
         let (Some(world), Some(cam)) = (&self.world, &mut self.cam) else {
             ui.painter().text(
                 avail.center(),
