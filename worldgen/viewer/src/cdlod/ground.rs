@@ -87,10 +87,9 @@ impl GroundSpread {
     pub const PLAY: Self = Self { synth: 8, look: 4, water: 2 };
 }
 
-/// ground_expand.wgsl `Kept`, and the most of them there is room for (62 MB): about a quarter of
-/// a window's points are wanted, and a view that wants more is synthesised at once.
+/// ground_expand.wgsl `Kept`. A quarter of the store's points at most are carried over (66 MB).
 const KEPT_BYTES: u64 = 40;
-const KEPT_MAX_POINTS: i64 = STORE_MAX_POINTS / 3;
+const KEPT_MAX_POINTS: i64 = STORE_ROOM_POINTS / 4;
 
 /// Points a block's side holds.
 const BLOCK: i32 = 8;
@@ -228,8 +227,10 @@ impl Window {
 
     /// The sides (x, z) of the ring that carries the coarser lattice's points to this window
     /// from one of half its spacing (`doubled`) or twice (ground_expand.wgsl `cs_octave_keep`).
-    fn kept_sides(&self, doubled: bool) -> [i32; 2] {
-        self.room().map(|n| if doubled { n } else { n / 2 + 1 })
+    /// Going out, a big view's window wants more points than the `store` ever held, so the ring
+    /// follows the store: every second slot of it, so what it holds never meets.
+    fn kept_sides(&self, doubled: bool, store: [i32; 2]) -> [i32; 2] {
+        if doubled { store.map(|n| n / 2) } else { self.room().map(|n| n / 2 + 1) }
     }
 
     /// The window's point `i` (counted from its first): each row starts where the lean puts it
@@ -642,7 +643,7 @@ impl Ground {
         self.drop_kept();
         let octave = k as i32;
         let step = self.octave.replace(octave).map_or(0, |last| octave - last);
-        let kept_sides = win.kept_sides(step > 0);
+        let kept_sides = win.kept_sides(step > 0, have);
         let kept_points = kept_sides[0] as i64 * kept_sides[1] as i64;
         let carries = self.spread.synth > 1 && sides == have && step.abs() == 1 && kept_points <= KEPT_MAX_POINTS.min(bound);
         if carries {
@@ -1010,7 +1011,7 @@ mod tests {
         }
     }
 
-    /// The coarser points that a window's blocks are carried over from share no slots either.
+    /// The coarser points that a finer window's blocks are carried over from share no slots.
     #[test]
     fn kept_points_have_slots_of_their_own() {
         for yaw in (0..360).step_by(15) {
@@ -1019,16 +1020,33 @@ mod tests {
                 .flat_map(|j| (0..w.n[0]).map(move |i| [i, j]))
                 .map(|i| w.point(i).map(|c| c.div_euclid(BLOCK)))
                 .collect();
-            for doubled in [true, false] {
-                let have = w.kept_sides(doubled);
-                let (step, n) = if doubled { (BLOCK, BLOCK) } else { (BLOCK / 2, BLOCK / 2 + 1) };
-                let mut slots = std::collections::HashMap::new();
-                for b in &blocks {
-                    for i in 0..n * n {
-                        let c = [b[0] * step + i % n, b[1] * step + i / n];
-                        let slot = [c[0].rem_euclid(have[0]), c[1].rem_euclid(have[1])];
-                        assert_eq!(*slots.entry(slot).or_insert(c), c, "yaw {yaw}, doubled {doubled}");
-                    }
+            let have = w.kept_sides(false, w.room());
+            let mut slots = std::collections::HashMap::new();
+            for b in &blocks {
+                for i in 0..25 {
+                    let c = [b[0] * 4 + i % 5, b[1] * 4 + i / 5];
+                    let slot = [c[0].rem_euclid(have[0]), c[1].rem_euclid(have[1])];
+                    assert_eq!(*slots.entry(slot).or_insert(c), c, "yaw {yaw}");
+                }
+            }
+        }
+    }
+
+    /// Any screen's points can be carried over, both ways.
+    #[test]
+    fn big_screens_carry_their_points_over_too() {
+        for [w, h] in [[1390.0f32, 1606.0], [2816.0, 1762.0], [3840.0, 2160.0]] {
+            for yaw in (0..360).step_by(15) {
+                let half = w / 6.0;
+                let level = half * h / w / 0.588 + 22.0;
+                let mut r = reach(yaw as f32, [-level, level]);
+                r.half_across = half;
+                r.margin = 0.25 * half + 24.0;
+                let window = |fine| Window::place(&r, fine, STORE_MAX_POINTS);
+                let store = store_sides([0; 2], window(0.5).room(), 1.0, STORE_ROOM_POINTS);
+                assert!(store.iter().all(|n| n % 2 == 0));
+                for kept in [window(1.0).kept_sides(true, store), window(0.5).kept_sides(false, store)] {
+                    assert!(kept[0] as i64 * kept[1] as i64 <= KEPT_MAX_POINTS, "{w}x{h}, yaw {yaw}: {kept:?}");
                 }
             }
         }

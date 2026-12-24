@@ -319,7 +319,7 @@ struct Kept {
     f0b: vec2<f32>,
     f1a: vec2<f32>,
     f1b: vec2<f32>,
-    steps: i32, // 0: not there
+    whose: u32, // which of the points that would share its slot (`kept_by`); 0: none
     stream: u32,
 }
 @group(1) @binding(8) var<storage, read_write> kept: array<Kept>;
@@ -332,6 +332,21 @@ fn kept_slot(c: vec2<i32>) -> u32 {
     let n = lat.g.yz;
     let s = ((c % n) + n) % n;
     return u32(s.y * n.x + s.x);
+}
+
+// `Kept.whose` of a coarser point: laps round the ring, then 2 if it was synthesised for
+// the present zoom steps, else 1.
+fn kept_by(c: vec2<i32>, steps: i32) -> u32 {
+    let lap = vec2<u32>(floor(vec2<f32>(c) / vec2<f32>(lat.g.yz)) + 1024.0) & vec2<u32>(2047u);
+    return (lap.y << 13u) | (lap.x << 2u) | select(1u, 2u, steps == synth_steps());
+}
+
+// The zoom steps point `c` holds for; 0: it is not there.
+fn kept_steps(c: vec2<i32>, whose: u32) -> i32 {
+    if (whose & 3u) == 0u || (whose >> 2u) != (kept_by(c, 0) >> 2u) {
+        return 0;
+    }
+    return select(CARRIED, synth_steps(), (whose & 3u) == 2u);
 }
 
 // One workgroup a block of the new window. A finer block lies between 5x5 of the coarser points
@@ -348,7 +363,7 @@ fn cs_octave_keep(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocati
     let spacing = lat.b.x * select(2.0, 0.5, doubled);
     let p = lat_out[lat_slot(old)];
     if all(p.key.xyz == vec3<i32>(old, bitcast<i32>(spacing))) {
-        kept[kept_slot(c)] = Kept(p.f0.xy, p.f0.zw, p.f1.xy, p.f1.zw, p.key.w, p.pk.w);
+        kept[kept_slot(c)] = Kept(p.f0.xy, p.f0.zw, p.f1.xy, p.f1.zw, kept_by(c, p.key.w), p.pk.w);
     }
 }
 
@@ -373,10 +388,12 @@ fn cs_octave_carry(
         let k10 = kept[kept_slot(i + vec2<i32>(odd.x, 0))];
         let k01 = kept[kept_slot(i + vec2<i32>(0, odd.y))];
         let k11 = kept[kept_slot(i + odd)];
-        if k00.steps == 0 || k10.steps == 0 || k01.steps == 0 || k11.steps == 0 {
+        let own = kept_steps(i, k00.whose);
+        if own == 0 || kept_steps(i + vec2<i32>(odd.x, 0), k10.whose) == 0
+            || kept_steps(i + vec2<i32>(0, odd.y), k01.whose) == 0 || kept_steps(i + odd, k11.whose) == 0 {
             atomicStore(&wg_missing, 1u);
         }
-        let steps = select(CARRIED, k00.steps, all(odd == vec2<i32>(0)));
+        let steps = select(CARRIED, own, all(odd == vec2<i32>(0)));
         if steps != synth_steps() {
             atomicStore(&wg_stale, 1u);
         }
