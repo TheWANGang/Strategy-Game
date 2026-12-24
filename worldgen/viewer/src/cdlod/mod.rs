@@ -771,6 +771,7 @@ impl CdlodRenderer {
         self.settlements_rev += 1;
         let st = self.settlements.get_mut(settlement)?;
         let mut sites = st.clear_for_game();
+        sites.extend(st.lay_small_plots(world, self.scale.cell_m));
         for s in &mut sites {
             s.by_water = !s.is_field && st.by_water(world, self.scale.cell_m, s.parcel);
             if s.by_water {

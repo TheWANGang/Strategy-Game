@@ -76,6 +76,7 @@ its merchant is already in your village.
 - **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the panel
   says so. A quarry gives stone, in any parcel that has it. With 4 stone and 4 wood, pick
   "Townhouse" and click a house. The happy who can read become townsfolk in it.
+- **Out of plots?** Townsfolk can urbanise a field: press "Urbanise" and click one that is marked.
 - **For the townsfolk's own buildings,** you need one townsperson, in any of your villages. Brewers,
   crafters and smiths have to be townsfolk. A parcel without stone or iron can be sent some from another.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
@@ -109,6 +110,7 @@ its merchant is already in your village.
 | Refugees | Not started: people who leave just disappear |
 | Townsfolk tier: townhouses and all its buildings, jobs and demands | Done, except wine and mead |
 | Schoolhouses | Done |
+| Urbanised fields | Done |
 | Clerics, universities | Not started: only teachers get a high education, by themselves |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
@@ -320,6 +322,7 @@ sooner: as soon as a peasant there is happy and can read.
 | **Iron mine** | Iron | 10 miners | 20 iron. Needs iron, and takes a field | 60 wood |
 | **Blacksmith** | Tools | 2 smiths, townsfolk who can read | 10 tools, for 1 iron each | 60 stone, 60 wood |
 | **Schoolhouse** | Basic education | 2 teachers, townsfolk with a high education | Serves 50 pops; educates 50% of them | 20 stone, 60 wood |
+| **Urbanise** | 5 to 6 small plots in a field, as a rule | – | Turns a field into a paved lane with small plots along it, for any building that stands by a street | 40 stone |
 
 - **Townhouse:** made out of a house, which is lived in all the while. Happy peasants who can read rise
   by themselves when there is room in one, and keep their jobs. Anybody can live in any house, and
@@ -328,6 +331,9 @@ sooner: as soon as a peasant there is happy and can read.
 - **Alehouse:** it needs beer or cider in the village, but no more is drunk because of it: people have
   their drink there and not at home.
 - **Brewers and crafters** get only the grain and wood that is left when 5 days' worth is put by for people, as animals do.
+- **Urbanise:** the small plots can be built on once the lane is finished. It can only be demolished once nothing
+  stands on any of them, and is a field again then. The stone is not given back. Not every field can be urbanised: over
+  a third are too small, too steep or have no way in from a street.
 - **Schoolhouse:** if a teacher is requested and no townsperson with a high education is available, one who
   can read educates themselves to fill the role, one at a time, in 20 days. Each teacher then teaches one
   happy pop at a time to read, also in 20 days. A church still teaches 10% of the pops the schools have no

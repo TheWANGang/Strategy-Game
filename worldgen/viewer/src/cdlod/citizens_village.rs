@@ -463,7 +463,7 @@ impl<'a> Town<'a> {
             }
         }
         t.open_plots(st);
-        for p in st.parcels().iter().filter(|p| st.played && p.is_shown() && p.way_in.is_some()) {
+        for p in st.parcels().iter().filter(|p| st.played && p.is_shown() && p.way_in.is_some() && p.drawn_as() != Purpose::Urban) {
             t.open_gate(st, p, &first);
         }
         t.find_spots(st, houses, decks, &first);

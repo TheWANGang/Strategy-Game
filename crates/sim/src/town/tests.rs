@@ -15,6 +15,7 @@ fn village() -> Town {
             at: (i32::try_from(i).expect("small") * 200, 0),
             trees: Permille::ONE,
             by_water: i == 2,
+            within: None,
         }
     });
     by_hand(Town::found(7, plots).with_resources(hunt()))
@@ -2486,6 +2487,7 @@ fn many_plots(village: u32) -> impl Iterator<Item = Plot> {
         at: (0, 0),
         trees: Permille::new(700),
         by_water: n % 5 == 2,
+        within: None,
     })
 }
 
@@ -2724,4 +2726,86 @@ fn townsfolk_get_the_crafts_first() {
         let all = b.kind.class == Class::Townsfolk;
         assert_eq!(b.crafts == Permille::ONE, all);
     }
+}
+
+/// The village, where the first field has two small plots in it (14 and 15).
+fn with_small_plots() -> Town {
+    let mut w = village();
+    for i in [14, 15] {
+        let e = w.spawn();
+        let p = Plot {
+            id: PlotId(i),
+            ground: Ground::Village,
+            at: (2000, 40),
+            trees: Permille::ZERO,
+            by_water: false,
+            within: Some(PlotId(10)),
+        };
+        w.plots.insert(e, p);
+    }
+    w.reach(Stage::Townsfolk);
+    w.add_stock(Good::Stone, 100);
+    w.add_stock(Good::Wood, 1000);
+    w
+}
+
+/// Puts up a building at once, paid for as usual.
+fn put_up(w: &mut Town, plot: u32, kind: BuildingKind) {
+    let plot = PlotId(plot);
+    order(w, Command::Build { plot, kind });
+    let (e, mut b) = w.building_on(plot).expect("just started");
+    b.work = kind.labour();
+    w.buildings.insert(e, b);
+}
+
+#[test]
+fn an_urbanised_field_has_room_for_other_buildings() {
+    let mut w = with_small_plots();
+    let small = PlotId(14);
+    let house = Command::Build {
+        plot: small,
+        kind: BuildingKind::House,
+    };
+    let locked = Err(CommandError::NotUrban(small));
+    assert_eq!(w.apply(&house), locked);
+    let field = PlotId(10);
+    let kind = BuildingKind::Urban;
+    order(&mut w, Command::Build { plot: field, kind });
+    assert_eq!(w.stock().get(Good::Stone), 100 - kind.stone());
+    assert_eq!(w.apply(&house), locked, "not before it is finished");
+    order(&mut w, Command::Demolish { plot: field });
+
+    put_up(&mut w, 10, kind);
+    assert_eq!(w.apply(&house), Ok(()));
+    let farm = BuildingKind::Farm;
+    let plot = PlotId(15);
+    let wrong = Err(CommandError::WrongGround(Ground::Field));
+    assert_eq!(w.apply(&Command::Build { plot, kind: farm }), wrong);
+}
+
+#[test]
+fn an_urbanised_field_only_goes_once_its_plots_are_empty() {
+    let mut w = with_small_plots();
+    let plot = PlotId(10);
+    put_up(&mut w, 10, BuildingKind::Urban);
+    let small = PlotId(15);
+    let kind = BuildingKind::House;
+    order(&mut w, Command::Build { plot: small, kind });
+    let clear = Command::Demolish { plot };
+    assert_eq!(w.apply(&clear), Err(CommandError::SmallPlotsTaken(plot)));
+    order(&mut w, Command::Demolish { plot: small });
+    assert_eq!(w.apply(&clear), Ok(()));
+    assert!(!w.has_plot(small));
+    // It is a field like any other again.
+    let kind = BuildingKind::Farm;
+    order(&mut w, Command::Build { plot, kind });
+}
+
+#[test]
+fn a_field_without_small_plots_cannot_be_urbanised() {
+    let mut w = with_small_plots();
+    let plot = PlotId(11);
+    let kind = BuildingKind::Urban;
+    let why = CommandError::NoSmallPlots(plot);
+    assert_eq!(w.apply(&Command::Build { plot, kind }), Err(why));
 }

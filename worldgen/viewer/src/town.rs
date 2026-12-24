@@ -637,7 +637,8 @@ impl TownPlay {
         };
         // Farmland reaches in a little under the plots beside it: where two lie over each
         // other it is the one the tool can be used on, or else the one something stands on.
-        let under = (0..self.plots().len()).filter(|k| holds(&self.plots()[*k].site.outline, p));
+        let there = |k: &usize| self.town().has_plot(self.plots()[*k].id());
+        let under = (0..self.plots().len()).filter(|k| there(k) && holds(&self.plots()[*k].site.outline, p));
         self.hover = under.max_by_key(|k| {
             let plot = &self.plots()[*k];
             let built = self.town().building_on(plot.id()).is_some();
@@ -649,7 +650,7 @@ impl TownPlay {
     fn is_usable(&self, p: &Plot) -> bool {
         match self.tool {
             Some(Tool::Build(kind)) => self.town().can_build(p.id(), kind).is_ok(),
-            Some(Tool::Demolish) => self.town().building_on(p.id()).is_some(),
+            Some(Tool::Demolish) => self.town().can_demolish(p.id()).is_ok(),
             Some(Tool::Found) | None => false,
         }
     }
@@ -730,7 +731,12 @@ impl TownPlay {
             }
             if let Some(b) = on.filter(|_| !far && (self.labels || hovered)) {
                 let ruin = self.town().is_ruin(&b);
-                let text = if ruin {
+                let text = if b.kind == BuildingKind::Urban && b.is_finished() {
+                    if !hovered {
+                        continue; // what stands in it has names of its own
+                    }
+                    building_name(b.kind).to_string()
+                } else if ruin {
                     format!("Ruined {}", building_name(b.kind).to_lowercase())
                 } else if b.is_finished() {
                     building_name(b.kind).to_string()
@@ -1307,7 +1313,8 @@ impl TownPlay {
                 for kind in BuildingKind::ALL.into_iter().filter(|k| (k.stage() > Stage::Peasants) == tier) {
                     let tool = Tool::Build(kind);
                     let why = self.cannot_build(kind);
-                    let b = egui::Button::selectable(self.tool == Some(tool), building_name(kind));
+                    let name = if kind == BuildingKind::Urban { "Urbanise" } else { building_name(kind) };
+                    let b = egui::Button::selectable(self.tool == Some(tool), name);
                     let b = ui.add_enabled(why.is_none(), b).on_hover_text(building_hint(kind));
                     let why = format!("{}\n\n{}", why.unwrap_or_default(), building_hint(kind));
                     if b.on_disabled_hover_text(why).clicked() {
@@ -1375,6 +1382,7 @@ fn plots_of(v: &PlayedVillage, trees: impl Fn(DVec2) -> f64) -> Vec<sim::town::P
             at: (at.x as i32, at.y as i32),
             trees: Permille::new((trees(s.middle).clamp(0.0, 1.0) * 1000.0).round() as u16),
             by_water: s.by_water,
+            within: s.within.map(|f| PlotId(f as u32)),
         }
     };
     v.sites.iter().map(plot).collect()
@@ -1510,6 +1518,7 @@ fn look(b: &Building, ruin: bool) -> ParcelState {
         BuildingKind::Blacksmith => (Purpose::Blacksmith, 100),
         BuildingKind::Schoolhouse => (Purpose::Schoolhouse, 100),
         BuildingKind::CiderPress => (Purpose::CiderPress, 100),
+        BuildingKind::Urban => (Purpose::Urban, 100),
     };
     // A plot is pegged out as soon as it is taken.
     let level = 1 + b.progress().of(full - 1);
@@ -1572,6 +1581,7 @@ fn building_name(k: BuildingKind) -> &'static str {
         BuildingKind::Blacksmith => "Blacksmith",
         BuildingKind::Schoolhouse => "Schoolhouse",
         BuildingKind::CiderPress => "Cider press",
+        BuildingKind::Urban => "Urbanised field",
     }
 }
 
@@ -1582,6 +1592,7 @@ fn building_hint(k: BuildingKind) -> String {
         BuildingKind::Townhouse => format!("Beds for {TOWNHOUSE_BEDS}. Made out of a finished house, which is lived in all the while. Happy peasants who can read become townsfolk in it"),
         BuildingKind::Alehouse => format!("Company for {ALEHOUSE_SEATS} with 2 bartenders, for those who have a beer or cider that day. They have it there and not at home, so it takes no more drinks"),
         BuildingKind::Schoolhouse => format!("Serves {PUPILS} with 2 teachers, townsfolk only, and teaches half of them to read. Teachers need a high education, and teach themselves first"),
+        BuildingKind::Urban => "Turns a field into a lane with small plots along it, for any building that stands by a street. It can only be taken down once all of those are empty".to_string(),
         BuildingKind::TradingPost => "One serves the whole village, and can send goods to others; needs no staff".to_string(),
         _ => {
             let (job, n) = k.places().map_or(("", 0), |(job, n)| (job_name(job), n));
@@ -1767,6 +1778,9 @@ fn refusal(why: CommandError) -> String {
         CommandError::NoHouse(_) => "A townhouse is made out of a finished house".into(),
         CommandError::NobodyRises => "No peasant here is happy and can read, to live in it. Churches and schoolhouses teach".into(),
         CommandError::NotByWater => "That needs a plot by water: a river, a lake or the sea".into(),
+        CommandError::NotUrban(_) => "That takes an urbanised field".into(),
+        CommandError::NoSmallPlots(_) => "There is no room for a lane with plots in that field".into(),
+        CommandError::SmallPlotsTaken(_) => "Take down everything on its small plots first".into(),
         CommandError::NothingThere(_) => "There is nothing there to take down".into(),
         CommandError::NoPlaces { job, places } => {
             format!("There are only {places} places for {}", job_name(job).to_lowercase())
@@ -1788,7 +1802,7 @@ mod tests {
             let is_field = parcel > 6;
             let c = DVec2::new(parcel as f64 * 20.0, if is_field { 100.0 } else { 0.0 });
             let corners = [(-8.0, -8.0), (8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)];
-            Site { parcel, is_field, middle: c, by_water: false, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec() }
+            Site { parcel, is_field, within: None, middle: c, by_water: false, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec() }
         };
         let village = |settlement| PlayedVillage { settlement, hearth: DVec2::ZERO, parcel: None, sites: (1..10).map(site).collect() };
         (village(0), village(4))

@@ -117,6 +117,12 @@ pub enum CommandError {
     /// The building needs a plot by water.
     NotByWater,
     NothingThere(PlotId),
+    /// The plot is part of a field that is not urbanised.
+    NotUrban(PlotId),
+    /// The field has no small plots to be made into.
+    NoSmallPlots(PlotId),
+    /// Something stands on one of the small plots of an urbanised field.
+    SmallPlotsTaken(PlotId),
     /// There are only this many places to do the job.
     NoPlaces {
         job: Job,
@@ -206,7 +212,7 @@ impl Town {
         let sites: Vec<Entity> = w
             .plots
             .iter()
-            .filter(|(_, p)| p.ground == Ground::Village)
+            .filter(|(_, p)| p.ground == Ground::Village && p.within.is_none())
             .take(FIRST_PEOPLE.div_ceil(BEDS) as usize)
             .map(|(e, _)| e)
             .collect();
@@ -337,9 +343,7 @@ impl Town {
                 self.start(at, kind);
             }
             Command::Demolish { plot } => {
-                let (b, old) = self
-                    .building_on(plot)
-                    .ok_or(CommandError::NothingThere(plot))?;
+                let (b, old) = self.can_demolish(plot)?;
                 self.despawn(b);
                 // Those there is no longer a place for are idle again.
                 if let Some((job, _)) = old.kind.places() {
@@ -495,6 +499,12 @@ impl Town {
         if p.ground != kind.ground() {
             return Err(CommandError::WrongGround(kind.ground()));
         }
+        if !self.is_open(&p) {
+            return Err(CommandError::NotUrban(plot));
+        }
+        if kind == BuildingKind::Urban && self.small_plots(plot).next().is_none() {
+            return Err(CommandError::NoSmallPlots(plot));
+        }
         if let Some(r) = kind.needs().filter(|r| !self.has(*r)) {
             return Err(CommandError::NoResource(r));
         }
@@ -510,6 +520,21 @@ impl Town {
             return Err(CommandError::NotEnoughStone { needs });
         }
         Ok(at)
+    }
+
+    /// What would be taken down on `plot`, if it can be now.
+    ///
+    /// # Errors
+    /// Returns why it could not.
+    pub fn can_demolish(&self, plot: PlotId) -> Result<(Entity, Building), CommandError> {
+        let (e, b) = self
+            .building_on(plot)
+            .ok_or(CommandError::NothingThere(plot))?;
+        let mut small = self.small_plots(plot);
+        if b.kind == BuildingKind::Urban && small.any(|p| self.is_taken(p)) {
+            return Err(CommandError::SmallPlotsTaken(plot));
+        }
+        Ok((e, b))
     }
 
     /// How far the player has come, which decides what can be built.
@@ -545,6 +570,29 @@ impl Town {
     fn plot(&self, id: PlotId) -> Option<(Entity, Plot)> {
         let mut all = self.plots.iter();
         all.find(|(_, p)| p.id == id).map(|(e, p)| (e, *p))
+    }
+
+    /// The small plots of a field, for when it is urbanised.
+    fn small_plots(&self, field: PlotId) -> impl Iterator<Item = Entity> + '_ {
+        let all = self.plots.iter();
+        all.filter(move |(_, p)| p.within == Some(field))
+            .map(|(e, _)| e)
+    }
+
+    /// Whether a plot is there to be built on: the small ones in a field only are once that is
+    /// urbanised.
+    #[must_use]
+    pub fn is_open(&self, plot: &Plot) -> bool {
+        plot.within.is_none_or(|field| {
+            let on = self.building_on(field).map(|(_, b)| b);
+            on.is_some_and(|b| b.kind == BuildingKind::Urban && b.is_finished())
+        })
+    }
+
+    /// Whether the plot of this number [is open](Town::is_open).
+    #[must_use]
+    pub fn has_plot(&self, id: PlotId) -> bool {
+        self.plot(id).is_some_and(|(_, p)| self.is_open(&p))
     }
 
     /// What stands or is going up on a plot.

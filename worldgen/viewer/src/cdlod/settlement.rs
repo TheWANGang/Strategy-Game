@@ -379,6 +379,8 @@ pub enum Purpose {
     Schoolhouse,
     /// A thatched barn, an open shed for the press, casks, and a few apple trees behind.
     CiderPress,
+    /// A field given up for a paved lane and the small plots along it (`lay_small_plots`).
+    Urban,
 }
 
 impl Purpose {
@@ -395,6 +397,8 @@ pub struct Site {
     pub parcel: usize,
     /// Open land, not a plot along a street.
     pub is_field: bool,
+    /// For one of a field's small plots: that field.
+    pub within: Option<usize>,
     pub middle: DVec2,
     /// A stream, a lake or the sea is near (`by_water`).
     pub by_water: bool,
@@ -477,6 +481,8 @@ pub struct Parcel {
     hall: Option<Rect>,
     /// For a field: the street it is reached from over dry ground, and the point of it.
     pub(super) way_in: Option<(usize, usize)>,
+    /// For a field: the lane through it if it is urbanised, and the stretch of that with plots.
+    lane: Option<(usize, [DVec2; 2])>,
     /// Where a fishery's landing stage would lie, and along which way.
     pub(super) dock: Option<(DVec2, f64)>,
     /// A field left to grass, for a flock (citizens_flock.rs).
@@ -507,7 +513,7 @@ impl Parcel {
         let (street, hall, pieces) = (None, None, Pieces::default());
         // What is ploughed up among the houses is small.
         let farm = [Farm::Garden, Farm::Orchard, Farm::Strips, Farm::Pasture][(hash01(seed, 0, 95) * 4.0) as usize];
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, dock: None, grass: false, seed, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, lane: None, dock: None, grass: false, seed, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
     }
 
     /// The sides of its land in its own frame: outward, distance from the middle.
@@ -658,6 +664,12 @@ impl Parcel {
             Purpose::Blacksmith => build_blacksmith(&mut out, self),
             Purpose::Schoolhouse => build_schoolhouse(&mut out, self),
             Purpose::CiderPress => build_cider_press(&mut out, self),
+            Purpose::Urban => {
+                if let Some((_, [a, b])) = self.lane {
+                    let lane = Rect { c: a.lerp(b, 0.5), yaw: angle(b - a), half: DVec2::new(a.distance(b) * 0.5, STREET_HALF_M) };
+                    push_ground(&mut out, &lane, PlotKind::Paved, DVec2::ZERO, lane.half, 0.3);
+                }
+            }
         }
         self.pieces = out;
     }
@@ -672,6 +684,8 @@ pub(super) struct Street {
     least: usize,
     /// A road leaves by it.
     way_out: bool,
+    /// It goes into a field, for when that is urbanised. No road leaves by it.
+    in_field: bool,
     /// The street it leaves, and the point it leaves it at.
     pub(super) leaves: Option<(usize, usize)>,
     /// The trodden bank beside it, with the point each stretch leads to.
@@ -718,9 +732,11 @@ pub struct Settlement {
     crossings: Vec<Crossing>,
     /// One per riverside street.
     promenades: Vec<Pieces>,
-    /// The square, then the plots in their rows (`rows` of them), then the fields.
+    /// The square, then the plots in their rows (`rows` of them), then the fields (`tilled`), then
+    /// the small plots in those, if the game plays it.
     parcels: Vec<Parcel>,
     rows: usize,
+    tilled: usize,
     /// How much of a town it is, 0 to 1: the share of its plots in use.
     size: f32,
     /// `size` as drawn.
@@ -778,7 +794,7 @@ impl Settlement {
             } else {
                 p.land.iter().map(|(q, _)| p.rect.at(q.x, q.y)).collect()
             };
-            Site { parcel, is_field: parcel > rows, middle: p.rect.c, by_water: false, outline }
+            Site { parcel, is_field: parcel > rows, within: None, middle: p.rect.c, by_water: false, outline }
         };
         order.into_iter().map(site).collect()
     }
@@ -870,8 +886,9 @@ impl Settlement {
     /// Works out what the parcels share: the size of the town, and how far each street goes.
     fn join_up(&mut self) {
         let town = |p: &&Parcel| p.in_use() && !matches!(p.state.purpose, Purpose::Farmland | Purpose::Pasture | Purpose::Orchard | Purpose::Quarry | Purpose::Mine);
-        let used = self.parcels[1..=self.rows].iter().filter(town).count();
-        self.size = FULL_AT * used as f32 / self.rows.max(1) as f32;
+        let small = &self.parcels[self.rows + self.tilled + 1..];
+        let used = self.parcels[1..=self.rows].iter().chain(small).filter(town).count();
+        self.size = FULL_AT * used.min(self.rows) as f32 / self.rows.max(1) as f32;
         let lived_in = self.parcels.iter().any(Parcel::in_use);
         for s in &mut self.streets {
             let least = if self.ways_out && s.way_out { s.points.len() - 1 } else { s.least };
@@ -883,6 +900,10 @@ impl Settlement {
         let fields = self.parcels.iter().filter(|p| self.played && p.in_use());
         for (k, at) in fields.filter_map(|p| p.way_in) {
             self.streets[k].reach = self.streets[k].reach.max(at);
+        }
+        let urban = self.parcels.iter().filter(|p| p.in_use() && p.state.purpose == Purpose::Urban);
+        for (k, _) in urban.filter_map(|p| p.lane) {
+            self.streets[k].reach = self.streets[k].points.len() - 1;
         }
         // A side street is no use without the way to it; it always comes after its parent.
         for k in (0..self.streets.len()).rev() {
@@ -936,13 +957,13 @@ impl Settlement {
 
     /// Where a farm of the kind numbered `kind` lies, the first by age.
     pub(super) fn farm_site(&self, kind: u32) -> Option<DVec2> {
-        let farms = self.parcels[self.rows + 1..].iter();
+        let farms = self.fields().iter();
         farms.filter(|p| p.state.purpose == Purpose::Farmland).find(|p| p.farm as u32 == kind).map(|p| p.rect.c)
     }
 
     /// The far ends of the streets, for roads to leave by.
     pub(super) fn road_ends(&self) -> Vec<(usize, DVec2)> {
-        let ends = self.streets.iter().enumerate().filter(|(_, s)| s.points.len() > 3);
+        let ends = self.streets.iter().enumerate().filter(|(_, s)| s.points.len() > 3 && !s.in_field);
         ends.map(|(k, s)| (k, s.points[s.points.len() - 1])).collect()
     }
 
@@ -981,18 +1002,139 @@ impl Settlement {
             green: self.parcels[0].rect.corners().to_vec(),
             streets: self.streets.iter().map(|s| s.points.clone()).collect(),
             plots: (1..=self.rows).map(plot).collect(),
-            fields: self.parcels[self.rows + 1..].iter().map(field).collect(),
+            fields: self.fields().iter().map(field).collect(),
         }
     }
 
     /// How many plots along the streets there are, and how many fields.
     pub(super) fn room(&self) -> (usize, usize) {
-        (self.rows, self.parcels.len() - 1 - self.rows)
+        (self.rows, self.tilled)
+    }
+
+    fn fields(&self) -> &[Parcel] {
+        &self.parcels[self.rows + 1..=self.rows + self.tilled]
+    }
+
+    /// Finds a lane for every field that has room for one with small plots along it, for when it is
+    /// urbanised, and returns those plots. Fields without a way in (`tracks`) are left alone.
+    pub(super) fn lay_small_plots(&mut self, world: &World, cell_m: f64) -> Vec<Site> {
+        /// The fewest plots that are worth a lane.
+        const LEAST: usize = 3;
+        const WIDTH: f64 = 15.0 * HOUSE_SCALE;
+        const BACK: f64 = STREET_HALF_M + VERGE_M;
+        /// How far plots keep inside the edge of the field (m).
+        const EDGE: f64 = 1.0;
+        let land = Land { world, cell_m, streams: Vec::new() };
+        let on_street: Vec<(usize, usize, DVec2)> =
+            self.streets.iter().enumerate().flat_map(|(k, s)| s.points.iter().enumerate().map(move |(j, p)| (k, j, *p))).collect();
+        let homes: Vec<Rect> = self.parcels[..=self.rows].iter().map(|p| p.rect).collect();
+        let steps = |a: DVec2, b: DVec2, step: f64| {
+            let n = (a.distance(b) / step).ceil().max(1.0);
+            (0..=n as u32).map(move |k| a.lerp(b, f64::from(k) / n))
+        };
+        let fields: Vec<Parcel> = self.fields().to_vec();
+        let ways: Vec<Option<Track>> = tracks(&land, &on_street, &self.streams, &homes, &fields);
+        let on_track: Vec<(usize, DVec2)> =
+            ways.iter().enumerate().flat_map(|(n, w)| w.iter().flat_map(move |w| w.points.windows(2).map(move |l| (n, l[0], l[1])))).flat_map(|(n, a, b)| steps(a, b, 3.0).map(move |p| (n, p))).collect();
+        let mut sites = Vec::new();
+        for (n, field) in fields.iter().enumerate() {
+            let of = self.rows + 1 + n;
+            let Some(track) = &ways[n] else { continue };
+            let gate = track.points[track.points.len() - 1];
+            let (on, seed) = (field.rect, field.seed);
+            let within = |p: DVec2| {
+                let (a, d) = (unit(on.yaw), p - on.c);
+                field.inside(DVec2::new(d.dot(a), d.dot(a.perp())))
+            };
+            let reach = on.half.length();
+            let homes: Vec<Rect> = homes.iter().filter(|h| h.distance(on.c) < reach).copied().collect();
+            let on_street: Vec<DVec2> = on_street.iter().map(|q| q.2).filter(|q| q.distance(on.c) < reach + 8.0).collect();
+            // Of every line across it, the one with the most plots, then the shortest way to it.
+            let mut best: Option<(usize, f64, [DVec2; 2], Vec<Rect>)> = None;
+            let others: Vec<DVec2> = on_track.iter().filter(|(_, p)| on.distance(*p) < 8.0).map(|(_, p)| *p).collect();
+            for turn in 0..8 {
+                let dir = unit(on.yaw + f64::from(turn) * std::f64::consts::PI / 8.0);
+                for off in [0.0, -14.0, 14.0, -28.0, 28.0] {
+                    let line = |x: i32| on.c + dir.perp() * off + dir * f64::from(x) * 3.0;
+                    let inside: Vec<i32> = (-50..=50).filter(|x| within(line(*x)) > 2.0).collect();
+                    let [first, .., last] = inside[..] else { continue };
+                    for (a, b) in [(line(first), line(last)), (line(last), line(first))] {
+                        let long = a.distance(b);
+                        let most = 2 * (long / WIDTH) as usize;
+                        if most < LEAST.max(best.as_ref().map_or(0, |b| b.0)) {
+                            continue;
+                        }
+                        let mut plots: Vec<Rect> = Vec::new();
+                        for side in [-1.0, 1.0] {
+                            let h = angle(b - a);
+                            let out = unit(h + side * std::f64::consts::FRAC_PI_2);
+                            let yaw = if side > 0.0 { h } else { h + std::f64::consts::PI };
+                            let mut at = 0.0;
+                            while at + WIDTH <= long {
+                                let front = a.lerp(b, (at + WIDTH * 0.5) / long);
+                                let fit = [30.0, 25.0, 20.0, 16.5].into_iter().find_map(|deep| {
+                                    let half = DVec2::new(WIDTH, deep * HOUSE_SCALE) * 0.5;
+                                    let r = Rect { c: front + out * (BACK + half.y), yaw, half };
+                                    let clear = r.corners().into_iter().all(|q| within(q) > EDGE)
+                                        && homes.iter().chain(&plots).all(|t| !t.overlaps(&r, 0.5))
+                                        && on_street.iter().all(|q| r.distance(*q) > STREET_HALF_M)
+                                        && others.iter().all(|q| r.distance(*q) > STREET_HALF_M)
+                                        && steps(gate, a, 3.0).all(|q| r.distance(q) > STREET_HALF_M);
+                                    let steep = land.gradient(r.c).length() > 0.32 || land.rise(&r) > PLOT_RISE_M;
+                                    (clear && !steep && land.dry(&r)).then_some(r)
+                                });
+                                at += if fit.is_some() { WIDTH } else { 4.0 };
+                                plots.extend(fit);
+                            }
+                        }
+                        let far = gate.distance(a);
+                        let better = best.as_ref().is_none_or(|b| (plots.len(), -far) > (b.0, -b.1));
+                        if plots.len() >= LEAST && better {
+                            best = Some((plots.len(), far, [a, b], plots));
+                        }
+                    }
+                }
+            }
+            let Some((_, _, [a, b], plots)) = best else { continue };
+            // It goes on as far as the last plot does.
+            let along = (b - a).normalize();
+            let end = plots.iter().flat_map(|r| r.corners()).map(|q| (q - a).dot(along)).fold(0.0, f64::max);
+            let b = a + along * end.min(a.distance(b));
+            let line: Vec<DVec2> = track.points.iter().copied().chain([a, b]).collect();
+            let mut points: Vec<DVec2> = line.windows(2).flat_map(|w| steps(w[0], w[1], STREET_STEP_M)).collect();
+            points.dedup_by(|a, b| a.distance(*b) < 0.5);
+            let lane = self.streets.len();
+            self.streets.push(Street {
+                over: vec![false; points.len()],
+                points,
+                least: 0,
+                way_out: false,
+                in_field: true,
+                leaves: Some(track.leaves),
+                banks: Vec::new(),
+                reach: 0,
+                drawn: 0.0,
+            });
+            self.parcels[of].lane = Some((lane, [a, b]));
+            let cluster = self.parcels.last().map_or(0, |p| p.cluster) + 1;
+            for (k, rect) in (1u32..).zip(plots) {
+                let mut p = Parcel::new(rect, Purpose::Residential, 1.0, cluster, seed ^ k.wrapping_mul(0x9E37_79B9));
+                p.first = true;
+                let points = &self.streets[lane].points;
+                p.street = points.iter().rposition(|q| rect.distance(*q) < 8.0 * HOUSE_SCALE).map(|j| (lane, j));
+                p.build();
+                let outline = rect.corners().to_vec();
+                sites.push(Site { parcel: self.parcels.len(), is_field: false, within: Some(of), middle: rect.c, by_water: false, outline });
+                self.parcels.push(p);
+            }
+        }
+        sites
     }
 
     /// Leaves the second field, and every fourth from there, to grass for a flock.
     pub(super) fn lay_to_grass(&mut self) {
-        for p in self.parcels[self.rows + 1..].iter_mut().skip(1).step_by(4) {
+        let fields = self.rows + 1..=self.rows + self.tilled;
+        for p in self.parcels[fields].iter_mut().skip(1).step_by(4) {
             p.grass = true;
             p.farm = Farm::Pasture;
             p.land.iter_mut().for_each(|(_, fenced)| *fenced = true);
@@ -2026,6 +2168,7 @@ pub fn layout(
         p.build();
     }
 
+    let tilled = parcels.len() - 1 - rows;
     let mut out = Settlement {
         hearth,
         streets: Vec::new(),
@@ -2033,6 +2176,7 @@ pub fn layout(
         promenades: promenades(&land, &streets, &bridges, seed),
         parcels,
         rows,
+        tilled,
         size: 0.0,
         shown_size: 0.0,
         ways_out: false,
@@ -2054,6 +2198,7 @@ pub fn layout(
             over: path.over.clone(),
             least: if k == 0 { path.over.iter().position(|o| *o).unwrap_or(last) } else { 0 },
             way_out: false,
+            in_field: false,
             leaves: path.leaves,
             banks: banks(&land, path),
             reach: 0,
@@ -3396,6 +3541,108 @@ fn way_in(land: &Land, field: &Rect, streets: &[Path]) -> Option<(usize, usize)>
     by.into_iter().take(12).find(|(_, _, _, p)| dry(*p)).map(|(_, k, j, _)| (k, j))
 }
 
+/// The way from a street to the edge of a field.
+struct Track {
+    /// The street, and the point of it.
+    leaves: (usize, usize),
+    /// From there on, only where it bends.
+    points: Vec<DVec2>,
+}
+
+/// The way to each field from the streets, whose points are `from`, if there is one that is not too
+/// long: over dry ground, round the house plots, and sooner along the edge of a farm than through it.
+fn tracks(land: &Land, from: &[(usize, usize, DVec2)], streams: &[(DVec2, f64)], homes: &[Rect], fields: &[Parcel]) -> Vec<Option<Track>> {
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, HashMap, HashSet};
+    type Cell = (i32, i32);
+    const CELL: f64 = 4.0;
+    /// The longest, and how much further a step in the midst of a farm counts for.
+    const MOST_M: f64 = 330.0;
+    const THROUGH: f64 = 4.0;
+    /// How much of a farm is its edge (m), and the room a track has beside house plots.
+    const EDGE_M: f64 = 7.0;
+    const CLEAR_M: f64 = 2.6;
+    let Some(origin) = from.first().map(|f| f.2) else { return Vec::new() };
+    let cell = |p: DVec2| ((p - origin) / CELL).round().as_ivec2().into();
+    let middle = |c: Cell| origin + DVec2::new(f64::from(c.0), f64::from(c.1)) * CELL;
+    let mut wet: HashSet<Cell> = HashSet::new();
+    for (p, hw) in streams {
+        let n = ((hw + 3.0) / CELL).ceil() as i32;
+        let (x, y) = cell(*p);
+        let round = (-n..=n).flat_map(|i| (-n..=n).map(move |j| (x + i, y + j)));
+        wet.extend(round.filter(|c| middle(*c).distance(*p) < hw + 3.0));
+    }
+    // How far inside a field a place is.
+    let depth = |f: &Parcel, p: DVec2| {
+        let (a, d) = (unit(f.rect.yaw), p - f.rect.c);
+        f.inside(DVec2::new(d.dot(a), d.dot(a.perp())))
+    };
+    // What a metre there counts for, if one can go there.
+    let cost = |c: Cell| {
+        let p = middle(c);
+        let open = !wet.contains(&c) && land.walkable(p) && land.gradient(p).length() < 0.32 && homes.iter().all(|h| h.distance(p) > CLEAR_M);
+        open.then(|| if fields.iter().any(|f| f.rect.distance(p) == 0.0 && depth(f, p) > EDGE_M) { THROUGH } else { 1.0 })
+    };
+    let mut costs: HashMap<Cell, Option<f64>> = HashMap::new();
+    // How far it is to a cell, and the one before it.
+    let mut best: HashMap<Cell, (f64, Cell)> = HashMap::new();
+    let mut starts: HashMap<Cell, usize> = HashMap::new();
+    let mut open = BinaryHeap::new();
+    for (k, (_, j, p)) in from.iter().enumerate() {
+        let c = cell(*p);
+        if *j > 0 && !starts.contains_key(&c) {
+            starts.insert(c, k);
+            best.insert(c, (0.0, c));
+            open.push((Reverse(0u64), c));
+        }
+    }
+    while let Some((Reverse(d), c)) = open.pop() {
+        let far = best[&c].0;
+        if d > (far * 1e3) as u64 {
+            continue;
+        }
+        for (x, y) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1)] {
+            let to = (c.0 + x, c.1 + y);
+            let Some(each) = *costs.entry(to).or_insert_with(|| cost(to)) else { continue };
+            let far = far + each * CELL * f64::from(x * x + y * y).sqrt();
+            if far < MOST_M && best.get(&to).is_none_or(|b| far < b.0) {
+                best.insert(to, (far, c));
+                open.push((Reverse((far * 1e3) as u64), to));
+            }
+        }
+    }
+    let track = |f: &Parcel| {
+        // The nearest place just inside it.
+        let reach = (f.rect.half.length() / CELL).ceil() as i32;
+        let (x, y) = cell(f.rect.c);
+        let round = (-reach..=reach).flat_map(|i| (-reach..=reach).map(move |j| (x + i, y + j)));
+        let edge = round.filter_map(|c| Some((c, best.get(&c)?.0))).filter(|(c, _)| (0.5..EDGE_M).contains(&depth(f, middle(*c))));
+        let (gate, _) = edge.min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))?;
+        let mut cells = vec![gate];
+        while let Some((_, before)) = best.get(&cells[cells.len() - 1]).filter(|b| b.1 != cells[cells.len() - 1]) {
+            cells.push(*before);
+        }
+        cells.reverse();
+        let (street, at, start) = from[starts[&cells[0]]];
+        // As straight as it can be without going where it would not.
+        let easy = |a: usize, b: usize| {
+            let (p, q) = (middle(cells[a]), middle(cells[b]));
+            let n = (p.distance(q) / 2.0).ceil();
+            let each = |k: u32| costs.get(&cell(p.lerp(q, f64::from(k) / n))).copied().flatten();
+            let most = (a + 1..=b).filter_map(|k| costs[&cells[k]]).fold(1.0, f64::max);
+            (1..=n as u32).all(|k| each(k).is_some_and(|c| c <= most))
+        };
+        let mut points = vec![start];
+        let mut now = 0;
+        while now + 1 < cells.len() {
+            now = (now + 1..cells.len()).rev().find(|k| easy(now, *k)).unwrap_or(now + 1);
+            points.push(middle(cells[now]));
+        }
+        Some(Track { leaves: (street, at), points })
+    };
+    fields.iter().map(track).collect()
+}
+
 /// How well each way of working it suits the ground at `c`, whose slope is `tan`: corn on the
 /// level, vines on warm slopes, hay by the water, gardens and fruit by the houses. Every village
 /// has its own leaning, so one is known for its orchards and the next for its lavender.
@@ -4112,5 +4359,46 @@ pub(super) mod tests {
             }
         }
         assert!(lakes > 0 && wet * 10 > lakes * 6, "{wet} of {lakes} lake cells are wet");
+    }
+
+    /// An urbanised field is a lane from a street, with small plots along it that are clear of all else.
+    #[test]
+    fn fields_have_room_for_small_plots() {
+        let world = crate::world::generate("continents", 42, 6, 1, &crate::world::Shape::default()).unwrap();
+        let scale = super::super::ScaleConfig::default();
+        let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
+        let mut towns = laid_out(&world, &rivers, 12, |steep, _| steep < 0.2);
+        let (mut fields, mut fit, mut small) = (0, 0, 0);
+        for st in &mut towns {
+            let ends = st.road_ends().len();
+            let sites = st.clear_for_game().len();
+            let more = st.lay_small_plots(&world, scale.cell_m);
+            assert_eq!(st.road_ends().len(), ends, "a road leaves by a field");
+            assert!(more.iter().enumerate().all(|(k, s)| s.parcel == sites + 1 + k));
+            fields += st.tilled;
+            small += more.len();
+            let mut of: Vec<usize> = more.iter().filter_map(|s| s.within).collect();
+            of.dedup();
+            fit += of.len();
+            for (k, s) in more.iter().enumerate() {
+                let field = &st.parcels[s.within.unwrap()];
+                let r = st.parcels[s.parcel].rect;
+                assert!(r.corners().iter().all(|c| field.distance(*c) == 0.0), "a plot outside its field");
+                assert!(st.parcels[..=st.rows].iter().all(|p| !p.rect.overlaps(&r, 1.0)), "a plot on another");
+                assert!(more[..k].iter().all(|o| !st.parcels[o.parcel].rect.overlaps(&r, 1.0)), "small plots overlap");
+                assert!(st.streets.iter().flat_map(|s| &s.points).all(|q| r.distance(*q) > 1.0), "a plot on a street");
+            }
+            // The lane is there as long as the field is urbanised.
+            let Some(of) = of.first() else { continue };
+            let (lane, _) = st.parcels[*of].lane.unwrap();
+            assert_eq!(st.streets[lane].walked(), 0);
+            st.set_parcel(*of, ParcelState::sound(Purpose::Urban, 100));
+            st.settle();
+            assert_eq!(st.streets[lane].walked(), st.streets[lane].points.len() - 1);
+            st.set_parcel(*of, ParcelState::sound(Purpose::Farmland, 0));
+            st.settle();
+            assert_eq!(st.streets[lane].walked(), 0);
+        }
+        assert!(fit * 2 > fields && small > fit * 3, "{fit} of {fields} fields have {small} plots");
     }
 }

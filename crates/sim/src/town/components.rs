@@ -27,6 +27,9 @@ pub struct Plot {
     pub trees: Permille,
     /// It lies by a river, a lake or the sea.
     pub by_water: bool,
+    /// The field it is a small part of. It can only be built on once that is
+    /// [urbanised](BuildingKind::Urban).
+    pub within: Option<PlotId>,
 }
 
 impl Plot {
@@ -137,10 +140,12 @@ pub enum BuildingKind {
     Blacksmith,
     /// Teaches far more people to read than a church.
     Schoolhouse,
+    /// A lane through a field, with small plots along it for other buildings.
+    Urban,
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::House,
         Self::Farm,
         Self::Orchard,
@@ -159,6 +164,7 @@ impl BuildingKind {
         Self::IronMine,
         Self::Blacksmith,
         Self::Schoolhouse,
+        Self::Urban,
     ];
 
     /// How far the player must have come to build it. The first townhouse is what gets them
@@ -172,7 +178,8 @@ impl BuildingKind {
             | Self::Workshop
             | Self::IronMine
             | Self::Blacksmith
-            | Self::Schoolhouse => Stage::Townsfolk,
+            | Self::Schoolhouse
+            | Self::Urban => Stage::Townsfolk,
             _ => Stage::Peasants,
         }
     }
@@ -181,9 +188,12 @@ impl BuildingKind {
     #[must_use]
     pub const fn ground(self) -> Ground {
         match self {
-            Self::Farm | Self::Orchard | Self::AnimalFarm | Self::Quarry | Self::IronMine => {
-                Ground::Field
-            }
+            Self::Farm
+            | Self::Orchard
+            | Self::AnimalFarm
+            | Self::Quarry
+            | Self::IronMine
+            | Self::Urban => Ground::Field,
             _ => Ground::Village,
         }
     }
@@ -203,7 +213,8 @@ impl BuildingKind {
             | Self::Workshop
             | Self::Blacksmith
             | Self::Schoolhouse
-            | Self::CiderPress => 40,
+            | Self::CiderPress
+            | Self::Urban => 40,
         }
     }
 
@@ -211,7 +222,11 @@ impl BuildingKind {
     #[must_use]
     pub const fn wood(self) -> u32 {
         match self {
-            Self::House | Self::WoodcuttersHut | Self::HuntsmansCabin | Self::Fishery => 0,
+            Self::House
+            | Self::WoodcuttersHut
+            | Self::HuntsmansCabin
+            | Self::Fishery
+            | Self::Urban => 0,
             Self::Farm | Self::Orchard | Self::AnimalFarm => 10,
             Self::Church
             | Self::Quarry
@@ -233,6 +248,7 @@ impl BuildingKind {
         match self {
             Self::Townhouse => 4,
             Self::Schoolhouse => 20,
+            Self::Urban => 40,
             Self::Brewery | Self::Alehouse | Self::Workshop | Self::Blacksmith => 60,
             _ => 0,
         }
@@ -258,7 +274,7 @@ impl BuildingKind {
             Self::IronMine => Some((Job::Miner, 10)),
             Self::Blacksmith => Some((Job::Smith, 2)),
             Self::Schoolhouse => Some((Job::Teacher, 2)),
-            Self::House | Self::TradingPost | Self::Townhouse => None,
+            Self::House | Self::TradingPost | Self::Townhouse | Self::Urban => None,
         }
     }
 
@@ -281,7 +297,8 @@ impl BuildingKind {
             | Self::TradingPost
             | Self::Townhouse
             | Self::Alehouse
-            | Self::Schoolhouse => None,
+            | Self::Schoolhouse
+            | Self::Urban => None,
         }
     }
 
@@ -323,7 +340,8 @@ impl BuildingKind {
             | Self::TradingPost
             | Self::Townhouse
             | Self::Alehouse
-            | Self::Schoolhouse => 0,
+            | Self::Schoolhouse
+            | Self::Urban => 0,
         }
     }
 
@@ -953,6 +971,7 @@ impl StateHash for Plot {
         h.write_u32(self.at.1.cast_unsigned());
         self.trees.hash_into(h);
         self.by_water.hash_into(h);
+        h.write_u32(self.within.map_or(u32::MAX, |f| f.0));
     }
 }
 

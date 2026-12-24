@@ -33,7 +33,10 @@ impl Town {
     pub fn settled(seed: u64, plots: impl IntoIterator<Item = Plot>, resources: Resources) -> Self {
         use BuildingKind as B;
         let mut w = Self::with(seed, plots, 0, Stock::default()).with_resources(resources);
-        let room = w.plots.iter().filter(|(_, p)| p.ground == Ground::Village);
+        let room = w
+            .plots
+            .iter()
+            .filter(|(_, p)| p.ground == Ground::Village && p.within.is_none());
         let room = u32::try_from(room.count()).unwrap_or(u32::MAX);
         let people = PEOPLE.min(room.saturating_sub(NOT_HOUSES) * BEDS).max(BEDS);
         let houses = people / BEDS;
