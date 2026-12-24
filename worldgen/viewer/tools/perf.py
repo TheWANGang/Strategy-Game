@@ -13,6 +13,9 @@ from collections import defaultdict
 TIE = 4
 
 
+MOVES = ["still", "pan", "zoom", "zoom-in", "turn", "stop", "fling", "dive", "rise", "yoyo", "keys", "whip"]
+
+
 def load(paths):
     """{(site, half, move, frame): {"gpu": {pass: least ms}, "cpu": ms, "hash": set}}"""
     out = {}
@@ -38,7 +41,7 @@ def by_scene(run):
     g = defaultdict(list)
     for (site, half, move, _), r in run.items():
         g[(half, move)].append(r)
-    return dict(sorted(g.items(), key=lambda kv: (kv[0][0], ["still", "pan", "zoom", "turn"].index(kv[0][1]))))
+    return dict(sorted(g.items(), key=lambda kv: (kv[0][0], MOVES.index(kv[0][1]))))
 
 
 def show(paths):

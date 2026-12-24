@@ -22,6 +22,7 @@ struct Lattice {
     d: vec4<i32>, // the store's sides (lattice points, whole blocks); the looks' and the light's revision
     e: vec4<i32>, // the store's layout and spacing (`Block` key); the window in blocks, along and across; room of a work list
     f: vec4<i32>, // twice a count of frames, and 1 if the window is not the last frame's; how many frames a zoom step's synthesis, looks and water are spread over
+    g: vec4<i32>, // where the spacing has just doubled (1) or halved (-1): which; the sides of the ring `kept`
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
@@ -278,6 +279,14 @@ fn surface_y(f0: vec4<f32>) -> f32 {
 
 var<workgroup> wg_y: array<f32, 64>;
 
+fn wg_y_range() -> vec2<f32> {
+    var y = vec2<f32>(wg_y[0]);
+    for (var k = 1; k < 64; k++) {
+        y = vec2<f32>(min(y.x, wg_y[k]), max(y.y, wg_y[k]));
+    }
+    return y;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_expand(
     @builtin(workgroup_id) wid: vec3<u32>,
@@ -296,11 +305,94 @@ fn cs_expand(
     }
     workgroupBarrier();
     if on && li == 0u {
-        var y = vec2<f32>(wg_y[0]);
-        for (var k = 1; k < 64; k++) {
-            y = vec2<f32>(min(y.x, wg_y[k]), max(y.y, wg_y[k]));
+        blocks[block_slot(b)] = Block(block_key(b), wg_y_range(), vec2<i32>(0), 0u, 0u, 0u);
+    }
+}
+
+// When the spacing doubles or halves, every block is another block. The lattices nest (point c
+// of the coarser is point 2c of the finer), so where synthesis is spread over frames the points
+// are carried over, through a ring of the coarser lattice's since their slots all change. Going
+// out, what was synthesised for the present zoom steps is as good as new; the rest stands in,
+// as the last zoom step's points do, until its blocks' turn.
+struct Kept {
+    f0a: vec2<f32>, // (vec2s, so it packs into 40 bytes)
+    f0b: vec2<f32>,
+    f1a: vec2<f32>,
+    f1b: vec2<f32>,
+    steps: i32, // 0: not there
+    stream: u32,
+}
+@group(1) @binding(8) var<storage, read_write> kept: array<Kept>;
+
+// The zoom steps of points between two others, and of the blocks that stand in: no real ones
+// are so low.
+const CARRIED: i32 = 1;
+
+fn kept_slot(c: vec2<i32>) -> u32 {
+    let n = lat.g.yz;
+    let s = ((c % n) + n) % n;
+    return u32(s.y * n.x + s.x);
+}
+
+// One workgroup a block of the new window. A finer block lies between 5x5 of the coarser points
+// (neighbours share their edges, and write the same there).
+@compute @workgroup_size(8, 8)
+fn cs_octave_keep(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+    let b = block_of_group(wid);
+    let doubled = lat.g.x > 0;
+    if b.z == 0 || (!doubled && any(lid.xy > vec2<u32>(4u))) {
+        return;
+    }
+    let c = b.xy * select(4, 8, doubled) + vec2<i32>(lid.xy);
+    let old = c * select(1, 2, doubled);
+    let spacing = lat.b.x * select(2.0, 0.5, doubled);
+    let p = lat_out[lat_slot(old)];
+    if all(p.key.xyz == vec3<i32>(old, bitcast<i32>(spacing))) {
+        kept[kept_slot(c)] = Kept(p.f0.xy, p.f0.zw, p.f1.xy, p.f1.zw, p.key.w, p.pk.w);
+    }
+}
+
+var<workgroup> wg_missing: atomic<u32>;
+var<workgroup> wg_stale: atomic<u32>;
+
+// A block short of any point stays as it is, to be synthesised at once.
+@compute @workgroup_size(8, 8)
+fn cs_octave_carry(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let b = block_of_group(wid);
+    let on = b.z == 1 && !block_usable(b.xy);
+    if on {
+        let c = b.xy * 8 + vec2<i32>(lid.xy);
+        let doubled = lat.g.x > 0;
+        let i = select(c >> vec2<u32>(1u), c, doubled);
+        let odd = select(c & vec2<i32>(1), vec2<i32>(0), doubled);
+        let k00 = kept[kept_slot(i)];
+        let k10 = kept[kept_slot(i + vec2<i32>(odd.x, 0))];
+        let k01 = kept[kept_slot(i + vec2<i32>(0, odd.y))];
+        let k11 = kept[kept_slot(i + odd)];
+        if k00.steps == 0 || k10.steps == 0 || k01.steps == 0 || k11.steps == 0 {
+            atomicStore(&wg_missing, 1u);
         }
-        blocks[block_slot(b)] = Block(block_key(b), y, vec2<i32>(0), 0u, 0u, 0u);
+        let steps = select(CARRIED, k00.steps, all(odd == vec2<i32>(0)));
+        if steps != synth_steps() {
+            atomicStore(&wg_stale, 1u);
+        }
+        // (Water's surface may be NO_WATER, and flow turns at the bank: those are the nearest's.)
+        let bed = ((k00.f0a.x + k10.f0a.x) * 0.5 + (k01.f0a.x + k11.f0a.x) * 0.5) * 0.5;
+        let bank_moist = ((k00.f0b + k10.f0b) * 0.5 + (k01.f0b + k11.f0b) * 0.5) * 0.5;
+        let f0 = vec4<f32>(bed, k00.f0a.y, bank_moist);
+        let f1 = vec4<f32>(k00.f1a, k00.f1b);
+        lat_out[lat_slot(c)] =
+            LatPoint(f0, f1, vec4<i32>(c, bitcast<i32>(lat.b.x), steps), vec4<u32>(0u, 0u, 0u, k00.stream));
+        wg_y[li] = surface_y(f0);
+    }
+    workgroupBarrier();
+    if on && li == 0u && atomicLoad(&wg_missing) == 0u {
+        let key = vec4<i32>(b.xy, select(CARRIED, synth_steps(), atomicLoad(&wg_stale) == 0u), lat.e.x);
+        blocks[block_slot(b.xy)] = Block(key, wg_y_range(), vec2<i32>(0), 0u, 0u, 0u);
     }
 }
 

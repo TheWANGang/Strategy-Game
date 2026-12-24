@@ -25,8 +25,11 @@ pub(super) struct Ground {
     expand_pipeline: wgpu::ComputePipeline,
     look_pipeline: wgpu::ComputePipeline,
     light_pipeline: wgpu::ComputePipeline,
+    octave_keep_pipeline: wgpu::ComputePipeline,
+    octave_carry_pipeline: wgpu::ComputePipeline,
     surface_bgl: wgpu::BindGroupLayout,
     store_bgl: wgpu::BindGroupLayout,
+    octave_bgl: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
     tile_ib: wgpu::Buffer,
     /// The lattice point store (ground_expand.wgsl `LatPoint`, 64 bytes) and its sides: slots
@@ -35,6 +38,11 @@ pub(super) struct Ground {
     /// Its blocks (ground_expand.wgsl `Block`) and the lists of those to work on (`BlockWork`).
     blocks: Option<(wgpu::Buffer, wgpu::Buffer)>,
     work_args: wgpu::Buffer,
+    /// The points carried over a doubling or halving of the spacing (ground_expand.wgsl
+    /// `Kept`): only in the frame it happens.
+    kept: Option<wgpu::Buffer>,
+    /// The last frame's lattice spacing: `fine` is 2^(octave - 1) m.
+    octave: Option<i32>,
     /// Goes up when the store is laid out anew, which leaves every block to be synthesised.
     layout_rev: i32,
     /// Go up when every dab's look, or its light, must be worked out again.
@@ -78,6 +86,11 @@ impl GroundSpread {
     /// blocks at a time. The rest of a still view is exact.
     pub const PLAY: Self = Self { synth: 8, look: 4, water: 2 };
 }
+
+/// ground_expand.wgsl `Kept`, and the most of them there is room for (62 MB): about a quarter of
+/// a window's points are wanted, and a view that wants more is synthesised at once.
+const KEPT_BYTES: u64 = 40;
+const KEPT_MAX_POINTS: i64 = STORE_MAX_POINTS / 3;
 
 /// Points a block's side holds.
 const BLOCK: i32 = 8;
@@ -213,6 +226,12 @@ impl Window {
         if self.along_x { [l, c] } else { [c, l] }
     }
 
+    /// The sides (x, z) of the ring that carries the coarser lattice's points to this window
+    /// from one of half its spacing (`doubled`) or twice (ground_expand.wgsl `cs_octave_keep`).
+    fn kept_sides(&self, doubled: bool) -> [i32; 2] {
+        self.room().map(|n| if doubled { n } else { n / 2 + 1 })
+    }
+
     /// The window's point `i` (counted from its first): each row starts where the lean puts it
     /// (`lat_shift`, `lat_point_of`).
     #[cfg(not(target_arch = "wasm32"))]
@@ -283,6 +302,8 @@ fn store_sides(have: [i32; 2], want: [i32; 2], ahead: f32, max_points: i64) -> [
 pub(super) struct GroundFrame {
     surface_bg: wgpu::BindGroup,
     store_bg: wgpu::BindGroup,
+    /// Points are carried over from a lattice twice as fine or as coarse, over so many blocks.
+    octave: Option<(wgpu::BindGroup, [u32; 2])>,
     instances: u32,
     groups: [u32; 2],
     still: bool,
@@ -360,6 +381,32 @@ impl Ground {
                 cache: None,
             })
         };
+        let octave_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod lattice octave bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
+                storage_rw_entry(2),
+                storage_rw_entry(6),
+                storage_rw_entry(8),
+            ],
+        });
+        let octave_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod lattice octave layout"),
+            bind_group_layouts: &[Some(scene_bgl), Some(&octave_bgl)],
+            immediate_size: 0,
+        });
+        let octave_pass = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&octave_layout),
+                module: terrain_shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let octave_keep_pipeline = octave_pass("cs_octave_keep");
+        let octave_carry_pipeline = octave_pass("cs_octave_carry");
         let blocks_new_pipeline = block_pass("cs_blocks_new");
         let blocks_see_pipeline = block_pass("cs_blocks_see");
         let blocks_work_pipeline = block_pass("cs_blocks_work");
@@ -464,7 +511,7 @@ impl Ground {
         });
         let lattice_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod lattice"),
-            size: 96,
+            size: 112,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -493,13 +540,18 @@ impl Ground {
             expand_pipeline,
             look_pipeline,
             light_pipeline: light_dab_pipeline,
+            octave_keep_pipeline,
+            octave_carry_pipeline,
             surface_bgl: lattice_bgl,
             store_bgl: expand_bgl,
+            octave_bgl,
             uniform: lattice_buf,
             tile_ib: lattice_ib,
             store: None,
             blocks: None,
             work_args,
+            kept: None,
+            octave: None,
             layout_rev: 0,
             look_rev: 0,
             light_rev: 0,
@@ -525,6 +577,13 @@ impl Ground {
         if let Some((blocks, work)) = self.blocks.take() {
             blocks.destroy();
             work.destroy();
+        }
+        self.drop_kept();
+    }
+
+    fn drop_kept(&mut self) {
+        if let Some(buf) = self.kept.take() {
+            buf.destroy();
         }
     }
 
@@ -580,6 +639,20 @@ impl Ground {
         if sides != have {
             self.layout_rev += 1;
         }
+        self.drop_kept();
+        let octave = k as i32;
+        let step = self.octave.replace(octave).map_or(0, |last| octave - last);
+        let kept_sides = win.kept_sides(step > 0);
+        let kept_points = kept_sides[0] as i64 * kept_sides[1] as i64;
+        let carries = self.spread.synth > 1 && sides == have && step.abs() == 1 && kept_points <= KEPT_MAX_POINTS.min(bound);
+        if carries {
+            self.kept = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cdlod lattice kept points"),
+                size: kept_points as u64 * KEPT_BYTES,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }));
+        }
         self.frame = (self.frame + 1) % (1 << 20);
         self.at_rest = if v.same_look && v.still { self.at_rest + 1 } else { 0 };
         // (Once spread synthesis is all in, looks are worked out from the whole of it.)
@@ -594,7 +667,7 @@ impl Ground {
         let args = [[256u32, 0, 1, 0]; 3];
         queue.write_buffer(work, 0, bytemuck::cast_slice(&args));
         let [along, across] = win.blocks();
-        let mut bytes = [0u8; 96];
+        let mut bytes = [0u8; 112];
         bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[win.lo[0], win.lo[1], win.n[0], win.n[1]]));
         bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[fine, k, grow, MESH_STEP as f32]));
         let along_x = if win.along_x { 1.0f32 } else { 0.0 };
@@ -604,6 +677,7 @@ impl Ground {
         bytes[64..80].copy_from_slice(bytemuck::cast_slice(&[layout, along, across, list_room]));
         let s = self.spread;
         bytes[80..96].copy_from_slice(bytemuck::cast_slice(&[self.frame * 2 + moved as i32, s.synth, s.look, s.water]));
+        bytes[96..112].copy_from_slice(bytemuck::cast_slice(&[step, kept_sides[0], kept_sides[1], 0]));
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
@@ -627,9 +701,23 @@ impl Ground {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(palette_view) },
             ],
         });
+        let octave = self.kept.as_ref().map(|kept| {
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cdlod lattice octave bg"),
+                layout: &self.octave_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: store.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: blocks.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 8, resource: kept.as_entire_binding() },
+                ],
+            });
+            (bg, win.blocks().map(|n| n as u32))
+        });
         GroundFrame {
             surface_bg,
             store_bg,
+            octave,
             instances: ((win.n[0] / Window::TILE) * (win.n[1] / Window::TILE)) as u32,
             groups: win.blocks().map(|n| (n as u32).div_ceil(8)),
             still: v.still && (self.spread.synth <= 1 || self.at_rest > self.spread.synth),
@@ -700,7 +788,19 @@ impl Ground {
         }
         // A still window has all its points already.
         if !f.still {
-            let (first, last) = ends(expand_times);
+            let (mut first, last) = ends(expand_times);
+            if let Some((bg, groups)) = &f.octave {
+                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("cdlod lattice octave pass"),
+                    timestamp_writes: first.take(),
+                });
+                cpass.set_bind_group(0, scene_bg, &[]);
+                cpass.set_bind_group(1, bg, &[]);
+                for p in [&self.octave_keep_pipeline, &self.octave_carry_pipeline] {
+                    cpass.set_pipeline(p);
+                    cpass.dispatch_workgroups(groups[0], groups[1], 1);
+                }
+            }
             self.pass(encoder, scene_bg, f, &[&self.blocks_new_pipeline], None, first);
             self.hand_on(encoder);
             self.pass(encoder, scene_bg, f, &[&self.expand_pipeline], Some(0), last);
@@ -906,6 +1006,30 @@ mod tests {
             for k in 0..=20 {
                 let zoom = from + (2.0 - from) * k as f32 / 20.0;
                 assert_eq!(store_sides(first, window(zoom), 2.0 / zoom, STORE_ROOM_POINTS), first, "from {from} to {zoom}");
+            }
+        }
+    }
+
+    /// The coarser points that a window's blocks are carried over from share no slots either.
+    #[test]
+    fn kept_points_have_slots_of_their_own() {
+        for yaw in (0..360).step_by(15) {
+            let w = Window::place(&reach(yaw as f32, [-150.0, 60.0]), 0.5, STORE_MAX_POINTS);
+            let blocks: std::collections::HashSet<[i32; 2]> = (0..w.n[1])
+                .flat_map(|j| (0..w.n[0]).map(move |i| [i, j]))
+                .map(|i| w.point(i).map(|c| c.div_euclid(BLOCK)))
+                .collect();
+            for doubled in [true, false] {
+                let have = w.kept_sides(doubled);
+                let (step, n) = if doubled { (BLOCK, BLOCK) } else { (BLOCK / 2, BLOCK / 2 + 1) };
+                let mut slots = std::collections::HashMap::new();
+                for b in &blocks {
+                    for i in 0..n * n {
+                        let c = [b[0] * step + i % n, b[1] * step + i / n];
+                        let slot = [c[0].rem_euclid(have[0]), c[1].rem_euclid(have[1])];
+                        assert_eq!(*slots.entry(slot).or_insert(c), c, "yaw {yaw}, doubled {doubled}");
+                    }
+                }
             }
         }
     }

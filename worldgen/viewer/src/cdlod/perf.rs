@@ -7,7 +7,7 @@
 //!
 //! Options: `--sites start,wood,peak,mouth` (or `ship`, `flock0`, `pack0`, `rail-train`, `bird-kite`...,
 //! with what they need switched on), `--zooms 70,300,...` (half widths, m),
-//! `--moves still,pan,zoom,turn`, `--frames 12`, `--size 1920x1080`, `--seed 42`,
+//! `--moves still,pan,zoom,turn` (or another of `camera`'s), `--frames 12`, `--size 1920x1080`, `--seed 42`,
 //! `--preset continents`, `--repeat 1`, `--no-hash`, `--dump dir` (raw RGBA frames),
 //! `--fps 60` (the clock's and the moves' step), `--fresh` (forget all that is kept between
 //! frames before each one: what a frame shows must not depend on the frames before it), `--spread 1,1,1` (ground.rs `GroundSpread`),
@@ -67,6 +67,7 @@ fn camera(kind: &str, f: usize, step: f64, at: DVec3, half: f32) -> (DVec3, f32,
         "pan" => (at + DVec3::new(0.62, 0.0, 0.16) * half as f64 * t, half, 45.0),
         // Twice as close, or as far, in a second.
         "zoom" => (at, (half * 2f32.powf(t as f32)).clamp(MIN_HALF_W_M, MAX_HALF_W_M), 45.0),
+        "zoom-in" => (at, zoomed(-t), 45.0),
         // A zoom and a turn at once, over in a fifth of a second: what is late must catch up.
         "stop" => (at, (half * 2f32.powf(t.min(0.2) as f32)).clamp(MIN_HALF_W_M, MAX_HALF_W_M), 45.0 + 120.0 * t.min(0.2) as f32),
         "turn" => (at, half, 45.0 + 120.0 * t as f32),
