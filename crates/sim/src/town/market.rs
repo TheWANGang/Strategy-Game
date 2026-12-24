@@ -47,6 +47,9 @@ const WORTH_MOVING: u32 = COIN / 10;
 const RESERVE_DAYS: u32 = 20;
 /// Automatic salaries change once in so many days.
 pub const PAY_DAYS: u64 = 7;
+/// One in so many parts more than living costs now is what automatic salaries are at least, as it
+/// may be dearer before they change again.
+const SLACK: u32 = 5;
 
 /// What an automatic salary is for those who make nothing that has a price.
 const fn service_salary(job: Job) -> u32 {
@@ -238,17 +241,12 @@ impl Town {
                 purse: g.purse,
             })
             .collect();
-        let (people, drawing) = (self.population(), self.draws());
+        let people = self.population();
         let is_there = |g: &Good| u32::from(stock.get(*g) > 0);
         let but_grain = is_there(&Good::Fruit) + is_there(&Good::Meat);
         let kinds = but_grain + is_there(&Good::Grain);
 
-        let most = Good::FOOD.map(|g| match (stock.get(g), g) {
-            (0, _) => 0,
-            (_, Good::Grain) => drawing,
-            _ => people,
-        });
-        let there = [0, 1, 2].map(|k| most[k].min(stock.get(Good::FOOD[k])));
+        let (most, there) = self.food_for_sale(stock);
         let mut food: u32 = there.iter().sum();
         let food_prices = Good::FOOD.map(|g| self.price(g));
         let meal = blend(people, there, food_prices);
@@ -313,6 +311,19 @@ impl Town {
         }
     }
 
+    /// The most of each food that people would have in a day, and how much of that there is. Those
+    /// who gather their own buy no grain.
+    fn food_for_sale(&self, stock: &Stock) -> ([u32; 3], [u32; 3]) {
+        let (people, drawing) = (self.population(), self.draws());
+        let most = Good::FOOD.map(|g| match (stock.get(g), g) {
+            (0, _) => 0,
+            (_, Good::Grain) => drawing,
+            _ => people,
+        });
+        let there = [0, 1, 2].map(|k| most[k].min(stock.get(Good::FOOD[k])));
+        (most, there)
+    }
+
     /// Wood is sold by the fire, which as many share as share a home, each paying their part.
     /// Returns the share of each group that is warm, the wood it takes, and what would be bought.
     fn sell_wood(all: &mut [Shopper], a_fire: u32, stock: u32) -> (Vec<Permille>, u32, u32) {
@@ -345,9 +356,10 @@ impl Town {
     /// their share of a fire.
     #[must_use]
     pub fn living(&self) -> [u32; Class::ALL.len()] {
-        let (stock, people) = (self.stock(), self.population());
-        let there = Good::FOOD.map(|g| stock.get(g).min(people));
-        let meal = blend(people, there, Good::FOOD.map(|g| self.price(g)));
+        // With what is made today: a little of something dear makes a meal dearer for all, though
+        // it is all eaten by the evening.
+        let (_, there) = self.food_for_sale(&self.day().stock);
+        let meal = blend(self.population(), there, Good::FOOD.map(|g| self.price(g)));
         let fire = self.price(Good::Wood);
         Class::ALL.map(|c| c.asks(Need::Food) * meal + fire / c.share_a_home())
     }
@@ -502,7 +514,8 @@ impl Town {
     /// is at its first price, and more or less as that changes, but always the least they will
     /// work for. Only that while there is no money for more.
     fn fair_salary(&self, job: Job) -> u32 {
-        let least = self.least_salary(job);
+        let living = self.living().map(|n| n + n.div_ceil(SLACK));
+        let least = expects(&self.typical(job), living);
         let makes = job.workplace().and_then(BuildingKind::makes);
         let fair = makes.map_or(service_salary(job), |good| {
             2 * expects(&self.typical(job), [0; Class::ALL.len()]) * self.price(good) / FIRST_PRICE

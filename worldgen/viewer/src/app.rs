@@ -213,7 +213,12 @@ impl ViewerApp {
         let cell_m = ScaleConfig::default().cell_m;
         let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
         let has = first.parcel.map_or_else(Default::default, |p| resources::of_parcel(world, p));
-        self.town = Some(TownPlay::new(self.request.seed, first, has, trees));
+        let mut town = TownPlay::new(self.request.seed, first, has, trees);
+        if let Some((village, road)) = self.cdlod.neighbour_village(world, sim::town::settled::ROOM as usize) {
+            let has = village.parcel.map_or_else(Default::default, |p| resources::of_parcel(world, p));
+            town.add_neighbour(self.request.seed, village, road, has, trees);
+        }
+        self.town = Some(town);
         self.people_before = std::mem::replace(&mut self.citizens, true);
         self.show_panel = false;
         self.go_home();
@@ -235,7 +240,8 @@ impl ViewerApp {
             }
         }
         if let Some(settlement) = town.wants_parcels() {
-            town.look_in(self.cdlod.parcels_next_door(world, settlement));
+            let parcels = self.cdlod.parcels_next_door(world, settlement);
+            town.look_in(parcels);
             // The parcels next door reach further than a village is usually seen from.
             if let Some(cam) = &mut self.cam {
                 cam.half_m = cam.half_m.max(LOOK_HALF_W_M);

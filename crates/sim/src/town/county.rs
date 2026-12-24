@@ -1,5 +1,6 @@
-//! Several villages under one player, each a [`Town`] of its own in its own parcel: they share
-//! no people and no stock, only the player's treasury. What they can do for each other is send
+//! Several villages, each a [`Town`] of its own in its own parcel. The player's share no people and
+//! no stock, only the player's treasury. A neighbour ([`County::add_neighbour`]) runs itself, with
+//! a treasury of its own. What they can do for each other is send
 //! goods along the road.
 //!
 //! A village with a finished trading post can send what it has to any other. The goods leave its
@@ -33,7 +34,7 @@ pub struct Shipment {
 /// Why goods were not sent. Nothing has changed then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendError {
-    /// There is no such village, or it is the same one.
+    /// There is no such village, or it is the same one, or either is a neighbour's.
     NowhereToSend,
     /// Only a village with a finished trading post trades.
     NoTradingPost,
@@ -52,6 +53,8 @@ pub const FOUNDING_GOODS: [(Good, u32); 2] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoundError {
     UnknownVillage,
+    /// It is a neighbour's.
+    NotYours,
     /// It takes this many people without a job.
     TooFewIdle {
         needs: u32,
@@ -89,6 +92,8 @@ pub struct County {
     /// One to each village but the first, so there is just one way from any to any other.
     roads: Vec<Road>,
     pub(super) merchants: Vec<Merchant>,
+    /// The numbers of the villages that are not the player's.
+    neighbours: Vec<usize>,
 }
 
 impl County {
@@ -100,7 +105,38 @@ impl County {
             shipments: Vec::new(),
             roads: Vec::new(),
             merchants: Vec::new(),
+            neighbours: Vec::new(),
         }
+    }
+
+    /// Adds a village that is not the player's, at the end of a road of `road_m` metres from the
+    /// first. Its merchant is in the first village already. Returns its number.
+    pub fn add_neighbour(&mut self, town: Town, road_m: u32) -> usize {
+        self.towns.push(town);
+        let new = self.towns.len() - 1;
+        self.neighbours.push(new);
+        self.join(0, new, road_m);
+        let days = self.days(new, 0).unwrap_or(1);
+        self.merchants.push(Merchant::new(new, 0, days));
+        new
+    }
+
+    fn join(&mut self, from: usize, to: usize, metres: u32) {
+        let ends = [from, to];
+        self.roads.push(Road { ends, metres });
+    }
+
+    /// Whether a village is one of the player's.
+    #[must_use]
+    pub fn is_players(&self, town: usize) -> bool {
+        town < self.towns.len() && !self.neighbours.contains(&town)
+    }
+
+    /// The villages that share a treasury with this one, itself included.
+    pub(super) fn share_with(&self, town: usize) -> Vec<usize> {
+        let all = 0..self.towns.len();
+        all.filter(|k| *k == town || self.is_players(town) && self.is_players(*k))
+            .collect()
     }
 
     /// Whether a new village can be founded from `from` now.
@@ -109,6 +145,9 @@ impl County {
     /// Returns what is missing.
     pub fn can_found(&self, from: usize) -> Result<(), FoundError> {
         let t = self.towns.get(from).ok_or(FoundError::UnknownVillage)?;
+        if !self.is_players(from) {
+            return Err(FoundError::NotYours);
+        }
         let needs = FIRST_PEOPLE;
         if t.idle() < needs {
             return Err(FoundError::TooFewIdle { needs });
@@ -124,8 +163,9 @@ impl County {
         Ok(())
     }
 
-    /// Founds a village on `plots` (as for [`Town::found`]) in a parcel with `resources`, at the end of a new road of
-    /// `road_m` metres from `from`. [`FIRST_PEOPLE`] of the idle there move to it, the least
+    /// Founds a village on `plots` (as for [`Town::found`]) in a parcel with `resources`, at the
+    /// end of a new road of `road_m` metres from `from`, or from the village `past` it, if that is
+    /// on the way: people may go on through a neighbour's. [`FIRST_PEOPLE`] of the idle there move to it, the least
     /// educated first, with [`FOUNDING_GOODS`]. It has houses for them, and nothing that people
     /// only want. Returns its number.
     ///
@@ -134,12 +174,15 @@ impl County {
     pub fn found(
         &mut self,
         from: usize,
+        past: Option<usize>,
         seed: u64,
         plots: impl IntoIterator<Item = Plot>,
         resources: Resources,
         road_m: u32,
     ) -> Result<usize, FoundError> {
         self.can_found(from)?;
+        let past = past.unwrap_or(from);
+        self.way(from, past).ok_or(FoundError::UnknownVillage)?;
         let old = &mut self.towns[from];
         let mut stock = Stock::default();
         for (good, n) in FOUNDING_GOODS {
@@ -153,10 +196,7 @@ impl County {
         old.move_idle(&mut new, FIRST_PEOPLE);
         self.towns.push(new);
         let to = self.towns.len() - 1;
-        self.roads.push(Road {
-            ends: [from, to],
-            metres: road_m,
-        });
+        self.join(past, to, road_m);
         let days = self.days(from, to).unwrap_or(1);
         self.merchants.push(Merchant::new(from, to, days));
         Ok(to)
@@ -223,7 +263,8 @@ impl County {
         good: Good,
         amount: u32,
     ) -> Result<(), SendError> {
-        let days = self.days(from, to).filter(|_| from != to);
+        let own = from != to && self.is_players(from) && self.is_players(to);
+        let days = self.days(from, to).filter(|_| own);
         let days = days.ok_or(SendError::NowhereToSend)?;
         if !self.trades(from) {
             return Err(SendError::NoTradingPost);
@@ -250,15 +291,26 @@ impl County {
         let mut events = Vec::new();
         // The player has one treasury: it goes round the villages, and all know what is in it.
         let mut treasury = self.towns.first().map_or(0, Town::treasury);
-        for (k, t) in self.towns.iter_mut().enumerate() {
-            t.set_treasury(treasury);
+        for k in 0..self.towns.len() {
+            let is_players = self.is_players(k);
+            let t = &mut self.towns[k];
+            if is_players {
+                t.set_treasury(treasury);
+            }
             events.extend(t.step(&[]).into_iter().map(|e| (k, e)));
-            treasury = t.treasury();
+            if is_players {
+                treasury = t.treasury();
+            } else {
+                t.gets_by();
+            }
         }
-        self.towns.iter_mut().for_each(|t| t.set_treasury(treasury));
+        let own = self.share_with(0);
         // What can be built is the same everywhere.
-        let stage = self.towns.iter().map(Town::stage).max().unwrap_or_default();
-        self.towns.iter_mut().for_each(|t| t.reach(stage));
+        let stage = own.iter().map(|k| self.towns[*k].stage()).max();
+        for k in own {
+            self.towns[k].set_treasury(treasury);
+            self.towns[k].reach(stage.unwrap_or_default());
+        }
         for s in &mut self.shipments {
             s.left = s.left.saturating_sub(1);
         }
@@ -294,6 +346,9 @@ impl County {
             for n in [s.amount, s.days, s.left] {
                 h.write_u32(n);
             }
+        }
+        for k in &self.neighbours {
+            h.write_u64(*k as u64);
         }
         for m in &self.merchants {
             h.write_u64(m.from as u64);

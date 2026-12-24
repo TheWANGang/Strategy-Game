@@ -821,6 +821,32 @@ impl CdlodRenderer {
         }
     }
 
+    /// Lays out a village next door to the first one, the nearest with `plots` plots by its
+    /// streets, or else the one with the most, and the road there, as `found_village` does. It
+    /// takes up to a second or two, so it is for when the game starts.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn neighbour_village(&mut self, world: &World, plots: usize) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        let home = self.settlements.first()?.hearth;
+        let cell_m = self.scale.cell_m;
+        let away = |p: &(u32, glam::DVec2)| (p.1 * cell_m).distance(home);
+        let mut parcels = self.parcels_next_door(world, 0);
+        parcels.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        let room = |o: &neighbour::Offer| o.settlement.room().0;
+        'look: for parcel in parcels {
+            loop {
+                match self.village_place(world, 0, parcel) {
+                    Looked::More => {}
+                    Looked::Found(_) if self.offers.last().is_some_and(|o| room(o) >= plots) => break 'look,
+                    Looked::Found(_) => {}
+                    Looked::Done => break,
+                }
+            }
+        }
+        self.look = None;
+        let best = (0..self.offers.len()).max_by_key(|k| (room(&self.offers[*k]).min(plots), std::cmp::Reverse(*k)))?;
+        self.found_village(world, best)
+    }
+
     /// Lays out the village at the `place`th of the places found, ready to be built up,
     /// and the road to it, whose points are returned from the old village to the new.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]

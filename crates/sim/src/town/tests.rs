@@ -892,7 +892,10 @@ fn two() -> county::County {
     first.add_stock(Good::Wood, 480);
     first.add_stock(Good::Meat, 200);
     let mut c = county::County::new(first);
-    assert_eq!(c.found(0, 3, plots(), Resources::default(), 550), Ok(1));
+    assert_eq!(
+        c.found(0, None, 3, plots(), Resources::default(), 550),
+        Ok(1)
+    );
     c.towns[1].add_stock(Good::Meat, 100);
     c
 }
@@ -916,7 +919,7 @@ fn founding_a_village_takes_what_it_starts_with_and_eight_idle_people() {
         needs: 240,
     };
     assert_eq!(
-        c.found(0, 3, plots(), Resources::default(), 900),
+        c.found(0, None, 3, plots(), Resources::default(), 900),
         Err(short)
     );
     assert_eq!(c.can_found(1), Err(FoundError::UnknownVillage));
@@ -927,7 +930,10 @@ fn founding_a_village_takes_what_it_starts_with_and_eight_idle_people() {
     c.towns[0].add_stock(Good::Grain, 100);
     c.towns[0].add_stock(Good::Wood, 100);
     let had = c.towns[0].stock();
-    assert_eq!(c.found(0, 3, plots(), Resources::default(), 900), Ok(1));
+    assert_eq!(
+        c.found(0, None, 3, plots(), Resources::default(), 900),
+        Ok(1)
+    );
     let (old, new) = (&c.towns[0], &c.towns[1]);
     assert_eq!(
         new.stock(),
@@ -968,7 +974,10 @@ fn a_well_run_village_can_save_up_to_found_another() {
         "not in 300 days: {:?}",
         c.towns[0].stock()
     );
-    assert_eq!(c.found(0, 3, plots(), Resources::default(), 900), Ok(1));
+    assert_eq!(
+        c.found(0, None, 3, plots(), Resources::default(), 900),
+        Ok(1)
+    );
 }
 
 #[test]
@@ -1111,7 +1120,7 @@ fn a_new_village_has_what_its_own_parcel_has() {
     w.add_people(1);
     let mut c = county::County::new(w);
     let fish = Resources::default().and(Resource::Fish);
-    assert_eq!(c.found(0, 3, plots(), fish, 900), Ok(1));
+    assert_eq!(c.found(0, None, 3, plots(), fish, 900), Ok(1));
     assert_eq!(
         [0, 1].map(|k| c.towns[k].has(Resource::Fish)),
         [false, true]
@@ -1128,7 +1137,7 @@ fn settlers_keep_what_they_know_and_readers_stay_if_they_can() {
     };
     w.join(Group::new(reader, 3, Permille::ONE));
     let mut c = county::County::new(w);
-    c.found(0, 3, plots(), Resources::default(), 900)
+    c.found(0, None, 3, plots(), Resources::default(), 900)
         .expect("eleven are idle");
     assert_eq!((c.towns[0].educated(), c.towns[1].educated()), (3, 0));
     let mut w = c.towns[0].clone();
@@ -1136,7 +1145,7 @@ fn settlers_keep_what_they_know_and_readers_stay_if_they_can() {
     w.add_stock(Good::Grain, 400);
     w.add_stock(Good::Wood, 400);
     let mut c = county::County::new(w);
-    c.found(0, 3, plots(), Resources::default(), 900)
+    c.found(0, None, 3, plots(), Resources::default(), 900)
         .expect("nine are idle");
     assert_eq!((c.towns[0].educated(), c.towns[1].educated()), (1, 2));
 }
@@ -1145,7 +1154,10 @@ fn settlers_keep_what_they_know_and_readers_stay_if_they_can() {
 fn goods_find_the_way_through_other_villages() {
     let mut c = two();
     c.towns[1].add_people(4);
-    assert_eq!(c.found(1, 4, plots(), Resources::default(), 1_000), Ok(2));
+    assert_eq!(
+        c.found(1, None, 4, plots(), Resources::default(), 1_000),
+        Ok(2)
+    );
     assert_eq!(c.way(0, 2), Some((vec![0, 1, 2], 1_550)));
     assert_eq!(c.way(2, 0), Some((vec![2, 1, 0], 1_550)));
     assert_eq!((c.days(0, 1), c.days(0, 2)), (Some(3), Some(8)));
@@ -1369,7 +1381,10 @@ fn townsfolk_anywhere_open_the_tier_everywhere() {
     let mut w = risen(2);
     w.add_people(9);
     let mut c = county::County::new(w);
-    assert_eq!(c.found(0, 3, plots(), Resources::default(), 900), Ok(1));
+    assert_eq!(
+        c.found(0, None, 3, plots(), Resources::default(), 900),
+        Ok(1)
+    );
     assert_eq!(c.towns[1].stage(), Stage::Townsfolk, "founded with it");
     let mut c = county::County::new(village());
     c.towns.push(risen(1));
@@ -2250,10 +2265,12 @@ fn salaries_follow_prices_until_the_player_sets_them() {
     w.set_treasury(1_000_000 * market::COIN);
     let pay = |w: &Town| w.salary(Job::Farmer);
     let on = Command::SetAutoSalary { job: Job::Farmer };
-    let least = w.least_salary(Job::Farmer);
     costs(&mut w, Good::Grain, market::PRICES.0);
+    let least = w.least_salary(Job::Farmer);
     order(&mut w, on);
-    assert_eq!(pay(&w), least, "always enough to live on");
+    let some_to_spare = least + 1..=least + least.div_ceil(4);
+    let enough = some_to_spare.contains(&pay(&w));
+    assert!(enough, "always enough to live on: {} {least}", pay(&w));
     costs(&mut w, Good::Grain, 2 * market::COIN);
     order(&mut w, on);
     assert!(pay(&w) > 2 * least);
@@ -2262,7 +2279,8 @@ fn salaries_follow_prices_until_the_player_sets_them() {
     days(&mut w, 2);
     w.set_treasury(0);
     order(&mut w, on);
-    assert_eq!(pay(&w), w.least_salary(Job::Farmer));
+    let least = w.least_salary(Job::Farmer);
+    assert!((least..=least + least.div_ceil(4)).contains(&pay(&w)));
     // What the player sets stays.
     w.set_treasury(1_000_000 * market::COIN);
     let (job, pay_set) = (Job::Farmer, 222);
@@ -2442,4 +2460,123 @@ fn a_poor_treasury_buys_nothing_from_merchants() {
         (c.merchants[0].is_in(), c.merchants[0].load()),
         (Some(1), 20)
     );
+}
+
+/// All that a parcel can have.
+fn everything() -> Resources {
+    let all = Resource::ALL.into_iter();
+    all.fold(Resources::default(), Resources::and)
+}
+
+/// So many plots in the village, a fifth of them by water, and 30 fields.
+fn many_plots(village: u32) -> impl Iterator<Item = Plot> {
+    (0..village + 30).map(move |n| Plot {
+        id: PlotId(n),
+        ground: if n < village {
+            Ground::Village
+        } else {
+            Ground::Field
+        },
+        at: (0, 0),
+        trees: Permille::new(700),
+        by_water: n % 5 == 2,
+    })
+}
+
+#[test]
+fn a_neighbour_lives_on_for_years_whatever_its_parcel_has() {
+    for (resources, room) in [(everything(), 24), (Resources::default(), 40)] {
+        let mut c = county::County::new(village());
+        let k = c.add_neighbour(Town::settled(9, many_plots(room), resources), 900);
+        assert_eq!(c.towns[k].population(), settled::PEOPLE);
+        for _ in 0..1000 {
+            let events = c.step().events;
+            assert!(!events.contains(&(k, Event::Left)), "{}", c.towns[k].tick);
+            assert!(!c.towns[k].is_broke());
+        }
+        let t = &c.towns[k];
+        assert_eq!(t.population(), settled::PEOPLE);
+        assert!(t.happiness() >= Permille::new(500), "{:?}", t.happiness());
+        assert!(t.treasury() > 300 * market::COIN);
+    }
+}
+
+#[test]
+fn a_neighbour_is_no_village_of_the_players() {
+    use county::{FoundError, SendError};
+    let mut c = two();
+    let k = c.add_neighbour(Town::settled(9, many_plots(30), everything()), 900);
+    assert_eq!([0, 1, k].map(|k| c.is_players(k)), [true, true, false]);
+    assert_eq!(c.can_found(k), Err(FoundError::NotYours));
+    for (from, to) in [(0, k), (k, 0)] {
+        let sent = c.send(from, to, Good::Meat, 1);
+        assert_eq!(sent, Err(SendError::NowhereToSend));
+    }
+    // Its merchant starts out with the player.
+    assert_eq!(
+        c.merchants().last().and_then(merchants::Merchant::is_in),
+        Some(0)
+    );
+    c.towns[0].add_stock(Good::Tools, 3);
+    c.towns[k].set_treasury(123_456);
+    c.towns[k].reach(Stage::Townsfolk);
+    c.step();
+    assert_eq!(c.towns[0].treasury(), c.towns[1].treasury());
+    assert_ne!(c.towns[0].treasury(), c.towns[k].treasury());
+    assert_eq!(c.towns[0].stage(), Stage::Peasants);
+}
+
+#[test]
+fn a_neighbour_in_need_finds_a_little_and_piles_nothing_up() {
+    let mut c = county::County::new(village());
+    let k = c.add_neighbour(Town::settled(9, many_plots(40), everything()), 900);
+    c.towns[k].set_treasury(0);
+    let grain = has(&c.towns[k], Good::Grain);
+    c.towns[k].take_stock(Good::Grain, grain);
+    c.towns[k].add_stock(Good::Cider, 50_000);
+    for _ in 0..200 {
+        c.step();
+    }
+    let t = &c.towns[k];
+    assert!(t.population() > 40, "{}", t.population());
+    assert!(t.treasury() > 100 * market::COIN && !t.is_broke());
+    assert!(has(t, Good::Grain) > 200 && has(t, Good::Cider) <= 2_500);
+}
+
+#[test]
+fn salaries_go_by_what_the_market_asks_for_a_meal() {
+    // The idle gather grain and buy only what is dear, which makes a meal dearer for all.
+    let mut w = settled();
+    w.add_people(20);
+    set(&mut w, Job::Farmer, 1);
+    set(&mut w, Job::Woodcutter, 1);
+    w.add_stock(Good::Grain, 5_000);
+    w.add_stock(Good::Meat, 5_000);
+    costs(&mut w, Good::Meat, market::PRICES.1);
+    let living = w.living()[Class::Peasant as usize];
+    // With just that much they can have their meal and their share of a fire.
+    for (_, g) in w.groups.iter_mut() {
+        g.purse = g.amount * living;
+    }
+    for b in w.shop(&w.stock()).baskets {
+        assert_eq!((b.fed, b.warm), (Permille::ONE, Permille::ONE), "{b:?}");
+    }
+}
+
+#[test]
+fn a_village_can_be_founded_past_a_neighbour() {
+    let mut w = settled();
+    w.add_people(20);
+    w.add_stock(Good::Wood, 500);
+    w.add_stock(Good::Grain, 500);
+    let mut c = county::County::new(w);
+    let k = c.add_neighbour(Town::settled(9, many_plots(30), everything()), 900);
+    let none = Resources::default();
+    let nowhere = c.found(0, Some(9), 3, plots(), none, 600);
+    assert_eq!(nowhere, Err(county::FoundError::UnknownVillage));
+    let people = c.towns[k].population();
+    assert_eq!(c.found(0, Some(k), 3, plots(), none, 600), Ok(2));
+    assert_eq!(c.way(0, 2), Some((vec![0, k, 2], 1_500)));
+    assert_eq!(c.towns[k].population(), people, "its own stay");
+    assert_eq!(c.towns[2].population(), FIRST_PEOPLE);
 }

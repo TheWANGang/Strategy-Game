@@ -1,5 +1,5 @@
 //! Merchants: people of nobody's village who buy goods where they are cheap and sell them where
-//! they are dear. One comes with every village that is founded.
+//! they are dear. One comes with every village that is founded, and with a neighbour.
 //!
 //! A merchant stays in a village for a few days, buys what it can well do without, and takes it to
 //! wherever that pays best for the days it takes. With nothing worth buying they go to where there
@@ -143,7 +143,8 @@ impl County {
 
     /// The village a merchant has come to buys all they have, as far as the treasury can pay.
     fn sell(&mut self, m: &mut Merchant) -> Option<Deal> {
-        let owed: u32 = self.towns.iter().map(|t| t.books().owed).sum();
+        let payers = self.share_with(m.to).into_iter();
+        let owed: u32 = payers.map(|k| self.towns[k].books().owed).sum();
         let mut deal = Deal {
             village: m.to,
             bought: false,
@@ -278,9 +279,11 @@ impl County {
         })
     }
 
-    /// All villages know what one has just put into the treasury or taken out.
+    /// All villages that share its treasury know what one has just put into it or taken out.
     fn share_treasury(&mut self, from: usize) {
         let now = self.towns[from].treasury();
-        self.towns.iter_mut().for_each(|t| t.set_treasury(now));
+        for k in self.share_with(from) {
+            self.towns[k].set_treasury(now);
+        }
     }
 }

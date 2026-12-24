@@ -19,6 +19,7 @@ pub mod components;
 pub mod county;
 pub mod market;
 pub mod merchants;
+pub mod settled;
 pub mod systems;
 
 pub use components::*;

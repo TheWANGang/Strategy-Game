@@ -51,7 +51,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - Each village has its own people and stock. For 320 grain, 240 wood and 8 idle people it can found
   another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
   with a trading post can send goods to others by road, 200 m a day (`sim::town::county`), and
-  traders are drawn on the way (`cdlod/citizens_traders.rs`). A merchant comes with every village founded, and trades between all of them (`sim::town::merchants`). V goes to the next village.
+  traders are drawn on the way (`cdlod/citizens_traders.rs`). A merchant comes with every village founded, and trades between all of them (`sim::town::merchants`). A neighbour that runs itself lives next door from the start (`sim::town::settled`, laid out by `CdlodRenderer::neighbour_village`). V goes to the next village.
 - A parcel has resources, each with its own rule for where it is found (`src/resources.rs`).
   Fisheries need fish (parcels by the sea) and a plot within 40 m of any water; they have a landing
   stage there and boats at sea (`cdlod/boats.rs`). Orchards need fruit (parcels with warm summers). Cabins need hunt (parcels with a large forest). Hunt is used
