@@ -1,6 +1,6 @@
 # ADR 0042: What to pre-bake, cache or draw live
 
-Status: **Proposed**
+Status: **Accepted**
 
 Builds on [ADR 0028](0028-world-representation-and-rendering.md) (one description for every
 zoom, no baked sprites) and [ADR 0029](0029-cdlod-floating-origin-renderer.md) (ground built and
