@@ -55,7 +55,7 @@ more in the parcels around it.
 - **To grow,** build a house and provide one want: a second kind of food, a church with priests, or a
   trading post.
 - **To make people happy,** provide three wants: a trading post, a church with priests, and a second
-  kind of food. Beer, wine and mead can't be made yet.
+  kind of food. Beer comes with townsfolk; wine and mead can't be made yet.
 - **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
   in doubt, take their jobs away and they will feed themselves.
 - **For a second kind of food,** plant an orchard where there is fruit, or get meat.
@@ -248,7 +248,7 @@ since the first townhouse takes stone.
 |----------|----------|---------------|--------|---------------|
 | **Townhouse** | A home for 8 pops | – | – | 4 stone, 4 wood, and a finished house |
 | **Quarry** | Stone | 10 diggers | 40 stone. Needs stone, and takes a field | 60 wood |
-| **Brewery** | Beer | 2 brewers, townsfolk who can read | 40 beer, for 1 grain each | 60 stone, 60 wood |
+| **Brewery** | Beer | 2 brewers, townsfolk who can read | 40 beer, for 1 grain per 4 | 60 stone, 60 wood |
 | **Alehouse** | Community | 2 bartenders | Serves 70 pops, and pours each a beer | 60 stone, 60 wood |
 | **Workshop** | Crafts | 4 crafters, townsfolk who can read | 60 crafts, for 1 stone and 1 wood per 10 | 60 stone, 60 wood |
 | **Iron mine** | Iron | 10 miners | 20 iron. Needs iron, and takes a field | 60 wood |

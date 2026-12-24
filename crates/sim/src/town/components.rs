@@ -86,6 +86,9 @@ impl Resources {
 /// Grain animals eat for each unit of meat they give.
 pub const GRAIN_PER_MEAT: u32 = 3;
 
+/// How many beers one grain makes.
+pub const BEER_PER_GRAIN: u32 = 4;
+
 /// How many crafts one stone and one wood make.
 pub const CRAFTS_PER_LOT: u32 = 10;
 
@@ -332,6 +335,7 @@ impl BuildingKind {
     #[must_use]
     pub const fn lot(self) -> u32 {
         match self {
+            Self::Brewery => BEER_PER_GRAIN,
             Self::Workshop => CRAFTS_PER_LOT,
             _ => 1,
         }

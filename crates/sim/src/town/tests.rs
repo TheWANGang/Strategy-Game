@@ -1507,6 +1507,8 @@ fn what_is_made_out_of_other_goods_uses_them_up() {
     let (stone, wood) = (has(&w, Good::Stone), has(&w, Good::Wood));
     let burnt = w.hearths();
     let grain = (has(&w, Good::Grain), w.flow(Good::Grain).1);
+    let eaten = w.meal(&w.stock()).eaten[0];
+    assert_eq!(grain.1 - eaten, 10, "a grain makes four beers");
     w.step(&[]);
     assert_eq!((has(&w, Good::Crafts), has(&w, Good::Beer)), (51, 31));
     assert_eq!(has(&w, Good::Stone), stone - 6);

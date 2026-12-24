@@ -10,7 +10,7 @@ use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
 use sim::town::{
-    ALEHOUSE_SEATS, BEDS, Building, BuildingKind, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS,
+    ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS,
     LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, TOWNHOUSE_BEDS, Town,
 };
 
@@ -1203,7 +1203,7 @@ fn building_hint(k: BuildingKind) -> String {
                 BuildingKind::Farm => ". Twice that with tools, of which it wears out one a day".to_string(),
                 BuildingKind::Quarry => ". Twice that with tools, of which it wears out one a day. Only in parcels with hills".to_string(),
                 BuildingKind::IronMine => ". Only in some parcels in the mountains".to_string(),
-                BuildingKind::Brewery => ", townsfolk only. Each takes a grain".to_string(),
+                BuildingKind::Brewery => format!(", townsfolk only. {BEER_PER_GRAIN} take a grain"),
                 BuildingKind::Workshop => format!(", townsfolk only. {CRAFTS_PER_LOT} take a stone and a wood"),
                 BuildingKind::Blacksmith => ", townsfolk only. Each takes an iron. Farms and quarries make twice as much with tools".to_string(),
                 BuildingKind::AnimalFarm => format!(". The animals eat {GRAIN_PER_MEAT} grain for each meat"),
