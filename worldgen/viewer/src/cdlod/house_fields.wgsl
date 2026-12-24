@@ -98,7 +98,9 @@ fn house_vertex(vi: u32, ii: u32, h: HouseF, vp: mat4x4<f32>, size: vec2<f32>) -
 
 @vertex
 fn vs_house(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, h: HouseF) -> HouseV {
-    return house_vertex(vi, ii, h, u.view_proj, fu.size.xy);
+    var o = house_vertex(vi, ii, h, u.view_proj, fu.size.xy);
+    o.clip = to_atlas(o.clip, vec3<f32>(h.pos_yaw.x, o.floor_y, h.pos_yaw.y));
+    return o;
 }
 
 @vertex

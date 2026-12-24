@@ -4,7 +4,8 @@
 //!   2. forest (forest.rs): forest map, tree parts, prop sites;
 //!   3. shadow map: ground mesh, trees, houses, props seen from the sun;
 //!   4. ground light: every dab lit once against the stored world and the shadow map;
-//!   5. G-buffer: the ground mesh reads its lit dabs; trees, houses, props are traced;
+//!   5. G-buffer: trees, houses, props are traced once per dab into an atlas (things.rs), which
+//!      is laid down first; the ground mesh round them reads its lit dabs;
 //!   6. compose (cdlod_light.wgsl): standing things lit per pixel, borders, sky.
 //! Headless tools (snapshots, sweeps, coast evaluation) are in tools.rs.
 
@@ -24,6 +25,7 @@ mod roads;
 pub mod settlement;
 pub mod shaders;
 mod ships;
+mod things;
 pub mod weather;
 mod gpu;
 mod forest;
@@ -281,6 +283,7 @@ struct ForestUniform {
     view: [f32; 4],  // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses
     size: [f32; 4],  // xy: G-buffer size, zw: shadow map size
     landmarks: [[f32; 4]; 8],
+    atlas: [f32; 4], // things.rs `atlas_uniform`
 }
 
 pub struct CdlodRenderer {
@@ -301,6 +304,7 @@ pub struct CdlodRenderer {
     river_segs: Vec<RiverSegment>,
     /// Trees, houses, props and smoke (forest.rs).
     forest: forest::Forest,
+    things: things::Things,
     /// GPU time per pass (CDLOD_GPU_TIMES, where the adapter has timestamps).
     prof: Option<GpuTimes>,
     /// Ground elevation per world cell (m, before relief scale), for the forest layer's top.
@@ -575,6 +579,7 @@ impl CdlodRenderer {
             heights_pending: None,
             river_segs: Vec::new(),
             forest,
+            things: things::Things::new(device),
             prof: None,
             elev_cells: Vec::new(),
             deco_buf,
@@ -1682,6 +1687,7 @@ impl CdlodRenderer {
                 house_count,
                 citizen_count,
                 out: [out_w, out_h],
+                dab_px: dab_px(half_width_m, out_w),
                 hearth,
                 marks: [deco_counts[0], deco_counts[1], self.settlements_rev],
                 has_cover: self.cover_view.is_some(),
@@ -1769,6 +1775,20 @@ impl CdlodRenderer {
         // Ground stage 3: light each dab (after the shadow map).
         self.ground.light(&mut encoder, &scene_bg, &gf, self.prof_c(6));
 
+        // What stands on the ground, traced once per dab (things.rs).
+        let draw_things = |pass: &mut wgpu::RenderPass<'_>| {
+            pass.set_bind_group(0, &scene_bg, &[]);
+            self.forest.draw(pass, &forest_bg, &house_buf, house_count, half_width_m, false);
+            self.forest.draw_rail(pass, &forest_bg, &rail_buf, 0..rail_all, false);
+            self.forest.draw_citizens(pass, &forest_bg, &citizen_buf, citizen_count, false);
+            self.forest.draw_ships(pass, &forest_bg, &ship_buf, ship_count, false);
+            self.forest.draw_birds(pass, &forest_bg, &bird_buf, bird_count, false);
+            self.forest.draw_puffs(pass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
+        };
+        let things_times = render_times(&self.prof, 9);
+        let things_pass = self.things.begin(device, queue, &mut encoder, [out_w, out_h], dab_px(half_width_m, out_w), things_times);
+        let in_atlas = things_pass.map(|mut pass| draw_things(&mut pass)).is_some();
+
         // Pass 2: G-buffer of dabs: material, tone, normal, depth, and each pixel's dab centre.
         let g_albedo_view = self.g_albedo_view.as_ref().unwrap();
         let g_norm_view = self.g_norm_view.as_ref().unwrap();
@@ -1826,14 +1846,16 @@ impl CdlodRenderer {
                 multiview_mask: None,
             });
             rpass.set_bind_group(0, &scene_bg, &[]);
+            // Things first: the ground they hide is then never shaded.
+            if in_atlas {
+                self.things.draw(&mut rpass);
+                rpass.set_bind_group(0, &scene_bg, &[]);
+            }
             self.ground.draw(&mut rpass, &gf);
             self.ground.draw_plants(&mut rpass, &gf, half_width_m, art_px_m);
-            self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
-            self.forest.draw_rail(&mut rpass, &forest_bg, &rail_buf, 0..rail_all, false);
-            self.forest.draw_citizens(&mut rpass, &forest_bg, &citizen_buf, citizen_count, false);
-            self.forest.draw_ships(&mut rpass, &forest_bg, &ship_buf, ship_count, false);
-            self.forest.draw_birds(&mut rpass, &forest_bg, &bird_buf, bird_count, false);
-            self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
+            if !in_atlas {
+                draw_things(&mut rpass);
+            }
         }
 
         // Pass 3: compose the picture from the G-buffer.

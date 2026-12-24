@@ -66,7 +66,9 @@ fn bird_vertex(vi: u32, i: BirdF, vp: mat4x4<f32>, size: vec2<f32>) -> BirdV {
 
 @vertex
 fn vs_bird(@builtin(vertex_index) vi: u32, i: BirdF) -> BirdV {
-    return bird_vertex(vi, i, u.view_proj, fu.size.xy);
+    var o = bird_vertex(vi, i, u.view_proj, fu.size.xy);
+    o.clip = to_atlas(o.clip, i.place.xyz);
+    return o;
 }
 
 @vertex

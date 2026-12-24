@@ -59,7 +59,9 @@ fn citizen_turned(v: vec3<f32>, ahead: vec2<f32>) -> vec3<f32> {
 
 @vertex
 fn vs_citizen(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, c: CitizenF) -> CitizenV {
-    return citizen_vertex(vi, ii, c, u.view_proj, fu.size.xy, 0.0);
+    var o = citizen_vertex(vi, ii, c, u.view_proj, fu.size.xy, 0.0);
+    o.clip = to_atlas(o.clip, o.pos_yaw.xyz);
+    return o;
 }
 
 @vertex

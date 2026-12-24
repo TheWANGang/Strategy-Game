@@ -81,6 +81,8 @@ pub(super) struct ForestView {
     pub house_count: u32,
     pub citizen_count: u32,
     pub out: [u32; 2],
+    /// Screen pixels per dab.
+    pub dab_px: u32,
     pub hearth: [f32; 4],
     pub marks: [u32; 3],
     pub has_cover: bool,
@@ -94,6 +96,16 @@ pub(super) struct ForestView {
 /// What `cs_prop_sites` finds: two vec4 for each person there may be, each house, the hearth and each prop site.
 fn prop_sites_size(house_slots: u32) -> u64 {
     u64::from(citizens::MAX_CITIZENS as u32 + house_slots + 1 + PROP_SIDE * PROP_SIDE) * 32
+}
+
+/// Sites to go through for a view this wide: the hearth and its seats, then the props, which are
+/// all gone from 560 m on (prop_fields.wgsl `cs_prop_sites`, HEARTH_SEATS).
+fn prop_count(half_width_m: f32) -> u32 {
+    match half_width_m {
+        w if w < 560.0 => 1 + PROP_SIDE * PROP_SIDE,
+        w if w <= 2_800.0 => 1 + 3,
+        _ => 0,
+    }
 }
 
 fn prop_sites(device: &wgpu::Device, house_slots: u32) -> wgpu::Buffer {
@@ -484,6 +496,7 @@ impl Forest {
                 SHADOW_RES as f32,
             ],
             landmarks,
+            atlas: super::things::atlas_uniform(v.out, v.dab_px),
         };
         queue.write_buffer(&self.forest_buf, 0, bytemuck::bytes_of(&forest));
         let forest_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -592,10 +605,10 @@ impl Forest {
         if std::mem::take(&mut self.prop_ground_stale) {
             encoder.clear_buffer(&self.prop_ground_buf, 0, None);
         }
-        let props = half_width_m <= 2_800.0;
+        let props = prop_count(half_width_m);
         // Only people move with time, so a still view keeps the rest.
-        let slots = if !v.still && (props || house_count > 0) {
-            citizens::MAX_CITIZENS as u32 + house_slots + if props { 1 + PROP_SIDE * PROP_SIDE } else { 0 }
+        let slots = if !v.still && (props > 0 || house_count > 0) {
+            citizens::MAX_CITIZENS as u32 + house_slots + props
         } else {
             v.citizen_count
         };
@@ -726,9 +739,10 @@ impl Forest {
                 pass.draw(0..SMOKE_PUFFS * 6, 0..house_count);
             }
         }
-        if half_width_m <= 2_800.0 {
+        let props = prop_count(half_width_m);
+        if props > 0 {
             pass.set_pipeline(if shadow { &self.prop_shadow_pipeline } else { &self.prop_pipeline });
-            pass.draw(0..6, 0..(1 + PROP_SIDE * PROP_SIDE));
+            pass.draw(0..6, 0..props);
         }
     }
 }

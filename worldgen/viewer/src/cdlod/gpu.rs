@@ -105,8 +105,9 @@ pub(super) fn sampler_entry(
 }
 
 /// The passes `GpuTimes` measures, in query order (begin, end per pass).
-pub(super) const PROF_PASSES: [&str; 9] =
-    ["ground look", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light"];
+pub(super) const PROF_PASSES: [&str; 10] = [
+    "ground look", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light", "things",
+];
 
 /// Timestamp queries round each pass, read back by the snapshot tool.
 pub(super) struct GpuTimes {
@@ -159,11 +160,7 @@ impl CdlodRenderer {
     }
 
     pub(super) fn prof_r(&self, i: usize) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        self.prof.as_ref().map(|p| wgpu::RenderPassTimestampWrites {
-            query_set: &p.set,
-            beginning_of_pass_write_index: Some(2 * i as u32),
-            end_of_pass_write_index: Some(2 * i as u32 + 1),
-        })
+        render_times(&self.prof, i)
     }
 
     /// GPU ms per pass of the last frame (passes that didn't run read as 0), and of the frame as
@@ -194,6 +191,15 @@ impl CdlodRenderer {
         p.read.unmap();
         Some(out)
     }
+}
+
+/// Timestamp writes for render pass `i` of `PROF_PASSES`, when timing is on.
+pub(super) fn render_times(prof: &Option<GpuTimes>, i: usize) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    prof.as_ref().map(|p| wgpu::RenderPassTimestampWrites {
+        query_set: &p.set,
+        beginning_of_pass_write_index: Some(2 * i as u32),
+        end_of_pass_write_index: Some(2 * i as u32 + 1),
+    })
 }
 
 /// Timestamp writes for compute pass `i` of `PROF_PASSES`, when timing is on.

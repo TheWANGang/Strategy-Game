@@ -57,7 +57,9 @@ fn rail_vertex(vi: u32, r: RailF, vp: mat4x4<f32>, size: vec2<f32>, shadow: bool
 
 @vertex
 fn vs_rail(@builtin(vertex_index) vi: u32, r: RailF) -> RailV {
-    return rail_vertex(vi, r, u.view_proj, fu.size.xy, false);
+    var o = rail_vertex(vi, r, u.view_proj, fu.size.xy, false);
+    o.clip = to_atlas(o.clip, r.anchor.xyz);
+    return o;
 }
 
 @vertex
@@ -162,7 +164,7 @@ fn vs_puff(@builtin(vertex_index) vi: u32, @location(5) centre: vec4<f32>, @loca
         o.clip = NO_CLIP;
         return o;
     }
-    o.clip = screen_box(u.view_proj, centre.xyz - centre.w, centre.xyz + centre.w, vi % 6u, fu.size.xy);
+    o.clip = to_atlas(screen_box(u.view_proj, centre.xyz - centre.w, centre.xyz + centre.w, vi % 6u, fu.size.xy), centre.xyz);
     return o;
 }
 

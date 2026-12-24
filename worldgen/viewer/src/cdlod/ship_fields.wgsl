@@ -98,7 +98,9 @@ fn ship_vertex(vi: u32, s: ShipF, vp: mat4x4<f32>, size: vec2<f32>, shadow: bool
 
 @vertex
 fn vs_ship(@builtin(vertex_index) vi: u32, s: ShipF) -> ShipV {
-    return ship_vertex(vi, s, u.view_proj, fu.size.xy, false);
+    var o = ship_vertex(vi, s, u.view_proj, fu.size.xy, false);
+    o.clip = to_atlas(o.clip, s.anchor.xyz);
+    return o;
 }
 
 @vertex

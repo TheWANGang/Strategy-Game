@@ -316,7 +316,9 @@ fn prop_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PropV {
 
 @vertex
 fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> PropV {
-    return prop_vertex(vi, ii, u.view_proj, fu.size.xy);
+    var o = prop_vertex(vi, ii, u.view_proj, fu.size.xy);
+    o.clip = to_atlas(o.clip, site_of(o).base);
+    return o;
 }
 
 @vertex
@@ -517,7 +519,7 @@ fn vs_smoke(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, h:
         o.clip = NO_CLIP;
         return o;
     }
-    o.clip = screen_box(u.view_proj, c - vec3<f32>(r), c + vec3<f32>(r), vi % 6u, fu.size.xy);
+    o.clip = to_atlas(screen_box(u.view_proj, c - vec3<f32>(r), c + vec3<f32>(r), vi % 6u, fu.size.xy), c);
     return o;
 }
 
