@@ -27,10 +27,16 @@ fn citizen_vertex(vi: u32, ii: u32, c: CitizenF, vp: mat4x4<f32>, size: vec2<f32
     let h = c.gait.z;
     let what = c.who.y;
     var bones = citizen_figure(c.who.x, what & 15u, (what >> 4u) & 15u, what >> 8u, c.gait.x, c.gait.y, u.focus.w, h / fu.view.y);
-    let b = bones[vi / 6u];
+    var b = bones[vi / 6u];
     if b.r <= 0.0 {
         o.clip = NO_CLIP;
         return o;
+    }
+    if (what >> 8u) == DRESS_WAGON {
+        // It lies along the ground; people and beasts stand upright on it.
+        let up = normalize(vec2<f32>(1.0, prop_sites[ii * 2u].y));
+        b.c = vec3<f32>(b.c.x * up.x - b.c.y * up.y, b.c.x * up.y + b.c.y * up.x, b.c.z);
+        b.axis = vec3<f32>(b.axis.x * up.x - b.axis.y * up.y, b.axis.x * up.y + b.axis.y * up.x, b.axis.z);
     }
     let least = 0.42 * fu.view.y / h; // no part thinner than a dab
     let r = max(b.r, least);
@@ -137,6 +143,58 @@ fn hit_taper(o_far: vec3<f32>, d_in: vec3<f32>, ra: f32, rb: f32, half_in: vec3<
     return h;
 }
 
+// The solids of a wagon that have edges (`PART_BOX`, `PART_WHEEL`), each in a frame
+// of its own: x along its axis, z level and across it.
+fn hit_made(o_far: vec3<f32>, d_in: vec3<f32>, kind: u32, axis: vec3<f32>, along: f32, wide: f32, high: f32, roll: f32, dab: f32) -> PartHit {
+    var h: PartHit;
+    h.ok = false;
+    h.t = 0.0;
+    h.n = vec3<f32>(0.0, 1.0, 0.0);
+    let z = normalize(vec3<f32>(-axis.z, 0.0, axis.x));
+    let y = cross(z, axis);
+    // From the ray's closest approach, as `hit_part` does and why.
+    let t0 = -dot(o_far, d_in);
+    let near = o_far + d_in * t0;
+    let o = vec3<f32>(dot(near, axis), dot(near, y), dot(near, z));
+    var d = vec3<f32>(dot(d_in, axis), dot(d_in, y), dot(d_in, z));
+    d = select(d, vec3<f32>(1e-6), abs(d) < vec3<f32>(1e-6));
+    var t = -1e30;
+    var n = vec3<f32>(0.0);
+    if kind == PART_WHEEL {
+        // Its near face where there is wood, else the tread.
+        let s = (-sign(d.x) * along - o.x) / d.x;
+        let p = o + d * s;
+        if wheel_solid(vec2<f32>(-p.z, p.y) * vec2<f32>(sign(axis.z + 1e-6), 1.0), wide, roll, dab) {
+            t = s;
+            n = vec3<f32>(-sign(d.x), 0.0, 0.0);
+        } else {
+            let a = dot(d.yz, d.yz);
+            let b = dot(o.yz, d.yz);
+            let disc = b * b - a * (dot(o.yz, o.yz) - wide * wide);
+            let c = (-b - sqrt(max(disc, 0.0))) / a;
+            if disc < 0.0 || abs(o.x + d.x * c) > along {
+                return h;
+            }
+            t = c;
+            n = vec3<f32>(0.0, (o.yz + d.yz * c) / wide);
+        }
+    } else {
+        let half = vec3<f32>(along, high, wide);
+        let a = (-sign(d) * half - o) / d;
+        let b = (sign(d) * half - o) / d;
+        t = max(a.x, max(a.y, a.z));
+        if t > min(b.x, min(b.y, b.z)) {
+            return h;
+        }
+        n = -sign(d) * vec3<f32>(vec3<f32>(t) == a);
+    }
+    n = normalize(n);
+    h.ok = true;
+    h.t = t + t0;
+    h.n = axis * n.x + y * n.y + z * n.z;
+    return h;
+}
+
 fn hit_citizen(i: CitizenV, ro: vec3<f32>, rd: vec3<f32>) -> CitizenHit {
     let h = i.paint.y;
     let ahead = vec2<f32>(cos(i.pos_yaw.w), sin(i.pos_yaw.w));
@@ -150,6 +208,10 @@ fn hit_citizen(i: CitizenV, ro: vec3<f32>, rd: vec3<f32>) -> CitizenHit {
         // A cloak hangs open in front.
         let there = th.ok && !((i.who.w >> 4u) == BONE_CLOAK && th.n.x > 0.55);
         return CitizenHit(select(-1.0, th.t * h, there), th.n, o + d * th.t);
+    }
+    if kind == PART_BOX || kind == PART_WHEEL {
+        let mh = hit_made(o - i.middle.xyz, d, kind, i.axis.xyz, i.axis.w, i.middle.w, i.paint.z, i.paint.w, fu.view.y / h);
+        return CitizenHit(select(-1.0, mh.t * h, mh.ok), mh.n, o + d * mh.t);
     }
     let ph = hit_part(o - i.middle.xyz, d, kind, i.middle.w, i.axis.w, i.axis.xyz);
     return CitizenHit(select(-1.0, ph.t * h, ph.ok), ph.n, o + d * ph.t);
