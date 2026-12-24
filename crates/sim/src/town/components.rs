@@ -905,6 +905,8 @@ pub struct Village {
     pub taxes: [Permille; Class::ALL.len()],
     /// The share of what is sold that the treasury keeps.
     pub sales_tax: Permille,
+    /// What each good costs here.
+    pub prices: [u32; Good::ALL.len()],
     /// What those doing each job have made today, in thousandths.
     pub made: [u32; Job::ALL.len()],
     /// What workshops and farms have used up today.
@@ -969,6 +971,7 @@ impl StateHash for Village {
             .chain(self.salaries)
             .chain(self.posts)
             .chain([self.treasury])
+            .chain(self.prices)
             .chain(self.made)
             .chain(self.used)
             .chain(self.bonuses)

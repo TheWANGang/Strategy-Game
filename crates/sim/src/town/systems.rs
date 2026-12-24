@@ -176,6 +176,7 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
         g.purse -= b.spent;
         sales += b.spent;
     }
+    let wants = w.wants(&shopping);
     let shared = w.share_sales(&shopping);
     if let Some((_, v)) = w.village.iter_mut().next() {
         v.treasury = v.treasury.saturating_add(sales).saturating_sub(shared);
@@ -201,6 +202,7 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
             events.push(Event::RanOut { good });
         }
     }
+    w.move_prices(wants);
 }
 
 /// A home and a trading post are had or not. One trading post does for the whole village.

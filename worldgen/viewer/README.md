@@ -47,7 +47,8 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 
 - Money (`sim::town::market`): those who make goods live off what is sold, less a sales tax. The player's treasury gets
   that and a tax on savings, buys what workshops use, and can pay any job a salary. People take the job that earns
-  them the most. All villages share the treasury, salaries and taxes.
+  them the most. Each village has its own prices, which follow supply and demand. All villages share the treasury,
+  salaries and taxes.
 - Each village has its own people and stock. For 320 grain, 240 wood and 8 idle people it can found
   another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
   with a trading post can send goods to others by road, 200 m a day (`sim::town::county`), and
@@ -79,7 +80,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - Food, warmth and a home are needs; a second kind of food, a church, drinks and a trading post wants. Needs make 35% of
   happiness and wants the rest. Below 50% people work 10% slower, below 25% 20%; from 50%
   newcomers come, and from 75% people learn at church.
-- People without work, and builders with nothing to build, gather their own food and wood. Only
+- People without work gather their own food and wood, and those who go hungry or cold in a job quit to do the same. Only
   those who go without a need for some two weeks leave; the panel says who and when.
 - Building graphics are placeholders: whatever the renderer already had.
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;

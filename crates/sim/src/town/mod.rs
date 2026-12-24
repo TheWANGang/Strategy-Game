@@ -192,6 +192,7 @@ impl Town {
                 salaries: Job::ALL.map(market::first_salary),
                 taxes: [market::FIRST_TAX; Class::ALL.len()],
                 sales_tax: market::FIRST_SALES_TAX,
+                prices: [market::FIRST_PRICE; Good::ALL.len()],
                 ..Village::default()
             },
         );
@@ -387,7 +388,8 @@ impl Town {
     /// Up to `n` of the idle who would take a job do, the most use first.
     fn fill(&mut self, job: Job, n: u32) {
         let earn = self.would_earn_with(job, self.workers(job) + 1, 1);
-        let would = |k: &Kind| job.is_open_to(k) && earn >= expects(k);
+        let living = self.living();
+        let would = |k: &Kind| job.is_open_to(k) && earn >= expects(k, living);
         if job.is_choosy() {
             self.free_for(|k| would(k) && job.suits(k), n);
             self.free_for(would, n);
@@ -589,15 +591,11 @@ impl Town {
         self.people(|k| k.job.is_none())
     }
 
-    /// Whether people of a kind gather their own grain and wood: those without a job, and builders
-    /// while there is nothing to build. It is just enough for themselves.
+    /// Whether people of a kind gather their own grain and wood: those without a job do. It is just
+    /// enough for themselves.
     #[must_use]
     pub fn gathers(&self, kind: &Kind) -> bool {
-        match kind.job {
-            None => true,
-            Some(Job::Builder) => !self.buildings.iter().any(|(_, b)| self.is_going_up(b)),
-            Some(_) => false,
-        }
+        kind.job.is_none()
     }
 
     /// How many people live off the village's stock, and do not gather for themselves.
@@ -1150,15 +1148,21 @@ fn met<const N: usize>(class: Class, n: Need, have: [Permille; N]) -> Permille {
     Permille::new(u16::try_from(met).unwrap_or(1000))
 }
 
-/// Shares `n` out as evenly as can be, with no more than `most` of each.
-fn share_out<const N: usize>(n: u32, most: [u32; N]) -> [u32; N] {
+/// Shares `n` out with no more than `most` of each: evenly, but for more of the cheaper, so that
+/// as much is spent on each.
+fn share_by_price<const N: usize>(n: u32, most: [u32; N], prices: [u32; N]) -> [u32; N] {
+    let (most, prices) = (most.map(u64::from), prices.map(|p| u64::from(p.max(1))));
     let mut order: Vec<usize> = (0..N).collect();
-    order.sort_by_key(|k| most[*k]);
-    let (mut left, mut shares) = (n, [0; N]);
+    order.sort_by_key(|k| most[*k] * prices[*k]);
+    let part = |k: usize| 1_000_000 / prices[k];
+    let mut parts: u64 = (0..N).map(part).sum();
+    let (mut left, mut shares) = (u64::from(n), [0; N]);
     // From the scarcest up: what it falls short is made up by the others.
-    for (kinds, k) in (1..=u32::try_from(N).unwrap_or(1)).rev().zip(order) {
-        shares[k] = most[k].min(left.div_ceil(kinds));
-        left -= shares[k];
+    for k in order {
+        let share = most[k].min((left * part(k)).div_ceil(parts.max(1)));
+        shares[k] = u32::try_from(share).unwrap_or(n);
+        parts -= part(k);
+        left -= share;
     }
     shares
 }
