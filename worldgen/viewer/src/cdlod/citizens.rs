@@ -39,6 +39,10 @@ const ALPHA_M: f64 = 4.1;
 const WOLF_STRIDE: f64 = 0.95;
 /// A double step at the run covers this many at the trot.
 const RUN_STRIDES: f64 = 2.1;
+/// A wagon's (m), about the length of its bed: twice life, as people are. What it covers in one
+/// turn of its back wheels, in the same (`WHEEL_BACK` in art/wagons.wgsl).
+pub const WAGON_M: f64 = 6.4;
+const WAGON_STRIDE: f64 = 0.195 * std::f64::consts::TAU;
 /// Heights in dabs between which people come into view, each at their own.
 const SEEN_FROM: f64 = 2.0;
 const ALL_SEEN: f64 = 3.6;
@@ -116,6 +120,8 @@ pub enum Dress {
     /// Wolves (art/wolves.wgsl), and the leader of a pack.
     Wolf = 17,
     Alpha = 18,
+    /// A travelling wagon (art/wagons.wgsl). Its `pace` is how far its pole is turned (radians).
+    Wagon = 19,
 }
 
 impl Dress {
@@ -131,6 +137,7 @@ impl Dress {
             Self::Cow | Self::Bull | Self::Calf => (COW_M, COW_STRIDE),
             Self::Wolf => (WOLF_M, WOLF_STRIDE),
             Self::Alpha => (ALPHA_M, WOLF_STRIDE),
+            Self::Wagon => (WAGON_M, WAGON_STRIDE),
             _ => (TALL_M, STRIDE),
         }
     }
@@ -229,7 +236,9 @@ impl Crowd {
     pub fn add(&mut self, c: &Citizen) {
         let (tall, stride) = c.dress.size();
         let stride = if c.act == Act::Run { stride * RUN_STRIDES } else { stride };
-        let tall = tall * (0.94 + 0.14 * share(c.id, 1)) * if c.child { 0.62 } else { 1.0 };
+        // (Wagons are all of a size, or their poles would miss the oxen.)
+        let own = if c.dress == Dress::Wagon { 1.0 } else { 0.94 + 0.14 * share(c.id, 1) };
+        let tall = tall * own * if c.child { 0.62 } else { 1.0 };
         // Each comes into view at a zoom of their own.
         let from = SEEN_FROM + (ALL_SEEN - SEEN_FROM) * share(c.id, 2);
         if self.people.len() >= MAX_CITIZENS || tall < self.px_m * from || !self.sees(c.pos, 0.0) {

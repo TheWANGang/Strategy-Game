@@ -43,7 +43,7 @@ fn prop_hash(gx: i32, gz: i32, salt: u32) -> f32 {
 
 // What `cs_prop_sites` finds on the ground each frame, two vec4 a slot, so the corners of every
 // box and shadow box only read it:
-//   slots 0 .. MAX_CITIZENS: the height each person stands at (x). They come first because
+//   slots 0 .. MAX_CITIZENS: the height each person stands at (x), and the rise along a wagon (y). They come first because
 //   they move: a still view works out these slots only;
 //   then a slot for each house (one if there are none): its floor height (x) and the ground's rise along it (y);
 //   then the props: base + size, kind + seed + material (kind < 0 for none).
@@ -115,6 +115,7 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     var kept = 0u;
     var key = vec4<i32>(0);
     let on_bridge = is_citizen && citizen_rows[min(slot, arrayLength(&citizen_rows) - 1u)].gait.w > 1.5;
+    let is_wagon = is_citizen && (citizen_rows[min(slot, arrayLength(&citizen_rows) - 1u)].who.y >> 8u) == DRESS_WAGON;
     if is_citizen && !on_bridge {
         let c = citizen_rows[slot];
         if c.gait.w > 0.5 {
@@ -123,6 +124,13 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         at[0] = c.pos_yaw.xz + u.origin.xz;
         reads = 1u;
+        if is_wagon {
+            // Under each axle.
+            let to = vec2<f32>(cos(c.pos_yaw.w), sin(c.pos_yaw.w)) * WAGON_AXLE * c.gait.z;
+            at[1] = at[0] - to;
+            at[0] += to;
+            reads = 2u;
+        }
     } else if is_house || on_bridge {
         // The four corners.
         var c: vec2<f32>;
@@ -202,7 +210,13 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
         let behind = g[2].r + g[3].r;
         let deck = (ahead + behind) * 0.25 + (ahead - behind) * 0.5 / max(r.deck.w, 0.1) * x;
         let e = x / (r.deck.w * 0.5);
-        prop_sites_out[slot * 2u] = vec4<f32>(deck + 0.15 + r.deck_size.y * (1.0 - e * e), 0.0, 0.0, 0.0);
+        let climb = (ahead - behind) * 0.5 / max(r.deck.w, 0.1) - r.deck_size.y * 4.0 * e / max(r.deck.w, 0.1);
+        prop_sites_out[slot * 2u] = vec4<f32>(deck + 0.15 + r.deck_size.y * (1.0 - e * e), climb * cos(r.pos_yaw.w - r.deck.z), 0.0, 0.0);
+        return;
+    }
+    if is_wagon {
+        let rise = (g[0].r - g[1].r) * 0.5 / (WAGON_AXLE * citizen_rows[slot].gait.z);
+        prop_sites_out[slot * 2u] = vec4<f32>((g[0].r + g[1].r) * 0.5, clamp(rise, -0.6, 0.6), 0.0, 0.0);
         return;
     }
     if is_citizen {

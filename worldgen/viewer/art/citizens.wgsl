@@ -59,6 +59,7 @@ const DRESS_BULL: u32 = 15u;
 const DRESS_CALF: u32 = 16u;
 const DRESS_WOLF: u32 = 17u; // nor these (wolves.wgsl)
 const DRESS_ALPHA: u32 = 18u; // the leader of a pack
+const DRESS_WAGON: u32 = 19u; // nor alive (wagons.wgsl)
 
 const HAT_NONE: u32 = 0u;
 const HAT_STRAW: u32 = 1u;
@@ -216,7 +217,7 @@ struct Bone {
     r: f32,       // at the start of the axis; 0: not there
     axis: vec3<f32>,
     ry: f32,
-    kind: u32,    // PART_* (forest_common.wgsl), or one of the two below
+    kind: u32,    // PART_* (forest_common.wgsl), or one of those below
     mat: u32,
     tone: f32,
     what: u32,    // BONE_*
@@ -224,6 +225,10 @@ struct Bone {
     flat: f32,    // how deep it is (x) for its width
 }
 const PART_TAPER: u32 = 14u; // a limb thicker at one end, both ends round
+// A wagon's (wagons.wgsl): a box, `r` its half width and `r2` its half height; a spoked wheel on
+// its axle, `flat` how far it has turned.
+const PART_BOX: u32 = 12u;
+const PART_WHEEL: u32 = 13u;
 const PART_BELL: u32 = 15u;  // the same, cut off flat at its start: a skirt, a coat, a cloak
 
 const BONE_PLAIN: u32 = 0u;
@@ -275,6 +280,9 @@ fn gambol(id: u32, stride: f32) -> f32 {
 // double steps, `pace` how far it is into what it does (0: just standing, 1: in full stride or
 // hard at work), so nobody snaps from one pose to another; `t` is the clock.
 fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f32, t: f32, tall: f32) -> array<Bone, CITIZEN_BONES> {
+    if dress == DRESS_WAGON {
+        return wagon_figure(id, stride, pace, t, tall);
+    }
     if dress >= DRESS_WOLF {
         return wolf_figure(id, act, dress, stride, pace, t, tall);
     }
@@ -662,6 +670,9 @@ fn citizen_facing(n: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
 
 // The skin of a hit: `n` in the figure's frame, `dab` the height of a dab in figure heights.
 fn citizen_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, dab: f32) -> Paint {
+    if dress == DRESS_WAGON {
+        return wain_paint(bone, q, n, id, dab);
+    }
     if dress >= DRESS_WOLF {
         return wolf_paint(bone, q, n, id, dress, dab);
     }
