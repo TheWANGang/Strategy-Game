@@ -36,8 +36,10 @@ docker build -f apps/signaling/Dockerfile -t signaling .
 docker run --rm -p 9000:9000 signaling
 ```
 
-Pushes to `main` that change signaling or its build inputs publish
-`ghcr.io/thewangang/strategy-game-signaling:latest` and a commit-SHA tag.
+Pushes to `main` or `dev` that change signaling, its build inputs, or the Helm
+chart publish a commit-SHA tag and a branch tag. `main` also updates `latest`.
+Successful image builds publish a chart snapshot pinned to that image on the
+`deployment` branch; use the Argo CD validation workflow to sync a revision.
 
 The library entry point is [`serve`](src/lib.rs). Tests bind an ephemeral
 port and may shorten the peer TTL.

@@ -2,22 +2,29 @@ name: Signaling image
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths:
       - "apps/signaling/**"
       - "crates/networking/protocol/**"
+      - "deploy/signaling-helm/**"
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
       - .dockerignore
       - .github/workflows/signaling-image.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: signaling-image-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,8 +42,9 @@ jobs:
         with:
           images: ghcr.io/thewangang/strategy-game-signaling
           tags: |
-            type=raw,value=latest
             type=sha,format=long
+            type=ref,event=branch
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
 
       - name: Build and push
         uses: docker/build-push-action@v6
