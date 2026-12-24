@@ -16,9 +16,9 @@ recent Chrome or Edge, Firefox 141+ on Windows, or Safari 26.
 
 Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 = 768×768,
 2 = 1024×1024). `&pixels=2` draws one pixel for every 2×2 on the screen (1 to 3, also View > Pixel size):
-much faster on a dense (Retina, 4K) screen, and chunkier. The world is drawn about 60 times a
-second at most, to spare batteries on faster screens; `&fps=30` sets another cap and `&fps=0`
-none (natively `VIEWER_FPS=30`). Input still draws at once.
+much faster on a dense (Retina, 4K) screen, and chunkier. The world is drawn about 120 times a
+second at most; View > Frame cap has 60 too, which spares the battery on a faster screen.
+`&fps=30` sets another cap and `&fps=0` none (natively `VIEWER_FPS=30`). Input still draws at once.
 
 ## Controls
 

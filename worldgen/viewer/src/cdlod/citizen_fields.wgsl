@@ -32,7 +32,7 @@ fn citizen_vertex(vi: u32, ii: u32, c: CitizenF, vp: mat4x4<f32>, size: vec2<f32
         o.clip = NO_CLIP;
         return o;
     }
-    let least = 0.42 * fu.view.y / h; // no part thinner than a dab
+    let least = bone_least(h);
     let r = max(b.r, least);
     let ry = max(b.ry, select(0.0, least, b.kind == PART_SPHEROID));
     o.pos_yaw = vec4<f32>(feet, c.pos_yaw.w);
@@ -43,13 +43,51 @@ fn citizen_vertex(vi: u32, ii: u32, c: CitizenF, vp: mat4x4<f32>, size: vec2<f32
     o.who = vec4<u32>(c.who.x, what >> 8u, b.mat, b.kind | (b.what << 4u));
     let ahead = vec2<f32>(cos(c.pos_yaw.w), sin(c.pos_yaw.w));
     let m = feet + citizen_turned(b.c, ahead) * h;
-    var e = abs(citizen_turned(b.axis, ahead)) * ry + max(r, r2);
+    let e = bone_extent(b, h, ahead);
+    o.clip = screen_box(vp, m - e, m + e, vi % 6u, size);
+    return o;
+}
+
+// No part is thinner than a dab (in heights).
+fn bone_least(h: f32) -> f32 {
+    return 0.42 * fu.view.y / h;
+}
+
+// How far a part reaches from its middle (m).
+fn bone_extent(b: Bone, h: f32, ahead: vec2<f32>) -> vec3<f32> {
+    let least = bone_least(h);
+    let r = max(b.r, least);
+    let ry = max(b.ry, select(0.0, least, b.kind == PART_SPHEROID));
+    var e = abs(citizen_turned(b.axis, ahead)) * ry + max(r, max(b.r2, least));
     if b.kind == PART_SPHEROID {
         e = vec3<f32>(r, ry, r);
     }
-    e = e * h + 0.5 * fu.view.y;
-    o.clip = screen_box(vp, m - e, m + e, vi % 6u, size);
-    return o;
+    return e * h + 0.5 * fu.view.y;
+}
+
+// One box round all the parts, to light them in: theirs overlap.
+@vertex
+fn vs_citizen_whole(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, c: CitizenF) -> @builtin(position) vec4<f32> {
+    let h = c.gait.z;
+    let what = c.who.y;
+    var bones = citizen_figure(c.who.x, what & 15u, (what >> 4u) & 15u, what >> 8u, c.gait.x, c.gait.y, bitcast<f32>(c.who.z), h / fu.view.y);
+    let ahead = vec2<f32>(cos(c.pos_yaw.w), sin(c.pos_yaw.w));
+    var lo = vec3<f32>(1e9);
+    var hi = vec3<f32>(-1e9);
+    for (var k = 0u; k < CITIZEN_BONES; k++) {
+        let b = bones[k];
+        if b.r > 0.0 {
+            let m = citizen_turned(b.c, ahead) * h;
+            let e = bone_extent(b, h, ahead);
+            lo = min(lo, m - e);
+            hi = max(hi, m + e);
+        }
+    }
+    if lo.x > hi.x {
+        return NO_CLIP;
+    }
+    let feet = vec3<f32>(c.pos_yaw.x, prop_sites[ii * 2u].x, c.pos_yaw.z);
+    return screen_box(u.view_proj, feet + lo, feet + hi, vi, fu.size.xy);
 }
 
 // From the figure's frame (x ahead, z to its left) to the world's.
