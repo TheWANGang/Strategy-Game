@@ -52,8 +52,9 @@ fn bird_vertex(vi: u32, i: BirdF, vp: mat4x4<f32>, size: vec2<f32>) -> BirdV {
     var lo = min(a, b);
     var hi = max(a, b);
     if part.flat {
-        let a2 = f * (part.a - vec3<f32>(ra, 0.0, 0.0));
-        let b2 = f * (part.b - vec3<f32>(rb, 0.0, 0.0));
+        // (Not `f * (part.a - ...)`: naga 30 makes Metal of that which does not compile.)
+        let a2 = a - f[0] * ra;
+        let b2 = b - f[0] * rb;
         lo = min(lo, min(a2, b2)) - 0.5 * px;
         hi = max(hi, max(a2, b2)) + 0.5 * px;
     } else {

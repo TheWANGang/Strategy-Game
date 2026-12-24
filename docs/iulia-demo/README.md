@@ -1,0 +1,507 @@
+# Iulia's town-building demo
+
+A playable demo about running a small medieval town: give people jobs, put up buildings, and
+keep everybody fed, warm and happy. It is being built towards a **full vertical demo**.
+
+This describes the demo, not the finished game. What was decided along the way, and why, is proposed in
+[ADR 0041](../adr/game-design/0041-town-building.md). Nothing here binds the rest of the project.
+
+- [Run it](#run-it)
+- [How to play](#how-to-play)
+- [Where it stands](#where-it-stands)
+- [The design](#the-design)
+- [Open questions](#open-questions)
+- [For developers](#for-developers)
+
+## Run it
+
+**[Play it in the browser](https://thewangang.github.io/Strategy-Game/main/?town=1)**: it needs WebGPU, so a recent Chrome or Edge, or Safari 26. Running it
+yourself is faster:
+
+You need [Rust](https://rustup.rs) and a graphics card with Vulkan, Metal or DirectX 12. From the
+root of the repository, on macOS or Linux:
+
+```bash
+VIEWER_TOWN=1 cargo run --profile fast --manifest-path worldgen/viewer/Cargo.toml -- continents 42
+```
+
+The first build takes a few minutes. On Windows, or to pick your own world, leave out
+`VIEWER_TOWN=1` and click **Play the village demo** in the World panel at the top left.
+
+`continents` is the kind of world and `42` its seed. The demo is tried out on this one; others
+should work, as long as the world has a settlement.
+
+To build the browser version yourself, see the
+[viewer's README](../../worldgen/viewer/README.md#run-locally) and add `?town=1` to the address.
+
+## How to play
+
+The game starts paused, with one village: 8 peasants, 2 houses and some supplies. Later you can found
+more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
+its merchant is already in your village.
+
+| Control | Does |
+|---------|------|
+| Space | Pause and go on |
+| 1 / 2 / 3 | Speed: 1×, 3×, 10× |
+| V, or a village's name in the panel | Go to the next village, or to that one |
+| R | Back to the middle of this one |
+| Click a building in the panel, then a marked plot | Build |
+| Right-click or Esc | Put the tool away |
+| Drag, right-drag, scroll | Pan, rotate, zoom |
+
+- **Put up buildings, and people staff them.** Each opens posts; + and − open more or fewer. People pick jobs
+  themselves: the best paid of what is open to them. Those without one gather their own food and wood.
+- **You pay everybody who works,** and get what they spend at the market. Once a week salaries follow prices by themselves, so people
+  go where something is short. Drag a salary to set it yourself, and tick "auto" to let it go again.
+  Tick "subsidy" to have a job always pay enough to fill its posts, which suits priests and teachers.
+- **Growing too much is no disaster:** farmers keep their jobs and get enough to live on. Food just gets cheap, so you
+  earn less from it, and some goes bad.
+- **Keep food cheap.** Prices rise when a good runs short and fall when it piles up. When food is dear, people have less
+  left for what they want, and ask for more pay. More food, or food sent from another village, brings the price down.
+- **Watch the treasury.** If it runs dry, people are paid in part and start to quit: close posts, lower the salaries you
+  set, raise the savings tax, or have more for people to buy.
+- **To grow,** build a house and provide one want: a second kind of food, a church with priests, or a
+  trading post.
+- **To make people happy,** provide three wants: a trading post, a church with priests, and a second
+  kind of food. Or cider: a press makes it from fruit.
+- **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
+  in doubt, close some posts: those without one feed themselves.
+- **For a second kind of food,** plant an orchard where there is fruit, or get meat.
+- **For meat,** hunt where there is hunt, fish by the sea (on a plot by water), or keep animals. Hunting brings in the
+  most, but the game can run out for good: take hunters off when the panel warns of overhunting.
+- **An animal farm** turns 3 grain into 1 meat. Animals only get
+  the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
+- **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the panel
+  says so. A quarry gives stone, in any parcel that has it. With 4 stone and 4 wood, pick
+  "Townhouse" and click a house. The happy who can read become townsfolk in it.
+- **Out of plots?** Townsfolk can urbanise a field: press "Urbanise" and click one that is marked.
+- **For the townsfolk's own buildings,** you need one townsperson, in any of your villages. Brewers,
+  crafters and smiths have to be townsfolk. A parcel without stone or iron can be sent some from another.
+- **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
+  new village". The parcels next door are coloured: green has room for a village, yellow is a tight
+  fit, and red has hardly any. Point anywhere in them to see the streets, plots and fields there would be, with
+  plots by water in blue, and click to found it there. The rings mark good places.
+- **Merchants trade for you.** One comes from your neighbour, and one with every village you found. They buy what one village can do without and
+  sell it where it is dear, so let each village make what its land is good for.
+- **To send goods** yourself to another village, build a trading post, then use the buttons beside your
+  stock. They leave at once and arrive some days later. Only the sender needs a trading post.
+- Zoom out to see each village's name, with how many live there and how happy they are.
+- A village's name in the panel turns red when life there is too hard.
+- Hover over things in the panel for their numbers.
+- To hide the names on buildings, untick "Labels" near the bottom of the panel. Pointing at a
+  building still shows its name.
+
+## Where it stands
+
+| Part | State |
+|------|-------|
+| Peasant tier: all its buildings and their jobs, with a fishery and an orchard | Done |
+| Needs, wants and the four stages of happiness | Done, except wine and mead, shenanigans, and warmth by season and temperature |
+| Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
+| Population as groups | Done |
+| Farms, orchards and animal farms built automatically, with a toggle | Done |
+| Money: a market, savings tax by class, salaries by job, by hand or automatic | Done |
+| Prices that follow supply and demand | Done |
+| Food that goes bad | Done, but not on the road |
+| People choosing their jobs | Done |
+| Decrees and laws | Not started: posts are opened by number, and most buildings placed by hand |
+| Refugees | Not started: people who leave just disappear |
+| Townsfolk tier: townhouses and all its buildings, jobs and demands | Done, except wine and mead |
+| Schoolhouses | Done |
+| Urbanised fields | Done |
+| Clerics, universities | Not started: only teachers get a high education, by themselves |
+| Founding villages in the parcels around | Done |
+| Sending goods between villages by road | Done, one load at a time |
+| Merchants who trade between villages | Done |
+| A neighbour that runs itself | Done, one, next to the first village |
+| Resources of parcels | Fish, hunt, fruit, stone and iron |
+| Standing trade routes | Not started |
+| Production chains | Cider, beer, crafts and tools |
+| Fertility | Not started |
+| Animal husbandry | Done, for meat only |
+| Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
+| Building graphics | Placeholders |
+| Interface | Barebones on purpose |
+| Saving and multiplayer | Not started |
+
+## The design
+
+A **pop** is one person in the simulated population.
+
+### Overview
+
+This is a logistics, town-building and management game. It should be completable in **2 hours**,
+so most decisions are made at the macro level through **decrees and laws**, rather than by
+managing individual people or buildings.
+
+- Players set decrees such as "build 10 more houses" or "expand wood production" instead of
+  doing these things by hand.
+- The existing parcel system is great for this, as it already lets towns grow organically.
+- Villagers follow decrees perfectly for now. In the future there should be a system for
+  **disobedience**.
+
+The short-term goal is to keep people happy, by providing goods and services according to their
+needs. A pop that is satisfied enough and has access to education can rise in class, which lets
+it take more advanced jobs.
+
+### Needs, wants and happiness
+
+- **Needs** are what pops can't live without: food, water, shelter, warmth. Without them pops
+  **leave, creating refugees**. Pops whose needs are met never leave.
+- **Wants** are luxuries. They raise happiness and let pops advance in class. They differ by
+  class.
+
+Each demand can be met by several goods or services. Classes differ in how many different ones they
+ask for. With fewer than that, the demand is met in part; with more, it is still met just once, and
+all of them are used equally.
+
+| Demand | Met by | Peasant | Townfolk | Cleric |
+|--------|--------|---------|----------|--------|
+| Food (need) | Grain, fruit, meat | 1 | 2 | 1 |
+| Warmth (need) | Wood, by the house | ¼ | ⅛ | ¼ |
+| Shelter (need) | A home | – | – | – |
+| Varied food (want), once the need is met | As for food | +1 | +1 | +1 |
+| Community (want) | Church, alehouse | 1 | 2 | 1 |
+| Drinks (want) | Beer, cider, wine, mead | 1 | 2 | 2 |
+| Connection (want) | Trading post | 1 | 1 | 1 |
+| Crafts (want) | Workshop | 0, but enjoys 1 | 1 | 0 |
+
+In the demo so far, for peasants:
+
+- Each eats 1 food a day to live on and 1 more of another kind if there is any, 2 in all. Everybody
+  is fed before anybody has a second kind.
+- Each home of 4 burns 1 wood a day, whatever the season and temperature.
+- Each has 1 cider or beer a day, if there is any.
+- They do not ask for crafts, but enjoy 1 a day: that makes them up to 5% happier, and nobody is less happy without. They
+  spend up to a tenth of the money they have left on them, so everybody buys when crafts are cheap and few when they are dear.
+
+And for townsfolk:
+
+- Each eats 2 different foods a day and 1 more of the third kind, 3 in all. With one kind only, the need is half met.
+- Eight of them burn 1 wood a day. Whatever there is too little of, townsfolk get theirs first, then peasants.
+- Each has 1 beer and 1 cider a day. With only one of the two, the want is half met. Everybody has a first drink before anybody has a second.
+- A church and an alehouse each give half of the community they want. Peasants are content with either.
+- Each takes 1 craft a day.
+
+With all needs supplied a pop has **35%** happiness. Wants fill the rest.
+
+| Stage | Happiness | Effect |
+|-------|-----------|--------|
+| Happy | 75–100% | Rises to higher-class jobs and gains literacy, if there are slots available |
+| Content | 50–75% | None: the default level |
+| Unhappy | 25–50% | −10% work speed |
+| Rebellious | 0–25% | −20% work speed, and a chance of causing **shenanigans** |
+
+### Money
+
+A command economy: the player's treasury owns every good and pays everybody who works.
+
+1. **The market:** people buy what they need first (food, then wood), then what they want (another kind of food,
+   drinks, crafts), as far as their money goes. One of anything has a price, as does a home's wood for a day,
+   which those who share it split. They eat and drink more of the kinds that are cheap. The money goes to the treasury.
+2. **Prices** are each village's own. All start at 1 coin, which is what a good is worth when there is enough for 30
+   days of what people would buy and workshops use. With half of that it is worth twice as much, with twice of that half.
+   What the idle gather for themselves counts as wanted. A price moves towards that by 2% a day at most, and stays
+   between 0.10 and 3 coins.
+3. **Salaries** are set by job and paid each evening. Each is automatic until the player sets it, and can be made so again:
+   - What an automatic salary pays follows the price of what the job makes: at 1 coin, twice what people ask for.
+   - It changes once every 7 days. Nobody quits in between because living has become a little dearer.
+   - Priests, builders and bartenders, who make nothing that has a price, get 4 coins, and teachers 8.
+   - It is always a fifth more than living costs, however much there is of what they make, so that it still does when
+     something gets dearer during the week.
+   - While the treasury holds less than 20 days of salaries, automatic ones come down towards that.
+   - A job can be **subsidised** ("subsidy" in the panel). If it has empty posts and nobody idle to fill them, or another job
+     could draw its people away, its automatic salary goes 0.10 above that other job's. It rises the same day, and comes
+     down with the others once a week. This cannot get people a job they are not able to do, or keep them where there
+     is no food or firewood to buy. Subsidised jobs do not outbid each other. Setting a salary by hand ends it.
+   - One the player sets is the same in all villages, and so is a subsidy. Automatic ones follow each village's own prices.
+4. **Savings tax** takes a share of the money people have left each evening, set by class (5% to begin with).
+
+- The treasury starts with 500 coins and is shared by all your villages. The neighbour has its own. Everybody comes with 20, and
+  takes what they have if they leave. No other money is made or lost, so a growing village gets its money from newcomers.
+- **What people ask for:** peasants 1.25 a day and townsfolk 2.25, or what their food and firewood cost
+  a day if that is more. Each level of education adds 0.50. Of those who get less, one in ten quits each day.
+- **Choosing a job:** the idle take the best paid of the open jobs they may do, and of those that pay the same the one
+  that makes what is dearest. One person a day leaves a job for one that pays more.
+- Nobody takes a job while there is no food or no wood to buy, unless the job makes some.
+- A new building opens all its posts, but a quarry or an iron mine only 3 of its 10, as each costs a salary.
+- Builders are paid even with nothing to build. Close their posts to save the money.
+- **If the treasury runs dry,** everybody gets the same part of their salary, nobody is taken on, and one in ten
+  quits each day until all are paid in full.
+
+### Food that goes bad
+
+Each day 0.5% of the grain in stock goes bad, and 2% of the fruit and the meat. So stocks stop growing by themselves: where
+10 more grain is grown than eaten each day, there will never be more than 2,000. Drinks keep, so pressing fruit and
+brewing grain saves what there is too much of. All other goods keep too, as does food on the road between villages.
+
+### Literacy
+
+A pop's literacy rises if it attends an **education centre** and is happy enough. Each kind of
+centre has a cap on how many people it can educate in its local community. For churches it is
+10%: at most 10% of a congregation becomes literate. For schoolhouses it is 50%.
+
+| Level | Means | Gained through |
+|-------|-------|----------------|
+| Illiterate | The default | – |
+| Basic education | Functional literacy | Schools and churches |
+| High education | Literate, and knows a lot about the world | Universities. For now, teachers by themselves |
+
+Each level above illiterate gives **+10% work speed**, whatever the job.
+
+### Classes
+
+| Class | How pops join it |
+|-------|------------------|
+| **Peasant** | Starting class |
+| **Townfolk** | From peasant, with basic education and Happy |
+| **Cleric** | From any class, with high education and Happy |
+
+What each wants is in the table [above](#needs-wants-and-happiness). Houses of townfolk are upgraded to **town houses**, which house more people.
+
+### Supply
+
+- Goods and services are produced by jobs in buildings.
+- **Production:** some goods are primary and need nothing first. Others will have complex
+  production chains.
+- **Job requirements:** some jobs require a level of literacy or a class.
+- **Service buildings** can use up resources.
+- **People without a job** gather just enough for their own basic needs. Those who go hungry or cold in a job quit and
+  do the same. The game should not
+  require a very specific build to start.
+
+### Jobs and buildings
+
+Compared with other strategy games, some buildings are also built automatically when demand for
+a job grows, with a toggle for each village.
+
+Inputs and outputs aren't final. Outputs are for a day, fully staffed; with fewer people a building does
+its share.
+
+**Peasant tier**
+
+| Building | Provides | Jobs required | Output | Building cost |
+|----------|----------|---------------|--------|---------------|
+| **House** | A home for a family of 4 pops | – | – | – |
+| **Animal farm** | Meat | 2 herders | 10 meat, for 3 grain each | A bit of wood |
+| **Woodcutter's hut** | Wood | 2 woodcutters | 10 wood, in proportion to the trees around it | – |
+| **Farm** | Grain | 4 farmers | 18 grain; affected by fertility in the future | A bit of wood |
+| **Orchard** | Fruit, and some wood | 4 tree keepers | 12 fruit and 4 wood, however wooded the land is. Needs fruit | A bit of wood |
+| **Huntsman's cabin** | Meat | 3 hunters | 20 meat, in proportion to how few buildings are around it. Needs hunt, and uses it up | – |
+| **Fishery** | Meat | 2 fishers | 10 meat. Needs fish, and a plot by a river, a lake or the sea | – |
+| **Church** | Church, and basic education | 2 priests, with basic education | Serves 50 pops; educates 10% of them | A moderate amount of wood |
+| **Trading post** | Trading post | – | Serves the whole village | A lot of wood |
+| **Quarry** | Stone | 10 diggers | 40 stone. Needs stone, and takes a field | 60 wood |
+| **Cider press** | Cider | 2 cider makers | 40 cider, for 1 fruit per 4 | 60 wood |
+
+- **Woodcutter's hut:** trees aren't depleted in the simulation, but showing them being cut and
+  replanted would be nice.
+- **Farm, orchard, animal farm:** placed automatically if more people are needed there.
+- **Church:** if a priest is requested and no pop with basic education is available, pops
+  educate themselves to fill the role, one at a time.
+- **Village centre:** every village has a market in the middle from the start: stalls round the well
+  and the fire. It is only for show, and people without a job stroll about it. The need for a
+  trading post still takes the building.
+- **Cider press:** fruit is kept from it only if there would be less than 5 days' food without.
+- **Trading post:** lets the village send goods to others ([below](#villages-and-trade)), and will be
+  expanded in the future.
+
+**Townsfolk tier**
+
+Open for good, in all villages, once one townsperson lives in any of them. The townhouse comes
+sooner: as soon as a peasant there is happy and can read.
+
+| Building | Provides | Jobs required | Output | Building cost |
+|----------|----------|---------------|--------|---------------|
+| **Townhouse** | A home for 8 pops | – | – | 4 stone, 4 wood, and a finished house |
+| **Brewery** | Beer | 2 brewers, townsfolk who can read | 40 beer, for 1 grain per 4 | 60 stone, 60 wood |
+| **Alehouse** | Community | 2 bartenders | Serves 70 pops, of those who have a beer or cider that day | 60 stone, 60 wood |
+| **Workshop** | Crafts | 4 crafters, townsfolk who can read | 60 crafts, for 1 stone and 1 wood per 10 | 60 stone, 60 wood |
+| **Iron mine** | Iron | 10 miners | 20 iron. Needs iron, and takes a field | 60 wood |
+| **Blacksmith** | Tools | 2 smiths, townsfolk who can read | 10 tools, for 1 iron each | 60 stone, 60 wood |
+| **Schoolhouse** | Basic education | 2 teachers, townsfolk with a high education | Serves 50 pops; educates 50% of them | 20 stone, 60 wood |
+| **Urbanise** | 5 to 6 small plots in a field, as a rule | – | Turns a field into a paved lane with small plots along it, for any building that stands by a street | 40 stone |
+
+- **Townhouse:** made out of a house, which is lived in all the while. Happy peasants who can read rise
+  by themselves when there is room in one, and keep their jobs. Anybody can live in any house, and
+  townsfolk never go back to being peasants.
+- **Tools** double what farms and quarries make. Each that is worked in wears out one a day, farms first.
+- **Alehouse:** it needs beer or cider in the village, but no more is drunk because of it: people have
+  their drink there and not at home.
+- **Brewers and crafters** get only the grain and wood that is left when 5 days' worth is put by for people, as animals do.
+- **Urbanise:** the small plots can be built on once the lane is finished. It can only be demolished once nothing
+  stands on any of them, and is a field again then. The stone is not given back. Not every field can be urbanised: over
+  a third are too small, too steep or have no way in from a street.
+- **Schoolhouse:** if a teacher is requested and no townsperson with a high education is available, one who
+  can read educates themselves to fill the role, one at a time, in 20 days. Each teacher then teaches one
+  happy pop at a time to read, also in 20 days. A church still teaches 10% of the pops the schools have no
+  place for.
+- **Stone** and bricks are one good.
+
+Clerics will be described later.
+
+### Animal husbandry
+
+Hunting is limited by the game in the parcel, and fishing to the coast. That leaves husbandry its
+place as the dependable source when a town grows. An **animal farm** is much like a farm, but keeps animals: it turns grain
+into meat at **3 to 1**.
+
+By the numbers so far that is dear: a full animal farm eats most of what two farms grow, so 10 meat a day take
+about 9 people. An orchard gives 12 fruit and 4 wood for 4.
+
+### Resources
+
+Each parcel has its own resources, which decide what a village there can do. Each resource has its
+own rule for where it is found, apart from the deposits that world generation puts in the ground.
+
+| Resource | Found in | Allows | Runs out |
+|----------|----------|--------|----------|
+| **Fish** | Every parcel that touches the sea; lakes don't count | Fisheries | No |
+| **Hunt** | Parcels with a large forest: 60 ha or more, some 2 in 5 of them | Huntsman's cabins | Yes |
+| **Fruit** | Parcels with warm summers: 15 °C or more on average in the warmest month, some half of them | Orchards | No |
+| **Stone** | Parcels with hills: the highest land 80 m or more above the lowest, some 2 in 3 of them | Quarries | No |
+| **Iron** | Half of the parcels with mountains (400 m or more), and always the one nearest to where a player starts | Iron mines | No |
+
+**Fisheries** also need a plot no further than 40 m from water: a river, a lake or the sea. Each has
+a landing stage at the water, if there is room, and two boats at sea off the village (six at most).
+The boats are the canal barge of another branch, the landing stage a footbridge: both placeholders.
+
+**Hunt** starts at 1500 meat, and everything hunters bring in comes out of it. It grows back by
+itself, fastest when half is left (15 a day) and slower the nearer it is to full or empty. Once the
+last of it is killed it never comes back. A cabin close to other buildings can hunt for ever; a full
+one on its own, or two, will empty the parcel in some months.
+
+**A building that its parcel no longer supports turns to ruins,** finished or not. This goes for
+every resource that can run out, now and in the future. Those who worked there are idle again, and
+the ruin takes up its plot until it is demolished.
+
+### Villages and trade
+
+Each parcel has its own town, with its own people and its own resources. Towns share nothing by
+themselves. A town with a trading post can send any of its goods to another along the road.
+
+The demo starts with one, and [a neighbour](#the-neighbour). Any village of yours can found another in a parcel that borders on its own and has
+no village yet; there is only ever one to a parcel. You choose where in the parcel it starts: any place will do that
+is dry, 900 m from other villages, and has room for 14 plots and 6 fields and a road to it. Near a stream or a shore the
+middle of the village moves back a little, to leave room at the water. Up to three good places are marked in each parcel: by a
+stream, on open land and in the woods, as far as it has them. It costs what a village needs to start: 320
+grain, 240 wood and 8 idle people, the least educated first. They all go to the new village, which
+has 2 houses for them, but no meat or anything else that people only want. At least one person has
+to stay behind. A road is laid between the two.
+
+Goods cover 200 m of road a day, through other villages if need be. Sending them takes no people and
+costs nothing. Labels show how far they have come, and traders walk the road behind them. The
+traders are only for show: goods travel much faster than anybody walks. There are no carts yet.
+
+#### The neighbour
+
+A village of 48 people that the player does not control, in a parcel next to the first one. It is there to trade with
+from day one. It has (NPC) after its name, and is grey on the map from far off. You can look at its people, stock and prices, but not give it orders, or send it goods yourself.
+
+- It follows the same rules as your villages, with its own treasury (1,500 coins at the start), its own salaries and
+  its own prices. It never builds and has a bed for everybody and none to spare, so it stays as large as it is.
+- It has farms, animal farms, woodcutters, a church and a trading post, and an orchard, a cider press and a fishery if
+  its parcel allows. If there are fewer than 20 plots by its streets, fewer people live there.
+- **It cheats a little,** so that it cannot collapse. With less than 400 coins it finds 10 a day. With less than 5 days of grain
+  or firewood it finds half of what it needs for a day. It never holds more than 2,500 of a good.
+- It takes up one of the parcels next to yours. If there is nowhere else to found a village, the places offered are
+  those beyond the neighbour, and the way there goes through its village.
+
+#### Merchants
+
+Merchants belong to no village. One comes with each village that is founded. The neighbour's is in the first village from the start.
+
+- They carry up to 120 goods, go as fast as other goods do, and stay 3 days in each village. No trading post is needed.
+- They go where they earn the most for each day it takes. If there is nothing to buy where they are, they fetch it from
+  another village, and if there is nothing anywhere, they go on to the next.
+- They take only what costs at least 0.25 coins more elsewhere, and only as much as is of use there: up to 30 days'
+  worth, less what is on its way already.
+- They leave a village 30 days of what it uses, and never less than 320 grain, 240 wood and 40 stone, so
+  that it can still build and found another.
+- The treasury pays for what they sell and gets what they pay, at the prices of each village. It buys nothing with
+  the money for the next 5 days of salaries; they then keep what they have and try elsewhere.
+- They come with 100 coins and keep no more than that. The rest they spend where they sell, which goes to the
+  treasury. So trade takes no money from the player in the long run.
+- They do not bring building materials to a village that only wants to build with them. That takes a trading post.
+
+### Population
+
+Population is modelled as **groups**, not individuals. Three pops with the same characteristics
+are a single entry with amount 3, not three entries. The demo tracks:
+
+- education level
+- class
+- happiness level
+- needs and wants
+- job
+
+Needs and wants are less discrete than the others. The demo holds them as the group's average,
+which moves each day towards the share of its people who are supplied. When people move between
+groups, the averages mix by size.
+
+In the future, **notable characters** will be tracked, each part of a particular group.
+
+On screen, little pops should run around doing their jobs. They are eye candy and don't stand for
+particular simulated pops, but their number should roughly match the population. In the demo there is
+one for each person, dressed for their job and mostly at it. They stand still while it is paused.
+
+### Scope
+
+- It is a demo, not a finished product.
+- **No new graphics:** that is separate work. Use existing graphics and label them as
+  placeholders.
+- **A barebones, functional interface.** The final UX and UI are made in a different sprint.
+
+## Open questions
+
+1. What are shenanigans, and how likely are they?
+2. Which decrees and laws are there?
+3. Where do refugees go?
+4. What else does a house do, besides housing a family?
+5. Is water a need of its own? Pops can't live without it, but no class lists it.
+6. Which animals are kept, do they give more than meat, and are sausages made from it? Is 3 grain
+   for 1 meat too dear, now that fruit does as well?
+7. How high is the education cap of universities?
+8. Which buildings besides farms are built automatically?
+9. Does sending goods take people or carts, and can a load be sent again every few days by itself?
+10. Can people move from one village to another?
+11. Which other resources are there, and can fish run out too?
+12. Should it take a trading post for people to move in? For now it doesn't.
+13. One in ten of a congregation can read, priests included. Of 50 people that is 5: enough
+    to get going, but it takes a schoolhouse to staff all the townsfolk's buildings. Is that the right pace?
+14. Should a woodcutter's hut still make 10 wood? A home burns 1 a day, so one hut heats 40 people and
+    the rest piles up.
+
+## For developers
+
+- **Rules:** [`crates/sim/src/town`](../../crates/sim/src/town/mod.rs), pure and deterministic, one
+  step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
+  `components.rs`. Wood costs, distances and days are first guesses.
+- **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
+  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
+  new ones and lays them out where the player points, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
+  the traders.
+- **Streets and plots:** [`settlement.rs`](../../worldgen/viewer/src/cdlod/settlement.rs) lays them out. On slopes and
+  along shores it goes by [`lie.rs`](../../worldgen/viewer/src/cdlod/lie.rs): streets follow the contours and turn back on
+  themselves where it is steep, no plot rises more than 7 m, and a street along the shore has a row of plots at the water.
+- **Resources:** [`resources.rs`](../../worldgen/viewer/src/resources.rs) has the rule for where each
+  is found. The list is `Resource` in `components.rs`.
+- **Fishing boats:** [`boats.rs`](../../worldgen/viewer/src/cdlod/boats.rs). The landing stage is
+  `find_dock` in `settlement.rs`.
+- **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
+  panel, the clicks, and which placeholder graphic each building uses.
+- **Tests:**
+
+  ```bash
+  cargo test -p sim town
+  ```
+
+  `no_opening_is_a_dead_end` plays 200 random openings and checks that a player who reacts to
+  shortages loses nobody. Run it after changing any number.
+- **The design is still a proposal** ([ADR 0041](../adr/game-design/0041-town-building.md)). It differs from current proposals on game length
+  ([ADR 0027](../adr/game-design/0027-tiers-of-play-and-timescales.md)), the number of goods
+  ([ADR 0007](../adr/game-design/0007-design-pillars.md)), when to automate
+  ([ADR 0032](../adr/game-design/0032-core-gameplay-loop.md)), forests running out
+  ([ADR 0025](../adr/game-design/0025-deforestation-and-forestry.md)) and commanding workers
+  ([ADR 0026](../adr/game-design/0026-scale-time-and-units.md)).

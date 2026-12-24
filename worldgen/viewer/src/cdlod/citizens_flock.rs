@@ -11,7 +11,7 @@
 use glam::DVec2;
 
 use super::citizens::{mix, settled, share, stroll, turn, walk_s, Act, Citizen, Crowd, Dress, Footing, Load, EASE_S};
-use super::settlement::{hash_at, Rect, Settlement, Stock};
+use super::settlement::{hash_at, Parcel, Rect, Settlement, Stock};
 
 /// How each kind of beast keeps to its herd.
 struct Ways {
@@ -150,8 +150,13 @@ fn beast_id(flock: u32, k: u32) -> u32 {
 }
 
 pub fn flocks(st: &Settlement) -> Vec<Flock> {
-    let grazed = st.parcels().iter().filter(|p| p.is_shown()).filter_map(|p| p.stock().map(|kind| (p, kind)));
-    grazed.map(|(p, kind)| Flock::new(kind, p.grazing(), mix(p.seed, hash_at(st.hearth)))).collect()
+    let flock = |p: &Parcel| {
+        let kind = p.stock().filter(|_| p.has_flock())?;
+        let f = Flock::new(kind, p.grazing(), mix(p.seed, hash_at(st.hearth)));
+        // Where the game says who lives here its herders mind them.
+        Some(Flock { minded: f.minded && st.folk.is_none(), ..f })
+    };
+    st.parcels().iter().filter_map(flock).collect()
 }
 
 /// The `k`-th place about the middle, for beasts a metre apart.

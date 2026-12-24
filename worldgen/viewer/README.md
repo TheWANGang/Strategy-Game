@@ -42,6 +42,65 @@ much faster on a dense (Retina, 4K) screen, and chunkier.
 - `WOLVES=1` (not used in the app yet; no menu entry): packs of wolves that raid towards the villages (`src/cdlod/citizens_wolves.rs`, `art/wolves.wgsl`).
   `--cdlod-anim` and sweep shots take `pack0`, `pack1`, ... as a site; with `RUST_LOG=info` they print when the pack does what.
 
+## The village demo
+
+"Play the village demo" in the World panel (or `VIEWER_TOWN=1` natively, `?town=1` in the
+browser) empties the first village for you to build up, and lets you found more: the first step of
+[ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Open posts for jobs (farmer,
+tree keeper, herder, woodcutter, hunter, fisher, priest, builder) and put up houses, farms, orchards, animal farms, woodcutter's huts, huntsman's
+cabins, fisheries, churches and a trading post, so that everybody has food of two kinds,
+warmth, a home, a church and a trading post. Content villages with a free bed grow.
+
+Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
+
+- Money (`sim::town::market`): the player's treasury pays everybody who works, and gets what people spend at the market
+  and a tax on savings. Each village has its own prices, which follow supply and demand. Salaries follow them once a week, unless
+  the player sets one. People take the best paid job open to them. All villages share the treasury. Food goes bad.
+- Each village has its own people and stock. For 320 grain, 240 wood and 8 idle people it can found
+  another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
+  with a trading post can send goods to others by road, 200 m a day (`sim::town::county`), and
+  traders are drawn on the way (`cdlod/citizens_traders.rs`). A merchant comes with every village founded, and trades between all of them (`sim::town::merchants`). A neighbour that runs itself lives next door from the start (`sim::town::settled`, laid out by `CdlodRenderer::neighbour_village`). V goes to the next village.
+- A parcel has resources, each with its own rule for where it is found (`src/resources.rs`).
+  Fisheries need fish (parcels by the sea) and a plot within 40 m of any water; they have a landing
+  stage there and boats at sea (`cdlod/boats.rs`). Orchards need fruit (parcels with warm summers). Cabins need hunt (parcels with a large forest). Hunt is used
+  up and grows back, but once it is all gone it never does, and the cabins are ruins
+  (`Town::is_ruin`; drawn by `ParcelState::condition`).
+- Made in a day, fully staffed: farm (4) 18 grain, orchard (4) 12 fruit and 4 wood, hut (2) 10 wood, fishery (2) 10
+  meat, cabin (3) 20 meat. Each person eats one food a day and one more of another kind if there is
+  any; each home of four burns one wood. A hut makes less where there
+  are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
+- Happy peasants who can read become townsfolk once a house is made into a townhouse for them. That opens
+  the brewery, alehouse, workshop, iron mine, blacksmith and schoolhouse.
+  Quarries need stone (parcels with hills), mines iron (some with mountains). Tools double farms and
+  quarries.
+- A cider press (2 cider makers) makes 40 cider a day out of 10 fruit, and a brewery as much beer out of 10 grain.
+- An animal farm (2 herders) makes 10 meat a day out of 3 grain for each. Animals get only what is
+  left when 5 days' grain is put by for people.
+- Farms, orchards, animal farms, churches and trading posts cost wood. Asking for more farmers, keepers or herders than
+  there are places starts a farm by itself, which they build; there is a switch for it.
+- A church needs priests who can read. If nobody can, one at a time teaches themself; after that
+  the church teaches one in ten of those it serves. Each level of education makes people work
+  10% faster in any job (only teachers go beyond the first); they are given work first.
+- People are groups, not individuals: everybody with the same class, education and job is one
+  entry with an amount ("Groups" in the panel). A need's bar settles at the share of people who
+  have it met.
+- Food, warmth and a home are needs; a second kind of food, a church, drinks and a trading post wants. Needs make 35% of
+  happiness and wants the rest. Below 50% people work 10% slower, below 25% 20%; from 50%
+  newcomers come, and from 75% people learn at church.
+- People without work gather their own food and wood, and those who go hungry or cold in a job quit to do the same. Only
+  those who go without a need for some two weeks leave; the panel says who and when.
+- Building graphics are placeholders: whatever the renderer already had.
+- It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
+  right-click or Esc puts the tool away.
+- The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the
+  clock, the panel and the clicks. Buildings go on the plots the settlement was planned with
+  (`Settlement::clear_for_game`, `CdlodRenderer::set_parcel`). How wooded a plot is comes from
+  worldgen's canopy (`trees_round`).
+- The people to be seen are the village's own (`TownPlay::new_folk`, `CdlodRenderer::set_folk`): one
+  for each, at their job, by a clock that stops with the game. The world's other roads and all
+  travellers are left out.
+- Not shared in multiplayer, and not saved.
+
 ## Run locally
 
 ```bash

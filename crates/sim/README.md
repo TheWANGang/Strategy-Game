@@ -36,7 +36,9 @@ Nothing.
 
 Not defined yet. A proposed shape is in `src/ecs` (an entity-component table, see
 [ADR 0031](../../docs/adr/sim/0031-entity-component-state.md)) with a first template of rules
-in `src/realm`; nothing depends on either yet. Waiting on [ADR 0004](../../docs/adr/sim/0004-deterministic-sim.md),
+in `src/realm`, which nothing depends on yet. `src/town` is the village demo of
+[ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md): an experiment on the same
+table, played in the world viewer (`Town::found`, `apply`, `step`). Waiting on [ADR 0004](../../docs/adr/sim/0004-deterministic-sim.md),
 [ADR 0012](../../docs/adr/netv2/0012-public-private-state.md), the open questions in
 [sim](../../docs/adr/sim/README.md), and the rules in
 [game-design](../../docs/adr/game-design/README.md).

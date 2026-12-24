@@ -18,12 +18,20 @@ mod citizens;
 mod citizens_flock;
 mod citizens_railway;
 mod citizens_roads;
+mod citizens_traders;
 mod citizens_village;
+#[cfg_attr(not(feature = "ui"), allow(unused_imports))]
+pub use citizens_village::{Folk, Trade};
 mod citizens_wolves;
 pub mod river_sdf;
+mod neighbour;
+mod lie;
+#[cfg_attr(not(feature = "ui"), allow(unused_imports))]
+pub use neighbour::{LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom};
 mod roads;
 pub mod settlement;
 pub mod shaders;
+mod boats;
 mod ships;
 mod things;
 pub mod weather;
@@ -42,6 +50,8 @@ mod visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
 mod world_eval;
 
+#[cfg_attr(not(feature = "ui"), allow(unused_imports))]
+pub use citizens_traders::{Caravan, Consignment, Freight};
 use gpu::*;
 #[allow(unused_imports)]
 pub use tools::pick_focus_site;
@@ -286,6 +296,49 @@ struct ForestUniform {
     atlas: [f32; 4], // things.rs `atlas_uniform`
 }
 
+/// How far the search for places in a parcel has come.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub enum Looked {
+    More,
+    /// A place; there may be more in the parcel.
+    Found(VillagePlace),
+    /// There is no other.
+    Done,
+}
+
+/// A place where the demo could found a village.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub struct VillagePlace {
+    pub hearth: glam::DVec2,
+    pub parcel: Option<u32>,
+    pub plan: settlement::Plan,
+    /// How long the road to it would be (m), once that is known.
+    pub road_m: Option<f64>,
+    /// It lies by a stream.
+    pub by_stream: bool,
+    /// How many of its plots are by water of any kind.
+    pub by_water: usize,
+}
+
+/// A village that the player is trying out.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+enum Trial {
+    Laid(Box<settlement::Settlement>),
+    Ready(Box<neighbour::Offer>),
+}
+
+/// A village of the demo, ready to be built up.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub struct PlayedVillage {
+    /// Its number, for `set_parcel` and `set_folk`.
+    pub settlement: usize,
+    pub hearth: glam::DVec2,
+    /// The map parcel it lies in.
+    pub parcel: Option<u32>,
+    /// What can be built on, the nearest first.
+    pub sites: Vec<settlement::Site>,
+}
+
 pub struct CdlodRenderer {
     scale: ScaleConfig,
     scene_bgl: wgpu::BindGroupLayout,
@@ -317,12 +370,32 @@ pub struct CdlodRenderer {
     railways_on: bool,
     /// People are shown, and the roads between the villages that they travel.
     pub citizens_on: bool,
+    /// The clock people and beasts go by (s), where it is not the picture's: the game's stands
+    /// still when it is paused.
+    pub people_s: Option<f64>,
     /// Who lives in each settlement and where they go, and the `settlements_rev` it is for.
     life: Vec<citizens_village::Life>,
     life_rev: Option<u32>,
     /// The roads between the settlements, and who is on them.
     roads: Vec<roads::Road>,
     traffic: citizens_roads::Traffic,
+    /// Goods on their way between the demo's villages, for the people who carry them.
+    pub goods: Vec<Consignment>,
+    pub merchants: Vec<Caravan>,
+    traders: citizens_traders::Traders,
+    /// The ways that `traders` knows.
+    trade_ways: Vec<Vec<usize>>,
+    /// Which of the roads join the villages of the demo, while it is played.
+    played_roads: Vec<usize>,
+    /// Villages that the demo could found now (`village_place`).
+    offers: Vec<neighbour::Offer>,
+    /// The one the player is trying out: laid out, and then with its road (`try_village`).
+    trial: Option<Trial>,
+    /// The parcels next door that are free.
+    free_parcels: Vec<u32>,
+    /// The search for one more, and the rivers round there.
+    look: Option<neighbour::Look>,
+    offer_rivers: Vec<RiverSegment>,
     railways: railway::Railways,
     /// Lines planned, waiting for the streams to settle, then for the ground along them.
     rail_survey: Option<railway::Survey>,
@@ -334,6 +407,8 @@ pub struct CdlodRenderer {
     wolves_on: bool,
     packs: Vec<citizens_wolves::Pack>,
     ships: ships::Ships,
+    /// Fishing boats off the villages of the game (`set_boats`).
+    boats: boats::Boats,
     /// Birds are shown, and what else is in the air (leaves, butterflies).
     pub birds_on: bool,
     birds: birds::Birds,
@@ -586,6 +661,7 @@ impl CdlodRenderer {
             settlements: Vec::new(),
             railways_on: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
             citizens_on: std::env::var("CITIZENS").is_ok_and(|v| v != "0"),
+            people_s: None,
             life: Vec::new(),
             life_rev: None,
             roads: Vec::new(),
@@ -601,6 +677,7 @@ impl CdlodRenderer {
             wolves_on: std::env::var("WOLVES").is_ok_and(|v| v != "0"),
             packs: Vec::new(),
             ships: ships::Ships::default(),
+            boats: boats::Boats::default(),
             birds_on: std::env::var("BIRDS").is_ok_and(|v| v != "0"),
             birds: birds::Birds::default(),
             rail_pending: None,
@@ -643,6 +720,16 @@ impl CdlodRenderer {
             wrap_x: false,
             sea_level_m: 0.0,
             starts_world: Vec::new(),
+            goods: Vec::new(),
+            merchants: Vec::new(),
+            traders: citizens_traders::Traders::new(&[], &[], &[]),
+            trade_ways: Vec::new(),
+            played_roads: Vec::new(),
+            offers: Vec::new(),
+            trial: None,
+            free_parcels: Vec::new(),
+            look: None,
+            offer_rivers: Vec::new(),
             g_size: [0, 0],
             out_size: [0, 0],
             g_albedo_view: None,
@@ -691,13 +778,217 @@ impl CdlodRenderer {
         }
     }
 
-    /// Sets one parcel of a settlement. The game's way in; for now only the tools call it.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// Gets the first settlement ready to be built up by the demo (`Settlement::clear_for_game`).
+    /// `load_world` puts back what was there.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn first_village(&mut self, world: &World) -> Option<PlayedVillage> {
+        // Only the demo's own roads lead out of it.
+        self.settlements.first_mut()?.close_streets();
+        self.play(world, 0)
+    }
+
+    /// Clears a settlement for the game.
+    fn play(&mut self, world: &World, settlement: usize) -> Option<PlayedVillage> {
+        self.settlements_rev += 1;
+        let st = self.settlements.get_mut(settlement)?;
+        let mut sites = st.clear_for_game();
+        sites.extend(st.lay_small_plots(world, self.scale.cell_m));
+        for s in &mut sites {
+            s.by_water = !s.is_field && st.by_water(world, self.scale.cell_m, s.parcel);
+            if s.by_water {
+                st.find_dock(world, self.scale.cell_m, s.parcel);
+            }
+        }
+        st.settle();
+        Some(PlayedVillage {
+            settlement,
+            hearth: st.hearth,
+            parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
+            sites,
+        })
+    }
+
+    /// The parcels next to a village's where another could be founded, to be given one by one to
+    /// `village_place`. Forgets the places found before.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn parcels_next_door(
+        &mut self,
+        world: &World,
+        settlement: usize,
+    ) -> Vec<(u32, glam::DVec2)> {
+        self.offers.clear();
+        self.look = None;
+        self.trial = None;
+        let cell_m = self.scale.cell_m;
+        let parcels = neighbour::next_door(world, cell_m, &self.settlements, settlement);
+        self.free_parcels = parcels.iter().map(|p| p.0).collect();
+        let all = &self.river_segs[..self.river_count as usize];
+        let home = self.settlements.get(settlement).map_or(glam::DVec2::ZERO, |s| s.hearth);
+        self.offer_rivers = neighbour::rivers_near(all, cell_m, home, &parcels);
+        parcels
+    }
+
+    /// Goes on looking for places in one of those parcels where a village could be founded from
+    /// the one in `settlement`: a little at a time, to be asked again next frame till it is done.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn village_place(&mut self, world: &World, settlement: usize, parcel: (u32, glam::DVec2)) -> Looked {
+        let kept: Vec<&roads::Road> = self.played_roads.iter().filter_map(|k| self.roads.get(*k)).collect();
+        let found: Vec<glam::DVec2> = self.offers.iter().map(|o| o.settlement.hearth).collect();
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &kept, found: &found };
+        let mut look = self.look.take().filter(|l| l.parcel() == parcel.0).unwrap_or_else(|| neighbour::Look::new(parcel));
+        match look.step(&on, &mut self.settlements, settlement) {
+            neighbour::Step::More => {
+                self.look = Some(look);
+                Looked::More
+            }
+            neighbour::Step::Done => Looked::Done,
+            neighbour::Step::Found(o) => {
+                let place = VillagePlace { road_m: Some(o.road.length()), ..self.place_of(world, &o.settlement) };
+                self.offers.push(*o);
+                self.look = Some(look);
+                Looked::Found(place)
+            }
+        }
+    }
+
+    fn place_of(&self, world: &World, st: &settlement::Settlement) -> VillagePlace {
+        let plan = st.plan(world, self.scale.cell_m);
+        VillagePlace {
+            hearth: st.hearth,
+            parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
+            road_m: None,
+            by_stream: neighbour::by_stream(&self.offer_rivers, st.hearth),
+            by_water: plan.plots.iter().filter(|p| p.1).count(),
+            plan,
+        }
+    }
+
+    /// How a village would lie at each cell of the parcels that `parcels_next_door` gave.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn ratings(&self, world: &World, parcels: &[(u32, glam::DVec2)]) -> Vec<(glam::DVec2, neighbour::Lies)> {
+        neighbour::ratings(world, self.scale.cell_m, &self.settlements, parcels)
+    }
+
+    /// The village there would be at a place in one of those parcels, as far as there would be one,
+    /// and why it cannot be founded, if it cannot. Its road takes longer (`try_road`).
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn try_village(&mut self, world: &World, at: glam::DVec2) -> (Option<VillagePlace>, Option<neighbour::NoRoom>) {
+        let kept: Vec<&roads::Road> = self.played_roads.iter().filter_map(|k| self.roads.get(*k)).collect();
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &kept, found: &[] };
+        let (st, why) = neighbour::lay_at(&on, &self.settlements, &self.free_parcels, at);
+        let place = st.as_ref().map(|st| self.place_of(world, st));
+        self.trial = st.filter(|_| why.is_none()).map(Trial::Laid);
+        (place, why)
+    }
+
+    /// Finds the road from a village to the one just tried: how long it is (m), if there can be one.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn try_road(&mut self, world: &World, settlement: usize) -> Option<f64> {
+        let Some(Trial::Laid(st)) = self.trial.take() else { return None };
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &[], found: &[] };
+        let offer = neighbour::with_road(&on, &mut self.settlements, settlement, *st).ok()?;
+        let length = offer.road.length();
+        self.trial = Some(Trial::Ready(Box::new(offer)));
+        Some(length)
+    }
+
+    /// Founds the village just tried, as `found_village` does.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn found_tried(&mut self, world: &World) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        let Some(Trial::Ready(offer)) = self.trial.take() else { return None };
+        self.found_offer(world, *offer)
+    }
+
+    /// Lays out a village next door to the first one, the nearest with `plots` plots by its
+    /// streets, or else the one with the most, and the road there, as `found_village` does. It
+    /// takes up to a second or two, so it is for when the game starts.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn neighbour_village(&mut self, world: &World, plots: usize) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        let home = self.settlements.first()?.hearth;
+        let cell_m = self.scale.cell_m;
+        let away = |p: &(u32, glam::DVec2)| (p.1 * cell_m).distance(home);
+        let mut parcels = self.parcels_next_door(world, 0);
+        parcels.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        let room = |o: &neighbour::Offer| o.settlement.room().0;
+        'look: for parcel in parcels {
+            loop {
+                match self.village_place(world, 0, parcel) {
+                    Looked::More => {}
+                    Looked::Found(_) if self.offers.last().is_some_and(|o| room(o) >= plots) => break 'look,
+                    Looked::Found(_) => {}
+                    Looked::Done => break,
+                }
+            }
+        }
+        self.look = None;
+        let best = (0..self.offers.len()).max_by_key(|k| (room(&self.offers[*k]).min(plots), std::cmp::Reverse(*k)))?;
+        self.found_village(world, best)
+    }
+
+    /// Lays out the village at the `place`th of the places found, ready to be built up,
+    /// and the road to it, whose points are returned from the old village to the new.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn found_village(&mut self, world: &World, place: usize) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        if place >= self.offers.len() {
+            return None;
+        }
+        let offer = self.offers.swap_remove(place);
+        self.found_offer(world, offer)
+    }
+
+    fn found_offer(&mut self, world: &World, offer: neighbour::Offer) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        let neighbour::Offer {
+            settlement,
+            road,
+            streets,
+        } = offer;
+        self.offers.clear();
+        self.trial = None;
+        self.starts_world
+            .push(DVec3::new(settlement.hearth.x, 0.0, settlement.hearth.y));
+        self.settlements.push(settlement);
+        for (town, street) in road.towns.into_iter().zip(streets) {
+            self.settlements[town].open_street(street);
+        }
+        let points = road.points.clone();
+        // Who lives there may now go out by the new road.
+        self.life.clear();
+        self.played_roads.push(self.roads.len());
+        self.roads.push(road);
+        let village = self.play(world, self.settlements.len() - 1)?;
+        Some((village, points))
+    }
+
+    /// Sets one parcel of a settlement: the game's way in (town.rs), and the tools'.
+    #[cfg_attr(all(target_arch = "wasm32", not(feature = "ui")), allow(dead_code))]
     pub fn set_parcel(&mut self, settlement: usize, parcel: usize, state: settlement::ParcelState) {
         if let Some(s) = self.settlements.get_mut(settlement) {
             s.set_parcel(parcel, state);
             self.settlements_rev += 1;
         }
+    }
+
+    /// How many fishing boats are out off each settlement; the rest have none.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_boats(&mut self, world: &World, out: &[(usize, usize)]) {
+        let hearth = |k: usize| self.settlements.get(k).map(|s| s.hearth);
+        self.boats.set(world, self.scale.cell_m, self.scale.relief_scale as f64, out, hearth);
+    }
+
+    /// Says who lives in a settlement (`Folk`), in place of the few to every home there are otherwise.
+    /// The travellers between the villages are then left out, and all roads but the demo's own.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_folk(&mut self, settlement: usize, folk: Vec<Folk>) {
+        if let Some(s) = self.settlements.get_mut(settlement) {
+            s.folk = Some(folk);
+            self.life_rev = None;
+        }
+    }
+
+    /// Whether all the roads and who travels them are shown: with people, but not in the game,
+    /// which has only its own road.
+    fn roads_on(&self) -> bool {
+        self.citizens_on && self.settlements.iter().all(|s| s.folk.is_none())
     }
 
     /// Upload immutable macro world fields (including Beven & Kirkby Topographic Wetness Index
@@ -838,6 +1129,13 @@ impl CdlodRenderer {
                 )
             })
             .collect();
+        self.goods.clear();
+        self.merchants.clear();
+        self.boats = boats::Boats::default();
+        self.trade_ways.clear();
+        self.played_roads.clear();
+        self.offers.clear();
+        self.trial = None;
         self.roads = roads::plan(world, self.scale.cell_m, &segs, &mut self.settlements);
         log::info!("cdlod roads: {}", roads::summary(&self.roads));
         for st in &mut self.settlements {
@@ -1343,8 +1641,9 @@ impl CdlodRenderer {
         let dt = (time_s - self.eased_to_s).clamp(0.0, 0.25);
         self.eased_to_s = time_s;
         self.at_work.clear();
+        let roads_on = self.roads_on();
         for st in &mut self.settlements {
-            st.show_ways_out(self.citizens_on);
+            st.show_ways_out(roads_on || (st.played));
             let moved = st.ease(dt);
             self.at_work.push(moved);
             self.settlements_rev += u32::from(moved);
@@ -1360,7 +1659,8 @@ impl CdlodRenderer {
         let deco_margin = 10.0 + 3.0 * deco_px_m;
         let here = glam::DVec2::new(target_world.x, target_world.z);
         // The roads are there for the people on them.
-        for road in self.roads.iter().filter(|_| self.citizens_on) {
+        let shown = |k: usize| roads_on || self.played_roads.contains(&k);
+        for (_, road) in self.roads.iter().enumerate().filter(|(k, _)| shown(*k)) {
             let group0 = deco.groups.len();
             let loc = |p: glam::DVec2| {
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
@@ -1489,23 +1789,24 @@ impl CdlodRenderer {
         };
         let rail_buf = vertex_buf("cdlod rail solids", bytemuck::cast_slice(&rail.solids));
         let (rail_still, rail_all) = (rail.still as u32, rail.solids.len() as u32);
-        let (ships, steam) = if self.warships_on {
+        let (mut ships, steam) = if self.warships_on {
             self.ships.draw(target_world, view_r, art_px_m, time_s as f64, &origin)
         } else {
             Default::default()
         };
         rail.puffs.extend(steam);
+        self.boats.draw(target_world, view_r, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
         let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
         let ship_buf = vertex_buf("cdlod ships", bytemuck::cast_slice(&ships));
         let ship_count = ships.len() as u32;
 
         // People in view. Each place moves its own; all are drawn alike.
-        let mut crowd = citizens::Crowd::new(target_world, half_width_m, art_px_m, time_s as f64, origin);
+        let mut crowd = citizens::Crowd::new(target_world, half_width_m, art_px_m, self.people_s.unwrap_or(f64::from(time_s)), origin);
         if self.citizens_on && crowd.is_seen() {
+            let mut changed = false;
             if self.life_rev != Some(self.settlements_rev) {
                 self.life_rev = Some(self.settlements_rev);
                 self.life.truncate(self.settlements.len());
-                let mut changed = false;
                 for (k, st) in self.settlements.iter().enumerate() {
                     // While work goes on people keep to the ways they know a little longer.
                     let known = self.life.get(k);
@@ -1531,10 +1832,21 @@ impl CdlodRenderer {
                     log::info!("cdlod roads: {} people on the way", self.traffic.count());
                 }
             }
+            let mut ways: Vec<Vec<usize>> = self.goods.iter().map(|g| &g.towns).chain(self.merchants.iter().map(|m| &m.towns)).cloned().collect();
+            ways.sort_unstable();
+            ways.dedup();
+            if changed || ways != self.trade_ways {
+                self.traders = citizens_traders::Traders::new(&self.roads, &self.life, &ways);
+                self.trade_ways = ways;
+            }
             for life in &self.life {
                 life.people(&mut crowd);
             }
-            self.traffic.people(&mut crowd);
+            self.traders.people(&self.goods, &mut crowd);
+            self.traders.merchants(&self.merchants, &mut crowd);
+            if roads_on {
+                self.traffic.people(&mut crowd);
+            }
             citizens_railway::people(&self.railways, &mut crowd);
         }
         // What is in the air over the view.
@@ -1553,7 +1865,7 @@ impl CdlodRenderer {
         if self.citizens_on && hearth[3] > 0.5 {
             let at = glam::DVec2::new(origin.origin_m.x + f64::from(hearth[0]), origin.origin_m.z + f64::from(hearth[2]));
             if let Some(life) = self.life.iter().find(|l| l.middle.distance(at) < 1.0) {
-                fire_heat = life.fire_heat(time_s as f64) as f32;
+                fire_heat = life.fire_heat(crowd.time_s) as f32;
             }
         }
         let citizen_count = crowd.people.len() as u32;
@@ -2378,10 +2690,12 @@ fn snap_dry_hearth_site(
     sy: i64,
 ) -> DVec3 {
     let pull = settlement::water_pull(world.manifest.chosen_seed, sx, sy);
-    hearth_site(world, scale, rivers, sx, sy, pull)
+    hearth_site(world, scale, rivers, sx, sy, pull, 0.0, |_, _| true)
 }
 
-/// `snap_dry_hearth_site` for a people with a given pull to water, 0 to 1.
+/// `snap_dry_hearth_site` for a people with a given pull to water, 0 to 1, and to woods (away
+/// from them if it is below 0), who look only at
+/// cells that are `allowed` (the hearth may lie a little outside, by a stream).
 fn hearth_site(
     world: &World,
     scale: &ScaleConfig,
@@ -2389,6 +2703,8 @@ fn hearth_site(
     sx: i64,
     sy: i64,
     pull: f64,
+    woods: f32,
+    allowed: impl Fn(i64, i64) -> bool,
 ) -> DVec3 {
     const REACH: i64 = 9;
     const ROOM: i64 = 3;
@@ -2401,11 +2717,12 @@ fn hearth_site(
             && t.elevation_m[i] - t.sea_level_m > settlement::BUILD_M as f32
     };
     let interest = |x: i64, y: i64, i: usize| {
-        let (mut room, mut n, mut water) = (0.0_f32, 0.0_f32, f32::MAX);
+        let (mut room, mut n, mut water, mut trees) = (0.0_f32, 0.0_f32, f32::MAX, 0.0_f32);
         for dy in -ROOM..=ROOM {
             for dx in -ROOM..=ROOM {
                 n += 1.0;
                 let Some(j) = t.index(x + dx, y + dy) else { continue };
+                trees += f32::from(t.canopy[j]) / 255.0;
                 if dry(x + dx, y + dy, j) {
                     let climb = (t.elevation_m[j] - t.elevation_m[i]).abs();
                     let grade = climb / (scale.cell_m as f32 * ((dx * dx + dy * dy) as f32).sqrt().max(1.0));
@@ -2417,10 +2734,11 @@ fn hearth_site(
         }
         let far = (((x - sx).pow(2) + (y - sy).pow(2)) as f32).sqrt();
         let over_sea = ((t.elevation_m[i] - t.sea_level_m) / 10.0).clamp(0.0, 1.0);
-        3.0 * room / n + 2.2 * pull as f32 / water.max(1.0) + t.moisture[i] + 0.5 * over_sea - 0.15 * far
+        3.0 * room / n + 2.2 * pull as f32 / water.max(1.0) + t.moisture[i] + 0.5 * over_sea - 0.15 * far + woods * trees / n
     };
     let best = (-REACH..=REACH)
         .flat_map(|dy| (-REACH..=REACH).map(move |dx| (sx + dx, sy + dy)))
+        .filter(|(x, y)| allowed(*x, *y))
         .filter_map(|(x, y)| t.index(x, y).filter(|i| dry(x, y, *i)).map(|i| (x, y, interest(x, y, i))))
         .max_by(|a, b| a.2.total_cmp(&b.2))
         .map_or((sx, sy), |b| (b.0, b.1));
