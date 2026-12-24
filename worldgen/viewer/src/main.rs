@@ -6,6 +6,8 @@ mod app;
 mod cdlod;
 #[cfg(feature = "ui")]
 mod net;
+#[cfg(feature = "ui")]
+mod pacing;
 #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
 mod profile;
 mod regions;

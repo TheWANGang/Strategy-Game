@@ -9,6 +9,7 @@ use crate::cdlod::{self, CdlodRenderer, Looked};
 use crate::cdlod::weather::Weather;
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
+use crate::pacing::{self, Pacing};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::profile;
 use crate::regions;
@@ -78,6 +79,8 @@ pub struct ViewerApp {
     frame_time: f32,
     /// Screen pixels per drawn pixel of the world, each way (`?pixels=`).
     pixel_size: u32,
+    /// Keeps the frame rate near `?fps=`.
+    pacing: Pacing,
     /// `VIEWER_PROFILE=1`: prints where frames' time goes.
     #[cfg(not(target_arch = "wasm32"))]
     profile: Option<profile::Profile>,
@@ -194,6 +197,7 @@ impl ViewerApp {
             grow_key: false,
             frame_time: 0.0,
             pixel_size: query_param("pixels").and_then(|v| v.parse().ok()).unwrap_or(1u32).clamp(1, 3),
+            pacing: Pacing::new(query_param("fps").and_then(|v| v.parse().ok()).unwrap_or(pacing::FPS)),
             dump_view: false,
             #[cfg(not(target_arch = "wasm32"))]
             profile,
@@ -814,7 +818,12 @@ impl ViewerApp {
     }
 
     /// The world view: camera input, picking, clicks on parcels, and the picture.
-    fn view(&mut self, ui: &mut egui::Ui, rs: &eframe::egui_wgpu::RenderState) {
+    fn view(
+        &mut self,
+        ui: &mut egui::Ui,
+        rs: &eframe::egui_wgpu::RenderState,
+        began: web_time::Instant,
+    ) {
         let avail = ui.available_rect_before_wrap();
         if !self.cdlod_loaded {
             if let Some(w) = &self.world {
@@ -862,7 +871,8 @@ impl ViewerApp {
             );
             return;
         };
-        let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
+        // (`stable_dt` is a fixed guess after any frame that was waited for.)
+        let dt = ui.input(|i| i.unstable_dt).clamp(0.0, 0.1);
         // World pixels per point: each is a square of `pixel_size` screen pixels.
         let ppp = ui.ctx().pixels_per_point() / self.pixel_size as f32;
         let response = ui.interact(
@@ -1089,7 +1099,8 @@ impl ViewerApp {
                     });
                 });
         }
-        ui.ctx().request_repaint();
+        let refresh_hz = ui.input(|i| i.viewport().monitor_refresh_rate);
+        ui.ctx().request_repaint_after(self.pacing.wait(began, refresh_hz));
     }
 
     /// Clicks on the hovered parcel (and G) become sim actions; the sim decides whether
@@ -1137,7 +1148,6 @@ impl eframe::App for ViewerApp {
         let Some(rs) = frame.wgpu_render_state().cloned() else {
             return;
         };
-        #[cfg(not(target_arch = "wasm32"))]
         let began = web_time::Instant::now();
         // Time between frames, smoothed; only meaningful while frames run back to back.
         let dt = ui.input(|i| i.unstable_dt);
@@ -1217,7 +1227,7 @@ impl eframe::App for ViewerApp {
                     }
                 });
             });
-        egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, &rs));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, &rs, began));
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = &mut self.profile {
             p.frame(began.elapsed().as_secs_f64() * 1000.0);
