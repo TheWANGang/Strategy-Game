@@ -9,6 +9,8 @@ use crate::cdlod::{self, CdlodRenderer, Looked};
 use crate::cdlod::weather::Weather;
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::profile;
 use crate::regions;
 use crate::resources;
 use crate::town::{Chosen, Spot, TownPlay};
@@ -76,6 +78,9 @@ pub struct ViewerApp {
     frame_time: f32,
     /// Screen pixels per drawn pixel of the world, each way (`?pixels=`).
     pixel_size: u32,
+    /// `VIEWER_PROFILE=1`: prints where frames' time goes.
+    #[cfg(not(target_arch = "wasm32"))]
+    profile: Option<profile::Profile>,
     /// F9 or View > Dump view: write the next frame's view dump (cdlod/view_dump.rs).
     dump_view: bool,
 }
@@ -145,6 +150,13 @@ impl ViewerApp {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let mut cdlod = CdlodRenderer::new(&rs.device, ScaleConfig::default());
         cdlod.spread_ground_work();
+        #[cfg(not(target_arch = "wasm32"))]
+        let profile = profile::wanted().then(|| {
+            if !cdlod.enable_gpu_times(&rs.device, &rs.queue) {
+                log::warn!("VIEWER_PROFILE: this GPU has no timestamps");
+            }
+            profile::Profile::default()
+        });
         Self {
             world: None,
             pending: Some((request.clone(), 2)),
@@ -183,6 +195,8 @@ impl ViewerApp {
             frame_time: 0.0,
             pixel_size: query_param("pixels").and_then(|v| v.parse().ok()).unwrap_or(1u32).clamp(1, 3),
             dump_view: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            profile,
         }
     }
 
@@ -1001,6 +1015,8 @@ impl ViewerApp {
             if let Some(w) = &self.world {
                 self.cdlod.set_railways(&rs.device, &rs.queue, w, self.railways);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            let drawing = web_time::Instant::now();
             let (view, _size, recreated) = self.cdlod.render_live(
                 &rs.device,
                 &rs.queue,
@@ -1034,6 +1050,12 @@ impl ViewerApp {
             drop(egui_renderer);
             if std::mem::take(&mut self.dump_view) {
                 self.write_view_dump(ui.ctx(), rs, cam, ppp);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(p) = &mut self.profile {
+                let encode_ms = drawing.elapsed().as_secs_f64() * 1000.0;
+                let gpu = self.cdlod.gpu_times(&rs.device);
+                p.drawn(screen, encode_ms, drawing.elapsed().as_secs_f64() * 1000.0 - encode_ms, gpu);
             }
             if let Some(id) = self.cdlod_texture {
                 ui.painter_at(avail).image(
@@ -1115,6 +1137,8 @@ impl eframe::App for ViewerApp {
         let Some(rs) = frame.wgpu_render_state().cloned() else {
             return;
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let began = web_time::Instant::now();
         // Time between frames, smoothed; only meaningful while frames run back to back.
         let dt = ui.input(|i| i.unstable_dt);
         if dt > 0.0 && dt < 1.0 {
@@ -1194,6 +1218,10 @@ impl eframe::App for ViewerApp {
                 });
             });
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, &rs));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(p) = &mut self.profile {
+            p.frame(began.elapsed().as_secs_f64() * 1000.0);
+        }
     }
 }
 

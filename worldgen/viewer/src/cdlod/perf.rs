@@ -10,7 +10,8 @@
 //! `--moves still,pan,zoom,turn`, `--frames 12`, `--size 1920x1080`, `--seed 42`,
 //! `--preset continents`, `--repeat 1`, `--no-hash`, `--dump dir` (raw RGBA frames),
 //! `--fps 60` (the clock's and the moves' step), `--fresh` (forget all that is kept between
-//! frames before each one: what a frame shows must not depend on the frames before it), `--spread 1,1,1` (ground.rs `GroundSpread`).
+//! frames before each one: what a frame shows must not depend on the frames before it), `--spread 1,1,1` (ground.rs `GroundSpread`),
+//! `--regions` (a player's region with its borders, as the app draws it).
 
 use std::fmt::Write as _;
 
@@ -139,6 +140,10 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
     };
     let mut json = String::from("{\"frames\":[\n");
     let mut first = true;
+    if args.iter().any(|a| a == "--regions") {
+        let (game, sel) = crate::regions::dummy_game(&world);
+        r.set_borders(&queue, Some(&game), sel, None, false);
+    }
     // Movers are looked up where the frames' clock has them.
     r.time_override_s = Some(100.0);
     for _ in 0..repeat {
@@ -162,6 +167,7 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
                         r.render_live(&device, &queue, at, hw, yaw, PITCH_DEG, w, h);
                         let cpu = tc.elapsed().as_secs_f64() * 1000.0;
                         let times = r.gpu_times(&device).ok_or("no gpu times")?;
+                        let wall = tc.elapsed().as_secs_f64() * 1000.0;
                         if f < 2 {
                             continue;
                         }
@@ -176,7 +182,7 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
                         }
                         let _ = write!(
                             json,
-                            "{}{{\"site\":\"{site}\",\"half\":{half},\"move\":\"{kind}\",\"f\":{},\"cpu\":{cpu:.3},\"hash\":\"{sum}\",\"gpu\":{{",
+                            "{}{{\"site\":\"{site}\",\"half\":{half},\"move\":\"{kind}\",\"f\":{},\"cpu\":{cpu:.3},\"wall\":{wall:.3},\"hash\":\"{sum}\",\"gpu\":{{",
                             if first { "" } else { ",\n" },
                             f - 2
                         );

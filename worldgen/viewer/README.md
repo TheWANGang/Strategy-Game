@@ -115,6 +115,8 @@ Natively (same code, Vulkan/Metal/DirectX):
 cargo run --release --manifest-path worldgen/viewer/Cargo.toml -- continents 42
 ```
 
+`VIEWER_PROFILE=1` prints where the window's frames spend their time, every two seconds.
+
 Tests (shader validation, and reading a generated world through the format):
 
 ```bash
