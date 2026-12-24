@@ -3,7 +3,10 @@
 //! The first message must be `Advertise`. A text frame, oversize payload,
 //! decode failure, missing body, or wrong protocol version closes the socket.
 
+use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Instant;
 
 use futures_util::{SinkExt, StreamExt};
@@ -14,6 +17,7 @@ use protocol::frame::check_signaling_payload;
 use protocol::v1::{
     AdvertiseOk, AdvertiseReject, AdvertiseRejectReason, Envelope, PeerList, envelope,
 };
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
@@ -22,11 +26,54 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::room::{AdmitError, PeerKey, Rooms};
 
+const MAX_HANDSHAKE_HEADERS: usize = 16 * 1024;
+const UPGRADE_REQUIRED_BODY: &str = "This endpoint only accepts WebSocket connections.\n";
+const REQUEST_HEADERS_TOO_LARGE_BODY: &str = "Request headers are too large.\n";
+
+enum RequestKind {
+    WebSocket,
+    UpgradeRequired,
+    HeadersTooLarge,
+}
+
 /// Accept one client, serve it until close, then drop its advertisement.
 pub(crate) async fn serve_connection(
     stream: TcpStream,
     rooms: Arc<Mutex<Rooms>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut stream = BufReader::new(stream);
+    let Some((kind, request)) = request_kind(&mut stream).await? else {
+        return Ok(());
+    };
+    match kind {
+        RequestKind::WebSocket => {}
+        RequestKind::UpgradeRequired => {
+            write_error_response(
+                &mut stream,
+                "426 Upgrade Required",
+                UPGRADE_REQUIRED_BODY,
+                true,
+            )
+            .await?;
+            return Ok(());
+        }
+        RequestKind::HeadersTooLarge => {
+            write_error_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                REQUEST_HEADERS_TOO_LARGE_BODY,
+                false,
+            )
+            .await?;
+            return Ok(());
+        }
+    }
+
+    let stream = PrefixedStream {
+        prefix: request,
+        prefix_position: 0,
+        inner: stream,
+    };
     let socket = accept_async(stream).await?;
     let _connection_metrics = ConnectionMetrics::new();
     let (mut write, mut read) = socket.split();
@@ -71,6 +118,125 @@ pub(crate) async fn serve_connection(
     let _ = writer.await;
     tracing::debug!(connection_id = conn_id, "WebSocket connection closed");
     result
+}
+
+async fn request_kind(
+    stream: &mut BufReader<TcpStream>,
+) -> io::Result<Option<(RequestKind, Vec<u8>)>> {
+    let mut request = Vec::new();
+    loop {
+        let available = stream.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(None);
+        }
+
+        let remaining_limit = MAX_HANDSHAKE_HEADERS + 1 - request.len();
+        let length = available.len().min(remaining_limit);
+        request.extend_from_slice(&available[..length]);
+        stream.consume(length);
+
+        let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
+            if request.len() > MAX_HANDSHAKE_HEADERS {
+                return Ok(Some((RequestKind::HeadersTooLarge, request)));
+            }
+            continue;
+        };
+        let header_length = header_end + 4;
+        if header_length > MAX_HANDSHAKE_HEADERS {
+            return Ok(Some((RequestKind::HeadersTooLarge, request)));
+        }
+
+        let request_text = String::from_utf8_lossy(&request[..header_length]);
+        let mut lines = request_text.lines();
+        let is_get = lines
+            .next()
+            .and_then(|line| line.split_ascii_whitespace().next())
+            == Some("GET");
+        let mut connection_upgrade = false;
+        let mut websocket_upgrade = false;
+
+        for line in lines {
+            if let Some((name, value)) = line.trim_end_matches('\r').split_once(':') {
+                if name.eq_ignore_ascii_case("connection") {
+                    connection_upgrade |= value
+                        .split(',')
+                        .any(|token| token.trim().eq_ignore_ascii_case("upgrade"));
+                } else if name.eq_ignore_ascii_case("upgrade") {
+                    websocket_upgrade |= value.trim().eq_ignore_ascii_case("websocket");
+                }
+            }
+        }
+
+        let kind = if is_get && connection_upgrade && websocket_upgrade {
+            RequestKind::WebSocket
+        } else {
+            RequestKind::UpgradeRequired
+        };
+        return Ok(Some((kind, request)));
+    }
+}
+
+async fn write_error_response(
+    stream: &mut BufReader<TcpStream>,
+    status: &str,
+    body: &str,
+    upgrade_required: bool,
+) -> std::io::Result<()> {
+    let upgrade_header = if upgrade_required {
+        "Upgrade: websocket\r\n"
+    } else {
+        ""
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nConnection: close\r\n{upgrade_header}\
+         Content-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.get_mut().write_all(response.as_bytes()).await?;
+    stream.get_mut().flush().await
+}
+
+struct PrefixedStream {
+    prefix: Vec<u8>,
+    prefix_position: usize,
+    inner: BufReader<TcpStream>,
+}
+
+impl AsyncRead for PrefixedStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let remaining = &this.prefix[this.prefix_position..];
+        if remaining.is_empty() {
+            Pin::new(&mut this.inner).poll_read(cx, buf)
+        } else {
+            let length = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..length]);
+            this.prefix_position += length;
+            Poll::Ready(Ok(()))
+        }
+    }
+}
+
+impl AsyncWrite for PrefixedStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(self.get_mut().inner.get_mut()).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.get_mut().inner.get_mut()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.get_mut().inner.get_mut()).poll_shutdown(cx)
+    }
 }
 
 struct ConnectionMetrics {
