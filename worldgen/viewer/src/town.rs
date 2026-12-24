@@ -9,8 +9,9 @@ use eframe::egui;
 use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
+use sim::town::market::{Books, COIN, MOST_PAY, POCKET, PRICE, expects};
 use sim::town::{
-    ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS,
+    ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
     LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, TOWNHOUSE_BEDS, Town,
 };
 
@@ -424,6 +425,7 @@ impl TownPlay {
         let (text, colour) = match e {
             Event::Finished { kind, .. } => (format!("{} finished", building_name(kind)), GOOD),
             Event::RanOut { good } => (format!("The village ran out of {}", good_name(good).to_lowercase()), POOR),
+            Event::CouldNotPay => ("The treasury could not pay everybody in full".to_string(), POOR),
             Event::HuntedOut => ("The last of the game was killed: the cabins are left to ruin".to_string(), POOR),
             Event::Learnt => ("Somebody learnt to read and write".to_string(), GOOD),
             Event::Rose { count: 1 } => ("Somebody became a townsperson".to_string(), GOOD),
@@ -445,7 +447,10 @@ impl TownPlay {
     }
 
     fn order(&mut self, c: Command) {
-        self.refusal = self.county.towns[self.here].apply(&c).err().map(refusal);
+        // What jobs pay and what is taxed is the same in all villages.
+        let everywhere = matches!(c, Command::SetSalary { .. } | Command::SetTax { .. } | Command::SetSalesTax { .. });
+        let mut towns = self.county.towns.iter_mut().enumerate().filter(|(k, _)| everywhere || *k == self.here);
+        self.refusal = towns.find_map(|(_, t)| t.apply(&c).err()).map(refusal);
     }
 
     /// The pointer is over this place on the ground, or not over the world at all.
@@ -655,6 +660,8 @@ impl TownPlay {
         } else if self.town().population() == 0 {
             ui.colored_label(POOR, "Everybody has left this village.");
         }
+        self.money(ui);
+        ui.separator();
         self.people(ui);
         ui.separator();
         self.stock(ui);
@@ -673,6 +680,55 @@ impl TownPlay {
             }
         }
         end
+    }
+
+    /// The player's treasury, what came in and went out yesterday in all villages, and taxes.
+    fn money(&mut self, ui: &mut egui::Ui) {
+        let sum = |of: fn(&Books) -> u32| self.county.towns.iter().map(|t| of(&t.books())).sum::<u32>();
+        let (sales, shared, tax, paid) = (sum(|b| b.sales), sum(|b| b.shared), sum(|b| b.tax), sum(|b| b.paid));
+        let treasury = self.town().treasury();
+        let from_sales = i64::from(sales) - i64::from(shared);
+        let net = from_sales + i64::from(tax) - i64::from(paid);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("Treasury · {} coins", treasury / COIN)).strong())
+                .on_hover_text("Yours, for all villages. The two taxes fill it. It pays the salaries you set, and buys the goods that workshops and farms use");
+            ui.colored_label(if net < 0 { POOR } else { GOOD }, format!("{} a day", signed(net)));
+        });
+        let small = |text: String| egui::RichText::new(text).weak().small();
+        ui.label(small(format!("Yesterday: sales {} · savings {} · salaries {}", signed(from_sales), signed(tax.into()), signed(-i64::from(paid)))))
+            .on_hover_text(format!("People spent {} at the market. Those who made the goods got {}, for that and for what you bought for workshops and farms", coins(sales), coins(shared)));
+        let mut order = None;
+        ui.horizontal(|ui| {
+            let mut rate = u32::from(self.town().sales_tax().get()) / 10;
+            ui.label("Sales tax");
+            let hint = "Your share of everything sold, in all villages. The rest goes to those who made it. If it is too high they cannot live off their work, and stop. Drag, or click to type";
+            if ui.add(egui::DragValue::new(&mut rate).range(0..=100).speed(0.2).suffix("%")).on_hover_text(hint).changed() {
+                order = Some(Command::SetSalesTax { rate: Permille::new(rate as u16 * 10) });
+            }
+        });
+        for class in Class::ALL.into_iter().filter(|c| self.town().of_class(*c) > 0) {
+            let each = self.town().purses_of(class) / self.town().of_class(class).max(1);
+            ui.horizontal(|ui| {
+                let mut rate = u32::from(self.town().tax(class).get()) / 10;
+                ui.label(format!("Savings tax, {}", class_name(class).to_lowercase()));
+                let hint = "The share of the money they have left in the evening that goes back to the treasury each day. Drag, or click to type";
+                if ui.add(egui::DragValue::new(&mut rate).range(0..=100).speed(0.2).suffix("%")).on_hover_text(hint).changed() {
+                    order = Some(Command::SetTax { class, rate: Permille::new(rate as u16 * 10) });
+                }
+                ui.label(small(format!("they have {} each", coins(each))));
+            });
+        }
+        if self.town().is_broke() {
+            let hint = "Everybody got a part of their pay, and one in ten quits a day until all are paid in full. Lower salaries, pay for fewer jobs, raise taxes, or have more for people to buy";
+            ui.colored_label(POOR, "The treasury cannot pay everybody").on_hover_text(hint);
+        }
+        if self.town().books().unbought > 0 {
+            let hint = "Those who make the grain, fruit, stone and so on get nothing for what workshops and farms use until you can";
+            ui.colored_label(POOR, "The treasury cannot buy what the workshops use").on_hover_text(hint);
+        }
+        if let Some(c) = order {
+            self.order(c);
+        }
     }
 
     fn people(&self, ui: &mut egui::Ui) {
@@ -697,7 +753,7 @@ impl TownPlay {
             egui::Grid::new(("needs", class)).num_columns(2).show(ui, |ui| {
                 let happiness = t.happiness_of(class);
                 let mood = mood_name(Mood::at(happiness)).0;
-                let hint = "Needs make 35% of it, wants the rest. While everybody is at 50% on average, newcomers come if there is a free bed";
+                let hint = format!("Needs make 35% of it, wants the rest. While everybody is at 50% on average, newcomers come if there is a free bed, each with {} coins", POCKET / COIN);
                 bar(ui, "Happiness", happiness, format!("{mood}. {hint}"));
                 // Needs first, then wants.
                 let (needs, wants): (Vec<Need>, Vec<Need>) = Need::ALL.iter().filter(|n| class.asks(**n) > 0).partition(|n| n.is_basic());
@@ -714,7 +770,7 @@ impl TownPlay {
                 .on_hover_text("They can read and are happy. Turn a house into a townhouse for them. That takes stone, from a quarry");
         }
         egui::CollapsingHeader::new(format!("Groups · {}", t.groups.len())).id_salt("groups").show(ui, |ui| {
-            egui::Grid::new("groups").num_columns(3).show(ui, |ui| {
+            egui::Grid::new("groups").num_columns(4).show(ui, |ui| {
                 let mut groups: Vec<&Group> = t.groups.iter().map(|(_, g)| g).collect();
                 groups.sort_by_key(|g| g.kind);
                 for g in groups {
@@ -730,6 +786,7 @@ impl TownPlay {
                     let (name, colour) = mood_name(g.mood());
                     ui.colored_label(colour, format!("{name} {}%", g.happiness().get() / 10))
                         .on_hover_text(format!("Works at {}% speed: slower if unhappy, 10% faster if they can read, 20% with a high education", g.speed() / 10));
+                    ui.label(format!("{} each", coins(g.purse / g.amount.max(1)))).on_hover_text("Coins they have");
                     ui.end_row();
                 }
             });
@@ -766,7 +823,8 @@ impl TownPlay {
         let to = others.contains(&self.send_to).then_some(self.send_to);
         let open = to.is_some() && self.county.trades(self.here);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Stock").strong());
+            ui.label(egui::RichText::new("Market").strong())
+                .on_hover_text(format!("The village's stock. People buy food, drinks and crafts at {} each and wood at {} for each home, first what they need and then what they want. What is short goes to townsfolk first", coins(PRICE), coins(PRICE)));
             let Some(to) = to else { return };
             let small = |text: &str| egui::RichText::new(text).weak().small();
             let days = self.county.days(self.here, to).unwrap_or(0);
@@ -852,35 +910,63 @@ impl TownPlay {
     fn jobs(&mut self, ui: &mut egui::Ui) {
         let idle = self.town().idle();
         ui.label(egui::RichText::new(format!("Jobs · {idle} idle")).strong())
-            .on_hover_text("The idle gather food and wood, just enough for themselves. So do builders with nothing to build");
+            .on_hover_text("People take the job that earns the most of those open to them. Those who make things live off what is sold, so the more there are for what people buy, the less each gets. You say how many posts there are, and can pay a salary on top. Those who sell nothing need one. The idle gather food and wood, just enough for themselves. So do builders with nothing to build, who are not paid then");
         let mut order = None;
-        egui::Grid::new("jobs").num_columns(4).show(ui, |ui| {
+        let mut unwanted = Vec::new();
+        egui::Grid::new("jobs").num_columns(6).show(ui, |ui| {
+            let small = |text: &str| egui::RichText::new(text).weak().small();
+            ui.label("");
+            ui.label("");
+            ui.label(small("at work")).on_hover_text("How many do it, of the posts there are");
+            ui.label("");
+            ui.label(small("you pay")).on_hover_text("Coins a day for each, out of the treasury");
+            ui.label(small("they earn")).on_hover_text("Coins each got yesterday, with their share of what was sold");
+            ui.end_row();
             // Jobs that need what the parcel does not have are left out.
             // So are those the player has not come to yet.
             let can = |j: &Job| j.workplace().is_none_or(|k| self.has_use_for(k));
             for job in Job::ALL.into_iter().filter(can) {
-                let (now, places) = (self.town().workers(job), self.town().places(job));
-                let set = |count| Some(Command::SetWorkers { job, count });
+                let (now, posts, places) = (self.town().workers(job), self.town().posts(job), self.town().places(job));
+                let set = |count| Some(Command::SetPosts { job, count });
                 ui.label(job_name(job)).on_hover_text(job_hint(job));
-                if ui.add_enabled(now > 0, egui::Button::new("−").min_size([22.0, 0.0].into())).clicked() {
-                    order = set(now - 1);
+                let fewer = ui.add_enabled(posts > 0, egui::Button::new("−").min_size([22.0, 0.0].into()));
+                if fewer.on_hover_text("One post fewer").clicked() {
+                    order = set(posts - 1);
                 }
-                ui.label(places.map_or(now.to_string(), |p| format!("{now} / {p}")));
+                let text = egui::RichText::new(format!("{now} / {posts}"));
+                let text = if now < posts { text.color(FAIR) } else { text };
+                let there = places.map_or("They need no workplace".into(), |p| format!("There are places for {p}"));
+                ui.label(text).on_hover_text(format!("{now} at work in {posts} posts. {there}"));
                 let starts_farm = job.builds_own() && self.town().builds_farms();
-                let fit = !job.is_for_townsfolk() || self.town().to_be_had(job) > 0;
-                let more = idle > 0 && fit && (starts_farm || places.is_none_or(|p| now < p));
-                let why = match (idle, fit) {
-                    (0, _) => "Nobody is idle",
-                    (_, false) => "Only townsfolk can do this, and none are free",
-                    _ => "No free places: build another workplace",
-                };
-                let add = ui.add_enabled(more, egui::Button::new("+").min_size([22.0, 0.0].into()));
-                if add.on_disabled_hover_text(why).clicked() {
-                    order = set(now + 1);
+                let more = starts_farm || places.is_none_or(|p| posts < p);
+                let more = ui.add_enabled(more, egui::Button::new("+").min_size([22.0, 0.0].into()));
+                let more = more.on_hover_text("One post more").on_disabled_hover_text("No free places: build another workplace");
+                if more.clicked() {
+                    order = set(posts + 1);
+                }
+                let mut pay = f64::from(self.town().salary(job)) / f64::from(COIN);
+                let most = f64::from(MOST_PAY / COIN);
+                let drag = egui::DragValue::new(&mut pay).range(0.0..=most).speed(0.02).fixed_decimals(2);
+                if ui.add(drag).on_hover_text(salary_hint(job)).changed() {
+                    order = Some(Command::SetSalary { job, pay: (pay * f64::from(COIN)).round() as u32 });
+                }
+                let earn = self.town().salary(job) + self.town().bonus(job);
+                if now > 0 {
+                    let hint = format!("{} from you and {} from what was sold", coins(self.town().salary(job)), coins(self.town().bonus(job)));
+                    ui.label(coins(earn)).on_hover_text(hint);
+                }
+                if posts > now && self.town().would_earn(job, now + 1) < least_for(job) {
+                    unwanted.push(job);
                 }
                 ui.end_row();
             }
         });
+        for job in unwanted {
+            let (least, now) = (least_for(job), self.town().workers(job));
+            let earn = self.town().would_earn(job, now + 1);
+            let text = format!("No more {}: one would earn {}, and wants {}", job_name(job).to_lowercase(), coins(earn), coins(least));
+            ui.colored_label(FAIR, text).on_hover_text(salary_hint(job));
+        }
         let mut farms = self.town().builds_farms();
         let hint = "A farm, orchard or animal farm is started by itself when you ask for more farmers, tree keepers or herders than there are places";
         if ui.checkbox(&mut farms, "Start farms for new farmers, keepers and herders").on_hover_text(hint).changed() {
@@ -1019,7 +1105,7 @@ impl TownPlay {
         });
         let sites = self.town().buildings.iter().filter(|(_, b)| self.town().is_going_up(b)).count();
         if sites > 0 && self.town().workers(Job::Builder) == 0 {
-            ui.colored_label(FAIR, "Nobody is building: assign a builder");
+            ui.colored_label(FAIR, "Nobody is building: pay for a builder, or pay them more");
         }
     }
 }
@@ -1276,6 +1362,32 @@ fn job_hint(j: Job) -> String {
     }
 }
 
+/// A sum of money, in coins.
+fn coins(hundredths: u32) -> String {
+    format!("{}.{:02}", hundredths / COIN, hundredths % COIN)
+}
+
+/// A sum that comes in or goes out.
+fn signed(hundredths: i64) -> String {
+    let sign = if hundredths < 0 { "−" } else { "+" };
+    format!("{sign}{}", coins(u32::try_from(hundredths.unsigned_abs()).unwrap_or(u32::MAX)))
+}
+
+/// Those who ask the least for a job of all who may do it.
+fn least_for(j: Job) -> u32 {
+    let kind = |class, education| Kind { class, education, job: None };
+    let all = Class::ALL.into_iter().flat_map(|c| [Education::None, Education::Basic, Education::High].map(|e| kind(c, e)));
+    all.filter(|k| j.is_open_to(k)).map(|k| expects(&k)).min().unwrap_or(0)
+}
+
+fn salary_hint(j: Job) -> String {
+    let ask = |class, education| coins(expects(&Kind { class, education, job: None }));
+    let peasants = format!("Peasants do it for {} or more, {} if they can read. ", ask(Class::Peasant, Education::None), ask(Class::Peasant, Education::Basic));
+    let peasants = if j.is_for_townsfolk() { String::new() } else { peasants };
+    let folk = format!("Townsfolk do it for {} or more, {} with a high education", ask(Class::Townsfolk, Education::Basic), ask(Class::Townsfolk, Education::High));
+    format!("What you pay each a day, in all villages, on top of their share of what is sold. Drag, or click to type.\n{peasants}{folk}")
+}
+
 fn good_name(g: Good) -> &'static str {
     match g {
         Good::Grain => "Grain",
@@ -1312,7 +1424,7 @@ fn need_hint(class: Class, n: Need) -> String {
     let asks = class.asks(n);
     let several = if asks > 1 { format!(" {asks} different ones, or it is met in part.") } else { String::new() };
     let hint = match n {
-        Need::Food => format!("One a day each of grain, fruit or meat.{several} People without work gather their own"),
+        Need::Food => format!("One a day each of grain, fruit or meat.{several} People without work gather their own, others buy it"),
         Need::Warmth => format!("One wood a day for every home of {}; people without work gather their own. If there is too little, townsfolk get theirs first", class.share_a_home()),
         Need::Shelter => "A bed in a finished house".to_string(),
         Need::Variety => "One more food a day each, of a kind they have not had: grain, fruit or meat".to_string(),
@@ -1354,13 +1466,11 @@ fn refusal(why: CommandError) -> String {
         CommandError::NotYet(_) => "That takes townsfolk: turn a house into a townhouse first".into(),
         CommandError::NoHouse(_) => "A townhouse is made out of a finished house".into(),
         CommandError::NobodyRises => "No peasant here is happy and can read, to live in it. Churches and schoolhouses teach".into(),
-        CommandError::NeedsTownsfolk { job } => format!("Only townsfolk can be {}, and too few are free", job_name(job).to_lowercase()),
         CommandError::NotByWater => "That needs a plot by water: a river, a lake or the sea".into(),
         CommandError::NothingThere(_) => "There is nothing there to take down".into(),
         CommandError::NoPlaces { job, places } => {
             format!("There are only {places} places for {}", job_name(job).to_lowercase())
         }
-        CommandError::NobodyFree => "Nobody is idle".into(),
         CommandError::NotEnoughWood { needs } => format!("That takes {needs} wood"),
         CommandError::NoFieldLeft => "There is no field left for another farm".into(),
     }
@@ -1368,7 +1478,7 @@ fn refusal(why: CommandError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use sim::town::{Education, Kind, Stock};
+    use sim::town::Stock;
 
     use super::*;
 
@@ -1440,7 +1550,7 @@ mod tests {
         assert_eq!(here(p.changes()), [(3, ParcelState::sound(Purpose::Church, 1))]);
         p.click();
         assert!(p.refusal.is_some(), "it is taken now");
-        p.order(Command::SetWorkers { job: Job::Builder, count: 8 });
+        p.order(Command::SetPosts { job: Job::Builder, count: 8 });
         (p.paused, p.speed) = (false, 2);
         (0..200).for_each(|_| p.advance(0.1));
         assert_eq!(here(p.changes()), [(3, ParcelState::sound(Purpose::Church, 100))]);
@@ -1461,7 +1571,8 @@ mod tests {
             assert_eq!(first.iter().filter(|f| f.home == Some(home)).count(), 4);
         }
         assert!(folk(&mut p).is_none(), "nothing is told twice");
-        p.order(Command::SetWorkers { job: Job::Farmer, count: 3 });
+        p.order(Command::SetSalary { job: Job::Farmer, pay: 2 * COIN });
+        p.order(Command::SetPosts { job: Job::Farmer, count: 3 });
         let now = folk(&mut p).expect("some farm");
         let changed: Vec<_> = first.iter().zip(&now).filter(|(a, b)| a != b).collect();
         assert_eq!(changed.len(), 3);
@@ -1482,6 +1593,11 @@ mod tests {
         let e = t.spawn();
         t.groups.insert(e, Group::new(kind, n, Permille::ONE));
         p.county.towns[0] = t;
+        p.order(Command::SetPosts { job: Job::Builder, count: 0 });
+        // Paid so well that everybody would do anything.
+        for job in Job::ALL {
+            p.order(Command::SetSalary { job, pay: 20 * COIN });
+        }
         p
     }
 
@@ -1556,11 +1672,11 @@ mod tests {
             b.work = b.kind.labour();
         }
         for job in [Job::Brewer, Job::Crafter, Job::Smith] {
-            p.order(Command::SetWorkers { job, count: 1 });
+            p.order(Command::SetPosts { job, count: 1 });
             assert_eq!(p.refusal, None, "{job:?}");
         }
-        p.order(Command::SetWorkers { job: Job::Miner, count: 1 });
-        assert!(p.refusal.is_some(), "nobody is idle");
+        p.order(Command::SetPosts { job: Job::Miner, count: 1 });
+        assert_eq!(p.town().workers(Job::Miner), 0, "nobody is idle");
         let busy = folk(&mut p).expect("at work");
         for trade in [Trade::Brewer, Trade::Crafter, Trade::Smith] {
             assert_eq!(busy.iter().filter(|f| f.trade == trade).count(), 1);
@@ -1576,6 +1692,24 @@ mod tests {
             assert!(!text.contains(not), "{not} in {text}");
         }
         assert_eq!(text.matches("Happiness").count(), 1);
+    }
+
+    #[test]
+    fn the_panel_tells_of_money_and_salaries_are_the_same_everywhere() {
+        let mut p = play_two();
+        let text = read_panel(&mut p);
+        for what in ["Treasury · 500 coins", "Sales tax", "25", "Savings tax, peasants", "they have 20.00 each", "Market", "4.00"] {
+            assert!(text.contains(what), "{what} in {text}");
+        }
+        assert!(!text.contains("Savings tax, townsfolk") && !text.contains("cannot pay"), "{text}");
+        p.order(Command::SetSalary { job: Job::Builder, pay: 115 });
+        assert_eq!([0, 1].map(|k| p.county.towns[k].salary(Job::Builder)), [115, 115]);
+        p.order(Command::SetSalesTax { rate: Permille::new(400) });
+        assert_eq!([0, 1].map(|k| p.county.towns[k].sales_tax().get()), [400, 400]);
+        p.order(Command::SetPosts { job: Job::Builder, count: 3 });
+        let text = read_panel(&mut p);
+        assert!(text.contains("No more builders: one would earn 1.15, and wants 1.25"), "{text}");
+        assert!(salary_hint(Job::Smith).contains("Townsfolk do it for 2.75 or more, 3.25"));
     }
 
     #[test]
@@ -1617,7 +1751,7 @@ mod tests {
         assert_eq!(bodies.iter().map(|f| (f.0, f.1.len())).collect::<Vec<_>>(), [(0, 8), (4, 8)]);
         assert!(bodies[0].1.iter().all(|a| bodies[1].1.iter().all(|b| a.id != b.id)), "nobody is in both");
         p.go_to(1);
-        p.order(Command::SetWorkers { job: Job::Builder, count: 3 });
+        p.order(Command::SetPosts { job: Job::Builder, count: 3 });
         assert_eq!([0, 1].map(|k| p.county.towns[k].workers(Job::Builder)), [0, 3]);
         assert_eq!(p.new_folk().iter().map(|f| f.0).collect::<Vec<_>>(), [4]);
     }

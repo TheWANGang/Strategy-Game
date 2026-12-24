@@ -1,5 +1,6 @@
 //! Components of the village demo. Each is plain data; the rules live in [`super::systems`].
 
+use super::market::{Books, POCKET};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
 /// A plot's number in whatever laid out the village. The sim never looks behind it.
@@ -735,10 +736,12 @@ pub struct Group {
     met: [Permille; Need::ALL.len()],
     /// Days in a row that life here has been too hard.
     pub misery: u32,
+    /// The money they have, all together ([`COIN`](super::market::COIN)).
+    pub purse: u32,
 }
 
 impl Group {
-    /// `amount` people with every need met this far.
+    /// `amount` people with every need met this far, who have just come.
     #[must_use]
     pub const fn new(kind: Kind, amount: u32, met: Permille) -> Self {
         Self {
@@ -746,6 +749,7 @@ impl Group {
             amount,
             met: [met; Need::ALL.len()],
             misery: 0,
+            purse: amount * POCKET,
         }
     }
 
@@ -818,6 +822,7 @@ impl Group {
         let misery = mean(u64::from(self.misery), u64::from(other.misery));
         self.misery = u32::try_from(misery).unwrap_or(u32::MAX);
         self.amount = self.amount.saturating_add(other.amount);
+        self.purse = self.purse.saturating_add(other.purse);
     }
 }
 
@@ -888,6 +893,24 @@ pub struct Village {
     pub spare_work: [u32; 5],
     /// The same of each good, or as much as does not make a whole [`BuildingKind::lot`].
     pub spare_goods: [u32; Good::ALL.len()],
+    /// The player's money. All villages share it ([`County`](super::county::County)).
+    pub treasury: u32,
+    /// Yesterday's.
+    pub books: Books,
+    /// What each job pays a day.
+    pub salaries: [u32; Job::ALL.len()],
+    /// How many the treasury pays to do each job.
+    pub posts: [u32; Job::ALL.len()],
+    /// The share of its unspent money that each class pays in a day.
+    pub taxes: [Permille; Class::ALL.len()],
+    /// The share of what is sold that the treasury keeps.
+    pub sales_tax: Permille,
+    /// What those doing each job have made today, in thousandths.
+    pub made: [u32; Job::ALL.len()],
+    /// What workshops and farms have used up today.
+    pub used: [u32; Good::ALL.len()],
+    /// What each of them got yesterday out of what was sold.
+    pub bonuses: [u32; Job::ALL.len()],
 }
 
 impl StateHash for Plot {
@@ -919,6 +942,7 @@ impl StateHash for Group {
             m.hash_into(h);
         }
         h.write_u32(self.misery);
+        h.write_u32(self.purse);
     }
 }
 
@@ -942,8 +966,20 @@ impl StateHash for Village {
             .into_iter()
             .chain(self.spare_work)
             .chain(self.spare_goods)
+            .chain(self.salaries)
+            .chain(self.posts)
+            .chain([self.treasury])
+            .chain(self.made)
+            .chain(self.used)
+            .chain(self.bonuses)
+            .chain([self.books.sales, self.books.shared, self.books.tax])
+            .chain([self.books.paid, self.books.owed, self.books.unbought])
         {
             h.write_u32(days);
+        }
+        self.sales_tax.hash_into(h);
+        for t in self.taxes {
+            t.hash_into(h);
         }
     }
 }

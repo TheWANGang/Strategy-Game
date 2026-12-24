@@ -38,13 +38,16 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 
 "Play the village demo" in the World panel (or `VIEWER_TOWN=1` natively, `?town=1` in the
 browser) empties the first village for you to build up, and lets you found more: the first step of
-[ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Give peasants jobs (farmer,
+[ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Open posts for jobs (farmer,
 tree keeper, herder, woodcutter, hunter, fisher, priest, builder) and put up houses, farms, orchards, animal farms, woodcutter's huts, huntsman's
 cabins, fisheries, churches and a trading post, so that everybody has food of two kinds,
 warmth, a home, a church and a trading post. Content villages with a free bed grow.
 
 Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
 
+- Money (`sim::town::market`): those who make goods live off what is sold, less a sales tax. The player's treasury gets
+  that and a tax on savings, buys what workshops use, and can pay any job a salary. People take the job that earns
+  them the most. All villages share the treasury, salaries and taxes.
 - Each village has its own people and stock. For 320 grain, 240 wood and 8 idle people it can found
   another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
   with a trading post can send goods to others by road, 200 m a day (`sim::town::county`), and

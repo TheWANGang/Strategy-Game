@@ -1,5 +1,6 @@
 //! Several villages under one player, each a [`Town`] of its own in its own parcel: they share
-//! no people and no stock. What they can do for each other is send goods along the road.
+//! no people and no stock, only the player's treasury. What they can do for each other is send
+//! goods along the road.
 //!
 //! A village with a finished trading post can send what it has to any other. The goods leave its
 //! stock at once and reach the other's when they have come the whole way; until then nobody has
@@ -134,6 +135,7 @@ impl County {
         }
         let mut new = Town::with(seed, plots, 0, stock).with_resources(resources);
         new.tick = old.tick;
+        new.same_terms(old);
         new.reach(old.stage());
         old.move_idle(&mut new, FIRST_PEOPLE);
         self.towns.push(new);
@@ -226,9 +228,14 @@ impl County {
     /// was delivered.
     pub fn step(&mut self) -> (Vec<(usize, super::Event)>, Vec<Shipment>) {
         let mut events = Vec::new();
+        // The player has one treasury: it goes round the villages, and all know what is in it.
+        let mut treasury = self.towns.first().map_or(0, Town::treasury);
         for (k, t) in self.towns.iter_mut().enumerate() {
+            t.set_treasury(treasury);
             events.extend(t.step(&[]).into_iter().map(|e| (k, e)));
+            treasury = t.treasury();
         }
+        self.towns.iter_mut().for_each(|t| t.set_treasury(treasury));
         // What can be built is the same everywhere.
         let stage = self.towns.iter().map(Town::stage).max().unwrap_or_default();
         self.towns.iter_mut().for_each(|t| t.reach(stage));

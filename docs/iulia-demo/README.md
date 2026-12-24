@@ -50,14 +50,20 @@ more in the parcels around it.
 | Right-click or Esc | Put the tool away |
 | Drag, right-drag, scroll | Pan, rotate, zoom |
 
-- **Give people jobs** with + and −. People without a job gather their own food and wood, so
-  the village looks after itself until you ask something of it.
+- **Put up buildings, and people staff them.** Each opens posts; + and − open more or fewer. People pick jobs
+  themselves: whatever earns the most of what is open to them. Those without one gather their own food and wood.
+- **Those who make things live off their sales.** The more there are for what people buy, the less each gets, so they
+  leave for other work. You can pay any job a salary on top, by dragging the number beside it.
+- **Priests, teachers, builders, bartenders, diggers, miners and smiths need a salary:** people buy nothing they make.
+- **Watch the treasury.** The sales tax and the savings tax fill it, salaries empty it. If it runs dry, people are paid in
+  part and start to quit: lower salaries, close posts, or raise the taxes. If the sales tax is too high, though, those
+  who make things cannot live off their work and stop.
 - **To grow,** build a house and provide one want: a second kind of food, a church with priests, or a
   trading post.
 - **To make people happy,** provide three wants: a trading post, a church with priests, and a second
   kind of food. Or cider: a press makes it from fruit.
 - **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
-  in doubt, take their jobs away and they will feed themselves.
+  in doubt, close some posts: those without one feed themselves.
 - **For a second kind of food,** plant an orchard where there is fruit, or get meat.
 - **For meat,** hunt where there is hunt, fish by the sea (on a plot by water), or keep animals. Hunting brings in the
   most, but the game can run out for good: take hunters off when the panel warns of overhunting.
@@ -88,7 +94,9 @@ more in the parcels around it.
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
-| Decrees and laws | Not started: jobs are set by number, and most buildings placed by hand |
+| Money: a market, sales tax, savings tax by class, salaries by job | Done, at fixed prices |
+| People choosing their jobs | Done |
+| Decrees and laws | Not started: posts are opened by number, and most buildings placed by hand |
 | Refugees | Not started: people who leave just disappear |
 | Townsfolk tier: townhouses and all its buildings, jobs and demands | Done, except wine and mead |
 | Schoolhouses | Done |
@@ -157,7 +165,7 @@ In the demo so far, for peasants:
 And for townsfolk:
 
 - Each eats 2 different foods a day and 1 more of the third kind, 3 in all. With one kind only, the need is half met.
-- Eight of them burn 1 wood a day. If there is too little for everybody, townsfolk get theirs first, then peasants.
+- Eight of them burn 1 wood a day. Whatever there is too little of, townsfolk get theirs first, then peasants.
 - Each has 1 beer and 1 cider a day. With only one of the two, the want is half met. Everybody has a first drink before anybody has a second.
 - A church and an alehouse each give half of the community they want. Peasants are content with either.
 - Each takes 1 craft a day.
@@ -170,6 +178,35 @@ With all needs supplied a pop has **35%** happiness. Wants fill the rest.
 | Content | 50–75% | None: the default level |
 | Unhappy | 25–50% | −10% work speed |
 | Rebellious | 0–25% | −20% work speed, and a chance of causing **shenanigans** |
+
+### Money
+
+Those who make goods live off what is sold. The treasury is the player's: it takes taxes, and pays salaries.
+
+1. **The market:** people buy what they need first (food, then wood), then what they want (another kind of food,
+   drinks, crafts), as far as their money goes. A portion of anything costs 1 coin, as does a home's wood for a day,
+   which those who share it split.
+2. **Sales tax** is the treasury's share of all that is sold, the same everywhere (25% to begin with). The rest goes
+   to those who made the good that day, by how much of it they made. What was in stock already earns them nothing: the
+   treasury keeps all of that.
+3. **What workshops and farms use up** (grain for animals and beer, fruit, iron, tools and so on) the treasury buys from
+   those who made it, at the same price and tax. If it cannot afford a day's worth, they get nothing for it. What goes
+   into buildings is not bought.
+4. **Salaries** are set by job, the same in all villages, and paid each evening on top of any sales. To begin with
+   builders, priests, bartenders, diggers and miners get 4 coins a day, smiths 7, teachers 8, and all others nothing.
+   Builders with nothing to build are not paid.
+5. **Savings tax** takes a share of the money people have left each evening, set by class (5% to begin with).
+
+- The treasury starts with 500 coins and is shared by all villages. Everybody comes with 20, and
+  takes what they have if they leave. No other money is made or lost, so a growing village gets its money from newcomers.
+- **What people ask for:** peasants 1.25 a day and townsfolk 2.25, and 0.50 more for each level of education. Of those
+  who earn less, one in ten quits each day.
+- **Choosing a job:** the idle take whatever would earn them the most, salary and sales together, of the open jobs
+  they may do. One person a day leaves a job for one that earns more.
+- Nobody takes a job while there is no food or no wood to buy, unless the job makes some.
+- A new building opens all its posts, but a quarry or an iron mine only 3 of its 10, as the treasury pays them.
+- **If the treasury runs dry,** everybody gets the same part of their salary, nobody is taken on, and one in ten
+  quits each day until all are paid in full.
 
 ### Literacy
 
