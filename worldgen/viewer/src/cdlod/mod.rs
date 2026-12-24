@@ -439,7 +439,8 @@ pub struct CdlodRenderer {
     frame_buf: wgpu::Buffer,
     synth_buf: wgpu::Buffer,
     cached_tile_rect: [f32; 4],
-    cached_shadow_key: [f32; 6],
+    cached_shadow_key: [f32; 7],
+    kept_shadow: Option<KeptShadow>,
     /// What the last frame was drawn from, its clock aside.
     last_inputs: Option<(FrameUniform, Deco, Vec<HouseInst>)>,
     /// The last frame's `look_key` (`GroundView::same_look`).
@@ -700,7 +701,8 @@ impl CdlodRenderer {
             frame_buf,
             synth_buf,
             cached_tile_rect: [f32::NAN; 4],
-            cached_shadow_key: [f32::NAN; 6],
+            cached_shadow_key: [f32::NAN; 7],
+            kept_shadow: None,
             last_inputs: None,
             last_look: None,
             settlements_rev: 0,
@@ -752,7 +754,7 @@ impl CdlodRenderer {
         self.river_bins_buf = None;
         self.starts_world.clear();
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
     }
 
@@ -1147,7 +1149,7 @@ impl CdlodRenderer {
         self.settle_villages();
         self.upload_rivers(device, segs);
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
         self.borders
             .load_world(device, queue, world, self.scale.cell_m as f32);
@@ -1247,7 +1249,7 @@ impl CdlodRenderer {
         self.stations = railways.stations();
         self.railways = railways;
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
         self.ground.forget();
     }
@@ -1406,7 +1408,7 @@ impl CdlodRenderer {
         }
         self.river_pending = None;
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
         self.ground.forget();
     }
@@ -1576,9 +1578,16 @@ impl CdlodRenderer {
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
         // stay pinned to the world while panning (stable shadow maps): a window centred
         // exactly on the focus slid its texels under the ground and every shadow edge crawled.
-        let shadow_core_half_m = half_width_m * 1.45;
+        // A zoom in play keeps the map for a few frames, in the window it was drawn in.
+        let zooming = self.ground.spread.look > 1
+            && self.last_look.is_some_and(|l| l[0] == yaw_deg && l[2] != half_width_m);
+        let kept = self.kept_shadow.filter(|k| {
+            zooming && !self.cached_shadow_key[0].is_nan() && k.serves(target_world, half_width_m, yaw_deg, self.settlements_rev)
+        });
+        let shadow_core_half_m = kept.map_or(half_width_m * if zooming { 1.45 * ZOOM_SHADOW_ROOM } else { 1.45 }, |k| k.core_half_m);
         let shadow_half_m = shadow_core_half_m * SHADOW_RES as f32 / SHADOW_CORE_RES as f32;
-        let (shadow_world, shadow_cell) = snap_to_shadow_texels(target_world, sun, shadow_core_half_m);
+        let shadow_target = kept.map_or(target_world, |k| k.target);
+        let (shadow_world, shadow_cell) = snap_to_shadow_texels(shadow_target, sun, shadow_core_half_m);
         let shadow_focus = origin.to_local(shadow_world);
         let sun_vp = build_sun_vp(shadow_focus, sun, shadow_half_m);
 
@@ -2026,8 +2035,10 @@ impl CdlodRenderer {
             yaw_deg,
             art_px_m,
             shadow_cell[2],
+            shadow_core_half_m,
         ];
-        let shadow_redrawn = trees_changed || self.cached_shadow_key != shadow_key || self.ground.settles();
+        let shadow_redrawn = kept.is_none()
+            && (trees_changed || self.cached_shadow_key != shadow_key || self.ground.settles());
         debug_assert!(!(still && shadow_redrawn && !self.ground.settles()), "the kept light was made with another shadow map");
         // A moving shadow leaves the ground lit where it lay in the last frame.
         if !shadow_redrawn && was && !movers && !self.movers_shadowed {
@@ -2054,6 +2065,13 @@ impl CdlodRenderer {
             self.forest.draw(&mut spass, &forest_bg, &house_buf, house_count, half_width_m, true);
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, true);
             self.cached_shadow_key = shadow_key;
+            self.kept_shadow = Some(KeptShadow {
+                target: target_world,
+                half_width_m,
+                core_half_m: shadow_core_half_m,
+                yaw_deg,
+                settlements_rev: self.settlements_rev,
+            });
         }
         // What moves is drawn over a copy of the kept map.
         if shadow_redrawn || movers || self.movers_shadowed {
@@ -2556,6 +2574,32 @@ impl CdlodRenderer {
             reach.along = [-level, level];
         }
         reach
+    }
+}
+
+/// How much wider than the view asks for a shadow map drawn while zooming is, so that it covers
+/// the next few frames too.
+const ZOOM_SHADOW_ROOM: f32 = 1.06;
+
+/// The view that the shadow map was last drawn for.
+#[derive(Clone, Copy)]
+struct KeptShadow {
+    target: DVec3,
+    half_width_m: f32,
+    core_half_m: f32,
+    yaw_deg: f32,
+    settlements_rev: u32,
+}
+
+impl KeptShadow {
+    /// Whether the map still does for a view zoomed a little since: it is covered, and the
+    /// map's texels are not much coarser than its own would be.
+    fn serves(&self, target: DVec3, half_width_m: f32, yaw_deg: f32, settlements_rev: u32) -> bool {
+        let zoom = half_width_m / self.half_width_m;
+        (0.86..=self.core_half_m / (1.45 * self.half_width_m) * 1.02).contains(&zoom)
+            && self.yaw_deg == yaw_deg
+            && self.settlements_rev == settlements_rev
+            && self.target.distance(target) < 0.03 * f64::from(half_width_m)
     }
 }
 

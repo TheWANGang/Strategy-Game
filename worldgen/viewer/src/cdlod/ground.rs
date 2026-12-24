@@ -252,15 +252,22 @@ impl Window {
 }
 
 /// The store's sides for a window of sides `want`: the present ones while it fits them, else
-/// grown in steps of STORE_STEP, as far as `max_points` allows.
-fn store_sides(have: [i32; 2], want: [i32; 2], max_points: i64) -> [i32; 2] {
+/// grown in steps of STORE_STEP, as far as `max_points` allows. `ahead`: how many times as wide
+/// the window gets by the end of this zoom octave (new sides mean all of it synthesised anew).
+fn store_sides(have: [i32; 2], want: [i32; 2], ahead: f32, max_points: i64) -> [i32; 2] {
     if want[0] <= have[0] && want[1] <= have[1] {
         return have;
     }
     let points = |n: [i32; 2]| n[0] as i64 * n[1] as i64;
-    // A quarter to spare where there is room: zooming within an octave takes that much more.
-    let up = |spare: i32| want.map(|n| (n + n / 4 * spare + STORE_STEP - 1) / STORE_STEP * STORE_STEP);
-    let step = if points(up(1)) <= max_points { up(1) } else { up(0) };
+    // (The window's sides grow by whole tiles.)
+    let up = |by: f32, tiles: i32| {
+        want.map(|n| ((n as f32 * by) as i32 + tiles * Window::TILE + STORE_STEP - 1) / STORE_STEP * STORE_STEP)
+    };
+    // Where not all of that fits: as much more, alike each way, as there is room for.
+    let most = (max_points as f32 / points(want).max(1) as f32).sqrt().max(1.0);
+    let full = want.map(|n| ((n as f32 * most) as i32 / BLOCK * BLOCK).max(n));
+    let wide = up(ahead, 2);
+    let step = if points(wide) <= max_points { wide } else { full };
     let grown = [step[0].max(have[0]), step[1].max(have[1])];
     // A strip that turned from one axis to the other needs no square to hold both.
     if points(grown) <= max_points && points(grown) <= 2 * points(step) {
@@ -546,7 +553,7 @@ impl Ground {
         // move every slot (each point says which it is, so what is left behind is synthesised
         // again), so they leave it room to spare; only a store that is too small is allocated anew.
         let have = self.store.as_ref().map_or([0; 2], |(_, n)| *n);
-        let sides = store_sides(have, win.room(), STORE_ROOM_POINTS.min(bound));
+        let sides = store_sides(have, win.room(), grow.exp2(), STORE_ROOM_POINTS.min(bound));
         let bytes_wanted = sides[0] as u64 * sides[1] as u64 * 64;
         if self.store.as_ref().is_none_or(|(b, _)| b.size() < bytes_wanted) {
             self.drop_store();
@@ -876,12 +883,30 @@ mod tests {
     #[test]
     fn panning_and_zooming_keep_the_store() {
         let mut r = reach(45.0, [-120.0, 110.0]);
-        let first = store_sides([0; 2], Window::place(&r, 0.25, STORE_MAX_POINTS).room(), STORE_ROOM_POINTS);
+        let first = store_sides([0; 2], Window::place(&r, 0.25, STORE_MAX_POINTS).room(), 1.2, STORE_ROOM_POINTS);
         for k in 0..50 {
             r.at[0] += 3.7;
             r.along[1] = 110.0 - k as f32;
             r.half_across = 70.0 - k as f32 * 0.5;
-            assert_eq!(store_sides(first, Window::place(&r, 0.25, STORE_MAX_POINTS).room(), STORE_ROOM_POINTS), first);
+            assert_eq!(store_sides(first, Window::place(&r, 0.25, STORE_MAX_POINTS).room(), 1.2, STORE_ROOM_POINTS), first);
+        }
+    }
+
+    /// Zooming out from anywhere in an octave to its end needs no new sides on the way.
+    #[test]
+    fn zooming_out_an_octave_keeps_the_store() {
+        for from in [1.0f32, 1.3, 1.7] {
+            let window = |zoom: f32| {
+                let mut r = reach(45.0, [-60.0 * zoom, 55.0 * zoom]);
+                r.half_across = 45.0 * zoom;
+                r.margin = 30.0 * zoom;
+                Window::place(&r, 0.25, STORE_MAX_POINTS).room()
+            };
+            let first = store_sides([0; 2], window(from), 2.0 / from, STORE_ROOM_POINTS);
+            for k in 0..=20 {
+                let zoom = from + (2.0 - from) * k as f32 / 20.0;
+                assert_eq!(store_sides(first, window(zoom), 2.0 / zoom, STORE_ROOM_POINTS), first, "from {from} to {zoom}");
+            }
         }
     }
 
@@ -891,7 +916,7 @@ mod tests {
         let mut have = [0; 2];
         for yaw in (0..360).step_by(15) {
             let w = Window::place(&reach(yaw as f32, [-150.0, 60.0]), 0.5, STORE_MAX_POINTS);
-            have = store_sides(have, w.room(), STORE_ROOM_POINTS);
+            have = store_sides(have, w.room(), 1.2, STORE_ROOM_POINTS);
             assert!(have[0] as i64 * have[1] as i64 <= STORE_ROOM_POINTS);
             let mut taken = vec![false; (have[0] * have[1]) as usize];
             for j in 0..w.n[1] {
