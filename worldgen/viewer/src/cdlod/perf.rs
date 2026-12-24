@@ -5,7 +5,8 @@
 //! Two builds, or one build with two shader folders (`VIEWER_SHADER_DIR`), draw the same
 //! pictures exactly when their hashes agree: `tools/perf.py` runs and compares them.
 //!
-//! Options: `--sites start,wood,peak,mouth`, `--zooms 70,300,...` (half widths, m),
+//! Options: `--sites start,wood,peak,mouth` (or `ship`, `flock0`, `pack0`, `rail-train`, `bird-kite`...,
+//! with what they need switched on), `--zooms 70,300,...` (half widths, m),
 //! `--moves still,pan,zoom,turn`, `--frames 12`, `--size 1920x1080`, `--seed 42`,
 //! `--preset continents`, `--repeat 1`, `--no-hash`, `--dump dir` (raw RGBA frames),
 //! `--fps 60` (the clock's and the moves' step), `--fresh` (forget all that is kept between
@@ -103,7 +104,7 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
     let world_ms = t0.elapsed().as_millis();
     let scale = ScaleConfig::default();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends: wgpu::Backends::PRIMARY,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -138,9 +139,11 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
     };
     let mut json = String::from("{\"frames\":[\n");
     let mut first = true;
+    // Movers are looked up where the frames' clock has them.
+    r.time_override_s = Some(100.0);
     for _ in 0..repeat {
         for site in &sites {
-            let focus = pick_focus_site(&world, &scale, site);
+            let focus = r.railway_site(site).unwrap_or_else(|| pick_focus_site(&world, &scale, site));
             for &half in &zooms {
                 for kind in &moves {
                     // Two frames where the move starts, so it finds what a player's camera
