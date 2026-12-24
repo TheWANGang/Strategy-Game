@@ -329,7 +329,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     });
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends: wgpu::Backends::PRIMARY,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -392,7 +392,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
             let tf = std::time::Instant::now();
             renderer.render_snapshot(&device, &queue, t, half_w, yaw, pitch, w, h)?;
             ms.push(tf.elapsed().as_secs_f64() * 1000.0);
-            if let Some(g) = renderer.gpu_times(&device) {
+            if let Some(g) = renderer.gpu_times(&device, &queue) {
                 gpu.push(g);
             }
         }
@@ -443,7 +443,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
     let mut target = pick_focus_site(&world, &scale, focus_tag);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends: wgpu::Backends::PRIMARY,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -517,7 +517,7 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
     println!("focus {:.0} {:.0}", focus.x, focus.z);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends: wgpu::Backends::PRIMARY,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -605,7 +605,7 @@ pub fn run_coast_eval(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends: wgpu::Backends::PRIMARY,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

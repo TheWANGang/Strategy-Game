@@ -4,7 +4,8 @@
 //!   2. forest (forest.rs): forest map, tree parts, prop sites;
 //!   3. shadow map: ground mesh, trees, houses, props seen from the sun;
 //!   4. ground light: every dab lit once against the stored world and the shadow map;
-//!   5. G-buffer: the ground mesh reads its lit dabs; trees, houses, props are traced;
+//!   5. G-buffer: trees, houses, props are traced once per dab into an atlas (things.rs), which
+//!      is laid down first; the ground mesh round them reads its lit dabs;
 //!   6. compose (cdlod_light.wgsl): standing things lit per pixel, borders, sky.
 //! Headless tools (snapshots, sweeps, coast evaluation) are in tools.rs.
 
@@ -32,6 +33,7 @@ pub mod settlement;
 pub mod shaders;
 mod boats;
 mod ships;
+mod things;
 pub mod weather;
 mod gpu;
 mod forest;
@@ -164,6 +166,7 @@ struct FrameUniform {
     cam_up: [f32; 4],
     hearth: [f32; 4],
     weather: [[f32; 4]; 2],
+    screen: [f32; 4],
 }
 
 #[repr(C)]
@@ -291,6 +294,7 @@ struct ForestUniform {
     view: [f32; 4],  // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses
     size: [f32; 4],  // xy: G-buffer size, zw: shadow map size
     landmarks: [[f32; 4]; 8],
+    atlas: [f32; 4], // things.rs `atlas_uniform`
 }
 
 /// How far the search for places in a parcel has come.
@@ -354,6 +358,8 @@ pub struct CdlodRenderer {
     river_segs: Vec<RiverSegment>,
     /// Trees, houses, props and smoke (forest.rs).
     forest: forest::Forest,
+    things: things::Things,
+    things_light_pipeline: wgpu::RenderPipeline,
     /// GPU time per pass (CDLOD_GPU_TIMES, where the adapter has timestamps).
     prof: Option<GpuTimes>,
     /// Ground elevation per world cell (m, before relief scale), for the forest layer's top.
@@ -415,6 +421,9 @@ pub struct CdlodRenderer {
     stations: Vec<settlement::House>,
     /// The shadow map holds trains, so it is made up again next frame.
     movers_shadowed: bool,
+    /// Where people's shadows lay in the last frame, and whether anything bigger moved.
+    people_shadows: Vec<[f32; 3]>,
+    others_moved: bool,
     /// Goes up whenever a settlement changes: the ground drawn under it is kept till then.
     settlements_rev: u32,
     /// Which settlements are still being eased.
@@ -424,7 +433,7 @@ pub struct CdlodRenderer {
     clock: web_time::Instant,
     time_override_s: Option<f32>,
     pub weather: weather::Weather,
-    light_pipeline: wgpu::RenderPipeline,
+    compose: Compose,
     shadow_tex: wgpu::Texture,
     shadow_view: wgpu::TextureView,
     /// The shadow map without what moves by itself: it is kept while the view stands, and
@@ -435,7 +444,8 @@ pub struct CdlodRenderer {
     frame_buf: wgpu::Buffer,
     synth_buf: wgpu::Buffer,
     cached_tile_rect: [f32; 4],
-    cached_shadow_key: [f32; 6],
+    cached_shadow_key: [f32; 7],
+    kept_shadow: Option<KeptShadow>,
     /// What the last frame was drawn from, its clock aside.
     last_inputs: Option<(FrameUniform, Deco, Vec<HouseInst>)>,
     /// The last frame's `look_key` (`GroundView::same_look`).
@@ -598,32 +608,45 @@ impl CdlodRenderer {
             label: Some("cdlod light"),
             source: wgpu::ShaderSource::Wgsl(shaders::source(1)),
         });
-        let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cdlod light layout"),
-            bind_group_layouts: &[Some(&light_bgl)],
-            immediate_size: 0,
-        });
-        let light_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod light pipeline"),
-            layout: Some(&light_layout),
-            vertex: wgpu::VertexState {
-                module: &light_shader,
-                entry_point: Some("vs_light"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &light_shader,
-                entry_point: Some("fs_light"),
-                targets: &[gbuf_target()],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let things = things::Things::new(device);
+        let light_pipeline = |label, entry, group: &wgpu::BindGroupLayout, constants: &[(&str, f64)]| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(&light_bgl), Some(group)],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &light_shader,
+                    entry_point: Some("vs_light"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &light_shader,
+                    entry_point: Some(entry),
+                    targets: &[gbuf_target()],
+                    compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let things_light_pipeline = light_pipeline("cdlod things light pipeline", "fs_things_light", things.layout(), &[]);
+        let compose = |label, fire: bool, all: bool| {
+            let on = |b| f64::from(u8::from(b));
+            light_pipeline(label, "fs_light", things.lit_layout(), &[("AIR", on(all)), ("FIRE", on(fire)), ("DIRECT", on(all))])
+        };
+        let compose = Compose {
+            lean: compose("cdlod light pipeline, lean", false, false),
+            fire: compose("cdlod light pipeline, fire", true, false),
+            all: compose("cdlod light pipeline", true, true),
+        };
 
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod frame uniform"),
@@ -650,6 +673,8 @@ impl CdlodRenderer {
             heights_pending: None,
             river_segs: Vec::new(),
             forest,
+            things,
+            things_light_pipeline,
             prof: None,
             elev_cells: Vec::new(),
             deco_buf,
@@ -679,6 +704,8 @@ impl CdlodRenderer {
             rail_ground_buf,
             stations: Vec::new(),
             movers_shadowed: false,
+            people_shadows: Vec::new(),
+            others_moved: false,
             village_density: std::env::var("VILLAGE_DENSITY")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -686,7 +713,7 @@ impl CdlodRenderer {
             clock: web_time::Instant::now(),
             time_override_s: None,
             weather: weather::Weather::from_env(),
-            light_pipeline,
+            compose,
             shadow_tex,
             shadow_view,
             still_shadow_tex,
@@ -695,7 +722,8 @@ impl CdlodRenderer {
             frame_buf,
             synth_buf,
             cached_tile_rect: [f32::NAN; 4],
-            cached_shadow_key: [f32::NAN; 6],
+            cached_shadow_key: [f32::NAN; 7],
+            kept_shadow: None,
             last_inputs: None,
             last_look: None,
             settlements_rev: 0,
@@ -747,7 +775,7 @@ impl CdlodRenderer {
         self.river_bins_buf = None;
         self.starts_world.clear();
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
     }
 
@@ -1142,7 +1170,7 @@ impl CdlodRenderer {
         self.settle_villages();
         self.upload_rivers(device, segs);
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
         self.borders
             .load_world(device, queue, world, self.scale.cell_m as f32);
@@ -1242,7 +1270,7 @@ impl CdlodRenderer {
         self.stations = railways.stations();
         self.railways = railways;
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
         self.ground.forget();
     }
@@ -1401,7 +1429,7 @@ impl CdlodRenderer {
         }
         self.river_pending = None;
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
         self.ground.forget();
     }
@@ -1521,7 +1549,7 @@ impl CdlodRenderer {
             };
             self.g_albedo_view = Some(mk_tex("cdlod g_albedo", wgpu::TextureFormat::Rgba8Unorm));
             self.g_norm_view = Some(mk_tex("cdlod g_normal", wgpu::TextureFormat::Rgba8Unorm));
-            self.g_dab_view = Some(mk_tex("cdlod g_dab", wgpu::TextureFormat::Rgba32Float));
+            self.g_dab_view = Some(mk_tex("cdlod g_dab", wgpu::TextureFormat::Rgba16Float));
             self.g_depth_view = Some(mk_tex("cdlod g_depth", wgpu::TextureFormat::Depth32Float));
             self.g_size = [g_w, g_h];
         }
@@ -1571,9 +1599,19 @@ impl CdlodRenderer {
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
         // stay pinned to the world while panning (stable shadow maps): a window centred
         // exactly on the focus slid its texels under the ground and every shadow edge crawled.
-        let shadow_core_half_m = half_width_m * 1.45;
+        let shadow_wants_m = half_width_m * shadow_reach(sun, cam_right, eye_dir, aspect);
+        // A zoom in play keeps the map for a few frames, in the window it was drawn in.
+        let zooming = self.ground.spread.look > 1
+            && self.last_look.is_some_and(|l| l[0] == yaw_deg && l[2] != half_width_m);
+        let kept = self.kept_shadow.filter(|k| {
+            zooming
+                && !self.cached_shadow_key[0].is_nan()
+                && k.serves(target_world, half_width_m, shadow_wants_m, yaw_deg, self.settlements_rev)
+        });
+        let shadow_core_half_m = kept.map_or(shadow_wants_m * if zooming { ZOOM_SHADOW_ROOM } else { 1.0 }, |k| k.core_half_m);
         let shadow_half_m = shadow_core_half_m * SHADOW_RES as f32 / SHADOW_CORE_RES as f32;
-        let (shadow_world, shadow_cell) = snap_to_shadow_texels(target_world, sun, shadow_core_half_m);
+        let shadow_target = kept.map_or(target_world, |k| k.target);
+        let (shadow_world, shadow_cell) = snap_to_shadow_texels(shadow_target, sun, shadow_core_half_m);
         let shadow_focus = origin.to_local(shadow_world);
         let sun_vp = build_sun_vp(shadow_focus, sun, shadow_half_m);
 
@@ -1902,6 +1940,7 @@ impl CdlodRenderer {
                 w[1][3] = fire_heat * (1.0 - 0.45 * self.weather.rain);
                 w
             },
+            screen: [out_w as f32, out_h as f32, 0.0, 0.0],
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
@@ -1924,7 +1963,8 @@ impl CdlodRenderer {
 
         // Whatever moves by itself and throws a shadow.
         let shadowed_people = if crowd.throws_shadows() { citizen_count } else { 0 };
-        let movers = rail_all > rail_still || shadowed_people > 0 || ship_count > 0 || shadowed_birds > 0;
+        let others_move = rail_all > rail_still || ship_count > 0 || shadowed_birds > 0;
+        let movers = others_move || shadowed_people > 0;
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -1994,6 +2034,7 @@ impl CdlodRenderer {
                 house_count,
                 citizen_count,
                 out: [out_w, out_h],
+                dab_px: dab_px(half_width_m, out_w),
                 hearth,
                 marks: [deco_counts[0], deco_counts[1], self.settlements_rev],
                 has_cover: self.cover_view.is_some(),
@@ -2020,13 +2061,25 @@ impl CdlodRenderer {
             yaw_deg,
             art_px_m,
             shadow_cell[2],
+            shadow_core_half_m,
         ];
-        let shadow_redrawn = trees_changed || self.cached_shadow_key != shadow_key || self.ground.settles();
+        let shadow_redrawn = kept.is_none()
+            && (trees_changed || self.cached_shadow_key != shadow_key || self.ground.settles());
         debug_assert!(!(still && shadow_redrawn && !self.ground.settles()), "the kept light was made with another shadow map");
-        // A moving shadow leaves the ground lit where it lay in the last frame.
-        if !shadow_redrawn && was && !movers && !self.movers_shadowed {
-            self.ground.keep_light(queue);
+        // The ground is lit anew where people's shadows lie or lay in the last frame, and all of
+        // it where anything bigger moves. A zoom's blocks are lit as their looks are renewed.
+        let mut people_shadows = Vec::new();
+        if shadowed_people > 0 {
+            people_shadows = crowd.shadow_circles(sun, 2.0 * shadow_core_half_m / SHADOW_CORE_RES as f32);
         }
+        let shadows_now = people_shadows.len();
+        people_shadows.append(&mut self.people_shadows);
+        if !shadow_redrawn && (was || kept.is_some()) && !others_move && !self.others_moved {
+            self.ground.keep_light(queue, &people_shadows);
+        }
+        people_shadows.truncate(shadows_now);
+        self.people_shadows = people_shadows;
+        self.others_moved = others_move;
         if shadow_redrawn {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
@@ -2048,6 +2101,13 @@ impl CdlodRenderer {
             self.forest.draw(&mut spass, &forest_bg, &house_buf, house_count, half_width_m, true);
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, true);
             self.cached_shadow_key = shadow_key;
+            self.kept_shadow = Some(KeptShadow {
+                target: target_world,
+                half_width_m,
+                core_half_m: shadow_core_half_m,
+                yaw_deg,
+                settlements_rev: self.settlements_rev,
+            });
         }
         // What moves is drawn over a copy of the kept map.
         if shadow_redrawn || movers || self.movers_shadowed {
@@ -2080,6 +2140,21 @@ impl CdlodRenderer {
 
         // Ground stage 3: light each dab (after the shadow map).
         self.ground.light(&mut encoder, &scene_bg, &gf, self.prof_c(6));
+
+        // What stands on the ground, traced once per dab (things.rs).
+        let draw_things = |pass: &mut wgpu::RenderPass<'_>| {
+            pass.set_bind_group(0, &scene_bg, &[]);
+            self.forest.draw(pass, &forest_bg, &house_buf, house_count, half_width_m, false);
+            self.forest.draw_rail(pass, &forest_bg, &rail_buf, 0..rail_all, false);
+            self.forest.draw_citizens(pass, &forest_bg, &citizen_buf, citizen_count, false);
+            self.forest.draw_ships(pass, &forest_bg, &ship_buf, ship_count, false);
+            self.forest.draw_birds(pass, &forest_bg, &bird_buf, bird_count, false);
+            self.forest.draw_puffs(pass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
+        };
+        let things_times = render_times(&self.prof, 9);
+        let things_pass = self.things.begin(device, queue, &mut encoder, [out_w, out_h], dab_px(half_width_m, out_w), things_times);
+        let in_atlas = things_pass.map(|mut pass| draw_things(&mut pass)).is_some();
+        self.things.mark(&mut encoder, self.prof_r(11));
 
         // Pass 2: G-buffer of dabs: material, tone, normal, depth, and each pixel's dab centre.
         let g_albedo_view = self.g_albedo_view.as_ref().unwrap();
@@ -2138,14 +2213,16 @@ impl CdlodRenderer {
                 multiview_mask: None,
             });
             rpass.set_bind_group(0, &scene_bg, &[]);
+            // Things first: the ground they hide is then never shaded.
+            if in_atlas {
+                self.things.draw(&mut rpass);
+                rpass.set_bind_group(0, &scene_bg, &[]);
+            }
             self.ground.draw(&mut rpass, &gf);
-            self.ground.draw_plants(&mut rpass, &gf, half_width_m, art_px_m);
-            self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
-            self.forest.draw_rail(&mut rpass, &forest_bg, &rail_buf, 0..rail_all, false);
-            self.forest.draw_citizens(&mut rpass, &forest_bg, &citizen_buf, citizen_count, false);
-            self.forest.draw_ships(&mut rpass, &forest_bg, &ship_buf, ship_count, false);
-            self.forest.draw_birds(&mut rpass, &forest_bg, &bird_buf, bird_count, false);
-            self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
+            self.ground.draw_plants(&mut rpass, &gf);
+            if !in_atlas {
+                draw_things(&mut rpass);
+            }
         }
 
         // Pass 3: compose the picture from the G-buffer.
@@ -2168,6 +2245,7 @@ impl CdlodRenderer {
                 wgpu::BindGroupEntry { binding: 9, resource: self.borders.buf.as_entire_binding() },
             ],
         });
+        self.things.light(&mut encoder, &self.things_light_pipeline, &light_bg, self.prof_r(10));
         {
             let mut lpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod light pass"),
@@ -2185,12 +2263,18 @@ impl CdlodRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            lpass.set_pipeline(&self.light_pipeline);
+            lpass.set_pipeline(if self.weather.in_view(half_width_m) || !self.things.lights() {
+                &self.compose.all
+            } else if hearth[3] >= 0.5 && art_px_m <= 1.0 {
+                &self.compose.fire
+            } else {
+                &self.compose.lean
+            });
             lpass.set_bind_group(0, &light_bg, &[]);
+            lpass.set_bind_group(1, self.things.lit(), &[]);
             lpass.draw(0..3, 0..1);
         }
 
-        self.resolve_gpu_times(&mut encoder);
         queue.submit([encoder.finish()]);
         view_dump::record_frame(
             self,
@@ -2509,10 +2593,13 @@ impl CdlodRenderer {
         for sy in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
             for sx in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
                 let p0 = at + cam_right * (sx * half_width_m) + cam_up * (sy * hh);
-                let mut t = max_t;
+                // Measured from where the line of sight meets level ground, which from the edges
+                // of a wide view is a long way off.
+                let mid_t = (at.y - p0.y) / eye_dir.y.max(0.2);
+                let mut t = mid_t + max_t;
                 let mut above = (p0 + eye_dir * t).y;
                 let mut met = false;
-                while t >= -max_t {
+                while t >= mid_t - max_t {
                     let p = p0 + eye_dir * t;
                     let (low, high) = band(p.x, p.z);
                     if met && p.y < low {
@@ -2533,7 +2620,51 @@ impl CdlodRenderer {
         if reach.along[0] > reach.along[1] {
             reach.along = [-level, level];
         }
-        reach
+        reach.within([self.world_w_cells as f32 * cell, self.world_h_cells as f32 * cell])
+    }
+}
+
+/// How much wider than the view asks for a shadow map drawn while zooming is, so that it covers
+/// the next few frames too.
+const ZOOM_SHADOW_ROOM: f32 = 1.18;
+
+/// Half the side of the shadow map's window, in half widths of the view: all the ground on
+/// screen lies in it, corners too, whatever the window's shape and the turn.
+fn shadow_reach(sun: Vec3, cam_right: Vec3, eye_dir: Vec3, aspect: f32) -> f32 {
+    let right = (-sun).cross(Vec3::Y).normalize_or(Vec3::X);
+    let up = right.cross(-sun).normalize_or(Vec3::Y);
+    // Half the view's height, laid along the ground.
+    let deep = Vec3::new(eye_dir.x, 0.0, eye_dir.z).normalize_or(Vec3::Z) / (aspect * eye_dir.y.max(0.2));
+    let reach = |axis: Vec3| axis.dot(cam_right).abs() + axis.dot(deep).abs();
+    (reach(right).max(reach(up)) * 1.01).max(1.45)
+}
+
+/// The compose pass (cdlod_light.wgsl `fs_light`), built for what a frame can hold.
+struct Compose {
+    /// Clear air, no fire near, things lit in their atlas: most frames.
+    lean: wgpu::RenderPipeline,
+    fire: wgpu::RenderPipeline,
+    all: wgpu::RenderPipeline,
+}
+
+/// The view that the shadow map was last drawn for.
+#[derive(Clone, Copy)]
+struct KeptShadow {
+    target: DVec3,
+    half_width_m: f32,
+    core_half_m: f32,
+    yaw_deg: f32,
+    settlements_rev: u32,
+}
+
+impl KeptShadow {
+    /// Whether the map still does for a view zoomed a little since: it is covered, and the
+    /// map's texels are not much coarser than its own would be.
+    fn serves(&self, target: DVec3, half_width_m: f32, wants_m: f32, yaw_deg: f32, settlements_rev: u32) -> bool {
+        half_width_m >= 0.78 * self.half_width_m
+            && f64::from(wants_m) + self.target.distance(target) <= f64::from(self.core_half_m)
+            && self.yaw_deg == yaw_deg
+            && self.settlements_rev == settlements_rev
     }
 }
 
@@ -2751,6 +2882,28 @@ fn snap_to_pixels(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The corners of the view have shadows too, in a window of any shape and at any turn.
+    #[test]
+    fn the_shadow_map_covers_the_views_corners() {
+        let (b, h) = sun_angles_deg();
+        let (b, h) = (b.to_radians(), h.to_radians());
+        let sun = Vec3::new(h.cos() * b.sin(), h.sin(), -h.cos() * b.cos()).normalize();
+        let half = 300.0;
+        let origin = FloatingOrigin::snapped(DVec3::ZERO, 16.0);
+        for aspect in [2.4, 1.78, 1.6, 1.33, 1.0, 0.56] {
+            for yaw in (0..360).step_by(15) {
+                let (view_proj, eye, right, _) = origin.ortho_view_proj(DVec3::ZERO, yaw as f32, 36.0, half, aspect);
+                let sun_vp = build_sun_vp(Vec3::ZERO, sun, half * shadow_reach(sun, right, eye, aspect));
+                for corner in [[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]] {
+                    let near = view_proj.inverse().project_point3(Vec3::new(corner[0], corner[1], 0.5));
+                    let ground = near - eye * (near.y / eye.y);
+                    let s = sun_vp.project_point3(ground);
+                    assert!(s.x.abs() <= 1.0 && s.y.abs() <= 1.0, "aspect {aspect}, yaw {yaw}: {s}");
+                }
+            }
+        }
+    }
 
     /// After snapping, a world point lands at the same place within its pixel whatever the
     /// target.

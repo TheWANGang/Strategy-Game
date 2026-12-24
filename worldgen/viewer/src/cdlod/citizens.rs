@@ -221,6 +221,23 @@ impl Crowd {
         self.px_m < SHADOW_PX_M
     }
 
+    /// The ground (world x, z, radius; m) that the people's shadows can lie on, under a sun in
+    /// direction `sun` and with a shadow map as fine as `texel_m`.
+    pub fn shadow_circles(&self, sun: glam::Vec3, texel_m: f32) -> Vec<[f32; 3]> {
+        let raised = (self.px_m as f32 * 0.8).clamp(0.5, 10.0); // `vs_citizen_shadow`
+        let away = -glam::Vec2::new(sun.x, sun.z) / sun.y.max(0.1);
+        self.people
+            .iter()
+            .flat_map(|p| {
+                let w = self.origin.origin_m + DVec3::new(p.pos_yaw[0].into(), 0.0, p.pos_yaw[2].into());
+                // (Half as long again, for ground that falls away.)
+                let part = away * (p.gait[2] * 1.2 + raised) * 1.5 / 8.0;
+                let r = part.length() + p.gait[2] * 0.5 + raised + 2.0 * texel_m;
+                [1.0, 3.0, 5.0, 7.0].map(|k| [w.x as f32 + part.x * k, w.z as f32 + part.y * k, r])
+            })
+            .collect()
+    }
+
     /// Whether a place reaching `radius_m` round `at` may have people in view.
     pub fn sees(&self, at: DVec2, radius_m: f64) -> bool {
         at.distance(self.target) < self.reach_m + radius_m

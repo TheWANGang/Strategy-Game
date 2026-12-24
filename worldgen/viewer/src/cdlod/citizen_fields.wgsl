@@ -59,7 +59,9 @@ fn citizen_turned(v: vec3<f32>, ahead: vec2<f32>) -> vec3<f32> {
 
 @vertex
 fn vs_citizen(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, c: CitizenF) -> CitizenV {
-    return citizen_vertex(vi, ii, c, u.view_proj, fu.size.xy, 0.0);
+    var o = citizen_vertex(vi, ii, c, u.view_proj, fu.size.xy, 0.0);
+    o.clip = to_atlas(o.clip, o.pos_yaw.xyz);
+    return o;
 }
 
 @vertex
@@ -172,7 +174,7 @@ fn fs_citizen(i: CitizenV) -> GOut {
     // The ground is drawn in dabs a pixel or so proud of its true height.
     let clip = u.view_proj * vec4<f32>(p + u.eye.xyz * 1.2 * fu.view.y, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 

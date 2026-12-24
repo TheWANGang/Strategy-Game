@@ -4,6 +4,8 @@ Interactive 2.5D isometric viewer for evaluating generated worlds, per
 [ADR 0024](../../docs/adr/presentation/0024-rendering-generated-worlds.md). It generates
 worlds in the browser (WebAssembly) and renders them with `wgpu` on **WebGPU**.
 
+**Changing what is drawn? Read [RENDERING.md](RENDERING.md) first**: how to keep it fast.
+
 Its own Cargo workspace, like `worldgen`, so the root workspace and CI are untouched.
 
 ## Try it
@@ -13,7 +15,10 @@ Published to GitHub Pages from the `explore/worldgen` branch by
 recent Chrome or Edge, Firefox 141+ on Windows, or Safari 26.
 
 Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 = 768×768,
-2 = 1024×1024).
+2 = 1024×1024). `&pixels=2` draws one pixel for every 2×2 on the screen (1 to 3, also View > Pixel size):
+much faster on a dense (Retina, 4K) screen, and chunkier. The world is drawn about 60 times a
+second at most, to spare batteries on faster screens; `&fps=30` sets another cap and `&fps=0`
+none (natively `VIEWER_FPS=30`). Input still draws at once.
 
 ## Controls
 
@@ -113,6 +118,8 @@ Natively (same code, Vulkan/Metal/DirectX):
 ```bash
 cargo run --release --manifest-path worldgen/viewer/Cargo.toml -- continents 42
 ```
+
+`VIEWER_PROFILE=1` prints where the window's frames spend their time, every two seconds.
 
 Tests (shader validation, and reading a generated world through the format):
 

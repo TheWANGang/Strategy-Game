@@ -13,15 +13,19 @@ from collections import defaultdict
 TIE = 4
 
 
+MOVES = ["still", "pan", "zoom", "zoom-in", "turn", "stop", "fling", "dive", "rise", "yoyo", "keys", "whip"]
+
+
 def load(paths):
     """{(site, half, move, frame): {"gpu": {pass: least ms}, "cpu": ms, "hash": set}}"""
     out = {}
     for p in paths:
         for r in json.load(open(p))["frames"]:
             k = (r["site"], r["half"], r["move"], r["f"])
-            o = out.setdefault(k, {"gpu": dict(r["gpu"]), "cpu": r["cpu"], "hash": set()})
+            o = out.setdefault(k, {"gpu": dict(r["gpu"]), "cpu": r["cpu"], "wall": r.get("wall", 0.0), "hash": set()})
             o["gpu"] = {n: min(v, o["gpu"][n]) for n, v in r["gpu"].items()}
             o["cpu"] = min(o["cpu"], r["cpu"])
+            o["wall"] = min(o["wall"], r.get("wall", 0.0))
             o["hash"].add(r["hash"])
     return out
 
@@ -37,17 +41,17 @@ def by_scene(run):
     g = defaultdict(list)
     for (site, half, move, _), r in run.items():
         g[(half, move)].append(r)
-    return dict(sorted(g.items(), key=lambda kv: (kv[0][0], ["still", "pan", "zoom", "turn"].index(kv[0][1]))))
+    return dict(sorted(g.items(), key=lambda kv: (kv[0][0], MOVES.index(kv[0][1]))))
 
 
 def show(paths):
     run = by_scene(load(paths))
     names = [n for n in next(iter(run.values()))[0]["gpu"] if n not in ("forest map", "frame")]
-    print(f"{'half m':>7} {'move':<6}" + "".join(f"{n[:11]:>12}" for n in names) + f"{'FRAME':>9}{'worst':>8}{'cpu':>7}")
+    print(f"{'half m':>7} {'move':<6}" + "".join(f"{n[:11]:>12}" for n in names) + f"{'FRAME':>9}{'worst':>8}{'cpu':>7}{'wall':>8}")
     for (half, move), rs in run.items():
         cells = "".join(f"{st.mean(r['gpu'][n] for r in rs):12.2f}" for n in names)
         fr = [r["gpu"]["frame"] for r in rs]
-        print(f"{half:7g} {move:<6}{cells}{st.mean(fr):9.2f}{max(fr):8.2f}{st.mean(r['cpu'] for r in rs):7.2f}")
+        print(f"{half:7g} {move:<6}{cells}{st.mean(fr):9.2f}{max(fr):8.2f}{st.mean(r['cpu'] for r in rs):7.2f}{st.mean(r['wall'] for r in rs):8.2f}")
 
 
 def ab(a_paths, b_paths):
@@ -70,6 +74,7 @@ def ab(a_paths, b_paths):
     for n in names:
         ma, mb = (st.mean(r["gpu"][n] for r in x.values()) for x in (a, b))
         print(f"  {n:<16}{ma:8.3f} -> {mb:8.3f}")
+    print("  {:<16}{:8.3f} -> {:8.3f}".format("(wall clock)", *(st.mean(r["wall"] for r in x.values()) for x in (a, b))))
     ties = sum(0 < n <= TIE for n in off.values())
     print(f"{len(bad)} of {len(off)} frames differ; {ties} by a depth tie (1-{TIE} squares of 32 px)")
     for k in sorted(bad, key=lambda k: -off[k])[:12]:

@@ -1,6 +1,18 @@
 // Ground stage 4, SURFACE: which dab each pixel shows (a coarse mesh on the lattice, then the nearest dab on screen); reads the lit dab.
 // Part of the TERRAIN module (shaders.rs): the files share one namespace.
 
+// How wide lattice point `c`'s dab has grown between two spacings (below).
+fn dab_grown(c: vec2<i32>, k: f32, grow: f32) -> f32 {
+    // Points on the coarse lattice (both indices even) are full. New ones each grow in
+    // over a short stretch of the zoom at their own (world-fixed, random) moment, so at
+    // any zoom almost every dab is whole and only a few are growing.
+    if ((c.x | c.y) & 1) == 0 {
+        return 1.0;
+    }
+    let r = hash2(c, 131u + u32(k + 64.0)) * 0.8 + 0.1;
+    return max(smoothstep(r - 0.1, r + 0.1, grow), 1e-3);
+}
+
 // Dabs: the ground is drawn as art pixels that belong to the world. It is a lattice of
 // world-fixed points, about one art pixel apart, and each point is a dab: a crisp square that
 // faces the camera, placed at screen-pixel precision. A pixel shows the ground as it is at
@@ -15,25 +27,25 @@
 //
 // `to_px` maps a ground offset (m) to a screen offset (pixels) on the fragment's tangent
 // plane: the inverse of the screen-space derivative of the ground position.
-fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>, art_px_m: f32) -> vec2<f32> {
-    let f = log2(max(art_px_m, 0.05));
-    let k = ceil(f);
-    let fine = exp2(k - 1.0);
-    let grow = k - f; // 0: only the coarse lattice; 1: the whole fine lattice
+fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>) -> vec2<f32> {
+    let k = lat.b.y;
+    let fine = lat.b.x;
+    let grow = lat.b.z; // 0: only the coarse lattice; 1: the whole fine lattice
     let base = vec2<i32>(round(xz / fine));
     var best = xz;
     var best_d = 1e9;
+    // No dab further off than the nearest point's own can win, however wide it has grown.
+    let near = abs(to_px * (vec2<f32>(base) * fine - xz));
+    let bound = max(near.x, near.y) / dab_grown(base, k, grow);
     for (var j = 0; j < 9; j++) {
         let c = base + vec2<i32>(j % 3 - 1, j / 3 - 1);
         let cxz = vec2<f32>(c) * fine;
         let off = abs(to_px * (cxz - xz));
-        // Points on the coarse lattice (both indices even) are full. New ones each grow in
-        // over a short stretch of the zoom at their own (world-fixed, random) moment, so at
-        // any zoom almost every dab is whole and only a few are growing.
-        let coarse = (c.x & 1) == 0 && (c.y & 1) == 0;
-        let r = hash2(c, 131u + u32(k + 64.0)) * 0.8 + 0.1;
-        let w = select(max(smoothstep(r - 0.1, r + 0.1, grow), 1e-3), 1.0, coarse);
-        let dd = max(off.x, off.y) / w;
+        let d = max(off.x, off.y);
+        if d > bound || d >= best_d {
+            continue;
+        }
+        let dd = d / dab_grown(c, k, grow);
         if dd < best_d {
             best_d = dd;
             best = cxz;
@@ -92,7 +104,7 @@ fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) 
         cmax = max(cmax, pclip);
     }
     let pad = (4.0 * f32(m) * fine + 48.0) / max(u.sun.w, 1.0);
-    if any(cmax < vec2<f32>(-1.0 - pad)) || any(cmin > vec2<f32>(1.0 + pad)) {
+    if any(cmax < vec2<f32>(-1.0 - pad)) || any(cmin > vec2<f32>(1.0 + pad)) || !in_strip(vec2<f32>(tc), STRIP_TILE_PAD) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
@@ -111,8 +123,7 @@ fn fs_lattice(i: GridOut) -> GOut {
     let jy = dpdy(i.world_xz);
     let det = jx.x * jy.y - jy.x * jx.y;
     let to_px = mat2x2<f32>(vec2<f32>(jy.y, -jx.y), vec2<f32>(-jy.x, jx.x)) * (1.0 / select(det, 1e-6, abs(det) < 1e-9));
-    let art = max(u.eye.w, GROUND_PX_MIN_M);
-    let xz = dab_at(i.world_xz, to_px, art);
+    let xz = dab_at(i.world_xz, to_px);
     let fine = lat.b.x;
     let c = vec2<i32>(round(xz / fine));
     var pt = lat_pts[lat_slot(c)];
@@ -205,7 +216,7 @@ fn fs_lattice(i: GridOut) -> GOut {
     var o: GOut;
     o.albedo = albedo;
     o.normal = normal;
-    o.dab = vec4<f32>(xz.x - u.origin.x, dab_y, xz.y - u.origin.z, 3.0);
+    o.dab = dab_pack(vec3<f32>(xz.x - u.origin.x, dab_y, xz.y - u.origin.z), 3.0, i.clip.xy, i.clip.z);
     return o;
 }
 
@@ -219,7 +230,7 @@ fn vs_lattice_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti
     let tc = lat_clamp(t0 + 4 * m);
     let tcx = vec2<f32>(tc) * fine;
     let tclip = u.sun_view_proj * vec4<f32>(tcx.x - u.origin.x, surface_y(lat_pts[lat_slot(tc)].f0), tcx.y - u.origin.z, 1.0);
-    if any(abs(tclip.xy) > vec2<f32>(1.25)) {
+    if any(abs(tclip.xy) > vec2<f32>(1.25)) || !in_strip(vec2<f32>(tc), STRIP_TILE_PAD) {
         return vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     let c = lat_clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m);

@@ -13,3 +13,7 @@ merge directly, and report that no pull request was created. A user may
 explicitly authorize a direct push to `main`; only do this when repository
 permissions and policies allow it, and prefer squashing the task's commits into
 one commit before pushing.
+
+Before changing anything the world viewer draws (`worldgen/viewer`), read
+[its rendering guide](../worldgen/viewer/RENDERING.md): what makes that code fast, and what to
+measure and report in the pull request.

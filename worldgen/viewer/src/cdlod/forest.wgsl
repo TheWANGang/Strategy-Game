@@ -15,11 +15,44 @@
 // each dab is the object as seen along the ray through the dab's centre. A dab is one
 // depth, one normal, one colour; the light pass shades it once (g_dab: its centre).
 
-// The centre (in pixels) of the dab holding pixel `frag`, on the dab grid anchored at the
-// local point `anchor`.
-fn dab_centre(frag: vec2<f32>, anchor: vec3<f32>) -> vec2<f32> {
+// The pixel corner the dab grid anchored at the local point `anchor` is laid from.
+fn dab_anchor(anchor: vec3<f32>) -> vec2<f32> {
     let c = u.view_proj * vec4<f32>(anchor, 1.0);
-    let a = round(vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * fu.size.xy);
+    return round(vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * fu.size.xy);
+}
+
+// The atlas (things.rs) has a tile for each way a dab grid can lie over the pixels, and a texel
+// for each dab. Texel (k, l) of tile (x, y) is the dab from pixel (x + (k - 1) n, y + (l - 1) n).
+
+// A corner of an object's screen box, moved to the object's tile and kept within it.
+fn to_atlas(clip: vec4<f32>, anchor: vec3<f32>) -> vec4<f32> {
+    if fu.atlas.z < 0.5 || all(clip == NO_CLIP) {
+        return clip;
+    }
+    let n = dab_px();
+    let a = dab_anchor(anchor);
+    let tile = a - n * floor(a / n);
+    let px = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5) * fu.size.xy;
+    let at = (tile * fu.atlas.xy + clamp((px - tile) / n + 1.0, vec2<f32>(0.0), fu.atlas.xy)) / (n * fu.atlas.xy);
+    return vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, clip.zw);
+}
+
+// A thing's dab as the G-buffer has it, or the atlas: there `at` is the dab's centre.
+fn thing_dab(p: vec3<f32>, frag: vec2<f32>, depth: f32) -> vec4<f32> {
+    if fu.atlas.z > 0.5 {
+        return dab_pack(p, 1.0, dab_centre(frag, vec3<f32>(0.0)), depth);
+    }
+    return dab_pack(p, 1.0, frag, depth);
+}
+
+// The centre (in screen pixels) of the dab drawn at `frag`: of its texel in the atlas, or of
+// the dab holding that pixel on the grid anchored at `anchor`.
+fn dab_centre(frag: vec2<f32>, anchor: vec3<f32>) -> vec2<f32> {
+    if fu.atlas.z > 0.5 {
+        let tile = floor(frag / fu.atlas.xy);
+        return tile + (floor(frag - tile * fu.atlas.xy) - 0.5) * dab_px();
+    }
+    let a = dab_anchor(anchor);
     return a + (floor((frag - a) / dab_px()) + 0.5) * dab_px();
 }
 
@@ -41,12 +74,12 @@ fn ray_from(inv: mat4x4<f32>, frag: vec2<f32>, size: vec2<f32>) -> array<vec3<f3
 struct GOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
-    @location(2) dab: vec4<f32>, // the dab's centre (local m), w = 1
+    @location(2) dab: vec4<f32>, // the dab's centre (frame.wgsl `dab_pack`)
     @builtin(frag_depth) depth: f32,
 }
 
 // A house hit: normal from its field, material from its painted parts.
-fn shade_house(p: vec3<f32>, h: HouseF, ground: vec2<f32>) -> GOut {
+fn shade_house(p: vec3<f32>, h: HouseF, ground: vec2<f32>, at: vec2<f32>) -> GOut {
     let px = fu.view.y;
     let f = house_frame(h, ground);
     let q = to_house(p, f);
@@ -76,7 +109,7 @@ fn shade_house(p: vec3<f32>, h: HouseF, ground: vec2<f32>) -> GOut {
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, at, o.depth);
     return o;
 }
 
@@ -169,7 +202,9 @@ fn part_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PartV {
 
 @vertex
 fn vs_part(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> PartV {
-    return part_vertex(vi, ii, u.view_proj, fu.size.xy);
+    var o = part_vertex(vi, ii, u.view_proj, fu.size.xy);
+    o.clip = to_atlas(o.clip, o.c.xyz);
+    return o;
 }
 
 @vertex
@@ -547,7 +582,7 @@ fn fs_part(i: PartV) -> GOut {
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 

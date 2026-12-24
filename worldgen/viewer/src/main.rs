@@ -6,6 +6,10 @@ mod app;
 mod cdlod;
 #[cfg(feature = "ui")]
 mod net;
+#[cfg(feature = "ui")]
+mod pacing;
+#[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+mod profile;
 mod regions;
 #[cfg(feature = "ui")]
 mod resources;
@@ -34,6 +38,12 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
         let supported = adapter.limits();
         wgpu::DeviceDescriptor {
             label: Some("world viewer device"),
+            #[cfg(not(target_arch = "wasm32"))]
+            required_features: if profile::wanted() {
+                adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+            } else {
+                wgpu::Features::empty()
+            },
             required_limits: wgpu::Limits {
                 max_texture_dimension_2d: 8192.min(supported.max_texture_dimension_2d),
                 // Large worlds need large per-cell storage buffers.

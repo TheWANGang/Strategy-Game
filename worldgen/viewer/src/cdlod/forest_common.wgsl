@@ -22,6 +22,7 @@ struct Forest {
     view: vec4<f32>,      // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses
     size: vec4<f32>,      // xy: G-buffer size, zw: shadow map size
     landmarks: array<vec4<f32>, 8>, // xz: local position, w: height (m)
+    atlas: vec4<f32>,     // xy: sides of a tile of the things' atlas, z: 1 where they are drawn into it (things.rs)
 }
 @group(1) @binding(0) var<uniform> fu: Forest;
 

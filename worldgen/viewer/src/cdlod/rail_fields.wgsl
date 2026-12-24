@@ -57,7 +57,9 @@ fn rail_vertex(vi: u32, r: RailF, vp: mat4x4<f32>, size: vec2<f32>, shadow: bool
 
 @vertex
 fn vs_rail(@builtin(vertex_index) vi: u32, r: RailF) -> RailV {
-    return rail_vertex(vi, r, u.view_proj, fu.size.xy, false);
+    var o = rail_vertex(vi, r, u.view_proj, fu.size.xy, false);
+    o.clip = to_atlas(o.clip, r.anchor.xyz);
+    return o;
 }
 
 @vertex
@@ -129,7 +131,7 @@ fn fs_rail(i: RailV) -> GOut {
     let near = u.eye.xyz * select(0.0, 1.5 * px, r.look.x == RAIL_TRACK || r.look.x >= RAIL_LOCO);
     let clip = u.view_proj * vec4<f32>(p + near, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 
@@ -162,7 +164,7 @@ fn vs_puff(@builtin(vertex_index) vi: u32, @location(5) centre: vec4<f32>, @loca
         o.clip = NO_CLIP;
         return o;
     }
-    o.clip = screen_box(u.view_proj, centre.xyz - centre.w, centre.xyz + centre.w, vi % 6u, fu.size.xy);
+    o.clip = to_atlas(screen_box(u.view_proj, centre.xyz - centre.w, centre.xyz + centre.w, vi % 6u, fu.size.xy), centre.xyz);
     return o;
 }
 
@@ -186,6 +188,6 @@ fn fs_puff(i: PuffV) -> GOut {
     o.normal = vec4<f32>(normalize(h.n * 0.6 + vec3<f32>(0.0, 0.55, 0.0)) * 0.5 + 0.5, 0.50);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
