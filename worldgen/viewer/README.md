@@ -59,9 +59,10 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   any; each home of four burns one wood. A hut makes less where there
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
 - Happy peasants who can read become townsfolk once a house is made into a townhouse for them. That opens
-  the brewery, alehouse, workshop, iron mine, blacksmith and schoolhouse; the quarry comes a little earlier, for the stone.
+  the brewery, alehouse, workshop, iron mine, blacksmith and schoolhouse.
   Quarries need stone (parcels with hills), mines iron (some with mountains). Tools double farms and
   quarries.
+- A cider press (2 cider makers) makes 40 cider a day out of 10 fruit, and a brewery as much beer out of 10 grain.
 - An animal farm (2 herders) makes 10 meat a day out of 3 grain for each. Animals get only what is
   left when 5 days' grain is put by for people.
 - Farms, orchards, animal farms, churches and trading posts cost wood. Asking for more farmers, keepers or herders than
@@ -72,7 +73,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - People are groups, not individuals: everybody with the same class, education and job is one
   entry with an amount ("Groups" in the panel). A need's bar settles at the share of people who
   have it met.
-- Food, warmth and a home are needs; a second kind of food, a church, drinks (not made yet) and a trading post wants. Needs make 35% of
+- Food, warmth and a home are needs; a second kind of food, a church, drinks and a trading post wants. Needs make 35% of
   happiness and wants the rest. Below 50% people work 10% slower, below 25% 20%; from 50%
   newcomers come, and from 75% people learn at church.
 - People without work, and builders with nothing to build, gather their own food and wood. Only

@@ -107,10 +107,10 @@ pub fn raise(w: &mut Town, _: &mut Vec<Event>) {
     }
 }
 
-/// Beer, crafts and tools are made out of other goods, as far as there are any to spare. Grain
+/// Cider, beer, crafts and tools are made out of other goods, as far as there are any to spare. Grain
 /// goes to the animals before it goes to the brewers.
 pub fn craft(w: &mut Town, _: &mut Vec<Event>) {
-    for job in [Job::Brewer, Job::Crafter, Job::Smith] {
+    for job in [Job::CiderMaker, Job::Brewer, Job::Crafter, Job::Smith] {
         w.turn(job);
     }
 }
@@ -129,8 +129,8 @@ fn shift(w: &mut Town, need: Need, share: impl Fn(&Group) -> Permille) {
     }
 }
 
-/// People eat ([`Town::meal`]), homes burn wood ([`Town::hearths`]), and people have a beer each
-/// and new crafts, from the stock, as far as it goes and all alike. Those who gather their own
+/// People eat ([`Town::meal`]), homes burn wood ([`Town::hearths`]), and people have a drink or
+/// two ([`Town::round`]) and new crafts, from the stock, as far as it goes and all alike. Those who gather their own
 /// ([`Town::gathers`]) always have the food they need and a fire. The first day there is no
 /// longer enough of a good for all who would have it is told, and not again until there has been.
 pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
@@ -152,26 +152,26 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     let homes = w.hearths();
     let burnt = homes.min(stock.get(Good::Wood));
     let warm = w.warm(burnt);
-    let (people, crafts) = (w.population(), w.wants_crafts());
-    let drunk = people.min(stock.get(Good::Beer));
+    let round = w.round(&stock);
+    let crafts = w.wants_crafts();
     let taken = crafts.min(stock.get(Good::Crafts));
     shift(w, Need::Food, but_for_own(meal.fed));
     shift(w, Need::Variety, |g| meal.varied[g.kind.class as usize]);
     shift(w, Need::Warmth, but_for_own(warm));
-    // Nothing makes wine or mead yet.
-    let beer = Permille::ratio(drunk, people);
-    shift(w, Need::Drinks, |g| met(g.kind.class, Need::Drinks, [beer]));
+    shift(w, Need::Drinks, |g| round.met[g.kind.class as usize]);
     shift(w, Need::Crafts, |_| Permille::ratio(taken, crafts));
 
     let food = Good::FOOD
         .into_iter()
         .zip(meal.eaten.into_iter().zip(meal.wanted));
+    let drinks = Good::DRINKS
+        .into_iter()
+        .zip(round.drunk.into_iter().zip(round.wanted));
     let others = [
         (Good::Wood, (burnt, homes)),
-        (Good::Beer, (drunk, people)),
         (Good::Crafts, (taken, crafts)),
     ];
-    for (good, (used, wanted)) in food.chain(others) {
+    for (good, (used, wanted)) in food.chain(drinks).chain(others) {
         // Of what there is none of, nobody expects any.
         let enough = used == wanted && w.stock().get(good) > 0;
         w.take_stock(good, used);
@@ -181,14 +181,17 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// A home, a seat in a church with priests or in an alehouse with bartenders and beer, and a
+/// A home, a seat in a church with priests or in an alehouse with bartenders and drinks, and a
 /// trading post are had or not. One trading post does for the whole village. The alehouses pour
-/// what beer is left when people have had theirs at home.
+/// what is left to drink when people have had theirs at home.
 pub fn services(w: &mut Town, _: &mut Vec<Event>) {
     let post = w.finished(BuildingKind::TradingPost).next().is_some();
     let people = w.population();
-    let poured = w.poured(w.stock().get(Good::Beer));
-    w.take_stock(Good::Beer, poured);
+    let pours = w.pours(&w.stock());
+    for (g, n) in Good::DRINKS.into_iter().zip(pours) {
+        w.take_stock(g, n);
+    }
+    let poured = pours.iter().sum();
     let (homes, seats, ale) = (
         Permille::ratio(w.beds(), people),
         Permille::ratio(w.seats(), people),
@@ -252,8 +255,8 @@ fn lesson(w: &mut Town, events: &mut Vec<Event>, at: Lessons, days: u32, from: E
 }
 
 /// Happy peasants who can read become townsfolk, whatever their job, as long as there is a bed in
-/// a finished townhouse for them. Once there is anybody who would, or who has, the player can
-/// build more ([`Stage`]).
+/// a finished townhouse for them. Once there is anybody who has, the player can build
+/// more ([`Stage`]).
 pub fn rise(w: &mut Town, events: &mut Vec<Event>) {
     let rising = w.rising();
     let homes = w.finished(BuildingKind::Townhouse);
@@ -278,9 +281,6 @@ pub fn rise(w: &mut Town, events: &mut Vec<Event>) {
             }
         }
         w.join(g);
-    }
-    if rising > 0 {
-        w.reach(Stage::Rising);
     }
     if w.of_class(Class::Townsfolk) > 0 {
         w.reach(Stage::Townsfolk);

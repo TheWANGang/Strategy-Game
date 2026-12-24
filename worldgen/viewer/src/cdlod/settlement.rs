@@ -372,6 +372,8 @@ pub enum Purpose {
     Blacksmith,
     /// A timbered hall under slate with a little bell tower at its end, behind a paved yard.
     Schoolhouse,
+    /// A thatched barn, an open shed for the press, casks, and a few apple trees behind.
+    CiderPress,
 }
 
 impl Purpose {
@@ -650,6 +652,7 @@ impl Parcel {
             Purpose::Mine => build_mine(&mut out, self),
             Purpose::Blacksmith => build_blacksmith(&mut out, self),
             Purpose::Schoolhouse => build_schoolhouse(&mut out, self),
+            Purpose::CiderPress => build_cider_press(&mut out, self),
         }
         self.pieces = out;
     }
@@ -2521,6 +2524,39 @@ fn build_workshop(out: &mut Pieces, t: &Parcel) {
     }
 }
 
+/// A cider press. PLACEHOLDER: made of parts there are already, and the press itself is not there.
+fn build_cider_press(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let flip = if hash01(seed, 0, 59) < 0.5 { -1.0 } else { 1.0 };
+    push_croft(out, t);
+
+    let (length, width) = (8.4 * s, 5.0 * s);
+    let barn = Volume { x: flip * (h.x - length * 0.5 - 1.2 * s), y: -h.y + width * 0.5 + 1.8 * s, turn: 0.0, length, width, wall: 3.0 * s, pitch: 0.8 };
+    let look = House { wall: Wall::Boards, roof: Roof::Thatch, age: 0.5, door: true, seed, ..PLAIN };
+    push_volume(out, on, &barn, look);
+    let back = barn.y + width * 0.5;
+    let shed = Volume { x: -flip * (h.x - 3.2 * s), y: back + 2.4 * s, turn: std::f64::consts::FRAC_PI_2, length: 5.4 * s, width: 4.2 * s, wall: 2.6 * s, pitch: 0.5 };
+    push_volume(out, on, &shed, House { kind: Kind::Arcade, door: false, seed: seed ^ 0x71, span: Span::from(0.35), ..look });
+    push_stack(out, on, Kind::Building, DVec2::new(flip * h.x * 0.3, back + 1.5 * s), DVec2::new(3.2, 1.2) * s, seed ^ 7, 0.6);
+    // Apple trees along the back.
+    for (j, i) in (0..2u32).flat_map(|j| (0..4u32).map(move |i| (j, i))) {
+        let own = seed ^ (j * 8 + i + 1).wrapping_mul(0x85EB_CA77);
+        let w = 5.0 + hash01(own, 0, 59);
+        let y = h.y - 4.2 - f64::from(j) * 7.0;
+        let q = on.croft(DVec2::new((f64::from(i) - 1.5) * 7.0, y));
+        let room = Volume { x: q.x, y: q.y, turn: 0.0, length: w, width: w, wall: 0.0, pitch: 0.0 };
+        let its = Rect { c: on.at(q.x, q.y), yaw: on.yaw, half: DVec2::splat(w * 0.5) };
+        let within = its.corners().into_iter().all(|c| t.distance(c) < 0.5);
+        let crowded = out.houses.iter().any(|o| o.kind == Kind::Grown && o.pos.distance(its.c) < w * 1.5);
+        if y < back + 1.0 || !within || crowded || !has_room(out, on, &room) {
+            continue;
+        }
+        let tree = House { kind: Kind::Grown, grown: Grown::Fruit, pos: on.at(q.x, q.y), yaw: on.yaw as f32, length: w as f32, width: w as f32, wall_m: 2.4, roof_m: w as f32 * 0.86, seed: own, ..PLAIN };
+        out.houses.push(House { span: Span::from(0.05 + 0.03 * i as f32), ..tree });
+    }
+}
+
 /// A schoolhouse. PLACEHOLDER: made of parts there are already.
 fn build_schoolhouse(out: &mut Pieces, t: &Parcel) {
     let s = HOUSE_SCALE;
@@ -3551,11 +3587,11 @@ pub(super) mod tests {
     fn townsfolk_buildings_stand_on_their_parcels_and_fall_to_ruin() {
         let mut a = sample();
         let sites = a.clear_for_game();
-        let on_plots = [Purpose::Townhouse, Purpose::Brewery, Purpose::Alehouse, Purpose::Workshop, Purpose::Blacksmith, Purpose::Schoolhouse, Purpose::Quarry, Purpose::Mine];
+        let on_plots = [Purpose::Townhouse, Purpose::Brewery, Purpose::Alehouse, Purpose::Workshop, Purpose::Blacksmith, Purpose::Schoolhouse, Purpose::CiderPress, Purpose::Quarry, Purpose::Mine];
         let ground = |h: &House| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
         let mut wrong = Vec::new();
         for s in &sites {
-            let all = if s.is_field { &on_plots[6..] } else { &on_plots[..] };
+            let all = if s.is_field { &on_plots[7..] } else { &on_plots[..] };
             for &purpose in all {
                 let mut check = |ok: bool, what: &str| {
                     if !ok {

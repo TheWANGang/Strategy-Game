@@ -677,14 +677,53 @@ impl Town {
     /// How many people the alehouses will serve in a day as things are.
     #[must_use]
     pub fn alehouse_guests(&self) -> u32 {
-        let beer = self.day().stock.get(Good::Beer);
-        self.poured(beer.saturating_sub(self.population()))
+        self.pours(&self.evening()).iter().sum()
     }
 
-    /// How many people the alehouses serve in a day out of `beer`: each has one there, besides
-    /// what they have at home.
-    fn poured(&self, beer: u32) -> u32 {
-        self.alehouse_seats().min(self.population()).min(beer)
+    /// What people would drink at home in a day from `stock`. Each has one drink; then those whose
+    /// class wants two kinds have one of the other. Of the kinds there are, as much of each is
+    /// drunk, as far as it goes.
+    #[must_use]
+    pub fn round(&self, stock: &Stock) -> Round {
+        let all = self.population();
+        let there = Good::DRINKS.map(|g| stock.get(g));
+        let most = there.map(|n| if n > 0 { all } else { 0 });
+        // Nobody asks for one kind more than there are.
+        let second = if there.iter().all(|n| *n > 0) {
+            self.of_class(Class::Townsfolk)
+        } else {
+            0
+        };
+        let asked = all + second;
+        let drunk = share_out(asked, [0, 1].map(|k| most[k].min(there[k])));
+        let sum: u32 = drunk.iter().sum();
+        let firsts = sum.min(all);
+        let have = [
+            Permille::ratio(firsts, all),
+            Permille::ratio(sum - firsts, second),
+        ];
+        Round {
+            drunk,
+            wanted: share_out(asked, most),
+            met: Class::ALL.map(|c| met(c, Need::Drinks, have)),
+        }
+    }
+
+    /// The drinks there will be in the evening as things are, when people have had theirs at home.
+    fn evening(&self) -> Stock {
+        let mut stock = self.day().stock;
+        let drunk = self.round(&stock).drunk;
+        for (g, n) in Good::DRINKS.into_iter().zip(drunk) {
+            stock.take(g, n);
+        }
+        stock
+    }
+
+    /// What the alehouses pour in a day out of `stock`: a drink for each guest, besides what they
+    /// have at home, and as much of each kind as far as it goes.
+    fn pours(&self, stock: &Stock) -> [u32; Good::DRINKS.len()] {
+        let guests = self.alehouse_seats().min(self.population());
+        share_out(guests, Good::DRINKS.map(|g| stock.get(g)))
     }
 
     /// People with a basic education.
@@ -895,10 +934,14 @@ impl Town {
     }
 
     /// What there is of a good in `stock` for animals and workshops: what is left over when
-    /// [`KEPT_DAYS`] of grain and firewood for everybody are put by.
+    /// [`KEPT_DAYS`] of grain and firewood for everybody are put by. Fruit is kept only if there
+    /// would be too little food without it.
     fn spare(&self, stock: &Stock, g: Good) -> u32 {
+        let food = self.population() * KEPT_DAYS;
         let kept = match g {
-            Good::Grain => self.population() * KEPT_DAYS,
+            Good::Grain => food,
+            // Only as far as there is not enough else to eat.
+            Good::Fruit => food.saturating_sub(stock.get(Good::Grain) + stock.get(Good::Meat)),
             Good::Wood => self.hearths() * KEPT_DAYS,
             _ => 0,
         };
@@ -964,14 +1007,14 @@ impl Town {
         let there = day.stock.get(g);
         let consumed = match g {
             Good::Wood => self.hearths(),
-            Good::Beer => {
-                let home = self.population().min(there);
-                home + self.poured(there - home)
-            }
             Good::Crafts => self.wants_crafts().min(there),
-            _ => match Good::FOOD.iter().position(|f| *f == g) {
-                Some(k) => self.meal(&day.stock).eaten[k],
-                None => 0,
+            _ => match (
+                Good::FOOD.iter().position(|f| *f == g),
+                Good::DRINKS.iter().position(|d| *d == g),
+            ) {
+                (Some(k), _) => self.meal(&day.stock).eaten[k],
+                (_, Some(k)) => self.round(&day.stock).drunk[k] + self.pours(&self.evening())[k],
+                _ => 0,
             },
         };
         (made, consumed + day.used.get(g))
@@ -1149,6 +1192,16 @@ pub struct Meal {
     pub fed: [Permille; Class::ALL.len()],
     /// How many of all of each class have one kind more than they need.
     pub varied: [Permille; Class::ALL.len()],
+}
+
+/// What people drink at home in a day ([`Town::round`]). The lists go by [`Good::DRINKS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Round {
+    pub drunk: [u32; Good::DRINKS.len()],
+    /// What they would drink if there were enough of every kind there is any of.
+    pub wanted: [u32; Good::DRINKS.len()],
+    /// How far each class has the drinks it wants.
+    pub met: [Permille; Class::ALL.len()],
 }
 
 /// What a day's work brings and takes ([`Town::day`]).

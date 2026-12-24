@@ -55,7 +55,7 @@ more in the parcels around it.
 - **To grow,** build a house and provide one want: a second kind of food, a church with priests, or a
   trading post.
 - **To make people happy,** provide three wants: a trading post, a church with priests, and a second
-  kind of food. Beer comes with townsfolk; wine and mead can't be made yet.
+  kind of food. Or cider: a press makes it from fruit.
 - **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
   in doubt, take their jobs away and they will feed themselves.
 - **For a second kind of food,** plant an orchard where there is fruit, or get meat.
@@ -64,7 +64,7 @@ more in the parcels around it.
 - **An animal farm** turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
 - **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the panel
-  says so, and quarries can be built in any parcel with stone. With 4 stone and 4 wood, pick
+  says so. A quarry gives stone, in any parcel that has it. With 4 stone and 4 wood, pick
   "Townhouse" and click a house. The happy who can read become townsfolk in it.
 - **For the townsfolk's own buildings,** you need one townsperson, in any of your villages. Brewers,
   crafters and smiths have to be townsfolk. A parcel without stone or iron can be sent some from another.
@@ -84,7 +84,7 @@ more in the parcels around it.
 | Part | State |
 |------|-------|
 | Peasant tier: all its buildings and their jobs, with a fishery and an orchard | Done |
-| Needs, wants and the four stages of happiness | Done for peasants, except drinks, shenanigans, and warmth by season and temperature |
+| Needs, wants and the four stages of happiness | Done, except wine and mead, shenanigans, and warmth by season and temperature |
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
@@ -97,7 +97,7 @@ more in the parcels around it.
 | Sending goods between villages by road | Done, one load at a time |
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
-| Production chains | Beer, crafts and tools |
+| Production chains | Cider, beer, crafts and tools |
 | Fertility | Not started |
 | Animal husbandry | Done, for meat only |
 | Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
@@ -143,7 +143,7 @@ all of them are used equally.
 | Shelter (need) | A home | – | – | – |
 | Varied food (want), once the need is met | As for food | +1 | +1 | +1 |
 | Community (want) | Church, alehouse | 1 | 2 | 1 |
-| Drinks (want) | Beer, wine, mead | 1 | 2 | 2 |
+| Drinks (want) | Beer, cider, wine, mead | 1 | 2 | 2 |
 | Connection (want) | Trading post | 1 | 1 | 1 |
 | Crafts (want) | Workshop | 0 | 1 | 0 |
 
@@ -152,13 +152,13 @@ In the demo so far, for peasants:
 - Each eats 1 food a day to live on and 1 more of another kind if there is any, 2 in all. Everybody
   is fed before anybody has a second kind.
 - Each home of 4 burns 1 wood a day, whatever the season and temperature.
-- Nothing makes drinks before there are townsfolk, so until then happiness can't go above 84%.
+- Each has 1 cider or beer a day, if there is any.
 
 And for townsfolk:
 
 - Each eats 2 different foods a day and 1 more of the third kind, 3 in all. With one kind only, the need is half met.
 - Eight of them burn 1 wood a day.
-- One beer a day is half of the drinks they want: there is no second drink yet.
+- Each has 1 beer and 1 cider a day. With only one of the two, the want is half met. Everybody has a first drink before anybody has a second.
 - A church and an alehouse each give half of the community they want. Peasants are content with either.
 - Each takes 1 craft a day.
 
@@ -226,6 +226,8 @@ its share.
 | **Fishery** | Meat | 2 fishers | 10 meat. Needs fish, and a plot by a river, a lake or the sea | – |
 | **Church** | Church, and basic education | 2 priests, with basic education | Serves 50 pops; educates 10% of them | A moderate amount of wood |
 | **Trading post** | Trading post | – | Serves the whole village | A lot of wood |
+| **Quarry** | Stone | 10 diggers | 40 stone. Needs stone, and takes a field | 60 wood |
+| **Cider press** | Cider | 2 cider makers | 40 cider, for 1 fruit per 4 | 60 wood |
 
 - **Woodcutter's hut:** trees aren't depleted in the simulation, but showing them being cut and
   replanted would be nice.
@@ -235,21 +237,20 @@ its share.
 - **Village centre:** every village has a market in the middle from the start: stalls round the well
   and the fire. It is only for show, and people without a job stroll about it. The need for a
   trading post still takes the building.
+- **Cider press:** fruit is kept from it only if there would be less than 5 days' food without.
 - **Trading post:** lets the village send goods to others ([below](#villages-and-trade)), and will be
   expanded in the future.
 
 **Townsfolk tier**
 
-Open for good, in all villages, once one townsperson lives in any of them. Two come sooner: the townhouse, as
-soon as a peasant there is happy and can read, and the quarry, once there has been such a peasant anywhere,
-since the first townhouse takes stone.
+Open for good, in all villages, once one townsperson lives in any of them. The townhouse comes
+sooner: as soon as a peasant there is happy and can read.
 
 | Building | Provides | Jobs required | Output | Building cost |
 |----------|----------|---------------|--------|---------------|
 | **Townhouse** | A home for 8 pops | – | – | 4 stone, 4 wood, and a finished house |
-| **Quarry** | Stone | 10 diggers | 40 stone. Needs stone, and takes a field | 60 wood |
 | **Brewery** | Beer | 2 brewers, townsfolk who can read | 40 beer, for 1 grain per 4 | 60 stone, 60 wood |
-| **Alehouse** | Community | 2 bartenders | Serves 70 pops, and pours each a beer | 60 stone, 60 wood |
+| **Alehouse** | Community | 2 bartenders | Serves 70 pops, and pours each a beer or cider | 60 stone, 60 wood |
 | **Workshop** | Crafts | 4 crafters, townsfolk who can read | 60 crafts, for 1 stone and 1 wood per 10 | 60 stone, 60 wood |
 | **Iron mine** | Iron | 10 miners | 20 iron. Needs iron, and takes a field | 60 wood |
 | **Blacksmith** | Tools | 2 smiths, townsfolk who can read | 10 tools, for 1 iron each | 60 stone, 60 wood |
@@ -259,7 +260,7 @@ since the first townhouse takes stone.
   by themselves when there is room in one, and keep their jobs. Anybody can live in any house, and
   townsfolk never go back to being peasants.
 - **Tools** double what farms and quarries make. Each that is worked in wears out one a day, farms first.
-- **Beer** is drunk at home first, one each; the alehouse pours what is left.
+- **Beer and cider** are drunk at home first; the alehouse pours what is left.
 - **Brewers and crafters** get only the grain and wood that is left when 5 days' worth is put by for people, as animals do.
 - **Schoolhouse:** if a teacher is requested and no townsperson with a high education is available, one who
   can read educates themselves to fill the role, one at a time, in 20 days. Each teacher then teaches one

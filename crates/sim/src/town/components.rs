@@ -89,6 +89,9 @@ pub const GRAIN_PER_MEAT: u32 = 3;
 /// How many beers one grain makes.
 pub const BEER_PER_GRAIN: u32 = 4;
 
+/// How many drinks of cider one fruit makes.
+pub const CIDER_PER_FRUIT: u32 = 4;
+
 /// How many crafts one stone and one wood make.
 pub const CRAFTS_PER_LOT: u32 = 10;
 
@@ -97,9 +100,6 @@ pub const CRAFTS_PER_LOT: u32 = 10;
 pub enum Stage {
     #[default]
     Peasants,
-    /// A peasant somewhere would rise to townsfolk if they had a townhouse. That takes stone, so
-    /// there can be quarries from now on.
-    Rising,
     /// Townsfolk live somewhere: everything can be built.
     Townsfolk,
 }
@@ -119,13 +119,15 @@ pub enum BuildingKind {
     Fishery,
     Church,
     TradingPost,
-    /// A house for townsfolk. A peasant house is made into one, and lived in all the while.
-    Townhouse,
     /// Stone, out of a field.
     Quarry,
+    /// Cider from fruit.
+    CiderPress,
+    /// A house for townsfolk. A peasant house is made into one, and lived in all the while.
+    Townhouse,
     /// Beer from grain.
     Brewery,
-    /// Company, as long as there is beer to pour.
+    /// Company, as long as there is something to pour.
     Alehouse,
     /// Crafts from stone and wood.
     Workshop,
@@ -137,7 +139,7 @@ pub enum BuildingKind {
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::House,
         Self::Farm,
         Self::Orchard,
@@ -147,8 +149,9 @@ impl BuildingKind {
         Self::Fishery,
         Self::Church,
         Self::TradingPost,
-        Self::Townhouse,
         Self::Quarry,
+        Self::CiderPress,
+        Self::Townhouse,
         Self::Brewery,
         Self::Alehouse,
         Self::Workshop,
@@ -157,13 +160,13 @@ impl BuildingKind {
         Self::Schoolhouse,
     ];
 
-    /// How far the player must have come to build it. For a townhouse there must also be somebody
-    /// in the village who would rise.
+    /// How far the player must have come to build it. The first townhouse is what gets them
+    /// there: it takes somebody in the village who would rise, and nothing else.
     #[must_use]
     pub const fn stage(self) -> Stage {
         match self {
-            Self::Townhouse | Self::Quarry => Stage::Rising,
-            Self::Brewery
+            Self::Townhouse
+            | Self::Brewery
             | Self::Alehouse
             | Self::Workshop
             | Self::IronMine
@@ -198,7 +201,8 @@ impl BuildingKind {
             | Self::Alehouse
             | Self::Workshop
             | Self::Blacksmith
-            | Self::Schoolhouse => 40,
+            | Self::Schoolhouse
+            | Self::CiderPress => 40,
         }
     }
 
@@ -215,7 +219,8 @@ impl BuildingKind {
             | Self::Alehouse
             | Self::Workshop
             | Self::Blacksmith
-            | Self::Schoolhouse => 60,
+            | Self::Schoolhouse
+            | Self::CiderPress => 60,
             Self::TradingPost => 120,
             Self::Townhouse => 4,
         }
@@ -245,6 +250,7 @@ impl BuildingKind {
             Self::Fishery => Some((Job::Fisher, 2)),
             Self::Church => Some((Job::Priest, 2)),
             Self::Quarry => Some((Job::Digger, 10)),
+            Self::CiderPress => Some((Job::CiderMaker, 2)),
             Self::Brewery => Some((Job::Brewer, 2)),
             Self::Alehouse => Some((Job::Bartender, 2)),
             Self::Workshop => Some((Job::Crafter, 4)),
@@ -264,6 +270,7 @@ impl BuildingKind {
             Self::WoodcuttersHut => Some(Good::Wood),
             Self::HuntsmansCabin | Self::AnimalFarm | Self::Fishery => Some(Good::Meat),
             Self::Quarry => Some(Good::Stone),
+            Self::CiderPress => Some(Good::Cider),
             Self::Brewery => Some(Good::Beer),
             Self::Workshop => Some(Good::Crafts),
             Self::IronMine => Some(Good::Iron),
@@ -308,7 +315,7 @@ impl BuildingKind {
             // Twice the other meat, while the game lasts.
             // The iron of a mine keeps two blacksmiths going.
             Self::HuntsmansCabin | Self::IronMine => 20,
-            Self::Quarry | Self::Brewery => 40,
+            Self::Quarry | Self::Brewery | Self::CiderPress => 40,
             Self::Workshop => 60,
             Self::House
             | Self::Church
@@ -324,6 +331,7 @@ impl BuildingKind {
     pub const fn uses(self) -> &'static [(Good, u32)] {
         match self {
             Self::AnimalFarm => &[(Good::Grain, GRAIN_PER_MEAT)],
+            Self::CiderPress => &[(Good::Fruit, 1)],
             Self::Brewery => &[(Good::Grain, 1)],
             Self::Workshop => &[(Good::Stone, 1), (Good::Wood, 1)],
             Self::Blacksmith => &[(Good::Iron, 1)],
@@ -335,6 +343,7 @@ impl BuildingKind {
     #[must_use]
     pub const fn lot(self) -> u32 {
         match self {
+            Self::CiderPress => CIDER_PER_FRUIT,
             Self::Brewery => BEER_PER_GRAIN,
             Self::Workshop => CRAFTS_PER_LOT,
             _ => 1,
@@ -396,6 +405,7 @@ pub enum Job {
     Builder,
     /// Breaks stone in a quarry.
     Digger,
+    CiderMaker,
     Miner,
     Brewer,
     Bartender,
@@ -406,7 +416,7 @@ pub enum Job {
 }
 
 impl Job {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Farmer,
         Self::TreeKeeper,
         Self::Herder,
@@ -416,6 +426,7 @@ impl Job {
         Self::Priest,
         Self::Builder,
         Self::Digger,
+        Self::CiderMaker,
         Self::Miner,
         Self::Brewer,
         Self::Bartender,
@@ -436,6 +447,7 @@ impl Job {
             Self::Fisher => Some(BuildingKind::Fishery),
             Self::Priest => Some(BuildingKind::Church),
             Self::Digger => Some(BuildingKind::Quarry),
+            Self::CiderMaker => Some(BuildingKind::CiderPress),
             Self::Miner => Some(BuildingKind::IronMine),
             Self::Brewer => Some(BuildingKind::Brewery),
             Self::Bartender => Some(BuildingKind::Alehouse),
@@ -492,6 +504,7 @@ pub enum Good {
     Wood,
     Meat,
     Fruit,
+    Cider,
     Beer,
     /// Rough or as bricks: it is all one.
     Stone,
@@ -501,11 +514,12 @@ pub enum Good {
 }
 
 impl Good {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Grain,
         Self::Wood,
         Self::Meat,
         Self::Fruit,
+        Self::Cider,
         Self::Beer,
         Self::Stone,
         Self::Iron,
@@ -514,6 +528,8 @@ impl Good {
     ];
     /// Those people eat.
     pub const FOOD: [Self; 3] = [Self::Grain, Self::Fruit, Self::Meat];
+    /// Those people drink. Nothing makes wine or mead yet.
+    pub const DRINKS: [Self; 2] = [Self::Beer, Self::Cider];
 
     /// Whether people without work can gather it for themselves.
     #[must_use]
@@ -536,7 +552,7 @@ pub enum Need {
     Variety,
     /// A church or an alehouse to go to.
     Community,
-    /// Beer, wine or mead. Only beer is made yet.
+    /// Beer or cider, and in time wine or mead.
     Drinks,
     /// A trading post.
     Connection,
