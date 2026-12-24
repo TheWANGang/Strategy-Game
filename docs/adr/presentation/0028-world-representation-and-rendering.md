@@ -1,6 +1,6 @@
 # ADR 0028: World representation and rendering
 
-Status: **Proposed**
+Status: **Accepted**
 
 Builds on [ADR 0024](0024-rendering-generated-worlds.md) (rendering generated worlds),
 [ADR 0026](../game-design/0026-scale-time-and-units.md) (scale) and
