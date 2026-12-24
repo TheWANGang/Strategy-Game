@@ -80,36 +80,59 @@ fn normal_at(x: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
 // The parcel drawn at a world point (m): the largest quadratic B-spline weight over the 3x3
 // cells round it, so borders round the cell staircase off. Same rule and order as
 // borders.rs `smooth_parcel`, which picking uses.
-fn parcel_at_m(world_xz: vec2<f32>) -> u32 {
-    let dims = vec2<i32>(i32(borders[3]), i32(borders[4]));
-    let cell_m = bitcast<f32>(borders[5]);
-    let c = world_xz / cell_m - 0.5;
+struct ParcelAt {
+    id: u32,
+    lead: f32, // its weight over the next parcel's; 1: all nine cells are its own
+}
+
+fn parcel_weight(id: u32, r0: vec3<u32>, r1: vec3<u32>, r2: vec3<u32>, wx: vec3<f32>, wz: vec3<f32>) -> f32 {
+    let own = vec3<u32>(id);
+    let none = vec3<f32>(0.0);
+    return dot(vec3<f32>(dot(select(none, wx, r0 == own), vec3<f32>(1.0)),
+        dot(select(none, wx, r1 == own), vec3<f32>(1.0)),
+        dot(select(none, wx, r2 == own), vec3<f32>(1.0))), wz);
+}
+
+fn parcel_row(i0: vec2<i32>, dz: i32, hi: vec2<i32>) -> vec3<u32> {
+    let lo = vec2<i32>(0);
+    return vec3<u32>(textureLoad(parcel_map, clamp(i0 + vec2<i32>(-1, dz), lo, hi), 0).r,
+        textureLoad(parcel_map, clamp(i0 + vec2<i32>(0, dz), lo, hi), 0).r,
+        textureLoad(parcel_map, clamp(i0 + vec2<i32>(1, dz), lo, hi), 0).r);
+}
+
+fn parcel_at_m(world_xz: vec2<f32>) -> ParcelAt {
+    let hi = vec2<i32>(i32(borders[3]), i32(borders[4])) - 1;
+    let c = world_xz / bitcast<f32>(borders[5]) - 0.5;
     let i0 = vec2<i32>(round(c));
+    let r0 = parcel_row(i0, -1, hi);
+    let r1 = parcel_row(i0, 0, hi);
+    let r2 = parcel_row(i0, 1, hi);
+    let mid = vec3<u32>(r1.y);
+    if all(r0 == mid) && all(r1 == mid) && all(r2 == mid) {
+        return ParcelAt(r1.y, 1.0);
+    }
     let t = c - vec2<f32>(i0);
-    var wx = array<f32, 3>(0.5 * (0.5 - t.x) * (0.5 - t.x), 0.75 - t.x * t.x, 0.5 * (0.5 + t.x) * (0.5 + t.x));
-    var wz = array<f32, 3>(0.5 * (0.5 - t.y) * (0.5 - t.y), 0.75 - t.y * t.y, 0.5 * (0.5 + t.y) * (0.5 + t.y));
-    var ids: array<u32, 9>;
-    var ws: array<f32, 9>;
-    for (var k = 0; k < 9; k++) {
-        let q = clamp(i0 + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), dims - 1);
-        ids[k] = textureLoad(parcel_map, q, 0).r;
-        ws[k] = wx[k % 3] * wz[k / 3];
-    }
-    var best = ids[4];
-    var best_w = -1.0;
-    for (var a = 0; a < 9; a++) {
-        var sum = 0.0;
-        for (var b = 0; b < 9; b++) {
-            if ids[b] == ids[a] {
-                sum += ws[b];
-            }
+    let wx = vec3<f32>(0.5 * (0.5 - t.x) * (0.5 - t.x), 0.75 - t.x * t.x, 0.5 * (0.5 + t.x) * (0.5 + t.x));
+    let wz = vec3<f32>(0.5 * (0.5 - t.y) * (0.5 - t.y), 0.75 - t.y * t.y, 0.5 * (0.5 + t.y) * (0.5 + t.y));
+    var best = r0.x;
+    var most = parcel_weight(best, r0, r1, r2, wx, wz);
+    var next = 0.0;
+    for (var k = 1; k < 9; k++) {
+        let row = select(select(r2, r1, k < 6), r0, k < 3);
+        let id = row[k % 3];
+        if id == best {
+            continue;
         }
-        if sum > best_w + 1e-6 {
-            best_w = sum;
-            best = ids[a];
+        let w = parcel_weight(id, r0, r1, r2, wx, wz);
+        if w > most + 1e-6 {
+            next = max(next, most);
+            most = w;
+            best = id;
+        } else {
+            next = max(next, w);
         }
     }
-    return best;
+    return ParcelAt(best, most - next);
 }
 
 fn parcel_entry(p: u32) -> u32 {
@@ -134,7 +157,8 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
     if dab0.w < 0.5 {
         return col;
     }
-    let p0 = parcel_at_m(dab0.xz + u.origin.xz);
+    let here = parcel_at_m(dab0.xz + u.origin.xz);
+    let p0 = here.id;
     let e0 = parcel_entry(p0);
     let slot0 = e0 & 255u;
     let reg0 = borders[B_HEADER + slot0];
@@ -149,13 +173,16 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
     // foreshortened at our pitch) span under half a cell and the 5x5 cells round this one
     // all hold the same parcel, every tap below would agree. Most dabs stop here.
     let cell_m = bitcast<f32>(borders[5]);
-    if u.eye.w * 3.0 * 1.8 < cell_m * 0.5 {
+    if here.lead == 1.0 && u.eye.w * 3.0 * 1.8 < cell_m * 0.5 {
         let dims = vec2<i32>(i32(borders[3]), i32(borders[4]));
         let i0 = vec2<i32>(round((dab0.xz + u.origin.xz) / cell_m - 0.5));
         var same = true;
-        for (var k = 0; k < 25; k++) {
-            let q = clamp(i0 + vec2<i32>(k % 5 - 2, k / 5 - 2), vec2<i32>(0), dims - 1);
-            same = same && textureLoad(parcel_map, q, 0).r == p0;
+        // (The 3x3 inside are known to.)
+        for (var k = 0; k < 16 && same; k++) {
+            let along = (k & 3) - 2;
+            let side = array<vec2<i32>, 4>(vec2<i32>(along, -2), vec2<i32>(2, along), vec2<i32>(-along, 2), vec2<i32>(-2, -along))[k >> 2u];
+            let q = clamp(i0 + side, vec2<i32>(0), dims - 1);
+            same = textureLoad(parcel_map, q, 0).r == p0;
         }
         if same {
             return col;
@@ -171,8 +198,11 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
         for (var k = 0; k < 4; k++) {
             let q = clamp(lp + dirs[k] * (art_px() * ring), vec2<i32>(0), size - 1);
             let dq = textureLoad(g_dab, q, 0);
-            if dq.w > 0.5 {
-                let pq = parcel_at_m(dq.xz + u.origin.xz);
+            // Over a step of `s` cells (its sides added up) the weights' difference moves by at
+            // most 2 s: with a longer lead than that it is still the same parcel.
+            let step = abs(dq.xz - dab0.xz);
+            if dq.w > 0.5 && 2.0 * (step.x + step.y) >= (here.lead - 1e-4) * cell_m {
+                let pq = parcel_at_m(dq.xz + u.origin.xz).id;
                 if pq != p0 {
                     let eq = parcel_entry(pq);
                     if slot0 != 0u && (eq & 255u) != slot0 && region_edge == 0 {
