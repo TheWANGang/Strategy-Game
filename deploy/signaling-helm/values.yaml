@@ -50,14 +50,18 @@ containerSecurityContext:
       - ALL
 
 livenessProbe:
-  tcpSocket:
-    port: signaling
+  httpGet:
+    path: /healthz
+    port: metrics
+    scheme: HTTP
   initialDelaySeconds: 5
   periodSeconds: 10
 
 readinessProbe:
-  tcpSocket:
-    port: signaling
+  httpGet:
+    path: /healthz
+    port: metrics
+    scheme: HTTP
   initialDelaySeconds: 2
   periodSeconds: 5
 
