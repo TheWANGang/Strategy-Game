@@ -165,6 +165,12 @@ pub fn source(i: usize) -> std::borrow::Cow<'static, str> {
     ALL[i].into()
 }
 
+/// The light module with its bind groups moved up by two, for pipelines whose vertex shader is the
+/// forest's, with groups of its own.
+pub fn light_after_forest() -> String {
+    source(1).replace("@group(1)", "@group(3)").replace("@group(0)", "@group(2)")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

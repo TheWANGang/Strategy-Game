@@ -1,6 +1,6 @@
-//! How often the world view draws: about 60 frames a second, however fast the screen is, or a
-//! 120 Hz laptop spends its battery on frames nobody asked for. `?fps=` / `VIEWER_FPS` sets
-//! another cap, 0 none. Input still draws at once, and may go over the cap.
+//! How often the world view draws: about 120 frames a second at most, however fast the screen is.
+//! `?fps=` / `VIEWER_FPS` sets another cap, 0 none. Input still draws at once, and may go over
+//! the cap.
 //!
 //! A cap that merely waits a sixtieth of a second loses frames on a 60 Hz screen, whenever the
 //! wait ends just after the refresh it was meant for. So the wait is always for a whole number
@@ -12,11 +12,17 @@ use std::time::Duration;
 use web_time::Instant;
 
 /// The cap unless the page or the environment gives another (frames a second).
-pub const FPS: f32 = 60.0;
+pub const FPS: f32 = 120.0;
+
+/// The caps to choose from under View.
+pub const CAPS: [f32; 2] = [60.0, 120.0];
 
 /// How much sooner than the cap's time a frame may come: half a refresh at 120 Hz, so every
 /// refresh of a 60 Hz screen and every second one of a 120 Hz screen counts, with room to spare.
-const SLACK_S: f64 = 1.0 / 240.0;
+/// Less for caps over 60, never more than a quarter of the frame.
+fn slack_s(frame_s: f64) -> f64 {
+    (1.0 / 240.0_f64).min(frame_s / 4.0)
+}
 
 /// Natively nothing ties the timer to the screen: slightly fast, it lets the screen hold the
 /// frames up should the screen turn out slower than it says; slightly slow, it would miss some.
@@ -53,7 +59,7 @@ impl Pacing {
                 Some((w.performance()?.now() - refresh_ms) / 1000.0)
             })
             .unwrap_or(0.0);
-        Duration::from_secs_f64((frame_s - SLACK_S - since_refresh_s.max(0.0)).max(0.0))
+        Duration::from_secs_f64((frame_s - slack_s(frame_s) - since_refresh_s.max(0.0)).max(0.0))
     }
 
     /// How long to wait before the next frame, after one begun at `began`.
@@ -81,7 +87,7 @@ fn timer_s(frame_s: f64, refresh_hz: Option<f32>) -> Option<f64> {
     let Some(hz) = refresh_hz.map(f64::from).filter(|hz| *hz >= 1.0) else {
         return Some(frame_s * EARLY);
     };
-    let refreshes = ((frame_s - SLACK_S) * hz).ceil();
+    let refreshes = ((frame_s - slack_s(frame_s)) * hz).ceil();
     (refreshes > 1.0).then(|| refreshes / hz * EARLY)
 }
 
@@ -99,6 +105,9 @@ mod tests {
         for hz in [30.0, 50.0, 59.94, 60.0, 60.02, 75.0] {
             assert_eq!(rate(60.0, hz), None, "{hz} Hz");
         }
+        for hz in [60.0, 119.88, 120.0, 120.02, 144.0] {
+            assert_eq!(rate(120.0, hz), None, "{hz} Hz");
+        }
     }
 
     #[test]
@@ -108,7 +117,8 @@ mod tests {
         assert_eq!(rate(60.0, 144.0), Some(72.0));
         assert_eq!(rate(60.0, 165.0), Some(55.0));
         assert_eq!(rate(30.0, 60.0), Some(30.0));
-        assert_eq!(rate(120.0, 120.0), None);
+        assert_eq!(rate(120.0, 240.0), Some(120.0));
+        assert_eq!(rate(120.0, 360.0), Some(120.0));
     }
 
     #[test]

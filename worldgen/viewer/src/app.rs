@@ -83,7 +83,8 @@ pub struct ViewerApp {
     frame_time: f32,
     /// Screen pixels per drawn pixel of the world, each way (`?pixels=`).
     pixel_size: u32,
-    /// Keeps the frame rate near `?fps=`.
+    /// The frame rate cap (`?fps=`, or View > Frame cap), and what keeps to it.
+    fps: f32,
     pacing: Pacing,
     /// `VIEWER_PROFILE=1`: prints where frames' time goes.
     #[cfg(not(target_arch = "wasm32"))]
@@ -163,6 +164,7 @@ impl ViewerApp {
             }
             profile::Profile::default()
         });
+        let fps = query_param("fps").and_then(|v| v.parse().ok()).unwrap_or(pacing::FPS);
         Self {
             world: None,
             pending: Some((request.clone(), 2)),
@@ -202,7 +204,8 @@ impl ViewerApp {
             grow_key: false,
             frame_time: 0.0,
             pixel_size: query_param("pixels").and_then(|v| v.parse().ok()).unwrap_or(1u32).clamp(1, 3),
-            pacing: Pacing::new(query_param("fps").and_then(|v| v.parse().ok()).unwrap_or(pacing::FPS)),
+            fps,
+            pacing: Pacing::new(fps),
             dump_view: false,
             #[cfg(not(target_arch = "wasm32"))]
             profile,
@@ -625,6 +628,16 @@ impl ViewerApp {
                 });
                 ui.add(egui::Slider::new(&mut self.pixel_size, 1..=3).text("Pixel size"))
                     .on_hover_text("Screen pixels per drawn pixel: 2 draws a quarter as many, which is much faster on a dense (Retina, 4K) screen");
+                ui.horizontal(|ui| {
+                    ui.label("Frame cap");
+                    for fps in pacing::CAPS {
+                        if ui.selectable_value(&mut self.fps, fps, format!("{fps:.0} fps")).changed() {
+                            self.pacing = Pacing::new(fps);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("The most frames drawn a second: 60 spares the battery on a faster screen");
                 self.cdlod.weather = if self.weather_on { self.weather } else { Weather::CLEAR };
                 if ui
                     .button("Home")

@@ -60,7 +60,7 @@ or computed goes in sim.
 | [0025](game-design/0025-deforestation-and-forestry.md) | game-design | Deforestation and forestry | Proposed | `sim`, `worldgen`, presentation |
 | [0026](game-design/0026-scale-time-and-units.md) | game-design | Scale: distance, time and units | Proposed | `sim`, `worldgen`, presentation, multiplayer |
 | [0027](game-design/0027-tiers-of-play-and-timescales.md) | game-design | Tiers of play and timescales | Proposed | `sim`, presentation, `worldgen`, multiplayer |
-| [0028](presentation/0028-world-representation-and-rendering.md) | presentation | World representation and rendering | Proposed | `worldgen`, `sim`, presentation |
+| [0028](presentation/0028-world-representation-and-rendering.md) | presentation | World representation and rendering | Accepted | `worldgen`, `sim`, presentation |
 | [0029](presentation/0029-cdlod-floating-origin-renderer.md) | presentation | Multi-scale CDLOD, 2.5D volume substrate, view-ray art-pixel surfacer, and demodulated radiance | Proposed | `worldgen`, `web`, `native`, world viewer |
 | [0030](netv2/0030-game-referee-and-leadership-voting.md) | netv2 | Game referee and quorum-voted leadership | Proposed | `lobby`, `client`, `protocol`, architecture |
 | [0031](sim/0031-entity-component-state.md) | sim | Game state is one entity-component table | Proposed | `sim` |
@@ -70,6 +70,7 @@ or computed goes in sim.
 | [0035](presentation/0035-railways-as-a-drawn-layer.md) | presentation | Railways as a drawn layer over the world | Proposed | world viewer |
 | [0036](sim/0036-parcel-tree.md) | sim | Parcels are stored as a tree, by difference | Proposed | `sim`, presentation, game-design |
 | [0041](game-design/0041-town-building.md) | game-design | Town building: needs, classes, jobs and buildings | Proposed | `sim`, presentation |
+| [0042](presentation/0042-what-to-pre-bake-cache-or-draw-live.md) | presentation | What to pre-bake, cache or draw live | Accepted | world viewer |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |
