@@ -14,7 +14,7 @@ use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
-    LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
+    LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
 };
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
@@ -849,6 +849,14 @@ impl TownPlay {
                 for n in needs.into_iter().chain(wants) {
                     let kind = if n.is_basic() { "" } else { " (want)" };
                     bar(ui, &format!("{}{kind}", need_name(n)), t.need_of(class, n), need_hint(class, n));
+                }
+                // What they only enjoy is shown while there is any.
+                for n in Need::ALL.into_iter().filter(|n| class.enjoys(*n)) {
+                    let has = t.need_of(class, n);
+                    if has > Permille::ZERO || t.stock().get(Good::Crafts) > 0 {
+                        let hint = format!("They do not ask for crafts, and are up to {}% happier with one a day each. They spend up to a tenth of the money they have left on them, so more buy when crafts are cheap. Townsfolk get theirs first", PLEASURE.get() / 10);
+                        bar(ui, &format!("{} (extra)", need_name(n)), has, hint);
+                    }
                 }
             });
         }

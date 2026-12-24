@@ -654,12 +654,17 @@ fn needs_make_a_third_of_happiness_and_wants_the_rest() {
     assert_eq!(with(&Need::ALL), (1000, Mood::Happy));
 }
 
+/// What people of a group ask for.
+fn asked(g: &Group) -> Vec<Need> {
+    Need::ALL.into_iter().filter(|n| g.asks(*n)).collect()
+}
+
 #[test]
 fn the_unhappy_work_slower() {
     let mut w = settled();
     let mut at = |met| {
         for (_, g) in w.groups.iter_mut() {
-            for n in Need::ALL {
+            for n in asked(g) {
                 g.set_need(n, Permille::new(met));
             }
         }
@@ -672,7 +677,7 @@ fn the_unhappy_work_slower() {
     set(&mut w, Job::Builder, 1);
     for day in 1..=20u32 {
         for (_, g) in w.groups.iter_mut() {
-            for n in Need::ALL {
+            for n in asked(g) {
                 g.set_need(n, Permille::new(400));
             }
         }
@@ -750,7 +755,7 @@ fn teach(w: &mut Town, n: u32) {
 
 fn feel(w: &mut Town, met: u16) {
     for (_, g) in w.groups.iter_mut() {
-        for n in Need::ALL {
+        for n in asked(g) {
             g.set_need(n, Permille::new(met));
         }
     }
@@ -1417,6 +1422,7 @@ fn townsfolk_ask_for_more_of_most_things() {
         g.happiness().get()
     };
     assert_eq!(with(Peasant, Permille::ZERO), 1000);
+    assert_eq!(with(Peasant, Permille::ONE), 1000, "no happier than that");
     assert_eq!(with(Townsfolk, Permille::ONE), 1000);
     assert_eq!(with(Townsfolk, Permille::ZERO), 870, "one want of five");
 }
@@ -2664,4 +2670,58 @@ fn a_subsidy_costs_nothing_that_it_need_not() {
             .iter()
             .all(|j| w.salary(*j) < most)
     );
+}
+
+#[test]
+fn peasants_enjoy_crafts_and_do_not_miss_them() {
+    let mut w = settled();
+    w.add_stock(Good::Grain, PLENTY);
+    w.add_stock(Good::Wood, PLENTY);
+    let mut without = w.clone();
+    w.add_stock(Good::Crafts, 1_000);
+    let people = w.population();
+    let before = has(&w, Good::Crafts);
+    w.step(&[]);
+    assert_eq!(has(&w, Good::Crafts), before - people, "one each");
+    days(&mut w, 40);
+    days(&mut without, 40);
+    assert_eq!(w.need_of(Class::Peasant, Need::Crafts), Permille::ONE);
+    assert_eq!(without.need_of(Class::Peasant, Need::Crafts).get(), 0);
+    let [with, without] = [&w, &without].map(|w| w.happiness().get());
+    assert_eq!(with, without + 50);
+    // They only spend a little on them: those with 5 coins left buy them for half a coin.
+    let people = w.population();
+    let mut buys = |price| {
+        costs(&mut w, Good::Crafts, price);
+        for good in [Good::Grain, Good::Wood] {
+            costs(&mut w, good, market::PRICES.0);
+        }
+        for (_, g) in w.groups.iter_mut() {
+            g.purse = g.amount * 550;
+        }
+        w.shop(&w.stock()).crafts
+    };
+    assert_eq!(buys(market::COIN / 10), people);
+    assert_eq!(buys(market::COIN / 2), people);
+    assert!(buys(market::COIN) <= people * 6 / 10 && buys(market::COIN) > 0);
+}
+
+#[test]
+fn townsfolk_get_the_crafts_first() {
+    let mut w = risen(4);
+    rich(&mut w);
+    w.add_people(6);
+    rich(&mut w);
+    let mut stock = w.stock();
+    let folk = w.of_class(Class::Townsfolk);
+    assert!(folk > 0 && w.of_class(Class::Peasant) > 0);
+    stock.take(Good::Crafts, stock.get(Good::Crafts));
+    stock.add(Good::Crafts, folk);
+    let shopping = w.shop(&stock);
+    assert_eq!(shopping.crafts, folk);
+    assert_eq!(shopping.crafts_wanted, w.population());
+    for b in shopping.baskets {
+        let all = b.kind.class == Class::Townsfolk;
+        assert_eq!(b.crafts == Permille::ONE, all);
+    }
 }

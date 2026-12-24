@@ -626,6 +626,13 @@ impl Class {
         }
     }
 
+    /// Whether it makes them a little happier, though they do not ask for it and miss nothing
+    /// without it ([`PLEASURE`]).
+    #[must_use]
+    pub const fn enjoys(self, n: Need) -> bool {
+        matches!((self, n), (Self::Peasant, Need::Crafts))
+    }
+
     /// How many of them share a home, and so a fire.
     #[must_use]
     pub const fn share_a_home(self) -> u32 {
@@ -736,6 +743,8 @@ impl Kind {
 
 /// How happy people are who have all they cannot live without, and nothing else.
 pub const FROM_NEEDS: Permille = Permille::new(350);
+/// How much happier people are for having something that they enjoy and do not ask for.
+pub const PLEASURE: Permille = Permille::new(50);
 
 /// A group of people of one kind. What cannot be counted off in whole people, how well each
 /// need is met and how long life has been too hard, is held as the average over the group; it
@@ -752,13 +761,18 @@ pub struct Group {
 }
 
 impl Group {
-    /// `amount` people with every need met this far, who have just come.
+    /// `amount` people with every need met this far, who have just come. They have had nothing
+    /// that they would not ask for.
     #[must_use]
     pub const fn new(kind: Kind, amount: u32, met: Permille) -> Self {
+        let mut all = [met; Need::ALL.len()];
+        if kind.class.enjoys(Need::Crafts) {
+            all[Need::Crafts as usize] = Permille::ZERO;
+        }
         Self {
             kind,
             amount,
-            met: [met; Need::ALL.len()],
+            met: all,
             misery: 0,
             purse: amount * POCKET,
         }
@@ -780,7 +794,8 @@ impl Group {
     }
 
     /// From 0 to 1: [`FROM_NEEDS`] when they have all they cannot live without, and the rest
-    /// when they have all they want as well. What their class does not ask for does not count.
+    /// when they have all they want as well. What their class does not ask for does not count, but
+    /// for a little more if they enjoy it ([`PLEASURE`]).
     #[must_use]
     pub fn happiness(&self) -> Permille {
         let average = |basic: bool| {
@@ -794,7 +809,11 @@ impl Group {
         let part = |(sum, n): (u32, u32), counts: Permille| sum * u32::from(counts.get()) / n;
         let wants = Permille::ONE.saturating_sub(FROM_NEEDS);
         let all = part(average(true), FROM_NEEDS) + part(average(false), wants);
-        Permille::new(u16::try_from(all).unwrap_or(1000))
+        let enjoyed = Need::ALL.iter().filter(|n| self.kind.class.enjoys(**n));
+        let more: u32 = enjoyed
+            .map(|n| PLEASURE.of(u32::from(self.need(*n).get())))
+            .sum();
+        Permille::new(u16::try_from(all + more).unwrap_or(1000).min(1000))
     }
 
     #[must_use]

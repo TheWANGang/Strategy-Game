@@ -833,7 +833,7 @@ impl Town {
     /// The same for one class.
     #[must_use]
     pub fn need_of(&self, class: Class, n: Need) -> Permille {
-        self.average(|g| g.kind.class == class && g.asks(n), |g| g.need(n))
+        self.average(|g| g.kind.class == class, |g| g.need(n))
     }
 
     /// The average happiness.

@@ -163,7 +163,7 @@ all of them are used equally.
 | Community (want) | Church, alehouse | 1 | 2 | 1 |
 | Drinks (want) | Beer, cider, wine, mead | 1 | 2 | 2 |
 | Connection (want) | Trading post | 1 | 1 | 1 |
-| Crafts (want) | Workshop | 0 | 1 | 0 |
+| Crafts (want) | Workshop | 0, but enjoys 1 | 1 | 0 |
 
 In the demo so far, for peasants:
 
@@ -171,6 +171,8 @@ In the demo so far, for peasants:
   is fed before anybody has a second kind.
 - Each home of 4 burns 1 wood a day, whatever the season and temperature.
 - Each has 1 cider or beer a day, if there is any.
+- They do not ask for crafts, but enjoy 1 a day: that makes them up to 5% happier, and nobody is less happy without. They
+  spend up to a tenth of the money they have left on them, so everybody buys when crafts are cheap and few when they are dear.
 
 And for townsfolk:
 

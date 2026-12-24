@@ -60,6 +60,9 @@ const fn service_salary(job: Job) -> u32 {
     }
 }
 
+/// People spend one part in so many of what they have left on what they enjoy but do not ask for.
+const TREAT_ONE_IN: u32 = 10;
+
 /// What share of the money that people have left in the evening is taken until the player says
 /// otherwise.
 pub const FIRST_TAX: Permille = Permille::new(50);
@@ -226,7 +229,8 @@ impl Town {
     /// What people would buy of `stock` in a day with the money they have. First each eats one
     /// thing to live on; then those whose class needs two kinds a second one; then they pay for
     /// their share of the fire at home. With what they have left they buy what they want: one more kind of
-    /// food, a drink, one of the other kind for those who want two, and a craft. Of
+    /// food, a drink, one of the other kind for those who want two, and a craft. Peasants buy a
+    /// craft only for a part of what they have left ([`TREAT_ONE_IN`]). Of
     /// the kinds of food or drink there are, more is had of the cheaper, as far as it goes, and
     /// all pay the same for it. Those who
     /// gather their own have what they need, and buy only what they want, no grain.
@@ -278,7 +282,11 @@ impl Town {
         let mut crafts = stock.get(Good::Crafts);
         let craft = self.price(Good::Crafts);
         let made = sell(&mut all, craft, &mut crafts, |s| {
-            s.each(s.kind.class.asks(Need::Crafts) > 0)
+            if s.kind.class.enjoys(Need::Crafts) {
+                s.amount.min(s.purse / TREAT_ONE_IN / craft)
+            } else {
+                s.each(s.kind.class.asks(Need::Crafts) > 0)
+            }
         });
 
         let had = self.groups.iter().map(|(_, g)| g.purse);

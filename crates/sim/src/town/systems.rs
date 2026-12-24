@@ -130,7 +130,11 @@ pub fn craft(w: &mut Town, _: &mut Vec<Event>) {
 /// Moves a need of every group that has it a day on towards the share of its people who have it
 /// met.
 fn shift(w: &mut Town, need: Need, share: impl Fn(&Group) -> Permille) {
-    for (_, g) in w.groups.iter_mut().filter(|(_, g)| g.asks(need)) {
+    for (_, g) in w
+        .groups
+        .iter_mut()
+        .filter(|(_, g)| g.asks(need) || g.kind.class.enjoys(need))
+    {
         let (now, share) = (g.need(need), share(g));
         let to = if now < share {
             now.saturating_add(RECOVERS).min(share)
@@ -295,12 +299,6 @@ pub fn rise(w: &mut Town, events: &mut Vec<Event>) {
         };
         left -= g.amount;
         g.kind.class = Class::Townsfolk;
-        // What they never asked for before they have not had.
-        for n in Need::ALL {
-            if Class::Peasant.asks(n) == 0 {
-                g.set_need(n, Permille::ZERO);
-            }
-        }
         w.join(g);
     }
     if w.of_class(Class::Townsfolk) > 0 {
