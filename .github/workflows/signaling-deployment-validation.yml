@@ -38,12 +38,28 @@ jobs:
           auth_header="Authorization: Bearer $ARGOCD_AUTH_TOKEN"
           payload="$(jq -n --arg revision "$DEPLOYMENT_REVISION" \
             '{revision: $revision, prune: false, dryRun: false}')"
-          sync_response_file="$(mktemp)"
-          trap 'rm -f "$sync_response_file"' EXIT
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+
+          echo "Checking read access to the signaling application"
+          if ! app_http_code="$(curl --silent --show-error \
+            --output "$response_file" \
+            --write-out '%{http_code}' \
+            --header "$auth_header" \
+            "$app_api")"; then
+            echo "::error::Failed to contact the Argo CD application endpoint"
+            cat "$response_file"
+            exit 1
+          fi
+          if [[ ! "$app_http_code" =~ ^2[0-9]{2}$ ]]; then
+            echo "::error::Argo CD rejected application access with HTTP $app_http_code"
+            cat "$response_file"
+            exit 1
+          fi
 
           echo "Requesting sync of signaling at $DEPLOYMENT_REVISION"
           if ! sync_http_code="$(curl --silent --show-error \
-            --output "$sync_response_file" \
+            --output "$response_file" \
             --write-out '%{http_code}' \
             --request POST \
             --header "$auth_header" \
@@ -51,12 +67,12 @@ jobs:
             --data "$payload" \
             "$app_api/sync")"; then
             echo "::error::Failed to contact the Argo CD sync endpoint"
-            cat "$sync_response_file"
+            cat "$response_file"
             exit 1
           fi
           if [[ ! "$sync_http_code" =~ ^2[0-9]{2}$ ]]; then
             echo "::error::Argo CD rejected the sync request with HTTP $sync_http_code"
-            cat "$sync_response_file"
+            cat "$response_file"
             exit 1
           fi
 
