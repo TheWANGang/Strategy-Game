@@ -72,7 +72,8 @@ not on where the view looks, or it will show a seam. If it can change by itself,
 
 **Let nothing arrive all at once.** A steady 20 ms feels better than 12 ms with spikes of 80.
 Work that a zoom or a turn makes stale is spread over frames, block by block (`GroundSpread`),
-with the old result shown until then. Results that must agree with each other, such as shadows on
+with the old result shown until then. Where the spacing of the ground doubles or halves, points,
+looks and light are carried over so that they can wait their turn too. Results that must agree with each other, such as shadows on
 neighbouring blocks, may not be spread: half old and half new shows as a chequerboard.
 
 **Never drop content to fit a budget.** A full buffer has to mean coarser, not missing. Our
