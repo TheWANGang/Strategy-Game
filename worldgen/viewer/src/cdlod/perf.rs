@@ -166,7 +166,7 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
                         let tc = std::time::Instant::now();
                         r.render_live(&device, &queue, at, hw, yaw, PITCH_DEG, w, h);
                         let cpu = tc.elapsed().as_secs_f64() * 1000.0;
-                        let times = r.gpu_times(&device).ok_or("no gpu times")?;
+                        let times = r.gpu_times(&device, &queue).ok_or("no gpu times")?;
                         let wall = tc.elapsed().as_secs_f64() * 1000.0;
                         if f < 2 {
                             continue;

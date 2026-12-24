@@ -22,6 +22,10 @@ pub(super) fn atlas_uniform(out: [u32; 2], dab_px: u32) -> [f32; 4] {
 }
 
 struct Atlas {
+    /// The dabs' colours once lit (`Things::light`).
+    lit: wgpu::Texture,
+    lit_view: wgpu::TextureView,
+    lit_bg: wgpu::BindGroup,
     key: ([u32; 2], u32),
     /// Albedo, normal and dab, as in the G-buffer (`gbuf_targets`).
     colour: [wgpu::Texture; 3],
@@ -33,6 +37,9 @@ struct Atlas {
 pub(super) struct Things {
     pipeline: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
+    /// What the compose pass reads: the lit atlas, or `unlit` where there is none.
+    lit_bgl: wgpu::BindGroupLayout,
+    unlit: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     atlas: Option<Atlas>,
 }
@@ -87,7 +94,54 @@ impl Things {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, bgl, uniform, atlas: None }
+        let lit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod things lit bgl"),
+            entries: &[uniform_entry(0, fs), texture_entry(5, fs, nf)],
+        });
+        let (_, _, unlit) = lit_texture(device, &lit_bgl, &uniform, [1, 1]);
+        Self { pipeline, bgl, lit_bgl, unlit, uniform, atlas: None }
+    }
+
+    /// The atlas's textures, as the pass that lights them binds them.
+    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.bgl
+    }
+
+    pub fn lit_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.lit_bgl
+    }
+
+    pub fn lit(&self) -> &wgpu::BindGroup {
+        self.atlas.as_ref().map_or(&self.unlit, |a| &a.lit_bg)
+    }
+
+    /// Lights the atlas's dabs against the finished G-buffer (cdlod_light.wgsl
+    /// `fs_things_light`), so that the compose pass need not do it for each of their pixels.
+    pub fn light(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
+        light_bg: &wgpu::BindGroup,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let Some(atlas) = self.atlas.as_ref().filter(|a| a.key.1 > 1) else { return };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("cdlod things light pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &atlas.lit_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, light_bg, &[]);
+        pass.set_bind_group(1, &atlas.bg, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// The pass that things are drawn into, or none where they go straight into the G-buffer.
@@ -145,7 +199,7 @@ impl Things {
     /// Freed at once, not when the browser's garbage collector runs (ground.rs `drop_store`).
     fn drop_atlas(&mut self) {
         if let Some(a) = self.atlas.take() {
-            a.colour.iter().chain([&a.depth]).for_each(wgpu::Texture::destroy);
+            a.colour.iter().chain([&a.depth, &a.lit]).for_each(wgpu::Texture::destroy);
         }
     }
 
@@ -184,8 +238,37 @@ impl Things {
                 bound(3),
             ],
         });
-        Atlas { key, colour, depth, views, bg }
+        let (lit, lit_view, lit_bg) = lit_texture(device, &self.lit_bgl, &self.uniform, [width, height]);
+        Atlas { lit, lit_view, lit_bg, key, colour, depth, views, bg }
     }
+}
+
+fn lit_texture(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform: &wgpu::Buffer,
+    [width, height]: [u32; 2],
+) -> (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cdlod things lit"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("cdlod things lit bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&view) },
+        ],
+    });
+    (texture, view, bg)
 }
 
 #[cfg(test)]

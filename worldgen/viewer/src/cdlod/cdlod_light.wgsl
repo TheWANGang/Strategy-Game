@@ -22,7 +22,15 @@
 //   then per parcel: region slot | water << 8.
 @group(0) @binding(8) var parcel_map: texture_2d<u32>;
 @group(0) @binding(9) var<storage, read> borders: array<u32>;
+const PARCEL_ID: u32 = 0x0fffffffu; // the rest: how far the cells round it are its own (borders.rs)
 const B_HEADER: u32 = 8u;
+// The things atlas (things.wgsl), and its dabs' colours once lit.
+@group(1) @binding(0) var<uniform> tiles: vec4<u32>;
+@group(1) @binding(1) var a_albedo: texture_2d<f32>;
+@group(1) @binding(2) var a_normal: texture_2d<f32>;
+@group(1) @binding(3) var a_dab: texture_2d<f32>;
+@group(1) @binding(4) var a_depth: texture_depth_2d;
+@group(1) @binding(5) var things_lit: texture_2d<f32>;
 const B_REGIONS: u32 = 256u;
 
 // Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
@@ -97,7 +105,7 @@ fn parcel_row(i0: vec2<i32>, dz: i32, hi: vec2<i32>) -> vec3<u32> {
     let lo = vec2<i32>(0);
     return vec3<u32>(textureLoad(parcel_map, clamp(i0 + vec2<i32>(-1, dz), lo, hi), 0).r,
         textureLoad(parcel_map, clamp(i0 + vec2<i32>(0, dz), lo, hi), 0).r,
-        textureLoad(parcel_map, clamp(i0 + vec2<i32>(1, dz), lo, hi), 0).r);
+        textureLoad(parcel_map, clamp(i0 + vec2<i32>(1, dz), lo, hi), 0).r) & vec3<u32>(PARCEL_ID);
 }
 
 fn parcel_at_m(world_xz: vec2<f32>) -> ParcelAt {
@@ -157,6 +165,15 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
     if dab0.w < 0.5 {
         return col;
     }
+    // Deep inside a parcel nothing within three dabs (the ground foreshortened at our pitch) can
+    // differ: those land at most `floor(span + 1)` cells from this one, and look one further.
+    let cell_m = bitcast<f32>(borders[5]);
+    let span = u.eye.w * 3.0 * 1.8 / cell_m;
+    let mid = vec2<i32>(round((dab0.xz + u.origin.xz) / cell_m - 0.5));
+    let clear = textureLoad(parcel_map, clamp(mid, vec2<i32>(0), vec2<i32>(i32(borders[3]), i32(borders[4])) - 1), 0).r >> 28u;
+    if f32(clear) >= floor(span + 1.0) + 1.0 {
+        return col;
+    }
     let here = parcel_at_m(dab0.xz + u.origin.xz);
     let p0 = here.id;
     let e0 = parcel_entry(p0);
@@ -168,25 +185,6 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
     let show_parcels = (flags & 1u) != 0u;
     if slot0 == 0u && !is_hover && !show_parcels {
         return col;
-    }
-    // Deep inside a parcel nothing within three dabs can differ: when three dabs (ground
-    // foreshortened at our pitch) span under half a cell and the 5x5 cells round this one
-    // all hold the same parcel, every tap below would agree. Most dabs stop here.
-    let cell_m = bitcast<f32>(borders[5]);
-    if here.lead == 1.0 && u.eye.w * 3.0 * 1.8 < cell_m * 0.5 {
-        let dims = vec2<i32>(i32(borders[3]), i32(borders[4]));
-        let i0 = vec2<i32>(round((dab0.xz + u.origin.xz) / cell_m - 0.5));
-        var same = true;
-        // (The 3x3 inside are known to.)
-        for (var k = 0; k < 16 && same; k++) {
-            let along = (k & 3) - 2;
-            let side = array<vec2<i32>, 4>(vec2<i32>(along, -2), vec2<i32>(2, along), vec2<i32>(-along, 2), vec2<i32>(-2, -along))[k >> 2u];
-            let q = clamp(i0 + side, vec2<i32>(0), dims - 1);
-            same = textureLoad(parcel_map, q, 0).r == p0;
-        }
-        if same {
-            return col;
-        }
     }
 
     // Ring 1: the next dab out in four directions; rings 2-3 for the selected edge and wash.
@@ -344,11 +342,45 @@ fn scene_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
         }
         return vec4<f32>(border_overlay(g.rgb, pixel_of(dab.xyz, size), size, g.a * 8.0), 1.0);
     }
+    if dab.w > 1.0 {
+        return lit_at(px, u32(round((dab.w - 1.0) * 64.0)) - 1u);
+    }
     return light_px(px, size);
 }
 
-// Things standing on the ground (trees, houses, props, smoke), lit per pixel against the depth
-// buffer. The ground itself arrives lit per dab (ground_light.wgsl).
+// The lit atlas dab over a pixel, from the tile that things.wgsl found it in.
+fn lit_at(px: vec2<i32>, tile: u32) -> vec4<f32> {
+    let n = tiles.z;
+    let grid = vec2<u32>(tile % n, tile / n);
+    return textureLoad(things_lit, grid * tiles.xy + (vec2<u32>(px) + n - grid) / n, 0);
+}
+
+// Lights the atlas's dabs, those that show on screen.
+@fragment
+fn fs_things_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = vec2<u32>(frag.xy);
+    let d = textureLoad(a_depth, at, 0);
+    if d >= 1.0 {
+        discard;
+    }
+    let size = vec2<i32>(textureDimensions(g_albedo));
+    let n = i32(tiles.z);
+    let grid = at / tiles.xy;
+    let first = vec2<i32>(at - grid * tiles.xy) * n - n + vec2<i32>(grid);
+    var seen = false;
+    for (var k = 0; k < n * n && !seen; k++) {
+        let px = first + vec2<i32>(k % n, k / n);
+        seen = all(px >= vec2<i32>(0)) && all(px < size) && textureLoad(g_depth, px, 0) == d;
+    }
+    if !seen {
+        discard;
+    }
+    let dab = textureLoad(a_dab, at, 0).xyz;
+    return light_thing(textureLoad(a_albedo, at, 0), textureLoad(a_normal, at, 0), dab, pixel_of(dab, size), size);
+}
+
+// Things standing on the ground (trees, houses, props, smoke), lit per dab against the depth
+// buffer. The ground itself arrives lit (ground_light.wgsl).
 fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let d = textureLoad(g_depth, px, 0);
     if d >= 1.0 {
@@ -356,8 +388,15 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
         return vec4<f32>(weather_sky(sky_colour(t)), 1.0);
     }
 
-    let g = albedo_at(px, size);
-    let nk = normal_at(px, size);
+    // The dab this pixel belongs to: its centre, and the pixel that centre lands on. Every
+    // neighbour test starts there, so all pixels of a dab agree.
+    let dab = textureLoad(g_dab, px, 0);
+    let light_pos = select(local_at(px, size, d), dab.xyz, dab.w > 0.5);
+    let lp = select(px, pixel_of(dab.xyz, size), dab.w > 0.5);
+    return light_thing(albedo_at(px, size), normal_at(px, size), light_pos, lp, size);
+}
+
+fn light_thing(g: vec4<f32>, nk: vec4<f32>, light_pos: vec3<f32>, lp: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     var id = u32(round(g.r * 255.0));
     let tone = (g.g - 0.5) * 8.0;
     let surf_class = nk.w;
@@ -367,14 +406,6 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     if g.b > 0.5 {
         return lit(id, emissive_shade(tone)); // emissive (embers): unlit
     }
-
-    let local_pos = local_at(px, size, d);
-
-    // The dab this pixel belongs to: its centre, and the pixel that centre lands on. Every
-    // neighbour test below starts there, so all pixels of a dab agree.
-    let dab = textureLoad(g_dab, px, 0);
-    let light_pos = select(local_pos, dab.xyz, dab.w > 0.5);
-    let lp = select(px, pixel_of(dab.xyz, size), dab.w > 0.5);
 
     let dl = textureLoad(g_depth, lp, 0);
     let n = normalize(nk.xyz * 2.0 - 1.0);

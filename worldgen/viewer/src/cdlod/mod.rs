@@ -358,6 +358,7 @@ pub struct CdlodRenderer {
     /// Trees, houses, props and smoke (forest.rs).
     forest: forest::Forest,
     things: things::Things,
+    things_light_pipeline: wgpu::RenderPipeline,
     /// GPU time per pass (CDLOD_GPU_TIMES, where the adapter has timestamps).
     prof: Option<GpuTimes>,
     /// Ground elevation per world cell (m, before relief scale), for the forest layer's top.
@@ -603,32 +604,37 @@ impl CdlodRenderer {
             label: Some("cdlod light"),
             source: wgpu::ShaderSource::Wgsl(shaders::source(1)),
         });
-        let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cdlod light layout"),
-            bind_group_layouts: &[Some(&light_bgl)],
-            immediate_size: 0,
-        });
-        let light_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod light pipeline"),
-            layout: Some(&light_layout),
-            vertex: wgpu::VertexState {
-                module: &light_shader,
-                entry_point: Some("vs_light"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &light_shader,
-                entry_point: Some("fs_light"),
-                targets: &[gbuf_target()],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let things = things::Things::new(device);
+        let light_pipeline = |label, entry, group: &wgpu::BindGroupLayout| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(&light_bgl), Some(group)],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &light_shader,
+                    entry_point: Some("vs_light"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &light_shader,
+                    entry_point: Some(entry),
+                    targets: &[gbuf_target()],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let things_light_pipeline = light_pipeline("cdlod things light pipeline", "fs_things_light", things.layout());
+        let light_pipeline = light_pipeline("cdlod light pipeline", "fs_light", things.lit_layout());
 
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod frame uniform"),
@@ -655,7 +661,8 @@ impl CdlodRenderer {
             heights_pending: None,
             river_segs: Vec::new(),
             forest,
-            things: things::Things::new(device),
+            things,
+            things_light_pipeline,
             prof: None,
             elev_cells: Vec::new(),
             deco_buf,
@@ -2211,6 +2218,7 @@ impl CdlodRenderer {
                 wgpu::BindGroupEntry { binding: 9, resource: self.borders.buf.as_entire_binding() },
             ],
         });
+        self.things.light(&mut encoder, &self.things_light_pipeline, &light_bg, self.prof_r(10));
         {
             let mut lpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod light pass"),
@@ -2230,10 +2238,10 @@ impl CdlodRenderer {
             });
             lpass.set_pipeline(&self.light_pipeline);
             lpass.set_bind_group(0, &light_bg, &[]);
+            lpass.set_bind_group(1, self.things.lit(), &[]);
             lpass.draw(0..3, 0..1);
         }
 
-        self.resolve_gpu_times(&mut encoder);
         queue.submit([encoder.finish()]);
         view_dump::record_frame(
             self,

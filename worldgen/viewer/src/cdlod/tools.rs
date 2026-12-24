@@ -392,7 +392,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
             let tf = std::time::Instant::now();
             renderer.render_snapshot(&device, &queue, t, half_w, yaw, pitch, w, h)?;
             ms.push(tf.elapsed().as_secs_f64() * 1000.0);
-            if let Some(g) = renderer.gpu_times(&device) {
+            if let Some(g) = renderer.gpu_times(&device, &queue) {
                 gpu.push(g);
             }
         }

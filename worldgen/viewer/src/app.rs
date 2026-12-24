@@ -1054,7 +1054,7 @@ impl ViewerApp {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(p) = &mut self.profile {
                 let encode_ms = drawing.elapsed().as_secs_f64() * 1000.0;
-                let gpu = self.cdlod.gpu_times(&rs.device);
+                let gpu = self.cdlod.gpu_times(&rs.device, &rs.queue);
                 p.drawn(screen, encode_ms, drawing.elapsed().as_secs_f64() * 1000.0 - encode_ms, gpu);
             }
             if let Some(id) = self.cdlod_texture {

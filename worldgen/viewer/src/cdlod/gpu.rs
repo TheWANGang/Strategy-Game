@@ -105,8 +105,8 @@ pub(super) fn sampler_entry(
 }
 
 /// The passes `GpuTimes` measures, in query order (begin, end per pass).
-pub(super) const PROF_PASSES: [&str; 10] = [
-    "ground look", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light", "things",
+pub(super) const PROF_PASSES: [&str; 11] = [
+    "ground look", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light", "things", "things light",
 ];
 
 /// Timestamp queries round each pass, read back by the snapshot tool.
@@ -147,14 +147,6 @@ impl CdlodRenderer {
         true
     }
 
-    /// Copies this frame's pass times out for `gpu_times` to read.
-    pub(super) fn resolve_gpu_times(&self, encoder: &mut wgpu::CommandEncoder) {
-        if let Some(p) = &self.prof {
-            encoder.resolve_query_set(&p.set, 0..2 * PROF_PASSES.len() as u32, &p.resolve, 0);
-            encoder.copy_buffer_to_buffer(&p.resolve, 0, &p.read, 0, p.resolve.size());
-        }
-    }
-
     pub(super) fn prof_c(&self, i: usize) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
         compute_times(&self.prof, i)
     }
@@ -165,8 +157,15 @@ impl CdlodRenderer {
 
     /// GPU ms per pass of the last frame (passes that didn't run read as 0), and of the frame as
     /// a whole, first pass begun to last pass ended ("frame").
-    pub fn gpu_times(&self, device: &wgpu::Device) -> Option<Vec<(&'static str, f64)>> {
+    pub fn gpu_times(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<(&'static str, f64)>> {
         let p = self.prof.as_ref()?;
+        // Metal can resolve the stamps before the last pass has written its own, so they are
+        // fetched only once the frame is over.
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.resolve_query_set(&p.set, 0..2 * PROF_PASSES.len() as u32, &p.resolve, 0);
+        encoder.copy_buffer_to_buffer(&p.resolve, 0, &p.read, 0, p.resolve.size());
+        queue.submit([encoder.finish()]);
         let slice = p.read.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
