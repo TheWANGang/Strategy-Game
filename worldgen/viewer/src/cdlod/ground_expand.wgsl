@@ -360,13 +360,16 @@ fn cs_expand(
 // of the coarser is point 2c of the finer), so where synthesis is spread over frames the points
 // are carried over, through a ring of the coarser lattice's since their slots all change. Going
 // out, what was synthesised for the present zoom steps is as good as new; the rest stands in,
-// as the last zoom step's points do, until its blocks' turn.
+// as the last zoom step's points do, until its blocks' turn. Looks and light come along too, and
+// are renewed at their blocks' turn, as within an octave.
 struct Kept {
-    f0a: vec2<f32>, // (vec2s, so it packs into 40 bytes)
+    f0a: vec2<f32>, // (vec2s, so it packs into 56 bytes)
     f0b: vec2<f32>,
     f1a: vec2<f32>,
     f1b: vec2<f32>,
-    whose: u32, // which of the points that would share its slot (`kept_by`); 0: none
+    look: vec2<u32>, // `LatPoint` pk.x and pk.y; 0: not looked at
+    lit: u32,        // pk.z; 0: its light no longer holds
+    whose: u32,      // which of the points that would share its slot (`kept_by`); 0: none
     stream: u32,
 }
 @group(1) @binding(8) var<storage, read_write> kept: array<Kept>;
@@ -410,12 +413,19 @@ fn cs_octave_keep(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocati
     let spacing = lat.b.x * select(2.0, 0.5, doubled);
     let p = lat_out[lat_slot(old)];
     if all(p.key.xyz == vec3<i32>(old, bitcast<i32>(spacing))) {
-        kept[kept_slot(c)] = Kept(p.f0.xy, p.f0.zw, p.f1.xy, p.f1.zw, kept_by(c, p.key.w), p.pk.w);
+        // (What was cut short at the window's edge, or out of view, is not worth keeping.)
+        let blk = blocks[block_slot(old >> vec2<u32>(3u))];
+        let looked = blk.rev.x > 0;
+        let lit = looked && blk.rev.y == lat.d.w && blk.seen + 1u == this_frame();
+        kept[kept_slot(c)] = Kept(p.f0.xy, p.f0.zw, p.f1.xy, p.f1.zw,
+            select(vec2<u32>(0u), p.pk.xy, looked), select(0u, p.pk.z, lit), kept_by(c, p.key.w), p.pk.w);
     }
 }
 
 var<workgroup> wg_missing: atomic<u32>;
 var<workgroup> wg_stale: atomic<u32>;
+var<workgroup> wg_unlooked: atomic<u32>;
+var<workgroup> wg_unlit: atomic<u32>;
 
 // A block short of any point stays as it is, to be synthesised at once.
 @compute @workgroup_size(8, 8)
@@ -449,14 +459,31 @@ fn cs_octave_carry(
         let bank_moist = ((k00.f0b + k10.f0b) * 0.5 + (k01.f0b + k11.f0b) * 0.5) * 0.5;
         let f0 = vec4<f32>(bed, k00.f0a.y, bank_moist);
         let f1 = vec4<f32>(k00.f1a, k00.f1b);
-        lat_out[lat_slot(c)] =
-            LatPoint(f0, f1, vec4<i32>(c, bitcast<i32>(lat.b.x), steps), vec4<u32>(0u, 0u, 0u, k00.stream));
+        // A point between two others has not grown in yet.
+        var pk = vec4<u32>(0u, 0u, 0u, k00.stream);
+        if all(odd == vec2<i32>(0)) {
+            pk = vec4<u32>(k00.look, k00.lit, k00.stream);
+            if k00.look.y == 0u {
+                atomicStore(&wg_unlooked, 1u);
+            }
+            if k00.lit == 0u {
+                atomicStore(&wg_unlit, 1u);
+            }
+            if is_water_dab(k00.look.x) {
+                atomicStore(&wg_water, 1u);
+            }
+        }
+        lat_out[lat_slot(c)] = LatPoint(f0, f1, vec4<i32>(c, bitcast<i32>(lat.b.x), steps), pk);
         wg_y[li] = surface_y(f0);
     }
     workgroupBarrier();
     if on && li == 0u && atomicLoad(&wg_missing) == 0u {
         let key = vec4<i32>(b.xy, select(CARRIED, synth_steps(), atomicLoad(&wg_stale) == 0u), lat.e.x);
-        blocks[block_slot(b.xy)] = Block(key, wg_y_range(), vec2<i32>(0), 0u, 0u, 0u);
+        // The last revision's look, so that it waits its turn (0: none, so it is worked out at once).
+        let look = select(0, lat.d.z - 1, atomicLoad(&wg_unlooked) == 0u);
+        let lit = look != 0 && atomicLoad(&wg_unlit) == 0u;
+        blocks[block_slot(b.xy)] = Block(key, wg_y_range(), vec2<i32>(look, select(0, lat.d.w, lit)),
+            atomicLoad(&wg_water), select(0u, this_frame() - 1u, lit), 0u);
     }
 }
 
