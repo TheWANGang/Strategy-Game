@@ -1,0 +1,35 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: signaling
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  project: strategy-game
+  source:
+    repoURL: https://github.com/TheWANGang/Strategy-Game.git
+    targetRevision: deployment
+    path: .
+    helm:
+      values: |
+        imagePullSecrets:
+          - name: ghcr-pull-secret
+        ingress:
+          enabled: true
+          className: nginx
+          annotations:
+            nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+            nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+          hosts:
+            - host: signaling.lab.hudd.art
+              paths:
+                - path: /
+                  pathType: Prefix
+          tls:
+            - hosts:
+                - signaling.lab.hudd.art
+              secretName: signaling-tls
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: strategy-game
