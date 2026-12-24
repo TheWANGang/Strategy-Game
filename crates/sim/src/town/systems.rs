@@ -130,9 +130,11 @@ fn shift(w: &mut Town, need: Need, share: impl Fn(&Group) -> Permille) {
 }
 
 /// People eat ([`Town::meal`]), homes burn wood ([`Town::hearths`]), and people have a drink or
-/// two ([`Town::round`]) and new crafts, from the stock, as far as it goes and all alike. Those who gather their own
-/// ([`Town::gathers`]) always have the food they need and a fire. The first day there is no
-/// longer enough of a good for all who would have it is told, and not again until there has been.
+/// two ([`Town::round`]), at an alehouse if there is a seat for them, and new crafts. It all comes
+/// from the stock, as far as it goes, and all share alike but for wood: the higher classes get
+/// theirs first. Those who gather their own ([`Town::gathers`]) always have the food they need and
+/// a fire. The first day there is no longer enough of a good for all who would have it is told,
+/// and not again until there has been.
 pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     let kinds = w.groups.iter().map(|(_, g)| g.kind);
     let own: Vec<Kind> = kinds.filter(|k| w.gathers(k)).collect();
@@ -159,6 +161,15 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     shift(w, Need::Variety, |g| meal.varied[g.kind.class as usize]);
     shift(w, Need::Warmth, but_for_own(warm));
     shift(w, Need::Drinks, |g| round.met[g.kind.class as usize]);
+    // People have their drink at an alehouse if there is one, so that takes drinks as well.
+    let people = w.population();
+    let (seats, ale) = (
+        Permille::ratio(w.seats(), people),
+        Permille::ratio(w.guests(&round), people),
+    );
+    shift(w, Need::Community, |g| {
+        met(g.kind.class, Need::Community, [seats, ale])
+    });
     shift(w, Need::Crafts, |_| Permille::ratio(taken, crafts));
 
     let food = Good::FOOD
@@ -181,27 +192,13 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// A home, a seat in a church with priests or in an alehouse with bartenders and drinks, and a
-/// trading post are had or not. One trading post does for the whole village. The alehouses pour
-/// what is left to drink when people have had theirs at home.
+/// A home and a trading post are had or not. One trading post does for the whole village.
 pub fn services(w: &mut Town, _: &mut Vec<Event>) {
     let post = w.finished(BuildingKind::TradingPost).next().is_some();
     let people = w.population();
-    let pours = w.pours(&w.stock());
-    for (g, n) in Good::DRINKS.into_iter().zip(pours) {
-        w.take_stock(g, n);
-    }
-    let poured = pours.iter().sum();
-    let (homes, seats, ale) = (
-        Permille::ratio(w.beds(), people),
-        Permille::ratio(w.seats(), people),
-        Permille::ratio(poured, people),
-    );
+    let homes = Permille::ratio(w.beds(), people);
     let post = if post { Permille::ONE } else { Permille::ZERO };
     shift(w, Need::Shelter, |_| homes);
-    shift(w, Need::Community, |g| {
-        met(g.kind.class, Need::Community, [seats, ale])
-    });
     shift(w, Need::Connection, |_| post);
 }
 

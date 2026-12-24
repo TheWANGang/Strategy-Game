@@ -1406,7 +1406,9 @@ fn eight_townsfolk_share_a_fire_where_four_peasants_do() {
     assert_eq!(w.hearths(), 4 + 2);
     let warm = |wood| w.warm(wood).map(Permille::get);
     assert_eq!(warm(6), [1000, 1000]);
-    assert_eq!(warm(3), [500, 500], "shared alike");
+    assert_eq!(warm(5), [750, 1000], "townsfolk first");
+    assert_eq!(warm(2), [0, 1000]);
+    assert_eq!(warm(1), [0, 500]);
     assert_eq!(warm(0), [0, 0]);
 }
 
@@ -1543,7 +1545,7 @@ fn brewers_and_crafters_leave_people_their_grain_and_firewood() {
 }
 
 #[test]
-fn beer_is_drunk_at_home_first_and_then_at_the_alehouse() {
+fn an_alehouse_takes_drinks_but_no_more_than_are_drunk_at_home() {
     let mut w = risen(4);
     works(&mut w, 5, BuildingKind::Alehouse);
     w.add_people(4);
@@ -1553,23 +1555,23 @@ fn beer_is_drunk_at_home_first_and_then_at_the_alehouse() {
     assert_eq!(w.alehouse_seats(), 35);
     set(&mut w, Job::Bartender, 2);
     assert_eq!((w.alehouse_seats(), w.alehouse_guests()), (70, 8));
-    assert_eq!(w.flow(Good::Beer), (0, 16));
+    assert_eq!(w.flow(Good::Beer), (0, 8), "as much as without it");
     for _ in 0..30 {
         let (had, people) = (has(&w, Good::Beer), w.population());
         w.step(&[]);
-        assert_eq!(has(&w, Good::Beer), had - 2 * people);
+        assert_eq!(has(&w, Good::Beer), had - people);
     }
     let need = |w: &Town, n| Class::ALL.map(|c| w.need_of(c, n).get());
     // One drink and one place to go are all peasants ask for, and half of what townsfolk do.
     assert_eq!(need(&w, Need::Drinks), [1000, 500]);
     assert_eq!(need(&w, Need::Community), [1000, 500]);
-    // With as much as is drunk at home and no more, there is nobody at the alehouse.
+    // Only those who have a drink have it there.
     let left = has(&w, Good::Beer);
     let people = w.population();
-    w.take_stock(Good::Beer, left - people);
-    assert_eq!(w.alehouse_guests(), 0);
-    assert_eq!(w.flow(Good::Beer), (0, people));
+    w.take_stock(Good::Beer, left - (people - 2));
+    assert_eq!(w.alehouse_guests(), people - 2);
     let told = days(&mut w, 2);
+    assert_eq!(w.alehouse_guests(), 0);
     assert!(told.contains(&Event::RanOut { good: Good::Beer }));
     days(&mut w, 30);
     assert_eq!(need(&w, Need::Drinks), [0, 0]);
@@ -1899,10 +1901,10 @@ fn townsfolk_want_beer_and_cider_and_peasants_either() {
     assert_eq!(met(&w), [1000, 750]);
     w.take_stock(Good::Cider, 4);
     assert_eq!(met(&w), [750, 375]);
-    // Alehouses pour what there is of both.
+    // Whoever has any can have it at an alehouse.
     works(&mut w, 5, BuildingKind::Alehouse);
     set(&mut w, Job::Bartender, 2);
-    assert_eq!(w.alehouse_guests(), 0);
+    assert_eq!(w.alehouse_guests(), 6);
     w.add_stock(Good::Beer, 100);
     w.add_stock(Good::Cider, 100);
     assert_eq!(w.alehouse_guests(), 8);
@@ -1910,6 +1912,6 @@ fn townsfolk_want_beer_and_cider_and_peasants_either() {
     w.step(&[]);
     assert_eq!(
         (has(&w, Good::Beer), has(&w, Good::Cider)),
-        (had.0 - 10, had.1 - 10)
+        (had.0 - 6, had.1 - 6)
     );
 }

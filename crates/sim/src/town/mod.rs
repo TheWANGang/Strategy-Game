@@ -645,17 +645,16 @@ impl Town {
     }
 
     /// The share of each class, but for those who gather their own, who have a fire at home when
-    /// `wood` is burnt, shared alike by all homes.
+    /// `wood` is burnt. The higher a class, the sooner its homes get theirs.
     fn warm(&self, wood: u32) -> [Permille; Class::ALL.len()] {
-        // Whole homes; the odd one goes to peasants.
-        let in_town = (wood * self.hearths_of(Class::Townsfolk))
-            .checked_div(self.hearths())
-            .unwrap_or(0);
-        let burnt = [wood - in_town, in_town];
-        Class::ALL.map(|c| {
-            let people = self.draws_of(c);
-            Permille::ratio(burnt[c as usize] * c.share_a_home(), people)
-        })
+        let mut left = wood;
+        let mut warm = [Permille::ZERO; Class::ALL.len()];
+        for c in Class::ALL.into_iter().rev() {
+            let burnt = left.min(self.hearths_of(c));
+            left -= burnt;
+            warm[c as usize] = Permille::ratio(burnt * c.share_a_home(), self.draws_of(c));
+        }
+        warm
     }
 
     /// Crafts that people take home in a day, if there are enough.
@@ -677,10 +676,16 @@ impl Town {
     /// How many people the alehouses will serve in a day as things are.
     #[must_use]
     pub fn alehouse_guests(&self) -> u32 {
-        self.pours(&self.evening()).iter().sum()
+        self.guests(&self.round(&self.day().stock))
     }
 
-    /// What people would drink at home in a day from `stock`. Each has one drink; then those whose
+    /// How many people the alehouses serve in a day: those who have something to drink can have
+    /// it there, as far as there are seats. It takes no more drinks than having it at home.
+    fn guests(&self, round: &Round) -> u32 {
+        self.alehouse_seats().min(round.people)
+    }
+
+    /// What people would drink in a day from `stock`, at home or at an alehouse. Each has one drink; then those whose
     /// class wants two kinds have one of the other. Of the kinds there are, as much of each is
     /// drunk, as far as it goes.
     #[must_use]
@@ -705,25 +710,9 @@ impl Town {
         Round {
             drunk,
             wanted: share_out(asked, most),
+            people: firsts,
             met: Class::ALL.map(|c| met(c, Need::Drinks, have)),
         }
-    }
-
-    /// The drinks there will be in the evening as things are, when people have had theirs at home.
-    fn evening(&self) -> Stock {
-        let mut stock = self.day().stock;
-        let drunk = self.round(&stock).drunk;
-        for (g, n) in Good::DRINKS.into_iter().zip(drunk) {
-            stock.take(g, n);
-        }
-        stock
-    }
-
-    /// What the alehouses pour in a day out of `stock`: a drink for each guest, besides what they
-    /// have at home, and as much of each kind as far as it goes.
-    fn pours(&self, stock: &Stock) -> [u32; Good::DRINKS.len()] {
-        let guests = self.alehouse_seats().min(self.population());
-        share_out(guests, Good::DRINKS.map(|g| stock.get(g)))
     }
 
     /// People with a basic education.
@@ -1013,7 +1002,7 @@ impl Town {
                 Good::DRINKS.iter().position(|d| *d == g),
             ) {
                 (Some(k), _) => self.meal(&day.stock).eaten[k],
-                (_, Some(k)) => self.round(&day.stock).drunk[k] + self.pours(&self.evening())[k],
+                (_, Some(k)) => self.round(&day.stock).drunk[k],
                 _ => 0,
             },
         };
@@ -1194,12 +1183,14 @@ pub struct Meal {
     pub varied: [Permille; Class::ALL.len()],
 }
 
-/// What people drink at home in a day ([`Town::round`]). The lists go by [`Good::DRINKS`].
+/// What people drink in a day ([`Town::round`]). The lists go by [`Good::DRINKS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Round {
     pub drunk: [u32; Good::DRINKS.len()],
     /// What they would drink if there were enough of every kind there is any of.
     pub wanted: [u32; Good::DRINKS.len()],
+    /// How many have at least one.
+    pub people: u32,
     /// How far each class has the drinks it wants.
     pub met: [Permille; Class::ALL.len()],
 }

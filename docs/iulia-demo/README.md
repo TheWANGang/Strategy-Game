@@ -157,7 +157,7 @@ In the demo so far, for peasants:
 And for townsfolk:
 
 - Each eats 2 different foods a day and 1 more of the third kind, 3 in all. With one kind only, the need is half met.
-- Eight of them burn 1 wood a day.
+- Eight of them burn 1 wood a day. If there is too little for everybody, townsfolk get theirs first, then peasants.
 - Each has 1 beer and 1 cider a day. With only one of the two, the want is half met. Everybody has a first drink before anybody has a second.
 - A church and an alehouse each give half of the community they want. Peasants are content with either.
 - Each takes 1 craft a day.
@@ -250,7 +250,7 @@ sooner: as soon as a peasant there is happy and can read.
 |----------|----------|---------------|--------|---------------|
 | **Townhouse** | A home for 8 pops | – | – | 4 stone, 4 wood, and a finished house |
 | **Brewery** | Beer | 2 brewers, townsfolk who can read | 40 beer, for 1 grain per 4 | 60 stone, 60 wood |
-| **Alehouse** | Community | 2 bartenders | Serves 70 pops, and pours each a beer or cider | 60 stone, 60 wood |
+| **Alehouse** | Community | 2 bartenders | Serves 70 pops, of those who have a beer or cider that day | 60 stone, 60 wood |
 | **Workshop** | Crafts | 4 crafters, townsfolk who can read | 60 crafts, for 1 stone and 1 wood per 10 | 60 stone, 60 wood |
 | **Iron mine** | Iron | 10 miners | 20 iron. Needs iron, and takes a field | 60 wood |
 | **Blacksmith** | Tools | 2 smiths, townsfolk who can read | 10 tools, for 1 iron each | 60 stone, 60 wood |
@@ -260,7 +260,8 @@ sooner: as soon as a peasant there is happy and can read.
   by themselves when there is room in one, and keep their jobs. Anybody can live in any house, and
   townsfolk never go back to being peasants.
 - **Tools** double what farms and quarries make. Each that is worked in wears out one a day, farms first.
-- **Beer and cider** are drunk at home first; the alehouse pours what is left.
+- **Alehouse:** it needs beer or cider in the village, but no more is drunk because of it: people have
+  their drink there and not at home.
 - **Brewers and crafters** get only the grain and wood that is left when 5 days' worth is put by for people, as animals do.
 - **Schoolhouse:** if a teacher is requested and no townsperson with a high education is available, one who
   can read educates themselves to fill the role, one at a time, in 20 days. Each teacher then teaches one

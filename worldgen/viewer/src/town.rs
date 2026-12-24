@@ -906,7 +906,7 @@ impl TownPlay {
                 .on_hover_text(hint);
         }
         if self.town().alehouse_seats() > 0 && self.town().alehouse_guests() == 0 {
-            ui.colored_label(FAIR, "The alehouse has nothing to pour").on_hover_text("People have their beer and cider at home first, and the alehouse pours what is left");
+            ui.colored_label(FAIR, "The alehouse has nothing to pour").on_hover_text("It needs beer or cider in stock");
         }
         if let Some(days) = self.town().hunt_lasts() {
             let hint = "With fewer hunters the game grows back, fastest when half of it is left. Once it is gone it never does";
@@ -1194,7 +1194,7 @@ fn building_hint(k: BuildingKind) -> String {
         BuildingKind::House => format!("Beds for {BEDS}"),
         BuildingKind::Church => format!("Serves {SEATS} with 2 priests, and teaches one in ten to read"),
         BuildingKind::Townhouse => format!("Beds for {TOWNHOUSE_BEDS}. Made out of a finished house, which is lived in all the while. Happy peasants who can read become townsfolk in it"),
-        BuildingKind::Alehouse => format!("Company for {ALEHOUSE_SEATS} with 2 bartenders, who pour each guest a beer or cider from the stock"),
+        BuildingKind::Alehouse => format!("Company for {ALEHOUSE_SEATS} with 2 bartenders, for those who have a beer or cider that day. They have it there and not at home, so it takes no more drinks"),
         BuildingKind::Schoolhouse => format!("Serves {PUPILS} with 2 teachers, townsfolk only, and teaches half of them to read. Teachers need a high education, and teach themselves first"),
         BuildingKind::TradingPost => "One serves the whole village, and can send goods to others; needs no staff".to_string(),
         _ => {
@@ -1310,7 +1310,7 @@ fn need_hint(class: Class, n: Need) -> String {
     let several = if asks > 1 { format!(" {asks} different ones, or it is met in part.") } else { String::new() };
     let hint = match n {
         Need::Food => format!("One a day each of grain, fruit or meat.{several} People without work gather their own"),
-        Need::Warmth => format!("One wood a day for every home of {}; people without work gather their own", class.share_a_home()),
+        Need::Warmth => format!("One wood a day for every home of {}; people without work gather their own. If there is too little, townsfolk get theirs first", class.share_a_home()),
         Need::Shelter => "A bed in a finished house".to_string(),
         Need::Variety => "One more food a day each, of a kind they have not had: grain, fruit or meat".to_string(),
         Need::Community => {
