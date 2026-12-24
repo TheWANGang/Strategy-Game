@@ -38,21 +38,67 @@ pub(super) struct Forest {
     prop_ground_buf: wgpu::Buffer,
     /// The ground changed under them (a new world, new river levels).
     prop_ground_stale: bool,
-    smoke_pipeline: wgpu::RenderPipeline,
     rail_pipeline: wgpu::RenderPipeline,
     rail_shadow_pipeline: wgpu::RenderPipeline,
-    puff_pipeline: wgpu::RenderPipeline,
-    ship_pipeline: wgpu::RenderPipeline,
-    ship_shadow_pipeline: wgpu::RenderPipeline,
-    citizen_pipeline: wgpu::RenderPipeline,
-    citizen_shadow_pipeline: wgpu::RenderPipeline,
-    bird_pipeline: wgpu::RenderPipeline,
-    bird_shadow_pipeline: wgpu::RenderPipeline,
+    smoke: MoverPipelines,
+    hearth: MoverPipelines,
+    trains: MoverPipelines,
+    puffs: MoverPipelines,
+    ships: MoverPipelines,
+    citizens: MoverPipelines,
+    birds: MoverPipelines,
     pub(super) part_args_buf: wgpu::Buffer,
     parts_buf: wgpu::Buffer,
     forest_buf: wgpu::Buffer,
+    /// The same for what moves, which is not drawn into the atlas (things.rs).
+    movers_buf: wgpu::Buffer,
     cached_parts_key: [f32; 18],
     cached_cell0: [i64; 2],
+}
+
+/// How one kind of thing that moves by itself is drawn: into the G-buffer, lit there (`Stage`),
+/// and into the shadow map if it throws a shadow.
+struct MoverPipelines {
+    picture: wgpu::RenderPipeline,
+    light: wgpu::RenderPipeline,
+    shadow: Option<wgpu::RenderPipeline>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Stage {
+    Picture,
+    Light,
+    Shadow,
+}
+
+/// Everything that moves with the clock alone. The rest is drawn once and kept (things.rs).
+pub(super) struct Movers<'a> {
+    pub houses: (&'a wgpu::Buffer, u32),
+    pub trains: (&'a wgpu::Buffer, std::ops::Range<u32>),
+    pub puffs: (&'a wgpu::Buffer, u32),
+    pub ships: (&'a wgpu::Buffer, u32),
+    pub citizens: (&'a wgpu::Buffer, u32),
+    pub birds: (&'a wgpu::Buffer, u32),
+    /// How many of the people and birds throw shadows.
+    pub shadowed: [u32; 2],
+}
+
+/// What `Forest::update` made ready.
+pub(super) struct Ready {
+    pub bg: wgpu::BindGroup,
+    /// For `draw_movers` (but for shadows).
+    pub movers_bg: wgpu::BindGroup,
+    /// Trees stand elsewhere, or look different, than in the last frame.
+    pub trees_changed: bool,
+    /// The trees' parts were made anew.
+    pub parts_changed: bool,
+}
+
+/// What the light pipelines of the movers are made with (cdlod_light.wgsl `fs_mover_light`).
+pub(super) struct MoverLight<'a> {
+    pub shader: &'a wgpu::ShaderModule,
+    /// Its bind groups, after the forest's own two.
+    pub groups: [&'a wgpu::BindGroupLayout; 2],
 }
 
 /// What a tree's place and kind depend on besides its cell: the zoom's detail steps (frame.wgsl
@@ -118,7 +164,7 @@ fn prop_sites(device: &wgpu::Device, house_slots: u32) -> wgpu::Buffer {
 }
 
 impl Forest {
-    pub fn new(device: &wgpu::Device, scene_bgl: &wgpu::BindGroupLayout) -> Self {
+    pub fn new(device: &wgpu::Device, scene_bgl: &wgpu::BindGroupLayout, light: MoverLight<'_>) -> Self {
         let forest_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod forest bgl"),
             entries: &[
@@ -227,6 +273,42 @@ impl Forest {
                 cache: None,
             })
         };
+        let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cdlod mover light layout"),
+            bind_group_layouts: &[Some(&scene_bgl), Some(&forest_bgl), Some(light.groups[0]), Some(light.groups[1])],
+            immediate_size: 0,
+        });
+        let mover = |name: &str, whole: bool, casts: bool, buffers: &[Option<wgpu::VertexBufferLayout>]| {
+            let (vs, fs) = (format!("vs_{name}"), format!("fs_{name}"));
+            let light = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(&format!("cdlod {name} light pipeline")),
+                layout: Some(&light_layout),
+                vertex: wgpu::VertexState {
+                    module: &forest_shader,
+                    entry_point: Some(&if whole { format!("{vs}_whole") } else { vs.clone() }),
+                    buffers,
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: light.shader,
+                    entry_point: Some("fs_mover_light"),
+                    targets: &[gbuf_target()],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            MoverPipelines {
+                picture: field_pipeline(&format!("cdlod {name} pipeline"), &vs, &fs, buffers, false),
+                light,
+                shadow: casts.then(|| {
+                    field_pipeline(&format!("cdlod {name} shadow pipeline"), &format!("{vs}_shadow"), &format!("{fs}_shadow"), buffers, true)
+                }),
+            }
+        };
         let tree_pipeline = field_pipeline("cdlod tree pipeline", "vs_part", "fs_part", &[], false);
         let tree_shadow_pipeline = field_pipeline(
             "cdlod tree shadow pipeline",
@@ -282,13 +364,8 @@ impl Forest {
             mapped_at_creation: false,
         });
         let prop_sites_buf = prop_sites(device, 4096);
-        let smoke_pipeline = field_pipeline(
-            "cdlod chimney smoke pipeline",
-            "vs_smoke",
-            "fs_smoke",
-            &[Some(house_inst_layout.clone())],
-            false,
-        );
+        let smoke = mover("smoke", false, false, &[Some(house_inst_layout.clone())]);
+        let hearth = mover("prop", false, false, &[]);
         // Railways: track, structures and trains (rail_fields.wgsl), and their steam.
         let rail_inst_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<railway::RailInst>() as u64,
@@ -309,42 +386,29 @@ impl Forest {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4],
         };
-        let puff_pipeline =
-            field_pipeline("cdlod steam pipeline", "vs_puff", "fs_puff", &[Some(puff_inst_layout.clone())], false);
+        let trains = mover("rail", false, true, &[Some(rail_inst_layout.clone())]);
+        let puffs = mover("puff", false, false, &[Some(puff_inst_layout)]);
         // Warships and their wakes (ship_fields.wgsl).
         let ship_inst_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<ships::ShipInst>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32x4],
         };
-        let ship_pipeline =
-            field_pipeline("cdlod ship pipeline", "vs_ship", "fs_ship", &[Some(ship_inst_layout.clone())], false);
-        let ship_shadow_pipeline =
-            field_pipeline("cdlod ship shadow pipeline", "vs_ship_shadow", "fs_ship_shadow", &[Some(ship_inst_layout.clone())], true);
+        let ships = mover("ship", false, true, &[Some(ship_inst_layout)]);
         // People, wherever they are (citizen_fields.wgsl).
         let citizen_inst_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<citizens::CitizenInst>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Uint32x4],
         };
-        let citizen_pipeline =
-            field_pipeline("cdlod citizen pipeline", "vs_citizen", "fs_citizen", &[Some(citizen_inst_layout.clone())], false);
-        let citizen_shadow_pipeline = field_pipeline(
-            "cdlod citizen shadow pipeline",
-            "vs_citizen_shadow",
-            "fs_citizen_shadow",
-            &[Some(citizen_inst_layout.clone())],
-            true,
-        );
+        let citizens = mover("citizen", true, true, &[Some(citizen_inst_layout)]);
         // Birds and what drifts on the air (bird_fields.wgsl).
         let bird_inst_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<birds::BirdInst>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Uint32x4],
         };
-        let bird_pipeline = field_pipeline("cdlod bird pipeline", "vs_bird", "fs_bird", &[Some(bird_inst_layout.clone())], false);
-        let bird_shadow_pipeline =
-            field_pipeline("cdlod bird shadow pipeline", "vs_bird_shadow", "fs_bird_shadow", &[Some(bird_inst_layout.clone())], true);
+        let birds = mover("bird", true, true, &[Some(bird_inst_layout)]);
         let part_args_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cdlod tree part draw args"),
             contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
@@ -359,12 +423,16 @@ impl Forest {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        let forest_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cdlod forest uniform"),
-            size: std::mem::size_of::<ForestUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform = |label| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: std::mem::size_of::<ForestUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let forest_buf = uniform("cdlod forest uniform");
+        let movers_buf = uniform("cdlod movers uniform");
 
         Self {
             forest_bgl,
@@ -388,19 +456,19 @@ impl Forest {
             prop_sites_buf,
             prop_ground_buf,
             prop_ground_stale: false,
-            smoke_pipeline,
             rail_pipeline,
             rail_shadow_pipeline,
-            puff_pipeline,
-            ship_pipeline,
-            ship_shadow_pipeline,
-            citizen_pipeline,
-            citizen_shadow_pipeline,
-            bird_pipeline,
-            bird_shadow_pipeline,
+            smoke,
+            hearth,
+            trains,
+            puffs,
+            ships,
+            citizens,
+            birds,
             part_args_buf,
             parts_buf,
             forest_buf,
+            movers_buf,
             cached_parts_key: [f32::NAN; 18],
             cached_cell0: [0; 2],
         }
@@ -413,7 +481,7 @@ impl Forest {
         self.prop_ground_stale = true;
     }
 
-    /// The frame's compute work; returns the draw bindings and whether the trees changed.
+    /// The frame's compute work.
     pub fn update(
         &mut self,
         device: &wgpu::Device,
@@ -424,7 +492,7 @@ impl Forest {
         citizen_buf: &wgpu::Buffer,
         v: &ForestView,
         prof: &Option<GpuTimes>,
-    ) -> (wgpu::BindGroup, bool) {
+    ) -> Ready {
         let ForestView {
             target_world,
             origin,
@@ -499,24 +567,19 @@ impl Forest {
             atlas: super::things::atlas_uniform(v.out, v.dab_px),
         };
         queue.write_buffer(&self.forest_buf, 0, bytemuck::bytes_of(&forest));
-        let forest_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cdlod forest bg"),
-            layout: &self.forest_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.forest_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.parts_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: self.prop_sites_buf.as_entire_binding(),
-                },
-            ],
-        });
+        queue.write_buffer(&self.movers_buf, 0, bytemuck::bytes_of(&ForestUniform { atlas: [0.0; 4], ..forest }));
+        let bind = |uniform: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cdlod forest bg"),
+                layout: &self.forest_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.parts_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: self.prop_sites_buf.as_entire_binding() },
+                ],
+            })
+        };
+        let (bg, movers_bg) = (bind(&self.forest_buf), bind(&self.movers_buf));
 
         // Trees into parts: only when the view, the zoom, the turn or the settlements changed.
         let parts_key = [
@@ -633,7 +696,7 @@ impl Forest {
             cpass.dispatch_workgroups(slots.div_ceil(64), 1, 1);
         }
 
-        (forest_bg, sites_changed)
+        Ready { bg, movers_bg, trees_changed: sites_changed, parts_changed: parts_dirty }
     }
 
     /// Railway solids `which` of `buf` into the bound pass.
@@ -654,68 +717,37 @@ impl Forest {
         pass.draw(0..6, which);
     }
 
-    /// Ships' parts into the bound pass.
-    pub fn draw_ships(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        forest_bg: &wgpu::BindGroup,
-        buf: &wgpu::Buffer,
-        count: u32,
-        shadow: bool,
-    ) {
-        if count > 0 {
-            pass.set_bind_group(1, forest_bg, &[]);
-            pass.set_pipeline(if shadow { &self.ship_shadow_pipeline } else { &self.ship_pipeline });
-            pass.set_vertex_buffer(0, buf.slice(..));
-            pass.draw(0..6, 0..count);
+    /// Whatever moves by itself into the bound pass.
+    pub fn draw_movers(&self, pass: &mut wgpu::RenderPass<'_>, bg: &wgpu::BindGroup, m: &Movers<'_>, half_width_m: f32, stage: Stage) {
+        let shadow = stage == Stage::Shadow;
+        let [people, birds] = if shadow { m.shadowed } else { [m.citizens.1, m.birds.1] };
+        // People and birds are drawn part by part, but lit as a whole.
+        let parts = |n: u32| if stage == Stage::Light { 6 } else { 6 * n };
+        pass.set_bind_group(1, bg, &[]);
+        for (pipelines, buf, vertices, which) in [
+            (&self.smoke, Some(m.houses.0), 6 * SMOKE_PUFFS, 0..m.houses.1),
+            (&self.hearth, None, 6, 0..prop_count(half_width_m).min(1)),
+            (&self.trains, Some(m.trains.0), 6, m.trains.1.clone()),
+            (&self.puffs, Some(m.puffs.0), 6, 0..m.puffs.1),
+            (&self.ships, Some(m.ships.0), 6, 0..m.ships.1),
+            (&self.citizens, Some(m.citizens.0), parts(citizens::BONES), 0..people),
+            (&self.birds, Some(m.birds.0), parts(birds::PARTS), 0..birds),
+        ] {
+            let pipeline = match stage {
+                Stage::Picture => Some(&pipelines.picture),
+                Stage::Light => Some(&pipelines.light),
+                Stage::Shadow => pipelines.shadow.as_ref(),
+            };
+            let Some(pipeline) = pipeline.filter(|_| !which.is_empty()) else { continue };
+            pass.set_pipeline(pipeline);
+            if let Some(buf) = buf {
+                pass.set_vertex_buffer(0, buf.slice(..));
+            }
+            pass.draw(0..vertices, which);
         }
     }
 
-    /// People into the bound pass.
-    pub fn draw_citizens(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        forest_bg: &wgpu::BindGroup,
-        buf: &wgpu::Buffer,
-        count: u32,
-        shadow: bool,
-    ) {
-        if count > 0 {
-            pass.set_bind_group(1, forest_bg, &[]);
-            pass.set_pipeline(if shadow { &self.citizen_shadow_pipeline } else { &self.citizen_pipeline });
-            pass.set_vertex_buffer(0, buf.slice(..));
-            pass.draw(0..6 * citizens::BONES, 0..count);
-        }
-    }
-
-    /// Birds into the bound pass.
-    pub fn draw_birds(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        forest_bg: &wgpu::BindGroup,
-        buf: &wgpu::Buffer,
-        count: u32,
-        shadow: bool,
-    ) {
-        if count > 0 {
-            pass.set_bind_group(1, forest_bg, &[]);
-            pass.set_pipeline(if shadow { &self.bird_shadow_pipeline } else { &self.bird_pipeline });
-            pass.set_vertex_buffer(0, buf.slice(..));
-            pass.draw(0..6 * birds::PARTS, 0..count);
-        }
-    }
-
-    /// Engines' steam into the G-buffer.
-    pub fn draw_puffs(&self, pass: &mut wgpu::RenderPass<'_>, forest_bg: &wgpu::BindGroup, buf: &wgpu::Buffer, count: u32) {
-        if count > 0 {
-            pass.set_bind_group(1, forest_bg, &[]);
-            pass.set_pipeline(&self.puff_pipeline);
-            pass.set_vertex_buffer(0, buf.slice(..));
-            pass.draw(0..6, 0..count);
-        }
-    }
-
-    /// Trees, houses (and their smoke, not in the shadow map) and props into the bound pass.
+    /// Trees, houses and props into the bound pass, the hearth only for its shadow (`draw_movers`).
     pub fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -734,15 +766,11 @@ impl Forest {
             pass.set_pipeline(if shadow { &self.house_shadow_pipeline } else { &self.house_pipeline });
             pass.set_vertex_buffer(0, house_buf.slice(..));
             pass.draw(0..6, 0..house_count);
-            if !shadow {
-                pass.set_pipeline(&self.smoke_pipeline);
-                pass.draw(0..SMOKE_PUFFS * 6, 0..house_count);
-            }
         }
         let props = prop_count(half_width_m);
         if props > 0 {
             pass.set_pipeline(if shadow { &self.prop_shadow_pipeline } else { &self.prop_pipeline });
-            pass.draw(0..6, 0..props);
+            pass.draw(0..6, u32::from(!shadow)..props);
         }
     }
 }

@@ -4,9 +4,10 @@
 //!   2. forest (forest.rs): forest map, tree parts, prop sites;
 //!   3. shadow map: ground mesh, trees, houses, props seen from the sun;
 //!   4. ground light: every dab lit once against the stored world and the shadow map;
-//!   5. G-buffer: trees, houses, props are traced once per dab into an atlas (things.rs), which
-//!      is laid down first; the ground mesh round them reads its lit dabs;
-//!   6. compose (cdlod_light.wgsl): standing things lit per pixel, borders, sky.
+//!   5. G-buffer: trees, houses, props are traced once per dab into an atlas (things.rs), kept
+//!      while the view holds still and laid down first; the ground mesh round them reads its lit
+//!      dabs, and people, smoke and all else that moves is drawn over both;
+//!   6. compose (cdlod_light.wgsl): borders, weather, sky, and the light on what moves.
 //! Headless tools (snapshots, sweeps, coast evaluation) are in tools.rs.
 
 pub mod borders;
@@ -52,6 +53,7 @@ mod world_eval;
 
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
 pub use citizens_traders::{Caravan, Consignment, Freight};
+use forest::{Movers, Stage};
 use gpu::*;
 #[allow(unused_imports)]
 pub use tools::pick_focus_site;
@@ -448,6 +450,8 @@ pub struct CdlodRenderer {
     kept_shadow: Option<KeptShadow>,
     /// What the last frame was drawn from, its clock aside.
     last_inputs: Option<(FrameUniform, Deco, Vec<HouseInst>)>,
+    /// The railways' standing solids as the last frame drew them.
+    last_tracks: Vec<u8>,
     /// The last frame's `look_key` (`GroundView::same_look`).
     last_look: Option<[f32; 17]>,
     macro_view: Option<wgpu::TextureView>,
@@ -577,7 +581,6 @@ impl CdlodRenderer {
         let ground = ground::Ground::new(device, &scene_bgl, &terrain_shader);
         let river_ground = river_level::RiverGround::new(device, &scene_bgl, &terrain_shader);
 
-        let forest = forest::Forest::new(device, &scene_bgl);
 
         let deco_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod settlement deco"),
@@ -609,6 +612,15 @@ impl CdlodRenderer {
             source: wgpu::ShaderSource::Wgsl(shaders::source(1)),
         });
         let things = things::Things::new(device);
+        let mover_light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod mover light"),
+            source: wgpu::ShaderSource::Wgsl(shaders::light_after_forest().into()),
+        });
+        let forest = forest::Forest::new(
+            device,
+            &scene_bgl,
+            forest::MoverLight { shader: &mover_light_shader, groups: [&light_bgl, things.lit_layout()] },
+        );
         let light_pipeline = |label, entry, group: &wgpu::BindGroupLayout, constants: &[(&str, f64)]| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
@@ -725,6 +737,7 @@ impl CdlodRenderer {
             cached_shadow_key: [f32::NAN; 7],
             kept_shadow: None,
             last_inputs: None,
+            last_tracks: Vec::new(),
             last_look: None,
             settlements_rev: 0,
             at_work: Vec::new(),
@@ -1950,12 +1963,15 @@ impl CdlodRenderer {
         let mut timeless = frame;
         timeless.focus[3] = 0.0;
         timeless.weather[1][3] = 0.0; // the fire flares without the ground being lit again
-        let still = !tile_rebuilt
+        let dry = |f: &FrameUniform| FrameUniform { weather: [[0.0; 4]; 2], ..*f };
+        // As still, whatever the weather does: it changes nothing of what stands on the ground.
+        let still_things = !tile_rebuilt
             && self.last_inputs.as_ref().is_some_and(|(f, d, h)| {
-                bytemuck::bytes_of(f) == bytemuck::bytes_of(&timeless)
+                bytemuck::bytes_of(&dry(f)) == bytemuck::bytes_of(&dry(&timeless))
                     && *d == deco
                     && bytemuck::cast_slice::<_, u8>(h) == bytemuck::cast_slice::<_, u8>(&houses)
             });
+        let still = still_things && self.last_inputs.as_ref().is_some_and(|(f, ..)| f.weather == timeless.weather);
         let deco_counts = deco.counts();
         if !still {
             self.last_inputs = Some((timeless, deco, houses));
@@ -1965,6 +1981,16 @@ impl CdlodRenderer {
         let shadowed_people = if crowd.throws_shadows() { citizen_count } else { 0 };
         let others_move = rail_all > rail_still || ship_count > 0 || shadowed_birds > 0;
         let movers = others_move || shadowed_people > 0;
+
+        let moving = Movers {
+            houses: (&house_buf, house_count),
+            trains: (&rail_buf, rail_still..rail_all),
+            puffs: (&puff_buf, rail.puffs.len() as u32),
+            ships: (&ship_buf, ship_count),
+            citizens: (&citizen_buf, citizen_count),
+            birds: (&bird_buf, bird_count),
+            shadowed: [shadowed_people, shadowed_birds],
+        };
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -2013,7 +2039,7 @@ impl CdlodRenderer {
 
         // Trees, houses and props: tree parts round the view and prop sites (forest.rs).
         let forest_top_m = self.max_ground_in(tile_rect) + FOREST_TOP_M + 40.0;
-        let (forest_bg, trees_changed) = self.forest.update(
+        let forest::Ready { bg: forest_bg, movers_bg, trees_changed, parts_changed } = self.forest.update(
             device,
             queue,
             &mut encoder,
@@ -2131,30 +2157,33 @@ impl CdlodRenderer {
                 multiview_mask: None,
             });
             spass.set_bind_group(0, &scene_bg, &[]);
-            self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, rail_still..rail_all, true);
-            self.forest.draw_citizens(&mut spass, &forest_bg, &citizen_buf, shadowed_people, true);
-            self.forest.draw_ships(&mut spass, &forest_bg, &ship_buf, ship_count, true);
-            self.forest.draw_birds(&mut spass, &forest_bg, &bird_buf, shadowed_birds, true);
+            self.forest.draw_movers(&mut spass, &forest_bg, &moving, half_width_m, Stage::Shadow);
         }
         self.movers_shadowed = movers;
 
         // Ground stage 3: light each dab (after the shadow map).
         self.ground.light(&mut encoder, &scene_bg, &gf, self.prof_c(6));
 
-        // What stands on the ground, traced once per dab (things.rs).
+        // What stands on the ground, traced once per dab (things.rs), and kept while nothing it is
+        // drawn from changes.
         let draw_things = |pass: &mut wgpu::RenderPass<'_>| {
             pass.set_bind_group(0, &scene_bg, &[]);
             self.forest.draw(pass, &forest_bg, &house_buf, house_count, half_width_m, false);
-            self.forest.draw_rail(pass, &forest_bg, &rail_buf, 0..rail_all, false);
-            self.forest.draw_citizens(pass, &forest_bg, &citizen_buf, citizen_count, false);
-            self.forest.draw_ships(pass, &forest_bg, &ship_buf, ship_count, false);
-            self.forest.draw_birds(pass, &forest_bg, &bird_buf, bird_count, false);
-            self.forest.draw_puffs(pass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
+            self.forest.draw_rail(pass, &forest_bg, &rail_buf, 0..rail_still, false);
         };
-        let things_times = render_times(&self.prof, 9);
-        let things_pass = self.things.begin(device, queue, &mut encoder, [out_w, out_h], dab_px(half_width_m, out_w), things_times);
-        let in_atlas = things_pass.map(|mut pass| draw_things(&mut pass)).is_some();
-        self.things.mark(&mut encoder, self.prof_r(11));
+        let tracks: &[u8] = bytemuck::cast_slice(&rail.solids[..rail.still]);
+        let same_tracks = self.last_tracks == tracks;
+        if !same_tracks {
+            self.last_tracks = tracks.to_vec();
+        }
+        let (out, dab) = ([out_w, out_h], dab_px(half_width_m, out_w));
+        let kept_things = still_things && same_tracks && !parts_changed && self.things.holds(out, dab);
+        let in_atlas = kept_things || {
+            let times = render_times(&self.prof, 9);
+            let drawn = self.things.begin(device, queue, &mut encoder, out, dab, times).map(|mut pass| draw_things(&mut pass));
+            self.things.mark(&mut encoder, self.prof_r(11));
+            drawn.is_some()
+        };
 
         // Pass 2: G-buffer of dabs: material, tone, normal, depth, and each pixel's dab centre.
         let g_albedo_view = self.g_albedo_view.as_ref().unwrap();
@@ -2223,6 +2252,7 @@ impl CdlodRenderer {
             if !in_atlas {
                 draw_things(&mut rpass);
             }
+            self.forest.draw_movers(&mut rpass, &movers_bg, &moving, half_width_m, Stage::Picture);
         }
 
         // Pass 3: compose the picture from the G-buffer.
@@ -2263,7 +2293,8 @@ impl CdlodRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            lpass.set_pipeline(if self.weather.in_view(half_width_m) || !self.things.lights() {
+            let all = self.weather.in_view(half_width_m) || !self.things.lights();
+            lpass.set_pipeline(if all {
                 &self.compose.all
             } else if hearth[3] >= 0.5 && art_px_m <= 1.0 {
                 &self.compose.fire
@@ -2273,6 +2304,12 @@ impl CdlodRenderer {
             lpass.set_bind_group(0, &light_bg, &[]);
             lpass.set_bind_group(1, self.things.lit(), &[]);
             lpass.draw(0..3, 0..1);
+            if !all {
+                lpass.set_bind_group(0, &scene_bg, &[]);
+                lpass.set_bind_group(2, &light_bg, &[]);
+                lpass.set_bind_group(3, self.things.lit(), &[]);
+                self.forest.draw_movers(&mut lpass, &movers_bg, &moving, half_width_m, Stage::Light);
+            }
         }
 
         queue.submit([encoder.finish()]);

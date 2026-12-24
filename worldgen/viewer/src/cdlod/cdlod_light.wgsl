@@ -373,6 +373,18 @@ fn scene_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     return sky_px(px, size);
 }
 
+// Things that move by themselves, which are drawn straight into the G-buffer, lit inside the boxes
+// they were drawn in (mod.rs). The rest of the picture is `fs_light`'s.
+@fragment
+fn fs_mover_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(frag.xy);
+    if textureLoad(g_dab, px, 0).w != 1.0 {
+        discard;
+    }
+    let size = vec2<i32>(textureDimensions(g_albedo));
+    return vec4<f32>(firelight(px, size, light_px(px, size)).rgb, 1.0);
+}
+
 fn sky_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let t = clamp((f32(px.y) + 0.5) / max(f32(size.y), 1.0), 0.0, 1.0);
     return vec4<f32>(weather_sky(sky_colour(t)), 1.0);

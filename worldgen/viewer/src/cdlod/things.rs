@@ -1,5 +1,7 @@
-//! The atlas that what stands on the ground (trees, houses, props, people...) is traced into,
-//! once per dab, and the draw that puts it into the G-buffer (things.wgsl).
+//! The atlas that what stands on the ground (trees, houses, props...) is traced into, once per
+//! dab, and the draw that puts it into the G-buffer (things.wgsl). It is kept for as long as the
+//! view holds still, so whatever moves by itself is drawn straight into the G-buffer instead
+//! (forest.rs `draw_movers`).
 
 use super::gpu::*;
 
@@ -156,7 +158,7 @@ impl Things {
         self.atlas.as_ref().map_or(&self.unlit, |a| &a.lit_bg)
     }
 
-    /// Whether the last frame's things are in the atlas, for `light` to light.
+    /// Whether things are in the atlas, for `light` to light.
     pub fn lights(&self) -> bool {
         self.atlas.as_ref().is_some_and(|a| a.key.1 > 1)
     }
@@ -190,6 +192,11 @@ impl Things {
         pass.draw(0..3, 0..1);
     }
 
+    /// Whether the atlas holds what the last `begin` drew, for a picture of this size.
+    pub fn holds(&self, out: [u32; 2], dab_px: u32) -> bool {
+        self.atlas.as_ref().is_some_and(|a| a.key == (out, dab_px))
+    }
+
     /// The pass that things are drawn into, or none where they go straight into the G-buffer.
     pub fn begin<'e>(
         &mut self,
@@ -204,7 +211,7 @@ impl Things {
             self.drop_atlas();
             return None;
         }
-        if self.atlas.as_ref().is_none_or(|a| a.key != (out, dab_px)) {
+        if !self.holds(out, dab_px) {
             self.drop_atlas();
             let [w, h] = tile_sides(out, dab_px);
             queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&[w, h, dab_px, 0]));

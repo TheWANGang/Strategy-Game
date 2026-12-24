@@ -38,9 +38,9 @@ hard to notice missing. Do not add quality settings, fallbacks or effects "for l
 | `tree parts`, `prop sites` | object | when the view changes |
 | `shadow` | triangle | when the shadow window moves |
 | `ground light`, and which grass tufts show | dab | when light or shadow changed there |
-| `things`, `things light`: trees, houses, people | dab | every frame |
-| `things blocks`: which tiles have things at all | tile | every frame |
-| `gbuf`: what each pixel shows | pixel | every frame |
+| `things`, `things blocks`: trees, houses, props, into an atlas | dab | the view, or what stands in it, changed |
+| `things light` | dab | every frame |
+| `gbuf`: what each pixel shows, and whatever moves by itself | pixel | every frame |
 | `light` (compose): borders, weather, fire | pixel | every frame |
 
 The further down this list, the more often the code runs. **Move work up it.** One dab is nine
