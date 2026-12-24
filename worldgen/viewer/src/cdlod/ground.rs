@@ -61,6 +61,8 @@ pub(super) struct Ground {
     at_rest: i32,
     /// The last frame's window into it.
     window: Option<Window>,
+    /// How much ground it had round the picture (m).
+    margin: Option<f32>,
 }
 
 /// The most points a window holds (~300 MB at 64 bytes each).
@@ -94,8 +96,8 @@ impl GroundSpread {
     pub const PLAY: Self = Self { synth: 8, look: 8, water: 2 };
 }
 
-/// ground_expand.wgsl `Kept`. A quarter of the store's points at most are carried over (66 MB).
-const KEPT_BYTES: u64 = 40;
+/// ground_expand.wgsl `Kept`. A quarter of the store's points at most are carried over (92 MB).
+const KEPT_BYTES: u64 = 56;
 const KEPT_MAX_POINTS: i64 = STORE_ROOM_POINTS / 4;
 
 /// ground_expand.wgsl `Lattice`.
@@ -261,6 +263,34 @@ impl Window {
         // One row of blocks may straddle two rows of tiles, shifted by one tile's lean.
         let shift = (self.lean.abs() * Self::TILE as f32).ceil() as i32 + MESH_STEP;
         [self.n[l] / BLOCK + 2, (self.n[c] + shift) / BLOCK + 2]
+    }
+
+    /// The ground it holds round what the screen shows (m).
+    fn margin(&self, reach: &GroundReach) -> f32 {
+        self.strip[6] - reach.half_across
+    }
+
+    /// This window while the view moves, with its margin grown by at most a share of the whole a
+    /// frame from the `last` one (m), and cut to the store's sides where that is enough to `keep`
+    /// them. When the spacing doubles there is suddenly room for all of the margin again: that
+    /// much ground in one frame is a stutter, and only shadows from out of view want it.
+    fn eased(self, reach: &GroundReach, fine: f32, last: f32, frames: i32, keep: Option<[i32; 2]>, max_points: i64) -> Window {
+        let least = LEAST_MARGIN * fine;
+        let whole = self.margin(reach);
+        let margin = whole.min(last + reach.margin / frames as f32).max(least);
+        let mut w = self;
+        if margin < whole * 0.999 {
+            w = Self::over(reach, margin, fine);
+            if w.points() > max_points {
+                return self;
+            }
+        }
+        let fits = |w: &Window| keep.is_none_or(|n| w.room()[0] <= n[0] && w.room()[1] <= n[1]);
+        if fits(&w) || whole <= least * 1.001 {
+            return w;
+        }
+        let narrower = (0..8).rev().map(|k| Self::over(reach, least + (margin - least) * k as f32 / 8.0, fine));
+        narrower.into_iter().find(fits).unwrap_or(w)
     }
 
     /// The store's least sides (x, z) for each of those blocks to have a slot of its own.
@@ -685,6 +715,7 @@ impl Ground {
             frame: 0,
             at_rest: 0,
             window: None,
+            margin: None,
         }
     }
 
@@ -692,6 +723,7 @@ impl Ground {
     /// world, or new river levels).
     pub fn forget(&mut self) {
         self.drop_store();
+        self.margin = None;
     }
 
     /// Frees the store at once. Dropping the handle is not enough in the browser, which frees a
@@ -727,14 +759,21 @@ impl Ground {
         // Never past what one storage binding holds (64 B a point).
         let bound = (device.limits().max_storage_buffer_binding_size as i64) / 64;
         // (Whole blocks round a window take a few percent more points than it has.)
-        let (k, grow, win) = Window::lattice(&v.reach, v.art_px_m.max(GROUND_PX_MIN_M), STORE_MAX_POINTS.min(bound * 9 / 10));
+        let max_points = STORE_MAX_POINTS.min(bound * 9 / 10);
+        let (k, grow, mut win) = Window::lattice(&v.reach, v.art_px_m.max(GROUND_PX_MIN_M), max_points);
         let fine = (k - 1.0).exp2();
+        let have = self.store.as_ref().map_or([0; 2], |(_, n)| *n);
+        if let (true, Some(last)) = (self.spread.synth > 1, self.margin) {
+            // (At rest it gets its whole margin, whatever the store's sides.)
+            let keep = (!v.same_look).then_some(have);
+            win = win.eased(&v.reach, fine, last, self.spread.synth, keep, max_points);
+        }
+        self.margin = Some(win.margin(&v.reach));
         let moved = self.window != Some(win);
         self.window = Some(win);
         // The window's sides change with every bit of zoom, so the store has its own. New sides
         // move every slot (each point says which it is, so what is left behind is synthesised
         // again), so they leave it room to spare; only a store that is too small is allocated anew.
-        let have = self.store.as_ref().map_or([0; 2], |(_, n)| *n);
         let sides = store_sides(have, win.room(), grow.exp2(), STORE_ROOM_POINTS.min(bound));
         let bytes_wanted = sides[0] as u64 * sides[1] as u64 * 64;
         if self.store.as_ref().is_none_or(|(b, _)| b.size() < bytes_wanted) {
@@ -1267,6 +1306,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A zoom takes in the margin that a doubled spacing makes room for bit by bit, never at the
+    /// cost of ground in view, and has all of it a few frames after it stops.
+    #[test]
+    fn a_zoom_step_brings_its_margin_in_bit_by_bit() {
+        const FRAMES: i32 = 8;
+        for max_points in [STORE_MAX_POINTS, (128 << 20) / 64 * 9 / 10] {
+            for yaw in [0.0, 20.0, 45.0] {
+                let view = |zoom: f32| {
+                    let half = 70.0 * zoom;
+                    let level = half * 1762.0 / 2816.0 / 0.588 + 12.0;
+                    let mut r = reach(yaw, [-level, level * 1.1]);
+                    (r.half_across, r.margin) = (half, 0.25 * half + 24.0);
+                    let (k, _, whole) = Window::lattice(&r, half * 6.0 / 2816.0, max_points);
+                    (r, (k - 1.0).exp2(), whole)
+                };
+                let (r, _, first) = view(1.0);
+                let mut last = first.margin(&r);
+                let mut jumps = 0;
+                for i in 1..160 {
+                    let (r, fine, whole) = view((i as f32 / 20.0).exp2());
+                    let w = whole.eased(&r, fine, last, FRAMES, None, max_points);
+                    assert!(w.points() <= max_points && w.strip[6] >= r.half_across);
+                    assert!(w.strip[4] <= r.along[0] && w.strip[5] >= r.along[1]);
+                    let most = r.margin / FRAMES as f32;
+                    assert!(w.margin(&r) <= (last + most * 1.01).max(LEAST_MARGIN * fine * 1.01), "yaw {yaw}, frame {i}");
+                    jumps += i32::from(whole.margin(&r) > last + 4.0 * most);
+                    last = w.margin(&r);
+                }
+                assert!(jumps > 3, "yaw {yaw}: no step to ease");
+                let (r, fine, whole) = view(200.0);
+                let mut last = LEAST_MARGIN * fine;
+                for _ in 0..FRAMES {
+                    last = whole.eased(&r, fine, last, FRAMES, None, max_points).margin(&r);
+                }
+                assert_eq!(whole.eased(&r, fine, last, FRAMES, None, max_points), whole);
+            }
+        }
+    }
+
+    /// A window near the most a store holds gives up margin before it moves every point's slot.
+    #[test]
+    fn a_moving_window_keeps_to_the_store() {
+        let mut r = reach(45.0, [-150.0, 150.0]);
+        r.margin = 60.0;
+        let whole = Window::place(&r, 0.25, STORE_MAX_POINTS);
+        let have = whole.room().map(|n| n - 8 * BLOCK);
+        let w = whole.eased(&r, 0.25, r.margin, 8, Some(have), STORE_MAX_POINTS);
+        assert!(w.room()[0] <= have[0] && w.room()[1] <= have[1] && w.margin(&r) >= LEAST_MARGIN * 0.25);
+        assert_eq!(whole.eased(&r, 0.25, r.margin, 8, None, STORE_MAX_POINTS), whole);
     }
 
     /// The store holds any window at once: no two of its points share a slot.
