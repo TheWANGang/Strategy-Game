@@ -1,11 +1,10 @@
 # Iulia's town-building demo
 
 A playable demo about running a small medieval town: give people jobs, put up buildings, and
-keep everybody fed, warm and happy. It is being built towards a **full vertical demo** on the
-branch `iulia-demo`.
+keep everybody fed, warm and happy. It is being built towards a **full vertical demo**.
 
-This describes the demo, not the finished game. It is not a decision record, and nothing here
-binds the rest of the project. It is a high-level overview, so expect the details to change.
+This describes the demo, not the finished game. What was decided along the way, and why, is proposed in
+[ADR 0041](../adr/game-design/0041-town-building.md). Nothing here binds the rest of the project.
 
 - [Run it](#run-it)
 - [How to play](#how-to-play)
@@ -16,7 +15,7 @@ binds the rest of the project. It is a high-level overview, so expect the detail
 
 ## Run it
 
-**[Play it in the browser](https://andreighita2002.github.io/Strategy-Game/iulia-demo/?town=1)**: it needs WebGPU, so a recent Chrome or Edge, or Safari 26. Running it
+**[Play it in the browser](https://thewangang.github.io/Strategy-Game/main/?town=1)**: it needs WebGPU, so a recent Chrome or Edge, or Safari 26. Running it
 yourself is faster:
 
 You need [Rust](https://rustup.rs) and a graphics card with Vulkan, Metal or DirectX 12. From the
@@ -450,7 +449,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 ### Scope
 
 - It is a demo, not a finished product.
-- **No new graphics:** that is somebody else's job. Use existing graphics and label them as
+- **No new graphics:** that is separate work. Use existing graphics and label them as
   placeholders.
 - **A barebones, functional interface.** The final UX and UI are made in a different sprint.
 
@@ -500,8 +499,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 
   `no_opening_is_a_dead_end` plays 200 random openings and checks that a player who reacts to
   shortages loses nobody. Run it after changing any number.
-- **Before merging to `main`,** the design needs decision records
-  ([CONTRIBUTING.md](../../CONTRIBUTING.md)). It differs from current proposals on game length
+- **The design is still a proposal** ([ADR 0041](../adr/game-design/0041-town-building.md)). It differs from current proposals on game length
   ([ADR 0027](../adr/game-design/0027-tiers-of-play-and-timescales.md)), the number of goods
   ([ADR 0007](../adr/game-design/0007-design-pillars.md)), when to automate
   ([ADR 0032](../adr/game-design/0032-core-gameplay-loop.md)), forests running out

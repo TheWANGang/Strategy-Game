@@ -419,7 +419,9 @@ fn deck_paint(p: vec2<f32>, number: u32, px: f32) -> Paint {
             || (s > 138.0 && s < 230.0 && (abs(n + 5.0) < track || abs(n - 6.0) < track)) {
             return Paint(MAT_STEEL, 0.3, 0.0);
         }
-        if (s > 130.0 && s < 133.0 && (abs(n + 5.0) < 5.0 || abs(n - 6.0) < 5.0)) || (abs(p.x - 49.0) < 1.8 && abs(p.y - 13.0) < 6.0) {
+        if (s > 130.0 && s < 133.0 && (abs(n + 5.0) < 5.0 || abs(n - 6.0) < 5.0))
+            || (abs(p.x - 49.0) < 1.8 && abs(p.y - 13.0) < 6.0)
+        {
             return Paint(MAT_STEEL, -1.0, 0.0); // blast deflectors, lying flat
         }
     }

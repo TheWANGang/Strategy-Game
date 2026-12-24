@@ -86,6 +86,10 @@ const MAT_BARLEY: u32 = 60u;
 const MAT_SPROUT: u32 = 61u;
 const MAT_KALE: u32 = 62u;
 const MAT_LAVENDER: u32 = 63u;
+// Houses (art/houses.wgsl): walls limed yellow.
+const MAT_OCHRE: u32 = 64u;
+// Red cattle (cattle.wgsl).
+const MAT_CHESTNUT: u32 = 65u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).
@@ -147,3 +151,24 @@ fn tree_form(sp: u32) -> u32 {
 const LEAF_CELL_M: f32 = 0.9;
 // The same for needles: a spray is finer than a leaf cluster.
 const NEEDLE_CELL_M: f32 = 0.28;
+
+// Houses, near (art/houses.wgsl) and far (art/ground.wgsl `far_roof`): the colour a wall is
+// limed, and what covers a roof (`ROOF_*`) in each of its four shades.
+fn wash_mat(wash: u32) -> u32 {
+    return select(MAT_PLASTER, MAT_OCHRE, wash == 1u);
+}
+
+struct RoofCover {
+    mat: u32,
+    tone: f32,
+}
+
+fn roof_cover(roof: u32, shade: u32) -> RoofCover {
+    let step = f32(shade) - 1.5;
+    switch roof {
+        case 0u: { return RoofCover(MAT_THATCH, step * 0.22); }
+        // Tiles run from orange to brown, as the clay was.
+        case 1u: { return RoofCover(select(MAT_TILE, MAT_RUSSET, shade == 3u), select(step * 0.45, -0.1, shade == 3u)); }
+        default: { return RoofCover(MAT_ROCK, step * 0.35); }
+    }
+}

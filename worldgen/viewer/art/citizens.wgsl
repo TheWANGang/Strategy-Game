@@ -26,8 +26,11 @@ const ACT_WARM: u32 = 7u; // feeding a fire, then warming their hands at it
 const ACT_NAP: u32 = 8u; // the last three are cats' (cats.wgsl)
 const ACT_GROOM: u32 = 9u;
 const ACT_HUNT: u32 = 10u;
-const ACT_GRAZE: u32 = 11u; // sheep's (sheep.wgsl), who also nap
-const ACT_FRISK: u32 = 12u; // a lamb's
+const ACT_GRAZE: u32 = 11u; // what sheep and cattle do; they also nap
+const ACT_FRISK: u32 = 12u; // a lamb's, a calf's
+const ACT_HOWL: u32 = 13u; // wolves' (wolves.wgsl), who also stalk (ACT_HUNT), sit and nap
+const ACT_RUN: u32 = 14u;
+const ACT_SNARL: u32 = 15u; // at bay, snapping
 const LOAD_NONE: u32 = 0u;
 const LOAD_BUCKET: u32 = 1u;
 const LOAD_BASKET: u32 = 2u;
@@ -51,6 +54,11 @@ const DRESS_PARSON: u32 = 10u; // the village's Parson Puss
 const DRESS_SHEEP: u32 = 11u; // nor these (sheep.wgsl)
 const DRESS_RAM: u32 = 12u;
 const DRESS_LAMB: u32 = 13u;
+const DRESS_COW: u32 = 14u; // nor these (cattle.wgsl)
+const DRESS_BULL: u32 = 15u;
+const DRESS_CALF: u32 = 16u;
+const DRESS_WOLF: u32 = 17u; // nor these (wolves.wgsl)
+const DRESS_ALPHA: u32 = 18u; // the leader of a pack
 
 const HAT_NONE: u32 = 0u;
 const HAT_STRAW: u32 = 1u;
@@ -253,10 +261,26 @@ fn bell(foot: vec3<f32>, top: vec3<f32>, r_foot: f32, r_top: f32, flat: f32, mat
     return o;
 }
 
+// How high one at play springs at this stride (0: it only runs). Strides are counted to 64 for
+// `ACT_FRISK`, so that each can differ.
+fn gambol(id: u32, stride: f32) -> f32 {
+    let n = u32(max(stride, 0.0));
+    let a = citizen_rnd(id, 64u + n % 64u);
+    let b = citizen_rnd(id, 64u + (n + 1u) % 64u);
+    let spring = select(vec2<f32>(0.0), 0.35 + (vec2<f32>(a, b) - 0.45) * 1.7, vec2<f32>(a, b) > vec2<f32>(0.45));
+    return mix(spring.x, spring.y, smoothstep(0.55, 1.0, fract(stride)));
+}
+
 // `tall`: the figure's height in dabs, which decides how much of it is drawn. `stride` counts
 // double steps, `pace` how far it is into what it does (0: just standing, 1: in full stride or
 // hard at work), so nobody snaps from one pose to another; `t` is the clock.
 fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f32, t: f32, tall: f32) -> array<Bone, CITIZEN_BONES> {
+    if dress >= DRESS_WOLF {
+        return wolf_figure(id, act, dress, stride, pace, t, tall);
+    }
+    if dress >= DRESS_COW {
+        return cow_figure(id, act, dress, stride, pace, t, tall);
+    }
     if dress >= DRESS_SHEEP {
         return sheep_figure(id, act, dress, stride, pace, t, tall);
     }
@@ -638,6 +662,12 @@ fn citizen_facing(n: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
 
 // The skin of a hit: `n` in the figure's frame, `dab` the height of a dab in figure heights.
 fn citizen_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, dab: f32) -> Paint {
+    if dress >= DRESS_WOLF {
+        return wolf_paint(bone, q, n, id, dress, dab);
+    }
+    if dress >= DRESS_COW {
+        return cow_paint(bone, q, n, id, dress, dab);
+    }
     if dress >= DRESS_SHEEP {
         return sheep_paint(bone, q, n, id, dress, dab);
     }

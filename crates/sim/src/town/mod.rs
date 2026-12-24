@@ -13,7 +13,7 @@
 //! the presentation.
 //!
 //! Kept simple on purpose, to find out what is fun first: the village shares one stock,
-//! nothing is carried about, woods and game never run out, and there are no seasons. All the numbers are first guesses.
+//! nothing is carried about inside it, woods never run out, and there are no seasons. All the numbers are first guesses.
 
 pub mod components;
 pub mod county;

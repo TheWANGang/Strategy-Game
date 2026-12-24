@@ -29,6 +29,16 @@ const CAT_STRIDE: f64 = 0.6;
 /// A sheep's unit of height (m), about its length: life size, doubled as people are.
 const SHEEP_M: f64 = 2.6;
 const SHEEP_STRIDE: f64 = 0.48;
+/// The same for cattle.
+const COW_M: f64 = 4.6;
+const COW_STRIDE: f64 = 0.52;
+/// A wolf's unit of height (m), about its length from nose to rump: a fifth over life size as
+/// people are drawn, so that it is feared beside them. A leader is bigger still.
+const WOLF_M: f64 = 3.5;
+const ALPHA_M: f64 = 4.1;
+const WOLF_STRIDE: f64 = 0.95;
+/// A double step at the run covers this many at the trot.
+const RUN_STRIDES: f64 = 2.1;
 /// Heights in dabs between which people come into view, each at their own.
 const SEEN_FROM: f64 = 2.0;
 const ALL_SEEN: f64 = 3.6;
@@ -52,9 +62,13 @@ pub enum Act {
     Nap = 8,
     Groom = 9,
     Hunt = 10,
-    /// Sheep: head down in the grass, and lambs leaping about.
+    /// Sheep and cattle: head down in the grass, and the young leaping about.
     Graze = 11,
     Frisk = 12,
+    /// Wolves: muzzle to the sky, flat out, and at bay with their teeth bare.
+    Howl = 13,
+    Run = 14,
+    Snarl = 15,
 }
 
 /// Keep in step with `LOAD_*` in art/citizens.wgsl.
@@ -95,6 +109,13 @@ pub enum Dress {
     Sheep = 11,
     Ram = 12,
     Lamb = 13,
+    /// Cattle (art/cattle.wgsl).
+    Cow = 14,
+    Bull = 15,
+    Calf = 16,
+    /// Wolves (art/wolves.wgsl), and the leader of a pack.
+    Wolf = 17,
+    Alpha = 18,
 }
 
 impl Dress {
@@ -107,6 +128,9 @@ impl Dress {
         match self {
             Self::Cat | Self::ParsonPuss => (CAT_M, CAT_STRIDE),
             Self::Sheep | Self::Ram | Self::Lamb => (SHEEP_M, SHEEP_STRIDE),
+            Self::Cow | Self::Bull | Self::Calf => (COW_M, COW_STRIDE),
+            Self::Wolf => (WOLF_M, WOLF_STRIDE),
+            Self::Alpha => (ALPHA_M, WOLF_STRIDE),
             _ => (TALL_M, STRIDE),
         }
     }
@@ -204,6 +228,7 @@ impl Crowd {
 
     pub fn add(&mut self, c: &Citizen) {
         let (tall, stride) = c.dress.size();
+        let stride = if c.act == Act::Run { stride * RUN_STRIDES } else { stride };
         let tall = tall * (0.94 + 0.14 * share(c.id, 1)) * if c.child { 0.62 } else { 1.0 };
         // Each comes into view at a zoom of their own.
         let from = SEEN_FROM + (ALL_SEEN - SEEN_FROM) * share(c.id, 2);
@@ -223,7 +248,7 @@ impl Crowd {
         });
         self.people.push(CitizenInst {
             pos_yaw: [p.x, p.y, p.z, c.ahead.to_angle() as f32],
-            gait: [(c.walked / (stride * tall)).rem_euclid(1.0) as f32, c.pace as f32, tall as f32, footing],
+            gait: [(c.walked / (stride * tall)).rem_euclid(if c.act == Act::Frisk { 64.0 } else { 1.0 }) as f32, c.pace as f32, tall as f32, footing],
             who: [c.id, c.act as u32 | (c.load as u32) << 4 | (c.dress as u32) << 8, (self.time_s as f32).to_bits(), 0],
             deck,
             deck_size,
@@ -232,7 +257,7 @@ impl Crowd {
 }
 
 /// Time taken to get up to walking speed, to stop, or to turn to something (s).
-const EASE_S: f64 = 0.9;
+pub const EASE_S: f64 = 0.9;
 
 fn ease_s(length: f64, speed: f64) -> f64 {
     EASE_S.min(length / speed)

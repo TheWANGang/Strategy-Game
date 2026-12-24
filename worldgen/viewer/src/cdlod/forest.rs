@@ -46,6 +46,8 @@ pub(super) struct Forest {
     ship_shadow_pipeline: wgpu::RenderPipeline,
     citizen_pipeline: wgpu::RenderPipeline,
     citizen_shadow_pipeline: wgpu::RenderPipeline,
+    bird_pipeline: wgpu::RenderPipeline,
+    bird_shadow_pipeline: wgpu::RenderPipeline,
     pub(super) part_args_buf: wgpu::Buffer,
     parts_buf: wgpu::Buffer,
     forest_buf: wgpu::Buffer,
@@ -322,6 +324,15 @@ impl Forest {
             &[Some(citizen_inst_layout.clone())],
             true,
         );
+        // Birds and what drifts on the air (bird_fields.wgsl).
+        let bird_inst_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<birds::BirdInst>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Uint32x4],
+        };
+        let bird_pipeline = field_pipeline("cdlod bird pipeline", "vs_bird", "fs_bird", &[Some(bird_inst_layout.clone())], false);
+        let bird_shadow_pipeline =
+            field_pipeline("cdlod bird shadow pipeline", "vs_bird_shadow", "fs_bird_shadow", &[Some(bird_inst_layout.clone())], true);
         let part_args_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cdlod tree part draw args"),
             contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
@@ -373,6 +384,8 @@ impl Forest {
             ship_shadow_pipeline,
             citizen_pipeline,
             citizen_shadow_pipeline,
+            bird_pipeline,
+            bird_shadow_pipeline,
             part_args_buf,
             parts_buf,
             forest_buf,
@@ -659,6 +672,23 @@ impl Forest {
             pass.set_pipeline(if shadow { &self.citizen_shadow_pipeline } else { &self.citizen_pipeline });
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..6 * citizens::BONES, 0..count);
+        }
+    }
+
+    /// Birds into the bound pass.
+    pub fn draw_birds(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        forest_bg: &wgpu::BindGroup,
+        buf: &wgpu::Buffer,
+        count: u32,
+        shadow: bool,
+    ) {
+        if count > 0 {
+            pass.set_bind_group(1, forest_bg, &[]);
+            pass.set_pipeline(if shadow { &self.bird_shadow_pipeline } else { &self.bird_pipeline });
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..6 * birds::PARTS, 0..count);
         }
     }
 

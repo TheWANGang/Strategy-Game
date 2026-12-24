@@ -12,6 +12,7 @@ pub mod borders;
 pub mod config;
 pub mod palette;
 pub mod railway;
+mod birds;
 mod citizens;
 mod citizens_flock;
 mod citizens_railway;
@@ -20,6 +21,7 @@ mod citizens_traders;
 mod citizens_village;
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
 pub use citizens_village::{Folk, Trade};
+mod citizens_wolves;
 pub mod river_sdf;
 mod neighbour;
 mod lie;
@@ -395,11 +397,17 @@ pub struct CdlodRenderer {
     rail_survey: Option<railway::Survey>,
     /// Warships are shown: stands in for the game's modern age.
     pub warships_on: bool,
-    /// Some fields are pasture with sheep on it, seen with People on. Not used in the app yet.
-    sheep_on: bool,
+    /// Some fields are pasture with these on it, seen with People on. Not used in the app yet.
+    stock: Vec<settlement::Stock>,
+    /// Packs of wolves about the villages, with or without People. Not used in the app yet.
+    wolves_on: bool,
+    packs: Vec<citizens_wolves::Pack>,
     ships: ships::Ships,
     /// Fishing boats off the villages of the game (`set_boats`).
     boats: boats::Boats,
+    /// Birds are shown, and what else is in the air (leaves, butterflies).
+    pub birds_on: bool,
+    birds: birds::Birds,
     rail_pending: Option<(railway::Survey, river_level::Pending)>,
     /// The lines' earthworks for `synth_at` (rail_ground.wgsl).
     rail_ground_buf: wgpu::Buffer,
@@ -656,9 +664,17 @@ impl CdlodRenderer {
             railways: railway::Railways::default(),
             rail_survey: None,
             warships_on: std::env::var("WARSHIPS").is_ok_and(|v| v != "0"),
-            sheep_on: std::env::var("SHEEP").is_ok_and(|v| v != "0"),
+            stock: [("SHEEP", settlement::Stock::Sheep), ("CATTLE", settlement::Stock::Cattle)]
+                .into_iter()
+                .filter(|(name, _)| std::env::var(name).is_ok_and(|v| v != "0"))
+                .map(|(_, kind)| kind)
+                .collect(),
+            wolves_on: std::env::var("WOLVES").is_ok_and(|v| v != "0"),
+            packs: Vec::new(),
             ships: ships::Ships::default(),
             boats: boats::Boats::default(),
+            birds_on: std::env::var("BIRDS").is_ok_and(|v| v != "0"),
+            birds: birds::Birds::default(),
             rail_pending: None,
             rail_ground_buf,
             stations: Vec::new(),
@@ -1119,10 +1135,9 @@ impl CdlodRenderer {
         log::info!("cdlod roads: {}", roads::summary(&self.roads));
         for st in &mut self.settlements {
             st.show_ways_out(self.citizens_on);
-            if self.sheep_on {
-                st.lay_to_grass();
-            }
+            st.lay_to_grass(&self.stock);
         }
+        self.packs = if self.wolves_on { citizens_wolves::packs(world, self.scale.cell_m, &segs, &self.settlements) } else { Vec::new() };
         self.grow_villages(self.village_density);
         self.settle_villages();
         self.upload_rivers(device, segs);
@@ -1153,6 +1168,9 @@ impl CdlodRenderer {
         self.lay_railways(device, queue, world);
         let home = self.starts_world.first().copied().unwrap_or(DVec3::new(ww * 0.5, 0.0, wh * 0.5));
         self.ships = ships::Ships::new(world, self.scale.cell_m, self.scale.relief_scale as f64, home);
+        let villages: Vec<glam::DVec2> = self.settlements.iter().map(|st| st.hearth).collect();
+        self.birds = birds::Birds::new(world, self.scale.cell_m, self.scale.relief_scale as f64, &villages);
+        log::info!("cdlod birds: {}", self.birds.summary());
         self.dump.last = None;
         self.dump.frames = 0;
     }
@@ -1229,14 +1247,26 @@ impl CdlodRenderer {
         self.ground.forget();
     }
 
-    /// Where a view of a railway (railway.rs `site`), of the `ship` or of the n-th flock of sheep
-    /// (`flock3`) should look, for the headless tools.
+    /// Where a view of a railway (railway.rs `site`), of the `ship`, of birds (`bird-kite`), of the n-th flock or herd
+    /// (`flock3`) or of a pack of wolves (`pack0`) should look, for the headless tools.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
         let time_s = self.time_override_s.unwrap_or(0.0) as f64;
         if let Some(n) = tag.strip_prefix("flock") {
             let mut all = self.settlements.iter().flat_map(citizens_flock::flocks);
             return all.nth(n.parse().unwrap_or(0)).map(|f| f.site(time_s));
+        }
+        if let Some(n) = tag.strip_prefix("pack") {
+            return self.packs.get(n.parse().unwrap_or(0)).map(|p| {
+                let at = p.site(time_s);
+                // They den in the hills, where a view aimed at sea level looks past them.
+                let y = self.heights.band(at.x as f32, at.z as f32).map_or(0.0, |(lo, hi)| f64::from(lo + hi) * 0.5 + 6.0);
+                DVec3::new(at.x, y, at.z)
+            });
+        }
+        if let Some(kind) = tag.strip_prefix("bird-") {
+            let home = self.starts_world.first().copied().unwrap_or_default();
+            return self.birds.site(kind, home, time_s);
         }
         if tag == "ship" { self.ships.site(time_s) } else { self.railways.site(tag, time_s) }
     }
@@ -1648,7 +1678,7 @@ impl CdlodRenderer {
                 houses.push(HouseInst {
                     pos_yaw: [c[0], c[1], h.yaw, h.length * k],
                     dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
-                    seed: [h.seed & 0xffff, 0, h.style(), 0],
+                    seed: [h.seed & 0xffff, h.trim.packed(), h.style(), 0],
                 });
             }
             deco.close_town(group0, deco.groups.len());
@@ -1703,7 +1733,7 @@ impl CdlodRenderer {
                 houses.push(HouseInst {
                     pos_yaw: [c[0], c[1], h.yaw, h.length * k],
                     dims: [h.width * k, h.wall_m * k, h.roof_m * k, h.door_side],
-                    seed: [h.seed & 0xffff, 0, h.style(), 0],
+                    seed: [h.seed & 0xffff, h.trim.packed(), h.style(), 0],
                 });
             }
             deco.add_roofs(&roofs, roof_lean, deco_px_m);
@@ -1715,7 +1745,7 @@ impl CdlodRenderer {
                 houses.push(HouseInst {
                     pos_yaw: [l.x, l.z, h.yaw, h.length],
                     dims: [h.width, h.wall_m, h.roof_m, h.door_side],
-                    seed: [h.seed & 0xffff, 0, h.style(), 0],
+                    seed: [h.seed & 0xffff, h.trim.packed(), h.style(), 0],
                 });
             }
         }
@@ -1814,6 +1844,17 @@ impl CdlodRenderer {
             }
             citizens_railway::people(&self.railways, &mut crowd);
         }
+        // What is in the air over the view.
+        let mut air = birds::Air::new(target_world, eye_dir, half_width_m, out_w as f32 / out_h.max(1) as f32, art_px_m, time_s as f64, origin);
+        if self.birds_on {
+            self.birds.draw(&mut air, &self.heights, season(), &self.weather);
+        }
+        let bird_buf = vertex_buf("cdlod birds", bytemuck::cast_slice(&air.birds));
+        let bird_count = air.birds.len() as u32;
+        let shadowed_birds = if air.throws_shadows() { bird_count } else { 0 };
+        if crowd.is_seen() {
+            self.packs.iter().for_each(|p| p.wolves(&mut crowd));
+        }
         // Who has fed the fire in view, and when, sets how it burns.
         let mut fire_heat = 1.0;
         if self.citizens_on && hearth[3] > 0.5 {
@@ -1883,7 +1924,7 @@ impl CdlodRenderer {
 
         // Whatever moves by itself and throws a shadow.
         let shadowed_people = if crowd.throws_shadows() { citizen_count } else { 0 };
-        let movers = rail_all > rail_still || shadowed_people > 0 || ship_count > 0;
+        let movers = rail_all > rail_still || shadowed_people > 0 || ship_count > 0 || shadowed_birds > 0;
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -2033,6 +2074,7 @@ impl CdlodRenderer {
             self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, rail_still..rail_all, true);
             self.forest.draw_citizens(&mut spass, &forest_bg, &citizen_buf, shadowed_people, true);
             self.forest.draw_ships(&mut spass, &forest_bg, &ship_buf, ship_count, true);
+            self.forest.draw_birds(&mut spass, &forest_bg, &bird_buf, shadowed_birds, true);
         }
         self.movers_shadowed = movers;
 
@@ -2102,6 +2144,7 @@ impl CdlodRenderer {
             self.forest.draw_rail(&mut rpass, &forest_bg, &rail_buf, 0..rail_all, false);
             self.forest.draw_citizens(&mut rpass, &forest_bg, &citizen_buf, citizen_count, false);
             self.forest.draw_ships(&mut rpass, &forest_bg, &ship_buf, ship_count, false);
+            self.forest.draw_birds(&mut rpass, &forest_bg, &bird_buf, bird_count, false);
             self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
         }
 

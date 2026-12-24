@@ -31,8 +31,15 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
   railways run ([ADR 0037](../../docs/adr/presentation/0037-people-one-look-many-movers.md)).
 - `WARSHIPS=1` (not used in the app yet; no menu entry): an aircraft carrier steaming in open water
   (`src/cdlod/ships.rs`, `art/ships.wgsl`). `--cdlod` and sweep shots take `ship` as a site.
-- `SHEEP=1` with People on (not used in the app yet; no menu entry): sheep on village pastures (`src/cdlod/citizens_flock.rs`, `art/sheep.wgsl`).
+- `SHEEP=1`, `CATTLE=1` or both, with People on (not used in the app yet; no menu entry): beasts on village
+  pastures (`src/cdlod/citizens_flock.rs`, `art/sheep.wgsl`, `art/cattle.wgsl`).
   `--cdlod-anim` and sweep shots take `flock0`, `flock1`, ... as a site.
+- View > Birds (or `BIRDS=1`; off by default): birds, each kind where it belongs, and close to
+  the ground butterflies, thistledown, spring petals and autumn leaves (`src/cdlod/birds.rs`,
+  `art/birds.wgsl`). The headless tools take `bird-kite`, `bird-kite2`, ... as a site: rook, gull,
+  kite, eagle, goose, swallow, dove, starling, stork or swan.
+- `WOLVES=1` (not used in the app yet; no menu entry): packs of wolves that raid towards the villages (`src/cdlod/citizens_wolves.rs`, `art/wolves.wgsl`).
+  `--cdlod-anim` and sweep shots take `pack0`, `pack1`, ... as a site; with `RUST_LOG=info` they print when the pack does what.
 
 ## The village demo
 
@@ -72,7 +79,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   there are places starts a farm by itself, which they build; there is a switch for it.
 - A church needs priests who can read. If nobody can, one at a time teaches themself; after that
   the church teaches one in ten of those it serves. Each level of education makes people work
-  10% faster in any job (there is one level so far); they are given work first.
+  10% faster in any job (only teachers go beyond the first); they are given work first.
 - People are groups, not individuals: everybody with the same class, education and job is one
   entry with an amount ("Groups" in the panel). A need's bar settles at the share of people who
   have it met.

@@ -161,6 +161,67 @@ pub enum Wall {
     Boards = 2,
 }
 
+/// How the panels of a timber wall are framed. Keep in step with `FRAME_*` in art/houses.wgsl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frame {
+    /// Posts, a rail and a brace at each corner.
+    Square = 0,
+    /// Upright studs, close together.
+    Close = 1,
+    /// A cross in every other bay.
+    Crossed = 2,
+    /// None to be seen: earth walls, limed over.
+    Cob = 3,
+}
+
+/// What tells one house from the next besides its size, roof and walls: `House::trim`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Trim {
+    /// The colour a wall is limed: white or ochre.
+    pub wash: u8,
+    pub frame: Frame,
+    /// Which of four shades of its material the roof is.
+    pub shade: u8,
+    /// Colour of the shutters: bare, green, red or blue.
+    pub shutters: u8,
+    /// Dormers in the roof, on the street side: 0 to 2.
+    pub dormers: u8,
+    /// Chimney: 0 through the ridge, 1 up one end wall, 2 up both.
+    pub stack: u8,
+    pub porch: bool,
+    /// The upper storey stands out over the lower.
+    pub jetty: bool,
+    /// The roof runs on down over a low room along the back.
+    pub outshot: bool,
+}
+
+impl Trim {
+    pub const NONE: Trim = Trim {
+        wash: 0,
+        frame: Frame::Square,
+        shade: 0,
+        shutters: 0,
+        dormers: 0,
+        stack: 0,
+        porch: false,
+        jetty: false,
+        outshot: false,
+    };
+
+    /// For the shader (art/houses.wgsl `house_trim`).
+    pub fn packed(&self) -> u32 {
+        u32::from(self.wash)
+            | (self.frame as u32) << 2
+            | u32::from(self.shade) << 4
+            | u32::from(self.shutters) << 6
+            | u32::from(self.dormers) << 8
+            | u32::from(self.stack) << 10
+            | u32::from(self.porch) << 12
+            | u32::from(self.jetty) << 13
+            | u32::from(self.outshot) << 14
+    }
+}
+
 /// One gabled volume (a house is one or more, meeting at right angles) or a run of hedge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct House {
@@ -179,6 +240,7 @@ pub struct House {
     pub wall: Wall,
     /// For `Kind::Grown`, whose variety is its `age` in fifteenths.
     pub grown: Grown,
+    pub trim: Trim,
     /// How far the gable ends lean in: 0 a plain gable, 1 a full hip.
     pub hip: f32,
     /// 0 new, 1 old: weathered, mossy, sagging.
@@ -252,13 +314,15 @@ impl House {
 
     /// The look packed for the ground: whole numbers a float holds exactly.
     pub fn far_style(&self) -> f32 {
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 31.0).round() as u32;
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 15.0).round() as u32;
         (self.roof as u32
             | (self.wall as u32) << 2
             | q(1.0 - self.built) << 4
-            | q(self.ruin) << 9
-            | q(self.age) << 14
-            | (self.seed & 31) << 19) as f32
+            | q(self.ruin) << 8
+            | q(self.age) << 12
+            | (self.seed & 15) << 16
+            | u32::from(self.trim.wash) << 20
+            | u32::from(self.trim.shade) << 22) as f32
     }
 
     /// The look packed for the shader (art/houses.wgsl `house_style`).
@@ -336,6 +400,13 @@ impl Plot {
         let fallow = (self.kind == PlotKind::Field && kept < 1.0).then_some(fallow);
         fallow.into_iter().chain([Plot { amount: there * kept, ..self.clone() }]).filter(|p| p.amount > 0.0)
     }
+}
+
+/// What grazes a pasture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stock {
+    Sheep,
+    Cattle,
 }
 
 /// What a parcel is for.
@@ -485,9 +556,11 @@ pub struct Parcel {
     lane: Option<(usize, [DVec2; 2])>,
     /// Where a fishery's landing stage would lie, and along which way.
     pub(super) dock: Option<(DVec2, f64)>,
-    /// A field left to grass, for a flock (citizens_flock.rs).
-    grass: bool,
+    /// A field left to grass, for these (citizens_flock.rs).
+    grass: Option<Stock>,
     pub(super) seed: u32,
+    /// The seed of its village, which has ways of building of its own.
+    village: u32,
     /// How it is worked, as farmland.
     farm: Farm,
     /// The corners of a farm's land about the middle of `rect`, in its frame and in turn, and
@@ -513,7 +586,7 @@ impl Parcel {
         let (street, hall, pieces) = (None, None, Pieces::default());
         // What is ploughed up among the houses is small.
         let farm = [Farm::Garden, Farm::Orchard, Farm::Strips, Farm::Pasture][(hash01(seed, 0, 95) * 4.0) as usize];
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, lane: None, dock: None, grass: false, seed, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, lane: None, dock: None, grass: None, seed, village: 0, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
     }
 
     /// The sides of its land in its own frame: outward, distance from the middle.
@@ -583,14 +656,18 @@ impl Parcel {
         self.state.level > 0
     }
 
-    /// Grazed, not ploughed.
-    pub(super) fn is_pasture(&self) -> bool {
-        self.shown.purpose == Purpose::Pasture || self.grass && self.shown.purpose == Purpose::Farmland
+    /// What grazes it, if it is pasture and not ploughed. The game's animal farms keep sheep.
+    pub(super) fn stock(&self) -> Option<Stock> {
+        match self.shown.purpose {
+            Purpose::Pasture => Some(self.grass.unwrap_or(Stock::Sheep)),
+            Purpose::Farmland => self.grass,
+            _ => None,
+        }
     }
 
     /// There is a flock on it: not before the game's animal farms are finished.
     pub(super) fn has_flock(&self) -> bool {
-        self.is_pasture() && self.is_shown() && (self.shown.purpose != Purpose::Pasture || self.is_whole())
+        self.stock().is_some() && self.is_shown() && (self.shown.purpose != Purpose::Pasture || self.is_whole())
     }
 
     /// Built up all the way, as drawn.
@@ -646,9 +723,9 @@ impl Parcel {
             Purpose::Farmland => build_farmland(&mut out, self),
             Purpose::Pasture => {
                 let land = self.land.iter().map(|(at, _)| (*at, true)).collect();
-                build_farmland(&mut out, &Self { grass: true, farm: Farm::Pasture, land, ..self.clone() });
+                build_farmland(&mut out, &Self { grass: self.stock(), farm: Farm::Pasture, land, ..self.clone() });
             }
-            Purpose::Orchard => build_farmland(&mut out, &Self { grass: false, farm: Farm::Orchard, ..self.clone() }),
+            Purpose::Orchard => build_farmland(&mut out, &Self { grass: None, farm: Farm::Orchard, ..self.clone() }),
             Purpose::Church => build_nave(&mut out, &self.rect, self.seed, 0.05),
             Purpose::Woodcutter => build_woodcutter(&mut out, self),
             Purpose::Huntsman => build_huntsman(&mut out, self),
@@ -776,7 +853,7 @@ impl Settlement {
                 p.hall = None; // nobody has built one
                 p.build();
             } else if i > rows {
-                p.grass = false;
+                p.grass = None;
                 p.farm = [Farm::Strips, Farm::Closes, Farm::Grain][(hash01(p.seed, 0, 96) * 3.0) as usize];
                 p.build();
             }
@@ -1120,6 +1197,7 @@ impl Settlement {
             for (k, rect) in (1u32..).zip(plots) {
                 let mut p = Parcel::new(rect, Purpose::Residential, 1.0, cluster, seed ^ k.wrapping_mul(0x9E37_79B9));
                 p.first = true;
+                p.village = field.village;
                 let points = &self.streets[lane].points;
                 p.street = points.iter().rposition(|q| rect.distance(*q) < 8.0 * HOUSE_SCALE).map(|j| (lane, j));
                 p.build();
@@ -1131,11 +1209,12 @@ impl Settlement {
         sites
     }
 
-    /// Leaves the second field, and every fourth from there, to grass for a flock.
-    pub(super) fn lay_to_grass(&mut self) {
-        let fields = self.rows + 1..=self.rows + self.tilled;
-        for p in self.parcels[fields].iter_mut().skip(1).step_by(4) {
-            p.grass = true;
+    /// Leaves the second field, and every fourth from there, to grass, for each kind of `stock`
+    /// in turn.
+    pub(super) fn lay_to_grass(&mut self, stock: &[Stock]) {
+        let fields = self.parcels[self.rows + 1..=self.rows + self.tilled].iter_mut().skip(1).step_by(4);
+        for (p, kind) in fields.zip(stock.iter().cycle()) {
+            p.grass = Some(*kind);
             p.farm = Farm::Pasture;
             p.land.iter_mut().for_each(|(_, fenced)| *fenced = true);
             p.build();
@@ -2165,6 +2244,7 @@ pub fn layout(
         p.way_in = way_in(&land, &p.rect, &streets);
     }
     for p in &mut parcels {
+        p.village = seed;
         p.build();
     }
 
@@ -2360,6 +2440,7 @@ const PLAIN: House = House {
     roof: Roof::Thatch,
     wall: Wall::Timber,
     grown: Grown::Fruit,
+    trim: Trim::NONE,
     hip: 0.0,
     age: 0.5,
     chimney: false,
@@ -2427,6 +2508,143 @@ fn settle_in(out: &mut Pieces, on: &Rect, from: (usize, usize), turn: f64) {
     }
 }
 
+/// The shape of a home as first built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Cottage,
+    /// Small and low, its roof coming down all round.
+    Cot,
+    /// A hall with a wing across one end.
+    Winged,
+    /// A longhouse, people at one end and cattle at the other.
+    Byre,
+    /// The roof runs on down over a room along the back.
+    Outshot,
+}
+
+/// Where a home has its outbuilding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Barn {
+    None,
+    /// Down one side of the yard.
+    Side,
+    /// Across the far end of the plot.
+    Back,
+    /// Down one side, set down anyhow.
+    Skewed,
+}
+
+/// What a home is like, before its measurements: from its own seed, in the ways of its village.
+struct HomePlan {
+    form: Form,
+    gable_on: bool,
+    /// How far back from the front of its plot, past the least (m, before `HOUSE_SCALE`).
+    back: f64,
+    /// Turned out of line with the street (radians).
+    askew: f64,
+    barn: Barn,
+    shed: bool,
+    /// As first built, and as rebuilt taller.
+    look: House,
+    tall: House,
+    pitch: f64,
+    /// With a wing at the back.
+    rear: bool,
+}
+
+/// One of a few by weight, `at` from 0 to 1.
+fn pick<T: Copy>(at: f64, from: &[(T, f64)]) -> T {
+    let mut left = at * from.iter().map(|f| f.1).sum::<f64>();
+    for (what, w) in from {
+        left -= w;
+        if left < 0.0 {
+            return *what;
+        }
+    }
+    from[from.len() - 1].0
+}
+
+impl HomePlan {
+    fn new(t: &Parcel) -> Self {
+        let r = |k: u32| hash01(t.seed, k, 51);
+        // What a village has to hand, and what it is used to.
+        let way = |k: u32| hash01(t.village, k, 52);
+        let stony = (way(0) * 0.7 - 0.25).clamp(0.04, 0.4);
+        let leaning = |k: u32| 0.25 + 1.6 * way(k).powi(2);
+        // Side on or gable on to the street: a row has its habit, and not all keep to it.
+        let gable_on = if t.gable_on { t.rect.half.x < 5.2 * HOUSE_SCALE || r(23) < 0.6 } else { r(23) < 0.25 };
+        let across = f64::from(u8::from(!gable_on));
+        let form = pick(
+            r(0),
+            &[
+                (Form::Cottage, 1.2),
+                (Form::Cot, 0.7),
+                (Form::Winged, 1.0 * across),
+                (Form::Byre, 0.8 * across),
+                (Form::Outshot, 0.8),
+            ],
+        );
+        let wall = if r(1) < stony { Wall::Stone } else { Wall::Timber };
+        let earth = if form == Form::Cot { 2.0 } else { 0.7 };
+        let frame = |at: f64, earth: f64| {
+            pick(at, &[(Frame::Square, leaning(1)), (Frame::Close, leaning(2)), (Frame::Crossed, leaning(3)), (Frame::Cob, leaning(4) * earth)])
+        };
+        // Most are limed white.
+        let wash = u8::from(r(3) < 0.1 + 0.25 * way(5));
+        let shutters = pick(r(4), &[(0, 2.0), (1, 1.0), (2, 0.3), (3, 0.3)]);
+        let stone = wall == Wall::Stone;
+        let trim = Trim {
+            wash,
+            frame: frame(r(2), earth),
+            shade: (r(5) * 4.0) as u8 & 3,
+            shutters,
+            dormers: if form != Form::Cot && r(6) < 0.3 { 1 + u8::from(r(7) < 0.5) } else { 0 },
+            stack: if stone || r(8) < 0.25 { 1 } else { 0 },
+            porch: r(9) < 0.3,
+            jetty: false,
+            outshot: form == Form::Outshot,
+        };
+        let roof = Roof::Thatch;
+        let hip = match form {
+            Form::Cot => 0.7 + 0.3 * r(11),
+            Form::Winged => 0.0,
+            _ => [0.0, 0.0, 0.45, 0.6][(r(11) * 4.0) as usize & 3],
+        };
+        let look = House { roof, wall, hip: hip as f32, trim, ..PLAIN };
+        let wall = if r(12) < stony { Wall::Stone } else { Wall::Timber };
+        let framed = wall == Wall::Timber;
+        let tall = House {
+            wall,
+            roof: if r(13) < 0.25 { Roof::Tile } else { Roof::Thatch },
+            hip: if r(14) < 0.2 { 0.5 } else { 0.0 },
+            trim: Trim {
+                frame: frame(r(15), 0.3),
+                shade: (r(16) * 4.0) as u8 & 3,
+                dormers: (r(17) * 2.2) as u8,
+                stack: if framed { (r(18) * 1.4) as u8 } else { 1 + u8::from(r(18) < 0.2) },
+                jetty: framed && r(19) < 0.35,
+                porch: r(20) < 0.25,
+                ..trim
+            },
+            ..PLAIN
+        };
+        let barn = pick(r(24), &[(Barn::Side, 1.0), (Barn::Back, 1.0), (Barn::Skewed, 0.6), (Barn::None, 0.5)]);
+        Self {
+            form,
+            gable_on,
+            // Some stand well back behind a garden.
+            back: if r(25) < 0.3 { 3.0 + 4.5 * r(26) } else { 1.6 * r(26) },
+            askew: (r(27) - 0.5) * if r(28) < 0.3 { 0.5 } else { 0.16 },
+            barn,
+            shed: r(29) < 0.45,
+            look,
+            tall,
+            pitch: 0.55 + 0.13 * r(21) + if form == Form::Cot { 0.08 } else { 0.0 },
+            rear: matches!(form, Form::Cottage) && !gable_on && r(22) < 0.7,
+        }
+    }
+}
+
 /// What a household builds on its plot, in the order it builds it.
 fn build_home(out: &mut Pieces, t: &Parcel) {
     let s = HOUSE_SCALE;
@@ -2434,6 +2652,7 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
     let quarter = std::f64::consts::FRAC_PI_2;
     let r = |k: u32| hash01(seed, k, 50);
     let h = t.rect.half;
+    let plan = HomePlan::new(t);
     let flip = if r(0) < 0.5 { -1.0 } else { 1.0 };
     let age = r(1) as f32;
 
@@ -2442,49 +2661,48 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
 
     let first = (out.houses.len(), out.plots.len());
 
-    // The cottage: along the street, or gable end to it against one side of the plot.
-    let length = (8.0 + 3.5 * r(2)) * s;
-    let width = (4.9 + 0.9 * r(3)) * s;
-    let setback = (1.2 + 1.6 * r(4)) * s;
-    let length = length.min(if t.gable_on { h.y } else { h.x * 2.0 - 2.0 * s });
-    let (turn, x, y) = if t.gable_on {
-        (quarter, flip * (h.x - width * 0.5 - 1.2 * s), -h.y + setback + length * 0.5)
-    } else {
-        (0.0, flip * (h.x - length * 0.5 - 1.0 * s) * r(5), -h.y + setback + width * 0.5)
-    };
-    let back = y + if t.gable_on { length } else { width } * 0.5;
-    // In time a taller tiled house stands in its place.
     let town = t.shown.purpose == Purpose::Townhouse;
-    let rebuilt = if town {
-        0.65
-    } else if r(6) < 0.75 {
-        0.6 + 0.1 * r(7) as f32
-    } else {
-        2.0
-    };
     let look = House {
-        door_side: if t.gable_on { flip as f32 } else { -1.0 },
-        hip: [0.0, 0.0, 0.45, 0.6][(r(8) * 4.0) as usize & 3],
+        door_side: if plan.gable_on { flip as f32 } else { -1.0 },
         age,
         chimney: true,
         door: true,
         seed,
-        span: Span { from: 0.0, until: rebuilt },
-        ..PLAIN
+        ..plan.look
     };
-    let wall = (2.7 + 0.5 * r(9)) * s;
-    let cottage = Volume { x, y, turn, length, width, wall, pitch: 0.54 + 0.12 * r(10) };
-    push_volume(out, on, &cottage, look);
+
+    // The house: along the street, or gable end to it against one side of the plot.
+    let most = if plan.gable_on { h.y } else { h.x * 2.0 - 2.0 * s };
+    let (length, width, wall) = match plan.form {
+        Form::Cot => ((6.4 + 1.4 * r(2)) * s, (4.5 + 0.5 * r(3)) * s, (2.4 + 0.3 * r(9)) * s),
+        Form::Winged => ((10.5 + 1.8 * r(2)) * s, (4.8 + 0.6 * r(3)) * s, (2.7 + 0.4 * r(9)) * s),
+        _ => ((7.8 + 3.6 * r(2)) * s, (4.8 + 1.0 * r(3)) * s, (2.6 + 0.7 * r(9)) * s),
+    };
+    let length = length.min(most);
+    // As far back as leaves half the plot behind the house.
+    let deep = if plan.gable_on { length } else { width };
+    let setback = (1.2 * s + plan.back * s).min((h.y - deep).max(1.2 * s));
+    let (turn, x, y) = if plan.gable_on {
+        (quarter, flip * (h.x - width * 0.5 - 1.2 * s), -h.y + setback + length * 0.5)
+    } else {
+        // With a byre on the end it stands to one side of the plot.
+        let off = if matches!(plan.form, Form::Byre) { 1.0 } else { r(5) };
+        (0.0, flip * (h.x - length * 0.5 - 1.0 * s) * off, -h.y + setback + width * 0.5)
+    };
+    let back = y + if plan.gable_on { length } else { width } * 0.5;
+    // In time a taller house stands in its place, and a townhouse always has it, under a plain
+    // roof of red tiles.
+    let rebuilt = if town { 0.65 } else if r(6) < 0.4 { 0.6 + 0.1 * r(7) as f32 } else { 2.0 };
+    let cottage = Volume { x, y, turn, length, width, wall, pitch: plan.pitch };
+    push_volume(out, on, &cottage, House { span: Span { from: 0.0, until: rebuilt }, ..look });
+    const RED: u8 = 0;
+    let new = House { age: age * 0.5, span: Span::from(rebuilt), door_side: look.door_side, chimney: true, door: true, seed, ..plan.tall };
+    let new = if town { House { roof: Roof::Tile, hip: 0.0, trim: Trim { shade: RED, ..new.trim }, ..new } } else { new };
+    let plain = |trim: Trim| Trim { dormers: 0, stack: 0, porch: false, jetty: false, outshot: false, ..trim };
     if rebuilt < 1.0 {
-        let tall = Volume { wall: 4.7 * s, pitch: 0.55, width: width * 1.08, ..cottage };
-        let look = House {
-            roof: Roof::Tile,
-            hip: 0.0,
-            age: age * 0.5,
-            span: Span::from(rebuilt),
-            ..look
-        };
-        push_volume(out, on, &tall, look);
+        let broad = width * (1.0 + 0.12 * r(30));
+        let tall = Volume { wall: (3.7 + 0.8 * r(31)) * s, pitch: if town { 0.55 } else { 0.5 + 0.14 * r(32) }, width: broad, ..cottage };
+        push_volume(out, on, &tall, new);
     }
     if town {
         // Its timber is brought first.
@@ -2494,10 +2712,61 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
             push_volume(out, on, &stack, House { wall: Wall::Boards, age: 0.1, seed: seed ^ (k + 2), span, ..PLAIN });
         }
     }
+    let part = House { chimney: false, door: false, trim: plain(look.trim), ..look };
+    // What is built on to it. A townhouse gets tiles on that too, last of all.
+    let push_part = |out: &mut Pieces, v: &Volume, from: f32, look: House| {
+        const TILED_AT: f32 = 0.78;
+        let until = if town { TILED_AT } else { 2.0 };
+        push_volume(out, on, v, House { span: Span { from, until }, ..look });
+        if town {
+            push_volume(out, on, v, House { roof: Roof::Tile, hip: 0.0, trim: Trim { shade: RED, ..look.trim }, span: Span::from(until), ..look });
+        }
+    };
+
+    match plan.form {
+        // A wing across one end, its gable to the street and a little forward of the rest.
+        Form::Winged if length > 10.2 * s => {
+            let ww = 3.7 * s;
+            let wing = Volume {
+                x: x + flip * (length * 0.5 - ww * 0.5),
+                y: y + 0.1 * s,
+                turn: quarter,
+                length: width + (1.2 + 0.8 * r(33)) * s,
+                width: ww,
+                wall: wall * (1.1 + 0.25 * r(34)),
+                pitch: plan.pitch + 0.1,
+            };
+            push_volume(out, on, &wing, House { hip: 0.0, span: Span { from: 0.16, until: rebuilt }, ..part });
+            if rebuilt < 1.0 {
+                // Rebuilt with the rest, in the same stuff.
+                let wing = Volume { wall: 3.4 * s, length: wing.length + 0.12 * width, ..wing };
+                let look = House { roof: new.roof, wall: new.wall, age: age * 0.5, hip: 0.0, trim: plain(new.trim), ..part };
+                push_volume(out, on, &wing, House { span: Span::from(rebuilt + 0.02), ..look });
+            }
+        }
+        // The cattle live under the same roof line, in a lower, rougher end.
+        Form::Byre => {
+            let room = most - length;
+            if room > 2.8 * s {
+                let long = room.min((4.0 + 2.0 * r(33)) * s);
+                let byre = Volume {
+                    x: x - flip * (length + long - 0.6 * s) * 0.5,
+                    y: y + 0.15 * s,
+                    length: long,
+                    width: width * 0.9,
+                    wall: wall * 0.84,
+                    ..cottage
+                };
+                let wall = if look.wall == Wall::Stone { Wall::Stone } else { Wall::Boards };
+                push_part(out, &byre, 0.1, House { wall, ..part });
+            }
+        }
+        _ => {}
+    }
 
     // A rear wing off one end, so the house turns round its yard.
     let room = h.y - back;
-    if r(11) < 0.6 && room > 9.0 * s && !t.gable_on {
+    if plan.rear && room > 9.0 * s {
         let ww = width * 0.82;
         let wl = (5.0 + 2.5 * r(12)) * s;
         let wing = Volume {
@@ -2509,49 +2778,62 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
             wall: wall * 0.92,
             pitch: cottage.pitch,
         };
-        let until = if town { 0.83 } else { 2.0 };
-        let look = House { chimney: false, door: false, span: Span { from: 0.22, until }, ..look };
-        push_volume(out, on, &wing, look);
-        if town {
-            let tall = Volume { wall: 4.2 * s, pitch: 0.55, ..wing };
-            push_volume(out, on, &tall, House { roof: Roof::Tile, hip: 0.0, age: age * 0.5, span: Span::from(until), ..look });
-        }
+        push_part(out, &wing, 0.22, part);
     }
     // No two houses quite in line.
-    settle_in(out, on, first, (r(16) - 0.5) * 0.16);
+    settle_in(out, on, first, plan.askew);
 
     // The worn yard: from the street past the door to the back of the house.
     let depth = (back + 3.5 * s + h.y).min(h.y * 1.4);
     let yard = DVec2::new(h.x * 0.8, depth * 0.5);
     push_ground(out, on, PlotKind::Yard, DVec2::new(0.0, -h.y + yard.y), yard, 0.0);
 
-    // An outbuilding across the back of the yard, on the other side.
-    let bw = (3.8 + 0.8 * r(13)) * s;
-    let bl = (5.5 + 3.5 * r(14)) * s;
-    if room > 14.0 * s {
+    // An outbuilding: along the side of the yard away from the house's end, or across the back.
+    let bw = (3.6 + 1.0 * r(13)) * s;
+    let bl = (4.6 + 4.2 * r(14)) * s;
+    let shed = House {
+        wall: if look.wall == Wall::Stone && r(35) < 0.6 { Wall::Stone } else { Wall::Boards },
+        door_side: -flip as f32,
+        hip: if r(36) < 0.3 { 0.6 } else { 0.0 },
+        seed: seed ^ 0x51,
+        span: Span::from(0.08 + 0.12 * r(15) as f32),
+        trim: Trim { shade: (r(37) * 4.0) as u8 & 3, outshot: r(38) < 0.3, ..plain(look.trim) },
+        ..part
+    };
+    if room > 14.0 * s && plan.barn != Barn::None {
+        let across = plan.barn == Barn::Back;
+        // Across the back it leaves the other half to the garden.
+        let bl = if across { bl.min((h.x - 1.6 * s).max(4.0 * s)) } else { bl };
+        let (bx, by) = if across { (bl, bw) } else { (bw, bl) };
+        let end = h.y - by * 0.5 - 1.3 * s;
         let barn = Volume {
-            x: -flip * (h.x - bw * 0.5 - 1.3 * s),
-            y: (back + 5.0 * s + bl * 0.5).min(h.y - bl * 0.5 - s),
-            turn: quarter,
+            x: -flip * (h.x - bx * 0.5 - 1.3 * s),
+            y: if across { end } else { (back + (3.5 + 6.0 * r(39)) * s + by * 0.5).min(end) },
+            turn: if across { 0.0 } else { quarter },
             length: bl,
             width: bw,
-            wall: 2.1 * s,
+            wall: (1.9 + 0.4 * r(40)) * s,
             pitch: 0.6,
         };
-        let look = House {
-            wall: Wall::Boards,
-            chimney: false,
-            door_side: -flip as f32,
-            hip: 0.0,
-            seed: seed ^ 0x51,
-            span: Span::from(0.08 + 0.12 * r(15) as f32),
-            ..look
-        };
         let first = (out.houses.len(), out.plots.len());
-        push_volume(out, on, &barn, look);
-        settle_in(out, on, first, (r(17) - 0.5) * 0.5);
+        push_volume(out, on, &barn, shed);
+        settle_in(out, on, first, (r(17) - 0.5) * if plan.barn == Barn::Skewed { 0.9 } else { 0.25 });
+    }
+    // A sty or a hen house close behind the house.
+    if plan.shed && !plan.rear && room > 11.0 * s {
+        let (length, width) = ((2.6 + 0.9 * r(41)) * s, 2.3 * s);
+        let x = flip * (h.x - length * 0.5 - (1.2 + 2.0 * r(42)) * s);
+        let sty = Volume { x, y: back + 2.3 * s, turn: 0.0, length, width, wall: 1.3 * s, pitch: 0.5 };
+        let first = (out.houses.len(), out.plots.len());
+        push_volume(out, on, &sty, House { hip: 0.0, seed: seed ^ 0x52, span: Span::from(0.14), trim: plain(look.trim), ..shed });
+        settle_in(out, on, first, (r(43) - 0.5) * 0.8);
     }
 
+    // A garden before a house that stands well back.
+    if setback > 4.4 * s {
+        let half = DVec2::new(h.x * 0.3, (setback - 2.4 * s) * 0.5);
+        push_ground(out, on, PlotKind::Garden, DVec2::new(-flip * h.x * 0.55, -h.y + 1.3 * s + half.y), half, 0.04);
+    }
     // Garden beds on the open side behind the house.
     if room > 11.0 * s {
         let half = DVec2::new(h.x * 0.4, (room - 6.0 * s).min(11.0 * s) * 0.5);
@@ -2954,7 +3236,7 @@ fn push_works_ground(out: &mut Pieces, t: &Parcel, on: &Rect) {
         return push_croft(out, t);
     }
     let land = t.land.iter().map(|(at, _)| (*at, true)).collect();
-    build_farmland(out, &Parcel { grass: true, farm: Farm::Pasture, land, ..t.clone() });
+    build_farmland(out, &Parcel { grass: Some(Stock::Sheep), farm: Farm::Pasture, land, ..t.clone() });
     push_ground(out, on, PlotKind::Yard, DVec2::ZERO, on.half * 1.15, 0.0);
 }
 
@@ -3249,8 +3531,8 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         (ricks.0 + x, ricks.1 + y + (r(k + 5) - 0.5) * s)
     };
     // A flock has its pasture to itself, but for the barn of the game's animal farms.
-    let has_barn = (!t.grass || t.shown.purpose == Purpose::Pasture) && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
-    let has_ricks = !t.grass
+    let has_barn = (t.grass.is_none() || t.shown.purpose == Purpose::Pasture) && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
+    let has_ricks = t.grass.is_none()
         && matches!(t.farm, Farm::Strips | Farm::Closes | Farm::Pasture)
         && DVec2::from(ricks).distance(barn_at.into()) > 13.0 * s;
     let clear = |x: f64, y: f64, room: f64| {
@@ -3336,7 +3618,7 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         }
         Farm::Pasture => {
             // A tree or two left for the shade.
-            for k in 0..if t.grass { 0 } else { 1 + (r(29) * 2.0) as u32 } {
+            for k in 0..if t.grass.is_some() { 0 } else { 1 + (r(29) * 2.0) as u32 } {
                 let (x, y) = (h.x * (r(30 + k) - 0.5) * 1.3, h.y * (r(33 + k) - 0.5) * 1.2);
                 if clear(x, y, 5.0) {
                     let w = 11.0 + 4.0 * r(36 + k);
@@ -3431,7 +3713,7 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         let look = House {
             door_side: end as f32,
             age: 0.2 + 0.7 * r(54) as f32,
-            roof: if r(55) < 0.35 { Roof::Tile } else { Roof::Thatch },
+            roof: if r(55) < 0.15 { Roof::Tile } else { Roof::Thatch },
             wall: if r(56) < 0.3 { Wall::Stone } else { Wall::Boards },
             hip: [0.0, 0.0, 0.5][(r(57) * 3.0) as usize],
             span: Span::from(0.35 + 0.25 * r(58) as f32),
@@ -4042,9 +4324,9 @@ pub(super) mod tests {
                 let p = &a.parcels[s.parcel];
                 for (k, h) in done.iter().enumerate() {
                     let off = ground(h).corners().into_iter().map(|c| p.distance(c)).fold(0.0, f64::max);
-                    // (A household's barn may stand a little askew over its hedge.)
+                    // (Homes stand a little askew, some over their hedge, and their barns more so.)
                     let barn = purpose == Purpose::Townhouse && h.door && !h.chimney;
-                    check(barn || off < if purpose == Purpose::Townhouse { 2.0 } else { 1.0 }, &format!("{:?} is {off:.1} m off it", h.kind));
+                    check(barn || off < if purpose == Purpose::Townhouse { 4.0 } else { 1.0 }, &format!("{:?} is {off:.1} m off it", h.kind));
                     // The rock of a quarry is all of a piece, and a house has its wings.
                     let hit = done[k + 1..].iter().find(|o| (h.kind != Kind::Quay || o.kind != Kind::Quay) && (h.ruin == 0.0 || o.ruin == 0.0) && ground(h).overlaps(&ground(o), 1.0));
                     if let Some(o) = hit.filter(|_| purpose != Purpose::Townhouse) {
@@ -4122,7 +4404,7 @@ pub(super) mod tests {
         let k = fields[0].parcel;
         a.set_parcel(k, ParcelState::sound(Purpose::Farmland, 100));
         a.settle();
-        assert!(!a.parcels[k].is_pasture());
+        assert!(a.parcels[k].stock().is_none());
     }
 
     /// An orchard has its trees whatever was grown on the field before, and none once it is a field.
@@ -4155,6 +4437,26 @@ pub(super) mod tests {
         for farm in Farm::ALL {
             let want = format!("const FARM_{}: u32 = {}u;", format!("{farm:?}").to_uppercase(), farm as u32);
             assert!(look.contains(&want), "art/farms.wgsl should have `{want}`");
+        }
+    }
+
+    #[test]
+    fn no_two_houses_need_look_alike() {
+        let mut a = sample();
+        let mut seen = std::collections::HashSet::new();
+        let mut homes = 0;
+        for density in [0.5, 1.0] {
+            a.grow(density);
+            a.settle();
+            for h in a.houses().filter(|h| h.door && h.chimney) {
+                homes += 1;
+                seen.insert((h.roof as u32, h.wall as u32, h.trim.packed()));
+            }
+        }
+        assert!(seen.len() * 3 > homes, "{} looks among {homes} homes", seen.len());
+        let look = include_str!("../../art/houses.wgsl");
+        for (name, id) in [("FRAME_CLOSE", Frame::Close as u32), ("FRAME_CROSSED", Frame::Crossed as u32), ("FRAME_COB", Frame::Cob as u32)] {
+            assert!(look.contains(&format!("const {name}: u32 = {id}u;")), "{name} differs in art/houses.wgsl");
         }
     }
 

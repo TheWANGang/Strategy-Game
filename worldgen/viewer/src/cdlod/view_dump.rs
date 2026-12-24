@@ -47,6 +47,9 @@ pub const RENDER_ENV: &[&str] = &[
     "CITIZENS",
     "WARSHIPS",
     "SHEEP",
+    "CATTLE",
+    "BIRDS",
+    "WOLVES",
     "VILLAGE_DENSITY",
     "VIEWER_SHADER_DIR",
 ];
@@ -533,6 +536,10 @@ impl CdlodRenderer {
         env.remove("CITIZENS");
         if self.citizens_on {
             env.insert("CITIZENS".into(), "1".into());
+        }
+        env.remove("BIRDS");
+        if self.birds_on {
+            env.insert("BIRDS".into(), "1".into());
         }
         if self.railways_on {
             env.insert("RAILWAYS".into(), "1".into());

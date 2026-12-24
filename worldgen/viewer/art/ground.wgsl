@@ -926,10 +926,10 @@ fn far_roof(lp: vec2<f32>, px: f32, cell_seed: f32) -> FarRoof {
                 let a = deco_roof(k, 0u);
                 let b = deco_roof(k, 1u);
                 let look = u32(b.w);
-                let undone = f32((look >> 4u) & 31u) / 31.0;
-                let ruin = f32((look >> 9u) & 31u) / 31.0;
-                let age = f32((look >> 14u) & 31u) / 31.0;
-                let own = f32((look >> 19u) & 31u) / 31.0 - 0.5;
+                let undone = f32((look >> 4u) & 15u) / 15.0;
+                let ruin = f32((look >> 8u) & 15u) / 15.0;
+                let age = f32((look >> 12u) & 15u) / 15.0;
+                let own = f32((look >> 16u) & 15u) / 15.0 - 0.5;
                 // Swollen as a trace swells it (house_fields.wgsl `trace_house`), and never under
                 // a pixel, so the roofs of a street run together into rows.
                 let pitch = b.z / b.x;
@@ -964,15 +964,20 @@ fn far_roof(lp: vec2<f32>, px: f32, cell_seed: f32) -> FarRoof {
                 o.n = vec3<f32>(along.x * hit.y + across.x * hit.w, hit.z, along.y * hit.y + across.y * hit.w);
                 if hit.z > 0.05 && undone < 0.25 && ruin < 0.35 {
                     let kind = look & 3u;
-                    o.mat = select(select(MAT_ROCK, MAT_TILE, kind == 1u), MAT_THATCH, kind == 0u);
-                    o.tone = select(-0.3 * age, 0.35 - 0.9 * age, kind == 0u) + own * 0.45 + (cell_seed - 0.5) * 0.3;
+                    let cover = roof_cover(kind, (look >> 22u) & 3u);
+                    // (The straw as near to: `roof_paint` in art/houses.wgsl.)
+                    o.mat = select(cover.mat, MAT_WHEAT, kind == 0u && cell_seed > 0.35 + 0.5 * age);
+                    o.tone = cover.tone + select(-0.3 * age, 0.55 - 0.75 * age, kind == 0u) + own * 0.45 + (cell_seed - 0.5) * 0.3;
                 } else if hit.z > 0.05 {
                     // Bare rafters, or what is left of them.
                     o.mat = MAT_BARK;
                     o.tone = own * 0.5 - 0.2;
                 } else {
                     let kind = (look >> 2u) & 3u;
-                    o.mat = select(MAT_PLASTER, MAT_BARK, kind == 2u);
+                    o.mat = select(wash_mat((look >> 20u) & 3u), MAT_BARK, kind == 2u);
+                    if kind == 1u {
+                        o.mat = MAT_PLASTER;
+                    }
                     if kind == 1u && cell_seed < 0.4 {
                         o.mat = MAT_ROCK;
                     }
