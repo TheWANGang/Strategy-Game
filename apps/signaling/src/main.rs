@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::routing::get;
 use metrics::counter;
 use metrics::gauge;
@@ -37,9 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             upkeep_handle.run_upkeep();
         }
     });
-    let metrics_app = Router::new()
-        .route("/metrics", get(metrics_scrape))
-        .with_state(metrics_handle);
+    let metrics_app = metrics_router(metrics_handle);
     tracing::info!(
         websocket_bind = %listener.local_addr()?,
         metrics_bind = %metrics_bind,
@@ -50,6 +49,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         result = axum::serve(metrics_listener, metrics_app) => result?,
     }
     Ok(())
+}
+
+fn metrics_router(handle: PrometheusHandle) -> Router {
+    Router::new()
+        .route("/healthz", get(health_check))
+        .route("/metrics", get(metrics_scrape))
+        .with_state(handle)
+}
+
+async fn health_check() -> StatusCode {
+    StatusCode::OK
 }
 
 async fn metrics_scrape(State(handle): State<PrometheusHandle>) -> String {
@@ -124,7 +134,29 @@ fn init_tracing() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LogFormat, parse_log_format};
+    use super::{LogFormat, metrics_router, parse_log_format};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use metrics_exporter_prometheus::PrometheusBuilder;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn health_route_returns_success() {
+        let handle = PrometheusBuilder::new()
+            .install_recorder()
+            .expect("install recorder");
+        let request = Request::builder()
+            .uri("/healthz")
+            .body(Body::empty())
+            .expect("build request");
+
+        let response = metrics_router(handle)
+            .oneshot(request)
+            .await
+            .expect("health response");
+
+        assert_eq!(response.status(), StatusCode::OK);
+    }
 
     #[test]
     fn log_format_defaults_to_text() {
