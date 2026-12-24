@@ -17,9 +17,13 @@ use sim::town::{
     LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
 };
 
+mod ledger;
+
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
+use crate::style::{Face, Pen, Tone};
 use crate::world::Terrain;
+use ledger::Page;
 
 /// How long a day lasts at normal speed.
 const DAY_S: f32 = 2.0;
@@ -28,17 +32,15 @@ const SPEEDS: [f32; 3] = [1.0, 3.0, 10.0];
 const PACES: [f32; 3] = [1.0, 2.0, 4.0];
 /// No more days than this in one frame, however long it took.
 const MOST_DAYS: u32 = 5;
-const LOG_LINES: usize = 6;
+const LOG_LINES: usize = 60;
 
+/// Colours for the ground, which are to be seen on grass whatever the ledger looks like.
 const GOOD: egui::Color32 = egui::Color32::from_rgb(120, 200, 110);
-/// Plots that can be built on: light, to show on grass.
 /// Plots by water.
 const WATER: egui::Color32 = egui::Color32::from_rgb(110, 190, 240);
 const FREE: egui::Color32 = egui::Color32::from_rgb(225, 250, 170);
 const FAIR: egui::Color32 = egui::Color32::from_rgb(225, 180, 80);
 const POOR: egui::Color32 = egui::Color32::from_rgb(225, 95, 75);
-/// Villages that are not the player's, on the map.
-const NOT_OURS: egui::Color32 = egui::Color32::from_rgb(165, 165, 165);
 
 /// What a click on a plot does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +152,8 @@ impl Plot {
 /// What the villages are called: placeholders, until places have names.
 const NAMES: [&str; 8] =
     ["Ashby", "Millbrook", "Thornwick", "Elmsford", "Hartwell", "Oakhollow", "Wrenfield", "Stonebridge"];
+/// After the name of a village that is not the player's.
+const NEIGHBOUR: &str = " (NPC)";
 /// How much of a good one click sends; the last button sends all there is.
 const LOADS: [u32; 2] = [10, 50];
 
@@ -261,7 +265,11 @@ pub struct TownPlay {
     /// Why the last order was refused.
     refusal: Option<String>,
     /// What has happened, the latest last.
-    log: Vec<(u64, String, egui::Color32)>,
+    log: Vec<(u64, String, Tone)>,
+    /// The page the ledger is open at, if it is not folded away.
+    page: Page,
+    open: bool,
+    settings: bool,
 }
 
 impl TownPlay {
@@ -284,6 +292,9 @@ impl TownPlay {
             labels: true,
             refusal: None,
             log: Vec::new(),
+            page: Page::Work,
+            open: true,
+            settings: false,
         }
     }
 
@@ -398,7 +409,7 @@ impl TownPlay {
             return;
         }
         self.villages.push(Village::new(number, v, Some((past.unwrap_or(from), road))));
-        self.write(number, format!("Founded from {}", self.villages[from].name), GOOD);
+        self.write(number, format!("Founded from {}", self.villages[from].name), Tone::Good);
         self.go_to(number);
     }
 
@@ -408,9 +419,9 @@ impl TownPlay {
         let town = Town::settled(seed.wrapping_add(number as u64), plots_of(&v, trees), has);
         self.county.add_neighbour(town, length_m(&road));
         let mut village = Village::new(number, v, Some((0, road)));
-        village.name += " (NPC)";
+        village.name += NEIGHBOUR;
         self.villages.push(village);
-        self.write(0, format!("{} is your neighbour, and a merchant from there is here", self.villages[number].name), GOOD);
+        self.write(0, format!("{} is your neighbour, and a merchant from there is here", self.villages[number].name), Tone::Good);
     }
 
     /// Whether the village turned to is one of the player's.
@@ -534,11 +545,11 @@ impl TownPlay {
                 }
                 let did = if d.bought { "A merchant bought" } else { "A merchant sold us" };
                 let text = format!("{did} {} for {}", list(&d.goods), coins(d.coins));
-                self.write(d.village, text, FREE);
+                self.write(d.village, text, Tone::Trade);
             }
             for d in news.delivered {
                 let what = format!("{} {} came from {}", d.amount, good_name(d.good).to_lowercase(), self.villages[d.from].name);
-                self.write(d.to, what, GOOD);
+                self.write(d.to, what, Tone::Good);
             }
         }
         // What could not be caught up with is let go.
@@ -581,25 +592,25 @@ impl TownPlay {
     }
 
     fn note(&mut self, village: usize, e: Event) {
-        let (text, colour) = match e {
-            Event::Finished { kind, .. } => (format!("{} finished", building_name(kind)), GOOD),
-            Event::RanOut { good } => (format!("The village ran out of {}", good_name(good).to_lowercase()), POOR),
-            Event::CouldNotPay => ("The treasury could not pay everybody in full".to_string(), POOR),
-            Event::HuntedOut => ("The last of the game was killed: the cabins are left to ruin".to_string(), POOR),
-            Event::Learnt => ("Somebody learnt to read and write".to_string(), GOOD),
-            Event::Rose { count: 1 } => ("Somebody became a townsperson".to_string(), GOOD),
-            Event::Rose { count } => (format!("{count} peasants became townsfolk"), GOOD),
-            Event::Arrived => ("Somebody moved in".to_string(), GOOD),
-            Event::Left => ("Somebody left: life here was too hard".to_string(), POOR),
-            Event::Refused { why, .. } => (refusal(why), FAIR),
+        let (text, tone) = match e {
+            Event::Finished { kind, .. } => (format!("{} finished", building_name(kind)), Tone::Good),
+            Event::RanOut { good } => (format!("The village ran out of {}", good_name(good).to_lowercase()), Tone::Poor),
+            Event::CouldNotPay => ("The treasury could not pay everybody in full".to_string(), Tone::Poor),
+            Event::HuntedOut => ("The last of the game was killed: the cabins are left to ruin".to_string(), Tone::Poor),
+            Event::Learnt => ("Somebody learnt to read and write".to_string(), Tone::Good),
+            Event::Rose { count: 1 } => ("Somebody became a townsperson".to_string(), Tone::Good),
+            Event::Rose { count } => (format!("{count} peasants became townsfolk"), Tone::Good),
+            Event::Arrived => ("Somebody moved in".to_string(), Tone::Good),
+            Event::Left => ("Somebody left: life here was too hard".to_string(), Tone::Poor),
+            Event::Refused { why, .. } => (refusal(why), Tone::Fair),
         };
-        self.write(village, text, colour);
+        self.write(village, text, tone);
     }
 
     /// Puts a line in the log, with the village's name if there are more.
-    fn write(&mut self, village: usize, text: String, colour: egui::Color32) {
+    fn write(&mut self, village: usize, text: String, tone: Tone) {
         let text = if self.villages.len() > 1 { format!("{}: {text}", self.villages[village].name) } else { text };
-        self.log.push((self.county.towns[village].tick, text, colour));
+        self.log.push((self.county.towns[village].tick, text, tone));
         if self.log.len() > LOG_LINES {
             self.log.remove(0);
         }
@@ -693,6 +704,9 @@ impl TownPlay {
                 (self.speed, self.paused) = (n, false);
             }
         }
+        if i.key_pressed(egui::Key::L) {
+            self.open = !self.open;
+        }
         if i.key_pressed(egui::Key::V) {
             self.go_to((self.here + 1) % self.villages.len());
         }
@@ -704,30 +718,30 @@ impl TownPlay {
     /// Plots the tool in hand can be used on, names of what stands there, and what is under
     /// the pointer. `to_screen` says where a place on the ground is drawn. From `far` off, only
     /// what the tool in hand needs.
-    pub fn overlay(&self, painter: &egui::Painter, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+    pub fn overlay(&self, painter: &egui::Painter, pen: Pen, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
         let outline = |p: &Plot| p.site.outline.iter().map(|c| to_screen(*c)).collect::<Vec<_>>();
-        for (k, p) in self.plots().iter().enumerate() {
-            let on = self.town().building_on(p.id()).map(|(_, b)| b);
-            let usable = self.is_usable(p);
+        for (k, plot) in self.plots().iter().enumerate() {
+            let on = self.town().building_on(plot.id()).map(|(_, b)| b);
+            let usable = self.is_usable(plot);
             let hovered = self.hover == Some(k);
             if usable || (hovered && (on.is_some() || self.tool.is_some())) {
-                let colour = match (usable, self.tool) {
-                    (true, Some(Tool::Demolish)) => POOR,
-                    (true, _) => FREE,
-                    (false, Some(_)) => POOR,
-                    (false, None) => egui::Color32::WHITE,
+                let p = pen.p;
+                let bright = |colour: egui::Color32| (colour, colour.gamma_multiply(if hovered { 0.3 } else { 0.12 }));
+                let (line, fill) = match (usable, self.tool) {
+                    (true, Some(Tool::Demolish)) | (false, Some(_)) => bright(POOR),
+                    (true, _) => (p.plot_line, if hovered { p.plot_hot } else { p.plot }),
+                    (false, None) => bright(egui::Color32::WHITE),
                 };
-                let (width, fill) = if hovered { (3.0, 0.3) } else { (1.5, 0.12) };
-                let stroke = egui::Stroke::new(width, colour);
-                painter.add(egui::Shape::convex_polygon(outline(p), colour.gamma_multiply(fill), stroke));
+                let stroke = egui::Stroke::new(if hovered { p.width + 1.0 } else { p.width }, line);
+                painter.add(egui::Shape::convex_polygon(outline(plot), fill, stroke));
             }
             // How good a place it would be, where that differs.
             if let (true, true, Some(Tool::Build(kind))) = (usable, hovered, self.tool)
                 && let Some(good) = kind.makes().filter(|_| kind.ground() == Ground::Village && kind.uses().is_empty())
             {
-                let suits = self.town().suits(p.id(), kind);
+                let suits = self.town().suits(plot.id(), kind);
                 let makes = suits.of(kind.output());
-                label(painter, to_screen(p.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), FREE);
+                label(painter, pen, to_screen(plot.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), Tone::Trade);
             }
             if let Some(b) = on.filter(|_| !far && (self.labels || hovered)) {
                 let ruin = self.town().is_ruin(&b);
@@ -743,8 +757,8 @@ impl TownPlay {
                 } else {
                     format!("{} {}%", building_name(b.kind), b.progress().get() / 10)
                 };
-                let colour = if b.is_finished() && !ruin { egui::Color32::WHITE } else { FAIR };
-                label(painter, to_screen(p.site.middle), text, colour);
+                let tone = if b.is_finished() && !ruin { Tone::Plain } else { Tone::Fair };
+                label(painter, pen, to_screen(plot.site.middle), text, tone);
             }
         }
     }
@@ -752,7 +766,7 @@ impl TownPlay {
     /// The other villages, the places for new ones, and how far goods on the road have come. From
     /// `far` off every village has its name with how many live there and how happy they are, and
     /// goods are left out.
-    pub fn far_overlay(&self, painter: &egui::Painter, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+    pub fn far_overlay(&self, painter: &egui::Painter, pen: Pen, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
         // The parcels next door, by how a village would lie there.
         let mut ground = egui::Mesh::default();
         for (at, lies) in &self.search.ratings {
@@ -770,11 +784,11 @@ impl TownPlay {
         }
         painter.add(ground);
         for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate() {
-            let grey = (!self.county.is_players(k)).then_some(NOT_OURS);
+            let ours = self.county.is_players(k);
             if far {
-                village_label(painter, to_screen(v.hearth), &v.name, t, grey);
+                village_label(painter, pen, to_screen(v.hearth), &v.name, t, ours);
             } else if k != self.here {
-                label(painter, to_screen(v.hearth), v.name.clone(), grey.unwrap_or(egui::Color32::WHITE));
+                label(painter, pen, to_screen(v.hearth), v.name.clone(), Tone::Plain);
             }
         }
         let ring = |at: DVec2, r: f64| {
@@ -788,22 +802,22 @@ impl TownPlay {
         for (k, s) in self.search.places.iter().enumerate() {
             if self.search.hover != Some(k) {
                 mark(s, 1.5, 0.15);
-                label(painter, to_screen(s.place.hearth), s.name(), FREE);
+                label(painter, pen, to_screen(s.place.hearth), s.name(), Tone::Trade);
             }
         }
         // Last, to lie over the others: the village there would be, and more about it.
         let over = |at: DVec2| to_screen(at) - egui::vec2(0.0, 46.0);
         if let Some(s) = self.search.hover.and_then(|k| self.search.places.get(k)) {
             plan(painter, s, true, &to_screen);
-            label(painter, over(s.place.hearth), s.details(), FREE);
+            label(painter, pen, over(s.place.hearth), s.details(), Tone::Trade);
         } else if let Some(t) = self.search.trial.as_ref().filter(|_| self.search.pointer.is_some()) {
             if let Some(s) = &t.spot {
                 plan(painter, s, t.why_not.is_none(), &to_screen);
             }
             let at = t.spot.as_ref().map_or(t.at, |s| s.place.hearth);
             match (t.why_not, &t.spot) {
-                (Some(why), _) => label(painter, over(at), no_room(why), POOR),
-                (None, Some(s)) => label(painter, over(at), s.details(), FREE),
+                (Some(why), _) => label(painter, pen, over(at), no_room(why), Tone::Poor),
+                (None, Some(s)) => label(painter, pen, over(at), s.details(), Tone::Trade),
                 _ => {}
             }
         }
@@ -816,7 +830,7 @@ impl TownPlay {
             let same = |o: &&Shipment| (o.from, o.to, o.left) == (s.from, s.to, s.left);
             let row = self.county.shipments()[..k].iter().filter(same).count();
             let text = format!("{} {} to {}", s.amount, good_name(s.good).to_lowercase(), self.villages[s.to].name);
-            label(painter, to_screen(at) + egui::vec2(0.0, row as f32 * 20.0), text, FREE);
+            label(painter, pen, to_screen(at) + egui::vec2(0.0, row as f32 * 20.0), text, Tone::Trade);
         }
         for (k, m) in self.county.merchants().iter().enumerate() {
             let on_road = || along(&self.way(m.from, m.to), self.merchant_come(m));
@@ -826,446 +840,7 @@ impl TownPlay {
             let row = self.county.merchants()[..k].iter().filter(same).count();
             let up = if m.left == 0 { -45.0 - row as f32 * 20.0 } else { 0.0 };
             let text = if m.left == 0 { "Merchant".to_string() } else { format!("Merchant to {}", self.villages[m.to].name) };
-            label(painter, to_screen(at) + egui::vec2(0.0, up), text, FAIR);
-        }
-    }
-
-    /// The villages, one of which is turned to. Those in trouble show in red.
-    fn choose_village(&mut self, ui: &mut egui::Ui) {
-        if self.villages.len() < 2 {
-            return;
-        }
-        let mut to = self.here;
-        ui.horizontal_wrapped(|ui| {
-            for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate() {
-                let hard = t.population() == 0 || t.groups.iter().any(|(_, g)| g.lacks(SCARCE));
-                let mut text = egui::RichText::new(format!("{} · {}", v.name, t.population())).strong();
-                if hard {
-                    text = text.color(POOR);
-                }
-                let hint = if hard { "Life is too hard there. V: the next village" } else { "V: the next village" };
-                let whose = if self.county.is_players(k) { "" } else { "Your neighbour. " };
-                if ui.selectable_label(k == self.here, text).on_hover_text(format!("{whose}{hint}")).clicked() {
-                    to = k;
-                }
-            }
-        });
-        self.go_to(to);
-        ui.separator();
-    }
-
-    /// The village's panel. True when the player wants to end the demo.
-    pub fn panel(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut end = false;
-        ui.horizontal(|ui| {
-            ui.heading(format!("Day {}", self.town().tick + 1));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                end = ui.small_button("End demo").clicked();
-            });
-        });
-        ui.horizontal(|ui| {
-            if ui.selectable_label(self.paused, "Pause").on_hover_text("Space").clicked() {
-                self.paused = !self.paused;
-            }
-            for (k, speed) in SPEEDS.into_iter().enumerate() {
-                let on = !self.paused && self.speed == k;
-                if ui.selectable_label(on, format!("{speed:.0}×")).on_hover_text(format!("{}", k + 1)).clicked() {
-                    (self.speed, self.paused) = (k, false);
-                }
-            }
-        });
-        ui.separator();
-        self.choose_village(ui);
-        if self.ours().all(|t| t.population() == 0) {
-            ui.colored_label(POOR, "Everybody has left. End the demo to start again.");
-        } else if self.town().population() == 0 {
-            ui.colored_label(POOR, "Everybody has left this village.");
-        }
-        if self.is_ours() {
-            self.money(ui);
-        } else {
-            ui.label(egui::RichText::new("Your neighbour").strong());
-            ui.label(egui::RichText::new("They look after themselves, with a treasury of their own. Merchants trade between you").weak().small());
-        }
-        ui.separator();
-        self.people(ui);
-        ui.separator();
-        self.stock(ui);
-        if self.is_ours() {
-            ui.separator();
-            self.jobs(ui);
-            ui.separator();
-            self.buildings(ui);
-            self.warnings(ui);
-        }
-        if let Some(why) = &self.refusal {
-            ui.colored_label(FAIR, why);
-        }
-        if !self.log.is_empty() {
-            ui.separator();
-            for (day, text, colour) in self.log.iter().rev() {
-                ui.label(egui::RichText::new(format!("Day {day}: {text}")).small().color(*colour));
-            }
-        }
-        end
-    }
-
-    /// The player's treasury, what came in and went out yesterday in all their villages, and taxes.
-    fn money(&mut self, ui: &mut egui::Ui) {
-        let sum = |of: fn(&Books) -> u32| self.ours().map(|t| of(&t.books())).sum::<u32>();
-        let (sales, tax, paid) = (sum(|b| b.sales), sum(|b| b.tax), sum(|b| b.paid));
-        let trade = i64::from(sum(|b| b.sold)) - i64::from(sum(|b| b.bought));
-        let treasury = self.town().treasury();
-        let net = i64::from(sales) + i64::from(tax) + trade - i64::from(paid);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("Treasury · {} coins", treasury / COIN)).strong())
-                .on_hover_text("Yours, for all villages. It gets what people spend at the market and the tax on what they save, and pays everybody who works. While it holds less than 20 days of salaries, those on auto come down");
-            ui.colored_label(if net < 0 { POOR } else { GOOD }, format!("{} a day", signed(net)));
-        });
-        let small = |text: String| egui::RichText::new(text).weak().small();
-        let merchants = if trade == 0 { String::new() } else { format!(" · merchants {}", signed(trade)) };
-        ui.label(small(format!("Yesterday: sales {} · savings {} · salaries {}{merchants}", signed(sales.into()), signed(tax.into()), signed(-i64::from(paid)))))
-            .on_hover_text("What people spent at the market, what you took of their savings, what you paid them, and what merchants paid you less what you paid them");
-        let mut order = None;
-        for class in Class::ALL.into_iter().filter(|c| self.town().of_class(*c) > 0) {
-            let each = self.town().purses_of(class) / self.town().of_class(class).max(1);
-            ui.horizontal(|ui| {
-                let mut rate = u32::from(self.town().tax(class).get()) / 10;
-                ui.label(format!("Savings tax, {}", class_name(class).to_lowercase()));
-                let hint = "The share of the money they have left in the evening that goes back to the treasury each day. Drag, or click to type";
-                if ui.add(egui::DragValue::new(&mut rate).range(0..=100).speed(0.2).suffix("%")).on_hover_text(hint).changed() {
-                    order = Some(Command::SetTax { class, rate: Permille::new(rate as u16 * 10) });
-                }
-                ui.label(small(format!("they have {} each", coins(each))));
-            });
-        }
-        if self.town().is_broke() {
-            let hint = "Everybody got a part of their pay, and one in ten quits a day until all are paid in full. Lower salaries, pay for fewer jobs, raise taxes, or have more for people to buy";
-            ui.colored_label(POOR, "The treasury cannot pay everybody").on_hover_text(hint);
-        }
-        if let Some(c) = order {
-            self.order(c);
-        }
-    }
-
-    fn people(&self, ui: &mut egui::Ui) {
-        let t = self.town();
-        let folk = t.of_class(Class::Townsfolk);
-        let townsfolk = if folk > 0 { format!("{folk} townsfolk · ") } else { String::new() };
-        let text = format!("{} peasants · {townsfolk}{} beds · {} can read", t.of_class(Class::Peasant), t.beds(), t.educated());
-        ui.label(egui::RichText::new(text).strong())
-            .on_hover_text("Those who can read work 10% faster. Priests need it, and teach themselves if they must. A church teaches one in ten of the happy, a schoolhouse half");
-        let bar = |ui: &mut egui::Ui, name: &str, v: Permille, hint: String| {
-            let v = f32::from(v.get()) / 1000.0;
-            let colour = if v >= 0.6 { GOOD } else if v >= 0.3 { FAIR } else { POOR };
-            ui.label(name);
-            ui.add(egui::ProgressBar::new(v).desired_width(150.0).desired_height(12.0).fill(colour)).on_hover_text(hint);
-            ui.end_row();
-        };
-        // Each class by itself, with its name over it once there are townsfolk.
-        for class in Class::ALL.into_iter().filter(|c| folk == 0 && *c == Class::Peasant || t.of_class(*c) > 0) {
-            if folk > 0 {
-                ui.label(egui::RichText::new(class_name(class)).strong());
-            }
-            egui::Grid::new(("needs", class)).num_columns(2).show(ui, |ui| {
-                let happiness = t.happiness_of(class);
-                let mood = mood_name(Mood::at(happiness)).0;
-                let hint = format!("Needs make 35% of it, wants the rest. While everybody is at 50% on average, newcomers come if there is a free bed, each with {} coins", POCKET / COIN);
-                bar(ui, "Happiness", happiness, format!("{mood}. {hint}"));
-                // Needs first, then wants.
-                let (needs, wants): (Vec<Need>, Vec<Need>) = Need::ALL.iter().filter(|n| class.asks(**n) > 0).partition(|n| n.is_basic());
-                for n in needs.into_iter().chain(wants) {
-                    let kind = if n.is_basic() { "" } else { " (want)" };
-                    bar(ui, &format!("{}{kind}", need_name(n)), t.need_of(class, n), need_hint(class, n));
-                }
-                // What they only enjoy is shown while there is any.
-                for n in Need::ALL.into_iter().filter(|n| class.enjoys(*n)) {
-                    let has = t.need_of(class, n);
-                    if has > Permille::ZERO || t.stock().get(Good::Crafts) > 0 {
-                        let hint = format!("They do not ask for crafts, and are up to {}% happier with one a day each. They spend up to a tenth of the money they have left on them, so more buy when crafts are cheap. Townsfolk get theirs first", PLEASURE.get() / 10);
-                        bar(ui, &format!("{} (extra)", need_name(n)), has, hint);
-                    }
-                }
-            });
-        }
-        let rising = t.rising();
-        if rising > 0 && self.is_ours() {
-            let who = if rising == 1 { "1 peasant is".to_string() } else { format!("{rising} peasants are") };
-            ui.colored_label(GOOD, format!("{who} ready to become townsfolk"))
-                .on_hover_text("They can read and are happy. Turn a house into a townhouse for them. That takes stone, from a quarry");
-        }
-        egui::CollapsingHeader::new(format!("Groups · {}", t.groups.len())).id_salt("groups").show(ui, |ui| {
-            egui::Grid::new("groups").num_columns(4).show(ui, |ui| {
-                let mut groups: Vec<&Group> = t.groups.iter().map(|(_, g)| g).collect();
-                groups.sort_by_key(|g| g.kind);
-                for g in groups {
-                    let does = g.kind.job.map_or("Idle", job_name);
-                    let reads = match g.kind.class {
-                        Class::Townsfolk if g.kind.education == Education::High => ", townsfolk, high education",
-                        Class::Townsfolk => ", townsfolk",
-                        Class::Peasant if g.kind.is_educated() => ", can read",
-                        Class::Peasant => "",
-                    };
-                    ui.label(g.amount.to_string());
-                    ui.label(format!("{does}{reads}"));
-                    let (name, colour) = mood_name(g.mood());
-                    ui.colored_label(colour, format!("{name} {}%", g.happiness().get() / 10))
-                        .on_hover_text(format!("Works at {}% speed: slower if unhappy, 10% faster if they can read, 20% with a high education", g.speed() / 10));
-                    ui.label(format!("{} each", coins(g.purse / g.amount.max(1)))).on_hover_text("Coins they have");
-                    ui.end_row();
-                }
-            });
-        });
-    }
-
-    /// Who goes short of what they need. The bars are averages, in which the well fed hide the
-    /// hungry. Shown at the bottom, so that no button moves when it comes.
-    fn warnings(&self, ui: &mut egui::Ui) {
-        let t = self.town();
-        for (_, g) in t.groups.iter() {
-            let short = Permille::new(500);
-            if !g.lacks(short) {
-                continue;
-            }
-            let who = g.kind.job.map_or("People without work", job_name);
-            let who = if g.kind.class == Class::Townsfolk { format!("Townsfolk ({})", who.to_lowercase()) } else { who.to_string() };
-            let lacking = Need::ALL.iter().filter(|n| n.is_basic() && g.need(**n) < short);
-            let what: Vec<String> = lacking.map(|n| need_name(*n).to_lowercase()).collect();
-            let mut text = format!("{who} go short of {}", what.join(" and "));
-            if g.lacks(SCARCE) {
-                text += &format!(" and leave in {} days", LEAVES_AFTER.saturating_sub(g.misery));
-            }
-            ui.colored_label(POOR, text).on_hover_text("People without work gather their own food and wood");
-        }
-    }
-
-    /// What the village holds. With a trading post each good can be sent to another village.
-    fn stock(&mut self, ui: &mut egui::Ui) {
-        let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here && self.is_ours() && self.county.is_players(*k)).collect();
-        if !others.contains(&self.send_to) {
-            self.send_to = others.first().copied().unwrap_or(1);
-        }
-        let to = others.contains(&self.send_to).then_some(self.send_to);
-        let open = to.is_some() && self.county.trades(self.here);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Market").strong())
-                .on_hover_text(format!("The village's stock, and what each good costs here: wood for a home for a day, or one of anything else. A price rises when what is there would last less than {FAIR_DAYS} days, and falls when it would last longer. People buy what they need first and then what they want. What is short goes to townsfolk first"));
-            let Some(to) = to else { return };
-            let small = |text: &str| egui::RichText::new(text).weak().small();
-            let days = self.county.days(self.here, to).unwrap_or(0);
-            let hint = format!("It leaves your stock at once and is {days} days on the road");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !open {
-                    ui.label(small("A trading post can send goods to other villages"));
-                } else if let [only] = others[..] {
-                    ui.label(small(&format!("Send to {}:", self.villages[only].name))).on_hover_text(hint);
-                } else {
-                    let villages = &self.villages;
-                    let choice = egui::ComboBox::from_id_salt("send to").selected_text(small(&villages[to].name));
-                    let choice = choice.show_ui(ui, |ui| {
-                        for k in &others {
-                            ui.selectable_value(&mut self.send_to, *k, villages[*k].name.as_str());
-                        }
-                    });
-                    choice.response.on_hover_text(hint);
-                    ui.label(small("Send to"));
-                }
-            });
-        });
-        let mut send = None;
-        egui::Grid::new("stock").num_columns(5).show(ui, |ui| {
-            let known = |g: &Good| {
-                let made = BuildingKind::ALL.into_iter().any(|k| k.makes() == Some(*g) && self.has_use_for(k));
-                made || self.town().stock().get(*g) > 0
-            };
-            for g in Good::ALL.into_iter().filter(known) {
-                let (made, used) = self.town().flow(g);
-                let net = i64::from(made) - i64::from(used);
-                let has = self.town().stock().get(g);
-                let rots = match g.spoils() {
-                    0 => String::new(),
-                    n => format!(", of which {} went bad: {}.{}% of the stock does each day", self.town().spoils(g) / 1000, n / 10, n % 10),
-                };
-                ui.label(good_name(g));
-                ui.label(has.to_string());
-                ui.colored_label(if net < 0 { POOR } else { GOOD }, format!("{net:+} a day"))
-                    .on_hover_text(format!("{made} made, {used} used{rots}. People eat more of the food that is cheap"));
-                let price = self.town().price(g);
-                let color = if price > COIN * 3 / 2 { POOR } else if price > COIN { FAIR } else { GOOD };
-                ui.colored_label(color, coins(price)).on_hover_text("What it costs here, in coins. Have more of it made to bring this down");
-                if open {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        let loads = LOADS.map(|n| (n.to_string(), n)).into_iter().chain([("All".to_string(), has)]);
-                        for (text, n) in loads {
-                            let b = ui.add_enabled(n > 0 && n <= has, egui::Button::new(text).small());
-                            if b.on_disabled_hover_text("There is not that much").clicked() {
-                                send = Some((g, n));
-                            }
-                        }
-                    });
-                }
-                ui.end_row();
-            }
-            if self.town().has(Resource::Hunt) {
-                let net = self.town().hunt_flow();
-                ui.label("Hunt").on_hover_text("The meat still running about in the woods of this parcel");
-                ui.label(self.town().hunt().to_string()).on_hover_text(format!("{HUNT_FULL} at most"));
-                ui.colored_label(if net < 0 { POOR } else { GOOD }, format!("{net:+} a day"))
-                    .on_hover_text(match self.town().hunt_lasts() {
-                        None if net < 0 => "What grows back, less what the hunters kill. It will level off: this many hunters can go on for ever",
-                        _ => "What grows back, less what the hunters kill",
-                    });
-                ui.end_row();
-            }
-        });
-        let loads = self.county.shipments();
-        if !loads.is_empty() {
-            egui::CollapsingHeader::new(format!("On the road · {}", loads.len())).id_salt("loads").show(ui, |ui| {
-                for s in loads {
-                    let days = if s.left == 1 { "1 day".to_string() } else { format!("{} days", s.left) };
-                    let (what, to) = (good_name(s.good).to_lowercase(), &self.villages[s.to].name);
-                    ui.label(egui::RichText::new(format!("{} {what} to {to}: {days}", s.amount)).small());
-                }
-            });
-        }
-        let merchants = self.county.merchants();
-        if !merchants.is_empty() {
-            let hint = format!("One comes with every village you found, and one is from your neighbour. They buy what a village can do without where it is cheap, up to {CARRIES} goods at a time, and sell it to you where it is dear. They keep {} coins to trade with and spend the rest", MERCHANTS_PURSE / COIN);
-            egui::CollapsingHeader::new(format!("Merchants · {}", merchants.len())).id_salt("merchants").default_open(true).show(ui, |ui| {
-                for m in merchants {
-                    let to = &self.villages[m.to].name;
-                    let where_to = match (m.is_in(), m.left) {
-                        (Some(_), _) => format!("In {to}"),
-                        (None, 1) => format!("To {to}, 1 day"),
-                        (None, n) => format!("To {to}, {n} days"),
-                    };
-                    let has = if m.load() > 0 { list(&m.cargo) } else { "nothing".into() };
-                    ui.label(egui::RichText::new(format!("{where_to}, with {has}")).small()).on_hover_text(&hint);
-                }
-            }).header_response.on_hover_text(&hint);
-        }
-        if let (Some((good, amount)), Some(to)) = (send, to) {
-            let sent = self.county.send(self.here, to, good, amount);
-            self.refusal = sent.err().map(|e| match e {
-                SendError::NoTradingPost => "That needs a finished trading post".into(),
-                SendError::NotEnough { has } => format!("There is only {has}"),
-                SendError::NowhereToSend => "There is nowhere to send it".into(),
-            });
-        }
-    }
-
-    fn jobs(&mut self, ui: &mut egui::Ui) {
-        let idle = self.town().idle();
-        ui.label(egui::RichText::new(format!("Jobs · {idle} idle")).strong())
-            .on_hover_text("You pay everybody who works. People take the best paid job that is open to them. You say how many posts there are. Salaries follow the prices of what people make, unless you set them. The idle gather food and wood, just enough for themselves. So does anybody who goes hungry or cold in a job");
-        let mut order = None;
-        let living = self.town().living();
-        let mut unwanted = Vec::new();
-        egui::Grid::new("jobs").num_columns(7).show(ui, |ui| {
-            let small = |text: &str| egui::RichText::new(text).weak().small();
-            ui.label("");
-            ui.label("");
-            ui.label(small("at work")).on_hover_text("How many do it, of the posts there are");
-            ui.label("");
-            ui.label(small("you pay")).on_hover_text("Coins a day for each, out of the treasury");
-            ui.label(small("auto")).on_hover_text("Whether a salary follows the price of what they make, by itself. It then changes once a week");
-            ui.label(small("subsidy")).on_hover_text("Whether a job is subsidised: you pay whatever it takes to have all its posts filled");
-            ui.end_row();
-            // Jobs that need what the parcel does not have are left out.
-            // So are those the player has not come to yet.
-            let can = |j: &Job| j.workplace().is_none_or(|k| self.has_use_for(k));
-            for job in Job::ALL.into_iter().filter(can) {
-                let (now, posts, places) = (self.town().workers(job), self.town().posts(job), self.town().places(job));
-                let set = |count| Some(Command::SetPosts { job, count });
-                ui.label(job_name(job)).on_hover_text(job_hint(job));
-                let fewer = ui.add_enabled(posts > 0, egui::Button::new("−").min_size([22.0, 0.0].into()));
-                if fewer.on_hover_text("One post fewer").clicked() {
-                    order = set(posts - 1);
-                }
-                let text = egui::RichText::new(format!("{now} / {posts}"));
-                let text = if now < posts { text.color(FAIR) } else { text };
-                let there = places.map_or("They need no workplace".into(), |p| format!("There are places for {p}"));
-                ui.label(text).on_hover_text(format!("{now} at work in {posts} posts. {there}"));
-                let starts_farm = job.builds_own() && self.town().builds_farms();
-                let more = starts_farm || places.is_none_or(|p| posts < p);
-                let more = ui.add_enabled(more, egui::Button::new("+").min_size([22.0, 0.0].into()));
-                let more = more.on_hover_text("One post more").on_disabled_hover_text("No free places: build another workplace");
-                if more.clicked() {
-                    order = set(posts + 1);
-                }
-                let mut pay = f64::from(self.town().salary(job)) / f64::from(COIN);
-                let most = f64::from(MOST_PAY / COIN);
-                let drag = egui::DragValue::new(&mut pay).range(0.0..=most).speed(0.02).fixed_decimals(2);
-                if ui.add(drag).on_hover_text(salary_hint(job, living)).changed() {
-                    order = Some(Command::SetSalary { job, pay: (pay * f64::from(COIN)).round() as u32 });
-                }
-                let mut auto = self.town().is_auto_pay(job);
-                let hint = "On: more when what they make is dear and less when it is cheap, but always enough to live on. Off: it stays as it is until you change it";
-                if ui.checkbox(&mut auto, "").on_hover_text(hint).changed() {
-                    let pay = self.town().salary(job);
-                    order = Some(if auto { Command::SetAutoSalary { job } } else { Command::SetSalary { job, pay } });
-                }
-                let mut fill = self.town().is_subsidised(job);
-                let hint = "Subsidise it: the automatic salary rises as far as it takes to fill all the posts, a little above what other jobs pay. Good for priests and teachers. Nobody comes if nobody can do the job, or if there is no food or firewood to buy";
-                if ui.checkbox(&mut fill, "").on_hover_text(hint).changed() {
-                    order = Some(Command::SetSubsidy { job, on: fill });
-                }
-                if posts > now && self.town().salary(job) < least_for(job, living) {
-                    unwanted.push(job);
-                }
-                ui.end_row();
-            }
-        });
-        let peasant = Class::Peasant as usize;
-        if expects(&Kind::default(), living) > expects(&Kind::default(), [0; Class::ALL.len()]) {
-            let hint = "Food for a day and a share of a fire, at today's prices. People take no job that pays less. Have more food and wood made, and it gets cheaper";
-            ui.colored_label(FAIR, format!("Living costs {} a day, so people ask for more", coins(living[peasant]))).on_hover_text(hint);
-        }
-        for job in unwanted {
-            let (least, pay) = (least_for(job, living), self.town().salary(job));
-            let text = format!("No more {}: they get {}, and want {}", job_name(job).to_lowercase(), coins(pay), coins(least));
-            ui.colored_label(FAIR, text).on_hover_text(salary_hint(job, living));
-        }
-        let mut farms = self.town().builds_farms();
-        let hint = "A farm, orchard or animal farm is started by itself when you ask for more farmers, tree keepers or herders than there are places";
-        if ui.checkbox(&mut farms, "Start farms for new farmers, keepers and herders").on_hover_text(hint).changed() {
-            order = Some(Command::SetBuildsFarms { on: farms });
-        }
-        for job in Job::ALL.into_iter().filter(|j| j.builds_own()) {
-            let waiting = self.town().workers(job).saturating_sub(self.town().places(job).unwrap_or(0));
-            if waiting > 0 {
-                ui.colored_label(FAIR, format!("{} still building their farm: {waiting}", job_name(job)));
-            }
-        }
-        let (raised, most) = (self.town().raised(), self.town().makes(Job::Herder));
-        if raised < most {
-            let hint = format!("Animals get only the grain that is left when {KEPT_DAYS} days' worth is put by for people");
-            ui.colored_label(FAIR, format!("Too little grain to spare for the animals: {raised} meat a day, not {most}")).on_hover_text(hint);
-        }
-        for job in [Job::CiderMaker, Job::Brewer, Job::Crafter, Job::Smith] {
-            let (made, most) = (self.town().turns_out(job), self.town().makes(job));
-            let Some(kind) = job.workplace().filter(|_| made < most) else { continue };
-            let takes: Vec<String> = kind.uses().iter().map(|(g, _)| good_name(*g).to_lowercase()).collect();
-            let hint = format!("They get only what is left when {KEPT_DAYS} days' worth of grain and firewood is put by for people, and fruit only if there would be too little to eat without it");
-            ui.colored_label(FAIR, format!("Too little {} for the {}: {made} a day, not {most}", takes.join(" or "), job_name(job).to_lowercase()))
-                .on_hover_text(hint);
-        }
-        if self.town().alehouse_seats() > 0 && self.town().alehouse_guests() == 0 {
-            ui.colored_label(FAIR, "The alehouse has nothing to pour").on_hover_text("It needs beer or cider in stock");
-        }
-        if let Some(days) = self.town().hunt_lasts() {
-            let hint = "With fewer hunters the game grows back, fastest when half of it is left. Once it is gone it never does";
-            ui.colored_label(POOR, format!("Overhunting: the game is gone in {days} days")).on_hover_text(hint);
-        }
-        if self.town().workers(Job::Priest) > 0 && self.town().seats() == 0 {
-            ui.colored_label(FAIR, "The priest is still learning to read");
-        }
-        if self.town().workers(Job::Teacher) > 0 && self.town().teachers() == 0 {
-            ui.colored_label(FAIR, "The teacher is still getting a high education").on_hover_text(format!("That takes {LEARNING_DAYS} days, one teacher at a time"));
-        }
-        if let Some(c) = order {
-            self.order(c);
+            label(painter, pen, to_screen(at) + egui::vec2(0.0, up), text, Tone::Plain);
         }
     }
 
@@ -1291,83 +866,6 @@ impl TownPlay {
         }
         let shore = !kind.by_water() || self.plots().iter().any(|p| p.site.by_water);
         (!shore).then(|| "No plot in this village is by water".into())
-    }
-
-    fn buildings(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Build").strong());
-            let has = Resource::ALL.into_iter().filter(|r| self.town().has(*r));
-            let has = resource_names(has.fold(Resources::default(), Resources::and));
-            let text = if has.is_empty() { "This parcel has no resources".into() } else { format!("This parcel has {has}") };
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(text).weak().small())
-                    .on_hover_text("Some buildings need a resource. Fish: any parcel by the sea has it. Hunt: any parcel with a large forest, until it is hunted out. Fruit: any parcel with warm summers. Stone: any parcel with hills. Iron: some parcels in the mountains");
-            });
-        });
-        let mut pick = None;
-        for tier in [false, true] {
-            if tier {
-                ui.label(egui::RichText::new("For townsfolk").weak().small());
-            }
-            ui.horizontal_wrapped(|ui| {
-                for kind in BuildingKind::ALL.into_iter().filter(|k| (k.stage() > Stage::Peasants) == tier) {
-                    let tool = Tool::Build(kind);
-                    let why = self.cannot_build(kind);
-                    let name = if kind == BuildingKind::Urban { "Urbanise" } else { building_name(kind) };
-                    let b = egui::Button::selectable(self.tool == Some(tool), name);
-                    let b = ui.add_enabled(why.is_none(), b).on_hover_text(building_hint(kind));
-                    let why = format!("{}\n\n{}", why.unwrap_or_default(), building_hint(kind));
-                    if b.on_disabled_hover_text(why).clicked() {
-                        pick = Some(tool);
-                    }
-                }
-            });
-        }
-        let why_not = self.county.can_found(self.here).err();
-        let on = self.tool == Some(Tool::Found);
-        let b = ui.horizontal(|ui| {
-            let b = ui.add_enabled(on || why_not.is_none(), egui::Button::new("Found a new village").selected(on));
-            if ui.selectable_label(self.tool == Some(Tool::Demolish), "Demolish").clicked() {
-                pick = Some(Tool::Demolish);
-            }
-            b
-        });
-        let b = b.inner;
-        let cost = founding_cost();
-        let hint = format!("In a parcel next to this one. {cost} go there, and build a new life with 2 houses and no meat");
-        let missing = why_not.map(cannot_found).unwrap_or_default();
-        if b.on_hover_text(hint).on_disabled_hover_text(format!("{missing}.\nIt takes {cost}")).clicked() {
-            pick = Some(Tool::Found);
-        }
-        if let Some(tool) = pick {
-            let was = self.tool;
-            self.put_tool_away();
-            self.tool = (was != Some(tool)).then_some(tool);
-        }
-        let small = |ui: &mut egui::Ui, text: &str| ui.label(egui::RichText::new(text).weak().small());
-        match self.tool {
-            Some(Tool::Build(kind)) if kind.ground() == Ground::Field => small(ui, "Click a marked field. Esc: stop"),
-            Some(Tool::Build(BuildingKind::Townhouse)) => small(ui, "Click a marked house to make it a townhouse. Esc: stop"),
-            Some(Tool::Build(kind)) if kind.by_water() => small(ui, "Click a marked plot by water. Esc: stop"),
-            Some(Tool::Build(_)) => small(ui, "Click a marked plot by a street. Esc: stop"),
-            Some(Tool::Demolish) => small(ui, "Click a building to take it down. Esc: stop"),
-            Some(Tool::Found) => match (&self.search.left, self.search.places.len()) {
-                (Some(left), 0) if left.is_empty() && self.search.ratings.is_empty() => small(ui, "There is no free parcel next to this one. Esc: stop"),
-                (Some(_), _) => small(ui, "Point at a place to see the village there would be, and click to found it. Green: room for one. Yellow: a tight fit. Red: hardly any. The rings are good places. Esc: stop"),
-                _ => small(ui, "Looking round…"),
-            },
-            None => small(ui, "Pick a building, then a plot"),
-        };
-        ui.horizontal(|ui| {
-            small(ui, "Building graphics are placeholders");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.checkbox(&mut self.labels, "Labels").on_hover_text("Names on the buildings. Without them, point at a building to see its name");
-            });
-        });
-        let sites = self.town().buildings.iter().filter(|(_, b)| self.town().is_going_up(b)).count();
-        if sites > 0 && self.town().workers(Job::Builder) == 0 {
-            ui.colored_label(FAIR, "Nobody is building: pay for a builder, or pay them more");
-        }
     }
 }
 
@@ -1464,30 +962,36 @@ pub fn trees_round(t: &Terrain, cell_m: f64, at: DVec2) -> f64 {
     sum / n
 }
 
-/// A few words on the ground, dark behind so that they can be read on anything.
-fn label(painter: &egui::Painter, at: egui::Pos2, text: String, colour: egui::Color32) {
-    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), colour);
+/// A few words on the ground, on a slip of the ledger's paper so that they can be read on anything.
+fn label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, text: String, tone: Tone) {
+    let colour = pen.p.tone(tone);
+    let galley = painter.layout_no_wrap(text, pen.font(Face::Text, 16.0), colour);
     let at = egui::Align2::CENTER_CENTER.anchor_size(at, galley.size());
-    painter.rect_filled(at.expand(3.0), 3.0, egui::Color32::from_black_alpha(150));
+    slip(painter, pen, at.expand2(egui::vec2(6.0, 1.0)));
     painter.galley(at.min, galley, colour);
 }
 
+fn slip(painter: &egui::Painter, pen: Pen, at: egui::Rect) {
+    painter.rect(at, 0.0, pen.p.page, egui::Stroke::new(pen.p.width / 2.0, pen.p.line), egui::StrokeKind::Outside);
+}
+
 /// A village seen from far off: its name, and under it how many live there and how happy they are.
-/// All of it is in `only` that colour, if there is one.
-fn village_label(painter: &egui::Painter, at: egui::Pos2, name: &str, t: &Town, only: Option<egui::Color32>) {
-    let title = only.unwrap_or(egui::Color32::WHITE);
-    let name = painter.layout_no_wrap(name.to_string(), egui::FontId::proportional(18.0), title);
-    let (text, colour) = if t.population() == 0 {
-        ("Nobody lives here".to_string(), POOR)
+/// One that is not the player's is dim.
+fn village_label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, name: &str, t: &Town, ours: bool) {
+    let only = (!ours).then_some(pen.p.dim);
+    let title = only.unwrap_or(pen.p.ink);
+    let name = painter.layout_no_wrap(name.to_string(), pen.font(Face::Title, 23.0), title);
+    let (text, tone) = if t.population() == 0 {
+        ("Nobody lives here".to_string(), Tone::Poor)
     } else {
         let happy = t.happiness();
         (format!("{} people · {}% happy", t.population(), happy.get() / 10), mood_name(Mood::at(happy)).1)
     };
-    let colour = only.unwrap_or(colour);
-    let under = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), colour);
+    let colour = only.unwrap_or(pen.p.tone(tone));
+    let under = painter.layout_no_wrap(text, pen.font(Face::Text, 16.0), colour);
     let size = egui::vec2(name.size().x.max(under.size().x), name.size().y + under.size().y);
     let all = egui::Align2::CENTER_CENTER.anchor_size(at, size);
-    painter.rect_filled(all.expand2(egui::vec2(7.0, 4.0)), 4.0, egui::Color32::from_black_alpha(170));
+    slip(painter, pen, all.expand2(egui::vec2(9.0, 3.0)));
     let left = |w: f32| all.center().x - w * 0.5;
     let below = all.top() + name.size().y;
     painter.galley(egui::pos2(left(name.size().x), all.top()), name, title);
@@ -1714,12 +1218,12 @@ fn good_name(g: Good) -> &'static str {
     }
 }
 
-fn mood_name(m: Mood) -> (&'static str, egui::Color32) {
+fn mood_name(m: Mood) -> (&'static str, Tone) {
     match m {
-        Mood::Happy => ("Happy", GOOD),
-        Mood::Content => ("Content", GOOD),
-        Mood::Unhappy => ("Unhappy", FAIR),
-        Mood::Rebellious => ("Rebellious", POOR),
+        Mood::Happy => ("Happy", Tone::Good),
+        Mood::Content => ("Content", Tone::Good),
+        Mood::Unhappy => ("Unhappy", Tone::Fair),
+        Mood::Rebellious => ("Rebellious", Tone::Poor),
     }
 }
 
@@ -1795,6 +1299,7 @@ mod tests {
 
     use crate::cdlod::settlement::Plan;
     use super::*;
+    use crate::style::{Look, Style};
 
     /// Six plots in a row, then three fields behind them.
     fn villages() -> (PlayedVillage, PlayedVillage) {
@@ -1915,34 +1420,142 @@ mod tests {
         p
     }
 
-    /// Everything the panel says.
-    fn read_panel(p: &mut TownPlay) -> String {
-        fn words(s: &egui::Shape, out: &mut String) {
-            match s {
-                egui::Shape::Text(t) => {
-                    out.push_str(t.galley.text());
-                    out.push('\n');
+    /// The interface in a window of its own.
+    struct Desk {
+        ctx: egui::Context,
+        style: Style,
+        look: Look,
+        asks: ledger::Asks,
+        size: egui::Vec2,
+    }
+
+    impl Desk {
+        fn new(width: f32, height: f32) -> Self {
+            let (ctx, look) = (egui::Context::default(), Look::default());
+            Self { style: Style::new(&ctx, look), ctx, look, asks: ledger::Asks::default(), size: egui::vec2(width, height) }
+        }
+
+        /// One frame: the lines of text there are, and where.
+        fn frame(&mut self, p: &mut TownPlay, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+            fn words(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+                match s {
+                    egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+                    egui::Shape::Vec(all) => all.iter().for_each(|s| words(s, out)),
+                    _ => {}
                 }
-                egui::Shape::Vec(all) => all.iter().for_each(|s| words(s, out)),
-                _ => {}
+            }
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let shown = self.ctx.run_ui(input, |ui| self.asks = p.show(ui.ctx(), &self.style, &mut self.look));
+            let mut out = Vec::new();
+            shown.shapes.iter().for_each(|s| words(&s.shape, &mut out));
+            out
+        }
+
+        /// Clicks on the text, or on what is `right` of it.
+        fn click(&mut self, p: &mut TownPlay, text: &str, right: f32) {
+            // An area does not show until it has been measured.
+            self.frame(p, Vec::new());
+            let all = self.frame(p, Vec::new());
+            let at = all.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("{text} in {all:?}")).1 + egui::vec2(right, 0.0);
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
+            self.frame(p, vec![egui::Event::PointerMoved(at)]);
+            self.frame(p, vec![button(true)]);
+            self.frame(p, vec![button(false)]);
+        }
+    }
+
+    /// Everything that the ledger says, on all its pages.
+    fn read_ledger(p: &mut TownPlay) -> String {
+        let mut desk = Desk::new(1_600.0, 3_000.0);
+        let mut out = String::new();
+        let was = p.page;
+        for page in Page::ALL {
+            if !p.is_ours() && page == Page::Building {
+                continue;
+            }
+            p.page = page;
+            desk.frame(p, Vec::new());
+            for (text, _) in desk.frame(p, Vec::new()) {
+                out.push_str(&text);
+                out.push('\n');
             }
         }
-        let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 3_000.0));
-        let input = || egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-        // A grid does not show until it has been measured.
-        let _ = ctx.run_ui(input(), |ui| _ = p.panel(ui));
-        let shown = ctx.run_ui(input(), |ui| _ = p.panel(ui));
-        let mut out = String::new();
-        shown.shapes.iter().for_each(|s| words(&s.shape, &mut out));
+        p.page = was;
         out
+    }
+
+    #[test]
+    fn what_is_on_the_pages_can_be_clicked() {
+        let mut p = play();
+        let mut desk = Desk::new(1_600.0, 1_800.0);
+        let (now, others) = (p.town().posts(Job::Builder), p.town().posts(Job::Farmer));
+        // From the middle of the job's name to the button for one more.
+        desk.click(&mut p, "Builders", 289.0);
+        assert_eq!((p.town().posts(Job::Builder), p.town().posts(Job::Farmer)), (now + 1, others));
+
+        desk.click(&mut p, "3×", 0.0);
+        assert_eq!((p.speed, p.paused), (1, false));
+        p.paused = true;
+
+        desk.click(&mut p, "Building", 0.0);
+        assert_eq!(p.page, Page::Building);
+        desk.click(&mut p, "House", 0.0);
+        assert_eq!(p.tool, Some(Tool::Build(BuildingKind::House)));
+        let card = desk.frame(&mut p, Vec::new());
+        assert!(card.iter().any(|t| t.0 == "Set it on a marked plot."), "{card:?}");
+        desk.click(&mut p, "House", 0.0);
+        assert_eq!(p.tool, None, "a second click puts it away");
+        desk.click(&mut p, "Brewery", 0.0);
+        assert_eq!(p.tool, None, "that takes townsfolk");
+
+        desk.click(&mut p, "Building", 0.0);
+        assert!(!p.open, "the tab of the open page folds it away");
+        assert_eq!(p.covers(&desk.ctx), 0.0);
+        desk.click(&mut p, "Chronicle", 0.0);
+        assert!(p.open && p.page == Page::Chronicle);
+
+        p.settings = true;
+        desk.click(&mut p, "Dark mode", 0.0);
+        desk.click(&mut p, "High contrast", 0.0);
+        assert_eq!(desk.look, Look { dark: true, high_contrast: true });
+        desk.click(&mut p, "Names on the buildings", 0.0);
+        assert!(!p.labels);
+        desk.click(&mut p, "End the demo", 0.0);
+        assert!(desk.asks.end && !desk.asks.tools);
+    }
+
+    /// Two villages of the player's, the first with a trading post.
+    fn play_trading() -> TownPlay {
+        let mut p = play_two();
+        p.tool = Some(Tool::Build(BuildingKind::TradingPost));
+        p.point_at(Some(DVec2::new(60.0, 0.0)));
+        p.click();
+        assert_eq!(p.refusal, None);
+        for (_, b) in p.county.towns[0].buildings.iter_mut() {
+            b.work = b.kind.labour();
+        }
+        p.put_tool_away();
+        p.page = Page::Merchants;
+        p
+    }
+
+    #[test]
+    fn goods_are_sent_from_the_page_of_the_merchants() {
+        let mut p = play_trading();
+        let mut desk = Desk::new(1_600.0, 1_800.0);
+        desk.click(&mut p, "50", 0.0);
+        let sent: Vec<_> = p.county.shipments().iter().map(|s| (s.from, s.to, s.good, s.amount)).collect();
+        assert_eq!(sent, [(0, 1, Good::Grain, 50)]);
+        let text = read_ledger(&mut p);
+        assert!(text.contains("On the road") && text.contains("50 grain to Millbrook"), "{text}");
     }
 
     #[test]
     fn a_click_makes_a_house_a_townhouse_and_opens_the_tier() {
         let mut p = play_hopeful(3);
         p.changes();
-        let shut = read_panel(&mut p);
+        let shut = read_ledger(&mut p);
         assert!(shut.contains("3 peasants are ready to become townsfolk"), "{shut}");
         assert!(!shut.contains("Brewers") && !shut.contains("Smiths"), "{shut}");
         assert!(p.cannot_build(BuildingKind::Brewery).is_some());
@@ -1961,8 +1574,8 @@ mod tests {
         }
         p.county.step();
         assert_eq!(here(p.changes()), [(1, ParcelState::sound(Purpose::Townhouse, 100))]);
-        let open = read_panel(&mut p);
-        for what in ["3 townsfolk", "Brewers", "Bartenders", "Smiths", "Teachers", "Schoolhouse", "Crafts (want)", "Tools", "Iron mine"] {
+        let open = read_ledger(&mut p);
+        for what in ["3 townsfolk", "Brewers", "Bartenders", "Smiths", "Teachers", "Schoolhouse", "(want)", "Crafts", "Tools", "Iron mine"] {
             assert!(open.contains(what), "{what} in {open}");
         }
         let one = |p: &mut TownPlay, x: f64, y: f64, kind| {
@@ -2000,9 +1613,9 @@ mod tests {
     #[test]
     fn a_peasant_village_is_shown_as_it_was() {
         let mut p = play();
-        let text = read_panel(&mut p);
-        assert!(text.contains("8 peasants · 8 beds"), "{text}");
-        for not in ["8 townsfolk", "Crafts", "Tools", "Diggers", "ready to become"] {
+        let text = read_ledger(&mut p);
+        assert!(text.contains("8 souls, 8 beds") && text.contains("8 peasants"), "{text}");
+        for not in ["8 townsfolk", "Crafts\n", "Tools\n", "Diggers", "ready to become"] {
             assert!(!text.contains(not), "{not} in {text}");
         }
         assert_eq!(text.matches("Happiness").count(), 1);
@@ -2011,20 +1624,89 @@ mod tests {
     #[test]
     fn the_panel_tells_of_money_and_salaries_are_the_same_everywhere() {
         let mut p = play_two();
-        let text = read_panel(&mut p);
-        for what in ["Treasury · 500 coins", "auto", "Savings tax, peasants", "they have 20.00 each", "Market", "4.00"] {
+        let text = read_ledger(&mut p);
+        for what in ["In the treasury\ncoins\n500", "auto", "Savings tax", "they have 20.00 each", "Of goods", "4.00"] {
             assert!(text.contains(what), "{what} in {text}");
         }
-        assert!(!text.contains("Savings tax, townsfolk") && !text.contains("cannot pay"), "{text}");
+        assert!(!text.contains("Of the townsfolk") && !text.contains("cannot pay"), "{text}");
         p.order(Command::SetSalary { job: Job::Builder, pay: 115 });
         assert_eq!([0, 1].map(|k| p.county.towns[k].salary(Job::Builder)), [115, 115]);
         assert_eq!([0, 1].map(|k| p.county.towns[k].is_auto_pay(Job::Builder)), [false, false]);
         p.order(Command::SetPosts { job: Job::Builder, count: 3 });
-        let text = read_panel(&mut p);
+        let text = read_ledger(&mut p);
         assert!(text.contains("No more builders: they get 1.15, and want 1.25"), "{text}");
         p.order(Command::SetAutoSalary { job: Job::Builder });
         assert_eq!([0, 1].map(|k| p.county.towns[k].salary(Job::Builder)), [400, 400]);
         assert!(salary_hint(Job::Smith, [0; 2]).contains("Townsfolk do it for 2.75 or more, 3.25"));
+    }
+
+    /// A picture of the interface in every look, for judging it without a GPU:
+    /// `cargo test --profile fast draws_the_ledger -- --ignored`, then see `target/ledger`.
+    /// `LEDGER_BACK` names a png to lay behind it.
+    #[test]
+    #[ignore = "makes pictures"]
+    fn draws_the_ledger() {
+        let dir = std::path::Path::new("target/ledger");
+        std::fs::create_dir_all(dir).expect("a place for them");
+        let size = [1600, 900];
+        let shoot = |p: &mut TownPlay, name: &str, look: Look, size: [usize; 2]| {
+            let mut look = look;
+            crate::style::shot::shoot(&dir.join(name), size, look, |ctx, style| {
+                p.show(ctx, style, &mut look);
+            });
+        };
+        let looks = [("light", false, false), ("dark", true, false), ("light-contrast", false, true), ("dark-contrast", true, true)];
+        std::thread::scope(|s| {
+            for (name, dark, high_contrast) in looks {
+                let shoot = &shoot;
+                s.spawn(move || {
+                    let look = Look { dark, high_contrast };
+                    let mut p = play_busy();
+                    for page in Page::ALL {
+                        p.page = page;
+                        p.tool = (page == Page::Building).then_some(Tool::Build(BuildingKind::Church));
+                        p.settings = page == Page::Chronicle;
+                        shoot(&mut p, &format!("{name}-{page:?}.png"), look, size);
+                    }
+                    if !high_contrast && !dark {
+                        (p.page, p.settings) = (Page::Work, false);
+                        shoot(&mut p, "small.png", look, [1024, 640]);
+                        p.open = false;
+                        shoot(&mut p, "folded.png", look, size);
+                        shoot(&mut play_trading(), "sending.png", look, size);
+                        p.open = true;
+                        p.go_to(1);
+                        shoot(&mut p, "neighbour.png", look, size);
+                        // The longest name there can be.
+                        p.villages[1].name = "Stonebridge 12".into();
+                        shoot(&mut p, "long-name.png", look, size);
+                    }
+                });
+            }
+        });
+    }
+
+    /// A village some way on, with a neighbour.
+    fn play_busy() -> TownPlay {
+        let mut p = play_with_neighbour();
+        let has = Resources::default().and(Resource::Hunt).and(Resource::Fruit).and(Resource::Stone);
+        let stock = Stock::new(212, 74, 34).with(Good::Fruit, 58);
+        p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 26, stock).with_resources(has);
+        for (x, y, kind) in [(60.0, 0.0, BuildingKind::HuntsmansCabin), (80.0, 0.0, BuildingKind::WoodcuttersHut), (140.0, 100.0, BuildingKind::Farm), (160.0, 100.0, BuildingKind::Orchard)] {
+            p.tool = Some(Tool::Build(kind));
+            p.point_at(Some(DVec2::new(x, y)));
+            p.click();
+        }
+        for (_, b) in p.county.towns[0].buildings.iter_mut() {
+            b.work = b.kind.labour();
+        }
+        p.put_tool_away();
+        for (job, count) in [(Job::Farmer, 4), (Job::TreeKeeper, 3), (Job::Woodcutter, 2), (Job::Hunter, 3), (Job::Builder, 2)] {
+            p.order(Command::SetPosts { job, count });
+        }
+        p.paused = false;
+        (0..20).for_each(|_| p.advance(DAY_S));
+        p
     }
 
     #[test]
@@ -2188,7 +1870,7 @@ mod tests {
         let mut p = play_with_neighbour();
         assert_eq!((p.here, p.villages.len(), p.merchants().len()), (0, 2, 1));
         assert_eq!(p.merchants()[0].market, Some(DVec2::ZERO), "its merchant is here from the start");
-        assert!(read_panel(&mut p).contains("Treasury"));
+        assert!(read_ledger(&mut p).contains("In the treasury"));
         let pay = [0, 1].map(|k| p.county.towns[k].salary(Job::Builder));
         p.order(Command::SetSalary { job: Job::Builder, pay: 400 });
         assert_eq!([0, 1].map(|k| p.county.towns[k].salary(Job::Builder)), [400, pay[1]]);
@@ -2196,9 +1878,9 @@ mod tests {
         let posts = p.town().posts(Job::Farmer);
         p.order(Command::SetPosts { job: Job::Farmer, count: posts + 1 });
         assert_eq!(p.town().posts(Job::Farmer), posts);
-        let text = read_panel(&mut p);
-        assert!(text.contains("Millbrook (NPC)") && text.contains("Your neighbour") && text.contains("Happiness") && text.contains("Grain"), "{text}");
-        for ours in ["Treasury", "Jobs", "Found a new village", "Send to"] {
+        let text = read_ledger(&mut p);
+        assert!(text.contains("illbrook, its account") && text.contains("Millbrook (NPC)") && text.contains("Your neighbour") && text.contains("Happiness") && text.contains("Grain"), "{text}");
+        for ours in ["In the treasury", "Of work", "Found a new village", "Send to"] {
             assert!(!text.contains(ours), "{ours}");
         }
         p.order(Command::SetSubsidy { job: Job::Priest, on: true });
@@ -2207,7 +1889,7 @@ mod tests {
         for (_, g) in p.county.towns[0].groups.iter_mut() {
             g.amount = 0;
         }
-        assert!(read_panel(&mut p).contains("Everybody has left. End the demo"));
+        assert!(read_ledger(&mut p).contains("Everybody has left. End the demo"));
     }
 
     #[test]

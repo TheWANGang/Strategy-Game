@@ -44,11 +44,15 @@ its merchant is already in your village.
 |---------|------|
 | Space | Pause and go on |
 | 1 / 2 / 3 | Speed: 1×, 3×, 10× |
-| V, or a village's name in the panel | Go to the next village, or to that one |
+| L, or the tab of the open page | Fold the ledger away, and open it again |
+| V, or a village's name in the ledger | Go to the next village, or to that one |
 | R | Back to the middle of this one |
-| Click a building in the panel, then a marked plot | Build |
+| Click a building on the page Building, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
+| The cog by the clock | Settings: dark mode, high contrast, names on the buildings, ending the demo |
 | Drag, right-drag, scroll | Pan, rotate, zoom |
+
+The ledger on the left has five pages: People, Goods & Work, Building, Merchants and Chronicle.
 
 - **Put up buildings, and people staff them.** Each opens posts; + and − open more or fewer. People pick jobs
   themselves: the best paid of what is open to them. Those without one gather their own food and wood.
@@ -65,14 +69,15 @@ its merchant is already in your village.
   trading post.
 - **To make people happy,** provide three wants: a trading post, a church with priests, and a second
   kind of food. Or cider: a press makes it from fruit.
-- **Watch the bottom of the panel.** It says who goes short of what, and when they will leave. If
+- **Watch the bottom of the ledger.** It says who goes short of what, and when they will leave. The
+  worst comes first, on bright yellow, and the Chronicle has them all. If
   in doubt, close some posts: those without one feed themselves.
 - **For a second kind of food,** plant an orchard where there is fruit, or get meat.
 - **For meat,** hunt where there is hunt, fish by the sea (on a plot by water), or keep animals. Hunting brings in the
-  most, but the game can run out for good: take hunters off when the panel warns of overhunting.
+  most, but the game can run out for good: take hunters off when the ledger warns of overhunting.
 - **An animal farm** turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
-- **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the panel
+- **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the ledger
   says so. A quarry gives stone, in any parcel that has it. With 4 stone and 4 wood, pick
   "Townhouse" and click a house. The happy who can read become townsfolk in it.
 - **Out of plots?** Townsfolk can urbanise a field: press "Urbanise" and click one that is marked.
@@ -84,12 +89,12 @@ its merchant is already in your village.
   plots by water in blue, and click to found it there. The rings mark good places.
 - **Merchants trade for you.** One comes from your neighbour, and one with every village you found. They buy what one village can do without and
   sell it where it is dear, so let each village make what its land is good for.
-- **To send goods** yourself to another village, build a trading post, then use the buttons beside your
-  stock. They leave at once and arrive some days later. Only the sender needs a trading post.
+- **To send goods** yourself to another village, build a trading post, then use the buttons on the
+  page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post.
 - Zoom out to see each village's name, with how many live there and how happy they are.
-- A village's name in the panel turns red when life there is too hard.
-- Hover over things in the panel for their numbers.
-- To hide the names on buildings, untick "Labels" near the bottom of the panel. Pointing at a
+- A village's name in the ledger turns red when life there is too hard.
+- Hover over things in the ledger for their numbers.
+- To hide the names on buildings, untick "Names on the buildings" under Settings. Pointing at a
   building still shows its name.
 
 ## Where it stands
@@ -211,7 +216,7 @@ A command economy: the player's treasury owns every good and pays everybody who 
    - It is always a fifth more than living costs, however much there is of what they make, so that it still does when
      something gets dearer during the week.
    - While the treasury holds less than 20 days of salaries, automatic ones come down towards that.
-   - A job can be **subsidised** ("subsidy" in the panel). If it has empty posts and nobody idle to fill them, or another job
+   - A job can be **subsidised** ("subsidy" on the page Goods & Work). If it has empty posts and nobody idle to fill them, or another job
      could draw its people away, its automatic salary goes 0.10 above that other job's. It rises the same day, and comes
      down with the others once a week. This cannot get people a job they are not able to do, or keep them where there
      is no food or firewood to buy. Subsidised jobs do not outbid each other. Setting a salary by hand ends it.
@@ -490,7 +495,10 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 - **Fishing boats:** [`boats.rs`](../../worldgen/viewer/src/cdlod/boats.rs). The landing stage is
   `find_dock` in `settlement.rs`.
 - **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
-  panel, the clicks, and which placeholder graphic each building uses.
+  clicks, and which placeholder graphic each building uses.
+  [`town/ledger.rs`](../../worldgen/viewer/src/town/ledger.rs) is the ledger with its pages, and
+  [`style.rs`](../../worldgen/viewer/src/style.rs) its colours, typefaces and icons
+  ([where they come from](../../worldgen/viewer/art/ui/README.md)).
 - **Tests:**
 
   ```bash

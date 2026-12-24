@@ -14,7 +14,7 @@ sim = { path = "../../crates/sim" }
 mesh = { path = "../../crates/networking/mesh", optional = true }
 futures-channel = { version = "0.3", optional = true }
 futures-util = { version = "0.3", optional = true }
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"], optional = true }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "persistence", "x11", "wayland"], optional = true }
 egui = { version = "0.38", optional = true }
 # The same wgpu eframe renders with; the headless tools use it directly.
 wgpu = "30"
