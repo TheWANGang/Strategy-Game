@@ -64,6 +64,8 @@ pub struct ViewerApp {
     grow_key: bool,
     /// Smoothed seconds per frame, for the FPS counter.
     frame_time: f32,
+    /// Screen pixels per drawn pixel of the world, each way (`?pixels=`).
+    pixel_size: u32,
     /// F9 or View > Dump view: write the next frame's view dump (cdlod/view_dump.rs).
     dump_view: bool,
 }
@@ -163,6 +165,7 @@ impl ViewerApp {
             auto_connect: query_param("room").is_some(),
             grow_key: false,
             frame_time: 0.0,
+            pixel_size: query_param("pixels").and_then(|v| v.parse().ok()).unwrap_or(1u32).clamp(1, 3),
             dump_view: false,
         }
     }
@@ -489,6 +492,8 @@ impl ViewerApp {
                         });
                     });
                 });
+                ui.add(egui::Slider::new(&mut self.pixel_size, 1..=3).text("Pixel size"))
+                    .on_hover_text("Screen pixels per drawn pixel: 2 draws a quarter as many, which is much faster on a dense (Retina, 4K) screen");
                 self.cdlod.weather = if self.weather_on { self.weather } else { Weather::CLEAR };
                 if ui
                     .button("Home")
@@ -719,15 +724,16 @@ impl ViewerApp {
             return;
         };
         let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
-        let ppp = ui.ctx().pixels_per_point();
+        // World pixels per point: each is a square of `pixel_size` screen pixels.
+        let ppp = ui.ctx().pixels_per_point() / self.pixel_size as f32;
         let response = ui.interact(
             avail,
             ui.scope_id().with("view"),
             egui::Sense::click_and_drag(),
         );
         let screen = [
-            (avail.width() * ppp).max(1.0) as u32,
-            (avail.height() * ppp).max(1.0) as u32,
+            (avail.width() * ppp - 0.01).ceil().max(1.0) as u32,
+            (avail.height() * ppp - 0.01).ceil().max(1.0) as u32,
         ];
         // Metres per screen pixel: `half_m` is half the picture's width, so a drag keeps the
         // ground under the pointer.
@@ -885,7 +891,8 @@ impl ViewerApp {
             if let Some(id) = self.cdlod_texture {
                 ui.painter_at(avail).image(
                     id,
-                    avail,
+                    // (Its last row and column may be cut off, so that every pixel stays square.)
+                    egui::Rect::from_min_size(avail.min, egui::vec2(screen[0] as f32, screen[1] as f32) / ppp),
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     egui::Color32::WHITE,
                 );

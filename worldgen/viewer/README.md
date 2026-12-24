@@ -13,7 +13,8 @@ Published to GitHub Pages from the `explore/worldgen` branch by
 recent Chrome or Edge, Firefox 141+ on Windows, or Safari 26.
 
 Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 = 768×768,
-2 = 1024×1024).
+2 = 1024×1024). `&pixels=2` draws one pixel for every 2×2 on the screen (1 to 3, also View > Pixel size):
+much faster on a dense (Retina, 4K) screen, and chunkier.
 
 ## Controls
 
