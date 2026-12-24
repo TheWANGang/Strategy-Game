@@ -29,6 +29,16 @@ Handshake state, SDP storage, mesh relay, gameplay, TLS, or accounts.
 cargo run -p signaling -- --bind 127.0.0.1:9000
 ```
 
+Build and run the Docker image from the workspace root:
+
+```bash
+docker build -f apps/signaling/Dockerfile -t signaling .
+docker run --rm -p 9000:9000 signaling
+```
+
+Pushes to `main` that change signaling or its build inputs publish
+`ghcr.io/thewangang/strategy-game-signaling:latest` and a commit-SHA tag.
+
 The library entry point is [`serve`](src/lib.rs). Tests bind an ephemeral
 port and may shorten the peer TTL.
 
