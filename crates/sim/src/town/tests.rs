@@ -37,9 +37,7 @@ fn rich(w: &mut Town) {
         let rate = Permille::ZERO;
         order(w, Command::SetTax { class, rate });
     }
-    // All jobs are as good as each other, whatever is sold.
-    let rate = Permille::ONE;
-    order(w, Command::SetSalesTax { rate });
+    // All jobs are as good as each other.
     for job in Job::ALL {
         let pay = 20 * market::COIN;
         order(w, Command::SetSalary { job, pay });
@@ -181,7 +179,9 @@ fn people_with_nothing_to_do_look_after_themselves() {
         Permille::ZERO,
         "but no more than that"
     );
-    assert_eq!(w.stock().get(Good::Grain), FIRST_STOCK.get(Good::Grain));
+    // Nobody touched the stock, but grain does not keep for ever.
+    assert!(has(&w, Good::Grain) < 10);
+    assert_eq!(has(&w, Good::Wood), FIRST_STOCK.get(Good::Wood));
     // Builders have to buy theirs. When there is none left, they gather again.
     set(&mut w, Job::Builder, 8);
     assert!(!days(&mut w, 1000).contains(&Event::Left));
@@ -492,9 +492,9 @@ fn running_out_is_told_once_and_only_when_somebody_goes_without() {
     let mut w = village();
     let events = days(&mut w, 20);
     assert_eq!(w.stock().get(Good::Meat), 0, "used to the last bit");
-    assert_eq!(ran_out(&events, Good::Meat), 0, "but everybody had some");
+    let told = ran_out(&events, Good::Meat);
     let events = days(&mut w, 20);
-    assert_eq!(ran_out(&events, Good::Meat), 1);
+    assert_eq!(told + ran_out(&events, Good::Meat), 1);
     assert_eq!(ran_out(&events, Good::Fruit), 0, "there never was any");
 
     // As much wood comes in as is burnt.
@@ -827,11 +827,14 @@ fn animals_turn_three_grain_into_one_meat() {
     let before = (w.stock().get(Good::Grain), w.stock().get(Good::Meat));
     // The two herders eat a grain each and everybody a meat.
     assert_eq!(w.makes(Job::Herder), 10, "enough for ten");
-    assert_eq!(w.flow(Good::Grain), (0, 32));
-    assert_eq!(w.flow(Good::Meat), (10, 8));
+    let rots = [Good::Grain, Good::Meat].map(|g| w.spoils(g) / 1000);
+    assert_eq!(w.flow(Good::Grain), (0, 32 + rots[0]));
+    assert_eq!(w.flow(Good::Meat), (10, 8 + rots[1]));
     days(&mut w, 1);
     let after = (w.stock().get(Good::Grain), w.stock().get(Good::Meat));
-    assert_eq!((before.0 - after.0, after.1 - before.1), (32, 2));
+    // What goes bad is counted after people have eaten.
+    assert!((before.0 - after.0 - rots[0]).abs_diff(32) < 2);
+    assert!((after.1 + rots[1] - before.1).abs_diff(2) < 2);
 }
 
 #[test]
@@ -998,7 +1001,9 @@ fn only_a_parcel_with_fish_has_fisheries_and_they_are_cheap() {
     assert_eq!(BuildingKind::Fishery.uses(), [], "and animals eat grain");
     let had = w.stock().get(Good::Meat);
     days(&mut w, 10);
-    assert_eq!(w.stock().get(Good::Meat), had + 10 * (10 - 8));
+    let now = w.stock().get(Good::Meat);
+    assert!(now < had + 10 * (10 - 8), "some goes bad");
+    assert!(now > had + 10 * (10 - 8) - 10 * (had / 40));
 }
 
 /// A village that hunts with `n` hunters, and somebody to put the cabin up first.
@@ -1159,13 +1164,19 @@ fn goods_leave_one_village_and_reach_the_other_days_later() {
     let (here, there) = (has(&c, 0), has(&c, 1));
     c.send(0, 1, Good::Meat, 30).expect("it trades");
     assert_eq!((has(&c, 0), has(&c, 1)), (here - 30, there));
-    // Eight people eat eight meat a day in each.
+    // Eight people eat eight meat a day in each, and some goes bad.
+    let gone = |had: u32, now: u32| (8..=13).contains(&(had - now));
+    let mut was = [here - 30, there];
     for day in 1..=3 {
         let (_, delivered) = c.step();
         assert_eq!(delivered.len(), usize::from(day == 3), "day {day}");
         let come = if day == 3 { 30 } else { 0 };
-        assert_eq!(has(&c, 0), here - 30 - 8 * day);
-        assert_eq!(has(&c, 1), there + come - 8 * day);
+        let now = [has(&c, 0), has(&c, 1)];
+        assert!(
+            gone(was[0], now[0]) && gone(was[1] + come, now[1]),
+            "{was:?} {now:?}"
+        );
+        was = now;
     }
     assert!(c.shipments().is_empty());
 }
@@ -1549,13 +1560,14 @@ fn what_is_made_out_of_other_goods_uses_them_up() {
     let (stone, wood) = (has(&w, Good::Stone), has(&w, Good::Wood));
     let burnt = w.hearths();
     let grain = (has(&w, Good::Grain), w.flow(Good::Grain).1);
+    let rots = w.spoils(Good::Grain) / 1000;
     let eaten = w.shop(&w.stock()).eaten[0];
-    assert_eq!(grain.1 - eaten, 10, "a grain makes four beers");
+    assert_eq!(grain.1 - eaten - rots, 10, "a grain makes four beers");
     w.step(&[]);
     assert_eq!((has(&w, Good::Crafts), has(&w, Good::Beer)), (51, 31));
     assert_eq!(has(&w, Good::Stone), stone - 6);
     assert_eq!(has(&w, Good::Wood), wood - 6 - burnt);
-    assert_eq!(has(&w, Good::Grain), grain.0 - grain.1);
+    assert!(has(&w, Good::Grain).abs_diff(grain.0 - grain.1) < 2);
     days(&mut w, 5);
     assert_eq!(
         (has(&w, Good::Tools), has(&w, Good::Iron)),
@@ -1574,13 +1586,13 @@ fn brewers_and_crafters_leave_people_their_grain_and_firewood() {
     at_work(&mut w, Job::Crafter, 4);
     at_work(&mut w, Job::Brewer, 2);
     let kept = [w.population() * KEPT_DAYS, w.hearths() * KEPT_DAYS];
-    w.take_stock(Good::Grain, PLENTY - kept[0]);
+    w.take_stock(Good::Grain, has(&w, Good::Grain) - kept[0]);
     w.take_stock(Good::Wood, has(&w, Good::Wood) - kept[1]);
     assert_eq!([Job::Brewer, Job::Crafter].map(|j| w.turns_out(j)), [0, 0]);
     let (grain, wood) = (has(&w, Good::Grain), has(&w, Good::Wood));
     let eaten = w.flow(Good::Grain).1;
     w.step(&[]);
-    assert_eq!(has(&w, Good::Grain), grain - eaten);
+    assert!(has(&w, Good::Grain).abs_diff(grain - eaten) < 2);
     assert_eq!(has(&w, Good::Wood), wood - w.hearths());
     assert_eq!((has(&w, Good::Beer), has(&w, Good::Crafts)), (0, 0));
 }
@@ -1890,13 +1902,12 @@ fn peasants_press_cider_without_stone_or_schooling() {
     // Everybody has one, and eats some of the fruit that is not pressed.
     assert_eq!(w.flow(Good::Cider), (40, 8));
     let eaten = w.shop(&w.stock()).eaten[1];
-    assert_eq!(w.flow(Good::Fruit), (0, 10 + eaten));
+    let rots = w.spoils(Good::Fruit) / 1000;
+    assert_eq!(w.flow(Good::Fruit), (0, 10 + eaten + rots));
     let fruit = has(&w, Good::Fruit);
     w.step(&[]);
-    assert_eq!(
-        (has(&w, Good::Cider), has(&w, Good::Fruit)),
-        (32, fruit - 10 - eaten)
-    );
+    assert_eq!(has(&w, Good::Cider), 32);
+    assert!(has(&w, Good::Fruit).abs_diff(fruit - 10 - eaten - rots) < 2);
     feel(&mut w, 0);
     w.add_stock(Good::Cider, 1000);
     days(&mut w, 40);
@@ -2009,13 +2020,12 @@ fn money_goes_round_and_none_is_made_or_lost() {
         let people = w.population();
         let events = w.step(&[]);
         let b = w.books();
-        assert_eq!(w.treasury(), before + b.sales - b.shared + b.tax - b.paid);
+        assert_eq!(w.treasury(), before + b.sales + b.tax - b.paid);
         assert!(!events.contains(&Event::Left));
         let came = w.population() - people;
         assert_eq!(came, 0, "no beds");
         assert_eq!(money(&w), all);
     }
-    assert!(w.books().shared > 0);
     assert!(w.books().sales > 0 && w.books().tax > 0 && w.books().paid > 0);
 }
 
@@ -2138,70 +2148,6 @@ fn villages_share_a_treasury() {
 }
 
 #[test]
-fn makers_share_what_is_sold_and_not_what_was_in_store() {
-    let mut w = settled();
-    let tax = |rate| Command::SetSalesTax {
-        rate: Permille::new(rate),
-    };
-    w.add_stock(Good::Beer, 100); // that nobody here has brewed
-    order(&mut w, tax(1000));
-    days(&mut w, 1);
-    assert_eq!((w.books().shared, w.bonus(Job::Farmer)), (0, 0));
-    order(&mut w, tax(500));
-    let sold = w.shop(&w.stock());
-    let grain = sold.sold(Good::Grain).1;
-    days(&mut w, 1);
-    // Four farmers grow more than is eaten, and so get half of all that is paid for it.
-    assert_eq!(w.bonus(Job::Farmer), grain / 2 / 4);
-    assert!(w.bonus(Job::Woodcutter) > 0);
-    assert!(w.books().shared < w.books().sales / 2, "none for the beer");
-}
-
-#[test]
-fn the_more_make_a_thing_the_less_each_earns() {
-    // Nobody pays them anything but those who buy.
-    let mut w = settled();
-    for job in [Job::Farmer, Job::Hunter, Job::Woodcutter] {
-        order(&mut w, Command::SetSalary { job, pay: 0 });
-    }
-    let rate = Permille::ZERO;
-    order(&mut w, Command::SetSalesTax { rate });
-    let grain = has(&w, Good::Grain);
-    w.add_stock(Good::Grain, 5_000 - grain);
-    let earn = |w: &Town, n| w.would_earn(Job::Farmer, n);
-    assert!(earn(&w, 1) > earn(&w, 4) && earn(&w, 4) > earn(&w, 8));
-    // The first to hunt would sell all they bring.
-    let meat = has(&w, Good::Meat);
-    w.take_stock(Good::Meat, meat);
-    assert!(w.would_earn(Job::Hunter, 1) > earn(&w, 4));
-    set(&mut w, Job::Builder, 2);
-    w.set_posts(Job::Hunter, 3);
-    days(&mut w, 5);
-    assert!(w.workers(Job::Farmer) < 4);
-    assert!(w.workers(Job::Hunter) > 0);
-}
-
-#[test]
-fn the_treasury_buys_what_workshops_use() {
-    let mut w = settled();
-    works(&mut w, 11, BuildingKind::AnimalFarm);
-    set(&mut w, Job::Herder, 2);
-    let grain = has(&w, Good::Grain);
-    w.add_stock(Good::Grain, 5_000 - grain);
-    let rate = Permille::ZERO;
-    order(&mut w, Command::SetSalesTax { rate });
-    let eaten = w.shop(&w.stock()).sold(Good::Grain).0;
-    assert!(eaten < 10);
-    let (before, price) = (w.treasury(), w.price(Good::Grain));
-    w.step(&[]);
-    // All 15 they grew are bought, as the animals eat 30. A meal's price is rounded.
-    assert!(w.bonus(Job::Farmer).abs_diff(15 * price / 4) < 5);
-    let b = w.books();
-    assert!(b.shared > b.sales, "more than people paid");
-    assert_eq!(w.treasury(), before + b.sales + b.tax - b.shared - b.paid);
-}
-
-#[test]
 fn prices_rise_with_want_and_fall_with_plenty() {
     let mut w = settled();
     let grain = |w: &Town| w.price(Good::Grain);
@@ -2267,12 +2213,8 @@ fn people_eat_more_of_what_is_cheap_and_less_if_it_is_dear() {
     w.groups.iter_mut().for_each(|(_, g)| g.purse = 12 * 100);
     costs(&mut w, Good::Grain, 50);
     let day = w.shop(&w.stock());
-    let (grain, paid) = day.sold(Good::Grain);
-    let (meat, dear) = day.sold(Good::Meat);
+    let [grain, _, meat] = day.eaten;
     assert!(grain > meat && meat > 0, "{grain} {meat}");
-    assert!(paid / grain < dear / meat);
-    let spent: u32 = day.baskets.iter().map(|b| b.spent).sum();
-    assert_eq!(spent, day.paid.iter().sum::<u32>(), "to the last hundredth");
     assert_eq!(day.baskets[0].fed, Permille::ONE);
     for g in [Good::Grain, Good::Meat] {
         costs(&mut w, g, 300);
@@ -2300,4 +2242,72 @@ fn a_village_with_nothing_to_build_goes_on_working() {
     assert_eq!(w.workers(Job::Builder), 2, "still paid, and buying");
     assert!(w.workers(Job::Farmer) > 0 && w.books().sales > 0);
     assert!(w.purses() > 0, "the money has not all gone to the treasury");
+}
+
+#[test]
+fn salaries_follow_prices_until_the_player_sets_them() {
+    let mut w = Town::found(7, plots()).with_resources(hunt());
+    w.set_treasury(1_000_000 * market::COIN);
+    let pay = |w: &Town| w.salary(Job::Farmer);
+    let on = Command::SetAutoSalary { job: Job::Farmer };
+    let least = w.least_salary(Job::Farmer);
+    costs(&mut w, Good::Grain, market::PRICES.0);
+    order(&mut w, on);
+    assert_eq!(pay(&w), least, "always enough to live on");
+    costs(&mut w, Good::Grain, 2 * market::COIN);
+    order(&mut w, on);
+    assert!(pay(&w) > 2 * least);
+    // With hardly any money there is no more than that for anybody.
+    works(&mut w, 10, BuildingKind::Farm);
+    days(&mut w, 2);
+    w.set_treasury(0);
+    order(&mut w, on);
+    assert_eq!(pay(&w), w.least_salary(Job::Farmer));
+    // What the player sets stays.
+    w.set_treasury(1_000_000 * market::COIN);
+    let (job, pay_set) = (Job::Farmer, 222);
+    order(&mut w, Command::SetSalary { job, pay: pay_set });
+    days(&mut w, 20);
+    assert!(pay(&w) == pay_set && !w.is_auto_pay(job) && w.is_auto_pay(Job::Builder));
+    order(&mut w, on);
+    assert!(pay(&w) != pay_set && w.is_auto_pay(job));
+}
+
+#[test]
+fn farmers_are_kept_on_when_there_is_far_too_much() {
+    let mut w = settled();
+    order(&mut w, Command::SetAutoSalary { job: Job::Farmer });
+    w.add_stock(Good::Grain, PLENTY);
+    days(&mut w, 200);
+    assert_eq!(w.price(Good::Grain), market::PRICES.0);
+    order(
+        &mut w,
+        Command::SetPosts {
+            job: Job::Hunter,
+            count: 0,
+        },
+    );
+    order(
+        &mut w,
+        Command::SetPosts {
+            job: Job::Woodcutter,
+            count: 0,
+        },
+    );
+    days(&mut w, 5);
+    assert_eq!(w.workers(Job::Farmer), 4);
+}
+
+#[test]
+fn fresh_food_goes_bad_sooner_than_grain_and_drinks_keep() {
+    let mut w = Town::with(7, plots(), 0, Stock::new(1000, 1000, 1000));
+    w.add_stock(Good::Fruit, 10);
+    w.add_stock(Good::Cider, 1000);
+    w.step(&[]);
+    let left = [Good::Grain, Good::Wood, Good::Meat, Good::Cider].map(|g| has(&w, g));
+    assert_eq!(left, [995, 1000, 980, 1000]);
+    assert_eq!(w.flow(Good::Meat), (0, 19));
+    // Less than one a day adds up.
+    days(&mut w, 9);
+    assert!((8..10).contains(&has(&w, Good::Fruit)));
 }

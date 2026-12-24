@@ -1,18 +1,17 @@
-//! Money. People spend what they have at the market. The treasury keeps a share of that, the
-//! sales tax, and the rest goes to those who made what was sold, so the more of them there are
-//! for what people buy, the less each gets, and the sooner they look for other work. What
-//! workshops and farms use up is sold as well: the treasury buys it for them. It can pay a job a
-//! salary as well: it has to if nothing that is sold comes of it, such as a priest's. What people
-//! do not spend is taxed. No money is made or lost but by people who come with some and leave
-//! with it.
+//! Money: a command economy. The player's treasury owns every good, gets what people pay for them
+//! at the market, and pays everybody who works a salary. What people do not spend is taxed. No
+//! money is made or lost but by people who come with some and leave with it.
 //!
 //! Each village has its own prices, which rise when a good runs short and fall when it piles up
-//! ([`Town::price`]). People ask for more pay when it costs more to live.
+//! ([`Town::price`]). People ask for more pay when it costs more to live. Unless the player sets
+//! it, what a job pays follows the price of what it makes ([`Town::fair_salary`]), so that people
+//! go where they are needed, but it is always enough to live on.
 //!
 //! All sums are in hundredths of a coin ([`COIN`]).
 
 use super::{
-    BuildingKind, Class, Event, Good, Group, Job, Kind, Need, Stock, Town, met, share_by_price,
+    BuildingKind, Class, Education, Event, Good, Group, Job, Kind, Need, Stock, Town, met,
+    share_by_price,
 };
 use crate::ecs::Permille;
 
@@ -43,24 +42,21 @@ const QUIT_ONE_IN: u32 = 10;
 /// A job has to bring in this much more than the one they have for people to leave that.
 const WORTH_MOVING: u32 = COIN / 10;
 
-/// What the treasury pays for a job a day until the player says otherwise. Those who make what
-/// people buy live off that, and get nothing more; the others make nothing that is sold.
-#[must_use]
-pub const fn first_salary(job: Job) -> u32 {
+/// While the treasury holds less than so many days of salaries, those that are automatic come
+/// down towards the least people will work for.
+const RESERVE_DAYS: u32 = 20;
+
+/// What an automatic salary is for those who make nothing that has a price.
+const fn service_salary(job: Job) -> u32 {
     match job {
         Job::Teacher => 8 * COIN,
-        Job::Smith => 7 * COIN,
-        Job::Builder | Job::Priest | Job::Digger | Job::Miner | Job::Bartender => 4 * COIN,
-        _ => 0,
+        _ => 4 * COIN,
     }
 }
 
 /// What share of the money that people have left in the evening is taken until the player says
 /// otherwise.
 pub const FIRST_TAX: Permille = Permille::new(50);
-
-/// The share of what is sold that the treasury keeps until the player says otherwise.
-pub const FIRST_SALES_TAX: Permille = Permille::new(250);
 
 /// The least that people of a kind will do a job for, where living costs their class `living` a
 /// day: that, or what it costs at first prices if that is more. The educated ask for more.
@@ -71,21 +67,6 @@ pub fn expects(k: &Kind, living: [u32; Class::ALL.len()]) -> u32 {
         Class::Townsfolk => 9 * COIN / 4,
     };
     class.max(living[k.class as usize]) + k.education.level() * COIN / 2
-}
-
-/// Splits what was paid for several goods together by what `units` of each cost.
-fn split<const N: usize>(paid: u32, units: [u32; N], prices: [u32; N]) -> [u32; N] {
-    let mut worth: u64 = (0..N)
-        .map(|k| u64::from(units[k]) * u64::from(prices[k]))
-        .sum();
-    let mut left = u64::from(paid);
-    std::array::from_fn(|k| {
-        let mine = u64::from(units[k]) * u64::from(prices[k]);
-        let part = (left * mine).checked_div(worth).unwrap_or(0);
-        worth -= mine;
-        left -= part;
-        u32::try_from(part).unwrap_or(u32::MAX)
-    })
 }
 
 /// What one of several goods costs if people have `n` of them, more of the cheaper.
@@ -106,13 +87,9 @@ fn blend<const N: usize>(n: u32, there: [u32; N], prices: [u32; N]) -> u32 {
 pub struct Books {
     /// What people spent at the market.
     pub sales: u32,
-    /// What those who made the goods got, for them and for what the treasury bought.
-    pub shared: u32,
     /// What it took of what people had left.
     pub tax: u32,
     pub paid: u32,
-    /// What it should have bought for workshops and farms and could not pay for.
-    pub unbought: u32,
     /// What it should have paid.
     pub owed: u32,
 }
@@ -143,9 +120,6 @@ pub struct Shopping {
     pub drinks_wanted: [u32; Good::DRINKS.len()],
     pub wood: u32,
     pub wood_wanted: u32,
-    /// What is paid for each good, by [`Good::ALL`]. For wood that is less than for whole homes
-    /// if some are not full.
-    pub paid: [u32; Good::ALL.len()],
     pub crafts: u32,
     pub crafts_wanted: u32,
     /// How many have at least one drink.
@@ -222,24 +196,6 @@ fn sell(
 }
 
 impl Shopping {
-    /// How much of a good is sold, and what is paid for it.
-    #[must_use]
-    pub fn sold(&self, g: Good) -> (u32, u32) {
-        let n = match g {
-            Good::Wood => self.wood,
-            Good::Crafts => self.crafts,
-            _ => match (
-                Good::FOOD.iter().position(|f| *f == g),
-                Good::DRINKS.iter().position(|d| *d == g),
-            ) {
-                (Some(k), _) => self.eaten[k],
-                (_, Some(k)) => self.drunk[k],
-                _ => 0,
-            },
-        };
-        (n, self.paid[g as usize])
-    }
-
     /// How much of a good people would buy if there were enough.
     fn wanted(&self, g: Good) -> u32 {
         match g {
@@ -296,11 +252,8 @@ impl Town {
         let second = sell(&mut all, meal, &mut food, |s| {
             s.each(!s.gathers && in_town(s) && kinds > 1)
         });
-        let money = |all: &[Shopper]| all.iter().map(|s| s.purse).sum::<u32>();
-        let before = money(&all);
         let (warm, wood, wood_wanted) =
             Self::sell_wood(&mut all, self.price(Good::Wood), stock.get(Good::Wood));
-        let wood_paid = before - money(&all);
         // One kind more than they have already, and nobody asks for more than there are.
         let more = sell(&mut all, meal, &mut food, |s| {
             let kinds = if s.gathers { but_grain + 1 } else { kinds };
@@ -341,27 +294,14 @@ impl Town {
         });
         let meals_sold: u32 = meals.iter().map(|m| m.all).sum();
         let meals_wanted = meals.iter().map(|m| m.wanted).sum();
-        let eaten = share_by_price(meals_sold, there, food_prices);
-        let poured = share_by_price(one.all + other.all, pours, drink_prices);
-        let mut paid = [0; Good::ALL.len()];
-        paid[Good::Wood as usize] = wood_paid;
-        paid[Good::Crafts as usize] = made.all * craft;
-        for (g, n) in (Good::FOOD.iter()).zip(split(meals_sold * meal, eaten, food_prices)) {
-            paid[*g as usize] = n;
-        }
-        let drinks_paid = (one.all + other.all) * drink;
-        for (g, n) in (Good::DRINKS.iter()).zip(split(drinks_paid, poured, drink_prices)) {
-            paid[*g as usize] = n;
-        }
         Shopping {
             baskets: baskets.collect(),
-            eaten,
+            eaten: share_by_price(meals_sold, there, food_prices),
             food_wanted: share_by_price(meals_wanted, most, food_prices),
-            drunk: poured,
+            drunk: share_by_price(one.all + other.all, pours, drink_prices),
             drinks_wanted: share_by_price(one.wanted + other.wanted, most_drinks, drink_prices),
             wood,
             wood_wanted,
-            paid,
             crafts: made.all,
             crafts_wanted: made.wanted,
             drinkers: one.all,
@@ -434,8 +374,9 @@ impl Town {
     /// What people would buy of each good today if there were enough, and workshops and farms
     /// have used. What the idle gather counts too: it is what they would buy if they had work, and
     /// prices should not fall because they have none.
-    pub(super) fn wants(&self, shopping: &Shopping) -> [u32; Good::ALL.len()] {
-        let used = self.village.iter().next().map(|(_, v)| v.used);
+    pub(super) fn wants(&mut self, shopping: &Shopping) -> [u32; Good::ALL.len()] {
+        let used = self.village.iter_mut().next();
+        let used = used.map(|(_, v)| std::mem::take(&mut v.used));
         let used = used.unwrap_or_default();
         let gather = |c: Class| self.people(|k| k.class == c && self.gathers(k));
         Good::ALL.map(|g| {
@@ -462,7 +403,7 @@ impl Town {
         let theirs = as_in.village.iter().next().map(|(_, v)| *v);
         if let (Some((_, v)), Some(o)) = (self.village.iter_mut().next(), theirs) {
             (v.treasury, v.salaries, v.taxes) = (o.treasury, o.salaries, o.taxes);
-            v.sales_tax = o.sales_tax;
+            v.auto_pay = o.auto_pay;
         }
     }
 
@@ -507,24 +448,64 @@ impl Town {
             .map_or(Permille::ZERO, |(_, v)| v.taxes[class as usize])
     }
 
-    /// The share of what is sold that the treasury keeps.
+    /// Whether what a job pays follows from what it makes, and the player has not set it.
     #[must_use]
-    pub fn sales_tax(&self) -> Permille {
+    pub fn is_auto_pay(&self, job: Job) -> bool {
         let mut all = self.village.iter();
-        all.next().map_or(Permille::ZERO, |(_, v)| v.sales_tax)
+        all.next().is_some_and(|(_, v)| v.auto_pay[job as usize])
     }
 
-    /// What each of those doing a job got yesterday out of what was sold.
+    /// The least that everybody who has a job, or could take it, will do it for: the most
+    /// educated of the class it is meant for ask the most.
     #[must_use]
-    pub fn bonus(&self, job: Job) -> u32 {
-        let mut all = self.village.iter();
-        all.next().map_or(0, |(_, v)| v.bonuses[job as usize])
+    pub fn least_salary(&self, job: Job) -> u32 {
+        expects(&self.typical(job), self.living())
     }
 
-    /// Notes what those doing a job have made today, in thousandths.
-    pub(super) fn has_made(&mut self, job: Job, thousandths: u32) {
+    /// The most educated of the class a job is meant for who do it or have none.
+    fn typical(&self, job: Job) -> Kind {
+        let (class, least) = if job.is_for_townsfolk() {
+            (Class::Townsfolk, Education::Basic)
+        } else {
+            (Class::Peasant, Education::None)
+        };
+        let all = self.groups.iter().map(|(_, g)| g.kind);
+        let may = all.filter(|k| k.class == class && k.job.is_none_or(|j| j == job));
+        Kind {
+            class,
+            education: may.map(|k| k.education).fold(least, Ord::max),
+            job: Some(job),
+        }
+    }
+
+    /// What an automatic salary should be: twice what it takes to get people when what they make
+    /// is at its first price, and more or less as that changes, but always the least they will
+    /// work for. Only that while there is no money for more.
+    fn fair_salary(&self, job: Job) -> u32 {
+        let least = self.least_salary(job);
+        let makes = job.workplace().and_then(BuildingKind::makes);
+        let fair = makes.map_or(service_salary(job), |good| {
+            2 * expects(&self.typical(job), [0; Class::ALL.len()]) * self.price(good) / FIRST_PRICE
+        });
+        let more = u64::from(fair.saturating_sub(least));
+        let bill: u32 = self.groups.iter().map(|(_, g)| self.owed(g)).sum();
+        let reserve = u64::from(bill) * u64::from(RESERVE_DAYS);
+        let there = u64::from(self.treasury()).min(reserve);
+        let more = (more * there).checked_div(reserve).unwrap_or(more);
+        (least + u32::try_from(more).unwrap_or(0)).min(MOST_PAY)
+    }
+
+    /// Sets what every job pays that the player has left to itself.
+    pub(super) fn set_fair_salaries(&mut self) {
+        let fair = Job::ALL.map(|j| {
+            if self.is_auto_pay(j) {
+                self.fair_salary(j)
+            } else {
+                self.salary(j)
+            }
+        });
         if let Some((_, v)) = self.village.iter_mut().next() {
-            v.made[job as usize] = thousandths;
+            v.salaries = fair;
         }
     }
 
@@ -535,139 +516,10 @@ impl Town {
         }
     }
 
-    /// How much of a good workshops and farms use in a day as things are.
-    fn would_use(&self, good: Good) -> u32 {
-        if good == Good::Tools {
-            return Job::ALL.map(|j| self.wears_out(j).1).iter().sum();
-        }
-        let users = Job::ALL.into_iter().filter_map(|j| {
-            let kind = j.workplace()?;
-            let (_, n) = kind.uses().iter().find(|(g, _)| *g == good)?;
-            Some(self.would_make(j, self.workers(j)) / 1000 * n / kind.lot())
-        });
-        users.sum()
-    }
-
-    /// What those who make a good get when `paid` is paid for `sold` of it and they have
-    /// made `made` thousandths: nothing for what was in stock already.
-    fn to_makers(&self, (sold, paid): (u32, u32), made: u32) -> u32 {
-        let theirs = Permille::ONE.saturating_sub(self.sales_tax()).of(paid);
-        let sold = u64::from(sold) * 1000;
-        let share = u64::from(theirs) * u64::from(made).min(sold);
-        let share = share.checked_div(sold).unwrap_or(0);
-        u32::try_from(share).unwrap_or(theirs)
-    }
-
-    /// Shares out what was sold today among those who made it, by how much of it they did.
-    /// Returns what they got.
-    pub(super) fn share_sales(&mut self, shopping: &Shopping) -> u32 {
-        // The treasury buys nothing for the workshops that it could not pay for.
-        let bought: u32 = self.village.iter().next().map_or(0, |(_, v)| {
-            Good::ALL
-                .map(|g| v.used[g as usize] * self.price(g))
-                .iter()
-                .sum()
-        });
-        let can_buy = self.treasury() >= bought;
-        let Some(v) = self.village.iter().next().map(|(_, v)| *v) else {
-            return 0;
-        };
-        let mut bonuses = [0; Job::ALL.len()];
-        for good in Good::ALL {
-            let made = Self::makers(good).map(|j| (j, v.made[j as usize]));
-            let made: Vec<(Job, u32)> = made.collect();
-            let all: u32 = made.iter().map(|(_, n)| n).sum();
-            let (mut sold, mut paid) = shopping.sold(good);
-            if can_buy {
-                sold += v.used[good as usize];
-                paid += v.used[good as usize] * self.price(good);
-            }
-            let theirs = u64::from(self.to_makers((sold, paid), all));
-            for (job, n) in made {
-                let part = theirs * u64::from(n);
-                let each = u64::from(all) * u64::from(self.workers(job));
-                let each = part.checked_div(each).unwrap_or(0);
-                bonuses[job as usize] = u32::try_from(each).unwrap_or(0);
-            }
-        }
-        let mut shared = 0;
-        for (_, g) in self.groups.iter_mut() {
-            let got = g.kind.job.map_or(0, |j| bonuses[j as usize] * g.amount);
-            g.purse += got;
-            shared += got;
-        }
-        if let Some((_, v)) = self.village.iter_mut().next() {
-            v.bonuses = bonuses;
-            v.used = [0; Good::ALL.len()];
-            v.books.unbought = if can_buy { 0 } else { bought };
-        }
-        shared
-    }
-
     /// The jobs that make a good, but for those that only happen to.
     fn makers(good: Good) -> impl Iterator<Item = Job> {
         let makes = move |j: &Job| j.workplace().and_then(BuildingKind::makes) == Some(good);
         Job::ALL.into_iter().filter(makes)
-    }
-
-    /// What `n` people would make at a job in a day, in thousandths, as things are.
-    fn would_make(&self, job: Job, n: u32) -> u32 {
-        let Some((kind, places)) = job.workplace().and_then(|k| Some((k, k.places()?.1))) else {
-            return 0;
-        };
-        let now = self.makes_thousandths(job);
-        let each = now.checked_div(self.workers(job)).filter(|n| *n > 0);
-        let all = each.unwrap_or(kind.output() * 1000 / places) * n;
-        // What they work with may come in the same day.
-        let mut stock = self.stock();
-        for (good, _) in kind.uses() {
-            let raw = Self::makers(*good);
-            let raw = raw.filter(|j| j.workplace().is_some_and(|k| k.uses().is_empty()));
-            stock.add(*good, raw.map(|j| self.makes(j)).sum());
-        }
-        let lots = self.lots(&stock, kind);
-        all.min(lots.saturating_mul(kind.lot() * 1000))
-    }
-
-    /// What each could expect to get a day at a job if `n` did it: the salary, and their share
-    /// of what is sold.
-    #[must_use]
-    pub fn would_earn(&self, job: Job, n: u32) -> u32 {
-        self.would_earn_with(job, n, 0)
-    }
-
-    /// The same if `new` of them had no job before: they stop gathering, and buy what they need
-    /// at the market like everybody else.
-    pub(super) fn would_earn_with(&self, job: Job, n: u32, new: u32) -> u32 {
-        let good = job.workplace().and_then(BuildingKind::makes);
-        let Some(good) = good.filter(|_| n > 0) else {
-            return self.salary(job);
-        };
-        let mine = self.would_make(job, n);
-        let others = Self::makers(good).filter(|j| *j != job);
-        let others: u32 = others.map(|j| self.would_make(j, self.workers(j))).sum();
-        // What they make can be bought the same day.
-        let mut stock = self.stock();
-        stock.add(good, (mine + others) / 1000);
-        let (sold, paid) = self.shop(&stock).sold(good);
-        let kinds = Good::FOOD.iter().filter(|g| stock.get(**g) > 0).count();
-        // Those who start tomorrow buy as well, in thousandths of a unit.
-        let more = match good {
-            Good::Wood => new * 1000 / Class::Peasant.share_a_home(),
-            _ if Good::FOOD.contains(&good) => {
-                new * 1000 / u32::try_from(kinds.max(1)).unwrap_or(1)
-            }
-            _ => 0,
-        };
-        let (used, price) = (self.would_use(good), self.price(good));
-        let sold = (
-            sold + used + more.div_ceil(1000),
-            paid + used * price + more * price / 1000,
-        );
-        let theirs = u64::from(self.to_makers(sold, mine + others)) * u64::from(mine);
-        let all = u64::from(mine + others) * u64::from(n);
-        let bonus = theirs.checked_div(all).unwrap_or(0);
-        self.salary(job) + u32::try_from(bonus).unwrap_or(0)
     }
 
     /// How many the treasury will pay to do a job, whether anybody does or not.
@@ -698,10 +550,11 @@ impl Town {
         }
     }
 
-    /// What the treasury owes a group in the evening. Those who gather their own do no work.
+    /// What the treasury owes a group in the evening.
     fn owed(&self, g: &Group) -> u32 {
-        let job = g.kind.job.filter(|_| !self.gathers(&g.kind));
-        job.map_or(0, |j| self.salary(j).saturating_mul(g.amount))
+        g.kind
+            .job
+            .map_or(0, |j| self.salary(j).saturating_mul(g.amount))
     }
 
     /// Whether the treasury could not pay everybody yesterday.
@@ -736,18 +589,19 @@ impl Town {
     }
 }
 
-/// People see what work there is. Some of those who earn less at their job than they expect quit,
-/// and some of everybody if the treasury could not pay them, or who go hungry or cold. The others without a job take, one by
-/// one, whatever would earn them the most of the posts the player pays for, and one a day leaves
-/// a job for a better paid one.
+/// People see what work there is, and what it pays today. Some of those who get less than they
+/// expect quit, and some of everybody if the treasury could not pay them, or who go hungry or
+/// cold. The others without a job take, one by one, the best paid of the open posts, and of those
+/// that pay the same the one that makes what is dearest. One person a day leaves a job for a
+/// better paid one.
 pub fn hire(w: &mut Town, _: &mut Vec<Event>) {
+    w.set_fair_salaries();
     let (broke, living) = (w.is_broke(), w.living());
     for job in Job::ALL {
-        let workers = w.workers(job);
-        if workers == 0 {
+        if w.workers(job) == 0 {
             continue;
         }
-        let earn = w.would_earn(job, workers);
+        let earn = w.salary(job);
         let suffering = w.suffering(job);
         let wronged = |k: &Kind| broke || earn < expects(k, living) || suffering.contains(k);
         let n = w.people(|k| k.job == Some(job) && wronged(k));
@@ -759,13 +613,15 @@ pub fn hire(w: &mut Town, _: &mut Vec<Event>) {
         return;
     }
     let is_open = |w: &Town, job: Job| w.posts(job) > w.workers(job) && w.is_worth_it(job);
-    let next = |w: &Town, job: Job| w.would_earn(job, w.workers(job) + 1);
-    let first = |w: &Town, job: Job| w.would_earn_with(job, w.workers(job) + 1, 1);
+    let worth = |w: &Town, job: Job| {
+        let makes = job.workplace().and_then(BuildingKind::makes);
+        (w.salary(job), makes.map_or(0, |g| w.price(g)))
+    };
     let mut open: Vec<Job> = Job::ALL.into_iter().filter(|j| is_open(w, *j)).collect();
     while w.idle() > 0 {
         let best = open.iter().copied().max_by_key(|j| {
             // Of those that pay the same, the first.
-            (first(w, *j), std::cmp::Reverse(*j))
+            (worth(w, *j), std::cmp::Reverse(*j))
         });
         let Some(job) = best else { break };
         let idle = w.idle();
@@ -778,13 +634,13 @@ pub fn hire(w: &mut Town, _: &mut Vec<Event>) {
     let mut better: Vec<(u32, Job)> = Job::ALL
         .into_iter()
         .filter(|j| is_open(w, *j))
-        .map(|j| (next(w, j), j))
+        .map(|j| (w.salary(j), j))
         .collect();
     better.sort_unstable_by(|a, b| b.cmp(a));
     let mut worse: Vec<(u32, Job)> = Job::ALL
         .into_iter()
         .filter(|j| w.workers(*j) > 0)
-        .map(|j| (w.would_earn(j, w.workers(j)), j))
+        .map(|j| (w.salary(j), j))
         .collect();
     worse.sort_unstable();
     for (earn, job) in better {

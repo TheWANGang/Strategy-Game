@@ -89,13 +89,12 @@ pub enum Command {
     /// Farmers, tree keepers and herders beyond the places there are get farms started for them, if the village
     /// does that.
     SetPosts { job: Job, count: u32 },
-    /// What everybody who does a job gets a day, in hundredths of a coin.
+    /// What everybody who does a job gets a day, in hundredths of a coin, from now on.
     SetSalary { job: Job, pay: u32 },
     /// The share of what a class has not spent in the evening that the treasury takes.
     SetTax { class: Class, rate: Permille },
-    /// The share of what is sold at the market that the treasury keeps. The rest goes to those who
-    /// made it.
-    SetSalesTax { rate: Permille },
+    /// Leaves what a job pays to itself again, after [`Command::SetSalary`].
+    SetAutoSalary { job: Job },
     /// Whether the village starts farms by itself when more people are asked for who work on one.
     SetBuildsFarms { on: bool },
 }
@@ -189,9 +188,8 @@ impl Town {
                 stock,
                 builds_farms: true,
                 treasury: FIRST_TREASURY,
-                salaries: Job::ALL.map(market::first_salary),
+                auto_pay: [true; Job::ALL.len()],
                 taxes: [market::FIRST_TAX; Class::ALL.len()],
-                sales_tax: market::FIRST_SALES_TAX,
                 prices: [market::FIRST_PRICE; Good::ALL.len()],
                 ..Village::default()
             },
@@ -215,6 +213,7 @@ impl Town {
         }
         w.set_posts(Job::Builder, FIRST_BUILDERS);
         w.add_people(people);
+        w.set_fair_salaries();
         w
     }
 
@@ -348,6 +347,7 @@ impl Town {
             Command::SetSalary { job, pay } => {
                 if let Some((_, v)) = self.village.iter_mut().next() {
                     v.salaries[job as usize] = pay.min(MOST_PAY);
+                    v.auto_pay[job as usize] = false;
                 }
             }
             Command::SetTax { class, rate } => {
@@ -355,10 +355,11 @@ impl Town {
                     v.taxes[class as usize] = rate;
                 }
             }
-            Command::SetSalesTax { rate } => {
+            Command::SetAutoSalary { job } => {
                 if let Some((_, v)) = self.village.iter_mut().next() {
-                    v.sales_tax = rate;
+                    v.auto_pay[job as usize] = true;
                 }
+                self.set_fair_salaries();
             }
             Command::SetBuildsFarms { on } => {
                 if let Some((_, v)) = self.village.iter_mut().next() {
@@ -387,7 +388,7 @@ impl Town {
 
     /// Up to `n` of the idle who would take a job do, the most use first.
     fn fill(&mut self, job: Job, n: u32) {
-        let earn = self.would_earn_with(job, self.workers(job) + 1, 1);
+        let earn = self.salary(job);
         let living = self.living();
         let would = |k: &Kind| job.is_open_to(k) && earn >= expects(k, living);
         if job.is_choosy() {
@@ -947,7 +948,14 @@ impl Town {
                 _ => 0,
             },
         };
-        (day.gained.get(g), consumed + day.used.get(g))
+        let gone = self.spoils(g) / 1000;
+        (day.gained.get(g), consumed + day.used.get(g) + gone)
+    }
+
+    /// How much of a good goes bad in a day, in thousandths ([`Good::spoils`]).
+    #[must_use]
+    pub fn spoils(&self, g: Good) -> u32 {
+        self.stock().get(g).saturating_mul(g.spoils())
     }
 
     fn add_stock(&mut self, g: Good, n: u32) {
@@ -990,7 +998,6 @@ impl Town {
             self.has_used(*g, lots * n);
         }
         self.add_stock(good, lots * kind.lot());
-        self.has_made(job, lots * lot);
     }
 
     /// Notes whether there was enough of a good today. True if there no longer is.

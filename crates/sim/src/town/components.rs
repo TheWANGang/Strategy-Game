@@ -543,6 +543,17 @@ impl Good {
     /// Those people drink. Nothing makes wine or mead yet.
     pub const DRINKS: [Self; 2] = [Self::Beer, Self::Cider];
 
+    /// How many in a thousand go bad each day. Grain keeps for long, and what is fresh does not.
+    /// Drinks keep, so pressing or brewing saves what there is too much of.
+    #[must_use]
+    pub const fn spoils(self) -> u32 {
+        match self {
+            Self::Grain => 5,
+            Self::Fruit | Self::Meat => 20,
+            _ => 0,
+        }
+    }
+
     /// Whether people without work can gather it for themselves.
     #[must_use]
     pub const fn is_gathered(self) -> bool {
@@ -903,16 +914,14 @@ pub struct Village {
     pub posts: [u32; Job::ALL.len()],
     /// The share of its unspent money that each class pays in a day.
     pub taxes: [Permille; Class::ALL.len()],
-    /// The share of what is sold that the treasury keeps.
-    pub sales_tax: Permille,
+    /// Which salaries follow from what the job makes, as the player has not set them.
+    pub auto_pay: [bool; Job::ALL.len()],
+    /// Thousandths of each good that have gone bad and do not make a whole one yet.
+    pub spoilt: [u32; Good::ALL.len()],
     /// What each good costs here.
     pub prices: [u32; Good::ALL.len()],
-    /// What those doing each job have made today, in thousandths.
-    pub made: [u32; Job::ALL.len()],
     /// What workshops and farms have used up today.
     pub used: [u32; Good::ALL.len()],
-    /// What each of them got yesterday out of what was sold.
-    pub bonuses: [u32; Job::ALL.len()],
 }
 
 impl StateHash for Plot {
@@ -972,15 +981,16 @@ impl StateHash for Village {
             .chain(self.posts)
             .chain([self.treasury])
             .chain(self.prices)
-            .chain(self.made)
             .chain(self.used)
-            .chain(self.bonuses)
-            .chain([self.books.sales, self.books.shared, self.books.tax])
-            .chain([self.books.paid, self.books.owed, self.books.unbought])
+            .chain(self.spoilt)
+            .chain([self.books.sales, self.books.tax])
+            .chain([self.books.paid, self.books.owed])
         {
             h.write_u32(days);
         }
-        self.sales_tax.hash_into(h);
+        for auto in self.auto_pay {
+            auto.hash_into(h);
+        }
         for t in self.taxes {
             t.hash_into(h);
         }

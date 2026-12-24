@@ -21,6 +21,7 @@ pub fn schedule() -> Schedule<Town, Event> {
         .then("raise", raise)
         .then("craft", craft)
         .then("consume", consume)
+        .then("spoil", spoil)
         .then("services", services)
         .then("pay", market::pay)
         .then("learn", learn)
@@ -86,7 +87,6 @@ pub fn work(w: &mut Town, events: &mut Vec<Event>) {
     for job in Job::ALL {
         let place = job.workplace().filter(|k| k.uses().is_empty());
         if let Some(good) = place.and_then(BuildingKind::makes) {
-            w.has_made(job, w.makes_thousandths(job));
             w.add_thousandths(good, w.makes_thousandths(job));
             if let Some((good, n)) = w.makes_too_thousandths(job) {
                 w.add_thousandths(good, n);
@@ -115,7 +115,6 @@ pub fn raise(w: &mut Town, _: &mut Vec<Event>) {
     let meat = ready.min(w.lots(&w.stock(), BuildingKind::AnimalFarm));
     if w.take_stock(Good::Grain, meat * GRAIN_PER_MEAT) {
         w.add_stock(Good::Meat, meat);
-        w.has_made(Job::Herder, meat * 1000);
         w.has_used(Good::Grain, meat * GRAIN_PER_MEAT);
     }
 }
@@ -145,7 +144,7 @@ fn shift(w: &mut Town, need: Need, share: impl Fn(&Group) -> Permille) {
 /// People go to the market and buy what they need and then what they want, as far as their money
 /// and the stock go ([`Town::shop`]). Those who gather their own ([`Town::gathers`]) always have
 /// the food they need and a fire. Drinks are had at an alehouse if there is a seat. The
-/// money goes to the treasury and to those who made what is sold ([`Town::sales_tax`]). The first day there is no longer enough of a good for all who would buy it is told,
+/// money goes to the treasury. The first day there is no longer enough of a good for all who would buy it is told,
 /// and not again until there has been.
 pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
     let shopping = w.shop(&w.stock());
@@ -177,11 +176,9 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
         sales += b.spent;
     }
     let wants = w.wants(&shopping);
-    let shared = w.share_sales(&shopping);
     if let Some((_, v)) = w.village.iter_mut().next() {
-        v.treasury = v.treasury.saturating_add(sales).saturating_sub(shared);
+        v.treasury = v.treasury.saturating_add(sales);
         v.books.sales = sales;
-        v.books.shared = shared;
     }
 
     let food = Good::FOOD
@@ -203,6 +200,19 @@ pub fn consume(w: &mut Town, events: &mut Vec<Event>) {
         }
     }
     w.move_prices(wants);
+}
+
+/// Some of the food that is left goes bad ([`Good::spoils`]).
+pub fn spoil(w: &mut Town, _: &mut Vec<Event>) {
+    for good in Good::ALL {
+        let gone = w.spoils(good);
+        let whole = w.village.iter_mut().next().map_or(0, |(_, v)| {
+            let all = v.spoilt[good as usize].saturating_add(gone);
+            v.spoilt[good as usize] = all % 1000;
+            all / 1000
+        });
+        w.take_stock(good, whole);
+    }
 }
 
 /// A home and a trading post are had or not. One trading post does for the whole village.

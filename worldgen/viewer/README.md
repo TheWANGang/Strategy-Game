@@ -45,10 +45,9 @@ warmth, a home, a church and a trading post. Content villages with a free bed gr
 
 Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
 
-- Money (`sim::town::market`): those who make goods live off what is sold, less a sales tax. The player's treasury gets
-  that and a tax on savings, buys what workshops use, and can pay any job a salary. People take the job that earns
-  them the most. Each village has its own prices, which follow supply and demand. All villages share the treasury,
-  salaries and taxes.
+- Money (`sim::town::market`): the player's treasury pays everybody who works, and gets what people spend at the market
+  and a tax on savings. Each village has its own prices, which follow supply and demand. Salaries follow them, unless
+  the player sets one. People take the best paid job open to them. All villages share the treasury. Food goes bad.
 - Each village has its own people and stock. For 320 grain, 240 wood and 8 idle people it can found
   another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
   with a trading post can send goods to others by road, 200 m a day (`sim::town::county`), and
