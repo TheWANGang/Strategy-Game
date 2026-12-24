@@ -429,7 +429,7 @@ pub struct CdlodRenderer {
     clock: web_time::Instant,
     time_override_s: Option<f32>,
     pub weather: weather::Weather,
-    light_pipeline: wgpu::RenderPipeline,
+    compose: Compose,
     shadow_tex: wgpu::Texture,
     shadow_view: wgpu::TextureView,
     /// The shadow map without what moves by itself: it is kept while the view stands, and
@@ -605,7 +605,7 @@ impl CdlodRenderer {
             source: wgpu::ShaderSource::Wgsl(shaders::source(1)),
         });
         let things = things::Things::new(device);
-        let light_pipeline = |label, entry, group: &wgpu::BindGroupLayout| {
+        let light_pipeline = |label, entry, group: &wgpu::BindGroupLayout, constants: &[(&str, f64)]| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &[Some(&light_bgl), Some(group)],
@@ -624,7 +624,7 @@ impl CdlodRenderer {
                     module: &light_shader,
                     entry_point: Some(entry),
                     targets: &[gbuf_target()],
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
                 }),
                 primitive: Default::default(),
                 depth_stencil: None,
@@ -633,8 +633,16 @@ impl CdlodRenderer {
                 cache: None,
             })
         };
-        let things_light_pipeline = light_pipeline("cdlod things light pipeline", "fs_things_light", things.layout());
-        let light_pipeline = light_pipeline("cdlod light pipeline", "fs_light", things.lit_layout());
+        let things_light_pipeline = light_pipeline("cdlod things light pipeline", "fs_things_light", things.layout(), &[]);
+        let compose = |label, fire: bool, all: bool| {
+            let on = |b| f64::from(u8::from(b));
+            light_pipeline(label, "fs_light", things.lit_layout(), &[("AIR", on(all)), ("FIRE", on(fire)), ("DIRECT", on(all))])
+        };
+        let compose = Compose {
+            lean: compose("cdlod light pipeline, lean", false, false),
+            fire: compose("cdlod light pipeline, fire", true, false),
+            all: compose("cdlod light pipeline", true, true),
+        };
 
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod frame uniform"),
@@ -699,7 +707,7 @@ impl CdlodRenderer {
             clock: web_time::Instant::now(),
             time_override_s: None,
             weather: weather::Weather::from_env(),
-            light_pipeline,
+            compose,
             shadow_tex,
             shadow_view,
             still_shadow_tex,
@@ -2236,7 +2244,13 @@ impl CdlodRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            lpass.set_pipeline(&self.light_pipeline);
+            lpass.set_pipeline(if self.weather.in_view(half_width_m) || !self.things.lights() {
+                &self.compose.all
+            } else if hearth[3] >= 0.5 && art_px_m <= 1.0 {
+                &self.compose.fire
+            } else {
+                &self.compose.lean
+            });
             lpass.set_bind_group(0, &light_bg, &[]);
             lpass.set_bind_group(1, self.things.lit(), &[]);
             lpass.draw(0..3, 0..1);
@@ -2601,6 +2615,14 @@ fn shadow_reach(sun: Vec3, cam_right: Vec3, eye_dir: Vec3, aspect: f32) -> f32 {
     let deep = Vec3::new(eye_dir.x, 0.0, eye_dir.z).normalize_or(Vec3::Z) / (aspect * eye_dir.y.max(0.2));
     let reach = |axis: Vec3| axis.dot(cam_right).abs() + axis.dot(deep).abs();
     (reach(right).max(reach(up)) * 1.01).max(1.45)
+}
+
+/// The compose pass (cdlod_light.wgsl `fs_light`), built for what a frame can hold.
+struct Compose {
+    /// Clear air, no fire near, things lit in their atlas: most frames.
+    lean: wgpu::RenderPipeline,
+    fire: wgpu::RenderPipeline,
+    all: wgpu::RenderPipeline,
 }
 
 /// The view that the shadow map was last drawn for.

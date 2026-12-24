@@ -156,7 +156,8 @@ impl CdlodRenderer {
     }
 
     /// GPU ms per pass of the last frame (passes that didn't run read as 0), and of the frame as
-    /// a whole, first pass begun to last pass ended ("frame").
+    /// a whole, first pass begun to last pass ended ("frame"). A pass counts from when those
+    /// that ended before it were done: a tile GPU begins the next one's vertices early.
     pub fn gpu_times(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<(&'static str, f64)>> {
         let p = self.prof.as_ref()?;
         // Metal can resolve the stamps before the last pass has written its own, so they are
@@ -175,15 +176,16 @@ impl CdlodRenderer {
             let mut seen = p.seen.borrow_mut();
             let ms = |a: u64, b: u64| b.saturating_sub(a) as f64 * p.period_ns as f64 / 1e6;
             let ran = |i: usize| t[2 * i + 1] > t[2 * i] && seen.get(2 * i) != Some(&t[2 * i]);
-            let mut out: Vec<_> = PROF_PASSES
-                .iter()
-                .enumerate()
-                .map(|(i, n)| (*n, if ran(i) { ms(t[2 * i], t[2 * i + 1]) } else { 0.0 }))
-                .collect();
-            let ran_all = || (0..PROF_PASSES.len()).filter(|&i| ran(i));
-            let begun = ran_all().map(|i| t[2 * i]).min().unwrap_or(0);
-            let ended = ran_all().map(|i| t[2 * i + 1]).max().unwrap_or(0);
-            out.push(("frame", ms(begun, ended)));
+            let mut out: Vec<_> = PROF_PASSES.iter().map(|n| (*n, 0.0)).collect();
+            let mut order: Vec<usize> = (0..PROF_PASSES.len()).filter(|&i| ran(i)).collect();
+            order.sort_by_key(|&i| t[2 * i + 1]);
+            let begun = order.iter().map(|&i| t[2 * i]).min().unwrap_or(0);
+            let mut done = begun;
+            for i in order {
+                out[i].1 = ms(t[2 * i].max(done), t[2 * i + 1]);
+                done = t[2 * i + 1];
+            }
+            out.push(("frame", ms(begun, done)));
             *seen = t.to_vec();
             out
         };

@@ -115,6 +115,11 @@ impl Things {
         self.atlas.as_ref().map_or(&self.unlit, |a| &a.lit_bg)
     }
 
+    /// Whether the last frame's things are in the atlas, for `light` to light.
+    pub fn lights(&self) -> bool {
+        self.atlas.as_ref().is_some_and(|a| a.key.1 > 1)
+    }
+
     /// Lights the atlas's dabs against the finished G-buffer (cdlod_light.wgsl
     /// `fs_things_light`), so that the compose pass need not do it for each of their pixels.
     pub fn light(
@@ -124,7 +129,7 @@ impl Things {
         light_bg: &wgpu::BindGroup,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        let Some(atlas) = self.atlas.as_ref().filter(|a| a.key.1 > 1) else { return };
+        let Some(atlas) = self.atlas.as_ref().filter(|_| self.lights()) else { return };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("cdlod things light pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

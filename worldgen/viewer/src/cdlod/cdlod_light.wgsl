@@ -33,6 +33,12 @@ const B_HEADER: u32 = 8u;
 @group(1) @binding(5) var things_lit: texture_2d<f32>;
 const B_REGIONS: u32 = 256u;
 
+// What a frame's compose pass has to reckon with (mod.rs `Compose`). Built without what is not
+// there: code that never runs still costs a tile GPU dear, by the registers it claims.
+override AIR: bool = true; // clouds, rain, snow or lightning
+override FIRE: bool = true; // a hearth near enough to throw light
+override DIRECT: bool = true; // things drawn straight into the G-buffer, not lit yet
+
 // Material ids: row + 1 in assets/palettes/materials.gpl (see palette.rs).
 fn art_px() -> i32 {
     return i32(dab_px());
@@ -249,6 +255,9 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
 fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
     let size = vec2<i32>(textureDimensions(g_albedo));
+    if !AIR {
+        return vec4<f32>(fire_px(px, size).rgb, 1.0);
+    }
     // The air between the ground and the camera (art/weather.wgsl): falling rain and snow, then
     // the cloud layer over them. The camera is orthographic, so a pixel's place across the
     // view is the same all along its ray, and the pattern stays put in the world.
@@ -264,13 +273,21 @@ fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if cloud.y >= 1.0 {
         return vec4<f32>(cloud_col, 1.0);
     }
-    var col = firelight(px, size, scene_px(px, size));
+    var col = fire_px(px, size);
     let fall = falling(air, ground);
     let snowing = u.weather.z > u.weather.y;
     col = vec4<f32>(mix(col.rgb, shade(select(MAT_SMOKE, MAT_SNOW, snowing), fall.wash_shade), fall.wash), 1.0);
     col = vec4<f32>(mix(col.rgb, shade(MAT_SNOW, fall.drop_shade), fall.drop), 1.0);
     col = vec4<f32>(mix(col.rgb, shade(MAT_SNOW, 5), bolt_seen(air, ground)), 1.0);
     return vec4<f32>(mix(col.rgb, cloud_col, cloud.y), 1.0);
+}
+
+fn fire_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
+    let col = scene_px(px, size);
+    if FIRE {
+        return firelight(px, size, col);
+    }
+    return col;
 }
 
 // The hearth's light on a pixel's dab, less what stands between them: a short walk from the dab
@@ -345,7 +362,15 @@ fn scene_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     if dab.w > 1.0 {
         return lit_at(px, u32(round((dab.w - 1.0) * 64.0)) - 1u);
     }
-    return light_px(px, size);
+    if DIRECT {
+        return light_px(px, size);
+    }
+    return sky_px(px, size);
+}
+
+fn sky_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
+    let t = clamp((f32(px.y) + 0.5) / max(f32(size.y), 1.0), 0.0, 1.0);
+    return vec4<f32>(weather_sky(sky_colour(t)), 1.0);
 }
 
 // The lit atlas dab over a pixel, from the tile that things.wgsl found it in.
@@ -384,8 +409,7 @@ fn fs_things_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32>
 fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let d = textureLoad(g_depth, px, 0);
     if d >= 1.0 {
-        let t = clamp((f32(px.y) + 0.5) / max(f32(size.y), 1.0), 0.0, 1.0);
-        return vec4<f32>(weather_sky(sky_colour(t)), 1.0);
+        return sky_px(px, size);
     }
 
     // The dab this pixel belongs to: its centre, and the pixel that centre lands on. Every
