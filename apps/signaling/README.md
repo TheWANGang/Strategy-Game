@@ -58,8 +58,12 @@ to use JSON logs and debug-level output.
 
 Pushes to `main` or `dev` that change signaling, its build inputs, or the Helm
 chart publish a commit-SHA tag and a branch tag. `main` also updates `latest`.
-Successful image builds publish a chart snapshot pinned to that image on the
-`deployment` branch; use the Argo CD validation workflow to sync a revision.
+On `main`, the signaling pipeline also publishes a chart snapshot pinned to
+that image on the `deployment` branch, then syncs it through the Argo CD API
+and waits for the deployment to become healthy. On `dev`, only the image is
+built; chart publication and deployment jobs are skipped. Manually dispatch
+the pipeline on `main` with a deployment revision to sync an existing chart
+without rebuilding it.
 
 The library entry point is [`serve`](src/lib.rs). Tests bind an ephemeral
 port and may shorten the peer TTL.
