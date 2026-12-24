@@ -784,6 +784,16 @@ impl Town {
         self.makes_thousandths(job) / 1000
     }
 
+    /// What comes of a job besides what it [makes](Town::makes), in thousandths
+    /// ([`BuildingKind::makes_too`]).
+    fn makes_too_thousandths(&self, job: Job) -> Option<(Good, u32)> {
+        let kind = job.workplace()?;
+        let (good, n) = kind.makes_too()?;
+        let made = u64::from(self.makes_thousandths(job)) * u64::from(n);
+        let made = made.checked_div(u64::from(kind.output()))?;
+        Some((good, u32::try_from(made).unwrap_or(u32::MAX)))
+    }
+
     /// The tools that places where a job is done wear out in a day, one for each that is worked
     /// in, and how many they would if there were enough. Farms get theirs before quarries.
     #[must_use]
@@ -962,6 +972,7 @@ impl Town {
         let mut day = Day {
             made: [0; Job::ALL.len()],
             stock: self.stock(),
+            gained: Stock::default(),
             used: Stock::default(),
         };
         let makers = Job::ALL.map(|j| (j, j.workplace().and_then(|k| Some((k, k.makes()?)))));
@@ -978,7 +989,11 @@ impl Town {
                     day.stock.take(*g, used);
                     day.used.add(*g, used);
                 }
-                day.stock.add(good, made);
+                let too = self.makes_too_thousandths(job).map(|(g, n)| (g, n / 1000));
+                for (g, n) in too.into_iter().chain([(good, made)]) {
+                    day.stock.add(g, n);
+                    day.gained.add(g, n);
+                }
                 day.used.add(Good::Tools, self.wears_out(job).0);
                 day.made[job as usize] = made;
             }
@@ -990,9 +1005,6 @@ impl Town {
     #[must_use]
     pub fn flow(&self, g: Good) -> (u32, u32) {
         let day = self.day();
-        let makes = |j: &Job| j.workplace().and_then(BuildingKind::makes) == Some(g);
-        let made = Job::ALL.into_iter().filter(makes);
-        let made = made.map(|j| day.made[j as usize]).sum();
         let there = day.stock.get(g);
         let consumed = match g {
             Good::Wood => self.hearths(),
@@ -1006,7 +1018,7 @@ impl Town {
                 _ => 0,
             },
         };
-        (made, consumed + day.used.get(g))
+        (day.gained.get(g), consumed + day.used.get(g))
     }
 
     fn add_stock(&mut self, g: Good, n: u32) {
@@ -1201,6 +1213,7 @@ struct Day {
     made: [u32; Job::ALL.len()],
     /// What there is after it, before anybody eats.
     stock: Stock,
+    gained: Stock,
     used: Stock,
 }
 

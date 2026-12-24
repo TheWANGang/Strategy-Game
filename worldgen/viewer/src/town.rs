@@ -1203,7 +1203,10 @@ fn building_hint(k: BuildingKind) -> String {
                 BuildingKind::WoodcuttersHut => ", less where there are fewer trees".to_string(),
                 BuildingKind::HuntsmansCabin => ", a tenth less for each building near it. Hunted too hard, the game is gone for good".to_string(),
                 BuildingKind::Fishery => ". Only in parcels by the sea, on a plot by a river or the shore".to_string(),
-                BuildingKind::Orchard => ". Only in parcels with warm summers".to_string(),
+                BuildingKind::Orchard => {
+                    let too = k.makes_too().map_or(String::new(), |(g, n)| format!(", and {n} {}", good_name(g).to_lowercase()));
+                    format!("{too}. Only in parcels with warm summers")
+                }
                 BuildingKind::Farm => ". Twice that with tools, of which it wears out one a day".to_string(),
                 BuildingKind::Quarry => ". Twice that with tools, of which it wears out one a day. Only in parcels with hills".to_string(),
                 BuildingKind::IronMine => ". Only in some parcels in the mountains".to_string(),

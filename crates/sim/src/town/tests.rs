@@ -1915,3 +1915,25 @@ fn townsfolk_want_beer_and_cider_and_peasants_either() {
         (had.0 - 6, had.1 - 6)
     );
 }
+
+#[test]
+fn an_orchard_gives_some_wood_however_bare_the_land() {
+    let bare = plots().into_iter().map(|p| Plot {
+        trees: Permille::ZERO,
+        ..p
+    });
+    let stock = Stock::new(PLENTY, PLENTY, PLENTY);
+    let has_fruit = Resources::default().and(Resource::Fruit);
+    let mut w = Town::with(7, bare, 8, stock).with_resources(has_fruit);
+    works(&mut w, 10, BuildingKind::Orchard);
+    works(&mut w, 11, BuildingKind::Orchard);
+    feel(&mut w, 1000);
+    set(&mut w, Job::TreeKeeper, 8);
+    assert_eq!((w.flow(Good::Wood), w.flow(Good::Fruit).0), ((8, 2), 24));
+    let wood = has(&w, Good::Wood);
+    w.step(&[]);
+    assert_eq!(has(&w, Good::Wood), wood + 8 - 2);
+    // Half the keepers, half the wood.
+    set(&mut w, Job::TreeKeeper, 2);
+    assert_eq!(w.flow(Good::Wood).0, 2);
+}

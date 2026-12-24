@@ -54,7 +54,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   stage there and boats at sea (`cdlod/boats.rs`). Orchards need fruit (parcels with warm summers). Cabins need hunt (parcels with a large forest). Hunt is used
   up and grows back, but once it is all gone it never does, and the cabins are ruins
   (`Town::is_ruin`; drawn by `ParcelState::condition`).
-- Made in a day, fully staffed: farm (4) 15 grain, orchard (4) 12 fruit, hut (2) 10 wood, fishery (2) 10
+- Made in a day, fully staffed: farm (4) 15 grain, orchard (4) 12 fruit and 4 wood, hut (2) 10 wood, fishery (2) 10
   meat, cabin (3) 20 meat. Each person eats one food a day and one more of another kind if there is
   any; each home of four burns one wood. A hut makes less where there
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.

@@ -326,6 +326,17 @@ impl BuildingKind {
         }
     }
 
+    /// What else comes of the work in a day, fully staffed, whatever the land is like. It goes up
+    /// and down with what it [makes](BuildingKind::makes).
+    #[must_use]
+    pub const fn makes_too(self) -> Option<(Good, u32)> {
+        match self {
+            // What is pruned, and old trees.
+            Self::Orchard => Some((Good::Wood, 4)),
+            _ => None,
+        }
+    }
+
     /// What it uses up for each [`BuildingKind::lot`] it makes, if anything.
     #[must_use]
     pub const fn uses(self) -> &'static [(Good, u32)] {

@@ -82,6 +82,9 @@ pub fn work(w: &mut Town, events: &mut Vec<Event>) {
         let place = job.workplace().filter(|k| k.uses().is_empty());
         if let Some(good) = place.and_then(BuildingKind::makes) {
             w.add_thousandths(good, w.makes_thousandths(job));
+            if let Some((good, n)) = w.makes_too_thousandths(job) {
+                w.add_thousandths(good, n);
+            }
         }
     }
     let worn: u32 = Job::ALL.into_iter().map(|j| w.wears_out(j).0).sum();

@@ -221,7 +221,7 @@ its share.
 | **Animal farm** | Meat | 2 herders | 10 meat, for 3 grain each | A bit of wood |
 | **Woodcutter's hut** | Wood | 2 woodcutters | 10 wood, in proportion to the trees around it | – |
 | **Farm** | Grain | 4 farmers | 15 grain; affected by fertility in the future | A bit of wood |
-| **Orchard** | Fruit | 4 tree keepers | 12 fruit. Needs fruit | A bit of wood |
+| **Orchard** | Fruit, and some wood | 4 tree keepers | 12 fruit and 4 wood, however wooded the land is. Needs fruit | A bit of wood |
 | **Huntsman's cabin** | Meat | 3 hunters | 20 meat, in proportion to how few buildings are around it. Needs hunt, and uses it up | – |
 | **Fishery** | Meat | 2 fishers | 10 meat. Needs fish, and a plot by a river, a lake or the sea | – |
 | **Church** | Church, and basic education | 2 priests, with basic education | Serves 50 pops; educates 10% of them | A moderate amount of wood |
@@ -278,7 +278,7 @@ place as the dependable source when a town grows. An **animal farm** is much lik
 into meat at **3 to 1**.
 
 By the numbers so far that is dear: a full animal farm eats what two farms grow, so 10 meat a day take
-10 people. An orchard gives 12 fruit for 4.
+10 people. An orchard gives 12 fruit and 4 wood for 4.
 
 ### Resources
 
