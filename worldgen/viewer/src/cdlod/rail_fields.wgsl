@@ -131,7 +131,7 @@ fn fs_rail(i: RailV) -> GOut {
     let near = u.eye.xyz * select(0.0, 1.5 * px, r.look.x == RAIL_TRACK || r.look.x >= RAIL_LOCO);
     let clip = u.view_proj * vec4<f32>(p + near, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 
@@ -188,6 +188,6 @@ fn fs_puff(i: PuffV) -> GOut {
     o.normal = vec4<f32>(normalize(h.n * 0.6 + vec3<f32>(0.0, 0.55, 0.0)) * 0.5 + 0.5, 0.50);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }

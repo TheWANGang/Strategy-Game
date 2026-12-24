@@ -44,7 +44,10 @@ fn fs_things(@builtin(position) frag: vec4<f32>) -> ThingOut {
     if depth >= 1.0 {
         discard;
     }
-    // Which tile it came from, for the compose pass (cdlod_light.wgsl `lit_at`).
-    let dab = vec4<f32>(textureLoad(a_dab, at, 0).xyz, select(1.0, 1.0 + f32(tile + 1u) / 64.0, n > 1u));
+    // Its centre as this pixel has it, and which tile it came from, for the compose pass (cdlod_light.wgsl `lit_at`).
+    let grid = vec2<u32>(tile % n, tile / n);
+    let centre = vec2<f32>(grid) + (vec2<f32>(at - grid * atlas.xy) - 0.5) * f32(n);
+    let d = textureLoad(a_dab, at, 0);
+    let dab = vec4<f32>(d.xy + centre - frag.xy, d.z, select(1.0, 1.0 + f32(tile + 1u) / 64.0, n > 1u));
     return ThingOut(textureLoad(a_albedo, at, 0), textureLoad(a_normal, at, 0), dab, depth);
 }

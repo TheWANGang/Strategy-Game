@@ -10,7 +10,7 @@ pub(super) fn gbuf_targets() -> [Option<wgpu::ColorTargetState>; 3] {
         gbuf_target(),
         gbuf_target(),
         Some(wgpu::ColorTargetState {
-            format: wgpu::TextureFormat::Rgba32Float,
+            format: wgpu::TextureFormat::Rgba16Float,
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         }),

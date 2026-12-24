@@ -218,7 +218,7 @@ fn fs_lattice(i: GridOut) -> GOut {
     var o: GOut;
     o.albedo = albedo;
     o.normal = normal;
-    o.dab = vec4<f32>(xz.x - u.origin.x, dab_y, xz.y - u.origin.z, 3.0);
+    o.dab = dab_pack(vec3<f32>(xz.x - u.origin.x, dab_y, xz.y - u.origin.z), 3.0, i.clip.xy, i.clip.z);
     return o;
 }
 

@@ -15,6 +15,7 @@ struct Frame {
     hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active (0/1)
     weather: vec4<f32>,   // x: cloud cover, y: rain, z: snowfall, w: lightning (0..1; weather.rs)
     weather_ground: vec4<f32>, // x: wetness, y: settled snow (0..1), z: wind (m/s), w: how well the hearth burns (1: as it mostly does)
+    screen: vec4<f32>,    // xy: the picture's size (pixels)
 }
 
 @group(0) @binding(0) var<uniform> u: Frame;
@@ -39,4 +40,22 @@ const GROUND_PX_MIN_M: f32 = 0.0833; // GROUND_PX_MIN_M in ground.rs
 // size, so ground, walls, people and fire stop getting finer together.
 fn dab_px() -> f32 {
     return max(u.cam_right.w, 3.0);
+}
+
+// A dab's centre in the G-buffer, as seen from the pixel that shows it: how far off it lies in
+// pixels, and in depth. Four half floats hold that as well as full ones would the place itself.
+// Whole 64ths of a pixel, so that all pixels of a dab find the same centre.
+// `p`: the centre (local m); `kind`: 1 a thing, 3 ground; `at` and `depth`: the pixel's own.
+const DAB_DEPTH: f32 = 16384.0;
+
+fn dab_pack(p: vec3<f32>, kind: f32, at: vec2<f32>, depth: f32) -> vec4<f32> {
+    let c = u.view_proj * vec4<f32>(p, 1.0);
+    let px = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * u.screen.xy;
+    return vec4<f32>(round((px - at) * 64.0) / 64.0, clamp((c.z - depth) * DAB_DEPTH, -60000.0, 60000.0), kind);
+}
+
+fn dab_unpack(d: vec4<f32>, at: vec2<f32>, depth: f32) -> vec3<f32> {
+    let uv = (at + d.xy) / u.screen.xy;
+    let p = u.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth + d.z / DAB_DEPTH, 1.0);
+    return p.xyz / p.w;
 }

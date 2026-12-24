@@ -166,6 +166,7 @@ struct FrameUniform {
     cam_up: [f32; 4],
     hearth: [f32; 4],
     weather: [[f32; 4]; 2],
+    screen: [f32; 4],
 }
 
 #[repr(C)]
@@ -1543,7 +1544,7 @@ impl CdlodRenderer {
             };
             self.g_albedo_view = Some(mk_tex("cdlod g_albedo", wgpu::TextureFormat::Rgba8Unorm));
             self.g_norm_view = Some(mk_tex("cdlod g_normal", wgpu::TextureFormat::Rgba8Unorm));
-            self.g_dab_view = Some(mk_tex("cdlod g_dab", wgpu::TextureFormat::Rgba32Float));
+            self.g_dab_view = Some(mk_tex("cdlod g_dab", wgpu::TextureFormat::Rgba16Float));
             self.g_depth_view = Some(mk_tex("cdlod g_depth", wgpu::TextureFormat::Depth32Float));
             self.g_size = [g_w, g_h];
         }
@@ -1934,6 +1935,7 @@ impl CdlodRenderer {
                 w[1][3] = fire_heat * (1.0 - 0.45 * self.weather.rain);
                 w
             },
+            screen: [out_w as f32, out_h as f32, 0.0, 0.0],
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 

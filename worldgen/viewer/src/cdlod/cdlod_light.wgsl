@@ -14,7 +14,7 @@
 @group(0) @binding(4) var shadow_map: texture_depth_2d;
 @group(0) @binding(5) var shadow_samp: sampler_comparison;
 @group(0) @binding(6) var palette: texture_2d<f32>;
-@group(0) @binding(7) var g_dab: texture_2d<f32>; // xyz: the pixel's dab centre (local m), w: 1
+@group(0) @binding(7) var g_dab: texture_2d<f32>; // the pixel's dab centre (frame.wgsl `dab_pack`)
 // Region and parcel borders (borders.rs): each cell's parcel, and a table of
 //   [0] hovered parcel + 1, [1] hover kind (0 none, 1 add, 2 remove),
 //   [2] flags (1: every parcel border, 2: on), [3..5] grid width, height, cell_m (f32 bits),
@@ -83,6 +83,17 @@ fn pixel_of(p: vec3<f32>, size: vec2<i32>) -> vec2<i32> {
 }
 
 // G-buffer reads.
+// The dab over a pixel: its centre (local m), w: 1 or a little more a thing, 3 ground, 0 none.
+fn dab_at(px: vec2<i32>) -> vec4<f32> {
+    let d = textureLoad(g_dab, px, 0);
+    return vec4<f32>(dab_unpack(d, vec2<f32>(px) + 0.5, textureLoad(g_depth, px, 0)), d.w);
+}
+
+// The pixel that its centre lands on.
+fn dab_pixel(d: vec4<f32>, px: vec2<i32>, size: vec2<i32>) -> vec2<i32> {
+    return clamp(px + vec2<i32>(floor(d.xy + 0.5)), vec2<i32>(0), size - 1);
+}
+
 fn albedo_at(x: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     return textureLoad(g_albedo, x, 0);
 }
@@ -167,7 +178,7 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
     if (flags & 2u) == 0u {
         return col;
     }
-    let dab0 = textureLoad(g_dab, lp, 0);
+    let dab0 = dab_at(lp);
     if dab0.w < 0.5 {
         return col;
     }
@@ -201,7 +212,7 @@ fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) ->
     for (var ring = 1; ring <= 3; ring++) {
         for (var k = 0; k < 4; k++) {
             let q = clamp(lp + dirs[k] * (art_px() * ring), vec2<i32>(0), size - 1);
-            let dq = textureLoad(g_dab, q, 0);
+            let dq = dab_at(q);
             // Over a step of `s` cells (its sides added up) the weights' difference moves by at
             // most 2 s: with a longer lead than that it is still the same parcel.
             let step = abs(dq.xz - dab0.xz);
@@ -293,7 +304,7 @@ fn fire_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
 // The hearth's light on a pixel's dab, less what stands between them: a short walk from the dab
 // to the flames against the depth buffer, so people throw shadows outwards as they come and go.
 fn firelight(px: vec2<i32>, size: vec2<i32>, col: vec4<f32>) -> vec4<f32> {
-    let dab = textureLoad(g_dab, px, 0);
+    let dab = dab_at(px);
     if u.hearth.w < 0.5 || u.eye.w > 1.0 || dab.w < 0.5 {
         return col;
     }
@@ -315,10 +326,10 @@ fn firelight(px: vec2<i32>, size: vec2<i32>, col: vec4<f32>) -> vec4<f32> {
         // The true shape, from where the neighbouring dabs lie (people's normals are flattened
         // for the sun).
         let lp = pixel_of(dab.xyz, size);
-        let a = textureLoad(g_dab, clamp(lp + vec2<i32>(art_px(), 0), vec2<i32>(0), size - 1), 0).xyz
-            - textureLoad(g_dab, clamp(lp - vec2<i32>(art_px(), 0), vec2<i32>(0), size - 1), 0).xyz;
-        let b = textureLoad(g_dab, clamp(lp - vec2<i32>(0, art_px()), vec2<i32>(0), size - 1), 0).xyz
-            - textureLoad(g_dab, clamp(lp + vec2<i32>(0, art_px()), vec2<i32>(0), size - 1), 0).xyz;
+        let a = dab_at(clamp(lp + vec2<i32>(art_px(), 0), vec2<i32>(0), size - 1)).xyz
+            - dab_at(clamp(lp - vec2<i32>(art_px(), 0), vec2<i32>(0), size - 1)).xyz;
+        let b = dab_at(clamp(lp - vec2<i32>(0, art_px()), vec2<i32>(0), size - 1)).xyz
+            - dab_at(clamp(lp + vec2<i32>(0, art_px()), vec2<i32>(0), size - 1)).xyz;
         var n = cross(a, b);
         n = select(-n, n, dot(n, u.eye.xyz) > 0.0);
         n = select(u.eye.xyz, n / max(length(n), 1e-6), length(n) > 1e-6 && max(length(a), length(b)) < 1.2);
@@ -332,7 +343,7 @@ fn firelight(px: vec2<i32>, size: vec2<i32>, col: vec4<f32>) -> vec4<f32> {
             let t = mix(start / r, 1.0 - 1.7 / r, (f32(k) + 0.5) / 16.0);
             let p = foot + vec3<f32>(away.x * t, 1.1 * t, away.y * t);
             let q = pixel_of(p, size);
-            let there = textureLoad(g_dab, q, 0);
+            let there = dab_at(q);
             if there.w > 0.5 && there.w < 1.5 {
                 let g = textureLoad(g_albedo, q, 0);
                 let front = dot(there.xyz - p, u.eye.xyz);
@@ -357,7 +368,7 @@ fn scene_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
         if textureLoad(g_normal, px, 0).w > 0.84 {
             return vec4<f32>(g.rgb, 1.0);
         }
-        return vec4<f32>(border_overlay(g.rgb, pixel_of(dab.xyz, size), size, g.a * 8.0), 1.0);
+        return vec4<f32>(border_overlay(g.rgb, dab_pixel(dab, px, size), size, g.a * 8.0), 1.0);
     }
     if dab.w > 1.0 {
         return lit_at(px, u32(round((dab.w - 1.0) * 64.0)) - 1u);
@@ -400,8 +411,9 @@ fn fs_things_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32>
     if !seen {
         discard;
     }
-    let dab = textureLoad(a_dab, at, 0).xyz;
-    return light_thing(textureLoad(a_albedo, at, 0), textureLoad(a_normal, at, 0), dab, pixel_of(dab, size), size);
+    let centre = vec2<f32>(grid) + (vec2<f32>(at - grid * tiles.xy) - 0.5) * f32(n);
+    let dab = dab_unpack(textureLoad(a_dab, at, 0), centre, d);
+    return light_thing(textureLoad(a_albedo, at, 0), textureLoad(a_normal, at, 0), dab, clamp(vec2<i32>(floor(centre)), vec2<i32>(0), size - 1), size);
 }
 
 // Things standing on the ground (trees, houses, props, smoke), lit per dab against the depth
@@ -414,7 +426,7 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
 
     // The dab this pixel belongs to: its centre, and the pixel that centre lands on. Every
     // neighbour test starts there, so all pixels of a dab agree.
-    let dab = textureLoad(g_dab, px, 0);
+    let dab = dab_at(px);
     let light_pos = select(local_at(px, size, d), dab.xyz, dab.w > 0.5);
     let lp = select(px, pixel_of(dab.xyz, size), dab.w > 0.5);
     return light_thing(albedo_at(px, size), normal_at(px, size), light_pos, lp, size);

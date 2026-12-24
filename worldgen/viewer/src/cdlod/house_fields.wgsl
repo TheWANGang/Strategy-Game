@@ -145,7 +145,7 @@ fn fs_house(i: HouseV) -> GOut {
     if t < 0.0 {
         discard;
     }
-    return shade_house(ray[0] + ray[1] * t, h, ground_of(i));
+    return shade_house(ray[0] + ray[1] * t, h, ground_of(i), i.clip.xy);
 }
 
 @fragment

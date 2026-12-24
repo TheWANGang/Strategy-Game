@@ -224,7 +224,7 @@ impl Things {
         let colour = [
             texture("cdlod things albedo", wgpu::TextureFormat::Rgba8Unorm),
             texture("cdlod things normal", wgpu::TextureFormat::Rgba8Unorm),
-            texture("cdlod things dab", wgpu::TextureFormat::Rgba32Float),
+            texture("cdlod things dab", wgpu::TextureFormat::Rgba16Float),
         ];
         let depth = texture("cdlod things depth", wgpu::TextureFormat::Depth32Float);
         let views = [&colour[0], &colour[1], &colour[2], &depth].map(|t| t.create_view(&Default::default()));

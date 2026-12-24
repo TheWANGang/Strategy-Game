@@ -174,7 +174,7 @@ fn fs_citizen(i: CitizenV) -> GOut {
     // The ground is drawn in dabs a pixel or so proud of its true height.
     let clip = u.view_proj * vec4<f32>(p + u.eye.xyz * 1.2 * fu.view.y, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 

@@ -432,7 +432,7 @@ fn fs_prop(i: PropV) -> GOut {
             f.normal = vec4<f32>(0.5, 1.0, 0.5, 0.50);
             let clip = u.view_proj * vec4<f32>(fire.p, 1.0);
             f.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-            f.dab = vec4<f32>(fire.p, 1.0);
+            f.dab = thing_dab(fire.p, i.clip.xy, f.depth);
             return f;
         }
     }
@@ -461,7 +461,7 @@ fn fs_prop(i: PropV) -> GOut {
     }
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 
@@ -549,6 +549,6 @@ fn fs_smoke(i: SmokeV) -> GOut {
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.50);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
