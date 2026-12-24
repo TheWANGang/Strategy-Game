@@ -415,6 +415,15 @@ fn see_fire(s: Site, ro: vec3<f32>, rd: vec3<f32>, most: f32) -> FireSeen {
 
 @fragment
 fn fs_prop(i: PropV) -> GOut {
+    return prop_dab(i);
+}
+
+@fragment
+fn fs_prop_atlas(i: PropV) -> AtlasOut {
+    return atlas_out(prop_dab(i));
+}
+
+fn prop_dab(i: PropV) -> GOut {
     let s = site_of(i);
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, s.base), fu.size.xy);
     let h = hit_prop(s, ray[0], ray[1], false);

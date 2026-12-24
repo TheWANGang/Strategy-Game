@@ -38,7 +38,7 @@ hard to notice missing. Do not add quality settings, fallbacks or effects "for l
 | `tree parts`, `prop sites` | object | when the view changes |
 | `shadow` | triangle | when the shadow window moves |
 | `ground light`, and which grass tufts show | dab | when light or shadow changed there |
-| `things`, `things blocks`: trees, houses, props, into an atlas | dab | the view, or what stands in it, changed |
+| `things`, `things blocks`: trees, houses, props, into an atlas | dab | after a zoom, a turn or a change to what stands there; in a pan, only for the strip that comes into view |
 | `things light` | dab | every frame |
 | `gbuf`: what each pixel shows, and whatever moves by itself | pixel | every frame |
 | `light` (compose): borders, weather, fire | pixel | every frame |
@@ -63,6 +63,12 @@ show, and the draw is indirect.
 what is stale. One walking villager used to light the whole ground again, every frame; now only
 the ground that their shadow touches. If a result depends on the exact zoom or on the clock, it
 is never kept: ask whether it has to.
+
+A pan is not a change. The picture moves by whole pixels (`snap_to_pixels`), so what was drawn for
+the last frame is still right, a few pixels along. The things atlas is a ring that scrolls with the
+view (`things.rs`). What you draw into it may depend on the place in the world and on the zoom, but
+not on where the view looks, or it will show a seam. If it can change by itself, it belongs in
+`ThingsKey` in `mod.rs`, or with what moves.
 
 **Let nothing arrive all at once.** A steady 20 ms feels better than 12 ms with spikes of 80.
 Work that a zoom or a turn makes stale is spread over frames, block by block (`GroundSpread`),

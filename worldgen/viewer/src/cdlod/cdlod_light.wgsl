@@ -25,11 +25,11 @@
 const PARCEL_ID: u32 = 0x0fffffffu; // the rest: how far the cells round it are its own (borders.rs)
 const B_HEADER: u32 = 8u;
 // The things atlas (things.wgsl), and its dabs' colours once lit.
-@group(1) @binding(0) var<uniform> tiles: vec4<u32>;
+@group(1) @binding(0) var<uniform> tiles: Tiles; // atlas.wgsl
 @group(1) @binding(1) var a_albedo: texture_2d<f32>;
 @group(1) @binding(2) var a_normal: texture_2d<f32>;
 @group(1) @binding(3) var a_dab: texture_2d<f32>;
-@group(1) @binding(4) var a_depth: texture_depth_2d;
+@group(1) @binding(4) var a_depth: texture_2d<f32>;
 @group(1) @binding(5) var things_lit: texture_2d<f32>;
 const B_REGIONS: u32 = 256u;
 
@@ -392,32 +392,36 @@ fn sky_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
 
 // The lit atlas dab over a pixel, from the tile that things.wgsl found it in.
 fn lit_at(px: vec2<i32>, tile: u32) -> vec4<f32> {
-    let n = tiles.z;
-    let grid = vec2<u32>(tile % n, tile / n);
-    return textureLoad(things_lit, grid * tiles.xy + (vec2<u32>(px) + n - grid) / n, 0);
+    let grid = vec2<u32>(tile % tiles.dab, tile / tiles.dab);
+    let k = dab_over(tiles, scrolled(tiles, vec2<u32>(px)), grid);
+    return textureLoad(things_lit, dab_texel(tiles, k, grid), 0);
 }
 
 // Lights the atlas's dabs, those that show on screen.
 @fragment
 fn fs_things_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let at = vec2<u32>(frag.xy);
-    let d = textureLoad(a_depth, at, 0);
-    if d >= 1.0 {
+    let kept = textureLoad(a_depth, at, 0).r;
+    if kept >= NO_THING {
         discard;
     }
+    let d = kept - tiles.lift;
     let size = vec2<i32>(textureDimensions(g_albedo));
-    let n = i32(tiles.z);
-    let grid = at / tiles.xy;
-    let first = vec2<i32>(at - grid * tiles.xy) * n - n + vec2<i32>(grid);
+    let n = i32(tiles.dab);
+    let grid = at / tiles.side;
+    // The ring starts at the dab over the screen's first pixel.
+    let k = at - grid * tiles.side;
+    let over = select(k, k + tiles.side, k < dab_over(tiles, tiles.scroll, grid));
+    let first = vec2<i32>(over) * n - n + vec2<i32>(grid) - vec2<i32>(tiles.scroll);
     var seen = false;
-    for (var k = 0; k < n * n && !seen; k++) {
-        let px = first + vec2<i32>(k % n, k / n);
+    for (var j = 0; j < n * n && !seen; j++) {
+        let px = first + vec2<i32>(j % n, j / n);
         seen = all(px >= vec2<i32>(0)) && all(px < size) && textureLoad(g_depth, px, 0) == d;
     }
     if !seen {
         discard;
     }
-    let centre = vec2<f32>(grid) + (vec2<f32>(at - grid * tiles.xy) - 0.5) * f32(n);
+    let centre = vec2<f32>(first) + 0.5 * f32(n);
     let dab = dab_unpack(textureLoad(a_dab, at, 0), centre, d);
     return light_thing(textureLoad(a_albedo, at, 0), textureLoad(a_normal, at, 0), dab, clamp(vec2<i32>(floor(centre)), vec2<i32>(0), size - 1), size);
 }

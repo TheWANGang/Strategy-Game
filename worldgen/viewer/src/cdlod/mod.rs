@@ -5,7 +5,7 @@
 //!   3. shadow map: ground mesh, trees, houses, props seen from the sun;
 //!   4. ground light: every dab lit once against the stored world and the shadow map;
 //!   5. G-buffer: trees, houses, props are traced once per dab into an atlas (things.rs), kept
-//!      while the view holds still and laid down first; the ground mesh round them reads its lit
+//!      while the view holds still or pans, and laid down first; the ground mesh round them reads its lit
 //!      dabs, and people, smoke and all else that moves is drawn over both;
 //!   6. compose (cdlod_light.wgsl): borders, weather, sky, and the light on what moves.
 //! Headless tools (snapshots, sweeps, coast evaluation) are in tools.rs.
@@ -53,7 +53,7 @@ mod world_eval;
 
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
 pub use citizens_traders::{Caravan, Consignment, Freight};
-use forest::{Movers, Stage};
+use forest::{Movers, Onto, Stage};
 use gpu::*;
 #[allow(unused_imports)]
 pub use tools::pick_focus_site;
@@ -179,6 +179,16 @@ struct HouseInst {
     seed: [u32; 4],
 }
 
+/// What things standing on the ground are drawn from, besides the place looked at: while it stays the
+/// same, a pan only moves them.
+#[derive(Clone, Copy, PartialEq)]
+struct ThingsKey {
+    view: [f32; 4],
+    settlements_rev: u32,
+    places_rev: i32,
+    roads: (bool, usize),
+}
+
 /// Settlement ground marks for the terrain and tree shaders, in floating-origin local metres:
 /// path segments and plots (yards, gardens, greens). There is room for however many are in
 /// view: the buffer grows (deco.wgsl reads it).
@@ -296,7 +306,10 @@ struct ForestUniform {
     view: [f32; 4],  // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses
     size: [f32; 4],  // xy: G-buffer size, zw: shadow map size
     landmarks: [[f32; 4]; 8],
-    atlas: [f32; 4], // things.rs `atlas_uniform`
+    // things.rs `Sheet`:
+    atlas: [f32; 4],
+    sheet: [f32; 4],
+    seen: [f32; 4],
 }
 
 /// How far the search for places in a parcel has come.
@@ -450,6 +463,9 @@ pub struct CdlodRenderer {
     kept_shadow: Option<KeptShadow>,
     /// What the last frame was drawn from, its clock aside.
     last_inputs: Option<(FrameUniform, Deco, Vec<HouseInst>)>,
+    /// What the things of the last frame were, where the picture lay, and whether trees may be
+    /// missing (forest.rs `Ready::trees_cut`).
+    last_things: Option<(ThingsKey, things::Place, bool)>,
     /// The railways' standing solids as the last frame drew them.
     last_tracks: Vec<u8>,
     /// The last frame's `look_key` (`GroundView::same_look`).
@@ -739,6 +755,7 @@ impl CdlodRenderer {
             last_inputs: None,
             last_tracks: Vec::new(),
             last_look: None,
+            last_things: None,
             settlements_rev: 0,
             at_work: Vec::new(),
             eased_to_s: 0.0,
@@ -1596,8 +1613,7 @@ impl CdlodRenderer {
             .world_size_m(self.world_w_cells, self.world_h_cells);
         // Snap the camera to whole screen pixels, so the world never slides under the pixel
         // grid while panning. Dabs keep their own place in the world at pixel precision.
-        let target_world =
-            snap_to_pixels(target_world, yaw_deg, pitch_deg, half_width_m, out_w, out_h);
+        let (target_world, place) = snap_to_pixels(target_world, yaw_deg, pitch_deg, half_width_m, out_w, out_h);
         let origin = FloatingOrigin::snapped(target_world, 16.0);
         let aspect = out_w as f32 / out_h.max(1) as f32;
         let (view_proj, eye_dir, cam_right, cam_up) =
@@ -1658,6 +1674,7 @@ impl CdlodRenderer {
         });
 
         let tile_rebuilt = self.cached_tile_rect != tile_rect;
+        let ground_anew = self.cached_tile_rect[0].is_nan();
         if tile_rebuilt {
             if self.macro_view.is_some() {
                 self.write_synth_params(queue, tile_rect);
@@ -2039,7 +2056,7 @@ impl CdlodRenderer {
 
         // Trees, houses and props: tree parts round the view and prop sites (forest.rs).
         let forest_top_m = self.max_ground_in(tile_rect) + FOREST_TOP_M + 40.0;
-        let forest::Ready { bg: forest_bg, movers_bg, trees_changed, parts_changed } = self.forest.update(
+        let forest::Ready { bg: forest_bg, trees_changed, parts_changed, places_rev, trees_cut } = self.forest.update(
             device,
             queue,
             &mut encoder,
@@ -2061,6 +2078,7 @@ impl CdlodRenderer {
                 citizen_count,
                 out: [out_w, out_h],
                 dab_px: dab_px(half_width_m, out_w),
+                reach,
                 hearth,
                 marks: [deco_counts[0], deco_counts[1], self.settlements_rev],
                 has_cover: self.cover_view.is_some(),
@@ -2124,8 +2142,8 @@ impl CdlodRenderer {
             });
             spass.set_bind_group(0, &scene_bg, &[]);
             self.ground.draw_shadow(&mut spass, &gf);
-            self.forest.draw(&mut spass, &forest_bg, &house_buf, house_count, half_width_m, true);
-            self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, true);
+            self.forest.draw(&mut spass, &forest_bg, &house_buf, house_count, half_width_m, Onto::Shadow);
+            self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, Onto::Shadow);
             self.cached_shadow_key = shadow_key;
             self.kept_shadow = Some(KeptShadow {
                 target: target_world,
@@ -2165,25 +2183,56 @@ impl CdlodRenderer {
         self.ground.light(&mut encoder, &scene_bg, &gf, self.prof_c(6));
 
         // What stands on the ground, traced once per dab (things.rs), and kept while nothing it is
-        // drawn from changes.
-        let draw_things = |pass: &mut wgpu::RenderPass<'_>| {
-            pass.set_bind_group(0, &scene_bg, &[]);
-            self.forest.draw(pass, &forest_bg, &house_buf, house_count, half_width_m, false);
-            self.forest.draw_rail(pass, &forest_bg, &rail_buf, 0..rail_still, false);
-        };
+        // drawn from changes. A pan keeps it too, but for what comes into view.
         let tracks: &[u8] = bytemuck::cast_slice(&rail.solids[..rail.still]);
         let same_tracks = self.last_tracks == tracks;
         if !same_tracks {
             self.last_tracks = tracks.to_vec();
         }
-        let (out, dab) = ([out_w, out_h], dab_px(half_width_m, out_w));
-        let kept_things = still_things && same_tracks && !parts_changed && self.things.holds(out, dab);
-        let in_atlas = kept_things || {
-            let times = render_times(&self.prof, 9);
-            let drawn = self.things.begin(device, queue, &mut encoder, out, dab, times).map(|mut pass| draw_things(&mut pass));
-            self.things.mark(&mut encoder, self.prof_r(11));
-            drawn.is_some()
+        let things_key = ThingsKey {
+            view: [yaw_deg, pitch_deg, half_width_m, season() as f32],
+            settlements_rev: self.settlements_rev,
+            places_rev,
+            roads: (roads_on, self.played_roads.len()),
         };
+        // Trees that were missing when their strip was drawn show once the window has moved on.
+        let cut = trees_cut || self.last_things.as_ref().is_some_and(|(.., cut)| *cut);
+        let panned = !ground_anew
+            && !(cut && trees_changed)
+            && self.last_things.as_ref().is_some_and(|(k, p, _)| *k == things_key && p.px != place.px);
+        let since = if still_things && same_tracks && !parts_changed {
+            things::Since::Same
+        } else if panned {
+            things::Since::Panned
+        } else {
+            things::Since::Changed
+        };
+        self.last_things = Some((things_key, place, if since == things::Since::Changed { trees_cut } else { cut }));
+        let sheets = self.things.follow(device, queue, [out_w, out_h], dab_px(half_width_m, out_w), place, since);
+        if sheets.is_none() {
+            self.forest.draws_direct(device);
+        }
+        let draw_things = |pass: &mut wgpu::RenderPass<'_>, bg: &wgpu::BindGroup, onto: Onto| {
+            pass.set_bind_group(0, &scene_bg, &[]);
+            self.forest.draw(pass, bg, &house_buf, house_count, half_width_m, onto);
+            self.forest.draw_rail(pass, bg, &rail_buf, 0..rail_still, onto);
+        };
+        let traced = sheets.as_deref().unwrap_or_default();
+        for (k, sheet) in traced.iter().enumerate() {
+            let bg = self.forest.sheet(device, queue, k, sheet);
+            // The timer spans all of them.
+            let times = render_times(&self.prof, 9).map(|mut t| {
+                t.beginning_of_pass_write_index = t.beginning_of_pass_write_index.filter(|_| k == 0);
+                t.end_of_pass_write_index = t.end_of_pass_write_index.filter(|_| k + 1 == traced.len());
+                t
+            });
+            let times = times.filter(|_| k == 0 || k + 1 == traced.len());
+            if let Some(mut pass) = self.things.begin(&mut encoder, sheet, times) {
+                draw_things(&mut pass, &bg, Onto::Atlas);
+            }
+            self.things.paste(&mut encoder, sheet);
+        }
+        self.things.mark(&mut encoder, traced, self.prof_r(11));
 
         // Pass 2: G-buffer of dabs: material, tone, normal, depth, and each pixel's dab centre.
         let g_albedo_view = self.g_albedo_view.as_ref().unwrap();
@@ -2243,16 +2292,16 @@ impl CdlodRenderer {
             });
             rpass.set_bind_group(0, &scene_bg, &[]);
             // Things first: the ground they hide is then never shaded.
-            if in_atlas {
+            if sheets.is_some() {
                 self.things.draw(&mut rpass);
                 rpass.set_bind_group(0, &scene_bg, &[]);
             }
             self.ground.draw(&mut rpass, &gf);
             self.ground.draw_plants(&mut rpass, &gf);
-            if !in_atlas {
-                draw_things(&mut rpass);
+            if sheets.is_none() {
+                draw_things(&mut rpass, &forest_bg, Onto::Picture);
             }
-            self.forest.draw_movers(&mut rpass, &movers_bg, &moving, half_width_m, Stage::Picture);
+            self.forest.draw_movers(&mut rpass, &forest_bg, &moving, half_width_m, Stage::Picture);
         }
 
         // Pass 3: compose the picture from the G-buffer.
@@ -2308,7 +2357,7 @@ impl CdlodRenderer {
                 lpass.set_bind_group(0, &scene_bg, &[]);
                 lpass.set_bind_group(2, &light_bg, &[]);
                 lpass.set_bind_group(3, self.things.lit(), &[]);
-                self.forest.draw_movers(&mut lpass, &movers_bg, &moving, half_width_m, Stage::Light);
+                self.forest.draw_movers(&mut lpass, &forest_bg, &moving, half_width_m, Stage::Light);
             }
         }
 
@@ -2513,9 +2562,12 @@ fn rail_ground_buffer(device: &wgpu::Device, words: &[u32]) -> wgpu::Buffer {
 /// The tree sites round the view: the first lattice cell and the side in cells. A square
 /// that holds the view's ground footprint at any turn, plus room for trees standing just
 /// outside it whose crowns or shadows reach in; it moves in whole steps.
-fn tree_window(target_world: DVec3, half_width_m: f32, aspect: f32, pitch_deg: f32) -> ([i64; 2], u32) {
-    let hw = half_width_m as f64;
-    let hd = hw / aspect.max(0.1) as f64 / (pitch_deg as f64).to_radians().sin().max(0.2);
+fn tree_window(target_world: DVec3, half_width_m: f32, [out_w, out_h]: [u32; 2], pitch_deg: f32) -> ([i64; 2], u32) {
+    // Things are also drawn a little beyond the picture (things.rs).
+    let beyond = things::beyond_px([out_w, out_h], dab_px(half_width_m, out_w)) as f64;
+    let m = half_width_m as f64 * 2.0 / out_w.max(1) as f64;
+    let hw = half_width_m as f64 + beyond * m;
+    let hd = (out_h as f64 * 0.5 + beyond) * m / (pitch_deg as f64).to_radians().sin().max(0.2);
     let r = (hw * hw + hd * hd).sqrt() + 150.0;
     let step = TREE_WINDOW_STEP as f64 * FOREST_SPACING_M;
     let side_cells = ((2.0 * r + step) / FOREST_SPACING_M).ceil() as i64;
@@ -2526,6 +2578,17 @@ fn tree_window(target_world: DVec3, half_width_m: f32, aspect: f32, pitch_deg: f
         c.div_euclid(TREE_WINDOW_STEP) * TREE_WINDOW_STEP - side / 2
     };
     ([snap(target_world.x), snap(target_world.z)], side as u32)
+}
+
+/// Whether every tree that shows over the ground at `corners` (world m) stands in the window.
+fn window_holds(cell0: [i64; 2], side: u32, corners: &[[f32; 2]; 4]) -> bool {
+    const ROOM_M: f64 = 60.0; // a tree shows a way off its foot
+    corners.iter().all(|c| {
+        (0..2).all(|a| {
+            let (at, lo) = (f64::from(c[a]), cell0[a] as f64 * FOREST_SPACING_M);
+            at - ROOM_M >= lo && at + ROOM_M <= lo + f64::from(side) * FOREST_SPACING_M
+        })
+    })
 }
 
 /// Share of the forest drawn as single trees rather than as a canopy height field, by the
@@ -2893,9 +2956,10 @@ fn hearth_site(
     DVec3::new(site.x, 0.0, site.y)
 }
 
-/// Moves `target` (ground plane, canonical metres) to the nearest position whose view puts
-/// every world point at the same place within its screen pixel. Orthographic, so a
-/// whole-pixel camera move is a whole-pixel image move: panning never resamples the world.
+/// Moves `target` (canonical metres) to the nearest position whose view puts every world point at
+/// the same place within its screen pixel, and tells where the picture then lies. Orthographic, so
+/// a whole-pixel camera move is a whole-pixel image move: panning never resamples the world, nor
+/// does the height, which follows the ground (view.rs `settle`).
 fn snap_to_pixels(
     target: DVec3,
     yaw_deg: f32,
@@ -2903,17 +2967,22 @@ fn snap_to_pixels(
     half_width_m: f32,
     out_w: u32,
     out_h: u32,
-) -> DVec3 {
+) -> (DVec3, things::Place) {
     let (sy, cy) = (yaw_deg as f64).to_radians().sin_cos();
-    let sp = (pitch_deg as f64).to_radians().sin();
+    let (sp, cp) = (pitch_deg as f64).to_radians().sin_cos();
     let half_h = half_width_m as f64 * out_h as f64 / out_w.max(1) as f64;
     let ax = 2.0 * half_width_m as f64 / out_w.max(1) as f64; // metres per pixel across
     let ay = 2.0 * half_h / out_h.max(1) as f64 / sp.max(0.05); // ground metres per pixel up
+    let az = ax / cp.max(0.05); // metres of height per pixel up
     let right = DVec3::new(cy, 0.0, -sy);
     let fwd = DVec3::new(-sy, 0.0, -cy);
     let (r, f) = (target.dot(right), target.dot(fwd));
-    let (rs, fs) = ((r / ax).round() * ax, (f / ay).round() * ay);
-    target + right * (rs - r) + fwd * (fs - f)
+    let (nr, nf, ny) = ((r / ax).round(), (f / ay).round(), (target.y / az).round());
+    let at = target + right * (nr * ax - r) + fwd * (nf * ay - f) + DVec3::Y * (ny * az - target.y);
+    let (_, near, far) = config::ortho_depth(half_width_m);
+    let into = fwd * cp - DVec3::Y * sp;
+    let place = things::Place { px: [nr as i64, -(nf + ny) as i64], depth: at.dot(into) / f64::from(far - near) };
+    (at, place)
 }
 
 #[cfg(test)]
@@ -2951,7 +3020,7 @@ mod tests {
         let half_w = 1_700.0_f32;
         let p = DVec3::new(20_123.4, 0.0, 15_876.5);
         let frac = |target: DVec3| {
-            let t = snap_to_pixels(target, 45.0, 36.0, half_w, w, h);
+            let (t, _) = snap_to_pixels(target, 45.0, 36.0, half_w, w, h);
             let o = FloatingOrigin::snapped(t, 16.0);
             let (vp, ..) = o.ortho_view_proj(t, 45.0, 36.0, half_w, w as f32 / h as f32);
             let c = vp * o.to_local(p).extend(1.0);
@@ -2962,7 +3031,7 @@ mod tests {
         for k in 1..20 {
             let b = frac(DVec3::new(
                 20_000.0 + k as f64 * 3.37,
-                0.0,
+                k as f64 * 0.71,
                 16_000.0 - k as f64 * 2.11,
             ));
             let d = (
@@ -2976,17 +3045,40 @@ mod tests {
         }
     }
 
+    /// The picture moves by as many pixels, and as deep, as `Place` says.
+    #[test]
+    fn the_picture_lies_where_its_place_says() {
+        let (w, h, half_w) = (1280_u32, 720_u32, 900.0_f32);
+        let p = DVec3::new(20_123.4, 31.0, 15_876.5);
+        for yaw in [0.0_f32, 45.0, 210.0] {
+            let seen = |target: DVec3| {
+                let (t, place) = snap_to_pixels(target, yaw, 36.0, half_w, w, h);
+                let o = FloatingOrigin::snapped(t, 16.0);
+                let (vp, ..) = o.ortho_view_proj(t, yaw, 36.0, half_w, w as f32 / h as f32);
+                let c = (vp * o.to_local(p).extend(1.0)).as_dvec4();
+                ([(c.x + 1.0) * 0.5 * f64::from(w), (1.0 - c.y) * 0.5 * f64::from(h), c.z], place)
+            };
+            let (a, at_a) = seen(DVec3::new(20_000.0, 12.0, 16_000.0));
+            let (b, at_b) = seen(DVec3::new(20_140.0, 95.0, 15_910.0));
+            for k in 0..2 {
+                let moved = (at_b.px[k] - at_a.px[k]) as f64;
+                assert!(moved != 0.0 && (a[k] - b[k] - moved).abs() < 0.02, "yaw {yaw}: {a:?} {b:?}");
+            }
+            assert!((a[2] - b[2] - (at_b.depth - at_a.depth)).abs() < 1e-6, "yaw {yaw}: {a:?} {b:?}");
+        }
+    }
+
     /// The tree window holds the view's footprint at every turn and keeps its cells while
     /// the camera moves within a step.
     #[test]
     fn tree_window_covers_the_view_and_stays_put() {
         for hw in [150.0f32, 1_500.0, 2_800.0] {
-            let (_, side) = tree_window(DVec3::ZERO, hw, 16.0 / 9.0, 36.0);
+            let (_, side) = tree_window(DVec3::ZERO, hw, [1920, 1080], 36.0);
             let hd = hw as f64 / (16.0 / 9.0) / 36f64.to_radians().sin();
             let reach = (hw as f64).hypot(hd);
             for k in 0..400 {
                 let t = DVec3::new(30_000.0 + k as f64 * 37.3, 0.0, 51_000.0 - k as f64 * 21.7);
-                let (c, s) = tree_window(t, hw, 16.0 / 9.0, 36.0);
+                let (c, s) = tree_window(t, hw, [1920, 1080], 36.0);
                 assert_eq!(s, side);
                 let span = s as f64 * FOREST_SPACING_M;
                 for (v, c0) in [(t.x, c[0]), (t.z, c[1])] {
@@ -2995,8 +3087,8 @@ mod tests {
                 }
             }
         }
-        let a = tree_window(DVec3::new(30_000.0, 0.0, 30_000.0), 1_500.0, 1.5, 36.0);
-        let b = tree_window(DVec3::new(30_010.0, 0.0, 29_990.0), 1_500.0, 1.5, 36.0);
+        let a = tree_window(DVec3::new(30_000.0, 0.0, 30_000.0), 1_500.0, [1500, 1000], 36.0);
+        let b = tree_window(DVec3::new(30_010.0, 0.0, 29_990.0), 1_500.0, [1500, 1000], 36.0);
         assert_eq!(a, b);
         assert_eq!(tree_share(5.0), 1.0);
         assert_eq!(tree_share(40.0), 0.0);

@@ -65,6 +65,13 @@ fn camera(kind: &str, f: usize, step: f64, at: DVec3, half: f32) -> (DVec3, f32,
         "whip" => (flung, zoomed(3.0 * s), keyed),
         // Across the view and a little down it: a screen's width in about three seconds.
         "pan" => (at + DVec3::new(0.62, 0.0, 0.16) * half as f64 * t, half, 45.0),
+        // Once round in two seconds, so that the view comes in from every side.
+        "circle" => {
+            let (sin, cos) = (t * std::f64::consts::PI).sin_cos();
+            (at + DVec3::new(sin, 0.0, 1.0 - cos) * 0.5 * half as f64, half, 45.0)
+        }
+        // As "pan", up a slope: the height looked at follows the ground (view.rs `settle`).
+        "climb" => (at + DVec3::new(0.62, 0.11, 0.16) * half as f64 * t, half, 45.0),
         // Twice as close, or as far, in a second.
         "zoom" => (at, (half * 2f32.powf(t as f32)).clamp(MIN_HALF_W_M, MAX_HALF_W_M), 45.0),
         "zoom-in" => (at, zoomed(-t), 45.0),
@@ -157,7 +164,7 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
                     for f in 0..frames + 2 {
                         let k = f.saturating_sub(1);
                         let (mut at, hw, yaw) = camera(kind, k, step, focus, half);
-                        at.y = ground(focus, half);
+                        at.y += ground(focus, half) - focus.y;
                         if fresh {
                             r.ground.forget();
                             r.forest.invalidate();

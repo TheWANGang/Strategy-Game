@@ -136,6 +136,15 @@ fn trace_house(ro: vec3<f32>, rd: vec3<f32>, h: HouseF, ground: vec2<f32>) -> f3
 
 @fragment
 fn fs_house(i: HouseV) -> GOut {
+    return house_dab(i);
+}
+
+@fragment
+fn fs_house_atlas(i: HouseV) -> AtlasOut {
+    return atlas_out(house_dab(i));
+}
+
+fn house_dab(i: HouseV) -> GOut {
     let h = house_of(i);
     // One dab grid per house, anchored at its middle.
     let f = house_frame(h, ground_of(i));

@@ -34,6 +34,7 @@ pub const LIGHT: &str = concat!(
     art!("weather.wgsl"),
     include_str!("frame.wgsl"),
     include_str!("noise.wgsl"),
+    include_str!("atlas.wgsl"),
     include_str!("cdlod_light.wgsl")
 );
 
@@ -85,14 +86,14 @@ pub const FOREST: &str = concat!(
     include_str!("bird_fields.wgsl")
 );
 
-pub const THINGS: &str = include_str!("things.wgsl");
+pub const THINGS: &str = concat!(include_str!("atlas.wgsl"), include_str!("things.wgsl"));
 
 pub const ALL: [&str; 5] = [TERRAIN, LIGHT, TREE_PARTS, FOREST, THINGS];
 
 /// The files of each module, relative to the viewer crate, in the order of the consts above.
 const FILES: [&[&str]; 5] = [
     &["art/materials.wgsl", "art/light.wgsl", "art/weather.wgsl", "art/ground.wgsl", "art/farms.wgsl", "src/cdlod/cover.wgsl", "src/cdlod/canopy.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/rail_ground.wgsl", "src/cdlod/synth.wgsl", "src/cdlod/deco.wgsl", "src/cdlod/cdlod.wgsl", "src/cdlod/ground_expand.wgsl", "src/cdlod/ground_material.wgsl", "src/cdlod/ground_light.wgsl", "src/cdlod/ground_surface.wgsl", "src/cdlod/ground_plants.wgsl"],
-    &["art/materials.wgsl", "art/light.wgsl", "art/weather.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/cdlod_light.wgsl"],
+    &["art/materials.wgsl", "art/light.wgsl", "art/weather.wgsl", "src/cdlod/frame.wgsl", "src/cdlod/noise.wgsl", "src/cdlod/atlas.wgsl", "src/cdlod/cdlod_light.wgsl"],
     &[
         "art/materials.wgsl",
         "src/cdlod/cover.wgsl",
@@ -137,7 +138,7 @@ const FILES: [&[&str]; 5] = [
         "src/cdlod/citizen_fields.wgsl",
         "src/cdlod/bird_fields.wgsl",
     ],
-    &["src/cdlod/things.wgsl"],
+    &["src/cdlod/atlas.wgsl", "src/cdlod/things.wgsl"],
 ];
 
 /// Shaders for the next renderer made come from this viewer crate dir (`--anim-ab`'s A side).
