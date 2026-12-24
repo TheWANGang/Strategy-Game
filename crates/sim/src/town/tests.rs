@@ -270,7 +270,7 @@ fn a_full_workplace_makes_its_output_and_fewer_hands_a_share() {
     set(&mut w, Job::Builder, 8);
     days(&mut w, 7);
     for (job, n, output) in [
-        (Job::Farmer, 4, 15),
+        (Job::Farmer, 4, 18),
         (Job::Woodcutter, 2, 10),
         (Job::Hunter, 3, 20),
     ] {
@@ -665,7 +665,7 @@ fn the_unhappy_work_slower() {
         }
         w.makes(Job::Farmer)
     };
-    assert_eq!([at(1000), at(500), at(499), at(249)], [15, 15, 13, 12]);
+    assert_eq!([at(1000), at(500), at(499), at(249)], [18, 18, 16, 14]);
     // One builder at 90% does nine days' work in ten, no more and no less.
     let mut w = village();
     build(&mut w, 2, BuildingKind::Church);
@@ -767,7 +767,7 @@ fn who_can_read_does_a_tenth_more_whatever_the_job() {
     set(&mut w, Job::Builder, 0);
     teach(&mut w, 5);
     for (job, n, full) in [
-        (Job::Farmer, 4, 15_000),
+        (Job::Farmer, 4, 18_000),
         (Job::Woodcutter, 2, 10_000),
         (Job::Hunter, 3, 20_000),
     ] {
@@ -1665,14 +1665,14 @@ fn tools_double_farms_and_then_quarries() {
     at_work(&mut w, Job::Farmer, 8);
     at_work(&mut w, Job::Digger, 10);
     let makes = |w: &Town| (w.makes(Job::Farmer), w.makes(Job::Digger));
-    assert_eq!(makes(&w), (30, 40));
+    assert_eq!(makes(&w), (36, 40));
     w.add_stock(Good::Tools, 1);
-    assert_eq!(makes(&w), (45, 40), "one farm of two");
+    assert_eq!(makes(&w), (54, 40), "one farm of two");
     assert_eq!(w.wears_out(Job::Farmer), (1, 2));
     w.add_stock(Good::Tools, 1);
-    assert_eq!(makes(&w), (60, 40));
+    assert_eq!(makes(&w), (72, 40));
     w.add_stock(Good::Tools, 5);
-    assert_eq!(makes(&w), (60, 80));
+    assert_eq!(makes(&w), (72, 80));
     assert_eq!(w.flow(Good::Tools), (0, 3), "one each a day");
     w.step(&[]);
     assert_eq!(has(&w, Good::Tools), 4);

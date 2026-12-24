@@ -309,7 +309,7 @@ impl BuildingKind {
     #[must_use]
     pub const fn output(self) -> u32 {
         match self {
-            Self::Farm => 15,
+            Self::Farm => 18,
             Self::Orchard => 12,
             // A blacksmith's tools do for ten farms.
             Self::WoodcuttersHut | Self::AnimalFarm | Self::Fishery | Self::Blacksmith => 10,
