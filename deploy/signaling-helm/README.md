@@ -23,6 +23,10 @@ secret, or use a `LoadBalancer` service and terminate TLS separately. The
 signaling process speaks plain WebSocket; an ingress should terminate TLS and
 forward WebSocket upgrades for clients using `wss://`.
 
+Kubernetes readiness and liveness probes use the lightweight `/healthz` HTTP
+endpoint on the metrics port, rather than opening an incomplete WebSocket
+handshake on the signaling port.
+
 This server keeps peer membership in memory. Keep `replicaCount` at `1` unless
 the server is changed to share state across replicas. The deployment uses a
 `Recreate` strategy to avoid overlapping pods during updates.
