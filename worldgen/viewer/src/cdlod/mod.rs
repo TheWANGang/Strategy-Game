@@ -2593,10 +2593,13 @@ impl CdlodRenderer {
         for sy in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
             for sx in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
                 let p0 = at + cam_right * (sx * half_width_m) + cam_up * (sy * hh);
-                let mut t = max_t;
+                // Measured from where the line of sight meets level ground, which from the edges
+                // of a wide view is a long way off.
+                let mid_t = (at.y - p0.y) / eye_dir.y.max(0.2);
+                let mut t = mid_t + max_t;
                 let mut above = (p0 + eye_dir * t).y;
                 let mut met = false;
-                while t >= -max_t {
+                while t >= mid_t - max_t {
                     let p = p0 + eye_dir * t;
                     let (low, high) = band(p.x, p.z);
                     if met && p.y < low {
@@ -2617,7 +2620,7 @@ impl CdlodRenderer {
         if reach.along[0] > reach.along[1] {
             reach.along = [-level, level];
         }
-        reach
+        reach.within([self.world_w_cells as f32 * cell, self.world_h_cells as f32 * cell])
     }
 }
 

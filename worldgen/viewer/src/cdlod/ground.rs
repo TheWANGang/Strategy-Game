@@ -10,6 +10,8 @@ use super::gpu::*;
 
 /// The surface mesh puts a vertex every this many lattice points, in 8x8-quad tiles.
 const MESH_STEP: i32 = 4;
+/// The least margin round the ground in view (points): the neighbours a dab's light and slope read.
+const LEAST_MARGIN: f32 = 12.0;
 /// Indices of one 8x8-quad tile.
 const TILE_INDICES: u32 = 384;
 /// The point store's sides grow in steps of this many lattice points.
@@ -148,6 +150,25 @@ pub(super) struct GroundReach {
     pub margin: f32,
 }
 
+impl GroundReach {
+    /// Less what lies beyond the world (sides in m): there is no ground there.
+    pub fn within(mut self, world_m: [f32; 2]) -> Self {
+        let [dx, dz] = self.toward_eye;
+        let corners = [[0.0, 0.0], [world_m[0], 0.0], [0.0, world_m[1]], world_m].map(|c| [c[0] - self.at[0], c[1] - self.at[1]]);
+        let along = corners.map(|[x, z]| x * dx + z * dz);
+        let across = corners.map(|[x, z]| (z * dx - x * dz).abs());
+        let most = |v: [f32; 4]| v.into_iter().fold(f32::MIN, f32::max);
+        let first = self.along[0].max(-most(along.map(|a| -a)));
+        let last = self.along[1].min(most(along));
+        if first < last {
+            self.along = [first, last];
+        }
+        // (Tufts are looked for across the whole of a close view.)
+        self.half_across = self.half_across.min(most(across).max(500.0));
+        self
+    }
+}
+
 /// Where the lattice window lies: its first point, sides, lean and mesh tiles
 /// (ground_expand.wgsl `Lattice`, `lat_shift`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -258,14 +279,36 @@ impl Window {
         p
     }
 
+    /// The lattice for a view, within `max_points`: its spacing is 2^(k - 1) m, and `grow` of its
+    /// finer points have grown in (0..1). Where a big screen's finer points do not all fit, they
+    /// come in later in the zoom; until then the coarser ones, a little larger than an art pixel,
+    /// stand alone. No ground in view is ever left out for want of room.
+    fn lattice(reach: &GroundReach, art_px_m: f32, max_points: i64) -> (f32, f32, Window) {
+        let f = art_px_m.log2();
+        let (mut k, mut grow) = (f.ceil(), f.ceil() - f);
+        loop {
+            let fine = (k - 1.0).exp2();
+            let least = Self::over(reach, LEAST_MARGIN * fine, fine).points();
+            // From which `grow` on they fit: the view's points go with the square of the zoom.
+            // (With a little over, as a window grows by whole tiles.)
+            let from = grow + 0.5 * (1.06 * least as f32 / max_points as f32).log2();
+            if grow >= from {
+                // All in by the end of the octave, though never in under half of one.
+                let from = from.max(0.0);
+                let span = (1.0 - from).max(0.5);
+                return (k, ((grow - from) / span).clamp(0.0, 1.0), Self::place(reach, fine, max_points));
+            }
+            (k, grow) = (k + 1.0, grow + 1.0);
+        }
+    }
+
     /// The window for a view, within `max_points`: with as much margin as there is room for.
     fn place(reach: &GroundReach, fine: f32, max_points: i64) -> Window {
         let whole = Self::over(reach, reach.margin, fine);
         if whole.points() <= max_points {
             return whole;
         }
-        // The least margin: the neighbours a dab's light and slope read.
-        let least = 12.0 * fine;
+        let least = LEAST_MARGIN * fine;
         for k in (0..8).rev() {
             let w = Self::over(reach, least + (reach.margin - least).max(0.0) * k as f32 / 8.0, fine);
             if w.points() <= max_points {
@@ -661,7 +704,7 @@ impl Ground {
         }
     }
 
-    /// Places the lattice over the ground the view can show (spacing and growth as `dab_at`)
+    /// Places the lattice over the ground the view can show (`Window::lattice`)
     /// and makes the frame's bindings.
     pub fn prepare(
         &mut self,
@@ -672,14 +715,11 @@ impl Ground {
         shadow_samp: &wgpu::Sampler,
         palette_view: &wgpu::TextureView,
     ) -> GroundFrame {
-        let f = v.art_px_m.max(GROUND_PX_MIN_M).log2();
-        let k = f.ceil();
-        let fine = (k - 1.0).exp2();
-        let grow = k - f;
         // Never past what one storage binding holds (64 B a point).
         let bound = (device.limits().max_storage_buffer_binding_size as i64) / 64;
         // (Whole blocks round a window take a few percent more points than it has.)
-        let win = Window::place(&v.reach, fine, STORE_MAX_POINTS.min(bound * 9 / 10));
+        let (k, grow, win) = Window::lattice(&v.reach, v.art_px_m.max(GROUND_PX_MIN_M), STORE_MAX_POINTS.min(bound * 9 / 10));
+        let fine = (k - 1.0).exp2();
         let moved = self.window != Some(win);
         self.window = Some(win);
         // The window's sides change with every bit of zoom, so the store has its own. New sides
@@ -1172,6 +1212,52 @@ mod tests {
         assert!(marked(-10.0, 1000.0) && marked(-12.9, 1000.0) && marked(-10.0, 1002.9));
         assert!(!marked(10.0, 1000.0) && !marked(-10.0, 1020.0));
         assert_eq!(moved_cells(&[], 4.0), [0; 128]);
+    }
+
+    /// Trimming a view to the world loses none of the world.
+    #[test]
+    fn a_reach_within_the_world_keeps_its_ground() {
+        let world = [6_000.0, 4_000.0];
+        for yaw in (0..360).step_by(15) {
+            let mut r = reach(yaw as f32, [-20_000.0, 20_000.0]);
+            (r.at, r.half_across) = ([5_000.0, 700.0], 20_000.0);
+            let r = r.within(world);
+            assert!(r.along[1] - r.along[0] < 7_300.0);
+            for c in [[0.0, 0.0], [6_000.0, 0.0], [0.0, 4_000.0], world] {
+                let [x, z] = [c[0] - r.at[0], c[1] - r.at[1]];
+                let [dx, dz] = r.toward_eye;
+                let (a, b) = (x * dx + z * dz, (z * dx - x * dz).abs());
+                assert!(a >= r.along[0] - 1.0 && a <= r.along[1] + 1.0 && b <= r.half_across + 1.0, "yaw {yaw}");
+            }
+        }
+    }
+
+    /// Every screen shows all of its ground at every zoom, whatever the store holds, and the
+    /// finer points come and go at nothing.
+    #[test]
+    fn no_ground_in_view_is_left_out() {
+        for max_points in [STORE_MAX_POINTS, (128 << 20) / 64 * 9 / 10] {
+            for [w, h] in [[960.0f32, 600.0], [1390.0, 1606.0], [2816.0, 1762.0], [3840.0, 2160.0]] {
+                let mut last: Option<(f32, f32)> = None;
+                for i in 0..400 {
+                    let half = 70.0 * (i as f32 / 48.0).exp2();
+                    let level = half * h / w / 0.588 + 12.0;
+                    let mut r = reach([0.0, 20.0, 45.0][i % 3 * usize::from(i % 7 == 0)], [-level, level * 1.1]);
+                    r.half_across = half;
+                    r.margin = 0.25 * half + 24.0;
+                    let (k, grow, win) = Window::lattice(&r, half * 6.0 / w, max_points);
+                    let [first, end, across] = [win.strip[4], win.strip[5], win.strip[6]];
+                    assert!(first <= -level && end >= level * 1.1 && across >= half, "{w}x{h}, {half} m: {:?}", win.strip);
+                    assert!(win.points() <= max_points && (0.0..=1.0).contains(&grow));
+                    if let Some((k0, g0)) = last.filter(|_| i % 7 > 1) {
+                        // (A step of the zoom is 1/48 octave.)
+                        let jump = if k == k0 { (grow - g0).abs() } else { g0 + (1.0 - grow) };
+                        assert!(jump < 0.3 && k >= k0, "{w}x{h}, {half} m: {k0} {g0} to {k} {grow}");
+                    }
+                    last = Some((k, grow));
+                }
+            }
+        }
     }
 
     /// The store holds any window at once: no two of its points share a slot.

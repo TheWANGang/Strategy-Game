@@ -27,11 +27,10 @@ fn dab_grown(c: vec2<i32>, k: f32, grow: f32) -> f32 {
 //
 // `to_px` maps a ground offset (m) to a screen offset (pixels) on the fragment's tangent
 // plane: the inverse of the screen-space derivative of the ground position.
-fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>, art_px_m: f32) -> vec2<f32> {
-    let f = log2(max(art_px_m, 0.05));
-    let k = ceil(f);
-    let fine = exp2(k - 1.0);
-    let grow = k - f; // 0: only the coarse lattice; 1: the whole fine lattice
+fn dab_at(xz: vec2<f32>, to_px: mat2x2<f32>) -> vec2<f32> {
+    let k = lat.b.y;
+    let fine = lat.b.x;
+    let grow = lat.b.z; // 0: only the coarse lattice; 1: the whole fine lattice
     let base = vec2<i32>(round(xz / fine));
     var best = xz;
     var best_d = 1e9;
@@ -124,8 +123,7 @@ fn fs_lattice(i: GridOut) -> GOut {
     let jy = dpdy(i.world_xz);
     let det = jx.x * jy.y - jy.x * jx.y;
     let to_px = mat2x2<f32>(vec2<f32>(jy.y, -jx.y), vec2<f32>(-jy.x, jx.x)) * (1.0 / select(det, 1e-6, abs(det) < 1e-9));
-    let art = max(u.eye.w, GROUND_PX_MIN_M);
-    let xz = dab_at(i.world_xz, to_px, art);
+    let xz = dab_at(i.world_xz, to_px);
     let fine = lat.b.x;
     let c = vec2<i32>(round(xz / fine));
     var pt = lat_pts[lat_slot(c)];
