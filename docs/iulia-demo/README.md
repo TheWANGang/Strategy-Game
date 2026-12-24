@@ -55,6 +55,7 @@ its merchant is already in your village.
   themselves: the best paid of what is open to them. Those without one gather their own food and wood.
 - **You pay everybody who works,** and get what they spend at the market. Once a week salaries follow prices by themselves, so people
   go where something is short. Drag a salary to set it yourself, and tick "auto" to let it go again.
+  Tick "subsidy" to have a job always pay enough to fill its posts, which suits priests and teachers.
 - **Growing too much is no disaster:** farmers keep their jobs and get enough to live on. Food just gets cheap, so you
   earn less from it, and some goes bad.
 - **Keep food cheap.** Prices rise when a good runs short and fall when it piles up. When food is dear, people have less
@@ -206,7 +207,11 @@ A command economy: the player's treasury owns every good and pays everybody who 
    - It is always a fifth more than living costs, however much there is of what they make, so that it still does when
      something gets dearer during the week.
    - While the treasury holds less than 20 days of salaries, automatic ones come down towards that.
-   - One the player sets is the same in all villages. Automatic ones follow each village's own prices.
+   - A job can be **subsidised** ("subsidy" in the panel). If it has empty posts and nobody idle to fill them, or another job
+     could draw its people away, its automatic salary goes 0.10 above that other job's. It rises the same day, and comes
+     down with the others once a week. This cannot get people a job they are not able to do, or keep them where there
+     is no food or firewood to buy. Subsidised jobs do not outbid each other. Setting a salary by hand ends it.
+   - One the player sets is the same in all villages, and so is a subsidy. Automatic ones follow each village's own prices.
 4. **Savings tax** takes a share of the money people have left each evening, set by class (5% to begin with).
 
 - The treasury starts with 500 coins and is shared by all your villages. The neighbour has its own. Everybody comes with 20, and

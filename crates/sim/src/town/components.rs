@@ -916,6 +916,8 @@ pub struct Village {
     pub taxes: [Permille; Class::ALL.len()],
     /// Which salaries follow from what the job makes, as the player has not set them.
     pub auto_pay: [bool; Job::ALL.len()],
+    /// Which of those rise as far as it takes to fill the posts.
+    pub subsidised: [bool; Job::ALL.len()],
     /// Thousandths of each good that have gone bad and do not make a whole one yet.
     pub spoilt: [u32; Good::ALL.len()],
     /// What each good costs here.
@@ -989,7 +991,7 @@ impl StateHash for Village {
         {
             h.write_u32(days);
         }
-        for auto in self.auto_pay {
+        for auto in self.auto_pay.into_iter().chain(self.subsidised) {
             auto.hash_into(h);
         }
         for t in self.taxes {

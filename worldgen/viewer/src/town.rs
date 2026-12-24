@@ -528,7 +528,7 @@ impl TownPlay {
 
     fn order(&mut self, c: Command) {
         // What jobs pay and what is taxed is the same in all villages.
-        let everywhere = matches!(c, Command::SetSalary { .. } | Command::SetAutoSalary { .. } | Command::SetTax { .. });
+        let everywhere = matches!(c, Command::SetSalary { .. } | Command::SetAutoSalary { .. } | Command::SetSubsidy { .. } | Command::SetTax { .. });
         let ours = (0..self.villages.len()).filter(|k| self.county.is_players(*k) && (everywhere || *k == self.here));
         let refused = ours.collect::<Vec<_>>().into_iter().find_map(|k| self.county.towns[k].apply(&c).err());
         self.refusal = refused.map(refusal);
@@ -1026,7 +1026,7 @@ impl TownPlay {
         let mut order = None;
         let living = self.town().living();
         let mut unwanted = Vec::new();
-        egui::Grid::new("jobs").num_columns(6).show(ui, |ui| {
+        egui::Grid::new("jobs").num_columns(7).show(ui, |ui| {
             let small = |text: &str| egui::RichText::new(text).weak().small();
             ui.label("");
             ui.label("");
@@ -1034,6 +1034,7 @@ impl TownPlay {
             ui.label("");
             ui.label(small("you pay")).on_hover_text("Coins a day for each, out of the treasury");
             ui.label(small("auto")).on_hover_text("Whether a salary follows the price of what they make, by itself. It then changes once a week");
+            ui.label(small("subsidy")).on_hover_text("Whether a job is subsidised: you pay whatever it takes to have all its posts filled");
             ui.end_row();
             // Jobs that need what the parcel does not have are left out.
             // So are those the player has not come to yet.
@@ -1068,6 +1069,11 @@ impl TownPlay {
                 if ui.checkbox(&mut auto, "").on_hover_text(hint).changed() {
                     let pay = self.town().salary(job);
                     order = Some(if auto { Command::SetAutoSalary { job } } else { Command::SetSalary { job, pay } });
+                }
+                let mut fill = self.town().is_subsidised(job);
+                let hint = "Subsidise it: the automatic salary rises as far as it takes to fill all the posts, a little above what other jobs pay. Good for priests and teachers. Nobody comes if nobody can do the job, or if there is no food or firewood to buy";
+                if ui.checkbox(&mut fill, "").on_hover_text(hint).changed() {
+                    order = Some(Command::SetSubsidy { job, on: fill });
                 }
                 if posts > now && self.town().salary(job) < least_for(job, living) {
                     unwanted.push(job);
@@ -1982,6 +1988,8 @@ mod tests {
         for ours in ["Treasury", "Jobs", "Found a new village", "Send to"] {
             assert!(!text.contains(ours), "{ours}");
         }
+        p.order(Command::SetSubsidy { job: Job::Priest, on: true });
+        assert_eq!([0, 1].map(|k| p.county.towns[k].is_subsidised(Job::Priest)), [true, false]);
         // Nor is there word of it when only the neighbour is left.
         for (_, g) in p.county.towns[0].groups.iter_mut() {
             g.amount = 0;

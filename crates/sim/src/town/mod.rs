@@ -97,6 +97,9 @@ pub enum Command {
     SetTax { class: Class, rate: Permille },
     /// Leaves what a job pays to itself again, after [`Command::SetSalary`].
     SetAutoSalary { job: Job },
+    /// Whether what a job pays rises by itself as far as it takes to have all its posts filled.
+    /// That makes it automatic, and [`Command::SetSalary`] ends it.
+    SetSubsidy { job: Job, on: bool },
     /// Whether the village starts farms by itself when more people are asked for who work on one.
     SetBuildsFarms { on: bool },
 }
@@ -350,6 +353,7 @@ impl Town {
                 if let Some((_, v)) = self.village.iter_mut().next() {
                     v.salaries[job as usize] = pay.min(MOST_PAY);
                     v.auto_pay[job as usize] = false;
+                    v.subsidised[job as usize] = false;
                 }
             }
             Command::SetTax { class, rate } => {
@@ -360,6 +364,13 @@ impl Town {
             Command::SetAutoSalary { job } => {
                 if let Some((_, v)) = self.village.iter_mut().next() {
                     v.auto_pay[job as usize] = true;
+                }
+                self.set_fair_salary(job);
+            }
+            Command::SetSubsidy { job, on } => {
+                if let Some((_, v)) = self.village.iter_mut().next() {
+                    v.subsidised[job as usize] = on;
+                    v.auto_pay[job as usize] |= on;
                 }
                 self.set_fair_salary(job);
             }

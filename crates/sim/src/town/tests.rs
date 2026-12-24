@@ -2580,3 +2580,88 @@ fn a_village_can_be_founded_past_a_neighbour() {
     assert_eq!(c.towns[k].population(), people, "its own stay");
     assert_eq!(c.towns[2].population(), FIRST_PEOPLE);
 }
+
+/// A village where all have work, and a church with two posts that nobody has taken.
+fn no_priests() -> Town {
+    let mut w = settled();
+    w.set_treasury(100_000 * market::COIN);
+    w.add_stock(Good::Grain, 3_000);
+    w.add_stock(Good::Wood, 3_000);
+    set(&mut w, Job::Farmer, 0);
+    works(&mut w, 4, BuildingKind::Church);
+    set(&mut w, Job::Priest, 0);
+    set(&mut w, Job::Farmer, 4);
+    let left = w.idle();
+    set(&mut w, Job::Hunter, left);
+    for job in [Job::Farmer, Job::Hunter, Job::Woodcutter] {
+        order(&mut w, Command::SetSalary { job, pay: 900 });
+    }
+    order(&mut w, Command::SetAutoSalary { job: Job::Priest });
+    set(&mut w, Job::Priest, 2);
+    assert_eq!((w.idle(), w.workers(Job::Priest)), (0, 0));
+    w
+}
+
+#[test]
+fn a_subsidised_job_pays_what_it_takes_to_fill_it() {
+    let job = Job::Priest;
+    let mut without = no_priests();
+    days(&mut without, 5);
+    assert_eq!(without.workers(job), 0, "others pay far more");
+    let mut w = no_priests();
+    let fair = w.salary(job);
+    order(&mut w, Command::SetSubsidy { job, on: true });
+    assert!(w.is_subsidised(job) && w.is_auto_pay(job));
+    assert!(
+        w.salary(job) > 900 && w.salary(job) < 950,
+        "no more than it takes"
+    );
+    days(&mut w, 5);
+    assert_eq!(w.workers(job), 2);
+    // They stay, whatever others offer later.
+    for (day, pay) in [(3, 1_500), (9, 2_000), (30, 1_200)] {
+        order(
+            &mut w,
+            Command::SetSalary {
+                job: Job::Hunter,
+                pay,
+            },
+        );
+        for _ in 0..day {
+            w.step(&[]);
+            assert_eq!(w.workers(job), 2);
+        }
+    }
+    order(&mut w, Command::SetSubsidy { job, on: false });
+    assert!(w.is_auto_pay(job) && w.salary(job) <= fair * 2);
+}
+
+#[test]
+fn a_subsidy_costs_nothing_that_it_need_not() {
+    let mut w = settled();
+    w.add_people(3);
+    let job = Job::Woodcutter;
+    order(&mut w, Command::SetAutoSalary { job });
+    let fair = w.salary(job);
+    order(&mut w, Command::SetSubsidy { job, on: true });
+    assert_eq!(
+        w.salary(job),
+        fair,
+        "all its posts are filled, and no other is open"
+    );
+    order(&mut w, Command::SetSalary { job, pay: 300 });
+    assert!(!w.is_subsidised(job), "the player has set it");
+    // Two that are subsidised do not outbid each other.
+    let mut w = no_priests();
+    for job in [Job::Priest, Job::Hunter] {
+        order(&mut w, Command::SetSubsidy { job, on: true });
+    }
+    set(&mut w, Job::Hunter, 3);
+    days(&mut w, 60);
+    let most = 1_100;
+    assert!(
+        [Job::Priest, Job::Hunter]
+            .iter()
+            .all(|j| w.salary(*j) < most)
+    );
+}

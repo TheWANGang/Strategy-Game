@@ -5,7 +5,8 @@
 //! Each village has its own prices, which rise when a good runs short and fall when it piles up
 //! ([`Town::price`]). People ask for more pay when it costs more to live. Unless the player sets
 //! it, what a job pays follows the price of what it makes ([`Town::fair_salary`]), so that people
-//! go where they are needed, but it is always enough to live on.
+//! go where they are needed, but it is always enough to live on. The player can also have a job
+//! subsidised: it then pays as much as it takes to fill its posts ([`Town::is_subsidised`]).
 //!
 //! All sums are in hundredths of a coin ([`COIN`]).
 
@@ -420,7 +421,7 @@ impl Town {
         let theirs = as_in.village.iter().next().map(|(_, v)| *v);
         if let (Some((_, v)), Some(o)) = (self.village.iter_mut().next(), theirs) {
             (v.treasury, v.salaries, v.taxes) = (o.treasury, o.salaries, o.taxes);
-            v.auto_pay = o.auto_pay;
+            (v.auto_pay, v.subsidised) = (o.auto_pay, o.subsidised);
         }
     }
 
@@ -487,6 +488,13 @@ impl Town {
         all.next().is_some_and(|(_, v)| v.auto_pay[job as usize])
     }
 
+    /// Whether what a job pays rises as far as it takes to fill its posts.
+    #[must_use]
+    pub fn is_subsidised(&self, job: Job) -> bool {
+        let mut all = self.village.iter();
+        all.next().is_some_and(|(_, v)| v.subsidised[job as usize])
+    }
+
     /// The least that everybody who has a job, or could take it, will do it for: the most
     /// educated of the class it is meant for ask the most.
     #[must_use]
@@ -547,6 +555,49 @@ impl Town {
                 }
             }
         }
+        self.raise_subsidised();
+    }
+
+    /// Raises what subsidised jobs pay, if they would lose people or could not get them: to a
+    /// little more than the other jobs those people have or could have. It only comes down again
+    /// with the other automatic salaries.
+    pub(super) fn raise_subsidised(&mut self) {
+        let jobs = Job::ALL.into_iter().filter(|j| self.is_subsidised(*j));
+        let pay: Vec<(Job, u32)> = jobs
+            .filter_map(|j| Some((j, self.outbids(j)?.min(MOST_PAY))))
+            .collect();
+        if let Some((_, v)) = self.village.iter_mut().next() {
+            for (job, pay) in pay {
+                let now = &mut v.salaries[job as usize];
+                *now = pay.max(*now);
+            }
+        }
+    }
+
+    /// What a job has to pay for its posts to be filled and stay so, if that depends on what
+    /// others pay. Subsidised jobs do not bid against each other, as there would be no end to it.
+    fn outbids(&self, job: Job) -> Option<u32> {
+        let short = self.posts(job).saturating_sub(self.workers(job));
+        let short = if self.is_worth_it(job) { short } else { 0 };
+        let others = || {
+            let all = Job::ALL.into_iter();
+            all.filter(|j| *j != job && !self.is_subsidised(*j))
+        };
+        // Those who do it, and the idle if there are posts for them, could go where there are
+        // others open.
+        let may_go = |to: Job| {
+            let here = |k: &Kind| k.job == Some(job) || short > 0 && k.job.is_none();
+            self.people(|k| here(k) && job.is_open_to(k) && to.is_open_to(k)) > 0
+        };
+        let open = |j: &Job| self.posts(*j) > self.workers(*j) && self.is_worth_it(*j);
+        let rivals = others().filter(open).filter(|j| may_go(*j));
+        let to_keep = rivals.map(|j| self.salary(j)).max();
+        // With too few idle, the rest have to come from other jobs: the worst paid first.
+        let idle = self.people(|k| k.job.is_none() && job.is_open_to(k));
+        let from = others().filter(|j| self.people(|k| k.job == Some(*j) && job.is_open_to(k)) > 0);
+        let to_get = from.map(|j| self.salary(j)).min();
+        let to_get = to_get.filter(|_| idle < short);
+        Some(to_keep.max(to_get)? + WORTH_MOVING)
     }
 
     /// What people hold a job's pay to be when they ask whether it is enough. An automatic salary
@@ -648,6 +699,7 @@ pub fn hire(w: &mut Town, _: &mut Vec<Event>) {
     if w.tick.is_multiple_of(PAY_DAYS) {
         w.set_fair_salaries();
     }
+    w.raise_subsidised();
     let (broke, living) = (w.is_broke(), w.living());
     for job in Job::ALL {
         if w.workers(job) == 0 {
