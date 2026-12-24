@@ -105,8 +105,8 @@ pub(super) fn sampler_entry(
 }
 
 /// The passes `GpuTimes` measures, in query order (begin, end per pass).
-pub(super) const PROF_PASSES: [&str; 11] = [
-    "ground look", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light", "things", "things light",
+pub(super) const PROF_PASSES: [&str; 12] = [
+    "ground look", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light", "things", "things light", "things blocks",
 ];
 
 /// Timestamp queries round each pass, read back by the snapshot tool.

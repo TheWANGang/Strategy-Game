@@ -45,7 +45,7 @@ fn dab_px() -> f32 {
 // A dab's centre in the G-buffer, as seen from the pixel that shows it: how far off it lies in
 // pixels, and in depth. Four half floats hold that as well as full ones would the place itself.
 // Whole 64ths of a pixel, so that all pixels of a dab find the same centre.
-// `p`: the centre (local m); `kind`: 1 a thing, 3 ground; `at` and `depth`: the pixel's own.
+// `p`: the centre (local m); `kind`: 1 a thing, 3 ground, 4 a plant on it; `at` and `depth`: the pixel's own.
 const DAB_DEPTH: f32 = 16384.0;
 
 fn dab_pack(p: vec3<f32>, kind: f32, at: vec2<f32>, depth: f32) -> vec4<f32> {

@@ -2138,6 +2138,7 @@ impl CdlodRenderer {
         let things_times = render_times(&self.prof, 9);
         let things_pass = self.things.begin(device, queue, &mut encoder, [out_w, out_h], dab_px(half_width_m, out_w), things_times);
         let in_atlas = things_pass.map(|mut pass| draw_things(&mut pass)).is_some();
+        self.things.mark(&mut encoder, self.prof_r(11));
 
         // Pass 2: G-buffer of dabs: material, tone, normal, depth, and each pixel's dab centre.
         let g_albedo_view = self.g_albedo_view.as_ref().unwrap();

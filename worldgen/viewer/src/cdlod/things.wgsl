@@ -9,10 +9,36 @@
 @group(0) @binding(2) var a_normal: texture_2d<f32>;
 @group(0) @binding(3) var a_dab: texture_2d<f32>;
 @group(0) @binding(4) var a_depth: texture_depth_2d;
+@group(0) @binding(5) var blocks: texture_2d<u32>;
+@group(0) @binding(6) var nearest: sampler;
+
+// Most of the tiles have nothing at a given place, so a small map tells for each block of the
+// screen, this many dabs a side, which do: a bit for each.
+const BLOCK: u32 = 5u;
 
 @vertex
 fn vs_things(@builtin(vertex_index) k: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(f32((k << 1u) & 2u) * 2.0 - 1.0, f32(k & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_blocks(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<u32> {
+    let n = atlas.z;
+    let first = vec2<u32>(frag.xy) * n * BLOCK;
+    let size = vec2<f32>(textureDimensions(a_depth));
+    var there = 0u;
+    for (var k = 0u; k < n * n; k++) {
+        let grid = vec2<u32>(k % n, k / n);
+        // The block's pixels lie in BLOCK + 1 texels each way: three gathers of two.
+        let q = grid * atlas.xy + (first + n - grid) / n;
+        var near = 1.0;
+        for (var g = 0u; g < 9u; g++) {
+            let d = textureGather(a_depth, nearest, vec2<f32>(q + vec2<u32>(g % 3u, g / 3u) * 2u + 1u) / size);
+            near = min(near, min(min(d.x, d.y), min(d.z, d.w)));
+        }
+        there |= select(0u, 1u << k, near < 1.0);
+    }
+    return vec4<u32>(there, 0u, 0u, 0u);
 }
 
 struct ThingOut {
@@ -29,16 +55,15 @@ fn fs_things(@builtin(position) frag: vec4<f32>) -> ThingOut {
     var at = vec2<u32>(0u);
     var depth = 1.0;
     var tile = 0u;
-    for (var y = 0u; y < n; y++) {
-        for (var x = 0u; x < n; x++) {
-            let grid = vec2<u32>(x, y);
-            let q = grid * atlas.xy + (px + n - grid) / n;
-            let d = textureLoad(a_depth, q, 0);
-            if d < depth {
-                depth = d;
-                at = q;
-                tile = y * n + x;
-            }
+    for (var left = textureLoad(blocks, px / (n * BLOCK), 0).r; left != 0u; left &= left - 1u) {
+        let k = firstTrailingBit(left);
+        let grid = vec2<u32>(k % n, k / n);
+        let q = grid * atlas.xy + (px + n - grid) / n;
+        let d = textureLoad(a_depth, q, 0);
+        if d < depth {
+            depth = d;
+            at = q;
+            tile = k;
         }
     }
     if depth >= 1.0 {

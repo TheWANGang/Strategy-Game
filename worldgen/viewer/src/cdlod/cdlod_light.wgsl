@@ -83,15 +83,10 @@ fn pixel_of(p: vec3<f32>, size: vec2<i32>) -> vec2<i32> {
 }
 
 // G-buffer reads.
-// The dab over a pixel: its centre (local m), w: 1 or a little more a thing, 3 ground, 0 none.
+// The dab over a pixel: its centre (local m), w: 1 or a little more a thing, 3 ground, 4 a plant on it, 0 none.
 fn dab_at(px: vec2<i32>) -> vec4<f32> {
     let d = textureLoad(g_dab, px, 0);
     return vec4<f32>(dab_unpack(d, vec2<f32>(px) + 0.5, textureLoad(g_depth, px, 0)), d.w);
-}
-
-// The pixel that its centre lands on.
-fn dab_pixel(d: vec4<f32>, px: vec2<i32>, size: vec2<i32>) -> vec2<i32> {
-    return clamp(px + vec2<i32>(floor(d.xy + 0.5)), vec2<i32>(0), size - 1);
 }
 
 fn albedo_at(x: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
@@ -173,13 +168,9 @@ fn rgb8(w: u32) -> vec3<f32> {
 // border is a run of whole dabs, fixed to the world). Inside a region: its colour one dab
 // thick along the edge (two when selected), then a faint wash two dabs further. The hovered
 // parcel gets an outline coloured by what a click would do. Objects stand over borders.
-fn border_overlay(col: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) -> vec3<f32> {
+fn border_overlay(col: vec3<f32>, dab0: vec3<f32>, lp: vec2<i32>, size: vec2<i32>, level: f32) -> vec3<f32> {
     let flags = borders[2];
     if (flags & 2u) == 0u {
-        return col;
-    }
-    let dab0 = dab_at(lp);
-    if dab0.w < 0.5 {
         return col;
     }
     // Deep inside a parcel nothing within three dabs (the ground foreshortened at our pitch) can
@@ -362,13 +353,16 @@ fn firelight(px: vec2<i32>, size: vec2<i32>, col: vec4<f32>) -> vec4<f32> {
 
 fn scene_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let dab = textureLoad(g_dab, px, 0);
-    if dab.w > 2.5 && textureLoad(g_depth, px, 0) < 1.0 {
-        // Ground lit once per dab by the lattice (cdlod.wgsl `cs_light_dab`).
+    if dab.w > 2.5 {
+        // Ground lit once per dab by the lattice (cdlod.wgsl `cs_light_dab`). Most pixels end
+        // here: each read counts.
         let g = textureLoad(g_albedo, px, 0);
-        if textureLoad(g_normal, px, 0).w > 0.84 {
+        if dab.w > 3.5 || (borders[2] & 2u) == 0u {
             return vec4<f32>(g.rgb, 1.0);
         }
-        return vec4<f32>(border_overlay(g.rgb, dab_pixel(dab, px, size), size, g.a * 8.0), 1.0);
+        let centre = dab_unpack(dab, vec2<f32>(px) + 0.5, textureLoad(g_depth, px, 0));
+        let lp = clamp(px + vec2<i32>(floor(dab.xy + 0.5)), vec2<i32>(0), size - 1);
+        return vec4<f32>(border_overlay(g.rgb, centre, lp, size, g.a * 8.0), 1.0);
     }
     if dab.w > 1.0 {
         return lit_at(px, u32(round((dab.w - 1.0) * 64.0)) - 1u);
@@ -554,5 +548,5 @@ fn light_thing(g: vec4<f32>, nk: vec4<f32>, light_pos: vec3<f32>, lp: vec2<i32>,
     if surf_class > 0.84 {
         return vec4<f32>(c, 1.0); // standing things are drawn over borders
     }
-    return vec4<f32>(border_overlay(c, lp, size, level), 1.0);
+    return vec4<f32>(border_overlay(c, light_pos, lp, size, level), 1.0);
 }

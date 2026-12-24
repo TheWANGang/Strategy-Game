@@ -7,6 +7,9 @@ use super::gpu::*;
 /// of it many tiles. Play never gets so close (view.rs `MIN_HALF_W_M`).
 const MOST_DAB_PX: u32 = 4;
 
+/// Dabs along a side of a block (things.wgsl `BLOCK`).
+const BLOCK: u32 = 5;
+
 /// The sides of a tile that holds a dab for every pixel, wherever its grid lies.
 fn tile_sides(out: [u32; 2], dab_px: u32) -> [u32; 2] {
     out.map(|n| n.div_ceil(dab_px) + 1)
@@ -32,10 +35,19 @@ struct Atlas {
     depth: wgpu::Texture,
     views: [wgpu::TextureView; 4],
     bg: wgpu::BindGroup,
+    /// Which tiles have something in each block of the screen (things.wgsl `fs_blocks`).
+    blocks: wgpu::Texture,
+    blocks_view: wgpu::TextureView,
+    blocks_bg: wgpu::BindGroup,
+    draw_bg: wgpu::BindGroup,
 }
 
 pub(super) struct Things {
     pipeline: wgpu::RenderPipeline,
+    draw_bgl: wgpu::BindGroupLayout,
+    blocks_pipeline: wgpu::RenderPipeline,
+    blocks_bgl: wgpu::BindGroupLayout,
+    nearest: wgpu::Sampler,
     bgl: wgpu::BindGroupLayout,
     /// What the compose pass reads: the lit atlas, or `unlit` where there is none.
     lit_bgl: wgpu::BindGroupLayout,
@@ -62,32 +74,61 @@ impl Things {
             label: Some("cdlod things"),
             source: wgpu::ShaderSource::Wgsl(super::shaders::source(4)),
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cdlod things layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
+        let draw_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod things draw bgl"),
+            entries: &[
+                uniform_entry(0, fs),
+                texture_entry(1, fs, nf),
+                texture_entry(2, fs, nf),
+                texture_entry(3, fs, nf),
+                texture_entry(4, fs, wgpu::TextureSampleType::Depth),
+                texture_entry(5, fs, wgpu::TextureSampleType::Uint),
+            ],
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod things pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_things"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_things"),
-                targets: &gbuf_targets(),
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: Some(depth_state()),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
+        let blocks_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod things blocks bgl"),
+            entries: &[
+                uniform_entry(0, fs),
+                texture_entry(4, fs, wgpu::TextureSampleType::Depth),
+                sampler_entry(6, fs, wgpu::SamplerBindingType::NonFiltering),
+            ],
         });
+        let nearest = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("cdlod things nearest"), ..Default::default() });
+        let pipeline = |label, bgl: &wgpu::BindGroupLayout, entry, targets: &[Option<wgpu::ColorTargetState>], depth_stencil| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(bgl)],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_things"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let blocks_target = Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::R16Uint,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        let blocks_pipeline = pipeline("cdlod things blocks pipeline", &blocks_bgl, "fs_blocks", &[blocks_target], None);
+        let pipeline = pipeline("cdlod things pipeline", &draw_bgl, "fs_things", &gbuf_targets(), Some(depth_state()));
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod things uniform"),
             size: 16,
@@ -99,7 +140,7 @@ impl Things {
             entries: &[uniform_entry(0, fs), texture_entry(5, fs, nf)],
         });
         let (_, _, unlit) = lit_texture(device, &lit_bgl, &uniform, [1, 1]);
-        Self { pipeline, bgl, lit_bgl, unlit, uniform, atlas: None }
+        Self { pipeline, draw_bgl, blocks_pipeline, blocks_bgl, nearest, bgl, lit_bgl, unlit, uniform, atlas: None }
     }
 
     /// The atlas's textures, as the pass that lights them binds them.
@@ -192,11 +233,32 @@ impl Things {
         }))
     }
 
+    /// Marks where the things that the last `begin` drew are, for `draw`.
+    pub fn mark(&self, encoder: &mut wgpu::CommandEncoder, timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>) {
+        let Some(atlas) = &self.atlas else { return };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("cdlod things blocks pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &atlas.blocks_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.blocks_pipeline);
+        pass.set_bind_group(0, &atlas.blocks_bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     /// Puts what the last `begin` drew into the G-buffer.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         if let Some(atlas) = &self.atlas {
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &atlas.bg, &[]);
+            pass.set_bind_group(0, &atlas.draw_bg, &[]);
             pass.draw(0..3, 0..1);
         }
     }
@@ -204,7 +266,7 @@ impl Things {
     /// Freed at once, not when the browser's garbage collector runs (ground.rs `drop_store`).
     fn drop_atlas(&mut self) {
         if let Some(a) = self.atlas.take() {
-            a.colour.iter().chain([&a.depth, &a.lit]).for_each(wgpu::Texture::destroy);
+            a.colour.iter().chain([&a.depth, &a.lit, &a.blocks]).for_each(wgpu::Texture::destroy);
         }
     }
 
@@ -243,8 +305,32 @@ impl Things {
                 bound(3),
             ],
         });
+        let [across, down] = key.0.map(|n| n.div_ceil(key.1 * BLOCK));
+        let blocks = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cdlod things blocks"),
+            size: wgpu::Extent3d { width: across, height: down, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R16Uint,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let blocks_view = blocks.create_view(&Default::default());
+        let uniform = || wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() };
+        let blocks_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod things blocks bg"),
+            layout: &self.blocks_bgl,
+            entries: &[uniform(), bound(3), wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.nearest) }],
+        });
+        let marked = wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&blocks_view) };
+        let draw_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cdlod things draw bg"),
+            layout: &self.draw_bgl,
+            entries: &[uniform(), bound(0), bound(1), bound(2), bound(3), marked],
+        });
         let (lit, lit_view, lit_bg) = lit_texture(device, &self.lit_bgl, &self.uniform, [width, height]);
-        Atlas { lit, lit_view, lit_bg, key, colour, depth, views, bg }
+        Atlas { blocks, blocks_view, blocks_bg, draw_bg, lit, lit_view, lit_bg, key, colour, depth, views, bg }
     }
 }
 

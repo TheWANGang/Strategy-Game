@@ -133,6 +133,6 @@ fn fs_tuft(i: TuftV) -> GOut {
     o.albedo = vec4<f32>(lt_shade(mat, i32(floor(clamp(level, 0.0, 5.0) + 0.5))), clamp(level / 8.0, 0.0, 1.0));
     o.normal = vec4<f32>(0.5, 1.0, 0.5, 0.92);
     let up = max(q.y, 0.0) * u.eye.w / max(u.cam_up.y, 0.3);
-    o.dab = dab_pack(vec3<f32>(i.root.x, i.root.y + up, i.root.z), 3.0, i.clip.xy, i.clip.z); // lit already
+    o.dab = dab_pack(vec3<f32>(i.root.x, i.root.y + up, i.root.z), 4.0, i.clip.xy, i.clip.z); // lit already
     return o;
 }
