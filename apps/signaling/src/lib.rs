@@ -12,6 +12,7 @@ mod room;
 use std::sync::Arc;
 use std::time::Duration;
 
+use metrics::{counter, gauge};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
@@ -54,15 +55,22 @@ pub async fn serve(listener: TcpListener, config: ServerConfig) -> std::io::Resu
         let mut ticker = tokio::time::interval(sweep_interval);
         loop {
             ticker.tick().await;
-            sweep_rooms.lock().await.expire(ttl);
+            let expired = sweep_rooms.lock().await.expire(ttl);
+            for _ in 0..expired {
+                counter!("signaling_peers_expired_total").increment(1);
+                gauge!("signaling_active_peers").decrement(1.0);
+            }
         }
     });
 
     loop {
         let (stream, _) = listener.accept().await?;
+        counter!("signaling_tcp_connections_accepted_total").increment(1);
         let rooms = Arc::clone(&rooms);
         tokio::spawn(async move {
-            let _ = serve_connection(stream, rooms).await;
+            if let Err(error) = serve_connection(stream, rooms).await {
+                tracing::warn!(error = %error, "signaling WebSocket connection ended with an error");
+            }
         });
     }
 }

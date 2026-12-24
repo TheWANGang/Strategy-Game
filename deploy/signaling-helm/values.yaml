@@ -10,6 +10,11 @@ nameOverride: ""
 fullnameOverride: ""
 
 containerPort: 9000
+logFormat: text
+logLevel: info
+
+metrics:
+  port: 9001
 
 service:
   type: ClusterIP

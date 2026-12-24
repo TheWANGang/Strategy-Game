@@ -131,20 +131,36 @@ impl Rooms {
     }
 
     /// Drop every advertisement owned by `conn_id` and remove empty rooms.
-    pub(crate) fn remove_conn(&mut self, conn_id: u64) {
+    pub(crate) fn remove_conn(&mut self, conn_id: u64) -> usize {
+        let mut removed = 0;
         self.rooms.retain(|_, room| {
-            room.retain(|_, member| member.conn_id != conn_id);
+            room.retain(|_, member| {
+                let keep = member.conn_id != conn_id;
+                if !keep {
+                    removed += 1;
+                }
+                keep
+            });
             !room.is_empty()
         });
+        removed
     }
 
     /// Drop advertisements whose last `Advertise` is at least `ttl` old.
-    pub(crate) fn expire(&mut self, ttl: Duration) {
+    pub(crate) fn expire(&mut self, ttl: Duration) -> usize {
         let now = Instant::now();
+        let mut expired = 0;
         self.rooms.retain(|_, room| {
-            room.retain(|_, member| now.duration_since(member.last_seen) < ttl);
+            room.retain(|_, member| {
+                let keep = now.duration_since(member.last_seen) < ttl;
+                if !keep {
+                    expired += 1;
+                }
+                keep
+            });
             !room.is_empty()
         });
+        expired
     }
 
     /// Room and peer currently bound to `conn_id`, if the advertisement is live.

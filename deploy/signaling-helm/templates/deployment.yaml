@@ -34,9 +34,19 @@ spec:
           args:
             - --bind
             - {{ printf "0.0.0.0:%v" .Values.containerPort | quote }}
+            - --metrics-bind
+            - {{ printf "0.0.0.0:%v" .Values.metrics.port | quote }}
+          env:
+            - name: LOG_FORMAT
+              value: {{ .Values.logFormat | quote }}
+            - name: RUST_LOG
+              value: {{ .Values.logLevel | quote }}
           ports:
             - name: signaling
               containerPort: {{ .Values.containerPort }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
               protocol: TCP
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
