@@ -16,6 +16,10 @@
 //! - **Streets** go over the bridge, along both banks and inland, by the easiest ground
 //!   (least-cost roads, after Emilien et al. 2012, *Procedural generation of villages on
 //!   arbitrary terrains*). One that meets a stream bridges it square on.
+//!   Up a hillside, where those would climb too much, they are planned with the whole slope in view,
+//!   along the contours and round hairpins, and none goes on where it is too steep (`lie.rs`).
+//! - **The shore** of a lake or the sea near by has a street along it, as far back as leaves room
+//!   for a row of plots at the water.
 //! - **Promenades** pave the bank in the middle of a town, behind a low stone edge.
 //! - **The square** lies at the middle, with plots fronting it on every side; the hall stands
 //!   on one of them and the market on another.
@@ -42,6 +46,7 @@
 use glam::DVec2;
 
 use super::citizens_village::Folk;
+use super::lie::{Lie, WATERFRONT_M};
 use super::river_sdf::{RiverSegment, drawn_at, gnoise};
 use crate::world::{Terrain, World, flags};
 
@@ -696,6 +701,16 @@ struct Crossing {
 /// How far a settlement that grows by itself has grown when its last plot is taken.
 const FULL_AT: f32 = 0.85;
 
+/// A settlement in outline.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub struct Plan {
+    pub green: Vec<DVec2>,
+    pub streets: Vec<Vec<DVec2>>,
+    /// The plots along the streets, and whether each is by water.
+    pub plots: Vec<(Vec<DVec2>, bool)>,
+    pub fields: Vec<Vec<DVec2>>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settlement {
     pub hearth: DVec2,
@@ -957,6 +972,19 @@ impl Settlement {
         near(self, other) || near(other, self)
     }
 
+    /// What it would look like from above, for the player to choose where it goes.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub(super) fn plan(&self, world: &World, cell_m: f64) -> Plan {
+        let plot = |k: usize| (self.parcels[k].rect.corners().to_vec(), self.by_water(world, cell_m, k));
+        let field = |p: &Parcel| p.land.iter().map(|(q, _)| p.rect.at(q.x, q.y)).collect();
+        Plan {
+            green: self.parcels[0].rect.corners().to_vec(),
+            streets: self.streets.iter().map(|s| s.points.clone()).collect(),
+            plots: (1..=self.rows).map(plot).collect(),
+            fields: self.parcels[self.rows + 1..].iter().map(field).collect(),
+        }
+    }
+
     /// How many plots along the streets there are, and how many fields.
     pub(super) fn room(&self) -> (usize, usize) {
         (self.rows, self.parcels.len() - 1 - self.rows)
@@ -1039,6 +1067,7 @@ impl Settlement {
     }
 
     /// How many plots along the streets are.
+    #[cfg(test)]
     pub fn plots_by_water(&self, world: &World, cell_m: f64) -> usize {
         (1..=self.rows).filter(|p| self.by_water(world, cell_m, *p)).count()
     }
@@ -1096,11 +1125,11 @@ fn hash01(a: u32, b: u32, salt: u32) -> f64 {
     f64::from(h >> 8) / 16_777_216.0
 }
 
-fn unit(a: f64) -> DVec2 {
+pub(super) fn unit(a: f64) -> DVec2 {
     DVec2::new(a.cos(), a.sin())
 }
 
-fn angle(v: DVec2) -> f64 {
+pub(super) fn angle(v: DVec2) -> f64 {
     v.y.atan2(v.x)
 }
 
@@ -1191,6 +1220,8 @@ pub(super) const BANK_M: f64 = 9.0;
 /// From the channel's edge to the middle of a riverside street, and to the hearth (m).
 const RIVERSIDE_M: f64 = 15.0;
 const HEARTH_BACK_M: f64 = 38.0;
+/// And from a shore to a hearth, with a street along the shore between them (m).
+const HEARTH_FROM_SHORE_M: f64 = WATERFRONT_M + 65.0;
 /// A plot no further than this (m) from a bank or a shore is by water.
 const BY_WATER_M: f64 = 40.0;
 /// A fishery's landing stage: its length, and how far a shore stands over the water there (m).
@@ -1262,6 +1293,20 @@ fn channel_points(rivers: &[RiverSegment]) -> impl Iterator<Item = Channel> + '_
 /// How far it is to the middle of the nearest stream (m).
 pub fn nearest_stream_m(rivers: &[RiverSegment], at: DVec2) -> f64 {
     channel_points(rivers).map(|c| c.p.distance(at)).fold(f64::INFINITY, f64::min)
+}
+
+/// Where a hearth goes that is to be at `at`: there, unless that is too near a stream for a square,
+/// or too near a shore for a street and plots by the water. None in the water.
+pub fn stand_back(world: &World, cell_m: f64, rivers: &[RiverSegment], at: DVec2) -> Option<DVec2> {
+    let at = river_site(world, cell_m, rivers, at, 0.0);
+    let land = Land { world, cell_m, streams: channel_points(rivers).filter(|c| c.p.distance(at) < 900.0).collect() };
+    if !land.walkable(at) {
+        return None;
+    }
+    let shore = if land.open_water_near(at, 2) { Lie::new(&land, at).shore(at) } else { None };
+    let Some(shore) = shore.filter(|s| s.distance(at) < HEARTH_FROM_SHORE_M) else { return Some(at) };
+    let back = shore + (at - shore).normalize_or_zero() * HEARTH_FROM_SHORE_M;
+    Some(if land.walkable(back) { back } else { at })
 }
 
 /// The grid cells a drawn channel runs through.
@@ -1403,7 +1448,7 @@ impl<'a> Land<'a> {
     }
 
     /// Dry land a street can run over; it takes a bridge to go on past a stream.
-    fn walkable(&self, p: DVec2) -> bool {
+    pub(super) fn walkable(&self, p: DVec2) -> bool {
         self.freeboard(p) > SHORE_M && self.free_of(p, 0) && self.streams.iter().all(|c| c.edge(p) > BANK_M)
     }
 
@@ -1413,7 +1458,7 @@ impl<'a> Land<'a> {
         let (nx, ny) = (steps.x as i32, steps.y as i32);
         let grid = (-nx..=nx).flat_map(|i| (-ny..=ny).map(move |j| (i, j)));
         grid.map(|(i, j)| r.at(r.half.x * f64::from(i) / steps.x, r.half.y * f64::from(j) / steps.y))
-            .all(|p| self.free_of(p, flags::IS_COAST) && self.freeboard(p) > BUILD_M)
+            .all(|p| self.free_of(p, 0) && self.freeboard(p) > BUILD_M)
             && self.streams.iter().all(|c| r.distance(c.p) > c.hw + BANK_M)
     }
 
@@ -1471,6 +1516,20 @@ impl<'a> Land<'a> {
         };
         (at(0, 0) * (1.0 - fx) + at(1, 0) * fx) * (1.0 - fy)
             + (at(0, 1) * (1.0 - fx) + at(1, 1) * fx) * fy
+    }
+
+    /// How far it is from the lowest corner of a rectangle up to the highest (m).
+    fn rise(&self, r: &Rect) -> f64 {
+        let h = r.corners().map(|c| self.height(c));
+        h.into_iter().fold(f64::MIN, f64::max) - h.into_iter().fold(f64::MAX, f64::min)
+    }
+
+    /// Whether there is a lake or the sea within so many cells.
+    fn open_water_near(&self, p: DVec2, cells: i64) -> bool {
+        let t = &self.world.terrain;
+        let c = (p / self.cell_m).floor();
+        let mut near = (-cells..=cells).flat_map(|y| (-cells..=cells).map(move |x| (x, y)));
+        near.any(|(x, y)| t.index(c.x as i64 + x, c.y as i64 + y).is_some_and(|i| open_water(t, i)))
     }
 
     /// The channel nearest `p`, of those at least `min_hw` half-wide.
@@ -1545,25 +1604,64 @@ struct Bridge {
 
 /// What draws a street on.
 #[derive(Clone, Copy)]
-enum Way {
+pub(super) enum Way {
     /// The easiest ground.
     Open,
     /// The easiest ground towards a place.
     To(DVec2),
     /// Along the bank of a stream at least this half-wide.
     Bank(f64),
+    /// Along the shore of a lake or the sea.
+    Shore,
 }
 
 /// A street as walked: `over[j]` is set where the step to point `j` is a bridge.
-struct Path {
-    points: Vec<DVec2>,
+pub(super) struct Path {
+    pub(super) points: Vec<DVec2>,
     over: Vec<bool>,
     way: Way,
     /// How much later its plots are taken than their distance says (m).
     late: f64,
     /// The street it leaves, and the point it leaves it at.
-    leaves: Option<(usize, usize)>,
+    pub(super) leaves: Option<(usize, usize)>,
 }
+
+impl Path {
+    pub(super) fn new(from: DVec2, way: Way) -> Self {
+        Self { points: vec![from], over: vec![false], way, late: 0.0, leaves: None }
+    }
+
+    pub(super) fn push(&mut self, p: DVec2, over: bool) {
+        self.points.push(p);
+        self.over.push(over);
+    }
+
+    /// The first point it climbs to too steeply, taking three steps together: the land is
+    /// smoother than any two of its heights say. Bridges are level.
+    fn steep_at(&self, land: &Land, most: f64) -> Option<usize> {
+        let h: Vec<f64> = self.points.iter().map(|p| land.height(*p)).collect();
+        (3..h.len()).find(|j| {
+            let level = !self.over[j - 2..=*j].contains(&true);
+            level && (h[*j] - h[j - 3]).abs() > most * length(&self.points[j - 3..=*j])
+        })
+    }
+
+    /// Ends it at its `n`th point.
+    fn cut(&mut self, n: usize) {
+        self.points.truncate(n);
+        self.over.truncate(n);
+    }
+}
+
+/// The length of a street's steps (m).
+pub(super) const STREET_STEP_M: f64 = 6.0 * HOUSE_SCALE;
+/// Where a street that takes the easiest ground just before it is steeper than this, it is
+/// planned with the whole hillside in view (`Lie::street`). None goes on where it is steeper than
+/// the second.
+const HILLY: f64 = 0.09;
+const TOO_STEEP: f64 = 0.17;
+/// The most a plot rises from its lowest corner to its highest (m).
+const PLOT_RISE_M: f64 = 7.0;
 
 /// Walks a street from `p`. Along a bank it keeps to the channel's bends; elsewhere at every
 /// step it bends towards the easiest of a few headings (least climb, least turning). Where a
@@ -1577,12 +1675,18 @@ fn walk(
     seed: u32,
     bridges: &mut Vec<Bridge>,
 ) -> Path {
-    let step = 6.0 * HOUSE_SCALE;
-    let mut path = Path { points: vec![p], over: vec![false], way, late: 0.0, leaves: None };
+    let step = STREET_STEP_M;
+    let mut path = Path::new(p, way);
     let (mut p, mut heading, mut way) = (p, heading, way);
     for j in 0..(len / step) as u32 {
         let bank = match way {
-            Way::Bank(hw) => land.channel(p, hw),
+            Way::Bank(hw) => {
+                let c = land.channel(p, hw);
+                if c.is_none_or(|c| c.edge(p) > RIVERSIDE_M * 3.0) {
+                    break; // the stream has come to its end
+                }
+                c
+            }
             _ => None,
         };
         if let Some(c) = bank {
@@ -1634,7 +1738,7 @@ fn walk(
 }
 
 /// Point and heading `at` metres along a path.
-fn along(path: &[DVec2], mut at: f64) -> Option<(DVec2, f64)> {
+pub(super) fn along(path: &[DVec2], mut at: f64) -> Option<(DVec2, f64)> {
     for w in path.windows(2) {
         let d = w[1] - w[0];
         let l = d.length();
@@ -1646,7 +1750,7 @@ fn along(path: &[DVec2], mut at: f64) -> Option<(DVec2, f64)> {
     None
 }
 
-fn length(path: &[DVec2]) -> f64 {
+pub(super) fn length(path: &[DVec2]) -> f64 {
     path.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
@@ -1712,11 +1816,59 @@ pub fn layout(
             streets.push(walk(&land, from_green(heading), heading, len(k), Way::Open, salt(k), &mut bridges));
         }
     }
+    // The land round about, looked at only where it is not simple.
+    let lie = std::cell::OnceCell::new();
+    let lie = || lie.get_or_init(|| Lie::new(&land, hearth));
+    // Up a hillside a street needs planning. The one to a crossing near by is short, and so are
+    // those along banks.
+    let hilly = |p: &Path| matches!(p.way, Way::Open | Way::To(_)) && p.steep_at(&land, HILLY).is_some();
+    let crosses = bridges.first().is_some_and(|b| at_crossing(&b));
+    if streets.iter().skip(usize::from(crosses)).any(hilly) {
+        let ways = lie().ways();
+        let all = std::mem::take(&mut streets);
+        for (k, path) in all.into_iter().enumerate() {
+            if !hilly(&path) || (k == 0 && crosses) {
+                streets.push(path);
+                continue;
+            }
+            let heading = angle(path.points[1] - path.points[0]);
+            if let Some(better) = lie().street(&ways, &streets, heading, len(k as u32)) {
+                streets.push(better);
+            }
+        }
+    }
+    // Along the shore, both ways from where the hearth is nearest to it.
+    let by_sea = land.open_water_near(hearth, 5);
+    if let Some(at) = by_sea.then(|| lie().to_shore()).flatten().filter(|p| p.distance(hearth) < 330.0) {
+        shore_streets(&land, lie(), at, &mut streets, &mut bridges, |k| (len(k) * 1.2, salt(k)));
+    }
+    for k in 0..streets.len() {
+        // Nobody gets to one that leaves where another no longer goes.
+        let lost = streets[k].leaves.is_some_and(|(from, at)| at >= streets[from].points.len());
+        if let Some(n) = if lost { Some(0) } else { streets[k].steep_at(&land, TOO_STEEP).map(|j| j - 1) } {
+            streets[k].cut(n);
+        }
+    }
+    // Those that led nowhere, but for any that others leave.
+    let kept: Vec<bool> = (0..streets.len()).map(|k| streets[k].points.len() >= 3).collect();
+    for k in 0..streets.len() {
+        while let Some((from, at)) = streets[k].leaves {
+            if kept[from] {
+                streets[k].leaves = Some((from, at.min(streets[from].points.len() - 1)));
+                break;
+            }
+            streets[k].leaves = streets[from].leaves;
+        }
+    }
+    let number: Vec<usize> = kept.iter().scan(0, |n, k| { let was = *n; *n += usize::from(*k); Some(was) }).collect();
+    for path in &mut streets {
+        path.leaves = path.leaves.map(|(from, at)| (number[from], at));
+    }
     streets.retain(|p| p.points.len() >= 3);
     // A lane off each street that is not itself on a bank.
     for k in 0..streets.len() {
         let kh = k as u32;
-        if matches!(streets[k].way, Way::Bank(_)) {
+        if matches!(streets[k].way, Way::Bank(_) | Way::Shore) {
             continue;
         }
         let at = length(&streets[k].points) * (0.45 + 0.2 * hash01(seed, kh, 20));
@@ -1731,8 +1883,8 @@ pub fn layout(
                 || streets.iter().flat_map(|o| &o.points).any(|r| r.distance(path.points[i]) < 26.0 * s)
         });
         let n = clear.unwrap_or(path.points.len());
-        path.points.truncate(n);
-        path.over.truncate(n);
+        let n = path.steep_at(&land, TOO_STEEP).map_or(n, |j| n.min(j - 1));
+        path.cut(n);
         path.late = 40.0 * s;
         let near = |i: &usize| streets[k].points[*i].distance(p);
         let nearest = (0..streets[k].points.len()).min_by(|a, b| near(a).total_cmp(&near(b)));
@@ -1758,7 +1910,11 @@ pub fn layout(
         let points = vec![a - on, b + on];
         fronts.push(Frontage { points, sides: &[-1.0], start: 0.0, back: STREET_HALF_M, street: None });
     }
-    for (k, path) in streets.iter().enumerate() {
+    // Those along the shore first: plots by the water are few.
+    let shore = |k: &usize| matches!(streets[*k].way, Way::Shore);
+    let (first, rest): (Vec<usize>, Vec<usize>) = (0..streets.len()).partition(shore);
+    for k in first.into_iter().chain(rest) {
+        let path = &streets[k];
         fronts.push(Frontage {
             points: path.points.clone(),
             sides: &[-1.0, 1.0],
@@ -1790,7 +1946,7 @@ pub fn layout(
                 let fit = [1.0, 0.75, 0.55].into_iter().find_map(|f| {
                     let half = DVec2::new(width, full * f) * 0.5;
                     let r = Rect { c: p + out * (front.back + half.y), yaw, half };
-                    let steep = land.gradient(r.c).length() > 0.32;
+                    let steep = land.gradient(r.c).length() > 0.32 || land.rise(&r) > PLOT_RISE_M;
                     let clear = !parcels.iter().any(|t| t.rect.overlaps(&r, 2.0))
                         && !street_points.iter().any(|q| r.distance(*q) < STREET_HALF_M)
                         && !square.overlaps(&r, 0.0);
@@ -1915,6 +2071,37 @@ pub fn layout(
     out.grow(DEFAULT_DENSITY);
     out.settle();
     out
+}
+
+/// Streets along the shore, both ways from `at`, and one from the hearth to there if none comes by.
+/// `of` is the length of the `k`th street, and its seed.
+fn shore_streets(land: &Land, lie: &Lie, at: DVec2, streets: &mut Vec<Path>, bridges: &mut Vec<Bridge>, of: impl Fn(u32) -> (f64, u32)) {
+    const NEAR_M: f64 = 14.0;
+    let near = |streets: &[Path]| {
+        let on_line = |p: DVec2| lie.shore(p).is_some_and(|s| (s.distance(p) - WATERFRONT_M).abs() < NEAR_M);
+        let points = streets.iter().enumerate().flat_map(|(k, s)| s.points.iter().enumerate().map(move |(j, p)| (k, j, *p)));
+        // Not one that runs along the water itself.
+        let points = points.filter(|(k, j, p)| *j > 0 && !matches!(streets[*k].way, Way::Bank(_)) && on_line(*p));
+        points.min_by(|a, b| a.2.distance(at).total_cmp(&b.2.distance(at)))
+    };
+    let mut from = near(streets);
+    if from.is_none() {
+        let hearth = lie.hearth();
+        let way = at - hearth;
+        let start = hearth + way.normalize_or_zero() * 7.0 * HOUSE_SCALE;
+        let mut path = walk(land, start, angle(way), way.length() + 60.0, Way::To(at), of(20).1, bridges);
+        // It has got there once it goes away again.
+        let nearest = (0..path.points.len()).min_by(|a, b| path.points[*a].distance(at).total_cmp(&path.points[*b].distance(at)));
+        path.cut(nearest.map_or(1, |n| n + 1));
+        streets.push(path);
+        from = near(streets);
+    }
+    let Some((k, j, p)) = from else { return };
+    for (n, left) in [true, false].into_iter().enumerate() {
+        let mut path = lie.along_shore(land, p, left, of(21 + n as u32).0);
+        path.leaves = Some((k, j));
+        streets.push(path);
+    }
 }
 
 /// The bridge from `a` to `b`, by the size of the town: timber, then stone.
@@ -3302,7 +3489,7 @@ fn fields(
         }
     }
     taken_up.extend(land.streams.iter().map(|c| (c.p, c.hw + BANK_M + STRAY * 0.5)));
-    let tillable = |p: DVec2| land.free_of(p, flags::IS_COAST) && land.freeboard(p) > BUILD_M && land.gradient(p).length() < 0.32;
+    let tillable = |p: DVec2| land.free_of(p, 0) && land.freeboard(p) > BUILD_M && land.gradient(p).length() < 0.32;
 
     // Middles, spread outwards from the green in sunflower order, near enough to each other that
     // their land meets.
@@ -3848,6 +4035,63 @@ pub(super) mod tests {
         assert!(run(&mut a) > 60);
         a.grow(0.0);
         run(&mut a);
+    }
+
+    /// Villages laid out where the ground asks something of them, a few cells apart over a world.
+    /// `of` says which cells to take, by how steep they are and how many cells it is to open water.
+    fn laid_out(world: &World, rivers: &[RiverSegment], most: usize, of: impl Fn(f64, i64) -> bool) -> Vec<Settlement> {
+        let t = &world.terrain;
+        let cell_m = super::super::ScaleConfig::default().cell_m;
+        let land = Land { world, cell_m, streams: Vec::new() };
+        let at = |i: usize| DVec2::new((i % t.width) as f64 + 0.5, (i / t.width) as f64 + 0.5) * cell_m;
+        let to_water = |i: usize| (0..6).find(|r| land.open_water_near(at(i), *r)).unwrap_or(6);
+        let fits = |i: &usize| t.is_land(*i) && land.freeboard(at(*i)) > 2.0 && of(land.gradient(at(*i)).length(), to_water(*i));
+        let cells: Vec<usize> = (0..t.elevation_m.len()).filter(fits).collect();
+        let every = (cells.len() / most).max(1);
+        cells.iter().step_by(every).take(most).map(|i| layout(world, cell_m, rivers, at(*i), hash_at(at(*i)))).collect()
+    }
+
+    #[test]
+    fn streets_and_plots_keep_to_easy_slopes() {
+        let world = crate::world::generate("continents", 7, 6, 1, &crate::world::Shape::default()).unwrap();
+        let scale = super::super::ScaleConfig::default();
+        let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
+        let land = Land { world: &world, cell_m: scale.cell_m, streams: Vec::new() };
+        let towns = laid_out(&world, &rivers, 20, |steep, water| (0.1..0.3).contains(&steep) && water > 5);
+        assert_eq!(towns.len(), 20);
+        let (mut steep, mut steps) = (0, 0);
+        for st in &towns {
+            for (k, s) in st.streets.iter().enumerate() {
+                match s.leaves {
+                    Some((from, at)) => assert!(from < k && at < st.streets[from].points.len()),
+                    None => assert!(s.points[0].distance(st.hearth) < 60.0, "a street from nowhere"),
+                }
+                for (w, _) in s.points.windows(2).zip(&s.over[1..]).filter(|w| !w.1) {
+                    steps += 1;
+                    steep += usize::from((land.height(w[1]) - land.height(w[0])).abs() > 0.15 * w[0].distance(w[1]));
+                }
+            }
+            assert!(st.parcels[1..=st.rows].iter().all(|p| land.rise(&p.rect) <= PLOT_RISE_M));
+        }
+        assert!(steep * 20 < steps, "{steep} of {steps} steps are steep");
+        let playable = towns.iter().filter(|t| t.rows >= 14).count();
+        assert!(playable >= 10, "{playable} of 20 have room");
+    }
+
+    #[test]
+    fn towns_by_the_sea_have_plots_at_the_water() {
+        let world = crate::world::generate("continents", 1, 6, 1, &crate::world::Shape::default()).unwrap();
+        let scale = super::super::ScaleConfig::default();
+        let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
+        let land = Land { world: &world, cell_m: scale.cell_m, streams: Vec::new() };
+        let towns = laid_out(&world, &rivers, 14, |steep, water| steep < 0.08 && water == 2);
+        for st in &towns {
+            let dry = |p: DVec2| land.freeboard(p) > SHORE_M;
+            assert!(st.parcels[1..].iter().all(|p| dry(p.rect.c)), "a plot in the sea");
+            assert!(st.streets.iter().flat_map(|s| &s.points).all(|p| dry(*p)), "a street in the sea");
+        }
+        let by_water: Vec<usize> = towns.iter().map(|t| t.plots_by_water(&world, scale.cell_m)).collect();
+        assert!(by_water.iter().filter(|n| **n >= 4).count() * 3 >= towns.len() * 2, "{by_water:?}");
     }
 
     /// World 1 starts beside a lake one cell wide: nothing is planned in it, nor in any other.

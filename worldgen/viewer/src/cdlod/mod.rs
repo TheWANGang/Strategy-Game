@@ -22,6 +22,9 @@ mod citizens_village;
 pub use citizens_village::{Folk, Trade};
 pub mod river_sdf;
 mod neighbour;
+mod lie;
+#[cfg_attr(not(feature = "ui"), allow(unused_imports))]
+pub use neighbour::{LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom};
 mod roads;
 pub mod settlement;
 pub mod shaders;
@@ -302,16 +305,21 @@ pub enum Looked {
 #[cfg_attr(not(feature = "ui"), allow(dead_code))]
 pub struct VillagePlace {
     pub hearth: glam::DVec2,
-    /// How far its land reaches (m).
-    pub radius_m: f64,
-    /// How long the road to it would be (m).
-    pub road_m: f64,
-    /// How many fields it would have.
-    pub fields: usize,
+    pub parcel: Option<u32>,
+    pub plan: settlement::Plan,
+    /// How long the road to it would be (m), once that is known.
+    pub road_m: Option<f64>,
     /// It lies by a stream.
     pub by_stream: bool,
     /// How many of its plots are by water of any kind.
     pub by_water: usize,
+}
+
+/// A village that the player is trying out.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+enum Trial {
+    Laid(Box<settlement::Settlement>),
+    Ready(Box<neighbour::Offer>),
 }
 
 /// A village of the demo, ready to be built up.
@@ -375,6 +383,10 @@ pub struct CdlodRenderer {
     played_roads: Vec<usize>,
     /// Villages that the demo could found now (`village_place`).
     offers: Vec<neighbour::Offer>,
+    /// The one the player is trying out: laid out, and then with its road (`try_village`).
+    trial: Option<Trial>,
+    /// The parcels next door that are free.
+    free_parcels: Vec<u32>,
     /// The search for one more, and the rivers round there.
     look: Option<neighbour::Look>,
     offer_rivers: Vec<RiverSegment>,
@@ -693,6 +705,8 @@ impl CdlodRenderer {
             trade_ways: Vec::new(),
             played_roads: Vec::new(),
             offers: Vec::new(),
+            trial: None,
+            free_parcels: Vec::new(),
             look: None,
             offer_rivers: Vec::new(),
             g_size: [0, 0],
@@ -782,8 +796,10 @@ impl CdlodRenderer {
     ) -> Vec<(u32, glam::DVec2)> {
         self.offers.clear();
         self.look = None;
+        self.trial = None;
         let cell_m = self.scale.cell_m;
         let parcels = neighbour::next_door(world, cell_m, &self.settlements, settlement);
+        self.free_parcels = parcels.iter().map(|p| p.0).collect();
         let all = &self.river_segs[..self.river_count as usize];
         let home = self.settlements.get(settlement).map_or(glam::DVec2::ZERO, |s| s.hearth);
         self.offer_rivers = neighbour::rivers_near(all, cell_m, home, &parcels);
@@ -805,20 +821,60 @@ impl CdlodRenderer {
             }
             neighbour::Step::Done => Looked::Done,
             neighbour::Step::Found(o) => {
-                let st = &o.settlement;
-                let place = VillagePlace {
-                    hearth: st.hearth,
-                    radius_m: st.radius(),
-                    road_m: o.road.length(),
-                    fields: st.room().1,
-                    by_stream: neighbour::by_stream(&self.offer_rivers, st.hearth),
-                    by_water: st.plots_by_water(world, self.scale.cell_m),
-                };
+                let place = VillagePlace { road_m: Some(o.road.length()), ..self.place_of(world, &o.settlement) };
                 self.offers.push(*o);
                 self.look = Some(look);
                 Looked::Found(place)
             }
         }
+    }
+
+    fn place_of(&self, world: &World, st: &settlement::Settlement) -> VillagePlace {
+        let plan = st.plan(world, self.scale.cell_m);
+        VillagePlace {
+            hearth: st.hearth,
+            parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
+            road_m: None,
+            by_stream: neighbour::by_stream(&self.offer_rivers, st.hearth),
+            by_water: plan.plots.iter().filter(|p| p.1).count(),
+            plan,
+        }
+    }
+
+    /// How a village would lie at each cell of the parcels that `parcels_next_door` gave.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn ratings(&self, world: &World, parcels: &[(u32, glam::DVec2)]) -> Vec<(glam::DVec2, neighbour::Lies)> {
+        neighbour::ratings(world, self.scale.cell_m, &self.settlements, parcels)
+    }
+
+    /// The village there would be at a place in one of those parcels, as far as there would be one,
+    /// and why it cannot be founded, if it cannot. Its road takes longer (`try_road`).
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn try_village(&mut self, world: &World, at: glam::DVec2) -> (Option<VillagePlace>, Option<neighbour::NoRoom>) {
+        let kept: Vec<&roads::Road> = self.played_roads.iter().filter_map(|k| self.roads.get(*k)).collect();
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &kept, found: &[] };
+        let (st, why) = neighbour::lay_at(&on, &self.settlements, &self.free_parcels, at);
+        let place = st.as_ref().map(|st| self.place_of(world, st));
+        self.trial = st.filter(|_| why.is_none()).map(Trial::Laid);
+        (place, why)
+    }
+
+    /// Finds the road from a village to the one just tried: how long it is (m), if there can be one.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn try_road(&mut self, world: &World, settlement: usize) -> Option<f64> {
+        let Some(Trial::Laid(st)) = self.trial.take() else { return None };
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &[], found: &[] };
+        let offer = neighbour::with_road(&on, &mut self.settlements, settlement, *st).ok()?;
+        let length = offer.road.length();
+        self.trial = Some(Trial::Ready(Box::new(offer)));
+        Some(length)
+    }
+
+    /// Founds the village just tried, as `found_village` does.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn found_tried(&mut self, world: &World) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        let Some(Trial::Ready(offer)) = self.trial.take() else { return None };
+        self.found_offer(world, *offer)
     }
 
     /// Lays out a village next door to the first one, the nearest with `plots` plots by its
@@ -854,12 +910,18 @@ impl CdlodRenderer {
         if place >= self.offers.len() {
             return None;
         }
+        let offer = self.offers.swap_remove(place);
+        self.found_offer(world, offer)
+    }
+
+    fn found_offer(&mut self, world: &World, offer: neighbour::Offer) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
         let neighbour::Offer {
             settlement,
             road,
             streets,
-        } = self.offers.swap_remove(place);
+        } = offer;
         self.offers.clear();
+        self.trial = None;
         self.starts_world
             .push(DVec3::new(settlement.hearth.x, 0.0, settlement.hearth.y));
         self.settlements.push(settlement);
@@ -1051,6 +1113,7 @@ impl CdlodRenderer {
         self.trade_ways.clear();
         self.played_roads.clear();
         self.offers.clear();
+        self.trial = None;
         self.roads = roads::plan(world, self.scale.cell_m, &segs, &mut self.settlements);
         log::info!("cdlod roads: {}", roads::summary(&self.roads));
         for st in &mut self.settlements {

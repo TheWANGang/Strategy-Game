@@ -11,7 +11,7 @@ use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
 use crate::regions;
 use crate::resources;
-use crate::town::{Spot, TownPlay};
+use crate::town::{Chosen, Spot, TownPlay};
 use crate::view::{self, Camera};
 use crate::world::{self, World};
 
@@ -228,9 +228,12 @@ impl ViewerApp {
     /// one where the player says.
     fn found_more(&mut self) {
         let (Some(town), Some(world)) = (&mut self.town, &self.world) else { return };
-        if let Some(place) = town.chosen_place()
-            && let Some((village, road)) = self.cdlod.found_village(world, place)
-        {
+        let founded = match town.chosen_place() {
+            Some(Chosen::Found(place)) => self.cdlod.found_village(world, place),
+            Some(Chosen::Tried) => self.cdlod.found_tried(world),
+            None => None,
+        };
+        if let Some((village, road)) = founded {
             let cell_m = ScaleConfig::default().cell_m;
             let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
             let has = village.parcel.map_or_else(Default::default, |p| resources::of_parcel(world, p));
@@ -241,21 +244,29 @@ impl ViewerApp {
         }
         if let Some(settlement) = town.wants_parcels() {
             let parcels = self.cdlod.parcels_next_door(world, settlement);
-            town.look_in(parcels);
+            let ratings = self.cdlod.ratings(world, &parcels);
+            town.look_in(parcels, ratings);
             // The parcels next door reach further than a village is usually seen from.
             if let Some(cam) = &mut self.cam {
                 cam.half_m = cam.half_m.max(LOOK_HALF_W_M);
             }
             return;
         }
-        if let Some((settlement, parcel)) = town.next_parcel() {
+        // What the player points at comes before looking for more.
+        let spot = |place: cdlod::VillagePlace| {
+            let wooded = crate::town::trees_round(&world.terrain, ScaleConfig::default().cell_m, place.hearth);
+            let has = place.parcel.map_or_else(Default::default, |p| resources::of_parcel(world, p));
+            Spot { place, has, wooded }
+        };
+        if let Some(at) = town.wants_trial() {
+            let (place, why) = self.cdlod.try_village(world, at);
+            town.tried(at, place.map(spot), why);
+        } else if let Some(settlement) = town.wants_road() {
+            town.road_tried(self.cdlod.try_road(world, settlement));
+        } else if let Some((settlement, parcel)) = town.next_parcel() {
             match self.cdlod.village_place(world, settlement, parcel) {
                 Looked::More => {}
-                Looked::Found(place) => {
-                    let wooded = crate::town::trees_round(&world.terrain, ScaleConfig::default().cell_m, place.hearth);
-                    let has = resources::of_parcel(world, parcel.0);
-                    town.add_spot(Spot { place, has, wooded });
-                }
+                Looked::Found(place) => town.add_spot(spot(place)),
                 Looked::Done => town.parcel_done(),
             }
         }

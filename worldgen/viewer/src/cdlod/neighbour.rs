@@ -15,6 +15,8 @@ use super::hearth_site;
 /// How far from other villages to look (m): nearer by than the first of these they would run into
 /// each other. Where that finds no room, further off may.
 const APART_M: [f64; 3] = [900.0, 1_250.0, 1_600.0];
+/// How many places are tried for each of those: some have no room for a village on their slopes.
+const TRIES: usize = 3;
 /// No longer a road than this (m).
 const MOST_ROAD_M: f64 = 9_000.0;
 /// Places for new villages are at least this far apart (m).
@@ -65,8 +67,8 @@ fn wooded(world: &World, cell_m: f64, at: DVec2) -> f64 {
 /// A hearth no further than this (m) from a stream's middle is by it.
 const BY_STREAM_M: f64 = 80.0;
 /// Fewer plots or fields than these are no village to play.
-const LEAST_PLOTS: usize = 14;
-const LEAST_FIELDS: usize = 6;
+pub const LEAST_PLOTS: usize = 14;
+pub const LEAST_FIELDS: usize = 6;
 
 /// The parcel a place lies in.
 pub fn parcel_at(world: &World, cell_m: f64, at: DVec2) -> Option<u32> {
@@ -124,7 +126,7 @@ fn site(on: &Ground, towns: &[Settlement], look: &Look, apart_m: f64) -> Option<
     let good = |at: DVec2| {
         parcel_at(on.world, cell_m, at) == Some(parcel)
             && towns.iter().all(|t| t.hearth.distance(at) >= apart_m)
-            && on.found.iter().all(|f| f.distance(at) >= SPOTS_M)
+            && on.found.iter().chain(&look.vain).all(|f| f.distance(at) >= SPOTS_M)
     };
     let cell = |x: i64, y: i64| good(DVec2::new(x as f64 + 0.5, y as f64 + 0.5) * cell_m);
     let at = hearth_site(on.world, on.scale, on.rivers, middle.x as i64, middle.y as i64, pull, woods, cell);
@@ -139,6 +141,109 @@ pub fn next_door(world: &World, cell_m: f64, towns: &[Settlement], from: usize) 
     let mut free = round_about(world, own);
     free.retain(|p| !towns.iter().any(|t| parcel(t) == Some(*p)));
     middles(world, &free)
+}
+
+/// How well a village would lie at a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lies {
+    /// There is hardly room, on steep or wet ground, or another village is too near.
+    Badly,
+    /// It would be a small one, or its fields may run into another's.
+    Tightly,
+    Well,
+}
+
+/// How a village would lie at each cell of some parcels: a guess from how much of the ground round
+/// about is dry and level, for the player to see where to try.
+pub fn ratings(world: &World, cell_m: f64, towns: &[Settlement], parcels: &[(u32, DVec2)]) -> Vec<(DVec2, Lies)> {
+    const EASY: f32 = 0.15;
+    let t = &world.terrain;
+    let step = cell_m as f32 * 2.0;
+    let least = t.sea_level_m + settlement::BUILD_M as f32;
+    let height = |x: i64, y: i64| t.index(x, y).filter(|i| !settlement::open_water(t, *i) && t.elevation_m[*i] > least).map(|i| t.elevation_m[i]);
+    let easy = |x: i64, y: i64| {
+        let (Some(a), Some(b), Some(c), Some(d)) = (height(x - 1, y), height(x + 1, y), height(x, y - 1), height(x, y + 1)) else { return false };
+        height(x, y).is_some() && ((b - a) / step).hypot((d - c) / step) < EASY
+    };
+    let share = |x: i64, y: i64, r: i64| {
+        let near = (-r..=r).flat_map(|b| (-r..=r).map(move |a| (x + a, y + b)));
+        near.filter(|(x, y)| easy(*x, *y)).count() as f64 / ((2 * r + 1) * (2 * r + 1)) as f64
+    };
+    let cell = |i: usize| ((i % t.width) as i64, (i / t.width) as i64);
+    let ours = (0..t.parcel_id.len()).filter(|i| parcels.iter().any(|p| p.0 == t.parcel_id[*i]) && !settlement::open_water(t, *i));
+    ours.map(|i| {
+        let (x, y) = cell(i);
+        let at = DVec2::new(x as f64 + 0.5, y as f64 + 0.5) * cell_m;
+        let near = towns.iter().map(|t| t.hearth.distance(at)).fold(f64::INFINITY, f64::min);
+        let room = (share(x, y, 3) + share(x, y, 1)) * 0.5;
+        // From trying 170 places: 9 in 10 have room for a village where it is over 0.6, and
+        // 1 in 15 where it is under 0.35.
+        (at, if near < APART_M[0] || room < 0.35 { Lies::Badly } else if near < APART_M[1] || room < 0.6 { Lies::Tightly } else { Lies::Well })
+    })
+    .collect()
+}
+
+/// Why there can be no village at a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub enum NoRoom {
+    /// It is in none of the parcels next door that are free.
+    Elsewhere,
+    Water,
+    /// There is another village too near.
+    Near,
+    /// There would be only so many plots and fields.
+    Cramped(usize, usize),
+    /// The land of the village would lie over a road.
+    Road,
+    /// No road can get there.
+    Unreached,
+}
+
+/// The village there would be with its hearth at `at`, in one of `parcels`, whatever sort of place
+/// it is. What there is of it comes with why it cannot be founded.
+pub fn lay_at(on: &Ground, towns: &[Settlement], parcels: &[u32], at: DVec2) -> (Option<Box<Settlement>>, Option<NoRoom>) {
+    let cell_m = on.scale.cell_m;
+    let free = |at: DVec2| parcel_at(on.world, cell_m, at).is_some_and(|p| parcels.contains(&p));
+    if !free(at) {
+        return (None, Some(NoRoom::Elsewhere));
+    }
+    let Some(hearth) = settlement::stand_back(on.world, cell_m, on.rivers, at).filter(|h| free(*h)) else {
+        return (None, Some(NoRoom::Water));
+    };
+    if towns.iter().any(|t| t.hearth.distance(hearth) < APART_M[0]) {
+        return (None, Some(NoRoom::Near));
+    }
+    let st = settlement::layout(on.world, cell_m, on.rivers, hearth, settlement::hash_at(hearth));
+    let why = no_room(on, towns, &st);
+    (Some(Box::new(st)), why)
+}
+
+/// Whether anything is in the way of a village as it is laid out.
+fn no_room(on: &Ground, towns: &[Settlement], st: &Settlement) -> Option<NoRoom> {
+    let (plots, fields) = st.room();
+    if plots < LEAST_PLOTS || fields < LEAST_FIELDS {
+        Some(NoRoom::Cramped(plots, fields))
+    } else if on.kept.iter().any(|r| r.points.iter().any(|p| st.covers(*p))) {
+        Some(NoRoom::Road)
+    } else if towns.iter().any(|t| t.meets(st)) {
+        Some(NoRoom::Near)
+    } else {
+        None
+    }
+}
+
+/// With the road to it from the village `from`, if there can be one. `towns` is left as it was.
+pub fn with_road(on: &Ground, towns: &mut Vec<Settlement>, from: usize, st: Settlement) -> Result<Offer, Box<Settlement>> {
+    let map = roads::Map::new(on.world, on.scale.cell_m, on.rivers);
+    // It is there only while the road is looked for.
+    towns.push(st);
+    let road = map.road(on.rivers, towns, [from, towns.len() - 1]);
+    let settlement = towns.pop().expect("just put there");
+    match road.filter(|(r, _)| r.length() <= MOST_ROAD_M) {
+        Some((road, streets)) => Ok(Offer { settlement, road, streets }),
+        None => Err(Box::new(settlement)),
+    }
 }
 
 /// How far round the villages and parcels to look for streams (m): a road may go some way about.
@@ -160,13 +265,13 @@ pub fn rivers_near(rivers: &[RiverSegment], cell_m: f64, home: DVec2, parcels: &
 /// The search for places in one parcel, in steps short enough for one to a frame.
 pub struct Look {
     parcel: (u32, DVec2),
-    /// Which of `SORTS` is looked for, and how many of `APART_M` have been tried for it.
+    /// Which of `SORTS` is looked for, and how many tries have been made for it.
     sort: usize,
     tried: usize,
     /// There is a place here already.
     has_one: bool,
-    /// The last place that was looked at, and what was laid out there.
-    at: Option<DVec2>,
+    /// The places looked at in vain.
+    vain: Vec<DVec2>,
     next: Next,
 }
 
@@ -199,7 +304,7 @@ pub struct Ground<'a> {
 
 impl Look {
     pub fn new(parcel: (u32, DVec2)) -> Self {
-        Self { parcel, sort: 0, tried: 0, has_one: false, at: None, next: Next::Site }
+        Self { parcel, sort: 0, tried: 0, has_one: false, vain: Vec::new(), next: Next::Site }
     }
 
     pub fn parcel(&self) -> u32 {
@@ -208,19 +313,20 @@ impl Look {
 
     /// On to the next sort of place.
     fn next_sort(&mut self) {
-        (self.sort, self.tried, self.at, self.next) = (self.sort + 1, 0, None, Next::Site);
+        (self.sort, self.tried, self.next) = (self.sort + 1, 0, Next::Site);
+        self.vain.clear();
     }
 
     /// Goes on looking for the villages that could be founded in the parcel from `from`, clear of
     /// all others, with a road between the two. `towns` is left as it was.
     pub fn step(&mut self, on: &Ground, towns: &mut Vec<Settlement>, from: usize) -> Step {
-        let Ground { world, scale, rivers, kept, .. } = *on;
+        let Ground { world, scale, rivers, .. } = *on;
         match std::mem::replace(&mut self.next, Next::Site) {
             Next::Site => {
                 if self.sort >= SORTS.len() {
                     return Step::Done;
                 }
-                let site = APART_M.get(self.tried).and_then(|apart_m| site(on, towns, self, *apart_m));
+                let site = APART_M.get(self.tried / TRIES).and_then(|apart_m| site(on, towns, self, *apart_m));
                 self.tried += 1;
                 let Some(hearth) = site else {
                     self.next_sort();
@@ -232,30 +338,21 @@ impl Look {
                     self.next_sort();
                     return Step::More;
                 }
-                // The same place as before fails for the same reason.
-                if self.at.replace(hearth) != Some(hearth) {
-                    self.next = Next::Layout(hearth);
-                }
+                // It is in vain unless something comes of it.
+                self.vain.push(hearth);
+                self.next = Next::Layout(hearth);
             }
             Next::Layout(hearth) => {
                 let st = settlement::layout(world, scale.cell_m, rivers, hearth, settlement::hash_at(hearth));
-                let (plots, fields) = st.room();
-                let in_the_way = kept.iter().any(|r| r.points.iter().any(|p| st.covers(*p)));
-                if plots >= LEAST_PLOTS && fields >= LEAST_FIELDS && !in_the_way && !towns.iter().any(|t| t.meets(&st)) {
+                if no_room(on, towns, &st).is_none() {
                     self.next = Next::Road(Box::new(st));
                 }
             }
             Next::Road(st) => {
-                let map = roads::Map::new(world, scale.cell_m, rivers);
-                // It is there only while the road is looked for.
-                towns.push(*st);
-                let road = map.road(rivers, towns, [from, towns.len() - 1]);
-                let settlement = towns.pop();
-                let road = road.filter(|(r, _)| r.length() <= MOST_ROAD_M);
-                if let (Some(settlement), Some((road, streets))) = (settlement, road) {
+                if let Ok(offer) = with_road(on, towns, from, *st) {
                     self.has_one = true;
                     self.next_sort();
-                    return Step::Found(Box::new(Offer { settlement, road, streets }));
+                    return Step::Found(Box::new(offer));
                 }
             }
         }
@@ -324,6 +421,18 @@ mod tests {
             if all.is_empty() {
                 break;
             }
+            // The player may try the same places, or any other.
+            let on = Ground { world: &world, scale: &scale, rivers: &near, kept: &kept, found: &[] };
+            let ids: Vec<u32> = parcels.iter().map(|p| p.0).collect();
+            let hearth = all[0].settlement.hearth;
+            let (st, why) = lay_at(&on, &towns, &ids, hearth);
+            assert_eq!(why, None, "{seed}: a place that was found");
+            assert!(st.is_some_and(|st| with_road(&on, &mut towns, from, *st).is_ok()), "{seed}: no road to it");
+            assert_eq!(lay_at(&on, &towns, &ids, towns[from].hearth).1, Some(NoRoom::Elsewhere));
+            assert_eq!(towns.len(), n);
+            let rated = ratings(&world, scale.cell_m, &towns, &parcels);
+            let good = rated.iter().filter(|r| r.1 == Lies::Well).count();
+            assert!(good > 0 && good < rated.len(), "{seed}: {good} of {} cells are good", rated.len());
             let parcel = |t: &Settlement| parcel_at(&world, scale.cell_m, t.hearth).unwrap();
             let beside = round_about(&world, parcel(&towns[from]));
             for (k, o) in all.iter().enumerate() {

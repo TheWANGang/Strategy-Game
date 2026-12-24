@@ -18,7 +18,7 @@ use sim::town::{
 };
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
-use crate::cdlod::{Caravan, Consignment, Folk, Freight, PlayedVillage, Trade, VillagePlace};
+use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
 use crate::world::Terrain;
 
 /// How long a day lasts at normal speed.
@@ -32,6 +32,8 @@ const LOG_LINES: usize = 6;
 
 const GOOD: egui::Color32 = egui::Color32::from_rgb(120, 200, 110);
 /// Plots that can be built on: light, to show on grass.
+/// Plots by water.
+const WATER: egui::Color32 = egui::Color32::from_rgb(110, 190, 240);
 const FREE: egui::Color32 = egui::Color32::from_rgb(225, 250, 170);
 const FAIR: egui::Color32 = egui::Color32::from_rgb(225, 180, 80);
 const POOR: egui::Color32 = egui::Color32::from_rgb(225, 95, 75);
@@ -73,7 +75,9 @@ impl Spot {
 
     fn details(&self) -> String {
         let (p, trees) = (&self.place, (self.wooded * 100.0).round());
-        format!("{}\n{} fields · {trees}% wooded\n{:.1} km by road", self.name(), p.fields, p.road_m / 1000.0)
+        let by_water = if p.by_water > 0 { format!(", {} by water", p.by_water) } else { String::new() };
+        let road = p.road_m.map_or_else(|| "Looking for a road…".into(), |m| format!("{:.1} km by road", m / 1000.0));
+        format!("{}\n{} plots{by_water} · {} fields\n{trees}% wooded · {road}", self.name(), p.plan.plots.len(), p.plan.fields.len())
     }
 }
 
@@ -84,7 +88,13 @@ const BOATS: usize = 2;
 const RUIN: u8 = 25;
 
 /// How far round a spot its mark is drawn, and may be clicked (m).
-const MARK_M: f64 = 170.0;
+const MARK_M: f64 = 90.0;
+/// A place this near (m) to one that has been tried is the same.
+const SAME_M: f64 = 15.0;
+/// Half the side of a cell of the map (m).
+const CELL_HALF_M: f64 = 50.0;
+/// How many frames the pointer has to rest on a place before a village is tried there.
+const RESTS: u32 = 5;
 
 /// The search for places to found a village: one parcel at a time, as each takes a moment.
 #[derive(Default)]
@@ -98,7 +108,31 @@ struct Search {
     /// The place under the pointer.
     hover: Option<usize>,
     /// The place the player chose.
-    chosen: Option<usize>,
+    chosen: Option<Chosen>,
+    /// How well a village would lie at each cell of the parcels next door.
+    ratings: Vec<(DVec2, Lies)>,
+    /// Where the pointer is, in one of those, and for how many frames it has been.
+    pointer: Option<DVec2>,
+    rests: u32,
+    /// The village there would be where the pointer rested last.
+    trial: Option<Trial>,
+    /// The player has clicked there: it is founded as soon as its road is known.
+    wanted: bool,
+}
+
+/// A place the player chose for a new village: one of those found, or the one tried last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Found(usize),
+    Tried,
+}
+
+/// A village tried out under the pointer.
+struct Trial {
+    at: DVec2,
+    /// As far as there would be one.
+    spot: Option<Spot>,
+    why_not: Option<NoRoom>,
 }
 
 /// A plot, and how it was last shown to the renderer.
@@ -260,8 +294,10 @@ impl TownPlay {
         asks.then(|| self.villages[self.looks_from()].settlement)
     }
 
-    pub fn look_in(&mut self, parcels: Vec<(u32, DVec2)>) {
+    pub fn look_in(&mut self, parcels: Vec<(u32, DVec2)>, ratings: Vec<(DVec2, Lies)>) {
         self.search.left = Some(parcels);
+        self.search.ratings = ratings;
+        self.search.trial = None;
         self.look_past();
     }
 
@@ -304,8 +340,51 @@ impl TownPlay {
 
     /// The number of the place where the player has just chosen to found a village. Answer with
     /// `founded`.
-    pub fn chosen_place(&mut self) -> Option<usize> {
+    pub fn chosen_place(&mut self) -> Option<Chosen> {
         self.search.chosen.take()
+    }
+
+    /// A place where a village should be tried out. Answer with `tried`.
+    pub fn wants_trial(&self) -> Option<DVec2> {
+        let s = &self.search;
+        let at = s.pointer.filter(|_| s.hover.is_none() && (s.rests >= RESTS || s.wanted))?;
+        s.trial.as_ref().is_none_or(|t| t.at.distance(at) > SAME_M).then_some(at)
+    }
+
+    /// The village there would be at `at`, as far as there would be one, and why there cannot be.
+    pub fn tried(&mut self, at: DVec2, spot: Option<Spot>, why_not: Option<NoRoom>) {
+        self.search.trial = Some(Trial { at, spot, why_not });
+        self.settle_on_trial();
+    }
+
+    /// The settlement from which a road is wanted to the village tried. Answer with `road_tried`.
+    pub fn wants_road(&self) -> Option<usize> {
+        let t = self.search.trial.as_ref()?;
+        let laid = t.why_not.is_none() && t.spot.as_ref().is_some_and(|s| s.place.road_m.is_none());
+        laid.then(|| self.villages[self.looks_from()].settlement)
+    }
+
+    /// How long that road would be (m), if there can be one.
+    pub fn road_tried(&mut self, metres: Option<f64>) {
+        let Some(t) = &mut self.search.trial else { return };
+        match (metres, &mut t.spot) {
+            (Some(_), Some(s)) => s.place.road_m = metres,
+            _ => t.why_not = Some(NoRoom::Unreached),
+        }
+        self.settle_on_trial();
+    }
+
+    /// Founds the village tried if the player has clicked there and all is known of it.
+    fn settle_on_trial(&mut self) {
+        let s = &mut self.search;
+        let Some(t) = s.trial.as_ref().filter(|_| s.wanted) else { return };
+        if let Some(why) = t.why_not {
+            self.refusal = Some(no_room(why));
+            s.wanted = false;
+        } else if t.spot.as_ref().is_some_and(|p| p.place.road_m.is_some()) {
+            s.chosen = Some(Chosen::Tried);
+            s.wanted = false;
+        }
     }
 
     /// A village has been laid out where the player chose, at the end of `road`.
@@ -540,6 +619,17 @@ impl TownPlay {
         let away = |s: &Spot| at.map(|at| s.place.hearth.distance(at)).filter(|d| *d < MARK_M);
         let under = self.search.places.iter().enumerate().filter_map(|(k, p)| Some((k, away(p)?)));
         self.search.hover = under.min_by(|a, b| a.1.total_cmp(&b.1)).map(|p| p.0);
+        if self.tool == Some(Tool::Found) {
+            let s = &mut self.search;
+            let next_door = |p: &DVec2| s.ratings.iter().any(|(c, _)| (*c - *p).abs().max_element() <= CELL_HALF_M);
+            let to = at.filter(next_door);
+            let rested = s.pointer.zip(to).is_some_and(|(a, b)| a.distance(b) < SAME_M);
+            if rested {
+                s.rests += 1;
+            } else {
+                (s.pointer, s.rests, s.wanted) = (to, 0, false);
+            }
+        }
         // A new village is no matter of plots.
         let Some(p) = at.filter(|_| self.tool != Some(Tool::Found)) else {
             self.hover = None;
@@ -566,10 +656,17 @@ impl TownPlay {
 
     /// A click on the world: whatever the tool in hand does to the plot under the pointer.
     pub fn click(&mut self) {
-        if let (Some(Tool::Found), Some(place)) = (self.tool, self.search.hover) {
+        if self.tool == Some(Tool::Found) && (self.search.hover.is_some() || self.search.pointer.is_some()) {
             // Things may have changed since the tool was picked up.
             self.refusal = self.county.can_found(self.here).err().map(cannot_found);
-            self.search.chosen = self.refusal.is_none().then_some(place);
+            if self.refusal.is_none() {
+                self.search.chosen = self.search.hover.map(Chosen::Found);
+                self.search.wanted = self.search.chosen.is_none();
+                let same = |t: &Trial| self.search.pointer.is_some_and(|p| p.distance(t.at) <= SAME_M);
+                if self.search.trial.as_ref().is_some_and(same) {
+                    self.settle_on_trial();
+                }
+            }
         }
         let (Some(tool), Some(at)) = (self.tool, self.hover) else { return };
         let plot = self.plots()[at].id();
@@ -650,6 +747,22 @@ impl TownPlay {
     /// `far` off every village has its name with how many live there and how happy they are, and
     /// goods are left out.
     pub fn far_overlay(&self, painter: &egui::Painter, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+        // The parcels next door, by how a village would lie there.
+        let mut ground = egui::Mesh::default();
+        for (at, lies) in &self.search.ratings {
+            let colour = match lies {
+                Lies::Well => GOOD,
+                Lies::Tightly => FAIR,
+                Lies::Badly => POOR,
+            };
+            let first = ground.vertices.len() as u32;
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                ground.colored_vertex(to_screen(*at + DVec2::new(x, y) * CELL_HALF_M), colour.gamma_multiply(0.32));
+            }
+            ground.add_triangle(first, first + 1, first + 2);
+            ground.add_triangle(first, first + 2, first + 3);
+        }
+        painter.add(ground);
         for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate() {
             let grey = (!self.county.is_players(k)).then_some(NOT_OURS);
             if far {
@@ -672,12 +785,21 @@ impl TownPlay {
                 label(painter, to_screen(s.place.hearth), s.name(), FREE);
             }
         }
-        // Last, to lie over the others: how far its land would reach, and more about it.
+        // Last, to lie over the others: the village there would be, and more about it.
+        let over = |at: DVec2| to_screen(at) - egui::vec2(0.0, 46.0);
         if let Some(s) = self.search.hover.and_then(|k| self.search.places.get(k)) {
-            let reach = ring(s.place.hearth, s.place.radius_m);
-            painter.add(egui::Shape::closed_line(reach, egui::Stroke::new(1.0, FREE.gamma_multiply(0.6))));
-            mark(s, 3.0, 0.35);
-            label(painter, to_screen(s.place.hearth), s.details(), FREE);
+            plan(painter, s, true, &to_screen);
+            label(painter, over(s.place.hearth), s.details(), FREE);
+        } else if let Some(t) = self.search.trial.as_ref().filter(|_| self.search.pointer.is_some()) {
+            if let Some(s) = &t.spot {
+                plan(painter, s, t.why_not.is_none(), &to_screen);
+            }
+            let at = t.spot.as_ref().map_or(t.at, |s| s.place.hearth);
+            match (t.why_not, &t.spot) {
+                (Some(why), _) => label(painter, over(at), no_room(why), POOR),
+                (None, Some(s)) => label(painter, over(at), s.details(), FREE),
+                _ => {}
+            }
         }
         if far {
             return;
@@ -1223,9 +1345,9 @@ impl TownPlay {
             Some(Tool::Build(_)) => small(ui, "Click a marked plot by a street. Esc: stop"),
             Some(Tool::Demolish) => small(ui, "Click a building to take it down. Esc: stop"),
             Some(Tool::Found) => match (&self.search.left, self.search.places.len()) {
-                (Some(left), 0) if left.is_empty() => small(ui, "There is no room in the parcels next to this one. Esc: stop"),
-                (Some(left), _) if left.is_empty() => small(ui, "Click a marked place. Esc: stop"),
-                _ => small(ui, "Looking for places…"),
+                (Some(left), 0) if left.is_empty() && self.search.ratings.is_empty() => small(ui, "There is no free parcel next to this one. Esc: stop"),
+                (Some(_), _) => small(ui, "Point at a place to see the village there would be, and click to found it. Green: room for one. Yellow: a tight fit. Red: hardly any. The rings are good places. Esc: stop"),
+                _ => small(ui, "Looking round…"),
             },
             None => small(ui, "Pick a building, then a plot"),
         };
@@ -1274,6 +1396,35 @@ fn resource_names(has: Resources) -> String {
         Resource::Iron => "iron",
     });
     names.collect::<Vec<_>>().join(", ")
+}
+
+/// Draws a village that could be founded, or could not.
+fn plan(painter: &egui::Painter, s: &Spot, can_be: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+    let p = &s.place.plan;
+    let on_screen = |line: &[DVec2]| line.iter().map(|q| to_screen(*q)).collect::<Vec<_>>();
+    let of = |colour| if can_be { colour } else { POOR };
+    for f in &p.fields {
+        painter.add(egui::Shape::closed_line(on_screen(f), egui::Stroke::new(1.0, of(GOOD).gamma_multiply(0.7))));
+    }
+    for s in &p.streets {
+        painter.add(egui::Shape::line(on_screen(s), egui::Stroke::new(3.0, egui::Color32::from_rgb(235, 220, 190))));
+    }
+    for (plot, by_water) in &p.plots {
+        let colour = of(if *by_water { WATER } else { FREE });
+        painter.add(egui::Shape::convex_polygon(on_screen(plot), colour.gamma_multiply(0.45), egui::Stroke::new(1.0, colour)));
+    }
+    painter.add(egui::Shape::convex_polygon(on_screen(&p.green), of(FAIR).gamma_multiply(0.7), egui::Stroke::new(1.5, of(FAIR))));
+}
+
+fn no_room(why: NoRoom) -> String {
+    match why {
+        NoRoom::Elsewhere => "Not in a parcel next door".into(),
+        NoRoom::Water => "Too wet here".into(),
+        NoRoom::Near => "Too near another village".into(),
+        NoRoom::Cramped(plots, fields) => format!("Too cramped: {plots} of the {LEAST_PLOTS} plots and {fields} of the {LEAST_FIELDS} fields it takes"),
+        NoRoom::Road => "There is a road in the way".into(),
+        NoRoom::Unreached => "No road can get here".into(),
+    }
 }
 
 fn cannot_found(why: FoundError) -> String {
@@ -1628,6 +1779,7 @@ fn refusal(why: CommandError) -> String {
 #[cfg(test)]
 mod tests {
 
+    use crate::cdlod::settlement::Plan;
     use super::*;
 
     /// Six plots in a row, then three fields behind them.
@@ -1941,14 +2093,14 @@ mod tests {
         assert_eq!(p.wants_parcels(), None);
         p.tool = Some(Tool::Found);
         assert_eq!(p.wants_parcels(), Some(0));
-        p.look_in(vec![(5, DVec2::ZERO), (6, DVec2::ONE)]);
+        p.look_in(vec![(5, DVec2::ZERO), (6, DVec2::ONE)], vec![(DVec2::new(1_050.0, 0.0), Lies::Well), (DVec2::new(1_950.0, 0.0), Lies::Badly)]);
         assert_eq!(p.wants_parcels(), None, "once is enough");
         assert_eq!(p.next_parcel().map(|n| n.1.0), Some(6));
         let place = VillagePlace {
             hearth: DVec2::new(1_000.0, 0.0),
-            radius_m: 300.0,
-            road_m: 900.0,
-            fields: 20,
+            parcel: Some(6),
+            plan: Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), fields: Vec::new() },
+            road_m: Some(900.0),
             by_stream: false,
             by_water: 1,
         };
@@ -1958,16 +2110,55 @@ mod tests {
         assert_eq!(p.next_parcel().map(|n| n.1.0), Some(6), "there may be more in it");
         p.parcel_done();
         assert_eq!(p.next_parcel().map(|n| n.1.0), Some(5));
-        p.point_at(Some(DVec2::new(1_100.0, 0.0)));
+        p.point_at(Some(DVec2::new(1_050.0, 0.0)));
         p.click();
         assert_eq!(p.chosen_place(), None);
         assert!(p.refusal.is_some(), "all eight would go");
         p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 9, Stock::new(320, 240, 0));
         p.click();
-        assert_eq!(p.chosen_place(), Some(0));
+        assert_eq!(p.chosen_place(), Some(Chosen::Found(0)));
         assert_eq!(p.chosen_place(), None, "founded once");
         p.put_tool_away();
         assert!(p.search.places.is_empty() && p.next_parcel().is_none());
+    }
+
+    /// Any place next door may be tried, and is founded once all is known of it.
+    #[test]
+    fn a_village_can_be_tried_anywhere_next_door() {
+        let mut p = play();
+        p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 9, Stock::new(320, 240, 0));
+        p.tool = Some(Tool::Found);
+        let at = DVec2::new(1_950.0, 10.0);
+        p.look_in(vec![(5, DVec2::ZERO)], vec![(DVec2::new(1_950.0, 0.0), Lies::Well)]);
+        p.point_at(Some(DVec2::new(5_000.0, 0.0)));
+        p.click();
+        assert_eq!((p.wants_trial(), p.search.wanted), (None, false), "not next door");
+        p.point_at(Some(at));
+        assert_eq!(p.wants_trial(), None, "it has not come to rest");
+        for _ in 0..RESTS {
+            p.point_at(Some(at));
+        }
+        assert_eq!(p.wants_trial(), Some(at));
+        let spot = |road_m| {
+            let plan = Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), fields: Vec::new() };
+            let place = VillagePlace { hearth: at, parcel: Some(5), plan, road_m, by_stream: false, by_water: 0 };
+            Some(Spot { place, has: Resources::default(), wooded: 0.0 })
+        };
+        p.tried(at, spot(None), Some(NoRoom::Cramped(3, 9)));
+        assert_eq!((p.wants_trial(), p.wants_road()), (None, None));
+        p.click();
+        assert!(p.chosen_place().is_none() && p.refusal.is_some());
+        // Clicked before the road is known: founded when it is.
+        p.tried(at, spot(None), None);
+        assert_eq!(p.wants_road(), Some(0));
+        p.click();
+        assert_eq!((p.chosen_place(), &p.refusal), (None, &None));
+        p.road_tried(Some(1_200.0));
+        assert_eq!((p.wants_road(), p.chosen_place(), p.chosen_place()), (None, Some(Chosen::Tried), None));
+        p.tried(at, spot(None), None);
+        p.click();
+        p.road_tried(None);
+        assert!(p.chosen_place().is_none() && p.refusal.is_some(), "no road, no village");
     }
 
     /// One village, and a neighbour 1500 m from it.
@@ -2012,10 +2203,10 @@ mod tests {
         p.county.towns[0] = v;
         p.tool = Some(Tool::Found);
         assert_eq!(p.wants_parcels(), Some(0));
-        p.look_in(vec![(5, DVec2::ZERO)]);
+        p.look_in(vec![(5, DVec2::ZERO)], Vec::new());
         p.parcel_done();
         assert_eq!(p.wants_parcels(), Some(4), "the settlement of the neighbour");
-        p.look_in(vec![(6, DVec2::ZERO)]);
+        p.look_in(vec![(6, DVec2::ZERO)], Vec::new());
         assert_eq!(p.next_parcel().map(|n| (n.0, n.1.0)), Some((4, 6)));
         p.parcel_done();
         assert_eq!(p.wants_parcels(), None, "no further than that");

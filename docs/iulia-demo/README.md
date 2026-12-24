@@ -79,8 +79,9 @@ its merchant is already in your village.
 - **For the townsfolk's own buildings,** you need one townsperson, in any of your villages. Brewers,
   crafters and smiths have to be townsfolk. A parcel without stone or iron can be sent some from another.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
-  new village" and click one of the marked places. Hover over one to see its fields, how wooded it
-  is, what resources it has and how long the road is.
+  new village". The parcels next door are coloured: green has room for a village, yellow is a tight
+  fit, and red has hardly any. Point anywhere in them to see the streets, plots and fields there would be, with
+  plots by water in blue, and click to found it there. The rings mark good places.
 - **Merchants trade for you.** One comes from your neighbour, and one with every village you found. They buy what one village can do without and
   sell it where it is dear, so let each village make what its land is good for.
 - **To send goods** yourself to another village, build a trading post, then use the buttons beside your
@@ -376,8 +377,10 @@ Each parcel has its own town, with its own people and its own resources. Towns s
 themselves. A town with a trading post can send any of its goods to another along the road.
 
 The demo starts with one, and [a neighbour](#the-neighbour). Any village of yours can found another in a parcel that borders on its own and has
-no village yet; there is only ever one to a parcel. Up to three places are offered in each: by a
-stream, on open land and in the woods, as far as the parcel has them. It costs what a village needs to start: 320
+no village yet; there is only ever one to a parcel. You choose where in the parcel it starts: any place will do that
+is dry, 900 m from other villages, and has room for 14 plots and 6 fields and a road to it. Near a stream or a shore the
+middle of the village moves back a little, to leave room at the water. Up to three good places are marked in each parcel: by a
+stream, on open land and in the woods, as far as it has them. It costs what a village needs to start: 320
 grain, 240 wood and 8 idle people, the least educated first. They all go to the new village, which
 has 2 houses for them, but no meat or anything else that people only want. At least one person has
 to stay behind. A road is laid between the two.
@@ -472,8 +475,11 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   `components.rs`. Wood costs, distances and days are first guesses.
 - **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
   what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
-  new ones, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
+  new ones and lays them out where the player points, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
   the traders.
+- **Streets and plots:** [`settlement.rs`](../../worldgen/viewer/src/cdlod/settlement.rs) lays them out. On slopes and
+  along shores it goes by [`lie.rs`](../../worldgen/viewer/src/cdlod/lie.rs): streets follow the contours and turn back on
+  themselves where it is steep, no plot rises more than 7 m, and a street along the shore has a row of plots at the water.
 - **Resources:** [`resources.rs`](../../worldgen/viewer/src/resources.rs) has the rule for where each
   is found. The list is `Resource` in `components.rs`.
 - **Fishing boats:** [`boats.rs`](../../worldgen/viewer/src/cdlod/boats.rs). The landing stage is
