@@ -10,9 +10,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+axum = { version = "0.8.4", default-features = false, features = ["http1", "tokio"] }
+metrics = "0.24.2"
+metrics-exporter-prometheus = { version = "0.17.2", default-features = false }
 protocol.workspace = true
 prost.workspace = true
 futures-util = "0.3.34"
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.20", features = ["env-filter", "json"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 tokio-tungstenite = "0.30.0"
 

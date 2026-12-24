@@ -4,8 +4,10 @@
 //! decode failure, missing body, or wrong protocol version closes the socket.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures_util::{SinkExt, StreamExt};
+use metrics::{counter, gauge, histogram};
 use prost::Message;
 use protocol::PROTOCOL_VERSION;
 use protocol::frame::check_signaling_payload;
@@ -26,9 +28,11 @@ pub(crate) async fn serve_connection(
     rooms: Arc<Mutex<Rooms>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let socket = accept_async(stream).await?;
+    let _connection_metrics = ConnectionMetrics::new();
     let (mut write, mut read) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let conn_id = rooms.lock().await.alloc_conn();
+    tracing::debug!(connection_id = conn_id, "WebSocket connection opened");
     let mut msg_id = 1u64;
     let mut admitted = false;
 
@@ -59,10 +63,36 @@ pub(crate) async fn serve_connection(
     }
     .await;
 
-    rooms.lock().await.remove_conn(conn_id);
+    let removed_peers = rooms.lock().await.remove_conn(conn_id);
+    for _ in 0..removed_peers {
+        gauge!("signaling_active_peers").decrement(1.0);
+    }
     drop(tx);
     let _ = writer.await;
+    tracing::debug!(connection_id = conn_id, "WebSocket connection closed");
     result
+}
+
+struct ConnectionMetrics {
+    started_at: Instant,
+}
+
+impl ConnectionMetrics {
+    fn new() -> Self {
+        counter!("signaling_websocket_connections_total").increment(1);
+        gauge!("signaling_active_websocket_connections").increment(1.0);
+        Self {
+            started_at: Instant::now(),
+        }
+    }
+}
+
+impl Drop for ConnectionMetrics {
+    fn drop(&mut self) {
+        gauge!("signaling_active_websocket_connections").decrement(1.0);
+        histogram!("signaling_websocket_connection_duration_seconds")
+            .record(self.started_at.elapsed().as_secs_f64());
+    }
 }
 
 /// Handle one binary envelope.
@@ -90,6 +120,36 @@ async fn handle_binary(
     let Some(body) = envelope.body else {
         return false;
     };
+
+    let message_type = match &body {
+        envelope::Body::Advertise(_) => "advertise",
+        envelope::Body::ListPeers(_) => "list_peers",
+        envelope::Body::Dial(_) => "dial",
+        envelope::Body::AcceptDial(_) => "accept_dial",
+        envelope::Body::RejectDial(_) => "reject_dial",
+        envelope::Body::Candidate(_) => "candidate",
+        envelope::Body::Finish(_) => "finish",
+        envelope::Body::HandshakeError(_) => "handshake_error",
+        _ => "other",
+    };
+    let message_category = match message_type {
+        "advertise" => "advertise",
+        "list_peers" => "list_peers",
+        "dial" | "accept_dial" | "reject_dial" | "candidate" | "finish" | "handshake_error" => {
+            "forwarded"
+        }
+        _ => "other",
+    };
+    tracing::debug!(
+        connection_id = conn_id,
+        message_type,
+        "client sent signaling message"
+    );
+    counter!(
+        "signaling_messages_received_total",
+        "type" => message_category
+    )
+    .increment(1);
 
     if !*admitted {
         return match body {
@@ -145,7 +205,7 @@ async fn handle_binary(
             if advertised != peer_id {
                 return true;
             }
-            let _ = rooms.lock().await.advertise(
+            let advertisement = rooms.lock().await.advertise(
                 conn_id,
                 &room_id,
                 advertised,
@@ -153,6 +213,22 @@ async fn handle_binary(
                 tx.clone(),
                 std::time::Instant::now(),
             );
+            match advertisement {
+                Ok(true) => {
+                    gauge!("signaling_active_peers").increment(1.0);
+                    tracing::info!(connection_id = conn_id, "client advertised");
+                }
+                Ok(false) => {
+                    tracing::debug!(connection_id = conn_id, "client refreshed advertisement");
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        connection_id = conn_id,
+                        error = ?error,
+                        "client advertisement refresh was rejected"
+                    );
+                }
+            }
             true
         }
         envelope::Body::ListPeers(list) => {
@@ -160,6 +236,7 @@ async fn handle_binary(
                 return true;
             }
             let peers = rooms.lock().await.list(&room_id, peer_id);
+            counter!("signaling_peer_list_requests_total").increment(1);
             send_server(
                 tx,
                 msg_id,
@@ -177,10 +254,15 @@ async fn handle_binary(
             let Some(to) = parse_key(&envelope.to) else {
                 return true;
             };
-            let _ = rooms
+            let delivered = rooms
                 .lock()
                 .await
                 .forward(&room_id, peer_id, to, bytes.to_vec());
+            counter!(
+                "signaling_messages_forwarded_total",
+                "result" => if delivered { "delivered" } else { "unavailable" }
+            )
+            .increment(1);
             true
         }
         _ => true,
@@ -235,8 +317,15 @@ async fn admit(
         tx.clone(),
         std::time::Instant::now(),
     ) {
-        Ok(_) => {
+        Ok(new_peer) => {
             *admitted = true;
+            counter!("signaling_admissions_total").increment(1);
+            if new_peer {
+                gauge!("signaling_active_peers").increment(1.0);
+                tracing::info!(connection_id = conn_id, "client advertised");
+            } else {
+                tracing::debug!(connection_id = conn_id, "client refreshed advertisement");
+            }
             send_server(
                 tx,
                 msg_id,
@@ -289,6 +378,17 @@ fn reject(
     to: &[u8],
     reason: AdvertiseRejectReason,
 ) {
+    let reason_label = match reason {
+        AdvertiseRejectReason::AdvertiseRejectBadKey => "bad_key",
+        AdvertiseRejectReason::AdvertiseRejectRoomFull => "room_full",
+        AdvertiseRejectReason::AdvertiseRejectDuplicatePeer => "duplicate_peer",
+        AdvertiseRejectReason::AdvertiseRejectUnknown => "unknown",
+    };
+    counter!(
+        "signaling_admission_rejections_total",
+        "reason" => reason_label
+    )
+    .increment(1);
     send_server(
         tx,
         msg_id,
