@@ -23,6 +23,9 @@ struct Lattice {
     e: vec4<i32>, // the store's layout and spacing (`Block` key); the window in blocks, along and across; room of a work list
     f: vec4<i32>, // twice a count of frames, and 1 if the window is not the last frame's; how many frames a zoom step's synthesis, looks and water are spread over
     g: vec4<i32>, // where the spacing has just doubled (1) or halved (-1): which; the sides of the ring `kept`
+    h: vec4<f32>, // the strip of ground wanted, which the window's box leans round: a point on its axis (m), its direction
+    i: vec4<f32>, // the strip's first and last metre along it, half its width; side of a `moved` cell (m; 0: shadows moved nowhere)
+    moved: array<vec4<u32>, 32>, // a bit for each of 64x64 cells of ground, over and over: a small shadow moved there
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
@@ -79,6 +82,34 @@ fn lat_point_of(i: vec2<i32>) -> vec2<i32> {
     return lat_row_lo(lat.a.xy + i) + i;
 }
 
+// Whether lattice point `c` lies in the strip or within `pad` points of it. Up to half the
+// window is corners outside: nothing there is synthesised or drawn.
+const STRIP_TILE_PAD: f32 = 24.0; // half a mesh tile's diagonal, to its centre
+const STRIP_BLOCK_PAD: f32 = 58.0; // from a block's centre: any that such a tile reads
+fn in_strip(c: vec2<f32>, pad: f32) -> bool {
+    let d = c * lat.b.x - lat.h.xy;
+    let along = dot(d, lat.h.zw);
+    let across = abs(d.y * lat.h.z - d.x * lat.h.w);
+    let m = pad * lat.b.x;
+    return along > lat.i.x - m && along < lat.i.y + m && across < lat.i.z + m;
+}
+
+// Whether a small shadow moved over block `b` since the last frame.
+fn shadow_moved(b: vec2<i32>) -> bool {
+    if lat.i.w <= 0.0 {
+        return false;
+    }
+    let lo = vec2<i32>(floor(vec2<f32>(b * 8) * lat.b.x / lat.i.w));
+    let hi = vec2<i32>(floor(vec2<f32>(b * 8 + 7) * lat.b.x / lat.i.w));
+    var any_moved = false;
+    for (var k = 0u; k < 4u; k++) {
+        let c = vec2<u32>(select(lo, hi, vec2<bool>((k & 1u) != 0u, (k & 2u) != 0u))) & vec2<u32>(63u);
+        let bit = c.y * 64u + c.x;
+        any_moved = any_moved || ((lat.moved[bit >> 7u][(bit >> 5u) & 3u] >> (bit & 31u)) & 1u) == 1u;
+    }
+    return any_moved;
+}
+
 // Blocks: 8x8 lattice points, fixed to the lattice (block b holds points 8b to 8b + 7), kept
 // in a ring of their own beside the points'. A dab's look and light belong to its place,
 // whatever the camera's: they change only with the zoom, the turn, the season and the like,
@@ -89,7 +120,7 @@ struct Block {
     y: vec2<f32>,   // its lowest and highest surface (m)
     rev: vec2<i32>, // the revisions its look and its light were worked out at (0: not yet; negative: short of ground the window cut off, good until it moves)
     water: u32,     // 1: holds water, whose look and light move
-    seen: u32,      // 1: can show this frame
+    seen: u32,      // the last frame it could show in (`this_frame`)
     whole: u32,     // 1: all the ground its look and light read is there (`block_whole`)
 }
 @group(1) @binding(6) var<storage, read_write> blocks: array<Block>;
@@ -127,6 +158,10 @@ fn is_handed(to: u32, wid: vec3<u32>) -> bool {
     return wid.y * 256u + wid.x < atomicLoad(&work.args[to].count);
 }
 
+fn this_frame() -> u32 {
+    return u32(lat.f.x >> 1u) + 1u;
+}
+
 fn block_slot(b: vec2<i32>) -> u32 {
     let n = lat.d.xy / 8;
     let s = ((b % n) + n) % n;
@@ -153,7 +188,8 @@ fn window_block(i: vec2<i32>) -> vec3<i32> {
     let s1 = lat_shift(min(bl * 8 + 7, lo.x + n.x - 1) - lo.x);
     let bc = ((lo.y + min(s0, s1)) >> 3u) + i.y;
     let inside = bl * 8 < lo.x + n.x && bc * 8 < lo.y + max(s0, s1) + n.y;
-    return vec3<i32>(select(vec2<i32>(bc, bl), vec2<i32>(bl, bc), along_x), select(0, 1, inside));
+    let b = select(vec2<i32>(bc, bl), vec2<i32>(bl, bc), along_x);
+    return vec3<i32>(b, select(0, 1, inside && in_strip(vec2<f32>(b * 8) + 3.5, STRIP_BLOCK_PAD)));
 }
 
 // Whether all the ground a block's look and light read is there: the window's edge can cut it
@@ -230,7 +266,13 @@ fn cs_blocks_see(@builtin(global_invocation_id) gid: vec3<u32>) {
         mx = max(mx, c);
     }
     blocks[slot].whole = select(0u, 1u, block_whole(b.xy));
-    blocks[slot].seen = select(0u, 1u, all(mx >= vec2<f32>(-1.01)) && all(mn <= vec2<f32>(1.01)));
+    // (Out of view nobody keeps track of the shadows that moved over it.)
+    if lat.i.w > 0.0 && (blocks[slot].seen + 1u != this_frame() || shadow_moved(b.xy)) {
+        blocks[slot].rev.y = 0;
+    }
+    if all(mx >= vec2<f32>(-1.01)) && all(mn <= vec2<f32>(1.01)) {
+        blocks[slot].seen = this_frame();
+    }
 }
 
 // Hands blocks on to be looked at and lit. Light reads the looks round a dab, up to 15 art
@@ -245,21 +287,26 @@ fn cs_blocks_work(@builtin(global_invocation_id) gid: vec3<u32>) {
     let blk = blocks[slot];
     // Clouds, rain and lightning change the light on land even when the view is still.
     let weather_moves = max(u.weather.x, max(u.weather.y, u.weather.w)) * sky_share() > 0.0;
-    // (Light is never spread: shadows moved on in some blocks and not in others show as a chequer.)
+    // (Light is spread with the looks only while the shadow map stays: shadows moved on in some
+    // blocks and not in others show as a chequer.)
     let turn = block_turn(b.xy, lat.f.z);
     let water = blk.water == 1u && block_turn(b.xy, lat.f.w);
-    let first = any(blk.rev == vec2<i32>(0));
-    if blk.seen == 1u && (first || water || abs(blk.rev.y) != lat.d.w || weather_moves) {
+    let stale = blk.rev.x == 0 || (turn && abs(blk.rev.x) != lat.d.z);
+    let seen = blk.seen == this_frame();
+    if stale {
+        blocks[slot].rev.y = 0;
+    }
+    if seen && (stale || blk.rev.y == 0 || water || abs(blk.rev.y) != lat.d.w || weather_moves) {
         hand_on(TO_LIGHT, b.xy);
     }
-    if !(blk.rev.x == 0 || water || (turn && abs(blk.rev.x) != lat.d.z)) {
+    if !(stale || water) {
         return;
     }
-    var near = blk.seen == 1u;
+    var near = seen;
     for (var k = 0; k < 81 && !near; k++) {
         let q = b.xy + vec2<i32>(k % 9 - 4, k / 9 - 4);
         let qs = block_slot(q);
-        near = blocks[qs].seen == 1u && block_usable(q);
+        near = blocks[qs].seen == this_frame() && block_usable(q);
     }
     if near {
         hand_on(TO_LOOK, b.xy);

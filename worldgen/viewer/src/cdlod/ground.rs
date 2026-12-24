@@ -27,10 +27,15 @@ pub(super) struct Ground {
     light_pipeline: wgpu::ComputePipeline,
     octave_keep_pipeline: wgpu::ComputePipeline,
     octave_carry_pipeline: wgpu::ComputePipeline,
+    tufts_pipeline: wgpu::ComputePipeline,
     surface_bgl: wgpu::BindGroupLayout,
     store_bgl: wgpu::BindGroupLayout,
     octave_bgl: wgpu::BindGroupLayout,
+    tufts_bgl: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
+    /// The tufts in view and their draw (ground_plants.wgsl `Tuft`, `TuftArgs`).
+    tufts: wgpu::Buffer,
+    tuft_args: wgpu::Buffer,
     tile_ib: wgpu::Buffer,
     /// The lattice point store (ground_expand.wgsl `LatPoint`, 64 bytes) and its sides: slots
     /// are laid out by them, and the buffer has room for at least that many points.
@@ -68,7 +73,7 @@ const STORE_ROOM_POINTS: i64 = 2560 * 2560;
 pub struct GroundSpread {
     /// A zoom step's synthesis: until its turn a block keeps the last step's points.
     pub synth: i32,
-    /// Looks after a zoom or a turn (their light is made anew each frame).
+    /// Looks after a zoom or a turn, and their light while the shadow map stays.
     pub look: i32,
     /// Moving water.
     pub water: i32,
@@ -84,12 +89,15 @@ impl GroundSpread {
     /// For play: a fast move's frames cost about a fifth less, and what they show late (small
     /// streams, finer rock) comes within a few frames. Water moves on every other frame, half its
     /// blocks at a time. The rest of a still view is exact.
-    pub const PLAY: Self = Self { synth: 8, look: 4, water: 2 };
+    pub const PLAY: Self = Self { synth: 8, look: 8, water: 2 };
 }
 
 /// ground_expand.wgsl `Kept`. A quarter of the store's points at most are carried over (66 MB).
 const KEPT_BYTES: u64 = 40;
 const KEPT_MAX_POINTS: i64 = STORE_ROOM_POINTS / 4;
+
+/// ground_expand.wgsl `Lattice`.
+const UNIFORM_BYTES: usize = 656;
 
 /// Points a block's side holds.
 const BLOCK: i32 = 8;
@@ -114,6 +122,7 @@ pub(super) struct GroundView {
 const TUFT_PX_MAX_M: f32 = 0.3;
 const TUFT_M: f32 = 0.55;
 const TUFT_SIDE_MAX: u32 = 360;
+const TUFT_BYTES: u64 = 32;
 
 /// Tufts a side of the square round the focus that covers the view.
 fn tuft_side(half_width_m: f32) -> u32 {
@@ -148,6 +157,9 @@ struct Window {
     lean: f32,
     /// Rows run along x (the strip lies nearer to x than to z).
     along_x: bool,
+    /// The ground wanted, up to half of the window (ground_expand.wgsl `in_strip`): a point on
+    /// its axis and the axis' direction (m), then its first and last metre and half its width.
+    strip: [f32; 7],
 }
 
 impl Window {
@@ -185,6 +197,8 @@ impl Window {
             ((lo - 0.5 * slack) / 8.0).floor() as i32 * 8 - 2
         };
         let lo_l = start(l0, l1, tiles_l);
+        let [at, d] = [reach.at, reach.toward_eye];
+        let strip = [at[0], at[1], d[0], d[1], reach.along[0] - margin, reach.along[1] + margin, half];
         let mut best: Option<Window> = None;
         for k in 0..=4 {
             let lean = full * k as f32 / 4.0;
@@ -194,7 +208,7 @@ impl Window {
             let off = lean.abs() * Self::TILE as f32 + MESH_STEP as f32;
             let (c0, c1) = (c0 - off, c1 + off);
             let tiles_c = ((c1 - c0) / Self::TILE as f32).ceil() as i32 + 1;
-            let mut w = Window { lo: [0; 2], n: [0; 2], lean, along_x };
+            let mut w = Window { lo: [0; 2], n: [0; 2], lean, along_x, strip };
             w.lo[l] = lo_l;
             w.lo[c] = start(c0, c1, tiles_c);
             w.n[l] = Self::side(tiles_l);
@@ -299,12 +313,30 @@ fn store_sides(have: [i32; 2], want: [i32; 2], ahead: f32, max_points: i64) -> [
     }
 }
 
+/// The cells of ground, 64x64 over and over, that the circles touch (ground_expand.wgsl
+/// `shadow_moved`).
+fn moved_cells(circles: &[[f32; 3]], cell: f32) -> [u32; 128] {
+    let mut bits = [0u32; 128];
+    for &[x, z, r] in circles {
+        let at = |v: f32| (v / cell).floor() as i32;
+        for j in at(z - r)..=at(z + r) {
+            for i in at(x - r)..=at(x + r) {
+                let bit = (j.rem_euclid(64) * 64 + i.rem_euclid(64)) as usize;
+                bits[bit / 32] |= 1 << (bit % 32);
+            }
+        }
+    }
+    bits
+}
+
 /// One frame's bindings for the ground passes.
 pub(super) struct GroundFrame {
     surface_bg: wgpu::BindGroup,
     store_bg: wgpu::BindGroup,
     /// Points are carried over from a lattice twice as fine or as coarse, over so many blocks.
     octave: Option<(wgpu::BindGroup, [u32; 2])>,
+    /// The sites tufts may stand on, in workgroups a side.
+    tufts: Option<(wgpu::BindGroup, u32)>,
     instances: u32,
     groups: [u32; 2],
     still: bool,
@@ -408,6 +440,39 @@ impl Ground {
         };
         let octave_keep_pipeline = octave_pass("cs_octave_keep");
         let octave_carry_pipeline = octave_pass("cs_octave_carry");
+        let tufts_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cdlod ground tufts bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
+                storage_entry(1, wgpu::ShaderStages::COMPUTE),
+                storage_rw_entry(9),
+                storage_rw_entry(10),
+            ],
+        });
+        let tufts_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cs_tufts"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("cdlod ground tufts layout"),
+                bind_group_layouts: &[Some(scene_bgl), Some(&tufts_bgl)],
+                immediate_size: 0,
+            })),
+            module: terrain_shader,
+            entry_point: Some("cs_tufts"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let tufts = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod ground tufts"),
+            size: u64::from(TUFT_SIDE_MAX * TUFT_SIDE_MAX) * TUFT_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        });
+        let tuft_args = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod ground tufts draw"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let blocks_new_pipeline = block_pass("cs_blocks_new");
         let blocks_see_pipeline = block_pass("cs_blocks_see");
         let blocks_work_pipeline = block_pass("cs_blocks_work");
@@ -478,7 +543,11 @@ impl Ground {
             vertex: wgpu::VertexState {
                 module: terrain_shader,
                 entry_point: Some("vs_tuft"),
-                buffers: &[],
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: TUFT_BYTES,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+                })],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -512,7 +581,7 @@ impl Ground {
         });
         let lattice_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod lattice"),
-            size: 112,
+            size: UNIFORM_BYTES as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -543,10 +612,14 @@ impl Ground {
             light_pipeline: light_dab_pipeline,
             octave_keep_pipeline,
             octave_carry_pipeline,
+            tufts_pipeline,
             surface_bgl: lattice_bgl,
             store_bgl: expand_bgl,
             octave_bgl,
+            tufts_bgl,
             uniform: lattice_buf,
+            tufts,
+            tuft_args,
             tile_ib: lattice_ib,
             store: None,
             blocks: None,
@@ -668,7 +741,7 @@ impl Ground {
         let args = [[256u32, 0, 1, 0]; 3];
         queue.write_buffer(work, 0, bytemuck::cast_slice(&args));
         let [along, across] = win.blocks();
-        let mut bytes = [0u8; 112];
+        let mut bytes = [0u8; UNIFORM_BYTES];
         bytes[0..16].copy_from_slice(bytemuck::cast_slice(&[win.lo[0], win.lo[1], win.n[0], win.n[1]]));
         bytes[16..32].copy_from_slice(bytemuck::cast_slice(&[fine, k, grow, MESH_STEP as f32]));
         let along_x = if win.along_x { 1.0f32 } else { 0.0 };
@@ -679,6 +752,7 @@ impl Ground {
         let s = self.spread;
         bytes[80..96].copy_from_slice(bytemuck::cast_slice(&[self.frame * 2 + moved as i32, s.synth, s.look, s.water]));
         bytes[96..112].copy_from_slice(bytemuck::cast_slice(&[step, kept_sides[0], kept_sides[1], 0]));
+        bytes[112..140].copy_from_slice(bytemuck::cast_slice(&win.strip));
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
@@ -715,10 +789,25 @@ impl Ground {
             });
             (bg, win.blocks().map(|n| n as u32))
         });
+        let tufts = (v.art_px_m < TUFT_PX_MAX_M).then(|| {
+            queue.write_buffer(&self.tuft_args, 0, bytemuck::cast_slice(&[6u32, 0, 0, 0]));
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cdlod ground tufts bg"),
+                layout: &self.tufts_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: store.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 9, resource: self.tufts.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 10, resource: self.tuft_args.as_entire_binding() },
+                ],
+            });
+            (bg, tuft_side(v.reach.half_across).div_ceil(8))
+        });
         GroundFrame {
             surface_bg,
             store_bg,
             octave,
+            tufts,
             instances: ((win.n[0] / Window::TILE) * (win.n[1] / Window::TILE)) as u32,
             groups: win.blocks().map(|n| (n as u32).div_ceil(8)),
             still: v.still && (self.spread.synth <= 1 || self.at_rest > self.spread.synth),
@@ -732,13 +821,22 @@ impl Ground {
         (s.synth > 1 || s.look > 1) && (self.at_rest == s.synth + 1 || self.at_rest == s.synth + 1 + s.look)
     }
 
-    /// Lets dabs that keep their look keep their light too: the shadow map is the last frame's.
-    pub fn keep_light(&mut self, queue: &wgpu::Queue) {
+    /// Lets dabs that keep their look keep their light too: the shadow map is the last frame's,
+    /// but for small shadows that moved over `circles` (world x, z, radius; m).
+    pub fn keep_light(&mut self, queue: &wgpu::Queue, circles: &[[f32; 3]]) {
         if self.settles() {
             return;
         }
         self.light_rev -= 1;
         queue.write_buffer(&self.uniform, 60, bytemuck::bytes_of(&self.light_rev));
+        if let (false, Some(win), Some(fine)) = (circles.is_empty(), &self.window, self.octave.map(|k| (k as f32 - 1.0).exp2())) {
+            // A cell covers a block at least, and the 64 of them the window.
+            let cell = (win.n[0].max(win.n[1]) as f32 * fine / 64.0).max(BLOCK as f32 * fine);
+            let mut bytes = [0u8; UNIFORM_BYTES - 140];
+            bytes[..4].copy_from_slice(bytemuck::bytes_of(&cell));
+            bytes[4..].copy_from_slice(bytemuck::cast_slice(&moved_cells(circles, cell)));
+            queue.write_buffer(&self.uniform, 140, &bytes);
+        }
     }
 
     /// Makes the block lists' counts the next pass's dispatch sizes.
@@ -812,7 +910,7 @@ impl Ground {
         self.pass(encoder, scene_bg, f, &[&self.look_pipeline], Some(1), last);
     }
 
-    /// Stage 3: light each dab (after the shadow map).
+    /// Stage 3: light each dab (after the shadow map), and find the tufts on them.
     pub fn light(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -820,7 +918,17 @@ impl Ground {
         f: &GroundFrame,
         timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
-        self.pass(encoder, scene_bg, f, &[&self.light_pipeline], Some(2), timestamps);
+        let mut cpass = encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("cdlod lattice light pass"), timestamp_writes: timestamps });
+        cpass.set_bind_group(0, scene_bg, &[]);
+        cpass.set_bind_group(1, &f.store_bg, &[]);
+        cpass.set_pipeline(&self.light_pipeline);
+        cpass.dispatch_workgroups_indirect(&self.work_args, 32);
+        if let Some((bg, side)) = &f.tufts {
+            cpass.set_bind_group(1, bg, &[]);
+            cpass.set_pipeline(&self.tufts_pipeline);
+            cpass.dispatch_workgroups(*side, *side, 1);
+        }
     }
 
     /// Stage 4: the surface mesh into the G-buffer (scene group 0 already bound).
@@ -831,12 +939,12 @@ impl Ground {
 
     /// Grass and flowers standing on the ground just drawn. Close views only: from further off
     /// a tuft is under a few dabs, and the ground's own colour stands for it.
-    pub fn draw_plants(&self, pass: &mut wgpu::RenderPass<'_>, f: &GroundFrame, half_width_m: f32, art_px_m: f32) {
-        if art_px_m < TUFT_PX_MAX_M {
-            let side = tuft_side(half_width_m);
+    pub fn draw_plants(&self, pass: &mut wgpu::RenderPass<'_>, f: &GroundFrame) {
+        if f.tufts.is_some() {
             pass.set_pipeline(&self.plants_pipeline);
             pass.set_bind_group(1, &f.surface_bg, &[]);
-            pass.draw(0..6, 0..side * side);
+            pass.set_vertex_buffer(0, self.tufts.slice(..));
+            pass.draw_indirect(&self.tuft_args, 0);
         }
     }
 
@@ -1050,6 +1158,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every cell under a circle is marked, and nothing far from it.
+    #[test]
+    fn moved_shadows_mark_the_ground_they_touch() {
+        let bits = moved_cells(&[[-10.0, 1000.0, 3.0]], 4.0);
+        let marked = |x: f32, z: f32| {
+            let c = [x, z].map(|v| ((v / 4.0).floor() as i32).rem_euclid(64));
+            let bit = (c[1] * 64 + c[0]) as usize;
+            bits[bit / 32] >> (bit % 32) & 1 == 1
+        };
+        assert!(marked(-10.0, 1000.0) && marked(-12.9, 1000.0) && marked(-10.0, 1002.9));
+        assert!(!marked(10.0, 1000.0) && !marked(-10.0, 1020.0));
+        assert_eq!(moved_cells(&[], 4.0), [0; 128]);
     }
 
     /// The store holds any window at once: no two of its points share a slot.

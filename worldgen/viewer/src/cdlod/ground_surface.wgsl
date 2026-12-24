@@ -105,7 +105,7 @@ fn vs_lattice(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti: u32) 
         cmax = max(cmax, pclip);
     }
     let pad = (4.0 * f32(m) * fine + 48.0) / max(u.sun.w, 1.0);
-    if any(cmax < vec2<f32>(-1.0 - pad)) || any(cmin > vec2<f32>(1.0 + pad)) {
+    if any(cmax < vec2<f32>(-1.0 - pad)) || any(cmin > vec2<f32>(1.0 + pad)) || !in_strip(vec2<f32>(tc), STRIP_TILE_PAD) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return o;
     }
@@ -232,7 +232,7 @@ fn vs_lattice_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ti
     let tc = lat_clamp(t0 + 4 * m);
     let tcx = vec2<f32>(tc) * fine;
     let tclip = u.sun_view_proj * vec4<f32>(tcx.x - u.origin.x, surface_y(lat_pts[lat_slot(tc)].f0), tcx.y - u.origin.z, 1.0);
-    if any(abs(tclip.xy) > vec2<f32>(1.25)) {
+    if any(abs(tclip.xy) > vec2<f32>(1.25)) || !in_strip(vec2<f32>(tc), STRIP_TILE_PAD) {
         return vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     let c = lat_clamp(t0 + vec2<i32>(i32(vi % 9u), i32(vi / 9u)) * m);

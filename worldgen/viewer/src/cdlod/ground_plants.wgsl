@@ -35,28 +35,44 @@ fn tuft_kind(mat: u32) -> vec2<f32> {
     }
 }
 
-@vertex
-fn vs_tuft(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TuftV {
-    var o: TuftV;
-    o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+// The tufts that grow in view: found once a frame, before the G-buffer (each site used to be
+// judged at all six of its card's corners, in view or not).
+struct Tuft {
+    root: vec4<f32>,
+    look: vec4<f32>,
+}
+struct TuftArgs {
+    vertices: u32,
+    tufts: atomic<u32>,
+    first_vertex: u32,
+    first_tuft: u32,
+}
+@group(1) @binding(9) var<storage, read_write> tufts: array<Tuft>;
+@group(1) @binding(10) var<storage, read_write> tuft_args: TuftArgs;
+
+@compute @workgroup_size(8, 8)
+fn cs_tufts(@builtin(global_invocation_id) id: vec3<u32>) {
     let side = i32(clamp(ceil(u.sun.w * 3.2 / TUFT_M), 8.0, TUFT_SIDE_MAX));
-    let cell = vec2<i32>(floor((u.origin.xz + u.focus.xz) / TUFT_M)) + vec2<i32>(i32(ii) % side, i32(ii) / side) - side / 2;
+    if any(vec2<i32>(id.xy) >= vec2<i32>(side)) {
+        return;
+    }
+    let cell = vec2<i32>(floor((u.origin.xz + u.focus.xz) / TUFT_M)) + vec2<i32>(id.xy) - side / 2;
     let xz = (vec2<f32>(cell) + vec2<f32>(hash2(cell, 201u), hash2(cell, 202u))) * TUFT_M;
     // The nearest dab that is there at every zoom step (the coarse lattice).
     let c = vec2<i32>(round(xz / (lat.b.x * 2.0))) * 2;
     if any(lat_clamp(c) != c) || any(xz <= vec2<f32>(0.0)) || any(xz >= u.world.yz) {
-        return o;
+        return;
     }
     let pt = lat_pts[lat_slot(c)];
     if any(pt.key.xy != c) || pt.pk.z == 0u || u.weather_ground.y > 0.35 {
-        return o;
+        return;
     }
     let mat = u32(round(unpack4x8unorm(pt.pk.x).r * 255.0));
     let kind = tuft_kind(mat);
     // Grass grows in company: thick here, thin there.
     let company = 0.45 + 1.1 * smoothstep(0.25, 0.75, vnoise(xz / 3.4, 203u));
     if hash2(cell, 204u) > kind.y * company || unpack4x8unorm(pt.pk.y).w > 0.6 {
-        return o;
+        return;
     }
     let px = u.eye.w;
     let seed = hash2(cell, 205u);
@@ -64,7 +80,7 @@ fn vs_tuft(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     // Each comes up out of the ground at its own moment as the view closes in.
     tall *= smoothstep(2.2, 4.0, tall) * (1.0 - smoothstep(0.24, 0.3, px));
     if tall < 1.6 {
-        return o;
+        return;
     }
     // Flowers come in drifts of one kind.
     var flower = 0.0;
@@ -74,6 +90,21 @@ fn vs_tuft(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         flower = f32(select(select(MAT_WOAD, MAT_BLOOM, which > 0.4), MAT_LINEN, which > 0.56));
     }
     let root = vec3<f32>(xz.x - u.origin.x, surface_y(pt.f0), xz.y - u.origin.z);
+    let at = (u.view_proj * vec4<f32>(root, 1.0)).xy;
+    let pad = 1.5 * (tall + 4.0) * px / u.sun.w * vec2<f32>(1.0, lat.s.x / lat.s.y);
+    if any(abs(at) > 1.0 + pad) {
+        return;
+    }
+    tufts[atomicAdd(&tuft_args.tufts, 1u)] =
+        Tuft(vec4<f32>(root, tall), vec4<f32>(f32(mat), unpack4x8unorm(pt.pk.z).w * 8.0, flower, seed));
+}
+
+@vertex
+fn vs_tuft(@builtin(vertex_index) vi: u32, @location(0) at: vec4<f32>, @location(1) look: vec4<f32>) -> TuftV {
+    var o: TuftV;
+    let root = at.xyz;
+    let tall = at.w;
+    let px = u.eye.w;
     let k = vi % 6u;
     let corner = vec2<f32>(select(-1.0, 1.0, k == 1u || k == 2u || k == 4u), select(0.0, 1.0, k == 2u || k == 4u || k == 5u));
     let rise = max(u.cam_up.y, 0.3); // screen dabs per dab of height
@@ -81,8 +112,8 @@ fn vs_tuft(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let p = root + u.cam_right.xyz * corner.x * (tall * 0.75 + 2.0) * px
         + vec3<f32>(0.0, 1.0, 0.0) * mix(-1.0, tall + 2.0, corner.y) * px / rise + u.eye.xyz * 1.5 * px;
     o.clip = u.view_proj * vec4<f32>(p, 1.0);
-    o.root = vec4<f32>(root, tall);
-    o.look = vec4<f32>(f32(mat), unpack4x8unorm(pt.pk.z).w * 8.0, flower, seed);
+    o.root = at;
+    o.look = look;
     return o;
 }
 

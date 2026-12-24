@@ -421,6 +421,9 @@ pub struct CdlodRenderer {
     stations: Vec<settlement::House>,
     /// The shadow map holds trains, so it is made up again next frame.
     movers_shadowed: bool,
+    /// Where people's shadows lay in the last frame, and whether anything bigger moved.
+    people_shadows: Vec<[f32; 3]>,
+    others_moved: bool,
     /// Goes up whenever a settlement changes: the ground drawn under it is kept till then.
     settlements_rev: u32,
     /// Which settlements are still being eased.
@@ -701,6 +704,8 @@ impl CdlodRenderer {
             rail_ground_buf,
             stations: Vec::new(),
             movers_shadowed: false,
+            people_shadows: Vec::new(),
+            others_moved: false,
             village_density: std::env::var("VILLAGE_DENSITY")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -1958,7 +1963,8 @@ impl CdlodRenderer {
 
         // Whatever moves by itself and throws a shadow.
         let shadowed_people = if crowd.throws_shadows() { citizen_count } else { 0 };
-        let movers = rail_all > rail_still || shadowed_people > 0 || ship_count > 0 || shadowed_birds > 0;
+        let others_move = rail_all > rail_still || ship_count > 0 || shadowed_birds > 0;
+        let movers = others_move || shadowed_people > 0;
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -2060,10 +2066,20 @@ impl CdlodRenderer {
         let shadow_redrawn = kept.is_none()
             && (trees_changed || self.cached_shadow_key != shadow_key || self.ground.settles());
         debug_assert!(!(still && shadow_redrawn && !self.ground.settles()), "the kept light was made with another shadow map");
-        // A moving shadow leaves the ground lit where it lay in the last frame.
-        if !shadow_redrawn && was && !movers && !self.movers_shadowed {
-            self.ground.keep_light(queue);
+        // The ground is lit anew where people's shadows lie or lay in the last frame, and all of
+        // it where anything bigger moves. A zoom's blocks are lit as their looks are renewed.
+        let mut people_shadows = Vec::new();
+        if shadowed_people > 0 {
+            people_shadows = crowd.shadow_circles(sun, 2.0 * shadow_core_half_m / SHADOW_CORE_RES as f32);
         }
+        let shadows_now = people_shadows.len();
+        people_shadows.append(&mut self.people_shadows);
+        if !shadow_redrawn && (was || kept.is_some()) && !others_move && !self.others_moved {
+            self.ground.keep_light(queue, &people_shadows);
+        }
+        people_shadows.truncate(shadows_now);
+        self.people_shadows = people_shadows;
+        self.others_moved = others_move;
         if shadow_redrawn {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
@@ -2203,7 +2219,7 @@ impl CdlodRenderer {
                 rpass.set_bind_group(0, &scene_bg, &[]);
             }
             self.ground.draw(&mut rpass, &gf);
-            self.ground.draw_plants(&mut rpass, &gf, half_width_m, art_px_m);
+            self.ground.draw_plants(&mut rpass, &gf);
             if !in_atlas {
                 draw_things(&mut rpass);
             }
@@ -2607,7 +2623,7 @@ impl CdlodRenderer {
 
 /// How much wider than the view asks for a shadow map drawn while zooming is, so that it covers
 /// the next few frames too.
-const ZOOM_SHADOW_ROOM: f32 = 1.06;
+const ZOOM_SHADOW_ROOM: f32 = 1.18;
 
 /// Half the side of the shadow map's window, in half widths of the view: all the ground on
 /// screen lies in it, corners too, whatever the window's shape and the turn.
@@ -2642,11 +2658,10 @@ impl KeptShadow {
     /// Whether the map still does for a view zoomed a little since: it is covered, and the
     /// map's texels are not much coarser than its own would be.
     fn serves(&self, target: DVec3, half_width_m: f32, wants_m: f32, yaw_deg: f32, settlements_rev: u32) -> bool {
-        half_width_m >= 0.86 * self.half_width_m
-            && wants_m <= self.core_half_m
+        half_width_m >= 0.78 * self.half_width_m
+            && f64::from(wants_m) + self.target.distance(target) <= f64::from(self.core_half_m)
             && self.yaw_deg == yaw_deg
             && self.settlements_rev == settlements_rev
-            && self.target.distance(target) < 0.03 * f64::from(half_width_m)
     }
 }
 
