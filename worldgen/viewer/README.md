@@ -4,6 +4,8 @@ Interactive 2.5D isometric viewer for evaluating generated worlds, per
 [ADR 0024](../../docs/adr/presentation/0024-rendering-generated-worlds.md). It generates
 worlds in the browser (WebAssembly) and renders them with `wgpu` on **WebGPU**.
 
+**Changing what is drawn? Read [RENDERING.md](RENDERING.md) first**: how to keep it fast.
+
 Its own Cargo workspace, like `worldgen`, so the root workspace and CI are untouched.
 
 ## Try it
