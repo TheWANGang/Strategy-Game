@@ -74,8 +74,9 @@ impl Default for GroundSpread {
 
 impl GroundSpread {
     /// For play: a fast move's frames cost about a fifth less, and what they show late (small
-    /// streams, finer rock) comes within a few frames. A still view is exact.
-    pub const PLAY: Self = Self { synth: 8, look: 4, water: 1 };
+    /// streams, finer rock) comes within a few frames. Water moves on every other frame, half its
+    /// blocks at a time. The rest of a still view is exact.
+    pub const PLAY: Self = Self { synth: 8, look: 4, water: 2 };
 }
 
 /// Points a block's side holds.
