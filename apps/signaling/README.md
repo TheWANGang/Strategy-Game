@@ -7,6 +7,9 @@ Spec: [docs/net/connect.md](../../docs/net/connect.md).
 ## Responsibilities
 
 - Accept binary WebSocket connections and require `Advertise` first.
+- Answer non-WebSocket HTTP requests with `426 Upgrade Required`.
+- Reject oversized WebSocket handshake headers with `431 Request Header Fields
+  Too Large`.
 - Keep a live map of `room_id` to currently advertised peers.
 - Refresh a peer on later advertisements and drop it after
   `SIGNALING_PEER_TTL_MS` or socket close.
