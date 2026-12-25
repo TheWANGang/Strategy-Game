@@ -469,7 +469,7 @@ mod tests {
         let look = Look::default();
         let style = Style::new(&ctx, look);
         for k in [0.8, 1.0, 1.1] {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 for ambition in Ambition::ALL {
                     for (mark, tells, small) in [("Keep this", false, false), ("", true, false), ("Not fulfilled", false, true)] {
                         let f = Shown { ambition, mark, on: false, tells, small };
@@ -479,6 +479,7 @@ mod tests {
                     }
                 }
             });
+            out.textures_delta.clear();
         }
     }
 
@@ -492,12 +493,13 @@ mod tests {
             let mut hand = Hand::default();
             let frames = |hand: &mut Hand, cards: &[Ambition]| {
                 for _ in 0..120 {
-                    let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(room), ..Default::default() }, |ui| {
+                    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(room), ..Default::default() }, |ui| {
                         hand.tick(ui.ctx());
                         hand.fly(ui.ctx(), pen);
                         let faces: Vec<Shown> = cards.iter().map(|a| Shown { ambition: *a, mark: "", on: false, tells: false, small: false }).collect();
                         hand.show(ui, pen, &Plan::new(room, pen, cards.len()), &faces);
                     });
+                    out.textures_delta.clear();
                 }
             };
             let dealt = &Ambition::ALL[..4];
