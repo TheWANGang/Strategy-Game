@@ -28,6 +28,8 @@ const SHALLOWS_COST: f64 = 1.25;
 /// a point every so many metres.
 const CUT_M: f64 = 1_200.0;
 const POINT_M: f64 = 15.0;
+/// It keeps so far off the land (m) where there is room for that.
+const OFFING_M: f64 = 35.0;
 /// How often its bends are eased: some 80 m to either side.
 const EASED: usize = 60;
 /// Places along a river are no further apart than this (m), so that the way between is as it is drawn.
@@ -259,12 +261,75 @@ impl Waters {
         near.filter(|q| !q.open).any(|q| q.at.distance(p) <= f64::from(q.room_m) - room_m)
     }
 
+    /// The same way round the land as `floats` has it, which a lane from the map's cells may lie
+    /// over. Where there is no way round it keeps to the lane, as up a river too narrow to tell.
+    pub fn round_land(lane: &[DVec2], floats: impl Fn(DVec2, f64) -> bool) -> Vec<DVec2> {
+        /// How far apart the places looked at are, and how far off the lane (m).
+        const GRID_M: f64 = 25.0;
+        const ABOUT_M: f64 = 700.0;
+        let (Some(first), Some(last)) = (lane.first(), lane.last()) else { return Vec::new() };
+        let (lo, hi) = lane.iter().fold((*first, *first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let lo = lo - ABOUT_M;
+        let n = ((hi + ABOUT_M - lo) / GRID_M).ceil();
+        let (w, h) = (n.x as i64 + 1, n.y as i64 + 1);
+        let at = |i: usize| lo + DVec2::new((i as i64 % w) as f64, (i as i64 / w) as f64) * GRID_M;
+        let index = |p: DVec2| { let c = ((p - lo) / GRID_M).round(); (c.y as i64 * w + c.x as i64) as usize };
+        let mut on_lane = vec![false; (w * h) as usize];
+        dotted(lane).iter().for_each(|p| on_lane[index(*p)] = true);
+        // How many times as far a boat would go to stay clear of it. Found once for each place.
+        let mut costs: Vec<Option<f64>> = vec![None; on_lane.len()];
+        let cost = |i: usize| {
+            let p = at(i);
+            let round = |m: f64| (0..8).all(|a| floats(p + DVec2::from_angle(f64::from(a) * std::f64::consts::FRAC_PI_4) * m, 0.0));
+            match (floats(p, 0.0), on_lane[i]) {
+                (true, _) if round(OFFING_M) => 1.0,
+                (true, _) if round(OFFING_M * 0.4) => 2.5,
+                (true, _) => 5.0,
+                (false, true) => 12.0,
+                (false, false) => 200.0,
+            }
+        };
+        let (start, goal) = (index(*first), index(*last));
+        let mut best: HashMap<usize, (f64, usize)> = HashMap::from([(start, (0.0, start))]);
+        let left = |i: usize| at(i).distance(at(goal));
+        let mut open = BinaryHeap::from([Reverse((left(start).to_bits(), start))]);
+        let mut done = vec![false; on_lane.len()];
+        while let Some(Reverse((_, i))) = open.pop() {
+            if i == goal {
+                break;
+            }
+            if std::mem::replace(&mut done[i], true) {
+                continue;
+            }
+            let (x, y) = (i as i64 % w, i as i64 / w);
+            for (dx, dy) in (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy))) {
+                let (x, y) = (x + dx, y + dy);
+                if x < 0 || y < 0 || x >= w || y >= h {
+                    continue;
+                }
+                let j = (y * w + x) as usize;
+                let to = best[&i].0 + at(i).distance(at(j)) * *costs[j].get_or_insert_with(|| cost(j));
+                if best.get(&j).is_none_or(|b| to < b.0) {
+                    best.insert(j, (to, i));
+                    open.push(Reverse(((to + left(j)).to_bits(), j)));
+                }
+            }
+        }
+        let back = std::iter::successors(Some(goal), |i| best.get(i).map(|b| b.1).filter(|f| f != i));
+        let mut line: Vec<DVec2> = back.map(at).collect();
+        line.reverse();
+        if let [a, .., b] = &mut line[..] {
+            (*a, *b) = (*first, *last);
+        }
+        line
+    }
+
     /// A line over the water as it is sailed: straight wherever that is over water, with its bends
     /// eased. It has a point every few metres, and the same ends, from which it goes straight on for
     /// `held` points. `floats` says where a boat floats, with so much room to the bank.
     pub fn course(line: &[DVec2], room_m: f64, held: usize, floats: impl Fn(DVec2, f64) -> bool) -> Vec<DVec2> {
         let line = dotted(line);
-        let clear = |a: DVec2, b: DVec2| {
+        let clear = |a: DVec2, b: DVec2, room_m: f64| {
             let aside = (b - a).normalize_or_zero().perp() * room_m;
             dotted(&[a, b]).iter().all(|p| [*p, *p + aside, *p - aside].iter().all(|p| floats(*p, 0.0)))
         };
@@ -275,7 +340,9 @@ impl Waters {
         let end = last.saturating_sub(held).max(at);
         while at < end {
             // The furthest it can see, or else the next.
-            let next = (at + 1..=(at + most).min(end)).rev().find(|k| clear(line[at], line[*k])).unwrap_or(at + 1);
+            let next = (at + 1..=(at + most).min(end)).rev().find(|k| clear(line[at], line[*k], OFFING_M));
+            // In narrow water nearer to the banks.
+            let next = next.filter(|k| *k > at + 1).or_else(|| (at + 1..=(at + most).min(end)).rev().find(|k| clear(line[at], line[*k], room_m))).unwrap_or(at + 1);
             cut.push(line[next]);
             at = next;
         }
@@ -285,8 +352,8 @@ impl Waters {
             let before = out.clone();
             for k in held + 1..out.len().saturating_sub(held + 1) {
                 let to = before[k - 1] * 0.25 + before[k] * 0.5 + before[k + 1] * 0.25;
-                // A stretch that is out of the water already may go anywhere.
-                if floats(to, room_m) || !floats(before[k], room_m) {
+                let has_room = |p: DVec2, m: f64| (0..8).all(|a| floats(p + DVec2::from_angle(f64::from(a) * std::f64::consts::FRAC_PI_4) * m, 0.0));
+                if has_room(to, OFFING_M) || floats(to, room_m) && !has_room(before[k], OFFING_M) {
                     out[k] = to;
                 }
             }
@@ -341,7 +408,7 @@ impl Waters {
 }
 
 /// Points along a line, `POINT_M` apart or a little less.
-fn dotted(line: &[DVec2]) -> Vec<DVec2> {
+pub fn dotted(line: &[DVec2]) -> Vec<DVec2> {
     let Some(first) = line.first() else { return Vec::new() };
     let mut out = vec![*first];
     for w in line.windows(2) {
@@ -381,6 +448,19 @@ mod course_tests {
         let line = dotted(line);
         let ways: Vec<DVec2> = line.windows(2).map(|w| (w[1] - w[0]).normalize_or(DVec2::X)).collect();
         ways.windows(5).map(|w| w[0].angle_to(w[4]).abs().to_degrees()).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_lane_over_land_goes_round_it() {
+        // An island on a straight lane, and a narrow river that the shore as drawn does not show.
+        let sea = |p: DVec2, _: f64| p.x < 1_600.0 && p.distance(DVec2::new(800.0, 40.0)) > 220.0;
+        let line = Waters::round_land(&[DVec2::ZERO, DVec2::new(1_600.0, 0.0), DVec2::new(1_900.0, 0.0)], sea);
+        assert_eq!((line[0], line[line.len() - 1]), (DVec2::ZERO, DVec2::new(1_900.0, 0.0)));
+        let course = Waters::course(&line, 7.0, 0, sea);
+        for p in course.iter().filter(|p| p.x < 1_570.0) {
+            assert!(p.distance(DVec2::new(800.0, 40.0)) > 220.0, "ashore at {p}");
+        }
+        assert!(course.iter().filter(|p| p.x > 1_650.0).all(|p| p.y.abs() < 40.0), "up the river");
     }
 
     #[test]

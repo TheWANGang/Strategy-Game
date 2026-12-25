@@ -1589,7 +1589,7 @@ const HEARTH_FROM_SHORE_M: f64 = WATERFRONT_M + 65.0;
 #[cfg(test)]
 const BY_WATER_M: f64 = 40.0;
 /// A fishery's landing stage: its length, and how far a shore stands over the water there (m).
-const DOCK_LONG_M: f64 = 25.0;
+pub(super) const DOCK_LONG_M: f64 = 25.0;
 const DOCK_OVER_M: f64 = 0.5;
 /// How much of one that goes out from a shore is on the land (m).
 const DOCK_ON_LAND_M: f64 = 3.0;

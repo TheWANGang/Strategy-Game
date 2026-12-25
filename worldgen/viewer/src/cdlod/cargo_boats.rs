@@ -1,10 +1,9 @@
 //! Boats that carry goods between the docks of two villages (`sim::town::lanes`), as many as the
 //! player has had built.
 //!
-//! The goods of the game go far faster than any boat sails: a day is over in seconds. So a boat
-//! does not follow them. It goes to and fro between the two docks at its own pace for ever, and has
-//! goods aboard if any have been sent in its direction since it last left. Where it is follows from the
-//! clock alone, as with the fishing boats (boats.rs), whose hull and sail it has, but larger.
+//! They go by the days of the game and not by the clock: a boat sails while a turn is
+//! played, and stands still where it is while the player plans. It has goods aboard if any have been sent in its direction since it last left. Where
+//! it is follows from the day alone, as with the fishing boats (boats.rs), whose hull and sail it has, but larger.
 
 use std::f64::consts::PI;
 
@@ -15,7 +14,7 @@ use super::citizens::{Crowd, mix};
 use super::config::FloatingOrigin;
 use super::river_level::GroundHeights;
 use super::ships::ShipInst;
-use crate::waters::Waters;
+use crate::waters::{Waters, dotted};
 
 /// Drawn size over true size: half as large again as a boat that fishes.
 const SIZE: f64 = 3.0;
@@ -24,18 +23,22 @@ const SPEED: [f64; 2] = [6.0, 24.0];
 const CROSSING_S: f64 = 120.0;
 /// At a dock, where they are unloaded and turn round.
 const MOORED_S: f64 = 25.0;
-/// From the middle of a landing stage to that of a boat beside it (m).
+/// From the middle of a landing stage to that of a boat beside it, and from its head to that of a
+/// boat lying across it (m).
 const BESIDE_M: f64 = 8.5;
-/// It comes in the other way round and turns about as wide as there is room for (m), at
-/// this pace (m/s). Then it goes on straight for a little, or, where there is no water behind the
-/// stage, it has turned so far out and comes in astern (m).
-const TURNS_M: [f64; 4] = [18.0, 14.0, 10.0, 6.0];
-const PAST_M: [f64; 5] = [-20.0, 32.0, 48.0, 64.0, 80.0];
+const ACROSS_M: f64 = 6.5;
 /// How far from the middle of the stage it may lie, as the stage goes (m).
-const SLID_M: [f64; 4] = [2.0, 7.0, 12.0, 17.0];
-const TURN_SPEED: f64 = 3.0;
-/// To get under way, to slow down for the turn, and to stop or start again in it (s).
-const EASE_S: [f64; 3] = [9.0, 14.0, 4.0];
+const SLID_M: [f64; 3] = [2.0, 8.0, 14.0];
+/// It comes in and goes out by one bend, as gentle as there is room for (its radius, m), at this
+/// pace (m/s), which is to or from a place on its way about so far off (m).
+const BENDS_M: [f64; 6] = [70.0, 52.0, 40.0, 30.0, 23.0, 17.0];
+const BEND_SPEED: f64 = 4.5;
+const BY_M: [f64; 4] = [220.0, 300.0, 150.0, 90.0];
+/// To get to the pace of the bend or stop from it, and to that of the open water or back (s).
+const EASE_S: [f64; 2] = [6.0, 12.0];
+/// In a day it goes no further than this (m), and it takes no less than so many days to cross.
+const MOST_A_DAY_M: f64 = 250.0;
+const LEAST_DAYS: f64 = 12.0;
 /// It casts off when its sail is half up (s).
 const CAST_OFF_S: f64 = HOIST_S * 0.5;
 /// To the bank of a river (m), and half its length, over which it turns (m).
@@ -54,102 +57,129 @@ pub struct Ferry {
     /// Each dock by its settlement and parcel.
     pub docks: [(usize, usize); 2],
     pub boats: u32,
-    /// Whether there are goods on their way from the first to the second, and back.
-    pub laden: [bool; 2],
+    /// What goods are on their way from the first to the second, and back, to be read on the map.
+    pub goods: [Option<String>; 2],
 }
 
-/// Where a boat lies beside a landing stage, and how it comes there.
+/// How a boat goes from a berth out to the lane: one bend and then straight.
+#[derive(Clone, Debug)]
+struct Out {
+    line: Vec<DVec2>,
+    /// How much of it the bend is (m), and which point of the lane it comes to.
+    bend: f64,
+    joins: usize,
+    /// The radius of the bend (m).
+    r: f64,
+    /// At how many places its stem, middle or stern would be aground.
+    aground: usize,
+}
+
+impl Out {
+    fn new(at: DVec2, ahead: DVec2, r: f64, left: f64, lane: &[DVec2], joins: usize, floats: &impl Fn(DVec2, f64) -> bool) -> Option<Self> {
+        const STEP: f64 = 0.05;
+        let to = lane[joins];
+        // Its own half length straight on, so that it lies still in line.
+        let from = at + ahead * HALF_M;
+        let middle = from + ahead.perp() * r * left;
+        let on = |k: u32| {
+            let a = DVec2::from_angle(f64::from(k) * STEP * left);
+            (middle + a.rotate(from - middle), a.rotate(ahead))
+        };
+        // Round until it heads for the lane.
+        let n = (0..(PI * 1.5 / STEP) as u32).find(|k| {
+            let ((p, way), (q, next)) = (on(*k), on(k + 1));
+            let side = |p: DVec2, way: DVec2| way.perp_dot(to - p) * left;
+            way.dot(to - p) > 0.0 && (side(p, way) >= 0.0 && side(q, next) < 0.0 || side(p, way).abs() < 1e-6)
+        })?;
+        let mut line: Vec<DVec2> = std::iter::once(at).chain((0..=n).map(|k| on(k).0)).collect();
+        line.push(to);
+        let hull = dotted(&line).windows(2).flat_map(|w| {
+            let ahead = (w[1] - w[0]).normalize_or_zero() * HALF_M;
+            // Well clear of the land once it is on its way.
+            let aside = if w[0].distance(at) > 60.0 { ahead.perp() * 2.0 } else { DVec2::ZERO };
+            [w[0] - ahead, w[0], w[0] + ahead, w[0] + aside, w[0] - aside]
+        }).filter(|p| !floats(*p, 0.0)).count();
+        Some(Self { line, bend: HALF_M + f64::from(n) * STEP * r, joins, r, aground: hull })
+    }
+
+    /// The best there is: afloat above all, and then as gentle as can be.
+    fn best(at: DVec2, ahead: DVec2, lane: &[DVec2], floats: &impl Fn(DVec2, f64) -> bool) -> Option<Self> {
+        let far = |m: f64| lane.iter().position(|p| p.distance(at) >= m).unwrap_or(lane.len() - 1);
+        let all = BENDS_M.iter().flat_map(|r| BY_M.iter().flat_map(move |m| [1.0, -1.0].map(|left| (*r, *m, left))));
+        // The way round that is shorter, of those that are as good.
+        let found = all.filter_map(|(r, m, left)| Some((r, Self::new(at, ahead, r, left, lane, far(m), floats)?)));
+        found.min_by_key(|(r, o)| (o.aground, (-r) as i64, o.bend as i64)).map(|f| f.1)
+    }
+}
+
+/// Where a boat lies by a landing stage, and how it comes and goes: it lines up with its berth in
+/// one bend, and leaves the way it is heading. So it never has to turn on the spot or go astern.
 #[derive(Clone, Debug)]
 pub struct Berth {
     at: DVec2,
-    /// Which way it lies, as the stage goes.
-    along: DVec2,
-    /// From where it begins to turn, coming the other way, to where it lies.
-    turn: Vec<DVec2>,
-    /// How much of the end of that it goes astern (m).
-    astern: f64,
+    ahead: DVec2,
+    /// The way it goes out by, and the one it comes in by, from its end.
+    out: Out,
+    back: Out,
 }
 
 impl Berth {
-    /// Beside a stage (its middle, and which way it goes), where all of it and its turn are over
-    /// water, or as much as can be. Rather it lies on the side of the water boats go out by, with
-    /// its head the way they go `on` from there, and rather it need not go astern.
-    pub fn beside((at, yaw): (DVec2, f64), water: DVec2, on: DVec2, floats: impl Fn(DVec2, f64) -> bool) -> Self {
-        let line = DVec2::from_angle(yaw);
-        let to = |d: DVec2, p: DVec2| if (p - at).dot(d) < 0.0 { -d } else { d };
-        let (along, off) = (to(line, on), to(line.perp(), water));
-        let sides = [(along, off), (along, -off), (-along, off), (-along, -off)];
-        let all = PAST_M.iter().flat_map(|past| TURNS_M.iter().flat_map(move |r| sides.into_iter().flat_map(move |s| SLID_M.iter().map(move |slid| (*past, *r, s, *slid)))));
-        let laid = all.map(|(past, r, (along, off), slid)| Self::new(at + off * BESIDE_M + along * slid, along, off, past, r));
-        laid.min_by_key(|b| b.aground(&floats)).expect("there are some to try")
-    }
-
-    /// `past`: how far past its place it is when it has turned, by a turn `r` wide.
-    fn new(at: DVec2, along: DVec2, off: DVec2, past: f64, r: f64) -> Self {
-        let astern = past.max(0.0);
-        // It is straight again before it stops to go astern.
-        let from = at + along * if past > 0.0 { past - HALF_M } else { past };
-        let on = |k: u32| DVec2::from_angle(PI * f64::from(k) / 16.0);
-        let mut turn: Vec<DVec2> = (0..=16).map(on).map(|a| from + off * r * (1.0 + a.x) - along * r * a.y).collect();
-        if past > 0.0 {
-            turn.push(at + along * past);
+    /// By a stage (its middle, which way it goes, and how long it is): beside it or across its head.
+    /// `lane`: from there. `floats` says where a boat floats, with so much room to the bank.
+    pub fn by((at, yaw, long): (DVec2, f64, f64), lane: &[DVec2], floats: impl Fn(DVec2, f64) -> bool) -> Option<Self> {
+        if lane.is_empty() {
+            return None;
         }
-        turn.push(at);
-        Self { at, along, turn, astern }
-    }
-
-    /// Where it comes from to its turn.
-    fn before(&self) -> DVec2 {
-        self.turn[0] + self.along * 2.0 * HALF_M
-    }
-
-    /// At how many places its stem, middle or stern would be aground.
-    fn aground(&self, floats: impl Fn(DVec2, f64) -> bool) -> usize {
-        let line = [&[self.before()], &self.turn[..], &[self.at + self.along * 2.0 * HALF_M]].concat();
-        let hull = line.windows(2).flat_map(|w| {
-            let ahead = (w[1] - w[0]).normalize_or_zero() * HALF_M;
-            [w[1] - ahead, w[1], w[1] + ahead]
-        });
-        hull.filter(|p| !floats(*p, 0.0)).count()
+        let along = DVec2::from_angle(yaw);
+        let beside = [along.perp(), -along.perp()].into_iter().flat_map(|off| SLID_M.map(|m| (at + off * BESIDE_M + along * m, along)));
+        let across = (at + along * (long * 0.5 + ACROSS_M), along.perp());
+        let all = beside.chain([across]).flat_map(|(p, ahead)| [(p, ahead), (p, -ahead)]);
+        let laid = all.filter_map(|(at, ahead)| Some(Self { at, ahead, out: Out::best(at, ahead, lane, &floats)?, back: Out::best(at, -ahead, lane, &floats)? }));
+        // The gentlest, and to turn a little each time is better than to turn right round once.
+        laid.min_by_key(|b| (b.out.aground + b.back.aground, -(b.out.r.min(b.back.r)) as i64, b.out.bend.max(b.back.bend) as i64))
     }
 }
 
-/// From one dock to the other: the points and how far along each is, where it begins to turn, and
-/// from where it goes astern.
+/// From one dock to the other: the points and how far along each is, and where the first bend ends
+/// and the last begins.
 #[derive(Clone, Debug)]
 pub struct Way {
     line: Vec<DVec2>,
     at: Vec<f64>,
-    turns: f64,
-    stops: f64,
+    bends: [f64; 2],
 }
 
-/// The ways there and back between two berths, by a lane from the first to the second.
+/// The ways there and back between two berths, by a lane from the first to the second. Each is as
+/// `Berth::by` gives it for the lane from there.
 pub fn ways([a, b]: [Berth; 2], lane: &[DVec2], floats: impl Fn(DVec2, f64) -> bool) -> [Way; 2] {
-    let one = |a: &Berth, b: &Berth, lane: Vec<DVec2>| {
-        let from = [a.at, a.at + a.along * 2.0 * HALF_M];
-        let to = [b.before(), b.turn[0]];
-        // The lane's ends are the nearest places to the docks, which may be behind.
-        let mid = &lane[1.min(lane.len())..lane.len().max(2) - 1];
-        let line = [&from, mid, &to].concat();
-        Way::new(Waters::course(&line, ROOM_M, 1, &floats), b)
-    };
-    let back = lane.iter().rev().copied().collect();
-    [one(&a, &b, lane.to_vec()), one(&b, &a, back)]
+    let back: Vec<DVec2> = lane.iter().rev().copied().collect();
+    let ways = [Way::new(&a, &b, lane, &floats), Way::new(&b, &a, &back, &floats)];
+    for w in &ways {
+        let ashore = (0..(w.long() / 10.0) as u32).filter(|k| !floats(w.sail(f64::from(*k) * 10.0).0, 0.0)).count();
+        log::info!("cdlod cargo boats: a way of {:.0} m, {} m of it ashore", w.long(), ashore * 10);
+    }
+    ways
 }
 
 impl Way {
-    fn new(mut line: Vec<DVec2>, to: &Berth) -> Self {
-        let long = |l: &[DVec2]| l.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
-        let turns = long(&line);
-        line.extend(&to.turn[1..]);
+    fn new(from: &Berth, to: &Berth, lane: &[DVec2], floats: &impl Fn(DVec2, f64) -> bool) -> Self {
+        let (out, back) = (&from.out, &to.back);
+        let bend = |o: &Out| o.line[..o.line.len() - 1].to_vec();
+        let (first, mut last) = (bend(out), bend(back));
+        last.reverse();
+        // Between the bends, by the lane where they do not already pass each other on it.
+        let end = lane.len() - 1 - back.joins;
+        let by = if out.joins <= end { &lane[out.joins..=end] } else { &[] };
+        let open = [&first[first.len() - 1..], by, &last[..1]].concat();
+        let open = Waters::course(&open, ROOM_M, 1, floats);
+        let mut line = [&first[..], &open[1..], &last[1..]].concat();
         line.dedup_by(|a, b| a.distance(*b) < 0.1);
         let mut at = vec![0.0];
         for w in line.windows(2) {
             at.push(at[at.len() - 1] + w[0].distance(w[1]));
         }
-        let stops = at[at.len() - 1] - to.astern;
-        Self { line, at, turns, stops }
+        let bends = [out.bend, at[at.len() - 1] - back.bend];
+        Self { line, at, bends }
     }
 
     fn long(&self) -> f64 {
@@ -164,33 +194,29 @@ impl Way {
 
     /// Place and heading so far along, on the side it keeps to.
     fn sail(&self, s: f64) -> (DVec2, DVec2) {
-        // Astern it keeps its heading.
-        let head = s.min(self.stops);
-        let (a, b) = (self.on((head - HALF_M).max(0.0)), self.on((head + HALF_M).min(self.stops)));
+        let half = HALF_M.min(s).min(self.long() - s).max(1.0);
+        let (a, b) = (self.on((s - half).max(0.0)), self.on((s + half).min(self.long())));
         let ahead = (b - a).normalize_or(DVec2::X);
-        (self.on(s) + ahead.perp() * ASIDE_M * smooth(s.min(self.turns - s) / ASIDE_AFTER_M), ahead)
+        (self.on(s) + ahead.perp() * ASIDE_M * smooth((s - self.bends[0]).min(self.bends[1] - s) / ASIDE_AFTER_M), ahead)
     }
 
     /// How fast it goes on the open water, and each stretch of the way: how long it takes, and the
     /// speeds it begins and ends with.
-    fn pace(&self) -> (f64, [(f64, f64, f64); 8]) {
-        let [up, down, stop] = EASE_S;
-        let most = (self.turns - TURN_SPEED * down * 0.5) / ((up + down) * 0.5);
-        let speed = (self.turns / CROSSING_S).clamp(SPEED[0], SPEED[1]).min(most).max(TURN_SPEED);
-        let open = self.turns - speed * up * 0.5 - (speed + TURN_SPEED) * down * 0.5;
-        let slow = TURN_SPEED;
-        let turn = (self.stops - self.turns) / slow - stop * 0.5;
-        let astern = self.long() - self.stops;
-        let (ease, on) = if astern > 0.0 { (stop, (astern / slow - stop).max(0.0)) } else { (0.0, 0.0) };
+    fn pace(&self) -> (f64, [(f64, f64, f64); 7]) {
+        let ([stop, ease], slow) = (EASE_S, BEND_SPEED);
+        let open = self.bends[1] - self.bends[0];
+        let speed = (open / CROSSING_S).clamp(SPEED[0], SPEED[1]).min(open / ease - slow).max(slow);
+        // What is left of a bend at an even pace, and of the open water.
+        let bend = |m: f64| (m / slow - stop * 0.5).max(0.0);
+        let even = (open - (speed + slow) * ease).max(0.0) / speed;
         let stretches = [
-            (up, 0.0, speed),
-            (open.max(0.0) / speed, speed, speed),
-            (down, speed, slow),
-            (turn.max(0.0), slow, slow),
+            (stop, 0.0, slow),
+            (bend(self.bends[0]), slow, slow),
+            (ease, slow, speed),
+            (even, speed, speed),
+            (ease, speed, slow),
+            (bend(self.long() - self.bends[1]), slow, slow),
             (stop, slow, 0.0),
-            (ease, 0.0, slow),
-            (on, slow, slow),
-            (ease, slow, 0.0),
         ];
         (speed, stretches)
     }
@@ -200,9 +226,9 @@ impl Way {
         self.pace().1.iter().map(|s| s.0).sum()
     }
 
-    /// When it has slowed down to turn.
+    /// When it has slowed down for the last bend.
     fn slow_s(&self) -> f64 {
-        self.pace().1[..3].iter().map(|s| s.0).sum()
+        self.pace().1[..5].iter().map(|s| s.0).sum()
     }
 
     /// How far along it a boat is after so long, and what part of its full speed it has.
@@ -222,11 +248,13 @@ impl Way {
     }
 }
 
-/// What a boat has aboard, and whether any goods have been sent each way since it last left that end.
-#[derive(Clone, Copy, Debug, Default)]
+/// What a boat has aboard, and what goods have last been sent each way since it left that end.
+#[derive(Clone, Debug, Default)]
 struct Hold {
-    full: bool,
-    sent: [bool; 2],
+    /// Which crossing it is on, by number.
+    trip: u64,
+    aboard: Option<String>,
+    sent: [Option<String>; 2],
 }
 
 struct Course {
@@ -234,6 +262,18 @@ struct Course {
     /// There and back. None if there is no way.
     ways: Option<[Way; 2]>,
     holds: Vec<Hold>,
+    /// How many days of the game have passed.
+    days: f64,
+}
+
+/// Where a boat is on its rounds: its number of crossings so far, from which dock this one goes,
+/// and whether it lies there still, and is loading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Trip {
+    number: u64,
+    from: usize,
+    at_dock: bool,
+    loads: bool,
 }
 
 #[derive(Default)]
@@ -242,19 +282,16 @@ pub struct CargoBoats {
 }
 
 impl CargoBoats {
-    /// Loads and unloads the boats, every frame.
-    pub fn load(&mut self, time_s: f64) {
-        self.courses.iter_mut().for_each(|c| c.load(time_s));
-    }
-
-    /// Says what boats there are. `way` finds the ways between two docks, once for
+    /// Says what boats there are and what day it is, every frame, and loads and unloads them. `way` finds the ways between two docks, once for
     /// each two.
-    pub fn set(&mut self, all: &[Ferry], mut way: impl FnMut([(usize, usize); 2]) -> Option<[Way; 2]>) {
+    pub fn set(&mut self, all: &[Ferry], days: f64, mut way: impl FnMut([(usize, usize); 2]) -> Option<[Way; 2]>) {
         let mut before = std::mem::take(&mut self.courses);
         for ferry in all {
             let known = before.iter().position(|c| c.ferry.docks == ferry.docks);
-            let course = known.map(|k| before.swap_remove(k)).unwrap_or_else(|| Course { ferry: ferry.clone(), ways: way(ferry.docks), holds: Vec::new() });
-            self.courses.push(Course { ferry: ferry.clone(), ..course });
+            let course = known.map(|k| before.swap_remove(k)).unwrap_or_else(|| Course { ferry: ferry.clone(), ways: way(ferry.docks), holds: Vec::new(), days });
+            let mut course = Course { ferry: ferry.clone(), days, ..course };
+            course.load();
+            self.courses.push(course);
         }
     }
 
@@ -262,10 +299,29 @@ impl CargoBoats {
         self.courses.iter().filter(|c| c.ways.is_some()).flat_map(|c| (0..c.ferry.boats).map(move |k| (c, k)))
     }
 
+    /// The course each boat is on, to be drawn: a point every so many metres, and how many of them
+    /// it has passed.
+    pub fn courses(&self) -> Vec<(Vec<DVec2>, usize)> {
+        const STEP_M: f64 = 20.0;
+        let of = |(c, k): (&Course, u32)| {
+            let (now, trip) = c.now(k)?;
+            let way = &c.ways.as_ref()?[trip.from];
+            let points = (0..=(way.long() / STEP_M) as u32).map(|n| way.sail(f64::from(n) * STEP_M).0).collect();
+            Some((points, (now.run / STEP_M) as usize))
+        };
+        self.boats().filter_map(of).collect()
+    }
+
+    /// Where there are goods aboard, and what.
+    pub fn goods(&self) -> Vec<(DVec2, String)> {
+        let of = |(c, k): (&Course, u32)| Some((c.now(k)?.0.at, c.holds.get(k as usize)?.aboard.clone()?));
+        self.boats().filter_map(of).collect()
+    }
+
     /// Where the `n`-th boat is, for the headless tools.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn site(&self, n: usize, time_s: f64) -> Option<DVec2> {
-        self.boats().nth(n).and_then(|(c, k)| Some(c.now(k, time_s)?.0.at))
+    pub fn site(&self, n: usize) -> Option<DVec2> {
+        self.boats().nth(n).and_then(|(c, k)| Some(c.now(k)?.0.at))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -274,7 +330,7 @@ impl CargoBoats {
             return;
         }
         for (c, k) in self.boats() {
-            let Some((now, _)) = c.now(k, time_s) else { continue };
+            let Some((now, _)) = c.now(k) else { continue };
             if now.at.distance(DVec2::new(target.x, target.z)) < reach_m + 80.0
                 && let Some(rig) = c.rig(k, ground, now.at)
             {
@@ -285,7 +341,7 @@ impl CargoBoats {
 
     pub fn people(&self, ground: &GroundHeights, crowd: &mut Crowd) {
         for (c, k) in self.boats() {
-            let Some((now, _)) = c.now(k, crowd.time_s) else { continue };
+            let Some((now, _)) = c.now(k) else { continue };
             if crowd.sees(now.at, 20.0)
                 && let Some(rig) = c.rig(k, ground, now.at)
             {
@@ -297,36 +353,42 @@ impl CargoBoats {
 
 impl Course {
     /// Loads and unloads those that lie at a dock.
-    fn load(&mut self, time_s: f64) {
+    fn load(&mut self) {
         let mut holds = std::mem::take(&mut self.holds);
         holds.resize(self.ferry.boats as usize, Hold::default());
         for (k, h) in (0..).zip(&mut holds) {
-            for (sent, laden) in h.sent.iter_mut().zip(self.ferry.laden) {
-                *sent |= laden;
+            for (sent, laden) in h.sent.iter_mut().zip(&self.ferry.goods) {
+                if laden.is_some() {
+                    sent.clone_from(laden);
+                }
             }
-            let Some((_, at_dock)) = self.now(k, time_s) else { continue };
-            match at_dock {
-                Some((_, false)) => h.full = false,
-                Some((dock, true)) => h.full = h.sent[dock],
-                None => {}
+            let Some((_, trip)) = self.now(k) else { continue };
+            // Days may go by so fast that it is not seen at the dock.
+            if h.trip != trip.number {
+                h.trip = trip.number;
+                h.aboard = None;
+                // What it brought is not sent again.
+                h.sent[1 - trip.from] = None;
+                if !trip.at_dock {
+                    h.aboard.clone_from(&h.sent[trip.from]);
+                }
             }
-            // What is aboard is not sent again.
-            if let Some((dock, false)) = at_dock {
-                h.sent[1 - dock] = false;
+            if trip.loads {
+                h.aboard.clone_from(&h.sent[trip.from]);
             }
         }
         self.holds = holds;
     }
 
-    /// What its `k`-th boat is about, and at which dock it lies, if it does, and whether it is
-    /// loading there. At first it is unloaded.
-    fn now(&self, k: u32, time_s: f64) -> Option<(Now, Option<(usize, bool)>)> {
+    /// What its `k`-th boat is about. At a dock it is unloaded first.
+    fn now(&self, k: u32) -> Option<(Now, Trip)> {
         let ways = self.ways.as_ref()?;
-        let takes = [0, 1].map(|b| MOORED_S + CAST_OFF_S + ways[b].takes_s());
-        let all = takes[0] + takes[1];
-        let t = (time_s + all * f64::from(k) / f64::from(self.ferry.boats.max(1))).rem_euclid(all);
-        let (back, t) = if t < takes[0] { (0, t) } else { (1, t - takes[0]) };
+        let takes = (ways[0].long() / MOST_A_DAY_M).max(LEAST_DAYS);
+        let trips = self.days / takes + 2.0 * f64::from(k) / f64::from(self.ferry.boats.max(1));
+        let number = trips.floor().max(0.0) as u64;
+        let back = (number % 2) as usize;
         let way = &ways[back];
+        let t = trips.fract() * (MOORED_S + CAST_OFF_S + way.takes_s());
         let out = t - MOORED_S - CAST_OFF_S;
         let (gone, pace) = way.gone(out);
         let (at, ahead) = way.sail(gone);
@@ -335,13 +397,14 @@ impl Course {
         let hoisted = smooth((out + CAST_OFF_S) / HOIST_S).min(smooth((slow - out) / HOIST_S));
         // No wake over the bank it has just left.
         let go = pace * smooth(gone / WAKE_AFTER_M);
-        let at_dock = (t < MOORED_S).then_some((back, t > MOORED_S * 0.4));
-        Some((Now { at, ahead, curve: 0.0, run: gone, go, hoisted, net: 0.0, hauls: 0.0, anchored: false }, at_dock))
+        let at_dock = t < MOORED_S;
+        let trip = Trip { number, from: back, at_dock, loads: at_dock && t > MOORED_S * 0.4 };
+        Some((Now { at, ahead, curve: 0.0, run: gone, go, hoisted, net: 0.0, hauls: 0.0, anchored: false }, trip))
     }
 
     fn rig(&self, k: u32, ground: &GroundHeights, at: DVec2) -> Option<Rig> {
         let seed = mix(mix(0xCA60, (self.ferry.docks[0].0 * 64 + self.ferry.docks[1].0) as u32), k);
-        let full = self.holds.get(k as usize).is_some_and(|h| h.full);
+        let full = self.holds.get(k as usize).is_some_and(|h| h.aboard.is_some());
         Some(Rig { seed, size: SIZE, water_y: ground.at(at)?, cargo: Some(full) })
     }
 }
@@ -352,15 +415,22 @@ mod tests {
 
     fn boats(n: u32) -> CargoBoats {
         let mut b = CargoBoats::default();
-        let ferry = Ferry { docks: [(0, 3), (1, 5)], boats: n, laden: [false; 2] };
+        let ferry = Ferry { docks: [(0, 3), (1, 5)], boats: n, goods: [None, None] };
         let mut asked = 0;
         for _ in 0..2 {
-            b.set(std::slice::from_ref(&ferry), |_| {
+            b.set(std::slice::from_ref(&ferry), 0.0, |_| {
                 asked += 1;
-                let ends = [DVec2::ZERO, DVec2::new(900.0, 500.0)];
-                // It has to go astern at the second.
-                let berths = [Berth::new(ends[0], DVec2::X, DVec2::Y, PAST_M[0], 14.0), Berth::new(ends[1], DVec2::NEG_X, DVec2::Y, PAST_M[1], 14.0)];
-                Some(ways(berths, &[ends[0], DVec2::new(600.0, 0.0), ends[1]], |_, _| true))
+                // From a stage along the shore to one that juts out from it.
+                let sea = |p: DVec2, _: f64| p.y > 0.0 && p.x < 900.0;
+                let lane = [DVec2::new(0.0, 60.0), DVec2::new(400.0, 300.0), DVec2::new(820.0, 500.0)];
+                let back: Vec<DVec2> = lane.iter().rev().copied().collect();
+                let a = Berth::by((DVec2::new(0.0, 6.0), 0.0, 25.0), &lane, sea)?;
+                let b = Berth::by((DVec2::new(890.0, 500.0), PI, 25.0), &back, sea)?;
+                for b in [&a, &b] {
+                    assert_eq!((b.out.aground, b.back.aground), (0, 0), "{b:?}");
+                }
+                assert!(b.ahead.x.abs() < 0.01, "across the head: {b:?}");
+                Some(ways([a, b], &lane, sea))
             });
         }
         assert_eq!(asked, 1, "the way is found once");
@@ -370,21 +440,23 @@ mod tests {
     #[test]
     fn a_boat_goes_to_and_fro_and_never_jumps() {
         let b = boats(1);
-        let c = &b.courses[0];
-        let mut last = c.now(0, 0.0).unwrap().0;
+        let mut b = b;
+        let c = &mut b.courses[0];
+        let mut last = c.now(0).unwrap().0;
         let mut ends = [f64::MAX; 2];
         for k in 1..12_000 {
-            let (n, _) = c.now(0, f64::from(k) * 0.05).unwrap();
+            c.days = f64::from(k) * 0.004;
+            let (n, _) = c.now(0).unwrap();
             let moved = n.at.distance(last.at);
             assert!(moved < SPEED[1] * 0.06, "jump at {k}");
             assert!(n.ahead.dot(last.ahead) > 0.9995, "spun at {k}");
-            // It does not turn on the spot, nor go sideways.
+            // It does not turn on the spot, nor go sideways or astern.
             assert!(moved > 1e-4 || n.ahead.dot(last.ahead) > 0.999_999, "pivots at {k}");
-            assert!(moved < 0.05 || (n.at - last.at).normalize().dot(n.ahead).abs() > 0.85, "drifts at {k}");
-            ends = [ends[0].min(n.at.distance(DVec2::ZERO)), ends[1].min(n.at.distance(DVec2::new(900.0, 500.0)))];
+            assert!(moved < 0.05 || (n.at - last.at).normalize().dot(n.ahead) > 0.85, "drifts at {k}");
+            ends = [ends[0].min(n.at.distance(DVec2::ZERO)), ends[1].min(n.at.distance(DVec2::new(890.0, 500.0)))];
             last = n;
         }
-        assert!(ends.iter().all(|m| *m < 1.0), "{ends:?}");
+        assert!(ends.iter().all(|m| *m < 20.0), "{ends:?}");
     }
 
     #[test]
@@ -394,15 +466,14 @@ mod tests {
         let mut was = false;
         let mut seen = [false; 2];
         for k in 0..12_000 {
-            let t = f64::from(k) * 0.05;
             // Sent for a moment while the boat is out.
-            let laden = [k % 4_000 == 1_500, false];
-            b.set(&[Ferry { docks, boats: 1, laden }], |_| None);
-            b.load(t);
+            let goods = [(k % 4_000 == 1_500).then(|| "5 grain".to_string()), None];
+            b.set(&[Ferry { docks, boats: 1, goods }], f64::from(k) * 0.004, |_| None);
             let c = &b.courses[0];
-            let (n, at_dock) = c.now(0, t).unwrap();
-            let full = c.holds[0].full;
-            assert!(full == was || at_dock.is_some(), "at sea at {k}");
+            let (n, trip) = c.now(0).unwrap();
+            let full = c.holds[0].aboard.is_some();
+            assert_eq!(b.goods().first().map(|g| g.0), full.then_some(n.at), "the label is on the boat");
+            assert!(full == was || trip.at_dock, "at sea at {k}");
             if n.go > 0.9 && full {
                 seen[usize::from(n.ahead.x < 0.0)] = true;
             }
@@ -412,31 +483,12 @@ mod tests {
     }
 
     #[test]
-    fn a_boat_lies_along_its_landing_stage_on_the_water_side() {
-        for water in [DVec2::new(60.0, 90.0), DVec2::new(-60.0, -90.0)] {
-            let b = Berth::beside((DVec2::ZERO, 0.0), water, DVec2::new(-200.0, 0.0), |_, _| true);
-            assert!(b.at.y * water.y > 0.0 && b.at.y.abs() > 8.0, "{b:?}");
-            assert!(b.along.x < -0.98 && b.astern == 0.0, "{b:?}");
-        }
-    }
-
-    #[test]
-    fn off_a_stage_that_juts_out_a_boat_turns_at_sea() {
-        // The shore is just behind the middle of the stage.
-        let sea = |p: DVec2, _: f64| p.x > -8.0;
-        for on in [DVec2::new(200.0, 0.0), DVec2::new(-200.0, 0.0)] {
-            let b = Berth::beside((DVec2::ZERO, 0.0), DVec2::new(60.0, 90.0), on, sea);
-            assert_eq!(b.aground(sea), 0, "{b:?}");
-            assert!(b.along.x > 0.98 && b.astern > 0.0, "{b:?}");
-        }
-    }
-
-    #[test]
     fn there_are_as_many_as_were_built_and_they_keep_apart() {
-        let b = boats(3);
+        let mut b = boats(3);
         assert_eq!(b.boats().count(), 3);
         for t in 0..2_000 {
-            let at: Vec<DVec2> = (0..3).filter_map(|k| b.site(k, f64::from(t) * 0.5)).collect();
+            b.courses[0].days = f64::from(t) * 0.04;
+            let at: Vec<DVec2> = (0..3).filter_map(|k| b.site(k)).collect();
             assert!((0..3).all(|i| (0..i).all(|j| at[i].distance(at[j]) > 6.0)), "at {t}: {at:?}");
         }
     }

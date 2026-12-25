@@ -354,6 +354,10 @@ pub struct TownPlay {
     owed: f32,
     /// The clock that people on screen go by (s).
     people_s: f64,
+    /// Where boats have goods aboard, and what, for the labels.
+    pub at_sea: Vec<(DVec2, String)>,
+    /// The course of each boat, and how many of its points it has passed.
+    pub courses: Vec<(Vec<DVec2>, usize)>,
     /// The plot of the building whose card is open.
     picked: Option<PlotId>,
     tool: Option<Tool>,
@@ -419,6 +423,8 @@ impl TownPlay {
             speed: 0,
             owed: 0.0,
             people_s: 0.0,
+            at_sea: Vec::new(),
+            courses: Vec::new(),
             tool: None,
             hover: None,
             ground: None,
@@ -681,14 +687,25 @@ impl TownPlay {
         None
     }
 
+    /// How many days have passed, with the part of today that has.
+    pub fn days(&self) -> f64 {
+        self.today() as f64 + f64::from(self.owed.clamp(0.0, 1.0))
+    }
+
     /// The boats on the lanes, and whether they have goods aboard.
     pub fn ferries(&self) -> Vec<Ferry> {
         let dock = |k: usize| Some((self.villages[k].settlement, self.county.towns[k].harbour()?.0 as usize));
         let open = self.county.roads().iter().enumerate().filter(|(_, r)| r.kind == RoadKind::Lane && r.is_open());
         let of = |(n, r): (usize, &sim::town::roads::Road)| {
             let [a, b] = r.ends;
-            let on = |from: usize| self.county.shipments().iter().any(|s| s.way.contains(&n) && self.legs(s.from, &s.way).iter().any(|l| l.by_water && l.ends == [from, a + b - from]));
-            Some(Ferry { docks: [dock(a)?, dock(b)?], boats: r.boats, laden: [on(a), on(b)] })
+            let on = |from: usize| {
+                let to = a + b - from;
+                let goes = |s: &&Shipment| s.way.contains(&n) && self.legs(s.from, &s.way).iter().any(|l| l.by_water && l.ends == [from, to]);
+                let of = |g: &Good| Some((self.county.shipments().iter().filter(goes).filter(|s| s.good == *g).map(|s| s.amount).sum::<u32>(), *g)).filter(|s| s.0 > 0);
+                let all: Vec<String> = Good::ALL.iter().filter_map(of).map(|(n, g)| format!("{n} {}", good_name(g).to_lowercase())).collect();
+                (!all.is_empty()).then(|| format!("{} to {}", all.join(", "), self.villages[to].name))
+            };
+            Some(Ferry { docks: [dock(a)?, dock(b)?], boats: r.boats, goods: [on(a), on(b)] })
         };
         open.filter_map(of).collect()
     }
@@ -1133,6 +1150,7 @@ impl TownPlay {
             return;
         }
         self.mark_grounds(painter, pen, &to_screen);
+        self.courses_mark(painter, &to_screen);
         let outline = |p: &Plot| p.site.outline.iter().map(|c| to_screen(*c)).collect::<Vec<_>>();
         for (k, plot) in self.plots().iter().enumerate() {
             let on = self.town().building_on(plot.id()).map(|(_, b)| b);
@@ -1233,12 +1251,20 @@ impl TownPlay {
             return;
         }
         for (k, s) in self.county.shipments().iter().enumerate() {
-            let at = self.place(&self.legs(s.from, &s.way), self.come(s));
+            let legs = self.legs(s.from, &s.way);
+            // Those on the water are read where the boat is.
+            if self.on_foot(&legs, self.come(s)).is_none() {
+                continue;
+            }
+            let at = self.place(&legs, self.come(s));
             // Loads sent together would lie on each other.
             let same = |o: &&Shipment| (o.from, o.to, o.left) == (s.from, s.to, s.left);
             let row = self.county.shipments()[..k].iter().filter(same).count();
             let text = format!("{} {} to {}", s.amount, good_name(s.good).to_lowercase(), self.villages[s.to].name);
             label(painter, pen, to_screen(at) + egui::vec2(0.0, row as f32 * 20.0), text, Tone::Trade);
+        }
+        for (at, text) in &self.at_sea {
+            label(painter, pen, to_screen(*at) + egui::vec2(0.0, 34.0), text.clone(), Tone::Trade);
         }
         for (k, l) in self.county.waiting().iter().enumerate() {
             let row = self.county.waiting()[..k].iter().filter(|o| o.from == l.from).count();
@@ -1247,6 +1273,10 @@ impl TownPlay {
             label(painter, pen, to_screen(self.villages[l.from].hearth) + egui::vec2(0.0, 45.0 + row as f32 * 20.0), text, Tone::Trade);
         }
         for (k, m) in self.county.merchants().iter().enumerate() {
+            // Nobody is seen aboard a boat.
+            if m.left > 0 && self.on_foot(&self.legs_now(m.from, m.to), self.merchant_come(m)).is_none() {
+                continue;
+            }
             let on_road = || self.place(&self.legs_now(m.from, m.to), self.merchant_come(m));
             let at = m.is_in().map_or_else(on_road, |k| self.villages[k].hearth);
             // Several may be in a village: over its name, and clear of the people at the fire.
@@ -1255,6 +1285,26 @@ impl TownPlay {
             let up = if m.left == 0 { -45.0 - row as f32 * 20.0 } else { 0.0 };
             let text = if m.left == 0 { "Merchant".to_string() } else { format!("Merchant to {}", self.villages[m.to].name) };
             label(painter, pen, to_screen(at) + egui::vec2(0.0, up), text, Tone::Plain);
+        }
+    }
+
+    /// The courses of the boats, dotted faintly over the water: clearer ahead of them than behind.
+    fn courses_mark(&self, painter: &egui::Painter, to_screen: &impl Fn(DVec2) -> egui::Pos2) {
+        const APART: f32 = 11.0;
+        for (points, passed) in &self.courses {
+            let mut last = None::<egui::Pos2>;
+            for (k, p) in points.iter().enumerate() {
+                let at = to_screen(*p);
+                // As far apart whatever the scale, and none under the boat.
+                if last.is_some_and(|l| l.distance(at) < APART) || k.abs_diff(*passed) < 2 {
+                    continue;
+                }
+                last = Some(at);
+                if painter.clip_rect().contains(at) {
+                    let strength = if k > *passed { 0.42 } else { 0.16 };
+                    painter.circle_filled(at, 1.4, egui::Color32::WHITE.gamma_multiply(strength));
+                }
+            }
         }
     }
 
@@ -2284,9 +2334,10 @@ pub(crate) mod tests {
         (0..BOAT_DAYS).for_each(|_| p.advance(DAY_S));
         assert!(p.log.iter().any(|t| t.text.contains("A new boat sails between")));
         let [f] = &p.ferries()[..] else { panic!("one lane") };
-        assert_eq!((f.boats, f.laden, f.docks[0].1), (1, [false, false], 77));
+        assert_eq!((f.boats, f.goods.clone(), f.docks[0].1), (1, [None, None], 77));
         p.county.send(0, 1, Good::Grain, 20).expect("by boat");
-        assert_eq!(p.ferries()[0].laden, [true, false]);
+        let goods = p.ferries()[0].goods.clone();
+        assert!(goods[0].as_ref().is_some_and(|g| g.contains(" to ")) && goods[1].is_none(), "{goods:?}");
         assert_eq!(p.goods(), [], "nobody carries it on the water");
     }
 
