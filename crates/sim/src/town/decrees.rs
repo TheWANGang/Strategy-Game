@@ -13,8 +13,8 @@ use super::charter::Dues;
 use super::county::County;
 use super::hall::{Duty, Pace, Person, Trait};
 use super::loyalty::Faith;
-use super::region::HOME_DUES;
-use super::{BuildingKind, Class, Event, Good, Town};
+use super::region::{Calling, HOME_DUES, so_far};
+use super::{BuildingKind, Class, Event, Good, Job, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
 /// What the player wants of all towns.
@@ -120,6 +120,8 @@ pub struct Word {
     dues: Dues,
     /// Whether its region rules itself.
     home_rule: bool,
+    /// What its region does for the realm, and how far people have taken to it.
+    calling: Option<(Calling, Permille)>,
 }
 
 impl Town {
@@ -151,8 +153,16 @@ impl Town {
     pub(super) fn hands_over(&self) -> u32 {
         self.word().map_or(100, |w| {
             let own = if w.home_rule { HOME_DUES } else { 100 };
-            w.dues.percent() * own / 100
+            let calling = w.calling.map_or(100, |(c, taken)| so_far(c.dues(), taken));
+            w.dues.percent() * own * calling / 10_000
         })
+    }
+
+    /// Percent of the usual that a job makes here, for what the region does.
+    #[must_use]
+    pub fn called_to(&self, job: Job) -> u32 {
+        let calling = self.word().and_then(|w| w.calling);
+        calling.map_or(100, |(c, taken)| so_far(c.makes(job), taken))
     }
 
     pub(super) fn drags(&self) -> bool {
@@ -328,8 +338,10 @@ impl County {
             });
             let drags = self.faith(k) != Faith::Steady;
             let home_rule = self.has_home_rule(k);
+            let calling = self.calling_of(k);
             self.towns[k].hears(Word {
                 home_rule,
+                calling,
                 decrees: if drags { Vec::new() } else { decrees.clone() },
                 drags,
                 governor,
@@ -403,6 +415,10 @@ impl StateHash for Word {
         self.drags.hash_into(h);
         h.write_u8(self.dues as u8);
         self.home_rule.hash_into(h);
+        if let Some((c, taken)) = self.calling {
+            h.write_u8(c as u8 + 1);
+            taken.hash_into(h);
+        }
     }
 }
 

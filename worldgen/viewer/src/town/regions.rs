@@ -3,7 +3,7 @@
 
 use eframe::egui::{Button, Rect, Ui, vec2};
 use sim::town::palace::PalaceError;
-use sim::town::region::{Cause, HOME_DUES, MOVE_CALMS, REGION_AGAIN_DAYS, RegionError, Rule, Stir, VISIT_CALMS};
+use sim::town::region::{BASKET_FEEDS, BASKET_FORGES, Calling, Cause, FORGE_FEEDS, FORGE_FORGES, MARKET_DUES, MARKET_MAKES, TAKES_DAYS, HOME_DUES, MOVE_CALMS, REGION_AGAIN_DAYS, RegionError, Rule, Stir, VISIT_CALMS};
 
 use super::ledger::{Note, many, plaque};
 use super::realm::{Moment, choose, grade_name, name_field, point};
@@ -22,6 +22,24 @@ fn rule_look(r: Rule) -> (&'static str, Icon, String) {
     }
 }
 
+/// What a region can do for the realm.
+fn calling_look(c: Option<Calling>) -> (&'static str, Icon, String) {
+    match c {
+        None => ("As it is", Icon::Shelter, "It makes a little of everything".into()),
+        Some(Calling::Breadbasket) => ("Food", Icon::Grain, format!("The breadbasket of your realm: {}% more food and drink, and {}% less of what is dug, forged and crafted", BASKET_FEEDS - 100, 100 - BASKET_FORGES)),
+        Some(Calling::Forge) => ("Forge", Icon::Iron, format!("The forge of your realm: {}% more stone, iron, tools and crafts, and {}% less food and drink", FORGE_FORGES - 100, 100 - FORGE_FEEDS)),
+        Some(Calling::Market) => ("Market", Icon::Coin, format!("The market of your realm: it pays {}% more dues, and makes {}% less of everything but wood", MARKET_DUES - 100, 100 - MARKET_MAKES)),
+    }
+}
+
+pub(super) const fn calling_name(c: Calling) -> &'static str {
+    match c {
+        Calling::Breadbasket => "breadbasket",
+        Calling::Forge => "forge",
+        Calling::Market => "market",
+    }
+}
+
 /// What makes a region restless, or calms it.
 const fn cause_says(c: Cause, more: bool) -> &'static str {
     match (c, more) {
@@ -31,6 +49,7 @@ const fn cause_says(c: Cause, more: bool) -> &'static str {
         (Cause::Distance, _) => "It is far from your capital",
         (Cause::Rule, true) => "It is used to ruling itself",
         (Cause::Rule, false) => "You rule it closely",
+        (Cause::Calling, _) => "It knows how much you need it",
         (Cause::Court, _) => "Your capital has a great hall",
         (Cause::Rising, _) => "Another region has risen",
         (Cause::Time, _) => "People forget, given time",
@@ -84,10 +103,12 @@ impl TownPlay {
         let (text, tone) = match s {
             Stir::Stirs(seat) => (format!("{} is restless", self.region_name(seat)), Tone::Poor),
             Stir::Calms(seat) => (format!("{} is calm again", self.region_name(seat)), Tone::Good),
-            Stir::Rose { name, towns } => {
+            Stir::Rose { name, towns, calling } => {
                 let name = self.region_called(towns.first().copied().unwrap_or(0), &name);
-                let text = format!("{name} has risen, and {} left you", many(towns.len() as u32, "town has", "towns have"));
+                let lost = calling.map_or(String::new(), |c| format!(". Your realm has lost its {}", calling_name(c)));
+                let text = format!("{name} has risen, and {} left you{lost}", many(towns.len() as u32, "town has", "towns have"));
                 self.court.risen = Some((name, towns));
+                self.court.lost = calling;
                 self.show_moment(Moment::Rose);
                 (text, Tone::Poor)
             }
@@ -117,6 +138,7 @@ impl TownPlay {
         let p = pen.p;
         if is_new {
             point(ui, pen, Icon::Hall, "A governor's town is a regional capital, and rules the towns given to it");
+            point(ui, pen, Icon::Grain, "One can be your breadbasket, one your forge and one your market. They then need each other, and the roads between them");
             point(ui, pen, Icon::Loyalty, "Each region has to be kept content. A restless one can rise, and all its disloyal towns leave you together");
         }
         let seats: Vec<usize> = self.county.regions().iter().map(|r| r.seat).collect();
@@ -199,6 +221,7 @@ impl TownPlay {
         if let Some(to) = choose(ui, pen, "How it is ruled", r.rule, &all) {
             self.county.rule_region(seat, to);
         }
+        self.what_it_does(ui, pen, seat, r.calling());
         let can = self.county.can_visit(seat);
         let under = match can {
             Err(RegionError::TooSoon { days }) => format!("You were there lately: again in {}", many(days, "day", "days")),
@@ -209,6 +232,31 @@ impl TownPlay {
             _ = self.county.visit(seat);
         }
         self.other_capital(ui, pen, seat);
+    }
+
+    fn what_it_does(&mut self, ui: &mut Ui, pen: Pen, seat: usize, now: Option<Calling>) {
+        let all = [None, Some(Calling::Breadbasket), Some(Calling::Forge), Some(Calling::Market)].map(|c| {
+            let (name, icon, hint) = calling_look(c);
+            (c, icon, name, hint)
+        });
+        if let Some(to) = choose(ui, pen, "What it does for your realm", now, &all) {
+            self.county.call_region(seat, to);
+            return;
+        }
+        let other = |r: &&sim::town::region::Region| r.seat != seat && r.calling().is_some();
+        let others = self.county.regions().iter().filter(other);
+        let others: Vec<String> = others.filter_map(|r| Some(format!("{} is your {}", self.region_name(r.seat), calling_name(r.calling()?)))).collect();
+        let mut says = match self.county.calling_of(seat) {
+            Some((_, taken)) if taken < Permille::ONE => format!("People take to it over {TAKES_DAYS} days, and are {}% of the way. ", taken.get() / 10),
+            _ => String::new(),
+        };
+        if !others.is_empty() {
+            says += &format!("{}. Only one region can be each.", others.join(", "));
+        }
+        if !says.is_empty() {
+            pen.words(ui, says.trim_end(), Face::Italic, 16.0, pen.p.dim);
+            pen.space(ui, 4.0);
+        }
     }
 
     /// Another town of the region to be its capital.
@@ -247,6 +295,9 @@ impl TownPlay {
         let Some((_, towns)) = &self.court.risen else { return };
         let names: Vec<&str> = towns.iter().map(|k| self.plain_name(*k)).collect();
         point(ui, pen, Icon::Bell, &format!("You have lost {}, with their share of the treasury", all_of(&names)));
+        if let Some(c) = self.court.lost {
+            point(ui, pen, calling_look(Some(c)).1, &format!("They were the {} of your realm. Have another region take that on, or your towns go short", calling_name(c)));
+        }
         point(ui, pen, Icon::Loyalty, "They look after themselves now. Send them goods and keep your own people happy, and they may come back one by one");
         if !self.county.regions().is_empty() {
             point(ui, pen, Icon::Sign, "Your other regions have heard of it, and are more restless for a while");

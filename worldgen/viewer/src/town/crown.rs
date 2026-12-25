@@ -52,6 +52,8 @@ pub(super) struct Court {
     pub(super) region: Option<usize>,
     /// The region that rose last, and its towns.
     pub(super) risen: Option<(String, Vec<usize>)>,
+    /// What that did for the realm.
+    pub(super) lost: Option<sim::town::region::Calling>,
     pub(super) plans: super::works::Plans,
     /// Whose land each parcel is, as last given to the renderer.
     land: Option<(Vec<Holding>, GameState)>,
