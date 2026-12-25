@@ -37,9 +37,9 @@ const NEXT_WINDOW: Vec2 = vec2(36.0, 34.0);
 const PAGE: f32 = 0.92;
 /// Cells beside each other on a shelf.
 const ACROSS: usize = 4;
-const MAP: f32 = 164.0;
+pub(super) const MAP: f32 = 164.0;
 /// From the right and bottom edge of the window.
-const EDGE: f32 = 16.0;
+pub(super) const EDGE: f32 = 16.0;
 /// How much room a banner takes along the row, and how large its cloth is.
 const BANNER: f32 = 84.0;
 const CLOTH: Vec2 = vec2(38.0, 50.0);
@@ -224,6 +224,7 @@ impl TownPlay {
             self.windows(ctx, pen, bottom, &notes);
         }
         self.minimap(ctx, pen);
+        self.view_buttons(ctx, pen);
         let asks = if self.settings {
             self.settings_card(ctx, pen, look)
         } else {
@@ -621,8 +622,7 @@ impl TownPlay {
 
     /// Whether there is or soon will be none of a good that is used.
     fn runs_out(&self, g: Good) -> bool {
-        let (made, used) = self.town().flow(g);
-        lasts(self.town().stock().get(g), i64::from(made) - i64::from(used)).1 == Tone::Poor
+        runs_short(self.town(), g)
     }
 
     /// What the town holds, on shelves.
@@ -899,6 +899,7 @@ impl TownPlay {
             painter.image(map.picture.id(), inside, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
             let at = |p: DVec2| inside.min + vec2((p.x / map.size_m.x) as f32 * inside.width(), (p.y / map.size_m.y) as f32 * inside.height());
             let painter = painter.with_clip_rect(inside);
+            self.view_on_map(&painter, inside, at);
             for (n, v) in self.villages.iter().enumerate() {
                 let (at, on) = (at(v.hearth), !self.desk.away && n == self.here);
                 let cloth = v.dress.palette().banner.fill;
@@ -988,6 +989,12 @@ struct Flown {
     hard: bool,
 }
 
+/// Whether a town has none of a good that it uses, or soon will.
+pub(super) fn runs_short(t: &Town, g: Good) -> bool {
+    let (made, used) = t.flow(g);
+    lasts(t.stock().get(g), i64::from(made) - i64::from(used)).1 == Tone::Poor
+}
+
 pub(super) fn is_phone(ctx: &Context) -> bool {
     ctx.content_rect().width() < NARROW
 }
@@ -1007,7 +1014,7 @@ pub(super) fn under_clock(ctx: &Context, k: f32) -> f32 {
 }
 
 /// A part of the screen that stays where it is.
-fn fixed(ctx: &Context, id: &str, corner: Align2, at: Pos2, size: Vec2, inside: impl FnOnce(&mut Ui, Rect)) {
+pub(super) fn fixed(ctx: &Context, id: &str, corner: Align2, at: Pos2, size: Vec2, inside: impl FnOnce(&mut Ui, Rect)) {
     egui::Area::new(Id::unique(id)).pivot(corner).fixed_pos(at).movable(false).constrain(false).show(ctx, |ui| {
         // It takes the clicks, so that they do not fall through to the world.
         let (rect, _) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -1176,7 +1183,7 @@ fn banner(painter: &egui::Painter, pen: Pen, at: Rect, name: &str, how: Flown) {
     painter.galley(corner, galley, THREAD);
 }
 
-fn resource_icon(r: Resource) -> Icon {
+pub(super) fn resource_icon(r: Resource) -> Icon {
     match r {
         Resource::Fish => Icon::Fish,
         Resource::Hunt => Icon::Hunt,
@@ -1187,12 +1194,12 @@ fn resource_icon(r: Resource) -> Icon {
 }
 
 /// What can be built where there is some.
-fn for_what(r: Resource) -> String {
+pub(super) fn for_what(r: Resource) -> String {
     let kinds = BuildingKind::ALL.into_iter().filter(|k| k.needs() == Some(r));
     format!("for {}", kinds.map(|k| building_name(k).to_lowercase()).collect::<Vec<_>>().join(", "))
 }
 
-fn capital(text: &str) -> String {
+pub(super) fn capital(text: &str) -> String {
     let mut all = text.chars();
     all.next().map_or(String::new(), |c| c.to_uppercase().chain(all).collect())
 }
