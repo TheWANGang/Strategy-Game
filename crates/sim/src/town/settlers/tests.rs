@@ -9,7 +9,7 @@ fn mayor(c: &County, town: usize) -> bool {
 
 /// Lives through `n` days as a player would who refuses nothing. There is a place for `places`
 /// villages, all alike.
-fn live(c: &mut County, n: u32, places: usize) -> Vec<(usize, Event)> {
+pub(in crate::town) fn live(c: &mut County, n: u32, places: usize) -> Vec<(usize, Event)> {
     let mut all = Vec::new();
     for _ in 0..n {
         all.extend(c.step().events);

@@ -6,7 +6,7 @@ use super::components::{
     BuildingKind, Class, GRAIN_PER_MEAT, Good, Group, Job, Lessons, Mood, Need, Stage,
 };
 use super::market::{self, Basket};
-use super::{Event, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, TOWNHOUSE_BEDS, Town, met};
+use super::{Event, LEAVES_AFTER, SCARCE, SCHOOLED, TOWNHOUSE_BEDS, Town, met};
 use crate::ecs::{Entity, Permille, Schedule};
 
 /// The rules, in order. Changing the order changes the game.
@@ -331,17 +331,16 @@ pub fn leave(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
-/// While people are content on average and there is a bed to spare, somebody moves in every few
-/// days. Whether that should take a trading post (Iulia's table says so) is still open.
+/// While there is a bed to spare somebody moves in every few days, the sooner the happier people are.
+/// Whether that should take a trading post (Iulia's table says so) is still open.
 pub fn arrive(w: &mut Town, events: &mut Vec<Event>) {
-    let content = Mood::at(w.happiness()) >= Mood::Content;
-    let welcoming = content && w.beds() > w.population();
-    if !welcoming {
+    let every = w.newcomer_every().filter(|_| w.beds() > w.population());
+    let Some(every) = every else {
         w.set_since_arrival(0);
         return;
-    }
+    };
     let days = w.since_arrival() + 1;
-    if days < NEWCOMER_EVERY {
+    if days < every {
         w.set_since_arrival(days);
         return;
     }

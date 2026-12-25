@@ -123,7 +123,7 @@ on one page, once you have two.
 - **Your neighbour asks for goods too.** Send them from a trading post, and you are paid when they arrive.
 - **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
   Tell them what to work towards, if you like: more people, goods or money, or happier people.
-- **A mayor founds the next village.** Whoever keeps every page of a town hall is its mayor. When the town has no plots left, they pick a
+- **A mayor founds the next village.** Whoever keeps every page of a town hall is its mayor. When 48 people live there, or the town has no plots left, they pick a
   place next door and send 8 settlers ten days later. A card asks whether they should go now or stay here. One of the
   settlers leads the new village: they build a guild hall and keep it, until you take a page back.
 - **To look after several towns,** zoom out. Work tells how long food and wood last in each, and on The Hall you say what each
@@ -254,6 +254,26 @@ With all needs supplied a pop has **35%** happiness. Wants fill the rest.
 | Content | 50–75% | None: the default level |
 | Unhappy | 25–50% | −10% work speed |
 | Rebellious | 0–25% | −20% work speed, and a chance of causing **shenanigans** |
+
+While there is a bed to spare somebody moves in every 6 days, every 3 where people are content and every 2 where they are happy.
+Nobody comes where people lack what they cannot live without. So a plain village grows slowly, and seeing to any one want makes it grow
+twice as fast.
+
+### How long a game takes
+
+A Standard game is meant to fit in an evening: about 75 turns at two minutes each. A player who opens sensibly, hands everything over
+and refuses nothing gets this far, on land with room for all of it:
+
+| Stage | Turn |
+|-------|------|
+| Somebody keeps the guild hall | 6 |
+| A mayor | 10 |
+| A second town | 21 to 26 |
+| Five towns, enough for a crown | 38 to 43 |
+| Ten towns, enough for regions | 55 to 58 |
+
+After a change to the numbers, `cargo test --release -p sim a_game_fits_in_an_evening -- --nocapture` measures this again. The turns wanted
+are at the top of [`pace_tests.rs`](../../crates/sim/src/town/pace_tests.rs).
 
 ### Money
 
@@ -427,7 +447,7 @@ What is decided, and why, is proposed in [ADR 0043](../adr/game-design/0043-the-
   is chosen, others come forward every 30 days.
 - The keeper looks after the pages they are handed. They plan one thing at a time on each, do it 4 days later, and then rest from that
   page for 5 days, or 2 once the hall has a room for it.
-- A room takes 90 days of looking after a page. With all four the hall is a town hall, and its keeper is mayor while they have every page.
+- A room takes 48 days of looking after a page. With all four the hall is a town hall, and its keeper is mayor while they have every page.
 - What the player strikes out, sets or takes down on a page they look after is left alone for 60 days.
 - Letting the keeper go gives every page back, and others come forward.
 
@@ -520,8 +540,8 @@ same not again for 120 days. There are two turns, and no fewer than 24 days, to 
 | Leaving | A warning is over | Let go, or held back: 4% against in every other town |
 | Home rule | A region's unrest is at 50% | Granted, paid off with coins, or refused, which makes it angrier |
 
-**The capital's town hall** can be made into a royal hall in 90 days, for 120 wood, 60 stone and 300 coins: its tower is built higher, of stone, with a turret at
-either side. With regions it can become a palace in 150 days, for 200 wood, 150 stone and 900 coins: the hall is built anew in stone and slate, with two more turrets.
+**The capital's town hall** can be made into a royal hall in 48 days, for 120 wood, 60 stone and 300 coins: its tower is built higher, of stone, with a turret at
+either side. With regions it can become a palace in 84 days, for 200 wood, 150 stone and 900 coins: the hall is built anew in stone and slate, with two more turrets.
 They count 2% and 4% for the player in every town, and calm every region. The numbers are in `palace` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 ### Regions
