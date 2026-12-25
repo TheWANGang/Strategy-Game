@@ -2130,7 +2130,7 @@ pub(crate) mod tests {
         let text = read_ledger(&mut p);
         assert!(text.contains("On the road") && text.contains("30 grain to Millbrook"), "{text}");
         assert!(text.contains("Waiting for the road") && text.contains("20 grain to Millbrook"), "{text}");
-        assert!(text.contains("30 goods a day, full today"), "{text}");
+        assert!(text.contains("30 a day, full today"), "{text}");
         let had = p.county.towns[0].stock().get(Good::Grain);
         desk.click(&mut p, "Keep it", 0.0);
         assert_eq!((p.county.waiting().len(), p.county.towns[0].stock().get(Good::Grain)), (0, had + 20));

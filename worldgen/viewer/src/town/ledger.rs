@@ -1044,7 +1044,7 @@ impl TownPlay {
             row.icon(0.0, Icon::Connection);
             let days = many(self.county.days(here, to).unwrap_or(0), "day", "days");
             let kind = if road.kind == RoadKind::CartRoad { "Cart road" } else { "Track" };
-            two_lines(&mut row, pen, format!("To {}", self.villages[to].name.trim_end_matches(NEIGHBOUR)), format!("{kind}, {:.1} km, {days}, {} goods a day{}", f64::from(road.metres) / 1000.0, road.carries(), if road.room() == 0 { ", full today" } else { "" }));
+            two_lines(&mut row, pen, format!("To {}, {:.1} km", self.villages[to].name.trim_end_matches(NEIGHBOUR), f64::from(road.metres) / 1000.0), format!("{kind}, {days}, {} a day{}", road.carries(), if road.room() == 0 { ", full today" } else { "" }));
             if road.kind == RoadKind::CartRoad {
                 continue;
             }
