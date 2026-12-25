@@ -319,6 +319,7 @@ pub fn deck(h: &House) -> Deck {
         length: f64::from(h.length),
         width: f64::from(h.width),
         hump: f64::from(h.wall_m),
+        jetty: h.wall == super::settlement::Wall::Timber,
     }
 }
 

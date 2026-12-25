@@ -881,7 +881,13 @@ impl Parcel {
             Purpose::Huntsman => build_huntsman(&mut out, self),
             Purpose::Fishery => {
                 build_huntsman(&mut out, self);
-                out.houses.extend(self.dock.map(|(at, yaw)| landing_stage(at, yaw, self.seed)));
+                if let Some((at, yaw)) = self.dock {
+                    let stage = landing_stage(at, yaw, self.seed);
+                    // Its shade, in which nothing grows up through the planks.
+                    let half = [stage.length * 0.5, stage.width * 0.5];
+                    out.plots.push(Plot { pos: at, yaw: stage.yaw, half, kind: PlotKind::Footprint, span: stage.span, amount: 1.0, look: 0, sides: Vec::new() });
+                    out.houses.push(stage);
+                }
             }
             Purpose::Brewery => build_brewery(&mut out, self),
             Purpose::Alehouse => build_alehouse(&mut out, self),
@@ -1403,8 +1409,8 @@ impl Settlement {
         self.to_water_m(world, cell_m, parcel, BY_WATER_M).is_some()
     }
 
-    /// Finds the place for a landing stage by a parcel: along the nearest bank or shore, most of it
-    /// over the water. Its height is the ground's at its ends, so it cannot run out from the land.
+    /// Finds the place for a landing stage by a parcel: out from the nearest shore, or along the bank
+    /// of a stream, which it would block. It lies the way it goes from the land.
     pub fn find_dock(&mut self, world: &World, cell_m: f64, parcel: usize) {
         let Some(r) = self.parcels.get(parcel).map(|p| p.rect) else { return };
         let land = Land { world, cell_m, streams: Vec::new() };
@@ -1413,7 +1419,7 @@ impl Settlement {
             let (p, hw) = w[0];
             let across = (w[1].0 - p).normalize_or(DVec2::X).perp();
             let out = if across.dot(p - r.nearest(p)) < 0.0 { -across } else { across };
-            (r.distance(p) - hw, p - out * hw, out)
+            (r.distance(p) - hw, p - out * (hw + 0.2), out.perp())
         });
         let open = (0..24).filter_map(|k| {
             let way = unit(f64::from(k) * std::f64::consts::TAU / 24.0);
@@ -1423,7 +1429,9 @@ impl Settlement {
             // Down the slope of the shore.
             let rise = |d: DVec2| land.freeboard(at + d * 6.0) - land.freeboard(at - d * 6.0);
             let out = -DVec2::new(rise(DVec2::X), rise(DVec2::Y)).normalize_or(-way);
-            (land.freeboard(at + out * 6.0) < 0.0).then(|| (r.distance(at), at, out))
+            let far = DOCK_LONG_M - DOCK_ON_LAND_M;
+            let is_open = [6.0, far * 0.6, far].iter().all(|d| land.freeboard(at + out * *d) < 0.0);
+            is_open.then(|| (r.distance(at), at + out * (DOCK_LONG_M * 0.5 - DOCK_ON_LAND_M), out))
         });
         let mut near: Vec<_> = stream.chain(open).filter(|s| s.0 < BY_WATER_M).collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1435,7 +1443,7 @@ impl Settlement {
         let others: Vec<DVec2> = others.flat_map(|(at, yaw)| line(at, yaw, DOCK_LONG_M)).collect();
         let clear = |(at, yaw): &(DVec2, f64), of: &[DVec2]| line(*at, *yaw, DOCK_LONG_M).all(|p| of.iter().all(|o| o.distance(p) > DOCK_CLEAR_M));
         let free = |d: &(DVec2, f64)| line(d.0, d.1, DOCK_LONG_M).all(|p| self.parcels.iter().all(|o| o.distance(p) > 1.0));
-        let docks = near.into_iter().map(|(_, edge, out)| (edge + out * 1.5, angle(out.perp())));
+        let docks = near.into_iter().map(|(_, at, along)| (at, angle(along)));
         let docks: Vec<_> = docks.filter(|d| clear(d, &bridges) && free(d)).collect();
         let dock = docks.iter().find(|d| clear(d, &others)).or(docks.first()).copied();
         self.parcels[parcel].dock = dock;
@@ -1602,6 +1610,8 @@ const BY_WATER_M: f64 = 40.0;
 /// A fishery's landing stage: its length, and how far a shore stands over the water there (m).
 const DOCK_LONG_M: f64 = 25.0;
 const DOCK_OVER_M: f64 = 0.5;
+/// How much of one that goes out from a shore is on the land (m).
+const DOCK_ON_LAND_M: f64 = 3.0;
 /// Kept between it and a bridge or another one, from middle to middle (m).
 const DOCK_CLEAR_M: f64 = 8.0;
 /// The same for a settlement that only touches the water at one edge.
@@ -2514,11 +2524,9 @@ fn bridge(a: DVec2, b: DVec2, seed: u32) -> Pieces {
     Pieces { houses: vec![timber, stone], plots: vec![shade] }
 }
 
-/// A fishery's landing stage along the water. PLACEHOLDER: a timber footbridge that crosses nothing.
+/// A fishery's landing stage: a bridge of `Wall::Timber`, that `jetty_sdf` in art/houses.wgsl draws.
 fn landing_stage(at: DVec2, yaw: f64, seed: u32) -> House {
-    let along = unit(yaw) * DOCK_LONG_M * 0.5;
-    let p = bridge(at - along, at + along, seed);
-    House { wall_m: 1.3, width: 6.0, span: Span::from(0.6), ..p.houses[0].clone() }
+    House { kind: Kind::Bridge, pos: at, yaw: yaw as f32, length: DOCK_LONG_M as f32, width: 4.6, wall_m: 1.2, seed, span: Span::from(0.6), ..PLAIN }
 }
 
 /// A bridge that carries a road from `a` to `b` out in the country, and the shade under it:

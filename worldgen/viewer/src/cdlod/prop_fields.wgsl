@@ -70,7 +70,7 @@ struct CitizenRow {
     gait: vec4<f32>, // w: footing: 0 the ground, 1 the height given, 2 a bridge
     who: vec4<u32>,
     deck: vec4<f32>, // the bridge: local x, z, heading, length
-    deck_size: vec4<f32>, // its width and hump
+    deck_size: vec4<f32>, // its width and hump; z: 1 for a landing stage
 }
 @group(1) @binding(7) var<storage, read> citizen_rows: array<CitizenRow>;
 
@@ -193,6 +193,21 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var k = 0u; k < reads; k++) {
         g[k] = sample_tile(at[k]);
     }
+    // A landing stage stands over the water, not on its bed.
+    var on_jetty = false;
+    if on_bridge {
+        on_jetty = citizen_rows[slot].deck_size.z > 0.5;
+    } else if is_house {
+        let r = house_rows[house];
+        on_jetty = is_jetty(house_style(HouseF(r.pos_yaw, r.dims, r.seed)));
+    }
+    if on_jetty {
+        for (var k = 0u; k < 4u; k++) {
+            if tile_wet(g[k]) {
+                g[k].r = max(g[k].r, g[k].g);
+            }
+        }
+    }
 
     if on_bridge {
         // The deck stands on the banks as the bridge does (`house_frame`, `bridge_top`).
@@ -202,7 +217,8 @@ fn cs_prop_sites(@builtin(global_invocation_id) gid: vec3<u32>) {
         let behind = g[2].r + g[3].r;
         let deck = (ahead + behind) * 0.25 + (ahead - behind) * 0.5 / max(r.deck.w, 0.1) * x;
         let e = x / (r.deck.w * 0.5);
-        prop_sites_out[slot * 2u] = vec4<f32>(deck + 0.15 + r.deck_size.y * (1.0 - e * e), 0.0, 0.0, 0.0);
+        let over = select(0.15 + r.deck_size.y * (1.0 - e * e), jetty_top(x, r.deck.w, r.deck_size.y), on_jetty);
+        prop_sites_out[slot * 2u] = vec4<f32>(deck + over, 0.0, 0.0, 0.0);
         return;
     }
     if is_citizen {
