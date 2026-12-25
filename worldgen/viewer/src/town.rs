@@ -1678,6 +1678,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn it_says_what_would_bring_more_people_in() {
+        let mut p = play();
+        let few = |p: &mut TownPlay| p.needs().into_iter().map(|n| n.1.text).find(|t| t.starts_with("Few move in"));
+        for kind in [BuildingKind::House, BuildingKind::WoodcuttersHut] {
+            let plot = p.plots().iter().map(|q| q.id()).find(|q| p.town().can_build(*q, kind).is_ok()).expect("a plot");
+            p.order(Command::Build { plot, kind });
+        }
+        for (job, count) in [(Job::Builder, 2), (Job::Woodcutter, 2), (Job::Farmer, 4)] {
+            p.order(Command::SetPosts { job, count });
+        }
+        assert_eq!(few(&mut p), None, "they come in good spirits");
+        p.paused = false;
+        let said = (0..60).find_map(|_| {
+            pass(&mut p, 1);
+            few(&mut p)
+        });
+        assert!(said.as_ref().is_some_and(|t| t.contains("community") && t.contains("connection")), "{said:?}");
+    }
+
+    #[test]
     fn a_turn_starts_and_ends_when_the_player_says_or_with_its_days() {
         let (mut p, mut desk) = play_by_turns();
         wait(&mut p, 60);

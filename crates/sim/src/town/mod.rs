@@ -982,6 +982,15 @@ impl Town {
         self.average(|_| true, Group::happiness)
     }
 
+    /// How many days there are between newcomers while there is a bed to spare, or `None` if nobody
+    /// would live here ([`NEWCOMER_EVERY`]).
+    #[must_use]
+    pub fn newcomer_every(&self) -> Option<u32> {
+        let happy = self.happiness();
+        let mut all = NEWCOMER_EVERY.into_iter();
+        all.find(|(least, _)| happy >= *least).map(|(_, days)| days)
+    }
+
     /// The average happiness of a class.
     #[must_use]
     pub fn happiness_of(&self, class: Class) -> Permille {
@@ -1360,5 +1369,7 @@ fn count<T>(all: impl Iterator<Item = T>) -> u32 {
     u32::try_from(all.count()).unwrap_or(u32::MAX)
 }
 
+#[cfg(test)]
+mod pace_tests;
 #[cfg(test)]
 mod tests;

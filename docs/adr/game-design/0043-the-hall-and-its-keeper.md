@@ -33,7 +33,7 @@ town grows, while the player can still see to things themselves.
   people warm and fed still comes first.
 - **They say what they mean to do, and why, four days before.** The player can strike it out.
 - **The player's hand wins.** What the player strikes out or sets by hand is left alone for 60 days.
-- **The hall grows with use.** Each page that has been kept for 90 days gives it a room. With all
+- **The hall grows with use.** Each page that has been kept for 48 days gives it a room. With all
   four it is a **town hall**, and whoever keeps every page in it is **mayor**. That is a name for how
   the village is run already, not a step that has to be unlocked. The rooms stay if a page is taken
   back, and a keeper gets more done on a page that has one.
@@ -42,7 +42,7 @@ town grows, while the player can still see to things themselves.
 - **Keepers follow the same rules as players.** They pay for what they build and can be refused.
 - **Keepers ask for what their town cannot make or is short of,** as the player can, and merchants bring it. A town without a quarry
   comes to have stone houses this way with nobody at the ledger. What the player asks for is never changed.
-- **A town with a mayor founds the next one.** When it has no plots left, the mayor finds the best place next door, as somebody who knows
+- **A town with a mayor founds the next one.** When 48 people live there or it has no plots left, the mayor finds the best place next door, as somebody who knows
   the land would: many plots, something to eat and to quarry, a short road. They say so ten days before. The player can send the settlers
   at once or have them stay, and then the mayor leaves it for 120 days. It costs what founding a village by hand does.
 - **One of the settlers leads the new village.** Its first building is a guild hall, which that settler then keeps, every page of it, with
@@ -51,7 +51,7 @@ town grows, while the player can still see to things themselves.
   aim of each town can be set there.
 - **A mayor who is given other towns is governor.** Any mayor can be given any of the player's towns that has a hall. Every page there is
   then looked after, by whoever keeps that hall, but in the governor's way: a province has one character. Villages founded from it belong
-  to it too. If the governor stops being mayor at home, the others go their own way until there is a mayor there again. After 90 days of it
+  to it too. If the governor stops being mayor at home, the others go their own way until there is a mayor there again. After 48 days of it
   the hall grows a range across the back, and things get done sooner in the towns it governs.
 - **The player makes decrees for all towns, up to three at a time:** 30 days of food or 60 of firewood in store, 10 more houses, a church,
   trading post or school in each town, light or heavy taxes, no lanes through fields, no more villages. They need no governor, only somebody
@@ -87,8 +87,8 @@ same way on every machine.
 - **Hands are the bottleneck:** in the village demo, the best way to more goods or more money is more people, as each newcomer works
   and brings a purse. So those aims build houses too, and differ in what else they do. Over 400 days and all pairs of traits, each aim
   gave more of what it is for than none did: 37% more people, 61% more goods, 31% more money, and happiness of 84% and not 82%.
-- **Pace:** a town left to its mayor fills its first parcel in 500 to 700 days, about 20 minutes at normal speed, and sends settlers at most
-  every 90 days. In our tests one town grew into four with nobody at the ledger.
+- **Pace:** a town left to its mayor fills its first parcel in 450 to 600 days, about 17 minutes at normal speed, and sends settlers at most
+  every 60 days. In our tests one town grew into four with nobody at the ledger.
 - **Towns that ask build better, not bigger:** over 1,600 days with four pairs of traits on two starts, on land where each town lacks something, there were
   37 townhouses and not 19, with as many people as before and as happy. Merchants are few, so what is asked for can take long to come.
 - **Decrees do what they say:** over 500 days with three towns and three pairs of traits nobody left because of one. 50 houses took 150 days
