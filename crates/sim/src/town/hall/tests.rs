@@ -2,7 +2,7 @@ use super::super::county::County;
 use super::super::{Education, Ground, Group, Kind, Plot, Resource, Resources, Stock};
 use super::*;
 
-/// Forty plots along a street and sixteen fields, thinly wooded, one plot by water.
+/// Forty plots along a street and sixteen fields, thinly wooded.
 pub(in crate::town) fn plots() -> impl Iterator<Item = Plot> {
     (0..56).map(|i: u32| Plot {
         id: PlotId(i),
@@ -13,7 +13,6 @@ pub(in crate::town) fn plots() -> impl Iterator<Item = Plot> {
         },
         at: (i32::try_from(i).expect("small") * 30, 0),
         trees: Permille::new(600),
-        by_water: i == 2,
         within: None,
         spare_m2: 0,
     })
@@ -355,14 +354,14 @@ fn a_keeper_feeds_the_other_village() {
     for _ in 0..20 {
         for (k, e) in c.step().events {
             if let Event::Kept {
-                order: Order::Send { to, amount, .. },
+                order: Order::Keep { to, .. },
                 ..
             } = e
             {
                 assert_eq!((k, to), (0, 1));
-                sent += amount;
             }
         }
+        sent = sent.max(c.shipments().iter().map(|s| s.amount).sum());
     }
     assert!(sent > 0);
 }

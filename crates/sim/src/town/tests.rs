@@ -1,7 +1,6 @@
 use super::*;
 
-/// Ten village plots (0 to 9) and four fields (10 to 13), 200 m apart in deep forest. Plot 2 is by
-/// water.
+/// Ten village plots (0 to 9) and four fields (10 to 13), 200 m apart in deep forest.
 fn village() -> Town {
     let plots = (0..14).map(|i| {
         let ground = if i < 10 {
@@ -14,7 +13,6 @@ fn village() -> Town {
             ground,
             at: (i32::try_from(i).expect("small") * 200, 0),
             trees: Permille::ONE,
-            by_water: i == 2,
             within: None,
             spare_m2: 0,
         }
@@ -999,39 +997,99 @@ fn a_well_run_village_can_save_up_to_found_another() {
     );
 }
 
-#[test]
-fn only_a_parcel_with_fish_has_fisheries_and_they_are_cheap() {
-    let mut inland = village();
-    let fishery = Command::Build {
-        plot: PlotId(2),
-        kind: BuildingKind::Fishery,
-    };
-    let no = CommandError::NoResource(Resource::Fish);
-    assert_eq!(inland.apply(&fishery), Err(no));
+fn water(id: u32, metres: u32) -> fishing::Water {
+    let id = fishing::WaterId(id);
+    fishing::Water { id, metres }
+}
 
-    let fish = Resources::default().and(Resource::Fish);
-    let mut w = village().with_resources(fish);
-    let inland = Command::Build {
-        plot: PlotId(3),
-        kind: BuildingKind::Fishery,
+fn fish(water: u32) -> Command {
+    let water = Some(fishing::WaterId(water));
+    Command::Fish { water }
+}
+
+/// A village with a shore, plot 14, that has these waters to fish in.
+fn on_the_coast(waters: &[(u32, u32)]) -> Town {
+    let shore = Plot {
+        ground: Ground::Shore,
+        id: PlotId(14),
+        at: (0, 300),
+        trees: Permille::ZERO,
+        within: None,
+        spare_m2: 0,
     };
-    assert_eq!(w.apply(&inland), Err(CommandError::NotByWater));
+    let stock = Stock::new(50_000, 50_000, 0);
+    let mut w = by_hand(Town::with(7, plots().into_iter().chain([shore]), 8, stock));
+    w.set_waters(waters.iter().map(|(id, metres)| water(*id, *metres)));
+    w
+}
+
+#[test]
+fn a_dock_stands_on_a_shore_and_nowhere_else() {
+    let mut w = on_the_coast(&[]);
+    let on = |plot: u32, kind| Command::Build {
+        plot: PlotId(plot),
+        kind,
+    };
+    let wrong = Err(CommandError::WrongGround(Ground::Shore));
+    assert_eq!(w.apply(&on(3, BuildingKind::Dock)), wrong);
+    let wrong = Err(CommandError::WrongGround(Ground::Village));
+    assert_eq!(w.apply(&on(14, BuildingKind::House)), wrong);
     let before = w.stock();
-    order(&mut w, fishery);
+    order(&mut w, on(14, BuildingKind::Dock));
     assert_eq!(w.stock(), before, "it takes no wood");
+}
+
+#[test]
+fn boats_fish_only_where_they_are_sent() {
+    let mut w = on_the_coast(&[(5, 2_000), (3, 500), (9, fishing::FAR_M + 1)]);
+    let ids: Vec<u32> = w.fishing_waters().iter().map(|f| f.id.0).collect();
+    assert_eq!(ids, [3, 5], "nearest first, and none too far off");
+    assert_eq!(w.apply(&fish(3)), Err(CommandError::NoDock));
+
+    build(&mut w, 14, BuildingKind::Dock);
     set(&mut w, Job::Builder, 8);
     days(&mut w, 2);
     set(&mut w, Job::Builder, 0);
     set(&mut w, Job::Fisher, 2);
+    assert!(w.boats_lie_idle());
+    assert_eq!(w.makes(Job::Fisher), 0, "nobody has said where");
+
+    let no = CommandError::OutOfReach(fishing::WaterId(9));
+    assert_eq!(w.apply(&fish(9)), Err(no));
+    order(&mut w, fish(3));
     assert_eq!(w.makes(Job::Fisher), 10, "two feed ten");
-    let (_, hunters) = BuildingKind::HuntsmansCabin.places().expect("staffed");
-    assert!(hunters > 2, "a cabin takes more hands");
-    assert_eq!(BuildingKind::Fishery.uses(), [], "and animals eat grain");
     let had = w.stock().get(Good::Meat);
-    days(&mut w, 10);
-    let now = w.stock().get(Good::Meat);
-    assert!(now < had + 10 * (10 - 8), "some goes bad");
-    assert!(now > had + 10 * (10 - 8) - 10 * (had / 40));
+    days(&mut w, 3);
+    assert!(w.stock().get(Good::Meat) > had);
+    order(&mut w, fish(5));
+    let far = w.makes(Job::Fisher);
+    assert!((4..10).contains(&far), "less from further off: {far}");
+    order(&mut w, Command::Fish { water: None });
+    assert_eq!((w.fishes(), w.makes(Job::Fisher)), (None, 0));
+}
+
+#[test]
+fn the_further_off_the_less_is_caught() {
+    let catch = |m| water(1, m).catch().get();
+    assert_eq!((catch(0), catch(fishing::NEAR_M)), (1000, 1000));
+    assert_eq!(catch(fishing::FAR_M), 1000 - fishing::LOST_FAR.get());
+    assert!(catch(1_500) > catch(2_500));
+}
+
+#[test]
+fn a_neighbour_sends_its_own_boats_out() {
+    let shore = Plot {
+        ground: Ground::Shore,
+        id: PlotId(500),
+        at: (0, 0),
+        trees: Permille::ZERO,
+        within: None,
+        spare_m2: 0,
+    };
+    let mut w = Town::settled(3, many_plots(24).chain([shore]), Resources::default());
+    w.set_waters([water(8, 900), water(4, 700)]);
+    w.gets_by();
+    assert_eq!(w.fishes(), Some(water(4, 700)));
 }
 
 /// A village that hunts with `n` hunters, and somebody to put the cabin up first.
@@ -2537,7 +2595,7 @@ fn everything() -> Resources {
     all.fold(Resources::default(), Resources::and)
 }
 
-/// So many plots in the village, a fifth of them by water, and 30 fields.
+/// So many plots in the village and 30 fields.
 fn many_plots(village: u32) -> impl Iterator<Item = Plot> {
     (0..village + 30).map(move |n| Plot {
         id: PlotId(n),
@@ -2548,7 +2606,6 @@ fn many_plots(village: u32) -> impl Iterator<Item = Plot> {
         },
         at: (0, 0),
         trees: Permille::new(700),
-        by_water: n % 5 == 2,
         within: None,
         spare_m2: 0,
     })
@@ -2801,7 +2858,6 @@ fn with_small_plots() -> Town {
             ground: Ground::Village,
             at: (2000, 40),
             trees: Permille::ZERO,
-            by_water: false,
             within: Some(PlotId(10)),
             spare_m2: 0,
         };
@@ -2957,14 +3013,16 @@ fn a_neighbour_asks_for_what_it_is_short_of_and_pays_for_it() {
     let due = r.amount * r.pays;
     assert_eq!(c.towns[r.village].treasury(), theirs - due, "it is put by");
     assert_eq!(c.send(0, r.village, r.good, 1), no(0), "it is on its way");
-    let there = loop {
-        let there = c.step().delivered;
-        if !there.is_empty() {
-            break there;
+    // It goes in parts if a road does not carry it all in a day, each with its own share.
+    let (mut paid, mut came) = (0, 0);
+    for _ in 0..60 {
+        for s in c.step().delivered {
+            assert_eq!(s.pays, s.amount * r.pays);
+            assert_eq!(c.towns[0].books().sold, s.pays);
+            (paid, came) = (paid + s.pays, came + s.amount);
         }
-    };
-    assert_eq!((there[0].pays, there[0].amount), (due, r.amount));
-    assert_eq!(c.towns[0].books().sold, due);
+    }
+    assert_eq!((paid, came), (due, r.amount));
     assert_eq!(c.towns[0].treasury(), c.towns[1].treasury());
     assert!(c.request(r.village, r.good).is_none());
 }

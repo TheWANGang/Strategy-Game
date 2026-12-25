@@ -48,7 +48,7 @@ pub(super) const fn building(kind: BuildingKind) -> Numbers {
         B::AnimalFarm =>      n( 20,  10,  0,  2, 10),
         B::WoodcuttersHut =>  n( 16,   0,  0,  2, 10),
         B::HuntsmansCabin =>  n( 16,   0,  0,  3, 20),
-        B::Fishery =>         n( 16,   0,  0,  2, 10),
+        B::Dock =>            n( 16,   0,  0,  2, 10),
         B::Church =>          n( 90,  60,  0,  2,  0),
         B::TradingPost =>     n( 60, 120,  0,  0,  0),
         B::Quarry =>          n( 30,  60,  0, 10, 40),
@@ -229,7 +229,7 @@ pub mod requests {
 pub mod county {
     use super::*;
 
-    /// How far goods get along a road in a day, in metres.
+    /// How far goods get along a track in a day, in metres.
     pub const METRES_A_DAY: u32 = 200;
     /// What it takes to found a village: what a village starts with that nobody can live without.
     /// All of it goes along to the new one.
@@ -237,6 +237,34 @@ pub mod county {
         (Good::Grain, FIRST_STOCK.get(Good::Grain)),
         (Good::Wood, FIRST_STOCK.get(Good::Wood)),
     ];
+}
+
+/// Cart roads.
+pub mod roads {
+    use super::*;
+
+    /// How many goods a track and a cart road carry in a day, both ways together.
+    pub const TRACK_CARRIES: u32 = 30;
+    pub const CART_ROAD_CARRIES: u32 = 120;
+    /// How many goods a boat takes on a trip, how many times as far it gets in a day as goods on a
+    /// track, how many can sail a lane, and what one takes: wood, and days.
+    pub const BOAT_CARRIES: u32 = 400;
+    /// How many days it is loaded before it sails, and the fewest that it is at sea.
+    pub const BOAT_LOADS_DAYS: u32 = 1;
+    pub const LEAST_AT_SEA_DAYS: u32 = 4;
+    pub const BOATS_GO_FURTHER: u32 = 3;
+    pub const MOST_BOATS: u32 = 4;
+    pub const BOAT_WOOD: u32 = 60;
+    pub const BOAT_DAYS: u32 = 6;
+    /// A way is not taken if it is more than so many times as long as the quickest, however full
+    /// that is.
+    pub(in crate::town) const NO_LONGER_THAN: u32 = 2;
+    /// How many times as far goods get on a cart road in a day as on a track.
+    pub const CARTS_GO_FURTHER: u32 = 2;
+    /// What each 100 m of track takes to be made into a cart road.
+    pub const CART_ROAD_100_M: [(Good, u32); 2] = [(Good::Wood, 2), (Good::Stone, 3)];
+    /// How many metres of one are made in a day.
+    pub const MADE_A_DAY: u32 = 100;
 }
 
 /// Yards behind houses.
@@ -320,8 +348,8 @@ pub mod keeper {
     /// The least and the most a keeper asks for of a good, and how many goods they ask for at once.
     pub(in crate::town) const ASKS_FOR: (u32, u32) = (10, 120);
     pub(in crate::town) const ASKED_AT_ONCE: usize = 3;
-    /// The least and the most a keeper sends at a time.
-    pub(in crate::town) const LOAD: (u32, u32) = (10, 50);
+    /// The least a village can spare for its keeper to set up a route.
+    pub(in crate::town) const LEAST_LOAD: u32 = 10;
 }
 
 /// Decrees.
@@ -348,6 +376,17 @@ pub mod governor {
 }
 
 /// What towns think of the player. Loyalty and all that counts for or against it is in thousandths.
+pub mod routes {
+    /// How many days' worth a route keeps in a town: the least, the usual and the most.
+    pub const LEAST_DAYS: u32 = 10;
+    pub const USUAL_DAYS: u32 = 30;
+    pub const MOST_DAYS: u32 = 120;
+    /// With so much of a good for each of them people have as much of it as they want.
+    pub(in crate::town) const PLENTY_EACH: u32 = 10;
+    /// Less than this is not worth a load, unless little is needed at all.
+    pub(in crate::town) const LEAST_SENT: u32 = 10;
+}
+
 pub mod loyalty {
     use super::super::hall::Trait;
     use super::*;
@@ -394,8 +433,8 @@ pub mod loyalty {
     pub(in crate::town) const PER_TAX_ABOVE: i32 = 2;
     pub(in crate::town) const PER_TAX_BELOW: i32 = 1;
     pub(in crate::town) const MOST_FOR_TAX: i32 = 300;
-    /// How far by road is near, what each kilometre more counts, and the most. Half of it from a
-    /// governor's town.
+    /// How far is near, what each kilometre more counts, and the most, as metres of track: a cart
+    /// road brings a town closer. Half of it from a governor's town.
     pub(in crate::town) const NEAR_M: u32 = 1_500;
     pub(in crate::town) const PER_KM: u32 = 60;
     pub(in crate::town) const MOST_FOR_DISTANCE: i32 = 250;
@@ -463,6 +502,17 @@ pub mod settled {
     pub(in crate::town) const SHORT_DAYS: u32 = 5;
     /// Nobody keeps more than this of a good: the rest is gone.
     pub(in crate::town) const MOST: u32 = 2_500;
+}
+
+pub mod fishing {
+    use super::*;
+
+    /// Boats that fish no further off than this bring in all they can.
+    pub const NEAR_M: u32 = 800;
+    /// None go further than this.
+    pub const FAR_M: u32 = 3_000;
+    /// How much less they bring in from there.
+    pub const LOST_FAR: Permille = Permille::new(600);
 }
 
 /// How fast needs change.

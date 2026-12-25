@@ -1,42 +1,284 @@
-//! Fishing boats off the villages of the game that have a fishery: a few small sailing boats, each
-//! going slowly round a circle of open sea near the village. Like a warship (ships.rs, whose layer
-//! they are drawn in), a boat is a pure function of time.
+//! Fishing boats off the villages of the game that have a fishery, as many as it says (`Boats::set`).
 //!
-//! PLACEHOLDER: the boat is the sailing barge of the canals branch (`fishing_boat_sdf` in
-//! art/ships.wgsl), drawn smaller.
+//! A boat has a mooring off the shore and a ground it fishes, and goes round between the two for
+//! ever: it lies at anchor, hoists its sail, stands out along one side of a long loop, takes in
+//! sail, works its net and comes home along the other side. As with everything that moves here,
+//! where it is follows from the clock alone.
+//!
+//! It is drawn by the ships' means (ships.rs, ship_fields.wgsl) and looks as art/boats.wgsl has
+//! it. Those aboard are people like any others (citizens.rs).
 
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{PI, TAU};
 
 use glam::{DVec2, DVec3};
 
+use super::citizens::{mix, settled, share, stroll, walk_s, Act, Citizen, Crowd, Dress, Footing, Load};
 use super::config::FloatingOrigin;
-use super::settlement::Land;
-use super::ships::{Kind, ShipInst};
+use super::river_level::GroundHeights;
+use super::ships::ShipInst;
 use crate::world::World;
 
-/// Drawn size over the shape's own, which is 34 m long.
-const SIZE: f64 = 0.6;
-const SPEED: f64 = 1.6;
-/// The circle sailed, and the open water kept outside it (m).
-const TRACK_M: f64 = 45.0;
-const CLEAR_M: f64 = 22.0;
-/// At least this much water under it (m).
-const DEPTH_M: f64 = 0.8;
-/// No further from the village than this (m).
+/// Drawn size over true size, as houses and people have it.
+pub(super) const SIZE: f64 = 2.0;
+/// Under sail (m/s, as drawn).
+const SPEED: f64 = 4.6;
+const MOORED_S: f64 = 50.0;
+const FISHING_S: f64 = 95.0;
+/// To hoist the sail or take it in.
+pub(super) const HOIST_S: f64 = 7.0;
+/// Net shot, in the boat's own metres.
+const NET_M: f64 = 15.0;
+/// Open water on either side of a boat anywhere on its way (m): the shallows are left to the waves.
+const CLEAR_M: f64 = 24.0;
+/// Heights are read as drawn, so where there is water they are the water's, within this (m).
+const LEVEL_M: f64 = 0.1;
+/// How far from its landing stage a boat may lie (m).
 const REACH_M: f64 = 2_600.0;
+/// Between the ways of any two boats (m): room for a net shot from one of them.
+const APART_M: f64 = 45.0;
 /// The most boats off one village.
 pub const MOST: usize = 6;
+/// Past this many metres to a dab a boat is not drawn.
+pub(super) const SEEN_PX_M: f32 = 6.0;
+/// They anchor about this far from the middle of the water they fish (m).
+const MOORED_OFF_M: f64 = 100.0;
+/// The sail's foot is this far ahead of amidships. `BOAT_MAST_X` in art/boats.wgsl.
+const MAST_X: f32 = 0.35;
+/// Points along half a loop at which its length is known.
+const STEPS: usize = 48;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What an instance is. Keep in step with `BOAT_*` in art/boats.wgsl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Hull = 16,
+    Sail = 17,
+    Net = 18,
+    Wake = 19,
+}
+
+/// The loop a boat sails: an ellipse from its mooring round to its ground and back.
+#[derive(Debug, Clone, PartialEq)]
+struct Round {
+    middle: DVec2,
+    /// From the middle to the ground, and to the side it goes out on.
+    long: DVec2,
+    wide: DVec2,
+    /// Length from the mooring at each step to the ground (m). The way home is as long.
+    at: Vec<f64>,
+}
+
+impl Round {
+    fn new(mooring: DVec2, ground: DVec2, wide_m: f64) -> Self {
+        let long = (ground - mooring) * 0.5;
+        let mut o = Self { middle: (mooring + ground) * 0.5, long, wide: long.perp().normalize_or(DVec2::Y) * wide_m, at: vec![0.0] };
+        for k in 1..=STEPS {
+            let step = |k: usize| o.point(PI * k as f64 / STEPS as f64);
+            let l = o.at[k - 1] + step(k - 1).distance(step(k));
+            o.at.push(l);
+        }
+        o
+    }
+
+    /// `a`: 0 at the mooring, half a turn at the ground.
+    fn point(&self, a: f64) -> DVec2 {
+        self.middle - self.long * a.cos() + self.wide * a.sin()
+    }
+
+    /// Points all the way round.
+    fn marks(&self) -> impl Iterator<Item = DVec2> + '_ {
+        (0..STEPS).map(|i| self.point(TAU * i as f64 / STEPS as f64))
+    }
+
+    /// Whether two rounds stay apart, neither crossing the other nor inside it.
+    fn keeps_clear_of(&self, other: &Self) -> bool {
+        let reach = |r: &Self| r.long.length().max(r.wide.length());
+        let d = self.middle.distance(other.middle);
+        if d > reach(self) + reach(other) + APART_M {
+            return true;
+        }
+        d > APART_M && self.marks().all(|p| other.marks().all(|q| p.distance(q) > APART_M))
+    }
+
+    fn half_m(&self) -> f64 {
+        self.at[STEPS]
+    }
+
+    /// Place, heading and curvature (1/m, to starboard) `s` metres from the mooring.
+    fn sail(&self, s: f64) -> (DVec2, DVec2, f64) {
+        let half = self.half_m();
+        let (s, home) = if s > half { (s - half, PI) } else { (s, 0.0) };
+        let k = self.at.partition_point(|l| *l <= s).clamp(1, STEPS);
+        let t = ((s - self.at[k - 1]) / (self.at[k] - self.at[k - 1]).max(1e-9)).clamp(0.0, 1.0);
+        let a = home + PI * ((k - 1) as f64 + t) / STEPS as f64;
+        let d = self.long * a.sin() + self.wide * a.cos();
+        let dd = self.long * a.cos() - self.wide * a.sin();
+        (self.point(a), d.normalize_or(DVec2::X), d.perp_dot(dd) / d.length().powi(3).max(1e-9))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct Boat {
-    centre: DVec3,
     seed: u32,
+    round: Round,
+    water_y: f64,
+}
+
+/// What a boat is about at one moment.
+pub(super) struct Now {
+    pub at: DVec2,
+    pub ahead: DVec2,
+    pub curve: f64,
+    /// Metres sailed since the mooring, and speed for full speed.
+    pub run: f64,
+    pub go: f64,
+    pub hoisted: f64,
+    /// Net in the water (its own metres).
+    pub net: f64,
+    /// How settled those aboard are at the net.
+    pub hauls: f64,
+    pub anchored: bool,
+}
+
+/// A boat as it is drawn, whatever it is about.
+pub(super) struct Rig {
+    pub seed: u32,
+    /// Drawn size over true size.
+    pub size: f64,
+    pub water_y: f64,
+    /// It carries goods and does not fish: whether it has any aboard.
+    pub cargo: Option<bool>,
+}
+
+pub(super) fn smooth(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Boat {
+    fn leg_s(&self) -> f64 {
+        walk_s(self.round.half_m(), SPEED)
+    }
+
+    fn now(&self, time_s: f64) -> Now {
+        let (half, leg) = (self.round.half_m(), self.leg_s());
+        // Moored, hoisting, out, taking in, fishing, hoisting, home, taking in.
+        let all = MOORED_S + FISHING_S + 2.0 * leg + 4.0 * HOIST_S;
+        let mut t = (time_s + share(self.seed, 1) * all).rem_euclid(all);
+        let (mut s, mut go, mut hoisted, mut net, mut hauls) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let anchored = t < MOORED_S;
+        t -= MOORED_S;
+        for (from, rest) in [(0.0, FISHING_S), (half, 0.0)] {
+            if t < 0.0 {
+                break;
+            }
+            // The sail fills before she moves and is taken in once she has stopped.
+            let up = smooth(t / HOIST_S).min(smooth((leg + 2.0 * HOIST_S - t) / HOIST_S));
+            let (gone, pace) = stroll(t - HOIST_S, half, SPEED);
+            (s, go, hoisted) = (from + gone, pace, up);
+            t -= leg + 2.0 * HOIST_S;
+            if t >= 0.0 && rest > 0.0 && t < rest {
+                // Shot in a few throws, left to soak, and hauled in hand over hand.
+                let shot = smooth(t / (rest * 0.2));
+                let left = smooth((rest * 0.97 - t) / (rest * 0.5));
+                net = NET_M * shot.min(left);
+                hauls = settled(t, rest - t);
+            }
+            t -= rest;
+        }
+        let (at, ahead, curve) = self.round.sail(s);
+        Now { at, ahead, curve, run: s, go, hoisted, net, hauls, anchored }
+    }
+
+    fn rig(&self) -> Rig {
+        Rig { seed: self.seed, size: SIZE, water_y: self.water_y, cargo: None }
+    }
+
+    fn people(&self, crowd: &mut Crowd) {
+        if crowd.sees(self.round.middle, self.round.long.length() + self.round.wide.length()) {
+            self.rig().people(&self.now(crowd.time_s), crowd);
+        }
+    }
+}
+
+impl Rig {
+    /// How she lies on the water: rise (m), and rise per metre forward and to starboard.
+    fn sway(&self, time_s: f64, n: &Now) -> [f64; 3] {
+        let own = share(self.seed, 2) * TAU;
+        let wave = |period: f64, k: f64| (time_s * TAU / period + own * k).sin();
+        // Under sail she leans, and lifts her bow a little.
+        [0.07 * wave(3.7, 1.0), 0.02 * wave(4.3, 2.0) + 0.012 * n.go, 0.03 * wave(3.1, 3.0) + 0.05 * n.go * wave(9.0, 1.7)]
+    }
+
+    /// The way the yard points, off square: braced round to a wind that holds for the whole sea.
+    fn brace(&self, n: &Now) -> f64 {
+        let wind = DVec2::new(0.6, 0.8);
+        let set = (n.ahead.angle_to(wind) * 0.5).sin() * 0.75;
+        // Taken in, it lies along the boat.
+        1.35 + (set - 1.35) * smooth(n.hoisted * 1.6)
+    }
+
+    pub fn draw(&self, n: &Now, time_s: f64, px: f32, origin: &FloatingOrigin, out: &mut Vec<ShipInst>) {
+        let [rise, pitch, roll] = self.sway(time_s, n);
+        let local = |y: f64| origin.to_local(DVec3::new(n.at.x, y, n.at.y));
+        let l = local(self.water_y + rise);
+        let yaw = n.ahead.to_angle() as f32;
+        let hull = ShipInst {
+            pos_yaw: [l.x, l.y, l.z, yaw],
+            sway: [pitch as f32, roll as f32, self.size as f32, n.curve as f32],
+            place: [0.0; 4],
+            anchor: [l.x, l.y, l.z, n.go as f32],
+            look: [Kind::Hull as u32, u32::from(n.anchored) | self.cargo.map_or(0, |full| 2 | u32::from(full) << 2), self.seed, 0],
+        };
+        out.push(hull);
+        let (up, brace) = (n.hoisted as f32, self.brace(n) as f32);
+        out.push(ShipInst { place: [MAST_X, 0.0, 0.0, brace], look: [Kind::Sail as u32, up.to_bits(), self.seed, 0], ..hull });
+        // What lies on the water keeps level.
+        let w = local(self.water_y);
+        let level = ShipInst { pos_yaw: [w.x, w.y, w.z, yaw], sway: [0.0, 0.0, self.size as f32, n.curve as f32], ..hull };
+        if n.net > 1.5 && px < 1.2 {
+            out.push(ShipInst { place: [-0.3, 0.0, 0.0, 0.0], look: [Kind::Net as u32, (n.net as f32).to_bits(), self.seed, 0], ..level });
+        }
+        if px < 2.5 {
+            let run = (n.run / self.size) as f32;
+            out.push(ShipInst { place: [0.0, up, 0.0, brace], look: [Kind::Wake as u32, run.to_bits(), self.seed, 0], ..level });
+        }
+    }
+
+    pub fn people(&self, n: &Now, crowd: &mut Crowd) {
+        let [rise, pitch, roll] = self.sway(crowd.time_s, n);
+        let starboard = n.ahead.perp();
+        let mut aboard = |k: u32, x: f64, z: f64, faces: DVec2, act: Act, pace: f64, dress: Dress| {
+            // They stand on the floor boards.
+            let y = self.water_y + rise + (0.02 + pitch * x + roll * z) * self.size;
+            crowd.add(&Citizen {
+                id: mix(self.seed, 40 + k),
+                pos: n.at + (n.ahead * x + starboard * z) * self.size,
+                ahead: faces,
+                footing: Footing::Floor(y),
+                act,
+                load: Load::None,
+                dress,
+                child: false,
+                walked: 0.0,
+                pace,
+            });
+        };
+        // One sits aft with the steering oar to hand; the other hauls the net, or looks out.
+        aboard(0, -2.15, 0.1, n.ahead, Act::Sit, 1.0, Dress::Farmer);
+        if n.hauls > 0.0 {
+            aboard(1, -0.05, 0.5, starboard, Act::Draw, n.hauls, Dress::Village);
+        } else {
+            aboard(1, -0.05, 0.5, starboard, Act::Stand, 1.0, Dress::Village);
+        }
+    }
 }
 
 /// The boats of one settlement.
 #[derive(Debug)]
 struct Fleet {
     settlement: usize,
+    /// What they are sent to fish round.
+    about: DVec2,
     /// Where there is room, the nearest first.
     boats: Vec<Boat>,
     /// How many of them are out.
@@ -49,117 +291,181 @@ pub struct Boats {
 }
 
 impl Boats {
-    /// Says how many are out off each settlement. Room for them is looked for once.
-    pub fn set(&mut self, world: &World, cell_m: f64, relief: f64, out: &[(usize, usize)], hearth: impl Fn(usize) -> Option<DVec2>) {
+    /// Says how many are out off each settlement. Room for them is looked for once, about the place
+    /// that `from` gives, when the ground has been read: the shore as it is drawn decides where a boat can go.
+    pub fn set(&mut self, world: &World, cell_m: f64, relief: f64, ground: &GroundHeights, out: &[(usize, usize, DVec2)]) {
         for f in &mut self.fleets {
             f.out = 0;
         }
-        for (settlement, n) in out {
+        for (settlement, n, at) in out {
+            // Sent elsewhere.
+            self.fleets.retain(|f| f.settlement != *settlement || f.about == *at);
             if let Some(f) = self.fleets.iter_mut().find(|f| f.settlement == *settlement) {
                 f.out = *n;
-            } else if let Some(at) = hearth(*settlement).filter(|_| *n > 0) {
-                let y = f64::from(world.terrain.sea_level_m) * relief;
-                let boat = |c: DVec2| Boat { centre: DVec3::new(c.x, y, c.y), seed: (c.x * 7.0 + c.y * 13.0) as u32 };
-                let boats = room(world, cell_m, at).into_iter().map(boat).collect();
-                self.fleets.push(Fleet { settlement: *settlement, boats, out: *n });
+            } else if *n > 0 && ground.band(0.0, 0.0).is_some() {
+                let boats = self.room(world, cell_m, relief, ground, *at);
+                log::info!("cdlod boats: room for {} off settlement {settlement}", boats.len());
+                self.fleets.push(Fleet { settlement: *settlement, about: *at, boats, out: *n });
             }
         }
     }
 
-    /// Adds those within `reach_m` of `target`.
-    pub fn draw(&self, target: DVec3, reach_m: f64, time_s: f64, origin: &FloatingOrigin, to: &mut Vec<ShipInst>) {
-        for b in self.fleets.iter().flat_map(|f| f.boats.iter().take(f.out)) {
-            if (b.centre.x - target.x).hypot(b.centre.z - target.z) < reach_m + TRACK_M + 30.0 {
-                to.push(b.draw(time_s, origin));
+    /// Boats with room to sail about a place, clear of all there are.
+    fn room(&self, world: &World, cell_m: f64, relief: f64, ground: &GroundHeights, near: DVec2) -> Vec<Boat> {
+        let t = &world.terrain;
+        let middle = |i: usize| DVec2::new((i % t.width) as f64 + 0.5, (i / t.width) as f64 + 0.5) * cell_m;
+        // The sea and lakes; rivers are too narrow to go about in.
+        let water = (0..t.width * t.height).filter(|&i| t.bathymetry_m[i] > 0.5 && !t.is_land(i) && middle(i).distance(near) < REACH_M);
+        let mut water: Vec<usize> = water.collect();
+        // From about the edge of what is marked to fish (`GROUND_M` in town.rs), to sail across it.
+        let off = |i: &usize| (middle(*i).distance(near) - MOORED_OFF_M).abs();
+        water.sort_by(|a, b| off(a).total_cmp(&off(b)));
+        let mut found: Vec<Boat> = Vec::new();
+        for i in water {
+            if found.len() == MOST {
+                break;
+            }
+            let (cell, water_y) = (middle(i), f64::from(t.water_level_m[i]) * relief);
+            let seed = mix(world.manifest.chosen_seed as u32 ^ 0xB0A7, i as u32);
+            let mooring = cell + DVec2::new(share(seed, 1) - 0.5, share(seed, 2) - 0.5) * 60.0;
+            let afloat = |p: DVec2| ground.at(p).is_some_and(|y| (y - water_y).abs() < LEVEL_M);
+            let clear = |r: &Round| self.fleets.iter().flat_map(|f| &f.boats).chain(&found).all(|b| b.round.keeps_clear_of(r));
+            let round = find_round(mooring, near, seed, afloat, clear);
+            found.extend(round.map(|round| Boat { seed, round, water_y }));
+        }
+        found
+    }
+
+    fn out(&self) -> impl Iterator<Item = &Boat> {
+        self.fleets.iter().flat_map(|f| f.boats.iter().take(f.out))
+    }
+
+    /// Where the `n`-th boat is at `time_s`, for the headless tools.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn site(&self, n: usize, time_s: f64) -> Option<DVec3> {
+        self.out().nth(n).map(|b| {
+            let at = b.now(time_s).at;
+            DVec3::new(at.x, b.water_y, at.y)
+        })
+    }
+
+    /// The parts of those within `reach_m` of `target`. `px`: an art pixel (m).
+    pub fn draw(&self, target: DVec3, reach_m: f64, px: f32, time_s: f64, origin: &FloatingOrigin, out: &mut Vec<ShipInst>) {
+        if px > SEEN_PX_M {
+            return;
+        }
+        for b in self.out() {
+            let at = b.now(time_s).at;
+            if at.distance(DVec2::new(target.x, target.z)) < reach_m + 80.0 {
+                b.rig().draw(&b.now(time_s), time_s, px / SIZE as f32, origin, out);
             }
         }
+    }
+
+    pub fn people(&self, crowd: &mut Crowd) {
+        self.out().for_each(|b| b.people(crowd));
     }
 }
 
-impl Boat {
-    /// Place and heading.
-    fn at(&self, time_s: f64) -> (DVec3, f64) {
-        let start = f64::from(self.seed % 628) / 100.0;
-        let a = (start + time_s * SPEED / TRACK_M).rem_euclid(TAU);
-        (self.centre + DVec3::new(a.cos(), 0.0, a.sin()) * TRACK_M, a + FRAC_PI_2)
+/// A round from `mooring` that is `afloat` all the way, over `fish` if it can be.
+fn find_round(mooring: DVec2, fish: DVec2, seed: u32, afloat: impl Fn(DVec2) -> bool, clear: impl Fn(&Round) -> bool) -> Option<Round> {
+    let wet = |p: DVec2| (0..8).all(|k| afloat(p + DVec2::from_angle(f64::from(k) * TAU / 8.0) * CLEAR_M));
+    if !afloat(mooring) || !wet(mooring) {
+        return None;
     }
-
-    fn draw(&self, time_s: f64, origin: &FloatingOrigin) -> ShipInst {
-        let (at, yaw) = self.at(time_s);
-        let l = origin.to_local(at);
-        let own = f64::from(self.seed % 100);
-        let pitch = 0.03 * ((time_s + own) * TAU / 4.3).sin();
-        let roll = 0.05 + 0.04 * ((time_s + own) * TAU / 5.9).sin();
-        ShipInst {
-            pos_yaw: [l.x, l.y, l.z, yaw as f32],
-            sway: [pitch as f32, roll as f32, SIZE as f32, 0.0],
-            place: [0.0; 4],
-            anchor: [l.x, l.y, l.z, SPEED as f32],
-            look: [Kind::Boat as u32, 0, self.seed, 0],
-        }
-    }
-}
-
-/// The middles of circles of open sea about a place, the nearest first.
-fn room(world: &World, cell_m: f64, near: DVec2) -> Vec<DVec2> {
-    let t = &world.terrain;
-    let land = Land::within(world, cell_m, &[], DVec2::ZERO, DVec2::ZERO);
-    let is_sea = |p: DVec2| {
-        let c = (p / cell_m).floor();
-        t.index(c.x as i64, c.y as i64).is_some_and(|i| !t.is_land(i)) && land.freeboard(p) < -DEPTH_M
-    };
-    let ring = |c: DVec2, r: f64| (0..10).map(move |k| c + DVec2::from_angle(f64::from(k) * TAU / 10.0) * r);
-    let mut found: Vec<DVec2> = Vec::new();
-    let mut d = 60.0;
-    while d < REACH_M {
-        let n = (d * TAU / 60.0) as u32;
-        for k in 0..n {
-            let c = near + DVec2::from_angle(f64::from(k) * TAU / f64::from(n)) * d;
-            let apart = 2.0 * (TRACK_M + CLEAR_M);
-            if found.iter().all(|f| f.distance(c) > apart) && is_sea(c) && ring(c, TRACK_M + CLEAR_M).all(is_sea) {
-                found.push(c);
-                if found.len() == MOST {
-                    return found;
-                }
+    let out = (fish - mooring).normalize_or(DVec2::X);
+    let first = (share(seed, 3) - 0.5) * 0.9;
+    for long in [130.0, 95.0] {
+        let long = long * (0.85 + 0.3 * share(seed, 4));
+        for k in 0..12 {
+            let turn = first + f64::from((k + 1) / 2) * if k % 2 == 0 { -1.0 } else { 1.0 } * PI / 6.0;
+            let ground = mooring + DVec2::from_angle(turn).rotate(out) * long;
+            let side = if share(seed, 5) < 0.5 { -1.0 } else { 1.0 };
+            let round = Round::new(mooring, ground, side * long * (0.36 + 0.12 * share(seed, 6)));
+            if round.marks().all(&wet) && clear(&round) {
+                return Some(round);
             }
         }
-        d += 40.0;
     }
-    found
+    None
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::config::ScaleConfig;
     use super::*;
 
+    fn boat() -> Boat {
+        Boat { seed: 7, round: Round::new(DVec2::new(50.0, 20.0), DVec2::new(260.0, -40.0), 60.0), water_y: 0.0 }
+    }
+
     #[test]
-    fn boats_keep_to_the_sea_and_clear_of_each_other() {
-        let scale = ScaleConfig::default();
+    fn a_boat_never_jumps_and_goes_the_way_it_points() {
+        let b = boat();
+        let mut last = b.now(0.0);
+        for k in 1..12_000 {
+            let n = b.now(f64::from(k) * 0.05);
+            let step = n.at - last.at;
+            assert!(step.length() < SPEED * 0.05 * 1.1, "jump at {k}: {}", step.length());
+            assert!(step.length() < 0.01 || step.normalize().dot(n.ahead) > 0.99, "sideways at {k}");
+            assert!(n.ahead.dot(last.ahead) > 0.99, "spun at {k}");
+            assert!((n.hoisted - last.hoisted).abs() < 0.02 && (n.net - last.net).abs() < 0.2, "sail or net at {k}");
+            assert!(n.go < 0.01 || n.hoisted > 0.99, "moves without a sail at {k}");
+            last = n;
+        }
+    }
+
+    #[test]
+    fn the_wake_bends_the_way_the_boat_turned() {
+        let r = boat().round;
+        let ((_, a, curve), (_, b, _)) = (r.sail(100.0), r.sail(100.5));
+        assert!((a.angle_to(b) / 0.5 - curve).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rounds_keep_off_the_land() {
+        // Land west of x = 0.
+        let r = find_round(DVec2::new(40.0, 0.0), DVec2::new(140.0, 0.0), 3, |p| p.x > 0.0, |_| true).expect("room");
+        assert!((0..100).all(|k| r.point(f64::from(k) * TAU / 100.0).x > CLEAR_M * 0.9));
+        let near = |r: &Round| find_round(DVec2::new(60.0, 90.0), DVec2::new(140.0, 0.0), 4, |p| p.x > 0.0, |o| r.keeps_clear_of(o));
+        let other = near(&r);
+        assert!(other.is_none_or(|o| o.marks().all(|p| r.marks().all(|q| p.distance(q) > APART_M))));
+        assert!(!r.keeps_clear_of(&r));
+        assert!(find_round(DVec2::new(5.0, 0.0), DVec2::ZERO, 3, |p| p.x > 0.0, |_| true).is_none());
+    }
+
+    #[test]
+    fn a_village_has_as_many_boats_as_it_says() {
         let world = crate::world::generate("continents", 42, 6, 1, &crate::world::Shape::default()).unwrap();
         let t = &world.terrain;
-        // A place on the coast.
-        let sea = |x: i64, y: i64| t.index(x, y).is_some_and(|i| !t.is_land(i));
-        let coast = (0..t.parcel_id.len()).filter(|i| t.is_land(*i)).find_map(|i| {
-            let (x, y) = ((i % t.width as usize) as i64, (i / t.width as usize) as i64);
-            sea(x + 4, y).then_some(DVec2::new(x as f64 + 0.5, y as f64 + 0.5) * scale.cell_m)
+        let cell_m = super::super::config::ScaleConfig::default().cell_m;
+        // The ground as the map has it: level water, and land well above it.
+        let mut ground = GroundHeights::over([(t.width as f64 * cell_m) as f32, (t.height as f64 * cell_m) as f32]);
+        let y = ground.points().into_iter().map(|p| {
+            let i = t.index((f64::from(p[0]) / cell_m) as i64, (f64::from(p[1]) / cell_m) as i64);
+            i.map_or(0.0, |i| t.water_level_m[i] + if t.is_land(i) { 9.0 } else { 0.0 })
         });
-        let coast = coast.unwrap();
+        let y: Vec<f32> = y.collect();
+        let sea = |x: i64, y: i64| t.index(x, y).is_some_and(|i| !t.is_land(i));
+        let coast = (0..t.width * t.height).filter(|i| t.is_land(*i)).map(|i| ((i % t.width) as i64, (i / t.width) as i64)).find(|(x, y)| sea(x + 4, *y)).unwrap();
+        let coast = DVec2::new(coast.0 as f64, coast.1 as f64) * cell_m;
         let mut boats = Boats::default();
-        let place = |k| (k == 3).then_some(coast);
-        boats.set(&world, scale.cell_m, 1.0, &[(3, 2), (9, 2)], place);
-        assert_eq!(boats.fleets.len(), 1, "no village, no boats");
-        let fleet = &boats.fleets[0];
-        assert!((2..=MOST).contains(&fleet.boats.len()) && fleet.out == 2);
-        let land = Land::within(&world, scale.cell_m, &[], DVec2::ZERO, DVec2::ZERO);
-        for s in 0..200 {
-            let at: Vec<DVec3> = fleet.boats.iter().map(|b| b.at(f64::from(s)).0).collect();
-            for (k, p) in at.iter().enumerate() {
-                assert!(land.freeboard(DVec2::new(p.x, p.z)) < 0.0, "aground");
-                assert!(at[..k].iter().all(|o| o.distance(*p) > 40.0), "too close");
-            }
-        }
-        boats.set(&world, scale.cell_m, 1.0, &[], place);
-        assert_eq!(boats.fleets[0].out, 0);
+        boats.set(&world, cell_m, 1.0, &ground, &[(3, 2, coast)]);
+        assert!(boats.fleets.is_empty(), "looked before the ground was read");
+        ground.fill(y);
+        boats.set(&world, cell_m, 1.0, &ground, &[(3, 2, coast)]);
+        assert_eq!(boats.fleets.len(), 1, "one to a village");
+        assert_eq!(boats.out().count(), 2);
+        assert!((2..=MOST).contains(&boats.fleets[0].boats.len()));
+        boats.set(&world, cell_m, 1.0, &ground, &[]);
+        assert_eq!(boats.out().count(), 0);
+
+        // Out on open water they are seen at the place they are sent to.
+        let open = |x: i64, y: i64| (-3..=3).all(|i| (-3..=3).all(|j| sea(x + i, y + j)));
+        let spot = (0..t.width * t.height).map(|i| ((i % t.width) as i64, (i / t.width) as i64)).find(|(x, y)| open(*x, *y)).unwrap();
+        let spot = (DVec2::new(spot.0 as f64, spot.1 as f64) + 0.5) * cell_m;
+        boats.set(&world, cell_m, 1.0, &ground, &[(3, 2, spot)]);
+        assert_eq!(boats.out().count(), 2);
+        let furthest = boats.out().flat_map(|b| b.round.marks()).map(|p| p.distance(spot)).fold(0.0, f64::max);
+        assert!(furthest < 210.0, "{furthest:.0} m off");
     }
 }

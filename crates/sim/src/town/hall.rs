@@ -133,6 +133,10 @@ pub enum Title {
     Governor,
 }
 
+const fn usual_days() -> u32 {
+    super::routes::USUAL_DAYS
+}
+
 /// What a keeper can do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Order {
@@ -151,11 +155,17 @@ pub enum Order {
     Subsidise {
         job: Job,
     },
-    /// To the village of this number in the [`County`](super::county::County).
-    Send {
+    Fish {
+        water: super::fishing::WaterId,
+    },
+    /// A [standing route](super::routes) to the village of this number.
+    /// Loads were once sent one by one.
+    #[serde(alias = "Send")]
+    Keep {
         to: usize,
         good: Good,
-        amount: u32,
+        #[serde(default = "usual_days")]
+        days: u32,
     },
     /// From whoever has some to spare ([`super::requests`]).
     Ask {
@@ -173,7 +183,8 @@ impl Order {
             Self::Posts { job, count } => Command::SetPosts { job, count },
             Self::Tax { class, rate } => Command::SetTax { class, rate },
             Self::Subsidise { job } => Command::SetSubsidy { job, on: true },
-            Self::Send { .. } | Self::Ask { .. } => return None,
+            Self::Fish { water } => Command::Fish { water: Some(water) },
+            Self::Keep { .. } | Self::Ask { .. } => return None,
         })
     }
 
@@ -183,7 +194,8 @@ impl Order {
             Self::Posts { job, .. } => Matter::Posts(job),
             Self::Tax { class, .. } => Matter::Tax(class),
             Self::Subsidise { job } => Matter::Pay(job),
-            Self::Send { good, .. } => Matter::Sending(good),
+            Self::Fish { .. } => Matter::Fishing,
+            Self::Keep { good, .. } => Matter::Sending(good),
             Self::Ask { good, .. } => Matter::Asking(good),
         }
     }
@@ -247,6 +259,7 @@ pub(super) enum Matter {
     Tax(Class),
     Sending(Good),
     Asking(Good),
+    Fishing,
 }
 
 impl Matter {
@@ -254,7 +267,7 @@ impl Matter {
         match self {
             Self::Kind(_) => Duty::Building,
             Self::Posts(Job::Priest | Job::Teacher) | Self::Pay(_) | Self::Tax(_) => Duty::People,
-            Self::Posts(_) => Duty::Work,
+            Self::Posts(_) | Self::Fishing => Duty::Work,
             Self::Sending(_) | Self::Asking(_) => Duty::Merchants,
         }
     }
@@ -541,6 +554,14 @@ impl Town {
         Ok(())
     }
 
+    /// The player ended a route of the keeper's: they let that good be for a while.
+    pub(super) fn lets_be_sent(&mut self, good: Good) {
+        let until = self.tick + LET_BE_DAYS;
+        if let Some(h) = self.hall_mut() {
+            h.leave_alone(Matter::Sending(good), until);
+        }
+    }
+
     /// The keeper thinks again about every page they have.
     pub(super) fn guide(&mut self, aim: Option<Aim>) -> Result<(), CommandError> {
         let tick = self.tick;
@@ -564,6 +585,7 @@ impl Town {
             | Command::SetAutoSalary { job }
             | Command::SetSubsidy { job, .. } => Matter::Pay(job),
             Command::SetTax { class, .. } => Matter::Tax(class),
+            Command::Fish { .. } => Matter::Fishing,
             Command::Demolish { .. } => match taken_down {
                 Some(b) => Matter::Kind(b.kind),
                 None => return,
@@ -731,8 +753,9 @@ impl StateHash for Order {
             Self::Posts { job, count } => (1, job as u8, count, 0),
             Self::Tax { class, rate } => (2, class as u8, u32::from(rate.get()), 0),
             Self::Subsidise { job } => (3, job as u8, 0, 0),
-            Self::Send { to, good, amount } => (4, good as u8, amount, to as u64),
+            Self::Keep { to, good, days } => (4, good as u8, days, to as u64),
             Self::Ask { good, amount } => (5, good as u8, amount, 0),
+            Self::Fish { water } => (6, 0, water.0, 0),
         };
         h.write_u8(tag);
         h.write_u8(what);
@@ -793,6 +816,7 @@ impl StateHash for Hall {
                 Matter::Tax(c) => (3, c as u8),
                 Matter::Sending(g) => (4, g as u8),
                 Matter::Asking(g) => (5, g as u8),
+                Matter::Fishing => (6, 0),
             };
             h.write_u8(tag);
             h.write_u8(what);

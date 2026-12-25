@@ -32,6 +32,7 @@ mod rail;
 #[cfg(feature = "ui")]
 mod town;
 #[cfg(feature = "ui")]
+mod waters;
 mod waterways;
 mod view;
 #[cfg(feature = "ui")]

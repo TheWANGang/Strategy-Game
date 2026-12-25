@@ -1279,6 +1279,9 @@ impl ViewerApp {
                 self.cdlod.set_folk(settlement, folk);
             }
         }
+        if let Some(town) = &self.town {
+            self.cdlod.set_cart_roads(&town.cart_roads());
+        }
         self.cdlod.people_s = self
             .town
             .as_ref()
@@ -1287,6 +1290,12 @@ impl ViewerApp {
         if let Some(world) = &self.world {
             let out = self.town.as_ref().map(TownPlay::boats).unwrap_or_default();
             self.cdlod.set_boats(world, &out);
+            let ferries = self.town.as_ref().map(TownPlay::ferries).unwrap_or_default();
+            self.cdlod.set_ferries(world, &ferries);
+        }
+        if let Some(town) = &mut self.town {
+            town.at_sea = self.cdlod.goods_at_sea();
+            town.courses = self.cdlod.boat_courses();
         }
         self.cdlod.goods = self.town.as_ref().map(TownPlay::goods).unwrap_or_default();
         self.cdlod.merchants = self
@@ -1439,6 +1448,10 @@ impl ViewerApp {
                 town.set_survey(Survey::of(world, cell_m, self.cdlod.drawn_rivers()));
             }
             town.colour_view(ui.ctx());
+            if let Some((at, half_m)) = town.take_wide_view() {
+                (cam.target.x, cam.target.z) = (at.x, at.y);
+                cam.half_m = half_m as f32;
+            }
             if town.take_view_opened() {
                 cam.half_m = cam.half_m.max(LOOK_HALF_W_M);
             }

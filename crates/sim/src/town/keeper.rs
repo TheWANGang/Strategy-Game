@@ -9,7 +9,8 @@ use super::balance::keeper::*;
 use super::county::County;
 use super::decrees::Decree;
 use super::hall::{Aim, Duty, Hall, Order, Person, Trait, Why};
-use super::market::{FIRST_PRICE, FIRST_TAX};
+use super::market::{FAIR_DAYS, FIRST_PRICE, FIRST_TAX};
+use super::routes::{Going, USUAL_DAYS};
 use super::yard::WORKSHOP_PLACES;
 use super::{
     BEDS, BuildingKind, Class, Event, Good, Ground, HUNT_FULL, Job, KEPT_DAYS, Mood, Need, PlotId,
@@ -54,7 +55,7 @@ impl Aim {
                     B::TradingPost,
                     B::Orchard,
                     B::AnimalFarm,
-                    B::Fishery,
+                    B::Dock,
                     B::CiderPress,
                     B::Alehouse,
                     B::Bakery,
@@ -212,6 +213,11 @@ impl Town {
         let days = Self::puts_by(who);
         let mut all: Vec<(Option<Order>, Why)> = Vec::new();
 
+        if self.boats_lie_idle() {
+            let near = self.fishing_waters().first().map(|w| w.id);
+            let fish = near.map(|water| Order::Fish { water });
+            all.push((fish, Why::Lack(Need::Variety)));
+        }
         if self
             .hunt_lasts()
             .is_some_and(|d| d < GAME_DAYS || who.is(Trait::Woods))
@@ -332,15 +338,11 @@ impl Town {
         }))
     }
 
-    /// The best plot for a building, and of those that are as good the nearest to the middle that
-    /// is not by water, as fisheries can stand nowhere else.
+    /// The best plot for a building, and of those that are as good the nearest to the middle.
     pub(super) fn best_plot(&self, kind: BuildingKind) -> Option<PlotId> {
         let can = self.plots.iter().map(|(_, p)| p);
         let can = can.filter(|p| self.can_build(p.id, kind).is_ok());
-        let best = can.max_by_key(|p| {
-            let spared = kind.by_water() || !p.by_water;
-            (self.suits(p.id, kind), spared, std::cmp::Reverse(p.id))
-        });
+        let best = can.max_by_key(|p| (self.suits(p.id, kind), std::cmp::Reverse(p.id)));
         best.map(|p| p.id)
     }
 
@@ -364,18 +366,6 @@ impl Town {
         all.decreed();
         all.out
     }
-
-    /// What a village could spare of a good, and what it is short of, going by what it uses.
-    fn spares(&self, good: Good, days: u32) -> u32 {
-        let used = self.flow(good).1;
-        let kept = (used * days * 2).max(if good == Good::Wood {
-            WOOD_TO_BUILD * 2
-        } else {
-            20
-        });
-        let kept = kept + self.kept_for_settlers(good);
-        self.stock().get(good).saturating_sub(kept)
-    }
 }
 
 impl County {
@@ -393,7 +383,9 @@ impl County {
                     continue;
                 }
                 let sent = match plan.order {
-                    Order::Send { to, good, amount } => self.send(from, to, good, amount).is_ok(),
+                    Order::Keep { to, good, days } => {
+                        self.keep_stocked(from, to, good, days, true).is_ok()
+                    }
                     Order::Ask { good, amount } => {
                         self.set_request(from, good, amount, true);
                         true
@@ -429,18 +421,25 @@ impl County {
         let loads = others.flat_map(|to| Good::ALL.map(|good| (to, good)));
         let loads = loads.filter_map(|(to, good)| {
             let there = &self.towns[to];
-            let on_its_way = |s: &super::county::Shipment| s.to == to && s.good == good;
             let at_least = if good == Good::Wood { WOOD_TO_BUILD } else { 0 };
-            let short = there.population() > 0 && there.is_short(&[good], days, at_least);
-            if !short || self.shipments().iter().any(on_its_way) {
+            // Whoever has none of a good uses none, and lacks it all the same.
+            let to_live = good == Good::Wood || Good::FOOD.contains(&good);
+            let nearly_out = || {
+                let (uses, has) = (there.uses(good), there.stock().get(good));
+                has * 2 < uses && there.flow(good).0 * FAIR_DAYS < uses
+            };
+            let short = there.is_short(&[good], days, at_least) || to_live && nearly_out();
+            let short = short && there.population() > 0;
+            // One route is enough, unless whoever sends has nothing left.
+            let mut routes = self.routes().iter();
+            let is_kept = routes.any(|r| {
+                (r.to, r.good) == (to, good) && (r.from == from || r.going != Going::NoneToSpare)
+            });
+            if !short || is_kept || self.can_do_without(from, good) < LEAST_LOAD {
                 return None;
             }
-            let kept = here
-                .decreed_days(&[good], who)
-                .map_or(days, |d| days.max(d / 2));
-            let amount = here.spares(good, kept).min(LOAD.1);
-            let order = Order::Send { to, good, amount };
-            (amount >= LOAD.0).then_some((order, Why::ShortThere(good)))
+            let days = USUAL_DAYS;
+            Some((Order::Keep { to, good, days }, Why::ShortThere(good)))
         });
         here.first_open(loads)
     }
@@ -649,7 +648,9 @@ impl Wishes<'_> {
             return;
         }
         let why = Why::Lack(Need::Variety);
-        self.wish(B::Fishery, more + 3, why, &[]);
+        if !self.t.fishing_waters().is_empty() {
+            self.wish(B::Dock, more + 3, why, &[]);
+        }
         self.wish(B::Orchard, more + 2, why, &[(Trait::Woods, 15)]);
         if self.t.hunt() > HUNT_FULL / 2 && self.number(B::HuntsmansCabin) == 0 {
             self.wish(B::HuntsmansCabin, more + 1, why, &[(Trait::Woods, -15)]);

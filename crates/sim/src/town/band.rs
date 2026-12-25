@@ -276,7 +276,6 @@ mod tests {
                 },
                 at: (k.cast_signed() * 30, 0),
                 trees: Permille::new(800),
-                by_water: false,
                 within: None,
                 spare_m2: 0,
             })

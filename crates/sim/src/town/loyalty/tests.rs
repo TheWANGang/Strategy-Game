@@ -198,9 +198,12 @@ fn whoever_left_takes_gifts_and_comes_back_when_asked() {
     assert!(!c.welcome(1), "it would not");
     let mut news = Vec::new();
     for day in 0..400 {
-        c.towns[0].add_stock(Good::Grain, 100);
         if day % 12 == 0 {
-            c.send(0, 1, Good::Grain, 60).expect("a gift");
+            // More of what it has plenty of would be no gift.
+            let short = Good::ALL.into_iter().max_by_key(|g| c.lacks(1, *g));
+            let good = short.expect("goods");
+            c.towns[0].add_stock(good, 100);
+            c.send(0, 1, good, 60).expect("a gift");
         }
         news.extend(c.step().changed.into_iter().filter(|n| n.0 == 1));
         if c.would_return(1) {

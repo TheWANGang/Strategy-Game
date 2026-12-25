@@ -495,7 +495,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 /// Headless camera sweep for the look audit (`scripts/look_audit.py`), one world, many frames:
 /// `worldgen-viewer --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
 /// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density] [parcel:purpose:level ...]
-/// [rail site|ship|farm0..9|flock0|pack0|bird-kite] [seconds] [glide]`: a frame centred `dx, dz` metres from the focus site, or from a railway's site
+/// [rail site|ship|farm0..9|flock0|pack0|cart0|bird-kite|boat0|dock0 (every village then has all the docks it can)] [seconds] [glide]`: a frame centred `dx, dz` metres from the focus site, or from a railway's site
 /// (railway.rs `site`) or the first farm of a kind (settlement.rs `Farm`), at that second. Villages are shown as asked, or with `glide` on their way
 /// there from the shot before, by the seconds between. Frames are written as `out_dir/name.ppm`, in order, so
 /// a sweep exercises the same renderer state changes a player's camera does.
@@ -537,6 +537,8 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
     renderer.load_world(&device, &queue, &world);
     renderer.set_recipe(recipe(&preset, seed));
 
+    let mut grown = None;
+    let fisheries = shots.contains("dock") || shots.contains("boat");
     for line in shots
         .lines()
         .map(str::trim)
@@ -545,7 +547,9 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
         let f: Vec<&str> = line.split_whitespace().collect();
         let num = |i: usize| f.get(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
         let name = f.first().ok_or("empty shot")?;
-        if f.len() > 6 {
+        // (To grow puts back what the shots before have built.)
+        if f.len() > 6 && grown != Some(num(6)) {
+            grown = Some(num(6));
             renderer.grow_villages(num(6) as f32);
         }
         let mut site = None;
@@ -553,7 +557,7 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
         for word in f.iter().skip(7) {
             if let Ok(seconds) = word.parse::<f32>() {
                 renderer.time_override_s = Some(seconds);
-            } else if word.starts_with("rail") || word.starts_with("farm") || word.starts_with("flock") || word.starts_with("pack") || word.starts_with("bird-") || *word == "ship" {
+            } else if word.starts_with("rail") || word.starts_with("farm") || word.starts_with("flock") || word.starts_with("pack") || word.starts_with("cart") || word.starts_with("bird-") || word.starts_with("boat") || word.starts_with("dock") || *word == "ship" {
                 site = Some(*word);
             } else if *word == "glide" {
                 glide = true;
@@ -564,6 +568,9 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
         }
         if !glide {
             renderer.settle_villages();
+        }
+        if fisheries {
+            renderer.build_fisheries(&world);
         }
         // Looked up last: a train is where the shot's second has it.
         let farm = site.and_then(|tag| renderer.farm_site(tag.strip_prefix("farm")?.parse().ok()?));

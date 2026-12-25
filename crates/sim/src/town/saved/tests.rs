@@ -113,6 +113,62 @@ fn what_is_new_or_gone_since_does_not_matter() {
     assert_eq!(t.price(Good::Bread), super::super::market::FIRST_PRICE);
 }
 
+#[test]
+fn a_fishery_of_an_old_save_becomes_a_dock_on_the_shore() {
+    let land = [
+        plot(1, 0, Ground::Village, None),
+        plot(2, 50, Ground::Village, None),
+        plot(3, 90, Ground::Village, None),
+    ];
+    let mut t = Town::with(7, land, 12, Stock::new(500, 500, 0));
+    let (at, _) = t.plot(PlotId(3)).expect("a plot");
+    let (b, kind) = (t.spawn(), BuildingKind::Dock);
+    let work = kind.labour();
+    t.buildings.insert(
+        b,
+        Building {
+            kind,
+            plot: at,
+            work,
+        },
+    );
+    let old = serde_json::to_string(&t).expect("written");
+    let old = old.replace("\"Dock\"", "\"Fishery\"");
+    assert!(old.contains("Fishery"));
+    let read = |s: &str| serde_json::from_str::<Town>(s).expect("it can be read");
+    let mut shore = land.to_vec();
+    shore.push(plot(9, 100, Ground::Shore, None));
+    let mut t = read(&old);
+    assert_eq!(t.move_onto(shore), 0);
+    assert_eq!(t.harbour(), Some(PlotId(9)));
+    assert_eq!(read(&old).move_onto(land), 1, "there is no shore");
+}
+
+#[test]
+fn what_keepers_sent_before_there_were_routes_can_be_read() {
+    let old = r#"{"Send":{"to":2,"good":"Grain","amount":60}}"#;
+    let order: super::super::hall::Order = serde_json::from_str(old).expect("it can be read");
+    let days = super::super::routes::USUAL_DAYS;
+    let (to, good) = (2, Good::Grain);
+    assert_eq!(order, super::super::hall::Order::Keep { to, good, days });
+}
+
+#[test]
+fn boats_and_routes_go_on_where_they_were() {
+    let mut c = super::super::lanes::tests::with_boats(2);
+    c.set_route(0, 1, Good::Grain, 30).expect("it trades");
+    c.send(0, 1, Good::Wood, 700).expect("it trades");
+    (0..3).for_each(|_| _ = c.step());
+    let text = serde_json::to_string(&c).expect("written");
+    let mut again: County = serde_json::from_str(&text).expect("read");
+    assert_eq!(again, c);
+    for _ in 0..30 {
+        c.step();
+        again.step();
+    }
+    assert_eq!(again.state_hash(), c.state_hash());
+}
+
 /// Writes a save to be kept: `cargo test -p sim writes_a_save -- --ignored`.
 #[test]
 #[ignore = "writes a file"]
@@ -128,7 +184,6 @@ fn plot(id: u32, x: i32, ground: Ground, within: Option<u32>) -> Plot {
         ground,
         at: (x, 0),
         trees: Permille::ZERO,
-        by_water: false,
         within: within.map(PlotId),
         spare_m2: 0,
     }

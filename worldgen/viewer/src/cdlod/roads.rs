@@ -22,6 +22,9 @@ const FINE_M: f64 = 14.0;
 const CORRIDORS_M: [f64; 2] = [190.0, 550.0];
 /// The slope at which a metre of road costs twice what it does on the level.
 const EASY_GRADE: f64 = 0.09;
+/// Half the width of a cart road (m), so that two carts can pass. `CART_ROAD_HALF_M` in deco.wgsl.
+#[cfg(test)]
+pub const CART_ROAD_HALF_M: f64 = 4.6;
 /// Steps to one stretch: what is looked at, and drawn, together.
 const STRETCH: usize = 16;
 
@@ -32,6 +35,8 @@ pub struct Road {
     pub points: Vec<DVec2>,
     /// Set where the step to a point is a bridge.
     over: Vec<bool>,
+    /// The steps up to this point are a cart road, and the others a track.
+    made: usize,
     pub bridges: Vec<House>,
     shades: Vec<Plot>,
 }
@@ -76,7 +81,7 @@ impl Road {
     /// The road that was laid so between `towns`.
     pub(super) fn again(plan: &RoadPlan, towns: [usize; 2]) -> Self {
         let points: Vec<DVec2> = plan.points.iter().copied().map(DVec2::from_array).collect();
-        let mut road = Self { towns, over: vec![false; points.len()], points, bridges: Vec::new(), shades: Vec::new() };
+        let mut road = Self { towns, over: vec![false; points.len()], points, bridges: Vec::new(), shades: Vec::new(), made: 0 };
         for k in plan.bridges.iter().copied().filter(|k| (1..road.points.len()).contains(k)) {
             let (a, b) = (road.points[k - 1], road.points[k]);
             let (house, shade) = settlement::road_bridge(a, b, settlement::hash_at(a));
@@ -91,11 +96,23 @@ impl Road {
         self.points.windows(2).map(|w| w[0].distance(w[1])).sum()
     }
 
-    /// The trodden steps of each stretch within `reach_m` of `at`, `every` steps drawn as one.
-    pub fn worn(&self, at: DVec2, reach_m: f64, every: usize) -> impl Iterator<Item = Vec<(DVec2, DVec2)>> + '_ {
+    /// Makes so great a share of it into a cart road, from its start.
+    pub fn make_cart_road(&mut self, share: f64) {
+        self.made = ((self.points.len() - 1) as f64 * share.clamp(0.0, 1.0)) as usize;
+    }
+
+    /// Whether carts can go the whole way.
+    pub fn is_cart_road(&self) -> bool {
+        self.made + 1 == self.points.len()
+    }
+
+    /// The trodden steps of each stretch within `reach_m` of `at`, `every` steps drawn as one:
+    /// those that are `made` for carts, or the others.
+    pub fn worn(&self, at: DVec2, reach_m: f64, every: usize, made: bool) -> impl Iterator<Item = Vec<(DVec2, DVec2)>> + '_ {
         let every = every.clamp(1, STRETCH);
         (0..self.points.len().div_ceil(STRETCH)).filter_map(move |k| {
             let (from, to) = (k * STRETCH, ((k + 1) * STRETCH).min(self.points.len() - 1));
+            let (from, to) = if made { (from, to.min(self.made)) } else { (from.max(self.made), to) };
             if from >= to || self.points[from].distance(at) > reach_m + STRETCH as f64 * FINE_M * 2.0 {
                 return None;
             }
@@ -285,7 +302,7 @@ fn ease(way: &[DVec2], a: DVec2, b: DVec2) -> Vec<DVec2> {
 
 /// The road along `line`, with a bridge square across wherever it comes over a stream.
 fn span(land: &Land, line: &[DVec2], towns: [usize; 2]) -> Road {
-    let mut road = Road { towns, points: Vec::new(), over: Vec::new(), bridges: Vec::new(), shades: Vec::new() };
+    let mut road = Road { towns, points: Vec::new(), over: Vec::new(), made: 0, bridges: Vec::new(), shades: Vec::new() };
     let mut put = |p: DVec2, over: bool| {
         road.points.push(p);
         road.over.push(over);
