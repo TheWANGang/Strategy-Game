@@ -117,7 +117,8 @@ on one page, once you have two.
 - **Merchants trade for you.** One comes from your neighbour, and one with every village you found. They buy what one village can do without and
   sell it where it is dear, so let each village make what its land is good for.
 - **To send goods** yourself to another village, build a trading post, then use the buttons on the
-  page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post.
+  page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post. A road carries
+  only so much a day: the rest waits, and you can keep it after all.
 - **To have goods brought,** ask for them on the page Merchants, whether your village has any or not. The next merchant who can
   loads them first, and you pay a little more than they cost.
 - **Your neighbour asks for goods too.** Send them from a trading post, and you are paid when they arrive.
@@ -459,16 +460,16 @@ going, and it follows by up to 0.5% a day upwards and 0.3% downwards. The number
 | Happiness | 0.7% for each percent above 50%, and 1.4% against for each below |
 | Food, warmth and homes | Up to 50% against, for whichever is met worst |
 | Savings tax | 2% against for each percent above 5%, up to 30%; 1% for each below |
-| Distance by road from the first town, or the capital | 6% against for each kilometre beyond 1.5 km, up to 25%. Half of it from a governor's town, if that is less |
+| Distance by road from the first town, or the capital | 6% against for each kilometre beyond 1.5 km, up to 25%. Half of it from a governor's town, if that is less. A kilometre of cart road counts as half of one |
 | A governor | 10%, 5% more once their hall has its range, 4% more if open-handed, 3% less if thrifty |
 | Decrees | 3% for each that saw to something the town has; 8% against "No more villages" where there are no plots left |
-| Goods sent there | 1% for 20 goods, up to 15%, forgotten little by little |
+| Goods sent there that it was short of | 1% for 20 goods, up to 15%, forgotten little by little |
 | What the council decided | Up to 20% either way, forgotten by 0.1% a day |
 
 - **Below 40% it drags its feet,** until it is back at 45%: it heeds no decrees, half its tax stays there, and keepers rest 12 days between things.
 - **Below 25% it says it will leave,** in four turns and no less than 48 days. No day counts on which its loyalty grows, and from 30% on it stays.
 - **Once it has left** it takes its share of the treasury, up to 1,500 coins, and its keeper sees to everything. It thinks of the player from 35% on, by how
-  much happier people are in the player's towns, by goods sent (1% for 10, up to 30%) and by distance. From 60% on it would come back, and does when the player says so.
+  much happier people are in the player's towns, by goods sent that it was short of (1% for 10, up to 30%) and by distance. From 60% on it would come back, and does when the player says so.
 - **The player's towns together** are a town, and from two on a confederation. A kingdom takes [a crown](#the-crown).
 
 ### The crown
@@ -554,13 +555,15 @@ grain, 240 wood and 8 idle people, the least educated first. They all go to the 
 has 2 houses for them, but no meat or anything else that people only want. At least one person has
 to stay behind. A road is laid between the two.
 
-Goods cover 200 m of road a day, through other villages if need be. Sending them takes no people and
-costs nothing. Labels show how far they have come, and traders walk the road behind them. The
+Goods cover 200 m of road a day, by the quickest way, through other villages if need be. Sending them takes no people and
+costs nothing. A track carries 30 goods a day, both ways together. What is more than that waits in the village that
+sends it, and goes on the next days, the first sent first. The Merchants page lists what waits and lets you keep it.
+Merchants carry their own goods, which do not count. Labels show how far they have come, and traders walk the road behind them. The
 traders are only for show: goods travel much faster than anybody walks.
 
 A new road is a **track**. The Merchants page can make it a **cart road**, for 2 wood and 3 stone per
 100 m. It is built 100 m a day from one end, and stays open meanwhile. Once it is done, goods go twice
-as far on it in a day, on ox carts instead of traders' backs.
+as far on it in a day, on ox carts instead of traders' backs, and it carries 120 of them a day.
 
 #### The neighbour
 

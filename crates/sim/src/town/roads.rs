@@ -1,7 +1,7 @@
 //! Roads between villages. One is laid as a track when a village is founded: goods go along it on
 //! people's backs. The player can have it made into a cart road, for wood and stone by its length.
-//! That takes some days, in which goods go on as before; afterwards they go by ox cart, and
-//! further in a day.
+//! That takes some days, in which goods go on as before; afterwards they go by ox cart, further
+//! in a day and many more of them ([`super::transport`]).
 
 use super::Good;
 pub use super::balance::roads::*;
@@ -25,6 +25,8 @@ pub struct Road {
     pub kind: RoadKind,
     /// Metres that are still to be made into a cart road, while work is going on.
     pub left: u32,
+    /// How many goods have gone out on it today.
+    pub used: u32,
 }
 
 /// Why a road was not made into a cart road. Nothing has changed then.
@@ -49,6 +51,7 @@ impl Road {
             metres,
             kind: RoadKind::Track,
             left: 0,
+            used: 0,
         }
     }
 
@@ -68,6 +71,21 @@ impl Road {
             RoadKind::Track => self.metres,
             RoadKind::CartRoad => self.metres.div_ceil(CARTS_GO_FURTHER),
         }
+    }
+
+    /// How many goods it carries in a day, both ways together.
+    #[must_use]
+    pub const fn carries(&self) -> u32 {
+        match self.kind {
+            RoadKind::Track => TRACK_CARRIES,
+            RoadKind::CartRoad => CART_ROAD_CARRIES,
+        }
+    }
+
+    /// How many more can go today.
+    #[must_use]
+    pub const fn room(&self) -> u32 {
+        self.carries().saturating_sub(self.used)
     }
 
     /// What it takes to make it into a cart road.
@@ -106,6 +124,7 @@ impl Road {
         h.write_u32(self.metres);
         h.write_u8(self.kind as u8);
         h.write_u32(self.left);
+        h.write_u32(self.used);
     }
 }
 

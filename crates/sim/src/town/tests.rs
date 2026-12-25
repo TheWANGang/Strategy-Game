@@ -3001,14 +3001,16 @@ fn a_neighbour_asks_for_what_it_is_short_of_and_pays_for_it() {
     let due = r.amount * r.pays;
     assert_eq!(c.towns[r.village].treasury(), theirs - due, "it is put by");
     assert_eq!(c.send(0, r.village, r.good, 1), no(0), "it is on its way");
-    let there = loop {
-        let there = c.step().delivered;
-        if !there.is_empty() {
-            break there;
+    // It goes in parts if a road does not carry it all in a day, each with its own share.
+    let (mut paid, mut came) = (0, 0);
+    for _ in 0..60 {
+        for s in c.step().delivered {
+            assert_eq!(s.pays, s.amount * r.pays);
+            assert_eq!(c.towns[0].books().sold, s.pays);
+            (paid, came) = (paid + s.pays, came + s.amount);
         }
-    };
-    assert_eq!((there[0].pays, there[0].amount), (due, r.amount));
-    assert_eq!(c.towns[0].books().sold, due);
+    }
+    assert_eq!((paid, came), (due, r.amount));
     assert_eq!(c.towns[0].treasury(), c.towns[1].treasury());
     assert!(c.request(r.village, r.good).is_none());
 }

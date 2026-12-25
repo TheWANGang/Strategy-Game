@@ -137,7 +137,9 @@ fn food_goes_by_cart_from_one_town_to_another() {
     c.answer(m, Answer::Yes).expect("allowed");
     assert_eq!(c.towns[1].stock().get(good), had - amount);
     let sent = c.shipments().last().expect("a cart");
-    assert_eq!((sent.from, sent.to, sent.amount), (1, 2, amount));
+    assert_eq!((sent.from, sent.to), (1, 2));
+    let waits = c.waiting().iter().map(|l| l.amount).sum::<u32>();
+    assert_eq!(sent.amount + waits, amount, "the rest goes tomorrow");
     assert!(from_council(&c, 2) > 0 && from_council(&c, 1) < 0);
 }
 

@@ -238,6 +238,9 @@ pub mod county {
 pub mod roads {
     use super::*;
 
+    /// How many goods a track and a cart road carry in a day, both ways together.
+    pub const TRACK_CARRIES: u32 = 30;
+    pub const CART_ROAD_CARRIES: u32 = 120;
     /// How many times as far goods get on a cart road in a day as on a track.
     pub const CARTS_GO_FURTHER: u32 = 2;
     /// What each 100 m of track takes to be made into a cart road.
@@ -401,8 +404,8 @@ pub mod loyalty {
     pub(in crate::town) const PER_TAX_ABOVE: i32 = 2;
     pub(in crate::town) const PER_TAX_BELOW: i32 = 1;
     pub(in crate::town) const MOST_FOR_TAX: i32 = 300;
-    /// How far by road is near, what each kilometre more counts, and the most. Half of it from a
-    /// governor's town.
+    /// How far is near, what each kilometre more counts, and the most, as metres of track: a cart
+    /// road brings a town closer. Half of it from a governor's town.
     pub(in crate::town) const NEAR_M: u32 = 1_500;
     pub(in crate::town) const PER_KM: u32 = 60;
     pub(in crate::town) const MOST_FOR_DISTANCE: i32 = 250;
