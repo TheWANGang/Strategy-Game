@@ -18,7 +18,7 @@ use super::{
 use crate::ecs::Permille;
 
 /// Work that people can do without for a while, the least needed first.
-const CAN_WAIT: [Job; 8] = [
+const CAN_WAIT: [Job; 9] = [
     Job::Crafter,
     Job::Bartender,
     Job::Brewer,
@@ -26,6 +26,7 @@ const CAN_WAIT: [Job; 8] = [
     Job::Miner,
     Job::Smith,
     Job::Digger,
+    Job::Baker,
     Job::Herder,
 ];
 
@@ -56,6 +57,7 @@ impl Aim {
                     B::Dock,
                     B::CiderPress,
                     B::Alehouse,
+                    B::Bakery,
                     B::Brewery,
                     B::Workshop,
                 ];
@@ -575,8 +577,12 @@ impl Wishes<'_> {
 
     /// In percent, how far people are from having a need met, if many are.
     fn lack(&self, n: Need) -> u32 {
-        let met = self.t.need(n);
         let asked = self.t.groups.iter().any(|(_, g)| g.asks(n));
+        self.falls_short(self.t.need(n), asked)
+    }
+
+    /// The same for a need met this far, if anybody has it.
+    fn falls_short(&self, met: Permille, asked: bool) -> u32 {
         let enough = if self.t.aims_at(Aim::Happiness) {
             CONTENT_WITH
         } else {
@@ -731,6 +737,19 @@ impl Wishes<'_> {
             let much = self.lack(Need::Community) / 2;
             let habits = [(Trait::OpenHanded, 45), (Trait::Thrifty, -15)];
             self.wish(B::Alehouse, much, Why::Lack(Need::Community), &habits);
+        }
+        // Townsfolk want a third kind of food, and without fruit there is none but bread. They are
+        // few at first, and would not show among all the others.
+        let townsfolk = Class::Townsfolk;
+        let met = self.t.need_of(townsfolk, Need::Variety);
+        let bland = self.falls_short(met, self.t.people(|k| k.class == townsfolk) > 0);
+        // Another only once bread runs short: those who go without may just lack the money for it.
+        let enough = self.number(B::Bakery) > 0 && stock.get(Good::Bread) >= self.people;
+        let enough = enough || self.number(B::Bakery) * B::Bakery.output() >= self.people;
+        if bland > 0 && self.hungry.is_none() && self.number(B::Farm) > 0 && !enough {
+            let habits = [(Trait::OpenHanded, 10)];
+            let why = Why::Lack(Need::Variety);
+            self.wish(B::Bakery, bland * 6 / 10, why, &habits);
         }
         // The rest is worked by townsfolk who can read.
         let able = |k: &super::Kind| k.class == Class::Townsfolk && k.is_educated();

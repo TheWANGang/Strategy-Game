@@ -3,9 +3,13 @@
 
 #[cfg(feature = "ui")]
 mod app;
+#[cfg(feature = "ui")]
+mod band;
 mod cdlod;
 #[cfg(feature = "ui")]
 mod climate;
+#[cfg(feature = "ui")]
+mod journey;
 #[cfg(feature = "ui")]
 mod map;
 #[cfg(feature = "ui")]
@@ -29,6 +33,8 @@ mod town;
 mod waters;
 mod waterways;
 mod view;
+#[cfg(feature = "ui")]
+mod walk;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
 mod world;
 

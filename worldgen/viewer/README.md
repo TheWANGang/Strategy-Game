@@ -85,10 +85,11 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   any; each home of four burns one wood. A hut makes less where there
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
 - Happy peasants who can read become townsfolk once a house is made into a townhouse for them. That opens
-  the brewery, alehouse, workshop, iron mine, blacksmith and schoolhouse.
+  the bakery, brewery, alehouse, workshop, iron mine, blacksmith and schoolhouse.
   Quarries need stone (parcels with hills), mines iron (some with mountains). Tools double farms and
   quarries.
 - A cider press (2 cider makers) makes 40 cider a day out of 10 fruit, and a brewery as much beer out of 10 grain.
+  A bakery (2 bakers) makes 24 bread out of 12 grain: one more kind of food, where there is no fruit.
 - An animal farm (2 herders) makes 10 meat a day out of 3 grain for each. Animals get only what is
   left when 5 days' grain is put by for people.
 - Farms, orchards, animal farms, churches and trading posts cost wood. Asking for more farmers, keepers or herders than

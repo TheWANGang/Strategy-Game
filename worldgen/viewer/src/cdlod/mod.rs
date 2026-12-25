@@ -54,6 +54,8 @@ mod world_eval;
 
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
 pub use citizens_traders::{Caravan, Consignment, Freight};
+#[cfg_attr(not(feature = "ui"), allow(unused_imports))]
+pub use citizens::{Act, Citizen, Dress, Footing, Load};
 use forest::{Movers, Onto, Stage};
 use gpu::*;
 #[allow(unused_imports)]
@@ -405,6 +407,8 @@ pub struct CdlodRenderer {
     /// Goods on their way between the demo's villages, for the people who carry them.
     pub goods: Vec<Consignment>,
     pub merchants: Vec<Caravan>,
+    /// People who are not of any village: the band a game may start with (band.rs).
+    pub walkers: Vec<Citizen>,
     traders: citizens_traders::Traders,
     /// The ways that `traders` knows.
     trade_ways: Vec<Vec<usize>>,
@@ -762,6 +766,7 @@ impl CdlodRenderer {
             starts_world: Vec::new(),
             goods: Vec::new(),
             merchants: Vec::new(),
+            walkers: Vec::new(),
             traders: citizens_traders::Traders::new(&[], &[], &[]),
             trade_ways: Vec::new(),
             played_roads: Vec::new(),
@@ -882,6 +887,45 @@ impl CdlodRenderer {
     /// All water that carries boats, found out when it is first asked for.
     fn waters(&self, world: &World) -> std::rc::Rc<Waterways> {
         self.waters.get_or_init(|| std::rc::Rc::new(waterways::of_world(world, self.scale.cell_m, self.drawn_rivers()))).clone()
+    }
+
+    /// Takes every village and road off the land, for a game that starts before there are any.
+    /// `load_world` puts them back.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn clear_land(&mut self) {
+        self.settlements.clear();
+        self.starts_world.clear();
+        self.roads.clear();
+        self.played_roads.clear();
+        self.life.clear();
+        self.packs.clear();
+        self.traffic = citizens_roads::Traffic::new(&[], &[]);
+        self.offers.clear();
+        self.look = None;
+        self.trial = None;
+        self.settlements_rev += 1;
+    }
+
+    /// As `try_village`, for the first village of all: it can be in any parcel, and needs no road.
+    /// Also how a village would lie in the rest of that parcel.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    #[allow(clippy::type_complexity)]
+    pub fn try_settling(&mut self, world: &World, at: glam::DVec2) -> (Option<VillagePlace>, Option<neighbour::NoRoom>, Vec<(glam::DVec2, neighbour::Lies)>) {
+        let parcel: Vec<(u32, glam::DVec2)> = neighbour::parcel_at(world, self.scale.cell_m, at).map(|p| (p, at / self.scale.cell_m)).into_iter().collect();
+        self.free_parcels = parcel.iter().map(|p| p.0).collect();
+        self.offer_rivers = neighbour::rivers_near(&self.river_segs[..self.river_count as usize], self.scale.cell_m, at, &parcel);
+        let (place, why) = self.try_village(world, at);
+        (place, why, self.ratings(world, &parcel))
+    }
+
+    /// Founds the village just tried by `try_settling`.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn settle_tried(&mut self, world: &World) -> Option<PlayedVillage> {
+        let Some(Trial::Laid(st)) = self.trial.take() else { return None };
+        self.starts_world.push(DVec3::new(st.hearth.x, 0.0, st.hearth.y));
+        self.settlements.push(*st);
+        self.life.clear();
+        self.play(world, self.settlements.len() - 1)
     }
 
     /// Clears a settlement for the game.
@@ -1225,6 +1269,7 @@ impl CdlodRenderer {
             .collect();
         self.goods.clear();
         self.merchants.clear();
+        self.walkers.clear();
         self.boats = boats::Boats::default();
         self.trade_ways.clear();
         self.played_roads.clear();
@@ -1482,8 +1527,16 @@ impl CdlodRenderer {
         self.settlements.iter().find_map(|st| st.farm_site(kind)).map(|p| DVec3::new(p.x, 0.0, p.y))
     }
 
+    /// The height of the ground as drawn (m), once it is known: the world map's (`view::ground_m`)
+    /// can lie metres off it.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn drawn_ground_m(&self, p: glam::DVec2) -> Option<f64> {
+        self.heights.at(p)
+    }
+
     /// The river segments as drawn (levels from the ground, once settled).
     #[cfg(any(feature = "ui", not(target_arch = "wasm32")))]
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     pub fn drawn_rivers(&self) -> &[RiverSegment] {
         &self.river_segs[..self.river_count as usize]
     }
@@ -2057,6 +2110,7 @@ impl CdlodRenderer {
             }
             self.traders.people(&self.goods, &mut crowd);
             self.traders.merchants(&self.merchants, &mut crowd);
+            self.walkers.iter().for_each(|c| crowd.add(c));
             if roads_on {
                 self.traffic.people(&mut crowd);
             }
