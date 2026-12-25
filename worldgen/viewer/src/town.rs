@@ -19,6 +19,7 @@ use sim::town::{
 
 mod ledger;
 mod reasons;
+mod workplace;
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
@@ -258,6 +259,8 @@ pub struct TownPlay {
     owed: f32,
     /// The clock that people on screen go by (s).
     people_s: f64,
+    /// The plot of the building whose card is open.
+    picked: Option<PlotId>,
     tool: Option<Tool>,
     /// The plot under the pointer.
     hover: Option<usize>,
@@ -291,6 +294,7 @@ impl TownPlay {
             people_s: 0.0,
             tool: None,
             hover: None,
+            picked: None,
             labels: true,
             refusal: None,
             log: Vec::new(),
@@ -668,7 +672,8 @@ impl TownPlay {
         }
     }
 
-    /// A click on the world: whatever the tool in hand does to the plot under the pointer.
+    /// A click on the world: whatever the tool in hand does to the plot under the pointer, or
+    /// without one, the card of the building there.
     pub fn click(&mut self) {
         if self.tool == Some(Tool::Found) && (self.search.hover.is_some() || self.search.pointer.is_some()) {
             // Things may have changed since the tool was picked up.
@@ -682,7 +687,8 @@ impl TownPlay {
                 }
             }
         }
-        let (Some(tool), Some(at)) = (self.tool, self.hover) else { return };
+        let Some(tool) = self.tool else { return self.pick() };
+        let Some(at) = self.hover else { return };
         let plot = self.plots()[at].id();
         self.order(match tool {
             Tool::Build(kind) => Command::Build { plot, kind },
@@ -693,6 +699,7 @@ impl TownPlay {
 
     pub fn put_tool_away(&mut self) {
         self.tool = None;
+        self.picked = None;
         self.refusal = None;
         self.search = Search::default();
     }
@@ -728,7 +735,7 @@ impl TownPlay {
         for (k, plot) in self.plots().iter().enumerate() {
             let on = self.town().building_on(plot.id()).map(|(_, b)| b);
             let usable = self.is_usable(plot);
-            let hovered = self.hover == Some(k);
+            let hovered = self.hover == Some(k) || self.picked == Some(plot.id());
             if usable || (hovered && (on.is_some() || self.tool.is_some())) {
                 let p = pen.p;
                 let bright = |colour: egui::Color32| (colour, colour.gamma_multiply(if hovered { 0.3 } else { 0.12 }));
@@ -1806,6 +1813,13 @@ mod tests {
                         p.open = false;
                         shoot(&mut p, "folded.png", look, size);
                         shoot(&mut play_trading(), "sending.png", look, size);
+                        p.put_tool_away();
+                        for (name, x, y) in [("farm", 140.0, 100.0), ("cabin", 60.0, 0.0), ("house", 20.0, 0.0)] {
+                            p.point_at(Some(DVec2::new(x, y)));
+                            p.click();
+                            shoot(&mut p, &format!("card-{name}.png"), look, size);
+                            shoot(&mut p, &format!("card-{name}-phone.png"), look, [390, 844]);
+                        }
                         p.open = true;
                         p.go_to(1);
                         shoot(&mut p, "neighbour.png", look, size);
@@ -1816,6 +1830,72 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// Clicks on the world, with no tool in hand, and reads the card that opens.
+    fn read_card(p: &mut TownPlay, at: DVec2) -> String {
+        p.point_at(Some(at));
+        p.click();
+        // The pointer goes away, as a finger does.
+        p.point_at(None);
+        p.open = false;
+        let mut desk = Desk::new(1_600.0, 900.0);
+        desk.frame(p, Vec::new());
+        desk.frame(p, Vec::new()).into_iter().map(|t| t.0 + "\n").collect()
+    }
+
+    #[test]
+    fn a_click_on_a_workplace_tells_how_it_is_doing() {
+        let mut p = play_busy();
+        let farm = DVec2::new(140.0, 100.0);
+        let card = read_card(&mut p, farm);
+        let t = p.town();
+        let (made, stock) = (t.turns_out(Job::Farmer), t.stock().get(Good::Grain));
+        for what in ["In Ashby\nFarm\n", &format!("Farmers\n{} of 4\n", t.workers(Job::Farmer)), &format!("Grain made\n{made} a day\n"), &format!("Grain in the village\n{stock}\n"), "Pay for each"] {
+            assert!(card.contains(what), "{what} in {card}");
+        }
+        assert!(made > 0 && !card.contains("together"), "{card}");
+
+        assert!(read_card(&mut p, DVec2::new(160.0, 100.0)).contains("Wood made"), "an orchard's second good");
+        assert!(read_card(&mut p, DVec2::new(80.0, 0.0)).contains("How good the place is\n100%"));
+        assert!(read_card(&mut p, DVec2::new(20.0, 0.0)).contains("Beds in the village\n8"), "a house has a card too");
+        read_card(&mut p, DVec2::new(0.0, 5_000.0));
+        assert_eq!(p.picked, None, "open ground closes it");
+
+        // It goes with a click on its button, with Esc, and with the building.
+        read_card(&mut p, farm);
+        let mut desk = Desk::new(1_600.0, 900.0);
+        desk.click(&mut p, "×", 0.0);
+        assert_eq!(p.picked, None);
+        read_card(&mut p, farm);
+        p.put_tool_away();
+        assert_eq!(p.picked, None);
+        read_card(&mut p, farm);
+        p.order(Command::Demolish { plot: PlotId(7) });
+        let left = desk.frame(&mut p, Vec::new());
+        assert!(!left.iter().any(|t| t.0 == "Farm"), "{left:?}");
+    }
+
+    #[test]
+    fn a_card_tells_what_is_known_only_of_all_of_a_kind_and_what_is_amiss() {
+        let mut p = play_hopeful(8);
+        for x in [60.0, 80.0] {
+            p.tool = Some(Tool::Build(BuildingKind::Church));
+            p.point_at(Some(DVec2::new(x, 0.0)));
+            p.click();
+        }
+        p.put_tool_away();
+        let church = DVec2::new(60.0, 0.0);
+        let card = read_card(&mut p, church);
+        assert!(card.contains("Built so far\n0%\n") && card.contains("Work left for one\n90 days\n") && !card.contains("Priests"), "{card}");
+        for (_, b) in p.county.towns[0].buildings.iter_mut() {
+            b.work = b.kind.labour();
+        }
+        p.order(Command::SetPosts { job: Job::Priest, count: 1 });
+        let card = read_card(&mut p, church);
+        for what in ["All 2 of this kind together", "Priests\n1 of 4\n", "Can serve\n25 of 100\n", "You pay for 1 post and there is room for 4"] {
+            assert!(card.contains(what), "{what} in {card}");
+        }
     }
 
     /// A village some way on, with a neighbour.
