@@ -17,7 +17,7 @@ use sim::town::loyalty::Rank;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::requests::{MOST_ASKED, Request};
-use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, BOAT_CARRIES, BOAT_DAYS, BOAT_WOOD, ImproveError, MOST_BOATS, RoadKind, TRACK_CARRIES};
+use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, BOAT_CARRIES, BOAT_DAYS, BOAT_LOADS_DAYS, BOAT_WOOD, ImproveError, MOST_BOATS, RoadKind, TRACK_CARRIES};
 use sim::town::lanes::BoatError;
 use sim::town::routes::{Going, LEAST_DAYS, MOST_DAYS as MOST_KEPT, Route, RouteError, USUAL_DAYS};
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
@@ -42,7 +42,7 @@ mod workplace;
 
 use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, ParcelState, Purpose, Site, SiteKind};
 use crate::cdlod::grounds::Fishing;
-use crate::cdlod::cargo_boats::Ferry;
+use crate::cdlod::cargo_boats::{Ferry, Voyage};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
 use crate::climate::Climate;
 use crate::style::{Dress, Face, NARROW, Pen, Tone};
@@ -56,8 +56,10 @@ pub use turns::{RUSHES, TURN_PACES, TURN_SPEEDS, Tempo};
 use turns::Turns;
 pub use views::Survey;
 
-/// How long a day lasts at normal speed.
+/// How long a day lasts at normal speed while a turn is played, and in real time: long enough
+/// there to follow a boat or a cart with the eye.
 pub const DAY_S: f32 = 2.0;
+pub const REAL_DAY_S: f32 = 10.0;
 pub const SPEEDS: [f32; 3] = [1.0, 3.0, 10.0];
 /// How much faster people on screen go at each: at ten times they would be a blur.
 pub const PACES: [f32; 3] = [1.0, 2.0, 4.0];
@@ -687,25 +689,25 @@ impl TownPlay {
         None
     }
 
-    /// How many days have passed, with the part of today that has.
-    pub fn days(&self) -> f64 {
-        self.today() as f64 + f64::from(self.owed.clamp(0.0, 1.0))
-    }
-
-    /// The boats on the lanes, and whether they have goods aboard.
+    /// The boats on the lanes: where each is and what it has aboard.
     pub fn ferries(&self) -> Vec<Ferry> {
         let dock = |k: usize| Some((self.villages[k].settlement, self.county.towns[k].harbour()?.0 as usize));
         let open = self.county.roads().iter().enumerate().filter(|(_, r)| r.kind == RoadKind::Lane && r.is_open());
-        let of = |(n, r): (usize, &sim::town::roads::Road)| {
-            let [a, b] = r.ends;
-            let on = |from: usize| {
-                let to = a + b - from;
-                let goes = |s: &&Shipment| s.way.contains(&n) && self.legs(s.from, &s.way).iter().any(|l| l.by_water && l.ends == [from, to]);
-                let of = |g: &Good| Some((self.county.shipments().iter().filter(goes).filter(|s| s.good == *g).map(|s| s.amount).sum::<u32>(), *g)).filter(|s| s.0 > 0);
+        let now = f64::from(self.owed.clamp(0.0, 1.0));
+        let of = |(lane, r): (usize, &sim::town::roads::Road)| {
+            let boats = r.fleet().iter().enumerate().map(|(k, b)| {
+                let gone = (b.left > 0).then(|| ((f64::from(b.of - b.left) + now) / f64::from(b.of), b.of));
+                // Goods that are still on the road to its dock are not aboard yet.
+                let loaded = b.left > 0 || b.waits <= BOAT_LOADS_DAYS;
+                let aboard = self.county.aboard(lane, k);
+                let of = |g: &Good| Some((aboard.iter().filter(|s| s.0.good == *g).map(|s| s.1).sum::<u32>(), *g)).filter(|s| s.0 > 0);
                 let all: Vec<String> = Good::ALL.iter().filter_map(of).map(|(n, g)| format!("{n} {}", good_name(g).to_lowercase())).collect();
-                (!all.is_empty()).then(|| format!("{} to {}", all.join(", "), self.villages[to].name))
-            };
-            Some(Ferry { docks: [dock(a)?, dock(b)?], boats: r.boats, goods: [on(a), on(b)] })
+                let days = if b.left > 0 { b.left } else { b.waits + r.at_sea() };
+                let to = self.villages[r.ends[1 - b.from]].name.trim_end_matches(NEIGHBOUR);
+                let aboard = (loaded && !all.is_empty()).then(|| format!("{} to {to}, {}", all.join(", "), ledger::many(days, "day", "days")));
+                Voyage { from: b.from, gone, aboard }
+            });
+            Some(Ferry { docks: [dock(r.ends[0])?, dock(r.ends[1])?], boats: boats.collect() })
         };
         open.filter_map(of).collect()
     }
@@ -1150,7 +1152,6 @@ impl TownPlay {
             return;
         }
         self.mark_grounds(painter, pen, &to_screen);
-        self.courses_mark(painter, &to_screen);
         let outline = |p: &Plot| p.site.outline.iter().map(|c| to_screen(*c)).collect::<Vec<_>>();
         for (k, plot) in self.plots().iter().enumerate() {
             let on = self.town().building_on(plot.id()).map(|(_, b)| b);
@@ -1204,6 +1205,7 @@ impl TownPlay {
     /// `far` off every village has its name with how many live there and how happy they are, and
     /// goods are left out. Names and goods are only there while `labels` is on.
     pub fn far_overlay(&self, painter: &egui::Painter, pen: Pen, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+        self.courses_mark(painter, &to_screen);
         // The parcels next door.
         rated_ground(painter, &self.search.ratings, &to_screen);
         for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate().filter(|_| self.labels) {
@@ -1290,19 +1292,21 @@ impl TownPlay {
 
     /// The courses of the boats, dotted faintly over the water: clearer ahead of them than behind.
     fn courses_mark(&self, painter: &egui::Painter, to_screen: &impl Fn(DVec2) -> egui::Pos2) {
-        const APART: f32 = 11.0;
+        const APART: f32 = 17.0;
+        // The points are 5 m apart.
+        const BOAT: usize = 5;
         for (points, passed) in &self.courses {
             let mut last = None::<egui::Pos2>;
             for (k, p) in points.iter().enumerate() {
                 let at = to_screen(*p);
                 // As far apart whatever the scale, and none under the boat.
-                if last.is_some_and(|l| l.distance(at) < APART) || k.abs_diff(*passed) < 2 {
+                if last.is_some_and(|l| l.distance(at) < APART) || k.abs_diff(*passed) < BOAT {
                     continue;
                 }
                 last = Some(at);
                 if painter.clip_rect().contains(at) {
-                    let strength = if k > *passed { 0.42 } else { 0.16 };
-                    painter.circle_filled(at, 1.4, egui::Color32::WHITE.gamma_multiply(strength));
+                    let strength = if k > *passed { 0.7 } else { 0.28 };
+                    painter.circle_filled(at, 2.2, egui::Color32::WHITE.gamma_multiply(strength));
                 }
             }
         }
@@ -1892,11 +1896,11 @@ pub(crate) mod tests {
         p.advance(100.0);
         assert_eq!(p.town().tick, 0, "it starts paused");
         p.paused = false;
-        (0..100).for_each(|_| p.advance(0.1));
-        assert!((4..=5).contains(&p.town().tick), "{} days in 10 s", p.town().tick);
+        (0..500).for_each(|_| p.advance(0.1));
+        assert!((4..=5).contains(&p.town().tick), "{} days in 50 s", p.town().tick);
         let was = p.town().tick;
         p.speed = 1;
-        (0..100).for_each(|_| p.advance(0.1));
+        (0..500).for_each(|_| p.advance(0.1));
         assert!((14..=15).contains(&(p.town().tick - was)));
         let was = p.town().tick;
         p.advance(1000.0);
@@ -1993,7 +1997,7 @@ pub(crate) mod tests {
         desk.frame(&mut p, Vec::new());
         assert!(p.paused);
         p.go_on(2);
-        wait(&mut p, 10);
+        wait(&mut p, 50);
         assert!(p.today() > 140, "{}", p.today());
     }
 
@@ -2292,7 +2296,7 @@ pub(crate) mod tests {
         assert!(read_ledger(&mut p).contains("ready in "));
         assert_eq!(p.cart_roads().len(), 1);
         p.go_on(0);
-        (0..road.days_to_make()).for_each(|_| p.advance(DAY_S));
+        (0..road.days_to_make()).for_each(|_| p.advance(REAL_DAY_S));
         assert_eq!(p.cart_roads()[0].1, 1.0);
         let text = read_ledger(&mut p);
         assert!(text.contains("Cart road, "), "{text}");
@@ -2324,20 +2328,24 @@ pub(crate) mod tests {
             p.county.towns[k] = t;
         }
         p.go_on(0);
-        p.advance(DAY_S);
+        p.advance(REAL_DAY_S);
         let mut desk = Desk::new(890.0, 1_800.0);
         let text = read_ledger(&mut p);
         assert!(text.contains("No boat yet"), "{text}");
         desk.click(&mut p, "Build a boat", 0.0);
         assert!(read_ledger(&mut p).contains("boat in "));
         p.go_on(0);
-        (0..BOAT_DAYS).for_each(|_| p.advance(DAY_S));
+        (0..BOAT_DAYS).for_each(|_| p.advance(REAL_DAY_S));
         assert!(p.log.iter().any(|t| t.text.contains("A new boat sails between")));
         let [f] = &p.ferries()[..] else { panic!("one lane") };
-        assert_eq!((f.boats, f.goods.clone(), f.docks[0].1), (1, [None, None], 77));
+        assert_eq!((&f.boats[..], f.docks[0].1), (&[Voyage { from: 0, gone: None, aboard: None }][..], 77));
         p.county.send(0, 1, Good::Grain, 20).expect("by boat");
-        let goods = p.ferries()[0].goods.clone();
-        assert!(goods[0].as_ref().is_some_and(|g| g.contains(" to ")) && goods[1].is_none(), "{goods:?}");
+        let boat = |p: &TownPlay| p.ferries()[0].boats[0].clone();
+        assert_eq!((boat(&p).gone, boat(&p).aboard), (None, Some("20 grain to Millbrook, 7 days".into())));
+        (0..3).for_each(|_| p.advance(REAL_DAY_S));
+        p.advance(REAL_DAY_S / 2.0);
+        assert_eq!((boat(&p).gone, boat(&p).aboard), (Some((2.5 / 6.0, 6)), Some("20 grain to Millbrook, 4 days".into())));
+        assert!(read_ledger(&mut p).contains("1 at sea"));
         assert_eq!(p.goods(), [], "nobody carries it on the water");
     }
 
@@ -2479,12 +2487,12 @@ pub(crate) mod tests {
         for (_, b) in p.county.towns[0].buildings.iter_mut() {
             b.work = b.kind.labour();
         }
-        p.advance(DAY_S);
+        p.advance(REAL_DAY_S);
         p
     }
 
     fn pass(p: &mut TownPlay, days: u32) {
-        (0..days).for_each(|_| p.advance(DAY_S));
+        (0..days).for_each(|_| p.advance(REAL_DAY_S));
     }
 
     #[test]
@@ -2935,13 +2943,13 @@ pub(crate) mod tests {
             desk.settle(&mut p);
             assert!(!says(&desk.frame(&mut p, Vec::new()), "Keep two"), "{width}");
             p.paused = false;
-            p.advance(5.0);
+            p.advance(2.5 * REAL_DAY_S);
             let day = p.town().tick;
             assert!(day > 0, "nothing holds the game up");
 
             p.turn_up_ambitions();
             desk.settle(&mut p);
-            p.advance(5.0);
+            p.advance(2.5 * REAL_DAY_S);
             assert_eq!(p.town().tick, day, "it waits while they choose");
             desk.click(&mut p, "×", 0.0);
             desk.settle(&mut p);
@@ -2968,7 +2976,7 @@ pub(crate) mod tests {
             assert!(says(&now, "Your ambitions"), "{now:?}");
             desk.click(&mut p, "Put them down", 0.0);
             assert!(!says(&desk.frame(&mut p, Vec::new()), "Your ambitions"), "{width}");
-            p.advance(5.0);
+            p.advance(2.5 * REAL_DAY_S);
             assert_eq!(p.town().tick, 2);
         }
     }
@@ -2999,7 +3007,7 @@ pub(crate) mod tests {
         desk.click(&mut p, "Carry on in it", 0.0);
         assert!(!p.cards_wait());
         p.paused = false;
-        p.advance(5.0);
+        p.advance(2.5 * REAL_DAY_S);
         assert!(p.town().tick > 0, "the world goes on");
     }
 
@@ -3871,7 +3879,7 @@ pub(crate) mod tests {
             p.order(Command::SetPosts { job, count });
         }
         p.paused = false;
-        (0..20).for_each(|_| p.advance(DAY_S));
+        (0..20).for_each(|_| p.advance(REAL_DAY_S));
         p
     }
 
@@ -3939,7 +3947,7 @@ pub(crate) mod tests {
         assert_eq!(m[0].towns.len(), 2);
         p.paused = false;
         let mut shares = Vec::new();
-        for _ in 0..200 {
+        for _ in 0..1_000 {
             p.advance(0.1);
             shares.push(p.merchants()[0].share);
         }

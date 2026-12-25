@@ -200,7 +200,7 @@ The clerics' buildings will be described later.
   has to send loads one by one. Keepers with the page of the merchants set routes up too, and end them when a town can
   do without. A decree about what is in store raises what theirs keep.
 - **Boats carry goods between docks** on the same water. Such a lane is a way like a road, open while there is a dock at
-  both ends and a boat on it. A boat takes 60 wood and 6 days, carries 300 goods a trip at 600 m a day, and has to come
+  both ends and a boat on it. A boat takes 60 wood and 6 days, carries 400 goods a trip at 600 m a day after a day of loading, and has to come
   back for more; up to 4 sail a lane. Goods take the quickest way, and what is too much for it takes the next, if that
   is no more than twice as long.
 - **Independent merchants** trade by themselves: they buy where a good is cheap and sell where it is dear, and leave

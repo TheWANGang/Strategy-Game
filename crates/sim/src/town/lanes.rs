@@ -1,15 +1,81 @@
 //! Lanes over water, from a dock to a dock. Boats sail them, which the player has built, for wood.
-//! In the [network](super::transport) a lane is a way like a road: the quickest there is, if there
-//! are boats enough. A boat takes a lot at a time, but has to come back for more.
+//! In the [network](super::transport) a lane is a way like a road: the quickest there is, if a boat lies
+//! at this end of it. A boat takes a lot at a time, but has to come back for more.
+//!
+//! Each boat is somewhere. It lies at a dock until there are goods for it, is loaded for a day,
+//! sails for some days and is then at the other end. It stays there until there is something to
+//! bring back, or goods wait where it came from: then it comes empty. All of it goes by days, and
+//! so it is the same however fast they pass and whether or not they are played in turns.
 //!
 //! Where there is a way for boats, and how long it is, comes from outside
 //! ([`County::add_lane`]), as roads do.
 
-use super::county::County;
+use super::county::{County, Shipment};
 use super::roads::{
-    BOAT_CARRIES, BOAT_DAYS, BOAT_WOOD, BOATS_GO_FURTHER, MADE_A_DAY, MOST_BOATS, Road, RoadKind,
+    BOAT_CARRIES, BOAT_DAYS, BOAT_LOADS_DAYS, BOAT_WOOD, BOATS_GO_FURTHER, LEAST_AT_SEA_DAYS,
+    MADE_A_DAY, MOST_BOATS, Road, RoadKind,
 };
 use super::{BuildingKind, Good, PlotId, Town};
+use crate::ecs::Fnv;
+
+/// A boat on a lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Boat {
+    /// Which end of the lane it lies at, or has sailed from: 0 or 1 ([`Road::ends`]).
+    pub from: usize,
+    /// Days until it sails, if goods are to be loaded.
+    pub waits: u32,
+    /// Days until it is at the other end, and how many the crossing takes. None left in a dock.
+    pub left: u32,
+    pub of: u32,
+    /// How many goods are aboard, or are to be.
+    pub load: u32,
+    /// How many crossings it has made.
+    pub trips: u32,
+}
+
+impl Boat {
+    pub(super) const NEW: Self = Self {
+        from: 0,
+        waits: 0,
+        left: 0,
+        of: 0,
+        load: 0,
+        trips: 0,
+    };
+
+    const fn is_idle(&self) -> bool {
+        self.waits == 0 && self.left == 0
+    }
+
+    const fn sails(&mut self, days: u32) {
+        (self.left, self.of) = (days, days);
+    }
+
+    pub(super) fn hash_into(&self, h: &mut Fnv) {
+        h.write_u64(self.from as u64);
+        for n in [self.waits, self.left, self.of, self.load, self.trips] {
+            h.write_u32(n);
+        }
+    }
+}
+
+/// Which boat takes some goods: the lane, by its number in [`County::roads`], the boat's place in
+/// [`Road::fleet`], and on which of its crossings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Aboard {
+    pub lane: usize,
+    pub boat: usize,
+    pub trip: u32,
+}
+
+impl Aboard {
+    pub(super) fn hash_into(self, h: &mut Fnv) {
+        h.write_u64(self.lane as u64);
+        h.write_u64(self.boat as u64);
+        h.write_u32(self.trip);
+    }
+}
 
 /// Why no boat is built. Nothing has changed then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,12 +103,88 @@ impl Road {
         if !self.open {
             return 0;
         }
+        let trip = (BOAT_LOADS_DAYS + self.at_sea()) * 2;
+        self.boats * BOAT_CARRIES / trip
+    }
+
+    /// How many days a boat is at sea from one end of a lane to the other.
+    #[must_use]
+    pub const fn at_sea(&self) -> u32 {
         let days = self
             .metres
-            .div_ceil(BOATS_GO_FURTHER)
-            .div_ceil(super::county::METRES_A_DAY);
-        let trip = if days == 0 { 2 } else { days * 2 };
-        self.boats * BOAT_CARRIES / trip
+            .div_ceil(BOATS_GO_FURTHER * super::county::METRES_A_DAY);
+        if days < LEAST_AT_SEA_DAYS {
+            LEAST_AT_SEA_DAYS
+        } else {
+            days
+        }
+    }
+
+    /// The boats that sail it, and where they are.
+    #[must_use]
+    pub fn fleet(&self) -> &[Boat] {
+        &self.fleet[..self.boats as usize]
+    }
+
+    fn end(&self, town: usize) -> usize {
+        usize::from(self.ends[0] != town)
+    }
+
+    /// The boat that would take goods that are at the dock of `town` in so many days: one that is
+    /// being loaded and sails later than that, or one that lies there.
+    pub(super) fn boat_for(&self, town: usize, days: u32) -> Option<usize> {
+        let end = self.end(town);
+        let fits = |b: &Boat| b.from == end && b.left == 0 && b.load < BOAT_CARRIES;
+        let find = |loads: bool| {
+            let mut all = self.fleet().iter();
+            all.position(|b| fits(b) && (b.waits > days && loads || b.is_idle() && !loads))
+        };
+        find(true).or_else(|| find(false))
+    }
+
+    /// Whether goods can leave `town` by it today.
+    pub(super) fn takes_from(&self, town: usize) -> bool {
+        match self.kind {
+            RoadKind::Lane => self.open && self.boat_for(town, 0).is_some(),
+            _ => self.room() > 0,
+        }
+    }
+
+    /// Boats come empty from the other end if there are too few at the dock of `town`, or on
+    /// their way to it, for so many goods.
+    pub(super) fn call_boats(&mut self, town: usize, goods: u32) {
+        let (end, days) = (self.end(town), self.at_sea());
+        let room = |b: &Boat| match (b.from == end, b.left > 0) {
+            (true, false) => BOAT_CARRIES - b.load,
+            (false, false) if b.is_idle() => 0,
+            (true, true) => 0,
+            (false, _) => BOAT_CARRIES,
+        };
+        let mut comes: u32 = self.fleet().iter().map(room).sum();
+        for b in &mut self.fleet[..self.boats as usize] {
+            if comes < goods && b.is_idle() && b.from != end {
+                b.sails(days);
+                comes += BOAT_CARRIES;
+            }
+        }
+    }
+
+    /// A day for all its boats.
+    pub(super) fn sail(&mut self) {
+        let days = self.at_sea();
+        for b in &mut self.fleet[..self.boats as usize] {
+            if b.waits > 0 {
+                b.waits -= 1;
+                if b.waits == 0 {
+                    b.sails(days);
+                }
+            } else if b.left > 0 {
+                b.left -= 1;
+                if b.left == 0 {
+                    (b.from, b.load, b.trips) = (1 - b.from, 0, b.trips + 1);
+                }
+            }
+        }
     }
 
     /// Whether goods can go by it at all.
@@ -76,6 +218,19 @@ impl County {
         lane.kind = RoadKind::Lane;
         self.roads.push(lane);
         self.see_to_docks();
+    }
+
+    /// What a boat has aboard, or is being loaded with: its lane by its number in
+    /// [`County::roads`], and its place in [`Road::fleet`].
+    #[must_use]
+    pub fn aboard(&self, lane: usize, boat: usize) -> Vec<(&Shipment, u32)> {
+        let Some(b) = self.roads.get(lane).and_then(|r| r.fleet().get(boat)) else {
+            return Vec::new();
+        };
+        let trip = b.trips;
+        let on = |s: &&Shipment| s.aboard.contains(&Aboard { lane, boat, trip });
+        let all = self.shipments.iter().filter(on);
+        all.map(|s| (s, s.amount)).collect()
     }
 
     /// The lane that goes straight from one village to another.
@@ -120,6 +275,8 @@ impl County {
         let lane = |r: &&mut Road| r.kind == RoadKind::Lane && r.other_end(from) == Some(to);
         if let Some(r) = self.roads.iter_mut().find(lane) {
             r.left = BOAT_DAYS * MADE_A_DAY;
+            // It is launched where it was built.
+            r.fleet[r.boats as usize].from = r.end(from);
         }
         Ok(())
     }

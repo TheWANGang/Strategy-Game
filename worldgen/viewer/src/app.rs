@@ -1115,8 +1115,7 @@ impl ViewerApp {
             let out = self.town.as_ref().map(TownPlay::boats).unwrap_or_default();
             self.cdlod.set_boats(world, &out);
             let ferries = self.town.as_ref().map(TownPlay::ferries).unwrap_or_default();
-            let days = self.town.as_ref().map(TownPlay::days).unwrap_or_default();
-            self.cdlod.set_ferries(world, &ferries, days);
+            self.cdlod.set_ferries(world, &ferries);
         }
         if let Some(town) = &mut self.town {
             town.at_sea = self.cdlod.goods_at_sea();

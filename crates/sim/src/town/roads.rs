@@ -5,7 +5,8 @@
 
 use super::Good;
 pub use super::balance::roads::*;
-use super::county::County;
+use super::county::{County, METRES_A_DAY};
+use super::lanes::Boat;
 use crate::ecs::{Fnv, StateHash};
 
 /// What a road is made for.
@@ -31,6 +32,8 @@ pub struct Road {
     pub used: u32,
     /// How many boats sail it, if it is a lane.
     pub boats: u32,
+    /// Where each of them is. The rest of the places are for boats still to be built.
+    pub(super) fleet: [Boat; MOST_BOATS as usize],
     /// Whether both ends of a lane have a dock. Roads are always open.
     pub open: bool,
 }
@@ -59,6 +62,7 @@ impl Road {
             left: 0,
             used: 0,
             boats: 0,
+            fleet: [Boat::NEW; MOST_BOATS as usize],
             open: true,
         }
     }
@@ -79,7 +83,7 @@ impl Road {
         match self.kind {
             RoadKind::Track => self.metres,
             RoadKind::CartRoad => self.metres.div_ceil(CARTS_GO_FURTHER),
-            RoadKind::Lane => self.metres.div_ceil(BOATS_GO_FURTHER),
+            RoadKind::Lane => (BOAT_LOADS_DAYS + self.at_sea()) * METRES_A_DAY,
         }
     }
 
@@ -139,6 +143,7 @@ impl Road {
         h.write_u32(self.left);
         h.write_u32(self.used);
         h.write_u32(self.boats);
+        self.fleet.iter().for_each(|b| b.hash_into(h));
         self.open.hash_into(h);
     }
 }

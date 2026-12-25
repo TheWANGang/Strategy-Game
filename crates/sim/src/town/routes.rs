@@ -259,6 +259,9 @@ impl County {
             let r = self.routes[k];
             let (going, amount) = self.today_on(&r);
             self.routes[k].going = going;
+            if going == Going::RoadFull {
+                self.call_boats(r.from, r.to);
+            }
             if amount > 0 && self.towns[r.from].take_stock(r.good, amount) {
                 self.dispatch(Load {
                     from: r.from,

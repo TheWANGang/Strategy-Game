@@ -161,7 +161,7 @@ impl TownPlay {
             return Some((RUSHES, TURN_PACES[TURN_PACES.len() - 1]));
         }
         let paces: &[f32] = if self.is_by_turns() { &TURN_PACES } else { &PACES };
-        self.is_running().then(|| (self.speeds()[self.speed] / DAY_S, paces[self.speed]))
+        self.is_running().then(|| (self.speeds()[self.speed] / if self.is_by_turns() { DAY_S } else { REAL_DAY_S }, paces[self.speed]))
     }
 
     /// Pauses, or goes on. Before a turn it starts it.
