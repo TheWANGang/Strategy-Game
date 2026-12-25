@@ -6,22 +6,11 @@
 //! town ([`super::hall::Aim`]), then a decree, and only then what a keeper would do by habit. A
 //! page that the player has kept is not touched by a decree.
 
+pub use super::balance::decrees::*;
 use super::county::County;
 use super::hall::{Duty, Person, Trait};
 use super::{BuildingKind, Class, Event, Good, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
-
-/// How many decrees stand at a time.
-pub const MOST_DECREES: usize = 3;
-/// Days' worth in store that [`Decree::Food`] and [`Decree::Firewood`] ask for. Food goes bad.
-pub const FOOD_DAYS: u32 = 30;
-pub const FIREWOOD_DAYS: u32 = 60;
-/// How many more a keeper works towards, so that it is still so when more people come.
-const TO_SPARE_DAYS: u32 = 20;
-/// How much more, or less, those with a mind of their own on taxes take than is decreed.
-const OWN_MIND: u16 = 20;
-/// The most houses that one decree asks for.
-pub const MOST_HOUSES: u32 = 50;
 
 /// What the player wants of all towns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

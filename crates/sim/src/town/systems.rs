@@ -1,15 +1,13 @@
 //! The village demo's rules, in the order [`schedule`] runs them, once a day.
 
+#[allow(clippy::wildcard_imports)]
+use super::balance::systems::*;
 use super::components::{
     BuildingKind, Class, GRAIN_PER_MEAT, Good, Group, Job, Lessons, Mood, Need, Stage,
 };
 use super::market::{self, Basket};
 use super::{Event, LEAVES_AFTER, NEWCOMER_EVERY, SCARCE, SCHOOLED, TOWNHOUSE_BEDS, Town, met};
 use crate::ecs::{Entity, Permille, Schedule};
-
-/// How far a need recovers, and wears away, in a day at most.
-const RECOVERS: Permille = Permille::new(100);
-const WEARS: Permille = Permille::new(60);
 
 /// The rules, in order. Changing the order changes the game.
 #[must_use]

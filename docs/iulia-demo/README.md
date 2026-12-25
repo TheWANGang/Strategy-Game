@@ -40,14 +40,20 @@ You can play for secret ambitions: press the cards by the clock, and keep two of
 a bell rings whenever anybody fulfils one. Seven of the twelve cannot be fulfilled yet,
 and say so, so the game does not ask you to. The old village, The lettered town, The long line, The full market and The quiet hand can.
 
-The game starts paused, with one village: 8 peasants, 2 houses and some supplies. Later you can found
+The game is played in turns of a season. Nothing moves until you press **Next turn**; then the days go by at the
+speed you choose while you go on giving orders, until they are over or you press **End turn**, which lets the rest go by in a
+moment. A short report says what changed and what needs you. Under Settings a turn can be anything from 4 days (Marathon) to a
+year (Fastest), or you can play in real time.
+
+It starts with one village: 8 peasants, 2 houses and some supplies. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
 its merchant is already in your village.
 
 | Control | Does |
 |---------|------|
+| Enter | Start the next turn, or end this one |
 | Space | Pause and go on |
-| 1 / 2 / 3 | Speed: 1×, 3×, 10× |
+| 1 / 2 / 3 / 4 | Speed: 1×, 2×, 3×, 5× (in real time 1×, 3×, 10×) |
 | A tab on the left | Open its window, or close it. Drag a window to move it |
 | B, or the arrow on the drawer | Fold the buildings away, or out |
 | V, or one of your towns' banners at the top | Go to the next town, or to that one |
@@ -588,6 +594,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 
 ## For developers
 
+- **Balance:** the numbers of the rules are in [`balance.rs`](../../crates/sim/src/town/balance.rs), those of turns at the top of [`turns.rs`](../../worldgen/viewer/src/town/turns.rs).
 - **Rules:** [`crates/sim/src/town`](../../crates/sim/src/town/mod.rs), pure and deterministic, one
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.

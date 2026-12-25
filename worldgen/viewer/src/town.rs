@@ -28,6 +28,7 @@ mod hand;
 mod ledger;
 mod reasons;
 mod towns;
+mod turns;
 mod views;
 mod workplace;
 
@@ -40,6 +41,8 @@ pub use desk::{FAR_M, Land, Map, View};
 use hall::duty_name;
 use ledger::Page;
 use towns::Scout;
+pub use turns::Tempo;
+use turns::Turns;
 pub use views::Survey;
 
 /// How long a day lasts at normal speed.
@@ -341,6 +344,7 @@ pub struct TownPlay {
     views: views::Views,
     /// Everybody's ambitions, once they are dealt.
     table: Option<ambitions::Table>,
+    turns: Turns,
 }
 
 impl TownPlay {
@@ -374,6 +378,7 @@ impl TownPlay {
             desk: desk::Desktop::default(),
             views: views::Views::default(),
             table: None,
+            turns: Turns::default(),
         }
     }
 
@@ -650,11 +655,9 @@ impl TownPlay {
 
     /// Lets `dt` seconds pass.
     pub fn advance(&mut self, dt: f32) {
-        if self.paused || self.cards_wait() {
-            return;
-        }
-        self.people_s += f64::from(dt.min(0.25) * PACES[self.speed]);
-        self.owed += dt * SPEEDS[self.speed] / DAY_S;
+        let Some((days, pace)) = self.passing().filter(|_| !self.cards_wait()) else { return };
+        self.people_s += f64::from(dt.min(0.25) * pace);
+        self.owed += dt * days;
         for _ in 0..MOST_DAYS {
             if self.owed < 1.0 {
                 break;
@@ -693,7 +696,7 @@ impl TownPlay {
                 self.write(d.to, what, Tone::Good);
             }
             self.judge_ambitions();
-            if self.cards_wait() {
+            if self.turn_is_over() || self.cards_wait() {
                 self.owed = 0.0;
                 break;
             }
@@ -885,11 +888,15 @@ impl TownPlay {
             self.turn_up_ambitions();
         }
         if i.key_pressed(egui::Key::Space) {
-            self.paused = !self.paused;
+            self.pause_or_go_on();
         }
-        for (n, key) in [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3].into_iter().enumerate() {
+        if self.is_by_turns() && i.key_pressed(egui::Key::Enter) {
+            self.next();
+        }
+        let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4];
+        for (n, key) in keys.into_iter().enumerate().take(self.speeds().len()) {
             if i.key_pressed(key) {
-                (self.speed, self.paused) = (n, false);
+                self.go_on(n);
             }
         }
         if i.key_pressed(egui::Key::L) {
@@ -1543,8 +1550,11 @@ mod tests {
         (village(0), village(4))
     }
 
+    /// In real time.
     fn play() -> TownPlay {
-        TownPlay::new(1, villages().0, Resources::default(), |_| 1.0)
+        let mut p = TownPlay::new(1, villages().0, Resources::default(), |_| 1.0);
+        p.set_tempo(Tempo::RealTime);
+        p
     }
 
     /// Two villages: the second founded from the first, 1500 m from it.
@@ -1582,6 +1592,111 @@ mod tests {
         let was = p.town().tick;
         p.advance(1000.0);
         assert!(p.town().tick - was <= u64::from(MOST_DAYS) + 1, "a long stall is not made up for");
+    }
+
+    /// By turns, at the usual speed.
+    fn play_by_turns() -> (TownPlay, Desk) {
+        let mut desk = Desk::new(1_600.0, 900.0);
+        desk.look.tempo = Tempo::default();
+        let mut p = play();
+        desk.frame(&mut p, Vec::new());
+        (p, desk)
+    }
+
+    fn wait(p: &mut TownPlay, seconds: u32) {
+        (0..seconds * 10).for_each(|_| p.advance(0.1));
+    }
+
+    #[test]
+    fn a_turn_starts_and_ends_when_the_player_says_or_with_its_days() {
+        let (mut p, mut desk) = play_by_turns();
+        wait(&mut p, 60);
+        assert_eq!(p.today(), 0, "nothing moves before the first turn");
+        p.next();
+        wait(&mut p, 5);
+        let day = p.today();
+        assert!((1..5).contains(&day), "{day}: at normal speed");
+        // Orders are heard while it runs, and it can be paused.
+        p.order(Command::SetPosts { job: Job::Builder, count: 3 });
+        assert_eq!((p.town().posts(Job::Builder), p.refusal.is_none()), (3, true));
+        p.pause_or_go_on();
+        wait(&mut p, 5);
+        assert_eq!(p.today(), day);
+        assert!(!p.shows_report());
+        p.tool = Some(Tool::Demolish);
+        p.refusal = Some("Something already stands there".into());
+        p.next();
+        wait(&mut p, 2);
+        assert_eq!((p.tool, &p.refusal), (None, &None), "an old refusal is no news");
+        assert_eq!(p.today(), SEASON_DAYS, "the rest goes by at once, and no more");
+        assert!(p.shows_report());
+        desk.frame(&mut p, Vec::new());
+        let said = desk.frame(&mut p, Vec::new());
+        for text in ["Turn 1 is over", "Spring, year 1", "What needs you", "Next turn"] {
+            assert!(said.iter().any(|t| t.0 == text), "{text} in {said:?}");
+        }
+        wait(&mut p, 60);
+        assert_eq!(p.today(), SEASON_DAYS, "it waits for the player");
+        p.go_on(3);
+        assert!(!p.shows_report());
+        wait(&mut p, 60);
+        assert_eq!(p.today(), 2 * SEASON_DAYS, "it ends by itself");
+    }
+
+    #[test]
+    fn one_press_goes_on_to_the_next_turn() {
+        let (mut p, mut desk) = play_by_turns();
+        desk.click(&mut p, "Next turn", 0.0);
+        desk.click(&mut p, "End turn", 0.0);
+        wait(&mut p, 2);
+        assert_eq!((p.today(), p.shows_report()), (SEASON_DAYS, true));
+        desk.click(&mut p, "Next turn", 0.0);
+        wait(&mut p, 3);
+        assert!(p.today() > SEASON_DAYS && !p.shows_report());
+        // On a phone the buttons are on another clock.
+        let (mut p, _) = play_by_turns();
+        let mut phone = Desk::new(390.0, 844.0);
+        phone.look.tempo = Tempo::default();
+        phone.click(&mut p, "Next turn", 0.0);
+        phone.click(&mut p, "1×", 0.0);
+        assert_eq!((p.is_running(), p.speed), (true, 1));
+    }
+
+    #[test]
+    fn turns_can_be_longer_or_shorter_and_keep_in_step_with_the_seasons() {
+        let (mut p, mut desk) = play_by_turns();
+        let mut turn = |p: &mut TownPlay, name: &str| {
+            desk.look.tempo = Tempo::named(name).expect("one of them");
+            desk.frame(p, Vec::new());
+            p.next();
+            p.next();
+            wait(p, 6);
+            p.today()
+        };
+        assert_eq!(turn(&mut p, "Marathon"), 4);
+        assert_eq!(turn(&mut p, "Standard"), 12);
+        assert_eq!(turn(&mut p, "Epic"), 18);
+        assert_eq!(turn(&mut p, "Quick"), 24);
+        assert_eq!(turn(&mut p, "Quick"), 48);
+        assert_eq!(turn(&mut p, "Fastest"), 96);
+        // Real time knows no turns.
+        desk.look.tempo = Tempo::RealTime;
+        desk.frame(&mut p, Vec::new());
+        assert!(p.paused);
+        p.go_on(2);
+        wait(&mut p, 10);
+        assert!(p.today() > 140, "{}", p.today());
+    }
+
+    #[test]
+    fn a_report_calls_the_days_by_their_season() {
+        use turns::span;
+        assert_eq!(span(0, 12), "Spring, year 1");
+        assert_eq!(span(0, 4), "Spring 1 to 4, year 1");
+        assert_eq!(span(48, 72), "Spring to summer, year 2");
+        assert_eq!(span(0, 48), "Year 1");
+        assert_eq!(span(0, 96), "Years 1 to 2");
+        assert_eq!(span(8, 24), "Spring 9 to summer 12, year 1");
     }
 
     #[test]
@@ -1675,7 +1790,7 @@ mod tests {
 
     impl Desk {
         fn new(width: f32, height: f32) -> Self {
-            let (ctx, look) = (egui::Context::default(), Look::default());
+            let (ctx, look) = (egui::Context::default(), Look { tempo: Tempo::RealTime, ..Look::default() });
             Self { style: Style::new(&ctx, look), ctx, look, asks: ledger::Asks::default(), size: egui::vec2(width, height) }
         }
 
@@ -1817,7 +1932,7 @@ mod tests {
         p.settings = true;
         desk.click(&mut p, "The town's own", 0.0);
         desk.click(&mut p, "Fjord", 0.0);
-        assert_eq!(desk.look, Look { size: None, dress: Some(Dress::Fjord) });
+        assert_eq!((desk.look.size, desk.look.dress), (None, Some(Dress::Fjord)));
         desk.click(&mut p, "End the demo", 0.0);
         assert!(desk.asks.end && !desk.asks.tools);
     }
@@ -2982,11 +3097,31 @@ mod tests {
                 shoot(&mut p, "pc-workshop", usual, PC);
                 shoot(&mut p, "small-workshop", usual, [1024, 640]);
             });
+            s.spawn(move || {
+                let (mut p, _) = play_by_turns();
+                for (kind, plot) in [(BuildingKind::House, 3), (BuildingKind::WoodcuttersHut, 4)] {
+                    p.order(Command::Build { plot: PlotId(plot), kind });
+                }
+                for size in [("pc", PC), ("phone", PHONE), ("small", [1280, 720])] {
+                    p.open = size.0 != "phone";
+                    shoot(&mut p, &format!("{}-turn-first", size.0), usual, size.1);
+                }
+                p.next();
+                p.next();
+                wait(&mut p, 2);
+                for size in [("pc", PC), ("phone", PHONE), ("small", [1280, 720])] {
+                    p.open = size.0 != "phone";
+                    shoot(&mut p, &format!("{}-turn-report", size.0), usual, size.1);
+                }
+                p.next();
+                wait(&mut p, 9);
+                shoot(&mut p, "pc-turn-running", usual, PC);
+            });
             for (name, size, look) in [("small", [1024, 640], 100), ("large", [2560, 1440], 100), ("half", PC, 50), ("half-again", PC, 150)] {
                 s.spawn(move || {
                     let mut p = play_busy();
                     p.open_page(Page::Work);
-                    shoot(&mut p, &format!("pc-{name}"), Look { size: Some(look), dress: None }, size);
+                    shoot(&mut p, &format!("pc-{name}"), Look { size: Some(look), ..Look::default() }, size);
                 });
             }
             s.spawn(move || {

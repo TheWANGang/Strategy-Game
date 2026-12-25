@@ -1,5 +1,7 @@
 //! Components of the village demo. Each is plain data; the rules live in [`super::systems`].
 
+use super::balance::building;
+pub use super::balance::people::*;
 use super::market::{Books, POCKET};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
@@ -88,18 +90,6 @@ impl Resources {
         self.0[r as usize]
     }
 }
-
-/// Grain animals eat for each unit of meat they give.
-pub const GRAIN_PER_MEAT: u32 = 3;
-
-/// How many beers one grain makes.
-pub const BEER_PER_GRAIN: u32 = 4;
-
-/// How many drinks of cider one fruit makes.
-pub const CIDER_PER_FRUIT: u32 = 4;
-
-/// How many crafts one stone and one wood make.
-pub const CRAFTS_PER_LOT: u32 = 10;
 
 /// How far a player has come, which decides what they may build. It never goes back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -206,84 +196,46 @@ impl BuildingKind {
     /// Days of one builder's work it takes to put up.
     #[must_use]
     pub const fn labour(self) -> u32 {
-        match self {
-            Self::House | Self::Townhouse => 24,
-            Self::Farm | Self::Orchard | Self::AnimalFarm => 20,
-            Self::WoodcuttersHut | Self::HuntsmansCabin | Self::Fishery => 16,
-            Self::Church | Self::GuildHall => 90,
-            Self::TradingPost => 60,
-            Self::Quarry | Self::IronMine => 30,
-            Self::Brewery
-            | Self::Alehouse
-            | Self::Workshop
-            | Self::Blacksmith
-            | Self::Schoolhouse
-            | Self::CiderPress
-            | Self::Urban => 40,
-        }
+        building(self).labour
     }
 
     /// The wood it takes, paid when it is started.
     #[must_use]
     pub const fn wood(self) -> u32 {
-        match self {
-            Self::House
-            | Self::WoodcuttersHut
-            | Self::HuntsmansCabin
-            | Self::Fishery
-            | Self::Urban => 0,
-            Self::Farm | Self::Orchard | Self::AnimalFarm => 10,
-            Self::Church
-            | Self::GuildHall
-            | Self::Quarry
-            | Self::IronMine
-            | Self::Brewery
-            | Self::Alehouse
-            | Self::Workshop
-            | Self::Blacksmith
-            | Self::Schoolhouse
-            | Self::CiderPress => 60,
-            Self::TradingPost => 120,
-            Self::Townhouse => 4,
-        }
+        building(self).wood
     }
 
     /// The stone it takes, paid with the wood.
     #[must_use]
     pub const fn stone(self) -> u32 {
-        match self {
-            Self::Townhouse => 4,
-            Self::Schoolhouse => 20,
-            Self::Urban => 40,
-            Self::Brewery | Self::Alehouse | Self::Workshop | Self::Blacksmith => 60,
-            _ => 0,
-        }
+        building(self).stone
     }
 
     /// Who works there and how many it takes to run it fully, if anybody does. With fewer it
     /// does its share.
     #[must_use]
     pub const fn places(self) -> Option<(Job, u32)> {
-        match self {
-            Self::Farm => Some((Job::Farmer, 4)),
-            Self::Orchard => Some((Job::TreeKeeper, 4)),
-            Self::AnimalFarm => Some((Job::Herder, 2)),
-            Self::WoodcuttersHut => Some((Job::Woodcutter, 2)),
-            Self::HuntsmansCabin => Some((Job::Hunter, 3)),
-            Self::Fishery => Some((Job::Fisher, 2)),
-            Self::Church => Some((Job::Priest, 2)),
-            Self::Quarry => Some((Job::Digger, 10)),
-            Self::CiderPress => Some((Job::CiderMaker, 2)),
-            Self::Brewery => Some((Job::Brewer, 2)),
-            Self::Alehouse => Some((Job::Bartender, 2)),
-            Self::Workshop => Some((Job::Crafter, 4)),
-            Self::IronMine => Some((Job::Miner, 10)),
-            Self::Blacksmith => Some((Job::Smith, 2)),
-            Self::Schoolhouse => Some((Job::Teacher, 2)),
+        let job = match self {
+            Self::Farm => Job::Farmer,
+            Self::Orchard => Job::TreeKeeper,
+            Self::AnimalFarm => Job::Herder,
+            Self::WoodcuttersHut => Job::Woodcutter,
+            Self::HuntsmansCabin => Job::Hunter,
+            Self::Fishery => Job::Fisher,
+            Self::Church => Job::Priest,
+            Self::Quarry => Job::Digger,
+            Self::CiderPress => Job::CiderMaker,
+            Self::Brewery => Job::Brewer,
+            Self::Alehouse => Job::Bartender,
+            Self::Workshop => Job::Crafter,
+            Self::IronMine => Job::Miner,
+            Self::Blacksmith => Job::Smith,
+            Self::Schoolhouse => Job::Teacher,
             Self::House | Self::TradingPost | Self::Townhouse | Self::Urban | Self::GuildHall => {
-                None
+                return None;
             }
-        }
+        };
+        Some((job, building(self).staff))
     }
 
     /// What it makes, if it makes a good.
@@ -340,25 +292,7 @@ impl BuildingKind {
     /// eats one of each kind of food they have, and a home burns one wood.
     #[must_use]
     pub const fn output(self) -> u32 {
-        match self {
-            Self::Farm => 18,
-            Self::Orchard => 12,
-            // A blacksmith's tools do for ten farms.
-            Self::WoodcuttersHut | Self::AnimalFarm | Self::Fishery | Self::Blacksmith => 10,
-            // Twice the other meat, while the game lasts.
-            // The iron of a mine keeps two blacksmiths going.
-            Self::HuntsmansCabin | Self::IronMine => 20,
-            Self::Quarry | Self::Brewery | Self::CiderPress => 40,
-            Self::Workshop => 60,
-            Self::House
-            | Self::Church
-            | Self::TradingPost
-            | Self::Townhouse
-            | Self::Alehouse
-            | Self::Schoolhouse
-            | Self::Urban
-            | Self::GuildHall => 0,
-        }
+        building(self).output
     }
 
     /// What else comes of the work in a day, fully staffed, whatever the land is like. It goes up
@@ -703,9 +637,6 @@ impl Lessons {
     pub const COUNT: usize = 4;
 }
 
-/// How much more work people do for each level of education, in thousandths of a day's work.
-pub const PER_LEVEL: u32 = 100;
-
 impl Education {
     /// How many levels it is above none.
     #[must_use]
@@ -774,11 +705,6 @@ impl Kind {
         self.education >= Education::Basic
     }
 }
-
-/// How happy people are who have all they cannot live without, and nothing else.
-pub const FROM_NEEDS: Permille = Permille::new(350);
-/// How much happier people are for having something that they enjoy and do not ask for.
-pub const PLEASURE: Permille = Permille::new(50);
 
 /// A group of people of one kind. What cannot be counted off in whole people, how well each
 /// need is met and how long life has been too hard, is held as the average over the group; it

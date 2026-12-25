@@ -123,7 +123,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - With no tool in hand, a click or a tap on a building opens a card on how it is doing (`src/town/workplace.rs`): who works there, what
   they make, use and are paid, what is in store, and what holds it back. The rules count people by job and goods by village, so where
   there are several of a kind the card gives figures for all of them together, and says so. A click on open ground or Esc closes it.
-- It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
+- It is played by turns of a season: Enter starts one and ends it, Space pauses, 1 to 4 set the speed (1×, 2×, 3×, 5×). Settings has longer and shorter turns, and real time. The numbers are in `src/town/turns.rs`. Pick a building, then click a marked plot;
   right-click, Esc or a tap on the seal puts the tool away. A building that cannot go up anywhere yet
   says why on its button, and in full with what would help when it is picked (`src/town/reasons.rs`).
 - The cards by the clock, or C, deal you four secret ambitions, of which you keep two and throw the others away. After that they show yours.

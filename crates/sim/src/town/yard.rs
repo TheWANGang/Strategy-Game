@@ -8,24 +8,10 @@
 //! Behind a townhouse the player can have a workshop put up instead. It is one more place to do a
 //! job that is otherwise done in a building of its own, filled and paid like any other.
 
+pub use super::balance::yard::*;
 use super::components::{Building, BuildingKind, GRAIN_PER_MEAT, Good, Job, PlotId, Resource};
-use super::{CommandError, Event, KEPT_DAYS, Town};
+use super::{CommandError, Event, Town};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
-
-/// The least land behind a house that a yard fits on, in square metres.
-pub const LEAST_LAND: u32 = 150;
-/// More land than this is more than a household can look after.
-pub const MOST_LAND: u32 = 400;
-/// Days until a new yard gives all it can. It gives nothing before.
-pub const YARD_DAYS: u32 = 30;
-/// Every so many days one household that has done nothing with its land yet sees to it.
-const CHOOSES_EVERY: u64 = 5;
-/// With less grain than this for everybody, in days, households grow food before anything else.
-const PLENTY_DAYS: u32 = 2 * KEPT_DAYS;
-/// The wood that a workshop behind a house takes, and as much stone, paid when it is begun.
-pub const WORKSHOP_COST: u32 = 20;
-/// How many work in one.
-pub const WORKSHOP_PLACES: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum YardKind {
