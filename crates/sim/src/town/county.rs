@@ -405,6 +405,7 @@ impl County {
             h.write_u8(r.good as u8);
             h.write_u32(r.amount);
             h.write_u32(r.pays);
+            r.by_keeper.hash_into(&mut h);
         }
         for k in &self.neighbours {
             h.write_u64(*k as u64);
