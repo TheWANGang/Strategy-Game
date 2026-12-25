@@ -61,10 +61,12 @@ its merchant is already in your village.
 The tabs on the left are People, Work, Stores, Merchants and Chronicle. A guild hall adds one. The buildings are in the drawer
 below them. The panel over them is about the town in the middle of the view, and everything takes that town's style, which for
 now goes by its climate. Zoom out and it sums up all your towns, and the tab
-Balance sheet shows what each earns, who lives there, how many can read and how happy they are; click a town's name in it to go there. Go close to land where nobody lives, and a card says what is
+Balance sheet shows what each earns, who lives there, how many can read and how happy they are. The other tabs have a row for each
+town there. Click a town's name in any of them to go there. Go close to land where nobody lives, and a card says what is
 there and which towns a new one would be joined to.
 
-On a narrow window, as on a phone, all this is in a ledger on the right instead, which L folds away.
+On a narrow window, as on a phone, all this is in a ledger on the right instead, which L folds away. T, or "All" in it, has all your towns
+on one page, once you have two.
 
 - **Put up buildings, and people staff them.** Each opens posts; + and − open more or fewer. People pick jobs
   themselves: the best paid of what is open to them. Those without one gather their own food and wood.
@@ -90,6 +92,8 @@ On a narrow window, as on a phone, all this is in a ledger on the right instead,
 - **Build houses on large plots.** With "House" in hand, pointing at a plot says how much land is left for a yard.
   A household grows vegetables, keeps a few animals or plants fruit trees there, by what the village lacks. Click the house to
   choose for it.
+- **Put a workshop behind a townhouse.** Click the townhouse and choose a brewhouse, a smithy or a craft shop. It takes less wood
+  and stone than a building of its own, and no plot, but has room for only one worker.
 - **An animal farm** turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
 - **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the Chronicle
@@ -111,6 +115,11 @@ On a narrow window, as on a phone, all this is in a ledger on the right instead,
 - **Your neighbour asks for goods too.** Send them from a trading post, and you are paid when they arrive.
 - **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
   Tell them what to work towards, if you like: more people, goods or money, or happier people.
+- **A mayor founds the next village.** Whoever keeps every page of a town hall is its mayor. When the town has no plots left, they pick a
+  place next door and send 8 settlers ten days later. A card asks whether they should go now or stay here. One of the
+  settlers leads the new village: they build a guild hall and keep it, until you take a page back.
+- **To look after several towns,** zoom out. Work tells how long food and wood last in each, and on The Hall you say what each
+  should work towards.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A town's banner has a red mark when life there is too hard.
 - Hover over things for their numbers.
@@ -126,7 +135,7 @@ On a narrow window, as on a phone, all this is in a ledger on the right instead,
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
-| Yards behind houses with land to spare | Done, for food. Workshops there are not started |
+| Yards behind houses with land to spare | Done: food, and workshops behind townhouses |
 | Money: a market, savings tax by class, salaries by job, by hand or automatic | Done |
 | Prices that follow supply and demand | Done |
 | Food that goes bad | Done, but not on the road |
@@ -138,6 +147,7 @@ On a narrow window, as on a phone, all this is in a ledger on the right instead,
 | Urbanised fields | Done |
 | Clerics, universities | Not started: only teachers get a high education, by themselves |
 | Guild hall, its keeper and the town hall | Done, up to mayor. Governors are not started |
+| Towns whose mayors found more, and a ledger of all of them | Done |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
 | Merchants who trade between villages | Done |
@@ -332,6 +342,10 @@ its share.
   where there are fewer people than beds. Households choose by themselves, one every 5 days: vegetables while there is less than
   10 days' grain, and otherwise whichever of fruit and meat there is least of. What the player chooses stays. So does the yard
   when the house becomes a townhouse.
+- **Townhouse:** on such a plot it can have a **workshop** instead of the yard, if the player chooses one: a brewhouse (20 beer a
+  day), a smithy (5 tools) or a craft shop (15 crafts). It costs 20 wood and 20 stone, is ready in 30 days without builders, and
+  has a place for one worker, who takes what a worker in the full building does. The size of the yard makes no difference.
+  Households never start one by themselves. What was paid is not given back when it goes.
 - **Farm, orchard, animal farm:** placed automatically if more people are needed there.
 - **Church:** if a priest is requested and no pop with basic education is available, pops
   educate themselves to fill the role, one at a time.
@@ -541,7 +555,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 1. What are shenanigans, and how likely are they?
 2. Which decrees and laws are there?
 3. Where do refugees go?
-4. What else does a house do, besides housing a family? Food from its yard is a first answer. Should townhouses have workshops there?
+4. What else does a house do, besides housing a family? Food from its yard, or a workshop behind a townhouse, is a first answer.
 5. Is water a need of its own? Pops can't live without it, but no class lists it.
 6. Which animals are kept, do they give more than meat, and are sausages made from it? Is 3 grain
    for 1 meat too dear, now that fruit does as well?

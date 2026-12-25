@@ -902,6 +902,9 @@ fn parcel_change(text: &str) -> Option<(usize, settlement::ParcelState)> {
         Some("garden") => Some((settlement::Behind::Garden, 100)),
         Some("pen") => Some((settlement::Behind::Pen, 100)),
         Some("fruittrees") => Some((settlement::Behind::FruitTrees, 100)),
+        Some("brewhouse") => Some((settlement::Behind::Brewhouse, 100)),
+        Some("smithy") => Some((settlement::Behind::Smithy, 100)),
+        Some("craftshop") => Some((settlement::Behind::CraftShop, 100)),
         Some(_) => return None,
     };
     Some((parcel, settlement::ParcelState { purpose, level, condition, yard }))

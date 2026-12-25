@@ -24,6 +24,8 @@ const PANEL: f32 = 582.0;
 const PANEL_HIGH: f32 = 114.0;
 /// A heading with its edging.
 const HEAD: f32 = 44.0 + EDGING;
+/// Those about all towns at once, while the camera is far from any.
+const FAR_TABS: [Page; 7] = [Page::Realm, Page::People, Page::Work, Page::Building, Page::Merchants, Page::Hall, Page::Chronicle];
 const TABS_TOP: f32 = 128.0;
 const TAB: Vec2 = vec2(212.0, 60.0);
 /// How far the tab of an open window stands out.
@@ -76,8 +78,8 @@ pub(super) struct Desktop {
     pub(super) away: bool,
     /// The open windows, the first one opened first.
     pub(super) windows: Vec<Page>,
-    /// The balance sheet is open.
-    pub(super) books: bool,
+    /// The same, of those about all towns at once.
+    far: Vec<Page>,
     /// Only the heading of the drawer is to be seen.
     folded: bool,
     /// Something has happened since the chronicle was last open.
@@ -187,8 +189,10 @@ impl TownPlay {
     }
 
     pub(super) fn open_page(&mut self, page: Page) {
-        if page == Page::Realm {
-            self.desk.books = true;
+        if self.desk.away {
+            if !self.desk.far.contains(&page) {
+                self.desk.far.push(page);
+            }
             return;
         }
         (self.page, self.open) = (page, true);
@@ -204,6 +208,7 @@ impl TownPlay {
     }
 
     pub(super) fn show_desk(&mut self, ctx: &Context, pen: Pen, look: &mut Look) -> ledger::Asks {
+        self.all = self.desk.away;
         let notes = self.notes();
         let right = self.desk_clock(ctx, pen);
         self.panel(ctx, pen);
@@ -233,6 +238,7 @@ impl TownPlay {
         } else {
             self.building_card(ctx, pen);
         }
+        self.settlers_card(ctx, pen);
         self.ambitions(ctx, pen);
         asks
     }
@@ -512,7 +518,7 @@ impl TownPlay {
     fn desk_tabs(&mut self, ctx: &Context, pen: Pen, bottom: f32, notes: &[Note]) {
         let k = pen.k;
         let screen = ctx.content_rect();
-        let here: Vec<Page> = Page::TABS.into_iter().chain([Page::Realm]).filter(|p| self.has_window(*p)).collect();
+        let here: Vec<Page> = if self.desk.away { &FAR_TABS[..] } else { &Page::TABS[..] }.iter().copied().filter(|p| self.has_window(*p)).collect();
         let top = screen.top() + TABS_TOP * k;
         // Closer together where there is less room.
         let step = ((bottom - top - 8.0 * k) / here.len() as f32).clamp(44.0 * k, 70.0 * k);
@@ -553,40 +559,40 @@ impl TownPlay {
     }
 
     fn has_window(&self, page: Page) -> bool {
-        if self.desk.away || page == Page::Realm {
-            return self.desk.away && page == Page::Realm;
+        if self.desk.away {
+            return page == Page::Realm || self.is_at_all() && self.page_is_here(page);
         }
         self.page_is_here(page) && (page != Page::Work || self.is_ours())
     }
 
     fn is_open(&self, page: Page) -> bool {
-        if page == Page::Realm { self.desk.books } else { self.desk.windows.contains(&page) }
+        if self.desk.away { &self.desk.far } else { &self.desk.windows }.contains(&page)
     }
 
     fn close_page(&mut self, page: Page) {
-        self.desk.books &= page != Page::Realm;
-        self.desk.windows.retain(|p| *p != page);
+        let open = if self.desk.away { &mut self.desk.far } else { &mut self.desk.windows };
+        open.retain(|p| *p != page);
     }
 
     /// `floor` is where the drawer begins.
     fn windows(&mut self, ctx: &Context, pen: Pen, floor: f32, notes: &[Note]) {
-        self.desk.news &= self.desk.away || !self.desk.windows.contains(&Page::Chronicle);
+        self.desk.news &= !self.is_open(Page::Chronicle);
         let room = ctx.content_rect().width() / pen.k;
         let mut x = WINDOW.x;
-        let mut all = self.desk.windows.clone();
-        all.push(Page::Realm);
+        let all = if self.desk.away { self.desk.far.clone() } else { self.desk.windows.clone() };
         for (n, page) in all.into_iter().enumerate() {
             if !self.has_window(page) || !self.is_open(page) {
                 continue;
             }
             let wide = match page {
-                Page::Work => 610.0,
+                Page::Work if !self.desk.away => 610.0,
                 Page::Stores => 582.0,
                 Page::Chronicle => 460.0,
                 Page::Realm => 850.0,
                 _ => 500.0,
             };
             let title = match page {
+                Page::Work if self.desk.away => "Goods and work",
                 Page::Work => "Work and pay",
                 _ => page.looks().0,
             };
@@ -603,7 +609,7 @@ impl TownPlay {
         let small = pen.at(pen.k * PAGE);
         match page {
             Page::Stores => self.stores(ui, pen),
-            Page::Work => {
+            Page::Work if !self.desk.away => {
                 small.space(ui, 6.0);
                 self.keepers_strip(ui, small, page);
                 self.work(ui, small, false);
