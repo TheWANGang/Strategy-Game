@@ -1147,7 +1147,9 @@ impl ViewerApp {
                     let towns = self.cdlod.settlements().to_vec();
                     rail.click(world, cell_m, &towns);
                 } else if response.secondary_clicked() {
-                    rail.put_tool_away();
+                    if !rail.undo_draft() {
+                        rail.put_tool_away();
+                    }
                 }
             }
             if self.rail.as_ref().is_some_and(|r| r.dirty) {
