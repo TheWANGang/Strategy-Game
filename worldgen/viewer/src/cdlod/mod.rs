@@ -1439,7 +1439,7 @@ impl CdlodRenderer {
     }
 
     /// The river segments as drawn (levels from the ground, once settled).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(feature = "ui", not(target_arch = "wasm32")))]
     pub fn drawn_rivers(&self) -> &[RiverSegment] {
         &self.river_segs[..self.river_count as usize]
     }
