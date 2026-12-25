@@ -97,6 +97,7 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
   page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post.
 - **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page of the
   ledger. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
+  Tell them what to work towards, if you like: more people, goods or money, or happier people.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A village's name in the ledger turns red when life there is too hard.
 - Hover over things in the ledger for their numbers.
@@ -365,6 +366,15 @@ What is decided, and why, is proposed in [ADR 0043](../adr/game-design/0043-the-
 - A room takes 90 days of looking after a page. With all four the hall is a town hall, and its keeper is mayor while they have every page.
 - What the player strikes out, sets or takes down on a page they look after is left alone for 60 days.
 - Letting the keeper go gives every page back, and others come forward.
+
+The player can give the keeper an aim, on top of what they are like:
+
+| Aim | What they do |
+|-----|--------------|
+| More people | Houses first, more beds kept free, three buildings at once, not two |
+| More goods | The same, and a quarry, a schoolhouse, and what makes drinks, crafts and tools |
+| More money | 30% more savings tax, houses, and one builder while nothing is going up |
+| Happier people | Company, varied food, drinks and crafts first, and 1% savings tax |
 
 | Trait | What they do |
 |-------|--------------|
