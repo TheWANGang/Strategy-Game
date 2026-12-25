@@ -154,6 +154,9 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
     }
     // Movers are looked up where the frames' clock has them.
     r.time_override_s = Some(100.0);
+    if sites.iter().any(|s| s.starts_with("boat") || s.starts_with("dock")) {
+        r.build_fisheries(&world);
+    }
     for _ in 0..repeat {
         for site in &sites {
             let focus = r.railway_site(site).unwrap_or_else(|| pick_focus_site(&world, &scale, site));
