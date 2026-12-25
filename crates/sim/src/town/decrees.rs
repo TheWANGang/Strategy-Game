@@ -7,6 +7,7 @@
 //! page that the player has kept is not touched by a decree.
 
 pub use super::balance::decrees::*;
+use super::charter::Dues;
 use super::county::County;
 use super::hall::{Duty, Pace, Person, Trait};
 use super::loyalty::Faith;
@@ -111,6 +112,8 @@ pub struct Word {
     may_house: bool,
     /// Whether the town drags its feet ([`super::loyalty`]).
     drags: bool,
+    /// What it pays into the treasury of all.
+    dues: Dues,
 }
 
 impl Town {
@@ -136,6 +139,10 @@ impl Town {
         let governor = self.word().and_then(|w| w.governor);
         let traits = governor.map_or(own.traits, |g| g.0);
         Some(Person { traits, ..own })
+    }
+
+    pub(super) fn dues(&self) -> Dues {
+        self.word().map_or(Dues::Usual, |w| w.dues)
     }
 
     pub(super) fn drags(&self) -> bool {
@@ -302,6 +309,7 @@ impl County {
                 (house[*k], left) = (true, left - 1);
             }
         }
+        let dues = self.dues();
         for k in own {
             let seat = self.governed_from(k);
             let governor = seat.and_then(|seat| {
@@ -314,6 +322,7 @@ impl County {
                 drags,
                 governor,
                 may_house: house[k],
+                dues,
             });
         }
     }
@@ -380,6 +389,7 @@ impl StateHash for Word {
         self.is_from_wing().hash_into(h);
         self.may_house.hash_into(h);
         self.drags.hash_into(h);
+        h.write_u8(self.dues as u8);
     }
 }
 

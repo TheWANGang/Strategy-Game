@@ -17,6 +17,7 @@
 
 pub mod balance;
 pub mod band;
+pub mod charter;
 pub mod components;
 pub mod council;
 pub mod county;

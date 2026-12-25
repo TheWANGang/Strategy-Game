@@ -66,8 +66,12 @@ impl TownPlay {
         self.table = Some(Table { game, realms, picked: Vec::new(), up: DEALT_AT_START, bell: None, goes_on: false, hand: Hand::default() });
     }
 
-    /// Whether the player is choosing cards or the game has just ended. No time passes then.
+    /// Whether something lies over everything that has to be dealt with first. No time passes then.
     pub(super) fn cards_wait(&self) -> bool {
+        self.ambitions_wait() || self.has_moment()
+    }
+
+    pub(super) fn ambitions_wait(&self) -> bool {
         self.table.as_ref().is_some_and(Table::waits)
     }
 

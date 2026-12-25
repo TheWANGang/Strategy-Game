@@ -13,6 +13,7 @@
 //! trades between all of them ([`super::merchants`]).
 
 pub use super::balance::county::*;
+use super::charter::Charter;
 use super::council::{Council, Heard};
 use super::crown::Crown;
 use super::decrees::{Decree, Standing};
@@ -119,6 +120,7 @@ pub struct County {
     pub(super) seat: usize,
     pub(super) crown: Option<Crown>,
     pub(super) council: Council,
+    pub(super) charter: Charter,
 }
 
 impl County {
@@ -139,6 +141,7 @@ impl County {
             seat: 0,
             crown: None,
             council: Council::default(),
+            charter: Charter::default(),
         }
     }
 
@@ -428,6 +431,7 @@ impl County {
         let done = self.count_houses(&events);
         let (mut changed, would_leave) = self.think();
         self.loses_crown();
+        self.share_stores();
         let (heard, left) = self.sit(&would_leave);
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
         News {
@@ -491,6 +495,7 @@ impl County {
         h.write_u64(self.seat as u64);
         self.crown.hash_into(&mut h);
         self.council.hash_into(&mut h);
+        self.charter.hash_into(&mut h);
         h.finish()
     }
 }

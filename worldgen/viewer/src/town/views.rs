@@ -468,7 +468,7 @@ impl TownPlay {
                     for (colour, whose) in self.borders_told() {
                         swatch(ui, pen, colour, &whose);
                     }
-                    let text = if self.realm_colour().is_some() { "One border goes round all towns, and the land between them" } else { "Each town has a border of its own, and takes its land along if it leaves" };
+                    let text = if self.county.crown().is_some() { "One border goes round all towns, and the land between them" } else { "Each town has a border of its own, and takes its land along if it leaves" };
                     pen.words(ui, text, Face::Italic, 16.0, pen.p.dim);
                 }
                 MapView::Waterways => {

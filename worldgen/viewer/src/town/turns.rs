@@ -199,7 +199,7 @@ impl TownPlay {
 
     /// In the evening of each day. True if that was the last of the turn, or of the game.
     pub(super) fn turn_is_over(&mut self) -> bool {
-        let over = self.turns.playing.as_ref().is_some_and(|t| self.today() >= t.to) || self.cards_wait();
+        let over = self.turns.playing.as_ref().is_some_and(|t| self.today() >= t.to) || self.ambitions_wait();
         // With other players, this is the place to wait until all of them have come so far.
         if over {
             self.end_playing();

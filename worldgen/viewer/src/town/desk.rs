@@ -8,6 +8,7 @@
 use eframe::egui::{Align2, Button, Color32, Context, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 use super::ledger::{Note, card, good_icon, heading, is_hard, lasts, many};
+use super::realm::Moment;
 use super::*;
 use crate::climate::Climate;
 use crate::style::{Dress, EDGING, FRAME, GOLD_LINE, Icon, Look, NARROW, Stuff, THREAD};
@@ -245,6 +246,7 @@ impl TownPlay {
         self.settlers_card(ctx, pen);
         self.report_card(ctx, pen);
         self.ambitions(ctx, pen);
+        self.realm_screen(ctx, pen);
         asks
     }
 
@@ -470,7 +472,8 @@ impl TownPlay {
         let speeds = self.speeds();
         // Starting and ending turns takes a wide one, last from the left.
         let turn = if self.is_by_turns() { 112.0 * k } else { 0.0 };
-        let buttons = speeds.len() + 3 + usize::from(has_cards);
+        let has_realm = self.county.rank() > Rank::Town;
+        let buttons = speeds.len() + 3 + usize::from(has_cards) + usize::from(has_realm);
         // Wide enough for any time of year, or the buttons would move.
         let size = vec2(196.0 * k + buttons as f32 * step + turn + 10.0 * k, 70.0 * k);
         let day = self.today();
@@ -522,6 +525,9 @@ impl TownPlay {
             }
             if has_cards && pressed(self.shows_ambitions(), Icon::Cards, "Your secret ambitions (C)") {
                 self.turn_up_ambitions();
+            }
+            if has_realm && pressed(self.has_moment(), Icon::Loyalty, "Your towns together: their name, colours, dues and more") {
+                self.show_moment(Moment::Choices);
             }
             if pressed(self.settings, Icon::Cog, "Settings") {
                 self.settings = !self.settings;
