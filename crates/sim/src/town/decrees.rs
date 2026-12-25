@@ -12,6 +12,7 @@ pub use super::balance::decrees::*;
 use super::charter::Dues;
 use super::county::County;
 use super::hall::{Duty, Pace, Person, Trait};
+use super::laws::{Law, customs_pay, guilds_make};
 use super::loyalty::Faith;
 use super::region::{Calling, HOME_DUES, so_far};
 use super::{BuildingKind, Class, Event, Good, Job, Town};
@@ -122,6 +123,9 @@ pub struct Word {
     home_rule: bool,
     /// What its region does for the realm, and how far people have taken to it.
     calling: Option<(Calling, Permille)>,
+    /// How far people have taken to the rights of guilds, and to their own customs.
+    guilds: Permille,
+    customs: Permille,
 }
 
 impl Town {
@@ -154,15 +158,18 @@ impl Town {
         self.word().map_or(100, |w| {
             let own = if w.home_rule { HOME_DUES } else { 100 };
             let calling = w.calling.map_or(100, |(c, taken)| so_far(c.dues(), taken));
-            w.dues.percent() * own * calling / 10_000
+            w.dues.percent() * own * calling / 10_000 * customs_pay(w.customs) / 100
         })
     }
 
-    /// Percent of the usual that a job makes here, for what the region does.
+    /// Percent of the usual that a job makes here, for what the region does and for the laws.
     #[must_use]
     pub fn called_to(&self, job: Job) -> u32 {
-        let calling = self.word().and_then(|w| w.calling);
-        calling.map_or(100, |(c, taken)| so_far(c.makes(job), taken))
+        self.word().map_or(100, |w| {
+            let calling = w.calling;
+            let calling = calling.map_or(100, |(c, taken)| so_far(c.makes(job), taken));
+            calling * guilds_make(job, w.guilds) / 100
+        })
     }
 
     pub(super) fn drags(&self) -> bool {
@@ -330,6 +337,7 @@ impl County {
             }
         }
         let dues = self.dues();
+        let [guilds, customs] = [Law::GuildRights, Law::LocalCustoms].map(|l| self.taken_to(l));
         for k in own {
             let seat = self.governed_from(k);
             let governor = seat.and_then(|seat| {
@@ -342,6 +350,8 @@ impl County {
             self.towns[k].hears(Word {
                 home_rule,
                 calling,
+                guilds,
+                customs,
                 decrees: if drags { Vec::new() } else { decrees.clone() },
                 drags,
                 governor,
@@ -419,6 +429,8 @@ impl StateHash for Word {
             h.write_u8(c as u8 + 1);
             taken.hash_into(h);
         }
+        self.guilds.hash_into(h);
+        self.customs.hash_into(h);
     }
 }
 

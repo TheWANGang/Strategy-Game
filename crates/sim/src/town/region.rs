@@ -107,6 +107,8 @@ pub enum Cause {
     Calling,
     /// Its governor was refused what they wanted ([`super::wishes`]).
     Governor,
+    /// It lives by its own customs ([`super::laws`]).
+    Laws,
     /// The crown's own hall.
     Court,
     /// Another has risen lately.
@@ -499,6 +501,7 @@ impl County {
                 },
             ),
             (Cause::Governor, self.grudge_stirs(seat)),
+            (Cause::Laws, -self.customs_calm()),
             (
                 Cause::Court,
                 match self.court() {

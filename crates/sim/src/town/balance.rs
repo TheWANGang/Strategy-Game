@@ -616,6 +616,46 @@ pub mod works {
     pub(in crate::town) const FOR_OWN: i32 = 30;
 }
 
+/// The lasting laws of a kingdom. Loyalty and unrest are in thousandths.
+pub mod laws {
+
+    /// How many there is room for without a palace.
+    pub const MOST_LAWS: usize = 2;
+    /// Days until people have wholly taken to one, and until it can be taken back.
+    pub const LAW_TAKES_DAYS: u32 = 96;
+    pub const LAW_STANDS_DAYS: u64 = 240;
+
+    /// How much less happy a town has to be for its people to go to another, how many go at a time
+    /// and how often, and how many have to live there.
+    pub(in crate::town) const LESS_HAPPY: u16 = 50;
+    pub(in crate::town) const MOVE_AT_ONCE: u32 = 2;
+    pub(in crate::town) const MOVES_EVERY_DAYS: u64 = 6;
+    pub(in crate::town) const MOVES_FROM: u32 = 16;
+    pub(in crate::town) const MOVEMENT_PLEASES: i32 = 30;
+    pub(in crate::town) const MOVEMENT_ANNOYS: i32 = 40;
+
+    /// What a reserve leaves a town, holds and gives at a time, in days of food for everybody. One
+    /// in so many people's day of food is put by each day.
+    pub(in crate::town) const RESERVE_LEAVES_DAYS: u32 = 15;
+    pub const RESERVE_HOLDS_DAYS: u32 = 30;
+    pub(in crate::town) const RESERVE_GIVES_DAYS: u32 = 10;
+    pub(in crate::town) const RESERVE_TAKES: u32 = 5;
+    pub(in crate::town) const RESERVE_PLEASES: i32 = 30;
+    pub(in crate::town) const RESERVE_ANNOYS: i32 = 40;
+
+    /// Percent of the usual that workshops make under the rights of guilds, and that others do.
+    pub const GUILDS_MAKE: u32 = 125;
+    pub const OTHERS_MAKE: u32 = 95;
+    pub(in crate::town) const GUILDS_PLEASE: i32 = 50;
+    pub(in crate::town) const GUILDS_ANNOY: i32 = 20;
+
+    /// Percent of the dues that are paid where people keep their own customs.
+    pub const CUSTOMS_DUES: u32 = 85;
+    pub(in crate::town) const CUSTOMS_CALM: i32 = 1;
+    pub(in crate::town) const CUSTOMS_PLEASE: i32 = 40;
+    pub(in crate::town) const CUSTOMS_ANNOY: i32 = 30;
+}
+
 /// What governors want, and what they do if they do not get it. Loyalty and unrest are in
 /// thousandths.
 pub mod wishes {

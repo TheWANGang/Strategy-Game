@@ -6,6 +6,7 @@ use super::super::crown::tests::supply;
 use super::super::governor::tests::three;
 use super::super::hall::tests::{kept, order};
 use super::super::hall::{Duty, ROOM_DAYS, Trait};
+use super::super::laws::MOST_LAWS;
 use super::super::loyalty::Change;
 use super::super::palace::PalaceError;
 use super::*;
@@ -296,6 +297,8 @@ fn a_capital_gets_a_royal_hall_and_then_a_palace() {
         }
         give(&mut c);
         assert_eq!(c.court(), Some(grade));
+        let more = usize::from(grade == Grade::Palace);
+        assert_eq!(c.most_laws(), MOST_LAWS + more, "a palace has room for one");
     }
     assert_eq!(c.raise_hall(), Err(PalaceError::Finished));
 }
