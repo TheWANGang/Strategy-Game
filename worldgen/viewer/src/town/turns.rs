@@ -132,6 +132,7 @@ pub(super) fn span(from: u64, to: u64) -> String {
 
 impl TownPlay {
     pub(super) fn set_tempo(&mut self, tempo: Tempo) {
+        self.county.set_turn_days(tempo.speed().map_or(SEASON_DAYS, |s| s.days) as u32);
         if tempo == self.turns.tempo {
             return;
         }
@@ -229,7 +230,7 @@ impl TownPlay {
     }
 
     /// All that is amiss or idle in the player's towns, the worst first.
-    fn needs(&mut self) -> Vec<(usize, Note)> {
+    pub(super) fn needs(&mut self) -> Vec<(usize, Note)> {
         let (here, all) = (self.here, std::mem::take(&mut self.all));
         let mut out: Vec<(usize, Note)> = Vec::new();
         for k in self.our_numbers() {
@@ -244,6 +245,7 @@ impl TownPlay {
             out.extend(self.idle_hands().into_iter().map(|n| (k, n)));
         }
         (self.here, self.all) = (here, all);
+        out.extend(self.would_return().into_iter().filter_map(|k| Some((k, self.loyalty_note(k, false)?))));
         out.sort_by_key(|(_, n)| match n.tone {
             Tone::Poor => 0,
             Tone::Good => 1,

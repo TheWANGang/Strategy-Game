@@ -132,6 +132,9 @@ on one page, once you have two.
   then run their way, and so is every village founded from it. In time their hall grows another range.
 - **To want something of all towns at once,** decree it there: food in store, more houses, a church for each, lower taxes and
   more. Up to three hold at a time. What you set by hand, or ask of one town, counts for more.
+- **Every town but your first has a view of you.** The page of the people says how loyal it is and why. One that is let down for long drags
+  its feet, then says some turns ahead that it will leave. It then looks after itself, and still trades. Send it goods and keep your
+  own people happy, and it may ask to come back.
 - **To choose where to settle,** open the resources on the map. Every parcel shows what it has, and what none of your towns has
   yet is ringed in gold. Click a resource on the card to see only where there is some. The other views show how many people live
   where, what each town asks for or runs out of, and which rivers and lakes a small barge could use. Nothing sails on them yet:
@@ -162,7 +165,8 @@ on one page, once you have two.
 | Schoolhouses | Done |
 | Urbanised fields | Done |
 | Clerics, universities | Not started: only teachers get a high education, by themselves |
-| Guild hall, its keeper and the town hall | Done, up to governor. Loyalty is not started |
+| Guild hall, its keeper and the town hall | Done, up to governor |
+| Loyalty: towns that leave and come back | Done. The crown, rival realms and battles are not started |
 | Towns whose mayors found more, and a ledger of all of them | Done |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
@@ -438,6 +442,29 @@ The player can give the keeper an aim, on top of what they are like:
 | Restless | More houses, and three buildings at once, not two |
 | Open-handed | 1% savings tax, an alehouse early |
 
+### Loyalty
+
+Every town but the first is somewhat loyal, from 0% to 100%, and starts at 70%. What counts for and against the player adds up to where it is
+going, and it follows by up to 0.5% a day upwards and 0.3% downwards. The numbers are in `loyalty` in
+[`balance.rs`](../../crates/sim/src/town/balance.rs).
+
+| Counts | How much |
+|--------|----------|
+| Any town, to begin with | 45% |
+| Happiness | 0.7% for each percent above 50%, and 1.4% against for each below |
+| Food, warmth and homes | Up to 50% against, for whichever is met worst |
+| Savings tax | 2% against for each percent above 5%, up to 30%; 1% for each below |
+| Distance by road from the first town | 6% against for each kilometre beyond 1.5 km, up to 25%. Half of it from a governor's town, if that is less |
+| A governor | 10%, 5% more once their hall has its range, 4% more if open-handed, 3% less if thrifty |
+| Decrees | 3% for each that saw to something the town has; 8% against "No more villages" where there are no plots left |
+| Goods sent there | 1% for 20 goods, up to 15%, forgotten little by little |
+
+- **Below 40% it drags its feet,** until it is back at 45%: it heeds no decrees, half its tax stays there, and keepers rest 12 days between things.
+- **Below 25% it says it will leave,** in four turns and no less than 48 days. No day counts on which its loyalty grows, and from 30% on it stays.
+- **Once it has left** it takes its share of the treasury, up to 1,500 coins, and its keeper sees to everything. It thinks of the player from 35% on, by how
+  much happier people are in the player's towns, by goods sent (1% for 10, up to 30%) and by distance. From 60% on it would come back, and does when the player says so.
+- **The player's towns together** are a town, and from two on a confederation. A kingdom takes a crown, which is not built.
+
 ### Animal husbandry
 
 Hunting is limited by the game in the parcel, and fishing to the coast. That leaves husbandry its
@@ -599,7 +626,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
 - **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
-  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
+  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
   new ones and lays them out where the player points, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
   the traders.
 - **Streets and plots:** [`settlement.rs`](../../worldgen/viewer/src/cdlod/settlement.rs) lays them out. On slopes and

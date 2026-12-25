@@ -75,8 +75,6 @@ pub enum Change {
     /// It would come back, or no longer would.
     WouldReturn,
     ThinksAgain,
-    /// It is the player's again.
-    Returned,
 }
 
 /// What a town and the player are to each other. The seat has none, nor does a neighbour who was

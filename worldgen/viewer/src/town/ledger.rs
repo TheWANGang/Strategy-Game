@@ -116,6 +116,7 @@ impl TownPlay {
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
         self.building_card(ctx, pen);
+        self.loyalty_card(ctx, pen);
         self.settlers_card(ctx, pen);
         self.report_card(ctx, pen);
         self.ambitions(ctx, pen);
@@ -327,7 +328,8 @@ impl TownPlay {
             self.money(ui, pen);
         } else {
             pen.space(ui, 6.0);
-            pen.words(ui, "Your neighbour", Face::Bold, 19.0, pen.p.ink);
+            let who = if self.county.has_left(self.here) { "Once yours" } else { "Your neighbour" };
+            pen.words(ui, who, Face::Bold, 19.0, pen.p.ink);
             pen.words(ui, "They look after themselves, with a treasury of their own. Merchants trade between you.", Face::Text, 17.0, pen.p.dim);
             pen.space(ui, 8.0);
         }
@@ -373,7 +375,8 @@ impl TownPlay {
         let top = rect.top() + CLOCK * k;
         let left = rect.left() + LEFT * k;
         let all = self.is_at_all();
-        let name = if all { "Your towns" } else { self.villages[self.here].name.trim_end_matches(NEIGHBOUR) };
+        let ours = format!("Your {}", rank_name(self.county.rank()));
+        let name = if all { &ours } else { self.villages[self.here].name.trim_end_matches(NEIGHBOUR) };
         pen.text(painter, pos2(left, top + 30.0 * k), Align2::LEFT_CENTER, name, Face::Title, 38.0, p.banner.text);
         let sum = |of: fn(&Town) -> u32| if all { self.ours().map(of).sum() } else { of(self.town()) };
         let under = format!("{}, {}, {} who can read", many(sum(Town::population), "soul", "souls"), many(sum(Town::beds), "bed", "beds"), sum(Town::educated));
@@ -417,7 +420,7 @@ impl TownPlay {
                     }
                     ui.painter().galley(rect.min + vec2(10.0, 3.0) * k, galley, colour);
                     let hint = if hard { "Life is too hard there. V: the next village" } else { "V: the next village" };
-                    let whose = if self.county.is_players(n) { "" } else { "Your neighbour. " };
+                    let whose = if self.county.is_players(n) { "" } else if self.county.has_left(n) { "Once yours. " } else { "Your neighbour. " };
                     if response.on_hover_text(format!("{whose}{hint}")).clicked() {
                         to = Some(n);
                     }
@@ -519,7 +522,9 @@ impl TownPlay {
                     note(Tone::Good, Icon::Hall, format!("Nobody keeps the guild hall in {name}"), "Turn to it to choose somebody");
                 }
             }
+            out.extend(self.our_numbers().into_iter().chain(self.would_return()).filter_map(|k| self.loyalty_note(k, true)));
             if self.town().is_broke() {
+                let mut note = |tone, icon, text: String, hint: &str| out.push(Note { tone, icon, text, hint: hint.into() });
                 note(Tone::Poor, Icon::Coin, "The treasury cannot pay everybody".into(), "It pays for all your towns. Close posts, or raise taxes");
             }
             out.sort_by_key(|n| n.tone != Tone::Poor);
@@ -623,6 +628,7 @@ impl TownPlay {
         if t.hall().is_some_and(|h| h.keeper().is_none() && !h.candidates().is_empty()) {
             note(Tone::Good, Icon::Hall, "The guild hall has nobody to keep it: choose somebody on its page".into(), "They can look after pages of this ledger for you");
         }
+        out.extend(self.loyalty_note(self.here, false));
         if let Some(why) = &self.refusal {
             out.insert(0, Note { tone: Tone::Fair, icon: Icon::Hammer, text: why.clone(), hint: String::new() });
         }
@@ -630,6 +636,7 @@ impl TownPlay {
     }
 
     fn people(&mut self, ui: &mut Ui, pen: Pen) {
+        self.loyalty(ui, pen);
         let p = pen.p;
         let mut order = None;
         let t = self.town();
@@ -942,7 +949,7 @@ impl TownPlay {
     /// What neighbours ask for, goods asked for and sent, those on the road, and the merchants.
     pub(super) fn trade(&mut self, ui: &mut Ui, pen: Pen) {
         let p = pen.p;
-        let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here && self.is_ours() && !self.is_at_all() && self.county.is_players(*k)).collect();
+        let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here && self.is_ours() && !self.is_at_all() && (self.county.is_players(*k) || self.county.has_left(*k))).collect();
         if !others.contains(&self.send_to) {
             self.send_to = others.first().copied().unwrap_or(1);
         }

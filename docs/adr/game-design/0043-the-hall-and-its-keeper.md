@@ -59,6 +59,11 @@ town grows, while the player can still see to things themselves.
 - **The nearer word counts for more:** what the player sets by hand, then the aim of that town, then a decree, then a keeper's habits.
 - **Traits colour decrees.** The restless see to houses first and the devout to churches; the thrifty store half as much again and take 2%
   more tax than is decreed, the open-handed 2% less.
+- **Towns have loyalty, and can leave.** Every town but the player's first has a view of them, from how its people live, what is taken and
+  sent, how far away it is and who governs it. One that is let down drags its feet, then warns some turns ahead, then goes its own way as a
+  village of nobody's. It never becomes a rival, and can be won back.
+- **The realm is called what it is:** a town, from two towns on a confederation, and later, with a crown, a kingdom.
+- **Battles are not part of this.** Whatever takes a town, frees it or changes its mind does so through `County::take`, `let_go` and `stir`.
 
 All of it is part of the deterministic simulation: the same village with the same orders is kept in the
 same way on every machine.
@@ -95,7 +100,7 @@ same way on every machine.
 
 ## Open questions
 
-1. Do keepers have **loyalty**, and can they come to differ with the player? ADR 0041 leaves
-   disobedience open. Kept for later, with neighbours and borders ([#82](https://github.com/TheWANGang/Strategy-Game/issues/82)).
+1. Towns have loyalty ([#94](https://github.com/TheWANGang/Strategy-Game/issues/94)). Should **keepers** have one of their own, and come to
+   differ with the player? Rival realms and borders wait in [#82](https://github.com/TheWANGang/Strategy-Game/issues/82).
 2. Do they gain another trait with time, grow old, or leave?
 3. Should other players see who keeps a town, and what they are like?
