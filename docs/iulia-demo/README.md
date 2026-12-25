@@ -49,7 +49,7 @@ its merchant is already in your village.
 | 1 / 2 / 3 | Speed: 1×, 3×, 10× |
 | A tab on the left | Open its window, or close it. Drag a window to move it |
 | B, or the arrow on the drawer | Fold the buildings away, or out |
-| V, or a town's banner at the top | Go to the next town, or to that one |
+| V, or one of your towns' banners at the top | Go to the next town, or to that one |
 | Click a town from far off, or the map | Go there |
 | R | Back to the middle of this one |
 | C, or the cards by the clock | Look at your two ambitions |

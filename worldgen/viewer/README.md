@@ -106,7 +106,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   those who go without a need for some two weeks leave; the ledger says who and when.
 - Building graphics are placeholders: whatever the renderer already had.
 - On a window 900 points wide or more the interface (`src/town/desk.rs`) has the town's panel, tabs that open
-  windows, a drawer with the buildings, banners of the towns, the clock and a map. Below that it is the ledger
+  windows, a drawer with the buildings, banners of the player's towns, the clock and a map. Below that it is the ledger
   (`src/town/ledger.rs`), whose pages the windows show too.
 - The camera decides which town is turned to (`TownPlay::look_at`): the one in the middle of the view, and none from
   600 m of half width up or where nobody lives. Then a summary of all towns takes the panel's place, and close to the

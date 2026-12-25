@@ -2192,6 +2192,21 @@ mod tests {
     }
 
     #[test]
+    fn only_the_players_towns_have_banners_from_the_left() {
+        let mut p = play_busy();
+        let mut desk = Desk::new(1_600.0, 900.0);
+        for here in [0, 1] {
+            p.go_to(here);
+            desk.frame(&mut p, Vec::new());
+            let all = desk.frame(&mut p, Vec::new());
+            // Between the panel and the clock.
+            let mut row = all.iter().filter(|t| t.1.y < 100.0 && (530.0..1_200.0).contains(&t.1.x) && t.0 != "!");
+            assert!(row.clone().next().is_some_and(|t| t.1.x < 650.0), "{all:?}");
+            assert!(row.all(|t| t.0 == "Ashby"), "{all:?}");
+        }
+    }
+
+    #[test]
     fn many_banners_fit_and_the_one_turned_to_is_among_those_seen() {
         let mut p = play_two();
         for k in 0..12 {

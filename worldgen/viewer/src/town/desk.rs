@@ -300,7 +300,7 @@ impl TownPlay {
         (parts.iter().map(|x| x.1).sum(), said.collect::<Vec<_>>().join("\n"))
     }
 
-    /// A banner for each town, in a row that can be moved along if there are too many for it.
+    /// A banner for each of the player's towns, from the left, in a row that can be moved along if there are too many for it.
     fn banners(&mut self, ctx: &Context, pen: Pen, right: f32) {
         let k = pen.k;
         let screen = ctx.content_rect();
@@ -310,12 +310,12 @@ impl TownPlay {
         let to = if drop > 0.0 { screen.right() } else { right } - 14.0 * k;
         let from = screen.left() + (PANEL + 14.0) * k;
         let step = BANNER * k;
-        let whole = self.villages.len() as f32 * step;
+        let whole = self.ours().count() as f32 * step;
         let arrow = 24.0 * k;
         let too_many = whole > to - from;
         // Whole banners only, so that none is cut off at rest.
         let room = if too_many { (((to - from - 2.0 * arrow) / step).floor() * step).max(step) } else { whole };
-        let middle = (from + to) / 2.0;
+        let start = if too_many { from + arrow } else { from };
         let turned = (!self.desk.away).then_some(self.here);
         let unfurl = turned.filter(|_| self.desk.unfurled != turned);
         self.desk.unfurled = turned;
@@ -324,7 +324,7 @@ impl TownPlay {
         let id = Id::unique("banners");
         let mut push = 0.0;
         if too_many {
-            for (sign, x, way) in [("‹", middle - room / 2.0 - arrow, -1.0), ("›", middle + room / 2.0, 1.0)] {
+            for (sign, x, way) in [("‹", from, -1.0), ("›", start + room, 1.0)] {
                 fixed(ctx, sign, Align2::LEFT_TOP, pos2(x, top + 12.0 * k), vec2(arrow, 34.0 * k), |ui, rect| {
                     let response = ui.interact(rect, ui.scope_id().with("push"), Sense::click()).on_hover_text("More towns (or scroll)");
                     chip(ui.painter(), pen, rect.shrink2(vec2(2.0 * k, 0.0)), response.hovered());
@@ -335,7 +335,7 @@ impl TownPlay {
                 });
             }
         }
-        egui::Area::new(id).fixed_pos(pos2(middle - room / 2.0, top)).movable(false).constrain(false).show(ctx, |ui| {
+        egui::Area::new(id).fixed_pos(pos2(start, top)).movable(false).constrain(false).show(ctx, |ui| {
             ui.set_max_size(vec2(room, high));
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             // The wheel moves the row, which only goes sideways.
@@ -347,16 +347,18 @@ impl TownPlay {
                 }
                 ui.horizontal(|ui| {
                     for (n, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate() {
+                        if !self.county.is_players(n) {
+                            continue;
+                        }
                         let (rect, response) = ui.allocate_exact_size(vec2(step, high), Sense::click());
-                        let (ours, hard) = (self.county.is_players(n), is_hard(t));
-                        banner(ui.painter(), pen.dressed(v.dress), rect, v.name.trim_end_matches(NEIGHBOUR), Flown { on: turned == Some(n), hot: response.hovered(), ours, hard: hard && ours });
+                        let hard = is_hard(t);
+                        banner(ui.painter(), pen.dressed(v.dress), rect, &v.name, Flown { on: turned == Some(n), hot: response.hovered(), hard });
                         if unfurl == Some(n) {
                             response.scroll_to_me(Some(egui::Align::Center));
                         }
-                        let whose = if ours { "" } else { "Your neighbour. " };
                         let how = if t.population() == 0 { "Nobody lives here".to_string() } else { format!("{}, {}% happy", many(t.population(), "person", "people"), t.happiness().get() / 10) };
-                        let worry = if hard && ours { "\nLife is too hard there" } else { "" };
-                        if response.on_hover_text(format!("{whose}{how}{worry}\nV: the next town")).clicked() {
+                        let worry = if hard { "\nLife is too hard there" } else { "" };
+                        if response.on_hover_text(format!("{how}{worry}\nV: the next town")).clicked() {
                             go = Some(n);
                         }
                     }
@@ -842,7 +844,6 @@ struct Store {
 struct Flown {
     on: bool,
     hot: bool,
-    ours: bool,
     hard: bool,
 }
 
@@ -1008,15 +1009,14 @@ fn banner(painter: &egui::Painter, pen: Pen, at: Rect, name: &str, how: Flown) {
             painter.add(egui::Shape::convex_polygon(half, colour, Stroke::NONE));
         }
     };
-    let fill = if how.ours { p.banner.fill } else { Color32::from_rgb(0x6e, 0x6e, 0x72) };
     halves(px + if how.on { px } else { 0.0 }, p.line);
     halves(if how.on { px } else { 0.0 }, if how.on || how.hot { GOLD_LINE } else { p.hem.fill });
-    halves(-px, fill);
+    halves(-px, p.banner.fill);
     let hem = cloth.shrink(px);
     pen.edging(&painter.with_clip_rect(Rect::from_min_max(hem.min, pos2(hem.right(), hem.top() + 12.0 * k)).intersect(painter.clip_rect())), hem.x_range(), hem.top() - px);
     let emblem = pos2(cloth.center().x, cloth.top() + 27.0 * k);
     painter.circle_filled(emblem, 12.5 * k, p.page);
-    pen.icon(painter, Rect::from_center_size(emblem, Vec2::splat(20.0 * k)), if how.ours { Icon::Shelter } else { Icon::Connection });
+    pen.icon(painter, Rect::from_center_size(emblem, Vec2::splat(20.0 * k)), Icon::Shelter);
     if how.hard {
         pen.alarm(painter, cloth.right_top() + vec2(1.0, 5.0) * k);
     }
