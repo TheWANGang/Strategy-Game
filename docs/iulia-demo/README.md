@@ -573,7 +573,7 @@ in stock. When a village leaves, its routes stop until you start them again. The
 lists the way, and Build a boat adds one, up to 4, for 60 wood and 6 days. A boat takes 300 goods a trip and goes three
 times as far in a day as people on a track. Goods take the quickest way; what does not fit goes by the next, if that is
 not over twice as long. On the map there are as many boats as were built. They sail to and fro at their own pace, with
-goods aboard while there are any on the way.
+goods aboard if any were sent that way since they last left. They load and unload at the docks only.
 
 A new road is a **track**. The Merchants page can make it a **cart road**, for 2 wood and 3 stone per
 100 m. It is built 100 m a day from one end, and stays open meanwhile. Once it is done, goods go twice

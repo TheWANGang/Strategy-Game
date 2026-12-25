@@ -24,6 +24,12 @@ const OFF_COSTS: f64 = 1.5;
 /// Close in are shallows and surf, and rivers wind.
 const SHALLOWS_M: f32 = 100.0;
 const SHALLOWS_COST: f64 = 1.25;
+/// A course is cut straight for no more than this (m), so that it still follows the coast, and has
+/// a point every so many metres.
+const CUT_M: f64 = 1_200.0;
+const POINT_M: f64 = 15.0;
+/// How often its bends are eased: some 80 m to either side.
+const EASED: usize = 60;
 /// Places along a river are no further apart than this (m), so that the way between is as it is drawn.
 const STEP_M: f64 = 22.0;
 
@@ -237,6 +243,57 @@ impl Waters {
         self.nearest(p, all.filter(fits))
     }
 
+    /// Whether a boat floats there, with `room_m` to the bank of a river. A cell of a lake or the
+    /// sea is all water.
+    pub fn floats(&self, p: DVec2, room_m: f64) -> bool {
+        let c = (p / self.cell_m).floor();
+        let here = self.cells.get(&(c.x as i64, c.y as i64));
+        here.is_some_and(|all| all.iter().any(|i| self.places[*i as usize].open)) || self.in_river(p, room_m)
+    }
+
+    /// Whether a place is in a river that carries boats, with `room_m` to its bank.
+    pub fn in_river(&self, p: DVec2, room_m: f64) -> bool {
+        let c = (p / self.cell_m).floor();
+        let round = (-1..=1).flat_map(|y| (-1..=1).map(move |x| (c.x as i64 + x, c.y as i64 + y)));
+        let near = round.filter_map(|c| self.cells.get(&c)).flatten().map(|i| self.places[*i as usize]);
+        near.filter(|q| !q.open).any(|q| q.at.distance(p) <= f64::from(q.room_m) - room_m)
+    }
+
+    /// A line over the water as it is sailed: straight wherever that is over water, with its bends
+    /// eased. It has a point every few metres, and the same ends, from which it goes straight on for
+    /// `held` points. `floats` says where a boat floats, with so much room to the bank.
+    pub fn course(line: &[DVec2], room_m: f64, held: usize, floats: impl Fn(DVec2, f64) -> bool) -> Vec<DVec2> {
+        let line = dotted(line);
+        let clear = |a: DVec2, b: DVec2| {
+            let aside = (b - a).normalize_or_zero().perp() * room_m;
+            dotted(&[a, b]).iter().all(|p| [*p, *p + aside, *p - aside].iter().all(|p| floats(*p, 0.0)))
+        };
+        let last = line.len().saturating_sub(1);
+        let most = (CUT_M / POINT_M) as usize;
+        let mut at = held.min(last);
+        let mut cut: Vec<DVec2> = line[..(at + 1).min(line.len())].to_vec();
+        let end = last.saturating_sub(held).max(at);
+        while at < end {
+            // The furthest it can see, or else the next.
+            let next = (at + 1..=(at + most).min(end)).rev().find(|k| clear(line[at], line[*k])).unwrap_or(at + 1);
+            cut.push(line[next]);
+            at = next;
+        }
+        cut.extend(line.iter().skip(end + 1));
+        let mut out = dotted(&cut);
+        for _ in 0..EASED {
+            let before = out.clone();
+            for k in held + 1..out.len().saturating_sub(held + 1) {
+                let to = before[k - 1] * 0.25 + before[k] * 0.5 + before[k + 1] * 0.25;
+                // A stretch that is out of the water already may go anywhere.
+                if floats(to, room_m) || !floats(before[k], room_m) {
+                    out[k] = to;
+                }
+            }
+        }
+        out
+    }
+
     /// The way for a boat that wants `room_m` to either side, from the water within `far_m` of one
     /// point to that by another. It keeps to the coast. None if there is none.
     pub fn lane(&self, [from, to]: [DVec2; 2], far_m: f64, room_m: f32) -> Option<Lane> {
@@ -283,6 +340,17 @@ impl Waters {
     }
 }
 
+/// Points along a line, `POINT_M` apart or a little less.
+fn dotted(line: &[DVec2]) -> Vec<DVec2> {
+    let Some(first) = line.first() else { return Vec::new() };
+    let mut out = vec![*first];
+    for w in line.windows(2) {
+        let n = (w[0].distance(w[1]) / POINT_M).ceil() as usize;
+        out.extend((1..=n).map(|k| w[0].lerp(w[1], k as f64 / n as f64)));
+    }
+    out
+}
+
 /// How many cells each cell of water is from land, the first being 0. None without any land.
 fn off_shore(world: &World) -> Vec<Option<u32>> {
     let t = &world.terrain;
@@ -302,4 +370,41 @@ fn off_shore(world: &World) -> Vec<Option<u32>> {
         far += 1;
     }
     off
+}
+
+#[cfg(test)]
+mod course_tests {
+    use super::*;
+
+    /// The most a line turns within 60 m, in degrees.
+    fn bends(line: &[DVec2]) -> f64 {
+        let line = dotted(line);
+        let ways: Vec<DVec2> = line.windows(2).map(|w| (w[1] - w[0]).normalize_or(DVec2::X)).collect();
+        ways.windows(5).map(|w| w[0].angle_to(w[4]).abs().to_degrees()).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_course_is_straighter_than_its_lane_and_stays_afloat() {
+        let mut n = 0;
+        for (preset, seed) in [("continents", 42), ("archipelago", 7), ("frontier", 1)] {
+            let scale = crate::cdlod::config::ScaleConfig::default();
+            let world = crate::world::generate(preset, seed, 6, 1, &crate::world::Shape::default()).unwrap();
+            let (rivers, ..) = crate::cdlod::river_sdf::extract_river_network(&world, &scale, 65_536);
+            let w = crate::waterways::of_world(&world, scale.cell_m, &rivers).waters;
+            let from: Vec<DVec2> = w.open().step_by(4_001).map(|p| p.at).collect();
+            for a in from {
+                let Some(to) = w.within(a, 5_000.0).last().map(|p| p.0) else { continue };
+                let Some(lane) = w.lane([a, to], 200.0, 0.0).filter(|l| l.metres > 1_000.0) else { continue };
+                let course = Waters::course(&lane.line, 7.0, 0, |p, r| w.floats(p, r));
+                assert_eq!((course[0], course[course.len() - 1]), (lane.line[0], lane.line[lane.line.len() - 1]));
+                let long: f64 = course.windows(2).map(|w| w[0].distance(w[1])).sum();
+                println!("{preset} {seed}: {:.0} m, {:.0} deg; course {long:.0} m, {:.0} deg", lane.metres, bends(&lane.line), bends(&course));
+                assert!(long <= lane.metres + 1.0 && bends(&course) < 60.0);
+                let dry = course.iter().filter(|p| !w.floats(**p, 0.0)).count();
+                assert_eq!(dry, 0, "{preset} {seed}: over land");
+                n += 1;
+            }
+        }
+        assert!(n > 4, "{n}");
+    }
 }
