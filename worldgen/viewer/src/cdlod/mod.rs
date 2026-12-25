@@ -966,7 +966,8 @@ impl CdlodRenderer {
         let others = self.settlements.iter().enumerate().filter(|(k, _)| *k != settlement);
         let lanes = others.filter_map(|(k, o)| {
             let there = o.parcels().iter().find_map(|p| p.dock)?.0;
-            Some((k, ways.waters.lane([*stages.first()?, there], DOCK_WATER_M, 0.0)?.line))
+            let lane = ways.waters.lane([*stages.first()?, there], DOCK_WATER_M, 0.0)?;
+            Some((k, crate::waters::Waters::course(&lane.line, 0.0, 0, |p, room_m| ways.waters.floats(p, room_m))))
         });
         let lanes = lanes.collect();
         Some(PlayedVillage {
@@ -1141,15 +1142,32 @@ impl CdlodRenderer {
     /// Says what boats carry goods, and between which docks.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     pub fn set_ferries(&mut self, world: &World, all: &[cargo_boats::Ferry]) {
+        // The shore as it is drawn decides where a boat can go, so the ground has to have been read.
+        if self.heights.band(0.0, 0.0).is_none() {
+            return;
+        }
         let ways = (!all.is_empty()).then(|| self.waters(world));
         let settlements = &self.settlements;
+        let (t, heights) = (&world.terrain, &self.heights);
+        let (cell_m, relief) = (self.scale.cell_m, self.scale.relief_scale as f64);
+        let floats = |p: glam::DVec2, room_m: f64| {
+            let c = (p / cell_m).floor();
+            let round = (-1..=1).flat_map(|y| (-1..=1).map(move |x| (c.x as i64 + x, c.y as i64 + y)));
+            let is_level = |y: f64| round.filter_map(|(x, y)| t.index(x, y)).any(|i| !t.is_land(i) && (y - f64::from(t.water_level_m[i]) * relief).abs() < 0.3);
+            heights.at(p).is_some_and(is_level) || ways.as_ref().is_some_and(|w| w.waters.in_river(p, room_m))
+        };
+        let floats = &floats;
         self.ferries.set(all, |docks| {
             let stage = |(s, p): (usize, usize)| settlements.get(s)?.parcels().get(p)?.dock;
             let [a, b] = docks.map(stage);
             let (a, b) = (a?, b?);
             let lane = ways.as_ref()?.waters.lane([a.0, b.0], DOCK_WATER_M, 0.0)?.line;
-            let berths = [cargo_boats::Berth::beside(a, *lane.first()?), cargo_boats::Berth::beside(b, *lane.last()?)];
-            Some((berths, lane))
+            // Out by the nearest water, and on the way the lane goes.
+            let on = |at: glam::DVec2, mut lane: Box<dyn Iterator<Item = &glam::DVec2> + '_>| lane.find(|p| p.distance(at) > 150.0).copied();
+            let (first, last) = (*lane.first()?, *lane.last()?);
+            let to = [on(a.0, Box::new(lane.iter())).unwrap_or(last), on(b.0, Box::new(lane.iter().rev())).unwrap_or(first)];
+            let berths = [cargo_boats::Berth::beside(a, first, to[0], floats), cargo_boats::Berth::beside(b, last, to[1], floats)];
+            Some(cargo_boats::ways(berths, &lane, floats))
         });
     }
 
@@ -2142,6 +2160,7 @@ impl CdlodRenderer {
         };
         rail.puffs.extend(steam);
         self.boats.draw(target_world, view_r, art_px_m, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
+        self.ferries.load(self.people_s.unwrap_or(f64::from(time_s)));
         self.ferries.draw(&self.heights, target_world, view_r, art_px_m, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
         let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
         let ship_buf = vertex_buf("cdlod ships", bytemuck::cast_slice(&ships));

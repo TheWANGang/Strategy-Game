@@ -188,7 +188,8 @@ fn wake_hit(ray: array<vec3<f32>, 2>, s: ShipF, at: vec2<f32>) -> GOut {
     if boat {
         let level = boat_wake(along.x, along.y, bitcast<f32>(s.look.y), s.anchor.w, px);
         let shaded = boat_shades(q.xz, sun) || sail_shades(q.xz, sun, s.place.w, s.place.y);
-        return wake_out(p, at, select(level, max(level - 2.0, 0.0), shaded));
+        // Where the water is undisturbed it stays the sea's, which has its own shade.
+        return wake_out(p, at, select(level, max(level - 1.0, 0.0), shaded && level >= 0.0));
     }
     var level = wake_shade(along.x, along.y, bitcast<f32>(s.look.y), s.anchor.w, px);
     let up = q + sun * (DECK_Y - 1.0) / max(sun.y, 0.05);
