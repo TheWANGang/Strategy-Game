@@ -1,16 +1,17 @@
-use super::super::council::{Answer, Heard, Matter};
+use std::sync::OnceLock;
+
+use super::super::council::{Answer, FAIR_AGAIN_DAYS, Matter, WISH_AGAIN_DAYS};
 use super::super::crown::tests::{kingdom, supply};
 use super::super::loyalty::Reason;
 use super::super::region::tests::{regions, ten};
 use super::super::region::{Cause, STAYS, Stir};
 use super::*;
 
-fn live(c: &mut County, days: u64) -> Vec<Heard> {
-    let day = |_| {
+fn live(c: &mut County, days: u64) {
+    for _ in 0..days {
         supply(c);
-        c.step().heard
-    };
-    (0..days).flat_map(day).collect()
+        c.step();
+    }
 }
 
 fn counts(c: &County, town: usize) -> i32 {
@@ -22,12 +23,17 @@ fn counts(c: &County, town: usize) -> i32 {
 
 /// The regional capitals, with everybody at the court for long enough to want something.
 fn court() -> (County, usize, usize) {
-    let mut c = regions();
-    live(&mut c, SETTLES_DAYS + 1);
-    c.towns[0].set_treasury(200_000);
-    c.share_treasury(0);
-    let [a, b] = [c.regions()[0].seat, c.regions()[1].seat];
-    (c, a, b)
+    // It takes seconds to get there, so all tests go on from one.
+    static COURT: OnceLock<(County, usize, usize)> = OnceLock::new();
+    let at = COURT.get_or_init(|| {
+        let mut c = regions();
+        live(&mut c, SETTLES_DAYS + 1);
+        c.towns[0].set_treasury(200_000);
+        c.share_treasury(0);
+        let [a, b] = [c.regions()[0].seat, c.regions()[1].seat];
+        (c, a, b)
+    });
+    at.clone()
 }
 
 fn wants(c: &mut County, seat: usize, wish: Wish) -> Matter {
@@ -64,22 +70,38 @@ fn what_they_want_follows_from_what_they_are_like() {
     assert!(matches!(first(Trait::Restless), Some(Wish::Town(_))));
 }
 
-#[test]
-fn they_bring_it_to_the_council_and_again_when_refused() {
-    let (mut c, _, _) = court();
-    let mut asked = Vec::new();
-    for _ in 0..200 {
-        for h in live(&mut c, 1) {
-            if let Heard::Brought(Matter::Wish { seat, .. }) = h {
-                asked.push(seat);
-            }
-        }
+/// What is refused in some days, which is all that is brought.
+fn refused(c: &mut County, days: u32) -> Vec<Matter> {
+    let mut all = Vec::new();
+    for _ in 0..days {
+        live(c, 1);
         for b in c.matters().to_vec() {
             c.answer(b.matter, Answer::No).expect("can be refused");
+            all.push(b.matter);
         }
     }
-    let of = |seat: usize| asked.iter().filter(|k| **k == seat).count();
-    assert!(c.courtiers().iter().any(|k| of(k.seat) > 1), "{asked:?}");
+    all
+}
+
+/// So many days in which nothing happens.
+fn pass(c: &mut County, days: u64) {
+    for t in &mut c.towns {
+        t.tick += days;
+    }
+}
+
+#[test]
+fn they_bring_it_to_the_council_and_again_when_refused() {
+    let (mut c, a, b) = court();
+    let asks = |all: &[Matter], seat: usize| {
+        let is = |m: &&Matter| matches!(m, Matter::Wish { seat: k, .. } if *k == seat);
+        all.iter().filter(is).count()
+    };
+    let first = refused(&mut c, 40);
+    assert_eq!((asks(&first, a), asks(&first, b)), (1, 1), "{first:?}");
+    pass(&mut c, WISH_AGAIN_DAYS);
+    let again = refused(&mut c, 30);
+    assert_eq!((asks(&again, a), asks(&again, b)), (1, 1), "{again:?}");
 }
 
 #[test]
@@ -101,12 +123,11 @@ fn each_refusal_is_a_grudge_that_their_towns_share() {
             .map_or(0, |w| w.1)
     };
     assert!(stirs(&c) > 0);
-    for _ in 0..FORGIVES_DAYS {
-        // Only time passes, and nothing else is asked for.
-        c.council = crate::town::council::Council::default();
-        live(&mut c, 1);
+    for (days, left) in [(FORGIVES_DAYS - 1, 1), (1, 0)] {
+        pass(&mut c, days);
+        c.aspire();
+        assert_eq!(c.courtier(a).map(|k| k.grudge), Some(left));
     }
-    assert_eq!(c.courtier(a).map(|k| k.grudge), Some(0));
     assert_eq!(stirs(&c), 0);
 }
 
@@ -236,20 +257,12 @@ fn somebody_new_in_the_hall_holds_nothing_against_the_crown() {
 }
 
 #[test]
-fn fairs_are_a_small_part_of_what_is_brought() {
-    let (mut fairs, mut all) = (0, 0);
-    for mut c in [kingdom(), regions()] {
-        for _ in 0..720 {
-            for h in live(&mut c, 1) {
-                if let Heard::Brought(m) = h {
-                    all += 1;
-                    fairs += u32::from(matches!(m, Matter::Fair(_)));
-                }
-            }
-            for b in c.matters().to_vec() {
-                _ = c.answer(b.matter, Answer::No);
-            }
-        }
-    }
-    assert!(all > 15 && fairs * 5 <= all, "{fairs} of {all}");
+fn a_happy_kingdom_has_a_fair_once_in_a_long_while() {
+    let mut c = kingdom();
+    let fairs = |all: Vec<Matter>| all.iter().filter(|m| matches!(m, Matter::Fair(_))).count();
+    assert_eq!(fairs(refused(&mut c, 1)), 1);
+    // They go hungry for a while, and are happy again long before the next.
+    assert_eq!(fairs(refused(&mut c, 150)), 0);
+    pass(&mut c, FAIR_AGAIN_DAYS - 151);
+    assert_eq!(fairs(refused(&mut c, 30)), 1);
 }
