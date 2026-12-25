@@ -23,6 +23,7 @@ this folder, with the records kept as the history of why.
 - [0033: Civic life, leisure, and belief](0033-civic-life-leisure-and-belief.md)
 - [0041: Town building: needs, classes, jobs and buildings](0041-town-building.md)
 - [0043: The guild hall and its keeper](0043-the-hall-and-its-keeper.md)
+- [0044: Wading a river costs food](0044-wading-rivers-costs-food.md)
 - [0036: Parcels are stored as a tree, by difference](../sim/0036-parcel-tree.md) (in sim)
 
 ## Open questions
