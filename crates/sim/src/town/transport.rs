@@ -177,7 +177,14 @@ impl County {
     /// Puts goods that were taken out of a village's stock on their way, or as many as there is
     /// room for today.
     pub(super) fn dispatch(&mut self, load: Load) {
-        self.waiting.push(load);
+        let same = |l: &&mut Load| (l.from, l.to, l.good) == (load.from, load.to, load.good);
+        match self.waiting.last_mut().filter(same) {
+            Some(last) => {
+                last.amount += load.amount;
+                last.pays += load.pays;
+            }
+            None => self.waiting.push(load),
+        }
         self.load_up();
     }
 
