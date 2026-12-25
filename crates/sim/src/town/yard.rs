@@ -1,11 +1,14 @@
 //! What a household does with the land it has to spare behind its house. A house on a large plot has
-//! room for one yard, and the more land there is the more comes of it. It takes nobody's job, only
-//! people to live there, and what comes of it goes into the village's stock.
+//! room for one yard. What comes of it goes into the village's stock.
 //!
-//! Households choose for themselves, by what the village is short of ([`Town::yard_wanted`]). What
-//! the player has chosen for a house stays.
+//! Most yards grow food: the more land the more of it, and it takes nobody's job, only people to
+//! live there. Households choose among those for themselves, by what the village is short of
+//! ([`Town::yard_wanted`]). What the player has chosen for a house stays.
+//!
+//! Behind a townhouse the player can have a workshop put up instead. It is one more place to do a
+//! job that is otherwise done in a building of its own, filled and paid like any other.
 
-use super::components::{GRAIN_PER_MEAT, Good, PlotId, Resource};
+use super::components::{Building, BuildingKind, GRAIN_PER_MEAT, Good, Job, PlotId, Resource};
 use super::{CommandError, Event, KEPT_DAYS, Town};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
@@ -19,6 +22,10 @@ pub const YARD_DAYS: u32 = 30;
 const CHOOSES_EVERY: u64 = 5;
 /// With less grain than this for everybody, in days, households grow food before anything else.
 const PLENTY_DAYS: u32 = 2 * KEPT_DAYS;
+/// The wood that a workshop behind a house takes, and as much stone, paid when it is begun.
+pub const WORKSHOP_COST: u32 = 20;
+/// How many work in one.
+pub const WORKSHOP_PLACES: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum YardKind {
@@ -28,10 +35,43 @@ pub enum YardKind {
     Pen,
     /// Fruit trees, where the parcel suits them.
     FruitTrees,
+    /// Beer from grain.
+    Brewhouse,
+    /// Tools from iron.
+    Smithy,
+    /// Crafts from stone and wood.
+    CraftShop,
 }
 
 impl YardKind {
-    pub const ALL: [Self; 3] = [Self::Garden, Self::Pen, Self::FruitTrees];
+    pub const ALL: [Self; 6] = [
+        Self::Garden,
+        Self::Pen,
+        Self::FruitTrees,
+        Self::Brewhouse,
+        Self::Smithy,
+        Self::CraftShop,
+    ];
+    /// Those that give food by their land.
+    pub const FOOD: [Self; 3] = [Self::Garden, Self::Pen, Self::FruitTrees];
+
+    /// The building whose work is done there, if it is a workshop.
+    #[must_use]
+    pub const fn works_as(self) -> Option<BuildingKind> {
+        match self {
+            Self::Brewhouse => Some(BuildingKind::Brewery),
+            Self::Smithy => Some(BuildingKind::Blacksmith),
+            Self::CraftShop => Some(BuildingKind::Workshop),
+            Self::Garden | Self::Pen | Self::FruitTrees => None,
+        }
+    }
+
+    /// Who works there, if it is a workshop.
+    #[must_use]
+    pub fn job(self) -> Option<Job> {
+        let (job, _) = self.works_as()?.places()?;
+        Some(job)
+    }
 
     #[must_use]
     pub const fn makes(self) -> Good {
@@ -39,6 +79,9 @@ impl YardKind {
             Self::Garden => Good::Grain,
             Self::Pen => Good::Meat,
             Self::FruitTrees => Good::Fruit,
+            Self::Brewhouse => Good::Beer,
+            Self::Smithy => Good::Tools,
+            Self::CraftShop => Good::Crafts,
         }
     }
 
@@ -47,7 +90,7 @@ impl YardKind {
     pub const fn needs(self) -> Option<Resource> {
         match self {
             Self::FruitTrees => Some(Resource::Fruit),
-            Self::Garden | Self::Pen => None,
+            _ => None,
         }
     }
 
@@ -57,11 +100,12 @@ impl YardKind {
             Self::Garden => 5,
             Self::Pen => 2,
             Self::FruitTrees => 4,
+            Self::Brewhouse | Self::Smithy | Self::CraftShop => 0,
         }
     }
 
-    /// What comes of it in a day on so much land, in thousandths, once it is grown and with a full
-    /// house.
+    /// The food that comes of it in a day on so much land, in thousandths, once it is grown and with
+    /// a full house.
     #[must_use]
     pub fn output(self, land: u32) -> u32 {
         land.min(MOST_LAND) * self.yield_of_a_metre()
@@ -115,7 +159,7 @@ impl Town {
         self.plot(plot).map_or(0, |(_, p)| p.spare_m2)
     }
 
-    /// Whether the house on `plot` could have a yard of this kind, and the house if so.
+    /// Whether the house on `plot` could have a yard of this kind now, and the house if so.
     ///
     /// # Errors
     /// Returns why it could not.
@@ -124,10 +168,23 @@ impl Town {
         if self.spare_land(plot) < LEAST_LAND {
             return Err(CommandError::NoSpareLand(plot));
         }
-        match kind.needs().filter(|r| !self.has(*r)) {
-            Some(r) => Err(CommandError::NoResource(r)),
-            None => Ok(house),
+        if let Some(r) = kind.needs().filter(|r| !self.has(*r)) {
+            return Err(CommandError::NoResource(r));
         }
+        if kind.works_as().is_some() {
+            let b = self.buildings.get(house);
+            if !b.is_some_and(|b| b.kind == BuildingKind::Townhouse && b.is_finished()) {
+                return Err(CommandError::NoTownhouse(plot));
+            }
+            let needs = WORKSHOP_COST;
+            if self.stock().get(Good::Wood) < needs {
+                return Err(CommandError::NotEnoughWood { needs });
+            }
+            if self.stock().get(Good::Stone) < needs {
+                return Err(CommandError::NotEnoughStone { needs });
+            }
+        }
+        Ok(house)
     }
 
     fn house_on(&self, plot: PlotId) -> Result<Entity, CommandError> {
@@ -141,14 +198,37 @@ impl Town {
         plot: PlotId,
         kind: Option<YardKind>,
     ) -> Result<(), CommandError> {
-        let house = match kind {
-            Some(kind) => self.can_have_yard(plot, kind)?,
-            None => self.house_on(plot)?,
-        };
-        if self.yards.get(house).is_none_or(|y| y.kind != kind) {
-            self.yards.insert(house, Yard::new(kind));
+        let house = self.house_on(plot)?;
+        let was = self.yards.get(house).copied();
+        if was.is_some_and(|y| y.kind == kind) {
+            return Ok(());
+        }
+        if let Some(kind) = kind {
+            self.can_have_yard(plot, kind)?;
+            if kind.works_as().is_some() {
+                self.take_stock(Good::Wood, WORKSHOP_COST);
+                self.take_stock(Good::Stone, WORKSHOP_COST);
+            }
+        }
+        self.yards.insert(house, Yard::new(kind));
+        if let Some(job) = was.and_then(|y| y.kind?.job()) {
+            self.close_posts(job);
         }
         Ok(())
+    }
+
+    /// The finished workshops behind houses where the work of a kind of building is done.
+    #[must_use]
+    pub fn workshops(&self, of: BuildingKind) -> u32 {
+        let all = self.yards.iter();
+        let there =
+            all.filter(|(_, y)| y.is_grown() && y.kind.and_then(YardKind::works_as) == Some(of));
+        super::count(there)
+    }
+
+    /// Of a building that is about to go: the job done behind it.
+    pub(super) fn job_behind(&self, house: Entity, b: &Building) -> Option<Job> {
+        self.yards.get(house).filter(|_| b.beds() > 0)?.kind?.job()
     }
 
     /// What a household would do with its land as things are: grow food while there is little grain,
@@ -196,7 +276,7 @@ impl Town {
 /// Yards grow and give what they do. One household in a while that has land to spare chooses what to
 /// do with it. Animals are fed out of what grain there is to spare ([`Town::spare`]), before the
 /// herders' are.
-pub fn tend(w: &mut Town, _: &mut Vec<Event>) {
+pub fn tend(w: &mut Town, events: &mut Vec<Event>) {
     for kind in [YardKind::Garden, YardKind::FruitTrees] {
         w.add_thousandths(kind.makes(), w.yards_make(kind));
     }
@@ -206,8 +286,17 @@ pub fn tend(w: &mut Town, _: &mut Vec<Event>) {
         w.add_stock(Good::Meat, meat);
         w.has_used(Good::Grain, meat * GRAIN_PER_MEAT);
     }
+    let mut ready = Vec::new();
     for (_, y) in w.yards.iter_mut() {
+        let was = y.is_grown();
         y.days = (y.days + 1).min(YARD_DAYS);
+        ready.extend(y.kind.filter(|_| y.is_grown() && !was));
+    }
+    for kind in ready {
+        if let Some(job) = kind.job() {
+            w.open_posts_for(job, WORKSHOP_PLACES);
+            events.push(Event::WorkshopReady { kind });
+        }
     }
     if (w.tick + 1).is_multiple_of(CHOOSES_EVERY) {
         let idle = w.buildings.iter().find(|(e, b)| {
@@ -224,7 +313,7 @@ pub fn tend(w: &mut Town, _: &mut Vec<Event>) {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        BuildingKind, Command, Ground, Plot, Resources, Stock, TOWNHOUSE_BEDS, Town,
+        Class, Command, Education, Ground, Plot, Resources, Stock, TOWNHOUSE_BEDS, Town,
     };
     use super::*;
 
@@ -386,6 +475,121 @@ mod tests {
             (w.yards_make(YardKind::Garden), w.yards.iter().count()),
             (0, 0)
         );
+    }
+
+    /// The village with a finished townhouse on the large plot, one of its people fit for any job
+    /// but teaching, and stone and iron.
+    fn with_townhouse(stone: u32) -> Town {
+        let mut w = village(400, Resources::default());
+        let (at, _) = w.plot(LARGE).expect("a plot");
+        w.start(at, BuildingKind::Townhouse);
+        for (_, b) in w.buildings.iter_mut() {
+            b.work = b.kind.labour();
+        }
+        w.add_stock(Good::Stone, stone);
+        w.add_stock(Good::Iron, 100);
+        let (first, _) = w.groups.iter().next().expect("people");
+        let mut able = w.take_out(first, 2).expect("two of them");
+        able.kind.class = Class::Townsfolk;
+        able.kind.education = Education::Basic;
+        able.kind.job = None;
+        w.join(able);
+        w
+    }
+
+    #[test]
+    fn only_a_townhouse_has_a_workshop_and_it_is_paid_for_once() {
+        let smithy = Some(YardKind::Smithy);
+        let mut w = village(400, Resources::default());
+        w.add_stock(Good::Stone, 100);
+        let no = Err(CommandError::NoTownhouse(LARGE));
+        assert_eq!(choose(&mut w, LARGE, smithy), no);
+        let (at, _) = w.plot(LARGE).expect("a plot");
+        w.start(at, BuildingKind::Townhouse);
+        assert_eq!(choose(&mut w, LARGE, smithy), no, "it is not finished");
+
+        let mut w = with_townhouse(WORKSHOP_COST - 1);
+        let was = w.state_hash();
+        let needs = WORKSHOP_COST;
+        assert_eq!(
+            choose(&mut w, LARGE, smithy),
+            Err(CommandError::NotEnoughStone { needs })
+        );
+        assert_eq!(w.state_hash(), was, "a refused command changes nothing");
+
+        w.add_stock(Good::Stone, 1);
+        let wood = w.stock().get(Good::Wood);
+        for _ in 0..2 {
+            assert_eq!(choose(&mut w, LARGE, smithy), Ok(()));
+            let left = [Good::Wood, Good::Stone].map(|g| w.stock().get(g));
+            assert_eq!(left, [wood - WORKSHOP_COST, 0]);
+        }
+    }
+
+    #[test]
+    fn a_workshop_is_one_more_place_for_its_job() {
+        for kind in YardKind::ALL {
+            let Some((job, of)) = kind.job().zip(kind.works_as()) else {
+                continue;
+            };
+            let mut w = with_townhouse(200);
+            assert_eq!(choose(&mut w, LARGE, Some(kind)), Ok(()));
+            let mut events = Vec::new();
+            (1..YARD_DAYS).for_each(|_| tend(&mut w, &mut events));
+            assert_eq!((w.places(job), w.posts(job)), (Some(0), 0), "{kind:?}");
+            assert!(events.is_empty());
+            tend(&mut w, &mut events);
+            assert_eq!(events, [Event::WorkshopReady { kind }]);
+            assert_eq!((w.places(job), w.posts(job)), (Some(1), 1), "{kind:?}");
+
+            w.fill(job, 1);
+            assert_eq!(w.workers(job), 1, "{kind:?}");
+            let (_, full) = of.places().expect("places");
+            let fair = w.hands(job) * of.output() / full;
+            assert!(w.makes_thousandths(job).abs_diff(fair) <= 1, "{kind:?}");
+            let was = w.stock();
+            (0..10).for_each(|_| w.turn(job));
+            let made = w.stock().get(kind.makes()) - was.get(kind.makes());
+            assert!(made > 0, "{kind:?}");
+            for (g, n) in of.uses() {
+                let used = was.get(*g) - w.stock().get(*g);
+                assert_eq!(used, made / of.lot() * n, "{kind:?} {g:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn whoever_worked_in_a_workshop_is_idle_when_it_goes() {
+        let ways = [
+            Command::Demolish { plot: LARGE },
+            Command::SetYard {
+                plot: LARGE,
+                kind: Some(YardKind::Garden),
+            },
+            Command::SetYard {
+                plot: LARGE,
+                kind: None,
+            },
+        ];
+        for way in ways {
+            let mut w = with_townhouse(200);
+            assert_eq!(choose(&mut w, LARGE, Some(YardKind::Brewhouse)), Ok(()));
+            (0..YARD_DAYS).for_each(|_| tend(&mut w, &mut Vec::new()));
+            w.fill(Job::Brewer, 1);
+            let people = w.population();
+            assert_eq!(w.workers(Job::Brewer), 1);
+            assert_eq!(w.apply(&way), Ok(()));
+            assert_eq!((w.workers(Job::Brewer), w.posts(Job::Brewer)), (0, 0));
+            assert_eq!(w.population(), people);
+        }
+    }
+
+    #[test]
+    fn no_household_starts_a_workshop_by_itself() {
+        let mut w = with_townhouse(200);
+        live(&mut w, 30);
+        let kind = w.yard_on(LARGE).and_then(|y| y.kind).expect("a yard");
+        assert_eq!(kind.works_as(), None);
     }
 
     #[test]

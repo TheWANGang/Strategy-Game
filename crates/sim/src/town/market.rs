@@ -652,11 +652,22 @@ impl Town {
                 Job::Digger | Job::Miner => n.min(FIRST_DIGGERS),
                 _ => n,
             };
-            // Those who built their own farm have theirs already.
-            let most = self.places(job).unwrap_or(0);
-            let to = (self.posts(job) + n).min(most).max(self.posts(job));
-            self.set_posts(job, to);
+            self.open_posts_for(job, n);
         }
+    }
+
+    pub(super) fn open_posts_for(&mut self, job: Job, n: u32) {
+        // Those who built their own farm have theirs already.
+        let most = self.places(job).unwrap_or(0);
+        let to = (self.posts(job) + n).min(most).max(self.posts(job));
+        self.set_posts(job, to);
+    }
+
+    /// Closes the posts there is no longer a place for. Whoever had one is idle again.
+    pub(super) fn close_posts(&mut self, job: Job) {
+        let left = self.most(job).unwrap_or(u32::MAX);
+        self.lay_off(job, self.workers(job).saturating_sub(left));
+        self.set_posts(job, self.posts(job).min(left));
     }
 
     /// What the treasury owes a group in the evening.

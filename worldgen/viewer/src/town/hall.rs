@@ -18,7 +18,7 @@ fn called(p: &Person) -> &'static str {
     CALLED[p.name as usize % CALLED.len()]
 }
 
-fn title_name(t: Title) -> &'static str {
+pub(super) fn title_name(t: Title) -> &'static str {
     match t {
         Title::Keeper => "Keeper",
         Title::Steward => "Steward",
@@ -52,7 +52,7 @@ fn trait_hint(t: Trait) -> &'static str {
 }
 
 /// What an aim is called, and in a few words what it comes to.
-fn aim_looks(a: Aim) -> (Icon, &'static str, &'static str) {
+pub(super) fn aim_looks(a: Aim) -> (Icon, &'static str, &'static str) {
     match a {
         Aim::People => (Icon::Shelter, "More people", "houses before all else"),
         Aim::Goods => (Icon::Crafts, "More goods", "more hands, tools and crafts"),
@@ -139,11 +139,12 @@ impl TownPlay {
     }
 
     pub(super) fn keepers_name(&self, village: usize) -> &'static str {
-        self.county.towns[village].keeper().map_or("Nobody", called)
+        let t = &self.county.towns[village];
+        t.keeper().or(t.leader()).map_or("Nobody", called)
     }
 
     /// What an order is, as one gives it.
-    fn told(&self, order: Order) -> String {
+    pub(super) fn told(&self, order: Order) -> String {
         match order {
             Order::Build { kind, .. } => match kind {
                 BuildingKind::Urban => "Urbanise a field".into(),
@@ -166,7 +167,7 @@ impl TownPlay {
     /// Over a page that can be handed over: who looks after it, and what they mean to do.
     pub(super) fn keepers_strip(&mut self, ui: &mut Ui, pen: Pen, page: Page) {
         let Some(duty) = Duty::ALL.into_iter().find(|d| page_of(*d) == page).filter(|_| self.is_ours()) else { return };
-        let Some((h, who, title)) = self.town().hall().and_then(|h| Some((h, h.keeper()?, h.title()?))) else { return };
+        let Some((h, who)) = self.town().hall().and_then(|h| Some((h, h.keeper()?))) else { return };
         let p = pen.p;
         let on = h.keeps(duty);
         let name = called(who);
@@ -174,7 +175,7 @@ impl TownPlay {
         let mut row = pen.bare_row(ui, 42.0);
         let end = row.width();
         row.icon(0.0, Icon::Hall);
-        let text = if on { format!("{} {name} looks after {}", title_name(title), part_of(duty)) } else { format!("You look after {}", part_of(duty)) };
+        let text = if on { format!("{name} looks after {}", part_of(duty)) } else { format!("You look after {}", part_of(duty)) };
         row.left(41.0, text, Face::Text, 18.0, p.ink)
             .on_hover_text(format!("What you change yourself is left alone for {LET_BE_DAYS} days"));
         let button = if on { "Take it back".to_string() } else { format!("Hand to {name}") };
@@ -245,7 +246,10 @@ impl TownPlay {
 
     fn kept_hall(&self, ui: &mut Ui, pen: Pen, h: &Hall, who: &Person) -> Option<Did> {
         let p = pen.p;
-        let mut did = None;
+        if self.town().party().is_some() {
+            pen.band(ui, "Settlers", Part::Building);
+        }
+        let mut did = self.settlers_on_page(ui, pen, self.here).map(Did::Order);
         let title = h.title().map_or("", title_name);
         pen.band(ui, "Who keeps the hall", Part::Hall);
         if person(ui, pen, who, &format!("{title} {}", called(who)), "Let them go") {
@@ -336,7 +340,7 @@ fn part_of(d: Duty) -> &'static str {
     }
 }
 
-fn lower_first(text: &str) -> String {
+pub(super) fn lower_first(text: &str) -> String {
     let mut all = text.chars();
     all.next().map_or(String::new(), |c| c.to_lowercase().chain(all).collect())
 }

@@ -3,7 +3,7 @@ use super::super::{Education, Ground, Group, Kind, Plot, Resource, Resources, St
 use super::*;
 
 /// Forty plots along a street and sixteen fields, thinly wooded, one plot by water.
-fn plots() -> impl Iterator<Item = Plot> {
+pub(in crate::town) fn plots() -> impl Iterator<Item = Plot> {
     (0..56).map(|i: u32| Plot {
         id: PlotId(i),
         ground: if i < 40 {
@@ -19,7 +19,7 @@ fn plots() -> impl Iterator<Item = Plot> {
     })
 }
 
-fn land() -> Resources {
+pub(in crate::town) fn land() -> Resources {
     let all = [Resource::Hunt, Resource::Fruit, Resource::Stone];
     all.into_iter().fold(Resources::default(), Resources::and)
 }
@@ -35,12 +35,12 @@ fn with_hall(seed: u64) -> Town {
     w
 }
 
-fn order(w: &mut Town, c: Command) {
+pub(in crate::town) fn order(w: &mut Town, c: Command) {
     w.apply(&c).expect("allowed");
 }
 
 /// Kept by somebody with these traits, who has these pages.
-fn kept(seed: u64, traits: [Trait; 2], pages: &[Duty]) -> Town {
+pub(in crate::town) fn kept(seed: u64, traits: [Trait; 2], pages: &[Duty]) -> Town {
     let mut w = with_hall(seed);
     let name = w.hall().expect("a hall").candidates()[0].name;
     order(&mut w, Command::Appoint { name });
