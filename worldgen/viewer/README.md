@@ -124,7 +124,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - The signpost by the clock, or N, hides the names over the world: buildings, villages, merchants and goods on the
   road. A building under the pointer still says what it is, and a tool in hand still shows what it needs.
 - The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the
-  clock and the clicks, `src/town/ledger.rs` the ledger. Buildings go on the plots the settlement was planned with
+  clock and the clicks, `src/town/ledger.rs` the ledger, `src/town/hall.rs` its page of the guild hall. Buildings go on the plots the settlement was planned with
   (`Settlement::clear_for_game`, `CdlodRenderer::set_parcel`). How wooded a plot is comes from
   worldgen's canopy (`trees_round`).
 - The people to be seen are the village's own (`TownPlay::new_folk`, `CdlodRenderer::set_folk`): one

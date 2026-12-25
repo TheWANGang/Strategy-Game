@@ -22,6 +22,7 @@ this folder, with the records kept as the history of why.
 - [0032: The core gameplay loop: supply, demand and progress](0032-core-gameplay-loop.md)
 - [0033: Civic life, leisure, and belief](0033-civic-life-leisure-and-belief.md)
 - [0041: Town building: needs, classes, jobs and buildings](0041-town-building.md)
+- [0043: The guild hall and its keeper](0043-the-hall-and-its-keeper.md)
 - [0036: Parcels are stored as a tree, by difference](../sim/0036-parcel-tree.md) (in sim)
 
 ## Open questions

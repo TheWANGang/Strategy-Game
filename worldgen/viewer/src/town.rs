@@ -10,6 +10,7 @@ use eframe::egui;
 use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
+use sim::town::hall::Hall;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::{
@@ -18,14 +19,16 @@ use sim::town::{
 };
 
 mod ambitions;
+mod hall;
 mod ledger;
 mod reasons;
 mod workplace;
 
-use crate::cdlod::settlement::{ParcelState, Purpose, Site};
+use crate::cdlod::settlement::{HALL_LEVEL, ParcelState, Purpose, Site};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
 use crate::style::{Face, Pen, Tone};
 use crate::world::Terrain;
+use hall::duty_name;
 use ledger::Page;
 
 /// How long a day lasts at normal speed.
@@ -578,7 +581,7 @@ impl TownPlay {
         for (v, town) in self.villages.iter_mut().zip(&self.county.towns) {
             for p in &mut v.plots {
                 let now = match town.building_on(p.id()) {
-                    Some((_, b)) => look(&b, town.is_ruin(&b)),
+                    Some((_, b)) => look(&b, town.is_ruin(&b), town.hall().map_or(Permille::ZERO, Hall::grown)),
                     None => ParcelState { level: 0, ..p.shown },
                 };
                 if now != p.shown {
@@ -618,6 +621,10 @@ impl TownPlay {
             Event::Arrived => ("Somebody moved in".to_string(), Tone::Good),
             Event::Left => ("Somebody left: life here was too hard".to_string(), Tone::Poor),
             Event::Refused { why, .. } => (refusal(why, &self.county.towns[village]), Tone::Fair),
+            Event::CameForward => ("Some of the people here would keep the guild hall".to_string(), Tone::Good),
+            Event::Kept { order, why } => (self.what_was_done(village, order, why), Tone::Trade),
+            Event::HallGrew { duty } => (format!("The hall has a new room, for {}", duty_name(duty)), Tone::Good),
+            Event::BecameMayor => (format!("{} is mayor, and the guild hall a town hall", self.keepers_name(village)), Tone::Good),
         };
         self.write(village, text, tone);
     }
@@ -784,7 +791,7 @@ impl TownPlay {
                 } else if ruin {
                     format!("Ruined {}", building_name(b.kind).to_lowercase())
                 } else if b.is_finished() {
-                    building_name(b.kind).to_string()
+                    self.standing_name(b.kind).to_string()
                 } else {
                     format!("{} {}%", building_name(b.kind), b.progress().get() / 10)
                 };
@@ -1019,7 +1026,8 @@ fn village_label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, name: &str, 
 
 /// How a building looks: what stands on its parcel, and how far it is built up.
 /// PLACEHOLDER: all of these are what the renderer happens to have; the art comes later.
-fn look(b: &Building, ruin: bool) -> ParcelState {
+/// `grown` is how far the village's hall has come on the way to a town hall.
+fn look(b: &Building, ruin: bool, grown: Permille) -> ParcelState {
     let (purpose, full) = match b.kind {
         // Further on a cottage makes way for a tall tiled house, which is no peasant's.
         BuildingKind::House => (Purpose::Residential, 45),
@@ -1042,9 +1050,11 @@ fn look(b: &Building, ruin: bool) -> ParcelState {
         BuildingKind::Schoolhouse => (Purpose::Schoolhouse, 100),
         BuildingKind::CiderPress => (Purpose::CiderPress, 100),
         BuildingKind::Urban => (Purpose::Urban, 100),
+        BuildingKind::GuildHall => (Purpose::Hall, u32::from(HALL_LEVEL)),
     };
     // A plot is pegged out as soon as it is taken.
-    let level = 1 + b.progress().of(full - 1);
+    let more = if b.kind == BuildingKind::GuildHall && b.is_finished() { grown.of(100 - full) } else { 0 };
+    let level = 1 + b.progress().of(full - 1) + more;
     ParcelState { condition: if ruin { RUIN } else { 100 }, ..ParcelState::sound(purpose, level as u8) }
 }
 
@@ -1105,6 +1115,7 @@ fn building_name(k: BuildingKind) -> &'static str {
         BuildingKind::Schoolhouse => "Schoolhouse",
         BuildingKind::CiderPress => "Cider press",
         BuildingKind::Urban => "Urbanised field",
+        BuildingKind::GuildHall => "Guild hall",
     }
 }
 
@@ -1116,6 +1127,7 @@ fn building_hint(k: BuildingKind) -> String {
         BuildingKind::Alehouse => format!("Company for {ALEHOUSE_SEATS} with 2 bartenders, for those who have a beer or cider that day. They have it there and not at home, so it takes no more drinks"),
         BuildingKind::Schoolhouse => format!("Serves {PUPILS} with 2 teachers, townsfolk only, and teaches half of them to read. Teachers need a high education, and teach themselves first"),
         BuildingKind::Urban => "Turns a field into a lane with small plots along it, for any building that stands by a street. It can only be taken down once all of those are empty".to_string(),
+        BuildingKind::GuildHall => "Somebody who lives here can keep it, and look after pages of this ledger for you. The more they keep, the more it grows into a town hall. A village has one".to_string(),
         BuildingKind::TradingPost => "One serves the whole village, and can send goods to others; needs no staff".to_string(),
         _ => {
             let (job, n) = k.places().map_or(("", 0), |(job, n)| (job_name(job), n));
@@ -1311,6 +1323,11 @@ fn refusal(why: CommandError, t: &Town) -> String {
         }
         CommandError::NotEnoughWood { needs } => takes(needs, Good::Wood),
         CommandError::NoFieldLeft => "There is no field left for another farm".into(),
+        CommandError::OnlyOne(kind) => format!("A village has only one {}", building_name(kind).to_lowercase()),
+        CommandError::NoHall => "That takes a finished guild hall".into(),
+        CommandError::NotStanding => "They have gone back to their work: others have come forward".into(),
+        CommandError::NoKeeper => "Nobody keeps the guild hall".into(),
+        CommandError::NothingPlanned => "It has been done already".into(),
     }
 }
 
@@ -1501,7 +1518,7 @@ mod tests {
         let mut out = String::new();
         let was = p.page;
         for page in Page::ALL {
-            if !p.is_ours() && page == Page::Building {
+            if !p.page_is_here(page) {
                 continue;
             }
             p.page = page;
@@ -1671,6 +1688,68 @@ mod tests {
         for trade in [Trade::Brewer, Trade::Crafter, Trade::Smith] {
             assert_eq!(busy.iter().filter(|f| f.trade == trade).count(), 1);
         }
+    }
+
+    /// A village some way on with a finished guild hall.
+    fn play_with_hall() -> TownPlay {
+        let mut p = play_busy_with(600);
+        p.order(Command::Build { plot: PlotId(5), kind: BuildingKind::GuildHall });
+        assert_eq!(p.refusal, None);
+        for (_, b) in p.county.towns[0].buildings.iter_mut() {
+            b.work = b.kind.labour();
+        }
+        p.advance(DAY_S);
+        p
+    }
+
+    fn pass(p: &mut TownPlay, days: u32) {
+        (0..days).for_each(|_| p.advance(DAY_S));
+    }
+
+    #[test]
+    fn a_hall_gets_a_keeper_who_becomes_mayor() {
+        let mut p = play_busy();
+        assert!(!p.page_is_here(Page::Hall));
+        p = play_with_hall();
+        assert!(!p.why_not_build(BuildingKind::GuildHall).is_empty());
+        p.paused = false;
+        assert!(read_ledger(&mut p).contains("Who shall keep the hall?"));
+        p.changes();
+
+        p.page = Page::Hall;
+        let mut desk = Desk::new(1_600.0, 900.0);
+        desk.click(&mut p, "Choose", 0.0);
+        let name = p.keepers_name(0);
+        assert_ne!(name, "Nobody", "{:?}", p.refusal);
+        // From the page itself, and from the page of the hall.
+        p.page = Page::Building;
+        desk.click(&mut p, &format!("Hand to {name}"), 0.0);
+        assert!(p.town().hall().is_some_and(|h| h.keeps(sim::town::hall::Duty::Building)));
+        p.page = Page::Hall;
+        for _ in 0..3 {
+            desk.click(&mut p, "Hand over", 0.0);
+        }
+        let all = read_ledger(&mut p);
+        assert!(all.contains(&format!("Steward {name} looks after what is built")) && !all.contains("Hand over"), "{all}");
+        for _ in 0..10 {
+            pass(&mut p, 1);
+            if read_ledger(&mut p).contains("Not this") {
+                break;
+            }
+        }
+        p.page = Page::Hall;
+        desk.click(&mut p, "Not this", 0.0);
+        assert_eq!(p.refusal, None);
+
+        pass(&mut p, sim::town::hall::ROOM_DAYS + 2);
+        assert!(p.log.iter().any(|l| l.1.contains(&format!("{name}: "))), "{:?}", p.log);
+        assert!(p.log.iter().any(|l| l.1.contains(&format!("{name} is mayor"))));
+        assert!(here(p.changes()).contains(&(5, ParcelState::sound(Purpose::Hall, 100))));
+        assert_eq!(p.standing_name(BuildingKind::GuildHall), "Town hall");
+        assert!(read_ledger(&mut p).contains(&format!("Mayor {name}")));
+        // They are asked for again if the player lets them go.
+        desk.click(&mut p, "Let them go", 0.0);
+        assert!(read_ledger(&mut p).contains("Who shall keep the hall?"));
     }
 
     #[test]
@@ -1975,6 +2054,26 @@ mod tests {
                         p.open = true;
                         p.go_to(1);
                         shoot(&mut p, "neighbour.png", look, size);
+                        let mut hall = play_with_hall();
+                        hall.page = Page::Hall;
+                        shoot(&mut hall, "hall-choose.png", look, size);
+                        shoot(&mut hall, "phone-hall-choose.png", look, [390, 844]);
+                        let name = hall.town().hall().expect("a hall").candidates()[0].name;
+                        hall.order(Command::Appoint { name });
+                        for duty in sim::town::hall::Duty::ALL.into_iter().take(3) {
+                            hall.order(Command::HandOver { duty, on: true });
+                        }
+                        hall.paused = false;
+                        let plans = |p: &TownPlay| p.town().hall().is_some_and(|h| h.plan(sim::town::hall::Duty::Building).is_some());
+                        while !plans(&hall) && hall.town().tick < 60 {
+                            pass(&mut hall, 1);
+                        }
+                        shoot(&mut hall, "hall-kept.png", look, size);
+                        shoot(&mut hall, "phone-hall-kept.png", look, [390, 844]);
+                        hall.page = Page::Building;
+                        shoot(&mut hall, "hall-building.png", look, size);
+                        hall.page = Page::Chronicle;
+                        shoot(&mut hall, "hall-chronicle.png", look, size);
                         // The longest name there can be.
                         p.villages[1].name = "Stonebridge 12".into();
                         shoot(&mut p, "long-name.png", look, size);
@@ -2052,9 +2151,13 @@ mod tests {
 
     /// A village some way on, with a neighbour.
     fn play_busy() -> TownPlay {
+        play_busy_with(74)
+    }
+
+    fn play_busy_with(wood: u32) -> TownPlay {
         let mut p = play_with_neighbour();
         let has = Resources::default().and(Resource::Hunt).and(Resource::Fruit).and(Resource::Stone);
-        let stock = Stock::new(212, 74, 34).with(Good::Fruit, 58);
+        let stock = Stock::new(212, wood, 34).with(Good::Fruit, 58);
         p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 26, stock).with_resources(has);
         for (x, y, kind) in [(60.0, 0.0, BuildingKind::HuntsmansCabin), (80.0, 0.0, BuildingKind::WoodcuttersHut), (140.0, 100.0, BuildingKind::Farm), (160.0, 100.0, BuildingKind::Orchard)] {
             p.tool = Some(Tool::Build(kind));

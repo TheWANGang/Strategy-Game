@@ -121,7 +121,7 @@ impl County {
         new
     }
 
-    fn join(&mut self, from: usize, to: usize, metres: u32) {
+    pub(super) fn join(&mut self, from: usize, to: usize, metres: u32) {
         let ends = [from, to];
         self.roads.push(Road { ends, metres });
     }
@@ -320,6 +320,7 @@ impl County {
         for s in &delivered {
             self.towns[s.to].add_stock(s.good, s.amount);
         }
+        events.extend(self.keepers_send());
         News {
             events,
             delivered,

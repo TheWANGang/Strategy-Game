@@ -37,6 +37,10 @@ impl TownPlay {
             let short = format!("No {} in this parcel", if r == Resource::Hunt { "game" } else { resource_name(r) });
             return vec![Reason::new(short, refusal(CommandError::NoResource(r), t), "Another parcel may have it: found a village there")];
         }
+        if kind.is_only_one() && t.buildings.iter().any(|(_, b)| b.kind == kind) {
+            let name = building_name(kind).to_lowercase();
+            return vec![Reason::new("There is one already", refusal(CommandError::OnlyOne(kind), t), format!("The {name} that stands is all it takes"))];
+        }
         let mut out = Vec::new();
         if kind == BuildingKind::Townhouse {
             out.extend(self.why_no_house());

@@ -32,18 +32,20 @@ pub(super) enum Page {
     Work,
     Building,
     Merchants,
+    Hall,
     Chronicle,
 }
 
 impl Page {
-    pub(super) const ALL: [Self; 5] = [Self::People, Self::Work, Self::Building, Self::Merchants, Self::Chronicle];
+    pub(super) const ALL: [Self; 6] = [Self::People, Self::Work, Self::Building, Self::Merchants, Self::Hall, Self::Chronicle];
 
-    fn looks(self) -> (&'static str, Icon, Part) {
+    pub(super) fn looks(self) -> (&'static str, Icon, Part) {
         match self {
             Self::People => ("People", Icon::Community, Part::People),
             Self::Work => ("Goods & Work", Icon::Grain, Part::Goods),
             Self::Building => ("Building", Icon::Hammer, Part::Building),
             Self::Merchants => ("Merchants", Icon::Connection, Part::Merchants),
+            Self::Hall => ("The Hall", Icon::Hall, Part::People),
             Self::Chronicle => ("Chronicle", Icon::Read, Part::Chronicle),
         }
     }
@@ -106,8 +108,12 @@ impl TownPlay {
         asks
     }
 
-    fn page_is_here(&self, page: Page) -> bool {
-        self.is_ours() || page != Page::Building
+    pub(super) fn page_is_here(&self, page: Page) -> bool {
+        match page {
+            Page::Building => self.is_ours(),
+            Page::Hall => self.is_ours() && self.town().hall().is_some(),
+            _ => true,
+        }
     }
 
     fn tabs(&mut self, ctx: &egui::Context, pen: Pen, urgent: bool) {
@@ -272,6 +278,7 @@ impl TownPlay {
         rest.max.y = foot;
         let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt(("page", self.page as usize)));
         egui::ScrollArea::vertical().id_salt((self.page as usize, self.here)).auto_shrink(false).show(&mut body, |ui| {
+            self.keepers_strip(ui, pen);
             match self.page {
                 Page::People => self.people(ui, pen),
                 Page::Work => {
@@ -282,6 +289,7 @@ impl TownPlay {
                 }
                 Page::Building => self.buildings(ui, pen),
                 Page::Merchants => self.trade(ui, pen),
+                Page::Hall => self.hall_page(ui, pen),
                 Page::Chronicle => self.chronicle(ui, pen, notes),
             }
             pen.space(ui, 16.0);
@@ -520,6 +528,9 @@ impl TownPlay {
             let who = if t.rising() == 1 { "1 peasant is".to_string() } else { format!("{} peasants are", t.rising()) };
             let hint = "They can read and are happy. Turn a house into a townhouse for them. That takes stone, from a quarry";
             note(Tone::Good, Icon::Read, format!("{who} ready to become townsfolk"), hint);
+        }
+        if t.hall().is_some_and(|h| h.keeper().is_none() && !h.candidates().is_empty()) {
+            note(Tone::Good, Icon::Hall, "The guild hall has nobody to keep it: choose somebody on its page".into(), "They can look after pages of this ledger for you");
         }
         if let Some(why) = &self.refusal {
             out.insert(0, Note { tone: Tone::Fair, icon: Icon::Hammer, text: why.clone(), hint: String::new() });
@@ -1226,5 +1237,6 @@ pub(super) fn building_icon(k: BuildingKind) -> Icon {
         BuildingKind::Blacksmith => Icon::Tools,
         BuildingKind::Schoolhouse => Icon::Read,
         BuildingKind::CiderPress => Icon::Cider,
+        BuildingKind::GuildHall => Icon::Hall,
     }
 }

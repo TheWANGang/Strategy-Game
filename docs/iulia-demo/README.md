@@ -56,7 +56,7 @@ its merchant is already in your village.
 | The cog by the clock | Settings: dark mode, high contrast, names on the buildings, ending the demo |
 | Drag, right-drag, scroll | Pan, rotate, zoom |
 
-The ledger on the left has five pages: People, Goods & Work, Building, Merchants and Chronicle.
+The ledger on the left has five pages: People, Goods & Work, Building, Merchants and Chronicle. A guild hall adds a sixth.
 
 - **Put up buildings, and people staff them.** Each opens posts; + and − open more or fewer. People pick jobs
   themselves: the best paid of what is open to them. Those without one gather their own food and wood.
@@ -95,6 +95,8 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
   sell it where it is dear, so let each village make what its land is good for.
 - **To send goods** yourself to another village, build a trading post, then use the buttons on the
   page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post.
+- **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page of the
+  ledger. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A village's name in the ledger turns red when life there is too hard.
 - Hover over things in the ledger for their numbers.
@@ -120,6 +122,7 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
 | Schoolhouses | Done |
 | Urbanised fields | Done |
 | Clerics, universities | Not started: only teachers get a high education, by themselves |
+| Guild hall, its keeper and the town hall | Done, up to mayor. Governors are not started |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
 | Merchants who trade between villages | Done |
@@ -303,6 +306,7 @@ its share.
 | **Trading post** | Trading post | – | Serves the whole village | A lot of wood |
 | **Quarry** | Stone | 10 diggers | 40 stone. Needs stone, and takes a field | 60 wood |
 | **Cider press** | Cider | 2 cider makers | 40 cider, for 1 fruit per 4 | 60 wood |
+| **Guild hall** | A keeper ([below](#the-hall-and-its-keeper)) | – | One to a village | 60 wood |
 
 - **Woodcutter's hut:** trees aren't depleted in the simulation, but showing them being cut and
   replanted would be nice.
@@ -349,6 +353,28 @@ sooner: as soon as a peasant there is happy and can read.
 - **Stone** and bricks are one good.
 
 Clerics will be described later.
+
+### The hall and its keeper
+
+What is decided, and why, is proposed in [ADR 0043](../adr/game-design/0043-the-hall-and-its-keeper.md).
+
+- Three people come forward when a guild hall is finished, each with two traits. The first trait often goes with their job. If nobody
+  is chosen, others come forward every 30 days.
+- The keeper looks after the pages they are handed. They plan one thing at a time on each, do it 4 days later, and then rest from that
+  page for 5 days, or 2 once the hall has a room for it.
+- A room takes 90 days of looking after a page. With all four the hall is a town hall, and its keeper is mayor while they have every page.
+- What the player strikes out, sets or takes down on a page they look after is left alone for 60 days.
+- Letting the keeper go gives every page back, and others come forward.
+
+| Trait | What they do |
+|-------|--------------|
+| Thrifty | 10% savings tax, not 5%, more in store, luxuries later |
+| Stone-minded | A quarry early, townhouses as soon as may be |
+| Devout | Church and school before trade |
+| Fond of trade | A trading post and workshops first, less in store |
+| At home in the woods | Few woodcutters' huts and hunters, fields left as they are |
+| Restless | More houses, and three buildings at once, not two |
+| Open-handed | 1% savings tax, an alehouse early |
 
 ### Animal husbandry
 
@@ -488,7 +514,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
 - **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
-  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
+  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
   new ones and lays them out where the player points, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
   the traders.
 - **Streets and plots:** [`settlement.rs`](../../worldgen/viewer/src/cdlod/settlement.rs) lays them out. On slopes and
