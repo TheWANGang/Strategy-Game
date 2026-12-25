@@ -165,6 +165,8 @@ pub enum CommandError {
     NoHome(PlotId),
     /// The plot has too little land behind the house for a yard.
     NoSpareLand(PlotId),
+    /// Only behind a finished townhouse is there a workshop.
+    NoTownhouse(PlotId),
     /// There is no happy peasant here who can read, to live in a townhouse.
     NobodyRises,
     /// More farms are needed and there is no free field for them.
@@ -191,6 +193,10 @@ pub enum Event {
     Finished {
         building: Entity,
         kind: BuildingKind,
+    },
+    /// Somebody can work in a workshop behind a townhouse from now on.
+    WorkshopReady {
+        kind: yard::YardKind,
     },
     /// There was no longer enough of a good for everybody.
     RanOut {
@@ -402,12 +408,11 @@ impl Town {
             }
             Command::Demolish { plot } => {
                 let (b, old) = self.can_demolish(plot)?;
+                let behind = self.job_behind(b, &old);
                 self.despawn(b);
-                // Those there is no longer a place for are idle again.
-                if let Some((job, _)) = old.kind.places() {
-                    let left = self.most(job).unwrap_or(u32::MAX);
-                    self.lay_off(job, self.workers(job).saturating_sub(left));
-                    self.set_posts(job, self.posts(job).min(left));
+                let own = old.kind.places().map(|(job, _)| job);
+                for job in own.into_iter().chain(behind) {
+                    self.close_posts(job);
                 }
             }
             Command::SetYard { plot, kind } => self.set_yard(plot, kind)?,
@@ -792,11 +797,14 @@ impl Town {
             .is_some_and(|(_, v)| v.builds_farms)
     }
 
-    /// How many can do a job now, in finished buildings, or `None` if there is no limit.
+    /// How many can do a job now, in finished buildings and in workshops behind houses, or `None`
+    /// if there is no limit.
     #[must_use]
     pub fn places(&self, job: Job) -> Option<u32> {
         let kind = job.workplace()?;
-        Some(count(self.finished(kind)).saturating_mul(kind.places().map_or(0, |(_, n)| n)))
+        let each = kind.places().map_or(0, |(_, n)| n);
+        let behind = self.workshops(kind) * yard::WORKSHOP_PLACES;
+        Some(count(self.finished(kind)).saturating_mul(each) + behind)
     }
 
     /// How many can be given a job. Where farms are started by themselves those
@@ -891,6 +899,8 @@ impl Town {
             hands -= here;
             share += u64::from(here) * u64::from(suits.get());
         }
+        let behind = hands.min(self.workshops(kind) * yard::WORKSHOP_PLACES);
+        share += u64::from(behind) * u64::from(Permille::ONE.get());
         if workers == 0 {
             return 0;
         }
@@ -1048,7 +1058,7 @@ impl Town {
         let makers = Job::ALL.map(|j| (j, j.workplace().and_then(|k| Some((k, k.makes()?)))));
         // What takes nothing comes first: the others may take it.
         for raw in [true, false] {
-            for kind in yard::YardKind::ALL {
+            for kind in yard::YardKind::FOOD {
                 if (kind == yard::YardKind::Pen) == raw {
                     continue;
                 }
