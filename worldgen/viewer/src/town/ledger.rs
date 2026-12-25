@@ -592,6 +592,7 @@ impl TownPlay {
                 }
             }
             out.extend(self.region_notes().into_iter().map(|n| n.1));
+            out.extend(self.works_notes().into_iter().map(|n| n.1));
             out.extend(self.our_numbers().into_iter().chain(self.would_return()).filter_map(|k| self.loyalty_note(k, true)));
             if self.town().is_broke() {
                 let mut note = |tone, icon, text: String, hint: &str| out.push(Note { tone, icon, text, hint: hint.into() });
@@ -1169,9 +1170,13 @@ impl TownPlay {
                 continue;
             }
             let days = many(road.as_track().div_ceil(METRES_A_DAY).max(1), "day", "days");
-            let kind = if road.kind == RoadKind::CartRoad { "Cart road" } else { "Track" };
+            let kind = match road.kind {
+                RoadKind::GreatRoad => "Great road",
+                RoadKind::CartRoad => "Cart road",
+                _ => "Track",
+            };
             two_lines(&mut row, pen, format!("To {}, {:.1} km", self.villages[to].name.trim_end_matches(NEIGHBOUR), f64::from(road.metres) / 1000.0), format!("{kind}, {days}, {} a day{}", road.carries(), if road.room() == 0 { ", full today" } else { "" }));
-            if road.kind == RoadKind::CartRoad {
+            if road.kind != RoadKind::Track {
                 continue;
             }
             if road.left > 0 {

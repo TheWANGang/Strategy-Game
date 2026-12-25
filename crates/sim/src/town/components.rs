@@ -948,6 +948,10 @@ pub struct Village {
     pub used: [u32; Good::ALL.len()],
     /// The water its boats are sent to fish ([`super::fishing`]).
     pub fishes: Option<super::fishing::WaterId>,
+    /// The share of its people who are away at a great work ([`super::works`]).
+    pub away: Permille,
+    /// Whether its church is a cathedral.
+    pub cathedral: bool,
 }
 
 // What a class, a job or a good that is not in a save starts with (`Town::with`).
@@ -1038,5 +1042,7 @@ impl StateHash for Village {
             t.hash_into(h);
         }
         h.write_u32(self.fishes.map_or(u32::MAX, |w| w.0));
+        self.away.hash_into(h);
+        self.cathedral.hash_into(h);
     }
 }

@@ -52,6 +52,7 @@ pub(super) struct Court {
     pub(super) region: Option<usize>,
     /// The region that rose last, and its towns.
     pub(super) risen: Option<(String, Vec<usize>)>,
+    pub(super) plans: super::works::Plans,
     /// Whose land each parcel is, as last given to the renderer.
     land: Option<(Vec<Holding>, GameState)>,
 }
@@ -119,6 +120,10 @@ impl TownPlay {
             Matter::Fair(town) => (format!("A fair in {}", name(town)), "People are happy there and would hold a fair in your name, if you pay for it.".into()),
             Matter::Border { town, to: Border::Toll } => (format!("{} wants a toll", name(town)), "They make crafts and tools, and would have outside merchants pay at the border.".into()),
             Matter::Border { town, .. } => (format!("{} wants an open border", name(town)), "They live by trade, and would have outside merchants come freely.".into()),
+            Matter::Burden(town) => {
+                let work = self.county.site().map_or_else(|| "a great work".into(), |s| super::hall::lower_first(&self.project_name(s.project)));
+                (format!("{} carries too much", name(town)), format!("They have a heavy share of {work}, and ask for a fair one."))
+            }
             Matter::HomeRule(seat) => {
                 let unrest = self.county.region(seat).map_or(0, |r| r.unrest.get() / 10);
                 (format!("{} would rule itself", self.region_name(seat)), format!("Its unrest is at {unrest}%. At 100% it rises, and every town there that is not loyal leaves you at once."))
@@ -137,6 +142,7 @@ impl TownPlay {
             (Matter::Fair(_), Answer::Yes) => ("Pay for the fair".into(), Icon::Beer),
             (Matter::Border { to: Border::Toll, .. }, Answer::Yes) => ("Set a toll".into(), Icon::Coin),
             (Matter::Border { .. }, Answer::Yes) => ("Open the border".into(), Icon::Connection),
+            (Matter::Burden(_), Answer::Yes) => ("Give them a fair share".into(), Icon::Hammer),
             (Matter::HomeRule(_), Answer::Yes) => ("Let them rule themselves".into(), Icon::Loyalty),
             (Matter::HomeRule(_), Answer::Pay) => ("Give them coins".into(), Icon::Coin),
             (Matter::Leave(_), Answer::Yes) => ("Let them go".into(), Icon::Sign),
@@ -364,6 +370,7 @@ impl TownPlay {
             }
         }
         self.realm_button(ui, pen);
+        self.works_button(ui, pen);
         pen.space(ui, 6.0);
         if self.county.crown().is_none() {
             return;

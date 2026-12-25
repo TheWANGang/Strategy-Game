@@ -293,7 +293,7 @@ impl TownPlay {
 }
 
 /// A button across the page with a line under its name.
-fn big_button(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, under: &str, can: bool) -> bool {
+pub(super) fn big_button(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, under: &str, can: bool) -> bool {
     let mut row = pen.bare_row(ui, 54.0);
     let wide = row.width();
     row.put(0.0, vec2(wide, 48.0), |ui: &mut Ui| ui.add_enabled_ui(can, |ui| plaque(ui, pen, icon, name, under, None, false)).inner).clicked()

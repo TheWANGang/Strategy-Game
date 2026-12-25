@@ -6,6 +6,7 @@ use eframe::egui::{Align2, Button, Color32, Pos2, Rect, Sense, Stroke, StrokeKin
 use sim::town::charter::{Dues, HEAVY_DUES, LIGHT_DUES, Stores};
 use sim::town::crown::{KINGDOM, LONGEST_NAME};
 use sim::town::region::REGIONS;
+use sim::town::works::Project;
 
 use super::ledger::many;
 use super::towns::small_plaque;
@@ -35,6 +36,17 @@ pub(super) enum Moment {
     Regions,
     /// One has broken away.
     Rose,
+    /// The player looks at the great works.
+    Works,
+    /// One is finished.
+    Built(Project),
+}
+
+impl Moment {
+    /// The player opened it, and it is nothing new.
+    const fn is_asked_for(self) -> bool {
+        matches!(self, Self::Choices | Self::Regions | Self::Works)
+    }
 }
 
 /// The build this is, for telling whether a copy in a browser is an old one.
@@ -202,6 +214,8 @@ impl TownPlay {
             Moment::Choices => self.county.rank() > Rank::Town,
             Moment::NewRegions | Moment::Regions => self.county.has_regions(),
             Moment::Rose => self.court.risen.is_some(),
+            Moment::Works => self.county.crown().is_some(),
+            Moment::Built(p) => self.county.is_players(p.town),
         };
         if !stands {
             return self.end_moment();
@@ -213,7 +227,7 @@ impl TownPlay {
         let now = ctx.input(|i| i.time);
         let since = *self.court.since.get_or_insert(now);
         // Only something new is worth the show.
-        let share = if matches!(m, Moment::Choices | Moment::Regions) { 1.0 } else { ((now - since) / UNROLLS_S).clamp(0.0, 1.0) as f32 };
+        let share = if m.is_asked_for() { 1.0 } else { ((now - since) / UNROLLS_S).clamp(0.0, 1.0) as f32 };
         if share < 1.0 {
             ctx.request_repaint();
         }
@@ -229,7 +243,7 @@ impl TownPlay {
                     ui.vertical(|ui| {
                         ui.set_width(WIDE * k);
                         let most = (room.y - high - 86.0 * k).max(60.0);
-                        egui::ScrollArea::vertical().id_salt(("realm", matches!(m, Moment::Crown), matches!(m, Moment::NewRegions | Moment::Regions))).max_height(most).min_scrolled_height(most).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt(("realm", matches!(m, Moment::Crown), matches!(m, Moment::NewRegions | Moment::Regions), matches!(m, Moment::Works))).max_height(most).min_scrolled_height(most).show(ui, |ui| {
                             ui.set_width(WIDE * k);
                             pen.space(ui, 10.0);
                             self.moment_page(ui, pen, m);
@@ -267,6 +281,11 @@ impl TownPlay {
             Moment::Choices => (format!("Your {} of {n}", rank_name(rank)), self.realm_name()),
             Moment::NewRegions => (format!("{n} are too many for one hall"), "Your kingdom has regions".into()),
             Moment::Regions => (self.realm_name(), "The regions".into()),
+            Moment::Works => match self.county.site() {
+                Some(s) => ("Under way".into(), self.project_name(s.project)),
+                None => (self.realm_name(), "A great work".into()),
+            },
+            Moment::Built(p) => ("It is finished".into(), self.project_name(p)),
             Moment::Rose => ("A region has risen".into(), format!("{} breaks away", self.court.risen.as_ref().map_or("", |r| &r.0))),
         };
         let unit = whole.height() / RIBBON;
@@ -275,6 +294,10 @@ impl TownPlay {
         painter.circle(at(48.0), seal, p.page, Stroke::new(3.0 * k, GOLD_LINE));
         let icon = if m == Moment::Rose {
             Icon::Bell
+        } else if let Moment::Built(p) = m {
+            super::works::work_icon(p.work)
+        } else if m == Moment::Works {
+            Icon::Hammer
         } else if matches!(m, Moment::NewRegions | Moment::Regions) {
             Icon::Sign
         } else if rank == Rank::Kingdom || m == Moment::Crown { Icon::Hall } else { Icon::Loyalty };
@@ -299,6 +322,7 @@ impl TownPlay {
                 (Icon::Connection, "One border goes round all your towns. You can open it, toll it or close it"),
                 (Icon::Hall, "Mayors and governors bring matters before a council in your capital"),
                 (Icon::Loyalty, "No town leaves before the council has heard it"),
+                (Icon::Hammer, "Your towns can build something great together: a road, a granary or a cathedral"),
             ],
             Moment::Became(_) => &[
                 (Icon::Coin, "Your towns share one treasury, and you choose what they pay into it"),
@@ -309,6 +333,8 @@ impl TownPlay {
             Moment::Choices => &[],
             Moment::NewRegions | Moment::Regions => return self.regions_page(ui, pen, m == Moment::NewRegions),
             Moment::Rose => return self.rising_page(ui, pen),
+            Moment::Works => return self.works_page(ui, pen),
+            Moment::Built(p) => return self.built_page(ui, pen, p),
         };
         for (icon, text) in points {
             point(ui, pen, *icon, text);
@@ -349,6 +375,7 @@ impl TownPlay {
             self.county.let_council_settle(on);
         }
         pen.space(ui, 4.0);
+        self.works_button(ui, pen);
         self.capitals_hall(ui, pen);
         if self.county.has_regions() {
             let mut row = pen.bare_row(ui, 46.0);
@@ -371,7 +398,7 @@ impl TownPlay {
             return;
         }
         let could = self.offers_crown().then_some("Raise a crown");
-        let (done, crown) = foot(ui, pen, if matches!(m, Moment::Choices | Moment::Regions) { "Done" } else { "Carry on" }, true, could);
+        let (done, crown) = foot(ui, pen, if m.is_asked_for() { "Done" } else { "Carry on" }, true, could);
         if crown {
             self.show_moment(Moment::Crown);
         } else if done {

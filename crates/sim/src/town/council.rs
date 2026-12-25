@@ -13,6 +13,7 @@ use super::crown::Border;
 use super::hall::Title;
 use super::loyalty::{FAIR_TAX, Faith};
 use super::region::Rule;
+use super::works::Share;
 use super::{Good, Town};
 use crate::ecs::{Fnv, StateHash};
 
@@ -38,6 +39,8 @@ pub enum Matter {
     Leave(usize),
     /// A restless region demands to rule itself ([`super::region`]). By its capital.
     HomeRule(usize),
+    /// A town that carries a heavy load of a great work asks for a fair one ([`super::works`]).
+    Burden(usize),
 }
 
 /// What the crown can say to a matter.
@@ -106,12 +109,13 @@ pub(super) struct Council {
 }
 
 impl Matter {
-    /// Whether the council can settle it by itself. The border is the crown's, and so is who stays and who rules.
+    /// Whether the council can settle it by itself. The border is the crown's,
+    /// and so is who stays, who rules and who carries what.
     #[must_use]
     pub const fn is_small(self) -> bool {
         !matches!(
             self,
-            Self::Border { .. } | Self::Leave(_) | Self::HomeRule(_)
+            Self::Border { .. } | Self::Leave(_) | Self::HomeRule(_) | Self::Burden(_)
         )
     }
 
@@ -123,6 +127,7 @@ impl Matter {
             Self::Food { town, from, .. } => vec![town, from],
             Self::Relief(town)
             | Self::Fair(town)
+            | Self::Burden(town)
             | Self::Border { town, .. }
             | Self::HomeRule(town)
             | Self::Leave(town) => vec![town],
@@ -146,6 +151,7 @@ impl Matter {
             Self::Border { .. } => 4,
             Self::Leave(_) => 5,
             Self::HomeRule(_) => 6,
+            Self::Burden(_) => 7,
         }
     }
 
@@ -207,7 +213,9 @@ impl County {
                 (vec![(town, HELPED)], people(town) * RELIEF_EACH)
             }
             (Matter::Fair(town), Answer::Yes) => (vec![(town, FEASTED)], people(town) * FAIR_EACH),
-            (Matter::Border { town, .. }, Answer::Yes) => (vec![(town, HELPED)], 0),
+            (Matter::Border { town, .. } | Matter::Burden(town), Answer::Yes) => {
+                (vec![(town, HELPED)], 0)
+            }
             (Matter::Fair(town), _) => (vec![(town, -SLIGHTED / 2)], 0),
             (Matter::Leave(_) | Matter::HomeRule(_), Answer::Yes) => (Vec::new(), 0),
             (Matter::HomeRule(seat), Answer::Pay) => {
@@ -223,9 +231,13 @@ impl County {
                 let others = others.filter(|k| *k != town);
                 (others.map(|k| (k, -HELD_BACK)).collect(), 0)
             }
-            (Matter::Food { town, .. } | Matter::Relief(town) | Matter::Border { town, .. }, _) => {
-                (vec![(town, -REFUSED)], 0)
-            }
+            (
+                Matter::Food { town, .. }
+                | Matter::Relief(town)
+                | Matter::Border { town, .. }
+                | Matter::Burden(town),
+                _,
+            ) => (vec![(town, -REFUSED)], 0),
         };
         let mut minds = minds;
         // The capital thinks what the crown does.
@@ -299,6 +311,7 @@ impl County {
                 Answer::Yes,
             ) => self.haul(from, town, good, amount),
             (Matter::Leave(town), Answer::Yes) => _ = self.let_go(town),
+            (Matter::Burden(town), Answer::Yes) => _ = self.set_share(town, Share::Fair),
             (Matter::Leave(town), Answer::No) => self.hold(town),
             _ => {}
         }
@@ -426,6 +439,7 @@ impl County {
             && match m {
                 Matter::Leave(town) => self.faith(town) == Faith::Leaving,
                 Matter::Border { to, .. } => self.border() != to,
+                Matter::Burden(town) => self.is_burdened(town),
                 Matter::HomeRule(seat) => {
                     let r = self.region(seat);
                     r.is_some_and(|r| r.rule != Rule::Home && r.is_stirring())
@@ -449,8 +463,8 @@ impl County {
             .collect();
         let mut all = Vec::new();
         for k in spoken.iter().copied() {
-            // Common stores see to it without being asked.
-            if !self.shares_stores() {
+            // Common stores and granaries see to it without being asked.
+            if !self.shares_stores() && !self.has_grain() {
                 all.extend(self.asks_for_food(k, &own));
             }
         }
@@ -458,6 +472,9 @@ impl County {
             let t = &self.towns[k];
             if i32::from(t.usual_tax().get()) >= FAIR_TAX + TAXED {
                 all.push(Matter::Relief(k));
+            }
+            if self.is_burdened(k) {
+                all.push(Matter::Burden(k));
             }
             all.extend(self.asks_for_border(k));
             if t.happiness() >= FESTIVE && self.faith(k) == Faith::Steady {
@@ -490,6 +507,14 @@ impl County {
         let t = &self.towns[town];
         let has: u32 = Good::FOOD.iter().map(|g| t.stock().get(*g)).sum();
         has / t.population().max(1)
+    }
+
+    pub(super) fn is_hungry(&self, town: usize) -> bool {
+        self.food_days(town) < HUNGRY_DAYS
+    }
+
+    fn is_burdened(&self, town: usize) -> bool {
+        self.site().is_some() && self.share(town) == Share::Heavy
     }
 
     pub(super) fn has_plenty(&self, town: usize) -> bool {

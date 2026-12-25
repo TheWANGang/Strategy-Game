@@ -74,6 +74,8 @@ pub enum Reason {
     Rule,
     /// A capital with more than a town hall.
     Court,
+    /// The great works, and what the town carries of the one under way.
+    Works,
     /// A border that keeps the merchants of a village that has left out, or tolls them.
     Border,
 }
@@ -282,6 +284,7 @@ impl County {
                 (Reason::Stores, stores),
                 (Reason::Rule, self.for_rule(town)),
                 (Reason::Court, self.for_court()),
+                (Reason::Works, self.for_works(town)),
                 (Reason::Needs, needs),
                 (
                     Reason::Happiness,
