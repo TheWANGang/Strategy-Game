@@ -14,6 +14,7 @@
 
 pub use super::balance::hall::*;
 use super::decrees::Decree;
+use super::palace::Works;
 use super::{Building, BuildingKind, Class, Command, CommandError, Event, Good, Job, PlotId, Town};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
@@ -292,6 +293,7 @@ pub struct Hall {
     /// Days that other towns have been looked after from here, up to [`super::governor::WING_DAYS`].
     pub(super) governed: u32,
     pub(super) was_governor: bool,
+    pub(super) works: Works,
 }
 
 impl Hall {
@@ -312,6 +314,7 @@ impl Hall {
             line: 0,
             governed: 0,
             was_governor: false,
+            works: Works::default(),
         }
     }
 
@@ -790,6 +793,9 @@ impl StateHash for Hall {
         h.write_u32(self.line);
         h.write_u32(self.governed);
         self.was_governor.hash_into(h);
+        for n in self.works.code() {
+            h.write_u32(n);
+        }
     }
 }
 

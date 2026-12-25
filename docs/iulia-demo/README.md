@@ -135,6 +135,8 @@ on one page, once you have two.
 - **Every town but your first has a view of you.** The page of the people says how loyal it is and why. One that is let down for long drags
   its feet, then says some turns ahead that it will leave. It then looks after itself, and still trades. Send it goods and keep your
   own people happy, and it may ask to come back.
+- **From ten towns your kingdom has regions,** each ruled by a governor from its own capital. See to them under the choices for
+  your kingdom: a restless one warns you, then rises, and all its disloyal towns leave together.
 - **To choose where to settle,** open the resources on the map. Every parcel shows what it has, and what none of your towns has
   yet is ringed in gold. Click a resource on the card to see only where there is some. The other views show how many people live
   where, what each town asks for or runs out of, and which rivers and lakes a small barge could use. Nothing sails on them yet:
@@ -168,6 +170,7 @@ on one page, once you have two.
 | Guild hall, its keeper and the town hall | Done, up to governor |
 | Loyalty: towns that leave and come back | Done. Rival realms and battles are not started |
 | The crown, its council and its borders | Done, from five towns |
+| Regions, risings, the royal hall and the palace | Done, regions from ten towns |
 | Towns whose mayors found more, and a ledger of all of them | Done |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
@@ -515,6 +518,36 @@ same not again for 120 days. There are two turns, and no fewer than 24 days, to 
 | A fair | 70% happy | 2 coins for each person: 6%. Refused: 3% against |
 | The border | Makers of crafts and tools want a toll, towns that only trade an open border | 8%. Refused: 5% against |
 | Leaving | A warning is over | Let go, or held back: 4% against in every other town |
+| Home rule | A region's unrest is at 50% | Granted, paid off with coins, or refused, which makes it angrier |
+
+**The capital's town hall** can be made into a royal hall in 90 days, for 120 wood, 60 stone and 300 coins: its tower is built higher, of stone, with a turret at
+either side. With regions it can become a palace in 150 days, for 200 wood, 150 stone and 900 coins: the hall is built anew in stone and slate, with two more turrets.
+They count 2% and 4% for the player in every town, and calm every region. The numbers are in `palace` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
+
+### Regions
+
+A kingdom with people living in ten of the player's towns has regions, until fewer than six are left. A region is a governor's town, which is its capital, with the towns
+given to it. What the capital governs itself is not one. The player can have regions drawn up, the mayors furthest from each other ruling about four towns each, or give
+towns to governors by hand. Each has a name, a colour in the view of the borders, and **unrest** from 0% to 100%:
+
+| Counts | A day |
+|--------|-------|
+| How loyal its towns are | Up to 0.6% either way, from 55% |
+| More than a quarter of the kingdom's people | Up to 0.4% more |
+| Distance from the capital | Up to 0.3% more |
+| How it is ruled | Closely 0.3% less, with home rule 0.1% more |
+| A royal hall or a palace | 0.1% or 0.2% less |
+| Another region has risen, for 120 days | 0.2% more |
+| Time | 0.1% less |
+
+- **Ruled closely,** its towns think 5% less of the player. With **home rule** they think 6% more, but pay half their dues.
+- **At 40% it is restless,** which is told among what needs the player, with the days that are left. At 50% it asks the council for home rule.
+- **At 100% it rises.** All its towns that are less than 60% loyal leave at once, and the loyal ones too if it ruled itself. They become villages of nobody's, as any town that
+  leaves, and can be won back one by one.
+- **A visit** costs 2 coins for each person and takes 20% off. **Another capital** takes 30% off, and the old one minds. Each does so once in 120 days.
+
+A large kingdom is therefore harder to hold than a small one: a single town leaves by itself, but a region takes several. The numbers are in `region` in
+[`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 ### Animal husbandry
 
@@ -677,7 +710,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
 - **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
-  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
+  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, [`region.rs`](../../crates/sim/src/town/region.rs) its regions, [`palace.rs`](../../crates/sim/src/town/palace.rs) the hall of its capital, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
   new ones and lays them out where the player points, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
   the traders.
 - **Streets and plots:** [`settlement.rs`](../../worldgen/viewer/src/cdlod/settlement.rs) lays them out. On slopes and
