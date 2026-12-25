@@ -35,9 +35,10 @@ second at most; View > Frame cap has 60 too, which spares the battery on a faste
   browser): a builder of its own. No lines are generated. Place a station (small, medium
   passenger, medium cargo, medium hybrid, large passenger, large cargo). The ghost shows
   the heading; [ and ] or the Rotate buttons turn it, before placement and on a selected
-  station. Stations draw as soon as they are placed. While laying track, a ghost shows the
+  station. Stations draw as soon as they are placed. Each station has a connection at
+  both ends of its track. While laying track, a ghost shows the
   line, viaducts, embankments and cuttings; the ghost turns red if the curve is too tight
-  or the climb is too steep for the distance. Lay track by clicking two stations
+  or the climb is too steep for the distance. Lay track by clicking two station ends
   (the surveyor routes and levels it) or by adding spline handles, then drag handles, and
   set a stretch to earth, bridge or tunnel. Copy or save the network as JSON.
 - View > People (or `CITIZENS=1`; off by default): roads between the villages, travellers on

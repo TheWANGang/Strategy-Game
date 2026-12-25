@@ -99,6 +99,11 @@ impl StationKind {
         }
     }
 
+    /// Half the station track, including the throat past the platform (m).
+    pub fn throat_m(self) -> f64 {
+        self.platform_m() * 0.5 + 16.0
+    }
+
     pub fn canopy(self) -> bool {
         matches!(
             self,
@@ -1299,7 +1304,7 @@ fn draw_pad(
     if !near_by(centre, 300.0) {
         return;
     }
-    let half = plat * 0.5 + 16.0;
+    let half = pad.kind.throat_m();
     let mut s = -half;
     while s < half - 0.5 {
         let s1 = (s + STEP_M).min(half);
@@ -1770,7 +1775,7 @@ impl Railways {
         }
         for pad in &self.pads {
             let along = DVec2::new((pad.yaw as f64).cos(), (pad.yaw as f64).sin());
-            let half_len = pad.kind.platform_m() * 0.5 + 16.0;
+            let half_len = pad.kind.throat_m();
             let a = pad.pos - along * half_len;
             let b = pad.pos + along * half_len;
             segs.push([
@@ -1842,7 +1847,20 @@ impl Railways {
     pub fn snap_pad_heights(&mut self) {
         for pad in &mut self.pads {
             let mut best = (f64::MAX, pad.y);
+            let along = DVec2::new((pad.yaw as f64).cos(), (pad.yaw as f64).sin());
+            let throat = pad.kind.throat_m();
             for line in &self.lines {
+                for s in [0.0, line.length()] {
+                    let p = line.at(s);
+                    let end = DVec2::new(p.x, p.z);
+                    for sign in [-1.0, 1.0] {
+                        let port = pad.pos + along * (sign * throat);
+                        let d = end.distance(port);
+                        if d < best.0 {
+                            best = (d, p.y);
+                        }
+                    }
+                }
                 for st in &line.stations {
                     let p = line.at(st.s);
                     let d = DVec2::new(p.x, p.z).distance(pad.pos);
