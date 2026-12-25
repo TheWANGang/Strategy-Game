@@ -495,9 +495,9 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 /// Headless camera sweep for the look audit (`scripts/look_audit.py`), one world, many frames:
 /// `worldgen-viewer --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
 /// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density] [parcel:purpose:level ...]
-/// [rail site|ship|farm0..9|flock0|pack0|cart0|bird-kite|boat0|dock0 (every village then has all the docks it can)] [seconds] [glide]`: a frame centred `dx, dz` metres from the focus site, or from a railway's site
+/// [rail site|ship|farm0..9|flock0|pack0|cart0|bird-kite|boat0|dock0 (every village then has all the docks it can)] [seconds] [glide] [game]`: a frame centred `dx, dz` metres from the focus site, or from a railway's site
 /// (railway.rs `site`) or the first farm of a kind (settlement.rs `Farm`), at that second. Villages are shown as asked, or with `glide` on their way
-/// there from the shot before, by the seconds between. Frames are written as `out_dir/name.ppm`, in order, so
+/// there from the shot before, by the seconds between; `game` clears the first for the game. Frames are written as `out_dir/name.ppm`, in order, so
 /// a sweep exercises the same renderer state changes a player's camera does.
 pub fn run_sweep(args: &[String]) -> Result<(), String> {
     let shots_path = args.first().ok_or("missing shots file")?;
@@ -559,6 +559,8 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
                 renderer.time_override_s = Some(seconds);
             } else if word.starts_with("rail") || word.starts_with("farm") || word.starts_with("flock") || word.starts_with("pack") || word.starts_with("cart") || word.starts_with("bird-") || word.starts_with("boat") || word.starts_with("dock") || *word == "ship" {
                 site = Some(*word);
+            } else if *word == "game" {
+                renderer.first_village(&world);
             } else if *word == "glide" {
                 glide = true;
             } else {

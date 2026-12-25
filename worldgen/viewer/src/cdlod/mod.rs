@@ -241,10 +241,10 @@ impl Deco {
         }
     }
 
-    /// Says that the paths of the town filed last are a cart road.
-    fn made_for_carts(&mut self) {
+    /// Says what the paths of the town filed last are made of.
+    fn made(&mut self, of: roads::Made) {
         if let Some([_, row]) = self.towns.last_mut() {
-            row[3] = 1.0;
+            row[3] = of as u32 as f32;
         }
     }
 
@@ -1414,6 +1414,9 @@ impl CdlodRenderer {
         self.packs = if self.wolves_on { citizens_wolves::packs(world, self.scale.cell_m, &segs, &self.settlements) } else { Vec::new() };
         if self.carts_on {
             self.roads.iter_mut().for_each(|r| r.make_cart_road(1.0));
+            // How much of each is a great road, from 0 to 1.
+            let great = std::env::var("GREAT_ROADS").ok().and_then(|v| v.parse().ok());
+            self.roads.iter_mut().for_each(|r| r.make_great_road(great.unwrap_or(0.0)));
             let both = self.roads.iter().flat_map(|r| [r.towns, [r.towns[1], r.towns[0]]]);
             self.goods = both.flat_map(|t| Freight::ALL.map(|freight| Consignment { towns: t.to_vec(), share: 1.0, freight })).collect();
         }
@@ -1463,6 +1466,16 @@ impl CdlodRenderer {
             if let Some(r) = self.roads.iter_mut().find(joins) {
                 r.make_cart_road(*share);
             }
+        }
+    }
+
+    /// The same for great roads. One of the game that is not among them is none, or no longer.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_great_roads(&mut self, made: &[([usize; 2], f64)]) {
+        for k in &self.played_roads {
+            let Some(r) = self.roads.get_mut(*k) else { continue };
+            let share = made.iter().find(|(towns, _)| r.towns == *towns || r.towns == [towns[1], towns[0]]);
+            r.make_great_road(share.map_or(0.0, |s| s.1));
         }
     }
 
@@ -2088,7 +2101,7 @@ impl CdlodRenderer {
                 [l.x, l.z]
             };
             let mut group0 = deco.groups.len();
-            for made in [true, false] {
+            for made in roads::Made::ALL {
                 // Longer pieces as the view widens: a bend shorter than a few art pixels is not seen.
                 for stretch in road.worn(here, view_r, (deco_px_m / 3.0) as usize, made) {
                     let mut group = DecoGroup::new(&deco);
@@ -2097,9 +2110,9 @@ impl CdlodRenderer {
                     }
                     group.close(&mut deco, deco_margin);
                 }
-                if made && group0 < deco.groups.len() {
+                if made != roads::Made::Track && group0 < deco.groups.len() {
                     deco.close_town(group0, deco.groups.len());
-                    deco.made_for_carts();
+                    deco.made(made);
                     group0 = deco.groups.len();
                 }
             }

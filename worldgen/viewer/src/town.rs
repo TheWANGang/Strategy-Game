@@ -21,6 +21,7 @@ use sim::town::requests::{MOST_ASKED, Request};
 use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, GREAT_ROAD_CARRIES, GREAT_ROADS_GO_FURTHER, BOAT_CARRIES, BOAT_DAYS, BOAT_LOADS_DAYS, BOAT_WOOD, ImproveError, MOST_BOATS, RoadKind, TRACK_CARRIES};
 use sim::town::lanes::BoatError;
 use sim::town::routes::{Going, LEAST_DAYS, MOST_DAYS as MOST_KEPT, Route, RouteError, USUAL_DAYS};
+use sim::town::works::{Project, Work};
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, BREAD_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
@@ -47,7 +48,7 @@ mod workplace;
 mod wishes;
 mod works;
 
-use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, PALACE_LEVEL, ParcelState, Purpose, ROYAL_LEVEL, Site, SiteKind};
+use crate::cdlod::settlement::{Behind, CATHEDRAL_LEVEL, GOVERNORS_LEVEL, GRANARY_LEVEL, GREEN_LEVEL, HALL_LEVEL, PALACE_LEVEL, ParcelState, Purpose, ROYAL_LEVEL, Site, SiteKind};
 use crate::cdlod::grounds::Fishing;
 use crate::cdlod::cargo_boats::{Ferry, Voyage};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
@@ -246,6 +247,8 @@ struct Village {
     settlement: usize,
     hearth: DVec2,
     plots: Vec<Plot>,
+    /// The level of the green, as last shown to the renderer.
+    green: u8,
     /// Who lives there, as last shown to the renderer: as many as there are, at the same jobs.
     folk: Vec<Folk>,
     /// How many there have ever been.
@@ -280,6 +283,7 @@ impl Village {
             settlement: v.settlement,
             hearth: v.hearth,
             plots: v.sites.into_iter().map(bare).collect(),
+            green: GREEN_LEVEL,
             folk: Vec::new(),
             names: 0,
             climate: Climate::default(),
@@ -746,6 +750,18 @@ impl TownPlay {
         self.county.roads().iter().filter_map(of).filter_map(|([a, b], share)| Some(([a?, b?], share))).collect()
     }
 
+    /// The same for great roads. The one under way is laid along all its roads together.
+    pub fn great_roads(&self) -> Vec<([usize; 2], f64)> {
+        let laid = self.county.site().filter(|s| s.project.work == Work::GreatRoad);
+        let laid = laid.map(|s| (self.county.to_be_made(s.project.town).unwrap_or_default(), f64::from(s.progress().get()) / 1000.0));
+        let share = |k: usize, r: &sim::town::roads::Road| match r.kind {
+            RoadKind::GreatRoad => Some(1.0),
+            _ => laid.as_ref().filter(|(roads, _)| roads.contains(&k)).map(|(_, share)| *share),
+        };
+        let ends = |r: &sim::town::roads::Road| Some([self.villages.get(r.ends[0])?.settlement, self.villages.get(r.ends[1])?.settlement]);
+        self.county.roads().iter().enumerate().filter_map(|(k, r)| Some((ends(r)?, share(k, r)?))).collect()
+    }
+
     /// How much of its way a load has come, from 0 to 1.
     fn come(&self, s: &Shipment) -> f64 {
         let days = f64::from(s.days - s.left) + f64::from(self.owed.clamp(0.0, 1.0));
@@ -910,12 +926,21 @@ impl TownPlay {
     /// the settlement, the parcel and how it is.
     pub fn changes(&mut self) -> Vec<(usize, usize, ParcelState)> {
         let mut out = Vec::new();
-        for (v, town) in self.villages.iter_mut().zip(&self.county.towns) {
+        for (k, (v, town)) in self.villages.iter_mut().zip(&self.county.towns).enumerate() {
+            let green = work_level(wrought(&self.county, Work::Granary, k), GREEN_LEVEL, GRANARY_LEVEL);
+            if green != v.green {
+                v.green = green;
+                out.push((v.settlement, 0, ParcelState::sound(Purpose::Square, green)));
+            }
+            let cathedral = work_level(wrought(&self.county, Work::Cathedral, k), 100, CATHEDRAL_LEVEL);
+            let church = town.finished(BuildingKind::Church).next().map(|(id, _)| id);
             for p in &mut v.plots {
                 let now = match town.building_on(p.id()) {
-                    Some((_, b)) => {
+                    Some((id, b)) => {
                         let yard = town.yard_on(p.id()).and_then(yard_look);
-                        ParcelState { yard, ..look(&b, town.is_ruin(&b), town.hall()) }
+                        let as_built = look(&b, town.is_ruin(&b), town.hall());
+                        let level = if Some(id) == church { cathedral } else { as_built.level };
+                        ParcelState { yard, level, ..as_built }
                     }
                     None => ParcelState { level: 0, yard: None, ..p.shown },
                 };
@@ -1558,6 +1583,20 @@ fn yard_look(y: Yard) -> Option<(Behind, u8)> {
         YardKind::CraftShop => Behind::CraftShop,
     };
     Some((what, (y.progress().get() / 10).max(1) as u8))
+}
+
+/// How far a work of the crown has come in a town: all the way once it is built. It stands there for
+/// good, whoever the town belongs to.
+fn wrought(county: &County, work: Work, town: usize) -> Permille {
+    let project = Project { work, town };
+    let built = county.built().iter().any(|b| b.project == project);
+    let site = county.site().filter(|s| s.project == project);
+    if built { Permille::ONE } else { site.map_or(Permille::ZERO, |s| s.progress()) }
+}
+
+/// The level from `from` up to `to` that a work has come to.
+fn work_level(share: Permille, from: u8, to: u8) -> u8 {
+    from + share.of(u32::from(to - from)) as u8
 }
 
 /// How a building looks: what stands on its parcel, and how far it is built up.
@@ -3886,6 +3925,43 @@ pub(crate) mod tests {
             assert!(!p.log.iter().any(|l| l.text.contains("stone came from")), "loads for it are no news");
             p.show_moment(realm::Moment::Works);
             assert!(told(&mut desk, &mut p).contains("What stands"));
+        }
+    }
+
+    #[test]
+    fn great_works_are_seen_as_they_are_built() {
+        let mut p = play_kingdom_with_roads();
+        p.end_moment();
+        let town = p.our_numbers().into_iter().find(|k| *k != p.county.seat()).expect("another town");
+        let v = p.villages[town].settlement;
+        p.changes();
+        assert_eq!(p.great_roads(), []);
+        let t = &mut p.county.towns[town];
+        let (kind, free) = (BuildingKind::Church, |q: &sim::town::Plot| q.ground == Ground::Village && t.building_on(q.id).is_none());
+        let (plot, id) = t.plots.iter().find(|(_, q)| free(q)).map(|(e, q)| (e, q.id)).expect("room");
+        let church = t.spawn();
+        t.buildings.insert(church, Building { kind, plot, work: kind.labour() });
+        for work in [Work::Granary, Work::Cathedral, Work::GreatRoad] {
+            fill_stores(&mut p);
+            p.county.begin_work(Project { work, town }).expect("all it takes");
+            let parcel = if work == Work::Granary { 0 } else { id.0 as usize };
+            let (mut levels, mut laid) = (Vec::new(), Vec::new());
+            for _ in 0..600 {
+                fill_stores(&mut p);
+                pass(&mut p, 1);
+                p.end_moment();
+                levels.extend(p.changes().into_iter().filter(|c| (c.0, c.1) == (v, parcel)).map(|c| f64::from(c.2.level)));
+                laid.extend(p.great_roads().first().map(|r| r.1));
+                if p.county.site().is_none() {
+                    break;
+                }
+            }
+            let (seen, last): (Vec<f64>, f64) = match work {
+                Work::Granary => (levels, f64::from(GRANARY_LEVEL)),
+                Work::Cathedral => (levels, f64::from(CATHEDRAL_LEVEL)),
+                Work::GreatRoad => (laid, 1.0),
+            };
+            assert!(seen.len() > 3 && seen.is_sorted() && seen.last() == Some(&last), "{work:?}: {seen:?}");
         }
     }
 
