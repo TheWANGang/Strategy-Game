@@ -169,7 +169,7 @@ impl Look {
 }
 
 /// What a line of text has to say, which decides its colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tone {
     Plain,
     Good,

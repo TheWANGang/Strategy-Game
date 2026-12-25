@@ -12,9 +12,12 @@
 //! People are still counted in groups. A keeper is one of them who also has a name: they keep
 //! their job, their purse and their place in their group.
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::hall::*;
 use super::decrees::Decree;
 use super::palace::Works;
+use super::saved::By;
 use super::{Building, BuildingKind, Class, Command, CommandError, Event, Good, Job, PlotId, Town};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
@@ -22,7 +25,7 @@ use crate::ecs::{Entity, Fnv, Permille, StateHash};
 pub const NAMES: u32 = 32;
 
 /// A page of the ledger that can be handed over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Duty {
     /// Taxes, and who teaches.
     People,
@@ -39,7 +42,7 @@ impl Duty {
 }
 
 /// What somebody is like, and so what they do when nobody tells them otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Trait {
     /// Puts more by, taxes more, and leaves luxuries for later.
     Thrifty,
@@ -84,7 +87,7 @@ impl Trait {
 
 /// What the player would have a keeper work towards. It tips the scale as a trait does, and for
 /// more: whoever keeps the hall, people still have to be fed and warm first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Aim {
     /// Houses before anything else, and more going up at once.
     People,
@@ -101,7 +104,7 @@ impl Aim {
 }
 
 /// Somebody with a name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Person {
     /// Below [`NAMES`]. No two who stand at once share one.
     pub name: u32,
@@ -131,7 +134,7 @@ pub enum Title {
 }
 
 /// What a keeper can do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Order {
     Build {
         plot: PlotId,
@@ -187,7 +190,7 @@ impl Order {
 }
 
 /// Why a keeper means to do something.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Why {
     /// People lack it.
     Lack(super::Need),
@@ -227,7 +230,7 @@ pub enum Why {
 }
 
 /// Something a keeper means to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     pub order: Order,
     pub why: Why,
@@ -236,7 +239,7 @@ pub struct Plan {
 }
 
 /// What an order is about, for leaving that alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Matter {
     Kind(BuildingKind),
     Posts(Job),
@@ -266,17 +269,21 @@ pub(super) enum Pace {
 }
 
 /// The hall of a village, on the entity of its building: it is gone when that is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hall {
     keeper: Option<Person>,
     candidates: Vec<Person>,
     /// The tick the candidates came forward on.
     since: u64,
+    #[serde(with = "By::<Duty>")]
     kept: [bool; Duty::ALL.len()],
     /// Days each page has been kept, up to [`ROOM_DAYS`].
+    #[serde(with = "By::<Duty>")]
     rooms: [u32; Duty::ALL.len()],
+    #[serde(with = "By::<Duty>")]
     plans: [Option<Plan>; Duty::ALL.len()],
     /// The tick from which a keeper looks at a page again.
+    #[serde(with = "By::<Duty>")]
     rests: [u64; Duty::ALL.len()],
     /// What is left alone, and until which tick.
     let_be: Vec<(Matter, u64)>,
@@ -297,6 +304,11 @@ pub struct Hall {
 }
 
 impl Hall {
+    /// What the keeper meant to do goes by plots, and those have changed.
+    pub(super) fn forget_plans(&mut self) {
+        self.plans = [None; Duty::ALL.len()];
+    }
+
     fn new(candidates: Vec<Person>, since: u64) -> Self {
         Self {
             keeper: None,

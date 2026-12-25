@@ -9,6 +9,8 @@
 //! The rules do not know the land. The presentation finds a place for a party that is
 //! [looking](County::looking) for one, and lays it out when they [set off](County::sets_off).
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::settlers::*;
 use super::county::{County, FOUNDING_GOODS, FoundError};
 use super::decrees::Decree;
@@ -41,7 +43,7 @@ const GO_FIRST: [Job; 17] = [
 ];
 
 /// Settlers whom a mayor means to send.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Party {
     /// The tick they go on, once there is a place for them.
     goes: Option<u64>,
@@ -55,7 +57,8 @@ impl Party {
 }
 
 /// What a village has to do with settlers, on the entity of the village.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settlers {
     /// Whoever led the settlers here, until there is a hall for them.
     leader: Option<Person>,

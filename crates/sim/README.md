@@ -25,7 +25,10 @@ Networking, encoding for the wire, hashing, proofs, timing, persistence, or pres
   native platform. No floats, no clock, no hashed-collection iteration, no
   threads. Enforced by `#![deny(...)]` in `src/lib.rs` and `clippy.toml`.
 - No IO, and no external crates unless added to the `external` allowlist in the root
-  `Cargo.toml` (a boundary change).
+  `Cargo.toml` (a boundary change). `serde` is there only to describe the state, so that others
+  can save it; it is not an encoding for the wire or for commitments.
+- A save of an older version can still be read: new state in `src/town` has a serde default, and
+  what is kept by good, job or the like is written by name (`src/town/saved.rs`).
 - Never panics on a command it has accepted as legal.
 
 ## Depends on

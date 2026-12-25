@@ -8,6 +8,8 @@
 //! in can be tolled, or outside merchants kept out, and no town leaves before the council has heard
 //! it.
 
+use serde::{Deserialize, Serialize};
+
 use super::Good;
 pub use super::balance::crown::*;
 use super::county::County;
@@ -15,7 +17,7 @@ use super::loyalty::Rank;
 use crate::ecs::{Fnv, StateHash};
 
 /// How the border of a kingdom stands to merchants from outside.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Border {
     #[default]
     Open,
@@ -29,7 +31,7 @@ impl Border {
     pub const ALL: [Self; 3] = [Self::Open, Self::Toll, Self::Closed];
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Crown {
     pub border: Border,
     /// The tick it was raised on.

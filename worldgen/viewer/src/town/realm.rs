@@ -21,7 +21,7 @@ const MOURNING: Color32 = Color32::from_rgb(58, 20, 26);
 const UNROLLS_S: f64 = 0.5;
 
 /// What the screen is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Moment {
     /// The player's towns have just become this together.
     Became(Rank),

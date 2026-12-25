@@ -10,6 +10,8 @@
 //!
 //! All sums are in hundredths of a coin ([`COIN`]).
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::market::*;
 use super::loyalty::KEEPS_BACK;
 use super::{
@@ -54,7 +56,8 @@ fn blend<const N: usize>(n: u32, there: [u32; N], prices: [u32; N]) -> u32 {
 }
 
 /// What the treasury took and gave yesterday.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Books {
     /// What people spent at the market.
     pub sales: u32,

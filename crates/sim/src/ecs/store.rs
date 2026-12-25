@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use std::collections::BTreeMap;
 
 use super::{Entity, Fnv, StateHash};
@@ -6,7 +8,8 @@ use super::{Entity, Fnv, StateHash};
 ///
 /// Backed by a `BTreeMap` for now: simple, ordered and good enough for the first rules. If a
 /// store gets hot it can become a dense vector indexed by id without changing this interface.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Store<T> {
     items: BTreeMap<Entity, T>,
 }

@@ -3,6 +3,8 @@
 //! coins at once and then some time. A finished one steadies every town and region, for as long as
 //! the crown sits there.
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::palace::*;
 use super::county::County;
 use super::hall::Hall;
@@ -10,7 +12,7 @@ use super::{Event, Good, Town};
 use crate::ecs::Permille;
 
 /// What a capital's hall can be made into, one after the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Grade {
     Royal,
     Palace,
@@ -59,7 +61,8 @@ pub enum PalaceError {
 }
 
 /// How far a capital's hall has come, on that hall.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Works {
     done: Option<Grade>,
     /// What it is being made into, and the days that has taken.

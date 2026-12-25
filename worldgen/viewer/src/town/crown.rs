@@ -37,7 +37,7 @@ pub(super) const COLOURS: [(&str, Color32); 8] = [
 #[derive(Default)]
 pub(super) struct Court {
     /// The matters whose card was put away.
-    away: Vec<Matter>,
+    pub(super) away: Vec<Matter>,
     /// The screen of the realm that is open, and since when it has been.
     pub(super) moment: Option<Moment>,
     pub(super) since: Option<f64>,
