@@ -10,7 +10,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, Vec2, Vec3};
 
 use super::citizens::{mix, settled, share, stroll, walk_s, Act, Citizen, Crowd, Dress, Footing, Load};
 use super::config::FloatingOrigin;
@@ -273,6 +273,41 @@ impl Rig {
     }
 }
 
+/// The ground (world x, z, radius; m) that the shadows of `boats` can lie on, under a sun in direction
+/// `sun`, with a shadow map as fine as `texel_m` and `px` metres to a dab.
+pub(super) fn shadow_circles(boats: &[ShipInst], origin: &FloatingOrigin, sun: Vec3, texel_m: f32, px: f32) -> Vec<[f32; 3]> {
+    // (Half as long again, for ground that falls away.)
+    let away = -Vec2::new(sun.x, sun.z) / sun.y.max(0.1) * 1.5;
+    // Solids grow with the dab (`boat_box`), and `lt_sunlit` looks a little off the ground.
+    let spare = px * 0.6 + (px * 0.8).clamp(0.5, 10.0) + 2.0 * texel_m;
+    let mut out = Vec::new();
+    for b in boats {
+        // What stands along a line in the boat's own metres (forward, to starboard): how far it reaches round it, and how high.
+        // As `boat_box` in art/boats.wgsl has them.
+        let solids: &[([f32; 2], [f32; 2], f32, f32)] = match b.look[0] {
+            k if k == Kind::Hull as u32 => &[([-4.5, 0.0], [6.6, 0.0], 1.7, 2.0), ([MAST_X, 0.0], [MAST_X, 0.0], 0.3, 5.7)],
+            k if k == Kind::Sail as u32 => &[([MAST_X, 0.0], [MAST_X, 0.0], 2.6, 5.7)],
+            k if k == Kind::Net as u32 => &[([-0.3, 0.0], [-0.3, f32::from_bits(b.look[1]) + 0.6], 1.6, 2.1)],
+            _ => continue,
+        };
+        let size = b.sway[2];
+        let at = origin.origin_m + DVec3::new(b.pos_yaw[0].into(), 0.0, b.pos_yaw[2].into());
+        let at = Vec2::new(at.x as f32, at.z as f32);
+        for &(from, to, wide, high) in solids {
+            let (from, to) = (Vec2::from(from) * size, Vec2::from(to) * size);
+            let (wide, fall) = (wide * size, away * high * size);
+            let steps = |long: f32| (long / wide).ceil() as u32;
+            let (along, down) = (steps(from.distance(to)), steps(fall.length()));
+            for i in 0..=along {
+                let on = from.lerp(to, i as f32 / along.max(1) as f32);
+                let on = at + Vec2::from_angle(b.pos_yaw[3]).rotate(on);
+                out.extend((0..=down).map(|j| on + fall * (j as f32 / down.max(1) as f32)).map(|p| [p.x, p.y, wide * 1.5 + spare]));
+            }
+        }
+    }
+    out
+}
+
 /// The boats of one settlement.
 #[derive(Debug)]
 struct Fleet {
@@ -355,9 +390,9 @@ impl Boats {
             return;
         }
         for b in self.out() {
-            let at = b.now(time_s).at;
-            if at.distance(DVec2::new(target.x, target.z)) < reach_m + 80.0 {
-                b.rig().draw(&b.now(time_s), time_s, px / SIZE as f32, origin, out);
+            let now = b.now(time_s);
+            if now.at.distance(DVec2::new(target.x, target.z)) < reach_m + 80.0 {
+                b.rig().draw(&now, time_s, px / SIZE as f32, origin, out);
             }
         }
     }
@@ -419,6 +454,40 @@ mod tests {
         let r = boat().round;
         let ((_, a, curve), (_, b, _)) = (r.sail(100.0), r.sail(100.5));
         assert!((a.angle_to(b) / 0.5 - curve).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_whole_shadow_of_a_boat_is_marked() {
+        let origin = FloatingOrigin { origin_m: DVec3::new(4_000.0, 0.0, 9_000.0) };
+        for (sun, yaw, size) in [(30f32, 0.4f32, 2.0f32), (30.0, 2.9, 3.0), (12.0, -1.2, 3.0), (85.0, 5.0, 2.0)] {
+            let sun = Vec3::new(0.6 * sun.to_radians().cos(), sun.to_radians().sin(), 0.8 * sun.to_radians().cos());
+            let part = |kind: Kind, turn: f32| ShipInst {
+                pos_yaw: [30.0, 0.0, -20.0, yaw],
+                sway: [0.0, 0.0, size, 0.0],
+                place: [if kind == Kind::Net { -0.3 } else if kind == Kind::Sail { MAST_X } else { 0.0 }, 0.0, 0.0, turn],
+                anchor: [0.0; 4],
+                look: [kind as u32, (NET_M as f32).to_bits(), 7, 0],
+            };
+            // The boxes of `boat_box`, all but the empty corners above the hull.
+            let net = NET_M as f32 + 0.6;
+            for (kind, lo, hi) in [
+                (Kind::Hull, [-4.5, 0.0, -1.5], [6.6, 1.9, 1.7]),
+                (Kind::Hull, [0.2, 0.0, -0.1], [0.5, 5.7, 0.1]),
+                (Kind::Sail, [-0.5, 1.0, -2.3], [1.2, 5.5, 2.3]),
+                (Kind::Net, [-1.6, 0.0, 0.6], [1.6, 1.9, net]),
+            ] {
+                let b = part(kind, if kind == Kind::Sail { 1.1 } else { 0.0 });
+                let circles = shadow_circles(&[b], &origin, sun, 0.1, 0.05);
+                for n in 0..9 * 9 * 9 {
+                    let t = |k: usize, step: usize| lo[k] + (hi[k] - lo[k]) * ((n / step) % 9) as f32 / 8.0;
+                    let q = Vec3::new(t(0, 1), t(1, 9), t(2, 81));
+                    let flat = Vec2::from_angle(b.place[3]).rotate(Vec2::new(q.x, q.z)) + Vec2::new(b.place[0], 0.0);
+                    let flat = Vec2::from_angle(yaw).rotate(flat * size) + Vec2::new(4_030.0, 8_980.0);
+                    let p = flat - Vec2::new(sun.x, sun.z) / sun.y * q.y * size;
+                    assert!(circles.iter().any(|c| (p.x - c[0]).abs().max((p.y - c[1]).abs()) <= c[2]), "{kind:?} at {q} is left out");
+                }
+            }
+        }
     }
 
     #[test]
