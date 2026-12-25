@@ -387,9 +387,17 @@ impl Survey {
 }
 
 /// Gives a centreline its rail level and what carries it, from `READS` readings a step.
+fn measured_step(points: &[DVec2]) -> f64 {
+    if points.len() < 2 {
+        return STEP_M;
+    }
+    let total: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+    (total / (points.len() - 1) as f64).max(1.0)
+}
+
 fn level_line(points: Vec<DVec2>, read: &[[f32; 4]], flatten_ends: bool) -> Line {
     let n = points.len();
-    let step = STEP_M;
+    let step = measured_step(&points);
     // Each point answers for the ground up to its neighbours: the lowest of it, and the
     // highest water on it.
     let about = |i: usize| {
@@ -510,12 +518,16 @@ fn blur(v: &[f64], sigma: f64) -> Vec<f64> {
 }
 
 fn resample(p: &[DVec2], step: f64) -> Vec<DVec2> {
+    if p.len() < 2 {
+        return p.to_vec();
+    }
     let total: f64 = p.windows(2).map(|w| w[0].distance(w[1])).sum();
-    let n = (total / step).floor().max(1.0) as usize;
+    let n = (total / step).round().max(1.0) as usize;
+    let ds = total / n as f64;
     let mut out = Vec::with_capacity(n + 1);
     let (mut i, mut from) = (0, 0.0);
     for k in 0..=n {
-        let s = k as f64 * step;
+        let s = k as f64 * ds;
         while i + 2 < p.len() && from + p[i].distance(p[i + 1]) < s {
             from += p[i].distance(p[i + 1]);
             i += 1;
@@ -523,6 +535,8 @@ fn resample(p: &[DVec2], step: f64) -> Vec<DVec2> {
         let d = p[i].distance(p[i + 1]).max(1e-9);
         out.push(p[i].lerp(p[i + 1], ((s - from) / d).min(1.0)));
     }
+    out[0] = p[0];
+    *out.last_mut().unwrap() = *p.last().unwrap();
     out
 }
 
@@ -582,9 +596,43 @@ pub fn route_between(
     from: DVec2,
     to: DVec2,
 ) -> Option<Vec<DVec2>> {
+    if from.distance(to) <= cell_m {
+        let mut path = resample(&[from, to], STEP_M);
+        if path.len() < 2 {
+            return Some(vec![from, to]);
+        }
+        path[0] = from;
+        *path.last_mut().unwrap() = to;
+        return Some(path);
+    }
     let field = CostField::new(world, cell_m, towns);
     let cells = field.way_between(from, to)?;
-    Some(ease(&cells, cell_m))
+    // Cell centres sit up to half a cell off the true ends. Keep the exact
+    // endpoints and drop centres that would fold the line back through them.
+    let mut pts = vec![from / cell_m];
+    for c in cells {
+        let p = c * cell_m;
+        if p.distance(from) < cell_m || p.distance(to) < cell_m {
+            continue;
+        }
+        if pts
+            .last()
+            .is_some_and(|q| (*q * cell_m).distance(p) < STEP_M)
+        {
+            continue;
+        }
+        pts.push(c);
+    }
+    if pts.last().is_none_or(|q| (*q * cell_m).distance(to) > 1.0) {
+        pts.push(to / cell_m);
+    }
+    let mut path = ease(&pts, cell_m);
+    if path.len() < 2 {
+        return Some(vec![from, to]);
+    }
+    path[0] = from;
+    *path.last_mut().unwrap() = to;
+    Some(path)
 }
 
 /// Level a centreline from the world map, without waiting for the drawn-ground read.
@@ -595,10 +643,11 @@ pub fn level_from_world(world: &World, cell_m: f64, points: Vec<DVec2>) -> Line 
         points
     };
     let n = points.len();
+    let step = measured_step(&points);
     if n < 2 {
         return Line {
             points,
-            step: STEP_M,
+            step,
             level: vec![0.0; n],
             ground: vec![0.0; n],
             way: Vec::new(),
@@ -654,11 +703,7 @@ pub fn path_illegal(line: &Line, no_land: bool) -> Option<&'static str> {
     if tightest_radius(&line.points) < MIN_RADIUS_M {
         return Some("Curve too tight");
     }
-    let len = line.length().max(1.0);
-    let dh = (line.ground[line.ground.len() - 1] - line.ground[0]).abs();
-    if dh / len > MAX_GRADE * 1.02 {
-        return Some("Too steep for this distance");
-    }
+    // The laid rail is what has to keep the grade; earthworks and structures take the ground.
     for i in 1..line.level.len() {
         if (line.level[i] - line.level[i - 1]).abs() / line.step > MAX_GRADE * 1.05 {
             return Some("Too steep for this distance");
@@ -669,9 +714,14 @@ pub fn path_illegal(line: &Line, no_land: bool) -> Option<&'static str> {
 
 pub fn tightest_radius(points: &[DVec2]) -> f64 {
     let mut best = f64::MAX;
-    for w in points.windows(3) {
-        let a = w[1] - w[0];
-        let b = w[2] - w[1];
+    // Measure over ~48 m so 16 m samples do not invent a tight curve from a small kink.
+    let stride = 3.min(points.len().saturating_sub(1) / 2).max(1);
+    if points.len() < stride * 2 + 1 {
+        return best;
+    }
+    for i in stride..points.len() - stride {
+        let a = points[i] - points[i - stride];
+        let b = points[i + stride] - points[i];
         let (la, lb) = (a.length(), b.length());
         if la < 1e-6 || lb < 1e-6 {
             continue;
@@ -2209,16 +2259,15 @@ mod tests {
 
     #[test]
     fn a_tight_kink_or_a_steep_end_is_illegal() {
-        let kink = [
-            DVec2::new(0.0, 0.0),
-            DVec2::new(16.0, 0.0),
-            DVec2::new(16.0, 16.0),
-        ];
+        let kink: Vec<_> = (0..8)
+            .map(|i| DVec2::new(i as f64 * 16.0, 0.0))
+            .chain((1..8).map(|i| DVec2::new(7.0 * 16.0, i as f64 * 16.0)))
+            .collect();
         assert!(tightest_radius(&kink) < MIN_RADIUS_M);
         let mut steep = hilly(12);
         steep.placed = true;
-        for i in 0..steep.ground.len() {
-            steep.ground[i] = i as f64 * 2.0;
+        for i in 0..steep.level.len() {
+            steep.level[i] = i as f64 * 2.0;
         }
         assert_eq!(
             path_illegal(&steep, false),
