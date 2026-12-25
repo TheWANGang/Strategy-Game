@@ -2139,7 +2139,7 @@ pub(crate) mod tests {
         p
     }
 
-    fn words(shown: egui::FullOutput) -> Vec<(String, egui::Pos2)> {
+    fn words(mut shown: egui::FullOutput) -> Vec<(String, egui::Pos2)> {
         fn within(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
             match s {
                 egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
@@ -2147,6 +2147,8 @@ pub(crate) mod tests {
                 _ => {}
             }
         }
+        // In debug, egui panics if textures are dropped that nobody has taken.
+        shown.textures_delta.clear();
         let mut out = Vec::new();
         shown.shapes.iter().for_each(|s| within(&s.shape, &mut out));
         out
