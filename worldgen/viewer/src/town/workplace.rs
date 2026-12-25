@@ -72,25 +72,29 @@ impl TownPlay {
         card(ctx, pen, "building", Align2::RIGHT_BOTTOM, vec2(-26.0, -26.0), WIDE, |ui| {
             let corner = ui.max_rect().right_top();
             heading(ui, pen, &over, self.standing_name(b.kind), p.ink);
-            pen.space(ui, 6.0);
-            pen.words(ui, format!("{what}."), Face::Text, 18.0, p.ink);
-            pen.space(ui, 6.0);
-            facts(ui, pen, &about.here);
-            if about.of_kind > 1 && !about.shared.is_empty() {
+            // Below the bar along the top, and to be scrolled where that is too little.
+            let most = room.y - 60.0 - 130.0 * pen.k;
+            egui::ScrollArea::vertical().id_salt(at.0).max_height(most).min_scrolled_height(most).auto_shrink([false, true]).show(ui, |ui| {
                 pen.space(ui, 6.0);
-                pen.words(ui, format!("All {} of this kind together", about.of_kind), Face::Italic, 17.0, p.dim);
-            }
-            facts(ui, pen, &about.shared);
-            if b.beds() > 0 {
-                order = self.behind_the_house(ui, pen, at);
-            }
-            if !about.amiss.is_empty() {
-                pen.space(ui, 8.0);
-            }
-            for text in &about.amiss {
-                pen.words(ui, text, Face::Text, 18.0, p.tone(Tone::Poor));
-            }
-            pen.space(ui, 14.0);
+                pen.words(ui, format!("{what}."), Face::Text, 18.0, p.ink);
+                pen.space(ui, 6.0);
+                facts(ui, pen, &about.here);
+                if about.of_kind > 1 && !about.shared.is_empty() {
+                    pen.space(ui, 6.0);
+                    pen.words(ui, format!("All {} of this kind together", about.of_kind), Face::Italic, 17.0, p.dim);
+                }
+                facts(ui, pen, &about.shared);
+                if b.beds() > 0 {
+                    order = self.behind_the_house(ui, pen, at);
+                }
+                if !about.amiss.is_empty() {
+                    pen.space(ui, 8.0);
+                }
+                for text in &about.amiss {
+                    pen.words(ui, text, Face::Text, 18.0, p.tone(Tone::Poor));
+                }
+                pen.space(ui, 14.0);
+            });
             // Last, as it takes the pen away from the page.
             let side = (34.0 * pen.k).max(26.0);
             let place = Rect::from_min_size(corner + vec2(-side - 5.0 * pen.k, 5.0 * pen.k), vec2(side, side));
@@ -120,11 +124,14 @@ impl TownPlay {
             None => "The household will soon find a use for it.".into(),
             Some(Yard { kind: None, .. }) => "It is left alone.".into(),
             Some(y) if y.is_grown() => "It goes into the village's store.".into(),
+            Some(Yard { kind: Some(k), days }) if k.job().is_some() => format!("The workshop is ready in {}.", many(YARD_DAYS - days, "day", "days")),
             Some(y) => format!("It gives something in {}.", many(YARD_DAYS - y.days, "day", "days")),
         };
         pen.words(ui, format!("{land} m² to spare. {state}"), Face::Italic, 17.0, p.dim);
         let mut order = None;
-        let could = YardKind::ALL.into_iter().filter(|k| t.can_have_yard(plot, *k).is_ok()).map(Some);
+        // One there is too little to build with is shown, and says so when it is chosen.
+        let fits = |k: &YardKind| matches!(t.can_have_yard(plot, *k), Ok(_) | Err(CommandError::NotEnoughWood { .. } | CommandError::NotEnoughStone { .. }));
+        let could = YardKind::ALL.into_iter().filter(fits).map(Some);
         for kind in could.chain([None]) {
             let chosen = yard.is_some_and(|y| y.kind == kind);
             if !chosen && !self.is_ours() {
@@ -135,17 +142,40 @@ impl TownPlay {
             row.icon(0.0, kind.map_or(Icon::Shelter, |k| good_icon(k.makes())));
             let name = row.left(41.0, kind.map_or("Nothing", yard_name), if chosen { Face::Bold } else { Face::Text }, 19.0, p.ink);
             if let Some(k) = kind {
-                let a_day = |n: u32| format!("{}.{}", n / 1000, n % 1000 / 100);
-                let made = k.output(land);
+                let a_day = |n: u32| if n % 1000 == 0 { (n / 1000).to_string() } else { format!("{}.{}", n / 1000, n % 1000 / 100) };
+                let made = k.job().map_or_else(|| k.output(land), |_| works_make(k));
                 row.right(end - 84.0, format!("{} a day", a_day(made)), Face::Text, 18.0, p.ink);
                 let good = good_name(k.makes()).to_lowercase();
                 let eats = if k == YardKind::Pen { format!(", for {} grain", a_day(made * GRAIN_PER_MEAT)) } else { String::new() };
-                name.on_hover_text(format!("{} {good} a day{eats}, once it is grown and with everybody housed here", a_day(made)));
+                let hint = match k.works_as().zip(k.job()) {
+                    Some((of, job)) => {
+                        let takes: Vec<String> = of.uses().iter().map(|(g, _)| good_name(*g).to_lowercase()).collect();
+                        format!("{} {good} a day out of {}, with one of your {} at work there. It takes {WORKSHOP_COST} wood and {WORKSHOP_COST} stone to build", a_day(made), takes.join(" and "), job_name(job).to_lowercase())
+                    }
+                    None => format!("{} {good} a day{eats}, once it is grown and with everybody housed here", a_day(made)),
+                };
+                name.on_hover_text(hint);
             }
             if chosen {
                 row.right(end, "Now", Face::Bold, 18.0, p.tone(Tone::Good));
-            } else if row.put(end - 72.0, vec2(72.0, 30.0), Button::new(pen.rich("Choose", Face::Text, 17.0))).clicked() {
+            } else if row.put(end - 72.0, vec2(72.0, 30.0), Button::new(pen.rich("Choose", Face::Text, 17.0)).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
                 order = Some(Command::SetYard { plot, kind });
+            }
+        }
+        if self.is_ours() && fits(&YardKind::Brewhouse) {
+            pen.words(ui, format!("Workshops: {WORKSHOP_COST} wood, {WORKSHOP_COST} stone, one worker"), Face::Italic, 17.0, p.dim);
+        }
+        let works = yard.filter(|y| y.is_grown()).and_then(|y| y.kind);
+        if let Some((job, of)) = works.and_then(|k| k.job().zip(k.works_as())) {
+            let mut a = Account::default();
+            self.staff(&mut a, job);
+            self.output(&mut a, of, job);
+            pen.space(ui, 6.0);
+            pen.words(ui, format!("All {} in the village", job_name(job).to_lowercase()), Face::Italic, 17.0, p.dim);
+            // Who is there, and what they make. The rest is in the ledger.
+            facts(ui, pen, &a.shared.into_iter().filter(|f| matches!(f.sign, Sign::Shield(_)) || f.name.ends_with(" made")).collect::<Vec<_>>());
+            for text in &a.amiss {
+                pen.words(ui, text, Face::Text, 18.0, p.tone(Tone::Poor));
             }
         }
         order
@@ -170,7 +200,7 @@ impl TownPlay {
             return a;
         }
         let Some((job, _)) = b.kind.places() else { return a };
-        a.of_kind = t.finished(b.kind).count() as u32;
+        a.of_kind = t.finished(b.kind).count() as u32 + t.workshops(b.kind);
         if matches!(b.kind, BuildingKind::WoodcuttersHut | BuildingKind::HuntsmansCabin) {
             let good = t.suits(at, b.kind).get() / 10;
             a.here.push(Fact::new(building_icon(b.kind), "How good the place is", format!("{good}%")));
@@ -261,11 +291,19 @@ impl TownPlay {
     }
 }
 
-fn yard_name(k: YardKind) -> &'static str {
+/// What one person makes in a day in a workshop behind a house, in thousandths.
+fn works_make(k: YardKind) -> u32 {
+    k.works_as().map_or(0, |of| of.output() * 1000 * WORKSHOP_PLACES / of.places().map_or(1, |(_, n)| n))
+}
+
+pub(super) fn yard_name(k: YardKind) -> &'static str {
     match k {
         YardKind::Garden => "Vegetables",
         YardKind::Pen => "Animals",
         YardKind::FruitTrees => "Fruit trees",
+        YardKind::Brewhouse => "Brewhouse",
+        YardKind::Smithy => "Smithy",
+        YardKind::CraftShop => "Craft shop",
     }
 }
 

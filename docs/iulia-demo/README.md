@@ -83,6 +83,8 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
 - **Build houses on large plots.** With "House" in hand, pointing at a plot says how much land is left for a yard.
   A household grows vegetables, keeps a few animals or plants fruit trees there, by what the village lacks. Click the house to
   choose for it.
+- **Put a workshop behind a townhouse.** Click the townhouse and choose a brewhouse, a smithy or a craft shop. It takes less wood
+  and stone than a building of its own, and no plot, but has room for only one worker.
 - **An animal farm** turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
 - **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the ledger
@@ -125,7 +127,7 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
-| Yards behind houses with land to spare | Done, for food. Workshops there are not started |
+| Yards behind houses with land to spare | Done: food, and workshops behind townhouses |
 | Money: a market, savings tax by class, salaries by job, by hand or automatic | Done |
 | Prices that follow supply and demand | Done |
 | Food that goes bad | Done, but not on the road |
@@ -332,6 +334,10 @@ its share.
   where there are fewer people than beds. Households choose by themselves, one every 5 days: vegetables while there is less than
   10 days' grain, and otherwise whichever of fruit and meat there is least of. What the player chooses stays. So does the yard
   when the house becomes a townhouse.
+- **Townhouse:** on such a plot it can have a **workshop** instead of the yard, if the player chooses one: a brewhouse (20 beer a
+  day), a smithy (5 tools) or a craft shop (15 crafts). It costs 20 wood and 20 stone, is ready in 30 days without builders, and
+  has a place for one worker, who takes what a worker in the full building does. The size of the yard makes no difference.
+  Households never start one by themselves. What was paid is not given back when it goes.
 - **Farm, orchard, animal farm:** placed automatically if more people are needed there.
 - **Church:** if a priest is requested and no pop with basic education is available, pops
   educate themselves to fill the role, one at a time.
@@ -541,7 +547,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 1. What are shenanigans, and how likely are they?
 2. Which decrees and laws are there?
 3. Where do refugees go?
-4. What else does a house do, besides housing a family? Food from its yard is a first answer. Should townhouses have workshops there?
+4. What else does a house do, besides housing a family? Food from its yard, or a workshop behind a townhouse, is a first answer.
 5. Is water a need of its own? Pops can't live without it, but no class lists it.
 6. Which animals are kept, do they give more than meat, and are sausages made from it? Is 3 grain
    for 1 meat too dear, now that fruit does as well?
