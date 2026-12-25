@@ -20,7 +20,7 @@ use super::{
 use crate::ecs::{Fnv, StateHash};
 
 /// Who goes when too few are idle: those whose work can best be done without first.
-const GO_FIRST: [Job; 16] = [
+const GO_FIRST: [Job; 17] = [
     Job::Crafter,
     Job::Bartender,
     Job::Brewer,
@@ -30,6 +30,7 @@ const GO_FIRST: [Job; 16] = [
     Job::Digger,
     Job::Builder,
     Job::Hunter,
+    Job::Baker,
     Job::Herder,
     Job::TreeKeeper,
     Job::Fisher,

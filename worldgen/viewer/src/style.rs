@@ -449,6 +449,7 @@ pub enum Icon {
     Hall,
     Boat,
     Loyalty,
+    Bread,
 }
 
 /// Pixels along the side of an icon.
@@ -1046,6 +1047,7 @@ fn arms(job: Job) -> (Field, Icon) {
         Job::Builder => (Field::Fess(RED, GOLD), Icon::Hammer),
         Job::Digger => (Field::Chevron(SKY, GOLD), Icon::Stone),
         Job::Miner => (Field::Bend(PURPLE, SKY), Icon::Pick),
+        Job::Baker => (Field::Chevron(GOLD, WHITE), Icon::Bread),
         Job::Brewer => (Field::Quarter(GREEN, GOLD), Icon::Beer),
         Job::Bartender => (Field::Pale(RED, WHITE), Icon::Beer),
         Job::Crafter => (Field::Chevron(BLUE, WHITE), Icon::Crafts),
@@ -1264,7 +1266,7 @@ mod tests {
     fn every_icon_is_drawn() {
         let (names, sheet) = icon_sheet();
         // The last there is, so that a new one cannot be forgotten.
-        assert_eq!(names.len(), Icon::Loyalty as usize + 1);
+        assert_eq!(names.len(), Icon::Bread as usize + 1);
         for icon in Job::ALL.map(|j| arms(j).1).into_iter().chain([Icon::Grain, Icon::Coin, Icon::Beer, Icon::Sign, Icon::Cog, Icon::Cards, Icon::Bell, Icon::Hall, Icon::Boat, Icon::Loyalty]) {
             assert_eq!(names[icon as usize], format!("{icon:?}").to_lowercase());
         }
