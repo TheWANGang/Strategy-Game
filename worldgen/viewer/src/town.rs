@@ -13,7 +13,7 @@ use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment}
 use sim::town::hall::Hall;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
-use sim::town::yard::{LEAST_LAND, YARD_DAYS, Yard, YardKind};
+use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
     LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
@@ -617,6 +617,7 @@ impl TownPlay {
     fn note(&mut self, village: usize, e: Event) {
         let (text, tone) = match e {
             Event::Finished { kind, .. } => (format!("{} finished", building_name(kind)), Tone::Good),
+            Event::WorkshopReady { kind } => (format!("{} behind a townhouse is ready", workplace::yard_name(kind)), Tone::Good),
             Event::RanOut { good } => (format!("The village ran out of {}", good_name(good).to_lowercase()), Tone::Poor),
             Event::CouldNotPay => ("The treasury could not pay everybody in full".to_string(), Tone::Poor),
             Event::HuntedOut => ("The last of the game was killed: the cabins are left to ruin".to_string(), Tone::Poor),
@@ -1041,6 +1042,9 @@ fn yard_look(y: Yard) -> Option<(Behind, u8)> {
         YardKind::Garden => Behind::Garden,
         YardKind::Pen => Behind::Pen,
         YardKind::FruitTrees => Behind::FruitTrees,
+        YardKind::Brewhouse => Behind::Brewhouse,
+        YardKind::Smithy => Behind::Smithy,
+        YardKind::CraftShop => Behind::CraftShop,
     };
     Some((what, (y.progress().get() / 10).max(1) as u8))
 }
@@ -1335,6 +1339,7 @@ fn refusal(why: CommandError, t: &Town) -> String {
         CommandError::NoHouse(_) => "A townhouse is made out of a finished house".into(),
         CommandError::NoHome(_) => "Only a finished house has a yard".into(),
         CommandError::NoSpareLand(_) => format!("There is too little land behind this house: a yard takes {LEAST_LAND} m²"),
+        CommandError::NoTownhouse(_) => "Only a finished townhouse has a workshop behind it".into(),
         CommandError::NobodyRises => "No peasant here is happy and can read, to live in it. Churches and schoolhouses teach".into(),
         CommandError::NotByWater => "That needs a plot by water: a river, a lake or the sea".into(),
         CommandError::NotUrban(_) => "That takes an urbanised field".into(),
@@ -2100,6 +2105,21 @@ mod tests {
                             shoot(&mut p, &format!("card-{name}.png"), look, size);
                             shoot(&mut p, &format!("card-{name}-phone.png"), look, [390, 844]);
                         }
+                        for (_, b) in p.county.towns[0].buildings.iter_mut().filter(|(_, b)| b.beds() > 0) {
+                            *b = Building { kind: BuildingKind::Townhouse, work: BuildingKind::Townhouse.labour(), ..*b };
+                        }
+                        for (_, v) in p.county.towns[0].village.iter_mut() {
+                            v.stock = v.stock.with(Good::Stone, 40);
+                        }
+                        p.order(Command::SetYard { plot: PlotId(1), kind: Some(YardKind::Brewhouse) });
+                        for (_, y) in p.county.towns[0].yards.iter_mut() {
+                            y.days = YARD_DAYS;
+                        }
+                        p.point_at(Some(DVec2::new(20.0, 0.0)));
+                        p.click();
+                        for (name, size) in [("", size), ("-phone", [390, 844]), ("-sideways", [844, 390])] {
+                            shoot(&mut p, &format!("card-workshop{name}.png"), look, size);
+                        }
                         p.open = true;
                         p.go_to(1);
                         shoot(&mut p, "neighbour.png", look, size);
@@ -2193,6 +2213,32 @@ mod tests {
         assert!(here(p.changes()).iter().any(|c| c.0 == 1 && c.1.yard == Some((Behind::Garden, 1))));
         p.order(Command::Demolish { plot: PlotId(1) });
         assert!(here(p.changes()).iter().any(|c| c.0 == 1 && c.1.level == 0 && c.1.yard.is_none()));
+    }
+
+    #[test]
+    fn a_townhouse_can_have_a_workshop_and_its_card_tells_who_is_there() {
+        let mut p = play_hopeful(8);
+        let large = DVec2::new(20.0, 0.0);
+        assert!(!read_card(&mut p, large).contains("Brewhouse"), "not behind a cottage");
+        for (_, b) in p.county.towns[0].buildings.iter_mut() {
+            b.kind = BuildingKind::Townhouse;
+            b.work = b.kind.labour();
+        }
+        let card = read_card(&mut p, large);
+        for what in ["Brewhouse\n20 a day\n", "Smithy\n5 a day\n", "Craft shop\n15 a day\n", "takes 20 wood, 20 stone and a worker"] {
+            assert!(card.contains(what), "{what} in {card}");
+        }
+        for (_, v) in p.county.towns[0].village.iter_mut() {
+            v.stock = v.stock.with(Good::Stone, 100).with(Good::Wood, 100);
+        }
+        p.order(Command::SetYard { plot: PlotId(1), kind: Some(YardKind::Brewhouse) });
+        assert!(here(p.changes()).iter().any(|c| c.0 == 1 && c.1.yard == Some((Behind::Brewhouse, 1))));
+        assert!(read_card(&mut p, large).contains("The workshop is ready in 30 days"));
+        for (_, y) in p.county.towns[0].yards.iter_mut() {
+            y.days = YARD_DAYS;
+        }
+        let card = read_card(&mut p, large);
+        assert!(card.contains("All brewers in the village") && card.contains("Brewers\n0 of 1\n"), "{card}");
     }
 
     #[test]
