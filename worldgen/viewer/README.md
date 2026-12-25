@@ -100,6 +100,8 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   in every look to `target/ledger`, without a GPU.
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
   right-click or Esc puts the tool away.
+- The signpost by the clock, or N, hides the names over the world: buildings, villages, merchants and goods on the
+  road. A building under the pointer still says what it is, and a tool in hand still shows what it needs.
 - The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the
   clock and the clicks, `src/town/ledger.rs` the ledger. Buildings go on the plots the settlement was planned with
   (`Settlement::clear_for_game`, `CdlodRenderer::set_parcel`). How wooded a plot is comes from
