@@ -43,6 +43,7 @@ mod towns;
 mod turns;
 mod views;
 mod workplace;
+mod wishes;
 mod works;
 
 use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, PALACE_LEVEL, ParcelState, Purpose, ROYAL_LEVEL, Site, SiteKind};
@@ -3783,6 +3784,45 @@ pub(crate) mod tests {
         }
     }
 
+    /// A kingdom with regions, where a governor's wish is the first thing before the council. Also
+    /// returns their town.
+    fn play_court() -> (TownPlay, usize) {
+        use sim::town::council::{Answer, Matter};
+        let mut p = play_ten();
+        p.end_moment();
+        p.county.draw_regions().expect("mayors enough");
+        for _ in 0..200 {
+            fill_stores(&mut p);
+            pass(&mut p, 1);
+            p.end_moment();
+            match p.county.matters().first().map(|b| b.matter) {
+                Some(Matter::Wish { seat, .. }) => return (p, seat),
+                Some(m) => p.county.answer(m, Answer::No).expect("can be refused"),
+                None => {}
+            }
+        }
+        panic!("nobody wanted anything")
+    }
+
+    #[test]
+    fn a_governor_asks_and_is_refused() {
+        use sim::town::council::Answer;
+        for (width, height) in WINDOWS {
+            let (mut p, seat) = play_court();
+            let name = p.keepers_name(seat);
+            let mut desk = Desk::new(width, height);
+            let screen = told(&mut desk, &mut p);
+            assert!(screen.contains(&format!("{name} wants")) && screen.contains("a grudge"), "{screen}");
+            let m = p.county.matters()[0].matter;
+            p.county.answer(m, Answer::No).expect("can be refused");
+            assert_eq!(p.county.courtier(seat).map(|c| c.grudge), Some(1));
+            p.court.region = Some(seat);
+            p.show_moment(realm::Moment::Regions);
+            let screen = told(&mut desk, &mut p);
+            assert!(screen.contains("Slighted") && screen.contains("They are "), "{screen}");
+        }
+    }
+
     /// Gives every town of the player's enough for any great work.
     fn fill_stores(p: &mut TownPlay) {
         for k in p.our_numbers() {
@@ -4067,6 +4107,7 @@ pub(crate) mod tests {
                 p.county.stir_region(seat, 550);
                 p.county.call_region(seat, Some(sim::town::region::Calling::Breadbasket));
                 p.court.lost = Some(sim::town::region::Calling::Breadbasket);
+                p.court.leader = Some("Ada".into());
                 p.court.risen = Some(("Northfold".into(), p.county.region_towns(seat)));
                 for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
                     for (m, name) in [(realm::Moment::Regions, "regions"), (realm::Moment::Choices, "choices"), (realm::Moment::Rose, "rising")] {
@@ -4074,6 +4115,20 @@ pub(crate) mod tests {
                         shoot(&mut p, &format!("{on}-{name}"), usual, size);
                     }
                 }
+                let (mut p, seat) = play_court();
+                for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
+                    shoot(&mut p, &format!("{on}-wish"), usual, size);
+                }
+                p.county.answer(p.county.matters()[0].matter, sim::town::council::Answer::No).expect("can be refused");
+                p.court.region = Some(seat);
+                for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
+                    p.show_moment(realm::Moment::Regions);
+                    shoot(&mut p, &format!("{on}-slighted"), usual, size);
+                }
+                p.end_moment();
+                p.turn_to_all();
+                (p.page, p.open) = (Page::Hall, true);
+                shoot(&mut p, "phone-courtiers", usual, PHONE);
                 let mut p = play_kingdom_with_roads();
                 p.end_moment();
                 fill_stores(&mut p);

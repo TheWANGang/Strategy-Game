@@ -49,6 +49,7 @@ const fn cause_says(c: Cause, more: bool) -> &'static str {
         (Cause::Distance, _) => "It is far from your capital",
         (Cause::Rule, true) => "It is used to ruling itself",
         (Cause::Rule, false) => "You rule it closely",
+        (Cause::Governor, _) => "Its governor bears you a grudge",
         (Cause::Calling, _) => "It knows how much you need it",
         (Cause::Court, _) => "Your capital has a great hall",
         (Cause::Rising, _) => "Another region has risen",
@@ -103,10 +104,12 @@ impl TownPlay {
         let (text, tone) = match s {
             Stir::Stirs(seat) => (format!("{} is restless", self.region_name(seat)), Tone::Poor),
             Stir::Calms(seat) => (format!("{} is calm again", self.region_name(seat)), Tone::Good),
-            Stir::Rose { name, towns, calling } => {
+            Stir::Rose { name, towns, calling, led } => {
                 let name = self.region_called(towns.first().copied().unwrap_or(0), &name);
                 let lost = calling.map_or(String::new(), |c| format!(". Your realm has lost its {}", calling_name(c)));
-                let text = format!("{name} has risen, and {} left you{lost}", many(towns.len() as u32, "town has", "towns have"));
+                self.court.leader = led.map(|who| super::hall::called(&who).to_string());
+                let led = self.court.leader.as_ref().map_or(String::new(), |who| format!(" under {who}"));
+                let text = format!("{name} has risen{led}, and {} left you{lost}", many(towns.len() as u32, "town has", "towns have"));
                 self.court.risen = Some((name, towns));
                 self.court.lost = calling;
                 self.show_moment(Moment::Rose);
@@ -195,8 +198,9 @@ impl TownPlay {
             self.court.name = Some(name);
         }
         let others: Vec<&str> = self.county.region_towns(seat).into_iter().skip(1).map(|k| self.plain_name(k)).collect();
-        pen.words(ui, format!("Governor {} rules {} from {}.", self.keepers_name(seat), all_of(&others), self.plain_name(seat)), Face::Text, 17.0, p.ink);
+        pen.words(ui, format!("{} rules {} from {}.", self.styled(seat), all_of(&others), self.plain_name(seat)), Face::Text, 17.0, p.ink);
 
+        self.one_courtier(ui, pen, seat);
         let (word, tone) = unrest_name(&r);
         let mut row = pen.bare_row(ui, 34.0);
         let end = row.width();
@@ -295,6 +299,9 @@ impl TownPlay {
         let Some((_, towns)) = &self.court.risen else { return };
         let names: Vec<&str> = towns.iter().map(|k| self.plain_name(*k)).collect();
         point(ui, pen, Icon::Bell, &format!("You have lost {}, with their share of the treasury", all_of(&names)));
+        if let Some(who) = &self.court.leader {
+            point(ui, pen, Icon::Hall, &format!("{who} led them. You refused them too often, and even towns that liked you went along"));
+        }
         if let Some(c) = self.court.lost {
             point(ui, pen, calling_look(Some(c)).1, &format!("They were the {} of your realm. Have another region take that on, or your towns go short", calling_name(c)));
         }

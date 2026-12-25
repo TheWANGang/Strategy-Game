@@ -109,7 +109,11 @@ fn regions_go_with_too_few_towns() {
 #[test]
 fn a_calm_region_stays_calm() {
     let mut c = regions();
-    assert_eq!(until(&mut c, 9, 700, 150), []);
+    for _ in 0..150 {
+        // Nobody there was refused anything.
+        c.courtiers.clear();
+        assert_eq!(until(&mut c, 9, 700, 1), []);
+    }
     assert_eq!(c.region(9).map(|r| r.unrest), Some(Permille::ZERO));
     assert_eq!(c.rises_in(9), None);
 }

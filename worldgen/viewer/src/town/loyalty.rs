@@ -47,6 +47,7 @@ fn reason_says(r: Reason, by: i32) -> (&'static str, &'static str) {
         Reason::Tax => ("Taxes are heavy", "Nobody minds 5% of what they save, but every percent more counts"),
         Reason::Distance => ("They are far from you", "By road, from your first town or your capital. A governor near them makes it half as far"),
         Reason::Governor => ("A governor looks after them", "It counts for more with an open-handed one, and once their hall has its range"),
+        Reason::Grudge => ("Their governor was slighted", "You refused them what they wanted. Grant them something, or give it time"),
         Reason::Decrees if good => ("Your decrees did them good", "Each that saw to something they now have"),
         Reason::Decrees => ("They may send no settlers", "They have no plots left, and you decreed that there be no more villages"),
         Reason::Goods => ("You sent them goods", "It is forgotten little by little"),

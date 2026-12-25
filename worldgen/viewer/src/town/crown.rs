@@ -7,10 +7,10 @@ use sim::town::council::{Answer, Brought, HELD_DAYS, Heard as News, Matter};
 use sim::town::crown::{Border, TOLL};
 use sim::town::loyalty::Change;
 use sim::town::region::HOME_DUES;
+use sim::town::wishes::Wish;
 use sim::{Colour, GameState, ParcelId, Parcels, PlayerId, RegionId};
 
 use super::desk::is_phone;
-use super::hall::title_name;
 use super::ledger::{Note, beside, card, heading, many, plaque};
 use super::realm::Moment;
 use super::*;
@@ -54,6 +54,8 @@ pub(super) struct Court {
     pub(super) risen: Option<(String, Vec<usize>)>,
     /// What that did for the realm.
     pub(super) lost: Option<sim::town::region::Calling>,
+    /// Who led it, if somebody did.
+    pub(super) leader: Option<String>,
     pub(super) plans: super::works::Plans,
     /// Whose land each parcel is, as last given to the renderer.
     land: Option<(Vec<Holding>, GameState)>,
@@ -126,6 +128,7 @@ impl TownPlay {
                 let work = self.county.site().map_or_else(|| "a great work".into(), |s| super::hall::lower_first(&self.project_name(s.project)));
                 (format!("{} carries too much", name(town)), format!("They have a heavy share of {work}, and ask for a fair one."))
             }
+            Matter::Wish { seat, wish } => self.wish_brought(seat, wish),
             Matter::HomeRule(seat) => {
                 let unrest = self.county.region(seat).map_or(0, |r| r.unrest.get() / 10);
                 (format!("{} would rule itself", self.region_name(seat)), format!("Its unrest is at {unrest}%. At 100% it rises, and every town there that is not loyal leaves you at once."))
@@ -145,6 +148,12 @@ impl TownPlay {
             (Matter::Border { to: Border::Toll, .. }, Answer::Yes) => ("Set a toll".into(), Icon::Coin),
             (Matter::Border { .. }, Answer::Yes) => ("Open the border".into(), Icon::Connection),
             (Matter::Burden(_), Answer::Yes) => ("Give them a fair share".into(), Icon::Hammer),
+            (Matter::Wish { wish, .. }, Answer::Yes) => match wish {
+                Wish::Work(_) => ("Have it built".into(), Icon::Hammer),
+                Wish::Title => ("Make them a warden".into(), Icon::Loyalty),
+                Wish::Town(town) => (format!("Give them {}", name(town)), Icon::Sign),
+            },
+            (Matter::Wish { .. }, Answer::Pay) => ("Send a gift instead".into(), Icon::Coin),
             (Matter::HomeRule(_), Answer::Yes) => ("Let them rule themselves".into(), Icon::Loyalty),
             (Matter::HomeRule(_), Answer::Pay) => ("Give them coins".into(), Icon::Coin),
             (Matter::Leave(_), Answer::Yes) => ("Let them go".into(), Icon::Sign),
@@ -168,20 +177,27 @@ impl TownPlay {
         match (m, a) {
             (Matter::HomeRule(_), Answer::Yes) => all.push(format!("it pays {HOME_DUES}% of its dues")),
             (Matter::HomeRule(_), _) => {}
+            (Matter::Wish { .. }, Answer::Pay) => all.push("they will ask again".into()),
             (Matter::Leave(_), Answer::Yes) => all.push("a village of its own again".into()),
             (Matter::Leave(_), _) => {
                 all.push(format!("{HELD_DAYS} days"));
                 all.extend(out.minds.first().map(|(_, by)| format!("all others {}", signed(*by))));
             }
+            (Matter::Wish { wish: Wish::Title, .. }, Answer::Yes) => {
+                all.extend(out.minds.first().map(|(k, by)| format!("{} {}", self.plain_name(*k), signed(*by))));
+                all.extend(out.minds.get(1).map(|(_, by)| format!("the others {}", signed(*by))));
+            }
             _ => all.extend(out.minds.iter().map(|(k, by)| format!("{} {}", self.plain_name(*k), signed(*by)))),
         }
+        let bitter = out.grudges.iter().filter(|g| g.1 > 0);
+        all.extend(bitter.map(|(who, _)| format!("{} bears a grudge", self.keepers_name(*who))));
         if all.is_empty() { "nobody minds".into() } else { all.join(", ") }
     }
 
     /// Who brings it.
     fn speaker(&self, b: &Brought) -> String {
         match b.by {
-            Some(k) => format!("{} {} of {}", self.title_of(k).map_or("", title_name), self.keepers_name(k), self.plain_name(k)),
+            Some(k) => format!("{} of {}", self.styled(k), self.plain_name(k)),
             None => "The council".into(),
         }
     }
@@ -395,6 +411,7 @@ impl TownPlay {
             pen.words(ui, format!("Nothing waits. The council sits in {}, once a turn.", self.plain_name(self.county.seat())), Face::Italic, 17.0, p.dim);
         }
         pen.space(ui, 6.0);
+        self.all_courtiers(ui, pen);
         if let Some((m, a)) = decided {
             self.decide(m, a);
         }

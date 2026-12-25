@@ -15,7 +15,7 @@ const CALLED: [&str; PEOPLE as usize] = [
     "Clemence", "Diggory", "Emmot", "Godwin", "Hawise", "Ivo", "Joan",
 ];
 
-fn called(p: &Person) -> &'static str {
+pub(super) fn called(p: &Person) -> &'static str {
     CALLED[p.name as usize % CALLED.len()]
 }
 
