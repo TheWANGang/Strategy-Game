@@ -23,6 +23,7 @@ pub mod market;
 pub mod merchants;
 pub mod requests;
 pub mod settled;
+pub mod settlers;
 pub mod systems;
 pub mod yard;
 
@@ -81,6 +82,7 @@ crate::define_world! {
         groups: Group,
         halls: hall::Hall,
         yards: yard::Yard,
+        settlers: settlers::Settlers,
     }
 }
 
@@ -124,6 +126,8 @@ pub enum Command {
     Strike { duty: hall::Duty },
     /// What the keeper should work towards on every page they have, or nothing in particular.
     Guide { aim: Option<hall::Aim> },
+    /// Let the settlers whom the mayor means to send go now, or have them stay ([`settlers`]).
+    SendSettlers { go: bool },
 }
 
 /// Why a command was refused. A refused command changes nothing.
@@ -180,6 +184,8 @@ pub enum CommandError {
     NoKeeper,
     /// The keeper does not mean to do anything there.
     NothingPlanned,
+    /// The mayor does not mean to send any.
+    NoSettlers,
 }
 
 /// What happened during a day, for the presentation to show.
@@ -221,6 +227,8 @@ pub enum Event {
         duty: hall::Duty,
     },
     BecameMayor,
+    /// Whoever led the settlers here has a hall, and looks after everything in it.
+    LeaderKeepsHall,
 }
 
 impl Town {
@@ -448,6 +456,7 @@ impl Town {
             Command::HandOver { duty, on } => self.hand_over(duty, on)?,
             Command::Strike { duty } => self.strike(duty)?,
             Command::Guide { aim } => self.guide(aim)?,
+            Command::SendSettlers { go } => self.send_settlers(go)?,
         }
         Ok(())
     }

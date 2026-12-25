@@ -226,7 +226,8 @@ impl Town {
             all.push((posts(Job::Hunter, -1), Why::Overhunted));
         }
         // Without firewood nobody takes any other job, so that comes first.
-        if self.is_short(&[Good::Wood], days, WOOD_TO_BUILD) {
+        let wood = WOOD_TO_BUILD + self.kept_for_settlers(Good::Wood);
+        if self.is_short(&[Good::Wood], days, wood) {
             let full = self.posts(Job::Woodcutter) <= self.workers(Job::Woodcutter);
             let cut = posts(Job::Woodcutter, 1).filter(|_| full);
             all.push((cut, Why::Short(Good::Wood)));
@@ -315,6 +316,7 @@ impl Town {
         if self.makes(Job::Woodcutter) == 0 {
             put_by += WOOD_TO_BUILD;
         }
+        put_by += self.kept_for_settlers(Good::Wood);
         let has = self.stock().get(Good::Wood);
         let can_pay = |k: BuildingKind| k.wood() == 0 || has >= k.wood() + put_by;
         let best = wishes
@@ -328,7 +330,7 @@ impl Town {
 
     /// The best plot for a building, and of those that are as good the nearest to the middle that
     /// is not by water, as fisheries can stand nowhere else.
-    fn best_plot(&self, kind: BuildingKind) -> Option<PlotId> {
+    pub(super) fn best_plot(&self, kind: BuildingKind) -> Option<PlotId> {
         let can = self.plots.iter().map(|(_, p)| p);
         let can = can.filter(|p| self.can_build(p.id, kind).is_ok());
         let best = can.max_by_key(|p| {
@@ -367,6 +369,7 @@ impl Town {
         } else {
             20
         });
+        let kept = kept + self.kept_for_settlers(good);
         self.stock().get(good).saturating_sub(kept)
     }
 }

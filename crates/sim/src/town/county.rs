@@ -63,6 +63,10 @@ pub enum FoundError {
     UnknownVillage,
     /// It is a neighbour's.
     NotYours,
+    /// So many have to live there for settlers to be sent.
+    TooFewPeople {
+        needs: u32,
+    },
     /// It takes this many people without a job.
     TooFewIdle {
         needs: u32,
@@ -355,6 +359,7 @@ impl County {
         }
         events.extend(self.keepers_send());
         let asked = self.review_requests();
+        self.think_of_settlers();
         News {
             events,
             delivered,

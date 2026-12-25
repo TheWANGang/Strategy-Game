@@ -38,6 +38,13 @@ town grows, while the player can still see to things themselves.
   the village is run already, not a step that has to be unlocked. The rooms stay if a page is taken
   back, and a keeper gets more done on a page that has one.
 - **Keepers follow the same rules as players.** They pay for what they build and can be refused.
+- **A town with a mayor founds the next one.** When it has no plots left, the mayor finds the best place next door, as somebody who knows
+  the land would: many plots, something to eat and to quarry, a short road. They say so ten days before. The player can send the settlers
+  at once or have them stay, and then the mayor leaves it for 120 days. It costs what founding a village by hand does.
+- **One of the settlers leads the new village.** Its first building is a guild hall, which that settler then keeps, every page of it, with
+  the aim that the player gave the town they came from. Handing one town over is thus enough to come to have several that run themselves.
+- **The ledger can be open at all towns at once.** It has the same pages, with towns in the rows where one town has jobs or goods, and the
+  aim of each town can be set there.
 
 All of it is part of the deterministic simulation: the same village with the same orders is kept in the
 same way on every machine.
@@ -52,6 +59,8 @@ same way on every machine.
 - **Hands are the bottleneck:** in the village demo, the best way to more goods or more money is more people, as each newcomer works
   and brings a purse. So those aims build houses too, and differ in what else they do. Over 400 days and all pairs of traits, each aim
   gave more of what it is for than none did: 37% more people, 61% more goods, 31% more money, and happiness of 84% and not 82%.
+- **Pace:** a town left to its mayor fills its first parcel in 500 to 700 days, about 20 minutes at normal speed, and sends settlers at most
+  every 90 days. In our tests one town grew into four with nobody at the ledger.
 - **The titles and numbers are first guesses,** to be settled by playing.
 
 ## Alternatives considered
@@ -60,6 +69,8 @@ same way on every machine.
 - **Handing over the whole village at once:** rejected. It is a jump from doing everything to doing nothing.
 - **Traits as bonuses, such as 10% more grain:** rejected. They would not change how a town looks or grows.
 - **A keeper who acts without a word:** rejected. Players could not tell their own doing from the keeper's.
+- **A new village run by hand first:** rejected. Every town founded would hand back the work that the player had just been rid of.
+- **Mayors who found villages without a word:** rejected, as a village changes the map for good.
 - **Handing over with sliders for each kind of building:** rejected. That is the work the player wants to be rid of.
 
 ## Open questions
@@ -68,5 +79,4 @@ same way on every machine.
 2. Do keepers have **loyalty**, and can they come to differ with the player? ADR 0041 leaves
    disobedience open.
 3. Do they gain another trait with time, grow old, or leave?
-4. May they found villages by themselves?
-5. Should other players see who keeps a town, and what they are like?
+4. Should other players see who keeps a town, and what they are like?

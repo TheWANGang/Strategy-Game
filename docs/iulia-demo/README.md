@@ -49,6 +49,7 @@ its merchant is already in your village.
 | 1 / 2 / 3 | Speed: 1×, 3×, 10× |
 | L, or the tab of the open page | Fold the ledger away, and open it again |
 | V, or a village's name in the ledger | Go to the next village, or to that one |
+| T, or "All" in the ledger | All your towns on one page, once you have two |
 | R | Back to the middle of this one |
 | C, or the cards by the clock | Look at your two ambitions |
 | Click a building on the page Building, then a marked plot | Build |
@@ -104,6 +105,11 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
 - **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page of the
   ledger. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
   Tell them what to work towards, if you like: more people, goods or money, or happier people.
+- **A mayor founds the next village.** Whoever keeps every page of a town hall is its mayor. When the town has no plots left, they pick a
+  place next door and send 8 settlers ten days later. A card asks whether they should go now or stay here. One of the
+  settlers leads the new village: they build a guild hall and keep it, until you take a page back.
+- **To look after several towns,** press T. Each page then has a row for each town, and on The Hall you say what each should
+  work towards. Click a town to open it by itself.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A village's name in the ledger turns red when life there is too hard.
 - Hover over things in the ledger for their numbers.
@@ -131,6 +137,7 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
 | Urbanised fields | Done |
 | Clerics, universities | Not started: only teachers get a high education, by themselves |
 | Guild hall, its keeper and the town hall | Done, up to mayor. Governors are not started |
+| Towns whose mayors found more, and a ledger of all of them | Done |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
 | Merchants who trade between villages | Done |
