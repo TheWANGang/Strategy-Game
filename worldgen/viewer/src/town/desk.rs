@@ -87,6 +87,8 @@ pub(super) struct Desktop {
     pub(super) view: Option<View>,
     /// Where the camera is to go.
     to_view: Option<DVec2>,
+    /// The same, with this much in view (m, half its width).
+    to_wide_view: Option<(DVec2, f64)>,
     pub(super) land: Option<Land>,
     map: Option<Map>,
     /// The town under the pointer, seen from far off.
@@ -114,11 +116,28 @@ impl TownPlay {
         self.desk.to_view = Some(at);
     }
 
+    /// What the camera is to have all of in view, once: the middle, and half the width (m).
+    pub fn take_wide_view(&mut self) -> Option<(DVec2, f64)> {
+        self.desk.to_wide_view.take()
+    }
+
+    /// Lets the player choose where the boats fish, with all there is to choose from in view.
+    pub(super) fn choose_water(&mut self) {
+        let v = &self.villages[self.here];
+        let from = self.picked.and_then(|p| v.plots.iter().find(|o| o.id() == p)).map_or(v.hearth, |p| p.site.middle);
+        let (low, high) = v.grounds.iter().fold((from, from), |(low, high), g| (low.min(g.at), high.max(g.at)));
+        let half = (high - low) * 0.5;
+        // The view is wider than it is high, and has the interface along its edges.
+        self.desk.to_wide_view = Some(((low + high) * 0.5, half.x.max(half.y * 1.3) * 1.5 + 300.0));
+        self.tool = Some(Tool::Fish);
+    }
+
     /// The camera shows this now: turns to the town in the middle of it, or to none.
     pub fn look_at(&mut self, view: View) {
         self.desk.view = Some(view);
-        // A new town is looked for from this one, however far off that takes the camera.
-        if self.tool == Some(Tool::Found) || self.cards_wait() {
+        // A new town is looked for from this one, and so is water to fish, however far off that takes
+        // the camera.
+        if matches!(self.tool, Some(Tool::Found | Tool::Fish)) || self.cards_wait() {
             return;
         }
         match self.in_view(&view) {

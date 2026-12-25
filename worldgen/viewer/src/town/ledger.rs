@@ -1195,7 +1195,7 @@ impl TownPlay {
                 (what.split('\n').next().unwrap_or_default().to_string(), to_do.to_string())
             }
             Tool::Demolish => (String::new(), "Click the building.".into()),
-            Tool::Fish => ("Boats go out from every dock here, and bring in less from further off".into(), "Click a marked stretch of sea. Zoom out to see them all.".into()),
+            Tool::Fish => ("Boats go out from every dock here, and bring in less from further off".into(), "Click a marked stretch of sea.".into()),
             Tool::Found => {
                 let how = "Point at a place to see the village there would be. Green: room for one. Yellow: a tight fit. Red: hardly any. The rings are good places";
                 match (&self.search.left, self.search.places.len()) {

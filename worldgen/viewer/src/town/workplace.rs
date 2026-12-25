@@ -112,7 +112,7 @@ impl TownPlay {
             self.picked = None;
         }
         if fish {
-            self.tool = Some(Tool::Fish);
+            self.choose_water();
         }
         if let Some(c) = order {
             self.order(c);
@@ -137,10 +137,14 @@ impl TownPlay {
             return (None, false);
         }
         let (mut back, mut choose) = (false, false);
-        ui.horizontal(|ui| {
-            choose = ui.button(pen.rich(if now.is_some() { "Fish elsewhere" } else { "Choose where to fish" }, Face::Text, 17.0)).clicked();
-            back = now.is_some() && ui.button(pen.rich("Call them back", Face::Text, 17.0)).clicked();
-        });
+        let mut row = pen.row(ui, 40.0);
+        let mut button = |x: f32, wide: f32, says: &str| row.put(x, vec2(wide, 30.0), Button::new(pen.rich(says, Face::Text, 17.0)).wrap_mode(egui::TextWrapMode::Extend)).clicked();
+        if now.is_some() {
+            choose = button(0.0, 118.0, "Fish elsewhere");
+            back = button(126.0, 118.0, "Call them back");
+        } else {
+            choose = button(0.0, 170.0, "Choose where to fish");
+        }
         (back.then_some(Command::Fish { water: None }), choose)
     }
 

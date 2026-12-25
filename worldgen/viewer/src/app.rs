@@ -1145,6 +1145,10 @@ impl ViewerApp {
                 town.set_survey(Survey::of(world, cell_m, self.cdlod.drawn_rivers()));
             }
             town.colour_view(ui.ctx());
+            if let Some((at, half_m)) = town.take_wide_view() {
+                (cam.target.x, cam.target.z) = (at.x, at.y);
+                cam.half_m = half_m as f32;
+            }
             if town.take_view_opened() {
                 cam.half_m = cam.half_m.max(LOOK_HALF_W_M);
             }
