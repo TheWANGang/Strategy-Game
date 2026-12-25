@@ -2,6 +2,7 @@
 //! The rules are `sim::town::band`'s; this finds their way, shows them and takes the player's
 //! orders. Once they settle, the village demo (town.rs) goes on from there.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use eframe::egui;
@@ -610,6 +611,9 @@ impl BandPlay {
                 plan(painter, s, why.is_none(), &to_screen);
             }
         }
+        let slips = Slips::default();
+        let tone = if self.band.is_hungry() { Tone::Poor } else { Tone::Plain };
+        slips.put(painter, pen, at - egui::vec2(0.0, up), format!("Band · {}", self.band.people()), tone);
         let on_screen = |line: Vec<DVec2>| line.into_iter().map(&to_screen).collect::<Vec<_>>();
         let mark_fords = |j: &Journey| {
             for f in j.fords() {
@@ -637,7 +641,7 @@ impl BandPlay {
             let halfway = lines.iter().flat_map(|l| l.windows(2)).map(|ab| (ab[0] + ab[1]) * 0.5);
             if let Some(p) = halfway.max_by(|a, b| away(*a).total_cmp(&away(*b))) {
                 let text = format!("Or: {}", self.what_it_takes(&o.journey, &o.foreseen));
-                label(painter, pen, to_screen(p) - egui::vec2(0.0, 18.0), text, if hot { Tone::Good } else { Tone::Plain });
+                slips.put(painter, pen, to_screen(p) - egui::vec2(0.0, 18.0), text, if hot { Tone::Good } else { Tone::Plain });
             }
         }
         // While it is being pulled about, only what would come of that.
@@ -654,23 +658,23 @@ impl BandPlay {
                 let last = k + 1 == now.0.stops().len();
                 painter.circle(to_screen(s), if last { 6.0 } else { 4.5 } + if hot { 2.0 } else { 0.0 }, LINE.gamma_multiply(if last { 0.5 } else { 1.0 }), egui::Stroke::new(2.0, if last { LINE } else { egui::Color32::BLACK }));
             }
-            self.mark_turns(painter, pen, now.1, &to_screen);
+            self.mark_turns(painter, pen, &slips, now.1, &to_screen);
             let tone = if now.1.hungry { Tone::Poor } else { Tone::Trade };
-            label(painter, pen, end - egui::vec2(0.0, 24.0), self.what_it_takes(now.0, now.1), tone);
+            slips.put(painter, pen, end - egui::vec2(0.0, 24.0), self.what_it_takes(now.0, now.1), tone);
         }
         if let Some(l) = &self.look {
             let at = to_screen(l.at);
             match &l.found {
-                Err(b) => label(painter, pen, at - egui::vec2(0.0, 24.0), in_the_way(*b).to_string(), Tone::Poor),
+                Err(b) => slips.put(painter, pen, at - egui::vec2(0.0, 24.0), in_the_way(*b).to_string(), Tone::Poor),
                 // Not over the place they are going to already.
                 Ok(f) if !self.held && end.is_none_or(|e| e.distance(at) > NEAR) => {
                     for line in f.journey.lines(self.at()) {
                         route_line(painter, &on_screen(line), 4.0);
                     }
                     mark_fords(&f.journey);
-                    self.mark_turns(painter, pen, &f.foreseen, &to_screen);
+                    self.mark_turns(painter, pen, &slips, &f.foreseen, &to_screen);
                     let tone = if f.foreseen.hungry { Tone::Poor } else { Tone::Plain };
-                    label(painter, pen, at - egui::vec2(0.0, 24.0), self.what_it_takes(&f.journey, &f.foreseen), tone);
+                    slips.put(painter, pen, at - egui::vec2(0.0, 24.0), self.what_it_takes(&f.journey, &f.foreseen), tone);
                 }
                 Ok(_) => {}
             }
@@ -678,18 +682,16 @@ impl BandPlay {
         if self.selected {
             painter.add(egui::Shape::ellipse_stroke(at, ring, egui::Stroke::new(2.5, LINE)));
         }
-        let tone = if self.band.is_hungry() { Tone::Poor } else { Tone::Plain };
-        label(painter, pen, at - egui::vec2(0.0, up), format!("Band · {}", self.band.people()), tone);
     }
 
     /// Where they are when each turn ends, by number: from now on it is the first.
-    fn mark_turns(&self, painter: &egui::Painter, pen: Pen, f: &Foreseen, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+    fn mark_turns(&self, painter: &egui::Painter, pen: Pen, slips: &Slips, f: &Foreseen, to_screen: impl Fn(DVec2) -> egui::Pos2) {
         for (k, t) in f.turns.iter().enumerate() {
             let at = to_screen(t.at);
             painter.circle(at, 9.0, if t.wading { FORD } else { LINE }, egui::Stroke::new(1.5, egui::Color32::BLACK));
             pen.text(painter, at, egui::Align2::CENTER_CENTER, k + 1, Face::Bold, 13.0, egui::Color32::BLACK);
             if t.wading {
-                label(painter, pen, at - egui::vec2(0.0, 24.0), "The turn ends in the river".into(), Tone::Poor);
+                slips.put(painter, pen, at - egui::vec2(0.0, 24.0), "The turn ends in the river".into(), Tone::Poor);
             }
         }
     }
@@ -846,6 +848,28 @@ fn route_line(painter: &egui::Painter, line: &[egui::Pos2], dash: f32) {
     painter.extend(egui::Shape::dashed_line(line, egui::Stroke::new(2.5, LINE), dash, 5.0));
 }
 
+/// The slips with words on the map, none of which lies over another.
+#[derive(Default)]
+struct Slips(RefCell<Vec<egui::Rect>>);
+
+impl Slips {
+    fn put(&self, painter: &egui::Painter, pen: Pen, at: egui::Pos2, text: String, tone: Tone) {
+        let size = painter.layout_no_wrap(text.clone(), pen.font(Face::Text, 16.0), egui::Color32::BLACK).size() + egui::vec2(16.0, 6.0);
+        let at = self.room(at, size);
+        label(painter, pen, at, text, tone);
+    }
+
+    /// The nearest place above or below where there is room, which is then taken.
+    fn room(&self, at: egui::Pos2, size: egui::Vec2) -> egui::Pos2 {
+        let mut taken = self.0.borrow_mut();
+        let places = (1..=12).flat_map(|k| [-1.0, 1.0].map(|way| at + egui::vec2(0.0, way * k as f32 * size.y * 0.25)));
+        let free = |p: &egui::Pos2| taken.iter().all(|t| !t.intersects(egui::Rect::from_center_size(*p, size)));
+        let at = std::iter::once(at).chain(places).find(free).unwrap_or(at);
+        taken.push(egui::Rect::from_center_size(at, size));
+        at
+    }
+}
+
 /// How far a place is from a line between two others.
 fn off_m(p: DVec2, a: DVec2, b: DVec2) -> f64 {
     let ab = b - a;
@@ -936,6 +960,20 @@ mod tests {
     /// Bare level land, with rivers through these places.
     fn on_flat(river: &[(f64, f64, f64)]) -> BandPlay {
         BandPlay::new(DVec2::new(1_030.0, 2_020.0), crate::walk::tests::land(|_| 0.0, river))
+    }
+
+    #[test]
+    fn slips_never_lie_over_each_other() {
+        let slips = Slips::default();
+        let size = egui::vec2(180.0, 26.0);
+        for k in 0..5 {
+            let at = egui::pos2(100.0 + 20.0 * k as f32, 100.0 + 5.0 * k as f32);
+            assert!(slips.room(at, size).distance(at) < 80.0);
+        }
+        let all = slips.0.borrow();
+        for (k, a) in all.iter().enumerate() {
+            assert!(all[k + 1..].iter().all(|b| !a.intersects(*b)));
+        }
     }
 
     #[test]
