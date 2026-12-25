@@ -7,14 +7,14 @@
 //! shortest way first, so there is a way from each to every other in reach.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
-use glam::DVec2;
+use glam::{DVec2, I64Vec2};
 
 use crate::world::World;
 
 use super::river_sdf::RiverSegment;
-use super::settlement::{self, House, Land, Plot, Settlement};
+use super::settlement::{self, Channel, House, Land, Plot, Settlement};
 
 /// Fine grid (m), and how far either side of the coarse way it looks: further where the first
 /// leaves no way through, as between two villages with their fields all round them.
@@ -160,7 +160,7 @@ pub fn plan(world: &World, cell_m: f64, rivers: &[RiverSegment], towns: &mut [Se
         if group[a] == group[b] {
             continue;
         }
-        let Some((road, streets)) = map.road(rivers, towns, [a, b]) else { continue };
+        let Some((road, streets)) = map.road(towns, [a, b]) else { continue };
         towns[a].open_street(streets[0]);
         towns[b].open_street(streets[1]);
         roads.push(road);
@@ -177,7 +177,9 @@ pub(super) struct Map<'a> {
     size: DVec2,
     /// Height (m); NaN where no road can go.
     height: Vec<f32>,
-    streams: HashSet<(i64, i64)>,
+    /// All the streams as they are drawn, and whether one runs through a cell.
+    channels: Vec<Channel>,
+    streams: Vec<bool>,
 }
 
 impl<'a> Map<'a> {
@@ -187,27 +189,33 @@ impl<'a> Map<'a> {
             .map(|i| if settlement::open_water(t, i) { f32::NAN } else { t.elevation_m[i] })
             .collect();
         let size = DVec2::new(t.width as f64, t.height as f64);
-        Self { world, cell_m, size, height, streams: settlement::channel_cells(rivers, cell_m) }
+        let channels: Vec<Channel> = settlement::channel_points(rivers).collect();
+        let mut streams = vec![false; t.width * t.height];
+        for c in &channels {
+            let c = (c.p / cell_m).floor();
+            if c.cmpge(DVec2::ZERO).all() && c.cmplt(size).all() {
+                streams[c.y as usize * t.width + c.x as usize] = true;
+            }
+        }
+        Self { world, cell_m, size, height, channels, streams }
     }
 
     /// The road between two villages, and the street of each that it leaves by.
-    pub(super) fn road(&self, rivers: &[RiverSegment], towns: &[Settlement], pair: [usize; 2]) -> Option<(Road, [usize; 2])> {
+    pub(super) fn road(&self, towns: &[Settlement], pair: [usize; 2]) -> Option<(Road, [usize; 2])> {
         let [from, to] = pair.map(|k| towns[k].road_ends());
         let grid = Grid { corner: DVec2::ZERO, step: self.cell_m, w: self.size.x as i64, h: self.size.y as i64 };
         let cells = |ends: &[(usize, DVec2)]| ends.iter().filter_map(|e| grid.cell(e.1)).collect::<Vec<_>>();
         let way = grid.search(&cells(&from), &cells(&to), |i, j, m| {
             let (a, b) = (f64::from(self.height[i]), f64::from(self.height[j]));
-            let (x, y) = ((j as i64 % grid.w), (j as i64 / grid.w));
-            let wet = if self.streams.contains(&(x, y)) { 220.0 } else { 0.0 };
+            let wet = if self.streams[j] { 220.0 } else { 0.0 };
             (!b.is_nan()).then(|| m * slope(if a.is_nan() { 0.0 } else { (b - a).abs() / m }) + wet)
         })?;
-        CORRIDORS_M.into_iter().find_map(|m| self.refine(rivers, towns, pair, &way, [&from, &to], m))
+        CORRIDORS_M.into_iter().find_map(|m| self.refine(towns, pair, &way, [&from, &to], m))
     }
 
     /// The road along the coarse `way`, on the ground as it is drawn.
     fn refine(
         &self,
-        rivers: &[RiverSegment],
         towns: &[Settlement],
         pair: [usize; 2],
         way: &[DVec2],
@@ -233,7 +241,7 @@ impl<'a> Map<'a> {
         for e in ends() {
             grid.disc(e, corridor_m, |i| state[i] |= FREE);
         }
-        let land = Land::within(self.world, self.cell_m, rivers, lo, hi);
+        let land = Land::among(self.world, self.cell_m, &self.channels, lo, hi);
         for c in &land.streams {
             if c.hw < settlement::MIN_STREAM_HALF_M {
                 continue;
@@ -258,8 +266,7 @@ impl<'a> Map<'a> {
         let mut ground = vec![f32::NAN; state.len()];
         let mut height = |i: usize| {
             if ground[i].is_nan() {
-                let p = grid.middle(i);
-                ground[i] = if land.freeboard(p) > settlement::SHORE_M { land.height(p) as f32 } else { f32::INFINITY };
+                ground[i] = land.dry_height(grid.middle(i)).map_or(f32::INFINITY, |h| h as f32);
             }
             f64::from(ground[i])
         };
@@ -307,11 +314,24 @@ fn span(land: &Land, line: &[DVec2], towns: [usize; 2]) -> Road {
         road.points.push(p);
         road.over.push(over);
     };
+    // The streams by squares as wide as one is looked for from a point. (A rill is only stepped over.)
+    const NEAR_M: f64 = FINE_M * 1.5;
+    let square = |p: DVec2| (p / NEAR_M).floor().as_i64vec2();
+    let by_line: HashSet<_> = line.iter().map(|p| square(*p)).collect();
+    let round = |s: I64Vec2| (-1..=1).flat_map(move |y| (-1..=1).map(move |x| s + I64Vec2::new(x, y)));
+    let mut squares: HashMap<I64Vec2, Vec<usize>> = by_line.into_iter().flat_map(round).map(|s| (s, Vec::new())).collect();
+    for (k, c) in land.streams.iter().enumerate().filter(|(_, c)| c.hw >= settlement::MIN_STREAM_HALF_M) {
+        if let Some(s) = squares.get_mut(&square(c.p)) {
+            s.push(k);
+        }
+    }
     // The step on which each stream's middle is crossed.
     let crossed = |a: DVec2, b: DVec2| {
-        // (A rill is only stepped over.)
-        let near = land.streams.iter().filter(|c| c.hw >= settlement::MIN_STREAM_HALF_M && c.p.distance(a) < FINE_M * 1.5);
-        let near = near.min_by(|x, y| x.p.distance(a.lerp(b, 0.5)).total_cmp(&y.p.distance(a.lerp(b, 0.5))))?;
+        let mid = a.lerp(b, 0.5);
+        let near = round(square(a)).filter_map(|s| squares.get(&s)).flatten().map(|k| (*k, &land.streams[*k]));
+        let near = near.filter(|(_, c)| c.p.distance(a) < NEAR_M).map(|(k, c)| (c.p.distance(mid), k, c));
+        // Of two as near, the first of the streams.
+        let (.., near) = near.min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)))?;
         let n = near.dir.perp();
         (n.dot(a - near.p) * n.dot(b - near.p) <= 0.0).then_some(*near)
     };
@@ -386,13 +406,20 @@ impl Grid {
     }
 
     /// The cheapest way from any of `from` to any of `to`, as the middles of its cells. `cost`
-    /// is what a move of so many metres costs, at least a metre's worth each, or none if barred.
+    /// is what a move of so many metres costs, at least a metre's worth each, or none if the cell
+    /// it goes to is barred.
     fn search(&self, from: &[usize], to: &[usize], mut cost: impl FnMut(usize, usize, f64) -> Option<f64>) -> Option<Vec<DVec2>> {
         // Eight neighbours and the knight's moves between them, for sixteen headings.
         const MOVES: [(i64, i64); 16] = [
             (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1),
             (2, 1), (1, 2), (-1, 2), (-2, 1), (-2, -1), (-1, -2), (1, -2), (2, -1),
         ];
+        let round = |i: usize| {
+            let (x, y) = (i as i64 % self.w, i as i64 / self.w);
+            let on = move |(dx, dy): (i64, i64)| (x + dx, y + dy, ((dx * dx + dy * dy) as f64).sqrt() * self.step);
+            let within = MOVES.into_iter().map(on).filter(|(x, y, _)| (0..self.w).contains(x) && (0..self.h).contains(y));
+            within.map(|(x, y, m)| ((y * self.w + x) as usize, m))
+        };
         let ends: Vec<DVec2> = to.iter().map(|i| self.middle(*i)).collect();
         let left = |i: usize| ends.iter().map(|e| e.distance(self.middle(i))).fold(f64::INFINITY, f64::min);
         let n = (self.w * self.h) as usize;
@@ -404,9 +431,29 @@ impl Grid {
             best[*i] = 0.0;
             open.push(Reverse((left(*i).to_bits(), *i)));
         }
+        // The cells that lead to `to`, found one for each that is reached, until the two meet. If
+        // they run out there is no way, however far there is to go on this side.
+        let mut leads = vec![false; n];
+        let mut behind: VecDeque<usize> = VecDeque::new();
+        for i in to {
+            if !std::mem::replace(&mut leads[*i], true) && cost(*i, *i, self.step).is_some() {
+                behind.push_back(*i);
+            }
+        }
+        let mut met = false;
         while let Some(Reverse((_, i))) = open.pop() {
             if std::mem::replace(&mut done[i], true) {
                 continue;
+            }
+            if !met {
+                let k = behind.pop_front()?;
+                for (j, m) in round(k) {
+                    met |= best[j].is_finite();
+                    if !leads[j] && cost(k, j, m).is_some() {
+                        leads[j] = true;
+                        behind.push_back(j);
+                    }
+                }
             }
             if to.contains(&i) {
                 let mut way = vec![self.middle(i)];
@@ -418,18 +465,13 @@ impl Grid {
                 way.reverse();
                 return (way.len() > 2).then_some(way);
             }
-            let (x, y) = (i as i64 % self.w, i as i64 / self.w);
-            for (dx, dy) in MOVES {
-                let (nx, ny) = (x + dx, y + dy);
-                if nx < 0 || ny < 0 || nx >= self.w || ny >= self.h {
-                    continue;
-                }
-                let j = (ny * self.w + nx) as usize;
+            for (j, m) in round(i) {
                 if done[j] {
                     continue;
                 }
-                let Some(c) = cost(i, j, ((dx * dx + dy * dy) as f64).sqrt() * self.step) else { continue };
+                let Some(c) = cost(i, j, m) else { continue };
                 if best[i] + c < best[j] {
+                    met |= leads[j];
                     best[j] = best[i] + c;
                     back[j] = i as u32;
                     open.push(Reverse(((best[j] + left(j)).to_bits(), j)));
@@ -446,6 +488,32 @@ mod tests {
     use super::super::river_sdf::extract_river_network;
     use super::super::settlement::tests::towns_of;
     use super::*;
+
+    #[test]
+    fn a_way_is_found_just_where_there_is_one() {
+        let grid = Grid { corner: DVec2::ZERO, step: 1.0, w: 24, h: 24 };
+        let mut found = 0;
+        for seed in 0..200 {
+            let barred: Vec<bool> = (0..24 * 24).map(|i| settlement::hash_at(DVec2::new(f64::from(i), f64::from(seed))) % 100 < 62).collect();
+            // All that can be reached, step by step.
+            let mut reached = vec![false; barred.len()];
+            let mut next = vec![0_usize];
+            while let Some(i) = next.pop() {
+                for j in 0..barred.len() {
+                    let (dx, dy) = ((i % 24).abs_diff(j % 24), (i / 24).abs_diff(j / 24));
+                    let is_move = dx.max(dy) == 1 || (dx.min(dy), dx.max(dy)) == (1, 2);
+                    if is_move && !barred[j] && !std::mem::replace(&mut reached[j], true) {
+                        next.push(j);
+                    }
+                }
+            }
+            let end = 24 * 24 - 1;
+            let way = grid.search(&[0], &[end], |_, j, m| (!barred[j]).then_some(m));
+            assert_eq!(way.is_some(), reached[end], "seed {seed}");
+            found += u32::from(way.is_some());
+        }
+        assert!((20..180).contains(&found), "{found} of 200 have a way");
+    }
 
     #[test]
     fn roads_join_the_villages_over_dry_ground() {

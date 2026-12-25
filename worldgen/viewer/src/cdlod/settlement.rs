@@ -49,7 +49,7 @@ mod docks;
 pub(super) const SEA_LEVEL_SLACK_M: f32 = 0.05;
 
 use crate::waters::Waters;
-use glam::DVec2;
+use glam::{DVec2, Vec2};
 
 use super::citizens_village::Folk;
 use super::lie::{Lie, WATERFRONT_M};
@@ -1610,6 +1610,10 @@ pub const BUILD_M: f64 = 1.3;
 pub(super) const MAX_BRIDGE_HALF_M: f64 = 16.0;
 const BRIDGE_GAP_M: f64 = 150.0;
 
+/// The furthest a stream is drawn from where the network has it (m), either way: all that
+/// `drawn_at` can add up to, and a little over.
+const MOST_BEND_M: f64 = 33.0;
+
 /// How far from the hearth the layout looks for streams (m): past the last field.
 const REACH_M: f64 = 1_400.0;
 
@@ -1643,17 +1647,37 @@ impl Channel {
 }
 
 /// Points along the channels where they are drawn, no more than 4 m apart.
-fn channel_points(rivers: &[RiverSegment]) -> impl Iterator<Item = Channel> + '_ {
-    rivers.iter().flat_map(|r| {
+pub(super) fn channel_points<'a>(rivers: impl IntoIterator<Item = &'a RiverSegment>) -> impl Iterator<Item = Channel> {
+    // Most segments start where the last one ended.
+    let mut last = ([f32::NAN; 2], DVec2::NAN);
+    rivers.into_iter().flat_map(move |r| {
         let [a, b] = [r.p0, r.p1].map(|p| {
-            let [x, y] = drawn_at(p);
-            DVec2::new(f64::from(x), f64::from(y))
+            if p != last.0 {
+                let [x, y] = drawn_at(p);
+                last = (p, DVec2::new(f64::from(x), f64::from(y)));
+            }
+            last.1
         });
         let hw = f64::from(r.half_width_m[0].max(r.half_width_m[1]));
         let n = (a.distance(b) / 4.0).ceil().max(1.0) as u32;
         let dir = (b - a).normalize_or(DVec2::X);
         (0..=n).map(move |i| Channel { p: a.lerp(b, f64::from(i) / f64::from(n)), hw, dir })
     })
+}
+
+/// The `channel_points` between two corners.
+fn channels_within(rivers: &[RiverSegment], lo: DVec2, hi: DVec2) -> impl Iterator<Item = Channel> + '_ {
+    let (from, to) = ((lo - MOST_BEND_M).as_vec2(), (hi + MOST_BEND_M).as_vec2());
+    let near = move |r: &&RiverSegment| {
+        let (a, b) = (Vec2::from(r.p0), Vec2::from(r.p1));
+        a.max(b).cmpge(from).all() && a.min(b).cmple(to).all()
+    };
+    channel_points(rivers.iter().filter(near)).filter(move |c| c.p.cmpge(lo).all() && c.p.cmple(hi).all())
+}
+
+/// The `channel_points` less than `reach_m` from a place.
+fn channels_near(rivers: &[RiverSegment], at: DVec2, reach_m: f64) -> impl Iterator<Item = Channel> + '_ {
+    channels_within(rivers, at - reach_m, at + reach_m).filter(move |c| c.p.distance(at) < reach_m)
 }
 
 /// How far it is to the middle of the nearest stream (m).
@@ -1665,7 +1689,7 @@ pub fn nearest_stream_m(rivers: &[RiverSegment], at: DVec2) -> f64 {
 /// or too near a shore for a street and plots by the water. None in the water.
 pub fn stand_back(world: &World, cell_m: f64, rivers: &[RiverSegment], at: DVec2) -> Option<DVec2> {
     let at = river_site(world, cell_m, rivers, at, 0.0);
-    let land = Land { world, cell_m, streams: channel_points(rivers).filter(|c| c.p.distance(at) < 900.0).collect() };
+    let land = Land { world, cell_m, streams: channels_near(rivers, at, 900.0).collect() };
     if !land.walkable(at) {
         return None;
     }
@@ -1675,9 +1699,10 @@ pub fn stand_back(world: &World, cell_m: f64, rivers: &[RiverSegment], at: DVec2
     Some(if land.walkable(back) { back } else { at })
 }
 
-/// The grid cells a drawn channel runs through.
-pub fn channel_cells(rivers: &[RiverSegment], cell_m: f64) -> std::collections::HashSet<(i64, i64)> {
-    channel_points(rivers)
+/// Those of the grid cells from `lo` to `hi` that a drawn channel runs through.
+pub(super) fn channel_cells(rivers: &[RiverSegment], cell_m: f64, lo: [i64; 2], hi: [i64; 2]) -> std::collections::HashSet<(i64, i64)> {
+    let corner = |c: [i64; 2]| DVec2::new(c[0] as f64, c[1] as f64) * cell_m;
+    channels_within(rivers, corner(lo), corner(hi.map(|c| c + 1)))
         .map(|c| ((c.p.x / cell_m).floor() as i64, (c.p.y / cell_m).floor() as i64))
         .collect()
 }
@@ -1693,7 +1718,7 @@ pub fn water_pull(world_seed: u64, x: i64, y: i64) -> f64 {
 /// ground on both sides), or `near` itself where
 /// there is no stream with room to settle on.
 pub fn river_site(world: &World, cell_m: f64, rivers: &[RiverSegment], near: DVec2, pull: f64) -> DVec2 {
-    let streams = channel_points(rivers).filter(|c| c.p.distance(near) < 900.0).collect();
+    let streams = channels_near(rivers, near, 900.0).collect();
     let land = Land { world, cell_m, streams };
     let near = match land.channel(near, 0.0) {
         Some(c) if c.edge(near) < HEARTH_BACK_M => c.p + c.side(near) * (c.hw + HEARTH_BACK_M),
@@ -1768,7 +1793,13 @@ pub fn open_water(t: &Terrain, i: usize) -> bool {
 impl<'a> Land<'a> {
     /// The land with the streams that run between two corners.
     pub(super) fn within(world: &'a World, cell_m: f64, rivers: &[RiverSegment], lo: DVec2, hi: DVec2) -> Self {
-        let streams = channel_points(rivers).filter(|c| c.p.cmpge(lo).all() && c.p.cmple(hi).all()).collect();
+        let streams = channels_within(rivers, lo, hi).collect();
+        Self { world, cell_m, streams }
+    }
+
+    /// The same, from all the channels there are.
+    pub(super) fn among(world: &'a World, cell_m: f64, channels: &[Channel], lo: DVec2, hi: DVec2) -> Self {
+        let streams = channels.iter().filter(|c| c.p.cmpge(lo).all() && c.p.cmple(hi).all()).copied().collect();
         Self { world, cell_m, streams }
     }
 
@@ -1802,20 +1833,40 @@ impl<'a> Land<'a> {
     }
 
     fn cell(&self, p: DVec2) -> Option<usize> {
-        let p = self.mapped(p);
+        self.cell_at(self.mapped(p))
+    }
+
+    /// `cell`, for a place already `mapped`; so are the others `_at`.
+    fn cell_at(&self, p: DVec2) -> Option<usize> {
         self.world
             .terrain
             .index((p.x / self.cell_m).floor() as i64, (p.y / self.cell_m).floor() as i64)
     }
 
     fn free_of(&self, p: DVec2, no: u8) -> bool {
-        self.cell(p)
+        self.free_of_at(self.mapped(p), no)
+    }
+
+    fn free_of_at(&self, p: DVec2, no: u8) -> bool {
+        self.cell_at(p)
             .is_some_and(|i| self.world.terrain.is_land(i) && self.world.terrain.flags[i] & no == 0)
     }
 
     /// Dry land a street can run over; it takes a bridge to go on past a stream.
     pub(super) fn walkable(&self, p: DVec2) -> bool {
-        self.freeboard(p) > SHORE_M && self.free_of(p, 0) && self.streams.iter().all(|c| c.edge(p) > BANK_M)
+        self.stands(p, SHORE_M) && self.streams.iter().all(|c| c.edge(p) > BANK_M)
+    }
+
+    /// Land more than `over_m` above the water beside it.
+    fn stands(&self, p: DVec2, over_m: f64) -> bool {
+        let p = self.mapped(p);
+        self.freeboard_at(p) > over_m && self.free_of_at(p, 0)
+    }
+
+    /// The height at `p`, if a road can run there.
+    pub(super) fn dry_height(&self, p: DVec2) -> Option<f64> {
+        let p = self.mapped(p);
+        (self.freeboard_at(p) > SHORE_M).then(|| self.height_at(p))
     }
 
     /// Dry land to build on or till, all over a rectangle.
@@ -1824,7 +1875,7 @@ impl<'a> Land<'a> {
         let (nx, ny) = (steps.x as i32, steps.y as i32);
         let grid = (-nx..=nx).flat_map(|i| (-ny..=ny).map(move |j| (i, j)));
         grid.map(|(i, j)| r.at(r.half.x * f64::from(i) / steps.x, r.half.y * f64::from(j) / steps.y))
-            .all(|p| self.free_of(p, 0) && self.freeboard(p) > BUILD_M)
+            .all(|p| self.stands(p, BUILD_M))
             && self.streams.iter().all(|c| r.distance(c.p) > c.hw + BANK_M)
     }
 
@@ -1832,9 +1883,13 @@ impl<'a> Land<'a> {
     /// water. The CPU mirror of the ground and the lakes' shores in `macro_at` (synth.wgsl), so
     /// nothing is planned where water is drawn.
     pub(super) fn freeboard(&self, p: DVec2) -> f64 {
+        self.freeboard_at(self.mapped(p))
+    }
+
+    fn freeboard_at(&self, p: DVec2) -> f64 {
         let t = &self.world.terrain;
         let sea = f64::from(t.sea_level_m);
-        let q = self.mapped(p) / self.cell_m - 0.5;
+        let q = p / self.cell_m - 0.5;
         let i0 = q.floor();
         let (wx, wy) = (bspline(q.x - i0.x), bspline(q.y - i0.y));
         let mut cells = [(0.0, 0.0, None); 16]; // weight, bed, the level if a lake
@@ -1871,7 +1926,11 @@ impl<'a> Land<'a> {
     }
 
     pub(super) fn height(&self, p: DVec2) -> f64 {
-        let q = self.mapped(p) / self.cell_m - 0.5;
+        self.height_at(self.mapped(p))
+    }
+
+    fn height_at(&self, p: DVec2) -> f64 {
+        let q = p / self.cell_m - 0.5;
         let (x, y) = (q.x.floor(), q.y.floor());
         let (fx, fy) = (q.x - x, q.y - y);
         let at = |dx: i64, dy: i64| {
@@ -2143,7 +2202,7 @@ pub fn layout(
 ) -> Settlement {
     let s = HOUSE_SCALE;
     let tau = std::f64::consts::TAU;
-    let streams = channel_points(rivers).filter(|c| c.p.distance(hearth) < REACH_M).collect();
+    let streams = channels_near(rivers, hearth, REACH_M).collect();
     let land = Land { world, cell_m, streams };
 
     // The way to water first; it goes on over a stream if it can.
@@ -4307,7 +4366,7 @@ fn fields(
         }
     }
     taken_up.extend(land.streams.iter().map(|c| (c.p, c.hw + BANK_M + STRAY * 0.5)));
-    let tillable = |p: DVec2| land.free_of(p, 0) && land.freeboard(p) > BUILD_M && land.gradient(p).length() < 0.32;
+    let tillable = |p: DVec2| land.stands(p, BUILD_M) && land.gradient(p).length() < 0.32;
 
     // Middles, spread outwards from the green in sunflower order, near enough to each other that
     // their land meets.
@@ -4986,6 +5045,21 @@ pub(super) mod tests {
         }
         let by_water: Vec<usize> = towns.iter().map(|t| t.plots_by_water(&world, scale.cell_m)).collect();
         assert!(by_water.iter().filter(|n| **n >= 4).count() * 3 >= towns.len() * 2, "{by_water:?}");
+    }
+
+    #[test]
+    fn streams_near_a_place_are_all_found() {
+        let world = crate::world::generate("continents", 7, 6, 1, &crate::world::Shape::default()).unwrap();
+        let scale = super::super::ScaleConfig::default();
+        let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
+        let all: Vec<DVec2> = channel_points(&rivers).map(|c| c.p).collect();
+        for at in all.iter().step_by(all.len() / 40) {
+            for reach in [15.0, 900.0] {
+                let near: Vec<DVec2> = channels_near(&rivers, *at, reach).map(|c| c.p).collect();
+                let slow: Vec<DVec2> = all.iter().copied().filter(|p| p.distance(*at) < reach).collect();
+                assert_eq!(near, slow);
+            }
+        }
     }
 
     /// World 1 starts beside a lake one cell wide: nothing is planned in it, nor in any other.
