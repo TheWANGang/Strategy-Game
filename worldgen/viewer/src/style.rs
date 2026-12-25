@@ -394,6 +394,7 @@ pub enum Icon {
     Pick,
     Sign,
     Cog,
+    Hall,
 }
 
 /// Pixels along the side of an icon.

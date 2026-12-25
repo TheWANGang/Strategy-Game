@@ -28,6 +28,7 @@ pub fn schedule() -> Schedule<Town, Event> {
         .then("rise", rise)
         .then("leave", leave)
         .then("arrive", arrive)
+        .then("keep", super::hall::keep)
 }
 
 /// Every builder does a day's work, less if they are unhappy, on whatever is

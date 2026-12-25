@@ -450,6 +450,8 @@ pub enum Purpose {
     Schoolhouse,
     /// A thatched barn, an open shed for the press, casks, and a few apple trees behind.
     CiderPress,
+    /// A guild hall, that gets wings, arcades and a bell tower as it becomes a town hall.
+    Hall,
     /// A field given up for a paved lane and the small plots along it (`lay_small_plots`).
     Urban,
 }
@@ -741,6 +743,7 @@ impl Parcel {
             Purpose::Blacksmith => build_blacksmith(&mut out, self),
             Purpose::Schoolhouse => build_schoolhouse(&mut out, self),
             Purpose::CiderPress => build_cider_press(&mut out, self),
+            Purpose::Hall => build_guild_hall(&mut out, self),
             Purpose::Urban => {
                 if let Some((_, [a, b])) = self.lane {
                     let lane = Rect { c: a.lerp(b, 0.5), yaw: angle(b - a), half: DVec2::new(a.distance(b) * 0.5, STREET_HALF_M) };
@@ -3191,6 +3194,40 @@ fn build_schoolhouse(out: &mut Pieces, t: &Parcel) {
     push_volume(out, on, &shed, House { wall: Wall::Boards, door: false, chimney: false, age: 0.8, seed: seed ^ 0x62, span: Span::from(0.65), ..look });
 }
 
+/// The level at which a guild hall is finished. From there on it grows into a town hall.
+pub const HALL_LEVEL: u8 = 56;
+
+/// A tall tiled hall behind a paved court. As a town hall it has two wings behind it, an arcade on
+/// either side of the door and a bell tower over it: one more at each quarter of the way there.
+fn build_guild_hall(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    push_croft(out, t);
+
+    let court = 4.4 * s;
+    push_ground(out, on, PlotKind::Paved, DVec2::new(0.0, -h.y + court * 0.5), DVec2::new(h.x - 1.0 * s, court * 0.5), 0.3);
+    let (length, width) = ((h.x * 2.0 - 3.0 * s).min(12.0 * s), 6.0 * s);
+    let hall = Volume { x: 0.0, y: -h.y + court + width * 0.5, turn: 0.0, length, width, wall: 4.8 * s, pitch: 0.75 };
+    let trim = Trim { frame: Frame::Close, dormers: 2, stack: 2, ..Trim::NONE };
+    let look = House { roof: Roof::Tile, trim, age: 0.2, chimney: true, door: true, seed: lit(seed), ..PLAIN };
+    push_volume(out, on, &hall, look);
+
+    let (front, back) = (hall.y - width * 0.5, hall.y + width * 0.5);
+    let long = (4.8 * s).min(h.y - back - 1.0 * s);
+    let wide = 3.8 * s;
+    for (k, side) in [(0u32, -1.0), (1, 1.0)] {
+        let own = seed ^ (k + 1).wrapping_mul(0x85EB_CA77);
+        let wing = Volume { x: side * (length - wide) * 0.5, y: back + long * 0.5, turn: std::f64::consts::FRAC_PI_2, length: long, width: wide, wall: 3.6 * s, pitch: 0.75 };
+        push_volume(out, on, &wing, House { chimney: false, door: false, seed: own, span: Span::from(0.55 + 0.11 * k as f32), trim: Trim::NONE, ..look });
+        let porch = 2.6 * s;
+        let arcade = Volume { x: side * (length + porch) * 0.25, y: front - 1.1 * s, turn: 0.0, length: (length - porch) * 0.5, width: 2.2 * s, wall: 2.6 * s, pitch: 0.5 };
+        push_volume(out, on, &arcade, House { kind: Kind::Arcade, roof: Roof::Tile, age: 0.2, seed: own ^ 0x71, span: Span::from(0.77), ..PLAIN });
+    }
+    let wide = 2.6 * s;
+    let tower = Volume { x: 0.0, y: front - wide * 0.5, turn: 0.0, length: wide, width: wide, wall: 9.4 * s, pitch: 1.5 };
+    push_volume(out, on, &tower, House { hip: 1.0, roof: Roof::Slate, chimney: false, seed: seed ^ 0x72, span: Span::from(0.88), trim: Trim::NONE, ..look });
+}
+
 /// A blacksmith's: a low slated forge of stone with a stack that stands well over it and always
 /// smokes, an open shed for shoeing, and a charcoal store.
 /// PLACEHOLDER in part: there is no anvil, nor any glow from the fire.
@@ -4303,11 +4340,11 @@ pub(super) mod tests {
     fn townsfolk_buildings_stand_on_their_parcels_and_fall_to_ruin() {
         let mut a = sample();
         let sites = a.clear_for_game();
-        let on_plots = [Purpose::Townhouse, Purpose::Brewery, Purpose::Alehouse, Purpose::Workshop, Purpose::Blacksmith, Purpose::Schoolhouse, Purpose::CiderPress, Purpose::Quarry, Purpose::Mine];
+        let on_plots = [Purpose::Townhouse, Purpose::Brewery, Purpose::Alehouse, Purpose::Workshop, Purpose::Blacksmith, Purpose::Schoolhouse, Purpose::CiderPress, Purpose::Hall, Purpose::Quarry, Purpose::Mine];
         let ground = |h: &House| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
         let mut wrong = Vec::new();
         for s in &sites {
-            let all = if s.is_field { &on_plots[7..] } else { &on_plots[..] };
+            let all = if s.is_field { &on_plots[8..] } else { &on_plots[..] };
             for &purpose in all {
                 let mut check = |ok: bool, what: &str| {
                     if !ok {

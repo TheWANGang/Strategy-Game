@@ -17,6 +17,8 @@
 
 pub mod components;
 pub mod county;
+pub mod hall;
+mod keeper;
 pub mod market;
 pub mod merchants;
 pub mod settled;
@@ -75,6 +77,7 @@ crate::define_world! {
         plots: Plot,
         buildings: Building,
         groups: Group,
+        halls: hall::Hall,
     }
 }
 
@@ -102,6 +105,14 @@ pub enum Command {
     SetSubsidy { job: Job, on: bool },
     /// Whether the village starts farms by itself when more people are asked for who work on one.
     SetBuildsFarms { on: bool },
+    /// Give the hall to whoever of those who came forward has this name ([`hall::Person::name`]).
+    Appoint { name: u32 },
+    /// Put the keeper out of the hall, and have others come forward.
+    Dismiss,
+    /// Leave a page of the ledger to the keeper, or take it back.
+    HandOver { duty: hall::Duty, on: bool },
+    /// Tell the keeper not to do what they mean to do next on a page.
+    Strike { duty: hall::Duty },
 }
 
 /// Why a command was refused. A refused command changes nothing.
@@ -144,6 +155,16 @@ pub enum CommandError {
     NobodyRises,
     /// More farms are needed and there is no free field for them.
     NoFieldLeft,
+    /// A village has only one of these.
+    OnlyOne(BuildingKind),
+    /// There is no finished hall.
+    NoHall,
+    /// Nobody of that name has come forward.
+    NotStanding,
+    /// Nobody keeps the hall.
+    NoKeeper,
+    /// The keeper does not mean to do anything there.
+    NothingPlanned,
 }
 
 /// What happened during a day, for the presentation to show.
@@ -173,6 +194,18 @@ pub enum Event {
     },
     Arrived,
     Left,
+    /// The hall is finished, and some would like to keep it.
+    CameForward,
+    /// The keeper has done something.
+    Kept {
+        order: hall::Order,
+        why: hall::Why,
+    },
+    /// The hall has grown a room for a page.
+    HallGrew {
+        duty: hall::Duty,
+    },
+    BecameMayor,
 }
 
 impl Town {
@@ -337,7 +370,18 @@ impl Town {
     /// # Errors
     /// Returns why the command was refused; the state is then unchanged.
     pub fn apply(&mut self, c: &Command) -> Result<(), CommandError> {
-        match *c {
+        let taken_down = match *c {
+            Command::Demolish { plot } => self.building_on(plot).map(|(_, b)| b),
+            _ => None,
+        };
+        self.carry_out(*c)?;
+        self.note_players_hand(*c, taken_down);
+        Ok(())
+    }
+
+    /// The same, whoever gave the order: the player or the keeper of the hall.
+    fn carry_out(&mut self, c: Command) -> Result<(), CommandError> {
+        match c {
             Command::Build { plot, kind } => {
                 let at = self.can_build(plot, kind)?;
                 self.start(at, kind);
@@ -383,6 +427,10 @@ impl Town {
                     v.builds_farms = on;
                 }
             }
+            Command::Appoint { name } => self.appoint(name)?,
+            Command::Dismiss => self.dismiss()?,
+            Command::HandOver { duty, on } => self.hand_over(duty, on)?,
+            Command::Strike { duty } => self.strike(duty)?,
         }
         Ok(())
     }
@@ -495,6 +543,8 @@ impl Town {
             return Err(CommandError::PlotTaken(plot));
         } else if self.stage() < kind.stage() {
             return Err(CommandError::NotYet(kind.stage()));
+        } else if kind.is_only_one() && self.buildings.iter().any(|(_, b)| b.kind == kind) {
+            return Err(CommandError::OnlyOne(kind));
         }
         if p.ground != kind.ground() {
             return Err(CommandError::WrongGround(kind.ground()));
