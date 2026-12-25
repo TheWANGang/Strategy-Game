@@ -29,7 +29,10 @@ handshake on the signaling port.
 
 This server keeps peer membership in memory. Keep `replicaCount` at `1` unless
 the server is changed to share state across replicas. The deployment uses a
-`Recreate` strategy to avoid overlapping pods during updates.
+`RollingUpdate` strategy with no surge to avoid overlapping signaling pods.
+With one replica, an update briefly interrupts connections while the new pod
+starts. `revisionHistoryLimit: 2` retains the active ReplicaSet plus up to two
+previous ReplicaSets after rollout cleanup.
 
 The Argo CD `signaling` Application definition is in
 [`../argocd/strategy-game/signaling.yaml`](../argocd/strategy-game/signaling.yaml);
