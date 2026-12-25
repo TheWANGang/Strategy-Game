@@ -98,6 +98,9 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
   sell it where it is dear, so let each village make what its land is good for.
 - **To send goods** yourself to another village, build a trading post, then use the buttons on the
   page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post.
+- **To have goods brought,** ask for them on the page Merchants, whether your village has any or not. The next merchant who can
+  loads them first, and you pay a little more than they cost.
+- **Your neighbour asks for goods too.** Send them from a trading post, and you are paid when they arrive.
 - **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page of the
   ledger. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
   Tell them what to work towards, if you like: more people, goods or money, or happier people.
@@ -131,6 +134,7 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
 | Merchants who trade between villages | Done |
+| Villages asking for goods | Done, for your villages by hand and for the neighbour by itself. Keepers do not ask yet |
 | A neighbour that runs itself | Done, one, next to the first village |
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
@@ -452,7 +456,7 @@ traders are only for show: goods travel much faster than anybody walks. There ar
 #### The neighbour
 
 A village of 48 people that the player does not control, in a parcel next to the first one. It is there to trade with
-from day one. It has (NPC) after its name, and is grey on the map from far off. You can look at its people, stock and prices, but not give it orders, or send it goods yourself.
+from day one. It has (NPC) after its name, and is grey on the map from far off. You can look at its people, stock and prices, but not give it orders, and send it only [what it asks for](#asking-for-goods).
 
 - It follows the same rules as your villages, with its own treasury (1,500 coins at the start), its own salaries and
   its own prices. It never builds and has a bed for everybody and none to spare, so it stays as large as it is.
@@ -478,7 +482,24 @@ Merchants belong to no village. One comes with each village that is founded. The
   the money for the next 5 days of salaries; they then keep what they have and try elsewhere.
 - They come with 100 coins and keep no more than that. The rest they spend where they sell, which goes to the
   treasury. So trade takes no money from the player in the long run.
-- They do not bring building materials to a village that only wants to build with them. That takes a trading post.
+- They do not bring building materials to a village that only wants to build with them, unless it asks for them.
+
+#### Asking for goods
+
+A good that a village has none of is not missed there, so its price does not rise and merchants see no reason to bring any. So
+villages can ask.
+
+- Ask for up to 500 of each good on the page Merchants. It needs no trading post. The page tells who has some to spare.
+- What is asked for costs 0.50 coins more than the good costs in the village, or where it comes from if it is dearer there.
+  It is paid for on arrival, and the price can change until then.
+- Merchants load what is asked for before anything else, but still go where they earn the most. They take none of it out of a
+  village that asks for it itself, and leave every village what it needs as always.
+- A request stays until all of it has arrived, from merchants or from another village of yours, or until you take it back.
+- **The neighbour** thinks about it every 30 days, from day 10 on. It asks for up to 60 each of the two goods it is shortest
+  of, if it has less than a third of what it should, and only for what you could make by then. It pays as above, but offers no more than an
+  eighth of its treasury for each.
+- Merchants can bring that as well, or you can send it from a village with a trading post. The neighbour puts the money by when the
+  goods leave, and you get it when they arrive.
 
 ### Population
 
