@@ -6,26 +6,8 @@
 //! It cheats a little ([`Town::gets_by`]), only when it is in need and by so little that nobody
 //! should notice: it is there for the player to trade with, not to be looked after.
 
-use super::market::COIN;
+pub use super::balance::settled::*;
 use super::{BEDS, BuildingKind, Good, Ground, Job, Plot, Resources, Stock, Town};
-
-/// How many people live there, if there is room.
-pub const PEOPLE: u32 = 48;
-/// The plots it needs for other things than houses.
-const NOT_HOUSES: u32 = 8;
-/// How many village plots it takes for so many to live there. With fewer plots it is smaller.
-pub const ROOM: u32 = PEOPLE / BEDS + NOT_HOUSES;
-/// What its treasury starts with.
-const TREASURY: u32 = 1_500 * COIN;
-/// Days' worth of everything it starts with.
-const PUT_BY: u32 = 40;
-/// While its treasury holds less than this, it finds a little money every day.
-const POOR: u32 = 400 * COIN;
-const FINDS: u32 = 10 * COIN;
-/// With less than so many days of grain and firewood it finds some of what it needs for a day.
-const SHORT_DAYS: u32 = 5;
-/// Nobody keeps more than this of a good: the rest is gone.
-const MOST: u32 = 2_500;
 
 impl Town {
     /// A village like that on `plots` (as for [`Town::found`]), in a parcel with `resources`.

@@ -149,6 +149,9 @@ fn beast_id(flock: u32, k: u32) -> u32 {
     mix(flock, k) << 4 | mix(flock, 0x5EE9) >> 28
 }
 
+/// The most grown beasts there are behind a house.
+const FEW: u32 = 5;
+
 pub fn flocks(st: &Settlement) -> Vec<Flock> {
     let flock = |p: &Parcel| {
         let kind = p.stock().filter(|_| p.has_flock())?;
@@ -156,7 +159,13 @@ pub fn flocks(st: &Settlement) -> Vec<Flock> {
         // Where the game says who lives here its herders mind them.
         Some(Flock { minded: f.minded && st.folk.is_none(), ..f })
     };
-    st.parcels().iter().filter_map(flock).collect()
+    // Behind a house there are only a few, and nobody has to mind them.
+    let few = |p: &Parcel| {
+        let f = flock(p.yard()?)?;
+        let grown = f.grown.min(FEW);
+        Some(Flock { grown, young: f.young.min(grown / 2), roam: (f.pasture.half - f.ways.edge_m - f.ways.round(grown)).max(DVec2::ZERO), minded: false, ..f })
+    };
+    st.parcels().iter().flat_map(|p| [flock(p), few(p)]).flatten().collect()
 }
 
 /// The `k`-th place about the middle, for beasts a metre apart.

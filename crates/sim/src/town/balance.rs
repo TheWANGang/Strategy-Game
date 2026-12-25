@@ -1,0 +1,388 @@
+//! The numbers of the town rules, all in one place so that they are easy to change. All of them are
+//! first guesses. How long a turn is and how fast days go by is up to the presentation
+//! (`town/turns.rs` in the world viewer).
+//!
+//! Each part is used by the module of the same name, which also exports what is public of it.
+
+#![allow(clippy::wildcard_imports)]
+
+use self::town::{BEDS, FIRST_PEOPLE, FIRST_STOCK, KEPT_DAYS, YEAR_DAYS};
+use super::components::{BuildingKind, Good, Stock};
+use super::market::COIN;
+use crate::ecs::Permille;
+
+/// What a building takes and gives.
+pub(super) struct Numbers {
+    /// Days of one builder's work it takes to put up.
+    pub labour: u32,
+    /// Paid when it is started.
+    pub wood: u32,
+    pub stone: u32,
+    /// How many it takes to run it fully.
+    pub staff: u32,
+    /// What it makes in a day, fully staffed on the best ground. A person eats one of each kind
+    /// of food they have, and a home burns one wood. A blacksmith's tools do for ten farms, and the
+    /// iron of a mine keeps two blacksmiths going.
+    pub output: u32,
+}
+
+pub(super) const fn building(kind: BuildingKind) -> Numbers {
+    const fn n(labour: u32, wood: u32, stone: u32, staff: u32, output: u32) -> Numbers {
+        Numbers {
+            labour,
+            wood,
+            stone,
+            staff,
+            output,
+        }
+    }
+    use BuildingKind as B;
+    // A row for each building, also where two are alike.
+    #[allow(clippy::match_same_arms)]
+    #[rustfmt::skip]
+    let numbers = match kind {
+        //                      labour wood stone staff output
+        B::House =>           n( 24,   0,  0,  0,  0),
+        B::Farm =>            n( 20,  10,  0,  4, 18),
+        B::Orchard =>         n( 20,  10,  0,  4, 12),
+        B::AnimalFarm =>      n( 20,  10,  0,  2, 10),
+        B::WoodcuttersHut =>  n( 16,   0,  0,  2, 10),
+        B::HuntsmansCabin =>  n( 16,   0,  0,  3, 20),
+        B::Fishery =>         n( 16,   0,  0,  2, 10),
+        B::Church =>          n( 90,  60,  0,  2,  0),
+        B::TradingPost =>     n( 60, 120,  0,  0,  0),
+        B::Quarry =>          n( 30,  60,  0, 10, 40),
+        B::CiderPress =>      n( 40,  60,  0,  2, 40),
+        B::Townhouse =>       n( 24,   4,  4,  0,  0),
+        B::Brewery =>         n( 40,  60, 60,  2, 40),
+        B::Alehouse =>        n( 40,  60, 60,  2,  0),
+        B::Workshop =>        n( 40,  60, 60,  4, 60),
+        B::IronMine =>        n( 30,  60,  0, 10, 20),
+        B::Blacksmith =>      n( 40,  60, 60,  2, 10),
+        B::Schoolhouse =>     n( 40,  60, 20,  2,  0),
+        B::Urban =>           n( 40,   0, 40,  0,  0),
+        B::GuildHall =>       n( 90,  60,  0,  0,  0),
+    };
+    numbers
+}
+
+/// The people and what serves them.
+pub mod town {
+    use super::*;
+
+    /// How many people a house has beds for.
+    pub const BEDS: u32 = 4;
+    /// How many people a townhouse has beds for.
+    pub const TOWNHOUSE_BEDS: u32 = 8;
+    /// How many people an alehouse serves with all its bartenders.
+    pub const ALEHOUSE_SEATS: u32 = 70;
+    /// The meat there is to hunt in a parcel that nobody has hunted in, and the most there can be.
+    pub const HUNT_FULL: u32 = 1500;
+    /// What hunted woods win back in a day, as a share of what is left, when hardly any is. It falls
+    /// evenly to nothing in full woods, so they win back most when half full: 15 meat a day.
+    pub(in crate::town) const HUNT_GROWS: Permille = Permille::new(40);
+    /// How many people a church serves with all its priests.
+    pub const SEATS: u32 = 50;
+    /// How many of those a church serves can have a basic education.
+    pub const SCHOOLED: Permille = Permille::new(100);
+    /// Days' worth of grain and firewood for everybody that is kept from animals and workshops.
+    pub const KEPT_DAYS: u32 = 5;
+    /// How many people a schoolhouse serves with all its teachers.
+    pub const PUPILS: u32 = 50;
+    /// How many of those a schoolhouse serves can have a basic education.
+    pub const SCHOOLED_AT_SCHOOL: Permille = Permille::new(500);
+    /// A year has four seasons.
+    pub const SEASON_DAYS: u64 = 12;
+    pub const YEAR_DAYS: u64 = 4 * SEASON_DAYS;
+    /// Days it takes to learn to read and write, or alone to get any level of education.
+    pub const LEARNING_DAYS: u32 = 20;
+    /// Buildings this near a huntsman's cabin, in metres, drive off game.
+    pub const GAME_RANGE_M: u32 = 150;
+    /// How much of the game each of them drives off.
+    pub const GAME_LOST: Permille = Permille::new(100);
+    /// Days of misery in a row before somebody leaves.
+    pub const LEAVES_AFTER: u32 = 16;
+    /// Life is too hard when fewer than this share of a group have had something they cannot live
+    /// without of late: food, warmth or a home.
+    pub const SCARCE: Permille = Permille::new(350);
+    /// Days between newcomers while the village is welcoming.
+    pub const NEWCOMER_EVERY: u32 = 4;
+    /// Who is there on the first day.
+    pub const FIRST_PEOPLE: u32 = 8;
+    /// How many builders are paid for from the first day.
+    pub const FIRST_BUILDERS: u32 = 2;
+    /// What there is on the first day: food for the first weeks, and wood to build with.
+    pub const FIRST_STOCK: Stock = Stock::new(320, 240, 160);
+}
+
+/// What goods give, and what makes people happy.
+pub mod people {
+    use super::*;
+
+    /// Grain animals eat for each unit of meat they give.
+    pub const GRAIN_PER_MEAT: u32 = 3;
+    /// How many beers one grain makes.
+    pub const BEER_PER_GRAIN: u32 = 4;
+    /// How many drinks of cider one fruit makes.
+    pub const CIDER_PER_FRUIT: u32 = 4;
+    /// How many crafts one stone and one wood make.
+    pub const CRAFTS_PER_LOT: u32 = 10;
+    /// How much more work people do for each level of education, in thousandths of a day's work.
+    pub const PER_LEVEL: u32 = 100;
+    /// How happy people are who have all they cannot live without, and nothing else.
+    pub const FROM_NEEDS: Permille = Permille::new(350);
+    /// How much happier people are for having something that they enjoy and do not ask for.
+    pub const PLEASURE: Permille = Permille::new(50);
+}
+
+/// Prices, pay and taxes.
+pub mod market {
+    use super::*;
+
+    /// What any good costs at first: a meal of one kind, a drink, a craft, and wood for one home for
+    /// a day.
+    pub const FIRST_PRICE: u32 = COIN;
+    /// The least and the most a good can cost.
+    pub const PRICES: (u32, u32) = (COIN / 10, 3 * COIN);
+    /// A good costs [`FIRST_PRICE`] when there is enough of it for so many days: more if there is
+    /// less, and less if there is more.
+    pub const FAIR_DAYS: u32 = 30;
+    /// A price moves by one part in so many a day at most.
+    pub(in crate::town) const PRICE_MOVES: u32 = 50;
+    /// What the treasury holds on the first day.
+    pub const FIRST_TREASURY: u32 = 500 * COIN;
+    /// What everybody has on them when they first come.
+    pub const POCKET: u32 = 20 * COIN;
+    /// How many posts a new quarry or mine opens. The player can open the rest.
+    pub(in crate::town) const FIRST_DIGGERS: u32 = 3;
+    /// The most a job can pay.
+    pub const MOST_PAY: u32 = 50 * COIN;
+    /// Workers who have less than this of the food or warmth they need quit, and gather their own.
+    pub(in crate::town) const HARDSHIP: Permille = Permille::new(500);
+    /// Of those who would rather not do a job for what it pays, one in so many quits in a day.
+    pub(in crate::town) const QUIT_ONE_IN: u32 = 10;
+    /// A job has to bring in this much more than the one they have for people to leave that.
+    pub(in crate::town) const WORTH_MOVING: u32 = COIN / 10;
+    /// While the treasury holds less than so many days of salaries, those that are automatic come
+    /// down towards the least people will work for.
+    pub(in crate::town) const RESERVE_DAYS: u32 = 20;
+    /// Automatic salaries change once in so many days.
+    pub const PAY_DAYS: u64 = 7;
+    /// One in so many parts more than living costs now is what automatic salaries are at least, as it
+    /// may be dearer before they change again.
+    pub(in crate::town) const SLACK: u32 = 5;
+    /// People spend one part in so many of what they have left on what they enjoy but do not ask for.
+    pub(in crate::town) const TREAT_ONE_IN: u32 = 10;
+    /// What share of the money that people have left in the evening is taken until the player says
+    /// otherwise.
+    pub const FIRST_TAX: Permille = Permille::new(50);
+}
+
+/// Merchants.
+pub mod merchants {
+    use super::*;
+
+    /// How many goods a merchant can carry.
+    pub const CARRIES: u32 = 120;
+    /// What a merchant comes with, and the most they keep.
+    pub const MERCHANTS_PURSE: u32 = 100 * COIN;
+    /// How many days they stay in a village.
+    pub const STAYS: u32 = 3;
+    /// A good has to be this much dearer elsewhere for them to take it there.
+    pub(in crate::town) const WORTH_TAKING: u32 = COIN / 4;
+    /// The stone that a village keeps to build with.
+    pub(in crate::town) const STONE_KEPT: u32 = 40;
+    /// The treasury buys nothing with the money for so many days of salaries.
+    pub(in crate::town) const KEPT_FOR_PAY: u32 = 5;
+}
+
+/// What villages ask for in trade.
+pub mod requests {
+    use super::*;
+
+    /// The most of one good that a village can ask for at a time.
+    pub const MOST_ASKED: u32 = 500;
+    /// What a village pays for each on top of what the good costs, here or where it comes from.
+    pub const EXTRA: u32 = COIN / 2;
+    /// A neighbour thinks about what to ask for once in so many days, the first time after
+    /// [`FIRST_ASKS`].
+    pub(in crate::town) const ASKS_EVERY: u64 = 30;
+    pub(in crate::town) const FIRST_ASKS: u64 = 10;
+    /// The least and the most of a good that a neighbour asks for, and for how many goods at once.
+    pub(in crate::town) const NEIGHBOUR_ASKS: (u32, u32) = (10, 60);
+    pub(in crate::town) const GOODS_AT_ONCE: usize = 2;
+    /// It is short of a good with less than one part in so many of what there should be.
+    pub(in crate::town) const SHORT: u32 = 3;
+    /// It offers no more than one part in so many of its treasury for a good.
+    pub(in crate::town) const OFFERS: u32 = 8;
+}
+
+/// Roads and new villages.
+pub mod county {
+    use super::*;
+
+    /// How far goods get along a road in a day, in metres.
+    pub const METRES_A_DAY: u32 = 200;
+    /// What it takes to found a village: what a village starts with that nobody can live without.
+    /// All of it goes along to the new one.
+    pub const FOUNDING_GOODS: [(Good, u32); 2] = [
+        (Good::Grain, FIRST_STOCK.get(Good::Grain)),
+        (Good::Wood, FIRST_STOCK.get(Good::Wood)),
+    ];
+}
+
+/// Yards behind houses.
+pub mod yard {
+    use super::*;
+
+    /// The least land behind a house that a yard fits on, in square metres.
+    pub const LEAST_LAND: u32 = 150;
+    /// More land than this is more than a household can look after.
+    pub const MOST_LAND: u32 = 400;
+    /// Days until a new yard gives all it can. It gives nothing before.
+    pub const YARD_DAYS: u32 = 30;
+    /// Every so many days one household that has done nothing with its land yet sees to it.
+    pub(in crate::town) const CHOOSES_EVERY: u64 = 5;
+    /// With less grain than this for everybody, in days, households grow food before anything else.
+    pub(in crate::town) const PLENTY_DAYS: u32 = 2 * KEPT_DAYS;
+    /// The wood that a workshop behind a house takes, and as much stone, paid when it is begun.
+    pub const WORKSHOP_COST: u32 = 20;
+    /// How many work in one.
+    pub const WORKSHOP_PLACES: u32 = 1;
+}
+
+/// The guild hall and its keeper.
+pub mod hall {
+    use super::*;
+
+    /// How many come forward at a time.
+    pub const CANDIDATES: usize = 3;
+    /// Others come forward after so many days in which nobody was chosen.
+    pub const WAITS_DAYS: u64 = 30;
+    /// Days between saying what is to be done and doing it.
+    pub const NOTICE_DAYS: u64 = 4;
+    /// Days a keeper rests from a page after doing something on it, and once it has a room.
+    pub const RESTS_DAYS: u64 = 5;
+    pub const RESTS_DAYS_IN_ROOM: u64 = 2;
+    /// Days a page has to be kept for the hall to have grown a room for it.
+    pub const ROOM_DAYS: u32 = 90;
+    /// For how long a keeper leaves alone what the player has struck out or set by hand.
+    pub const LET_BE_DAYS: u64 = 60;
+    /// Of so many candidates in a thousand the first trait is that of their job.
+    pub(in crate::town) const TAKES_AFTER_JOB: Permille = Permille::new(700);
+    /// Whoever has looked after a page for so many days leaves a pupil behind: three years.
+    pub const TAUGHT_DAYS: u64 = 3 * YEAR_DAYS;
+}
+
+/// What a keeper goes by.
+pub mod keeper {
+    use super::*;
+
+    /// Days' worth of food and firewood that most keepers want in store.
+    pub(in crate::town) const PUTS_BY_DAYS: u32 = 30;
+    /// Days' worth of food that is enough to ask more people in.
+    pub(in crate::town) const FED_DAYS: u32 = 15;
+    /// What is missing from the store should be there in so many days.
+    pub(in crate::town) const FILLS_IN_DAYS: u32 = 30;
+    /// Hunters are taken off when the game would be gone within so many days.
+    pub(in crate::town) const GAME_DAYS: u32 = 120;
+    /// A need that is met for fewer than this is worth building for.
+    pub(in crate::town) const LACKING: Permille = Permille::new(700);
+    /// The same, if the player wants people to be happy.
+    pub(in crate::town) const CONTENT_WITH: Permille = Permille::new(950);
+    /// What is not wanted more than this is not built.
+    pub(in crate::town) const LEAST_WANTED: u32 = 20;
+    /// How many people there should be for each animal farm.
+    pub(in crate::town) const PEOPLE_PER_HERD: u32 = 12;
+    /// With more posts than this that nobody takes, no more workplaces are built.
+    pub(in crate::town) const UNFILLED: u32 = 3;
+    /// A treasury with less than so many days of salaries is running low.
+    pub(in crate::town) const LOW_DAYS: u32 = 5;
+    /// How much more a building is wanted if the player has asked for what it is good for.
+    pub(in crate::town) const ASKED: u32 = 35;
+    /// How much what is decreed is wanted: more than what people would only like, and less than what
+    /// the player asks of one town.
+    pub(in crate::town) const DECREED: u32 = 75;
+    /// The stone a keeper wants in store, and how much is far too much.
+    pub(in crate::town) const STONE: (u32, u32) = (80, 400);
+    /// The wood a village needs for more than its fires.
+    pub(in crate::town) const WOOD_TO_BUILD: u32 = 80;
+    /// The least and the most a keeper asks for of a good, and how many goods they ask for at once.
+    pub(in crate::town) const ASKS_FOR: (u32, u32) = (10, 120);
+    pub(in crate::town) const ASKED_AT_ONCE: usize = 3;
+    /// The least and the most a keeper sends at a time.
+    pub(in crate::town) const LOAD: (u32, u32) = (10, 50);
+}
+
+/// Decrees.
+pub mod decrees {
+
+    /// How many decrees stand at a time.
+    pub const MOST_DECREES: usize = 3;
+    /// Days' worth in store that [`Decree::Food`](super::super::decrees::Decree::Food) and [`Decree::Firewood`](super::super::decrees::Decree::Firewood) ask for. Food goes bad.
+    pub const FOOD_DAYS: u32 = 30;
+    pub const FIREWOOD_DAYS: u32 = 60;
+    /// How many more a keeper works towards, so that it is still so when more people come.
+    pub(in crate::town) const TO_SPARE_DAYS: u32 = 20;
+    /// How much more, or less, those with a mind of their own on taxes take than is decreed.
+    pub(in crate::town) const OWN_MIND: u16 = 20;
+    /// The most houses that one decree asks for.
+    pub const MOST_HOUSES: u32 = 50;
+}
+
+/// Governors.
+pub mod governor {
+
+    /// Days of looking after other towns for the hall to have grown a wing for it.
+    pub const WING_DAYS: u32 = 90;
+}
+
+/// Settlers sent by mayors.
+pub mod settlers {
+    use super::*;
+
+    /// Days between saying that settlers will go and their going.
+    pub const SETTLERS_NOTICE_DAYS: u64 = 10;
+    /// For how long a mayor does not ask again when the player has refused.
+    pub const REFUSED_DAYS: u64 = 120;
+    /// The same when there was no place to go, which may change as others are founded.
+    pub const NO_PLACE_DAYS: u64 = 200;
+    /// The same after some have gone, so that a full town does not send one party after another.
+    pub const SENT_DAYS: u64 = 90;
+    /// No town smaller than this sends anybody away.
+    pub const LEAST_PEOPLE: u32 = 4 * FIRST_PEOPLE;
+    /// What the settlers' guild hall takes, besides what a new village gets.
+    pub(in crate::town) const FOR_THE_HALL: u32 = BuildingKind::GuildHall.wood();
+}
+
+/// The neighbour's village at the start.
+pub mod settled {
+    use super::*;
+
+    /// How many people live there, if there is room.
+    pub const PEOPLE: u32 = 48;
+    /// The plots it needs for other things than houses.
+    pub(in crate::town) const NOT_HOUSES: u32 = 8;
+    /// How many village plots it takes for so many to live there. With fewer plots it is smaller.
+    pub const ROOM: u32 = PEOPLE / BEDS + NOT_HOUSES;
+    /// What its treasury starts with.
+    pub(in crate::town) const TREASURY: u32 = 1_500 * COIN;
+    /// Days' worth of everything it starts with.
+    pub(in crate::town) const PUT_BY: u32 = 40;
+    /// While its treasury holds less than this, it finds a little money every day.
+    pub(in crate::town) const POOR: u32 = 400 * COIN;
+    pub(in crate::town) const FINDS: u32 = 10 * COIN;
+    /// With less than so many days of grain and firewood it finds some of what it needs for a day.
+    pub(in crate::town) const SHORT_DAYS: u32 = 5;
+    /// Nobody keeps more than this of a good: the rest is gone.
+    pub(in crate::town) const MOST: u32 = 2_500;
+}
+
+/// How fast needs change.
+pub mod systems {
+    use super::*;
+
+    /// How far a need recovers, and wears away, in a day at most.
+    pub(in crate::town) const RECOVERS: Permille = Permille::new(100);
+    pub(in crate::town) const WEARS: Permille = Permille::new(60);
+}

@@ -2,9 +2,10 @@
 //! mean to do next. The rules are in `sim::town::hall`; here are the names and the words.
 
 use eframe::egui::{Button, Rect, Ui, vec2};
-use sim::town::hall::{Duty, LET_BE_DAYS, NAMES as PEOPLE, Order, Person, ROOM_DAYS, Title, Trait, Why};
+use sim::town::hall::{Aim, Duty, LET_BE_DAYS, NAMES as PEOPLE, Order, Person, ROOM_DAYS, Title, Trait, Why};
 
-use super::ledger::many;
+use super::decrees::decree_name;
+use super::ledger::{many, plaque};
 use super::*;
 use crate::style::{Icon, Part};
 
@@ -18,15 +19,16 @@ fn called(p: &Person) -> &'static str {
     CALLED[p.name as usize % CALLED.len()]
 }
 
-fn title_name(t: Title) -> &'static str {
+pub(super) fn title_name(t: Title) -> &'static str {
     match t {
         Title::Keeper => "Keeper",
         Title::Steward => "Steward",
         Title::Mayor => "Mayor",
+        Title::Governor => "Governor",
     }
 }
 
-fn trait_name(t: Trait) -> &'static str {
+pub(super) fn trait_name(t: Trait) -> &'static str {
     match t {
         Trait::Thrifty => "Thrifty",
         Trait::Mason => "Stone-minded",
@@ -48,6 +50,25 @@ fn trait_hint(t: Trait) -> &'static str {
         Trait::Woods => "fells and hunts lightly, and spares the fields",
         Trait::Restless => "builds more houses, and more at once",
         Trait::OpenHanded => "asks for hardly any tax, and wants an alehouse early",
+    }
+}
+
+/// What an aim is called, and in a few words what it comes to.
+pub(super) fn aim_looks(a: Aim) -> (Icon, &'static str, &'static str) {
+    match a {
+        Aim::People => (Icon::Shelter, "More people", "houses before all else"),
+        Aim::Goods => (Icon::Crafts, "More goods", "more hands, tools and crafts"),
+        Aim::Money => (Icon::Coin, "More money", "a high tax, and newcomers"),
+        Aim::Happiness => (Icon::Beer, "Happier people", "what they want, and little tax"),
+    }
+}
+
+fn aim_hint(a: Aim) -> &'static str {
+    match a {
+        Aim::People => "They keep more beds free for newcomers, and build more at once",
+        Aim::Goods => "They ask more people in to work, and want a quarry, a schoolhouse, and whatever makes drinks, crafts and tools",
+        Aim::Money => "They tax savings at 30% more, build houses, as everybody who moves in brings a purse, and keep few builders. People will have less to spend",
+        Aim::Happiness => "They see to company, varied food, drinks and crafts first, and tax savings at 1%. The village grows no faster for it, and there is less in the treasury",
     }
 }
 
@@ -78,7 +99,7 @@ pub(super) fn duty_name(d: Duty) -> &'static str {
         Duty::People => "taxes and teaching",
         Duty::Work => "work",
         Duty::Building => "building",
-        Duty::Merchants => "goods sent to your other villages",
+        Duty::Merchants => "what is sent and asked for",
     }
 }
 
@@ -91,6 +112,8 @@ fn because(why: Why) -> String {
         Why::Short(g) => format!("There may soon be too little {}", good(g)),
         Why::Plenty(g) => format!("There is far more {} than anybody needs", good(g)),
         Why::Habit(t) => habit(t).into(),
+        Why::Asked(a) => format!("You asked for {}", aim_looks(a).1.to_lowercase()),
+        Why::Decreed(d) => format!("You decreed it: {}", lower_first(&decree_name(d))),
         Why::Room => "Newcomers would have nowhere to live".into(),
         Why::Rising => "There are peasants ready to become townsfolk".into(),
         Why::Places(j) => format!("There is room for more {}", job(j)),
@@ -102,6 +125,7 @@ fn because(why: Why) -> String {
         Why::Overhunted => "The game would be hunted out".into(),
         Why::Usual => "It is what is usual".into(),
         Why::ShortThere(g) => format!("They have too little {} there", good(g)),
+        Why::NotMadeHere(g) => format!("Nobody here makes {}", good(g)),
     }
 }
 
@@ -119,11 +143,12 @@ impl TownPlay {
     }
 
     pub(super) fn keepers_name(&self, village: usize) -> &'static str {
-        self.county.towns[village].keeper().map_or("Nobody", called)
+        let t = &self.county.towns[village];
+        t.keeper().or(t.leader()).map_or("Nobody", called)
     }
 
     /// What an order is, as one gives it.
-    fn told(&self, order: Order) -> String {
+    pub(super) fn told(&self, order: Order) -> String {
         match order {
             Order::Build { kind, .. } => match kind {
                 BuildingKind::Urban => "Urbanise a field".into(),
@@ -136,6 +161,7 @@ impl TownPlay {
             Order::Tax { class, rate } => format!("Tax the savings of {} at {}%", class_name(class).to_lowercase(), rate.get() / 10),
             Order::Subsidise { job } => format!("Subsidise {}", job_name(job).to_lowercase()),
             Order::Send { to, good, amount } => format!("Send {amount} {} to {}", good_name(good).to_lowercase(), self.villages[to].name),
+            Order::Ask { good, amount } => format!("Ask for {amount} {}", good_name(good).to_lowercase()),
         }
     }
 
@@ -144,9 +170,9 @@ impl TownPlay {
     }
 
     /// Over a page that can be handed over: who looks after it, and what they mean to do.
-    pub(super) fn keepers_strip(&mut self, ui: &mut Ui, pen: Pen) {
-        let Some(duty) = Duty::ALL.into_iter().find(|d| page_of(*d) == self.page).filter(|_| self.is_ours()) else { return };
-        let Some((h, who, title)) = self.town().hall().and_then(|h| Some((h, h.keeper()?, h.title()?))) else { return };
+    pub(super) fn keepers_strip(&mut self, ui: &mut Ui, pen: Pen, page: Page) {
+        let Some(duty) = Duty::ALL.into_iter().find(|d| page_of(*d) == page).filter(|_| self.is_ours()) else { return };
+        let Some((h, who)) = self.town().hall().and_then(|h| Some((h, h.keeper()?))) else { return };
         let p = pen.p;
         let on = h.keeps(duty);
         let name = called(who);
@@ -154,7 +180,7 @@ impl TownPlay {
         let mut row = pen.bare_row(ui, 42.0);
         let end = row.width();
         row.icon(0.0, Icon::Hall);
-        let text = if on { format!("{} {name} looks after {}", title_name(title), part_of(duty)) } else { format!("You look after {}", part_of(duty)) };
+        let text = if on { format!("{name} looks after {}", part_of(duty)) } else { format!("You look after {}", part_of(duty)) };
         row.left(41.0, text, Face::Text, 18.0, p.ink)
             .on_hover_text(format!("What you change yourself is left alone for {LET_BE_DAYS} days"));
         let button = if on { "Take it back".to_string() } else { format!("Hand to {name}") };
@@ -199,7 +225,7 @@ impl TownPlay {
         };
         match did {
             Some(Did::Order(c)) => self.order(c),
-            Some(Did::Open(page)) => self.page = page,
+            Some(Did::Open(page)) => self.open_page(page),
             None => {}
         }
     }
@@ -207,12 +233,16 @@ impl TownPlay {
     fn candidates(&self, ui: &mut Ui, pen: Pen, h: &Hall) -> Option<Did> {
         let p = pen.p;
         let mut did = None;
-        pen.band(ui, "Who shall keep the hall?", Part::People);
+        pen.band(ui, "Who shall keep the hall?", Part::Hall);
         pen.words(ui, "They look after the pages you hand them, each in their own way. You can take any back whenever you like.", Face::Text, 18.0, p.ink);
         pen.space(ui, 6.0);
         for who in h.candidates() {
             if person(ui, pen, who, called(who), "Choose") {
                 did = Some(Did::Order(Command::Appoint { name: who.name }));
+            }
+            if h.pupil() == Some(who.name) {
+                pen.words(ui, "The last keeper taught them.", Face::Italic, 17.0, p.dim);
+                pen.space(ui, 6.0);
             }
         }
         if h.candidates().is_empty() {
@@ -225,13 +255,38 @@ impl TownPlay {
 
     fn kept_hall(&self, ui: &mut Ui, pen: Pen, h: &Hall, who: &Person) -> Option<Did> {
         let p = pen.p;
-        let mut did = None;
-        let title = h.title().map_or("", title_name);
-        pen.band(ui, "Who keeps the hall", Part::People);
+        if self.town().party().is_some() {
+            pen.band(ui, "Settlers", Part::Building);
+        }
+        let mut did = self.settlers_on_page(ui, pen, self.here).map(Did::Order);
+        let title = self.title_of(self.here).map_or("", title_name);
+        pen.band(ui, "Who keeps the hall", Part::Hall);
         if person(ui, pen, who, &format!("{title} {}", called(who)), "Let them go") {
             did = Some(Did::Order(Command::Dismiss));
         }
-        pen.band(ui, "What they look after", Part::People)
+        let taught = if h.has_taught() { "They have a pupil, who stands for the hall when they go." } else { "They take a pupil once they have looked after a page for three years." };
+        let line = if h.line() > 1 { format!("The {} in a row, each taught by the one before. {taught}", nth(h.line())) } else { taught.into() };
+        pen.words(ui, line, Face::Italic, 17.0, p.dim);
+        self.of_governors(ui, pen, self.here);
+        pen.band(ui, "What they should work towards", Part::Hall)
+            .on_hover_text("It counts on every page they look after, along with what they are like. People are kept warm and fed first");
+        pen.space(ui, 4.0);
+        for pair in Aim::ALL.chunks(2) {
+            let mut row = pen.bare_row(ui, 56.0);
+            let half = (row.width() - 10.0) / 2.0;
+            for (n, aim) in pair.iter().enumerate() {
+                let (icon, name, under) = aim_looks(*aim);
+                let on = h.aim() == Some(*aim);
+                let button = |ui: &mut Ui| plaque(ui, pen, icon, name, under, None, on);
+                if row.put(n as f32 * (half + 10.0), vec2(half, 50.0), button).on_hover_text(aim_hint(*aim)).clicked() {
+                    did = Some(Did::Order(Command::Guide { aim: (!on).then_some(*aim) }));
+                }
+            }
+        }
+        let text = if h.aim().is_some() { "Click it again to leave it to them." } else { "They go by what people lack, and by what they are like." };
+        pen.words(ui, text, Face::Italic, 17.0, p.dim);
+        pen.space(ui, 6.0);
+        pen.band(ui, "What they look after", Part::Hall)
             .on_hover_text(format!("What you change yourself on a page they look after is left alone for {LET_BE_DAYS} days"));
         for duty in Duty::ALL {
             let on = h.keeps(duty);
@@ -251,10 +306,11 @@ impl TownPlay {
             if row.put(end - 112.0, vec2(112.0, 30.0), button).clicked() {
                 did = Some(Did::Order(Command::HandOver { duty, on: !on }));
             }
-            if duty == Duty::Merchants && on && self.ours().count() < 2 {
-                pen.words(ui, "They will send goods once you have another village.", Face::Italic, 17.0, p.dim);
-            } else if on && self.next_up(ui, pen, duty) {
+            if on && self.next_up(ui, pen, duty) {
                 did = Some(Did::Order(Command::Strike { duty }));
+            }
+            if duty == Duty::Merchants && on && self.ours().count() < 2 {
+                pen.words(ui, "They will send goods too, once you have another village.", Face::Italic, 17.0, p.dim);
             }
             pen.space(ui, 6.0);
         }
@@ -288,17 +344,25 @@ fn person(ui: &mut Ui, pen: Pen, who: &Person, name: &str, button: &str) -> bool
     clicked
 }
 
+fn nth(n: u32) -> String {
+    match n {
+        2 => "second".into(),
+        3 => "third".into(),
+        n => format!("number {n}"),
+    }
+}
+
 /// What of a page it is that can be handed over.
 fn part_of(d: Duty) -> &'static str {
     match d {
         Duty::People => "taxes and teaching",
         Duty::Work => "the posts",
         Duty::Building => "what is built",
-        Duty::Merchants => "what is sent",
+        Duty::Merchants => "what is sent and asked for",
     }
 }
 
-fn lower_first(text: &str) -> String {
+pub(super) fn lower_first(text: &str) -> String {
     let mut all = text.chars();
     all.next().map_or(String::new(), |c| c.to_lowercase().chain(all).collect())
 }

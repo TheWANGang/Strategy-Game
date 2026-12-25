@@ -102,7 +102,7 @@ impl TownPlay {
             let from = &self.villages[k].name;
             if self.county.trades(k) { format!("{from} has enough to send, under Merchants there") } else { format!("{from} has enough, and could send it with a trading post") }
         });
-        let Some((kind, job, most)) = BuildingKind::ALL.into_iter().find(|k| k.makes() == Some(good)).and_then(|k| k.places().map(|(job, n)| (k, job, n))) else {
+        let Some((kind, job)) = BuildingKind::ALL.into_iter().find(|k| k.makes() == Some(good)).and_then(|k| k.places().map(|(job, _)| (k, job))) else {
             return sent.unwrap_or_default();
         };
         let (place, who) = (building_name(kind).to_lowercase(), job_name(job).to_lowercase());
@@ -110,7 +110,7 @@ impl TownPlay {
             let other = format!("This parcel has no {}. Merchants may bring some, or a village in a parcel that has it could send it", resource_name(r));
             return sent.unwrap_or(other);
         }
-        let places = t.finished(kind).count() as u32 * most;
+        let places = t.places(job).unwrap_or(0);
         let here = if places == 0 {
             let begun = t.buildings.iter().any(|(_, b)| b.kind == kind);
             if begun { format!("The {place} going up will make some, once it has {who}") } else { format!("Build a {place} to make some") }

@@ -15,60 +15,26 @@
 //! Kept simple on purpose, to find out what is fun first: the village shares one stock,
 //! nothing is carried about inside it, woods never run out, and there are no seasons. All the numbers are first guesses.
 
+pub mod balance;
 pub mod components;
 pub mod county;
+pub mod decrees;
+pub mod governor;
 pub mod hall;
 mod keeper;
 pub mod market;
 pub mod merchants;
+pub mod requests;
 pub mod settled;
+pub mod settlers;
 pub mod systems;
+pub mod yard;
 
+pub use balance::town::*;
 pub use components::*;
 use market::{FIRST_TREASURY, MOST_PAY, Shopping, expects};
 
 use crate::ecs::{Entity, Permille};
-
-/// How many people a house has beds for.
-pub const BEDS: u32 = 4;
-/// How many people a townhouse has beds for.
-pub const TOWNHOUSE_BEDS: u32 = 8;
-/// How many people an alehouse serves with all its bartenders.
-pub const ALEHOUSE_SEATS: u32 = 70;
-/// The meat there is to hunt in a parcel that nobody has hunted in, and the most there can be.
-pub const HUNT_FULL: u32 = 1500;
-/// What hunted woods win back in a day, as a share of what is left, when hardly any is. It falls
-/// evenly to nothing in full woods, so they win back most when half full: 15 meat a day.
-const HUNT_GROWS: Permille = Permille::new(40);
-/// How many people a church serves with all its priests.
-pub const SEATS: u32 = 50;
-/// How many of those a church serves can have a basic education.
-pub const SCHOOLED: Permille = Permille::new(100);
-/// Days' worth of grain and firewood for everybody that is kept from animals and workshops.
-pub const KEPT_DAYS: u32 = 5;
-/// How many people a schoolhouse serves with all its teachers.
-pub const PUPILS: u32 = 50;
-/// How many of those a schoolhouse serves can have a basic education.
-pub const SCHOOLED_AT_SCHOOL: Permille = Permille::new(500);
-/// Days it takes to learn to read and write, or alone to get any level of education.
-pub const LEARNING_DAYS: u32 = 20;
-/// Buildings this near a huntsman's cabin, in metres, drive off game.
-pub const GAME_RANGE_M: u32 = 150;
-/// How much of the game each of them drives off.
-pub const GAME_LOST: Permille = Permille::new(100);
-/// Days of misery in a row before somebody leaves.
-pub const LEAVES_AFTER: u32 = 16;
-/// Life is too hard when fewer than this share of a group have had something they cannot live
-/// without of late: food, warmth or a home.
-pub const SCARCE: Permille = Permille::new(350);
-/// Days between newcomers while the village is welcoming.
-pub const NEWCOMER_EVERY: u32 = 4;
-/// Who is there on the first day.
-pub const FIRST_PEOPLE: u32 = 8;
-/// How many builders are paid for from the first day.
-pub const FIRST_BUILDERS: u32 = 2;
-/// What there is on the first day: food for the first weeks, and wood to build with.
-pub const FIRST_STOCK: Stock = Stock::new(320, 240, 160);
 
 crate::define_world! {
     /// The village demo's state.
@@ -78,6 +44,9 @@ crate::define_world! {
         buildings: Building,
         groups: Group,
         halls: hall::Hall,
+        yards: yard::Yard,
+        settlers: settlers::Settlers,
+        words: decrees::Word,
     }
 }
 
@@ -89,6 +58,12 @@ pub enum Command {
     Build { plot: PlotId, kind: BuildingKind },
     /// Take down whatever is on a plot, finished or not.
     Demolish { plot: PlotId },
+    /// Have the household on a plot use its spare land for this from now on, or for nothing. Until
+    /// the player says so it chooses for itself ([`yard`]).
+    SetYard {
+        plot: PlotId,
+        kind: Option<yard::YardKind>,
+    },
     /// Pay for `count` people to do a job. Idle people take it at once if there are any who would
     /// do it for what it [pays](market::expects), and others later ([`market::hire`]).
     /// Farmers, tree keepers and herders beyond the places there are get farms started for them, if the village
@@ -113,6 +88,10 @@ pub enum Command {
     HandOver { duty: hall::Duty, on: bool },
     /// Tell the keeper not to do what they mean to do next on a page.
     Strike { duty: hall::Duty },
+    /// What the keeper should work towards on every page they have, or nothing in particular.
+    Guide { aim: Option<hall::Aim> },
+    /// Let the settlers whom the mayor means to send go now, or have them stay ([`settlers`]).
+    SendSettlers { go: bool },
 }
 
 /// Why a command was refused. A refused command changes nothing.
@@ -151,6 +130,12 @@ pub enum CommandError {
     NotYet(Stage),
     /// A townhouse can only be made out of a finished house.
     NoHouse(PlotId),
+    /// Nobody can live on that plot: only a finished house has a yard.
+    NoHome(PlotId),
+    /// The plot has too little land behind the house for a yard.
+    NoSpareLand(PlotId),
+    /// Only behind a finished townhouse is there a workshop.
+    NoTownhouse(PlotId),
     /// There is no happy peasant here who can read, to live in a townhouse.
     NobodyRises,
     /// More farms are needed and there is no free field for them.
@@ -165,6 +150,8 @@ pub enum CommandError {
     NoKeeper,
     /// The keeper does not mean to do anything there.
     NothingPlanned,
+    /// The mayor does not mean to send any.
+    NoSettlers,
 }
 
 /// What happened during a day, for the presentation to show.
@@ -177,6 +164,10 @@ pub enum Event {
     Finished {
         building: Entity,
         kind: BuildingKind,
+    },
+    /// Somebody can work in a workshop behind a townhouse from now on.
+    WorkshopReady {
+        kind: yard::YardKind,
     },
     /// There was no longer enough of a good for everybody.
     RanOut {
@@ -206,6 +197,12 @@ pub enum Event {
         duty: hall::Duty,
     },
     BecameMayor,
+    /// The mayor looks after other towns too.
+    BecameGovernor,
+    /// The hall has grown a wing, for the other towns.
+    HallGrewWing,
+    /// Whoever led the settlers here has a hall, and looks after everything in it.
+    LeaderKeepsHall,
 }
 
 impl Town {
@@ -232,6 +229,7 @@ impl Town {
                 stock,
                 builds_farms: true,
                 treasury: FIRST_TREASURY,
+                placed: None,
                 auto_pay: [true; Job::ALL.len()],
                 taxes: [market::FIRST_TAX; Class::ALL.len()],
                 prices: [market::FIRST_PRICE; Good::ALL.len()],
@@ -376,7 +374,26 @@ impl Town {
         };
         self.carry_out(*c)?;
         self.note_players_hand(*c, taken_down);
+        if matches!(
+            c,
+            Command::Build { .. } | Command::SetYard { kind: Some(_), .. }
+        ) {
+            self.players_placed();
+        }
         Ok(())
+    }
+
+    /// The last tick on which the player had something put up here, or a village founded from here.
+    #[must_use]
+    pub fn last_placed(&self) -> Option<u64> {
+        self.village.iter().next()?.1.placed
+    }
+
+    fn players_placed(&mut self) {
+        let now = self.tick;
+        if let Some((_, v)) = self.village.iter_mut().next() {
+            v.placed = Some(now);
+        }
     }
 
     /// The same, whoever gave the order: the player or the keeper of the hall.
@@ -388,14 +405,14 @@ impl Town {
             }
             Command::Demolish { plot } => {
                 let (b, old) = self.can_demolish(plot)?;
+                let behind = self.job_behind(b, &old);
                 self.despawn(b);
-                // Those there is no longer a place for are idle again.
-                if let Some((job, _)) = old.kind.places() {
-                    let left = self.most(job).unwrap_or(u32::MAX);
-                    self.lay_off(job, self.workers(job).saturating_sub(left));
-                    self.set_posts(job, self.posts(job).min(left));
+                let own = old.kind.places().map(|(job, _)| job);
+                for job in own.into_iter().chain(behind) {
+                    self.close_posts(job);
                 }
             }
+            Command::SetYard { plot, kind } => self.set_yard(plot, kind)?,
             Command::SetPosts { job, count } => self.fund(job, count)?,
             Command::SetSalary { job, pay } => {
                 if let Some((_, v)) = self.village.iter_mut().next() {
@@ -431,6 +448,8 @@ impl Town {
             Command::Dismiss => self.dismiss()?,
             Command::HandOver { duty, on } => self.hand_over(duty, on)?,
             Command::Strike { duty } => self.strike(duty)?,
+            Command::Guide { aim } => self.guide(aim)?,
+            Command::SendSettlers { go } => self.send_settlers(go)?,
         }
         Ok(())
     }
@@ -776,11 +795,14 @@ impl Town {
             .is_some_and(|(_, v)| v.builds_farms)
     }
 
-    /// How many can do a job now, in finished buildings, or `None` if there is no limit.
+    /// How many can do a job now, in finished buildings and in workshops behind houses, or `None`
+    /// if there is no limit.
     #[must_use]
     pub fn places(&self, job: Job) -> Option<u32> {
         let kind = job.workplace()?;
-        Some(count(self.finished(kind)).saturating_mul(kind.places().map_or(0, |(_, n)| n)))
+        let each = kind.places().map_or(0, |(_, n)| n);
+        let behind = self.workshops(kind) * yard::WORKSHOP_PLACES;
+        Some(count(self.finished(kind)).saturating_mul(each) + behind)
     }
 
     /// How many can be given a job. Where farms are started by themselves those
@@ -875,6 +897,8 @@ impl Town {
             hands -= here;
             share += u64::from(here) * u64::from(suits.get());
         }
+        let behind = hands.min(self.workshops(kind) * yard::WORKSHOP_PLACES);
+        share += u64::from(behind) * u64::from(Permille::ONE.get());
         if workers == 0 {
             return 0;
         }
@@ -914,12 +938,19 @@ impl Town {
     }
 
     /// How many people can have a basic education: [`SCHOOLED_AT_SCHOOL`] of those the
-    /// schoolhouses serve, and [`SCHOOLED`] of those among the rest whom the churches do.
+    /// schoolhouses serve, and [`SCHOOLED`] of those among the rest whom the churches do. Schools
+    /// beyond those needed to serve everybody teach the other half.
     #[must_use]
     pub fn most_educated(&self) -> u32 {
         let at_school = self.pupils().min(self.population());
         let at_church = self.seats().min(self.population() - at_school);
-        SCHOOLED_AT_SCHOOL.of(at_school) + SCHOOLED.of(at_church)
+        let (_, in_each) = BuildingKind::Schoolhouse
+            .places()
+            .unwrap_or((Job::Teacher, 1));
+        let needed = self.population().div_ceil(PUPILS) * in_each;
+        let again = self.teachers().saturating_sub(needed) * (PUPILS / in_each);
+        let again = SCHOOLED_AT_SCHOOL.of(again.min(self.population()));
+        SCHOOLED_AT_SCHOOL.of(at_school) + again + SCHOOLED.of(at_church)
     }
 
     /// How well a need is met, averaged over everybody who has it. Zero if nobody does.
@@ -1032,6 +1063,19 @@ impl Town {
         let makers = Job::ALL.map(|j| (j, j.workplace().and_then(|k| Some((k, k.makes()?)))));
         // What takes nothing comes first: the others may take it.
         for raw in [true, false] {
+            for kind in yard::YardKind::FOOD {
+                if (kind == yard::YardKind::Pen) == raw {
+                    continue;
+                }
+                let mut made = self.yards_make(kind) / 1000;
+                if kind == yard::YardKind::Pen {
+                    made = made.min(self.spare(&day.stock, Good::Grain) / GRAIN_PER_MEAT);
+                    day.stock.take(Good::Grain, made * GRAIN_PER_MEAT);
+                    day.used.add(Good::Grain, made * GRAIN_PER_MEAT);
+                }
+                day.stock.add(kind.makes(), made);
+                day.gained.add(kind.makes(), made);
+            }
             for (job, (kind, good)) in makers.iter().filter_map(|(j, m)| Some((*j, (*m)?))) {
                 if kind.uses().is_empty() != raw {
                     continue;
@@ -1170,7 +1214,7 @@ impl Town {
     }
 
     /// `n` peasants who can do nothing yet move in.
-    fn add_people(&mut self, n: u32) {
+    pub(crate) fn add_people(&mut self, n: u32) {
         self.join(Group::new(Kind::default(), n, Permille::new(700)));
     }
 
