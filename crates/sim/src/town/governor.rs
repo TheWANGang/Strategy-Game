@@ -67,7 +67,7 @@ impl County {
         }
     }
 
-    fn has_mayor(&self, town: usize) -> bool {
+    pub(super) fn has_mayor(&self, town: usize) -> bool {
         let hall = self.towns.get(town).and_then(Town::hall);
         hall.and_then(Hall::title) == Some(Title::Mayor)
     }

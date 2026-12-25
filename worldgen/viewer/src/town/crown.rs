@@ -6,6 +6,7 @@ use eframe::egui::{Button, Color32, Ui, vec2};
 use sim::town::council::{Answer, Brought, HELD_DAYS, Heard as News, Matter};
 use sim::town::crown::{Border, TOLL};
 use sim::town::loyalty::Change;
+use sim::town::region::HOME_DUES;
 use sim::{Colour, GameState, ParcelId, Parcels, PlayerId, RegionId};
 
 use super::desk::is_phone;
@@ -46,6 +47,11 @@ pub(super) struct Court {
     pub(super) name: Option<String>,
     colours: Option<usize>,
     capital: Option<usize>,
+    /// The player knows that there can be regions, and is looking at this one, by its capital.
+    pub(super) regions_told: bool,
+    pub(super) region: Option<usize>,
+    /// The region that rose last, and its towns.
+    pub(super) risen: Option<(String, Vec<usize>)>,
     /// Whose land each parcel is, as last given to the renderer.
     land: Option<(Vec<Holding>, GameState)>,
 }
@@ -70,7 +76,7 @@ fn border_looks(b: Border) -> (&'static str, String) {
 }
 
 impl TownPlay {
-    fn plain_name(&self, town: usize) -> &str {
+    pub(super) fn plain_name(&self, town: usize) -> &str {
         self.villages[town].name.trim_end_matches(NEIGHBOUR)
     }
 
@@ -92,6 +98,15 @@ impl TownPlay {
         self.realm_colour().filter(|_| self.county.crown().is_some())
     }
 
+    /// The parts of a kingdom, each with its colour: what the crown rules itself, and each region by
+    /// its capital.
+    fn lands(&self) -> Vec<(Option<usize>, Color32)> {
+        let own = self.county.charter().colours.map_or(0, usize::from);
+        let of = |n: usize| COLOURS[(own + n) % COLOURS.len()].1;
+        let regions = self.county.regions().iter().zip(1..).map(|(r, n)| (Some(r.seat), of(n)));
+        std::iter::once((None, of(0))).chain(regions).collect()
+    }
+
     /// What it is about, in a few words and in a sentence.
     fn matter_says(&self, m: Matter) -> (String, String) {
         let name = |k: usize| self.plain_name(k);
@@ -104,6 +119,10 @@ impl TownPlay {
             Matter::Fair(town) => (format!("A fair in {}", name(town)), "People are happy there and would hold a fair in your name, if you pay for it.".into()),
             Matter::Border { town, to: Border::Toll } => (format!("{} wants a toll", name(town)), "They make crafts and tools, and would have outside merchants pay at the border.".into()),
             Matter::Border { town, .. } => (format!("{} wants an open border", name(town)), "They live by trade, and would have outside merchants come freely.".into()),
+            Matter::HomeRule(seat) => {
+                let unrest = self.county.region(seat).map_or(0, |r| r.unrest.get() / 10);
+                (format!("{} would rule itself", self.region_name(seat)), format!("Its unrest is at {unrest}%. At 100% it rises, and every town there that is not loyal leaves you at once."))
+            }
             Matter::Leave(town) => (format!("{} asks to leave", name(town)), "Their warning is over. In a kingdom nobody goes before the council has heard them.".into()),
         }
     }
@@ -118,6 +137,8 @@ impl TownPlay {
             (Matter::Fair(_), Answer::Yes) => ("Pay for the fair".into(), Icon::Beer),
             (Matter::Border { to: Border::Toll, .. }, Answer::Yes) => ("Set a toll".into(), Icon::Coin),
             (Matter::Border { .. }, Answer::Yes) => ("Open the border".into(), Icon::Connection),
+            (Matter::HomeRule(_), Answer::Yes) => ("Let them rule themselves".into(), Icon::Loyalty),
+            (Matter::HomeRule(_), Answer::Pay) => ("Give them coins".into(), Icon::Coin),
             (Matter::Leave(_), Answer::Yes) => ("Let them go".into(), Icon::Sign),
             (Matter::Leave(_), _) => ("Hold them back".into(), Icon::Loyalty),
             _ => ("Refuse".into(), Icon::Hall),
@@ -133,7 +154,12 @@ impl TownPlay {
             all.push(format!("{} coins", out.coins.div_ceil(COIN)));
         }
         let signed = |by: i32| format!("{}{}%", if by < 0 { "−" } else { "+" }, by.abs() / 10);
+        if out.unrest != 0 {
+            all.push(format!("unrest {}", signed(out.unrest)));
+        }
         match (m, a) {
+            (Matter::HomeRule(_), Answer::Yes) => all.push(format!("it pays {HOME_DUES}% of its dues")),
+            (Matter::HomeRule(_), _) => {}
             (Matter::Leave(_), Answer::Yes) => all.push("a village of its own again".into()),
             (Matter::Leave(_), _) => {
                 all.push(format!("{HELD_DAYS} days"));
@@ -387,7 +413,11 @@ impl TownPlay {
         let colour = |c: Color32| [c.r(), c.g(), c.b()];
         let ours = towns.iter().filter(|(k, _)| self.county.is_players(*k));
         let want: Vec<Holding> = match self.crowns_colour() {
-            Some(c) => vec![(ours.map(|t| t.1).collect(), colour(c))],
+            // What the crown rules itself comes first, as its border is drawn heavier.
+            Some(_) => {
+                let within = |seat: Option<usize>| ours.clone().filter(|(k, _)| self.county.region_of(*k).map(|r| r.seat) == seat).map(|t| t.1).collect();
+                self.lands().into_iter().map(|(seat, c)| (within(seat), colour(c))).collect()
+            }
             None => ours.map(|(k, at)| (vec![*at], colour(COLOURS[k % COLOURS.len()].1))).collect(),
         };
         if self.court.land.as_ref().is_none_or(|(was, _)| *was != want) {
@@ -409,7 +439,10 @@ impl TownPlay {
     /// Whose borders the colours of the map stand for.
     pub(super) fn borders_told(&self) -> Vec<(Color32, String)> {
         match self.crowns_colour() {
-            Some(c) => vec![(c, self.realm_name())],
+            Some(_) => {
+                let name = |seat: Option<usize>| seat.map_or_else(|| self.realm_name(), |k| self.region_name(k));
+                self.lands().into_iter().map(|(seat, c)| (c, name(seat))).collect()
+            }
             None => self.our_numbers().into_iter().map(|k| (COLOURS[k % COLOURS.len()].1, self.plain_name(k).to_string())).collect(),
         }
     }
@@ -419,12 +452,14 @@ impl TownPlay {
 /// not one of the `others`.
 fn draw_up(parcels: Parcels, all: &[Holding], others: &[ParcelId], between: bool) -> GameState {
     let mut game = GameState::new(parcels);
-    for (own, colour) in all {
+    for (n, (own, colour)) in all.iter().enumerate() {
         let mut own = own.clone();
+        // What lies between two parts of a kingdom goes to the first.
+        let taken = |p: &ParcelId| others.contains(p) || game.owner(*p).is_some() || all.iter().enumerate().any(|(k, (o, _))| k != n && o.contains(p));
         if between {
             let beside = |p: ParcelId| own.iter().filter(|o| game.parcels().neighbours(**o).contains(&p)).count();
             let near = own.iter().flat_map(|o| game.parcels().neighbours(*o)).copied();
-            let mut more: Vec<ParcelId> = near.filter(|p| beside(*p) > 1 && !own.contains(p) && !others.contains(p)).collect();
+            let mut more: Vec<ParcelId> = near.filter(|p| beside(*p) > 1 && !own.contains(p) && !taken(p)).collect();
             more.sort_unstable();
             more.dedup();
             own.extend(more);

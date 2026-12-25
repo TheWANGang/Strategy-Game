@@ -749,7 +749,7 @@ pub fn pay(w: &mut Town, events: &mut Vec<Event>) {
     let was_broke = w.is_broke();
     let mut tax = 0;
     let kept_back = if w.drags() { KEEPS_BACK } else { 1 };
-    let dues = w.dues().percent();
+    let dues = w.hands_over();
     let taxes = Class::ALL.map(|c| w.tax(c));
     for (_, g) in w.groups.iter_mut() {
         let due = taxes[g.kind.class as usize].of(g.purse) / kept_back;

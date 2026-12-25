@@ -10,6 +10,7 @@ use super::county::County;
 use super::crown::Border;
 use super::hall::Title;
 use super::loyalty::{FAIR_TAX, Faith};
+use super::region::Rule;
 use super::{Good, Town};
 use crate::ecs::{Fnv, StateHash};
 
@@ -33,6 +34,8 @@ pub enum Matter {
     Border { town: usize, to: Border },
     /// A town's warning is over, and it asks to be let go.
     Leave(usize),
+    /// A restless region demands to rule itself ([`super::region`]). By its capital.
+    HomeRule(usize),
 }
 
 /// What the crown can say to a matter.
@@ -42,7 +45,8 @@ pub enum Answer {
     Yes,
     /// Not so. Of a road: for the second.
     No,
-    /// Only of a road: the crown pays for it, and both have what they want.
+    /// Of a road: the crown pays for it, and both have what they want. Of a region: it is given
+    /// coins, and is ruled as before.
     Pay,
 }
 
@@ -53,6 +57,8 @@ pub struct Outcome {
     pub minds: Vec<(usize, i32)>,
     /// What the treasury pays.
     pub coins: u32,
+    /// How much more or less restless a region gets, in thousandths.
+    pub unrest: i32,
 }
 
 /// Why a matter was not decided. Nothing has changed then.
@@ -97,10 +103,13 @@ pub(super) struct Council {
 }
 
 impl Matter {
-    /// Whether the council can settle it by itself. The border is the crown's, and so is who stays.
+    /// Whether the council can settle it by itself. The border is the crown's, and so is who stays and who rules.
     #[must_use]
     pub const fn is_small(self) -> bool {
-        !matches!(self, Self::Border { .. } | Self::Leave(_))
+        !matches!(
+            self,
+            Self::Border { .. } | Self::Leave(_) | Self::HomeRule(_)
+        )
     }
 
     /// The towns it is about.
@@ -112,6 +121,7 @@ impl Matter {
             Self::Relief(town)
             | Self::Fair(town)
             | Self::Border { town, .. }
+            | Self::HomeRule(town)
             | Self::Leave(town) => vec![town],
         }
     }
@@ -119,7 +129,7 @@ impl Matter {
     #[must_use]
     pub const fn answers(self) -> &'static [Answer] {
         match self {
-            Self::Road(_) => &[Answer::Yes, Answer::No, Answer::Pay],
+            Self::Road(_) | Self::HomeRule(_) => &[Answer::Yes, Answer::No, Answer::Pay],
             _ => &[Answer::Yes, Answer::No],
         }
     }
@@ -132,6 +142,7 @@ impl Matter {
             Self::Fair(_) => 3,
             Self::Border { .. } => 4,
             Self::Leave(_) => 5,
+            Self::HomeRule(_) => 6,
         }
     }
 
@@ -150,7 +161,7 @@ impl Matter {
 
 impl Town {
     /// So many coins are given to the people here, to each group by how many they are.
-    fn gives_out(&mut self, coins: u32) {
+    pub(super) fn gives_out(&mut self, coins: u32) {
         let all = u64::from(self.population().max(1));
         for (_, g) in self.groups.iter_mut() {
             let part = u64::from(coins) * u64::from(g.amount) / all;
@@ -195,7 +206,15 @@ impl County {
             (Matter::Fair(town), Answer::Yes) => (vec![(town, FEASTED)], people(town) * FAIR_EACH),
             (Matter::Border { town, .. }, Answer::Yes) => (vec![(town, HELPED)], 0),
             (Matter::Fair(town), _) => (vec![(town, -SLIGHTED / 2)], 0),
-            (Matter::Leave(_), Answer::Yes) => (Vec::new(), 0),
+            (Matter::Leave(_) | Matter::HomeRule(_), Answer::Yes) => (Vec::new(), 0),
+            (Matter::HomeRule(seat), Answer::Pay) => {
+                let towns = self.region_towns(seat).into_iter();
+                (Vec::new(), towns.map(people).sum::<u32>() * BRIBE_EACH)
+            }
+            (Matter::HomeRule(seat), _) => {
+                let towns = self.region_towns(seat).into_iter();
+                (towns.map(|k| (k, -REFUSED / 2)).collect(), 0)
+            }
             (Matter::Leave(town), _) => {
                 let others = self.share_with(self.seat()).into_iter();
                 let others = others.filter(|k| *k != town);
@@ -208,7 +227,17 @@ impl County {
         let mut minds = minds;
         // The capital thinks what the crown does.
         minds.retain(|(k, _)| self.loyalty(*k).is_some());
-        Outcome { minds, coins }
+        let unrest = match (m, a) {
+            (Matter::HomeRule(_), Answer::Yes) => -GRANTED,
+            (Matter::HomeRule(_), Answer::Pay) => -BRIBED,
+            (Matter::HomeRule(_), Answer::No) => DENIED,
+            _ => 0,
+        };
+        Outcome {
+            minds,
+            coins,
+            unrest,
+        }
     }
 
     /// Decides a matter that waits.
@@ -221,7 +250,11 @@ impl County {
         if !m.answers().contains(&a) {
             return Err(CouncilError::NoAnswer);
         }
-        let Outcome { minds, coins } = self.outcome(m, a);
+        let Outcome {
+            minds,
+            coins,
+            unrest,
+        } = self.outcome(m, a);
         let seat = self.seat();
         let has = self.towns[seat].treasury();
         if coins > has {
@@ -233,7 +266,17 @@ impl County {
         for (town, by) in minds {
             self.minds_council(town, by);
         }
+        if let Matter::HomeRule(seat) = m {
+            self.stir_region(seat, unrest);
+        }
         match (m, a) {
+            (Matter::HomeRule(seat), Answer::Yes) => _ = self.rule_region(seat, Rule::Home),
+            (Matter::HomeRule(seat), Answer::Pay) => {
+                for town in self.region_towns(seat) {
+                    let part = self.towns[town].population() * BRIBE_EACH;
+                    self.towns[town].gives_out(part);
+                }
+            }
             (Matter::Relief(town) | Matter::Fair(town), Answer::Yes) => {
                 self.towns[town].gives_out(coins);
             }
@@ -291,6 +334,9 @@ impl County {
             } else {
                 for town in b.matter.towns() {
                     self.minds_council(town, -UNHEARD);
+                }
+                if let Matter::HomeRule(seat) = b.matter {
+                    self.stir_region(seat, DENIED);
                 }
             }
         }
@@ -377,6 +423,10 @@ impl County {
             && match m {
                 Matter::Leave(town) => self.faith(town) == Faith::Leaving,
                 Matter::Border { to, .. } => self.border() != to,
+                Matter::HomeRule(seat) => {
+                    let r = self.region(seat);
+                    r.is_some_and(|r| r.rule != Rule::Home && r.is_stirring())
+                }
                 _ => true,
             }
     }
@@ -417,7 +467,10 @@ impl County {
             same.map(|p| p.1).max()
         };
         all.sort_by_key(last);
-        all
+        // Nothing is more pressing than a region that is about to rise.
+        let seats = self.regions().iter().map(|r| r.seat);
+        let regions = seats.filter(|k| self.demands(*k)).map(Matter::HomeRule);
+        regions.chain(all).collect()
     }
 
     fn asks_for_food(&self, town: usize, own: &[usize]) -> Option<Matter> {

@@ -56,6 +56,9 @@ fn reason_says(r: Reason, by: i32) -> (&'static str, &'static str) {
         Reason::Dues => ("Dues are heavy", "What your towns pay into the treasury they share"),
         Reason::Stores if good => ("They can count on the others' food", "The stores of your towns are shared"),
         Reason::Stores => ("They have to share their food", "The stores of your towns are shared, and they have plenty"),
+        Reason::Rule if good => ("Their region rules itself", "It pays half the dues for it"),
+        Reason::Rule => ("The crown rules their region closely", "It is harder for it to rise so"),
+        Reason::Court => ("Your capital has a great hall", "A palace counts for more than a royal hall"),
         Reason::Border => ("Your border keeps their merchants out", "They pay a toll at it, or cannot trade over it at all"),
         Reason::OthersLives if good => ("Your people live better", "The happiness in your towns, next to their own"),
         Reason::OthersLives => ("Your people live worse", "The happiness in your towns, next to their own"),
@@ -99,6 +102,7 @@ impl TownPlay {
         let now = self.county.rank();
         self.note_crown();
         if now == self.rank {
+            self.note_regions();
             return;
         }
         let text = match now {

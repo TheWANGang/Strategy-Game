@@ -531,6 +531,7 @@ impl TownPlay {
                     note(Tone::Good, Icon::Hall, format!("Nobody keeps the guild hall in {name}"), "Turn to it to choose somebody");
                 }
             }
+            out.extend(self.region_notes().into_iter().map(|n| n.1));
             out.extend(self.our_numbers().into_iter().chain(self.would_return()).filter_map(|k| self.loyalty_note(k, true)));
             if self.town().is_broke() {
                 let mut note = |tone, icon, text: String, hint: &str| out.push(Note { tone, icon, text, hint: hint.into() });
