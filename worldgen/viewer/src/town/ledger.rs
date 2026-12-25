@@ -91,6 +91,7 @@ impl TownPlay {
 
     /// Everything of the demo that is not in the world.
     pub fn show(&mut self, ctx: &egui::Context, style: &Style, look: &mut Look) -> Asks {
+        self.set_tempo(look.tempo);
         style.put_on(ctx, *look, self.dress(ctx));
         if !is_phone(ctx) {
             return self.show_desk(ctx, style.pen(style::scale(ctx, *look)), look);
@@ -115,6 +116,7 @@ impl TownPlay {
         self.order_card(ctx, pen);
         self.building_card(ctx, pen);
         self.settlers_card(ctx, pen);
+        self.report_card(ctx, pen);
         self.ambitions(ctx, pen);
         asks
     }
@@ -178,10 +180,14 @@ impl TownPlay {
             let day = time_of_year(self.today());
             let day = ui.painter().layout_no_wrap(day, pen.font(Face::Title, 27.0), p.ink);
             let (cell, high) = (48.0 * k, 56.0 * k);
-            let (rect, _) = ui.allocate_exact_size(vec2(day.size().x + 36.0 * k + cell * CELLS as f32, high), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(vec2(day.size().x + 36.0 * k + cell * CELLS as f32, high), Sense::click());
+            if response.on_hover_text(self.day_hint()).clicked() {
+                self.turn_report();
+            }
             ui.painter().rect_filled(rect, 0.0, p.page);
             ui.painter().galley(pos2(rect.left() + 18.0 * k, rect.center().y - day.size().y / 2.0), day, p.ink);
             let left = rect.right() - cell * CELLS as f32;
+            let (speeds, by_turns, speed) = (self.speeds(), self.is_by_turns(), self.speed);
             let button = |n: usize, on: bool, hint: &str| {
                 let rect = Rect::from_min_size(pos2(left + n as f32 * cell, rect.top()), vec2(cell, high));
                 let response = ui.interact(rect, ui.scope_id().with(("clock", n)), Sense::click()).on_hover_text(hint);
@@ -210,16 +216,23 @@ impl TownPlay {
                         };
                         pen.icon(ui.painter(), Rect::from_center_size(middle, vec2(32.0, 32.0) * k), icon);
                     }
-                    _ => _ = pen.text(ui.painter(), middle, Align2::CENTER_CENTER, format!("{:.0}×", SPEEDS[n - 1]), Face::Text, 20.0, cloth.text),
+                    _ => _ = pen.text(ui.painter(), middle, Align2::CENTER_CENTER, format!("{:.0}×", speeds[if by_turns { speed } else { n - 1 }]), Face::Text, 20.0, cloth.text),
                 }
                 response.clicked()
             };
-            if button(0, self.paused, "Pause, or go on (Space)") {
-                self.paused = !self.paused;
+            if button(0, !self.is_running(), "Pause, or go on (Space)") {
+                self.pause_or_go_on();
             }
-            for n in 0..SPEEDS.len() {
-                if button(n + 1, !self.paused && self.speed == n, &format!("Speed ({})", n + 1)) {
-                    (self.speed, self.paused) = (n, false);
+            if by_turns {
+                // One button for all speeds, to leave room for the turn's.
+                if button(1, self.is_running(), "Speed: the next one (1 to 4)") {
+                    self.go_on(if self.is_running() { (self.speed + 1) % speeds.len() } else { self.speed });
+                }
+            } else {
+                for n in 0..SPEEDS.len() {
+                    if button(n + 1, self.is_running() && self.speed == n, &format!("Speed ({})", n + 1)) {
+                        self.go_on(n);
+                    }
                 }
             }
             let hint = if self.labels { "Hide the names over the world (N)" } else { "Show the names over the world (N). Without them, point at a building to see its name" };
@@ -232,6 +245,10 @@ impl TownPlay {
             if button(SETTINGS, self.settings, "Settings") {
                 self.settings = !self.settings;
                 self.put_ambitions_down();
+            }
+            if by_turns {
+                let at = Rect::from_min_size(pos2(left + 2.0 * cell, rect.top()), vec2(cell * (NAMES - 2) as f32, high));
+                self.turn_button(ui, pen, at);
             }
             ui.painter().rect_stroke(rect, 0.0, Stroke::new(p.width, p.line), egui::StrokeKind::Inside);
         });
@@ -269,6 +286,18 @@ impl TownPlay {
                         ui.selectable_value(&mut look.dress, None, own);
                         for d in Dress::ALL {
                             ui.selectable_value(&mut look.dress, Some(d), d.name());
+                        }
+                    })
+                    .response
+            });
+            let mut row = pen.row(ui, 44.0);
+            row.left(0.0, "Time", Face::Text, 19.0, pen.p.ink).on_hover_text("How long a game takes: the more days in a turn, the fewer turns. It can be changed at any time");
+            row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
+                let choice = egui::ComboBox::from_id_salt("tempo").width(ui.available_width()).selected_text(pen.rich(look.tempo.says(), Face::Text, 18.0));
+                choice
+                    .show_ui(ui, |ui| {
+                        for t in Tempo::all() {
+                            ui.selectable_value(&mut look.tempo, t, t.says());
                         }
                     })
                     .response

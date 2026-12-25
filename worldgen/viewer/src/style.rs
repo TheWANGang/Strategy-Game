@@ -7,6 +7,7 @@ use sim::ambition::Suit;
 use sim::town::Job;
 
 use crate::climate::Climate;
+use crate::town::Tempo;
 
 /// The style that a people gives to everything about their town. To add one: put it in `ALL`, and
 /// say its colours in `palette`, its paper in `grain` and its trim in `trim`.
@@ -130,6 +131,8 @@ pub struct Look {
     pub size: Option<u32>,
     /// This instead of the town's own, to try it out. It is not kept.
     pub dress: Option<Dress>,
+    /// How time passes.
+    pub tempo: Tempo,
 }
 
 impl Look {
@@ -154,12 +157,14 @@ impl Look {
     }
 
     fn text(self) -> String {
-        self.size.map_or_else(String::new, |n| format!("size {n}"))
+        let size = self.size.map_or_else(String::new, |n| format!("size {n}\n"));
+        format!("{size}time {}", self.tempo.name())
     }
 
     fn parse(s: &str) -> Self {
-        let size = s.strip_prefix("size ").and_then(|n| n.parse().ok()).filter(|n| Self::SIZES.contains(n));
-        Self { size, dress: None }
+        let of = |key: &str| s.lines().find_map(|l| l.strip_prefix(key));
+        let size = of("size ").and_then(|n| n.parse().ok()).filter(|n| Self::SIZES.contains(n));
+        Self { size, dress: None, tempo: of("time ").and_then(Tempo::named).unwrap_or_default() }
     }
 }
 
@@ -1245,8 +1250,8 @@ mod tests {
 
     #[test]
     fn the_size_is_kept_and_a_dress_that_is_tried_is_not() {
-        let look = Look { size: Some(130), dress: Some(Dress::Fjord) };
-        assert_eq!(Look::parse(&look.text()), Look { size: Some(130), dress: None });
+        let look = Look { size: Some(130), dress: Some(Dress::Fjord), tempo: Tempo::RealTime };
+        assert_eq!(Look::parse(&look.text()), Look { dress: None, ..look });
         for old in ["dark contrast", "size 9000", "nonsense"] {
             assert_eq!(Look::parse(old), Look::default());
         }
