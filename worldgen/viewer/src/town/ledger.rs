@@ -5,15 +5,13 @@ use eframe::egui::{self, Align2, Button, Pos2, Rect, Response, Sense, Stroke, Ui
 
 use super::reasons::Reason;
 use super::*;
-use crate::style::{Face, Icon, LEFT, Look, Part, Pen, RIGHT, Style, Tone};
+use crate::style::{self, Face, Icon, LEFT, Look, NARROW, Part, Pen, RIGHT, Style, Tone};
 
 /// The size the ledger is drawn for (`Pen::k`).
 const HIGH: f32 = 900.0;
 const WIDE: f32 = 548.0;
 /// How far down the tabs start.
 const TABS: f32 = 122.0;
-/// Below this width of the window the tabs have only their icons.
-pub(super) const NARROW: f32 = 900.0;
 /// The clock's cells: pause, the speeds, then these three.
 const NAMES: usize = SPEEDS.len() + 1;
 const AMBITIONS: usize = NAMES + 1;
@@ -70,16 +68,18 @@ fn scale(ctx: &egui::Context) -> f32 {
     let room = ctx.content_rect().size();
     let k = (room.y / HIGH).min((room.x - 60.0) / WIDE).clamp(0.6, 1.3);
     // In steps, so that dragging the window's edge does not draw every glyph anew each time.
-    (k * 20.0).floor() / 20.0
+    let k = (k * 20.0).floor() / 20.0;
+    // Half as large on a computer, but then no smaller, or it could not be read.
+    if room.x < NARROW { k } else { k.max(1.0) * style::ON_A_DESK }
 }
 
-/// How much of the left of the window the ledger lies over.
+/// How much of the right of the window the ledger lies over.
 fn width(ctx: &egui::Context) -> f32 {
     WIDE * scale(ctx)
 }
 
 impl TownPlay {
-    /// How much of the left of the window is covered now.
+    /// How much of the right of the window is covered now.
     pub fn covers(&self, ctx: &egui::Context) -> f32 {
         if self.open { width(ctx) } else { 0.0 }
     }
@@ -91,11 +91,11 @@ impl TownPlay {
         let screen = ctx.content_rect();
         if self.open {
             let size = vec2(width(ctx), screen.height());
-            egui::Area::new(egui::Id::unique("ledger")).fixed_pos(screen.min).movable(false).constrain(false).show(ctx, |ui| {
+            egui::Area::new(egui::Id::unique("ledger")).fixed_pos(pos2(screen.right() - size.x, screen.top())).movable(false).constrain(false).show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::click());
                 ui.painter().rect_filled(rect, 0.0, pen.p.page);
                 self.ledger(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), pen, &notes);
-                let edge = rect.right() - pen.p.width / 2.0;
+                let edge = rect.left() + pen.p.width / 2.0;
                 ui.painter().vline(edge, rect.y_range(), Stroke::new(pen.p.width, pen.p.line));
             });
         }
@@ -120,24 +120,28 @@ impl TownPlay {
         let (k, p) = (pen.k, pen.p);
         let screen = ctx.content_rect();
         let names = screen.width() >= NARROW;
-        let at = screen.min + vec2(self.covers(ctx) - if self.open { p.width } else { 0.0 }, TABS * k);
-        egui::Area::new(egui::Id::unique("ledger tabs")).fixed_pos(at).movable(false).constrain(false).show(ctx, |ui| {
+        // They stand out from the ledger's left edge, or from the window's right one.
+        let right = screen.right() - self.covers(ctx) + if self.open { p.width } else { 0.0 };
+        let wide = |word: f32| 66.0 * k + if names { word + 9.0 * k } else { 0.0 };
+        let word = |ui: &Ui, name: &str, face| ui.painter().layout_no_wrap(name.into(), pen.font(face, 20.0), p.ink).size().x;
+        let here: Vec<Page> = Page::ALL.into_iter().filter(|p| self.page_is_here(*p)).collect();
+        let area = egui::Area::new(egui::Id::unique("ledger tabs")).pivot(Align2::RIGHT_TOP).fixed_pos(pos2(right, screen.top() + TABS * k));
+        area.movable(false).constrain(false).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0 * k;
-            for page in Page::ALL {
-                if !self.page_is_here(page) {
-                    continue;
-                }
+            let widest = here.iter().map(|p| wide(word(ui, p.looks().0, Face::Bold))).fold(0.0, f32::max);
+            for page in here {
                 let (name, icon, part) = page.looks();
                 let on = self.open && self.page == page;
                 let cloth = if on { crate::style::Cloth { fill: p.page, text: p.ink } } else { p.dye(part).tab };
                 let face = if on { Face::Bold } else { Face::Text };
                 let galley = ui.painter().layout_no_wrap(name.into(), pen.font(face, 20.0), cloth.text);
-                let word = if names { galley.size().x + 9.0 * k } else { 0.0 };
-                let (rect, response) = ui.allocate_exact_size(vec2(32.0 * k + word + 34.0 * k, 58.0 * k), Sense::click());
+                let (_, mut rect) = ui.allocate_space(vec2(widest, 58.0 * k));
+                rect.min.x = rect.max.x - wide(galley.size().x);
+                let response = ui.interact(rect, ui.scope_id().with(name), Sense::click());
                 ui.painter().rect(rect, 0.0, cloth.fill, Stroke::new(p.width, p.line), egui::StrokeKind::Inside);
                 if self.open {
                     // Open towards its page, or tucked in under it.
-                    let edge = Rect::from_min_size(rect.min, vec2(p.width, rect.height()));
+                    let edge = Rect::from_min_max(pos2(rect.right() - p.width, rect.top()), rect.max);
                     let seam = if on { edge.shrink2(vec2(0.0, p.width)) } else { edge };
                     ui.painter().rect_filled(seam, 0.0, if on { p.page } else { p.line });
                 }
@@ -150,7 +154,7 @@ impl TownPlay {
                     ui.painter().galley(pos2(rect.left() + 57.0 * k, rect.center().y - galley.size().y / 2.0), galley, cloth.text);
                 }
                 if page == Page::Chronicle && urgent && !self.open {
-                    ui.painter().circle(rect.right_top(), 7.0 * k, p.urgent.fill, Stroke::new(2.0, p.line));
+                    ui.painter().circle(rect.left_top(), 7.0 * k, p.urgent.fill, Stroke::new(2.0, p.line));
                 }
                 let hint = if on { "Click again or press L to fold the ledger away" } else { name };
                 if response.on_hover_text(hint).clicked() {
@@ -163,8 +167,8 @@ impl TownPlay {
     /// What day it is, how fast they go by, and the buttons that are always at hand.
     fn clock(&mut self, ctx: &egui::Context, pen: Pen) {
         let (k, p) = (pen.k, pen.p);
-        let gap = vec2(-26.0, 22.0) * k;
-        egui::Area::new(egui::Id::unique("clock")).anchor(Align2::RIGHT_TOP, gap).movable(false).show(ctx, |ui| {
+        let gap = vec2(26.0, 22.0) * k;
+        egui::Area::new(egui::Id::unique("clock")).anchor(Align2::LEFT_TOP, gap).movable(false).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let day = format!("The {} day", nth(self.town().tick + 1));
             let day = ui.painter().layout_no_wrap(day, pen.font(Face::Title, 27.0), p.ink);
@@ -231,7 +235,7 @@ impl TownPlay {
     fn settings_card(&mut self, ctx: &egui::Context, pen: Pen, look: &mut Look) -> Asks {
         let mut asks = Asks::default();
         let k = pen.k;
-        card(ctx, pen, "settings", Align2::RIGHT_TOP, vec2(-26.0, 90.0), 330.0, |ui| {
+        card(ctx, pen, "settings", Align2::LEFT_TOP, vec2(26.0, 90.0), 330.0, |ui| {
             pen.space(ui, 12.0);
             heading(ui, pen, "", "Settings", pen.p.ink);
             let tick = |ui: &mut Ui, on: &mut bool, name: &str, hint: &str| {
@@ -303,7 +307,8 @@ impl TownPlay {
         painter.rect_filled(rect, 0.0, p.banner.fill);
         painter.hline(rect.x_range(), rect.bottom() - p.width / 2.0, Stroke::new(p.width, p.line));
         if let Some(trim) = p.trim {
-            let inside = Rect::from_min_max(rect.min + vec2(7.0, 7.0) * k, rect.max - vec2(7.0, 7.0) * k - vec2(p.width, p.width));
+            let gap = vec2(7.0, 7.0) * k;
+            let inside = Rect::from_min_max(rect.min + gap + vec2(p.width, 0.0), rect.max - gap - vec2(0.0, p.width));
             painter.rect_stroke(inside, 0.0, Stroke::new(3.0 * k, trim), egui::StrokeKind::Inside);
         }
         let name = self.villages[self.here].name.trim_end_matches(NEIGHBOUR);
@@ -405,7 +410,7 @@ impl TownPlay {
     fn foot(&mut self, ui: &mut Ui, pen: Pen, notes: &[Note]) -> f32 {
         let (k, p) = (pen.k, pen.p);
         let whole = ui.max_rect();
-        let wide = whole.width() - p.width;
+        let wide = whole.width();
         let more = notes.len().saturating_sub(FOOT_NOTES);
         let mut bottom = whole.bottom();
         for (n, note) in notes.iter().take(FOOT_NOTES).enumerate().rev() {
@@ -1026,7 +1031,7 @@ impl TownPlay {
         let refusal = self.refusal.clone().filter(|_| blocked.is_empty());
         let away = if narrow { "Tap here to put the order away" } else { "Click here or press Esc to put the order away" };
         let mut put_away = false;
-        card(ctx, pen, "order", Align2::RIGHT_BOTTOM, vec2(-gap, -gap), CARD, |ui| {
+        card(ctx, pen, "order", Align2::LEFT_BOTTOM, vec2(gap, -gap), CARD, |ui| {
             heading(ui, pen, &over, &title, p.tone(Tone::Poor));
             pen.space(ui, 6.0);
             // The rest of the card is about this high, and has to fit as well.

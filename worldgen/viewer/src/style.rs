@@ -438,17 +438,30 @@ fn icon_sheet() -> (Vec<&'static str>, egui::ColorImage) {
     (icons.into_iter().map(|i| i.0).collect(), image)
 }
 
+/// Below this width of the window it is taken for a phone: the tabs have only their icons, and
+/// everything is large enough for a finger.
+pub const NARROW: f32 = 900.0;
+/// How large the interface is on a computer, against a phone.
+pub const ON_A_DESK: f32 = 0.5;
+
+/// How large to draw everything on this window.
+pub fn size(ctx: &egui::Context) -> f32 {
+    if ctx.content_rect().width() < NARROW { 1.0 } else { ON_A_DESK }
+}
+
 /// The interface's style, made ready for one egui context.
 pub struct Style {
     icons: egui::TextureHandle,
     count: usize,
+    /// The `size` that it was last put on for.
+    worn: std::cell::Cell<f32>,
 }
 
 impl Style {
     pub fn new(ctx: &egui::Context, look: Look) -> Self {
         ctx.set_fonts(fonts());
         let (names, sheet) = icon_sheet();
-        let style = Self { icons: ctx.load_texture("icons", sheet, egui::TextureOptions::NEAREST), count: names.len() };
+        let style = Self { icons: ctx.load_texture("icons", sheet, egui::TextureOptions::NEAREST), count: names.len(), worn: std::cell::Cell::new(0.0) };
         style.wear(ctx, look);
         style
     }
@@ -457,13 +470,26 @@ impl Style {
     pub fn wear(&self, ctx: &egui::Context, look: Look) {
         // Whatever the system's theme is: it is for the player to choose.
         ctx.set_theme(if look.dark { egui::Theme::Dark } else { egui::Theme::Light });
+        let k = size(ctx);
+        self.worn.set(k);
         ctx.global_style_mut(|s| {
             s.visuals = look.palette().visuals();
             for (kind, size) in [(egui::TextStyle::Small, 13.0), (egui::TextStyle::Body, 16.0), (egui::TextStyle::Button, 16.0)] {
-                s.text_styles.insert(kind, FontId::new(size, Face::Text.family()));
+                s.text_styles.insert(kind, FontId::new(size * k, Face::Text.family()));
             }
-            s.text_styles.insert(egui::TextStyle::Heading, FontId::new(24.0, Face::Title.family()));
+            let usual = egui::Spacing::default();
+            s.spacing.interact_size = usual.interact_size * k;
+            s.spacing.button_padding = usual.button_padding * k;
+            s.spacing.icon_width = usual.icon_width * k;
+            s.spacing.icon_width_inner = usual.icon_width_inner * k;
+            s.spacing.icon_spacing = usual.icon_spacing * k;
+            s.text_styles.insert(egui::TextStyle::Heading, FontId::new(24.0 * k, Face::Title.family()));
         });
+    }
+
+    /// Whether the window became a phone's or a computer's since.
+    pub fn is_outgrown(&self, ctx: &egui::Context) -> bool {
+        self.worn.get() != size(ctx)
     }
 
     pub fn pen(&self, look: Look, scale: f32) -> Pen {

@@ -56,7 +56,7 @@ its merchant is already in your village.
 | The cog by the clock | Settings: dark mode, high contrast, names on the buildings, ending the demo |
 | Drag, right-drag, scroll | Pan, rotate, zoom |
 
-The ledger on the left has five pages: People, Goods & Work, Building, Merchants and Chronicle. A guild hall adds a sixth.
+The ledger on the right has five pages: People, Goods & Work, Building, Merchants and Chronicle. A guild hall adds a sixth.
 
 - **Put up buildings, and people staff them.** Each opens posts; + and − open more or fewer. People pick jobs
   themselves: the best paid of what is open to them. Those without one gather their own food and wood.

@@ -1570,7 +1570,7 @@ mod tests {
         let mut desk = Desk::new(1_600.0, 1_800.0);
         let (now, others) = (p.town().posts(Job::Builder), p.town().posts(Job::Farmer));
         // From the middle of the job's name to the button for one more.
-        desk.click(&mut p, "Builders", 289.0);
+        desk.click(&mut p, "Builders", 144.5);
         assert_eq!((p.town().posts(Job::Builder), p.town().posts(Job::Farmer)), (now + 1, others));
 
         desk.click(&mut p, "3×", 0.0);

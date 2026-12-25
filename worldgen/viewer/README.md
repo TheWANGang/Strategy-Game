@@ -108,7 +108,8 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - The interface (`src/style.rs`) has a light and a dark look, each with a high contrast version, under Settings
   (the cog by the clock). The choice is kept between visits. A test checks the contrast of all its text: 4.5 to 1,
   and 7 to 1 for high contrast. `cargo test --profile fast draws_the_ledger -- --ignored` draws every page
-  in every look to `target/ledger`, without a GPU.
+  in every look to `target/ledger`, without a GPU. On a window 900 points wide or more everything is
+  drawn half as large as on a phone (`ON_A_DESK` in `src/style.rs`).
 - With no tool in hand, a click or a tap on a building opens a card on how it is doing (`src/town/workplace.rs`): who works there, what
   they make, use and are paid, what is in store, and what holds it back. The rules count people by job and goods by village, so where
   there are several of a kind the card gives figures for all of them together, and says so. A click on open ground or Esc closes it.

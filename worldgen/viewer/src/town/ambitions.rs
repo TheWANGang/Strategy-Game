@@ -5,9 +5,10 @@ use eframe::egui::{self, Align2, Button, Color32, Rect, Sense, Stroke, StrokeKin
 use sim::ambition::{Ambition, Ambitions, Ending, KEPT, OLD_VILLAGE_TOWNS, Realm, Suit};
 use sim::ecs::Rng;
 
-use super::ledger::{CARD, NARROW, card, heading};
+use super::ledger::{CARD, card, heading};
 use super::*;
 use crate::style::{Face, Icon, LEFT, RIGHT, suit};
+use crate::style::NARROW;
 
 /// The player's seat. The neighbours have the next ones.
 const YOU: usize = 0;
@@ -258,10 +259,10 @@ impl TownPlay {
             pen.k = ((room.x - 20.0) / CARD).min(1.0).max(pen.k);
         }
         let wide = if narrow { CARD } else { 440.0 };
-        let right = if narrow { 10.0 / pen.k } else { 26.0 };
+        let left = if narrow { 10.0 / pen.k } else { 26.0 };
         let over = if t.game.ending().is_some() { "The game has ended" } else { "Nobody else knows them" };
         let mut down = false;
-        card(ctx, pen, "ambitions", Align2::RIGHT_TOP, vec2(-right, top / pen.k), wide, |ui| {
+        card(ctx, pen, "ambitions", Align2::LEFT_TOP, vec2(left, top / pen.k), wide, |ui| {
             heading(ui, pen, over, "Your ambitions", pen.p.ink);
             pen.space(ui, 10.0);
             let most = (room.y - top - 180.0 * pen.k).max(120.0);
@@ -290,13 +291,12 @@ impl TownPlay {
         let room = ctx.content_rect().size();
         let mut pen = pen;
         let free = if room.x - covered < CARD { room.x } else { room.x - covered };
-        pen.k = pen.k.max(((free - 20.0) / 470.0).min(0.9));
+        pen.k = pen.k.max(((free - 20.0) / 470.0).min(0.9) * crate::style::size(ctx));
         let k = pen.k;
-        let left = room.x - free;
         let mut gone = now - since > RINGS_S;
         // Clear of the clock above and the tabs beside it.
         let area = egui::Area::new(egui::Id::unique("bell")).order(egui::Order::Foreground).pivot(Align2::CENTER_BOTTOM);
-        area.fixed_pos(pos2(left + free / 2.0, room.y - 40.0)).show(ctx, |ui| {
+        area.fixed_pos(pos2(free / 2.0, room.y - 40.0)).show(ctx, |ui| {
             let galley = ui.painter().layout(text, pen.font(Face::Text, 20.0), pen.p.note.text, (free - 40.0 - 90.0 * k).min(390.0 * k));
             let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 90.0 * k, galley.size().y.max(48.0 * k) + 20.0 * k), Sense::click());
             ui.painter().rect(rect, 0.0, pen.p.note.fill, Stroke::new(pen.p.width, pen.p.line), StrokeKind::Inside);
@@ -351,7 +351,7 @@ fn spread(ctx: &egui::Context, pen: Pen, id: &str, over: &str, title: &str, mut 
     let room = ctx.content_rect().size();
     let mut pen = pen;
     let wide = if room.x < ONE_COLUMN { CARD } else { FOUR_WIDE };
-    pen.k = if room.x < ONE_COLUMN { ((room.x - 20.0) / wide).min(1.0) } else { ((room.x - 40.0) / wide).min(pen.k.max(0.8)) };
+    pen.k = if room.x < ONE_COLUMN { ((room.x - 20.0) / wide).min(1.0) } else { ((room.x - 40.0) / wide).min(pen.k.max(0.8 * crate::style::size(ctx))) };
     let (p, k) = (pen.p, pen.k);
     let frame = egui::Frame::NONE.fill(p.page).stroke(Stroke::new(p.width, p.line));
     egui::Modal::new(egui::Id::unique(id)).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {

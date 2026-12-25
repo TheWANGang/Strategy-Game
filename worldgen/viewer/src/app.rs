@@ -1104,7 +1104,7 @@ impl ViewerApp {
             // In the middle of what the ledger leaves to be seen.
             if let Some(town) = &self.town {
                 cam.pan_pixels(
-                    town.covers(ui.ctx()) * 0.5 * ppp,
+                    -town.covers(ui.ctx()) * 0.5 * ppp,
                     0.0,
                     2.0 * cam.half_m / screen[0] as f32,
                 );
@@ -1403,14 +1403,14 @@ impl eframe::App for ViewerApp {
         let ctx = ui.ctx().clone();
         let look = self.look;
         if self.show_panel {
-            // Clear of the ledger while the demo is played, where it can be dragged by itself.
-            let (id, left) = match &self.town {
-                Some(town) => ("World beside the village", town.covers(&ctx) + 200.0),
+            // Clear of the clock while the demo is played, where it can be dragged by itself.
+            let (id, top) = match &self.town {
+                Some(_) => ("World beside the village", 80.0),
                 None => ("World", 12.0),
             };
             egui::Window::new("World")
                 .id(egui::Id::unique(id))
-                .default_pos([left, 12.0])
+                .default_pos([12.0, top])
                 .default_width(260.0)
                 .resizable(false)
                 .collapsible(true)
@@ -1440,11 +1440,11 @@ impl eframe::App for ViewerApp {
             .as_mut()
             .map(|t| t.show(&ctx, &self.style, &mut self.look))
             .unwrap_or_default();
-        if self.look != look {
+        if self.look != look || self.style.is_outgrown(&ctx) {
             self.style.wear(&ctx, self.look);
-            if let Some(storage) = frame.storage_mut() {
-                self.look.save(storage);
-            }
+        }
+        if self.look != look && let Some(storage) = frame.storage_mut() {
+            self.look.save(storage);
         }
         if asks.tools {
             self.show_panel = !self.show_panel;
@@ -1457,7 +1457,7 @@ impl eframe::App for ViewerApp {
         }
         let covered = self.town.as_ref().map_or(0.0, |t| t.covers(&ctx));
         egui::Area::new(ui.scope_id().with("status"))
-            .anchor(egui::Align2::LEFT_BOTTOM, [covered + 12.0, -10.0])
+            .anchor(egui::Align2::RIGHT_BOTTOM, [-covered - 12.0, -10.0])
             .interactable(false)
             .show(&ctx, |ui| {
                 ui.horizontal(|ui| {

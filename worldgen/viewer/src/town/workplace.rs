@@ -5,7 +5,7 @@
 
 use super::ledger::{building_icon, card, good_icon, heading, many};
 use super::*;
-use crate::style::Icon;
+use crate::style::{Icon, NARROW};
 use eframe::egui::{Align2, Button, Rect, vec2};
 
 const WIDE: f32 = 360.0;
@@ -61,14 +61,16 @@ impl TownPlay {
         // On a phone it is larger than the rest of the ledger, to be read with ease.
         let room = ctx.content_rect().size();
         let mut pen = pen;
-        pen.k = pen.k.max(((room.x - 20.0) / WIDE).min(room.y / 620.0).min(0.8));
+        if room.x < NARROW {
+            pen.k = pen.k.max(((room.x - 20.0) / WIDE).min(room.y / 620.0).min(0.8));
+        }
         let p = pen.p;
         let about = self.account(&b, at);
         let what = building_hint(b.kind);
         let what = what.split('\n').next().unwrap_or_default();
         let over = format!("In {}", self.villages[self.here].name.trim_end_matches(NEIGHBOUR));
         let mut close = false;
-        card(ctx, pen, "building", Align2::RIGHT_BOTTOM, vec2(-26.0, -26.0), WIDE, |ui| {
+        card(ctx, pen, "building", Align2::LEFT_BOTTOM, vec2(26.0, -26.0), WIDE, |ui| {
             let corner = ui.max_rect().right_top();
             heading(ui, pen, &over, self.standing_name(b.kind), p.ink);
             pen.space(ui, 6.0);
