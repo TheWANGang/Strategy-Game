@@ -13,13 +13,14 @@ const WIDE: f32 = 548.0;
 /// How far down the tabs start.
 const TABS: f32 = 122.0;
 /// Below this width of the window the tabs have only their icons.
-const NARROW: f32 = 900.0;
-/// The clock's cells: pause, the speeds, then these two.
+pub(super) const NARROW: f32 = 900.0;
+/// The clock's cells: pause, the speeds, then these three.
 const NAMES: usize = SPEEDS.len() + 1;
-const SETTINGS: usize = NAMES + 1;
+const AMBITIONS: usize = NAMES + 1;
+const SETTINGS: usize = AMBITIONS + 1;
 const CELLS: usize = SETTINGS + 1;
 /// How wide the card for the tool in hand is.
-const CARD: f32 = 360.0;
+pub(super) const CARD: f32 = 360.0;
 /// More at work or wanted than this is told in numbers and not scored.
 const MOST_SCORED: u32 = 10;
 /// How many notes the foot of a page has room for.
@@ -101,6 +102,7 @@ impl TownPlay {
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
         self.building_card(ctx, pen);
+        self.ambitions(ctx, pen);
         asks
     }
 
@@ -185,8 +187,12 @@ impl TownPlay {
                             ui.painter().rect_filled(bar, 0.0, cloth.text);
                         }
                     }
-                    NAMES | SETTINGS => {
-                        let icon = if n == NAMES { Icon::Sign } else { Icon::Cog };
+                    NAMES | AMBITIONS | SETTINGS => {
+                        let icon = match n {
+                            NAMES => Icon::Sign,
+                            AMBITIONS => Icon::Cards,
+                            _ => Icon::Cog,
+                        };
                         pen.icon(ui.painter(), Rect::from_center_size(middle, vec2(32.0, 32.0) * k), icon);
                     }
                     _ => _ = pen.text(ui.painter(), middle, Align2::CENTER_CENTER, format!("{:.0}×", SPEEDS[n - 1]), Face::Text, 20.0, cloth.text),
@@ -205,8 +211,12 @@ impl TownPlay {
             if button(NAMES, self.labels, hint) {
                 self.labels = !self.labels;
             }
+            if button(AMBITIONS, self.shows_ambitions(), "Your two ambitions, which only you know (C)") {
+                self.turn_up_ambitions();
+            }
             if button(SETTINGS, self.settings, "Settings") {
                 self.settings = !self.settings;
+                self.put_ambitions_down();
             }
             ui.painter().rect_stroke(rect, 0.0, Stroke::new(p.width, p.line), egui::StrokeKind::Inside);
         });

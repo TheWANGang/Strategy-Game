@@ -125,6 +125,12 @@ fn query_param(name: &str) -> Option<String> {
     }
 }
 
+fn random_seed() -> u64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64)
+}
+
 /// A short random room name, easy to read out to a friend.
 fn random_room() -> String {
     const WORDS: [&str; 16] = [
@@ -284,6 +290,8 @@ impl ViewerApp {
                 .map_or_else(Default::default, |p| resources::of_parcel(world, p));
             town.add_neighbour(self.request.seed, village, road, has, trees);
         }
+        // Another hand each time, also in the same world.
+        town.deal_ambitions(random_seed());
         self.town = Some(town);
         self.people_before = std::mem::replace(&mut self.citizens, true);
         self.show_panel = false;
@@ -611,11 +619,7 @@ impl ViewerApp {
                     ui.label("Seed");
                     ui.add(egui::DragValue::new(&mut self.request.seed).speed(1));
                     if ui.button("🎲").on_hover_text("Random seed").clicked() {
-                        self.request.seed = web_time::SystemTime::now()
-                            .duration_since(web_time::UNIX_EPOCH)
-                            .map(|d| d.as_nanos() as u64)
-                            .unwrap_or(1)
-                            % 1_000_000;
+                        self.request.seed = random_seed() % 1_000_000;
                     }
                 });
                 ui.add(egui::Slider::new(&mut self.request.players, 2..=12).text("Players"));
@@ -656,6 +660,10 @@ impl ViewerApp {
             .clicked()
         {
             self.start_rail = true;
+        }
+
+        if let Some(town) = &mut self.town {
+            town.try_ambitions(ui);
         }
 
         ui.add_enabled_ui(!playing, |ui| self.multiplayer(ui));

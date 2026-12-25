@@ -17,6 +17,7 @@ use sim::town::{
     LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
 };
 
+mod ambitions;
 mod ledger;
 mod reasons;
 mod workplace;
@@ -275,6 +276,8 @@ pub struct TownPlay {
     page: Page,
     open: bool,
     settings: bool,
+    /// Everybody's ambitions, once they are dealt.
+    table: Option<ambitions::Table>,
 }
 
 impl TownPlay {
@@ -301,6 +304,7 @@ impl TownPlay {
             page: Page::Work,
             open: true,
             settings: false,
+            table: None,
         }
     }
 
@@ -528,7 +532,7 @@ impl TownPlay {
 
     /// Lets `dt` seconds pass.
     pub fn advance(&mut self, dt: f32) {
-        if self.paused {
+        if self.paused || self.cards_wait() {
             return;
         }
         self.people_s += f64::from(dt.min(0.25) * PACES[self.speed]);
@@ -556,6 +560,11 @@ impl TownPlay {
             for d in news.delivered {
                 let what = format!("{} {} came from {}", d.amount, good_name(d.good).to_lowercase(), self.villages[d.from].name);
                 self.write(d.to, what, Tone::Good);
+            }
+            self.judge_ambitions();
+            if self.cards_wait() {
+                self.owed = 0.0;
+                break;
             }
         }
         // What could not be caught up with is let go.
@@ -616,7 +625,11 @@ impl TownPlay {
     /// Puts a line in the log, with the village's name if there are more.
     fn write(&mut self, village: usize, text: String, tone: Tone) {
         let text = if self.villages.len() > 1 { format!("{}: {text}", self.villages[village].name) } else { text };
-        self.log.push((self.county.towns[village].tick, text, tone));
+        self.tell(self.county.towns[village].tick, text, tone);
+    }
+
+    fn tell(&mut self, day: u64, text: String, tone: Tone) {
+        self.log.push((day, text, tone));
         if self.log.len() > LOG_LINES {
             self.log.remove(0);
         }
@@ -705,6 +718,12 @@ impl TownPlay {
     }
 
     pub fn keys(&mut self, i: &egui::InputState) {
+        if self.cards_wait() {
+            return;
+        }
+        if i.key_pressed(egui::Key::C) {
+            self.turn_up_ambitions();
+        }
         if i.key_pressed(egui::Key::Space) {
             self.paused = !self.paused;
         }
@@ -1757,6 +1776,139 @@ mod tests {
         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, desk.size).contains(why.1));
         desk.click(&mut p, "Tap here to put the order away", 0.0);
         assert_eq!(p.tool, None);
+    }
+
+    /// A neighbour next door, and everybody dealt their ambitions.
+    fn play_dealt(seed: u64) -> TownPlay {
+        let mut p = play();
+        p.add_neighbour(1, villages().1, vec![DVec2::ZERO, DVec2::new(1_000.0, 0.0)], Resources::default(), |_| 1.0);
+        p.deal_ambitions(seed);
+        p
+    }
+
+    fn says(all: &[(String, egui::Pos2)], what: &str) -> bool {
+        all.iter().any(|t| t.0.contains(what))
+    }
+
+    /// Picks the first two cards on the table, and keeps them.
+    fn keep_two(desk: &mut Desk, p: &mut TownPlay) {
+        for _ in 0..2 {
+            desk.click(p, "Keep this", 0.0);
+        }
+        desk.click(p, "Keep these two", 0.0);
+        assert!(!p.cards_wait());
+    }
+
+    /// Clicks a button of the World panel.
+    fn try_it(p: &mut TownPlay, text: &str) {
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let input = egui::RawInput { events, ..Default::default() };
+            words(ctx.run_ui(input, |ui| p.try_ambitions(ui)))
+        };
+        frame(Vec::new());
+        let all = frame(Vec::new());
+        let at = all.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("{text} in {all:?}")).1;
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+    }
+
+    #[test]
+    fn the_game_waits_until_two_ambitions_are_kept() {
+        for (width, height) in [(1_600.0, 900.0), (390.0, 844.0), (844.0, 390.0)] {
+            let mut p = play_dealt(4);
+            let mut desk = Desk::new(width, height);
+            p.paused = false;
+            p.advance(5.0);
+            assert_eq!(p.town().tick, 0, "nobody has chosen yet");
+            desk.click(&mut p, "Keep these two", 0.0);
+            assert!(p.cards_wait(), "two have to be picked first");
+            keep_two(&mut desk, &mut p);
+            desk.frame(&mut p, Vec::new());
+            let now = desk.frame(&mut p, Vec::new());
+            assert!(says(&now, "Your ambitions"), "{now:?}");
+            desk.click(&mut p, "Put them down", 0.0);
+            assert!(!says(&desk.frame(&mut p, Vec::new()), "Your ambitions"), "{width}");
+            p.advance(5.0);
+            assert_eq!(p.town().tick, 2);
+        }
+    }
+
+    #[test]
+    fn a_bell_tells_neither_who_nor_what_and_both_cards_end_the_game() {
+        let mut p = play_dealt(4);
+        let mut desk = Desk::new(1_600.0, 900.0);
+        keep_two(&mut desk, &mut p);
+        p.put_ambitions_down();
+        try_it(&mut p, "Fulfil one of neighbour 1's");
+        desk.frame(&mut p, Vec::new());
+        let now = desk.frame(&mut p, Vec::new());
+        assert!(says(&now, "A bell rings"), "{now:?}");
+        assert_eq!(p.log.last().map(|l| l.1.as_str()), Some("A bell rings across the map: somebody has fulfilled an ambition"));
+        assert!(!p.log.iter().any(|l| l.1.contains("You fulfilled")), "{:?}", p.log);
+
+        try_it(&mut p, "Fulfil your first");
+        assert!(p.log.iter().any(|l| l.1.starts_with("You fulfilled an ambition")), "{:?}", p.log);
+        assert!(!p.cards_wait());
+        try_it(&mut p, "Fulfil your second");
+        assert!(p.cards_wait() && p.paused);
+        desk.frame(&mut p, Vec::new());
+        let end = desk.frame(&mut p, Vec::new());
+        for what in ["You won", "What you were after", "What Millbrook was after", "Not fulfilled"] {
+            assert!(says(&end, what), "{what} in {end:?}");
+        }
+        desk.click(&mut p, "Carry on in it", 0.0);
+        assert!(!p.cards_wait());
+        p.paused = false;
+        p.advance(5.0);
+        assert!(p.town().tick > 0, "the world goes on");
+    }
+
+    #[test]
+    fn at_the_latest_finish_the_cards_are_turned_over_too() {
+        let mut p = play_dealt(4);
+        keep_two(&mut Desk::new(1_600.0, 900.0), &mut p);
+        try_it(&mut p, "Fulfil one of neighbour 1's");
+        try_it(&mut p, "Call the latest finish");
+        assert!(p.cards_wait());
+        assert_eq!(p.log.last().map(|l| l.1.as_str()), Some("The game ended. Millbrook fulfilled the most."));
+    }
+
+    /// `cargo test --profile fast draws_the_ambitions -- --ignored`, then see `target/ledger`.
+    #[test]
+    #[ignore = "makes pictures"]
+    fn draws_the_ambitions() {
+        let dir = std::path::Path::new("target/ledger");
+        std::fs::create_dir_all(dir).expect("a place for them");
+        let sizes = [("desktop", [1600, 900], false, false), ("phone", [390, 844], false, false), ("sideways", [844, 390], false, false), ("dark", [1600, 900], true, false), ("contrast", [1024, 640], false, true)];
+        std::thread::scope(|s| {
+            for (name, size, dark, high_contrast) in sizes {
+                s.spawn(move || {
+                    let shoot = |p: &mut TownPlay, what: &str| {
+                        let mut look = Look { dark, high_contrast };
+                        crate::style::shot::shoot(&dir.join(format!("ambitions-{name}-{what}.png")), size, look, |ctx, style| {
+                            p.show(ctx, style, &mut look);
+                        });
+                    };
+                    let mut p = play_dealt(4);
+                    shoot(&mut p, "1-deal");
+                    let mut desk = Desk::new(size[0] as f32, size[1] as f32);
+                    for _ in 0..2 {
+                        desk.click(&mut p, "Keep this", 0.0);
+                    }
+                    shoot(&mut p, "2-picked");
+                    desk.click(&mut p, "Keep these two", 0.0);
+                    shoot(&mut p, "3-own");
+                    p.put_ambitions_down();
+                    try_it(&mut p, "Fulfil your first");
+                    shoot(&mut p, "4-bell");
+                    try_it(&mut p, "Fulfil your second");
+                    shoot(&mut p, "5-end");
+                });
+            }
+        });
     }
 
     /// A picture of the interface in every look, for judging it without a GPU:
