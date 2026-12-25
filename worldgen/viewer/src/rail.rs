@@ -1353,15 +1353,17 @@ impl RailPlay {
 
     fn on_station(&self, st: &RailStation, at: DVec2) -> bool {
         let d = at - self.node_pos(st.node);
-        // Ports sit a throat out along any heading, so the whole station disc is a hit.
-        if d.length() <= st.kind.throat_m() + 12.0 {
+        // Preview ports sit a throat out along the join, which may not be the stored
+        // heading. The disc covers those ports and a snap past them, so a click on the
+        // visible ghost end still finishes the line.
+        if d.length() <= st.kind.throat_m() + SNAP_M {
             return true;
         }
         let along = DVec2::new(
             (yaw_rad(st.yaw_mrad) as f64).cos(),
             (yaw_rad(st.yaw_mrad) as f64).sin(),
         );
-        d.dot(along).abs() <= st.kind.throat_m() + 8.0
+        d.dot(along).abs() <= st.kind.throat_m() + SNAP_M
             && d.dot(DVec2::new(-along.y, along.x)).abs() <= 40.0
     }
 
@@ -2248,6 +2250,91 @@ mod tests {
         play.click(&world, cell_m, &[]);
         assert_eq!(play.doc.edges.len(), 1, "notice={}", play.notice);
         assert!(play.draft_handles.is_empty());
+    }
+
+    #[test]
+    fn clicking_beside_the_preview_port_joins_the_station() {
+        let world = crate::world::generate("frontier", 7, 6, 0, &crate::world::Shape::default())
+            .expect("world");
+        let cell_m = 100.0;
+        let land = |x: f64, z: f64| {
+            world
+                .terrain
+                .index((x / cell_m).floor() as i64, (z / cell_m).floor() as i64)
+                .is_some_and(|i| world.terrain.is_land(i))
+        };
+        let mut found = None;
+        'z: for z in (800..4000).step_by(200) {
+            for x in (800..4000).step_by(200) {
+                if !land(x as f64, z as f64) {
+                    continue;
+                }
+                for dz in [400, 600, 800] {
+                    let (x2, z2) = (x, z + dz);
+                    if land(x2 as f64, z2 as f64) {
+                        found = Some((
+                            DVec2::new(x as f64, z as f64),
+                            DVec2::new(x2 as f64, z2 as f64),
+                        ));
+                        break 'z;
+                    }
+                }
+            }
+        }
+        let (a, b) = found.expect("north-south land");
+        let mut play = RailPlay::new("frontier".into(), 7, 0);
+        play.tool = Tool::Station(StationKind::MediumPassenger);
+        play.hover = Some(a);
+        play.click(&world, cell_m, &[]);
+        play.hover = Some(b);
+        play.click(&world, cell_m, &[]);
+        play.tool = Tool::Track;
+        play.hover = Some(a);
+        play.click(&world, cell_m, &[]);
+        play.hover = Some(b);
+        let ghost = play.track_preview(&world, cell_m, &[]).expect("ghost");
+        assert!(!ghost.illegal, "preview should be a legal join");
+        let join = play.resolve_join(
+            play.doc.stations[0].node,
+            play.draft_from_end,
+            play.doc.stations[1].node,
+            1,
+            &world,
+            cell_m,
+            &[],
+        );
+        let preview_port = b + join.b_axis * StationKind::MediumPassenger.throat_m();
+        let ghost_end = *ghost.line.points.last().unwrap();
+        for at in [
+            b,
+            ghost_end,
+            preview_port,
+            preview_port + join.b_axis * 24.0,
+            preview_port - join.b_axis * 24.0,
+            b + DVec2::new(20.0, -15.0),
+        ] {
+            let mut p2 = RailPlay::new("frontier".into(), 7, 0);
+            p2.tool = Tool::Station(StationKind::MediumPassenger);
+            p2.hover = Some(a);
+            p2.click(&world, cell_m, &[]);
+            p2.hover = Some(b);
+            p2.click(&world, cell_m, &[]);
+            p2.tool = Tool::Track;
+            p2.hover = Some(a);
+            p2.click(&world, cell_m, &[]);
+            p2.hover = Some(b);
+            let _ = p2.track_preview(&world, cell_m, &[]);
+            p2.hover = Some(at);
+            p2.click(&world, cell_m, &[]);
+            assert_eq!(
+                p2.doc.edges.len(),
+                1,
+                "click {at:?} should join; notice={} handles={}",
+                p2.notice,
+                p2.draft_handles.len()
+            );
+            assert!(p2.draft_handles.is_empty());
+        }
     }
 
     #[test]
