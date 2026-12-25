@@ -83,6 +83,8 @@ pub enum Heard {
     Brought(Matter),
     /// Nobody answered it in time.
     Lapsed(Matter),
+    /// The council settled it without the crown ([`County::let_council_settle`]).
+    Settled(Matter, Answer),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,6 +97,12 @@ pub(super) struct Council {
 }
 
 impl Matter {
+    /// Whether the council can settle it by itself. The border is the crown's, and so is who stays.
+    #[must_use]
+    pub const fn is_small(self) -> bool {
+        !matches!(self, Self::Border { .. } | Self::Leave(_))
+    }
+
     /// The towns it is about.
     #[must_use]
     pub fn towns(self) -> Vec<usize> {
@@ -314,10 +322,33 @@ impl County {
                 }
             }
         }
+        self.settle_small(&mut out);
         (out, left)
     }
 
-    fn bring(&mut self, matter: Matter) -> Heard {
+    /// Settles what is small, if the council may. It gives what is asked for where that costs
+    /// little, and has the crown pay for a road rather than take sides.
+    pub(super) fn settle_small(&mut self, out: &mut Vec<Heard>) {
+        if !self.council_settles() {
+            return;
+        }
+        let small = self.council.waiting.iter().map(|b| b.matter);
+        let small: Vec<Matter> = small.filter(|m| m.is_small()).collect();
+        for m in small {
+            let most = self.towns[self.seat()].treasury() / SPENDS;
+            let ways = [Answer::Pay, Answer::Yes, Answer::No].into_iter();
+            let mut ways = ways.filter(|a| m.answers().contains(a));
+            let Some(a) = ways.find(|a| self.outcome(m, *a).coins <= most) else {
+                continue;
+            };
+            if self.answer(m, a).is_ok() {
+                out.retain(|h| *h != Heard::Brought(m));
+                out.push(Heard::Settled(m, a));
+            }
+        }
+    }
+
+    pub(super) fn bring(&mut self, matter: Matter) -> Heard {
         let days = self
             .turn_days
             .saturating_mul(ANSWER_TURNS)
@@ -365,7 +396,10 @@ impl County {
             .collect();
         let mut all = Vec::new();
         for k in spoken.iter().copied() {
-            all.extend(self.asks_for_food(k, &own));
+            // Common stores see to it without being asked.
+            if !self.shares_stores() {
+                all.extend(self.asks_for_food(k, &own));
+            }
         }
         for k in spoken.iter().copied().filter(|k| *k != self.seat()) {
             let t = &self.towns[k];
@@ -387,13 +421,28 @@ impl County {
     }
 
     fn asks_for_food(&self, town: usize, own: &[usize]) -> Option<Matter> {
-        let days = |k: usize| {
-            let has: u32 = Good::FOOD
-                .iter()
-                .map(|g| self.towns[k].stock().get(*g))
-                .sum();
-            has / self.towns[k].population().max(1)
-        };
+        let (from, good, amount) = self.food_for(town, own)?;
+        Some(Matter::Food {
+            town,
+            from,
+            good,
+            amount,
+        })
+    }
+
+    fn food_days(&self, town: usize) -> u32 {
+        let t = &self.towns[town];
+        let has: u32 = Good::FOOD.iter().map(|g| t.stock().get(*g)).sum();
+        has / t.population().max(1)
+    }
+
+    pub(super) fn has_plenty(&self, town: usize) -> bool {
+        self.food_days(town) >= PLENTY_DAYS
+    }
+
+    /// From where food could come for a town that is short of it, and what and how much.
+    pub(super) fn food_for(&self, town: usize, own: &[usize]) -> Option<(usize, Good, u32)> {
+        let days = |k: usize| self.food_days(k);
         if days(town) >= HUNGRY_DAYS {
             return None;
         }
@@ -404,12 +453,7 @@ impl County {
             .max_by_key(|g| self.towns[from].stock().get(*g))?;
         let asks = self.towns[town].population() * ASKS_DAYS;
         let amount = asks.min(self.towns[from].stock().get(good) / 2);
-        (days(from) >= PLENTY_DAYS && amount > 0).then_some(Matter::Food {
-            town,
-            from,
-            good,
-            amount,
-        })
+        (self.has_plenty(from) && amount > 0).then_some((from, good, amount))
     }
 
     /// Where crafts and tools are made they would have a toll, and where there is only a trading
