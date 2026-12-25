@@ -79,7 +79,7 @@ pub(super) struct Desktop {
     /// The open windows, the first one opened first.
     pub(super) windows: Vec<Page>,
     /// The same, of those about all towns at once.
-    far: Vec<Page>,
+    pub(super) far: Vec<Page>,
     /// Only the heading of the drawer is to be seen.
     folded: bool,
     /// Something has happened since the chronicle was last open.
@@ -240,6 +240,7 @@ impl TownPlay {
         } else {
             self.building_card(ctx, pen);
         }
+        self.court_card(ctx, pen);
         self.loyalty_card(ctx, pen);
         self.settlers_card(ctx, pen);
         self.report_card(ctx, pen);
@@ -261,7 +262,7 @@ impl TownPlay {
             let line = rect.top() + 23.0 * k;
             let (title, about) = if self.desk.away {
                 let n = self.ours().count() as u32;
-                (format!("Your {}", rank_name(self.county.rank())), many(n, "town", "towns"))
+                (self.realm_name(), many(n, "town", "towns"))
             } else {
                 let v = &self.villages[self.here];
                 (v.name.clone(), v.climate.name().to_string())
@@ -439,12 +440,13 @@ impl TownPlay {
                         }
                         let (rect, response) = ui.allocate_exact_size(vec2(step, high), Sense::click());
                         let hard = is_hard(t);
-                        banner(ui.painter(), pen.dressed(v.dress), rect, &v.name, Flown { on: turned == Some(n), hot: response.hovered(), hard });
+                        banner(ui.painter(), pen.dressed(v.dress), rect, &v.name, Flown { on: turned == Some(n), hot: response.hovered(), hard, cloth: self.realm_colour() });
                         if unfurl == Some(n) {
                             response.scroll_to_me(Some(egui::Align::Center));
                         }
                         let how = if t.population() == 0 { "Nobody lives here".to_string() } else { format!("{}, {}% happy", many(t.population(), "person", "people"), t.happiness().get() / 10) };
                         let loyal = self.county.loyalty(n).map_or(String::new(), |l| format!(", {}% loyal", l.get() / 10));
+                        let loyal = if self.county.crown().is_some() && n == self.county.seat() { ", your capital".into() } else { loyal };
                         let worry = if hard { "\nLife is too hard there" } else { "" };
                         if response.on_hover_text(format!("{how}{loyal}{worry}\nV: the next town")).clicked() {
                             go = Some(n);
@@ -1000,6 +1002,8 @@ struct Flown {
     on: bool,
     hot: bool,
     hard: bool,
+    /// Of the kingdom, if there is one.
+    cloth: Option<Color32>,
 }
 
 /// Whether a town has none of a good that it uses, or soon will.
@@ -1172,7 +1176,7 @@ fn banner(painter: &egui::Painter, pen: Pen, at: Rect, name: &str, how: Flown) {
     };
     halves(px + if how.on { px } else { 0.0 }, p.line);
     halves(if how.on { px } else { 0.0 }, if how.on || how.hot { GOLD_LINE } else { p.hem.fill });
-    halves(-px, p.banner.fill);
+    halves(-px, how.cloth.unwrap_or(p.banner.fill));
     let hem = cloth.shrink(px);
     pen.edging(&painter.with_clip_rect(Rect::from_min_max(hem.min, pos2(hem.right(), hem.top() + 12.0 * k)).intersect(painter.clip_rect())), hem.x_range(), hem.top() - px);
     let emblem = pos2(cloth.center().x, cloth.top() + 27.0 * k);

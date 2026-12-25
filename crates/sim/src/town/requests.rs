@@ -140,7 +140,7 @@ impl County {
     /// for that they did not before.
     pub(super) fn review_requests(&mut self) -> Vec<Request> {
         let mut new = Vec::new();
-        let stage = self.towns.first().map_or(Stage::default(), Town::stage);
+        let stage = self.towns[self.seat()].stage();
         for k in 0..self.towns.len() {
             let is_time = self.towns[k].tick % ASKS_EVERY == FIRST_ASKS;
             if self.is_players(k) || !is_time {

@@ -22,10 +22,11 @@ pub(super) enum MapView {
     People,
     Wants,
     Waterways,
+    Borders,
 }
 
 impl MapView {
-    pub(super) const ALL: [Self; 4] = [Self::Resources, Self::People, Self::Wants, Self::Waterways];
+    pub(super) const ALL: [Self; 5] = [Self::Resources, Self::People, Self::Wants, Self::Waterways, Self::Borders];
 
     fn looks(self) -> (&'static str, Icon, &'static str) {
         match self {
@@ -33,6 +34,7 @@ impl MapView {
             Self::People => ("People", Icon::Community, "How many live where"),
             Self::Wants => ("Wants", Icon::Connection, "What towns ask for or run out of"),
             Self::Waterways => ("Waterways", Icon::Boat, "Water that a boat could use"),
+            Self::Borders => ("Borders", Icon::Sign, "Whose land is whose"),
         }
     }
 }
@@ -193,10 +195,16 @@ impl TownPlay {
         (self.views.shows, self.views.only) = (view, None);
     }
 
+    /// One town alone has no borders to look at.
+    fn there_are(&self) -> &'static [MapView] {
+        let n = if self.county.rank() > Rank::Town { MapView::ALL.len() } else { MapView::ALL.len() - 1 };
+        &MapView::ALL[..n]
+    }
+
     /// The next view, or none after the last.
     pub(super) fn next_view(&mut self) {
         let next = self.views.shows.map_or(0, |v| v as usize + 1);
-        self.show_view(MapView::ALL.get(next).copied());
+        self.show_view(self.there_are().get(next).copied());
     }
 
     #[cfg(test)]
@@ -243,12 +251,17 @@ impl TownPlay {
             _ => over(DARK, FAINT),
         };
         let mut all: Vec<Color32> = survey.lands.iter().map(of_land).collect();
+        if view == MapView::Borders {
+            for (n, c) in all.iter_mut().enumerate() {
+                *c = self.holds(n).map_or(*c, |own| over(own, 190));
+            }
+        }
         for (k, t) in self.county.towns.iter().enumerate() {
             let Some(p) = survey.parcel_at(self.villages[k].hearth) else { continue };
             match view {
                 MapView::People => all[p] = over(RAMP[crowd(t.population())], 190),
                 MapView::Wants => all[p] = over(wanting(&self.wants(k)), 190),
-                MapView::Resources | MapView::Waterways => {}
+                MapView::Resources | MapView::Waterways | MapView::Borders => {}
             }
         }
         all
@@ -303,6 +316,7 @@ impl TownPlay {
                     self.town_marks(painter, pen, view, k, to_screen(self.villages[k].hearth) + vec2(0.0, 31.0 * pen.k));
                 }
             }
+            MapView::Borders => {}
             MapView::Waterways => {
                 for r in &survey.rivers {
                     let line: Vec<Pos2> = r.line.iter().map(|p| to_screen(*p)).collect();
@@ -403,7 +417,7 @@ impl TownPlay {
         if phone && (self.settings || self.cards_wait() || self.open) {
             return;
         }
-        let along = (NEXT_BUTTON * (MapView::ALL.len() - 1) as f32 + BUTTON) * k;
+        let along = (NEXT_BUTTON * (self.there_are().len() - 1) as f32 + BUTTON) * k;
         let (corner, at, size) = if phone {
             (Align2::LEFT_TOP, screen.left_top() + vec2(26.0, 88.0) * k, vec2(along, BUTTON * k))
         } else {
@@ -411,7 +425,7 @@ impl TownPlay {
         };
         let mut picked = None;
         fixed(ctx, "map views", corner, at, size, |ui, rect| {
-            for (n, view) in MapView::ALL.into_iter().enumerate() {
+            for (n, view) in self.there_are().iter().copied().enumerate() {
                 let off = NEXT_BUTTON * n as f32 * k;
                 let at = Rect::from_min_size(rect.min + if phone { vec2(off, 0.0) } else { vec2(0.0, off) }, Vec2::splat(BUTTON * k));
                 let (name, icon, hint) = view.looks();
@@ -450,6 +464,13 @@ impl TownPlay {
                     pen.words(ui, format!("A new town takes {}", founding_cost()), Face::Italic, 16.0, pen.p.dim);
                 }
                 MapView::Wants => self.wants_told(ui, pen),
+                MapView::Borders => {
+                    for (colour, whose) in self.borders_told() {
+                        swatch(ui, pen, colour, &whose);
+                    }
+                    let text = if self.realm_colour().is_some() { "One border goes round all towns, and the land between them" } else { "Each town has a border of its own, and takes its land along if it leaves" };
+                    pen.words(ui, text, Face::Italic, 16.0, pen.p.dim);
+                }
                 MapView::Waterways => {
                     swatch(ui, pen, OPEN, "Joined to the sea");
                     swatch(ui, pen, APART, "Cut off from the sea");
