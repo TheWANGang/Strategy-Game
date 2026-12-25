@@ -28,6 +28,7 @@ mod hand;
 mod ledger;
 mod reasons;
 mod towns;
+mod views;
 mod workplace;
 
 use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, ParcelState, Purpose, Site};
@@ -39,6 +40,7 @@ pub use desk::{FAR_M, Land, Map, View};
 use hall::duty_name;
 use ledger::Page;
 use towns::Scout;
+pub use views::Survey;
 
 /// How long a day lasts at normal speed.
 const DAY_S: f32 = 2.0;
@@ -336,6 +338,7 @@ pub struct TownPlay {
     wide: f32,
     /// What only a computer has.
     desk: desk::Desktop,
+    views: views::Views,
     /// Everybody's ambitions, once they are dealt.
     table: Option<ambitions::Table>,
 }
@@ -369,6 +372,7 @@ impl TownPlay {
             settings: false,
             wide: 0.0,
             desk: desk::Desktop::default(),
+            views: views::Views::default(),
             table: None,
         }
     }
@@ -896,6 +900,9 @@ impl TownPlay {
         }
         if i.key_pressed(egui::Key::N) {
             self.labels = !self.labels;
+        }
+        if i.key_pressed(egui::Key::M) {
+            self.next_view();
         }
         if i.key_pressed(egui::Key::V) {
             self.go_to((self.here + 1) % self.villages.len());
@@ -2799,6 +2806,91 @@ mod tests {
         assert_eq!(time_of_year(4 * SEASON_DAYS - 1), "Year 1, late winter");
         assert_eq!(time_of_year(4 * SEASON_DAYS), "Year 2, early spring");
         assert_eq!(date(4 * SEASON_DAYS + 14), "Year 2, summer 3");
+    }
+
+    /// A world of three parcels beside each other, 1 km each: the first town's, free land with
+    /// stone, and the sea, with a river from the second into it.
+    fn a_survey() -> Survey {
+        Survey::plain([Resources::default().and(Resource::Fish), Resources::default().and(Resource::Stone)])
+    }
+
+    /// The colour of a view at a place, as it is drawn.
+    fn seen_at(p: &mut TownPlay, desk: &Desk, x: f64) -> egui::Color32 {
+        p.colour_view(&desk.ctx);
+        p.view_colour(DVec2::new(x, 0.0)).expect("a view is open")
+    }
+
+    #[test]
+    fn a_view_opens_from_its_button_and_with_a_key_and_asks_for_the_world_once() {
+        for size in [(1_600.0, 900.0), (390.0, 844.0)] {
+            let mut p = play();
+            p.open = false;
+            let mut desk = Desk::new(size.0, size.1);
+            let shows = |desk: &mut Desk, p: &mut TownPlay, text: &str| {
+                desk.frame(p, Vec::new());
+                desk.frame(p, Vec::new()).iter().any(|t| t.0 == text)
+            };
+            assert!(!p.wants_survey() && !shows(&mut desk, &mut p, "Resources"));
+            let press = |p: &mut TownPlay| {
+                let mut i = egui::InputState::default();
+                i.events.push(egui::Event::Key { key: egui::Key::M, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::default() });
+                p.keys(&i);
+            };
+            press(&mut p);
+            assert!(p.wants_survey() && p.take_view_opened() && !p.take_view_opened());
+            p.set_survey(a_survey());
+            assert!(!p.wants_survey() && shows(&mut desk, &mut p, "Resources") && shows(&mut desk, &mut p, "in none of your towns"));
+            for name in ["People", "Wants", "Waterways"] {
+                press(&mut p);
+                assert!(shows(&mut desk, &mut p, name), "{name} at {size:?}");
+                assert!(!p.take_view_opened(), "it is far off already");
+            }
+            press(&mut p);
+            p.colour_view(&desk.ctx);
+            assert!(p.view_colour(DVec2::ZERO).is_none(), "after the last there is none");
+        }
+    }
+
+    #[test]
+    fn land_is_coloured_by_what_the_view_is_about() {
+        let mut p = play_hopeful(5);
+        let desk = Desk::new(1_600.0, 900.0);
+        let (town, free, sea) = (100.0, 1_500.0, 2_500.0);
+        p.villages[0].hearth = DVec2::new(town, 0.0);
+        p.set_survey(a_survey());
+        p.next_view();
+        assert_eq!(seen_at(&mut p, &desk, town), seen_at(&mut p, &desk, free), "one resource each");
+        assert_eq!(seen_at(&mut p, &desk, sea), egui::Color32::TRANSPARENT);
+        p.pick_out(Some(Resource::Stone));
+        assert_ne!(seen_at(&mut p, &desk, town), seen_at(&mut p, &desk, free));
+
+        p.next_view();
+        let few = seen_at(&mut p, &desk, town);
+        assert_ne!(few, seen_at(&mut p, &desk, free));
+        p.county.towns[0] = play_hopeful(100).county.towns.remove(0);
+        assert_ne!(seen_at(&mut p, &desk, town), few, "it follows the town");
+
+        p.next_view();
+        p.next_view();
+        assert_ne!(seen_at(&mut p, &desk, sea), egui::Color32::TRANSPARENT);
+        assert_ne!(seen_at(&mut p, &desk, sea), seen_at(&mut p, &desk, free));
+    }
+
+    #[test]
+    fn what_a_town_asks_for_is_among_the_wants() {
+        let mut p = play_trading();
+        let mut desk = Desk::new(1_600.0, 900.0);
+        p.set_survey(a_survey());
+        p.next_view();
+        p.next_view();
+        p.next_view();
+        let mut told = |p: &mut TownPlay| {
+            desk.frame(p, Vec::new());
+            desk.frame(p, Vec::new()).into_iter().map(|t| t.0).collect::<Vec<_>>()
+        };
+        assert!(!told(&mut p).iter().any(|t| t == "Stone"));
+        assert!(p.county.ask(0, Good::Stone, 60));
+        assert!(told(&mut p).iter().any(|t| t == "Stone"));
     }
 
     /// Pictures of the interface, for judging it without a GPU:
