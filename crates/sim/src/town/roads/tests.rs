@@ -1,5 +1,5 @@
 use super::super::county::County;
-use super::super::{Good, Plot, Resources, Stock, Town};
+use super::super::{Good, Plot, Stock, Town};
 use super::*;
 
 fn town() -> Town {
