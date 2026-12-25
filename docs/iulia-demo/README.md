@@ -60,7 +60,8 @@ its merchant is already in your village.
 
 The tabs on the left are People, Work, Stores, Merchants and Chronicle. A guild hall adds one. The buildings are in the drawer
 below them. The panel over them is about the town in the middle of the view, and everything takes that town's style, which for
-now goes by its climate. Zoom out and it sums up all your towns. Go close to land where nobody lives, and a card says what is
+now goes by its climate. Zoom out and it sums up all your towns, with
+a balance sheet of what each earns, who lives there, how many can read and how happy they are; click a town's name in it to go there. Go close to land where nobody lives, and a card says what is
 there and which towns a new one would be joined to.
 
 On a narrow window, as on a phone, all this is in a ledger on the right instead, which L folds away.

@@ -2132,6 +2132,51 @@ mod tests {
     }
 
     #[test]
+    fn far_off_the_books_of_all_towns_are_laid_side_by_side() {
+        let mut p = play_busy();
+        // A town of the player's beside the neighbour, which has no line.
+        p.county.towns.push(Town::with(1, plots_of(&villages().0, |_| 1.0), 4, Stock::new(640, 480, 160)));
+        let mut v = Village::new(0, villages().0, None);
+        (v.name, v.hearth) = ("Oakham".into(), DVec2::new(3_000.0, 0.0));
+        p.villages.push(v);
+        let mut desk = Desk::new(1_600.0, 900.0);
+        p.look_at(over(500.0, 250.0, 2_000.0));
+        desk.frame(&mut p, Vec::new());
+        let all = desk.frame(&mut p, Vec::new());
+        let has = |all: &[(String, egui::Pos2)], what: &str| all.iter().any(|t| t.0 == what);
+        let line = |name: &str| -> Vec<String> {
+            let is_name = |t: &&(String, egui::Pos2)| t.0 == name && t.1.y > 110.0;
+            let y = all.iter().find(is_name).unwrap_or_else(|| panic!("{name} in {all:?}")).1.y;
+            let mut row: Vec<_> = all.iter().filter(|t| (t.1.y - y).abs() < 9.0 && t.1.x > 220.0).collect();
+            row.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+            row.into_iter().map(|t| t.0.clone()).collect()
+        };
+        for (name, k) in [("Ashby", 0), ("Oakham", 2)] {
+            let (t, b) = (&p.county.towns[k], p.county.towns[k].books());
+            let [sales, tax, trade, paid] = [i64::from(b.sales), i64::from(b.tax), i64::from(b.sold) - i64::from(b.bought), -i64::from(b.paid)];
+            let mut wants = vec![name.to_string(), t.population().to_string(), format!("{}%", t.educated() * 100 / t.population()), format!("{}%", t.happiness().get() / 10)];
+            wants.extend([sales, tax, trade, paid, sales + tax + trade + paid].map(|n| if n == 0 { "0".to_string() } else { signed(n) }));
+            assert_eq!(line(name), wants);
+        }
+        let (net, _) = p.yesterday();
+        assert_eq!((line("All together")[1].clone(), line("All together").pop()), ((p.county.towns[0].population() + 4).to_string(), Some(signed(net))));
+        assert!(!has(&all, "Millbrook") && !has(&all, "Stores"), "{all:?}");
+
+        // It stays closed once it has been, and a name goes there.
+        desk.click(&mut p, "×", 0.0);
+        desk.frame(&mut p, Vec::new());
+        assert!(!has(&desk.frame(&mut p, Vec::new()), "All together"));
+        desk.click(&mut p, "Balance sheet", 0.0);
+        let now = desk.frame(&mut p, Vec::new());
+        let oakham = now.iter().find(|t| t.0 == "Oakham" && t.1.y > 110.0).expect("its line").1;
+        desk.click_at(&mut p, oakham);
+        assert_eq!((p.here, p.desk.away), (2, false));
+        desk.frame(&mut p, Vec::new());
+        let now = desk.frame(&mut p, Vec::new());
+        assert!(!has(&now, "Balance sheet") && has(&now, "Stores"), "{now:?}");
+    }
+
+    #[test]
     fn tabs_open_windows_and_the_drawer_has_the_buildings() {
         let mut p = play_busy();
         let mut desk = Desk::new(1_600.0, 900.0);
@@ -2364,6 +2409,8 @@ mod tests {
                 p.open_page(Page::Merchants);
                 shoot(&mut p, "pc-many-towns", usual, PC);
                 p.look_at(over(500.0, 250.0, 2_000.0));
+                p.county.step();
+                p.county.step();
                 shoot(&mut p, "pc-realm", usual, PC);
                 p.look_at(over(30_000.0, 0.0, 300.0));
                 p.set_land(Some(Land { parcel: 7, has: Resources::default().and(Resource::Stone).and(Resource::Fish), climate: Climate::Boreal, town: None, beside: vec![0, 1] }));

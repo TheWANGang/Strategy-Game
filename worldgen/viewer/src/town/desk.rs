@@ -76,6 +76,8 @@ pub(super) struct Desktop {
     pub(super) away: bool,
     /// The open windows, the first one opened first.
     pub(super) windows: Vec<Page>,
+    /// The balance sheet has been closed. It is open at first.
+    pub(super) shut_books: bool,
     /// Only the heading of the drawer is to be seen.
     folded: bool,
     /// Something has happened since the chronicle was last open.
@@ -185,6 +187,10 @@ impl TownPlay {
     }
 
     pub(super) fn open_page(&mut self, page: Page) {
+        if page == Page::Realm {
+            self.desk.shut_books = false;
+            return;
+        }
         (self.page, self.open) = (page, true);
         if page == Page::Building {
             self.desk.folded = false;
@@ -207,6 +213,10 @@ impl TownPlay {
             let top = if self.is_ours() { self.drawer(ctx, pen) } else { ctx.content_rect().bottom() };
             self.desk_tabs(ctx, pen, top, &notes);
             self.windows(ctx, pen, top, &notes);
+        } else {
+            let bottom = ctx.content_rect().bottom();
+            self.desk_tabs(ctx, pen, bottom, &notes);
+            self.windows(ctx, pen, bottom, &notes);
         }
         self.minimap(ctx, pen);
         let asks = if self.settings {
@@ -292,8 +302,75 @@ impl TownPlay {
         self.ours().next().map_or(0, Town::treasury)
     }
 
+    /// What each of the player's towns earns and costs in a day, who lives there, how many of
+    /// them can read and how happy they are, and all that together.
+    pub(super) fn balance_sheet(&mut self, ui: &mut Ui, pen: Pen) {
+        let p = pen.p;
+        pen.space(ui, 6.0);
+        let mut row = pen.row(ui, 47.0);
+        let end = row.width();
+        row.icon(0.0, Icon::Coin);
+        row.left(41.0, "In the treasury", Face::Text, 19.0, p.ink).on_hover_text("One for all your towns");
+        row.right(end, format!("{} coins", self.treasury() / COIN), Face::Bold, 24.0, p.ink);
+
+        // Where each column ends, from the right.
+        let ends = [630.0, 555.0, 465.0, 380.0, 290.0, 195.0, 95.0, 0.0].map(|x| end - x);
+        let mut row = pen.bare_row(ui, 32.0);
+        row.left(0.0, "yesterday", Face::Italic, 16.0, p.dim);
+        let heads = [
+            ("people", "Who lives there"),
+            ("can read", "The share of them who can. They work 10% faster"),
+            ("happy", "How happy they are on average"),
+            ("sales", "What people spent at the market"),
+            ("tax", "On their savings"),
+            ("merchants", "What they paid, less what they were paid"),
+            ("salaries", "What everybody who works was paid"),
+            ("income", "All that came in, less what went out"),
+        ];
+        for ((name, hint), at) in heads.into_iter().zip(ends) {
+            row.right(at, name, Face::Italic, 16.0, p.dim).on_hover_text(hint);
+        }
+
+        let ours: Vec<usize> = (0..self.villages.len()).filter(|n| self.county.is_players(*n)).collect();
+        let mut sum = Account::default();
+        let mut go = None;
+        let line = |row: &mut crate::style::Row, a: &Account, face: Face| {
+            let parts = [a.sales, a.tax, a.trade, -a.paid];
+            row.right(ends[0], a.people, face, 18.0, p.ink);
+            row.right(ends[1], a.literacy(), face, 18.0, p.ink);
+            row.right(ends[2], a.happiness(), face, 18.0, p.ink);
+            let money = |n: i64| if n == 0 { "0".to_string() } else { signed(n) };
+            for (n, at) in parts.into_iter().zip(&ends[3..]) {
+                row.right(*at, money(n), face, 17.0, if n == 0 { p.dim } else { p.ink });
+            }
+            let income = parts.iter().sum::<i64>();
+            let tone = match income {
+                0 => Tone::Plain,
+                1.. => Tone::Good,
+                _ => Tone::Poor,
+            };
+            row.right(ends[7], money(income), Face::Bold, 18.0, p.tone(tone));
+        };
+        for n in ours {
+            let a = Account::of(&self.county.towns[n]);
+            let mut row = pen.row(ui, 38.0);
+            let name = row.left(0.0, &self.villages[n].name, Face::Bold, 18.0, p.ink).interact(Sense::click());
+            if name.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Go there").clicked() {
+                go = Some(n);
+            }
+            line(&mut row, &a, Face::Text);
+            sum = sum.and(a);
+        }
+        let mut row = pen.bare_row(ui, 42.0);
+        row.left(0.0, "All together", Face::Bold, 18.0, p.ink);
+        line(&mut row, &sum, Face::Bold);
+        if let Some(n) = go {
+            self.go_to(n);
+        }
+    }
+
     /// What the treasury gained or lost yesterday, and out of what.
-    fn yesterday(&self) -> (i64, String) {
+    pub(super) fn yesterday(&self) -> (i64, String) {
         let sum = |of: fn(&Books) -> u32| self.ours().map(|t| i64::from(of(&t.books()))).sum::<i64>();
         let parts = [("sales", sum(|b| b.sales)), ("savings tax", sum(|b| b.tax)), ("merchants", sum(|b| b.sold) - sum(|b| b.bought)), ("salaries", -sum(|b| b.paid))];
         let said = parts.iter().filter(|(_, n)| *n != 0).map(|(what, n)| format!("{} {what}", signed(*n)));
@@ -435,7 +512,7 @@ impl TownPlay {
     fn desk_tabs(&mut self, ctx: &Context, pen: Pen, bottom: f32, notes: &[Note]) {
         let k = pen.k;
         let screen = ctx.content_rect();
-        let here: Vec<Page> = Page::TABS.into_iter().filter(|p| self.has_window(*p)).collect();
+        let here: Vec<Page> = Page::TABS.into_iter().chain([Page::Realm]).filter(|p| self.has_window(*p)).collect();
         let top = screen.top() + TABS_TOP * k;
         // Closer together where there is less room.
         let step = ((bottom - top - 8.0 * k) / here.len() as f32).clamp(44.0 * k, 70.0 * k);
@@ -445,7 +522,7 @@ impl TownPlay {
         let amiss = notes.iter().any(|n| n.tone == Tone::Poor);
         fixed(ctx, "tabs", Align2::LEFT_TOP, pos2(screen.left(), top), size, |ui, rect| {
             for (n, page) in here.into_iter().enumerate() {
-                let on = self.desk.windows.contains(&page);
+                let on = self.is_open(page);
                 let out = if on { TAB_OUT * k } else { 0.0 };
                 let tab = Rect::from_min_size(pos2(rect.left(), rect.top() + n as f32 * step), vec2(TAB.x * k + out, high));
                 let (name, icon, _) = page.looks();
@@ -469,29 +546,44 @@ impl TownPlay {
             }
         });
         match toggle {
-            Some((page, true)) => self.desk.windows.retain(|p| *p != page),
+            Some((page, true)) => self.close_page(page),
             Some((page, false)) => self.open_page(page),
             None => {}
         }
     }
 
     fn has_window(&self, page: Page) -> bool {
+        if self.desk.away || page == Page::Realm {
+            return self.desk.away && page == Page::Realm;
+        }
         self.page_is_here(page) && (page != Page::Work || self.is_ours())
+    }
+
+    fn is_open(&self, page: Page) -> bool {
+        if page == Page::Realm { !self.desk.shut_books } else { self.desk.windows.contains(&page) }
+    }
+
+    fn close_page(&mut self, page: Page) {
+        self.desk.shut_books |= page == Page::Realm;
+        self.desk.windows.retain(|p| *p != page);
     }
 
     /// `floor` is where the drawer begins.
     fn windows(&mut self, ctx: &Context, pen: Pen, floor: f32, notes: &[Note]) {
-        self.desk.news &= !self.desk.windows.contains(&Page::Chronicle);
+        self.desk.news &= self.desk.away || !self.desk.windows.contains(&Page::Chronicle);
         let room = ctx.content_rect().width() / pen.k;
         let mut x = WINDOW.x;
-        for (n, page) in self.desk.windows.clone().into_iter().enumerate() {
-            if !self.has_window(page) {
+        let mut all = self.desk.windows.clone();
+        all.push(Page::Realm);
+        for (n, page) in all.into_iter().enumerate() {
+            if !self.has_window(page) || !self.is_open(page) {
                 continue;
             }
             let wide = match page {
                 Page::Work => 610.0,
                 Page::Stores => 582.0,
                 Page::Chronicle => 460.0,
+                Page::Realm => 850.0,
                 _ => 500.0,
             };
             let title = match page {
@@ -502,7 +594,7 @@ impl TownPlay {
             let at = if x + wide < room { vec2(x, WINDOW.y) } else { WINDOW + NEXT_WINDOW * n as f32 };
             x += wide + 10.0;
             if window(ctx, pen, page, title, Place { at, wide, floor }, |ui| self.window_page(ui, pen, page, notes)) {
-                self.desk.windows.retain(|p| *p != page);
+                self.close_page(page);
             }
         }
     }
@@ -827,6 +919,49 @@ impl TownPlay {
         if to.is_some() {
             self.desk.to_view = to;
         }
+    }
+}
+
+/// A line of the balance sheet, of yesterday.
+#[derive(Clone, Copy, Default)]
+struct Account {
+    people: u32,
+    readers: u32,
+    /// Of everybody together, in tenths of a percent.
+    happy: u64,
+    sales: i64,
+    tax: i64,
+    /// With merchants.
+    trade: i64,
+    paid: i64,
+}
+
+impl Account {
+    fn of(t: &Town) -> Self {
+        let b = t.books();
+        let [sales, tax, sold, bought, paid] = [b.sales, b.tax, b.sold, b.bought, b.paid].map(i64::from);
+        Self { people: t.population(), readers: t.educated(), happy: u64::from(t.happiness().get()) * u64::from(t.population()), sales, tax, trade: sold - bought, paid }
+    }
+
+    fn and(self, a: Self) -> Self {
+        Self {
+            people: self.people + a.people,
+            readers: self.readers + a.readers,
+            happy: self.happy + a.happy,
+            sales: self.sales + a.sales,
+            tax: self.tax + a.tax,
+            trade: self.trade + a.trade,
+            paid: self.paid + a.paid,
+        }
+    }
+
+    /// On average, where a town counts for as much as it has people.
+    fn happiness(&self) -> String {
+        if self.people == 0 { "–".into() } else { format!("{}%", self.happy / u64::from(self.people) / 10) }
+    }
+
+    fn literacy(&self) -> String {
+        if self.people == 0 { "–".into() } else { format!("{}%", self.readers * 100 / self.people) }
     }
 }
 

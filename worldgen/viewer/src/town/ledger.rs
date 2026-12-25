@@ -37,6 +37,8 @@ pub(super) enum Page {
     Merchants,
     Hall,
     Chronicle,
+    /// Of all the player's towns together, and only while none is turned to.
+    Realm,
 }
 
 impl Page {
@@ -54,6 +56,7 @@ impl Page {
             Self::Merchants => ("Merchants", Icon::Connection, Part::Merchants),
             Self::Hall => ("The Hall", Icon::Hall, Part::Hall),
             Self::Chronicle => ("Chronicle", Icon::Read, Part::Chronicle),
+            Self::Realm => ("Balance sheet", Icon::Coin, Part::Goods),
         }
     }
 }
@@ -323,6 +326,7 @@ impl TownPlay {
             Page::Merchants => self.trade(ui, pen),
             Page::Hall => self.hall_page(ui, pen),
             Page::Chronicle => self.chronicle(ui, pen, notes),
+            Page::Realm => self.balance_sheet(ui, pen),
         }
     }
 
