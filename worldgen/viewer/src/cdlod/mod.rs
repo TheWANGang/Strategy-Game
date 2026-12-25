@@ -3350,7 +3350,8 @@ fn hearth_site(
     const REACH: i64 = 9;
     const ROOM: i64 = 3;
     let t = &world.terrain;
-    let channels = settlement::channel_cells(rivers, scale.cell_m);
+    let r = REACH + ROOM;
+    let channels = settlement::channel_cells(rivers, scale.cell_m, [sx - r, sy - r], [sx + r, sy + r]);
     let dry = |x: i64, y: i64, i: usize| {
         !settlement::open_water(t, i)
             && t.flags[i] & (flags::IS_RIVER | flags::IS_COAST) == 0
