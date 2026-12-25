@@ -51,6 +51,8 @@ enum Over {
 struct Look {
     /// Where the band was.
     from: DVec2,
+    /// The day it was then: which turn they are somewhere in goes by that.
+    day: u64,
     at: DVec2,
     change: Change,
     found: Result<Found, Barrier>,
@@ -288,7 +290,7 @@ impl BandPlay {
         self.journey.walked(self.band.way().count());
         let now = self.band.parts();
         self.foreseen.turns.retain(|t| t.part > now);
-        if now.is_multiple_of(u64::from(PARTS)) {
+        if now % u64::from(PARTS) == 0 {
             self.foreseen = foresee(&self.band, &self.journey, self.turn_days());
         }
     }
@@ -390,9 +392,11 @@ impl BandPlay {
             return;
         };
         let from = point(self.band.at());
-        let near = |l: &Look| l.change.at(at) == change && l.at.distance(at) < MOVED_M && l.from.distance(from) < MOVED_M;
-        if !self.look.as_ref().is_some_and(near) {
-            self.look = Some(Look { from, at, change, found: self.try_out(change) });
+        let day = self.band.day();
+        let near = |l: &Look| l.change.at(at) == change && l.at.distance(at) < MOVED_M && l.from.distance(from) < MOVED_M && l.day == day;
+        // (Letting go puts it just where the pointer is.)
+        if (self.held && !pressed) || !self.look.as_ref().is_some_and(near) {
+            self.look = Some(Look { from, day, at, change, found: self.try_out(change) });
         }
     }
 
@@ -615,8 +619,8 @@ impl BandPlay {
         let resting = !self.is_running() && self.asking.is_none();
         if self.selected && resting && !self.stale {
             for ab in &self.reach {
-                painter.line_segment(ab.map(&to_screen), egui::Stroke::new(3.5, egui::Color32::from_black_alpha(70)));
-                painter.line_segment(ab.map(&to_screen), egui::Stroke::new(1.5, egui::Color32::from_white_alpha(170)));
+                painter.line_segment(ab.map(&to_screen), egui::Stroke::new(5.0, egui::Color32::from_black_alpha(100)));
+                painter.line_segment(ab.map(&to_screen), egui::Stroke::new(2.5, egui::Color32::from_white_alpha(220)));
             }
         }
         if let Some(o) = self.offered() {
@@ -625,7 +629,7 @@ impl BandPlay {
             for line in &lines {
                 let line = on_screen(line.clone());
                 painter.line(line.clone(), egui::Stroke::new(5.0, egui::Color32::from_black_alpha(80)));
-                painter.line(line, egui::Stroke::new(if hot { 3.5 } else { 2.0 }, if hot { OTHER } else { OTHER.gamma_multiply(0.75) }));
+                painter.line(line, egui::Stroke::new(if hot { 4.5 } else { 3.0 }, OTHER));
             }
             // Where it is furthest from the other, so that the two are not taken for each other.
             let theirs: Vec<DVec2> = self.journey.lines(self.at()).concat();
@@ -685,7 +689,7 @@ impl BandPlay {
             painter.circle(at, 9.0, if t.wading { FORD } else { LINE }, egui::Stroke::new(1.5, egui::Color32::BLACK));
             pen.text(painter, at, egui::Align2::CENTER_CENTER, k + 1, Face::Bold, 13.0, egui::Color32::BLACK);
             if t.wading {
-                label(painter, pen, at + egui::vec2(0.0, 22.0), "The turn ends in the river".into(), Tone::Poor);
+                label(painter, pen, at - egui::vec2(0.0, 24.0), "The turn ends in the river".into(), Tone::Poor);
             }
         }
     }
@@ -914,7 +918,8 @@ mod tests {
         assert!(p.can_hold());
         points(p, from, false, true);
         p.hold();
-        points(p, to, false, true);
+        points(p, to - 5.0, false, true);
+        points(p, to, false, false);
         p.let_go();
     }
 
@@ -1019,6 +1024,16 @@ mod tests {
         p.next();
         run(&mut p, 60.0);
         assert!(!p.band.is_walking() && p.said.is_some());
+        // In camp for a turn, what is pointed at is still counted from now.
+        let there = DVec2::new(1_530.0, 2_020.0);
+        points(&mut p, there, false, false);
+        p.next();
+        run(&mut p, 5.0);
+        points(&mut p, there, false, false);
+        run(&mut p, 60.0);
+        points(&mut p, there, false, false);
+        let shown = p.look.as_ref().and_then(|l| l.found.as_ref().ok()).expect("a way");
+        assert_eq!(shown.foreseen.turns.iter().map(|t| t.part).collect::<Vec<_>>(), [u64::from(5 * TURN_DAYS * PARTS)]);
     }
 
     #[test]
