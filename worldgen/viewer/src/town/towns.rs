@@ -219,7 +219,7 @@ impl TownPlay {
     /// Who looks after a town, in a few words.
     fn kept_by(&self, town: usize) -> String {
         let t = &self.county.towns[town];
-        match (t.hall().and_then(Hall::title), t.leader()) {
+        match (self.title_of(town), t.leader()) {
             (Some(title), _) => format!("{} {}", title_name(title), self.keepers_name(town)),
             (None, Some(_)) => format!("{} leads the settlers", self.keepers_name(town)),
             (None, None) if t.hall().is_some() => "Nobody keeps the hall".into(),
@@ -337,13 +337,15 @@ impl TownPlay {
     /// What each mayor or keeper should work towards.
     fn aims(&mut self, ui: &mut Ui, pen: Pen, towns: &[usize]) -> Option<usize> {
         let (mut to, mut order) = (None, None);
+        self.decrees(ui, pen);
         pen.band(ui, "What each should work towards", Part::Hall)
             .on_hover_text("It counts on every page they look after, along with what they are like. People are kept warm and fed first");
         for k in towns {
-            let t = &self.county.towns[*k];
             if self.town_row(ui, pen, *k, &self.kept_by(*k), &[], &[]) {
                 to = Some(*k);
             }
+            self.governor_of(ui, pen, *k);
+            let t = &self.county.towns[*k];
             let Some(h) = t.hall().filter(|h| h.keeper().is_some()) else {
                 let text = match (t.hall(), t.leader()) {
                     (Some(_), _) => "Some there would keep the hall: turn to it to choose.",
@@ -359,7 +361,7 @@ impl TownPlay {
             for (n, aim) in Aim::ALL.into_iter().enumerate() {
                 let (icon, name, _) = aim_looks(aim);
                 let word = name.split(' ').next_back().unwrap_or(name);
-                let word = if aim == Aim::Happiness { "Happiness".to_string() } else { upper_first(word) };
+                let word = if aim == Aim::Happiness { "Happy".to_string() } else { upper_first(word) };
                 let on = h.aim() == Some(aim);
                 let button = |ui: &mut Ui| small_plaque(ui, pen, icon, &word, on);
                 if row.put(n as f32 * (each + 8.0), vec2(each, 38.0), button).on_hover_text(name).clicked() {

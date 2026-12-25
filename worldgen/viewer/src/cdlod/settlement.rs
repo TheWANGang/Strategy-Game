@@ -516,7 +516,8 @@ impl Behind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParcelState {
     pub purpose: Purpose,
-    /// How far it is built up, in percent: 0 is unused ground.
+    /// How far it is built up, in percent: 0 is unused ground. Only a governor's hall is more than
+    /// finished ([`GOVERNORS_LEVEL`]).
     pub level: u8,
     /// How well it is kept, in percent: 100 is sound, 0 has gone to ruin.
     pub condition: u8,
@@ -986,7 +987,7 @@ impl Settlement {
     /// Changes one parcel; unknown ones are ignored. The picture follows as it is eased.
     pub fn set_parcel(&mut self, parcel: usize, state: ParcelState) {
         let Some(p) = self.parcels.get_mut(parcel) else { return };
-        p.state = ParcelState { level: state.level.min(100), condition: state.condition.min(100), ..state };
+        p.state = ParcelState { level: state.level.min(GOVERNORS_LEVEL), condition: state.condition.min(100), ..state };
         p.lay_yard();
         self.join_up();
     }
@@ -3346,9 +3347,12 @@ fn build_schoolhouse(out: &mut Pieces, t: &Parcel) {
 
 /// The level at which a guild hall is finished. From there on it grows into a town hall.
 pub const HALL_LEVEL: u8 = 56;
+/// The same for a governor's hall, which a town hall grows into.
+pub const GOVERNORS_LEVEL: u8 = 120;
 
 /// A tall tiled hall behind a paved court. As a town hall it has two wings behind it, an arcade on
 /// either side of the door and a bell tower over it: one more at each quarter of the way there.
+/// A governor's has a range across the back as well, which closes the yard between the wings.
 fn build_guild_hall(out: &mut Pieces, t: &Parcel) {
     let s = HOUSE_SCALE;
     let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
@@ -3365,6 +3369,7 @@ fn build_guild_hall(out: &mut Pieces, t: &Parcel) {
     let (front, back) = (hall.y - width * 0.5, hall.y + width * 0.5);
     let long = (4.8 * s).min(h.y - back - 1.0 * s);
     let wide = 3.8 * s;
+    let between = length - wide * 2.0;
     for (k, side) in [(0u32, -1.0), (1, 1.0)] {
         let own = seed ^ (k + 1).wrapping_mul(0x85EB_CA77);
         let wing = Volume { x: side * (length - wide) * 0.5, y: back + long * 0.5, turn: std::f64::consts::FRAC_PI_2, length: long, width: wide, wall: 3.6 * s, pitch: 0.75 };
@@ -3376,6 +3381,9 @@ fn build_guild_hall(out: &mut Pieces, t: &Parcel) {
     let wide = 2.6 * s;
     let tower = Volume { x: 0.0, y: front - wide * 0.5, turn: 0.0, length: wide, width: wide, wall: 9.4 * s, pitch: 1.5 };
     push_volume(out, on, &tower, House { hip: 1.0, roof: Roof::Slate, chimney: false, seed: seed ^ 0x72, span: Span::from(0.88), trim: Trim::NONE, ..look });
+    let deep = 3.4 * s;
+    let range = Volume { x: 0.0, y: back + long - deep * 0.5, turn: 0.0, length: between, width: deep, wall: 3.0 * s, pitch: 0.75 };
+    push_volume(out, on, &range, House { chimney: false, door: false, seed: seed ^ 0x73, span: Span::from(1.05), trim: Trim::NONE, ..look });
 }
 
 /// A blacksmith's: a low slated forge of stone with a stack that stands well over it and always
@@ -4562,7 +4570,9 @@ pub(super) mod tests {
                 // (A townhouse takes the place of a cottage.)
                 let adds = grown.windows(2).all(|w| w[0] <= w[1]) && grown[4] >= 3;
                 check(purpose == Purpose::Townhouse || adds, &format!("grows {grown:?}"));
-                let done = stands(&mut a, s.parcel, ParcelState::sound(purpose, 100));
+                let most = if purpose == Purpose::Hall { GOVERNORS_LEVEL } else { 100 };
+                let done = stands(&mut a, s.parcel, ParcelState::sound(purpose, most));
+                check(purpose != Purpose::Hall || done.len() == grown[4] + 1, "a governor's hall has no range");
                 check(done.iter().all(House::is_up), "not finished");
                 let p = &a.parcels[s.parcel];
                 for (k, h) in done.iter().enumerate() {
@@ -4576,7 +4586,7 @@ pub(super) mod tests {
                         check(false, &format!("{:?} {:.0}x{:.0} runs into {:?} {:.0}x{:.0}", h.kind, h.length, h.width, o.kind, o.length, o.width));
                     }
                 }
-                let ruin = stands(&mut a, s.parcel, ParcelState { condition: 25, ..ParcelState::sound(purpose, 100) });
+                let ruin = stands(&mut a, s.parcel, ParcelState { condition: 25, ..ParcelState::sound(purpose, most) });
                 check(ruin.len() == done.len(), "a ruin is all still there");
                 check(ruin.iter().all(|h| h.ruin > 0.45 && !h.is_sound()), "sound as a ruin");
                 stands(&mut a, s.parcel, ParcelState::sound(purpose, 0));

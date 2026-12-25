@@ -120,6 +120,10 @@ on one page, once you have two.
   settlers leads the new village: they build a guild hall and keep it, until you take a page back.
 - **To look after several towns,** zoom out. Work tells how long food and wood last in each, and on The Hall you say what each
   should work towards.
+- **A mayor can govern other towns.** Zoom out, open The Hall and choose a governor under a town that has a guild hall. It is
+  then run their way, and so is every village founded from it. In time their hall grows another range.
+- **To want something of all towns at once,** decree it there: food in store, more houses, a church for each, lower taxes and
+  more. Up to three hold at a time. What you set by hand, or ask of one town, counts for more.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A town's banner has a red mark when life there is too hard.
 - Hover over things for their numbers.
@@ -140,13 +144,13 @@ on one page, once you have two.
 | Prices that follow supply and demand | Done |
 | Food that goes bad | Done, but not on the road |
 | People choosing their jobs | Done |
-| Decrees and laws | Not started: posts are opened by number, and most buildings placed by hand |
+| Decrees and laws | Ten decrees for all towns, three at a time, where somebody looks after the page. Laws are not started |
 | Refugees | Not started: people who leave just disappear |
 | Townsfolk tier: townhouses and all its buildings, jobs and demands | Done, except wine and mead |
 | Schoolhouses | Done |
 | Urbanised fields | Done |
 | Clerics, universities | Not started: only teachers get a high education, by themselves |
-| Guild hall, its keeper and the town hall | Done, up to mayor. Governors are not started |
+| Guild hall, its keeper and the town hall | Done, up to governor. Loyalty is not started |
 | Towns whose mayors found more, and a ledger of all of them | Done |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |

@@ -12,10 +12,11 @@
 //! found another, joined to it by a road ([`County::found`]). A merchant comes along, who then
 //! trades between all of them ([`super::merchants`]).
 
+use super::decrees::{Decree, Standing};
 use super::merchants::{Deal, Merchant};
 use super::requests::Request;
 use super::{BuildingKind, FIRST_PEOPLE, FIRST_STOCK, Good, Plot, Resources, Stock, Town};
-use crate::ecs::Fnv;
+use crate::ecs::{Fnv, StateHash};
 
 /// How far goods get along a road in a day, in metres.
 pub const METRES_A_DAY: u32 = 200;
@@ -95,6 +96,8 @@ pub struct News {
     pub deals: Vec<Deal>,
     /// What neighbours ask for from now on.
     pub asked: Vec<Request>,
+    /// The decrees that are done with.
+    pub done: Vec<Decree>,
 }
 
 /// The villages and what is on the roads between them.
@@ -110,6 +113,9 @@ pub struct County {
     pub(super) requests: Vec<Request>,
     /// The numbers of the villages that are not the player's.
     neighbours: Vec<usize>,
+    /// Each town that was given to a governor, and the town the governor is mayor of.
+    pub(super) given: Vec<(usize, usize)>,
+    pub(super) decrees: Vec<Standing>,
 }
 
 impl County {
@@ -123,6 +129,8 @@ impl County {
             merchants: Vec::new(),
             requests: Vec::new(),
             neighbours: Vec::new(),
+            given: Vec::new(),
+            decrees: Vec::new(),
         }
     }
 
@@ -320,6 +328,7 @@ impl County {
     /// One day in every village, and on the road: what gets there in the evening can be used
     /// from the next day on. Merchants come and go last.
     pub fn step(&mut self) -> News {
+        self.pass_word();
         let mut events = Vec::new();
         // The player has one treasury: it goes round the villages, and all know what is in it.
         let mut treasury = self.towns.first().map_or(0, Town::treasury);
@@ -360,11 +369,14 @@ impl County {
         events.extend(self.keepers_send());
         let asked = self.review_requests();
         self.think_of_settlers();
+        events.extend(self.govern());
+        let done = self.count_houses(&events);
         News {
             events,
             delivered,
             deals: self.trade(),
             asked,
+            done,
         }
     }
 
@@ -407,6 +419,11 @@ impl County {
                 h.write_u32(m.cargo.get(g));
             }
         }
+        for (town, seat) in &self.given {
+            h.write_u64(*town as u64);
+            h.write_u64(*seat as u64);
+        }
+        self.decrees.hash_into(&mut h);
         h.finish()
     }
 }
