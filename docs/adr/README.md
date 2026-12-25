@@ -73,6 +73,7 @@ or computed goes in sim.
 | [0042](presentation/0042-what-to-pre-bake-cache-or-draw-live.md) | presentation | What to pre-bake, cache or draw live | Accepted | world viewer |
 | [0043](game-design/0043-the-hall-and-its-keeper.md) | game-design | The guild hall and its keeper | Proposed | `sim`, presentation |
 | [0044](game-design/0044-wading-rivers-costs-food.md) | game-design | Wading a river costs food | Proposed | `sim`, presentation |
+| [0045](game-design/0045-trade-routes-by-land-and-water.md) | game-design | Trade routes by land and water | Proposed | `sim`, presentation |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |
