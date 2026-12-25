@@ -142,10 +142,12 @@ pub enum BuildingKind {
     Schoolhouse,
     /// A lane through a field, with small plots along it for other buildings.
     Urban,
+    /// Where somebody keeps the village's ledger for the player ([`super::hall`]).
+    GuildHall,
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::House,
         Self::Farm,
         Self::Orchard,
@@ -165,6 +167,7 @@ impl BuildingKind {
         Self::Blacksmith,
         Self::Schoolhouse,
         Self::Urban,
+        Self::GuildHall,
     ];
 
     /// How far the player must have come to build it. The first townhouse is what gets them
@@ -205,7 +208,7 @@ impl BuildingKind {
             Self::House | Self::Townhouse => 24,
             Self::Farm | Self::Orchard | Self::AnimalFarm => 20,
             Self::WoodcuttersHut | Self::HuntsmansCabin | Self::Fishery => 16,
-            Self::Church => 90,
+            Self::Church | Self::GuildHall => 90,
             Self::TradingPost => 60,
             Self::Quarry | Self::IronMine => 30,
             Self::Brewery
@@ -229,6 +232,7 @@ impl BuildingKind {
             | Self::Urban => 0,
             Self::Farm | Self::Orchard | Self::AnimalFarm => 10,
             Self::Church
+            | Self::GuildHall
             | Self::Quarry
             | Self::IronMine
             | Self::Brewery
@@ -274,7 +278,9 @@ impl BuildingKind {
             Self::IronMine => Some((Job::Miner, 10)),
             Self::Blacksmith => Some((Job::Smith, 2)),
             Self::Schoolhouse => Some((Job::Teacher, 2)),
-            Self::House | Self::TradingPost | Self::Townhouse | Self::Urban => None,
+            Self::House | Self::TradingPost | Self::Townhouse | Self::Urban | Self::GuildHall => {
+                None
+            }
         }
     }
 
@@ -298,8 +304,15 @@ impl BuildingKind {
             | Self::Townhouse
             | Self::Alehouse
             | Self::Schoolhouse
-            | Self::Urban => None,
+            | Self::Urban
+            | Self::GuildHall => None,
         }
+    }
+
+    /// Whether a village has one at most.
+    #[must_use]
+    pub const fn is_only_one(self) -> bool {
+        matches!(self, Self::GuildHall)
     }
 
     /// Whether it can only stand by water.
@@ -341,7 +354,8 @@ impl BuildingKind {
             | Self::Townhouse
             | Self::Alehouse
             | Self::Schoolhouse
-            | Self::Urban => 0,
+            | Self::Urban
+            | Self::GuildHall => 0,
         }
     }
 
