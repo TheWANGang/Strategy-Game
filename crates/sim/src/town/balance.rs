@@ -243,7 +243,10 @@ pub mod roads {
     pub const CART_ROAD_CARRIES: u32 = 120;
     /// How many goods a boat takes on a trip, how many times as far it gets in a day as goods on a
     /// track, how many can sail a lane, and what one takes: wood, and days.
-    pub const BOAT_CARRIES: u32 = 300;
+    pub const BOAT_CARRIES: u32 = 400;
+    /// How many days it is loaded before it sails, and the fewest that it is at sea.
+    pub const BOAT_LOADS_DAYS: u32 = 1;
+    pub const LEAST_AT_SEA_DAYS: u32 = 4;
     pub const BOATS_GO_FURTHER: u32 = 3;
     pub const MOST_BOATS: u32 = 4;
     pub const BOAT_WOOD: u32 = 60;

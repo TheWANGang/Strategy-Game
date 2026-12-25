@@ -16,6 +16,7 @@ pub use super::balance::county::*;
 use super::council::{Council, Heard};
 use super::crown::Crown;
 use super::decrees::{Decree, Standing};
+use super::lanes::Aboard;
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
 use super::requests::Request;
@@ -40,6 +41,8 @@ pub struct Shipment {
     pub pays: u32,
     /// The roads and lanes it takes, by their numbers in [`County::roads`].
     pub way: Vec<usize>,
+    /// The boats that take it over those lanes.
+    pub(super) aboard: Vec<Aboard>,
 }
 
 /// Why goods were not sent. Nothing has changed then.
@@ -440,6 +443,9 @@ impl County {
             }
             for k in &s.way {
                 h.write_u64(*k as u64);
+            }
+            for a in &s.aboard {
+                a.hash_into(&mut h);
             }
         }
         for r in &self.requests {

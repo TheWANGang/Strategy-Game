@@ -7,7 +7,8 @@
 
 use super::Good;
 use super::county::{County, Shipment};
-use super::roads::{NO_LONGER_THAN, Road};
+use super::lanes::Aboard;
+use super::roads::{BOAT_CARRIES, BOAT_LOADS_DAYS, NO_LONGER_THAN, Road, RoadKind};
 use crate::ecs::Fnv;
 
 /// Nobody looks further ahead than this for when goods would be there (days).
@@ -56,15 +57,15 @@ type Reached = (usize, u32, Option<(usize, usize)>);
 /// The quickest way from one village to another, as the numbers of the roads on it, and how long it
 /// is as metres of track. Of ways that are as quick, always the same one.
 fn quickest(roads: &[Road], from: usize, to: usize) -> Option<(Vec<usize>, u32)> {
-    quickest_by(roads, from, to, Road::is_open)
+    quickest_by(roads, from, to, |r, _| r.is_open())
 }
 
-/// The same, over those roads that `may` be taken.
+/// The same, over those roads that `may` be taken from a village.
 fn quickest_by(
     roads: &[Road],
     from: usize,
     to: usize,
-    may: impl Fn(&Road) -> bool,
+    may: impl Fn(&Road, usize) -> bool,
 ) -> Option<(Vec<usize>, u32)> {
     let mut far: Vec<Reached> = vec![(from, 0, None)];
     let mut done: Vec<usize> = Vec::new();
@@ -76,7 +77,7 @@ fn quickest_by(
         }
         done.push(at);
         for (k, r) in roads.iter().enumerate() {
-            let Some(next) = r.other_end(at).filter(|_| may(r)) else {
+            let Some(next) = r.other_end(at).filter(|_| may(r, at)) else {
                 continue;
             };
             let there = metres.saturating_add(r.as_track());
@@ -99,41 +100,121 @@ fn quickest_by(
 }
 
 /// Finds room for `amount` goods today: on the quickest way, and what is too much for that on the
-/// next, unless that is far longer. Returns how many go by which roads, and how long each way is
-/// as metres of track.
-fn spread(roads: &mut [Road], from: usize, to: usize, amount: u32) -> Vec<(u32, Vec<usize>, u32)> {
+/// next, unless that is far longer.
+fn spread(roads: &mut [Road], from: usize, to: usize, amount: u32) -> Vec<Part> {
     let mut parts = Vec::new();
     let Some((_, best)) = quickest(roads, from, to).filter(|_| from != to) else {
         return parts;
     };
     let mut left = amount;
     while left > 0 {
-        let way = quickest_by(roads, from, to, |r| r.is_open() && r.room() > 0);
+        let way = quickest_by(roads, from, to, |r, at| r.is_open() && r.takes_from(at));
         let Some((way, metres)) = way else { break };
         if metres > best.saturating_mul(NO_LONGER_THAN) {
             break;
         }
-        let room = way.iter().map(|k| roads[*k].room()).min().unwrap_or(0);
-        let n = room.min(left);
-        if n == 0 {
+        let Some(part) = book(roads, from, way, left) else {
             break;
-        }
-        for k in &way {
-            roads[*k].used += n;
-        }
-        left -= n;
-        parts.push((n, way, metres));
+        };
+        left -= part.amount;
+        parts.push(part);
     }
     parts
 }
 
-/// Lets as much of what waits go as the roads still carry today. Returns what goes, by which roads
-/// and how far. Loads of which nothing is left stay where they were.
-fn let_go(roads: &mut [Road], waiting: &mut [Load]) -> Vec<(Load, Vec<usize>, u32)> {
+/// Goods that set out together by one way.
+struct Part {
+    amount: u32,
+    way: Vec<usize>,
+    /// Until they are there.
+    days: u32,
+    aboard: Vec<Aboard>,
+}
+
+/// Takes the room for as many of `amount` goods as a way has today, in one boat on each lane.
+/// None if a boat on it would be gone before they are at the dock.
+fn book(roads: &mut [Road], from: usize, way: Vec<usize>, amount: u32) -> Option<Part> {
+    let (mut at, mut n) = (from, amount);
+    // The day on which they are at the last dock, and how far they have come from there.
+    let (mut days, mut metres) = (0, 0u32);
+    let mut boats = Vec::new();
+    for &k in &way {
+        let r = &roads[k];
+        if r.kind == RoadKind::Lane {
+            let there = days + metres.div_ceil(super::county::METRES_A_DAY);
+            let boat = r.boat_for(at, there)?;
+            let b = r.fleet()[boat];
+            let sails = if b.waits > 0 {
+                b.waits
+            } else {
+                there + BOAT_LOADS_DAYS
+            };
+            n = n.min(BOAT_CARRIES - b.load);
+            boats.push((
+                Aboard {
+                    lane: k,
+                    boat,
+                    trip: b.trips,
+                },
+                sails,
+            ));
+            (days, metres) = (sails + r.at_sea(), 0);
+        } else {
+            n = n.min(r.room());
+            metres = metres.saturating_add(r.as_track());
+        }
+        at = r.other_end(at)?;
+    }
+    if n == 0 {
+        return None;
+    }
+    for &k in &way {
+        if roads[k].kind != RoadKind::Lane {
+            roads[k].used += n;
+        }
+    }
+    for (a, sails) in &boats {
+        let b = &mut roads[a.lane].fleet[a.boat];
+        b.waits = *sails;
+        b.load += n;
+    }
+    Some(Part {
+        amount: n,
+        way,
+        days: (days + metres.div_ceil(super::county::METRES_A_DAY)).max(1),
+        aboard: boats.into_iter().map(|b| b.0).collect(),
+    })
+}
+
+/// Has boats come for what is left behind.
+fn call_boats(roads: &mut [Road], from: usize, to: usize, goods: u32) {
+    let (way, _) = quickest(roads, from, to).unwrap_or_default();
+    let mut at = from;
+    for k in way {
+        if roads[k].kind == RoadKind::Lane {
+            roads[k].call_boats(at, goods);
+        }
+        at = roads[k].other_end(at).unwrap_or(at);
+    }
+}
+
+fn next_morning(roads: &mut [Road]) {
+    for r in roads {
+        r.used = 0;
+        r.sail();
+    }
+}
+
+/// Lets as much of what waits go as the roads and boats still take today. Returns what goes, and
+/// how. Loads of which nothing is left stay where they were.
+fn let_go(roads: &mut [Road], waiting: &mut [Load]) -> Vec<(Load, Part)> {
     let mut gone = Vec::new();
     for load in waiting.iter_mut() {
-        for (n, way, metres) in spread(roads, load.from, load.to, load.amount) {
-            gone.push((load.split(n), way, metres));
+        for part in spread(roads, load.from, load.to, load.amount) {
+            gone.push((load.split(part.amount), part));
+        }
+        if load.amount > 0 {
+            call_boats(roads, load.from, load.to, load.amount);
         }
     }
     gone
@@ -177,23 +258,41 @@ impl County {
         self.away(from, to).map(days_over)
     }
 
-    /// How much can go from one village to another in a day, if nothing else is on the roads.
+    /// How much can go from one village to another in a day, one with another, if nothing else is
+    /// on the roads.
     #[must_use]
     pub fn carries(&self, from: usize, to: usize) -> Option<u32> {
         let mut roads = self.roads.clone();
         for r in &mut roads {
             r.used = 0;
         }
-        self.away(from, to)?;
-        let parts = spread(&mut roads, from, to, u32::MAX);
-        Some(parts.iter().map(|p| p.0).sum())
+        let best = self.away(from, to)?;
+        let mut all = 0;
+        while let Some((way, metres)) =
+            quickest_by(&roads, from, to, |r, _| r.is_open() && r.room() > 0)
+        {
+            let n = way.iter().map(|k| roads[*k].room()).min().unwrap_or(0);
+            if n == 0 || metres > best.saturating_mul(NO_LONGER_THAN) {
+                break;
+            }
+            for k in &way {
+                roads[*k].used += n;
+            }
+            all += n;
+        }
+        Some(all)
     }
 
     /// How much more can go from one village to another today.
     pub(super) fn room_today(&self, from: usize, to: usize) -> Option<u32> {
         self.away(from, to)?;
         let parts = spread(&mut self.roads.clone(), from, to, u32::MAX);
-        Some(parts.iter().map(|p| p.0).sum())
+        Some(parts.iter().map(|p| p.amount).sum())
+    }
+
+    /// There are more goods to go than there was room for today.
+    pub(super) fn call_boats(&mut self, from: usize, to: usize) {
+        call_boats(&mut self.roads, from, to, 1);
     }
 
     /// Days until all of `amount` would be there if it was sent now, with what has to wait.
@@ -216,19 +315,17 @@ impl County {
             let left = waiting.last().map_or(0, |l| l.amount);
             // What went of the last is at the end of all that went.
             let mut n = was - left;
-            for (l, _, metres) in gone.iter().rev() {
+            for (l, part) in gone.iter().rev() {
                 if n == 0 {
                     break;
                 }
                 n = n.saturating_sub(l.amount);
-                there = there.max(day + days_over(*metres));
+                there = there.max(day + part.days);
             }
             if left == 0 {
                 return Some(there);
             }
-            for r in &mut roads {
-                r.used = 0;
-            }
+            next_morning(&mut roads);
         }
         None
     }
@@ -253,28 +350,26 @@ impl County {
         self.load_up();
     }
 
-    /// The roads are free again in the morning.
+    /// The roads are free again in the morning, and the boats are a day further.
     pub(super) fn new_day_on_roads(&mut self) {
-        for r in &mut self.roads {
-            r.used = 0;
-        }
+        next_morning(&mut self.roads);
         self.load_up();
     }
 
     fn load_up(&mut self) {
         let gone = let_go(&mut self.roads, &mut self.waiting);
         self.waiting.retain(|l| l.amount > 0);
-        for (l, way, metres) in gone {
-            let days = days_over(metres);
+        for (l, part) in gone {
             self.shipments.push(Shipment {
                 from: l.from,
                 to: l.to,
                 good: l.good,
                 amount: l.amount,
-                days,
-                left: days,
+                days: part.days,
+                left: part.days,
                 pays: l.pays,
-                way,
+                way: part.way,
+                aboard: part.aboard,
             });
         }
     }

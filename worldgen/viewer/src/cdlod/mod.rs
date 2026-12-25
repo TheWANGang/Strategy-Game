@@ -1153,7 +1153,7 @@ impl CdlodRenderer {
 
     /// Says what boats carry goods, and between which docks.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn set_ferries(&mut self, world: &World, all: &[cargo_boats::Ferry], days: f64) {
+    pub fn set_ferries(&mut self, world: &World, all: &[cargo_boats::Ferry]) {
         // The shore as it is drawn decides where a boat can go, so the ground has to have been read.
         if self.heights.band(0.0, 0.0).is_none() {
             return;
@@ -1162,14 +1162,15 @@ impl CdlodRenderer {
         let settlements = &self.settlements;
         let (t, heights) = (&world.terrain, &self.heights);
         let (cell_m, relief) = (self.scale.cell_m, self.scale.relief_scale as f64);
+        // Over water the heights are those of its surface. Grassy spits lie a hand above it.
         let floats = |p: glam::DVec2, room_m: f64| {
             let c = (p / cell_m).floor();
             let round = (-1..=1).flat_map(|y| (-1..=1).map(move |x| (c.x as i64 + x, c.y as i64 + y)));
-            let is_level = |y: f64| round.filter_map(|(x, y)| t.index(x, y)).any(|i| !t.is_land(i) && (y - f64::from(t.water_level_m[i]) * relief).abs() < 0.3);
+            let is_level = |y: f64| round.filter_map(|(x, y)| t.index(x, y)).any(|i| !t.is_land(i) && (y - f64::from(t.water_level_m[i]) * relief).abs() < 0.05);
             heights.at(p).is_some_and(is_level) || ways.as_ref().is_some_and(|w| w.waters.in_river(p, room_m))
         };
         let floats = &floats;
-        self.ferries.set(all, days, |docks| {
+        self.ferries.set(all, |docks| {
             let stage = |(s, p): (usize, usize)| settlements.get(s)?.parcels().get(p)?.dock;
             let [a, b] = docks.map(stage);
             let (a, b) = (a?, b?);

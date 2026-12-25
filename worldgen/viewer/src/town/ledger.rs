@@ -1137,7 +1137,11 @@ impl TownPlay {
         let boats = match lane.boats {
             _ if !lane.open => "Needs a dock at both ends".to_string(),
             0 => format!("No boat yet, {days}"),
-            n => format!("{}, {days}, {} a day{}", many(n, "boat", "boats"), lane.carries(), if lane.room() == 0 { ", full today" } else { "" }),
+            n => {
+                let sail = lane.fleet().iter().filter(|b| b.left > 0).count();
+                let at_sea = if sail > 0 { format!(", {sail} at sea") } else { String::new() };
+                format!("{}, {days}, {} a day{at_sea}", many(n, "boat", "boats"), lane.carries())
+            }
         };
         two_lines(row, pen, format!("By water to {}, {:.1} km", self.villages[to].name.trim_end_matches(NEIGHBOUR), f64::from(lane.metres) / 1000.0), boats);
         if lane.left > 0 {
