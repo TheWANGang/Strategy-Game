@@ -2,8 +2,10 @@
 //! bell, and the end, when everybody's are turned over.
 
 use eframe::egui::{self, Align2, Button, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use sim::ambition::{Ambition, Ambitions, Ending, KEPT, OLD_VILLAGE_TOWNS, Realm, Suit};
+use sim::ambition::{Ambition, Ambitions, Ending, KEPT, LETTERED_PEOPLE, OLD_VILLAGE_TOWNS, Realm, Suit};
 use sim::ecs::Rng;
+use sim::town::hall::TAUGHT_DAYS;
+use sim::town::YEAR_DAYS;
 
 use super::hand::{Hand, Plan, Shown, WIDE, draw_card, upright};
 use super::ledger::{CARD, heading};
@@ -94,7 +96,7 @@ impl TownPlay {
         let Some(t) = &mut self.table else { return };
         t.realms[YOU].towns = ours;
         let before = t.game.clone();
-        let rings = t.game.judge(county, &t.realms);
+        let rings = t.game.judge(county, &mut t.realms);
         self.ring(&before, rings);
     }
 
@@ -437,12 +439,12 @@ pub(super) fn goal(a: Ambition) -> String {
     match a {
         Ambition::FullLarder => "Every town you hold eats well through three winters running.",
         Ambition::OldVillage => return format!("Your first houses still stand, as houses, on the day you hold {OLD_VILLAGE_TOWNS} towns."),
-        Ambition::LetteredTown => "Nine in ten grown people in one town can read.",
+        Ambition::LetteredTown => return format!("Nine in ten can read in one town of yours, of {LETTERED_PEOPLE} people or more."),
         Ambition::OldWood => "A great forest still stands with three of your towns around it.",
         Ambition::GreatWork => "Finish one building that takes the stone of three towns.",
-        Ambition::LongLine => "Three keepers in one hall, each taught by the one before.",
+        Ambition::LongLine => return format!("Three keepers in one hall, each taught by the one before for {} years.", TAUGHT_DAYS / YEAR_DAYS),
         Ambition::FullMarket => return format!("One town of yours has a trading post and some of all {} goods in store.", Good::ALL.len()),
-        Ambition::QuietHand => "Your towns grow for a full year and you place nothing yourself.",
+        Ambition::QuietHand => "Two of your towns grow by over a tenth in a year, and you place nothing yourself.",
         Ambition::OpenRoad => "Half the towns on the map live on goods you carry.",
         Ambition::SwornRealm => "Two villages in three follow you for a full year.",
         Ambition::FiveLands => "One unbroken road of yours joins coast, forest, valley, hills and mountains.",

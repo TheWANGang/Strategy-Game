@@ -281,7 +281,7 @@ impl County {
             return Err(FoundError::NotYours);
         }
         self.towns[from].free_up(FIRST_PEOPLE);
-        let to = self.found(from, past, seed, plots, resources, road_m)?;
+        let to = self.begin(from, past, seed, plots, resources, road_m)?;
         let named: Vec<u32> = self
             .towns
             .iter()
