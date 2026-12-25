@@ -75,7 +75,7 @@ pub struct Asks {
 
 fn scale(ctx: &egui::Context, look: Look) -> f32 {
     let room = ctx.content_rect().size();
-    let k = (room.y / HIGH).min((room.x - 60.0) / WIDE).clamp(0.6, 1.3) * look.size as f32 / 100.0;
+    let k = (room.y / HIGH).min((room.x - 60.0) / WIDE).clamp(0.6, 1.3) * look.percent(ctx) as f32 / 100.0;
     // In steps, so that dragging the window's edge does not draw every glyph anew each time.
     (k * 20.0).floor() / 20.0
 }
@@ -243,7 +243,7 @@ impl TownPlay {
             let end = row.width();
             row.left(0.0, "Size", Face::Text, 19.0, pen.p.ink);
             // The size is changed once the slider is let go, or it would run away from the pointer.
-            let mut size = self.desk.size.unwrap_or(look.size);
+            let mut size = self.desk.size.unwrap_or(look.percent(ctx));
             let slider = row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
                 ui.spacing_mut().slider_width = ui.available_width() - 66.0 * k;
                 ui.add(egui::Slider::new(&mut size, Look::SIZES).step_by(5.0).suffix("%"))
@@ -251,7 +251,7 @@ impl TownPlay {
             if slider.dragged() {
                 self.desk.size = Some(size);
             } else if self.desk.size.take().is_some() || slider.changed() {
-                look.size = size;
+                look.size = Some(size);
             }
             let mut row = pen.row(ui, 44.0);
             row.left(0.0, "Style", Face::Text, 19.0, pen.p.ink).on_hover_text("For trying them out: each town has its own");

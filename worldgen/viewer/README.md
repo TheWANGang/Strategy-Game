@@ -113,7 +113,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   ground a card tells what a new town there would have and be joined to.
 - Everything wears the dress of the town turned to (`Dress` in `src/style.rs`): colours, paper and trim. Until towns
   have a culture it goes by the climate of their parcel (`src/climate.rs`). The settings (the cog by the clock) have the
-  interface's size, which is kept between visits, and a choice of dress for trying them out, which is not. A test checks
+  interface's size (90% unless chosen, 100% on a phone), which is kept between visits, and a choice of dress for trying them out, which is not. A test checks
   that all text has a contrast of 4.5 to 1 in every dress. `cargo test --profile fast draws_the_interface -- --ignored`
   draws the pages and dresses to `target/ledger`, without a GPU.
 - The clock tells the time of year, with 12 days to a season. The rules know only days.

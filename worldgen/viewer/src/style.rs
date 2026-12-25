@@ -124,23 +124,25 @@ impl Dress {
 }
 
 /// What the player chose under Settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Look {
-    /// How large the interface is, in percent of what suits the window.
-    pub size: u32,
+    /// How large the interface is, in percent of what suits the window. None until it is chosen.
+    pub size: Option<u32>,
     /// This instead of the town's own, to try it out. It is not kept.
     pub dress: Option<Dress>,
-}
-
-impl Default for Look {
-    fn default() -> Self {
-        Self { size: 100, dress: None }
-    }
 }
 
 impl Look {
     const KEY: &str = "look";
     pub const SIZES: std::ops::RangeInclusive<u32> = 50..=200;
+    /// On a computer, and on a phone, where all is small already.
+    const USUAL: [u32; 2] = [90, 100];
+
+    /// The size in percent.
+    pub fn percent(self, ctx: &egui::Context) -> u32 {
+        let phone = ctx.content_rect().width() < NARROW;
+        self.size.unwrap_or(Self::USUAL[usize::from(phone)])
+    }
 
     pub fn load(from: Option<&dyn eframe::Storage>) -> Self {
         from.and_then(|s| s.get_string(Self::KEY)).map_or_else(Self::default, |s| Self::parse(&s))
@@ -152,12 +154,12 @@ impl Look {
     }
 
     fn text(self) -> String {
-        format!("size {}", self.size)
+        self.size.map_or_else(String::new, |n| format!("size {n}"))
     }
 
     fn parse(s: &str) -> Self {
         let size = s.strip_prefix("size ").and_then(|n| n.parse().ok()).filter(|n| Self::SIZES.contains(n));
-        size.map_or_else(Self::default, |size| Self { size, dress: None })
+        Self { size, dress: None }
     }
 }
 
@@ -536,7 +538,7 @@ const TOP_PANELS: f32 = 1060.0;
 pub fn scale(ctx: &egui::Context, look: Look) -> f32 {
     let room = ctx.content_rect().size();
     // In steps, so that dragging the window's edge does not draw every glyph anew each time.
-    let fits = |k: f32| ((k * look.size as f32 / 100.0 * 20.0).round() / 20.0).max(0.3);
+    let fits = |k: f32| ((k * look.percent(ctx) as f32 / 100.0 * 20.0).round() / 20.0).max(0.3);
     let k = fits((room.x / 1600.0).min(room.y / 900.0).clamp(0.75, 1.6));
     // No larger than that the panels at the top fit beside each other.
     k.min((room.x / TOP_PANELS * 20.0).floor() / 20.0)
@@ -544,7 +546,7 @@ pub fn scale(ctx: &egui::Context, look: Look) -> f32 {
 
 /// How large egui's own buttons and lettering are: those for a finger are the largest.
 fn own_size(ctx: &egui::Context, look: Look) -> f32 {
-    if ctx.content_rect().width() < NARROW { look.size as f32 / 100.0 } else { scale(ctx, look) * 0.9 }
+    if ctx.content_rect().width() < NARROW { look.percent(ctx) as f32 / 100.0 } else { scale(ctx, look) * 0.9 }
 }
 
 /// The interface's style, made ready for one egui context.
@@ -1200,11 +1202,12 @@ mod tests {
 
     #[test]
     fn the_size_is_kept_and_a_dress_that_is_tried_is_not() {
-        let look = Look { size: 130, dress: Some(Dress::Fjord) };
-        assert_eq!(Look::parse(&look.text()), Look { size: 130, dress: None });
+        let look = Look { size: Some(130), dress: Some(Dress::Fjord) };
+        assert_eq!(Look::parse(&look.text()), Look { size: Some(130), dress: None });
         for old in ["dark contrast", "size 9000", "nonsense"] {
             assert_eq!(Look::parse(old), Look::default());
         }
+        assert_eq!(Look::parse(&Look::default().text()), Look::default());
     }
 
     #[test]

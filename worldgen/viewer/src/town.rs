@@ -1686,7 +1686,7 @@ mod tests {
         p.settings = true;
         desk.click(&mut p, "The town's own", 0.0);
         desk.click(&mut p, "Fjord", 0.0);
-        assert_eq!(desk.look, Look { size: 100, dress: Some(Dress::Fjord) });
+        assert_eq!(desk.look, Look { size: None, dress: Some(Dress::Fjord) });
         desk.click(&mut p, "End the demo", 0.0);
         assert!(desk.asks.end && !desk.asks.tools);
     }
@@ -2251,16 +2251,18 @@ mod tests {
         desk.frame(&mut p, Vec::new());
         let find = |all: &[(String, egui::Pos2)], what: &str| all.iter().find(|t| t.0 == what).map(|t| t.1);
         let all = desk.frame(&mut p, Vec::new());
-        let at = find(&all, "100").expect("how large it is now") - egui::vec2(45.0, 0.0);
+        // On the right: a church costs 90 days of work.
+        let now = all.iter().find(|t| t.0 == "90" && t.1.x > 1_200.0).expect("how large it is now").1;
+        let at = now - egui::vec2(45.0, 0.0);
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
         let title = find(&all, "Ashby");
         for event in [egui::Event::PointerMoved(at), button(true)] {
             desk.frame(&mut p, vec![event]);
         }
         let held = desk.frame(&mut p, Vec::new());
-        assert_eq!((desk.look.size, find(&held, "Ashby")), (100, title), "not yet: {held:?}");
+        assert_eq!((desk.look.size, find(&held, "Ashby")), (None, title), "not yet: {held:?}");
         desk.frame(&mut p, vec![button(false)]);
-        assert!(desk.look.size > 150, "{}", desk.look.size);
+        assert!(desk.look.size > Some(150), "{:?}", desk.look.size);
         assert!(find(&desk.frame(&mut p, Vec::new()), "Ashby") != title);
     }
 
@@ -2332,7 +2334,7 @@ mod tests {
                 s.spawn(move || {
                     let mut p = play_busy();
                     p.open_page(Page::Work);
-                    shoot(&mut p, &format!("pc-{name}"), Look { size: look, dress: None }, size);
+                    shoot(&mut p, &format!("pc-{name}"), Look { size: Some(look), dress: None }, size);
                 });
             }
             s.spawn(move || {
