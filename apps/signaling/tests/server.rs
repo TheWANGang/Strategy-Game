@@ -9,7 +9,8 @@ use protocol::v1::{
 };
 use protocol::{MAX_PEERS, PEER_ID_BYTES, PROTOCOL_VERSION};
 use signaling::{ServerConfig, serve};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
@@ -42,6 +43,51 @@ async fn start(config: ServerConfig) -> String {
 
 async fn connect(url: &str) -> Client {
     connect_async(url).await.expect("connect").0
+}
+
+#[tokio::test]
+async fn non_websocket_request_gets_upgrade_required() {
+    let url = start(ServerConfig::default()).await;
+    let address = url.strip_prefix("ws://").expect("websocket address");
+    let mut stream = TcpStream::connect(address).await.expect("connect");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .expect("write request");
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .await
+        .expect("read response");
+
+    let response = String::from_utf8(response).expect("HTTP response");
+    assert!(response.starts_with("HTTP/1.1 426 Upgrade Required\r\n"));
+    assert!(response.contains("Upgrade: websocket\r\n"));
+    assert!(response.contains("This endpoint only accepts WebSocket connections."));
+}
+
+#[tokio::test]
+async fn oversized_request_headers_get_request_header_fields_too_large() {
+    let url = start(ServerConfig::default()).await;
+    let address = url.strip_prefix("ws://").expect("websocket address");
+    let mut stream = TcpStream::connect(address).await.expect("connect");
+    let request = format!(
+        "GET / HTTP/1.1\r\nHost: localhost\r\nX-Long: {}\r\n\r\n",
+        "a".repeat(16 * 1024)
+    );
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write request");
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+        .await
+        .expect("response timeout")
+        .expect("read response");
+
+    let response = String::from_utf8(response).expect("HTTP response");
+    assert!(response.starts_with("HTTP/1.1 431 Request Header Fields Too Large\r\n"));
+    assert!(response.contains("Request headers are too large."));
 }
 
 async fn send(client: &mut Client, bytes: Vec<u8>) {
