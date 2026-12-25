@@ -17,7 +17,7 @@ use crate::rail::RailPlay;
 use crate::regions;
 use crate::resources;
 use crate::style::{Dress, Look, Style};
-use crate::town::{Chosen, FAR_M, Land, Map, Spot, TownPlay};
+use crate::town::{Chosen, FAR_M, Land, Map, Spot, Survey, TownPlay};
 use crate::view::{self, Camera};
 use crate::world::{self, World};
 
@@ -1141,6 +1141,13 @@ impl ViewerApp {
             view::ground_m(world, cell_m, x, z)
         });
         if let Some(town) = &mut self.town {
+            if town.wants_survey() {
+                town.set_survey(Survey::of(world, cell_m, self.cdlod.drawn_rivers()));
+            }
+            town.colour_view(ui.ctx());
+            if town.take_view_opened() {
+                cam.half_m = cam.half_m.max(LOOK_HALF_W_M);
+            }
             let ground = |x, y| {
                 let hit = cam.pick(screen, [x, y], |x, z| view::ground_m(world, cell_m, x, z));
                 glam::DVec2::new(hit.x, hit.z)
@@ -1271,7 +1278,7 @@ impl ViewerApp {
                 .filter(|_| self.town.is_none() && self.rail.is_none()),
             self.selected,
             hover,
-            self.show_parcels,
+            self.show_parcels || self.town.as_ref().is_some_and(TownPlay::views_parcels),
         );
         let Some(cam) = self.cam else { return };
 
@@ -1361,6 +1368,12 @@ impl ViewerApp {
             };
             let far = f64::from(cam.half_m) > FAR_M;
             let pen = self.style.pen(crate::style::scale(ui.ctx(), self.look));
+            let to_ground = |p: egui::Pos2| {
+                let at = (p - avail.min) * ppp;
+                let hit = cam.pick(screen, [at.x, at.y], |x, z| view::ground_m(w, cell_m, x, z).max(0.0));
+                glam::DVec2::new(hit.x, hit.z)
+            };
+            town.view_overlay(&ui.painter_at(avail), pen, far, to_screen, to_ground);
             town.far_overlay(&ui.painter_at(avail), pen, far, to_screen);
             town.overlay(&ui.painter_at(avail), pen, far, to_screen);
         }
@@ -1554,7 +1567,7 @@ impl eframe::App for ViewerApp {
     }
 }
 
-/// Half the width of the view (m) to look for a place for a new village in.
+/// Half the width of the view (m) to look for a place for a new village in, or at a view of the map.
 const LOOK_HALF_W_M: f32 = 2_200.0;
 
 /// The camera a world opens on: its first settlement, close up.
