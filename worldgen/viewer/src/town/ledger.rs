@@ -96,6 +96,7 @@ impl TownPlay {
         self.clock(ctx, pen);
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
+        self.building_card(ctx, pen);
         asks
     }
 
@@ -1045,7 +1046,7 @@ impl TownPlay {
 }
 
 /// A page by itself, `wide` across, in a corner of the window.
-fn card(ctx: &egui::Context, pen: Pen, id: &str, corner: Align2, gap: egui::Vec2, wide: f32, inside: impl FnOnce(&mut Ui)) {
+pub(super) fn card(ctx: &egui::Context, pen: Pen, id: &str, corner: Align2, gap: egui::Vec2, wide: f32, inside: impl FnOnce(&mut Ui)) {
     let p = pen.p;
     egui::Area::new(egui::Id::unique(id)).anchor(corner, gap * pen.k).movable(false).show(ctx, |ui| {
         egui::Frame::NONE.fill(p.page).stroke(Stroke::new(p.width, p.line)).show(ui, |ui| {
@@ -1057,7 +1058,7 @@ fn card(ctx: &egui::Context, pen: Pen, id: &str, corner: Align2, gap: egui::Vec2
 }
 
 /// The title of a card, with a smaller line `over` it.
-fn heading(ui: &mut Ui, pen: Pen, over: &str, title: &str, colour: egui::Color32) {
+pub(super) fn heading(ui: &mut Ui, pen: Pen, over: &str, title: &str, colour: egui::Color32) {
     let (k, p) = (pen.k, pen.p);
     let filled = p.trim.is_some() && !over.is_empty();
     let colour = if filled { p.banner.text } else { colour };
@@ -1125,7 +1126,7 @@ fn is_hard(t: &Town) -> bool {
     t.population() == 0 || t.groups.iter().any(|(_, g)| g.lacks(SCARCE))
 }
 
-fn many(n: u32, one: &str, more: &str) -> String {
+pub(super) fn many(n: u32, one: &str, more: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { more })
 }
 
@@ -1159,7 +1160,7 @@ fn with_article(name: &str) -> String {
     format!("{} {}", if an { "An" } else { "A" }, name.to_lowercase())
 }
 
-fn good_icon(g: Good) -> Icon {
+pub(super) fn good_icon(g: Good) -> Icon {
     match g {
         Good::Grain => Icon::Grain,
         Good::Wood => Icon::Wood,
@@ -1187,7 +1188,7 @@ fn need_icon(n: Need) -> Icon {
     }
 }
 
-fn building_icon(k: BuildingKind) -> Icon {
+pub(super) fn building_icon(k: BuildingKind) -> Icon {
     match k {
         BuildingKind::House | BuildingKind::Townhouse | BuildingKind::Urban => Icon::Shelter,
         BuildingKind::Farm => Icon::Grain,
