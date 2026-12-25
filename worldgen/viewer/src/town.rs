@@ -10,6 +10,7 @@ use eframe::egui;
 use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
+use sim::town::band::Band;
 use sim::town::hall::Hall;
 use sim::town::loyalty::Rank;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
@@ -45,15 +46,15 @@ use hall::duty_name;
 use ledger::Page;
 use loyalty::rank_name;
 use towns::Scout;
-pub use turns::Tempo;
+pub use turns::{RUSHES, TURN_PACES, TURN_SPEEDS, Tempo};
 use turns::Turns;
 pub use views::Survey;
 
 /// How long a day lasts at normal speed.
-const DAY_S: f32 = 2.0;
-const SPEEDS: [f32; 3] = [1.0, 3.0, 10.0];
+pub const DAY_S: f32 = 2.0;
+pub const SPEEDS: [f32; 3] = [1.0, 3.0, 10.0];
 /// How much faster people on screen go at each: at ten times they would be a blur.
-const PACES: [f32; 3] = [1.0, 2.0, 4.0];
+pub const PACES: [f32; 3] = [1.0, 2.0, 4.0];
 /// No more days than this in one frame, however long it took.
 const MOST_DAYS: u32 = 5;
 const LOG_LINES: usize = 60;
@@ -123,10 +124,15 @@ impl Spot {
     }
 
     fn details(&self) -> String {
+        let road = self.place.road_m.map_or_else(|| "Looking for a road…".into(), |m| format!("{:.1} km by road", m / 1000.0));
+        format!("{} · {road}", self.land())
+    }
+
+    /// What there is, whatever the way there.
+    pub fn land(&self) -> String {
         let (p, trees) = (&self.place, (self.wooded * 100.0).round());
         let by_water = if p.by_water > 0 { format!(", {} by water", p.by_water) } else { String::new() };
-        let road = p.road_m.map_or_else(|| "Looking for a road…".into(), |m| format!("{:.1} km by road", m / 1000.0));
-        format!("{}\n{} plots{by_water} · {} fields\n{trees}% wooded · {road}", self.name(), p.plan.plots.len(), p.plan.fields.len())
+        format!("{}\n{} plots{by_water} · {} fields\n{trees}% wooded", self.name(), p.plan.plots.len(), p.plan.fields.len())
     }
 }
 
@@ -360,8 +366,19 @@ impl TownPlay {
     /// It starts paused, so there is time to look round. `trees` says how much of the land round
     /// a place is wooded, from 0 to 1 (`trees_round`).
     pub fn new(seed: u64, first: PlayedVillage, has: Resources, trees: impl Fn(DVec2) -> f64) -> Self {
+        let town = Town::found(seed, plots_of(&first, trees)).with_resources(has);
+        Self::with(town, first)
+    }
+
+    /// The same for a village that a band founds with what it has left (band.rs).
+    pub fn settled_by(band: &Band, seed: u64, first: PlayedVillage, has: Resources, trees: impl Fn(DVec2) -> f64) -> Self {
+        let town = band.settle(seed, plots_of(&first, trees), has);
+        Self::with(town, first)
+    }
+
+    fn with(town: Town, first: PlayedVillage) -> Self {
         Self {
-            county: County::new(Town::found(seed, plots_of(&first, trees)).with_resources(has)),
+            county: County::new(town),
             villages: vec![Village::new(0, first, None)],
             here: 0,
             send_to: 1,
@@ -1001,22 +1018,8 @@ impl TownPlay {
     /// `far` off every village has its name with how many live there and how happy they are, and
     /// goods are left out. Names and goods are only there while `labels` is on.
     pub fn far_overlay(&self, painter: &egui::Painter, pen: Pen, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
-        // The parcels next door, by how a village would lie there.
-        let mut ground = egui::Mesh::default();
-        for (at, lies) in &self.search.ratings {
-            let colour = match lies {
-                Lies::Well => GOOD,
-                Lies::Tightly => FAIR,
-                Lies::Badly => POOR,
-            };
-            let first = ground.vertices.len() as u32;
-            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                ground.colored_vertex(to_screen(*at + DVec2::new(x, y) * CELL_HALF_M), colour.gamma_multiply(0.32));
-            }
-            ground.add_triangle(first, first + 1, first + 2);
-            ground.add_triangle(first, first + 2, first + 3);
-        }
-        painter.add(ground);
+        // The parcels next door.
+        rated_ground(painter, &self.search.ratings, &to_screen);
         for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate().filter(|_| self.labels) {
             let ours = self.county.is_players(k);
             if far {
@@ -1115,7 +1118,7 @@ fn founding_cost() -> String {
 }
 
 /// The names of resources, or nothing if there are none.
-fn resource_names(has: Resources) -> String {
+pub fn resource_names(has: Resources) -> String {
     let names = Resource::ALL.into_iter().filter(|r| has.has(*r)).map(resource_name);
     names.collect::<Vec<_>>().join(", ")
 }
@@ -1130,8 +1133,27 @@ fn resource_name(r: Resource) -> &'static str {
     }
 }
 
+/// Land by how a village would lie there.
+pub fn rated_ground(painter: &egui::Painter, ratings: &[(DVec2, Lies)], to_screen: impl Fn(DVec2) -> egui::Pos2) {
+    let mut ground = egui::Mesh::default();
+    for (at, lies) in ratings {
+        let colour = match lies {
+            Lies::Well => GOOD,
+            Lies::Tightly => FAIR,
+            Lies::Badly => POOR,
+        };
+        let first = ground.vertices.len() as u32;
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            ground.colored_vertex(to_screen(*at + DVec2::new(x, y) * CELL_HALF_M), colour.gamma_multiply(0.32));
+        }
+        ground.add_triangle(first, first + 1, first + 2);
+        ground.add_triangle(first, first + 2, first + 3);
+    }
+    painter.add(ground);
+}
+
 /// Draws a village that could be founded, or could not.
-fn plan(painter: &egui::Painter, s: &Spot, can_be: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+pub fn plan(painter: &egui::Painter, s: &Spot, can_be: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
     let p = &s.place.plan;
     let on_screen = |line: &[DVec2]| line.iter().map(|q| to_screen(*q)).collect::<Vec<_>>();
     let of = |colour| if can_be { colour } else { POOR };
@@ -1148,7 +1170,7 @@ fn plan(painter: &egui::Painter, s: &Spot, can_be: bool, to_screen: impl Fn(DVec
     painter.add(egui::Shape::convex_polygon(on_screen(&p.green), of(FAIR).gamma_multiply(0.7), egui::Stroke::new(1.5, of(FAIR))));
 }
 
-fn no_room(why: NoRoom) -> String {
+pub fn no_room(why: NoRoom) -> String {
     match why {
         NoRoom::Elsewhere => "Not in a parcel next door".into(),
         NoRoom::Water => "Too wet here".into(),
@@ -1190,7 +1212,7 @@ pub fn trees_round(t: &Terrain, cell_m: f64, at: DVec2) -> f64 {
 }
 
 /// A few words on the ground, on a slip of the ledger's paper so that they can be read on anything.
-fn label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, text: String, tone: Tone) {
+pub fn label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, text: String, tone: Tone) {
     let colour = pen.p.tone(tone);
     let galley = painter.layout_no_wrap(text, pen.font(Face::Text, 16.0), colour);
     let at = egui::Align2::CENTER_CENTER.anchor_size(at, galley.size());
