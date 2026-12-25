@@ -960,6 +960,7 @@ impl TownPlay {
         if others.contains(&self.send_to) {
             self.sending(ui, pen, &others);
         }
+        self.routes(ui, pen);
         self.waiting(ui, pen);
         if self.is_ours() && !self.is_at_all() {
             self.of_roads(ui, pen);
@@ -998,6 +999,55 @@ impl TownPlay {
         }
         pen.space(ui, 4.0);
         pen.words(ui, hint, Face::Italic, 17.0, p.dim);
+    }
+
+    /// The standing routes from and to here, or all of them, and how they are getting on.
+    fn routes(&mut self, ui: &mut Ui, pen: Pen) {
+        let at_all = self.is_at_all();
+        let about = |r: &Route| at_all || r.from == self.here || r.to == self.here;
+        let all: Vec<_> = self.county.routes().iter().copied().enumerate().filter(|(_, r)| about(r)).collect();
+        if all.is_empty() {
+            return;
+        }
+        pen.band(ui, "Of standing routes", Part::Merchants).on_hover_text("Each keeps a town stocked with so many days of a good. Every morning what is lacking there leaves, as far as the sender can spare it and the road has room");
+        let (mut end_it, mut change) = (None, None);
+        for (k, r) in all {
+            let mut row = pen.row(ui, 50.0);
+            let end = row.width();
+            row.icon(0.0, good_icon(r.good));
+            let name = |k: usize| self.villages[k].name.trim_end_matches(NEIGHBOUR);
+            let good = good_name(r.good).to_lowercase();
+            two_lines(&mut row, pen, format!("{}: {} days of {good}", name(r.to), r.days), format!("from {}, {}", name(r.from), going(r.going)));
+            let button = |text| Button::new(pen.rich(text, Face::Text, 18.0));
+            if r.going == Going::Stopped {
+                let can = self.county.is_players(r.from) && self.county.is_players(r.to);
+                let b = row.put_if(can, end - 130.0, vec2(68.0, 32.0), button("Start"));
+                if b.on_disabled_hover_text("Not while the town is not yours").clicked() {
+                    change = Some((r, r.days));
+                }
+            } else {
+                let should = self.county.should_have(&r);
+                let whose = if r.by_keeper { format!("{} set it up. Change it and it is yours. ", self.keepers_name(r.from)) } else { String::new() };
+                let hint = format!("{whose}With the way there, that is {should} {good} at the most");
+                let less = r.days.saturating_sub(DAYS_STEP).max(LEAST_DAYS);
+                let more = (r.days + DAYS_STEP).min(MOST_KEPT);
+                for (at, text, days) in [(130.0, "-", less), (95.0, "+", more)] {
+                    if row.put_if(days != r.days, end - at, vec2(32.0, 32.0), button(text)).on_hover_text(&hint).clicked() {
+                        change = Some((r, days));
+                    }
+                }
+            }
+            if row.put_if(true, end - 58.0, vec2(58.0, 32.0), button("End")).clicked() {
+                end_it = Some(k);
+            }
+        }
+        pen.space(ui, 12.0);
+        if let Some((r, days)) = change {
+            self.refusal = self.county.set_route(r.from, r.to, r.good, days).err().map(not_routed);
+        }
+        if let Some(k) = end_it {
+            self.county.end_route(k);
+        }
     }
 
     /// What waits for room on the road, which the player can keep after all.
@@ -1094,7 +1144,7 @@ impl TownPlay {
             });
             choice.response
         });
-        let mut send = None;
+        let (mut send, mut keep) = (None, None);
         for g in self.known_goods() {
             let has = self.town().stock().get(g);
             let mut row = pen.row(ui, 40.0);
@@ -1104,11 +1154,20 @@ impl TownPlay {
             let loads = LOADS.map(|n| (n.to_string(), n)).into_iter().chain([("All".to_string(), has)]);
             for (at, (text, n)) in loads.enumerate() {
                 let button = Button::new(pen.rich(text, Face::Text, 18.0));
-                let b = row.put_if(n > 0 && n <= has, end - 194.0 + at as f32 * 66.0, vec2(62.0, 30.0), button);
+                let b = row.put_if(n > 0 && n <= has, end - 194.0 + at as f32 * 48.0, vec2(45.0, 30.0), button);
                 let there = || self.county.days_for(self.here, to, n).map_or("It would take more than a year".into(), |d| format!("All of it is there in {}", many(d, "day", "days")));
                 let b = if b.hovered() { b.on_hover_text(there()) } else { b };
                 if b.on_disabled_hover_text("There is not that much").clicked() {
                     send = Some((g, n));
+                }
+            }
+            if self.county.is_players(to) {
+                let is_kept = self.county.routes().iter().any(|r| (r.from, r.to, r.good) == (self.here, to, g) && r.going != Going::Stopped);
+                let button = Button::new(pen.rich("Keep", Face::Text, 18.0));
+                let b = row.put_if(!is_kept, end - 50.0, vec2(50.0, 30.0), button);
+                let b = b.on_hover_text(format!("Keeps {} stocked with {USUAL_DAYS} days of {}. What is lacking there leaves every morning, as far as {} can spare it", name(to), good_name(g).to_lowercase(), name(self.here)));
+                if b.on_disabled_hover_text("There is a standing route for it, below").clicked() {
+                    keep = Some(g);
                 }
             }
         }
@@ -1117,6 +1176,9 @@ impl TownPlay {
         if let Some((good, amount)) = send {
             let sent = self.county.send(self.here, to, good, amount);
             self.refusal = sent.err().map(not_sent);
+        }
+        if let Some(good) = keep {
+            self.refusal = self.county.set_route(self.here, to, good, USUAL_DAYS).err().map(not_routed);
         }
     }
 
@@ -1463,6 +1525,32 @@ fn not_sent(why: SendError) -> String {
 }
 
 /// What a row is about, after its icon, and a word on it below.
+/// How many days more or less a press asks of a route.
+const DAYS_STEP: u32 = 10;
+
+/// How a route is getting on, after a comma.
+const fn going(g: Going) -> &'static str {
+    match g {
+        Going::Stocked => "well stocked",
+        Going::Filling => "on its way",
+        Going::NoneToSpare => "none to spare",
+        Going::RoadFull => "the road is full",
+        Going::NoPost => "no trading post",
+        Going::NoWay => "no way there",
+        Going::NoUse => "nobody needs it",
+        Going::Stopped => "stopped",
+    }
+}
+
+fn not_routed(why: RouteError) -> String {
+    match why {
+        RouteError::NotTheirs => "Both towns have to be yours".into(),
+        RouteError::NoTradingPost => "That needs a finished trading post".into(),
+        RouteError::NoWay => "There is no way there".into(),
+        RouteError::Days => format!("From {LEAST_DAYS} to {MOST_KEPT} days"),
+    }
+}
+
 fn two_lines(row: &mut Row, pen: Pen, what: String, under: String) {
     let p = pen.p;
     let top = pos2(row.at(46.0).x, row.rect.top() + 16.0 * pen.k);

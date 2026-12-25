@@ -150,11 +150,11 @@ pub enum Order {
     Fish {
         water: super::fishing::WaterId,
     },
-    /// To the village of this number in the [`County`](super::county::County).
-    Send {
+    /// A [standing route](super::routes) to the village of this number.
+    Keep {
         to: usize,
         good: Good,
-        amount: u32,
+        days: u32,
     },
     /// From whoever has some to spare ([`super::requests`]).
     Ask {
@@ -173,7 +173,7 @@ impl Order {
             Self::Tax { class, rate } => Command::SetTax { class, rate },
             Self::Subsidise { job } => Command::SetSubsidy { job, on: true },
             Self::Fish { water } => Command::Fish { water: Some(water) },
-            Self::Send { .. } | Self::Ask { .. } => return None,
+            Self::Keep { .. } | Self::Ask { .. } => return None,
         })
     }
 
@@ -184,7 +184,7 @@ impl Order {
             Self::Tax { class, .. } => Matter::Tax(class),
             Self::Subsidise { job } => Matter::Pay(job),
             Self::Fish { .. } => Matter::Fishing,
-            Self::Send { good, .. } => Matter::Sending(good),
+            Self::Keep { good, .. } => Matter::Sending(good),
             Self::Ask { good, .. } => Matter::Asking(good),
         }
     }
@@ -532,6 +532,14 @@ impl Town {
         Ok(())
     }
 
+    /// The player ended a route of the keeper's: they let that good be for a while.
+    pub(super) fn lets_be_sent(&mut self, good: Good) {
+        let until = self.tick + LET_BE_DAYS;
+        if let Some(h) = self.hall_mut() {
+            h.leave_alone(Matter::Sending(good), until);
+        }
+    }
+
     /// The keeper thinks again about every page they have.
     pub(super) fn guide(&mut self, aim: Option<Aim>) -> Result<(), CommandError> {
         let tick = self.tick;
@@ -723,7 +731,7 @@ impl StateHash for Order {
             Self::Posts { job, count } => (1, job as u8, count, 0),
             Self::Tax { class, rate } => (2, class as u8, u32::from(rate.get()), 0),
             Self::Subsidise { job } => (3, job as u8, 0, 0),
-            Self::Send { to, good, amount } => (4, good as u8, amount, to as u64),
+            Self::Keep { to, good, days } => (4, good as u8, days, to as u64),
             Self::Ask { good, amount } => (5, good as u8, amount, 0),
             Self::Fish { water } => (6, 0, water.0, 0),
         };

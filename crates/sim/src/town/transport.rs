@@ -143,6 +143,12 @@ impl County {
         way.iter().map(|k| self.roads[*k].carries()).min()
     }
 
+    /// How much more can go from one village to another today.
+    pub(super) fn room_today(&self, from: usize, to: usize) -> Option<u32> {
+        let (way, _) = quickest(&self.roads, from, to)?;
+        way.iter().map(|k| self.roads[*k].room()).min()
+    }
+
     /// Days until all of `amount` would be there if it was sent now, with what has to wait.
     /// Nothing if there is no way, or it would take more than a year or so.
     #[must_use]
@@ -249,4 +255,4 @@ impl County {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::town) mod tests;

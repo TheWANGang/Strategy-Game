@@ -5,7 +5,7 @@ use super::*;
 use crate::ecs::Permille;
 
 /// So many towns that can all send goods, with 1,000 grain and 1,000 wood each and nobody in them.
-fn towns(n: usize) -> County {
+pub(in crate::town) fn towns(n: usize) -> County {
     let town = || {
         let plots = (1..30).map(|k| Plot {
             id: PlotId(k),
