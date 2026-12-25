@@ -18,6 +18,8 @@ mod resources;
 #[cfg(feature = "ui")]
 mod style;
 #[cfg(feature = "ui")]
+mod rail;
+#[cfg(feature = "ui")]
 mod town;
 mod view;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
