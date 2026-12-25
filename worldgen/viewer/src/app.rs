@@ -1114,6 +1114,8 @@ impl ViewerApp {
         if let Some(world) = &self.world {
             let out = self.town.as_ref().map(TownPlay::boats).unwrap_or_default();
             self.cdlod.set_boats(world, &out);
+            let ferries = self.town.as_ref().map(TownPlay::ferries).unwrap_or_default();
+            self.cdlod.set_ferries(world, &ferries);
         }
         self.cdlod.goods = self.town.as_ref().map(TownPlay::goods).unwrap_or_default();
         self.cdlod.merchants = self

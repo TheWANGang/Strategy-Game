@@ -19,14 +19,14 @@ use super::decrees::{Decree, Standing};
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
 use super::requests::Request;
-use super::roads::Road;
+use super::roads::{Road, RoadKind};
 use super::routes::Route;
 use super::transport::Load;
 use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
 use crate::ecs::{Fnv, StateHash};
 
 /// Goods on their way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shipment {
     /// The numbers of the villages in [`County::towns`].
     pub from: usize,
@@ -38,6 +38,8 @@ pub struct Shipment {
     pub left: u32,
     /// What a neighbour has put by for all of it, which the player gets when it arrives.
     pub pays: u32,
+    /// The roads and lanes it takes, by their numbers in [`County::roads`].
+    pub way: Vec<usize>,
 }
 
 /// Why goods were not sent. Nothing has changed then.
@@ -92,8 +94,8 @@ pub struct News {
     pub changed: Vec<(usize, Change)>,
     /// In the council.
     pub heard: Vec<Heard>,
-    /// The ends of the roads that carts can use from now on.
-    pub roads: Vec<[usize; 2]>,
+    /// The ends of the roads that carts can use from now on, and of the lanes with a new boat.
+    pub roads: Vec<(RoadKind, [usize; 2])>,
 }
 
 /// The villages and what is on the roads between them.
@@ -378,8 +380,7 @@ impl County {
             s.left = s.left.saturating_sub(1);
         }
         let there = |s: &Shipment| s.left == 0;
-        let delivered: Vec<Shipment> = self.shipments.iter().copied().filter(there).collect();
-        self.shipments.retain(|s| !there(s));
+        let delivered: Vec<Shipment> = self.shipments.extract_if(.., |s| there(s)).collect();
         for s in &delivered {
             // Before it is there.
             let wanted = self.lacks(s.to, s.good);
@@ -391,6 +392,7 @@ impl County {
                 self.share_treasury(s.from);
             }
         }
+        self.see_to_docks();
         self.new_day_on_roads();
         events.extend(self.keepers_send());
         self.run_routes();
@@ -435,6 +437,9 @@ impl County {
             h.write_u8(s.good as u8);
             for n in [s.amount, s.days, s.left, s.pays] {
                 h.write_u32(n);
+            }
+            for k in &s.way {
+                h.write_u64(*k as u64);
             }
         }
         for r in &self.requests {

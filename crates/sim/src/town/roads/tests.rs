@@ -35,11 +35,18 @@ fn a_cart_road_costs_by_its_length_and_makes_goods_faster() {
         assert_eq!(c.days(0, 1), Some(6), "no faster until it is done");
         let done = c.step().roads;
         assert_eq!(c.road(0, 1).map(Road::days_left), Some(left));
-        assert_eq!(done, if left == 0 { vec![[0, 1]] } else { vec![] });
+        assert_eq!(
+            done,
+            if left == 0 {
+                vec![(RoadKind::CartRoad, [0, 1])]
+            } else {
+                vec![]
+            }
+        );
     }
     assert_eq!(c.road(0, 1).map(|r| r.kind), Some(RoadKind::CartRoad));
     assert_eq!((c.days(0, 1), c.days(1, 0)), (Some(3), Some(3)));
-    assert_eq!(c.step().roads, Vec::<[usize; 2]>::new(), "told once");
+    assert!(c.step().roads.is_empty(), "told once");
 }
 
 #[test]

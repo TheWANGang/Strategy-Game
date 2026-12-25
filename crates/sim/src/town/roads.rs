@@ -6,7 +6,7 @@
 use super::Good;
 pub use super::balance::roads::*;
 use super::county::County;
-use crate::ecs::Fnv;
+use crate::ecs::{Fnv, StateHash};
 
 /// What a road is made for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -14,6 +14,8 @@ pub enum RoadKind {
     #[default]
     Track,
     CartRoad,
+    /// Over water, from dock to dock ([`super::lanes`]).
+    Lane,
 }
 
 /// A road, from the village that founded another to that one.
@@ -27,6 +29,10 @@ pub struct Road {
     pub left: u32,
     /// How many goods have gone out on it today.
     pub used: u32,
+    /// How many boats sail it, if it is a lane.
+    pub boats: u32,
+    /// Whether both ends of a lane have a dock. Roads are always open.
+    pub open: bool,
 }
 
 /// Why a road was not made into a cart road. Nothing has changed then.
@@ -52,6 +58,8 @@ impl Road {
             kind: RoadKind::Track,
             left: 0,
             used: 0,
+            boats: 0,
+            open: true,
         }
     }
 
@@ -66,10 +74,12 @@ impl Road {
     }
 
     /// How long goods take over it, as metres of track.
-    pub(super) const fn as_track(&self) -> u32 {
+    #[must_use]
+    pub const fn as_track(&self) -> u32 {
         match self.kind {
             RoadKind::Track => self.metres,
             RoadKind::CartRoad => self.metres.div_ceil(CARTS_GO_FURTHER),
+            RoadKind::Lane => self.metres.div_ceil(BOATS_GO_FURTHER),
         }
     }
 
@@ -79,6 +89,7 @@ impl Road {
         match self.kind {
             RoadKind::Track => TRACK_CARRIES,
             RoadKind::CartRoad => CART_ROAD_CARRIES,
+            RoadKind::Lane => self.boats_carry(),
         }
     }
 
@@ -112,8 +123,10 @@ impl Road {
         let was = self.left;
         self.left = was.saturating_sub(MADE_A_DAY);
         let done = was > 0 && self.left == 0;
-        if done {
-            self.kind = RoadKind::CartRoad;
+        match self.kind {
+            RoadKind::Lane if done => self.boats += 1,
+            _ if done => self.kind = RoadKind::CartRoad,
+            _ => {}
         }
         done
     }
@@ -125,11 +138,13 @@ impl Road {
         h.write_u8(self.kind as u8);
         h.write_u32(self.left);
         h.write_u32(self.used);
+        h.write_u32(self.boats);
+        self.open.hash_into(h);
     }
 }
 
 impl County {
-    /// One to each village but the first.
+    /// All ways: a road to each village but the first, and the lanes between docks.
     #[must_use]
     pub fn roads(&self) -> &[Road] {
         &self.roads
@@ -138,7 +153,9 @@ impl County {
     /// The road that goes straight from one village to another.
     #[must_use]
     pub fn road(&self, from: usize, to: usize) -> Option<&Road> {
-        self.roads.iter().find(|r| r.other_end(from) == Some(to))
+        self.roads
+            .iter()
+            .find(|r| r.kind != RoadKind::Lane && r.other_end(from) == Some(to))
     }
 
     /// Whether village `from` can have its road to `to` made into a cart road now.
@@ -172,7 +189,7 @@ impl County {
         let road = self
             .roads
             .iter_mut()
-            .find(|r| r.other_end(from) == Some(to));
+            .find(|r| r.kind != RoadKind::Lane && r.other_end(from) == Some(to));
         let road = road.ok_or(ImproveError::NoRoad)?;
         for (good, n) in road.costs() {
             town.take_stock(good, n);
@@ -181,10 +198,12 @@ impl County {
         Ok(())
     }
 
-    /// A day's work on all roads. Returns the ends of those that are done.
-    pub(super) fn work_on_roads(&mut self) -> Vec<[usize; 2]> {
+    /// A day's work on all roads and boats. Returns the ends of those that are done.
+    pub(super) fn work_on_roads(&mut self) -> Vec<(RoadKind, [usize; 2])> {
         let roads = self.roads.iter_mut();
-        roads.filter_map(|r| r.work().then_some(r.ends)).collect()
+        roads
+            .filter_map(|r| r.work().then_some((r.kind, r.ends)))
+            .collect()
     }
 }
 
