@@ -91,6 +91,9 @@ pub struct ViewerApp {
     profile: Option<profile::Profile>,
     /// F9 or View > Dump view: write the next frame's view dump (cdlod/view_dump.rs).
     dump_view: bool,
+    /// The page's loading notice is still up.
+    #[cfg(target_arch = "wasm32")]
+    page_waits: bool,
 }
 
 /// Signaling server used unless the page URL gives `?signal=`.
@@ -157,6 +160,12 @@ impl ViewerApp {
         let style = Style::new(&cc.egui_ctx, look);
         let mut cdlod = CdlodRenderer::new(&rs.device, ScaleConfig::default());
         cdlod.spread_ground_work();
+        #[cfg(target_arch = "wasm32")]
+        rs.device.set_device_lost_callback(|reason, message| {
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                crate::page::failed(&format!("The graphics device was lost. {message}"));
+            }
+        });
         #[cfg(not(target_arch = "wasm32"))]
         let profile = profile::wanted().then(|| {
             if !cdlod.enable_gpu_times(&rs.device, &rs.queue) {
@@ -207,6 +216,8 @@ impl ViewerApp {
             fps,
             pacing: Pacing::new(fps),
             dump_view: false,
+            #[cfg(target_arch = "wasm32")]
+            page_waits: true,
             #[cfg(not(target_arch = "wasm32"))]
             profile,
         }
@@ -475,6 +486,8 @@ impl ViewerApp {
             return;
         };
         if frames > 0 {
+            #[cfg(target_arch = "wasm32")]
+            crate::page::stage("Generating the world…");
             // Let a frame with the "generating" notice reach the screen first.
             self.pending = Some((req, frames - 1));
             return;
@@ -506,7 +519,14 @@ impl ViewerApp {
                 self.world = Some(w);
                 self.world_replaced(keep_camera);
             }
-            Err(e) => self.status = format!("Error: {e}"),
+            Err(e) => {
+                self.status = format!("Error: {e}");
+                // Let the player see it, and try another world.
+                #[cfg(target_arch = "wasm32")]
+                if std::mem::take(&mut self.page_waits) {
+                    crate::page::ready();
+                }
+            }
         }
     }
 
@@ -1084,6 +1104,14 @@ impl ViewerApp {
                 }
             }
             drop(egui_renderer);
+            #[cfg(target_arch = "wasm32")]
+            if self.page_waits {
+                crate::page::stage("Preparing the graphics…");
+                if self.cdlod.is_settled() {
+                    self.page_waits = false;
+                    rs.queue.on_submitted_work_done(crate::page::ready);
+                }
+            }
             if std::mem::take(&mut self.dump_view) {
                 self.write_view_dump(ui.ctx(), rs, cam, ppp);
             }

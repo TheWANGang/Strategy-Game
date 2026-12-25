@@ -355,9 +355,13 @@ fn fonts() -> egui::FontDefinitions {
     ];
     for (face, name, data) in faces {
         all.font_data.insert(name.into(), egui::FontData::from_static(data).into());
-        // What a face lacks (arrows, emoji) comes from egui's own.
+        // What a face lacks (arrows, emoji) comes from egui's own, or in the browser from the
+        // system's, which need no download.
         let first = [name.to_string(), "ledger-text".to_string()].into_iter();
         all.families.insert(face.family(), first.chain(fallback.iter().cloned()).collect());
+    }
+    if cfg!(target_arch = "wasm32") {
+        all.families.insert(FontFamily::Monospace, vec!["ledger-text".into()]);
     }
     all
 }
