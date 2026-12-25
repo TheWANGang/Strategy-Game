@@ -938,6 +938,7 @@ impl Town {
         // Twice as much where there are tools.
         let (tools, wanted) = self.wears_out(job);
         let made = made + made * u64::from(tools) / u64::from(wanted.max(1));
+        let made = made * u64::from(self.called_to(job)) / 100;
         let made = u32::try_from(made).unwrap_or(u32::MAX);
         match job {
             Job::Hunter => made.min(self.hunt_thousandths()),

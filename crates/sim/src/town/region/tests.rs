@@ -305,3 +305,72 @@ fn a_town_nobody_could_keep_is_left_out() {
     assert_eq!(c.given_to(5), None);
     let _: &Town = &c.towns[5];
 }
+
+#[test]
+fn a_region_with_a_calling_makes_more_of_one_thing_and_less_of_the_rest() {
+    let mut c = regions();
+    let [a, b] = [c.regions()[0].seat, c.regions()[1].seat];
+    let before = c.state_hash();
+    assert!(!c.call_region(0, Some(Calling::Forge)), "the capital's own");
+    assert!(!c.call_region(a, None), "it has none");
+    assert_eq!(c.state_hash(), before);
+    let farms = c.towns[a].makes_thousandths(Job::Farmer);
+    assert!(farms > 0);
+    assert!(c.call_region(a, Some(Calling::Breadbasket)));
+    assert_ne!(c.state_hash(), before);
+    assert_eq!(c.towns[a].called_to(Job::Farmer), 100, "nobody has yet");
+    supply(&mut c);
+    for _ in 0..TAKES_DAYS / 2 {
+        supply(&mut c);
+        c.step();
+    }
+    let half = c.towns[a].called_to(Job::Farmer);
+    assert!((110..130).contains(&half), "{half}");
+    for _ in 0..TAKES_DAYS {
+        supply(&mut c);
+        c.step();
+    }
+    for k in c.region_towns(a) {
+        assert_eq!(c.towns[k].called_to(Job::Baker), BASKET_FEEDS);
+        assert_eq!(c.towns[k].called_to(Job::Smith), BASKET_FORGES);
+        assert_eq!(c.towns[k].called_to(Job::Woodcutter), 100);
+        assert_eq!(c.towns[k].called_to(Job::Builder), 100);
+    }
+    assert_eq!(c.towns[0].called_to(Job::Farmer), 100);
+    assert!(c.why_unrest(a).contains(&(Cause::Calling, CALLING_STIRS)));
+
+    assert!(c.call_region(b, Some(Calling::Breadbasket)));
+    assert_eq!(c.region(a).and_then(Region::calling), None, "only one is");
+    assert_eq!(c.towns[a].called_to(Job::Farmer), 100);
+}
+
+#[test]
+fn a_market_pays_more_dues() {
+    let mut c = regions();
+    let seat = c.regions()[0].seat;
+    let usual = c.towns[seat].hands_over();
+    assert!(c.call_region(seat, Some(Calling::Market)));
+    for _ in 0..=TAKES_DAYS {
+        supply(&mut c);
+        c.step();
+    }
+    assert_eq!(c.towns[seat].hands_over(), usual * MARKET_DUES / 100);
+    assert_eq!(c.towns[seat].called_to(Job::Farmer), MARKET_MAKES);
+}
+
+#[test]
+fn a_rising_takes_the_calling_with_it() {
+    let mut c = regions();
+    let seat = c.regions()[0].seat;
+    c.call_region(seat, Some(Calling::Forge));
+    c.stir_region(seat, 900);
+    let stirs = until(&mut c, seat, 100, 200);
+    let lost = stirs.iter().find_map(|s| match s {
+        Stir::Rose { calling, .. } => Some(*calling),
+        _ => None,
+    });
+    assert_eq!(lost, Some(Some(Calling::Forge)));
+    c.step();
+    assert_eq!(c.calling_of(seat), None);
+    assert_eq!(c.towns[seat].called_to(Job::Farmer), 100);
+}

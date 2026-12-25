@@ -9,6 +9,9 @@
 //! nobody's then, as any that leave, and can be won back one by one. A rising makes the other
 //! regions restless too.
 //!
+//! Each region can have a [`Calling`], and no two have the same: it then makes more of some goods and
+//! less of the rest, so that it needs the others and they need it.
+//!
 //! The crown chooses how closely it rules a region ([`Rule`]), can visit it, and can move its
 //! capital to another mayor. Whatever else puts down or stirs up a region, such as a battle, does so
 //! through [`County::stir_region`].
@@ -20,6 +23,7 @@ use super::county::County;
 use super::crown::LONGEST_NAME;
 use super::governor::GovernError;
 use super::palace::Grade;
+use super::{Good, Job};
 use crate::ecs::{Fnv, Permille, StateHash};
 
 /// How closely the crown rules a region.
@@ -37,6 +41,56 @@ impl Rule {
     pub const ALL: [Self; 3] = [Self::Close, Self::Shared, Self::Home];
 }
 
+/// What a region does for the whole realm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Calling {
+    /// More food and drink, and less of all that is dug, forged and crafted.
+    Breadbasket,
+    /// The other way round.
+    Forge,
+    /// It pays more dues, and makes less of everything.
+    Market,
+}
+
+impl Calling {
+    pub const ALL: [Self; 3] = [Self::Breadbasket, Self::Forge, Self::Market];
+
+    /// Percent of the usual that a job makes, once people have taken to it.
+    #[must_use]
+    pub fn makes(self, job: Job) -> u32 {
+        let Some(good) = job.workplace().and_then(super::BuildingKind::makes) else {
+            return 100;
+        };
+        // Wood is wanted everywhere.
+        if good == Good::Wood {
+            return 100;
+        }
+        let feeds = Good::FOOD.contains(&good) || Good::DRINKS.contains(&good);
+        match self {
+            Self::Breadbasket if feeds => BASKET_FEEDS,
+            Self::Breadbasket => BASKET_FORGES,
+            Self::Forge if feeds => FORGE_FEEDS,
+            Self::Forge => FORGE_FORGES,
+            Self::Market => MARKET_MAKES,
+        }
+    }
+
+    /// The same of the dues that it pays.
+    #[must_use]
+    pub const fn dues(self) -> u32 {
+        match self {
+            Self::Market => MARKET_DUES,
+            _ => 100,
+        }
+    }
+}
+
+/// `percent` of the usual, once people have wholly taken to it, for how far they have.
+pub(super) fn so_far(percent: u32, taken: Permille) -> u32 {
+    let taken = u32::from(taken.get());
+    (100 * (1000 - taken) + percent * taken) / 1000
+}
+
 /// Something that makes a region more or less restless.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -47,6 +101,8 @@ pub enum Cause {
     /// How far its capital is from the kingdom's.
     Distance,
     Rule,
+    /// It knows how much the others need it.
+    Calling,
     /// The crown's own hall.
     Court,
     /// Another has risen lately.
@@ -66,6 +122,7 @@ pub enum Stir {
     Rose {
         name: String,
         towns: Vec<usize>,
+        calling: Option<Calling>,
     },
 }
 
@@ -103,12 +160,20 @@ pub struct Region {
     /// From when on the crown can visit it, and move its capital, to any good.
     visited: u64,
     moved: u64,
+    /// What it does for the realm, and since when.
+    #[serde(default)]
+    calling: Option<(Calling, u64)>,
 }
 
 impl Region {
     #[must_use]
     pub const fn is_stirring(&self) -> bool {
         self.stirs.is_some()
+    }
+
+    #[must_use]
+    pub fn calling(&self) -> Option<Calling> {
+        self.calling.map(|c| c.0)
     }
 }
 
@@ -252,6 +317,34 @@ impl County {
         done
     }
 
+    /// Has a region do this for the realm, or nothing in particular. Whichever did it before no
+    /// longer does. People take to it over [`TAKES_DAYS`]. False, and nothing changed, if there is
+    /// no such region or it is so already.
+    pub fn call_region(&mut self, seat: usize, to: Option<Calling>) -> bool {
+        if self.region(seat).is_none_or(|r| r.calling() == to) {
+            return false;
+        }
+        let today = self.today();
+        for r in &mut self.regions.all {
+            if r.seat == seat {
+                r.calling = to.map(|c| (c, today));
+            } else if to.is_some() && r.calling() == to {
+                r.calling = None;
+            }
+        }
+        self.pass_word();
+        true
+    }
+
+    /// What the region that a town is in does for the realm, and how far people there have taken
+    /// to it.
+    #[must_use]
+    pub fn calling_of(&self, town: usize) -> Option<(Calling, Permille)> {
+        let (calling, since) = self.region_of(town)?.calling?;
+        let days = u32::try_from(self.today().saturating_sub(since)).unwrap_or(u32::MAX);
+        Some((calling, Permille::ratio(days, TAKES_DAYS)))
+    }
+
     /// Makes a region more or less restless at once, by so many thousandths. False if there is none.
     pub fn stir_region(&mut self, seat: usize, by: i32) -> bool {
         let r = self.region_mut(seat);
@@ -392,6 +485,14 @@ impl County {
                 },
             ),
             (
+                Cause::Calling,
+                if r.calling.is_some() {
+                    CALLING_STIRS
+                } else {
+                    0
+                },
+            ),
+            (
                 Cause::Court,
                 match self.court() {
                     None => 0,
@@ -485,6 +586,7 @@ impl County {
                     stirs: None,
                     visited: 0,
                     moved: 0,
+                    calling: None,
                 });
             }
         }
@@ -517,9 +619,13 @@ impl County {
             }
             let ripe = r.unrest == Permille::ONE && r.stirs.is_some_and(|d| d >= warning);
             if ripe {
-                let name = r.name.clone();
+                let (name, calling) = (r.name.clone(), r.calling());
                 let towns = self.rise(seat);
-                out.push(Stir::Rose { name, towns });
+                out.push(Stir::Rose {
+                    name,
+                    towns,
+                    calling,
+                });
             }
         }
         out
@@ -550,6 +656,10 @@ impl StateHash for Regions {
             r.stirs.hash_into(h);
             h.write_u64(r.visited);
             h.write_u64(r.moved);
+            if let Some((c, since)) = r.calling {
+                h.write_u8(c as u8 + 1);
+                h.write_u64(since);
+            }
         }
     }
 }

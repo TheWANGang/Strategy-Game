@@ -3746,6 +3746,9 @@ pub(crate) mod tests {
             for what in ["The regions", "The lands of ", "How it is ruled", "a day"] {
                 assert!(screen.contains(what), "{what} in {screen}");
             }
+            desk.click(&mut p, "Forge", 0.0);
+            assert_eq!(p.county.regions().iter().filter(|r| r.calling() == Some(sim::town::region::Calling::Forge)).count(), 1);
+            assert!(told(&mut desk, &mut p).contains("The forge of your realm"));
             desk.click(&mut p, "Home rule", 0.0);
             assert_eq!(p.county.regions().iter().filter(|r| r.rule == sim::town::region::Rule::Home).count(), 1);
         }
@@ -4062,6 +4065,8 @@ pub(crate) mod tests {
                 p.county.draw_regions().expect("mayors enough");
                 let seat = p.county.regions()[0].seat;
                 p.county.stir_region(seat, 550);
+                p.county.call_region(seat, Some(sim::town::region::Calling::Breadbasket));
+                p.court.lost = Some(sim::town::region::Calling::Breadbasket);
                 p.court.risen = Some(("Northfold".into(), p.county.region_towns(seat)));
                 for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
                     for (m, name) in [(realm::Moment::Regions, "regions"), (realm::Moment::Choices, "choices"), (realm::Moment::Rose, "rising")] {
