@@ -264,6 +264,8 @@ pub mod hall {
     /// Days a keeper rests from a page after doing something on it, and once it has a room.
     pub const RESTS_DAYS: u64 = 5;
     pub const RESTS_DAYS_IN_ROOM: u64 = 2;
+    /// The same in a town that drags its feet, room or not.
+    pub const DRAGS_DAYS: u64 = 12;
     /// Days a page has to be kept for the hall to have grown a room for it.
     pub const ROOM_DAYS: u32 = 90;
     /// For how long a keeper leaves alone what the player has struck out or set by hand.
@@ -335,6 +337,76 @@ pub mod governor {
 
     /// Days of looking after other towns for the hall to have grown a wing for it.
     pub const WING_DAYS: u32 = 90;
+}
+
+/// What towns think of the player. Loyalty and all that counts for or against it is in thousandths.
+pub mod loyalty {
+    use super::super::hall::Trait;
+    use super::*;
+
+    /// How many towns make a confederation.
+    pub const CONFEDERATION: usize = 2;
+
+    /// How loyal a town is when it is founded.
+    pub const FIRST_LOYALTY: Permille = Permille::new(700);
+    /// How far loyalty grows, and wanes, in a day at most.
+    pub(in crate::town) const GROWS: Permille = Permille::new(5);
+    pub(in crate::town) const WANES: Permille = Permille::new(3);
+    /// Below the first a town drags its feet, until it reaches the second.
+    pub const WAVERS: Permille = Permille::new(400);
+    pub const STEADIES: Permille = Permille::new(450);
+    /// Below the first it says it will leave, until it reaches the second.
+    pub const LEAVES: Permille = Permille::new(250);
+    pub const RELENTS: Permille = Permille::new(300);
+    /// From the first on, one that has left would come back, and until it falls below the second.
+    pub const RETURNS: Permille = Permille::new(600);
+    pub const STILL_RETURNS: Permille = Permille::new(500);
+    /// A town says it will leave so many turns before, and no fewer days than this.
+    pub const WARNING_TURNS: u32 = 4;
+    pub const LEAST_WARNING_DAYS: u32 = 48;
+    /// A town that drags its feet pays one part in so many of its tax.
+    pub(in crate::town) const KEEPS_BACK: u32 = 2;
+    /// The most of the treasury that a town takes with it.
+    pub const MOST_TAKEN: u32 = 1_500 * COIN;
+
+    /// What any town thinks of the player to begin with, and one that has left.
+    pub(in crate::town) const START: i32 = 450;
+    pub(in crate::town) const START_ONCE_LEFT: i32 = 350;
+    /// Food, warmth and homes: how far they have to be met, and how much it counts against the
+    /// player where one is not met at all.
+    pub(in crate::town) const WELL_KEPT: i32 = 850;
+    pub(in crate::town) const NEGLECT: i32 = 500;
+    /// From how happy people are it counts for the player, how much ten thousandths more do, and
+    /// ten less against them.
+    pub(in crate::town) const CONTENT: i32 = 500;
+    pub(in crate::town) const PER_HAPPY: i32 = 7;
+    pub(in crate::town) const PER_UNHAPPY: i32 = 14;
+    /// The tax that nobody minds, what each thousandth more or less counts, and the most.
+    pub(in crate::town) const FAIR_TAX: i32 = 50;
+    pub(in crate::town) const PER_TAX_ABOVE: i32 = 2;
+    pub(in crate::town) const PER_TAX_BELOW: i32 = 1;
+    pub(in crate::town) const MOST_FOR_TAX: i32 = 300;
+    /// How far by road is near, what each kilometre more counts, and the most. Half of it from a
+    /// governor's town.
+    pub(in crate::town) const NEAR_M: u32 = 1_500;
+    pub(in crate::town) const PER_KM: u32 = 60;
+    pub(in crate::town) const MOST_FOR_DISTANCE: i32 = 250;
+    /// A governor, one whose hall has a wing for it, and what they are like.
+    pub(in crate::town) const GOVERNED: i32 = 100;
+    pub(in crate::town) const WING: i32 = 50;
+    pub(in crate::town) const LIKED: [(Trait, i32); 2] =
+        [(Trait::OpenHanded, 40), (Trait::Thrifty, -30)];
+    /// Each decree that sees to something they now have.
+    pub(in crate::town) const PROVIDED: i32 = 30;
+    /// Being told to send no settlers with no plot left.
+    pub(in crate::town) const SHUT_IN: i32 = 80;
+    /// Goods sent there: what each counts, the most, and how much is forgotten in a day. In a town
+    /// of the player's they count half.
+    pub(in crate::town) const PER_GOOD: u32 = 1;
+    pub(in crate::town) const MOST_THANKS: Permille = Permille::new(300);
+    pub(in crate::town) const THANKS_WEAR: Permille = Permille::new(1);
+    /// The most that happier or unhappier people in the player's towns count.
+    pub(in crate::town) const MOST_FOR_LIVES: i32 = 150;
 }
 
 /// Settlers sent by mayors.

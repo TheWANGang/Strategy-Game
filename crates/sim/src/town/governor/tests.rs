@@ -1,5 +1,5 @@
-use super::super::hall::ROOM_DAYS;
 use super::super::hall::tests::{kept, land, order, plots};
+use super::super::hall::{Pace, ROOM_DAYS};
 use super::super::{BuildingKind, Command, Town};
 use super::*;
 
@@ -100,7 +100,8 @@ fn the_hall_grows_a_wing_in_time() {
         wings += u32::from(grew);
     }
     assert_eq!(wings, 1);
-    assert!(c.towns[1].is_well_governed() && !c.towns[2].is_well_governed());
+    assert_eq!(c.towns[1].pace(), Pace::Quick);
+    assert_eq!(c.towns[2].pace(), Pace::Usual);
     assert_eq!(c.towns[0].hall().expect("a hall").wing(), Permille::ONE);
 }
 

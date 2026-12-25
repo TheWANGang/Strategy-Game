@@ -135,6 +135,15 @@ impl Town {
         Ok(())
     }
 
+    /// Nobody goes, whoever meant to send them.
+    pub(super) fn forget_settlers(&mut self) {
+        if self.party().is_some()
+            && let Some(s) = self.settlers_mut()
+        {
+            s.party = None;
+        }
+    }
+
     /// What is still missing before settlers can go: people, or goods for them that would not
     /// leave the others here cold and hungry.
     ///

@@ -11,6 +11,7 @@ use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
 use sim::town::hall::Hall;
+use sim::town::loyalty::Rank;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::requests::{MOST_ASKED, Request};
@@ -26,6 +27,7 @@ mod desk;
 mod hall;
 mod hand;
 mod ledger;
+mod loyalty;
 mod reasons;
 mod towns;
 mod turns;
@@ -40,6 +42,7 @@ use crate::world::Terrain;
 pub use desk::{FAR_M, Land, Map, View};
 use hall::duty_name;
 use ledger::Page;
+use loyalty::rank_name;
 use towns::Scout;
 pub use turns::Tempo;
 use turns::Turns;
@@ -345,6 +348,9 @@ pub struct TownPlay {
     /// Everybody's ambitions, once they are dealt.
     table: Option<ambitions::Table>,
     turns: Turns,
+    heard: loyalty::Heard,
+    /// What the player's towns are together, as last told.
+    rank: Rank,
 }
 
 impl TownPlay {
@@ -379,6 +385,8 @@ impl TownPlay {
             views: views::Views::default(),
             table: None,
             turns: Turns::default(),
+            heard: loyalty::Heard::default(),
+            rank: Rank::default(),
         }
     }
 
@@ -695,6 +703,10 @@ impl TownPlay {
                 let what = format!("{} {} came from {}", d.amount, good_name(d.good).to_lowercase(), self.villages[d.from].name);
                 self.write(d.to, what, Tone::Good);
             }
+            for (village, change) in news.changed {
+                self.heard(village, change);
+            }
+            self.note_rank();
             self.judge_ambitions();
             if self.turn_is_over() || self.cards_wait() {
                 self.owed = 0.0;
@@ -2281,7 +2293,7 @@ mod tests {
         desk.click(&mut p, "All", 0.0);
         assert!(p.is_at_all());
         let all = read_ledger(&mut p);
-        for what in ["Your towns", "Mayor", "You look after it", "Of goods and work", "Of building", "Of trade", "What each should work towards", "It has no guild hall."] {
+        for what in ["Your confederation", "Mayor", "You look after it", "Of goods and work", "Of building", "Of trade", "What each should work towards", "It has no guild hall."] {
             assert!(all.contains(what), "{what} in {all}");
         }
         assert!(!all.contains("Send to") && !all.contains("Guild hall"), "{all}");
@@ -2705,7 +2717,7 @@ mod tests {
         desk.frame(&mut p, Vec::new());
         let all = desk.frame(&mut p, Vec::new());
         let people = format!("{} people", p.county.towns.iter().map(Town::population).sum::<u32>());
-        for what in ["Your realm", "2 towns", people.as_str()] {
+        for what in ["Your confederation", "2 towns", people.as_str()] {
             assert!(all.iter().any(|t| t.0 == what), "{what} in {all:?}");
         }
         assert!(!all.iter().any(|t| ["Stores", "Buildings"].contains(&t.0.as_str())), "{all:?}");
@@ -3008,6 +3020,68 @@ mod tests {
         assert!(told(&mut p).iter().any(|t| t == "Stone"));
     }
 
+    /// The third of three towns has said that it will leave, or has left and would come back.
+    fn play_loyalty(returns: bool) -> TownPlay {
+        let mut p = play_towns();
+        put_up_halls(&mut p);
+        p.scout = None;
+        for t in &mut p.county.towns {
+            t.apply(&Command::SetTax { class: Class::Peasant, rate: Permille::new(200) }).expect("allowed");
+        }
+        p.go_to(0);
+        p.county.stir(3, -500);
+        pass(&mut p, 5);
+        if returns {
+            pass(&mut p, 60);
+            p.county.stir(3, 1000);
+            pass(&mut p, 1);
+        }
+        p.open = false;
+        p
+    }
+
+    #[test]
+    fn a_town_warns_and_leaves_and_is_welcomed_back() {
+        let mut p = play_loyalty(false);
+        let name = p.villages[3].name.clone();
+        assert!(p.log.iter().any(|l| l.text == format!("{name}: They mean to leave you in 48 days")), "{:?}", p.log);
+        let mut desk = Desk::new(1_600.0, 900.0);
+        let mut told = |p: &mut TownPlay| {
+            desk.frame(p, Vec::new());
+            desk.frame(p, Vec::new()).into_iter().map(|t| t.0 + "\n").collect::<String>()
+        };
+        assert!(told(&mut p).contains("They leave in "));
+        assert!(p.needs().iter().any(|(k, n)| *k == 3 && n.text.contains("means to leave")));
+        let mut desk = Desk::new(1_600.0, 900.0);
+        let mut later = play_loyalty(false);
+        desk.click(&mut later, "Not now", 0.0);
+        assert!(!told(&mut later).contains("They leave in "));
+        desk.click(&mut p, "See to it", 0.0);
+        assert_eq!(p.here, 3);
+        let page = told(&mut p);
+        for what in ["Of loyalty", "Means to leave", "Taxes are heavy", "What any town would think"] {
+            assert!(page.contains(what), "{what} in {page}");
+        }
+
+        let mut p = play_loyalty(true);
+        assert_eq!((p.villages[3].name.clone(), p.our_numbers().len()), (format!("{name}{NEIGHBOUR}"), 2));
+        assert!(told(&mut p).contains("They would come back"));
+        assert!(p.needs().iter().any(|(k, n)| *k == 3 && n.text.contains("would come back")));
+        desk.click(&mut p, "Welcome them", 0.0);
+        assert_eq!((p.villages[3].name.clone(), p.our_numbers().len()), (name, 3));
+    }
+
+    #[test]
+    fn a_second_town_makes_a_confederation() {
+        let mut p = play_towns();
+        assert!(p.log.iter().any(|l| l.text == "Your towns are a confederation now"));
+        for k in p.our_numbers().into_iter().skip(1) {
+            assert!(p.county.let_go(k));
+        }
+        pass(&mut p, 1);
+        assert!(p.log.iter().any(|l| l.text == "You are left with one town"));
+    }
+
     /// Pictures of the interface, for judging it without a GPU:
     /// `cargo test --profile fast draws_the_interface -- --ignored`, then see `target/ledger`.
     /// `LEDGER_BACK` names a png to lay behind it.
@@ -3148,6 +3222,16 @@ mod tests {
                     p.look_at(over(500.0, 250.0, 2_000.0));
                     p.open_page(page);
                     shoot(&mut p, &format!("pc-towns-{page:?}"), usual, PC);
+                }
+                for (name, returns) in [("leaves", false), ("returns", true)] {
+                    let mut p = play_loyalty(returns);
+                    shoot(&mut p, &format!("pc-{name}"), usual, PC);
+                    shoot(&mut p, &format!("phone-{name}"), usual, PHONE);
+                    p.go_to(3);
+                    p.open_page(Page::People);
+                    shoot(&mut p, &format!("phone-{name}-page"), usual, PHONE);
+                    p.heard.away_with(3);
+                    shoot(&mut p, &format!("pc-{name}-page"), usual, PC);
                 }
                 let mut governed = play_towns();
                 put_up_halls(&mut governed);

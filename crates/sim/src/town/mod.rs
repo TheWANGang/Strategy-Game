@@ -22,6 +22,7 @@ pub mod decrees;
 pub mod governor;
 pub mod hall;
 mod keeper;
+pub mod loyalty;
 pub mod market;
 pub mod merchants;
 pub mod requests;

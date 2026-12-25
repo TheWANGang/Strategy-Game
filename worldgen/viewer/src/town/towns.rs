@@ -168,7 +168,7 @@ impl TownPlay {
     /// when there is none.
     pub(super) fn settlers_card(&mut self, ctx: &egui::Context, pen: Pen) {
         let room = ctx.content_rect().size();
-        let hidden = self.tool.is_some() || self.picked.is_some() || self.cards_wait() || self.settings || self.shows_ambitions();
+        let hidden = self.tool.is_some() || self.picked.is_some() || self.cards_wait() || self.settings || self.shows_ambitions() || self.shows_loyalty(ctx);
         if hidden || is_phone(ctx) && self.open || !is_phone(ctx) && self.over_land().is_some() {
             return;
         }
@@ -259,8 +259,8 @@ impl TownPlay {
         match page {
             Page::People => {
                 pen.band(ui, "Of the people", Part::People);
-                let ends = [end - 170.0, end - 85.0, end];
-                Self::heads(ui, pen, &ends, &["people", "beds", "happy"]);
+                let ends = [end - 193.0, end - 136.0, end - 70.0, end];
+                Self::heads(ui, pen, &ends, &["people", "beds", "happy", "loyal"]);
                 for k in towns {
                     let t = &self.county.towns[k];
                     let (people, beds, happy) = (t.population(), t.beds(), t.happiness());
@@ -268,6 +268,7 @@ impl TownPlay {
                         (people.to_string(), Tone::Plain, "Who live there"),
                         (beds.to_string(), if beds < people { Tone::Poor } else { Tone::Plain }, "Beds in finished houses"),
                         (format!("{}%", happy.get() / 10), mood_name(Mood::at(happy)).1, "How happy they are"),
+                        self.loyalty_said(k),
                     ];
                     if self.town_row(ui, pen, k, &self.kept_by(k), &ends, &numbers) {
                         to = Some(k);
