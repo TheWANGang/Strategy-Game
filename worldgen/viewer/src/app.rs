@@ -1271,14 +1271,25 @@ impl ViewerApp {
             };
             (p, kind)
         });
+        let views_parcels = self.town.as_ref().is_some_and(TownPlay::views_parcels);
+        let game = match &mut self.town {
+            Some(town) => self
+                .world
+                .as_ref()
+                .and_then(|w| town.land(w, cell_m as f32)),
+            None => self
+                .game
+                .as_ref()
+                .filter(|_| self.rail.is_none())
+                .map(|g| (g, self.selected)),
+        };
+        let (game, selected) = (game.map(|g| g.0), game.and_then(|g| g.1));
         self.cdlod.set_borders(
             &rs.queue,
-            self.game
-                .as_ref()
-                .filter(|_| self.town.is_none() && self.rail.is_none()),
-            self.selected,
+            game,
+            selected,
             hover,
-            self.show_parcels || self.town.as_ref().is_some_and(TownPlay::views_parcels),
+            self.show_parcels || views_parcels,
         );
         let Some(cam) = self.cam else { return };
 

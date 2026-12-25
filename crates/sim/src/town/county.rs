@@ -13,6 +13,8 @@
 //! trades between all of them ([`super::merchants`]).
 
 pub use super::balance::county::*;
+use super::council::{Council, Heard};
+use super::crown::Crown;
 use super::decrees::{Decree, Standing};
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
@@ -92,6 +94,8 @@ pub struct News {
     pub done: Vec<Decree>,
     /// The towns that have changed their minds about the player.
     pub changed: Vec<(usize, Change)>,
+    /// In the council.
+    pub heard: Vec<Heard>,
 }
 
 /// The villages and what is on the roads between them.
@@ -112,6 +116,9 @@ pub struct County {
     pub(super) decrees: Vec<Standing>,
     pub(super) ties: Vec<Tie>,
     pub(super) turn_days: u32,
+    pub(super) seat: usize,
+    pub(super) crown: Option<Crown>,
+    pub(super) council: Council,
 }
 
 impl County {
@@ -129,6 +136,9 @@ impl County {
             decrees: Vec::new(),
             ties: Vec::new(),
             turn_days: 0,
+            seat: 0,
+            crown: None,
+            council: Council::default(),
         }
     }
 
@@ -350,13 +360,32 @@ impl County {
         Ok(())
     }
 
+    /// Carts take goods from one village to another because the crown says so, for nothing.
+    pub(super) fn haul(&mut self, from: usize, to: usize, good: Good, amount: u32) {
+        let amount = amount.min(self.towns[from].stock().get(good));
+        let Some(days) = self.days(from, to).filter(|_| amount > 0) else {
+            return;
+        };
+        if self.towns[from].take_stock(good, amount) {
+            self.shipments.push(Shipment {
+                from,
+                to,
+                good,
+                amount,
+                days,
+                left: days,
+                pays: 0,
+            });
+        }
+    }
+
     /// One day in every village, and on the road: what gets there in the evening can be used
     /// from the next day on. Merchants come and go last.
     pub fn step(&mut self) -> News {
         self.pass_word();
         let mut events = Vec::new();
         // The player has one treasury: it goes round the villages, and all know what is in it.
-        let mut treasury = self.towns.first().map_or(0, Town::treasury);
+        let mut treasury = self.towns[self.seat()].treasury();
         for k in 0..self.towns.len() {
             let is_players = self.is_players(k);
             let t = &mut self.towns[k];
@@ -370,7 +399,7 @@ impl County {
                 t.gets_by();
             }
         }
-        let own = self.share_with(0);
+        let own = self.share_with(self.seat());
         // What can be built is the same everywhere.
         let stage = own.iter().map(|k| self.towns[*k].stage()).max();
         for k in own {
@@ -397,7 +426,10 @@ impl County {
         self.think_of_settlers();
         events.extend(self.govern());
         let done = self.count_houses(&events);
-        let changed = self.think();
+        let (mut changed, would_leave) = self.think();
+        self.loses_crown();
+        let (heard, left) = self.sit(&would_leave);
+        changed.extend(left.into_iter().map(|k| (k, Change::Left)));
         News {
             events,
             delivered,
@@ -405,6 +437,7 @@ impl County {
             asked,
             done,
             changed,
+            heard,
         }
     }
 
@@ -455,6 +488,9 @@ impl County {
         self.decrees.hash_into(&mut h);
         self.ties.hash_into(&mut h);
         h.write_u32(self.turn_days);
+        h.write_u64(self.seat as u64);
+        self.crown.hash_into(&mut h);
+        self.council.hash_into(&mut h);
         h.finish()
     }
 }
