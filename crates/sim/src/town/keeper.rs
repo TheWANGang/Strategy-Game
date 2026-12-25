@@ -70,9 +70,12 @@ impl Town {
     /// Whether the player leaves it to the keeper, and the rules allow it now.
     fn is_open_to_keeper(&self, order: Order) -> bool {
         let may = self.hall().is_some_and(|h| h.may(order.about()));
-        may && order
-            .command()
-            .is_none_or(|c| self.clone().carry_out(c).is_ok())
+        may && match order {
+            Order::Build { plot, kind } => self.can_build(plot, kind).is_ok(),
+            _ => order
+                .command()
+                .is_none_or(|c| self.clone().carry_out(c).is_ok()),
+        }
     }
 
     fn first_open(&self, all: impl IntoIterator<Item = (Order, Why)>) -> Next {

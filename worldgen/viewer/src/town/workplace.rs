@@ -70,7 +70,7 @@ impl TownPlay {
         let mut close = false;
         card(ctx, pen, "building", Align2::RIGHT_BOTTOM, vec2(-26.0, -26.0), WIDE, |ui| {
             let corner = ui.max_rect().right_top();
-            heading(ui, pen, &over, building_name(b.kind), p.ink);
+            heading(ui, pen, &over, self.standing_name(b.kind), p.ink);
             pen.space(ui, 6.0);
             pen.words(ui, format!("{what}."), Face::Text, 18.0, p.ink);
             pen.space(ui, 6.0);

@@ -256,7 +256,7 @@ fn a_hall_that_is_used_becomes_a_town_hall_with_a_mayor() {
 /// poor.
 #[test]
 fn a_village_left_to_a_mayor_gets_on() {
-    for a in Trait::ALL {
+    let with = |a: Trait| {
         for b in Trait::ALL.into_iter().filter(|b| *b > a) {
             for resources in [land(), Resources::default()] {
                 let mut w = kept(1, [a, b], &Duty::ALL).with_resources(resources);
@@ -270,7 +270,12 @@ fn a_village_left_to_a_mayor_gets_on() {
                 assert!(events.iter().all(|e| !matches!(e, Event::Refused { .. })));
             }
         }
-    }
+    };
+    std::thread::scope(|s| {
+        for a in Trait::ALL {
+            s.spawn(move || with(a));
+        }
+    });
 }
 
 /// With only some pages handed over and nobody at the others, nothing goes wrong.
