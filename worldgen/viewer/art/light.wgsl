@@ -141,8 +141,12 @@ fn fire_flicker(heat: f32, t: f32) -> f32 {
 }
 
 // `amount`: light that reaches a dab, 0..1 or so; `jitter`: 0..1, fixed to the dab.
+fn fire_steps(amount: f32, jitter: f32) -> f32 {
+    return floor(amount * FIRE_WASH_STEPS + 0.25 + 0.5 * jitter);
+}
+
 fn fire_wash(col: vec3<f32>, amount: f32, jitter: f32) -> vec3<f32> {
-    let a = floor(amount * FIRE_WASH_STEPS + 0.25 + 0.5 * jitter) / FIRE_WASH_STEPS;
+    let a = fire_steps(amount, jitter) / FIRE_WASH_STEPS;
     let lum = dot(col, vec3<f32>(0.3, 0.6, 0.1));
     let k = a * mix(1.0, 0.10, smoothstep(0.22, 0.6, lum));
     return col * (1.0 + k * vec3<f32>(1.15, 0.45, -0.12)) + k * vec3<f32>(0.10, 0.035, 0.0);
