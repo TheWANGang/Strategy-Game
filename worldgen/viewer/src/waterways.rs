@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use glam::DVec2;
 
 use crate::cdlod::river_sdf::RiverSegment;
+use crate::waters::Waters;
 use crate::world::World;
 
 /// A river has to be so wide and so deep (m).
@@ -22,6 +23,9 @@ pub struct Waterways {
     /// By cell: whether its water is joined to the sea, or none if a boat has no use for it.
     pub open: Vec<Option<bool>>,
     pub rivers: Vec<River>,
+    /// The ways over all of it.
+    #[allow(dead_code)] // For harbours, which there are none of yet.
+    pub waters: Waters,
 }
 
 /// How far a boat gets on a stretch of river.
@@ -43,10 +47,6 @@ pub struct River {
 
 pub fn of_world(world: &World, cell_m: f64, segments: &[RiverSegment]) -> Waterways {
     let t = &world.terrain;
-    let round = |i: usize| {
-        let (x, y) = ((i % t.width) as i64, (i / t.width) as i64);
-        (-1..=1).flat_map(move |dy| (-1..=1).map(move |dx| (dx, dy))).filter_map(move |(dx, dy)| t.index(x + dx, y + dy))
-    };
     let (body, sizes) = bodies(world);
     // The sea is the largest water, and what goes on past the edge of the world.
     let largest = (0..sizes.len()).max_by_key(|b| sizes[*b]);
@@ -58,37 +58,17 @@ pub fn of_world(world: &World, cell_m: f64, segments: &[RiverSegment]) -> Waterw
 
     let runs = Runs::new(segments);
     let good: Vec<bool> = (0..segments.len()).map(|i| runs.is_navigable(i)).collect();
-    let water_at = |p: [f32; 2]| {
-        let cell = p.map(|v| (f64::from(v) / cell_m).floor() as i64);
-        let i = t.index(cell[0], cell[1])?;
-        body[i].or_else(|| round(i).find_map(|j| body[j]))
-    };
     let in_water = |p: [f32; 2]| t.index((f64::from(p[0]) / cell_m).floor() as i64, (f64::from(p[1]) / cell_m).floor() as i64).is_some_and(|i| !t.is_land(i));
-    // From the sea up, and through any lake on the way.
-    let mut to_sea = vec![false; segments.len()];
-    loop {
-        for i in (0..segments.len()).filter(|i| good[*i]) {
-            let mut way = vec![i];
-            let reaches = loop {
-                let at = way[way.len() - 1];
-                match runs.next[at] {
-                    _ if to_sea[at] => break true,
-                    None => break water_at(segments[at].p1).is_some_and(|b| joined[b]),
-                    Some(n) if good[n] => way.push(n),
-                    Some(_) => break false,
-                }
-            };
-            if reaches {
-                way.into_iter().for_each(|i| to_sea[i] = true);
-            }
+    // What boats can get to from the sea, up rivers and through lakes.
+    let waters = Waters::new(world, cell_m, segments, &good);
+    let wet: Vec<usize> = (0..body.len()).filter(|i| !t.is_land(*i)).collect();
+    let sea: HashSet<u32> = wet.iter().zip(waters.open()).filter(|(i, _)| body[**i].is_some_and(|b| joined[b])).map(|(_, p)| p.body).collect();
+    for (i, p) in wet.iter().zip(waters.open()) {
+        if let Some(b) = body[*i].filter(|_| sea.contains(&p.body)) {
+            joined[b] = true;
         }
-        let is_head = |i: &usize| to_sea[*i] && !runs.has_upstream[*i];
-        let lakes: Vec<usize> = (0..segments.len()).filter(is_head).filter_map(|i| water_at(segments[i].p0)).filter(|b| !joined[*b]).collect();
-        if lakes.is_empty() {
-            break;
-        }
-        lakes.into_iter().for_each(|b| joined[b] = true);
     }
+    let to_sea = |i: usize| waters.body_of(i).is_some_and(|b| sea.contains(&b));
 
     let open = body.iter().map(|b| b.filter(|b| joined[*b] || sizes[*b] >= LEAST_LAKE).map(|b| joined[b])).collect();
     let rough: Vec<bool> = segments.iter().zip(&good).map(|(s, good)| !good && width(s) >= LEAST_WIDE_M).collect();
@@ -96,14 +76,14 @@ pub fn of_world(world: &World, cell_m: f64, segments: &[RiverSegment]) -> Waterw
     for (own, carries) in [(&rough, false), (&good, true)] {
         for (head, line, wide_m) in runs.stretches(own, in_water) {
             let reach = match carries {
-                true if to_sea[head] => Reach::Sea,
+                true if to_sea(head) => Reach::Sea,
                 true => Reach::Apart,
                 false => Reach::Rapids,
             };
             rivers.push(River { line, wide_m, reach });
         }
     }
-    Waterways { open, rivers }
+    Waterways { open, rivers, waters }
 }
 
 /// Which water each cell belongs to, if any, and how many cells each has.
@@ -136,7 +116,6 @@ fn bodies(world: &World) -> (Vec<Option<usize>>, Vec<usize>) {
 struct Runs<'a> {
     segments: &'a [RiverSegment],
     next: Vec<Option<usize>>,
-    has_upstream: Vec<bool>,
 }
 
 impl<'a> Runs<'a> {
@@ -144,9 +123,7 @@ impl<'a> Runs<'a> {
         let key = |p: [f32; 2]| p.map(f32::to_bits);
         let starts: HashMap<_, _> = segments.iter().enumerate().map(|(i, s)| (key(s.p0), i)).collect();
         let next: Vec<Option<usize>> = segments.iter().enumerate().map(|(i, s)| starts.get(&key(s.p1)).copied().filter(|n| *n != i)).collect();
-        let mut has_upstream = vec![false; segments.len()];
-        next.iter().flatten().for_each(|n| has_upstream[*n] = true);
-        Self { segments, next, has_upstream }
+        Self { segments, next }
     }
 
     fn is_navigable(&self, i: usize) -> bool {
@@ -240,8 +217,41 @@ mod tests {
                         let in_sea = near.into_iter().any(|i| ways.open[i] == Some(true));
                         assert!(in_sea || own.iter().any(|o| !std::ptr::eq(*o, *r) && o.line.contains(&end)), "{preset}: {end}");
                     }
+                    lanes_go_where_the_map_says(preset, &world, scale.cell_m, &ways);
                 });
             }
         });
+    }
+
+    fn lanes_go_where_the_map_says(preset: &str, world: &World, cell_m: f64, ways: &Waterways) {
+        let t = &world.terrain;
+        let at = |i: usize| (DVec2::new((i % t.width) as f64, (i / t.width) as f64) + 0.5) * cell_m;
+        let coast = |i: &usize| ways.open[*i] == Some(true) && [1, -1].iter().any(|d| t.index((i % t.width) as i64 + d, (i / t.width) as i64).is_some_and(|j| t.is_land(j)));
+        let coast: Vec<DVec2> = (0..ways.open.len()).filter(coast).map(at).collect();
+        // Harbours all round the coast, and the heads of rivers that boats reach from the sea.
+        let mut places: Vec<DVec2> = coast.iter().step_by(coast.len() / 12).copied().collect();
+        places.extend(ways.rivers.iter().filter(|r| r.reach == Reach::Sea).take(4).map(|r| r.line[0]));
+        let (mut found, mut none, mut longest) = (0, 0, 0.0_f64);
+        for (k, from) in places.iter().enumerate() {
+            for to in &places[..k] {
+                let lane = ways.waters.lane([*from, *to], 200.0, 0.0);
+                assert_eq!(lane, ways.waters.lane([*from, *to], 200.0, 0.0), "the same every time");
+                let Some(lane) = lane else {
+                    none += 1;
+                    continue;
+                };
+                found += 1;
+                longest = longest.max(lane.metres);
+                let ends = [lane.line[0], lane.line[lane.line.len() - 1]];
+                assert!(ends[0].distance(*from) <= 200.0 && ends[1].distance(*to) <= 200.0);
+                assert!(lane.metres + 1.0 >= ends[0].distance(ends[1]));
+                assert!(lane.line.windows(2).all(|w| w[0].distance(w[1]) < 3.0 * cell_m), "{preset}: a leap over land");
+            }
+        }
+        println!("{preset}: {found} lanes, {none} pairs with none, the longest {:.1} km", longest / 1000.0);
+        assert!(found > 0, "{preset}");
+        // A lake that no boat reaches from the sea.
+        let apart = ways.open.iter().position(|o| *o == Some(false)).map(at);
+        assert!(apart.is_none_or(|a| ways.waters.lane([a, coast[0]], 10.0, 0.0).is_none()), "{preset}: into a lake apart");
     }
 }
