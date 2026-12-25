@@ -5,6 +5,7 @@
 use eframe::egui::{Align2, Button, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use sim::town::charter::{Dues, HEAVY_DUES, LIGHT_DUES, Stores};
 use sim::town::crown::{KINGDOM, LONGEST_NAME};
+use sim::town::region::REGIONS;
 
 use super::ledger::many;
 use super::towns::small_plaque;
@@ -14,6 +15,8 @@ use crate::style::{GOLD_LINE, Icon, THREAD};
 /// How wide the page under the ribbon is, and how high the ribbon.
 const WIDE: f32 = 460.0;
 const RIBBON: f32 = 196.0;
+/// The colour of the ribbon when a region is lost.
+const MOURNING: Color32 = Color32::from_rgb(58, 20, 26);
 /// For how long the ribbon unrolls (s).
 const UNROLLS_S: f64 = 0.5;
 
@@ -26,10 +29,23 @@ pub(super) enum Moment {
     Crown,
     /// The player looks at what they can choose.
     Choices,
+    /// The kingdom is large enough for regions.
+    NewRegions,
+    /// The player looks at them.
+    Regions,
+    /// One has broken away.
+    Rose,
 }
 
 /// The build this is, for telling whether a copy in a browser is an old one.
 pub(super) const VERSION: &str = env!("VIEWER_VERSION");
+
+pub(super) const fn grade_name(g: Grade) -> &'static str {
+    match g {
+        Grade::Royal => "royal hall",
+        Grade::Palace => "palace",
+    }
+}
 
 const COUNCIL: [(bool, &str, &str); 2] = [
     (false, "Ask me", "Every matter comes before you"),
@@ -53,7 +69,7 @@ fn stores_look(s: Stores) -> (&'static str, &'static str) {
 
 /// A question with a few answers beside each other, and what the one chosen means. Returns another
 /// that was picked.
-fn choose<T: Copy + PartialEq>(ui: &mut Ui, pen: Pen, about: &str, now: T, all: &[(T, Icon, &str, String)]) -> Option<T> {
+pub(super) fn choose<T: Copy + PartialEq>(ui: &mut Ui, pen: Pen, about: &str, now: T, all: &[(T, Icon, &str, String)]) -> Option<T> {
     let mut picked = None;
     let mut row = pen.bare_row(ui, 28.0);
     row.left(0.0, about, Face::Bold, 18.0, pen.p.ink);
@@ -98,6 +114,15 @@ pub(super) fn name_field(ui: &mut Ui, pen: Pen, name: &mut String) -> bool {
     row.left(0.0, "Name", Face::Text, 18.0, pen.p.ink);
     let field = egui::TextEdit::singleline(name).char_limit(LONGEST_NAME).font(pen.font(Face::Bold, 18.0)).hint_text("What are they called?");
     row.put(84.0, vec2(wide, 32.0), field).changed()
+}
+
+/// A line with an icon before it, as long as it takes.
+pub(super) fn point(ui: &mut Ui, pen: Pen, icon: Icon, text: &str) {
+    let galley = ui.painter().layout(text.into(), pen.font(Face::Text, 18.0), pen.p.ink, (WIDE - 104.0) * pen.k);
+    let mut row = pen.bare_row(ui, (galley.size().y / pen.k + 8.0).max(40.0));
+    row.icon(0.0, icon);
+    let at = row.at(44.0) - vec2(0.0, galley.size().y / 2.0);
+    row.ui.painter().galley(at, galley, pen.p.ink);
 }
 
 /// The two buttons at the foot: the first is what one would usually do.
@@ -149,7 +174,8 @@ impl TownPlay {
             }
             Rank::Confederation if self.capitals().is_empty() => Some("You have towns enough for a kingdom. One of them needs a finished guild hall, to be the capital".into()),
             Rank::Confederation => Some("You have towns enough for a kingdom".into()),
-            Rank::Kingdom => None,
+            Rank::Kingdom if self.county.has_regions() => None,
+            Rank::Kingdom => Some(format!("From {REGIONS} towns of yours the kingdom has regions, and you have {lived}")),
         }
     }
 
@@ -174,6 +200,8 @@ impl TownPlay {
             Moment::Became(r) => self.county.rank() == r,
             Moment::Crown => self.offers_crown(),
             Moment::Choices => self.county.rank() > Rank::Town,
+            Moment::NewRegions | Moment::Regions => self.county.has_regions(),
+            Moment::Rose => self.court.risen.is_some(),
         };
         if !stands {
             return self.end_moment();
@@ -185,7 +213,7 @@ impl TownPlay {
         let now = ctx.input(|i| i.time);
         let since = *self.court.since.get_or_insert(now);
         // Only something new is worth the show.
-        let share = if m == Moment::Choices { 1.0 } else { ((now - since) / UNROLLS_S).clamp(0.0, 1.0) as f32 };
+        let share = if matches!(m, Moment::Choices | Moment::Regions) { 1.0 } else { ((now - since) / UNROLLS_S).clamp(0.0, 1.0) as f32 };
         if share < 1.0 {
             ctx.request_repaint();
         }
@@ -201,7 +229,7 @@ impl TownPlay {
                     ui.vertical(|ui| {
                         ui.set_width(WIDE * k);
                         let most = (room.y - high - 86.0 * k).max(60.0);
-                        egui::ScrollArea::vertical().id_salt(("realm", m == Moment::Crown)).max_height(most).min_scrolled_height(most).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt(("realm", matches!(m, Moment::Crown), matches!(m, Moment::NewRegions | Moment::Regions))).max_height(most).min_scrolled_height(most).show(ui, |ui| {
                             ui.set_width(WIDE * k);
                             pen.space(ui, 10.0);
                             self.moment_page(ui, pen, m);
@@ -220,7 +248,8 @@ impl TownPlay {
         let (k, p) = (pen.k, pen.p);
         let rect = Rect::from_center_size(whole.center(), vec2(whole.width() * share, whole.height()));
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(whole, 0.0, self.realm_colour().unwrap_or(p.banner.fill));
+        let cloth = if m == Moment::Rose { MOURNING } else { self.realm_colour().unwrap_or(p.banner.fill) };
+        painter.rect_filled(whole, 0.0, cloth);
         for (y, by) in [(whole.top(), 1.0), (whole.bottom(), -1.0)] {
             for (at, wide) in [(3.0, 6.0), (11.0, 1.5)] {
                 painter.hline(whole.x_range(), y + at * by * k, Stroke::new(wide * k, GOLD_LINE));
@@ -236,12 +265,19 @@ impl TownPlay {
             Moment::Became(_) => (format!("{n} stand together"), "You lead a confederation".into()),
             Moment::Crown => (format!("{n} follow you"), "Will you wear a crown?".into()),
             Moment::Choices => (format!("Your {} of {n}", rank_name(rank)), self.realm_name()),
+            Moment::NewRegions => (format!("{n} are too many for one hall"), "Your kingdom has regions".into()),
+            Moment::Regions => (self.realm_name(), "The regions".into()),
+            Moment::Rose => ("A region has risen".into(), format!("{} breaks away", self.court.risen.as_ref().map_or("", |r| &r.0))),
         };
         let unit = whole.height() / RIBBON;
         let at = |y: f32| pos2(whole.center().x, whole.top() + y * unit);
         let seal = 27.0 * unit.max(0.6 * k);
         painter.circle(at(48.0), seal, p.page, Stroke::new(3.0 * k, GOLD_LINE));
-        let icon = if rank == Rank::Kingdom || m == Moment::Crown { Icon::Hall } else { Icon::Loyalty };
+        let icon = if m == Moment::Rose {
+            Icon::Bell
+        } else if matches!(m, Moment::NewRegions | Moment::Regions) {
+            Icon::Sign
+        } else if rank == Rank::Kingdom || m == Moment::Crown { Icon::Hall } else { Icon::Loyalty };
         pen.icon(&painter, Rect::from_center_size(at(48.0), egui::Vec2::splat(seal * 1.25)), icon);
         let line = |text: String, y: f32, face: Face, size: f32| {
             let lay = |size: f32| painter.layout_no_wrap(text.clone(), pen.font(face, size * unit / k), THREAD);
@@ -252,7 +288,9 @@ impl TownPlay {
         };
         line(over, 89.0, Face::Text, 18.0);
         line(title, 119.0, Face::Title, 40.0);
-        steps(&painter, pen, at(161.0), unit, rank);
+        if m != Moment::Rose {
+            steps(&painter, pen, at(161.0), unit, rank);
+        }
     }
 
     fn moment_page(&mut self, ui: &mut Ui, pen: Pen, m: Moment) {
@@ -269,13 +307,11 @@ impl TownPlay {
             ],
             Moment::Crown => return self.crown_page(ui, pen),
             Moment::Choices => &[],
+            Moment::NewRegions | Moment::Regions => return self.regions_page(ui, pen, m == Moment::NewRegions),
+            Moment::Rose => return self.rising_page(ui, pen),
         };
         for (icon, text) in points {
-            let galley = ui.painter().layout((*text).into(), pen.font(Face::Text, 18.0), pen.p.ink, (WIDE - 104.0) * pen.k);
-            let mut row = pen.bare_row(ui, (galley.size().y / pen.k + 8.0).max(40.0));
-            row.icon(0.0, *icon);
-            let at = row.at(44.0) - vec2(0.0, galley.size().y / 2.0);
-            row.ui.painter().galley(at, galley, pen.p.ink);
+            point(ui, pen, *icon, text);
         }
         self.choices(ui, pen);
         if let Some(next) = self.next_rank_says() {
@@ -312,6 +348,16 @@ impl TownPlay {
         if let Some(on) = choose(ui, pen, "Small matters", charter.council_settles, &council) {
             self.county.let_council_settle(on);
         }
+        pen.space(ui, 4.0);
+        self.capitals_hall(ui, pen);
+        if self.county.has_regions() {
+            let mut row = pen.bare_row(ui, 46.0);
+            let wide = row.width();
+            let button = |ui: &mut Ui| small_plaque(ui, pen, Icon::Sign, "See to your regions", false);
+            if row.put(0.0, vec2(wide, 38.0), button).clicked() {
+                self.show_moment(Moment::Regions);
+            }
+        }
     }
 
     fn moment_foot(&mut self, ui: &mut Ui, pen: Pen, m: Moment) {
@@ -325,7 +371,7 @@ impl TownPlay {
             return;
         }
         let could = self.offers_crown().then_some("Raise a crown");
-        let (done, crown) = foot(ui, pen, if m == Moment::Choices { "Done" } else { "Carry on" }, true, could);
+        let (done, crown) = foot(ui, pen, if matches!(m, Moment::Choices | Moment::Regions) { "Done" } else { "Carry on" }, true, could);
         if crown {
             self.show_moment(Moment::Crown);
         } else if done {

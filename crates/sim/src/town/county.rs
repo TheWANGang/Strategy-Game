@@ -19,6 +19,7 @@ use super::crown::Crown;
 use super::decrees::{Decree, Standing};
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
+use super::region::{Regions, Stir};
 use super::requests::Request;
 use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
 use crate::ecs::{Fnv, StateHash};
@@ -97,6 +98,8 @@ pub struct News {
     pub changed: Vec<(usize, Change)>,
     /// In the council.
     pub heard: Vec<Heard>,
+    /// In the regions of a kingdom.
+    pub stirs: Vec<Stir>,
 }
 
 /// The villages and what is on the roads between them.
@@ -121,6 +124,7 @@ pub struct County {
     pub(super) crown: Option<Crown>,
     pub(super) council: Council,
     pub(super) charter: Charter,
+    pub(super) regions: Regions,
 }
 
 impl County {
@@ -142,6 +146,7 @@ impl County {
             crown: None,
             council: Council::default(),
             charter: Charter::default(),
+            regions: Regions::default(),
         }
     }
 
@@ -431,6 +436,14 @@ impl County {
         let done = self.count_houses(&events);
         let (mut changed, would_leave) = self.think();
         self.loses_crown();
+        events.extend(self.build_court());
+        let stirs = self.seethe();
+        for s in &stirs {
+            if let Stir::Rose { towns: gone, .. } = s {
+                changed.extend(gone.iter().map(|k| (*k, Change::Left)));
+            }
+        }
+        self.loses_crown();
         self.share_stores();
         let (heard, left) = self.sit(&would_leave);
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
@@ -442,6 +455,7 @@ impl County {
             done,
             changed,
             heard,
+            stirs,
         }
     }
 
@@ -496,6 +510,7 @@ impl County {
         self.crown.hash_into(&mut h);
         self.council.hash_into(&mut h);
         self.charter.hash_into(&mut h);
+        self.regions.hash_into(&mut h);
         h.finish()
     }
 }

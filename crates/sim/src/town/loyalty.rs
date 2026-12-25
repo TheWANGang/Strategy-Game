@@ -68,6 +68,10 @@ pub enum Reason {
     Dues,
     /// Food that goes from towns with plenty to those that are short of it.
     Stores,
+    /// How closely the crown rules the region that the town is in.
+    Rule,
+    /// A capital with more than a town hall.
+    Court,
     /// A border that keeps the merchants of a village that has left out, or tolls them.
     Border,
 }
@@ -274,6 +278,8 @@ impl County {
             vec![
                 (Reason::Dues, dues),
                 (Reason::Stores, stores),
+                (Reason::Rule, self.for_rule(town)),
+                (Reason::Court, self.for_court()),
                 (Reason::Needs, needs),
                 (
                     Reason::Happiness,
@@ -340,7 +346,9 @@ impl County {
             let far = metres.saturating_sub(NEAR_M).saturating_mul(PER_KM) / 1000;
             i32::try_from(far).unwrap_or(MOST_FOR_DISTANCE)
         };
-        let governed = self.governed_from(town).map(|seat| cost(from(seat)) / 2);
+        // A regional capital is nearer still.
+        let part = if self.region_of(town).is_some() { 4 } else { 2 };
+        let governed = self.governed_from(town).map(|seat| cost(from(seat)) / part);
         let far = cost(from(self.seat()));
         governed.map_or(far, |g| g.min(far)).min(MOST_FOR_DISTANCE)
     }

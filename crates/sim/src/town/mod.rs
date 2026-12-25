@@ -29,6 +29,8 @@ mod keeper;
 pub mod loyalty;
 pub mod market;
 pub mod merchants;
+pub mod palace;
+pub mod region;
 pub mod requests;
 pub mod settled;
 pub mod settlers;
@@ -206,6 +208,10 @@ pub enum Event {
     BecameGovernor,
     /// The hall has grown a wing, for the other towns.
     HallGrewWing,
+    /// The capital's hall is more than a town hall now.
+    HallRaised {
+        grade: palace::Grade,
+    },
     /// Whoever led the settlers here has a hall, and looks after everything in it.
     LeaderKeepsHall,
 }
