@@ -955,6 +955,9 @@ impl TownPlay {
         if self.is_ours() && self.villages.len() > 1 && !self.is_at_all() {
             self.asking(ui, pen);
         }
+        if self.is_ours() && !self.is_at_all() {
+            self.of_roads(ui, pen);
+        }
         let days = |n: u32| many(n, "day", "days");
         let loads = self.county.shipments();
         if !loads.is_empty() {
@@ -986,6 +989,46 @@ impl TownPlay {
         }
         pen.space(ui, 4.0);
         pen.words(ui, hint, Face::Italic, 17.0, p.dim);
+    }
+
+    /// The roads that leave from here, and what it takes to make each fit for carts.
+    fn of_roads(&mut self, ui: &mut Ui, pen: Pen) {
+        let here = self.here;
+        let roads: Vec<_> = self.county.roads().iter().filter_map(|r| r.other_end(here).map(|to| (*r, to))).collect();
+        if roads.is_empty() {
+            return;
+        }
+        let hover = format!("Every road starts as a track, which people walk with goods on their backs. On a cart road goods go by ox cart, {CARTS_GO_FURTHER} times as fast. So do merchants");
+        pen.band(ui, "Of roads", Part::Merchants).on_hover_text(hover);
+        let mut improve = None;
+        for (road, to) in roads {
+            let mut row = pen.row(ui, 50.0);
+            let end = row.width();
+            row.icon(0.0, Icon::Connection);
+            let days = many(self.county.days(here, to).unwrap_or(0), "day", "days");
+            let kind = if road.kind == RoadKind::CartRoad { "Cart road" } else { "Track" };
+            two_lines(&mut row, pen, format!("To {}", self.villages[to].name.trim_end_matches(NEIGHBOUR)), format!("{kind}, {:.1} km, {days} for goods", f64::from(road.metres) / 1000.0));
+            if road.kind == RoadKind::CartRoad {
+                continue;
+            }
+            if road.left > 0 {
+                row.right(end, format!("ready in {}", many(road.days_left(), "day", "days")), Face::Italic, 17.0, pen.p.dim);
+                continue;
+            }
+            let costs = road.costs().map(|(g, n)| format!("{n} {}", good_name(g).to_lowercase())).join(" and ");
+            let can = self.county.can_improve(here, to);
+            let button = Button::new(pen.rich("Make a cart road", Face::Text, 18.0));
+            let b = row.put_if(can.is_ok(), end - 150.0, vec2(150.0, 32.0), button);
+            let b = b.on_hover_text(format!("{costs}. It takes {}", many(road.days_to_make(), "day", "days")));
+            let why = can.err().map(not_improved).unwrap_or_default();
+            if b.on_disabled_hover_text(format!("{costs} in all. {why}")).clicked() {
+                improve = Some(to);
+            }
+        }
+        pen.space(ui, 12.0);
+        if let Some(to) = improve {
+            self.refusal = self.county.improve(here, to).err().map(not_improved);
+        }
     }
 
     fn sending(&mut self, ui: &mut Ui, pen: Pen, others: &[usize]) {

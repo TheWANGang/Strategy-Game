@@ -1,37 +1,26 @@
-// ART DIRECTION: travelling wagons (see art/README.md). Prepended to the forest shader after
+// ART DIRECTION: ox carts (see art/README.md). Prepended to the forest shader after
 // citizens.wgsl, whose solids they are made of: to the engine a wagon is one more citizen, in
 // `DRESS_WAGON`. The oxen before it are cattle (cattle.wgsl), and whoever leads them is a person.
-// Where they go is citizens_wagons.rs.
+// Where they go is citizens_carts.rs.
 //
-// Plain working carts of bare timber under the open sky, told by what they carry: a heap of hay,
-// casks, sacks and crates, or logs. Nearer come the big wheels, larger behind than in front, whose
+// Plain working carts of bare timber under the open sky, told by what they carry: sacks of
+// grain, logs, casks of meat or crates of fruit. Nearer come the big wheels, larger behind than in front, whose
 // spokes turn as it rolls.
 //
 // Frame as a person's: x ahead, y up from the ground, z to the side; the middle lies half way
 // between the axles. One unit is `WAGON_M` in citizens.rs, about the length of the bed.
 
-const WAGON_AXLE: f32 = 0.3; // each axle from the middle; `AXLE_M` in citizens_wagons.rs
+const WAGON_AXLE: f32 = 0.3; // each axle from the middle; `AXLE_M` in citizens_carts.rs
 const WHEEL_BACK: f32 = 0.195; // its girth is `WAGON_STRIDE` in citizens.rs
 const WHEEL_FRONT: f32 = 0.14625; // three quarters: turns 4/3 as fast, so 9 spokes repeat with the back's
 const WHEEL_SPOKES: f32 = 9.0;
 const WHEEL_OUT: f32 = 0.2; // from the middle of the axle
-const POLE: f32 = 0.73; // from the front axle to the yoke; `YOKE_M` in citizens_wagons.rs
-
-const WAGON_HAY: u32 = 1u;
-const WAGON_CASKS: u32 = 2u;
-const WAGON_GOODS: u32 = 3u; // sacks and crates
-const WAGON_LOGS: u32 = 4u;
+const POLE: f32 = 0.73; // from the front axle to the yoke; `YOKE_M` in citizens_carts.rs
 
 const BONE_WHEEL: u32 = 24u;
 const BONE_LOG: u32 = 25u;
 const BONE_BED: u32 = 26u;
-const BONE_HAY: u32 = 27u;
-const BONE_CASK: u32 = 28u;
-
-fn wagon_cargo(id: u32) -> u32 {
-    let own = citizen_rnd(id, 30u);
-    return WAGON_HAY + u32(own * 3.999);
-}
+const BONE_CASK: u32 = 27u;
 
 // `half`: along, up and across.
 fn crate_(c: vec3<f32>, half: vec3<f32>, mat: u32, tone: f32) -> Bone {
@@ -43,9 +32,8 @@ fn wheel(c: vec3<f32>, axle: vec3<f32>, r: f32, roll: f32) -> Bone {
 }
 
 // `steer`: how far the pole and the front wheels are turned (radians, towards +z).
-fn wagon_figure(id: u32, stride: f32, steer: f32, t: f32, tall: f32) -> array<Bone, CITIZEN_BONES> {
+fn wagon_figure(id: u32, load: u32, stride: f32, steer: f32, t: f32, tall: f32) -> array<Bone, CITIZEN_BONES> {
     var b: array<Bone, CITIZEN_BONES>;
-    let cargo = wagon_cargo(id);
     let turn = stride * 6.2831853;
     let shade = (citizen_rnd(id, 31u) - 0.5) * 0.6;
     // The bed jolts a little as it rolls, and not when it stands.
@@ -86,13 +74,8 @@ fn wagon_figure(id: u32, stride: f32, steer: f32, t: f32, tall: f32) -> array<Bo
         b[15] = rod(vec3<f32>(-0.4 + swing, 0.155, 0.05), vec3<f32>(-0.4 + swing * 0.8, 0.185, 0.05), 0.026, MAT_WOAD, 0.4);
     }
 
-    if cargo == WAGON_HAY {
-        // Heaped wider than the bed, and combed down at the sides.
-        b[1] = taper(vec3<f32>(-0.33, 0.44, 0.0) + up, vec3<f32>(0.33, 0.44, 0.0) + up, 0.19, 0.18, 1.0, MAT_THATCH, 0.3 + shade);
-        b[16] = taper(vec3<f32>(-0.24, 0.57, 0.02) + up, vec3<f32>(0.2, 0.56, -0.02) + up, 0.15, 0.14, 1.0, MAT_THATCH, 0.7 + shade);
-        b[1].what = BONE_HAY;
-        b[16].what = BONE_HAY;
-    } else if cargo == WAGON_CASKS {
+    if load == LOAD_BASKET {
+        // Salt meat.
         for (var i = 0u; i < 6u; i++) {
             // Five on their sides, and one on top.
             let x = select(-0.34 + 0.17 * f32(i), -0.085, i == 5u);
@@ -101,7 +84,7 @@ fn wagon_figure(id: u32, stride: f32, steer: f32, t: f32, tall: f32) -> array<Bo
             b[k] = rod(vec3<f32>(x, y, -0.06) + up, vec3<f32>(x, y, 0.06) + up, 0.078, MAT_BARK, 1.2 + 0.7 * (citizen_rnd(id, 40u + i) - 0.5));
             b[k].what = BONE_CASK;
         }
-    } else if cargo == WAGON_LOGS {
+    } else if load == LOAD_WOOD {
         // Three below and two on them, their sawn ends not quite level.
         for (var i = 0u; i < 5u; i++) {
             let top = i > 2u;
@@ -112,8 +95,17 @@ fn wagon_figure(id: u32, stride: f32, steer: f32, t: f32, tall: f32) -> array<Bo
             b[k] = rod(vec3<f32>(-0.47 + slip, y, z) + up, vec3<f32>(0.4 + slip, y, z) + up, 0.049, MAT_BARK, 0.5 + 0.8 * citizen_rnd(id, 46u + i));
             b[k].what = BONE_LOG;
         }
+    } else if load == LOAD_CASE {
+        // Fruit, heaped in four crates.
+        for (var i = 0u; i < 4u; i++) {
+            let own = citizen_rnd(id, 40u + i);
+            let x = -0.345 + 0.23 * f32(i);
+            let k = select(1u, 15u + i, i > 0u);
+            b[k] = crate_(vec3<f32>(x, 0.405, 0.0) + up, vec3<f32>(0.105, 0.055, 0.145), MAT_BARK, 1.5 + 0.5 * own);
+            b[19u + i] = blob(vec3<f32>(x, 0.462, 0.0) + up, 0.105, 0.05, select(MAT_MADDER, MAT_WELD, own < 0.4), 0.4 + 0.5 * own);
+        }
     } else {
-        // Crates in front, and sacks heaped behind them.
+        // Grain: sacks heaped behind a crate or two.
         b[1] = crate_(vec3<f32>(0.29, 0.44, 0.0) + up, vec3<f32>(0.12, 0.085, 0.13), MAT_BARK, 1.7 + shade);
         b[16] = crate_(vec3<f32>(0.26, 0.58, 0.03) + up, vec3<f32>(0.08, 0.055, 0.085), MAT_BARK, 1.2 - shade);
         for (var i = 0u; i < 7u; i++) {
@@ -173,14 +165,6 @@ fn wain_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dab: f32) -> Pain
             }
             o.tone += select(0.0, 0.3, n.y > 0.7);
             o.ao = select(0.0, 0.35, n.y < -0.5);
-            return o;
-        }
-        case BONE_HAY: {
-            if dab < 0.06 {
-                let wisp = vnoise(vec2<f32>(q.x * 26.0 + q.y * 5.0, (q.y + abs(q.z)) * 9.0), 781u + (id & 15u));
-                o.tone += (wisp - 0.5) * 1.5;
-            }
-            o.tone -= 0.5 * f32(n.y < 0.0);
             return o;
         }
         case BONE_CASK: {

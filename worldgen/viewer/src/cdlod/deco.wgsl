@@ -21,6 +21,9 @@ fn deco_plot(k: u32, row: u32) -> vec4<f32> {
 const PLOT_SIDES: f32 = 9.0;
 const PLOT_LAND: f32 = 5.0;
 
+// Half the width of a cart road (m). Keep in step with roads.rs.
+const CART_ROAD_HALF_M: f32 = 4.6;
+
 // How far the boundaries of the land stray from the straight (m). It is the place that strays and
 // not the farm, so neighbours still share one line. Keep in step with `farm_warp` in settlement.rs.
 fn farm_warp(xz: vec2<f32>) -> vec2<f32> {
@@ -62,7 +65,7 @@ fn deco_group(k: u32, row: u32) -> vec4<f32> {
     return deco.rows[deco.counts.x + (deco.counts.y + k) * 2u + row];
 }
 
-// [box min xz, box max xz], [group0, group1, group2, 0]: groups of marks, then of roofs, whose
+// [box min xz, box max xz], [group0, group1, group2, 1 for a cart road]: groups of marks, then of roofs, whose
 // groups end in [roof0, roof1, 0, 0]
 fn deco_town(k: u32, row: u32) -> vec4<f32> {
     return deco.rows[deco.counts.x + (deco.counts.y + deco.counts.z + k) * 2u + row];

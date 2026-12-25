@@ -132,7 +132,7 @@ impl Dress {
     }
 
     /// The unit of height they are drawn by (m), and the ground a double step covers in it.
-    fn size(self) -> (f64, f64) {
+    pub(super) fn size(self) -> (f64, f64) {
         match self {
             Self::Cat | Self::ParsonPuss => (CAT_M, CAT_STRIDE),
             Self::Sheep | Self::Ram | Self::Lamb => (SHEEP_M, SHEEP_STRIDE),
