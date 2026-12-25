@@ -17,7 +17,7 @@ use super::settlement::{self, Settlement};
 use crate::world::{World, flags};
 
 /// Spacing of the stored centreline (m): one track piece at the closest zoom.
-const STEP_M: f64 = 16.0;
+pub const STEP_M: f64 = 16.0;
 /// Ground readings per step: 4 m apart, closer than the narrowest stream is wide.
 const READS: usize = 4;
 /// Steepest climb (rise over run).
@@ -47,11 +47,97 @@ const PUFF_EVERY_S: f64 = 0.075;
 const PUFF_LIFE_S: f64 = 6.5;
 
 /// What a piece of line is carried by. Keep in step with `WAY_*` in rail_ground.wgsl.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Way {
     Earth = 0,
     Viaduct = 1,
     Tunnel = 2,
+}
+
+/// A station the player can place. First-draft sizes reuse the current platform and house.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum StationKind {
+    Small,
+    MediumPassenger,
+    MediumCargo,
+    MediumHybrid,
+    LargePassenger,
+    LargeCargo,
+}
+
+impl StationKind {
+    pub const ALL: [Self; 6] = [
+        Self::Small,
+        Self::MediumPassenger,
+        Self::MediumCargo,
+        Self::MediumHybrid,
+        Self::LargePassenger,
+        Self::LargeCargo,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::MediumPassenger => "Medium passenger",
+            Self::MediumCargo => "Medium cargo",
+            Self::MediumHybrid => "Medium hybrid",
+            Self::LargePassenger => "Large passenger",
+            Self::LargeCargo => "Large cargo",
+        }
+    }
+
+    pub fn platform_m(self) -> f64 {
+        match self {
+            Self::Small => 64.0,
+            Self::MediumPassenger | Self::MediumCargo | Self::MediumHybrid => PLATFORM_M,
+            Self::LargePassenger | Self::LargeCargo => 192.0,
+        }
+    }
+
+    pub fn canopy(self) -> bool {
+        matches!(self, Self::Small | Self::MediumPassenger | Self::MediumHybrid | Self::LargePassenger)
+    }
+
+    pub fn passenger(self) -> bool {
+        matches!(self, Self::Small | Self::MediumPassenger | Self::MediumHybrid | Self::LargePassenger)
+    }
+
+    pub fn sheds(self) -> usize {
+        match self {
+            Self::Small | Self::MediumPassenger => 0,
+            Self::MediumCargo | Self::MediumHybrid => 1,
+            Self::LargePassenger => 0,
+            Self::LargeCargo => 2,
+        }
+    }
+
+    fn house(self) -> (f32, f32, f32, f32) {
+        match self {
+            Self::Small => (14.0, 7.5, 5.0, 3.6),
+            Self::MediumPassenger | Self::MediumHybrid => (23.0, 9.5, 6.2, 4.6),
+            Self::MediumCargo => (18.0, 10.0, 5.4, 3.8),
+            Self::LargePassenger => (32.0, 11.0, 7.0, 5.0),
+            Self::LargeCargo => (24.0, 12.0, 6.0, 4.0),
+        }
+    }
+}
+
+/// A station sitting on a line, `s` metres from its start.
+#[derive(Debug, Clone, Copy)]
+pub struct StationOnLine {
+    pub s: f64,
+    pub kind: StationKind,
+    pub seed: u32,
+}
+
+/// Player override of one stretch, as fractions of the line (0..1).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StretchOverride {
+    pub from: f32,
+    pub to: f32,
+    pub way: Option<Way>,
+    /// Rail level in millimetres, if the player set one.
+    pub level_mm: Option<i32>,
 }
 
 /// What an instance is. Keep in step with `RAIL_*` in art/railway.wgsl.
@@ -102,6 +188,12 @@ pub struct Line {
     pub ground: Vec<f64>,
     /// How each stretch between two points is carried.
     pub way: Vec<Way>,
+    /// Water on the stretch about each point, so a later override can reclassify ways.
+    pub wet: Vec<bool>,
+    /// Stations on this line. Empty on an auto-planned line means the two end stations.
+    pub stations: Vec<StationOnLine>,
+    /// True when `stations` is the player's list, even if it is empty.
+    pub placed: bool,
 }
 
 impl Line {
@@ -160,6 +252,7 @@ pub struct Drawn {
 /// Lines laid out but not yet levelled: they wait for the ground read along them.
 pub struct Survey {
     paths: Vec<Vec<DVec2>>,
+    flatten_ends: bool,
 }
 
 impl Survey {
@@ -184,7 +277,18 @@ impl Survey {
             let (from, to) = (group[b], group[a]);
             group.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
         }
-        Self { paths }
+        Self { paths, flatten_ends: true }
+    }
+
+    /// Authored centrelines, already in world metres. Ends are not flattened until stations are placed.
+    pub fn from_centrelines(paths: Vec<Vec<DVec2>>) -> Self {
+        let paths = paths
+            .into_iter()
+            .filter(|p| p.len() >= 2)
+            .map(|p| resample(&p, STEP_M))
+            .filter(|p| p.len() >= 2)
+            .collect();
+        Self { paths, flatten_ends: false }
     }
 
     /// Where to read the drawn ground.
@@ -207,14 +311,14 @@ impl Survey {
             let count = (points.len() - 1) * READS + 1;
             let g = &read[at..at + count];
             at += count;
-            lines.push(level_line(points, g));
+            lines.push(level_line(points, g, self.flatten_ends));
         }
         Railways { lines }
     }
 }
 
 /// Gives a centreline its rail level and what carries it, from `READS` readings a step.
-fn level_line(points: Vec<DVec2>, read: &[[f32; 4]]) -> Line {
+fn level_line(points: Vec<DVec2>, read: &[[f32; 4]], flatten_ends: bool) -> Line {
     let n = points.len();
     let step = STEP_M;
     // Each point answers for the ground up to its neighbours: the lowest of it, and the
@@ -246,7 +350,7 @@ fn level_line(points: Vec<DVec2>, read: &[[f32; 4]]) -> Line {
     let mut level: Vec<f64> = hi.iter().zip(&lo).map(|(a, b)| (a + b) * 0.5).collect();
     // Stations stand level.
     let flat = ((PLATFORM_M + 60.0) / step) as usize;
-    if n > 2 * flat + 2 {
+    if flatten_ends && n > 2 * flat + 2 {
         let start = level[flat];
         level[..flat].fill(start);
         let end = level[n - 1 - flat];
@@ -284,7 +388,8 @@ fn level_line(points: Vec<DVec2>, read: &[[f32; 4]]) -> Line {
             }
         }
     }
-    Line { points, step, level, ground, way }
+    let wet: Vec<bool> = (0..n).map(wet).collect();
+    Line { points, step, level, ground, way, wet, stations: Vec::new(), placed: !flatten_ends }
 }
 
 /// Gaussian smoothing along a line, `sigma` in samples; the ends hold.
@@ -330,6 +435,164 @@ fn ease(cells: &[DVec2], cell_m: f64) -> Vec<DVec2> {
     let y = blur(&p.iter().map(|q| q.y).collect::<Vec<_>>(), 15.0);
     let q: Vec<DVec2> = x.into_iter().zip(y).map(|(x, y)| DVec2::new(x, y)).collect();
     resample(&q, STEP_M)
+}
+
+/// Catmull-Rom through the handles, then the stored 16 m step.
+pub fn spline_centres(handles: &[DVec2]) -> Vec<DVec2> {
+    if handles.len() < 2 {
+        return handles.to_vec();
+    }
+    if handles.len() == 2 {
+        return resample(handles, STEP_M);
+    }
+    let n = handles.len();
+    let p = |k: i64| handles[k.clamp(0, n as i64 - 1) as usize];
+    let mut dense = Vec::new();
+    for i in 0..n - 1 {
+        let (a, b, c, d) = (p(i as i64 - 1), p(i as i64), p(i as i64 + 1), p(i as i64 + 2));
+        let steps = ((c - b).length() / 4.0).ceil().max(1.0) as usize;
+        for k in 0..steps {
+            let t = k as f64 / steps as f64;
+            let v = b * 2.0
+                + (c - a) * t
+                + (a * 2.0 - b * 5.0 + c * 4.0 - d) * t * t
+                + (b * 3.0 - a - c * 3.0 + d) * t * t * t;
+            dense.push(v * 0.5);
+        }
+    }
+    dense.push(*handles.last().unwrap());
+    resample(&dense, STEP_M)
+}
+
+/// Least-cost way between two world points, eased like a planned line. None if land does not join them.
+pub fn route_between(world: &World, cell_m: f64, towns: &[Settlement], from: DVec2, to: DVec2) -> Option<Vec<DVec2>> {
+    let field = CostField::new(world, cell_m, towns);
+    let cells = field.way_between(from, to)?;
+    Some(ease(&cells, cell_m))
+}
+
+impl Line {
+    /// Stations drawn on this line: the player's, or the two ends of an auto-planned line.
+    pub fn drawn_stations(&self) -> Vec<StationOnLine> {
+        if self.placed {
+            return self.stations.clone();
+        }
+        if self.points.len() < 24 {
+            return Vec::new();
+        }
+        let len = self.length();
+        vec![
+            StationOnLine { s: 8.0 + PLATFORM_M * 0.5, kind: StationKind::MediumPassenger, seed: 1 },
+            StationOnLine { s: (len - 8.0 - PLATFORM_M * 0.5).max(0.0), kind: StationKind::MediumPassenger, seed: 2 },
+        ]
+    }
+
+    fn station_at(&self, s: f64) -> Option<StationOnLine> {
+        self.drawn_stations().into_iter().find(|st| (st.s - s).abs() <= st.kind.platform_m() * 0.5 + 8.0)
+    }
+}
+
+/// After survey: put the player's stations on, flatten them, apply overrides, reclassify ways.
+pub fn finish_built(mut railways: Railways, stations: &[Vec<StationOnLine>], overrides: &[Vec<StretchOverride>]) -> Railways {
+    for (i, line) in railways.lines.iter_mut().enumerate() {
+        line.placed = true;
+        line.stations = stations.get(i).cloned().unwrap_or_default();
+        flatten_stations(line);
+        let over = overrides.get(i).map(Vec::as_slice).unwrap_or(&[]);
+        if over.iter().any(|o| o.level_mm.is_some()) {
+            apply_overrides(line, over);
+            classify_ways(line, over);
+        } else {
+            for ov in over {
+                let Some(way) = ov.way else { continue };
+                let n = line.points.len();
+                if n < 2 {
+                    continue;
+                }
+                let i0 = ((ov.from.clamp(0.0, 1.0) * (n - 1) as f32).round() as usize).min(n - 2);
+                let i1 = ((ov.to.clamp(0.0, 1.0) * (n - 1) as f32).round() as usize).min(n - 1);
+                let (a, b) = (i0.min(i1), i0.max(i1).max(i0 + 1));
+                line.way[a..b.min(n - 1)].fill(way);
+            }
+        }
+    }
+    railways
+}
+
+fn flatten_stations(line: &mut Line) {
+    let n = line.points.len();
+    if n < 3 {
+        return;
+    }
+    for st in line.stations.clone() {
+        let half = st.kind.platform_m() * 0.5 + 30.0;
+        let i0 = ((st.s - half) / line.step).floor().max(0.0) as usize;
+        let i1 = ((st.s + half) / line.step).ceil().min((n - 1) as f64) as usize;
+        if i1 <= i0 {
+            continue;
+        }
+        let mid = ((st.s / line.step).round() as usize).min(n - 1);
+        let y = line.level[mid];
+        line.level[i0..=i1].fill(y);
+    }
+    grade_limit(line);
+}
+
+fn grade_limit(line: &mut Line) {
+    let n = line.level.len();
+    let grade = MAX_GRADE * line.step;
+    for i in 1..n {
+        line.level[i] = line.level[i].clamp(line.level[i - 1] - grade, line.level[i - 1] + grade);
+    }
+    for i in (0..n.saturating_sub(1)).rev() {
+        line.level[i] = line.level[i].clamp(line.level[i + 1] - grade, line.level[i + 1] + grade);
+    }
+}
+
+fn apply_overrides(line: &mut Line, overrides: &[StretchOverride]) {
+    let n = line.points.len();
+    if n < 2 {
+        return;
+    }
+    for ov in overrides {
+        let i0 = ((ov.from.clamp(0.0, 1.0) * (n - 1) as f32).round() as usize).min(n - 1);
+        let i1 = ((ov.to.clamp(0.0, 1.0) * (n - 1) as f32).round() as usize).min(n - 1);
+        let (a, b) = (i0.min(i1), i0.max(i1));
+        if let Some(mm) = ov.level_mm {
+            let y = mm as f64 / 1000.0;
+            line.level[a..=b].fill(y);
+        }
+    }
+    if overrides.iter().any(|o| o.level_mm.is_some()) {
+        grade_limit(line);
+        flatten_stations(line);
+    }
+}
+
+fn classify_ways(line: &mut Line, overrides: &[StretchOverride]) {
+    let n = line.points.len();
+    if n < 2 {
+        return;
+    }
+    for i in 0..n - 1 {
+        let fill = (line.level[i] - line.ground[i]).max(line.level[i + 1] - line.ground[i + 1]);
+        let cut = (line.ground[i] - line.level[i]).min(line.ground[i + 1] - line.level[i + 1]);
+        let wet = line.wet.get(i).copied().unwrap_or(false) || line.wet.get(i + 1).copied().unwrap_or(false);
+        line.way[i] = if fill > MAX_FILL_M || wet {
+            Way::Viaduct
+        } else if cut > MAX_CUT_M {
+            Way::Tunnel
+        } else {
+            Way::Earth
+        };
+    }
+    for ov in overrides {
+        let Some(way) = ov.way else { continue };
+        let i0 = ((ov.from.clamp(0.0, 1.0) * (n - 1) as f32).round() as usize).min(n - 2);
+        let i1 = ((ov.to.clamp(0.0, 1.0) * (n - 1) as f32).round() as usize).min(n - 1);
+        let (a, b) = (i0.min(i1), i0.max(i1).max(i0 + 1));
+        line.way[a..b.min(n - 1)].fill(way);
+    }
 }
 
 /// What it costs to build over each world cell.
@@ -449,6 +712,99 @@ impl CostField {
                     continue;
                 }
                 let j = ny as usize * self.w + nx as usize;
+                if self.height[j].is_nan() {
+                    continue;
+                }
+                let len = ((dx * dx + dy * dy) as f32).sqrt();
+                let grade = (self.height[j] - self.height[i]).abs() / (len * self.cell_m as f32);
+                let steep = (grade / MAX_GRADE as f32).powi(2).min(60.0);
+                let c = cost[i] + len * (1.0 + steep) + self.extra[j];
+                if c < cost[j] {
+                    cost[j] = c;
+                    back[j] = i as u32;
+                    open.push(Reverse(((c + left(j)).to_bits(), j)));
+                }
+            }
+        }
+        None
+    }
+
+    /// Least-cost cells between two world points (cell centres). Start and end may sit in a village.
+    fn way_between(&self, from: DVec2, to: DVec2) -> Option<Vec<DVec2>> {
+        use std::{cmp::Reverse, collections::BinaryHeap};
+        const MOVES: [(i64, i64); 16] = [
+            (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1),
+            (2, 1), (1, 2), (-1, 2), (-2, 1), (-2, -1), (-1, -2), (1, -2), (2, -1),
+        ];
+        let cell = |p: DVec2| {
+            let x = (p.x / self.cell_m).floor().clamp(0.0, (self.w - 1) as f64) as usize;
+            let y = (p.y / self.cell_m).floor().clamp(0.0, (self.h - 1) as f64) as usize;
+            y * self.w + x
+        };
+        let nearest = |i: usize| {
+            if !self.height[i].is_nan() {
+                return Some(i);
+            }
+            let (cx, cy) = ((i % self.w) as i64, (i / self.w) as i64);
+            let mut best = None;
+            for r in 1..8_i64 {
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        let (x, y) = (cx + dx, cy + dy);
+                        if x < 0 || y < 0 || x >= self.w as i64 || y >= self.h as i64 {
+                            continue;
+                        }
+                        let j = y as usize * self.w + x as usize;
+                        if !self.height[j].is_nan() {
+                            best = Some(j);
+                            break;
+                        }
+                    }
+                    if best.is_some() {
+                        break;
+                    }
+                }
+                if best.is_some() {
+                    break;
+                }
+            }
+            best
+        };
+        let (Some(start), Some(goal)) = (nearest(cell(from)), nearest(cell(to))) else { return None };
+        let mut cost = vec![f32::INFINITY; self.w * self.h];
+        let mut back = vec![u32::MAX; self.w * self.h];
+        let mut open = BinaryHeap::new();
+        let end = DVec2::new((goal % self.w) as f64 + 0.5, (goal / self.w) as f64 + 0.5);
+        let left = |i: usize| {
+            let p = DVec2::new((i % self.w) as f64 + 0.5, (i / self.w) as f64 + 0.5);
+            (p - end).length() as f32
+        };
+        cost[start] = 0.0;
+        open.push(Reverse((left(start).to_bits(), start)));
+        while let Some(Reverse((_, i))) = open.pop() {
+            if i == goal {
+                let mut path = Vec::new();
+                let mut k = i;
+                loop {
+                    path.push(DVec2::new((k % self.w) as f64 + 0.5, (k / self.w) as f64 + 0.5));
+                    if back[k] == u32::MAX {
+                        break;
+                    }
+                    k = back[k] as usize;
+                }
+                path.reverse();
+                return (path.len() >= 2).then_some(path);
+            }
+            let (x, y) = ((i % self.w) as i64, (i / self.w) as i64);
+            for (dx, dy) in MOVES {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= self.w as i64 || ny >= self.h as i64 {
+                    continue;
+                }
+                let j = ny as usize * self.w + nx as usize;
+                if self.height[j].is_nan() && j != goal {
+                    continue;
+                }
                 if self.height[j].is_nan() {
                     continue;
                 }
@@ -695,7 +1051,8 @@ impl Train {
 
     /// Whether the end it halts at after `run` has a platform.
     fn has_platform(&self, run: i64, line: &Line) -> bool {
-        if run.rem_euclid(2) == 0 { self.s1 >= line.length() - 1.0 } else { self.s0 <= 1.0 }
+        let s = if run.rem_euclid(2) == 0 { self.s1 } else { self.s0 };
+        line.station_at(s).is_some_and(|st| st.kind.passenger())
     }
 
     /// The run that ends at the halt at or after `time_s`, and when that halt begins.
@@ -762,8 +1119,9 @@ impl Railways {
                     let end = run.rem_euclid(2) == 0;
                     let run_before = if train.has_platform(run - 1, line) { run - 1 } else { run - 2 };
                     // `stations`: the building's middle, and its door's bay.
-                    let exit = if end { line.length() - PLATFORM_M * 0.5 } else { PLATFORM_M * 0.5 } + 1.9;
-                    let middle = if end { b } else { a };
+                    let halt = if end { b } else { a };
+                    let exit = line.station_at(halt).map(|st| st.s).unwrap_or(if end { line.length() - PLATFORM_M * 0.5 } else { PLATFORM_M * 0.5 }) + 1.9;
+                    let middle = halt;
                     visit(&Call { line, train: &train, run, run_before, stops_s, middle, exit });
                 }
                 at = leaves_s + 1.0;
@@ -781,9 +1139,15 @@ impl Railways {
         for line in &self.lines {
             let n = line.points.len();
             // The strip widens toward a station, on the platform's side, over some 60 m.
+            let stations = line.drawn_stations();
             let half = |i: usize| {
-                let from_end = i.min(n - 1 - i) as f64 * line.step;
-                let t = ((PLATFORM_M + 70.0 - from_end) / 60.0).clamp(0.0, 1.0) as f32;
+                let s = i as f64 * line.step;
+                let mut t: f32 = 0.0;
+                for st in &stations {
+                    let d = (s - st.s).abs();
+                    let reach = st.kind.platform_m() * 0.5 + 70.0;
+                    t = t.max(((reach - d) / 60.0).clamp(0.0, 1.0) as f32);
+                }
                 FORMATION_HALF_M + (STATION_HALF_M - FORMATION_HALF_M) * t * t * (3.0 - 2.0 * t)
             };
             for i in 0..n - 1 {
@@ -827,21 +1191,22 @@ impl Railways {
     pub fn stations(&self) -> Vec<settlement::House> {
         let mut out = Vec::new();
         for (k, line) in self.lines.iter().enumerate() {
-            for end in [0.0, line.length()] {
-                let mid = (end - PLATFORM_M * 0.5 * (end * 2.0 / line.length() - 1.0)).clamp(0.0, line.length());
+            for st in line.drawn_stations() {
+                let mid = st.s.clamp(4.0, (line.length() - 4.0).max(4.0));
                 let (a, b) = (line.at(mid - 4.0), line.at(mid + 4.0));
                 let d = b - a;
                 let along = DVec2::new(d.x, d.z).normalize_or_zero();
                 let across = DVec2::new(-along.y, along.x);
                 let c = DVec2::new((a.x + b.x) * 0.5, (a.z + b.z) * 0.5);
-                out.push(settlement::House {
+                let (length, width, wall_m, roof_m) = st.kind.house();
+                let house = |pos: DVec2, length: f32, width: f32, wall_m: f32, roof_m: f32, seed: u32, door: bool| settlement::House {
                     kind: settlement::Kind::Building,
-                    pos: c + across * 15.5,
+                    pos,
                     yaw: along.y.atan2(along.x) as f32,
-                    length: 23.0,
-                    width: 9.5,
-                    wall_m: 6.2,
-                    roof_m: 4.6,
+                    length,
+                    width,
+                    wall_m,
+                    roof_m,
                     door_side: -1.0,
                     roof: settlement::Roof::Tile,
                     wall: settlement::Wall::Stone,
@@ -849,13 +1214,26 @@ impl Railways {
                     trim: settlement::Trim::NONE,
                     hip: 0.35,
                     age: 0.1,
-                    chimney: true,
-                    door: true,
-                    seed: hash(k as u32, end as u32),
+                    chimney: door,
+                    door,
+                    seed,
                     span: settlement::Span { from: 0.0, until: 2.0 },
                     built: 1.0,
                     ruin: 0.0,
-                });
+                };
+                out.push(house(c + across * 15.5, length, width, wall_m, roof_m, hash(k as u32, st.seed), true));
+                for s in 0..st.kind.sheds() {
+                    let along_off = (s as f64 - (st.kind.sheds() as f64 - 1.0) * 0.5) * 18.0;
+                    out.push(house(
+                        c + across * 28.0 + along * along_off,
+                        16.0,
+                        8.0,
+                        4.4,
+                        3.2,
+                        hash(st.seed, s as u32 + 9),
+                        false,
+                    ));
+                }
             }
         }
         out
@@ -920,19 +1298,25 @@ impl Railways {
                 }
                 i = end;
             }
-            if n < 24 {
-                continue;
-            }
-            for end in [0.0, line.length()] {
-                let mid = if end == 0.0 { 8.0 + PLATFORM_M * 0.5 } else { end - 8.0 - PLATFORM_M * 0.5 };
+            for st in line.drawn_stations() {
+                let plat = st.kind.platform_m();
+                let mid = st.s.clamp(plat * 0.5, (line.length() - plat * 0.5).max(plat * 0.5));
                 let parts = 4;
                 for k in 0..parts {
-                    let len = PLATFORM_M / parts as f64;
-                    let a = mid - PLATFORM_M * 0.5 + k as f64 * len;
+                    let len = plat / parts as f64;
+                    let a = mid - plat * 0.5 + k as f64 * len;
                     if near_by(line.at(a), 300.0) {
                         let mut p = line.piece(a, a + len, origin, local(mid), Kind::Platform);
-                        // The outer two carry the ramps down.
-                        p.look[1] = [1, 0, 0, 2][k];
+                        // The outer two carry the ramps down. Middle cargo pieces have no canopy.
+                        p.look[1] = if k == 0 {
+                            1
+                        } else if k == parts - 1 {
+                            2
+                        } else if st.kind.canopy() {
+                            0
+                        } else {
+                            3
+                        };
                         out.solids.push(p);
                     }
                 }
@@ -981,7 +1365,7 @@ impl Railways {
         };
         let is = |l: &Line, i: usize, w: Way| (l.way[i] == w) as u32 as f64;
         match tag {
-            "rail-station" => self.lines.first().map(|l| l.at(PLATFORM_M * 0.5)),
+            "rail-station" => self.lines.first().and_then(|l| l.drawn_stations().first().map(|st| l.at(st.s)).or_else(|| Some(l.at(PLATFORM_M * 0.5)))),
             "rail-viaduct" => best(&|l, i| is(l, i, Way::Viaduct) * (l.level[i] - l.ground[i])),
             "rail-cutting" => best(&|l, i| is(l, i, Way::Earth) * (l.ground[i] - l.level[i])),
             "rail-bank" => best(&|l, i| is(l, i, Way::Earth) * (l.level[i] - l.ground[i])),
@@ -1031,7 +1415,7 @@ mod tests {
         let read: Vec<[f32; 4]> = (0..(n - 1) * READS + 1)
             .map(|i| [100.0 + 30.0 * (i as f32 / READS as f32 * 0.05).sin(), -1.0e5, 1.0e4, 0.0])
             .collect();
-        level_line(points, &read)
+        level_line(points, &read, true)
     }
 
     #[test]
@@ -1050,7 +1434,7 @@ mod tests {
             let read: Vec<[f32; 4]> = (0..199 * READS + 1)
                 .map(|i| if (from..to).contains(&i) { [8.0, 11.0, -5.0, 0.0] } else { [11.5, -1.0e5, 40.0, 0.0] })
                 .collect();
-            let l = level_line(points, &read);
+            let l = level_line(points, &read, true);
             for i in from / READS..to.div_ceil(READS) {
                 assert!(l.level[i] > 11.0 + 2.0, "level {} at {i}", l.level[i]);
                 assert_eq!(l.way[i], Way::Viaduct);
@@ -1061,7 +1445,8 @@ mod tests {
     /// Whoever is in a window when a train leaves one platform gets off at the next.
     #[test]
     fn riders_stay_who_they_are() {
-        let line = hilly(200);
+        let mut line = hilly(200);
+        line.stations = line.drawn_stations();
         let railways = Railways { lines: vec![line] };
         let mut left: Option<(i64, Vec<Option<u32>>)> = None;
         let mut calls = 0;
@@ -1082,6 +1467,18 @@ mod tests {
             calls += 1;
         });
         assert!(calls > 3, "{calls} calls");
+    }
+
+    #[test]
+    fn a_built_stretch_can_be_forced_to_a_viaduct() {
+        let mut line = hilly(40);
+        line.placed = true;
+        let over = [StretchOverride { from: 0.2, to: 0.4, way: Some(Way::Viaduct), level_mm: None }];
+        let railways = finish_built(Railways { lines: vec![line] }, &[vec![]], &[over.to_vec()]);
+        let way = &railways.lines[0].way;
+        let i0 = (0.2 * (way.len() as f32)).round() as usize;
+        let i1 = (0.4 * (way.len() as f32)).round() as usize;
+        assert!(way[i0..i1.min(way.len())].iter().all(|w| *w == Way::Viaduct));
     }
 
     #[test]
