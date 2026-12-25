@@ -93,6 +93,8 @@ impl TownPlay {
         let t = self.town();
         let name = good_name(good).to_lowercase();
         let coming: u32 = self.county.shipments().iter().filter(|s| s.to == self.here && s.good == good).map(|s| s.amount).sum();
+        let waits: u32 = self.county.waiting().iter().filter(|l| l.to == self.here && l.good == good).map(|l| l.amount).sum();
+        let coming = coming + waits;
         if coming >= short {
             return format!("{coming} {name} {} on the way here", is(coming));
         }

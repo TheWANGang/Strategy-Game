@@ -979,6 +979,7 @@ impl TownPlay {
             }
             pen.space(ui, 12.0);
         }
+        self.waiting(ui, pen);
         pen.band(ui, "Of merchants", Part::Merchants);
         let hint = format!("One comes with every village you found, and one is from your neighbour. They buy what a village can do without where it is cheap, up to {CARRIES} goods at a time, and sell it to you where it is dear. They keep {} coins to trade with and spend the rest.", MERCHANTS_PURSE / COIN);
         for m in self.county.merchants() {
@@ -999,6 +1000,34 @@ impl TownPlay {
         pen.words(ui, hint, Face::Italic, 17.0, p.dim);
     }
 
+    /// What waits for room on the road, which the player can keep after all.
+    fn waiting(&mut self, ui: &mut Ui, pen: Pen) {
+        let loads = self.county.waiting().to_vec();
+        if loads.is_empty() {
+            return;
+        }
+        pen.band(ui, "Waiting for the road", Part::Merchants).on_hover_text("A road carries only so many goods a day. These go on the next days, the first sent first. A cart road carries more");
+        let mut keep = None;
+        for (k, l) in loads.iter().enumerate() {
+            let mut row = pen.row(ui, 50.0);
+            let end = row.width();
+            row.icon(0.0, good_icon(l.good));
+            let name = |k: usize| self.villages[k].name.trim_end_matches(NEIGHBOUR);
+            let a_day = self.county.carries(l.from, l.to).unwrap_or(0);
+            two_lines(&mut row, pen, format!("{} {} to {}", l.amount, good_name(l.good).to_lowercase(), name(l.to)), format!("in {}, {a_day} a day at most", name(l.from)));
+            if self.county.is_players(l.from) {
+                let button = Button::new(pen.rich("Keep it", Face::Text, 18.0));
+                if row.put_if(true, end - 92.0, vec2(92.0, 32.0), button).on_hover_text("It goes back to the stock").clicked() {
+                    keep = Some(k);
+                }
+            }
+        }
+        pen.space(ui, 12.0);
+        if let Some(k) = keep {
+            self.county.call_off(k);
+        }
+    }
+
     /// The roads that leave from here, and what it takes to make each fit for carts.
     fn of_roads(&mut self, ui: &mut Ui, pen: Pen) {
         let here = self.here;
@@ -1006,7 +1035,7 @@ impl TownPlay {
         if roads.is_empty() {
             return;
         }
-        let hover = format!("Every road starts as a track, which people walk with goods on their backs. On a cart road goods go by ox cart, {CARTS_GO_FURTHER} times as fast. So do merchants");
+        let hover = format!("Every road starts as a track, which people walk with goods on their backs. On a cart road goods go by ox cart, {CARTS_GO_FURTHER} times as fast, and {CART_ROAD_CARRIES} of them a day and not {TRACK_CARRIES}. Merchants are faster too, and carry their own");
         pen.band(ui, "Of roads", Part::Merchants).on_hover_text(hover);
         let mut improve = None;
         for (road, to) in roads {
@@ -1015,7 +1044,7 @@ impl TownPlay {
             row.icon(0.0, Icon::Connection);
             let days = many(self.county.days(here, to).unwrap_or(0), "day", "days");
             let kind = if road.kind == RoadKind::CartRoad { "Cart road" } else { "Track" };
-            two_lines(&mut row, pen, format!("To {}", self.villages[to].name.trim_end_matches(NEIGHBOUR)), format!("{kind}, {:.1} km, {days} for goods", f64::from(road.metres) / 1000.0));
+            two_lines(&mut row, pen, format!("To {}", self.villages[to].name.trim_end_matches(NEIGHBOUR)), format!("{kind}, {:.1} km, {days}, {} goods a day{}", f64::from(road.metres) / 1000.0, road.carries(), if road.room() == 0 { ", full today" } else { "" }));
             if road.kind == RoadKind::CartRoad {
                 continue;
             }
@@ -1052,7 +1081,8 @@ impl TownPlay {
         let mut row = pen.row(ui, 44.0);
         let end = row.width();
         row.left(0.0, "Send to", Face::Text, 19.0, p.ink);
-        row.right(end, format!("{days} on the road"), Face::Italic, 17.0, p.dim).on_hover_text("It leaves your stock at once");
+        let a_day = self.county.carries(self.here, to).unwrap_or(0);
+        row.right(end, format!("{days}, {a_day} goods a day"), Face::Italic, 17.0, p.dim).on_hover_text("It leaves your stock at once. What the road cannot carry today waits and goes on the next days");
         let mut chosen = to;
         let name = |k: usize| self.villages[k].name.as_str();
         row.put(70.0, vec2(190.0, 32.0), |ui: &mut Ui| {
@@ -1075,6 +1105,8 @@ impl TownPlay {
             for (at, (text, n)) in loads.enumerate() {
                 let button = Button::new(pen.rich(text, Face::Text, 18.0));
                 let b = row.put_if(n > 0 && n <= has, end - 194.0 + at as f32 * 66.0, vec2(62.0, 30.0), button);
+                let there = || self.county.days_for(self.here, to, n).map_or("It would take more than a year".into(), |d| format!("All of it is there in {}", many(d, "day", "days")));
+                let b = if b.hovered() { b.on_hover_text(there()) } else { b };
                 if b.on_disabled_hover_text("There is not that much").clicked() {
                     send = Some((g, n));
                 }
@@ -1120,7 +1152,7 @@ impl TownPlay {
             let why_not = if has == 0 { "There is none of it here" } else { "That needs a finished trading post" };
             let button = Button::new(pen.rich(format!("Send {}", if n > 0 { n } else { left }), Face::Text, 18.0));
             let b = row.put_if(n > 0 && self.county.trades(self.here), end - 92.0, vec2(92.0, 32.0), button);
-            let days = many(self.county.days(self.here, r.village).unwrap_or(0), "day", "days");
+            let days = self.county.days_for(self.here, r.village, n).map_or("more than a year".into(), |d| many(d, "day", "days"));
             if b.on_hover_text(format!("{} coins for {n}, in {days}", coins(n * r.pays))).on_disabled_hover_text(why_not).clicked() {
                 send = Some((r.village, r.good, n));
             }

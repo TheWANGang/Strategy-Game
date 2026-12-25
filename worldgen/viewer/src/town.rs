@@ -17,7 +17,7 @@ use sim::town::loyalty::Rank;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::requests::{MOST_ASKED, Request};
-use sim::town::roads::{CARTS_GO_FURTHER, ImproveError, RoadKind};
+use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, ImproveError, RoadKind, TRACK_CARRIES};
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, BREAD_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
@@ -1160,6 +1160,12 @@ impl TownPlay {
             let text = format!("{} {} to {}", s.amount, good_name(s.good).to_lowercase(), self.villages[s.to].name);
             label(painter, pen, to_screen(at) + egui::vec2(0.0, row as f32 * 20.0), text, Tone::Trade);
         }
+        for (k, l) in self.county.waiting().iter().enumerate() {
+            let row = self.county.waiting()[..k].iter().filter(|o| o.from == l.from).count();
+            let text = format!("{} {} wait for the road to {}", l.amount, good_name(l.good).to_lowercase(), self.villages[l.to].name);
+            // Under the village, clear of its name and the merchants over it.
+            label(painter, pen, to_screen(self.villages[l.from].hearth) + egui::vec2(0.0, 45.0 + row as f32 * 20.0), text, Tone::Trade);
+        }
         for (k, m) in self.county.merchants().iter().enumerate() {
             let on_road = || along(&self.way(m.from, m.to), self.merchant_come(m));
             let at = m.is_in().map_or_else(on_road, |k| self.villages[k].hearth);
@@ -2120,9 +2126,14 @@ pub(crate) mod tests {
         let mut desk = Desk::new(890.0, 1_800.0);
         desk.click(&mut p, "50", 0.0);
         let sent: Vec<_> = p.county.shipments().iter().map(|s| (s.from, s.to, s.good, s.amount)).collect();
-        assert_eq!(sent, [(0, 1, Good::Grain, 50)]);
+        assert_eq!(sent, [(0, 1, Good::Grain, 30)], "what a track carries in a day");
         let text = read_ledger(&mut p);
-        assert!(text.contains("On the road") && text.contains("50 grain to Millbrook"), "{text}");
+        assert!(text.contains("On the road") && text.contains("30 grain to Millbrook"), "{text}");
+        assert!(text.contains("Waiting for the road") && text.contains("20 grain to Millbrook"), "{text}");
+        assert!(text.contains("30 goods a day, full today"), "{text}");
+        let had = p.county.towns[0].stock().get(Good::Grain);
+        desk.click(&mut p, "Keep it", 0.0);
+        assert_eq!((p.county.waiting().len(), p.county.towns[0].stock().get(Good::Grain)), (0, had + 20));
     }
 
     #[test]
@@ -2195,7 +2206,9 @@ pub(crate) mod tests {
         }
         desk.click(&mut p, &button, 0.0);
         let sent: Vec<_> = p.county.shipments().iter().map(|s| (s.to, s.good, s.amount, s.pays)).collect();
-        assert_eq!(sent, [(1, r.good, r.amount, r.amount * r.pays)]);
+        assert_eq!(sent, [(1, r.good, 30, 30 * r.pays)], "what a track carries in a day");
+        let waits: u32 = p.county.waiting().iter().map(|l| l.amount).sum();
+        assert_eq!(waits, r.amount - 30);
         assert!(read_ledger(&mut p).contains("all of it is on the way"));
         pass(&mut p, 9);
         assert!(p.log.iter().any(|l| l.text.contains("and paid")), "{:?}", p.log);

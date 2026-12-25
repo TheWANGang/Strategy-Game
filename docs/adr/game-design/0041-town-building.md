@@ -192,6 +192,9 @@ The clerics' buildings will be described later.
 ### 11. Goods travel by road
 
 - A village with a trading post can send goods to another by road, which takes days.
+- **A road carries only so much a day:** a track 30 goods, a cart road 120. The rest waits in the village that sends it
+  and goes on the next days, the first sent first. Goods take the quickest way. A cart road also makes a town
+  less far away.
 - **Independent merchants** trade by themselves: they buy where a good is cheap and sell where it is dear, and leave
   each village what it needs to live and build. Each village founded brings one.
 - **Villages can ask for goods,** also those they have none of, and pay a little over the price for them. Merchants load what is

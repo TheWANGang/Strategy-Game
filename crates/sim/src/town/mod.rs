@@ -34,6 +34,7 @@ pub mod roads;
 pub mod settled;
 pub mod settlers;
 pub mod systems;
+pub mod transport;
 pub mod yard;
 
 pub use balance::town::*;

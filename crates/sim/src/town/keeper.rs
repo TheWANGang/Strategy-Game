@@ -433,7 +433,9 @@ impl County {
             let on_its_way = |s: &super::county::Shipment| s.to == to && s.good == good;
             let at_least = if good == Good::Wood { WOOD_TO_BUILD } else { 0 };
             let short = there.population() > 0 && there.is_short(&[good], days, at_least);
-            if !short || self.shipments().iter().any(on_its_way) {
+            let waits = self.waiting().iter();
+            let waits = waits.filter(|l| l.to == to && l.good == good).count();
+            if !short || waits > 0 || self.shipments().iter().any(on_its_way) {
                 return None;
             }
             let kept = here

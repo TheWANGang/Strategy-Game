@@ -118,7 +118,9 @@ impl County {
         let sent = sent.filter(|s| s.to == to && s.good == good);
         let merchants = self.merchants.iter().filter(|m| m.to == to);
         let brought: u32 = merchants.map(|m| m.cargo.get(good)).sum();
-        sent.map(|s| s.amount).sum::<u32>() + brought
+        let waits = self.waiting.iter();
+        let waits = waits.filter(|l| l.to == to && l.good == good);
+        sent.map(|s| s.amount).sum::<u32>() + waits.map(|l| l.amount).sum::<u32>() + brought
     }
 
     /// How much of what a village asks for nobody is bringing yet.
