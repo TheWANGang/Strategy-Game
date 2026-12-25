@@ -16,6 +16,7 @@ fn village() -> Town {
             trees: Permille::ONE,
             by_water: i == 2,
             within: None,
+            spare_m2: 0,
         }
     });
     by_hand(Town::found(7, plots).with_resources(hunt()))
@@ -2488,6 +2489,7 @@ fn many_plots(village: u32) -> impl Iterator<Item = Plot> {
         trees: Permille::new(700),
         by_water: n % 5 == 2,
         within: None,
+        spare_m2: 0,
     })
 }
 
@@ -2740,6 +2742,7 @@ fn with_small_plots() -> Town {
             trees: Permille::ZERO,
             by_water: false,
             within: Some(PlotId(10)),
+            spare_m2: 0,
         };
         w.plots.insert(e, p);
     }

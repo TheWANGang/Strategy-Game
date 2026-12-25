@@ -18,6 +18,7 @@ pub fn schedule() -> Schedule<Town, Event> {
         .then("hire", market::hire)
         .then("build", build)
         .then("work", work)
+        .then("tend", super::yard::tend)
         .then("raise", raise)
         .then("craft", craft)
         .then("consume", consume)

@@ -13,6 +13,7 @@ use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment}
 use sim::town::hall::Hall;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
+use sim::town::yard::{LEAST_LAND, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
     LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
@@ -25,7 +26,7 @@ mod ledger;
 mod reasons;
 mod workplace;
 
-use crate::cdlod::settlement::{HALL_LEVEL, ParcelState, Purpose, Site};
+use crate::cdlod::settlement::{Behind, HALL_LEVEL, ParcelState, Purpose, Site};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
 use crate::style::{Face, Pen, Tone};
 use crate::world::Terrain;
@@ -582,8 +583,11 @@ impl TownPlay {
         for (v, town) in self.villages.iter_mut().zip(&self.county.towns) {
             for p in &mut v.plots {
                 let now = match town.building_on(p.id()) {
-                    Some((_, b)) => look(&b, town.is_ruin(&b), town.hall().map_or(Permille::ZERO, Hall::grown)),
-                    None => ParcelState { level: 0, ..p.shown },
+                    Some((_, b)) => {
+                        let yard = town.yard_on(p.id()).and_then(yard_look);
+                        ParcelState { yard, ..look(&b, town.is_ruin(&b), town.hall().map_or(Permille::ZERO, Hall::grown)) }
+                    }
+                    None => ParcelState { level: 0, yard: None, ..p.shown },
                 };
                 if now != p.shown {
                     p.shown = now;
@@ -782,6 +786,11 @@ impl TownPlay {
                 let makes = suits.of(kind.output());
                 label(painter, pen, to_screen(plot.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), Tone::Trade);
             }
+            if usable && hovered && self.tool == Some(Tool::Build(BuildingKind::House)) {
+                let land = self.town().spare_land(plot.id());
+                let (text, tone) = if land < LEAST_LAND { ("No room for a yard".into(), Tone::Plain) } else { (format!("{land} m² for a yard"), Tone::Trade) };
+                label(painter, pen, to_screen(plot.site.middle), text, tone);
+            }
             if let Some(b) = on.filter(|_| !far && (self.labels || hovered)) {
                 let ruin = self.town().is_ruin(&b);
                 let text = if b.kind == BuildingKind::Urban && b.is_finished() {
@@ -904,6 +913,7 @@ fn plots_of(v: &PlayedVillage, trees: impl Fn(DVec2) -> f64) -> Vec<sim::town::P
             trees: Permille::new((trees(s.middle).clamp(0.0, 1.0) * 1000.0).round() as u16),
             by_water: s.by_water,
             within: s.within.map(|f| PlotId(f as u32)),
+            spare_m2: s.spare_m2.round() as u32,
         }
     };
     v.sites.iter().map(plot).collect()
@@ -1023,6 +1033,16 @@ fn village_label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, name: &str, 
     let below = all.top() + name.size().y;
     painter.galley(egui::pos2(left(name.size().x), all.top()), name, title);
     painter.galley(egui::pos2(left(under.size().x), below), under, colour);
+}
+
+/// What is seen of a yard, if there is one.
+fn yard_look(y: Yard) -> Option<(Behind, u8)> {
+    let what = match y.kind? {
+        YardKind::Garden => Behind::Garden,
+        YardKind::Pen => Behind::Pen,
+        YardKind::FruitTrees => Behind::FruitTrees,
+    };
+    Some((what, (y.progress().get() / 10).max(1) as u8))
 }
 
 /// How a building looks: what stands on its parcel, and how far it is built up.
@@ -1313,6 +1333,8 @@ fn refusal(why: CommandError, t: &Town) -> String {
         CommandError::NotEnoughStone { needs } => takes(needs, Good::Stone),
         CommandError::NotYet(_) => "That takes townsfolk: turn a house into a townhouse first".into(),
         CommandError::NoHouse(_) => "A townhouse is made out of a finished house".into(),
+        CommandError::NoHome(_) => "Only a finished house has a yard".into(),
+        CommandError::NoSpareLand(_) => format!("There is too little land behind this house: a yard takes {LEAST_LAND} m²"),
         CommandError::NobodyRises => "No peasant here is happy and can read, to live in it. Churches and schoolhouses teach".into(),
         CommandError::NotByWater => "That needs a plot by water: a river, a lake or the sea".into(),
         CommandError::NotUrban(_) => "That takes an urbanised field".into(),
@@ -1345,7 +1367,7 @@ mod tests {
             let is_field = parcel > 6;
             let c = DVec2::new(parcel as f64 * 20.0, if is_field { 100.0 } else { 0.0 });
             let corners = [(-8.0, -8.0), (8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)];
-            Site { parcel, is_field, within: None, middle: c, by_water: false, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec() }
+            Site { parcel, is_field, within: None, middle: c, by_water: false, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec(), spare_m2: if parcel == 1 { 300.0 } else { 60.0 } }
         };
         let village = |settlement| PlayedVillage { settlement, hearth: DVec2::ZERO, parcel: None, sites: (1..10).map(site).collect() };
         (village(0), village(4))
@@ -1395,6 +1417,7 @@ mod tests {
     #[test]
     fn a_click_builds_and_the_picture_follows() {
         let mut p = play();
+        p.order(Command::SetYard { plot: PlotId(1), kind: None });
         // The two first houses, whole but not grown into town houses.
         let first = here(p.changes());
         assert_eq!(first.iter().map(|c| c.0).collect::<Vec<_>>(), [1, 2]);
@@ -2071,7 +2094,7 @@ mod tests {
                         shoot(&mut p, "folded.png", look, size);
                         shoot(&mut play_trading(), "sending.png", look, size);
                         p.put_tool_away();
-                        for (name, x, y) in [("farm", 140.0, 100.0), ("cabin", 60.0, 0.0), ("house", 20.0, 0.0)] {
+                        for (name, x, y) in [("farm", 140.0, 100.0), ("cabin", 60.0, 0.0), ("house", 20.0, 0.0), ("small-house", 40.0, 0.0)] {
                             p.point_at(Some(DVec2::new(x, y)));
                             p.click();
                             shoot(&mut p, &format!("card-{name}.png"), look, size);
@@ -2152,6 +2175,24 @@ mod tests {
         p.order(Command::Demolish { plot: PlotId(7) });
         let left = desk.frame(&mut p, Vec::new());
         assert!(!left.iter().any(|t| t.0 == "Farm"), "{left:?}");
+    }
+
+    #[test]
+    fn a_house_with_land_to_spare_has_a_yard_and_the_card_changes_it() {
+        let mut p = play_hopeful(8);
+        let (large, small) = (DVec2::new(20.0, 0.0), DVec2::new(40.0, 0.0));
+        let card = read_card(&mut p, small);
+        assert!(card.contains("60 m² to spare") && !card.contains("Choose"), "{card}");
+        let card = read_card(&mut p, large);
+        assert!(card.contains("Vegetables\n1.5 a day\n") && card.contains("Animals\n0.6 a day\n"), "{card}");
+        assert!(!card.contains("Fruit trees"), "nothing for them here: {card}");
+        let mut desk = Desk::new(1_600.0, 900.0);
+        desk.click(&mut p, "Choose", 0.0);
+        let yard = |p: &TownPlay| p.town().yard_on(PlotId(1)).and_then(|y| y.kind);
+        assert_eq!(yard(&p), Some(YardKind::Garden));
+        assert!(here(p.changes()).iter().any(|c| c.0 == 1 && c.1.yard == Some((Behind::Garden, 1))));
+        p.order(Command::Demolish { plot: PlotId(1) });
+        assert!(here(p.changes()).iter().any(|c| c.0 == 1 && c.1.level == 0 && c.1.yard.is_none()));
     }
 
     #[test]

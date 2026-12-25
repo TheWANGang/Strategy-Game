@@ -15,6 +15,7 @@ fn plots() -> impl Iterator<Item = Plot> {
         trees: Permille::new(600),
         by_water: i == 2,
         within: None,
+        spare_m2: 0,
     })
 }
 
