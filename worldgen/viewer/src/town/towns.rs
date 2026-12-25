@@ -168,7 +168,7 @@ impl TownPlay {
     /// when there is none.
     pub(super) fn settlers_card(&mut self, ctx: &egui::Context, pen: Pen) {
         let room = ctx.content_rect().size();
-        let hidden = self.tool.is_some() || self.picked.is_some() || self.cards_wait() || self.settings || self.shows_ambitions() || self.shows_loyalty(ctx);
+        let hidden = self.tool.is_some() || self.picked.is_some() || self.cards_wait() || self.settings || self.shows_ambitions() || self.shows_loyalty(ctx) || self.shows_court(ctx);
         if hidden || is_phone(ctx) && self.open || !is_phone(ctx) && self.over_land().is_some() {
             return;
         }
@@ -338,6 +338,7 @@ impl TownPlay {
     /// What each mayor or keeper should work towards.
     fn aims(&mut self, ui: &mut Ui, pen: Pen, towns: &[usize]) -> Option<usize> {
         let (mut to, mut order) = (None, None);
+        self.realm(ui, pen);
         self.decrees(ui, pen);
         pen.band(ui, "What each should work towards", Part::Hall)
             .on_hover_text("It counts on every page they look after, along with what they are like. People are kept warm and fed first");
@@ -399,7 +400,7 @@ fn send_or_not(ui: &mut Ui, pen: Pen, days: u32) -> Option<bool> {
     if stay { Some(false) } else { go.then_some(true) }
 }
 
-fn small_plaque(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, on: bool) -> Response {
+pub(super) fn small_plaque(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, on: bool) -> Response {
     let (k, p) = (pen.k, pen.p);
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
     let (fill, ink) = match (on, response.hovered()) {
