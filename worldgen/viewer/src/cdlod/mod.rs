@@ -1239,6 +1239,7 @@ impl CdlodRenderer {
     }
 
     /// Draws the player's lines. Auto planning stays off until `clear_built_railways`.
+    /// Stations (`pads`) go on at once; track still waits for the ground read.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     pub fn set_built_railways(
         &mut self,
@@ -1248,19 +1249,61 @@ impl CdlodRenderer {
         paths: Vec<Vec<glam::DVec2>>,
         stations: Vec<Vec<railway::StationOnLine>>,
         overrides: Vec<Vec<railway::StretchOverride>>,
+        pads: Vec<railway::StationPad>,
     ) {
         self.rail_built = true;
         self.railways_on = false;
         self.rail_pending = None;
         self.rail_survey = None;
+        let preview = self.railways.preview;
+        let ghost = self.railways.ghost.clone();
         if paths.iter().all(|p| p.len() < 2) {
             self.rail_finish = None;
-            self.adopt_railways(device, railway::Railways::default());
+            self.adopt_railways(device, railway::Railways { lines: Vec::new(), pads, preview, ghost });
             return;
         }
+        self.railways.pads = pads;
+        self.railways.snap_pad_heights();
+        self.rail_ground_buf = rail_ground_buffer(device, &self.railways.ground_words(self.world_size_m()));
+        self.stations = self.railways.stations();
+        self.cached_tile_rect = [f32::NAN; 4];
+        self.cached_shadow_key = [f32::NAN; 7];
+        self.forest.invalidate();
+        self.ground.forget();
         self.rail_finish = Some((stations, overrides));
         self.rail_survey = Some(railway::Survey::from_centrelines(paths));
         self.step_railways(device, queue, cfg!(not(target_arch = "wasm32")));
+    }
+
+    /// Ghost station and track under the pointer. Track ghosts also mark the ground.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_rail_preview(
+        &mut self,
+        device: &wgpu::Device,
+        preview: Option<railway::StationPad>,
+        ghost: Option<railway::GhostTrack>,
+    ) {
+        let same_ghost = match (&self.railways.ghost, &ghost) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.illegal == b.illegal && a.line.points == b.line.points && a.line.level == b.line.level && a.line.way == b.line.way
+            }
+            _ => false,
+        };
+        if self.railways.preview == preview && same_ghost {
+            return;
+        }
+        let earth = !same_ghost;
+        self.railways.preview = preview;
+        self.railways.ghost = ghost;
+        self.stations = self.railways.stations();
+        self.cached_shadow_key = [f32::NAN; 7];
+        if earth {
+            self.rail_ground_buf = rail_ground_buffer(device, &self.railways.ground_words(self.world_size_m()));
+            self.cached_tile_rect = [f32::NAN; 4];
+            self.forest.invalidate();
+            self.ground.forget();
+        }
     }
 
     /// The builder is closed: auto railways may plan again on the next load.
@@ -1270,6 +1313,9 @@ impl CdlodRenderer {
         self.rail_finish = None;
         self.rail_survey = None;
         self.rail_pending = None;
+        self.railways.preview = None;
+        self.railways.ghost = None;
+        self.railways.pads.clear();
     }
 
     /// Plans the lines and asks for the ground along them; none if railways are off.
@@ -1318,6 +1364,10 @@ impl CdlodRenderer {
                 let mut railways = survey.level(bytemuck::cast_slice(&ground));
                 if let Some((stations, overrides)) = self.rail_finish.take() {
                     railways = railway::finish_built(railways, &stations, &overrides);
+                    railways.pads = self.railways.pads.clone();
+                    railways.preview = self.railways.preview;
+                    railways.ghost = self.railways.ghost.clone();
+                    railways.snap_pad_heights();
                 }
                 log::info!("cdlod railways: {}", railways.summary());
                 self.adopt_railways(device, railways);
@@ -1328,7 +1378,15 @@ impl CdlodRenderer {
 
     /// Everything synthesised before is dropped: the earthworks change the ground.
     fn adopt_railways(&mut self, device: &wgpu::Device, railways: railway::Railways) {
-        if railways.lines.is_empty() && self.railways.lines.is_empty() {
+        if railways.lines.is_empty()
+            && self.railways.lines.is_empty()
+            && railways.pads.is_empty()
+            && self.railways.pads.is_empty()
+            && railways.preview.is_none()
+            && self.railways.preview.is_none()
+            && railways.ghost.is_none()
+            && self.railways.ghost.is_none()
+        {
             return;
         }
         self.rail_ground_buf = rail_ground_buffer(device, &railways.ground_words(self.world_size_m()));
