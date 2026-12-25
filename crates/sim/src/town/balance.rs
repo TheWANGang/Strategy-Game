@@ -55,6 +55,7 @@ pub(super) const fn building(kind: BuildingKind) -> Numbers {
         B::CiderPress =>      n( 40,  60,  0,  2, 40),
         B::Townhouse =>       n( 24,   4,  4,  0,  0),
         B::Brewery =>         n( 40,  60, 60,  2, 40),
+        B::Bakery =>          n( 40,  60, 60,  2, 24),
         B::Alehouse =>        n( 40,  60, 60,  2,  0),
         B::Workshop =>        n( 40,  60, 60,  4, 60),
         B::IronMine =>        n( 30,  60,  0, 10, 20),
@@ -121,6 +122,8 @@ pub mod people {
 
     /// Grain animals eat for each unit of meat they give.
     pub const GRAIN_PER_MEAT: u32 = 3;
+    /// How many loaves one grain makes. A person eats one a day, so baking makes grain go further.
+    pub const BREAD_PER_GRAIN: u32 = 2;
     /// How many beers one grain makes.
     pub const BEER_PER_GRAIN: u32 = 4;
     /// How many drinks of cider one fruit makes.
@@ -407,6 +410,11 @@ pub mod loyalty {
     pub(in crate::town) const THANKS_WEAR: Permille = Permille::new(1);
     /// The most that happier or unhappier people in the player's towns count.
     pub(in crate::town) const MOST_FOR_LIVES: i32 = 150;
+    /// The most that what the council decided counts. A thousandth of it is forgotten in a day.
+    pub(in crate::town) const MOST_FOR_COUNCIL: i32 = 200;
+    /// How much a toll at the border, and a closed one, count in a village that has left.
+    pub(in crate::town) const FOR_TOLL: i32 = 40;
+    pub(in crate::town) const FOR_CLOSED: i32 = 120;
 }
 
 /// Settlers sent by mayors.
@@ -457,4 +465,62 @@ pub mod systems {
     /// How far a need recovers, and wears away, in a day at most.
     pub(in crate::town) const RECOVERS: Permille = Permille::new(100);
     pub(in crate::town) const WEARS: Permille = Permille::new(60);
+}
+
+pub mod crown {
+    use super::*;
+
+    /// In how many towns people have to live for a crown to be raised, and to keep it.
+    pub const KINGDOM: usize = 5;
+    pub const KEEPS_CROWN: usize = 3;
+    /// In letters.
+    pub const LONGEST_NAME: usize = 24;
+    /// How loyal the first town is when the capital is another.
+    pub(in crate::town) const OLD_SEATS_LOYALTY: Permille = Permille::new(800);
+    /// The part of what outside merchants are paid that a toll keeps back.
+    pub const TOLL: Permille = Permille::new(200);
+}
+
+/// Loyalty is in thousandths here, as in [`loyalty`].
+pub mod council {
+    use super::*;
+
+    /// It sits once a turn, but not more often than this.
+    pub(in crate::town) const LEAST_DAYS: u32 = 12;
+    /// How many matters wait at a time, not counting towns that would leave.
+    pub const MOST_WAITING: usize = 2;
+    /// How long there is to answer: so many turns, and no fewer days than this.
+    pub const ANSWER_TURNS: u32 = 2;
+    pub const LEAST_ANSWER_DAYS: u32 = 24;
+    /// The same is not brought again for so long.
+    pub(in crate::town) const AGAIN_DAYS: u64 = 120;
+
+    /// The town that a dispute was decided for, the one against, and both if the crown pays.
+    pub(in crate::town) const SIDED: i32 = 60;
+    pub(in crate::town) const SLIGHTED: i32 = 60;
+    pub(in crate::town) const SHARED: i32 = 40;
+    pub(in crate::town) const ROAD_PER_KM: u32 = 60 * COIN;
+    /// One that was given what it asked for, one that was not, and one that had to share its food.
+    pub(in crate::town) const HELPED: i32 = 80;
+    pub(in crate::town) const REFUSED: i32 = 50;
+    pub(in crate::town) const SHARES: i32 = 30;
+    /// One that had its fair.
+    pub(in crate::town) const FEASTED: i32 = 60;
+    /// Every other town, when one that would leave is held back, and for how many days it is.
+    pub(in crate::town) const HELD_BACK: i32 = 40;
+    pub const HELD_DAYS: u32 = 96;
+    /// All whom a matter concerns that nobody answered.
+    pub(in crate::town) const UNHEARD: i32 = 30;
+    /// What it gives to each person: as relief from taxes, and at a fair.
+    pub(in crate::town) const RELIEF_EACH: u32 = 3 * COIN;
+    pub(in crate::town) const FAIR_EACH: u32 = 2 * COIN;
+    /// How far above the tax that nobody minds is heavy enough to complain of.
+    pub(in crate::town) const TAXED: i32 = 50;
+    /// How happy people are who would hold a fair.
+    pub(in crate::town) const FESTIVE: Permille = Permille::new(700);
+    /// A town with less food than for the first asks one with more than the second for so many days'
+    /// worth.
+    pub(in crate::town) const HUNGRY_DAYS: u32 = 8;
+    pub(in crate::town) const PLENTY_DAYS: u32 = 40;
+    pub(in crate::town) const ASKS_DAYS: u32 = 15;
 }

@@ -59,7 +59,7 @@ its merchant is already in your village.
 | V, or one of your towns' banners at the top | Go to the next town, or to that one |
 | Click a town from far off, or the map | Go there |
 | R | Back to the middle of this one |
-| M, or the buttons by the map | A view of the map: resources, people, wants or waterways |
+| M, or the buttons by the map | A view of the map: resources, people, wants, waterways, and borders once there are two towns |
 | C, or the cards by the clock | Choose your two ambitions, or look at them |
 | Click a building in the drawer, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
@@ -166,7 +166,8 @@ on one page, once you have two.
 | Urbanised fields | Done |
 | Clerics, universities | Not started: only teachers get a high education, by themselves |
 | Guild hall, its keeper and the town hall | Done, up to governor |
-| Loyalty: towns that leave and come back | Done. The crown, rival realms and battles are not started |
+| Loyalty: towns that leave and come back | Done. Rival realms and battles are not started |
+| The crown, its council and its borders | Done, from five towns |
 | Towns whose mayors found more, and a ledger of all of them | Done |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
@@ -175,7 +176,7 @@ on one page, once you have two.
 | A neighbour that runs itself | Done, one, next to the first village |
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
-| Production chains | Cider, beer, crafts and tools |
+| Production chains | Cider, bread, beer, crafts and tools |
 | Fertility | Not started |
 | Animal husbandry | Done, for meat only |
 | Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
@@ -216,7 +217,7 @@ all of them are used equally.
 
 | Demand | Met by | Peasant | Townfolk | Cleric |
 |--------|--------|---------|----------|--------|
-| Food (need) | Grain, fruit, meat | 1 | 2 | 1 |
+| Food (need) | Grain, fruit, meat, bread | 1 | 2 | 1 |
 | Warmth (need) | Wood, by the house | ¼ | ⅛ | ¼ |
 | Shelter (need) | A home | – | – | – |
 | Varied food (want), once the need is met | As for food | +1 | +1 | +1 |
@@ -290,7 +291,7 @@ A command economy: the player's treasury owns every good and pays everybody who 
 
 ### Food that goes bad
 
-Each day 0.5% of the grain in stock goes bad, and 2% of the fruit and the meat. So stocks stop growing by themselves: where
+Each day 0.5% of the grain in stock goes bad, 2% of the fruit and the meat, and 4% of the bread. So stocks stop growing by themselves: where
 10 more grain is grown than eaten each day, there will never be more than 2,000. Drinks keep, so pressing fruit and
 brewing grain saves what there is too much of. All other goods keep too, as does food on the road between villages.
 
@@ -385,6 +386,7 @@ sooner: as soon as a peasant there is happy and can read.
 | Building | Provides | Jobs required | Output | Building cost |
 |----------|----------|---------------|--------|---------------|
 | **Townhouse** | A home for 8 pops | – | – | 4 stone, 4 wood, and a finished house |
+| **Bakery** | Bread | 2 bakers | 24 bread, for 1 grain per 2 | 60 stone, 60 wood |
 | **Brewery** | Beer | 2 brewers, townsfolk who can read | 40 beer, for 1 grain per 4 | 60 stone, 60 wood |
 | **Alehouse** | Community | 2 bartenders | Serves 70 pops, of those who have a beer or cider that day | 60 stone, 60 wood |
 | **Workshop** | Crafts | 4 crafters, townsfolk who can read | 60 crafts, for 1 stone and 1 wood per 10 | 60 stone, 60 wood |
@@ -397,6 +399,9 @@ sooner: as soon as a peasant there is happy and can read.
   by themselves when there is room in one, and keep their jobs. Anybody can live in any house, and
   townsfolk never go back to being peasants.
 - **Tools** double what farms and quarries make. Each that is worked in wears out one a day, farms first.
+- **Bakery:** bread is one more kind of food. Townsfolk want three, and without fruit there are only grain and meat. Anybody can
+  bake. Bakers get only the grain that is left when 5 days' worth is put by, after the animals and before the brewers. A keeper
+  builds one when townsfolk miss a third kind, and another only once bread runs short.
 - **Alehouse:** it needs beer or cider in the village, but no more is drunk because of it: people have
   their drink there and not at home.
 - **Brewers and crafters** get only the grain and wood that is left when 5 days' worth is put by for people, as animals do.
@@ -444,7 +449,7 @@ The player can give the keeper an aim, on top of what they are like:
 
 ### Loyalty
 
-Every town but the first is somewhat loyal, from 0% to 100%, and starts at 70%. What counts for and against the player adds up to where it is
+Every town but the first, or the capital of a kingdom, is somewhat loyal, from 0% to 100%, and starts at 70%. What counts for and against the player adds up to where it is
 going, and it follows by up to 0.5% a day upwards and 0.3% downwards. The numbers are in `loyalty` in
 [`balance.rs`](../../crates/sim/src/town/balance.rs).
 
@@ -454,16 +459,46 @@ going, and it follows by up to 0.5% a day upwards and 0.3% downwards. The number
 | Happiness | 0.7% for each percent above 50%, and 1.4% against for each below |
 | Food, warmth and homes | Up to 50% against, for whichever is met worst |
 | Savings tax | 2% against for each percent above 5%, up to 30%; 1% for each below |
-| Distance by road from the first town | 6% against for each kilometre beyond 1.5 km, up to 25%. Half of it from a governor's town, if that is less |
+| Distance by road from the first town, or the capital | 6% against for each kilometre beyond 1.5 km, up to 25%. Half of it from a governor's town, if that is less |
 | A governor | 10%, 5% more once their hall has its range, 4% more if open-handed, 3% less if thrifty |
 | Decrees | 3% for each that saw to something the town has; 8% against "No more villages" where there are no plots left |
 | Goods sent there | 1% for 20 goods, up to 15%, forgotten little by little |
+| What the council decided | Up to 20% either way, forgotten by 0.1% a day |
 
 - **Below 40% it drags its feet,** until it is back at 45%: it heeds no decrees, half its tax stays there, and keepers rest 12 days between things.
 - **Below 25% it says it will leave,** in four turns and no less than 48 days. No day counts on which its loyalty grows, and from 30% on it stays.
 - **Once it has left** it takes its share of the treasury, up to 1,500 coins, and its keeper sees to everything. It thinks of the player from 35% on, by how
   much happier people are in the player's towns, by goods sent (1% for 10, up to 30%) and by distance. From 60% on it would come back, and does when the player says so.
-- **The player's towns together** are a town, and from two on a confederation. A kingdom takes a crown, which is not built.
+- **The player's towns together** are a town, and from two on a confederation. A kingdom takes [a crown](#the-crown).
+
+### The crown
+
+Once people live in five of the player's towns, the player can raise a crown: a name, colours and a capital, which can be any town with a guild hall. Its hall
+is the council house, it never leaves, and distance counts from there. The first town can leave from then on, if it is not the capital. With fewer than three towns
+left the crown is lost. The numbers are in `crown` and `council` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
+
+Borders work differently before and after:
+
+| | Confederation | Kingdom |
+|--|--|--|
+| Whose | Each town's own | One, the crown's, round all towns and the land that touches two of their parcels |
+| Merchants from outside | Come and go freely | Freely, or for a toll of 20% of what they are paid, or not at all |
+| A town whose warning is over | Leaves with its land | Is heard by the council first, and can be held back once, for 96 days |
+
+A toll counts 4% against the player in villages that have left, and a closed border 12%. Both kinds of border are drawn on the ground from far off, and there is a view
+of the map for them, as woods hide the lines.
+
+**The council** sits once a turn, and no more often than every 12 days. Governors and mayors bring what follows from how things are, up to two matters at a time, and the
+same not again for 120 days. There are two turns, and no fewer than 24 days, to answer. What nobody answers counts 3% against the player in the towns concerned.
+
+| Matter | When | Answers |
+|--------|------|---------|
+| A road | Two towns next to each other | Side with one: 6% there, 6% against in the other. Or the crown pays 60 coins a kilometre: 4% in both |
+| Food | Less than 8 days of it, where another town has 40 | It is sent by cart: 8%, and 3% against in the other town. Refused: 5% against |
+| Relief | Taxes of 10% or more | 3 coins for each person: 8%. Refused: 5% against |
+| A fair | 70% happy | 2 coins for each person: 6%. Refused: 3% against |
+| The border | Makers of crafts and tools want a toll, towns that only trade an open border | 8%. Refused: 5% against |
+| Leaving | A warning is over | Let go, or held back: 4% against in every other town |
 
 ### Animal husbandry
 
@@ -626,7 +661,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
 - **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
-  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
+  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
   new ones and lays them out where the player points, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
   the traders.
 - **Streets and plots:** [`settlement.rs`](../../worldgen/viewer/src/cdlod/settlement.rs) lays them out. On slopes and

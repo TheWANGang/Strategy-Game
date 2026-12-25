@@ -6,25 +6,31 @@
 //! trades with the player as a neighbour does. It can be won back, by the same reasons and with
 //! goods, and comes back when the player will have it ([`County::welcome`]).
 //!
-//! The first town is the player's seat and never leaves.
+//! The first town is the player's seat and never leaves, until a crown moves the seat to a capital
+//! ([`super::crown`]). A kingdom's council hears a town before it goes, and can hold it back for a
+//! while ([`super::council`]).
 //!
 //! Whatever else can change who holds a town, such as a battle, does so through
 //! [`County::let_go`] and [`County::take`], and changes what a town thinks with [`County::stir`].
 
 pub use super::balance::loyalty::*;
+use super::council::{HELD_DAYS, Matter};
 use super::county::County;
+use super::crown::Border;
 use super::decrees::{Decree, Word};
 use super::hall::{Duty, Hall};
 use super::{Class, Need, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
-/// What the player's towns are together. A kingdom takes a crown, which there is not yet.
+/// What the player's towns are together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rank {
     #[default]
     Town,
     /// From [`CONFEDERATION`] towns.
     Confederation,
+    /// Once the player has raised a crown.
+    Kingdom,
 }
 
 /// How a town stands to the player, the worst first.
@@ -56,6 +62,10 @@ pub enum Reason {
     Goods,
     /// How much happier the player's towns are than a village that has left.
     OthersLives,
+    /// What the council decided.
+    Council,
+    /// A border that keeps the merchants of a village that has left out, or tolls them.
+    Border,
 }
 
 /// What a town has made up its mind about.
@@ -88,11 +98,20 @@ pub(super) struct Tie {
     faith: Faith,
     /// Days that have passed since it said it would leave.
     waited: u32,
+    /// Days for which the council still holds it back, and whether it ever did since then.
+    held: u32,
+    was_held: bool,
+    /// For what the council decided. It wears off.
+    council: i32,
     /// It would come back.
     offers: bool,
 }
 
 impl Tie {
+    pub(super) const fn is_of(&self, town: usize) -> bool {
+        self.town == town
+    }
+
     const fn new(town: usize, loyalty: Permille) -> Self {
         Self {
             town,
@@ -100,6 +119,9 @@ impl Tie {
             thanks: Permille::ZERO,
             faith: Faith::Steady,
             waited: 0,
+            held: 0,
+            was_held: false,
+            council: 0,
             offers: false,
         }
     }
@@ -122,7 +144,7 @@ fn for_happiness(over: i32) -> i32 {
 
 impl Town {
     /// The share that is taken of what people save, over everybody who lives here.
-    fn usual_tax(&self) -> Permille {
+    pub(super) fn usual_tax(&self) -> Permille {
         let of = |c: Class| u64::from(self.tax(c).get()) * u64::from(self.of_class(c));
         let sum: u64 = Class::ALL.into_iter().map(of).sum();
         let mean = sum.checked_div(u64::from(self.population())).unwrap_or(0);
@@ -150,13 +172,7 @@ impl County {
     /// What the player's towns are together. Those where nobody lives do not count.
     #[must_use]
     pub fn rank(&self) -> Rank {
-        let own = self.share_with(0).into_iter();
-        let lived = own.filter(|k| self.towns[*k].population() > 0).count();
-        if lived >= CONFEDERATION {
-            Rank::Confederation
-        } else {
-            Rank::Town
-        }
+        self.rank_now()
     }
 
     /// How many days a turn has, so that a warning is some turns long however long they are.
@@ -175,7 +191,7 @@ impl County {
     }
 
     fn tie_mut(&mut self, town: usize) -> Option<&mut Tie> {
-        if town == 0 || town >= self.towns.len() {
+        if town == self.seat() || town >= self.towns.len() {
             return None;
         }
         let at = self.ties.iter().position(|t| t.town == town);
@@ -192,7 +208,7 @@ impl County {
     /// player's seat, and for a neighbour who was never theirs.
     #[must_use]
     pub fn loyalty(&self, town: usize) -> Option<Permille> {
-        let new = (town != 0 && self.is_players(town)).then_some(FIRST_LOYALTY);
+        let new = (town != self.seat() && self.is_players(town)).then_some(FIRST_LOYALTY);
         self.tie(town).map(|t| t.loyalty).or(new)
     }
 
@@ -208,7 +224,14 @@ impl County {
     pub fn leaves_in(&self, town: usize) -> Option<u32> {
         let is_leaving = self.faith(town) == Faith::Leaving;
         let tie = self.tie(town).filter(|_| is_leaving)?;
-        Some(self.warning_days().saturating_sub(tie.waited).max(1))
+        let mut heard = self.matters().iter();
+        let heard = heard.find(|b| b.matter == Matter::Leave(town));
+        let days = match heard {
+            _ if tie.held > 0 => tie.held,
+            Some(b) => u32::try_from(b.until.saturating_sub(self.today())).unwrap_or(0),
+            None => self.warning_days().saturating_sub(tie.waited),
+        };
+        Some(days.max(1))
     }
 
     /// Whether a village was the player's and is not now.
@@ -253,11 +276,21 @@ impl County {
                 (Reason::Governor, self.for_governor(town)),
                 (Reason::Decrees, self.for_decrees(town)),
                 (Reason::Goods, thanks / 2),
+                (Reason::Council, self.tie(town).map_or(0, |t| t.council)),
             ]
         } else {
             let better = points(self.own_happiness()) - points(self.towns[town].happiness());
             let better = (better / 2).clamp(-MOST_FOR_LIVES, MOST_FOR_LIVES);
-            vec![(Reason::OthersLives, better), (Reason::Goods, thanks)]
+            let border = match self.border() {
+                Border::Open => 0,
+                Border::Toll => -FOR_TOLL,
+                Border::Closed => -FOR_CLOSED,
+            };
+            vec![
+                (Reason::OthersLives, better),
+                (Reason::Goods, thanks),
+                (Reason::Border, border),
+            ]
         };
         all.push((Reason::Distance, -self.for_distance(town)));
         all.retain(|(_, by)| *by != 0);
@@ -282,7 +315,10 @@ impl County {
 
     /// The average happiness of everybody in the player's towns.
     fn own_happiness(&self) -> Permille {
-        let own = self.share_with(0).into_iter().map(|k| &self.towns[k]);
+        let own = self
+            .share_with(self.seat())
+            .into_iter()
+            .map(|k| &self.towns[k]);
         let of = |t: &Town| (u64::from(t.population()), u64::from(t.happiness().get()));
         let (n, sum) = own
             .map(of)
@@ -298,7 +334,7 @@ impl County {
             i32::try_from(far).unwrap_or(MOST_FOR_DISTANCE)
         };
         let governed = self.governed_from(town).map(|seat| cost(from(seat)) / 2);
-        let far = cost(from(0));
+        let far = cost(from(self.seat()));
         governed.map_or(far, |g| g.min(far)).min(MOST_FOR_DISTANCE)
     }
 
@@ -335,11 +371,12 @@ impl County {
         }
     }
 
-    /// A day of thinking in every town. Returns what they have made up their minds about.
-    pub(super) fn think(&mut self) -> Vec<(usize, Change)> {
-        let mut out = Vec::new();
+    /// A day of thinking in every town. Returns what they have made up their minds about, and
+    /// those whose warning is over.
+    pub(super) fn think(&mut self) -> (Vec<(usize, Change)>, Vec<usize>) {
+        let (mut out, mut would_leave) = (Vec::new(), Vec::new());
         let warning = self.warning_days();
-        for k in 1..self.towns.len() {
+        for k in 0..self.towns.len() {
             let own = self.is_players(k);
             let to = self.leans_to(k);
             let lived = self.towns[k].population() > 0;
@@ -348,6 +385,7 @@ impl County {
             };
             let was = t.loyalty;
             t.thanks = t.thanks.saturating_sub(THANKS_WEAR);
+            t.council -= t.council.signum();
             t.loyalty = to.clamp(was.saturating_sub(WANES), was.saturating_add(GROWS));
             if !own {
                 let offers = t.loyalty >= if t.offers { STILL_RETURNS } else { RETURNS };
@@ -373,13 +411,22 @@ impl County {
             };
             match (before, t.faith) {
                 (Faith::Leaving, Faith::Leaving) => {
-                    t.waited += u32::from(!grows);
-                    if t.waited >= warning && self.let_go(k) {
-                        out.push((k, Change::Left));
+                    if t.held > 0 {
+                        t.held -= 1;
+                        continue;
+                    }
+                    t.waited = warning.min(t.waited + u32::from(!grows));
+                    if t.was_held {
+                        // Nobody is held back twice.
+                        if self.let_go(k) {
+                            out.push((k, Change::Left));
+                        }
+                    } else if t.waited >= warning {
+                        would_leave.push(k);
                     }
                 }
                 (_, Faith::Leaving) => {
-                    t.waited = 0;
+                    (t.waited, t.held, t.was_held) = (0, 0, false);
                     out.push((k, Change::Warns { days: warning }));
                 }
                 (Faith::Leaving, _) => out.push((k, Change::Relents)),
@@ -388,7 +435,32 @@ impl County {
                 _ => {}
             }
         }
-        out
+        (out, would_leave)
+    }
+
+    /// What the council decided counts for or against the crown in a town.
+    pub(super) fn minds_council(&mut self, town: usize, by: i32) {
+        if let Some(t) = self.tie_mut(town) {
+            t.council = (t.council + by).clamp(-MOST_FOR_COUNCIL, MOST_FOR_COUNCIL);
+        }
+    }
+
+    /// The council holds back a town that would leave.
+    pub(super) fn hold(&mut self, town: usize) {
+        if let Some(t) = self.tie_mut(town) {
+            (t.held, t.was_held) = (HELD_DAYS, true);
+        }
+    }
+
+    /// Whether the council holds a town back that would leave.
+    #[must_use]
+    pub fn is_held(&self, town: usize) -> bool {
+        self.faith(town) == Faith::Leaving && self.tie(town).is_some_and(|t| t.held > 0)
+    }
+
+    pub(super) fn binds(&mut self, town: usize, loyalty: Permille) {
+        self.ties.retain(|t| t.town != town);
+        self.ties.push(Tie::new(town, loyalty));
     }
 
     /// Changes what a town thinks of the player by so many thousandths, at once. False if it does
@@ -404,12 +476,12 @@ impl County {
     /// One of the player's towns is nobody's from now on, with its share of the treasury. False,
     /// and nothing changed, if it is not the player's or is their seat.
     pub fn let_go(&mut self, town: usize) -> bool {
-        if town == 0 || !self.is_players(town) {
+        if town == self.seat() || !self.is_players(town) {
             return false;
         }
         let own = self.share_with(town);
         let all: u32 = own.iter().map(|k| self.towns[*k].population()).sum();
-        let left = self.towns[0].treasury();
+        let left = self.towns[self.seat()].treasury();
         let share = Permille::ratio(self.towns[town].population(), all).of(left);
         let share = share.min(MOST_TAKEN);
         for k in own {
@@ -433,13 +505,12 @@ impl County {
             return false;
         }
         self.set_neighbour(town, false);
-        let both = self.towns[0].treasury();
+        let both = self.towns[self.seat()].treasury();
         let both = both.saturating_add(self.towns[town].treasury());
         self.towns[town].set_treasury(both);
         self.share_treasury(town);
         self.requests.retain(|r| r.village != town);
-        self.ties.retain(|t| t.town != town);
-        self.ties.push(Tie::new(town, loyalty));
+        self.binds(town, loyalty);
         true
     }
 
@@ -457,6 +528,10 @@ impl StateHash for Tie {
         self.thanks.hash_into(h);
         h.write_u8(self.faith as u8);
         h.write_u32(self.waited);
+        h.write_u32(self.held);
+        self.was_held.hash_into(h);
+        self.council.unsigned_abs().hash_into(h);
+        (self.council < 0).hash_into(h);
         self.offers.hash_into(h);
     }
 }

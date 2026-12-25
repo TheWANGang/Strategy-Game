@@ -434,6 +434,8 @@ pub enum Purpose {
     Fishery,
     /// A household's plot whose cottage makes way for a house of two storeys.
     Townhouse,
+    /// A tiled shop with a stall before it, and a domed oven of its own that always smokes.
+    Bakery,
     /// A stone brewhouse, a malt kiln with a tall pointed roof, and a row or two of hops.
     Brewery,
     /// A long inn of two storeys, set back behind a paved court with awnings.
@@ -883,6 +885,7 @@ impl Parcel {
                 build_huntsman(&mut out, self);
                 out.houses.extend(self.dock.map(|(at, yaw)| landing_stage(at, yaw, self.seed)));
             }
+            Purpose::Bakery => build_bakery(&mut out, self),
             Purpose::Brewery => build_brewery(&mut out, self),
             Purpose::Alehouse => build_alehouse(&mut out, self),
             Purpose::Quarry => build_quarry(&mut out, self),
@@ -3239,6 +3242,36 @@ fn build_brewery(out: &mut Pieces, t: &Parcel) {
     }
 }
 
+/// A bakery: a shop under tiles by the street with a stall for the loaves, the bakehouse behind it
+/// with a broad low oven of stone at its end whose stack always smokes, a flour store, and firewood.
+/// PLACEHOLDER in part: the oven is a squat hipped house, and the counter a market stall.
+fn build_bakery(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let flip = if hash01(seed, 0, 61) < 0.5 { -1.0 } else { 1.0 };
+    push_croft(out, t);
+
+    let court = 3.6 * s;
+    push_ground(out, on, PlotKind::Paved, DVec2::new(0.0, -h.y + court * 0.5), DVec2::new(h.x - 1.0 * s, court * 0.5), 0.3);
+    let (length, width) = (8.0 * s, 5.2 * s);
+    let shop = Volume { x: flip * (h.x - length * 0.5 - 1.2 * s), y: -h.y + court + width * 0.5, turn: 0.0, length, width, wall: 3.6 * s, pitch: 0.75 };
+    let look = House { roof: Roof::Tile, age: 0.3, door: true, seed, ..PLAIN };
+    push_volume(out, on, &shop, look);
+    // The oven stands against the gable, so that its fire is outside the timbered shop.
+    let wide = 3.4 * s;
+    let oven = Volume { x: shop.x - flip * (length + wide) * 0.5, y: shop.y + 0.4 * s, turn: 0.0, length: wide, width: wide, wall: 1.9 * s, pitch: 0.7 };
+    push_volume(out, on, &oven, House { hip: 1.0, wall: Wall::Stone, chimney: true, door: false, seed: lit(seed ^ 0x51), span: Span::from(0.3), ..look });
+    let stall = Volume { x: shop.x, y: -h.y + 1.7 * s, turn: 0.0, length: 4.2 * s, width: 2.2 * s, wall: 2.0 * s, pitch: 0.3 };
+    push_volume(out, on, &stall, House { kind: Kind::Stall, door_side: -1.0, seed: seed ^ 0x52, span: Span::from(0.8), ..PLAIN });
+    let back = shop.y + width * 0.5;
+    let store = Volume { x: flip * (h.x - 3.2 * s), y: back + 3.6 * s, turn: std::f64::consts::FRAC_PI_2, length: 4.8 * s, width: 3.6 * s, wall: 2.3 * s, pitch: 0.7 };
+    push_volume(out, on, &store, House { wall: Wall::Boards, roof: Roof::Thatch, door: false, seed: seed ^ 0x53, span: Span::from(0.5), ..look });
+    for k in 0..2u32 {
+        let at = DVec2::new(oven.x, back + (1.5 + 2.0 * f64::from(k)) * s);
+        push_stack(out, on, Kind::Building, at, DVec2::new(3.0, 1.1) * s, seed ^ (k + 2), 0.6 + 0.1 * k as f32);
+    }
+}
+
 /// An alehouse: a long timbered inn of two storeys across the plot, back from the street behind a
 /// paved court, where ale is sold under awnings; stables behind.
 /// PLACEHOLDER in part: the awnings are market stalls, for want of benches and a sign.
@@ -4554,11 +4587,11 @@ pub(super) mod tests {
     fn townsfolk_buildings_stand_on_their_parcels_and_fall_to_ruin() {
         let mut a = sample();
         let sites = a.clear_for_game();
-        let on_plots = [Purpose::Townhouse, Purpose::Brewery, Purpose::Alehouse, Purpose::Workshop, Purpose::Blacksmith, Purpose::Schoolhouse, Purpose::CiderPress, Purpose::Hall, Purpose::Quarry, Purpose::Mine];
+        let on_plots = [Purpose::Townhouse, Purpose::Brewery, Purpose::Alehouse, Purpose::Workshop, Purpose::Blacksmith, Purpose::Schoolhouse, Purpose::CiderPress, Purpose::Bakery, Purpose::Hall, Purpose::Quarry, Purpose::Mine];
         let ground = |h: &House| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
         let mut wrong = Vec::new();
         for s in &sites {
-            let all = if s.is_field { &on_plots[8..] } else { &on_plots[..] };
+            let all = if s.is_field { &on_plots[9..] } else { &on_plots[..] };
             for &purpose in all {
                 let mut check = |ok: bool, what: &str| {
                     if !ok {

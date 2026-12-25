@@ -210,7 +210,8 @@ impl Town {
             .collect();
         let people = self.population();
         let is_there = |g: &Good| u32::from(stock.get(*g) > 0);
-        let but_grain = is_there(&Good::Fruit) + is_there(&Good::Meat);
+        let but_grain = Good::FOOD.iter().filter(|g| **g != Good::Grain);
+        let but_grain: u32 = but_grain.map(is_there).sum();
         let kinds = but_grain + is_there(&Good::Grain);
 
         let (most, there) = self.food_for_sale(stock);
@@ -284,14 +285,14 @@ impl Town {
 
     /// The most of each food that people would have in a day, and how much of that there is. Those
     /// who gather their own buy no grain.
-    fn food_for_sale(&self, stock: &Stock) -> ([u32; 3], [u32; 3]) {
+    fn food_for_sale(&self, stock: &Stock) -> ([u32; Good::FOOD.len()], [u32; Good::FOOD.len()]) {
         let (people, drawing) = (self.population(), self.draws());
         let most = Good::FOOD.map(|g| match (stock.get(g), g) {
             (0, _) => 0,
             (_, Good::Grain) => drawing,
             _ => people,
         });
-        let there = [0, 1, 2].map(|k| most[k].min(stock.get(Good::FOOD[k])));
+        let there = std::array::from_fn(|k| most[k].min(stock.get(Good::FOOD[k])));
         (most, there)
     }
 
