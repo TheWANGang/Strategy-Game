@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Align2, Button, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
+use super::reasons::Reason;
 use super::*;
 use crate::style::{Face, Icon, LEFT, Look, Part, Pen, RIGHT, Style, Tone};
 
@@ -13,6 +14,8 @@ const WIDE: f32 = 548.0;
 const TABS: f32 = 122.0;
 /// Below this width of the window the tabs have only their icons.
 const NARROW: f32 = 900.0;
+/// How wide the card for the tool in hand is.
+const CARD: f32 = 360.0;
 /// More at work or wanted than this is told in numbers and not scored.
 const MOST_SCORED: u32 = 10;
 /// How many notes the foot of a page has room for.
@@ -776,12 +779,11 @@ impl TownPlay {
                 let half = (row.width() - 10.0) / 2.0;
                 for (n, kind) in pair.iter().enumerate() {
                     let tool = Tool::Build(*kind);
-                    let why = self.cannot_build(*kind);
+                    let why = self.why_not_build(*kind);
                     let name = if *kind == BuildingKind::Urban { "Urbanise" } else { building_name(*kind) };
                     let on = self.tool == Some(tool);
-                    let response = row.put_if(why.is_none(), n as f32 * (half + 10.0), vec2(half, 50.0), |ui: &mut Ui| plaque(ui, pen, building_icon(*kind), name, &price(*kind), on));
-                    let why = format!("{}\n\n{}", why.unwrap_or_default(), building_hint(*kind));
-                    if response.on_hover_text(building_hint(*kind)).on_disabled_hover_text(why).clicked() {
+                    let response = row.put(n as f32 * (half + 10.0), vec2(half, 50.0), |ui: &mut Ui| plaque(ui, pen, building_icon(*kind), name, &price(*kind), why.first(), on));
+                    if response.on_hover_text(building_hint(*kind)).clicked() {
                         pick = Some(tool);
                     }
                 }
@@ -790,19 +792,18 @@ impl TownPlay {
         }
         pen.band(ui, "Further orders", Part::Building);
         pen.space(ui, 4.0);
-        let why_not = self.county.can_found(self.here).err();
+        let why = self.in_the_way(Tool::Found);
         let on = self.tool == Some(Tool::Found);
         let cost = founding_cost();
         let hint = format!("In a parcel next to this one. {cost} go there, and build a new life with 2 houses and no meat");
-        let missing = why_not.map(cannot_found).unwrap_or_default();
         let mut row = pen.bare_row(ui, 56.0);
         let half = (row.width() - 10.0) / 2.0;
-        let found = row.put_if(on || why_not.is_none(), 0.0, vec2(half, 50.0), |ui: &mut Ui| plaque(ui, pen, Icon::Connection, "Found a new village", "in a parcel next door", on));
-        if found.on_hover_text(hint).on_disabled_hover_text(format!("{missing}.\nIt takes {cost}")).clicked() {
+        let found = row.put(0.0, vec2(half, 50.0), |ui: &mut Ui| plaque(ui, pen, Icon::Connection, "Found a new village", "in a parcel next door", why.first(), on));
+        if found.on_hover_text(hint).clicked() {
             pick = Some(Tool::Found);
         }
         let on = self.tool == Some(Tool::Demolish);
-        if row.put(half + 10.0, vec2(half, 50.0), |ui: &mut Ui| plaque(ui, pen, Icon::Pick, "Demolish", "take a building down", on)).clicked() {
+        if row.put(half + 10.0, vec2(half, 50.0), |ui: &mut Ui| plaque(ui, pen, Icon::Pick, "Demolish", "take a building down", None, on)).clicked() {
             pick = Some(Tool::Demolish);
         }
         pen.words(ui, "Building graphics are placeholders", Face::Italic, 16.0, p.dim);
@@ -937,6 +938,14 @@ impl TownPlay {
     /// What the tool in hand is for, and what it takes.
     fn order_card(&mut self, ctx: &egui::Context, pen: Pen) {
         let Some(tool) = self.tool else { return };
+        let room = ctx.content_rect().size();
+        let narrow = room.x < NARROW;
+        let blocked = self.in_the_way(tool);
+        // On a phone it is larger while there is no plot to pick beside it, to be read with ease.
+        let k = if narrow && !blocked.is_empty() { ((room.x - 20.0) / CARD).min(room.y / 620.0).min(1.0).max(pen.k) } else { pen.k };
+        let mut pen = pen;
+        pen.k = k;
+        let gap = if narrow && !blocked.is_empty() { 10.0 / k } else { 26.0 };
         let p = pen.p;
         let t = self.town();
         let (over, title, icon) = match tool {
@@ -968,6 +977,7 @@ impl TownPlay {
                 }
             }
         };
+        let to_do = if blocked.is_empty() { to_do } else { "It cannot be done yet.".into() };
         let mut costs: Vec<(Icon, String, String, bool)> = Vec::new();
         if let Tool::Build(kind) = tool {
             for (good, needs) in [(Good::Wood, kind.wood()), (Good::Stone, kind.stone())] {
@@ -980,11 +990,25 @@ impl TownPlay {
             let who = if builders == 1 { "Work for one builder".to_string() } else { format!("Work for {builders} builders") };
             costs.push((Icon::Hammer, who, many(kind.labour().div_ceil(builders), "day", "days"), true));
         }
-        let refusal = self.refusal.clone();
-        card(ctx, pen, "order", Align2::RIGHT_BOTTOM, vec2(-26.0, -26.0), 360.0, |ui| {
+        // The card has it in full already if nothing can be done anywhere.
+        let refusal = self.refusal.clone().filter(|_| blocked.is_empty());
+        let away = if narrow { "Tap here to put the order away" } else { "Click here or press Esc to put the order away" };
+        let mut put_away = false;
+        card(ctx, pen, "order", Align2::RIGHT_BOTTOM, vec2(-gap, -gap), CARD, |ui| {
             heading(ui, pen, &over, &title, p.tone(Tone::Poor));
             pen.space(ui, 6.0);
-            if !what.is_empty() {
+            // The rest of the card is about this high, and has to fit as well.
+            let most = (room.y - 350.0 * pen.k).max(80.0);
+            egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
+                for r in &blocked {
+                    pen.words(ui, format!("{}.", r.full), Face::Bold, 18.0, p.tone(Tone::Poor));
+                    if !r.fix.is_empty() {
+                        pen.words(ui, format!("{}.", r.fix), Face::Text, 18.0, p.ink);
+                    }
+                    pen.space(ui, 6.0);
+                }
+            });
+            if !what.is_empty() && blocked.is_empty() {
                 pen.words(ui, format!("{what}."), Face::Text, 18.0, p.ink);
                 pen.space(ui, 6.0);
             }
@@ -998,8 +1022,9 @@ impl TownPlay {
             pen.space(ui, 10.0);
             let row = pen.bare_row(ui, 78.0);
             let k = pen.k;
+            put_away = row.ui.interact(row.rect, egui::Id::unique("put the order away"), Sense::click()).clicked();
             pen.seal(row.ui.painter(), row.at(37.0), icon);
-            let lines = [(to_do.as_str(), Face::Bold, p.ink), ("Esc puts the order away", Face::Text, p.dim)];
+            let lines = [(to_do.as_str(), Face::Bold, p.ink), (away, Face::Text, p.dim)];
             let wide = (row.width() - 88.0) * k;
             let lines = lines.map(|(text, face, colour)| row.ui.painter().layout(text.into(), pen.font(face, 18.0), colour, wide));
             let mut y = row.rect.center().y - (lines[0].size().y + lines[1].size().y) / 2.0;
@@ -1013,6 +1038,9 @@ impl TownPlay {
             }
             pen.space(ui, 12.0);
         });
+        if put_away {
+            self.put_tool_away();
+        }
     }
 }
 
@@ -1054,8 +1082,8 @@ fn heading(ui: &mut Ui, pen: Pen, over: &str, title: &str, colour: egui::Color32
     painter.hline(ends, rect.bottom() - 0.5, Stroke::new(if filled { p.width } else { 1.0 }, if filled { p.line } else { colour }));
 }
 
-/// Something to pick, with a line under its name.
-fn plaque(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, under: &str, on: bool) -> Response {
+/// Something to pick, with a line under its name: `under`, or what is in the way of it.
+fn plaque(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, under: &str, why_not: Option<&Reason>, on: bool) -> Response {
     let (k, p) = (pen.k, pen.p);
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
     let (fill, ink, dim) = if on {
@@ -1063,8 +1091,9 @@ fn plaque(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, under: &str, on: bool) 
     } else if response.hovered() {
         (p.note.fill, p.note.text, p.note.text)
     } else {
-        (p.button, p.ink, p.dim)
+        (p.button, if why_not.is_some() { p.dim } else { p.ink }, if why_not.is_some() { p.tone(Tone::Poor) } else { p.dim })
     };
+    let under = why_not.map_or(under, |r| r.short.as_str());
     let edge = if p.width > 2.0 { 2.0 } else { 1.0 };
     let painter = ui.painter();
     painter.rect(rect, 0.0, fill, Stroke::new(edge, p.button_edge), egui::StrokeKind::Inside);

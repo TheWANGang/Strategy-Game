@@ -898,6 +898,8 @@ mod tests {
                 .collect();
             pairs.push(("dim".into(), Cloth { fill: p.page, text: p.dim }));
             pairs.push(("button".into(), Cloth { fill: p.button, text: p.ink }));
+            pairs.push(("dim on a button".into(), Cloth { fill: p.button, text: p.dim }));
+            pairs.push(("poor on a button".into(), Cloth { fill: p.button, text: p.tone(Tone::Poor) }));
             for (name, c) in [("banner", p.banner), ("chosen", p.chosen), ("note", p.note), ("urgent", p.urgent)] {
                 pairs.push((name.into(), c));
             }

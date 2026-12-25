@@ -99,7 +99,8 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   and 7 to 1 for high contrast. `cargo test --profile fast draws_the_ledger -- --ignored` draws every page
   in every look to `target/ledger`, without a GPU.
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
-  right-click or Esc puts the tool away.
+  right-click, Esc or a tap on the seal puts the tool away. A building that cannot go up anywhere yet
+  says why on its button, and in full with what would help when it is picked (`src/town/reasons.rs`).
 - The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the
   clock and the clicks, `src/town/ledger.rs` the ledger. Buildings go on the plots the settlement was planned with
   (`Settlement::clear_for_game`, `CdlodRenderer::set_parcel`). How wooded a plot is comes from
