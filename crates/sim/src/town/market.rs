@@ -11,6 +11,7 @@
 //! All sums are in hundredths of a coin ([`COIN`]).
 
 pub use super::balance::market::*;
+use super::loyalty::KEEPS_BACK;
 use super::{
     BuildingKind, Class, Education, Event, Good, Group, Job, Kind, Need, Stock, Town, met,
     share_by_price,
@@ -746,9 +747,10 @@ pub fn hire(w: &mut Town, _: &mut Vec<Event>) {
 pub fn pay(w: &mut Town, events: &mut Vec<Event>) {
     let was_broke = w.is_broke();
     let mut tax = 0;
+    let kept_back = if w.drags() { KEEPS_BACK } else { 1 };
     let taxes = Class::ALL.map(|c| w.tax(c));
     for (_, g) in w.groups.iter_mut() {
-        let due = taxes[g.kind.class as usize].of(g.purse);
+        let due = taxes[g.kind.class as usize].of(g.purse) / kept_back;
         g.purse -= due;
         tax += due;
     }

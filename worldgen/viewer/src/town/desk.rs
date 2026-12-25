@@ -240,6 +240,7 @@ impl TownPlay {
         } else {
             self.building_card(ctx, pen);
         }
+        self.loyalty_card(ctx, pen);
         self.settlers_card(ctx, pen);
         self.report_card(ctx, pen);
         self.ambitions(ctx, pen);
@@ -260,7 +261,7 @@ impl TownPlay {
             let line = rect.top() + 23.0 * k;
             let (title, about) = if self.desk.away {
                 let n = self.ours().count() as u32;
-                ("Your realm".to_string(), many(n, "town", "towns"))
+                (format!("Your {}", rank_name(self.county.rank())), many(n, "town", "towns"))
             } else {
                 let v = &self.villages[self.here];
                 (v.name.clone(), v.climate.name().to_string())
@@ -443,8 +444,9 @@ impl TownPlay {
                             response.scroll_to_me(Some(egui::Align::Center));
                         }
                         let how = if t.population() == 0 { "Nobody lives here".to_string() } else { format!("{}, {}% happy", many(t.population(), "person", "people"), t.happiness().get() / 10) };
+                        let loyal = self.county.loyalty(n).map_or(String::new(), |l| format!(", {}% loyal", l.get() / 10));
                         let worry = if hard { "\nLife is too hard there" } else { "" };
-                        if response.on_hover_text(format!("{how}{worry}\nV: the next town")).clicked() {
+                        if response.on_hover_text(format!("{how}{loyal}{worry}\nV: the next town")).clicked() {
                             go = Some(n);
                         }
                     }

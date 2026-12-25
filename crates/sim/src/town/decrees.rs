@@ -8,7 +8,8 @@
 
 pub use super::balance::decrees::*;
 use super::county::County;
-use super::hall::{Duty, Person, Trait};
+use super::hall::{Duty, Pace, Person, Trait};
+use super::loyalty::Faith;
 use super::{BuildingKind, Class, Event, Good, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
@@ -108,6 +109,8 @@ pub struct Word {
     governor: Option<([Trait; 2], bool)>,
     /// Whether it is this town's turn to build one of the houses that were decreed.
     may_house: bool,
+    /// Whether the town drags its feet ([`super::loyalty`]).
+    drags: bool,
 }
 
 impl Town {
@@ -135,9 +138,19 @@ impl Town {
         Some(Person { traits, ..own })
     }
 
-    /// Whether a governor with a wing to their hall sees to it that things get done.
-    pub(super) fn is_well_governed(&self) -> bool {
-        self.word().and_then(|w| w.governor).is_some_and(|g| g.1)
+    pub(super) fn drags(&self) -> bool {
+        self.word().is_some_and(|w| w.drags)
+    }
+
+    /// How soon whoever keeps the hall gets things done. A governor with a wing to theirs sees to
+    /// it, as long as the town listens.
+    pub(super) fn pace(&self) -> Pace {
+        let governor = self.word().and_then(|w| w.governor);
+        match governor {
+            _ if self.drags() => Pace::Slow,
+            Some((_, true)) => Pace::Quick,
+            _ => Pace::Usual,
+        }
     }
 
     /// Days' worth of some goods that a keeper works towards because of a decree. The thrifty put
@@ -171,7 +184,7 @@ impl Town {
     }
 
     /// Whether what a decree asks for is so here, if that is something to be reached.
-    fn does(&self, d: Decree) -> Option<bool> {
+    pub(super) fn does(&self, d: Decree) -> Option<bool> {
         match d {
             Decree::Food | Decree::Firewood => {
                 let goods = d.stores();
@@ -284,7 +297,8 @@ impl County {
         for k in own.iter().cycle().skip(first).take(own.len()) {
             let t = &self.towns[*k];
             let ready = t.hall().is_some_and(|h| h.is_ready(Duty::Building, t.tick));
-            if left > 0 && ready && t.best_plot(BuildingKind::House).is_some() {
+            let heeds = self.faith(*k) == Faith::Steady;
+            if left > 0 && ready && heeds && t.best_plot(BuildingKind::House).is_some() {
                 (house[*k], left) = (true, left - 1);
             }
         }
@@ -294,8 +308,10 @@ impl County {
                 let h = self.towns[seat].hall()?;
                 Some((h.keeper()?.traits, h.wing() == Permille::ONE))
             });
+            let drags = self.faith(k) != Faith::Steady;
             self.towns[k].hears(Word {
-                decrees: decrees.clone(),
+                decrees: if drags { Vec::new() } else { decrees.clone() },
+                drags,
                 governor,
                 may_house: house[k],
             });
@@ -328,7 +344,7 @@ impl County {
 }
 
 impl Town {
-    fn hears(&mut self, word: Word) {
+    pub(super) fn hears(&mut self, word: Word) {
         if self.word().map_or(word == Word::default(), |w| *w == word) {
             return;
         }
@@ -363,6 +379,7 @@ impl StateHash for Word {
         }
         self.is_from_wing().hash_into(h);
         self.may_house.hash_into(h);
+        self.drags.hash_into(h);
     }
 }
 

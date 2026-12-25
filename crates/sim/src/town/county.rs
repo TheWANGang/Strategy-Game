@@ -14,6 +14,7 @@
 
 pub use super::balance::county::*;
 use super::decrees::{Decree, Standing};
+use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
 use super::requests::Request;
 use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
@@ -89,6 +90,8 @@ pub struct News {
     pub asked: Vec<Request>,
     /// The decrees that are done with.
     pub done: Vec<Decree>,
+    /// The towns that have changed their minds about the player.
+    pub changed: Vec<(usize, Change)>,
 }
 
 /// The villages and what is on the roads between them.
@@ -107,6 +110,8 @@ pub struct County {
     /// Each town that was given to a governor, and the town the governor is mayor of.
     pub(super) given: Vec<(usize, usize)>,
     pub(super) decrees: Vec<Standing>,
+    pub(super) ties: Vec<Tie>,
+    pub(super) turn_days: u32,
 }
 
 impl County {
@@ -122,6 +127,8 @@ impl County {
             neighbours: Vec::new(),
             given: Vec::new(),
             decrees: Vec::new(),
+            ties: Vec::new(),
+            turn_days: 0,
         }
     }
 
@@ -135,6 +142,13 @@ impl County {
         let days = self.days(new, 0).unwrap_or(1);
         self.merchants.push(Merchant::new(new, 0, days));
         new
+    }
+
+    pub(super) fn set_neighbour(&mut self, town: usize, on: bool) {
+        self.neighbours.retain(|k| *k != town);
+        if on {
+            self.neighbours.push(town);
+        }
     }
 
     pub(super) fn join(&mut self, from: usize, to: usize, metres: u32) {
@@ -284,7 +298,7 @@ impl County {
     }
 
     /// Sends `amount` of a good on its way. A neighbour takes only what it asks for, and puts by
-    /// the money for it at once. No time passes.
+    /// the money for it at once. One that was the player's also takes gifts. No time passes.
     ///
     /// # Errors
     /// Returns why it could not be sent; the state is then unchanged.
@@ -304,12 +318,17 @@ impl County {
         let mut pays = 0;
         if !self.is_players(to) {
             let left = self.still_asked(to, good);
-            if amount > left {
-                return Err(SendError::NotAskedFor { left });
-            }
             let each = self.request(to, good).map_or(0, |r| r.pays);
-            pays = amount * each;
-            if pays > self.towns[to].treasury() {
+            let purse = self.towns[to].treasury();
+            if self.has_left(to) {
+                let buys = purse.checked_div(each).unwrap_or(0);
+                pays = amount.min(left).min(buys) * each;
+            } else if amount > left {
+                return Err(SendError::NotAskedFor { left });
+            } else {
+                pays = amount * each;
+            }
+            if pays > purse {
                 return Err(SendError::CannotPay);
             }
         }
@@ -367,6 +386,7 @@ impl County {
         for s in &delivered {
             self.towns[s.to].add_stock(s.good, s.amount);
             self.has_come(s.to, s.good, s.amount);
+            self.is_thanked(s.to, s.amount);
             if s.pays > 0 {
                 self.towns[s.from].trades_with_merchant(s.pays, 0);
                 self.share_treasury(s.from);
@@ -377,12 +397,14 @@ impl County {
         self.think_of_settlers();
         events.extend(self.govern());
         let done = self.count_houses(&events);
+        let changed = self.think();
         News {
             events,
             delivered,
             deals: self.trade(),
             asked,
             done,
+            changed,
         }
     }
 
@@ -431,6 +453,8 @@ impl County {
             h.write_u64(*seat as u64);
         }
         self.decrees.hash_into(&mut h);
+        self.ties.hash_into(&mut h);
+        h.write_u32(self.turn_days);
         h.finish()
     }
 }
