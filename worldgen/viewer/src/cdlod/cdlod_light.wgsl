@@ -326,6 +326,13 @@ fn firelight(px: vec2<i32>, size: vec2<i32>, col: vec4<f32>) -> vec4<f32> {
         n = select(u.eye.xyz, n / max(length(n), 1e-6), length(n) > 1e-6 && max(length(a), length(b)) < 1.2);
         facing = clamp(0.35 + dot(n, to) * 0.95, 0.0, 1.0);
     }
+    let edge = 1.0 - smoothstep(0.6, 1.0, r / FIRE_REACH_M);
+    let amount = fire_flicker(u.weather_ground.w, u.focus.w) * 10.0 / (r * r + 10.0) * facing * edge;
+    let jitter = hash2(vec2<i32>(floor((dab.xz + dab.y) / max(u.eye.w, 0.03))), 95u);
+    // Too faint to show even with nothing in the way: at the closest zoom, most of what it reaches.
+    if fire_steps(amount, jitter) < 1.0 {
+        return col;
+    }
     var clear = 1.0;
     if r > 1.8 {
         let foot = dab.xyz + vec3<f32>(0.0, 0.12, 0.0);
@@ -334,8 +341,9 @@ fn firelight(px: vec2<i32>, size: vec2<i32>, col: vec4<f32>) -> vec4<f32> {
             let t = mix(start / r, 1.0 - 1.7 / r, (f32(k) + 0.5) / 16.0);
             let p = foot + vec3<f32>(away.x * t, 1.1 * t, away.y * t);
             let q = pixel_of(p, size);
-            let there = dab_at(q);
-            if there.w > 0.5 && there.w < 1.5 {
+            let kind = textureLoad(g_dab, q, 0).w;
+            if kind > 0.5 && kind < 1.5 {
+                let there = dab_at(q);
                 let g = textureLoad(g_albedo, q, 0);
                 let front = dot(there.xyz - p, u.eye.xyz);
                 if front > -0.35 && front < 0.8 && g.b < 0.5 && u32(round(g.r * 255.0)) != MAT_SMOKE {
@@ -345,10 +353,7 @@ fn firelight(px: vec2<i32>, size: vec2<i32>, col: vec4<f32>) -> vec4<f32> {
             }
         }
     }
-    let edge = 1.0 - smoothstep(0.6, 1.0, r / FIRE_REACH_M);
-    let amount = fire_flicker(u.weather_ground.w, u.focus.w) * 10.0 / (r * r + 10.0) * facing * edge * mix(0.12, 1.0, clear);
-    let jitter = hash2(vec2<i32>(floor((dab.xz + dab.y) / max(u.eye.w, 0.03))), 95u);
-    return vec4<f32>(fire_wash(col.rgb, amount, jitter), col.a);
+    return vec4<f32>(fire_wash(col.rgb, amount * mix(0.12, 1.0, clear), jitter), col.a);
 }
 
 fn scene_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {

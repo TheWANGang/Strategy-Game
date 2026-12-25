@@ -422,6 +422,7 @@ fn crown_hit(o_far: vec3<f32>, d: vec3<f32>, centre_w: vec3<f32>, r: f32, ry: f3
     var t = 0.0;
     var face = -dl;
     let dens_max = mix(0.18, 0.9, leaf);
+    let near = leaf_sprays(px);
     for (var i = 0; i < 96; i++) {
         if t0 + t > t1 {
             break;
@@ -441,7 +442,20 @@ fn crown_hit(o_far: vec3<f32>, d: vec3<f32>, centre_w: vec3<f32>, r: f32, ry: f3
             h.n = rot_t * face;
             h.rnd = hash2(key, 71u);
             h.ok = true;
-            return h;
+            if near <= 0.0 {
+                return h;
+            }
+            // The cell comes apart into sprays, with gaps that show the cells behind it. (From the
+            // middle of the face, so that rounding never puts a dab on the wrong side of it.)
+            let s = vec3<i32>(floor((pw0 + dl * t - face * 0.5 * LEAF_SPRAY_M) / LEAF_SPRAY_M));
+            let spray = vec2<i32>(s.x ^ (s.z * 73856093), s.y);
+            let rnd = hash2(spray, 74u);
+            if rnd >= 0.38 * near {
+                h.rnd = mix(h.rnd, 1.6 * rnd - 0.55, 0.75 * near);
+                h.n *= 1.0 - 0.6 * near;
+                return h;
+            }
+            h.ok = false;
         }
         // Step into the next cell along the nearest boundary.
         if tm.x < tm.y && tm.x < tm.z {

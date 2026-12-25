@@ -392,6 +392,7 @@ pub enum Icon {
     Crafts,
     Fish,
     Pick,
+    Sign,
     Cog,
 }
 
@@ -931,7 +932,7 @@ mod tests {
         let (names, sheet) = icon_sheet();
         // The last there is, so that a new one cannot be forgotten.
         assert_eq!(names.len(), Icon::Cog as usize + 1);
-        for icon in Job::ALL.map(|j| arms(j).1).into_iter().chain([Icon::Grain, Icon::Coin, Icon::Beer, Icon::Cog]) {
+        for icon in Job::ALL.map(|j| arms(j).1).into_iter().chain([Icon::Grain, Icon::Coin, Icon::Beer, Icon::Sign, Icon::Cog]) {
             assert_eq!(names[icon as usize], format!("{icon:?}").to_lowercase());
         }
         assert_eq!(sheet.resolution(), [names.len() * SIDE, SIDE]);
