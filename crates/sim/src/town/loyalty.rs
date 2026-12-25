@@ -58,6 +58,8 @@ pub enum Reason {
     /// How far it is to the player's seat, or to the governor's.
     Distance,
     Governor,
+    /// How often their governor or mayor was slighted.
+    Grudge,
     /// What was decreed and is so there, less what is forbidden that they need.
     Decrees,
     /// Goods that the player's towns have sent.
@@ -292,6 +294,7 @@ impl County {
                 ),
                 (Reason::Tax, tax),
                 (Reason::Governor, self.for_governor(town)),
+                (Reason::Grudge, self.for_grudge(town)),
                 (Reason::Decrees, self.for_decrees(town)),
                 (Reason::Goods, thanks / 2),
                 (Reason::Council, self.tie(town).map_or(0, |t| t.council)),

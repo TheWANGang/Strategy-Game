@@ -43,6 +43,7 @@ pub mod settled;
 pub mod settlers;
 pub mod systems;
 pub mod transport;
+pub mod wishes;
 pub mod works;
 pub mod yard;
 

@@ -78,6 +78,7 @@ struct Seen {
     moment: Option<Moment>,
     risen: Option<(String, Vec<usize>)>,
     lost: Option<sim::town::region::Calling>,
+    leader: Option<String>,
 }
 
 /// One village of a save, for the renderer to lay out again.
@@ -172,6 +173,7 @@ impl TownPlay {
                 moment: self.court.moment,
                 risen: self.court.risen.clone(),
                 lost: self.court.lost,
+                leader: self.court.leader.clone(),
             },
         };
         Save { format: FORMAT, build: VERSION.into(), world, wild, game }
@@ -212,7 +214,7 @@ impl TownPlay {
         play.heard.away = seen.towns_away;
         play.court.away = seen.matters_away;
         (play.court.crown_told, play.court.regions_told) = (seen.crown, seen.regions);
-        (play.court.moment, play.court.risen, play.court.lost) = (seen.moment, seen.risen, seen.lost);
+        (play.court.moment, play.court.risen, play.court.lost, play.court.leader) = (seen.moment, seen.risen, seen.lost, seen.leader);
         for (k, lost) in moved {
             let gone = if lost == 0 { String::new() } else { format!(", and {} found no room", ledger::many(lost, "building", "buildings")) };
             play.write(k, format!("The land is laid out anew in this version{gone}"), if lost == 0 { Tone::Plain } else { Tone::Poor });

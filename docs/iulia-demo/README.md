@@ -534,18 +534,30 @@ A toll counts 4% against the player in villages that have left, and a closed bor
 of the map for them, as woods hide the lines.
 
 **The council** sits once a turn, and no more often than every 12 days. Governors and mayors bring what follows from how things are, up to two matters at a time, and the
-same not again for 120 days. There are two turns, and no fewer than 24 days, to answer. What nobody answers counts 3% against the player in the towns concerned.
+same not again for 120 days, though a governor asks again after 72. There are two turns, and no fewer than 24 days, to answer. What nobody answers counts 3% against the player in the towns concerned.
 
 | Matter | When | Answers |
 |--------|------|---------|
-| A road | Two towns next to each other | Side with one: 6% there, 6% against in the other. Or the crown pays 60 coins a kilometre: 4% in both |
+| A road | Two towns next to each other, once in 120 days | Side with one: 6% there, 6% against in the other. Or the crown pays 60 coins a kilometre: 4% in both |
 | Food | Less than 8 days of it, where another town has 40 | It is sent by cart: 8%, and 3% against in the other town. Refused: 5% against |
 | Relief | Taxes of 10% or more | 3 coins for each person: 8%. Refused: 5% against |
-| A fair | 70% happy | 2 coins for each person: 6%. Refused: 3% against |
+| A fair | 70% happy, nothing else to hear, and none for 480 days | 2 coins for each person: 6%. Refused: 3% against |
 | The border | Makers of crafts and tools want a toll, towns that only trade an open border | 8%. Refused: 5% against |
 | Leaving | A warning is over | Let go, or held back: 4% against in every other town |
 | Home rule | A region's unrest is at 50% | Granted, paid off with coins, or refused, which makes it angrier |
+| A wish | A governor or mayor wants something for themselves, see below | Granted: 8%. A gift of 2 coins for each person, more each time. Refused: 5% against, and a grudge |
 | A lighter load | A town has a heavy share of a great work | It has a fair one from then on, or thinks less of you |
+
+**Governors want things.** Every governor, and every mayor who is under none, wants something, and what they are like decides what: a great road to their town, a
+cathedral in it, to be a warden of the realm, or to govern a town that is now another's. It is told on the page of the halls and with their region. What the player
+does for them unasked counts as well.
+
+- **Each refusal is a grudge,** up to three, as is losing a town to another governor or a promised work that is given up. Each counts 3% against the player in all
+  towns of that governor, and is forgiven after 240 days, or at once when they get what they want. They then want nothing for 180 days.
+- **An able governor is dangerous.** Those who have governed for 48 days, learned it from the keeper before them or are wardens make their region 0.2% more restless a day
+  for each grudge, and others 0.1%. With two grudges an able one leads the region when it rises, and only towns that are at least 75% loyal stay.
+
+The numbers are in `wishes` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 **The capital's town hall** can be made into a royal hall in 48 days, for 120 wood, 60 stone and 300 coins: its tower is built higher, of stone, with a turret at
 either side. With regions it can become a palace in 84 days, for 200 wood, 150 stone and 900 coins: the hall is built anew in stone and slate, with two more turrets.
@@ -580,12 +592,13 @@ towns to governors by hand. Each has a name, a colour in the view of the borders
 | Distance from the capital | Up to 0.3% more |
 | How it is ruled | Closely 0.3% less, with home rule 0.1% more |
 | A royal hall or a palace | 0.1% or 0.2% less |
+| Its governor bears grudges | 0.1% more for each, or 0.2% if they are able |
 | Another region has risen, for 120 days | 0.2% more |
 | Time | 0.1% less |
 
 - **Ruled closely,** its towns think 5% less of the player. With **home rule** they think 6% more, but pay half their dues.
 - **At 40% it is restless,** which is told among what needs the player, with the days that are left. At 50% it asks the council for home rule.
-- **At 100% it rises.** All its towns that are less than 60% loyal leave at once, and the loyal ones too if it ruled itself. They become villages of nobody's, as any town that
+- **At 100% it rises.** All its towns that are less than 60% loyal, or 75% if its governor leads it, leave at once, and the loyal ones too if it ruled itself. They become villages of nobody's, as any town that
   leaves, and can be won back one by one.
 - **A visit** costs 2 coins for each person and takes 20% off. **Another capital** takes 30% off, and the old one minds. Each does so once in 120 days.
 

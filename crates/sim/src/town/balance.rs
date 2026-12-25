@@ -616,6 +616,29 @@ pub mod works {
     pub(in crate::town) const FOR_OWN: i32 = 30;
 }
 
+/// What governors want, and what they do if they do not get it. Loyalty and unrest are in
+/// thousandths.
+pub mod wishes {
+    use super::*;
+
+    /// Days until somebody new at the court wants something, and until one who had what they
+    /// wanted wants something else.
+    pub(in crate::town) const SETTLES_DAYS: u64 = 24;
+    pub(in crate::town) const RESTS_DAYS: u64 = 180;
+    pub const MOST_GRUDGES: u32 = 3;
+    /// Days until one is forgiven.
+    pub(in crate::town) const FORGIVES_DAYS: u64 = 240;
+    /// How much each counts in the towns of that governor.
+    pub(in crate::town) const GRUDGE_EACH: i32 = 30;
+    /// How much more restless their region gets for each in a day, if they are able.
+    pub(in crate::town) const ABLE_STIRS: i32 = 2;
+    /// The grudges that a governor has when a town of theirs goes to another.
+    pub(in crate::town) const COVETED: i32 = 1;
+    /// From so many on an able governor leads a rising, and only towns at least so loyal stay then.
+    pub const LEADS: u32 = 2;
+    pub const LED: Permille = Permille::new(750);
+}
+
 /// Regions and their unrest, which is in thousandths, as loyalty is.
 pub mod region {
     use super::*;
@@ -702,6 +725,9 @@ pub mod council {
     pub const LEAST_ANSWER_DAYS: u32 = 24;
     /// The same is not brought again for so long.
     pub(in crate::town) const AGAIN_DAYS: u64 = 120;
+    pub(in crate::town) const WISH_AGAIN_DAYS: u64 = 72;
+    /// Of all fairs together.
+    pub(in crate::town) const FAIR_AGAIN_DAYS: u64 = 480;
 
     /// The town that a dispute was decided for, the one against, and both if the crown pays.
     pub(in crate::town) const SIDED: i32 = 60;
@@ -722,6 +748,10 @@ pub mod council {
     /// What it gives to each person: as relief from taxes, and at a fair.
     pub(in crate::town) const RELIEF_EACH: u32 = 3 * COIN;
     pub(in crate::town) const FAIR_EACH: u32 = 2 * COIN;
+    /// The same of a gift to a town whose governor cannot have what they want, and how much every
+    /// other minds when one is made a warden.
+    pub(in crate::town) const GIFT_EACH: u32 = 2 * COIN;
+    pub(in crate::town) const JEALOUS: i32 = 20;
     /// How far above the tax that nobody minds is heavy enough to complain of.
     pub(in crate::town) const TAXED: i32 = 50;
     /// How happy people are who would hold a fair.
