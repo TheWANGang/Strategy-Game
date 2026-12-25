@@ -40,6 +40,8 @@ const APART_M: f64 = 45.0;
 pub const MOST: usize = 6;
 /// Past this many metres to a dab a boat is not drawn.
 const SEEN_PX_M: f32 = 6.0;
+/// They anchor about this far from the middle of the water they fish (m).
+const MOORED_OFF_M: f64 = 100.0;
 /// The sail's foot is this far ahead of amidships. `BOAT_MAST_X` in art/boats.wgsl.
 const MAST_X: f32 = 0.35;
 /// Points along half a loop at which its length is known.
@@ -298,7 +300,9 @@ impl Boats {
         // The sea and lakes; rivers are too narrow to go about in.
         let water = (0..t.width * t.height).filter(|&i| t.bathymetry_m[i] > 0.5 && !t.is_land(i) && middle(i).distance(near) < REACH_M);
         let mut water: Vec<usize> = water.collect();
-        water.sort_by(|a, b| middle(*a).distance(near).total_cmp(&middle(*b).distance(near)));
+        // From about the edge of what is marked to fish (`GROUND_M` in town.rs), to sail across it.
+        let off = |i: &usize| (middle(*i).distance(near) - MOORED_OFF_M).abs();
+        water.sort_by(|a, b| off(a).total_cmp(&off(b)));
         let mut found: Vec<Boat> = Vec::new();
         for i in water {
             if found.len() == MOST {
@@ -346,15 +350,15 @@ impl Boats {
     }
 }
 
-/// A round from `mooring` that is `afloat` all the way, away from `land` if it can be.
-fn find_round(mooring: DVec2, land: DVec2, seed: u32, afloat: impl Fn(DVec2) -> bool, clear: impl Fn(&Round) -> bool) -> Option<Round> {
+/// A round from `mooring` that is `afloat` all the way, over `fish` if it can be.
+fn find_round(mooring: DVec2, fish: DVec2, seed: u32, afloat: impl Fn(DVec2) -> bool, clear: impl Fn(&Round) -> bool) -> Option<Round> {
     let wet = |p: DVec2| (0..8).all(|k| afloat(p + DVec2::from_angle(f64::from(k) * TAU / 8.0) * CLEAR_M));
     if !afloat(mooring) || !wet(mooring) {
         return None;
     }
-    let out = (mooring - land).normalize_or(DVec2::X);
+    let out = (fish - mooring).normalize_or(DVec2::X);
     let first = (share(seed, 3) - 0.5) * 0.9;
-    for long in [330.0, 230.0, 150.0, 95.0] {
+    for long in [130.0, 95.0] {
         let long = long * (0.85 + 0.3 * share(seed, 4));
         for k in 0..12 {
             let turn = first + f64::from((k + 1) / 2) * if k % 2 == 0 { -1.0 } else { 1.0 } * PI / 6.0;
@@ -403,9 +407,9 @@ mod tests {
     #[test]
     fn rounds_keep_off_the_land() {
         // Land west of x = 0.
-        let r = find_round(DVec2::new(40.0, 0.0), DVec2::new(-300.0, 0.0), 3, |p| p.x > 0.0, |_| true).expect("room");
+        let r = find_round(DVec2::new(40.0, 0.0), DVec2::new(140.0, 0.0), 3, |p| p.x > 0.0, |_| true).expect("room");
         assert!((0..100).all(|k| r.point(f64::from(k) * TAU / 100.0).x > CLEAR_M * 0.9));
-        let near = |r: &Round| find_round(DVec2::new(60.0, 90.0), DVec2::new(-300.0, 0.0), 4, |p| p.x > 0.0, |o| r.keeps_clear_of(o));
+        let near = |r: &Round| find_round(DVec2::new(60.0, 90.0), DVec2::new(140.0, 0.0), 4, |p| p.x > 0.0, |o| r.keeps_clear_of(o));
         let other = near(&r);
         assert!(other.is_none_or(|o| o.marks().all(|p| r.marks().all(|q| p.distance(q) > APART_M))));
         assert!(!r.keeps_clear_of(&r));
@@ -437,5 +441,14 @@ mod tests {
         assert!((2..=MOST).contains(&boats.fleets[0].boats.len()));
         boats.set(&world, cell_m, 1.0, &ground, &[]);
         assert_eq!(boats.out().count(), 0);
+
+        // Out on open water they are seen at the place they are sent to.
+        let open = |x: i64, y: i64| (-3..=3).all(|i| (-3..=3).all(|j| sea(x + i, y + j)));
+        let spot = (0..t.width * t.height).map(|i| ((i % t.width) as i64, (i / t.width) as i64)).find(|(x, y)| open(*x, *y)).unwrap();
+        let spot = (DVec2::new(spot.0 as f64, spot.1 as f64) + 0.5) * cell_m;
+        boats.set(&world, cell_m, 1.0, &ground, &[(3, 2, spot)]);
+        assert_eq!(boats.out().count(), 2);
+        let furthest = boats.out().flat_map(|b| b.round.marks()).map(|p| p.distance(spot)).fold(0.0, f64::max);
+        assert!(furthest < 210.0, "{furthest:.0} m off");
     }
 }
