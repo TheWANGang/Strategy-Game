@@ -537,6 +537,7 @@ mod tests {
             trees: Permille::ONE,
             by_water: false,
             within: None,
+            spare_m2: 0,
         }
     }
 

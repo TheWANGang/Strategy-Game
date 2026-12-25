@@ -157,6 +157,10 @@ the resources available: farm output, for example, will take fertility into acco
   themselves to fill the role, one at a time.
 - **The village centre is a market place** from the start. It is for show; the trading post does the trade.
 - **Stone and bricks are one good.**
+- **Land to spare behind a house is used.** On a large enough plot the household has a yard: vegetables, a few animals
+  or fruit trees. More land gives more, always well below what a farm does. It takes no job, and what it gives goes to the village.
+  Households choose by what the village lacks, so that it is no chore, and the player can choose instead. (Proposed by Stefan, 2026-12-25,
+  after the burgage plots of Manor Lords. The details are first guesses.)
 
 The clerics' buildings will be described later.
 
@@ -298,7 +302,7 @@ These need an answer before this record is accepted. None is decided here.
 2. What happens to **refugees**: where do they go, and can other towns take them in?
 3. How does **disobedience** to decrees work?
 4. Which decrees and laws are there?
-5. What else does a **house** do, besides housing a family?
+5. What else does a **house** do, besides housing a family and what its yard gives? Should a townhouse have a workshop there?
 6. Is **water** a need of its own? It is among the things people can't live without, but no
    class lists it.
 7. Which **animals** are kept, and do they give more than meat? Is 3 grain for 1 meat too dear?
