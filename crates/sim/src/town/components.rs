@@ -16,6 +16,8 @@ pub enum Ground {
     Village,
     /// Open land round the village.
     Field,
+    /// By water that carries boats.
+    Shore,
 }
 
 /// A piece of land something can be built on.
@@ -27,8 +29,6 @@ pub struct Plot {
     pub at: (i32, i32),
     /// How much of the land round it is under trees: 1 is closed forest.
     pub trees: Permille,
-    /// It lies by a river, a lake or the sea.
-    pub by_water: bool,
     /// The field it is a small part of. It can only be built on once that is
     /// [urbanised](BuildingKind::Urban).
     pub within: Option<PlotId>,
@@ -112,7 +112,7 @@ pub enum BuildingKind {
     WoodcuttersHut,
     HuntsmansCabin,
     /// Meat for few hands and nothing else, where there is fish, on a plot by water.
-    Fishery,
+    Dock,
     Church,
     TradingPost,
     /// Stone, out of a field.
@@ -146,7 +146,7 @@ impl BuildingKind {
         Self::AnimalFarm,
         Self::WoodcuttersHut,
         Self::HuntsmansCabin,
-        Self::Fishery,
+        Self::Dock,
         Self::Church,
         Self::TradingPost,
         Self::Quarry,
@@ -189,6 +189,7 @@ impl BuildingKind {
             | Self::Quarry
             | Self::IronMine
             | Self::Urban => Ground::Field,
+            Self::Dock => Ground::Shore,
             _ => Ground::Village,
         }
     }
@@ -221,7 +222,7 @@ impl BuildingKind {
             Self::AnimalFarm => Job::Herder,
             Self::WoodcuttersHut => Job::Woodcutter,
             Self::HuntsmansCabin => Job::Hunter,
-            Self::Fishery => Job::Fisher,
+            Self::Dock => Job::Fisher,
             Self::Church => Job::Priest,
             Self::Quarry => Job::Digger,
             Self::CiderPress => Job::CiderMaker,
@@ -245,7 +246,7 @@ impl BuildingKind {
             Self::Farm => Some(Good::Grain),
             Self::Orchard => Some(Good::Fruit),
             Self::WoodcuttersHut => Some(Good::Wood),
-            Self::HuntsmansCabin | Self::AnimalFarm | Self::Fishery => Some(Good::Meat),
+            Self::HuntsmansCabin | Self::AnimalFarm | Self::Dock => Some(Good::Meat),
             Self::Quarry => Some(Good::Stone),
             Self::CiderPress => Some(Good::Cider),
             Self::Brewery => Some(Good::Beer),
@@ -269,17 +270,10 @@ impl BuildingKind {
         matches!(self, Self::GuildHall)
     }
 
-    /// Whether it can only stand by water.
-    #[must_use]
-    pub const fn by_water(self) -> bool {
-        matches!(self, Self::Fishery)
-    }
-
     /// The resource its parcel must have, if any.
     #[must_use]
     pub const fn needs(self) -> Option<Resource> {
         match self {
-            Self::Fishery => Some(Resource::Fish),
             Self::HuntsmansCabin => Some(Resource::Hunt),
             Self::Orchard => Some(Resource::Fruit),
             Self::Quarry => Some(Resource::Stone),
@@ -424,7 +418,7 @@ impl Job {
             Self::Herder => Some(BuildingKind::AnimalFarm),
             Self::Woodcutter => Some(BuildingKind::WoodcuttersHut),
             Self::Hunter => Some(BuildingKind::HuntsmansCabin),
-            Self::Fisher => Some(BuildingKind::Fishery),
+            Self::Fisher => Some(BuildingKind::Dock),
             Self::Priest => Some(BuildingKind::Church),
             Self::Digger => Some(BuildingKind::Quarry),
             Self::CiderMaker => Some(BuildingKind::CiderPress),
@@ -906,6 +900,8 @@ pub struct Village {
     pub prices: [u32; Good::ALL.len()],
     /// What workshops and farms have used up today.
     pub used: [u32; Good::ALL.len()],
+    /// The water its boats are sent to fish ([`super::fishing`]).
+    pub fishes: Option<super::fishing::WaterId>,
 }
 
 impl StateHash for Plot {
@@ -915,7 +911,6 @@ impl StateHash for Plot {
         h.write_u32(self.at.0.cast_unsigned());
         h.write_u32(self.at.1.cast_unsigned());
         self.trees.hash_into(h);
-        self.by_water.hash_into(h);
         h.write_u32(self.within.map_or(u32::MAX, |f| f.0));
         h.write_u32(self.spare_m2);
     }
@@ -982,5 +977,6 @@ impl StateHash for Village {
         for t in self.taxes {
             t.hash_into(h);
         }
+        h.write_u32(self.fishes.map_or(u32::MAX, |w| w.0));
     }
 }

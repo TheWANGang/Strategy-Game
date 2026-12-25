@@ -1178,6 +1178,7 @@ impl TownPlay {
             Tool::Build(kind) => ("To be built", with_article(building_name(kind)), building_icon(kind)),
             Tool::Demolish => ("To be taken down", "A building".into(), Icon::Pick),
             Tool::Found => ("To be founded", "A new village".into(), Icon::Connection),
+            Tool::Fish => ("To be fished", "A stretch of sea".into(), Icon::Fish),
         };
         let over = format!("{over} in {}", self.villages[self.here].name);
         let over = if tool == Tool::Found { format!("To be founded from {}", self.villages[self.here].name) } else { over };
@@ -1187,12 +1188,13 @@ impl TownPlay {
                 let to_do = match kind {
                     k if k.ground() == Ground::Field => "Set it on a marked field.",
                     BuildingKind::Townhouse => "Set it on a marked house.",
-                    k if k.by_water() => "Set it on a marked plot by water.",
+                    k if k.ground() == Ground::Shore => "Set it on a marked shore.",
                     _ => "Set it on a marked plot.",
                 };
                 (what.split('\n').next().unwrap_or_default().to_string(), to_do.to_string())
             }
             Tool::Demolish => (String::new(), "Click the building.".into()),
+            Tool::Fish => ("Boats go out from every dock here, and bring in less from further off".into(), "Click a marked stretch of sea. Zoom out to see them all.".into()),
             Tool::Found => {
                 let how = "Point at a place to see the village there would be. Green: room for one. Yellow: a tight fit. Red: hardly any. The rings are good places";
                 match (&self.search.left, self.search.places.len()) {
@@ -1455,7 +1457,7 @@ pub(super) fn building_icon(k: BuildingKind) -> Icon {
         BuildingKind::AnimalFarm => Icon::Meat,
         BuildingKind::WoodcuttersHut => Icon::Axe,
         BuildingKind::HuntsmansCabin => Icon::Bow,
-        BuildingKind::Fishery => Icon::Fish,
+        BuildingKind::Dock => Icon::Fish,
         BuildingKind::Church => Icon::Community,
         BuildingKind::TradingPost => Icon::Connection,
         BuildingKind::Quarry => Icon::Stone,

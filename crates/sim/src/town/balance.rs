@@ -48,7 +48,7 @@ pub(super) const fn building(kind: BuildingKind) -> Numbers {
         B::AnimalFarm =>      n( 20,  10,  0,  2, 10),
         B::WoodcuttersHut =>  n( 16,   0,  0,  2, 10),
         B::HuntsmansCabin =>  n( 16,   0,  0,  3, 20),
-        B::Fishery =>         n( 16,   0,  0,  2, 10),
+        B::Dock =>            n( 16,   0,  0,  2, 10),
         B::Church =>          n( 90,  60,  0,  2,  0),
         B::TradingPost =>     n( 60, 120,  0,  0,  0),
         B::Quarry =>          n( 30,  60,  0, 10, 40),
@@ -448,6 +448,17 @@ pub mod settled {
     pub(in crate::town) const SHORT_DAYS: u32 = 5;
     /// Nobody keeps more than this of a good: the rest is gone.
     pub(in crate::town) const MOST: u32 = 2_500;
+}
+
+pub mod fishing {
+    use super::*;
+
+    /// Boats that fish no further off than this bring in all they can.
+    pub const NEAR_M: u32 = 800;
+    /// None go further than this.
+    pub const FAR_M: u32 = 3_000;
+    /// How much less they bring in from there.
+    pub const LOST_FAR: Permille = Permille::new(600);
 }
 
 /// How fast needs change.

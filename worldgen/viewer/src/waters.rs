@@ -52,6 +52,8 @@ pub struct Waters {
     /// Those of lakes and the sea come first, by cell.
     places: Vec<Place>,
     links: Vec<Vec<u32>>,
+    /// How many places each body has, by its name.
+    sizes: HashMap<u32, u32>,
     /// By cell of the map.
     cells: HashMap<(i64, i64), Vec<u32>>,
     /// The place at each end of each segment, if it carries boats.
@@ -61,7 +63,7 @@ pub struct Waters {
 impl Waters {
     /// `carries` says which of the segments boats can use.
     pub fn new(world: &World, cell_m: f64, segments: &[RiverSegment], carries: &[bool]) -> Self {
-        let mut out = Self { cell_m, places: Vec::new(), links: Vec::new(), cells: HashMap::new(), ends: vec![None; segments.len()] };
+        let mut out = Self { cell_m, places: Vec::new(), links: Vec::new(), sizes: HashMap::new(), cells: HashMap::new(), ends: vec![None; segments.len()] };
         out.add_open(world);
         out.add_rivers(segments, carries);
         out.name_bodies();
@@ -172,6 +174,7 @@ impl Waters {
             self.places[first].body = body;
             let mut left = vec![body];
             while let Some(i) = left.pop() {
+                *self.sizes.entry(body).or_default() += 1;
                 for &j in &self.links[i as usize] {
                     let of = &mut self.places[j as usize].body;
                     if *of == u32::MAX {
@@ -193,8 +196,36 @@ impl Waters {
         self.ends[segment].map(|e| self.places[e[0] as usize].body)
     }
 
+    /// How many places a body has.
+    pub fn size_of(&self, body: u32) -> u32 {
+        self.sizes.get(&body).copied().unwrap_or(0)
+    }
+
+    /// Everywhere in lakes and the sea that boats get to from the water by a point within
+    /// `most_m`, and how far they go to it. In the order of the map.
+    pub fn within(&self, from: DVec2, most_m: f64) -> Vec<(DVec2, f64)> {
+        let Some(start) = self.haven_at(from, 200.0, 0.0) else { return Vec::new() };
+        let mut far: HashMap<u32, f64> = HashMap::from([(start, 0.0)]);
+        let mut open = BinaryHeap::from([Reverse((0_u64, start))]);
+        while let Some(Reverse((bits, i))) = open.pop() {
+            let here = f64::from_bits(bits);
+            if here > far[&i] {
+                continue;
+            }
+            for &j in &self.links[i as usize] {
+                let to = here + self.places[i as usize].at.distance(self.places[j as usize].at);
+                if to <= most_m && self.places[j as usize].room_m <= MOST_OFF_M && far.get(&j).is_none_or(|f| to < *f) {
+                    far.insert(j, to);
+                    open.push(Reverse((to.to_bits(), j)));
+                }
+            }
+        }
+        let mut all: Vec<(u32, f64)> = far.into_iter().filter(|(i, _)| self.places[*i as usize].open).collect();
+        all.sort_by_key(|(i, _)| *i);
+        all.into_iter().map(|(i, m)| (self.places[i as usize].at, m)).collect()
+    }
+
     /// The nearest place within `far_m` with `room_m` to either side.
-    #[allow(dead_code)] // For harbours, which there are none of yet.
     pub fn haven(&self, p: DVec2, far_m: f64, room_m: f32) -> Option<Place> {
         self.haven_at(p, far_m, room_m).map(|i| self.places[i as usize])
     }

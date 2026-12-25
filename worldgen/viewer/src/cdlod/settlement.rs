@@ -43,6 +43,12 @@
 //! Scale note (ADR 0026 §7): the layout is made at `HOUSE_SCALE`, the size exaggeration that
 //! houses share with trees.
 
+mod docks;
+
+/// A lake lies higher above the sea than this (m).
+pub(super) const SEA_LEVEL_SLACK_M: f32 = 0.05;
+
+use crate::waters::Waters;
 use glam::DVec2;
 
 use super::citizens_village::Folk;
@@ -463,23 +469,37 @@ impl Purpose {
     }
 }
 
+/// What a parcel of the game is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteKind {
+    /// A plot along a street.
+    Plot,
+    /// Open land.
+    Field,
+    /// By water that carries boats, for a dock (settlement/docks.rs).
+    Shore,
+}
+
 /// A parcel the game can build on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Site {
     /// Its number, for `Settlement::set_parcel`.
     pub parcel: usize,
-    /// Open land, not a plot along a street.
-    pub is_field: bool,
+    pub kind: SiteKind,
     /// For one of a field's small plots: that field.
     pub within: Option<usize>,
     pub middle: DVec2,
-    /// A stream, a lake or the sea is near (`by_water`).
-    pub by_water: bool,
     /// The corners of its land, in turn.
     pub outline: Vec<DVec2>,
     /// The land left over behind a house if one stands there, in square metres before
     /// `HOUSE_SCALE`. None for a field.
     pub spare_m2: f64,
+}
+
+impl Site {
+    pub fn is_field(&self) -> bool {
+        self.kind == SiteKind::Field
+    }
 }
 
 /// What a household has behind its house.
@@ -880,7 +900,6 @@ impl Parcel {
             Purpose::Woodcutter => build_woodcutter(&mut out, self),
             Purpose::Huntsman => build_huntsman(&mut out, self),
             Purpose::Fishery => {
-                build_huntsman(&mut out, self);
                 if let Some((at, yaw)) = self.dock {
                     let stage = landing_stage(at, yaw, self.seed);
                     // Its shade, in which nothing grows up through the planks.
@@ -956,8 +975,10 @@ const FULL_AT: f32 = 0.85;
 pub struct Plan {
     pub green: Vec<DVec2>,
     pub streets: Vec<Vec<DVec2>>,
-    /// The plots along the streets, and whether each is by water.
-    pub plots: Vec<(Vec<DVec2>, bool)>,
+    /// The plots along the streets.
+    pub plots: Vec<Vec<DVec2>>,
+    /// The places for docks, with the way to each.
+    pub docks: Vec<(Vec<DVec2>, Vec<DVec2>)>,
     pub fields: Vec<Vec<DVec2>>,
 }
 
@@ -1031,7 +1052,7 @@ impl Settlement {
             } else {
                 p.land.iter().map(|(q, _)| p.rect.at(q.x, q.y)).collect()
             };
-            Site { parcel, is_field: parcel > rows, within: None, middle: p.rect.c, by_water: false, outline, spare_m2: if parcel > rows { 0.0 } else { p.spare_m2() } }
+            Site { parcel, kind: if parcel > rows { SiteKind::Field } else { SiteKind::Plot }, within: None, middle: p.rect.c, outline, spare_m2: if parcel > rows { 0.0 } else { p.spare_m2() } }
         };
         order.into_iter().map(site).collect()
     }
@@ -1232,13 +1253,15 @@ impl Settlement {
 
     /// What it would look like from above, for the player to choose where it goes.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub(super) fn plan(&self, world: &World, cell_m: f64) -> Plan {
-        let plot = |k: usize| (self.parcels[k].rect.corners().to_vec(), self.by_water(world, cell_m, k));
+    pub(super) fn plan(&self, world: &World, cell_m: f64, waters: &Waters) -> Plan {
+        let plot = |k: usize| self.parcels[k].rect.corners().to_vec();
+        let docks = self.dock_sites(world, cell_m, waters);
         let field = |p: &Parcel| p.land.iter().map(|(q, _)| p.rect.at(q.x, q.y)).collect();
         Plan {
             green: self.parcels[0].rect.corners().to_vec(),
             streets: self.streets.iter().map(|s| s.points.clone()).collect(),
             plots: (1..=self.rows).map(plot).collect(),
+            docks: docks.iter().map(|d| (d.outline(), d.path().to_vec())).collect(),
             fields: self.fields().iter().map(field).collect(),
         }
     }
@@ -1270,7 +1293,7 @@ impl Settlement {
             (0..=n as u32).map(move |k| a.lerp(b, f64::from(k) / n))
         };
         let fields: Vec<Parcel> = self.fields().to_vec();
-        let ways: Vec<Option<Track>> = tracks(&land, &on_street, &self.streams, &homes, &fields);
+        let ways: Vec<Option<Track>> = tracks(&land, &on_street, &self.streams, &homes, &fields, TRACK_M);
         let on_track: Vec<(usize, DVec2)> =
             ways.iter().enumerate().flat_map(|(n, w)| w.iter().flat_map(move |w| w.points.windows(2).map(move |l| (n, l[0], l[1])))).flat_map(|(n, a, b)| steps(a, b, 3.0).map(move |p| (n, p))).collect();
         let mut sites = Vec::new();
@@ -1362,7 +1385,7 @@ impl Settlement {
                 p.street = points.iter().rposition(|q| rect.distance(*q) < 8.0 * HOUSE_SCALE).map(|j| (lane, j));
                 p.build();
                 let outline = rect.corners().to_vec();
-                sites.push(Site { parcel: self.parcels.len(), is_field: false, within: Some(of), middle: rect.c, by_water: false, outline, spare_m2: p.spare_m2() });
+                sites.push(Site { parcel: self.parcels.len(), kind: SiteKind::Plot, within: Some(of), middle: rect.c, outline, spare_m2: p.spare_m2() });
                 self.parcels.push(p);
             }
         }
@@ -1405,48 +1428,9 @@ impl Settlement {
     }
 
     /// Whether a parcel is by water.
+    #[cfg(test)]
     pub fn by_water(&self, world: &World, cell_m: f64, parcel: usize) -> bool {
         self.to_water_m(world, cell_m, parcel, BY_WATER_M).is_some()
-    }
-
-    /// Finds the place for a landing stage by a parcel: out from the nearest shore, or along the bank
-    /// of a stream, which it would block. It lies the way it goes from the land.
-    pub fn find_dock(&mut self, world: &World, cell_m: f64, parcel: usize) {
-        let Some(r) = self.parcels.get(parcel).map(|p| p.rect) else { return };
-        let land = Land { world, cell_m, streams: Vec::new() };
-        // Along the stream, by the next point of it.
-        let stream = self.streams.windows(2).filter(|w| w[0].0.distance(w[1].0) < 6.0).map(|w| {
-            let (p, hw) = w[0];
-            let across = (w[1].0 - p).normalize_or(DVec2::X).perp();
-            let out = if across.dot(p - r.nearest(p)) < 0.0 { -across } else { across };
-            (r.distance(p) - hw, p - out * (hw + 0.2), out.perp())
-        });
-        let open = (0..24).filter_map(|k| {
-            let way = unit(f64::from(k) * std::f64::consts::TAU / 24.0);
-            let reach = r.half.length() + BY_WATER_M;
-            let line = (1..=reach as u32).map(|i| r.c + way * f64::from(i));
-            let at = line.into_iter().find(|p| land.freeboard(*p) < DOCK_OVER_M)?;
-            // Down the slope of the shore.
-            let rise = |d: DVec2| land.freeboard(at + d * 6.0) - land.freeboard(at - d * 6.0);
-            let out = -DVec2::new(rise(DVec2::X), rise(DVec2::Y)).normalize_or(-way);
-            let far = DOCK_LONG_M - DOCK_ON_LAND_M;
-            let is_open = [6.0, far * 0.6, far].iter().all(|d| land.freeboard(at + out * *d) < 0.0);
-            is_open.then(|| (r.distance(at), at + out * (DOCK_LONG_M * 0.5 - DOCK_ON_LAND_M), out))
-        });
-        let mut near: Vec<_> = stream.chain(open).filter(|s| s.0 < BY_WATER_M).collect();
-        near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // The nearest that is on nobody's land and clear of the bridges, and best of other stages.
-        let line = |at: DVec2, yaw: f64, long: f64| (-5..=5).map(move |k| at + unit(yaw) * long * f64::from(k) * 0.1);
-        let bridges = self.houses().filter(|h| h.kind == Kind::Bridge);
-        let bridges: Vec<DVec2> = bridges.flat_map(|h| line(h.pos, f64::from(h.yaw), f64::from(h.length))).collect();
-        let others = self.parcels.iter().enumerate().filter(|(k, _)| *k != parcel).filter_map(|(_, p)| p.dock);
-        let others: Vec<DVec2> = others.flat_map(|(at, yaw)| line(at, yaw, DOCK_LONG_M)).collect();
-        let clear = |(at, yaw): &(DVec2, f64), of: &[DVec2]| line(*at, *yaw, DOCK_LONG_M).all(|p| of.iter().all(|o| o.distance(p) > DOCK_CLEAR_M));
-        let free = |d: &(DVec2, f64)| line(d.0, d.1, DOCK_LONG_M).all(|p| self.parcels.iter().all(|o| o.distance(p) > 1.0));
-        let docks = near.into_iter().map(|(_, at, along)| (at, angle(along)));
-        let docks: Vec<_> = docks.filter(|d| clear(d, &bridges) && free(d)).collect();
-        let dock = docks.iter().find(|d| clear(d, &others)).or(docks.first()).copied();
-        self.parcels[parcel].dock = dock;
     }
 
     /// How many plots along the streets are.
@@ -1457,6 +1441,7 @@ impl Settlement {
 
     /// How far a parcel is from the nearest stream, lake or sea (m), if it is nearer than
     /// `within`.
+    #[cfg(test)]
     fn to_water_m(&self, world: &World, cell_m: f64, parcel: usize, within: f64) -> Option<f64> {
         let r = &self.parcels.get(parcel)?.rect;
         let streams = self.streams.iter().map(|(p, hw)| r.distance(*p) - hw);
@@ -1556,14 +1541,6 @@ impl Rect {
         })
     }
 
-    /// The point of it nearest to a place.
-    fn nearest(&self, p: DVec2) -> DVec2 {
-        let a = unit(self.yaw);
-        let d = p - self.c;
-        let q = DVec2::new(d.dot(a), d.dot(a.perp())).clamp(-self.half, self.half);
-        self.at(q.x, q.y)
-    }
-
     fn corners(&self) -> [DVec2; 4] {
         let h = self.half;
         [self.at(-h.x, -h.y), self.at(h.x, -h.y), self.at(h.x, h.y), self.at(-h.x, h.y)]
@@ -1606,6 +1583,7 @@ const HEARTH_BACK_M: f64 = 38.0;
 /// And from a shore to a hearth, with a street along the shore between them (m).
 const HEARTH_FROM_SHORE_M: f64 = WATERFRONT_M + 65.0;
 /// A plot no further than this (m) from a bank or a shore is by water.
+#[cfg(test)]
 const BY_WATER_M: f64 = 40.0;
 /// A fishery's landing stage: its length, and how far a shore stands over the water there (m).
 const DOCK_LONG_M: f64 = 25.0;
@@ -4082,6 +4060,9 @@ fn way_in(land: &Land, field: &Rect, streets: &[Path]) -> Option<(usize, usize)>
     by.into_iter().take(12).find(|(_, _, _, p)| dry(*p)).map(|(_, k, j, _)| (k, j))
 }
 
+/// The longest way to a field from a street (m).
+const TRACK_M: f64 = 330.0;
+
 /// The way from a street to the edge of a field.
 struct Track {
     /// The street, and the point of it.
@@ -4092,13 +4073,12 @@ struct Track {
 
 /// The way to each field from the streets, whose points are `from`, if there is one that is not too
 /// long: over dry ground, round the house plots, and sooner along the edge of a farm than through it.
-fn tracks(land: &Land, from: &[(usize, usize, DVec2)], streams: &[(DVec2, f64)], homes: &[Rect], fields: &[Parcel]) -> Vec<Option<Track>> {
+fn tracks(land: &Land, from: &[(usize, usize, DVec2)], streams: &[(DVec2, f64)], homes: &[Rect], fields: &[Parcel], most_m: f64) -> Vec<Option<Track>> {
     use std::cmp::Reverse;
     use std::collections::{BinaryHeap, HashMap, HashSet};
     type Cell = (i32, i32);
     const CELL: f64 = 4.0;
-    /// The longest, and how much further a step in the midst of a farm counts for.
-    const MOST_M: f64 = 330.0;
+    /// How much further a step in the midst of a farm counts for.
     const THROUGH: f64 = 4.0;
     /// How much of a farm is its edge (m), and the room a track has beside house plots.
     const EDGE_M: f64 = 7.0;
@@ -4146,7 +4126,7 @@ fn tracks(land: &Land, from: &[(usize, usize, DVec2)], streams: &[(DVec2, f64)],
             let to = (c.0 + x, c.1 + y);
             let Some(each) = *costs.entry(to).or_insert_with(|| cost(to)) else { continue };
             let far = far + each * CELL * f64::from(x * x + y * y).sqrt();
-            if far < MOST_M && best.get(&to).is_none_or(|b| far < b.0) {
+            if far < most_m && best.get(&to).is_none_or(|b| far < b.0) {
                 best.insert(to, (far, c));
                 open.push((Reverse((far * 1e3) as u64), to));
             }
@@ -4519,7 +4499,7 @@ pub(super) mod tests {
         let sites = a.clear_for_game();
         assert_eq!(sites.len(), a.parcels.len() - 1, "all but the green");
         assert_eq!(a.landmark_tree, None);
-        assert!(sites.iter().filter(|s| s.is_field).count() >= 8);
+        assert!(sites.iter().filter(|s| s.is_field()).count() >= 8);
         assert!(a.houses().all(|h| matches!(h.kind, Kind::Well | Kind::Bridge | Kind::Quay | Kind::Stall)));
         let stalls: Vec<House> = a.houses().filter(|h| h.kind == Kind::Stall).collect();
         assert!(stalls.len() >= 3, "{} stalls in the middle", stalls.len());
@@ -4532,7 +4512,7 @@ pub(super) mod tests {
             assert!(s.outline.len() >= 3);
             assert!(a.parcels[s.parcel].distance(s.middle) == 0.0);
         }
-        for s in sites.iter().filter(|s| !s.is_field) {
+        for s in sites.iter().filter(|s| !s.is_field()) {
             for purpose in [Purpose::Church, Purpose::Woodcutter, Purpose::Huntsman] {
                 a.set_parcel(s.parcel, ParcelState::sound(purpose, 100));
                 a.settle();
@@ -4566,11 +4546,11 @@ pub(super) mod tests {
         let ground = |h: &House| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
         let mut wrong = Vec::new();
         for s in &sites {
-            let all = if s.is_field { &on_plots[8..] } else { &on_plots[..] };
+            let all = if s.is_field() { &on_plots[8..] } else { &on_plots[..] };
             for &purpose in all {
                 let mut check = |ok: bool, what: &str| {
                     if !ok {
-                        wrong.push(format!("{purpose:?} on {} (field {}): {what}", s.parcel, s.is_field));
+                        wrong.push(format!("{purpose:?} on {} (field {}): {what}", s.parcel, s.is_field()));
                     }
                 };
                 let grown = [0, 1, 30, 60, 100].map(|l| stands(&mut a, s.parcel, ParcelState::sound(purpose, l)).len());
@@ -4625,13 +4605,13 @@ pub(super) mod tests {
         let mut a = sample();
         let sites = a.clear_for_game();
         let ground = |h: &House| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
-        let mut land: Vec<f64> = sites.iter().filter(|s| !s.is_field).map(|s| s.spare_m2).collect();
+        let mut land: Vec<f64> = sites.iter().filter(|s| !s.is_field()).map(|s| s.spare_m2).collect();
         land.sort_by(f64::total_cmp);
         println!("{:?} m² to spare", land.iter().map(|l| l.round()).collect::<Vec<_>>());
         let least = f64::from(sim::town::yard::LEAST_LAND);
         let large = land.iter().filter(|l| **l >= least).count();
         assert!(large * 4 > land.len() && large < land.len(), "{large} of {} have room", land.len());
-        assert!(sites.iter().filter(|s| s.is_field).all(|s| s.spare_m2 == 0.0));
+        assert!(sites.iter().filter(|s| s.is_field()).all(|s| s.spare_m2 == 0.0));
         for s in sites.iter().filter(|s| s.spare_m2 >= least) {
             for (what, level) in [(Purpose::Residential, 45), (Purpose::Townhouse, 100)] {
                 for behind in Behind::ALL {
@@ -4672,7 +4652,7 @@ pub(super) mod tests {
     fn a_townhouse_takes_the_place_of_a_cottage() {
         let mut a = sample();
         let sites = a.clear_for_game();
-        for s in sites.iter().filter(|s| !s.is_field) {
+        for s in sites.iter().filter(|s| !s.is_field()) {
             let cottage = stands(&mut a, s.parcel, ParcelState::sound(Purpose::Residential, 45));
             a.set_parcel(s.parcel, ParcelState::sound(Purpose::Townhouse, 1));
             for _ in 0..600 {
@@ -4695,7 +4675,7 @@ pub(super) mod tests {
     #[test]
     fn an_animal_farm_gets_its_flock_when_it_is_finished() {
         let mut a = sample();
-        let fields: Vec<Site> = a.clear_for_game().into_iter().filter(|s| s.is_field).collect();
+        let fields: Vec<Site> = a.clear_for_game().into_iter().filter(|s| s.is_field()).collect();
         for s in &fields {
             a.set_parcel(s.parcel, ParcelState::sound(Purpose::Pasture, 90));
             a.settle();
@@ -4722,7 +4702,7 @@ pub(super) mod tests {
     #[test]
     fn an_orchard_is_planted_with_fruit_trees() {
         let mut a = sample();
-        let fields: Vec<Site> = a.clear_for_game().into_iter().filter(|s| s.is_field).collect();
+        let fields: Vec<Site> = a.clear_for_game().into_iter().filter(|s| s.is_field()).collect();
         for s in &fields {
             let trees = |a: &Settlement| a.parcels[s.parcel].pieces.houses.iter().filter(|h| h.kind == Kind::Grown && h.grown == Grown::Fruit).count();
             assert_eq!(trees(&a), 0);

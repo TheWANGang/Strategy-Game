@@ -147,6 +147,9 @@ pub enum Order {
     Subsidise {
         job: Job,
     },
+    Fish {
+        water: super::fishing::WaterId,
+    },
     /// To the village of this number in the [`County`](super::county::County).
     Send {
         to: usize,
@@ -169,6 +172,7 @@ impl Order {
             Self::Posts { job, count } => Command::SetPosts { job, count },
             Self::Tax { class, rate } => Command::SetTax { class, rate },
             Self::Subsidise { job } => Command::SetSubsidy { job, on: true },
+            Self::Fish { water } => Command::Fish { water: Some(water) },
             Self::Send { .. } | Self::Ask { .. } => return None,
         })
     }
@@ -179,6 +183,7 @@ impl Order {
             Self::Posts { job, .. } => Matter::Posts(job),
             Self::Tax { class, .. } => Matter::Tax(class),
             Self::Subsidise { job } => Matter::Pay(job),
+            Self::Fish { .. } => Matter::Fishing,
             Self::Send { good, .. } => Matter::Sending(good),
             Self::Ask { good, .. } => Matter::Asking(good),
         }
@@ -243,6 +248,7 @@ pub(super) enum Matter {
     Tax(Class),
     Sending(Good),
     Asking(Good),
+    Fishing,
 }
 
 impl Matter {
@@ -250,7 +256,7 @@ impl Matter {
         match self {
             Self::Kind(_) => Duty::Building,
             Self::Posts(Job::Priest | Job::Teacher) | Self::Pay(_) | Self::Tax(_) => Duty::People,
-            Self::Posts(_) => Duty::Work,
+            Self::Posts(_) | Self::Fishing => Duty::Work,
             Self::Sending(_) | Self::Asking(_) => Duty::Merchants,
         }
     }
@@ -549,6 +555,7 @@ impl Town {
             | Command::SetAutoSalary { job }
             | Command::SetSubsidy { job, .. } => Matter::Pay(job),
             Command::SetTax { class, .. } => Matter::Tax(class),
+            Command::Fish { .. } => Matter::Fishing,
             Command::Demolish { .. } => match taken_down {
                 Some(b) => Matter::Kind(b.kind),
                 None => return,
@@ -718,6 +725,7 @@ impl StateHash for Order {
             Self::Subsidise { job } => (3, job as u8, 0, 0),
             Self::Send { to, good, amount } => (4, good as u8, amount, to as u64),
             Self::Ask { good, amount } => (5, good as u8, amount, 0),
+            Self::Fish { water } => (6, 0, water.0, 0),
         };
         h.write_u8(tag);
         h.write_u8(what);
@@ -778,6 +786,7 @@ impl StateHash for Hall {
                 Matter::Tax(c) => (3, c as u8),
                 Matter::Sending(g) => (4, g as u8),
                 Matter::Asking(g) => (5, g as u8),
+                Matter::Fishing => (6, 0),
             };
             h.write_u8(tag);
             h.write_u8(what);

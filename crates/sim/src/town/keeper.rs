@@ -53,7 +53,7 @@ impl Aim {
                     B::TradingPost,
                     B::Orchard,
                     B::AnimalFarm,
-                    B::Fishery,
+                    B::Dock,
                     B::CiderPress,
                     B::Alehouse,
                     B::Brewery,
@@ -210,6 +210,11 @@ impl Town {
         let days = Self::puts_by(who);
         let mut all: Vec<(Option<Order>, Why)> = Vec::new();
 
+        if self.boats_lie_idle() {
+            let near = self.fishing_waters().first().map(|w| w.id);
+            let fish = near.map(|water| Order::Fish { water });
+            all.push((fish, Why::Lack(Need::Variety)));
+        }
         if self
             .hunt_lasts()
             .is_some_and(|d| d < GAME_DAYS || who.is(Trait::Woods))
@@ -330,15 +335,11 @@ impl Town {
         }))
     }
 
-    /// The best plot for a building, and of those that are as good the nearest to the middle that
-    /// is not by water, as fisheries can stand nowhere else.
+    /// The best plot for a building, and of those that are as good the nearest to the middle.
     pub(super) fn best_plot(&self, kind: BuildingKind) -> Option<PlotId> {
         let can = self.plots.iter().map(|(_, p)| p);
         let can = can.filter(|p| self.can_build(p.id, kind).is_ok());
-        let best = can.max_by_key(|p| {
-            let spared = kind.by_water() || !p.by_water;
-            (self.suits(p.id, kind), spared, std::cmp::Reverse(p.id))
-        });
+        let best = can.max_by_key(|p| (self.suits(p.id, kind), std::cmp::Reverse(p.id)));
         best.map(|p| p.id)
     }
 
@@ -638,7 +639,9 @@ impl Wishes<'_> {
             return;
         }
         let why = Why::Lack(Need::Variety);
-        self.wish(B::Fishery, more + 3, why, &[]);
+        if !self.t.fishing_waters().is_empty() {
+            self.wish(B::Dock, more + 3, why, &[]);
+        }
         self.wish(B::Orchard, more + 2, why, &[(Trait::Woods, 15)]);
         if self.t.hunt() > HUNT_FULL / 2 && self.number(B::HuntsmansCabin) == 0 {
             self.wish(B::HuntsmansCabin, more + 1, why, &[(Trait::Woods, -15)]);
