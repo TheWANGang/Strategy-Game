@@ -389,6 +389,7 @@ impl TownPlay {
         }
         self.realm_button(ui, pen);
         self.works_button(ui, pen);
+        self.laws_button(ui, pen);
         pen.space(ui, 6.0);
         if self.county.crown().is_none() {
             return;

@@ -33,6 +33,7 @@ mod decrees;
 mod desk;
 mod hall;
 mod hand;
+mod laws;
 mod ledger;
 mod loyalty;
 mod realm;
@@ -3805,6 +3806,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_law_is_made_and_holds() {
+        use sim::town::laws::Law;
+        for (width, height) in WINDOWS {
+            let mut p = play_kingdom_with_roads();
+            p.show_moment(realm::Moment::Laws);
+            let mut desk = Desk::new(width, height);
+            let screen = told(&mut desk, &mut p);
+            assert!(screen.contains("Free movement") && screen.contains("There is room for 2, and you have 0"), "{screen}");
+            desk.click(&mut p, "Make it law", 0.0);
+            let made: Vec<Law> = p.county.laws().iter().map(|m| m.law).collect();
+            assert_eq!(made, [Law::FreeMovement]);
+            let screen = told(&mut desk, &mut p);
+            assert!(screen.contains("Take it back") && screen.contains("It holds for 240 days more"), "{screen}");
+        }
+    }
+
+    #[test]
     fn a_governor_asks_and_is_refused() {
         use sim::town::council::Answer;
         for (width, height) in WINDOWS {
@@ -4148,6 +4166,16 @@ pub(crate) mod tests {
                         p.show_moment(m);
                         shoot(&mut p, &format!("{on}-{name}"), usual, size);
                     }
+                }
+                p.end_moment();
+                p.county.make_law(sim::town::laws::Law::GrainReserve).expect("room for it");
+                for _ in 0..30 {
+                    fill_stores(&mut p);
+                    p.county.step();
+                }
+                for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
+                    p.show_moment(realm::Moment::Laws);
+                    shoot(&mut p, &format!("{on}-laws"), usual, size);
                 }
                 let mut p = play_kingdom();
                 shoot(&mut p, "pc-council", usual, PC);
