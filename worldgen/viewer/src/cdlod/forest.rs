@@ -30,9 +30,11 @@ pub(super) struct Forest {
     /// (`draws_direct`), straight into the G-buffer.
     atlas: Standing,
     direct: Option<Standing>,
-    /// What `direct` is made with.
+    /// What `direct` and `rare` are made with.
     shader: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
+    light_shader: wgpu::ShaderModule,
+    light_layout: wgpu::PipelineLayout,
     tree_shadow_pipeline: wgpu::RenderPipeline,
     house_shadow_pipeline: wgpu::RenderPipeline,
     prop_shadow_pipeline: wgpu::RenderPipeline,
@@ -43,14 +45,9 @@ pub(super) struct Forest {
     prop_ground_buf: wgpu::Buffer,
     /// The ground changed under them (a new world, new river levels).
     prop_ground_stale: bool,
-    rail_shadow_pipeline: wgpu::RenderPipeline,
     smoke: MoverPipelines,
     hearth: MoverPipelines,
-    trains: MoverPipelines,
-    puffs: MoverPipelines,
-    ships: MoverPipelines,
-    citizens: MoverPipelines,
-    birds: MoverPipelines,
+    rare: Rare,
     pub(super) part_args_buf: wgpu::Buffer,
     parts_buf: wgpu::Buffer,
     forest_buf: wgpu::Buffer,
@@ -70,7 +67,8 @@ struct Standing {
     tree: wgpu::RenderPipeline,
     house: wgpu::RenderPipeline,
     prop: wgpu::RenderPipeline,
-    rail: wgpu::RenderPipeline,
+    /// Made once there are railways (`make_ready`).
+    rail: Option<wgpu::RenderPipeline>,
 }
 
 /// Where a pass of standing things goes.
@@ -87,6 +85,18 @@ struct MoverPipelines {
     picture: wgpu::RenderPipeline,
     light: wgpu::RenderPipeline,
     shadow: Option<wgpu::RenderPipeline>,
+}
+
+/// The pipelines of what a world may do without, made when it first shows (`make_ready`): each
+/// costs loading time, most of all in the browser.
+#[derive(Default)]
+struct Rare {
+    rail_shadow: Option<wgpu::RenderPipeline>,
+    trains: Option<MoverPipelines>,
+    puffs: Option<MoverPipelines>,
+    ships: Option<MoverPipelines>,
+    citizens: Option<MoverPipelines>,
+    birds: Option<MoverPipelines>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -230,22 +240,76 @@ fn field_pipeline(
     })
 }
 
+impl MoverPipelines {
+    /// `forest` and `light`: a shader and its layout each. `whole`: it is drawn part by part, and
+    /// lit as a whole.
+    fn new(
+        device: &wgpu::Device,
+        [forest, light]: [(&wgpu::ShaderModule, &wgpu::PipelineLayout); 2],
+        name: &str,
+        whole: bool,
+        casts: bool,
+        buffers: &[Option<wgpu::VertexBufferLayout>],
+    ) -> Self {
+        let (vs, fs) = (format!("vs_{name}"), format!("fs_{name}"));
+        let field = |label: &str, entries: [&str; 2], targets: &[Option<wgpu::ColorTargetState>]| {
+            field_pipeline(device, forest.0, forest.1, label, entries, buffers, targets)
+        };
+        Self {
+            picture: field(&format!("cdlod {name} pipeline"), [&vs, &fs], &gbuf_targets()),
+            light: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(&format!("cdlod {name} light pipeline")),
+                layout: Some(light.1),
+                vertex: wgpu::VertexState {
+                    module: forest.0,
+                    entry_point: Some(&if whole { format!("{vs}_whole") } else { vs.clone() }),
+                    buffers,
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: light.0,
+                    entry_point: Some("fs_mover_light"),
+                    targets: &[gbuf_target()],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            }),
+            shadow: casts.then(|| {
+                field(&format!("cdlod {name} shadow pipeline"), [&format!("{vs}_shadow"), &format!("{fs}_shadow")], &[])
+            }),
+        }
+    }
+}
+
 impl Standing {
     fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, atlas: bool) -> Self {
-        let mut targets = gbuf_targets().to_vec();
-        if atlas {
-            targets.push(super::things::kept_depth_target());
-        }
-        let pipeline = |name: &str, buffers: &[Option<wgpu::VertexBufferLayout>]| {
-            let fs = format!("fs_{name}{}", if atlas { "_atlas" } else { "" });
-            field_pipeline(device, shader, layout, &format!("cdlod {name} pipeline"), [&format!("vs_{name}"), &fs], buffers, &targets)
-        };
+        let pipeline = |name, buffers: &[_]| Self::pipeline(device, shader, layout, atlas, name, buffers);
         Self {
             tree: pipeline("part", &[]),
             house: pipeline("house", &[Some(house_inst_layout())]),
             prop: pipeline("prop", &[]),
-            rail: pipeline("rail", &[Some(rail_inst_layout())]),
+            rail: None,
         }
+    }
+
+    fn pipeline(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        atlas: bool,
+        name: &str,
+        buffers: &[Option<wgpu::VertexBufferLayout>],
+    ) -> wgpu::RenderPipeline {
+        let mut targets = gbuf_targets().to_vec();
+        if atlas {
+            targets.push(super::things::kept_depth_target());
+        }
+        let fs = format!("fs_{name}{}", if atlas { "_atlas" } else { "" });
+        field_pipeline(device, shader, layout, &format!("cdlod {name} pipeline"), [&format!("vs_{name}"), &fs], buffers, &targets)
     }
 }
 
@@ -322,68 +386,24 @@ impl Forest {
             immediate_size: 0,
         });
         let house_inst_layout = house_inst_layout();
-        let field_pipeline = |label: &str, vs: &str, fs: &str, buffers: &[Option<wgpu::VertexBufferLayout>], shadow: bool| {
-            let gbuf = gbuf_targets();
-            field_pipeline(device, &forest_shader, &forest_layout, label, [vs, fs], buffers, if shadow { &[] } else { &gbuf })
+        let shadow_pipeline = |label: &str, vs: &str, fs: &str, buffers: &[Option<wgpu::VertexBufferLayout>]| {
+            field_pipeline(device, &forest_shader, &forest_layout, label, [vs, fs], buffers, &[])
         };
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cdlod mover light layout"),
             bind_group_layouts: &[Some(&scene_bgl), Some(&forest_bgl), Some(light.groups[0]), Some(light.groups[1])],
             immediate_size: 0,
         });
-        let mover = |name: &str, whole: bool, casts: bool, buffers: &[Option<wgpu::VertexBufferLayout>]| {
-            let (vs, fs) = (format!("vs_{name}"), format!("fs_{name}"));
-            let light = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(&format!("cdlod {name} light pipeline")),
-                layout: Some(&light_layout),
-                vertex: wgpu::VertexState {
-                    module: &forest_shader,
-                    entry_point: Some(&if whole { format!("{vs}_whole") } else { vs.clone() }),
-                    buffers,
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: light.shader,
-                    entry_point: Some("fs_mover_light"),
-                    targets: &[gbuf_target()],
-                    compilation_options: Default::default(),
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-            MoverPipelines {
-                picture: field_pipeline(&format!("cdlod {name} pipeline"), &vs, &fs, buffers, false),
-                light,
-                shadow: casts.then(|| {
-                    field_pipeline(&format!("cdlod {name} shadow pipeline"), &format!("{vs}_shadow"), &format!("{fs}_shadow"), buffers, true)
-                }),
-            }
+        let mover = |name: &str, buffers: &[Option<wgpu::VertexBufferLayout>]| {
+            MoverPipelines::new(device, [(&forest_shader, &forest_layout), (light.shader, &light_layout)], name, false, false, buffers)
         };
-        let tree_shadow_pipeline = field_pipeline(
-            "cdlod tree shadow pipeline",
-            "vs_part_shadow",
-            "fs_part_shadow",
-            &[],
-            true,
-        );
-        let house_shadow_pipeline = field_pipeline(
-            "cdlod house shadow pipeline",
-            "vs_house_shadow",
-            "fs_house_shadow",
-            &[Some(house_inst_layout.clone())],
-            true,
-        );
+        let tree_shadow_pipeline =
+            shadow_pipeline("cdlod tree shadow pipeline", "vs_part_shadow", "fs_part_shadow", &[]);
+        let house_shadow_pipeline =
+            shadow_pipeline("cdlod house shadow pipeline", "vs_house_shadow", "fs_house_shadow", &[Some(house_inst_layout.clone())]);
         // Ground props and chimney smoke: small solids hit per dab (prop_fields.wgsl).
-        let prop_shadow_pipeline = field_pipeline(
-            "cdlod prop shadow pipeline",
-            "vs_prop_shadow",
-            "fs_prop_shadow",
-            &[],
-            true,
-        );
+        let prop_shadow_pipeline =
+            shadow_pipeline("cdlod prop shadow pipeline", "vs_prop_shadow", "fs_prop_shadow", &[]);
         // House floors and prop sites, found once a frame (prop_fields.wgsl `cs_prop_sites`).
         let prop_cs_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cdlod prop sites bgl"),
@@ -408,45 +428,8 @@ impl Forest {
             mapped_at_creation: false,
         });
         let prop_sites_buf = prop_sites(device, 4096);
-        let smoke = mover("smoke", false, false, &[Some(house_inst_layout.clone())]);
-        let hearth = mover("prop", false, false, &[]);
-        // Railways: track, structures and trains (rail_fields.wgsl), and their steam.
-        let rail_inst_layout = rail_inst_layout();
-        let rail_shadow_pipeline = field_pipeline(
-            "cdlod rail shadow pipeline",
-            "vs_rail_shadow",
-            "fs_rail_shadow",
-            &[Some(rail_inst_layout.clone())],
-            true,
-        );
-        let puff_inst_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<railway::Puff>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4],
-        };
-        let trains = mover("rail", false, true, &[Some(rail_inst_layout.clone())]);
-        let puffs = mover("puff", false, false, &[Some(puff_inst_layout)]);
-        // Warships and their wakes (ship_fields.wgsl).
-        let ship_inst_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<ships::ShipInst>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32x4],
-        };
-        let ships = mover("ship", false, true, &[Some(ship_inst_layout)]);
-        // People, wherever they are (citizen_fields.wgsl).
-        let citizen_inst_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<citizens::CitizenInst>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Uint32x4],
-        };
-        let citizens = mover("citizen", true, true, &[Some(citizen_inst_layout)]);
-        // Birds and what drifts on the air (bird_fields.wgsl).
-        let bird_inst_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<birds::BirdInst>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Uint32x4],
-        };
-        let birds = mover("bird", true, true, &[Some(bird_inst_layout)]);
+        let smoke = mover("smoke", &[Some(house_inst_layout)]);
+        let hearth = mover("prop", &[]);
         let part_args_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cdlod tree part draw args"),
             contents: bytemuck::cast_slice(&[6u32, 0, 0, 0]),
@@ -493,6 +476,8 @@ impl Forest {
             direct: None,
             shader: forest_shader,
             layout: forest_layout,
+            light_shader: light.shader.clone(),
+            light_layout,
             tree_shadow_pipeline,
             house_shadow_pipeline,
             prop_shadow_pipeline,
@@ -501,14 +486,9 @@ impl Forest {
             prop_sites_buf,
             prop_ground_buf,
             prop_ground_stale: false,
-            rail_shadow_pipeline,
             smoke,
             hearth,
-            trains,
-            puffs,
-            ships,
-            citizens,
-            birds,
+            rare: Rare::default(),
             part_args_buf,
             parts_buf,
             forest_buf,
@@ -769,12 +749,62 @@ impl Forest {
     /// Makes the pipelines that draw things straight into the G-buffer, which few views need.
     pub fn draws_direct(&mut self, device: &wgpu::Device) {
         if self.direct.is_none() {
-            self.direct = Some(Standing::new(device, &self.shader, &self.layout, false));
+            let mut direct = Standing::new(device, &self.shader, &self.layout, false);
+            if self.atlas.rail.is_some() {
+                direct.rail = Some(Standing::pipeline(device, &self.shader, &self.layout, false, "rail", &[Some(rail_inst_layout())]));
+            }
+            self.direct = Some(direct);
         }
     }
 
     fn standing(&self, onto: Onto) -> &Standing {
         self.direct.as_ref().filter(|_| onto == Onto::Picture).unwrap_or(&self.atlas)
+    }
+
+    /// Makes the pipelines of the rarer things (`Rare`) that this frame draws, once each.
+    pub fn make_ready(&mut self, device: &wgpu::Device, m: &Movers<'_>, rails: bool) {
+        let rare = &mut self.rare;
+        let mover = |name, whole, casts, stride: usize, attributes: &[wgpu::VertexAttribute]| {
+            let shaders = [(&self.shader, &self.layout), (&self.light_shader, &self.light_layout)];
+            let buffer = wgpu::VertexBufferLayout { array_stride: stride as u64, step_mode: wgpu::VertexStepMode::Instance, attributes };
+            MoverPipelines::new(device, shaders, name, whole, casts, &[Some(buffer)])
+        };
+        if rails {
+            for (standing, atlas) in [(Some(&mut self.atlas), true), (self.direct.as_mut(), false)] {
+                let Some(standing) = standing else { continue };
+                standing.rail.get_or_insert_with(|| {
+                    Standing::pipeline(device, &self.shader, &self.layout, atlas, "rail", &[Some(rail_inst_layout())])
+                });
+            }
+            rare.rail_shadow.get_or_insert_with(|| {
+                let entries = ["vs_rail_shadow", "fs_rail_shadow"];
+                field_pipeline(device, &self.shader, &self.layout, "cdlod rail shadow pipeline", entries, &[Some(rail_inst_layout())], &[])
+            });
+        }
+        // Trains (rail_fields.wgsl), and their steam.
+        if !m.trains.1.is_empty() {
+            let rail = rail_inst_layout();
+            rare.trains.get_or_insert_with(|| mover("rail", false, true, rail.array_stride as usize, rail.attributes));
+        }
+        if m.puffs.1 > 0 {
+            let at = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4];
+            rare.puffs.get_or_insert_with(|| mover("puff", false, false, size_of::<railway::Puff>(), &at));
+        }
+        // Warships and their wakes (ship_fields.wgsl).
+        if m.ships.1 > 0 {
+            let at = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32x4];
+            rare.ships.get_or_insert_with(|| mover("ship", false, true, size_of::<ships::ShipInst>(), &at));
+        }
+        // People, wherever they are (citizen_fields.wgsl).
+        if m.citizens.1 > 0 {
+            let at = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Uint32x4];
+            rare.citizens.get_or_insert_with(|| mover("citizen", true, true, size_of::<citizens::CitizenInst>(), &at));
+        }
+        // Birds and what drifts on the air (bird_fields.wgsl).
+        if m.birds.1 > 0 {
+            let at = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Uint32x4];
+            rare.birds.get_or_insert_with(|| mover("bird", true, true, size_of::<birds::BirdInst>(), &at));
+        }
     }
 
     /// Railway solids `which` of `buf` into the bound pass.
@@ -789,8 +819,9 @@ impl Forest {
         if which.is_empty() {
             return;
         }
+        let pipeline = if onto == Onto::Shadow { &self.rare.rail_shadow } else { &self.standing(onto).rail };
         pass.set_bind_group(1, forest_bg, &[]);
-        pass.set_pipeline(if onto == Onto::Shadow { &self.rail_shadow_pipeline } else { &self.standing(onto).rail });
+        pass.set_pipeline(pipeline.as_ref().expect("rail pipelines are made ready"));
         pass.set_vertex_buffer(0, buf.slice(..));
         pass.draw(0..6, which);
     }
@@ -803,20 +834,24 @@ impl Forest {
         let parts = |n: u32| if stage == Stage::Light { 6 } else { 6 * n };
         pass.set_bind_group(1, bg, &[]);
         for (pipelines, buf, vertices, which) in [
-            (&self.smoke, Some(m.houses.0), 6 * SMOKE_PUFFS, 0..m.houses.1),
-            (&self.hearth, None, 6, 0..prop_count(half_width_m).min(1)),
-            (&self.trains, Some(m.trains.0), 6, m.trains.1.clone()),
-            (&self.puffs, Some(m.puffs.0), 6, 0..m.puffs.1),
-            (&self.ships, Some(m.ships.0), 6, 0..m.ships.1),
-            (&self.citizens, Some(m.citizens.0), parts(citizens::BONES), 0..people),
-            (&self.birds, Some(m.birds.0), parts(birds::PARTS), 0..birds),
+            (Some(&self.smoke), Some(m.houses.0), 6 * SMOKE_PUFFS, 0..m.houses.1),
+            (Some(&self.hearth), None, 6, 0..prop_count(half_width_m).min(1)),
+            (self.rare.trains.as_ref(), Some(m.trains.0), 6, m.trains.1.clone()),
+            (self.rare.puffs.as_ref(), Some(m.puffs.0), 6, 0..m.puffs.1),
+            (self.rare.ships.as_ref(), Some(m.ships.0), 6, 0..m.ships.1),
+            (self.rare.citizens.as_ref(), Some(m.citizens.0), parts(citizens::BONES), 0..people),
+            (self.rare.birds.as_ref(), Some(m.birds.0), parts(birds::PARTS), 0..birds),
         ] {
+            if which.is_empty() {
+                continue;
+            }
+            let pipelines = pipelines.expect("a mover's pipelines are made ready");
             let pipeline = match stage {
                 Stage::Picture => Some(&pipelines.picture),
                 Stage::Light => Some(&pipelines.light),
                 Stage::Shadow => pipelines.shadow.as_ref(),
             };
-            let Some(pipeline) = pipeline.filter(|_| !which.is_empty()) else { continue };
+            let Some(pipeline) = pipeline else { continue };
             pass.set_pipeline(pipeline);
             if let Some(buf) = buf {
                 pass.set_vertex_buffer(0, buf.slice(..));

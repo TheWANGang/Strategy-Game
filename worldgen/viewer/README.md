@@ -99,7 +99,8 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   and 7 to 1 for high contrast. `cargo test --profile fast draws_the_ledger -- --ignored` draws every page
   in every look to `target/ledger`, without a GPU.
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
-  right-click or Esc puts the tool away.
+  right-click, Esc or a tap on the seal puts the tool away. A building that cannot go up anywhere yet
+  says why on its button, and in full with what would help when it is picked (`src/town/reasons.rs`).
 - The signpost by the clock, or N, hides the names over the world: buildings, villages, merchants and goods on the
   road. A building under the pointer still says what it is, and a tool in hand still shows what it needs.
 - The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the

@@ -6,6 +6,8 @@ mod app;
 mod cdlod;
 #[cfg(feature = "ui")]
 mod net;
+#[cfg(all(feature = "ui", target_arch = "wasm32"))]
+mod page;
 #[cfg(feature = "ui")]
 mod pacing;
 #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
@@ -174,7 +176,10 @@ fn main() -> eframe::Result {
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use wasm_bindgen::JsCast;
-    console_error_panic_hook::set_once();
+    std::panic::set_hook(Box::new(|info| {
+        console_error_panic_hook::hook(info);
+        page::failed(&info.to_string());
+    }));
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
 
     // Optional `?preset=continents&seed=42&size=0` in the page URL (size indexes world::ROOMS).
@@ -216,17 +221,9 @@ fn main() {
                 Box::new(move |cc| Ok(Box::new(app::ViewerApp::new(cc, initial)))),
             )
             .await;
-        if let Some(el) = document.get_element_by_id("loading") {
-            match result {
-                Ok(()) => el.remove(),
-                Err(e) => {
-                    log::error!("failed to start: {e:?}");
-                    el.set_inner_html(
-                        "<p>Couldn't start the viewer. It needs a browser with <b>WebGPU</b> \
-                         (recent Chrome or Edge; Firefox 141+ on Windows; Safari 26).</p>",
-                    );
-                }
-            }
+        if let Err(e) = result {
+            log::error!("failed to start: {e:?}");
+            page::failed(&e.as_string().unwrap_or_else(|| format!("{e:?}")));
         }
     });
 }
