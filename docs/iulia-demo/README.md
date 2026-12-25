@@ -176,7 +176,7 @@ on one page, once you have two.
 | A neighbour that runs itself | Done, one, next to the first village |
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
-| Production chains | Cider, beer, crafts and tools |
+| Production chains | Cider, bread, beer, crafts and tools |
 | Fertility | Not started |
 | Animal husbandry | Done, for meat only |
 | Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
@@ -217,7 +217,7 @@ all of them are used equally.
 
 | Demand | Met by | Peasant | Townfolk | Cleric |
 |--------|--------|---------|----------|--------|
-| Food (need) | Grain, fruit, meat | 1 | 2 | 1 |
+| Food (need) | Grain, fruit, meat, bread | 1 | 2 | 1 |
 | Warmth (need) | Wood, by the house | ¼ | ⅛ | ¼ |
 | Shelter (need) | A home | – | – | – |
 | Varied food (want), once the need is met | As for food | +1 | +1 | +1 |
@@ -291,7 +291,7 @@ A command economy: the player's treasury owns every good and pays everybody who 
 
 ### Food that goes bad
 
-Each day 0.5% of the grain in stock goes bad, and 2% of the fruit and the meat. So stocks stop growing by themselves: where
+Each day 0.5% of the grain in stock goes bad, 2% of the fruit and the meat, and 4% of the bread. So stocks stop growing by themselves: where
 10 more grain is grown than eaten each day, there will never be more than 2,000. Drinks keep, so pressing fruit and
 brewing grain saves what there is too much of. All other goods keep too, as does food on the road between villages.
 
@@ -386,6 +386,7 @@ sooner: as soon as a peasant there is happy and can read.
 | Building | Provides | Jobs required | Output | Building cost |
 |----------|----------|---------------|--------|---------------|
 | **Townhouse** | A home for 8 pops | – | – | 4 stone, 4 wood, and a finished house |
+| **Bakery** | Bread | 2 bakers | 24 bread, for 1 grain per 2 | 60 stone, 60 wood |
 | **Brewery** | Beer | 2 brewers, townsfolk who can read | 40 beer, for 1 grain per 4 | 60 stone, 60 wood |
 | **Alehouse** | Community | 2 bartenders | Serves 70 pops, of those who have a beer or cider that day | 60 stone, 60 wood |
 | **Workshop** | Crafts | 4 crafters, townsfolk who can read | 60 crafts, for 1 stone and 1 wood per 10 | 60 stone, 60 wood |
@@ -398,6 +399,9 @@ sooner: as soon as a peasant there is happy and can read.
   by themselves when there is room in one, and keep their jobs. Anybody can live in any house, and
   townsfolk never go back to being peasants.
 - **Tools** double what farms and quarries make. Each that is worked in wears out one a day, farms first.
+- **Bakery:** bread is one more kind of food. Townsfolk want three, and without fruit there are only grain and meat. Anybody can
+  bake. Bakers get only the grain that is left when 5 days' worth is put by, after the animals and before the brewers. A keeper
+  builds one when townsfolk miss a third kind, and another only once bread runs short.
 - **Alehouse:** it needs beer or cider in the village, but no more is drunk because of it: people have
   their drink there and not at home.
 - **Brewers and crafters** get only the grain and wood that is left when 5 days' worth is put by for people, as animals do.

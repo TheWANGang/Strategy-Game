@@ -53,7 +53,7 @@ fewer, the demand is met in part. More than that is no better.
 
 | Demand | Met by | Peasant | Townfolk | Cleric |
 |--------|--------|---------|----------|--------|
-| Food (need) | Grain, fruit, meat | 1 | 2 | 1 |
+| Food (need) | Grain, fruit, meat, bread | 1 | 2 | 1 |
 | Warmth (need) | Firewood, by the house | ¼ | ⅛ | ¼ |
 | Shelter (need) | A home | – | – | – |
 | Varied food (want) | One more kind of food | +1 | +1 | +1 |
@@ -145,6 +145,7 @@ the resources available: farm output, for example, will take fertility into acco
 | Building | Provides | Worked by | Notes |
 |----------|----------|-----------|-------|
 | **Townhouse** | A home for 8 | – | Made out of a house, which is lived in all the while |
+| **Bakery** | Bread, from grain at 1 to 2 | 2 bakers | A third kind of food where there is no fruit. The numbers are first guesses |
 | **Brewery** | Beer, from grain | 2 brewers, townsfolk | |
 | **Alehouse** | Community | 2 bartenders | Needs drinks in the village, but nobody drinks more because of it |
 | **Workshop** | Crafts, from stone and wood | 4 crafters, townsfolk | |
@@ -177,7 +178,7 @@ The clerics' buildings will be described later.
 - **A building that its parcel no longer supports turns to ruins,** and takes up its plot until it is taken down. This
   goes for every resource that can run out, now and later.
 - **Husbandry is the dependable source of meat,** and a dear one, since the animals eat grain.
-- **Some food goes bad:** a little of the grain each day, and more of the fruit and meat. Drinks keep, so pressing and
+- **Some food goes bad:** a little of the grain each day, and more of the fruit, meat and bread. Drinks keep, so pressing and
   brewing save what there is too much of.
 
 ### 10. New villages are founded where the player chooses
@@ -273,7 +274,7 @@ These need an answer before this record is accepted. None is decided here.
   last about 6 hours, with about 1.5 of them at the settlement tier. Here a game takes 2. Is
   this the whole game, or the town-building part of it?
 - **Number of goods and [ADR 0007](0007-design-pillars.md).** Pillar 4 wants few goods, and that
-  record rejects many goods and production chains. The demo has ten goods for two
+  record rejects many goods and production chains. The demo has eleven goods for two
   classes, some with chains. ADR 0032 raised the same conflict.
 - **Decrees and [ADR 0032](0032-core-gameplay-loop.md).** That record wants to find the fun first
   and automate later. Here decrees are the main way to play from the start.

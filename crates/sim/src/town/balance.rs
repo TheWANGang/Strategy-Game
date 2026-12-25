@@ -55,6 +55,7 @@ pub(super) const fn building(kind: BuildingKind) -> Numbers {
         B::CiderPress =>      n( 40,  60,  0,  2, 40),
         B::Townhouse =>       n( 24,   4,  4,  0,  0),
         B::Brewery =>         n( 40,  60, 60,  2, 40),
+        B::Bakery =>          n( 40,  60, 60,  2, 24),
         B::Alehouse =>        n( 40,  60, 60,  2,  0),
         B::Workshop =>        n( 40,  60, 60,  4, 60),
         B::IronMine =>        n( 30,  60,  0, 10, 20),
@@ -121,6 +122,8 @@ pub mod people {
 
     /// Grain animals eat for each unit of meat they give.
     pub const GRAIN_PER_MEAT: u32 = 3;
+    /// How many loaves one grain makes. A person eats one a day, so baking makes grain go further.
+    pub const BREAD_PER_GRAIN: u32 = 2;
     /// How many beers one grain makes.
     pub const BEER_PER_GRAIN: u32 = 4;
     /// How many drinks of cider one fruit makes.

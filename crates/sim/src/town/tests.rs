@@ -527,24 +527,24 @@ fn people_eat_a_kind_of_food_to_live_on_and_another_because_they_want_it() {
         let least = |of| least(of).expect("people");
         (m.eaten, least(|b| b.fed), least(|b| b.varied))
     };
-    // In the order of `Good::FOOD`: grain, fruit, meat.
-    assert_eq!(meal(0, 99, 0, 0), ([8, 0, 0], one, Permille::ZERO));
-    assert_eq!(meal(0, 0, 99, 0), ([0, 0, 8], one, Permille::ZERO));
-    assert_eq!(meal(0, 99, 99, 0), ([8, 0, 8], one, one));
+    // In the order of `Good::FOOD`: grain, fruit, meat, bread.
+    assert_eq!(meal(0, 99, 0, 0), ([8, 0, 0, 0], one, Permille::ZERO));
+    assert_eq!(meal(0, 0, 99, 0), ([0, 0, 8, 0], one, Permille::ZERO));
+    assert_eq!(meal(0, 99, 99, 0), ([8, 0, 8, 0], one, one));
     // Three kinds are no more than two, but each lasts longer.
     let (eaten, fed, varied) = meal(0, 99, 99, 99);
     assert_eq!((eaten.iter().sum(), fed, varied), (16u32, one, one));
-    assert!(eaten.iter().all(|n| [5, 6].contains(n)), "{eaten:?}");
+    assert!(eaten[..3].iter().all(|n| [5, 6].contains(n)), "{eaten:?}");
     // What one kind falls short the others make up.
-    assert_eq!(meal(0, 99, 2, 99), ([7, 7, 2], one, one));
+    assert_eq!(meal(0, 99, 2, 99), ([7, 7, 2, 0], one, one));
     // Everybody is fed before anybody has a second kind.
     let half = Permille::new(500);
-    assert_eq!(meal(0, 4, 0, 0), ([4, 0, 0], half, Permille::ZERO));
-    assert_eq!(meal(0, 6, 6, 0), ([6, 0, 6], one, half));
+    assert_eq!(meal(0, 4, 0, 0), ([4, 0, 0, 0], half, Permille::ZERO));
+    assert_eq!(meal(0, 6, 6, 0), ([6, 0, 6, 0], one, half));
     // Those who gather live on their own grain.
-    assert_eq!(meal(8, 99, 0, 0), ([0, 0, 0], one, Permille::ZERO));
-    assert_eq!(meal(8, 99, 99, 0), ([0, 0, 8], one, one));
-    assert_eq!(meal(4, 99, 99, 0), ([4, 0, 8], one, one));
+    assert_eq!(meal(8, 99, 0, 0), ([0, 0, 0, 0], one, Permille::ZERO));
+    assert_eq!(meal(8, 99, 99, 0), ([0, 0, 8, 0], one, one));
+    assert_eq!(meal(4, 99, 99, 0), ([4, 0, 8, 0], one, one));
 }
 
 #[test]
@@ -1296,7 +1296,8 @@ fn no_build(w: &mut Town, plot: u32, kind: BuildingKind) -> CommandError {
     why
 }
 
-const TIER: [BuildingKind; 5] = [
+const TIER: [BuildingKind; 6] = [
+    BuildingKind::Bakery,
     BuildingKind::Brewery,
     BuildingKind::Alehouse,
     BuildingKind::Workshop,
@@ -1618,6 +1619,43 @@ fn brewers_and_crafters_leave_people_their_grain_and_firewood() {
     assert!(has(&w, Good::Grain).abs_diff(grain - eaten) < 2);
     assert_eq!(has(&w, Good::Wood), wood - w.hearths());
     assert_eq!((has(&w, Good::Beer), has(&w, Good::Crafts)), (0, 0));
+}
+
+#[test]
+fn a_bakery_makes_two_loaves_of_a_grain_and_leaves_people_theirs() {
+    let mut w = risen(1);
+    works(&mut w, 5, BuildingKind::Bakery);
+    works(&mut w, 6, BuildingKind::Brewery);
+    at_work(&mut w, Job::Baker, 2);
+    let used = |w: &Town| {
+        let eaten = w.shop(&w.day().stock).eaten[0];
+        w.flow(Good::Grain).1 - eaten - w.spoils(Good::Grain) / 1000
+    };
+    assert_eq!((w.turns_out(Job::Baker), used(&w)), (24, 12));
+    let had = has(&w, Good::Grain);
+    w.step(&[]);
+    assert!(has(&w, Good::Bread) > 0 && has(&w, Good::Grain) <= had - 12);
+    // Bakers come before brewers, and neither touches what people need for the next days.
+    at_work(&mut w, Job::Brewer, 2);
+    let kept = w.population() * KEPT_DAYS;
+    w.take_stock(Good::Grain, has(&w, Good::Grain) - kept - 12);
+    assert_eq!([Job::Baker, Job::Brewer].map(|j| w.turns_out(j)), [24, 0]);
+    w.take_stock(Good::Grain, 12);
+    assert_eq!([Job::Baker, Job::Brewer].map(|j| w.turns_out(j)), [0, 0]);
+}
+
+#[test]
+fn bread_is_the_third_kind_of_food_where_there_is_no_fruit() {
+    let w = mixed();
+    let varied = |bread| {
+        let stock = Stock::new(99, 0, 99).with(Good::Bread, bread);
+        of(&w.shop(&stock), |b| b.varied)
+    };
+    assert_eq!(varied(0), [1000, 0]);
+    assert_eq!(varied(99), [1000, 1000]);
+    // Anybody can bake.
+    assert!(!Job::Baker.is_for_townsfolk());
+    assert!(Good::Bread.spoils() > Good::Grain.spoils());
 }
 
 #[test]
@@ -2247,7 +2285,7 @@ fn people_eat_more_of_what_is_cheap_and_less_if_it_is_dear() {
     w.groups.iter_mut().for_each(|(_, g)| g.purse = 12 * 100);
     costs(&mut w, Good::Grain, 50);
     let day = w.shop(&w.stock());
-    let [grain, _, meat] = day.eaten;
+    let [grain, _, meat, _] = day.eaten;
     assert!(grain > meat && meat > 0, "{grain} {meat}");
     assert_eq!(day.baskets[0].fed, Permille::ONE);
     for g in [Good::Grain, Good::Meat] {

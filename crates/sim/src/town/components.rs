@@ -121,6 +121,8 @@ pub enum BuildingKind {
     CiderPress,
     /// A house for townsfolk. A peasant house is made into one, and lived in all the while.
     Townhouse,
+    /// Bread from grain.
+    Bakery,
     /// Beer from grain.
     Brewery,
     /// Company, as long as there is something to pour.
@@ -139,7 +141,7 @@ pub enum BuildingKind {
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::House,
         Self::Farm,
         Self::Orchard,
@@ -152,6 +154,7 @@ impl BuildingKind {
         Self::Quarry,
         Self::CiderPress,
         Self::Townhouse,
+        Self::Bakery,
         Self::Brewery,
         Self::Alehouse,
         Self::Workshop,
@@ -168,6 +171,7 @@ impl BuildingKind {
     pub const fn stage(self) -> Stage {
         match self {
             Self::Townhouse
+            | Self::Bakery
             | Self::Brewery
             | Self::Alehouse
             | Self::Workshop
@@ -225,6 +229,7 @@ impl BuildingKind {
             Self::Church => Job::Priest,
             Self::Quarry => Job::Digger,
             Self::CiderPress => Job::CiderMaker,
+            Self::Bakery => Job::Baker,
             Self::Brewery => Job::Brewer,
             Self::Alehouse => Job::Bartender,
             Self::Workshop => Job::Crafter,
@@ -248,6 +253,7 @@ impl BuildingKind {
             Self::HuntsmansCabin | Self::AnimalFarm | Self::Fishery => Some(Good::Meat),
             Self::Quarry => Some(Good::Stone),
             Self::CiderPress => Some(Good::Cider),
+            Self::Bakery => Some(Good::Bread),
             Self::Brewery => Some(Good::Beer),
             Self::Workshop => Some(Good::Crafts),
             Self::IronMine => Some(Good::Iron),
@@ -312,7 +318,7 @@ impl BuildingKind {
         match self {
             Self::AnimalFarm => &[(Good::Grain, GRAIN_PER_MEAT)],
             Self::CiderPress => &[(Good::Fruit, 1)],
-            Self::Brewery => &[(Good::Grain, 1)],
+            Self::Bakery | Self::Brewery => &[(Good::Grain, 1)],
             Self::Workshop => &[(Good::Stone, 1), (Good::Wood, 1)],
             Self::Blacksmith => &[(Good::Iron, 1)],
             _ => &[],
@@ -324,6 +330,7 @@ impl BuildingKind {
     pub const fn lot(self) -> u32 {
         match self {
             Self::CiderPress => CIDER_PER_FRUIT,
+            Self::Bakery => BREAD_PER_GRAIN,
             Self::Brewery => BEER_PER_GRAIN,
             Self::Workshop => CRAFTS_PER_LOT,
             _ => 1,
@@ -387,6 +394,7 @@ pub enum Job {
     Digger,
     CiderMaker,
     Miner,
+    Baker,
     Brewer,
     Bartender,
     Crafter,
@@ -396,7 +404,7 @@ pub enum Job {
 }
 
 impl Job {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Farmer,
         Self::TreeKeeper,
         Self::Herder,
@@ -408,6 +416,7 @@ impl Job {
         Self::Digger,
         Self::CiderMaker,
         Self::Miner,
+        Self::Baker,
         Self::Brewer,
         Self::Bartender,
         Self::Crafter,
@@ -429,6 +438,7 @@ impl Job {
             Self::Digger => Some(BuildingKind::Quarry),
             Self::CiderMaker => Some(BuildingKind::CiderPress),
             Self::Miner => Some(BuildingKind::IronMine),
+            Self::Baker => Some(BuildingKind::Bakery),
             Self::Brewer => Some(BuildingKind::Brewery),
             Self::Bartender => Some(BuildingKind::Alehouse),
             Self::Crafter => Some(BuildingKind::Workshop),
@@ -491,10 +501,11 @@ pub enum Good {
     Iron,
     Tools,
     Crafts,
+    Bread,
 }
 
 impl Good {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Grain,
         Self::Wood,
         Self::Meat,
@@ -505,13 +516,15 @@ impl Good {
         Self::Iron,
         Self::Tools,
         Self::Crafts,
+        Self::Bread,
     ];
     /// Those people eat.
-    pub const FOOD: [Self; 3] = [Self::Grain, Self::Fruit, Self::Meat];
+    pub const FOOD: [Self; 4] = [Self::Grain, Self::Fruit, Self::Meat, Self::Bread];
 
     pub(super) fn is_food(self) -> bool {
         Self::FOOD.contains(&self)
     }
+
     /// Those people drink. Nothing makes wine or mead yet.
     pub const DRINKS: [Self; 2] = [Self::Beer, Self::Cider];
 
@@ -522,6 +535,8 @@ impl Good {
         match self {
             Self::Grain => 5,
             Self::Fruit | Self::Meat => 20,
+            // Stale in no time, so there is no use in baking for the winter.
+            Self::Bread => 40,
             _ => 0,
         }
     }
