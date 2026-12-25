@@ -20,6 +20,7 @@ use sim::town::{
 
 mod ambitions;
 mod hall;
+mod hand;
 mod ledger;
 mod reasons;
 mod workplace;
@@ -1499,6 +1500,13 @@ mod tests {
             words(self.ctx.run_ui(input, |ui| draw(ui.ctx(), &self.style)))
         }
 
+        /// Until the cards lie still.
+        fn settle(&mut self, p: &mut TownPlay) {
+            for _ in 0..80 {
+                self.frame(p, Vec::new());
+            }
+        }
+
         /// Clicks on the text, or on what is `right` of it.
         fn click(&mut self, p: &mut TownPlay, text: &str, right: f32) {
             // An area does not show until it has been measured.
@@ -1869,9 +1877,10 @@ mod tests {
         all.iter().any(|t| t.0.contains(what))
     }
 
-    /// Picks the first two cards on the table, and keeps them.
+    /// Picks two of the cards, and keeps them.
     fn keep_two(desk: &mut Desk, p: &mut TownPlay) {
         for _ in 0..2 {
+            desk.settle(p);
             desk.click(p, "Keep this", 0.0);
         }
         desk.click(p, "Keep these two", 0.0);
@@ -1972,13 +1981,21 @@ mod tests {
                         });
                     };
                     let mut p = play_dealt(4);
-                    shoot(&mut p, "1-deal");
                     let mut desk = Desk::new(size[0] as f32, size[1] as f32);
+                    desk.settle(&mut p);
+                    shoot(&mut p, "1-deal");
                     for _ in 0..2 {
+                        desk.settle(&mut p);
                         desk.click(&mut p, "Keep this", 0.0);
                     }
+                    desk.settle(&mut p);
                     shoot(&mut p, "2-picked");
                     desk.click(&mut p, "Keep these two", 0.0);
+                    for _ in 0..16 {
+                        desk.frame(&mut p, Vec::new());
+                    }
+                    shoot(&mut p, "2-thrown");
+                    desk.settle(&mut p);
                     shoot(&mut p, "3-own");
                     p.put_ambitions_down();
                     try_it(&mut p, "Fulfil your first");
