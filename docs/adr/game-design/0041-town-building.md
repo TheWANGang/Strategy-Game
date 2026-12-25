@@ -315,7 +315,7 @@ These need an answer before this record is accepted. None is decided here.
 8. How high is the education cap of **universities**?
 9. Can pops lose literacy?
 10. Which buildings besides farms, orchards and animal farms are built automatically?
-11. Does sending goods take people or carts, and are there **standing trade routes**?
+11. Does sending goods take people, and are there **standing trade routes**?
 12. Can people **move between villages**?
 13. How does a village that is **stuck** without food or firewood recover?
 14. What are the final numbers: wood costs, how quickly needs wear off, and how long people

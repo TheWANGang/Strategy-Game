@@ -9,12 +9,15 @@
 //! goods are sent, delivered or overtaken by others. As with travellers, whoever is on a stretch
 //! of road is found by dividing: a view costs the people in it.
 //!
+//! Over a cart road goods go by cart instead (citizens_carts.rs): nobody carries them there.
+//!
 //! A merchant is somebody in particular, so they are where the game has them, with a few helpers
 //! close behind. They cover the ground as fast as goods do, with the step of people who walk.
 
 use glam::DVec2;
 
 use super::citizens::{Act, Citizen, Crowd, Deck, Dress, Footing, Load, Route, mix, share};
+use super::citizens_carts::Line;
 use super::citizens_roads::{stretches, way_by};
 use super::citizens_village::Life;
 use super::roads::Road;
@@ -36,7 +39,7 @@ pub enum Freight {
 }
 
 impl Freight {
-    const ALL: [Self; 4] = [Self::Grain, Self::Wood, Self::Meat, Self::Fruit];
+    pub const ALL: [Self; 4] = [Self::Grain, Self::Wood, Self::Meat, Self::Fruit];
 
     /// What they carry it in, and who they are.
     fn look(self) -> (Load, Dress) {
@@ -47,6 +50,21 @@ impl Freight {
             Self::Meat => (Load::Basket, Dress::Trader),
             Self::Fruit => (Load::Basket, Dress::Village),
         }
+    }
+
+    /// What a cart is loaded with: sacks, logs, casks or crates (art/wagons.wgsl).
+    pub fn on_a_cart(self) -> Load {
+        match self {
+            Self::Grain => Load::Sack,
+            Self::Wood => Load::Wood,
+            Self::Meat => Load::Basket,
+            Self::Fruit => Load::Case,
+        }
+    }
+
+    /// How far the line for these goods is behind the first, as a part of what lies between two in it.
+    pub fn behind(self) -> f64 {
+        f64::from(self as u32) / Self::ALL.len() as f64
     }
 }
 
@@ -81,6 +99,8 @@ const MARKET_M: f64 = 5.0;
 
 pub struct Traders {
     ways: Vec<Way>,
+    /// The carts on each side of the cart roads on these ways, and which road and way along it.
+    carts: Vec<((usize, bool), Line)>,
 }
 
 /// A way that goods are sent, in one direction.
@@ -94,6 +114,8 @@ struct Way {
     decks: Vec<Deck>,
     /// Middle, radius, and how far along it starts and ends.
     stretches: Vec<(DVec2, f64, f64, f64)>,
+    /// The cart roads on it: which, whether back along it, and how far along the way it starts and ends.
+    by_cart: Vec<(usize, bool, f64, f64)>,
 }
 
 impl Traders {
@@ -107,7 +129,13 @@ impl Traders {
                 found.extend(Way::new(roads, lives, towns));
             }
         }
-        Self { ways: found }
+        let mut carts: Vec<((usize, bool), Line)> = Vec::new();
+        for (k, back, ..) in found.iter().flat_map(|w| &w.by_cart) {
+            if !carts.iter().any(|(road, _)| *road == (*k, *back)) {
+                carts.push(((*k, *back), Line::new(&roads[*k], *back)));
+            }
+        }
+        Self { ways: found, carts }
     }
 
     /// Adds whoever is in view.
@@ -118,6 +146,17 @@ impl Traders {
                 let same = goods.iter().filter(|g| g.freight == freight && g.towns == way.towns);
                 let come = same.map(|g| g.share).fold(0.0, f64::max).min(1.0);
                 way.people(freight, come * way.route.length(), crowd);
+            }
+        }
+        for (road, line) in &self.carts {
+            for freight in Freight::ALL {
+                // Whatever way they are on, all with these goods are in one line.
+                let come = goods.iter().filter(|g| g.freight == freight).filter_map(|g| {
+                    let way = self.ways.iter().find(|w| w.towns == g.towns)?;
+                    let (.., from, to) = way.by_cart.iter().find(|c| (c.0, c.1) == *road)?;
+                    Some((g.share.min(1.0) * way.route.length() - from) / (to - from))
+                });
+                line.carts(freight, come.fold(0.0, f64::max).min(1.0), crowd);
             }
         }
     }
@@ -169,15 +208,21 @@ impl Caravan {
 impl Way {
     fn new(roads: &[Road], lives: &[Life], towns: &[usize]) -> Option<Self> {
         let by: Option<Vec<usize>> = towns.windows(2).map(|w| road_between(roads, w[0], w[1])).collect();
-        let (route, decks) = way_by(roads, lives, *towns.first()?, &by?)?;
-        Some(Self::along(towns, route, decks))
+        let by = by?;
+        let (route, decks) = way_by(roads, lives, *towns.first()?, &by)?;
+        let mut way = Self::along(towns, route, decks);
+        for (n, k) in by.iter().enumerate().filter(|(_, k)| roads[**k].is_cart_road()) {
+            let to = way_by(roads, lives, towns[0], &by[..=n])?.0.length();
+            way.by_cart.push((*k, roads[*k].towns[0] != towns[n], to - roads[*k].length(), to));
+        }
+        Some(way)
     }
 
     fn along(towns: &[usize], route: Route, decks: Vec<Deck>) -> Self {
         // From the villages alone: whoever is on the road stays there when one of them grows.
         let seed = towns.iter().fold(1_700, |seed, t| mix(seed, *t as u32));
         let speed = 2.2 + 0.6 * share(seed, 1);
-        Self { towns: towns.to_vec(), seed, speed, stretches: stretches(&route), route, decks }
+        Self { towns: towns.to_vec(), seed, speed, stretches: stretches(&route), route, decks, by_cart: Vec::new() }
     }
 
     /// Adds those in view with goods of one kind, which have come `front_m` along.
@@ -188,10 +233,11 @@ impl Way {
                 continue;
             }
             // Places in the line, counted back from whoever is at the start of the way.
-            let place = |s: f64| (self.speed * crowd.time_s - s) / APART_M - behind(freight);
+            let place = |s: f64| (self.speed * crowd.time_s - s) / APART_M - freight.behind();
             for k in (place(b) - UNEVEN).floor() as i64..=place(*a).floor() as i64 {
                 let s = self.along_m(freight, k, crowd.time_s);
-                if (*a..b).contains(&s) {
+                let by_cart = self.by_cart.iter().any(|(.., from, to)| (*from..*to).contains(&s));
+                if (*a..b).contains(&s) && !by_cart {
                     crowd.add(&self.trader(freight, k, s));
                 }
             }
@@ -217,7 +263,7 @@ impl Way {
 
     /// How far along the way they are (m): before its start or past its end, they are not there.
     fn along_m(&self, freight: Freight, k: i64, time_s: f64) -> f64 {
-        let place = k as f64 + behind(freight) + UNEVEN * share(self.id(freight, k), 60);
+        let place = k as f64 + freight.behind() + UNEVEN * share(self.id(freight, k), 60);
         self.speed * time_s - place * APART_M
     }
 
@@ -241,11 +287,6 @@ impl Way {
             pace: 1.0,
         }
     }
-}
-
-/// How far the line for these goods is behind the first, as a part of [`APART_M`].
-fn behind(freight: Freight) -> f64 {
-    f64::from(freight as u32) / Freight::ALL.len() as f64
 }
 
 /// The shortest road from one settlement straight to another.
@@ -319,7 +360,7 @@ mod tests {
 
     #[test]
     fn the_line_grows_behind_the_goods() {
-        let t = Traders { ways: vec![way(&[0, 1])] };
+        let t = Traders { ways: vec![way(&[0, 1])], carts: Vec::new() };
         let length = t.ways[0].route.length();
         let count = |share: f64| {
             let mut c = crowd(DVec2::new(2_100.0, 0.0), 5_000.0, 9_000.0);
@@ -344,7 +385,7 @@ mod tests {
     /// Dividing finds everybody that looking at each person in turn would find.
     #[test]
     fn nobody_in_view_is_missed() {
-        let t = Traders { ways: vec![way(&[0, 1])] };
+        let t = Traders { ways: vec![way(&[0, 1])], carts: Vec::new() };
         let w = &t.ways[0];
         for (x, time) in [(0.0, 9_000.0), (900.0, 12_345.0), (2_100.0, 3.0), (2_500.0, 50_000.0), (4_200.0, 7_777.0)] {
             for freight in Freight::ALL {
@@ -381,7 +422,7 @@ mod tests {
             assert!(all.windows(2).all(|two| two[1] - two[0] > 3.5));
         }
         // A second load of the same goes along with the first.
-        let t = Traders { ways: vec![w] };
+        let t = Traders { ways: vec![w], carts: Vec::new() };
         let count = |goods: &[Consignment]| {
             let mut c = crowd(DVec2::new(2_100.0, 0.0), 5_000.0, 500.0);
             t.people(goods, &mut c);
@@ -393,7 +434,7 @@ mod tests {
 
     #[test]
     fn a_merchant_is_where_the_game_has_them() {
-        let t = Traders { ways: vec![way(&[0, 1])] };
+        let t = Traders { ways: vec![way(&[0, 1])], carts: Vec::new() };
         let length = t.ways[0].route.length();
         let caravan = |to: usize, share: f64, market| Caravan { id: 1, towns: vec![0, to], share, market, laden: true };
         let party = |share: f64| {
