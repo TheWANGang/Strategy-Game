@@ -259,11 +259,11 @@ pub struct TownPlay {
     owed: f32,
     /// The clock that people on screen go by (s).
     people_s: f64,
+    /// The plot of the building whose card is open.
+    picked: Option<PlotId>,
     tool: Option<Tool>,
     /// The plot under the pointer.
     hover: Option<usize>,
-    /// The plot of the building whose card is open.
-    picked: Option<PlotId>,
     /// Every building has its name on it, not only the one under the pointer.
     labels: bool,
     /// Why the last order was refused.
