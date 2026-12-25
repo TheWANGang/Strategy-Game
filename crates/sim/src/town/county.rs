@@ -5,13 +5,15 @@
 //!
 //! A village with a finished trading post can send what it has to any other. The goods leave its
 //! stock at once and reach the other's when they have come the whole way; until then nobody has
-//! them. It takes no people and costs nothing, for now.
+//! them. It takes no people and costs nothing, for now. To a neighbour it can send only what that
+//! asks for ([`super::requests`]), and is paid for it.
 //!
 //! The player starts with one village. Any village with enough grain, wood and idle people can
 //! found another, joined to it by a road ([`County::found`]). A merchant comes along, who then
 //! trades between all of them ([`super::merchants`]).
 
 use super::merchants::{Deal, Merchant};
+use super::requests::Request;
 use super::{BuildingKind, FIRST_PEOPLE, FIRST_STOCK, Good, Plot, Resources, Stock, Town};
 use crate::ecs::Fnv;
 
@@ -29,17 +31,23 @@ pub struct Shipment {
     /// Days the whole way takes, and days still to go.
     pub days: u32,
     pub left: u32,
+    /// What a neighbour has put by for all of it, which the player gets when it arrives.
+    pub pays: u32,
 }
 
 /// Why goods were not sent. Nothing has changed then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendError {
-    /// There is no such village, or it is the same one, or either is a neighbour's.
+    /// There is no such village, or it is the same one, or the goods are a neighbour's.
     NowhereToSend,
     /// Only a village with a finished trading post trades.
     NoTradingPost,
     /// There is less than that, or it was nothing at all.
     NotEnough { has: u32 },
+    /// The neighbour asks for no more than this that is not on its way already.
+    NotAskedFor { left: u32 },
+    /// The neighbour has too little money.
+    CannotPay,
 }
 
 /// What it takes to found a village: what a village starts with that nobody can live without.
@@ -81,6 +89,8 @@ pub struct News {
     pub events: Vec<(usize, super::Event)>,
     pub delivered: Vec<Shipment>,
     pub deals: Vec<Deal>,
+    /// What neighbours ask for from now on.
+    pub asked: Vec<Request>,
 }
 
 /// The villages and what is on the roads between them.
@@ -92,6 +102,8 @@ pub struct County {
     /// One to each village but the first, so there is just one way from any to any other.
     roads: Vec<Road>,
     pub(super) merchants: Vec<Merchant>,
+    /// The longest ago first.
+    pub(super) requests: Vec<Request>,
     /// The numbers of the villages that are not the player's.
     neighbours: Vec<usize>,
 }
@@ -105,6 +117,7 @@ impl County {
             shipments: Vec::new(),
             roads: Vec::new(),
             merchants: Vec::new(),
+            requests: Vec::new(),
             neighbours: Vec::new(),
         }
     }
@@ -252,7 +265,8 @@ impl County {
         t.is_some_and(|t| t.finished(BuildingKind::TradingPost).next().is_some())
     }
 
-    /// Sends `amount` of a good on its way. No time passes.
+    /// Sends `amount` of a good on its way. A neighbour takes only what it asks for, and puts by
+    /// the money for it at once. No time passes.
     ///
     /// # Errors
     /// Returns why it could not be sent; the state is then unchanged.
@@ -263,17 +277,30 @@ impl County {
         good: Good,
         amount: u32,
     ) -> Result<(), SendError> {
-        let own = from != to && self.is_players(from) && self.is_players(to);
+        let own = from != to && self.is_players(from);
         let days = self.days(from, to).filter(|_| own);
         let days = days.ok_or(SendError::NowhereToSend)?;
         if !self.trades(from) {
             return Err(SendError::NoTradingPost);
+        }
+        let mut pays = 0;
+        if !self.is_players(to) {
+            let left = self.still_asked(to, good);
+            if amount > left {
+                return Err(SendError::NotAskedFor { left });
+            }
+            let each = self.request(to, good).map_or(0, |r| r.pays);
+            pays = amount * each;
+            if pays > self.towns[to].treasury() {
+                return Err(SendError::CannotPay);
+            }
         }
         let town = &mut self.towns[from];
         let has = town.stock().get(good);
         if amount == 0 || !town.take_stock(good, amount) {
             return Err(SendError::NotEnough { has });
         }
+        self.towns[to].trades_with_merchant(0, pays);
         self.shipments.push(Shipment {
             from,
             to,
@@ -281,6 +308,7 @@ impl County {
             amount,
             days,
             left: days,
+            pays,
         });
         Ok(())
     }
@@ -319,12 +347,19 @@ impl County {
         self.shipments.retain(|s| !there(s));
         for s in &delivered {
             self.towns[s.to].add_stock(s.good, s.amount);
+            self.has_come(s.to, s.good, s.amount);
+            if s.pays > 0 {
+                self.towns[s.from].trades_with_merchant(s.pays, 0);
+                self.share_treasury(s.from);
+            }
         }
         events.extend(self.keepers_send());
+        let asked = self.review_requests();
         News {
             events,
             delivered,
             deals: self.trade(),
+            asked,
         }
     }
 
@@ -344,9 +379,15 @@ impl County {
             h.write_u64(s.from as u64);
             h.write_u64(s.to as u64);
             h.write_u8(s.good as u8);
-            for n in [s.amount, s.days, s.left] {
+            for n in [s.amount, s.days, s.left, s.pays] {
                 h.write_u32(n);
             }
+        }
+        for r in &self.requests {
+            h.write_u64(r.village as u64);
+            h.write_u8(r.good as u8);
+            h.write_u32(r.amount);
+            h.write_u32(r.pays);
         }
         for k in &self.neighbours {
             h.write_u64(*k as u64);

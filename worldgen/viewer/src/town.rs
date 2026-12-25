@@ -13,6 +13,7 @@ use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment}
 use sim::town::hall::Hall;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
+use sim::town::requests::{MOST_ASKED, Request};
 use sim::town::yard::{LEAST_LAND, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
@@ -562,7 +563,16 @@ impl TownPlay {
                 let text = format!("{did} {} for {}", list(&d.goods), coins(d.coins));
                 self.write(d.village, text, Tone::Trade);
             }
+            for r in news.asked {
+                let text = format!("They ask for {} {}, and pay {} for each", r.amount, good_name(r.good).to_lowercase(), coins(r.pays));
+                self.write(r.village, text, Tone::Trade);
+            }
             for d in news.delivered {
+                if !self.county.is_players(d.to) {
+                    let text = format!("{} got {} {}, and paid {}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase(), coins(d.pays));
+                    self.write(d.from, text, Tone::Good);
+                    continue;
+                }
                 let what = format!("{} {} came from {}", d.amount, good_name(d.good).to_lowercase(), self.villages[d.from].name);
                 self.write(d.to, what, Tone::Good);
             }
@@ -1663,6 +1673,60 @@ mod tests {
     }
 
     #[test]
+    fn a_village_asks_for_goods_from_the_page_of_the_merchants() {
+        let mut p = play_with_neighbour();
+        p.page = Page::Merchants;
+        let mut desk = Desk::new(1_600.0, 1_800.0);
+        assert!(read_ledger(&mut p).contains("Of goods you ask for"));
+        desk.click(&mut p, "+50", 0.0);
+        desk.click(&mut p, "+10", 0.0);
+        let asked: Vec<_> = p.county.requests().iter().map(|r| (r.village, r.good, r.amount)).collect();
+        assert_eq!(asked, [(0, Good::Grain, 60)]);
+        assert!(read_ledger(&mut p).contains("60 asked for"));
+        desk.click(&mut p, "×", 0.0);
+        assert_eq!(p.county.requests(), []);
+    }
+
+    /// The first village has a trading post and plenty, and its neighbour asks for something.
+    fn play_asked() -> TownPlay {
+        let mut p = play_with_neighbour();
+        p.page = Page::Merchants;
+        while p.county.requests().is_empty() {
+            assert!(p.county.towns[0].tick < 60, "it asks for nothing");
+            p.paused = false;
+            pass(&mut p, 1);
+        }
+        let stock = Good::ALL.into_iter().fold(Stock::default(), |s, g| s.with(g, 700));
+        p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 16, stock);
+        p.tool = Some(Tool::Build(BuildingKind::TradingPost));
+        p.point_at(Some(DVec2::new(60.0, 0.0)));
+        p.click();
+        assert_eq!(p.refusal, None);
+        p.put_tool_away();
+        p
+    }
+
+    #[test]
+    fn what_a_neighbour_asks_for_can_be_sent() {
+        let mut p = play_asked();
+        let r = p.county.requests()[0];
+        assert!(p.log.iter().any(|(_, text, _)| text.contains("They ask for")), "{:?}", p.log);
+        let mut desk = Desk::new(1_600.0, 1_800.0);
+        let button = format!("Send {}", r.amount);
+        desk.click(&mut p, &button, 0.0);
+        assert_eq!(p.county.shipments(), [], "not before the trading post is up");
+        for (_, b) in p.county.towns[0].buildings.iter_mut() {
+            b.work = b.kind.labour();
+        }
+        desk.click(&mut p, &button, 0.0);
+        let sent: Vec<_> = p.county.shipments().iter().map(|s| (s.to, s.good, s.amount, s.pays)).collect();
+        assert_eq!(sent, [(1, r.good, r.amount, r.amount * r.pays)]);
+        assert!(read_ledger(&mut p).contains("all of it is on the way"));
+        pass(&mut p, 9);
+        assert!(p.log.iter().any(|(_, text, _)| text.contains("and paid")), "{:?}", p.log);
+    }
+
+    #[test]
     fn a_click_makes_a_house_a_townhouse_and_opens_the_tier() {
         let mut p = play_hopeful(3);
         p.changes();
@@ -2093,6 +2157,17 @@ mod tests {
                         p.open = false;
                         shoot(&mut p, "folded.png", look, size);
                         shoot(&mut play_trading(), "sending.png", look, size);
+                        let mut asked = play_asked();
+                        for (_, b) in asked.county.towns[0].buildings.iter_mut() {
+                            b.work = b.kind.labour();
+                        }
+                        let stock = Stock::new(700, 120, 260).with(Good::Cider, 90);
+                        asked.county.towns[1] = Town::with(1, plots_of(&villages().1, |_| 1.0), 6, stock);
+                        asked.county.ask(0, Good::Meat, 60);
+                        shoot(&mut asked, "asking.png", look, size);
+                        shoot(&mut asked, "phone-asking.png", look, [390, 844]);
+                        asked.go_to(1);
+                        shoot(&mut asked, "neighbour-asks.png", look, size);
                         p.put_tool_away();
                         for (name, x, y) in [("farm", 140.0, 100.0), ("cabin", 60.0, 0.0), ("house", 20.0, 0.0), ("small-house", 40.0, 0.0)] {
                             p.point_at(Some(DVec2::new(x, y)));

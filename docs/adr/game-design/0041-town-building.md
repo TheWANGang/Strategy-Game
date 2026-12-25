@@ -190,6 +190,8 @@ The clerics' buildings will be described later.
 - A village with a trading post can send goods to another by road, which takes days.
 - **Independent merchants** trade by themselves: they buy where a good is cheap and sell where it is dear, and leave
   each village what it needs to live and build. Each village founded brings one.
+- **Villages can ask for goods,** also those they have none of, and pay a little over the price for them. Merchants load what is
+  asked for first. A neighbour asks by itself for what it is short of, and the player can send it for money.
 - **There is somebody to trade with from the first day:** a neighbour of about 50 people that the player doesn't
   control. It follows the same rules, but cheats a little so that it can't collapse.
 

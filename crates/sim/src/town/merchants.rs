@@ -3,7 +3,8 @@
 //!
 //! A merchant stays in a village for a few days, buys what it can well do without, and takes it to
 //! wherever that pays best for the days it takes. With nothing worth buying they go to where there
-//! is something, or else just on to the next village. They pay the player's treasury and are paid
+//! is something, or else just on to the next village. What a village asks for ([`super::requests`])
+//! they load before anything else. They pay the player's treasury and are paid
 //! by it. Of what they earn they keep only what they trade with, and spend the rest where they
 //! are, so that trade between villages takes no money from the player for good.
 
@@ -95,7 +96,7 @@ impl Town {
     /// What there should be of each good: enough for [`FAIR_DAYS`] of what would be used if
     /// there were some of everything and none of it dearer than the rest: what is dear is what
     /// they should bring.
-    fn fair_stock(&self) -> [u32; Good::ALL.len()] {
+    pub(super) fn fair_stock(&self) -> [u32; Good::ALL.len()] {
         let mut stock = self.stock();
         for g in Good::ALL {
             stock.add(g, 1);
@@ -108,7 +109,7 @@ impl Town {
 
     /// What a merchant can buy of each good: what is left over when enough is put by for people
     /// to live on, to build with and to found a village.
-    fn to_spare(&self) -> [u32; Good::ALL.len()] {
+    pub(super) fn to_spare(&self) -> [u32; Good::ALL.len()] {
         let fair = self.fair_stock();
         Good::ALL.map(|g| {
             let founding = FOUNDING_GOODS.iter().find(|f| f.0 == g).map_or(0, |f| f.1);
@@ -151,22 +152,25 @@ impl County {
             goods: Stock::default(),
             coins: 0,
         };
-        let town = self.towns.get_mut(m.to)?;
+        let town = self.towns.get(m.to)?;
         let mut left = town.treasury().saturating_sub(owed * KEPT_FOR_PAY);
         for g in Good::ALL {
-            let price = town.price(g);
-            let n = m.cargo.get(g).min(left / price);
-            if n > 0 && m.cargo.take(g, n) {
-                town.add_stock(g, n);
-                deal.goods.add(g, n);
-                deal.coins += n * price;
-                left -= n * price;
+            let asked = self.request(m.to, g).map_or((0, 1), |r| (r.amount, r.pays));
+            for (most, price) in [asked, (u32::MAX, self.towns[m.to].price(g))] {
+                let n = m.cargo.get(g).min(most).min(left / price);
+                if n > 0 && m.cargo.take(g, n) {
+                    self.towns[m.to].add_stock(g, n);
+                    self.has_come(m.to, g, n);
+                    deal.goods.add(g, n);
+                    deal.coins += n * price;
+                    left -= n * price;
+                }
             }
         }
         m.purse += deal.coins;
         let spends = m.purse.saturating_sub(MERCHANTS_PURSE);
         m.purse -= spends;
-        town.trades_with_merchant(spends, deal.coins);
+        self.towns[m.to].trades_with_merchant(spends, deal.coins);
         self.share_treasury(m.to);
         (deal.coins > 0).then_some(deal)
     }
@@ -201,7 +205,7 @@ impl County {
     /// Where it pays best for a merchant to go.
     fn next_trip(&self, m: &Merchant) -> Option<Trip> {
         let (at, all) = (m.to, 0..self.towns.len());
-        let spare: Vec<_> = self.towns.iter().map(Town::to_spare).collect();
+        let spare: Vec<_> = all.clone().map(|k| self.to_spare(k)).collect();
         let room: Vec<_> = all.clone().map(|k| self.room(k)).collect();
         let best = |from: usize| {
             let to = all.clone().filter(move |to| *to != from);
@@ -231,7 +235,8 @@ impl County {
         })
     }
 
-    /// What a merchant would take from one village to another, the most profitable first.
+    /// What a merchant would take from one village to another: what is asked for there first, then
+    /// the most profitable.
     fn trip(
         &self,
         [from, to]: [usize; 2],
@@ -240,12 +245,18 @@ impl County {
         room: &[u32; Good::ALL.len()],
     ) -> Option<Trip> {
         let (here, there) = (&self.towns[from], &self.towns[to]);
-        let gain = |g: Good| there.price(g).saturating_sub(here.price(g));
-        let mut goods: Vec<Good> = Good::ALL
-            .into_iter()
-            .filter(|g| gain(*g) >= WORTH_TAKING)
-            .collect();
-        goods.sort_by_key(|g| std::cmp::Reverse(gain(*g)));
+        // Each good with how much of it, what each earns, and whether it was asked for.
+        let mut lots = Vec::new();
+        for g in Good::ALL {
+            let (spare, price) = (spare[g as usize], here.price(g));
+            let asked = self.still_asked(to, g).min(spare);
+            let pays = self.request(to, g).map_or(0, |r| r.pays);
+            lots.push((g, asked, pays.saturating_sub(price), true));
+            let more = room[g as usize].min(spare).saturating_sub(asked);
+            lots.push((g, more, there.price(g).saturating_sub(price), false));
+        }
+        lots.retain(|(_, n, gain, _)| *n > 0 && *gain >= WORTH_TAKING);
+        lots.sort_by_key(|(_, _, gain, asked)| std::cmp::Reverse((*asked, *gain)));
         let (mut carries, mut purse) = (CARRIES.saturating_sub(m.load()), m.purse);
         let mut trip = Trip {
             to,
@@ -253,13 +264,12 @@ impl County {
             earns: 0,
             days: self.days(from, to)?,
         };
-        for g in goods {
-            let most = spare[g as usize].min(room[g as usize]);
+        for (g, most, gain, _) in lots {
             let n = most.min(carries).min(purse / here.price(g));
             carries -= n;
             purse -= n * here.price(g);
             trip.goods.add(g, n);
-            trip.earns += n * gain(g);
+            trip.earns += n * gain;
         }
         Some(trip)
     }
@@ -268,19 +278,12 @@ impl County {
     fn room(&self, to: usize) -> [u32; Good::ALL.len()] {
         let fair = self.towns[to].fair_stock();
         Good::ALL.map(|g| {
-            let sent = self
-                .shipments()
-                .iter()
-                .filter(|s| s.to == to && s.good == g);
-            let sent: u32 = sent.map(|s| s.amount).sum();
-            let merchants = self.merchants.iter().filter(|m| m.to == to);
-            let brought: u32 = merchants.map(|m| m.cargo.get(g)).sum();
-            fair[g as usize].saturating_sub(self.towns[to].stock().get(g) + sent + brought)
+            fair[g as usize].saturating_sub(self.towns[to].stock().get(g) + self.on_its_way(to, g))
         })
     }
 
     /// All villages that share its treasury know what one has just put into it or taken out.
-    fn share_treasury(&mut self, from: usize) {
+    pub(super) fn share_treasury(&mut self, from: usize) {
         let now = self.towns[from].treasury();
         for k in self.share_with(from) {
             self.towns[k].set_treasury(now);
