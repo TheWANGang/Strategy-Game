@@ -4,9 +4,11 @@
 //! The player asks for any of their villages ([`County::ask`]), and merchants bring it
 //! ([`super::merchants`]). A neighbour asks by itself, once in a while, for what it is short of.
 //! Merchants bring that as well, or the player sends it ([`County::send`]) and is paid once it
-//! arrives.
+//! arrives. A keeper asks too, for what their town cannot make or is short of, as long as it is
+//! needed ([`super::keeper`]).
 
 use super::county::County;
+use super::hall::{Duty, Hall, Matter};
 use super::market::COIN;
 use super::{BuildingKind, Good, Stage, Town};
 
@@ -35,6 +37,8 @@ pub struct Request {
     pub amount: u32,
     /// What it pays for each, as of today.
     pub pays: u32,
+    /// Whether a keeper asks, and not the player.
+    pub by_keeper: bool,
 }
 
 impl Town {
@@ -75,21 +79,22 @@ impl County {
 
     /// Has one of the player's villages ask for `amount` of a good, in place of what it asked for
     /// before, up to [`MOST_ASKED`]. With 0 it asks for none. No time passes. False, and nothing
-    /// changed, if the village is not the player's.
+    /// changed, if the village is not the player's. A keeper then leaves that good to the player.
     pub fn ask(&mut self, village: usize, good: Good, amount: u32) -> bool {
         let is_players = self.is_players(village);
         if is_players {
-            self.set_request(village, good, amount.min(MOST_ASKED));
+            self.set_request(village, good, amount.min(MOST_ASKED), false);
+            self.towns[village].keeper_lets_be(Matter::Asking(good));
         }
         is_players
     }
 
-    fn set_request(&mut self, village: usize, good: Good, amount: u32) {
+    pub(super) fn set_request(&mut self, village: usize, good: Good, amount: u32, by_keeper: bool) {
         let same = |r: &Request| (r.village, r.good) == (village, good);
         if amount == 0 {
             self.requests.retain(|r| !same(r));
         } else if let Some(r) = self.requests.iter_mut().find(|r| same(r)) {
-            r.amount = amount;
+            (r.amount, r.by_keeper) = (amount, by_keeper);
         } else {
             let pays = self.would_pay(village, good);
             self.requests.push(Request {
@@ -97,6 +102,7 @@ impl County {
                 good,
                 amount,
                 pays,
+                by_keeper,
             });
         }
     }
@@ -141,7 +147,8 @@ impl County {
     /// Some of a good has reached a village: it asks for so much less.
     pub(super) fn has_come(&mut self, village: usize, good: Good, amount: u32) {
         if let Some(r) = self.request(village, good) {
-            self.set_request(village, good, r.amount.saturating_sub(amount));
+            let (left, by_keeper) = (r.amount.saturating_sub(amount), r.by_keeper);
+            self.set_request(village, good, left, by_keeper);
         }
     }
 
@@ -163,16 +170,31 @@ impl County {
             let short = self.towns[k].is_short_of(stage).into_iter();
             for (good, n) in short.take(GOODS_AT_ONCE) {
                 let can_pay = most / self.would_pay(k, good);
-                self.set_request(k, good, n.min(can_pay));
+                self.set_request(k, good, n.min(can_pay), false);
                 if !theirs.iter().any(|r| r.good == good) {
                     new.extend(self.request(k, good).copied());
                 }
             }
         }
+        self.keepers_need_no_more();
         for k in 0..self.requests.len() {
             let r = self.requests[k];
             self.requests[k].pays = self.would_pay(r.village, r.good);
         }
         new
     }
+
+    /// What keepers asked for is forgotten once there is enough, or when the page is not theirs.
+    fn keepers_need_no_more(&mut self) {
+        let mut all = std::mem::take(&mut self.requests);
+        all.retain(|r| {
+            let t = &self.towns[r.village];
+            let theirs = t.hall().is_some_and(|h: &Hall| h.keeps(Duty::Merchants));
+            !r.by_keeper || theirs && t.stock().get(r.good) < t.should_have(r.good)
+        });
+        self.requests = all;
+    }
 }
+
+#[cfg(test)]
+mod tests;

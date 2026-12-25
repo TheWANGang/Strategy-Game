@@ -55,6 +55,9 @@ pub const KEPT_DAYS: u32 = 5;
 pub const PUPILS: u32 = 50;
 /// How many of those a schoolhouse serves can have a basic education.
 pub const SCHOOLED_AT_SCHOOL: Permille = Permille::new(500);
+/// A year has four seasons.
+pub const SEASON_DAYS: u64 = 12;
+pub const YEAR_DAYS: u64 = 4 * SEASON_DAYS;
 /// Days it takes to learn to read and write, or alone to get any level of education.
 pub const LEARNING_DAYS: u32 = 20;
 /// Buildings this near a huntsman's cabin, in metres, drive off game.
@@ -268,6 +271,7 @@ impl Town {
                 stock,
                 builds_farms: true,
                 treasury: FIRST_TREASURY,
+                placed: None,
                 auto_pay: [true; Job::ALL.len()],
                 taxes: [market::FIRST_TAX; Class::ALL.len()],
                 prices: [market::FIRST_PRICE; Good::ALL.len()],
@@ -412,7 +416,26 @@ impl Town {
         };
         self.carry_out(*c)?;
         self.note_players_hand(*c, taken_down);
+        if matches!(
+            c,
+            Command::Build { .. } | Command::SetYard { kind: Some(_), .. }
+        ) {
+            self.players_placed();
+        }
         Ok(())
+    }
+
+    /// The last tick on which the player had something put up here, or a village founded from here.
+    #[must_use]
+    pub fn last_placed(&self) -> Option<u64> {
+        self.village.iter().next()?.1.placed
+    }
+
+    fn players_placed(&mut self) {
+        let now = self.tick;
+        if let Some((_, v)) = self.village.iter_mut().next() {
+            v.placed = Some(now);
+        }
     }
 
     /// The same, whoever gave the order: the player or the keeper of the hall.
@@ -957,12 +980,19 @@ impl Town {
     }
 
     /// How many people can have a basic education: [`SCHOOLED_AT_SCHOOL`] of those the
-    /// schoolhouses serve, and [`SCHOOLED`] of those among the rest whom the churches do.
+    /// schoolhouses serve, and [`SCHOOLED`] of those among the rest whom the churches do. Schools
+    /// beyond those needed to serve everybody teach the other half.
     #[must_use]
     pub fn most_educated(&self) -> u32 {
         let at_school = self.pupils().min(self.population());
         let at_church = self.seats().min(self.population() - at_school);
-        SCHOOLED_AT_SCHOOL.of(at_school) + SCHOOLED.of(at_church)
+        let (_, in_each) = BuildingKind::Schoolhouse
+            .places()
+            .unwrap_or((Job::Teacher, 1));
+        let needed = self.population().div_ceil(PUPILS) * in_each;
+        let again = self.teachers().saturating_sub(needed) * (PUPILS / in_each);
+        let again = SCHOOLED_AT_SCHOOL.of(again.min(self.population()));
+        SCHOOLED_AT_SCHOOL.of(at_school) + again + SCHOOLED.of(at_church)
     }
 
     /// How well a need is met, averaged over everybody who has it. Zero if nobody does.
@@ -1226,7 +1256,7 @@ impl Town {
     }
 
     /// `n` peasants who can do nothing yet move in.
-    fn add_people(&mut self, n: u32) {
+    pub(crate) fn add_people(&mut self, n: u32) {
         self.join(Group::new(Kind::default(), n, Permille::new(700)));
     }
 
