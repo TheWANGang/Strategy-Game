@@ -80,7 +80,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   traders are drawn on the way (`cdlod/citizens_traders.rs`). A merchant comes with every village founded, and trades between all of them (`sim::town::merchants`). A neighbour that runs itself lives next door from the start (`sim::town::settled`, laid out by `CdlodRenderer::neighbour_village`). V goes to the next village.
 - A parcel has resources, each with its own rule for where it is found (`src/resources.rs`).
   Docks go on shores by water that carries boats, some way off if need be (`cdlod/settlement/docks.rs`), and fish
-  the stretch of sea they are sent to (`cdlod/grounds.rs`, `sim::town::fishing`), where their boats are seen (`cdlod/boats.rs`). Boats with goods sail between docks (`cdlod/cargo_boats.rs`, `sim::town::lanes`). Orchards need fruit (parcels with warm summers). Cabins need hunt (parcels with a large forest). Hunt is used
+  the stretch of sea they are sent to (`cdlod/grounds.rs`, `sim::town::fishing`), where their boats are seen (`cdlod/boats.rs`). Boats with goods sail between docks (`cdlod/cargo_boats.rs`, `sim::town::lanes`), also to a village across the water (`cdlod/overseas.rs`). Orchards need fruit (parcels with warm summers). Cabins need hunt (parcels with a large forest). Hunt is used
   up and grows back, but once it is all gone it never does, and the cabins are ruins
   (`Town::is_ruin`; drawn by `ParcelState::condition`).
 - Made in a day, fully staffed: farm (4) 18 grain, orchard (4) 12 fruit and 4 wood, hut (2) 10 wood, dock (2) up to 10

@@ -209,7 +209,7 @@ impl County {
             return Some(trip);
         }
         // Nothing here: to where there is something, counting the whole way.
-        let open = |k: &usize| *k != at && self.lets_through(at, *k);
+        let open = |k: &usize| *k != at && self.lets_through(at, *k) && self.away(at, *k).is_some();
         let elsewhere = all.clone().filter(open).filter_map(|k| {
             let (days, mut next) = (self.days(at, k)?, best(k)?);
             next.days += days + STAYS;

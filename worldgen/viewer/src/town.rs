@@ -502,7 +502,7 @@ impl TownPlay {
 
     /// The neighbour's village next to one of the player's, if there is one.
     fn past_neighbour(&self, town: usize) -> Option<usize> {
-        let next_to = |k: &usize| !self.county.is_players(*k) && self.county.way(town, *k).is_some_and(|w| w.0.len() == 2);
+        let next_to = |k: &usize| !self.county.is_players(*k) && self.county.road(town, *k).is_some();
         (0..self.villages.len()).find(next_to)
     }
 
@@ -636,6 +636,18 @@ impl TownPlay {
         self.add_village(v, Some((0, road)));
         self.villages[number].name += NEIGHBOUR;
         self.write(0, format!("{} is your neighbour, and a merchant from there is here", self.villages[number].name), Tone::Good);
+    }
+
+    /// There is a village across the water that is not the player's, and no road to it.
+    pub fn add_overseas(&mut self, seed: u64, v: PlayedVillage, has: Resources, trees: impl Fn(DVec2) -> f64) {
+        let number = self.villages.len();
+        let mut town = Town::settled(seed.wrapping_add(number as u64), plots_of(&v, trees), has);
+        town.set_waters(waters_of(&v));
+        self.county.add_overseas(town);
+        self.add_village(v, None);
+        let name = self.villages[number].name.clone();
+        self.villages[number].name += NEIGHBOUR;
+        self.write(0, format!("There is a village across the water, {name}. Only boats get there, from a dock"), Tone::Good);
     }
 
     /// Whether the village turned to is one of the player's.

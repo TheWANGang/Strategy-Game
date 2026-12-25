@@ -36,6 +36,7 @@ pub use roads::RoadPlan;
 pub mod settlement;
 pub mod shaders;
 mod boats;
+mod overseas;
 pub mod cargo_boats;
 mod ships;
 mod things;
@@ -1103,6 +1104,24 @@ impl CdlodRenderer {
         self.found_village(world, best)
     }
 
+    /// Lays out a village across the water from the first one, with a dock and without a road, if
+    /// there is land for it. `plots` as for `neighbour_village`; it takes about as long.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn overseas_village(&mut self, world: &World, plots: usize) -> Option<PlayedVillage> {
+        let ways = self.waters(world);
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: self.drawn_rivers(), kept: &[], found: &[] };
+        let st = overseas::village(&on, &self.settlements, &ways.waters, plots)?;
+        self.found_overseas(world, st)
+    }
+
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    fn found_overseas(&mut self, world: &World, st: settlement::Settlement) -> Option<PlayedVillage> {
+        self.starts_world.push(DVec3::new(st.hearth.x, 0.0, st.hearth.y));
+        self.settlements.push(st);
+        self.life.clear();
+        self.play(world, self.settlements.len() - 1)
+    }
+
     /// Lays out the village at the `place`th of the places found, ready to be built up,
     /// and the road to it, whose points are returned from the old village to the new.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
@@ -1149,8 +1168,13 @@ impl CdlodRenderer {
     /// all is where the world has one, unless the land was cleared (`clear_land`). None if nobody
     /// can live there: worlds change with the rules they are made by.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn village_again(&mut self, world: &World, hearth: glam::DVec2, from: Option<(usize, &RoadPlan)>) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+    pub fn village_again(&mut self, world: &World, first: bool, hearth: glam::DVec2, from: Option<(usize, &RoadPlan)>) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
         let Some((from, plan)) = from else {
+            // Across the water from the first.
+            if !first {
+                let st = self.lay_again(world, hearth)?;
+                return Some((self.found_overseas(world, st)?, Vec::new()));
+            }
             if self.settlements.first().is_some_and(|s| s.hearth.distance(hearth) < 1.0) {
                 return Some((self.first_village(world)?, Vec::new()));
             }

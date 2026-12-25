@@ -176,6 +176,16 @@ impl County {
         new
     }
 
+    /// A village that no road goes to, and that looks after itself like a neighbour. Boats can get
+    /// there once there is a lane ([`County::add_lane`]). Until then its merchant stays at home.
+    pub fn add_overseas(&mut self, town: Town) -> usize {
+        self.towns.push(town);
+        let new = self.towns.len() - 1;
+        self.neighbours.push(new);
+        self.merchants.push(Merchant::new(new, new, 1));
+        new
+    }
+
     pub(super) fn set_neighbour(&mut self, town: usize, on: bool) {
         self.call_all_off(town);
         self.neighbours.retain(|k| *k != town);
