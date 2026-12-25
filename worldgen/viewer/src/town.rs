@@ -1725,7 +1725,7 @@ mod tests {
         p.changes();
 
         p.page = Page::Hall;
-        let mut desk = Desk::new(1_600.0, 900.0);
+        let mut desk = Desk::new(1_600.0, 1_500.0);
         desk.click(&mut p, "Choose", 0.0);
         let name = p.keepers_name(0);
         assert_ne!(name, "Nobody", "{:?}", p.refusal);
@@ -1737,6 +1737,15 @@ mod tests {
         for _ in 0..3 {
             desk.click(&mut p, "Hand over", 0.0);
         }
+        let aim = |p: &TownPlay| p.town().hall().and_then(Hall::aim);
+        desk.click(&mut p, "More people", 0.0);
+        assert_eq!(aim(&p), Some(sim::town::hall::Aim::People));
+        desk.click(&mut p, "More money", 0.0);
+        pass(&mut p, 1);
+        assert!(read_ledger(&mut p).contains("You asked for more money"));
+        p.page = Page::Hall;
+        desk.click(&mut p, "More money", 0.0);
+        assert_eq!(aim(&p), None);
         let all = read_ledger(&mut p);
         assert!(all.contains(&format!("Steward {name} looks after what is built")) && !all.contains("Hand over"), "{all}");
         for _ in 0..10 {
@@ -2080,6 +2089,7 @@ mod tests {
                         for duty in sim::town::hall::Duty::ALL.into_iter().take(3) {
                             hall.order(Command::HandOver { duty, on: true });
                         }
+                        hall.order(Command::Guide { aim: Some(sim::town::hall::Aim::Money) });
                         hall.paused = false;
                         let plans = |p: &TownPlay| p.town().hall().is_some_and(|h| h.plan(sim::town::hall::Duty::Building).is_some());
                         while !plans(&hall) && hall.town().tick < 60 {
