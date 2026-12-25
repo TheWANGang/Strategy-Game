@@ -844,6 +844,34 @@ impl CdlodRenderer {
         neighbour::settlements_by(world, self.scale.cell_m, &self.settlements, parcel)
     }
 
+    /// Gives every village by water two fisheries, once, and their boats: for the headless tools.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn build_fisheries(&mut self, world: &World) {
+        for k in 0..self.settlements.len() {
+            if self.settlements[k].parcels().iter().any(|p| p.drawn_as() == settlement::Purpose::Fishery) {
+                continue;
+            }
+            let Some(v) = self.play(world, k) else { continue };
+            let docked = |st: &settlement::Settlement, p: usize| st.parcels()[p].dock.is_some();
+            let plots: Vec<usize> = v.sites.iter().filter(|s| !s.is_field && docked(&self.settlements[k], s.parcel)).map(|s| s.parcel).take(2).collect();
+            let folk = (0..plots.len() as u32 * 2).map(|id| citizens_village::Folk { id: id + 7, trade: citizens_village::Trade::Fisher, home: None });
+            self.set_folk(k, folk.collect());
+            for p in plots {
+                self.set_parcel(k, p, settlement::ParcelState::sound(settlement::Purpose::Fishery, 100));
+            }
+        }
+        self.settle_villages();
+        let count = |s: &settlement::Settlement| s.parcels().iter().filter(|p| p.drawn_as() == settlement::Purpose::Fishery).count() * 2;
+        let out: Vec<(usize, usize)> = self.settlements.iter().map(count).enumerate().collect();
+        self.set_boats(world, &out);
+        println!("boats, by village: {out:?}");
+        let docks = self.settlements.iter().enumerate().flat_map(|(k, s)| s.parcels().iter().filter(|p| p.drawn_as() == settlement::Purpose::Fishery).filter_map(move |p| Some((k, s, p.dock?.0))));
+        for (n, (village, s, at)) in docks.enumerate() {
+            let bank = s.streams().iter().map(|(p, hw)| p.distance(at) - hw).fold(f64::INFINITY, f64::min);
+            println!("dock{n}: village {village}, {}", if bank < 4.0 { "by a stream" } else { "on open water" });
+        }
+    }
+
     /// Clears a settlement for the game.
     fn play(&mut self, world: &World, settlement: usize) -> Option<PlayedVillage> {
         self.settlements_rev += 1;
@@ -1028,8 +1056,13 @@ impl CdlodRenderer {
     /// How many fishing boats are out off each settlement; the rest have none.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     pub fn set_boats(&mut self, world: &World, out: &[(usize, usize)]) {
-        let hearth = |k: usize| self.settlements.get(k).map(|s| s.hearth);
-        self.boats.set(world, self.scale.cell_m, self.scale.relief_scale as f64, out, hearth);
+        // From the first landing stage, or from the green where a fishery has none.
+        let from = |k: usize| {
+            let st = self.settlements.get(k)?;
+            let dock = st.parcels().iter().filter(|p| p.drawn_as() == settlement::Purpose::Fishery).find_map(|p| p.dock);
+            Some(dock.map_or(st.hearth, |d| d.0))
+        };
+        self.boats.set(world, self.scale.cell_m, self.scale.relief_scale as f64, &self.heights, out, from);
     }
 
     /// Says who lives in a settlement (`Folk`), in place of the few to every home there are otherwise.
@@ -1409,7 +1442,7 @@ impl CdlodRenderer {
     }
 
     /// Where a view of a railway (railway.rs `site`), of the `ship`, of birds (`bird-kite`), of the n-th flock or herd
-    /// (`flock3`) or of a pack of wolves (`pack0`) should look, for the headless tools.
+    /// (`flock3`) of a pack of wolves (`pack0`), or of a boat (`boat0`) or landing stage (`dock0`) of the game should look, for the headless tools.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
         let time_s = self.time_override_s.unwrap_or(0.0) as f64;
@@ -1424,6 +1457,13 @@ impl CdlodRenderer {
                 let y = self.heights.band(at.x as f32, at.z as f32).map_or(0.0, |(lo, hi)| f64::from(lo + hi) * 0.5 + 6.0);
                 DVec3::new(at.x, y, at.z)
             });
+        }
+        if let Some(n) = tag.strip_prefix("boat") {
+            return self.boats.site(n.parse().unwrap_or(0), self.people_s.unwrap_or(time_s));
+        }
+        if let Some(n) = tag.strip_prefix("dock") {
+            let mut all = self.settlements.iter().flat_map(|s| s.parcels()).filter(|p| p.drawn_as() == settlement::Purpose::Fishery).filter_map(|p| p.dock);
+            return all.nth(n.parse().unwrap_or(0)).map(|(p, _)| DVec3::new(p.x, self.heights.at(p).unwrap_or(0.0), p.y));
         }
         if let Some(kind) = tag.strip_prefix("bird-") {
             let home = self.starts_world.first().copied().unwrap_or_default();
@@ -1963,7 +2003,7 @@ impl CdlodRenderer {
             Default::default()
         };
         rail.puffs.extend(steam);
-        self.boats.draw(target_world, view_r, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
+        self.boats.draw(target_world, view_r, art_px_m, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
         let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
         let ship_buf = vertex_buf("cdlod ships", bytemuck::cast_slice(&ships));
         let ship_count = ships.len() as u32;
@@ -2027,6 +2067,7 @@ impl CdlodRenderer {
         let shadowed_birds = if air.throws_shadows() { bird_count } else { 0 };
         if crowd.is_seen() {
             self.packs.iter().for_each(|p| p.wolves(&mut crowd));
+            self.boats.people(&mut crowd);
         }
         // Who has fed the fire in view, and when, sets how it burns.
         let mut fire_heat = 1.0;

@@ -144,6 +144,8 @@ pub struct Deck {
     pub length: f64,
     pub width: f64,
     pub hump: f64,
+    /// A landing stage: level once up from the land, and over the water.
+    pub jetty: bool,
 }
 
 impl Deck {
@@ -261,7 +263,7 @@ impl Crowd {
         let p = local(c.pos, height);
         let (deck, deck_size) = deck.map_or(([0.0; 4], [0.0; 4]), |d| {
             let m = local(d.pos, 0.0);
-            ([m.x, m.z, d.yaw as f32, d.length as f32], [d.width as f32, d.hump as f32, 0.0, 0.0])
+            ([m.x, m.z, d.yaw as f32, d.length as f32], [d.width as f32, d.hump as f32, f32::from(u8::from(d.jetty)), 0.0])
         });
         self.people.push(CitizenInst {
             pos_yaw: [p.x, p.y, p.z, c.ahead.to_angle() as f32],
