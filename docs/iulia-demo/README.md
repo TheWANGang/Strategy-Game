@@ -36,6 +36,9 @@ To build the browser version yourself, see the
 
 ## How to play
 
+First you are dealt four secret ambitions and keep two. The first to fulfil both ends the game, and a bell rings
+whenever anybody fulfils one. Most cannot be fulfilled yet, and say so.
+
 The game starts paused, with one village: 8 peasants, 2 houses and some supplies. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
 its merchant is already in your village.
@@ -47,6 +50,7 @@ its merchant is already in your village.
 | L, or the tab of the open page | Fold the ledger away, and open it again |
 | V, or a village's name in the ledger | Go to the next village, or to that one |
 | R | Back to the middle of this one |
+| C, or the cards by the clock | Look at your two ambitions |
 | Click a building on the page Building, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
 | The cog by the clock | Settings: dark mode, high contrast, names on the buildings, ending the demo |
