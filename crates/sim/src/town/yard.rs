@@ -314,7 +314,6 @@ mod tests {
             ground: Ground::Village,
             at: (0, 0),
             trees: Permille::ONE,
-            by_water: false,
             within: None,
             spare_m2,
         });

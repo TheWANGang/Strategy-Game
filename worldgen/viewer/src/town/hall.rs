@@ -160,6 +160,7 @@ impl TownPlay {
             Order::Posts { job, count } => format!("{} for {}", many(count, "post", "posts"), job_name(job).to_lowercase()),
             Order::Tax { class, rate } => format!("Tax the savings of {} at {}%", class_name(class).to_lowercase(), rate.get() / 10),
             Order::Subsidise { job } => format!("Subsidise {}", job_name(job).to_lowercase()),
+            Order::Fish { .. } => "Send the boats out to fish the nearest water".into(),
             Order::Send { to, good, amount } => format!("Send {amount} {} to {}", good_name(good).to_lowercase(), self.villages[to].name),
             Order::Ask { good, amount } => format!("Ask for {amount} {}", good_name(good).to_lowercase()),
         }

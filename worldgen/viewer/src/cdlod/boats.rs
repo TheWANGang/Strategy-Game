@@ -258,6 +258,8 @@ impl Boat {
 #[derive(Debug)]
 struct Fleet {
     settlement: usize,
+    /// What they are sent to fish round.
+    about: DVec2,
     /// Where there is room, the nearest first.
     boats: Vec<Boat>,
     /// How many of them are out.
@@ -272,17 +274,19 @@ pub struct Boats {
 impl Boats {
     /// Says how many are out off each settlement. Room for them is looked for once, about the place
     /// that `from` gives, when the ground has been read: the shore as it is drawn decides where a boat can go.
-    pub fn set(&mut self, world: &World, cell_m: f64, relief: f64, ground: &GroundHeights, out: &[(usize, usize)], from: impl Fn(usize) -> Option<DVec2>) {
+    pub fn set(&mut self, world: &World, cell_m: f64, relief: f64, ground: &GroundHeights, out: &[(usize, usize, DVec2)]) {
         for f in &mut self.fleets {
             f.out = 0;
         }
-        for (settlement, n) in out {
+        for (settlement, n, at) in out {
+            // Sent elsewhere.
+            self.fleets.retain(|f| f.settlement != *settlement || f.about == *at);
             if let Some(f) = self.fleets.iter_mut().find(|f| f.settlement == *settlement) {
                 f.out = *n;
-            } else if let Some(at) = from(*settlement).filter(|_| *n > 0 && ground.band(0.0, 0.0).is_some()) {
-                let boats = self.room(world, cell_m, relief, ground, at);
+            } else if *n > 0 && ground.band(0.0, 0.0).is_some() {
+                let boats = self.room(world, cell_m, relief, ground, *at);
                 log::info!("cdlod boats: room for {} off settlement {settlement}", boats.len());
-                self.fleets.push(Fleet { settlement: *settlement, boats, out: *n });
+                self.fleets.push(Fleet { settlement: *settlement, about: *at, boats, out: *n });
             }
         }
     }
@@ -424,15 +428,14 @@ mod tests {
         let coast = (0..t.width * t.height).filter(|i| t.is_land(*i)).map(|i| ((i % t.width) as i64, (i / t.width) as i64)).find(|(x, y)| sea(x + 4, *y)).unwrap();
         let coast = DVec2::new(coast.0 as f64, coast.1 as f64) * cell_m;
         let mut boats = Boats::default();
-        let from = |k| (k == 3).then_some(coast);
-        boats.set(&world, cell_m, 1.0, &ground, &[(3, 2)], from);
+        boats.set(&world, cell_m, 1.0, &ground, &[(3, 2, coast)]);
         assert!(boats.fleets.is_empty(), "looked before the ground was read");
         ground.fill(y);
-        boats.set(&world, cell_m, 1.0, &ground, &[(3, 2), (9, 2)], from);
-        assert_eq!(boats.fleets.len(), 1, "no village, no boats");
+        boats.set(&world, cell_m, 1.0, &ground, &[(3, 2, coast)]);
+        assert_eq!(boats.fleets.len(), 1, "one to a village");
         assert_eq!(boats.out().count(), 2);
         assert!((2..=MOST).contains(&boats.fleets[0].boats.len()));
-        boats.set(&world, cell_m, 1.0, &ground, &[], from);
+        boats.set(&world, cell_m, 1.0, &ground, &[]);
         assert_eq!(boats.out().count(), 0);
     }
 }

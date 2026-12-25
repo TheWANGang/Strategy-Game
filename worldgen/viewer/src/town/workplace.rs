@@ -72,6 +72,7 @@ impl TownPlay {
         let over = format!("In {}", self.villages[self.here].name.trim_end_matches(NEIGHBOUR));
         let mut close = false;
         let mut order = None;
+        let mut fish = false;
         let (corner, gap) = beside(ctx, 26.0);
         card(ctx, pen, "building", corner, gap, WIDE, |ui| {
             let corner = ui.max_rect().right_top();
@@ -88,6 +89,9 @@ impl TownPlay {
                     pen.words(ui, format!("All {} of this kind together", about.of_kind), Face::Italic, 17.0, p.dim);
                 }
                 facts(ui, pen, &about.shared);
+                if b.kind == BuildingKind::Dock && b.is_finished() {
+                    (order, fish) = self.where_to_fish(ui, pen);
+                }
                 if b.beds() > 0 {
                     order = self.behind_the_house(ui, pen, at);
                 }
@@ -107,9 +111,37 @@ impl TownPlay {
         if close {
             self.picked = None;
         }
+        if fish {
+            self.tool = Some(Tool::Fish);
+        }
         if let Some(c) = order {
             self.order(c);
         }
+    }
+
+    /// Where the boats of all docks here fish. Gives an order, or whether to choose another place
+    /// on the map.
+    fn where_to_fish(&self, ui: &mut egui::Ui, pen: Pen) -> (Option<Command>, bool) {
+        let t = self.town();
+        let p = pen.p;
+        pen.space(ui, 6.0);
+        pen.words(ui, "Where the boats fish", Face::Bold, 19.0, p.ink);
+        if t.fishing_waters().is_empty() {
+            pen.words(ui, "There is no sea near enough to fish from here.", Face::Italic, 17.0, p.dim);
+            return (None, false);
+        }
+        let now = t.fishes();
+        let says = now.map_or("Nowhere: they lie idle until you send them out.".into(), |w| format!("{:.1} km off, which brings in {}% of a full catch.", f64::from(w.metres) / 1000.0, w.catch().get() / 10));
+        pen.words(ui, says, Face::Text, 18.0, if now.is_some() { p.ink } else { p.tone(Tone::Poor) });
+        if !self.is_ours() {
+            return (None, false);
+        }
+        let (mut back, mut choose) = (false, false);
+        ui.horizontal(|ui| {
+            choose = ui.button(pen.rich(if now.is_some() { "Fish elsewhere" } else { "Choose where to fish" }, Face::Text, 17.0)).clicked();
+            back = now.is_some() && ui.button(pen.rich("Call them back", Face::Text, 17.0)).clicked();
+        });
+        (back.then_some(Command::Fish { water: None }), choose)
     }
 
     /// What the household does with the land it has to spare, and what it could do instead.

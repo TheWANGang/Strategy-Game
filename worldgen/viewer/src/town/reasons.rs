@@ -25,7 +25,7 @@ impl TownPlay {
         match tool {
             Tool::Build(kind) => self.why_not_build(kind),
             Tool::Found => self.why_not_found(),
-            Tool::Demolish => Vec::new(),
+            Tool::Demolish | Tool::Fish => Vec::new(),
         }
     }
 
@@ -133,15 +133,14 @@ impl TownPlay {
         }
         let taken = |p: &&Plot| t.building_on(p.id()).is_some();
         let clear = "Take a building down to free one";
-        if kind.by_water() {
-            let any = self.plots().iter().any(|p| p.site.by_water && !p.site.is_field && t.has_plot(p.id()));
-            return Some(if any {
-                Reason::new("No free plot by water", "Something stands on every plot by water", clear)
+        if kind.ground() == Ground::Shore {
+            return Some(if self.plots().iter().any(|p| p.site.kind == SiteKind::Shore) {
+                Reason::new("No free shore", "There is a dock everywhere that one can be", clear)
             } else {
-                Reason::new("No plot by water", "It needs a plot by a river, a lake or the sea, and this village has none", "A village founded by water may have one")
+                Reason::new("No water for boats", "It needs the sea, a lake or a river 20 m wide near the village, and there is none", "A village founded nearer to water may have a place for one")
             });
         }
-        let mut fields = self.plots().iter().filter(|p| p.site.is_field);
+        let mut fields = self.plots().iter().filter(|p| p.site.is_field());
         if kind.ground() == Ground::Field {
             let elsewhere = "Take down what stands on a field, or found a new village";
             return Some(if fields.clone().next().is_none() {

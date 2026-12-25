@@ -95,7 +95,7 @@ on one page, once you have two.
   Chronicle has them all. If
   in doubt, close some posts: those without one feed themselves.
 - **For a second kind of food,** plant an orchard where there is fruit, or get meat.
-- **For meat,** hunt where there is hunt, fish by the sea (on a plot by water), or keep animals. Hunting brings in the
+- **For meat,** hunt where there is hunt, fish from a dock (build it on a marked shore, then click it and choose a stretch of sea), or keep animals. Hunting brings in the
   most, but the game can run out for good: take hunters off when the Chronicle warns of overhunting.
 - **Build houses on large plots.** With "House" in hand, pointing at a plot says how much land is left for a yard.
   A household grows vegetables, keeps a few animals or plants fruit trees there, by what the village lacks. Click the house to
@@ -113,7 +113,7 @@ on one page, once you have two.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
   town". The parcels next door are coloured: green has room for a village, yellow is a tight
   fit, and red has hardly any. Point anywhere in them to see the streets, plots and fields there would be, with
-  plots by water in blue, and click to found it there. The rings mark good places.
+  places for docks in blue, and click to found it there. The rings mark good places.
 - **Merchants trade for you.** One comes from your neighbour, and one with every village you found. They buy what one village can do without and
   sell it where it is dear, so let each village make what its land is good for.
 - **To send goods** yourself to another village, build a trading post, then use the buttons on the
@@ -149,7 +149,7 @@ on one page, once you have two.
 
 | Part | State |
 |------|-------|
-| Peasant tier: all its buildings and their jobs, with a fishery and an orchard | Done |
+| Peasant tier: all its buildings and their jobs, with a dock and an orchard | Done |
 | Needs, wants and the four stages of happiness | Done, except wine and mead, shenanigans, and warmth by season and temperature |
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
@@ -348,7 +348,7 @@ its share.
 | **Farm** | Grain | 4 farmers | 18 grain; affected by fertility in the future | A bit of wood |
 | **Orchard** | Fruit, and some wood | 4 tree keepers | 12 fruit and 4 wood, however wooded the land is. Needs fruit | A bit of wood |
 | **Huntsman's cabin** | Meat | 3 hunters | 20 meat, in proportion to how few buildings are around it. Needs hunt, and uses it up | – |
-| **Fishery** | Meat | 2 fishers | 10 meat. Needs fish, and a plot by a river, a lake or the sea | – |
+| **Dock** | Meat, once its boats are sent out | 2 fishers | 10 meat, less from further off. Needs a shore with water that carries boats | – |
 | **Church** | Church, and basic education | 2 priests, with basic education | Serves 50 pops; educates 10% of them | A moderate amount of wood |
 | **Trading post** | Trading post | – | Serves the whole village | A lot of wood |
 | **Quarry** | Stone | 10 diggers | 40 stone. Needs stone, and takes a field | 60 wood |
@@ -481,15 +481,20 @@ own rule for where it is found, apart from the deposits that world generation pu
 
 | Resource | Found in | Allows | Runs out |
 |----------|----------|--------|----------|
-| **Fish** | Every parcel that touches the sea; lakes don't count | Fisheries | No |
+| **Fish** | The sea; lakes don't count. A parcel shows it if it touches the sea | Fishing from a dock, up to 3 km off | No |
 | **Hunt** | Parcels with a large forest: 60 ha or more, some 2 in 5 of them | Huntsman's cabins | Yes |
 | **Fruit** | Parcels with warm summers: 15 °C or more on average in the warmest month, some half of them | Orchards | No |
 | **Stone** | Parcels with hills: the highest land 80 m or more above the lowest, some 2 in 3 of them | Quarries | No |
 | **Iron** | Half of the parcels with mountains (400 m or more), and always the one nearest to where a player starts | Iron mines | No |
 
-**Fisheries** also need a plot no further than 40 m from water: a river, a lake or the sea. Each has
-a landing stage at the water, if there is room, and two boats at sea off the village (six at most).
-The boats are the canal barge of another branch, the landing stage a footbridge: both placeholders.
+**Docks** go on a shore of their own, not on a plot in the village: by the sea, a lake, or a river at least
+20 m wide that carries boats. A village has up to three such places, no more than 500 m from a street, and a path is
+worn to each dock. Some villages have none. Without a dock a town has no boats.
+
+**Fishing is an order.** A dock makes nothing by itself. Click it, press "Choose where to fish" and pick one of the
+marked stretches of sea; all docks of the town fish there until you say otherwise. Within 800 m the catch is
+full, and at 3 km, the furthest boats go, it is 40%. Each dock has two boats, if there are fishers for them, and they
+are seen where they fish (six to a town at most). A keeper who looks after work sends idle boats to the nearest water, and so does the neighbour.
 
 **Hunt** starts at 1500 meat, and everything hunters bring in comes out of it. It grows back by
 itself, fastest when half is left (15 a day) and slower the nearer it is to full or empty. Once the
@@ -525,7 +530,7 @@ from day one. It has (NPC) after its name, and is grey on the map from far off. 
 
 - It follows the same rules as your villages, with its own treasury (1,500 coins at the start), its own salaries and
   its own prices. It never builds and has a bed for everybody and none to spare, so it stays as large as it is.
-- It has farms, animal farms, woodcutters, a church and a trading post, and an orchard, a cider press and a fishery if
+- It has farms, animal farms, woodcutters, a church and a trading post, and an orchard, a cider press and a dock if
   its parcel allows. If there are fewer than 20 plots by its streets, fewer people live there.
 - **It cheats a little,** so that it cannot collapse. With less than 400 coins it finds 10 a day. With less than 5 days of grain
   or firewood it finds half of what it needs for a day. It never holds more than 2,500 of a good.
@@ -634,8 +639,10 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   themselves where it is steep, no plot rises more than 7 m, and a street along the shore has a row of plots at the water.
 - **Resources:** [`resources.rs`](../../worldgen/viewer/src/resources.rs) has the rule for where each
   is found. The list is `Resource` in `components.rs`.
-- **Fishing boats:** [`boats.rs`](../../worldgen/viewer/src/cdlod/boats.rs). The landing stage is
-  `find_dock` in `settlement.rs`.
+- **Fishing boats:** [`boats.rs`](../../worldgen/viewer/src/cdlod/boats.rs). The places for docks and
+  their paths are found in [`settlement/docks.rs`](../../worldgen/viewer/src/cdlod/settlement/docks.rs), the waters to fish in
+  [`grounds.rs`](../../worldgen/viewer/src/cdlod/grounds.rs), both by the network of [`waters.rs`](../../worldgen/viewer/src/waters.rs). The rules are in
+  [`fishing.rs`](../../crates/sim/src/town/fishing.rs).
 - **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
   clicks, and which placeholder graphic each building uses.
   [`town/desk.rs`](../../worldgen/viewer/src/town/desk.rs) is the layout on a computer,

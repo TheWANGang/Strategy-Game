@@ -25,6 +25,7 @@ mod citizens_village;
 pub use citizens_village::{Folk, Trade};
 mod citizens_wolves;
 pub mod river_sdf;
+pub mod grounds;
 mod neighbour;
 mod lie;
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
@@ -75,6 +76,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::{self, util::DeviceExt};
 use glam::{DVec3, Mat4, Vec3, Vec3Swizzles, Vec4};
 
+use crate::waterways::{self, Waterways};
 use crate::world::{World, flags};
 
 use config::{FloatingOrigin, ScaleConfig};
@@ -332,8 +334,6 @@ pub struct VillagePlace {
     pub road_m: Option<f64>,
     /// It lies by a stream.
     pub by_stream: bool,
-    /// How many of its plots are by water of any kind.
-    pub by_water: usize,
 }
 
 /// A village that the player is trying out.
@@ -353,6 +353,8 @@ pub struct PlayedVillage {
     pub parcel: Option<u32>,
     /// What can be built on, the nearest first.
     pub sites: Vec<settlement::Site>,
+    /// Where boats from its docks could fish, the nearest first.
+    pub grounds: Vec<grounds::Fishing>,
 }
 
 pub struct CdlodRenderer {
@@ -428,6 +430,8 @@ pub struct CdlodRenderer {
     wolves_on: bool,
     packs: Vec<citizens_wolves::Pack>,
     ships: ships::Ships,
+    /// For the rivers there are now (`waters`).
+    waters: std::cell::OnceCell<std::rc::Rc<Waterways>>,
     /// Fishing boats off the villages of the game (`set_boats`).
     boats: boats::Boats,
     /// Birds are shown, and what else is in the air (leaves, butterflies).
@@ -707,6 +711,7 @@ impl CdlodRenderer {
             wolves_on: std::env::var("WOLVES").is_ok_and(|v| v != "0"),
             packs: Vec::new(),
             ships: ships::Ships::default(),
+            waters: std::cell::OnceCell::new(),
             boats: boats::Boats::default(),
             birds_on: std::env::var("BIRDS").is_ok_and(|v| v != "0"),
             birds: birds::Birds::default(),
@@ -844,16 +849,17 @@ impl CdlodRenderer {
         neighbour::settlements_by(world, self.scale.cell_m, &self.settlements, parcel)
     }
 
-    /// Gives every village by water two fisheries, once, and their boats: for the headless tools.
+    /// Gives every village all the docks it can have, once, and their boats: for the headless tools.
     #[cfg(not(target_arch = "wasm32"))]
     fn build_fisheries(&mut self, world: &World) {
+        let mut out = Vec::new();
         for k in 0..self.settlements.len() {
             if self.settlements[k].parcels().iter().any(|p| p.drawn_as() == settlement::Purpose::Fishery) {
                 continue;
             }
             let Some(v) = self.play(world, k) else { continue };
-            let docked = |st: &settlement::Settlement, p: usize| st.parcels()[p].dock.is_some();
-            let plots: Vec<usize> = v.sites.iter().filter(|s| !s.is_field && docked(&self.settlements[k], s.parcel)).map(|s| s.parcel).take(2).collect();
+            let plots: Vec<usize> = v.sites.iter().filter(|s| s.kind == settlement::SiteKind::Shore).map(|s| s.parcel).collect();
+            out.extend(v.grounds.first().map(|g| (k, plots.len() * 2, g.at)));
             let folk = (0..plots.len() as u32 * 2).map(|id| citizens_village::Folk { id: id + 7, trade: citizens_village::Trade::Fisher, home: None });
             self.set_folk(k, folk.collect());
             for p in plots {
@@ -861,8 +867,9 @@ impl CdlodRenderer {
             }
         }
         self.settle_villages();
-        let count = |s: &settlement::Settlement| s.parcels().iter().filter(|p| p.drawn_as() == settlement::Purpose::Fishery).count() * 2;
-        let out: Vec<(usize, usize)> = self.settlements.iter().map(count).enumerate().collect();
+        if out.is_empty() {
+            return; // they are all there
+        }
         self.set_boats(world, &out);
         println!("boats, by village: {out:?}");
         let docks = self.settlements.iter().enumerate().flat_map(|(k, s)| s.parcels().iter().filter(|p| p.drawn_as() == settlement::Purpose::Fishery).filter_map(move |p| Some((k, s, p.dock?.0))));
@@ -872,23 +879,27 @@ impl CdlodRenderer {
         }
     }
 
+    /// All water that carries boats, found out when it is first asked for.
+    fn waters(&self, world: &World) -> std::rc::Rc<Waterways> {
+        self.waters.get_or_init(|| std::rc::Rc::new(waterways::of_world(world, self.scale.cell_m, self.drawn_rivers()))).clone()
+    }
+
     /// Clears a settlement for the game.
     fn play(&mut self, world: &World, settlement: usize) -> Option<PlayedVillage> {
         self.settlements_rev += 1;
+        let ways = self.waters(world);
         let st = self.settlements.get_mut(settlement)?;
         let mut sites = st.clear_for_game();
         sites.extend(st.lay_small_plots(world, self.scale.cell_m));
-        for s in &mut sites {
-            s.by_water = !s.is_field && st.by_water(world, self.scale.cell_m, s.parcel);
-            if s.by_water {
-                st.find_dock(world, self.scale.cell_m, s.parcel);
-            }
-        }
+        let docks = st.lay_docks(world, self.scale.cell_m, &ways.waters);
+        let stages: Vec<glam::DVec2> = docks.iter().filter_map(|s| Some(st.parcels()[s.parcel].dock?.0)).collect();
+        sites.extend(docks);
         st.settle();
         Some(PlayedVillage {
             settlement,
             hearth: st.hearth,
             parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
+            grounds: grounds::within_reach(world, &ways.waters, self.scale.cell_m, &stages),
             sites,
         })
     }
@@ -937,13 +948,12 @@ impl CdlodRenderer {
     }
 
     fn place_of(&self, world: &World, st: &settlement::Settlement) -> VillagePlace {
-        let plan = st.plan(world, self.scale.cell_m);
+        let plan = st.plan(world, self.scale.cell_m, &self.waters(world).waters);
         VillagePlace {
             hearth: st.hearth,
             parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
             road_m: None,
             by_stream: neighbour::by_stream(&self.offer_rivers, st.hearth),
-            by_water: plan.plots.iter().filter(|p| p.1).count(),
             plan,
         }
     }
@@ -1055,14 +1065,8 @@ impl CdlodRenderer {
 
     /// How many fishing boats are out off each settlement; the rest have none.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn set_boats(&mut self, world: &World, out: &[(usize, usize)]) {
-        // From the first landing stage, or from the green where a fishery has none.
-        let from = |k: usize| {
-            let st = self.settlements.get(k)?;
-            let dock = st.parcels().iter().filter(|p| p.drawn_as() == settlement::Purpose::Fishery).find_map(|p| p.dock);
-            Some(dock.map_or(st.hearth, |d| d.0))
-        };
-        self.boats.set(world, self.scale.cell_m, self.scale.relief_scale as f64, &self.heights, out, from);
+    pub fn set_boats(&mut self, world: &World, out: &[(usize, usize, glam::DVec2)]) {
+        self.boats.set(world, self.scale.cell_m, self.scale.relief_scale as f64, &self.heights, out);
     }
 
     /// Says who lives in a settlement (`Folk`), in place of the few to every home there are otherwise.
@@ -1486,6 +1490,7 @@ impl CdlodRenderer {
 
     /// Uploads the river segments and bins them on a coarse grid (synth.wgsl `river_bin`).
     fn upload_rivers(&mut self, device: &wgpu::Device, mut segs: Vec<RiverSegment>) {
+        self.waters.take();
         self.river_count = segs.len() as u32;
         let (w, h) = (self.world_w_cells, self.world_h_cells);
         if segs.is_empty() {

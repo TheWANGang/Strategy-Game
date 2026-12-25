@@ -27,7 +27,7 @@ impl Town {
             (B::Farm, people.div_ceil(8)),
             (B::AnimalFarm, people.div_ceil(24)),
             (B::Orchard, 1),
-            (B::Fishery, 1),
+            (B::Dock, 1),
             (B::WoodcuttersHut, people.div_ceil(24)),
             (B::Church, 1),
             (B::TradingPost, 1),
@@ -69,6 +69,13 @@ impl Town {
             if self.stock().get(good) < a_day * SHORT_DAYS {
                 self.add_stock(good, a_day.div_ceil(2));
             }
+        }
+        // Its boats go wherever is nearest.
+        if self.boats_lie_idle()
+            && let Some(near) = self.fishing_waters().first()
+        {
+            let sent = self.send_to_fish(Some(near.id));
+            debug_assert!(sent.is_ok(), "there is a dock");
         }
         for good in Good::ALL {
             let over = self.stock().get(good).saturating_sub(MOST);

@@ -592,7 +592,6 @@ mod tests {
             ground,
             at: (i32::try_from(id).unwrap_or(0) * 20, 0),
             trees: Permille::ONE,
-            by_water: false,
             within: None,
             spare_m2: 0,
         }

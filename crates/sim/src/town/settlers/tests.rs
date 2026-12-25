@@ -41,7 +41,7 @@ fn full_town() -> County {
     for plot in free {
         let kind = match t.plots.get(plot).expect("there").ground {
             Ground::Village => BuildingKind::House,
-            Ground::Field => BuildingKind::Farm,
+            Ground::Field | Ground::Shore => BuildingKind::Farm,
         };
         let (b, work) = (t.spawn(), kind.labour());
         t.buildings

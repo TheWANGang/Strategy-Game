@@ -134,7 +134,7 @@ the resources available: farm output, for example, will take fertility into acco
 | **Orchard** | Fruit, and a little wood | 4 tree keepers | Needs fruit. The wood doesn't depend on forest. Built automatically |
 | **Animal farm** | Meat, from grain at 3 to 1 | 2 herders | Built automatically |
 | **Huntsman's cabin** | Meat | 3 hunters | Needs hunt, and uses it up. Less with buildings near by |
-| **Fishery** | Meat | 2 fishers | Needs fish, and a plot by water |
+| **Dock** | Meat, once its boats are sent somewhere to fish | 2 fishers | Needs a shore with water that carries boats. Less from further off |
 | **Church** | Community, and basic education | 2 priests who can read | Serves 50 |
 | **Trading post** | Connection, and sending goods to other villages | – | Was the marketplace |
 | **Quarry** | Stone | 10 diggers | Needs stone. Takes a field |
@@ -171,7 +171,7 @@ The clerics' buildings will be described later.
 
 - There is **one village to a parcel**, with its own people, stock and resources.
 - **Resources decide what a village can do.** Each has a rule of its own for where it is found, apart from the
-  deposits of world generation: **fish** by the sea, **hunt** in large forests, **fruit** where summers are warm,
+  deposits of world generation: **fish** in the sea, **hunt** in large forests, **fruit** where summers are warm,
   **stone** in hills, **iron** in some mountains.
 - **Hunt runs out.** It grows back by itself, but once the last game is killed it is gone for good. The others last.
 - **A building that its parcel no longer supports turns to ruins,** and takes up its plot until it is taken down. This
@@ -186,7 +186,7 @@ The clerics' buildings will be described later.
 - **The player picks the spot within the parcel.** The parcel shows how good the ground is, and the streets, plots and
   fields there would be, before anything is paid.
 - **Villages are laid out to fit the land.** Streets follow the contours of hills and stop where it is too steep. By
-  a lake or the sea a street runs along the shore, with plots at the water for fisheries.
+  a lake or the sea a street runs along the shore, with plots at the water. Docks lie where the water carries boats, with a path to them.
 
 ### 11. Goods travel by road
 
