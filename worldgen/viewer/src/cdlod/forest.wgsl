@@ -15,11 +15,45 @@
 // each dab is the object as seen along the ray through the dab's centre. A dab is one
 // depth, one normal, one colour; the light pass shades it once (g_dab: its centre).
 
-// The centre (in pixels) of the dab holding pixel `frag`, on the dab grid anchored at the
-// local point `anchor`.
-fn dab_centre(frag: vec2<f32>, anchor: vec3<f32>) -> vec2<f32> {
+// The pixel corner the dab grid anchored at the local point `anchor` is laid from.
+fn dab_anchor(anchor: vec3<f32>) -> vec2<f32> {
     let c = u.view_proj * vec4<f32>(anchor, 1.0);
-    let a = round(vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * fu.size.xy);
+    return round(vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * fu.size.xy);
+}
+
+// The atlas (things.rs) has a tile for each way a dab grid can lie over the pixels, and a texel
+// for each dab. Texel (k, l) of tile (x, y) is the dab from pixel (x + (k - 1) n, y + (l - 1) n) of
+// the sheet, which lies `fu.sheet.xy` off the screen's.
+
+// A corner of an object's screen box, moved to the object's tile and kept within it.
+fn to_atlas(clip: vec4<f32>, anchor: vec3<f32>) -> vec4<f32> {
+    if fu.atlas.z < 0.5 || all(clip == NO_CLIP) {
+        return clip;
+    }
+    let n = dab_px();
+    let a = dab_anchor(anchor) + fu.sheet.xy;
+    let tile = a - n * floor(a / n);
+    let px = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5) * fu.size.xy + fu.sheet.xy;
+    let at = (tile * fu.atlas.xy + clamp((px - tile) / n + 1.0, vec2<f32>(0.0), fu.sheet.zw)) / (n * fu.atlas.xy);
+    return vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, clip.zw);
+}
+
+// A thing's dab as the G-buffer has it, or the atlas: there `at` is the dab's centre.
+fn thing_dab(p: vec3<f32>, frag: vec2<f32>, depth: f32) -> vec4<f32> {
+    if fu.atlas.z > 0.5 {
+        return dab_pack(p, 1.0, dab_centre(frag, vec3<f32>(0.0)), depth);
+    }
+    return dab_pack(p, 1.0, frag, depth);
+}
+
+// The centre (in screen pixels) of the dab drawn at `frag`: of its texel in the atlas, or of
+// the dab holding that pixel on the grid anchored at `anchor`.
+fn dab_centre(frag: vec2<f32>, anchor: vec3<f32>) -> vec2<f32> {
+    if fu.atlas.z > 0.5 {
+        let tile = floor(frag / fu.atlas.xy);
+        return tile + (floor(frag - tile * fu.atlas.xy) - 0.5) * dab_px() - fu.sheet.xy;
+    }
+    let a = dab_anchor(anchor);
     return a + (floor((frag - a) / dab_px()) + 0.5) * dab_px();
 }
 
@@ -41,12 +75,25 @@ fn ray_from(inv: mat4x4<f32>, frag: vec2<f32>, size: vec2<f32>) -> array<vec3<f3
 struct GOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
-    @location(2) dab: vec4<f32>, // the dab's centre (local m), w = 1
+    @location(2) dab: vec4<f32>, // the dab's centre (frame.wgsl `dab_pack`)
     @builtin(frag_depth) depth: f32,
 }
 
+// A dab in the atlas, which keeps depths as a colour: they outlast the view they were drawn in.
+struct AtlasOut {
+    @location(0) albedo: vec4<f32>,
+    @location(1) normal: vec4<f32>,
+    @location(2) dab: vec4<f32>,
+    @location(3) kept: f32,
+    @builtin(frag_depth) depth: f32,
+}
+
+fn atlas_out(g: GOut) -> AtlasOut {
+    return AtlasOut(g.albedo, g.normal, g.dab, g.depth + fu.atlas.w, g.depth);
+}
+
 // A house hit: normal from its field, material from its painted parts.
-fn shade_house(p: vec3<f32>, h: HouseF, ground: vec2<f32>) -> GOut {
+fn shade_house(p: vec3<f32>, h: HouseF, ground: vec2<f32>, at: vec2<f32>) -> GOut {
     let px = fu.view.y;
     let f = house_frame(h, ground);
     let q = to_house(p, f);
@@ -76,7 +123,7 @@ fn shade_house(p: vec3<f32>, h: HouseF, ground: vec2<f32>) -> GOut {
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, at, o.depth);
     return o;
 }
 
@@ -110,7 +157,7 @@ fn screen_box(vp: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>, k: u32, size: vec2<
     let pad = 2.0 * (dab_px() + 1.0) / size;
     mn = vec3<f32>(mn.xy - pad, mn.z);
     mx = vec3<f32>(mx.xy + pad, mx.z);
-    if any(mx.xy < vec2<f32>(-1.0)) || any(mn.xy > vec2<f32>(1.0)) || mx.z < 0.0 || mn.z > 1.0 {
+    if any(mx.xy < fu.seen.xy) || any(mn.xy > fu.seen.zw) || mx.z < 0.0 || mn.z > 1.0 {
         return NO_CLIP;
     }
     let c = box_corner(k);
@@ -167,9 +214,26 @@ fn part_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PartV {
     return o;
 }
 
+// Whether a part is nowhere near the strip being drawn: most are not, and their box is dear.
+fn part_afar(p: Part) -> bool {
+    if fu.atlas.z < 1.5 {
+        return false;
+    }
+    let c = (u.view_proj * vec4<f32>(p.a.xyz, 1.0)).xy;
+    let far = (2.0 * (p.a.w + p.b.x) + 2.0 * fu.view.y) / u.sun.w * vec2<f32>(1.0, fu.size.x / fu.size.y);
+    return any(c + far < fu.seen.xy) || any(c - far > fu.seen.zw);
+}
+
 @vertex
 fn vs_part(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> PartV {
-    return part_vertex(vi, ii, u.view_proj, fu.size.xy);
+    if part_afar(parts[ii]) {
+        var off: PartV;
+        off.clip = NO_CLIP;
+        return off;
+    }
+    var o = part_vertex(vi, ii, u.view_proj, fu.size.xy);
+    o.clip = to_atlas(o.clip, o.c.xyz);
+    return o;
 }
 
 @vertex
@@ -358,6 +422,7 @@ fn crown_hit(o_far: vec3<f32>, d: vec3<f32>, centre_w: vec3<f32>, r: f32, ry: f3
     var t = 0.0;
     var face = -dl;
     let dens_max = mix(0.18, 0.9, leaf);
+    let near = leaf_sprays(px);
     for (var i = 0; i < 96; i++) {
         if t0 + t > t1 {
             break;
@@ -377,7 +442,20 @@ fn crown_hit(o_far: vec3<f32>, d: vec3<f32>, centre_w: vec3<f32>, r: f32, ry: f3
             h.n = rot_t * face;
             h.rnd = hash2(key, 71u);
             h.ok = true;
-            return h;
+            if near <= 0.0 {
+                return h;
+            }
+            // The cell comes apart into sprays, with gaps that show the cells behind it. (From the
+            // middle of the face, so that rounding never puts a dab on the wrong side of it.)
+            let s = vec3<i32>(floor((pw0 + dl * t - face * 0.5 * LEAF_SPRAY_M) / LEAF_SPRAY_M));
+            let spray = vec2<i32>(s.x ^ (s.z * 73856093), s.y);
+            let rnd = hash2(spray, 74u);
+            if rnd >= 0.38 * near {
+                h.rnd = mix(h.rnd, 1.6 * rnd - 0.55, 0.75 * near);
+                h.n *= 1.0 - 0.6 * near;
+                return h;
+            }
+            h.ok = false;
         }
         // Step into the next cell along the nearest boundary.
         if tm.x < tm.y && tm.x < tm.z {
@@ -485,6 +563,15 @@ fn needle_hit(o_far: vec3<f32>, d: vec3<f32>, r: f32, ry: f32, seed: u32, px: f3
 
 @fragment
 fn fs_part(i: PartV) -> GOut {
+    return part_dab(i);
+}
+
+@fragment
+fn fs_part_atlas(i: PartV) -> AtlasOut {
+    return atlas_out(part_dab(i));
+}
+
+fn part_dab(i: PartV) -> GOut {
     // One dab grid per tree, anchored at its crown.
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, i.c.xyz), fu.size.xy);
     let kind = part_kind(i.b);
@@ -547,7 +634,7 @@ fn fs_part(i: PartV) -> GOut {
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.92);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 

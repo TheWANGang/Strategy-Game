@@ -149,6 +149,11 @@ fn tree_form(sp: u32) -> u32 {
 // A leaf cell (m): the grain of a crown's foliage (forest.wgsl `crown_hit`), never finer
 // than a pixel.
 const LEAF_CELL_M: f32 = 0.9;
+// Close by, the sprays that fill a leaf cell (m), and how far they have come out at this dab (m).
+const LEAF_SPRAY_M: f32 = 0.16;
+fn leaf_sprays(px: f32) -> f32 {
+    return smoothstep(0.105, 0.075, px);
+}
 // The same for needles: a spray is finer than a leaf cluster.
 const NEEDLE_CELL_M: f32 = 0.28;
 

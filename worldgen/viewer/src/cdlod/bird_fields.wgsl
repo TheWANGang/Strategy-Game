@@ -46,27 +46,59 @@ fn bird_vertex(vi: u32, i: BirdF, vp: mat4x4<f32>, size: vec2<f32>) -> BirdV {
     o.a = vec4<f32>(part.a, ra);
     o.b = vec4<f32>(part.b, rb);
     o.who = vec4<u32>(i.who.x, i.who.y, k, select(0u, 1u, part.flat));
+    let e = bird_extent(i, part, px);
+    o.clip = screen_box(vp, i.place.xyz + e[0] * i.place.w, i.place.xyz + e[1] * i.place.w, vi % 6u, size);
+    return o;
+}
+
+// The corners of the box a part lies in, from the bird's middle (in its sizes).
+fn bird_extent(i: BirdF, part: BirdPart, px: f32) -> array<vec3<f32>, 2> {
+    let least = select(0.45, 0.8, part.flat) * px;
+    let ra = max(part.ra, least);
+    let rb = max(part.rb, least);
     let f = bird_frame(i.pose);
     let a = f * part.a;
     let b = f * part.b;
     var lo = min(a, b);
     var hi = max(a, b);
     if part.flat {
-        let a2 = f * (part.a - vec3<f32>(ra, 0.0, 0.0));
-        let b2 = f * (part.b - vec3<f32>(rb, 0.0, 0.0));
+        // (Not `f * (part.a - ...)`: naga 30 makes Metal of that which does not compile.)
+        let a2 = a - f[0] * ra;
+        let b2 = b - f[0] * rb;
         lo = min(lo, min(a2, b2)) - 0.5 * px;
         hi = max(hi, max(a2, b2)) + 0.5 * px;
     } else {
         lo -= max(ra, rb);
         hi += max(ra, rb);
     }
-    o.clip = screen_box(vp, i.place.xyz + lo * i.place.w, i.place.xyz + hi * i.place.w, vi % 6u, size);
-    return o;
+    return array<vec3<f32>, 2>(lo, hi);
+}
+
+// One box round all the parts, to light them in: theirs overlap.
+@vertex
+fn vs_bird_whole(@builtin(vertex_index) vi: u32, i: BirdF) -> @builtin(position) vec4<f32> {
+    let px = fu.view.y / i.place.w;
+    var lo = vec3<f32>(1e9);
+    var hi = vec3<f32>(-1e9);
+    for (var k = 0u; k < BIRD_PARTS; k++) {
+        let part = bird_part(i.who.y, k, i.pose.w, bitcast<f32>(i.who.z), px);
+        if part.ra > 0.0 {
+            let e = bird_extent(i, part, px);
+            lo = min(lo, e[0]);
+            hi = max(hi, e[1]);
+        }
+    }
+    if lo.x > hi.x {
+        return NO_CLIP;
+    }
+    return screen_box(u.view_proj, i.place.xyz + lo * i.place.w, i.place.xyz + hi * i.place.w, vi, fu.size.xy);
 }
 
 @vertex
 fn vs_bird(@builtin(vertex_index) vi: u32, i: BirdF) -> BirdV {
-    return bird_vertex(vi, i, u.view_proj, fu.size.xy);
+    var o = bird_vertex(vi, i, u.view_proj, fu.size.xy);
+    o.clip = to_atlas(o.clip, i.place.xyz);
+    return o;
 }
 
 @vertex
@@ -135,7 +167,7 @@ fn fs_bird(i: BirdV) -> GOut {
     o.normal = vec4<f32>(bird_facing(hit.n, u.sun.xyz) * 0.5 + 0.5, 0.88); // 0.88: lit as people are, with no outline
     let clip = u.view_proj * vec4<f32>(p + u.eye.xyz * 1.2 * fu.view.y, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 

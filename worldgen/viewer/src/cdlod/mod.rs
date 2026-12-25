@@ -4,8 +4,10 @@
 //!   2. forest (forest.rs): forest map, tree parts, prop sites;
 //!   3. shadow map: ground mesh, trees, houses, props seen from the sun;
 //!   4. ground light: every dab lit once against the stored world and the shadow map;
-//!   5. G-buffer: the ground mesh reads its lit dabs; trees, houses, props are traced;
-//!   6. compose (cdlod_light.wgsl): standing things lit per pixel, borders, sky.
+//!   5. G-buffer: trees, houses, props are traced once per dab into an atlas (things.rs), kept
+//!      while the view holds still or pans, and laid down first; the ground mesh round them reads its lit
+//!      dabs, and people, smoke and all else that moves is drawn over both;
+//!   6. compose (cdlod_light.wgsl): borders, weather, sky, and the light on what moves.
 //! Headless tools (snapshots, sweeps, coast evaluation) are in tools.rs.
 
 pub mod borders;
@@ -17,14 +19,23 @@ mod citizens;
 mod citizens_flock;
 mod citizens_railway;
 mod citizens_roads;
+mod citizens_traders;
 mod citizens_village;
+#[cfg_attr(not(feature = "ui"), allow(unused_imports))]
+pub use citizens_village::{Folk, Trade};
 mod citizens_wagons;
 mod citizens_wolves;
 pub mod river_sdf;
+mod neighbour;
+mod lie;
+#[cfg_attr(not(feature = "ui"), allow(unused_imports))]
+pub use neighbour::{LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom};
 mod roads;
 pub mod settlement;
 pub mod shaders;
+mod boats;
 mod ships;
+mod things;
 pub mod weather;
 mod gpu;
 mod forest;
@@ -41,6 +52,9 @@ mod visual_eval;
 #[cfg(not(target_arch = "wasm32"))]
 mod world_eval;
 
+#[cfg_attr(not(feature = "ui"), allow(unused_imports))]
+pub use citizens_traders::{Caravan, Consignment, Freight};
+use forest::{Movers, Onto, Stage};
 use gpu::*;
 #[allow(unused_imports)]
 pub use tools::pick_focus_site;
@@ -111,9 +125,9 @@ const PROP_SIDE: u32 = 288;
 pub const ART_SCALE: u32 = 3;
 /// The smallest dab (m). Closer in, dabs grow on screen instead of showing finer detail, so the
 /// ground, walls, people and fire all flatten out at one resolution. A person is 3.5 m tall.
-/// Keep in step with GROUND_PX_MIN_M in frame.wgsl. Down to just over 1/16 m the ground's lattice
-/// has the points it has at 1/8 m; at 1/16 m it takes four times as many.
-const DAB_MIN_M: f32 = 0.0833;
+/// Keep in step with GROUND_PX_MIN_M in frame.wgsl. Whole pixels never make a dab of 1/32 m or less
+/// of it, where the ground's lattice takes four times as many points.
+const DAB_MIN_M: f32 = 0.0365;
 
 /// Screen pixels per art pixel in this view: whole pixels, so every dab is the same square.
 fn dab_px(half_width_m: f32, out_w: u32) -> u32 {
@@ -155,6 +169,7 @@ struct FrameUniform {
     cam_up: [f32; 4],
     hearth: [f32; 4],
     weather: [[f32; 4]; 2],
+    screen: [f32; 4],
 }
 
 #[repr(C)]
@@ -163,6 +178,16 @@ struct HouseInst {
     pos_yaw: [f32; 4],
     dims: [f32; 4],
     seed: [u32; 4],
+}
+
+/// What things standing on the ground are drawn from, besides the place looked at: while it stays the
+/// same, a pan only moves them.
+#[derive(Clone, Copy, PartialEq)]
+struct ThingsKey {
+    view: [f32; 4],
+    settlements_rev: u32,
+    places_rev: i32,
+    roads: (bool, usize),
 }
 
 /// Settlement ground marks for the terrain and tree shaders, in floating-origin local metres:
@@ -282,6 +307,53 @@ struct ForestUniform {
     view: [f32; 4],  // x: forest layer top (m), y: art pixel (m), z: tree share, w: houses
     size: [f32; 4],  // xy: G-buffer size, zw: shadow map size
     landmarks: [[f32; 4]; 8],
+    // things.rs `Sheet`:
+    atlas: [f32; 4],
+    sheet: [f32; 4],
+    seen: [f32; 4],
+}
+
+/// How far the search for places in a parcel has come.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub enum Looked {
+    More,
+    /// A place; there may be more in the parcel.
+    Found(VillagePlace),
+    /// There is no other.
+    Done,
+}
+
+/// A place where the demo could found a village.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub struct VillagePlace {
+    pub hearth: glam::DVec2,
+    pub parcel: Option<u32>,
+    pub plan: settlement::Plan,
+    /// How long the road to it would be (m), once that is known.
+    pub road_m: Option<f64>,
+    /// It lies by a stream.
+    pub by_stream: bool,
+    /// How many of its plots are by water of any kind.
+    pub by_water: usize,
+}
+
+/// A village that the player is trying out.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+enum Trial {
+    Laid(Box<settlement::Settlement>),
+    Ready(Box<neighbour::Offer>),
+}
+
+/// A village of the demo, ready to be built up.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub struct PlayedVillage {
+    /// Its number, for `set_parcel` and `set_folk`.
+    pub settlement: usize,
+    pub hearth: glam::DVec2,
+    /// The map parcel it lies in.
+    pub parcel: Option<u32>,
+    /// What can be built on, the nearest first.
+    pub sites: Vec<settlement::Site>,
 }
 
 pub struct CdlodRenderer {
@@ -302,6 +374,8 @@ pub struct CdlodRenderer {
     river_segs: Vec<RiverSegment>,
     /// Trees, houses, props and smoke (forest.rs).
     forest: forest::Forest,
+    things: things::Things,
+    things_light_pipeline: wgpu::RenderPipeline,
     /// GPU time per pass (CDLOD_GPU_TIMES, where the adapter has timestamps).
     prof: Option<GpuTimes>,
     /// Ground elevation per world cell (m, before relief scale), for the forest layer's top.
@@ -312,14 +386,38 @@ pub struct CdlodRenderer {
     village_density: f32,
     /// Railways are shown: stands in for the game's industrial age (`set_railways`).
     railways_on: bool,
+    /// The railway builder owns the lines: auto planning stays off.
+    rail_built: bool,
+    /// Stations and overrides waiting for the built lines to be levelled.
+    rail_finish: Option<(Vec<Vec<railway::StationOnLine>>, Vec<Vec<railway::StretchOverride>>)>,
     /// People are shown, and the roads between the villages that they travel.
     pub citizens_on: bool,
+    /// The clock people and beasts go by (s), where it is not the picture's: the game's stands
+    /// still when it is paused.
+    pub people_s: Option<f64>,
     /// Who lives in each settlement and where they go, and the `settlements_rev` it is for.
     life: Vec<citizens_village::Life>,
     life_rev: Option<u32>,
     /// The roads between the settlements, and who is on them.
     roads: Vec<roads::Road>,
     traffic: citizens_roads::Traffic,
+    /// Goods on their way between the demo's villages, for the people who carry them.
+    pub goods: Vec<Consignment>,
+    pub merchants: Vec<Caravan>,
+    traders: citizens_traders::Traders,
+    /// The ways that `traders` knows.
+    trade_ways: Vec<Vec<usize>>,
+    /// Which of the roads join the villages of the demo, while it is played.
+    played_roads: Vec<usize>,
+    /// Villages that the demo could found now (`village_place`).
+    offers: Vec<neighbour::Offer>,
+    /// The one the player is trying out: laid out, and then with its road (`try_village`).
+    trial: Option<Trial>,
+    /// The parcels next door that are free.
+    free_parcels: Vec<u32>,
+    /// The search for one more, and the rivers round there.
+    look: Option<neighbour::Look>,
+    offer_rivers: Vec<RiverSegment>,
     railways: railway::Railways,
     /// Lines planned, waiting for the streams to settle, then for the ground along them.
     rail_survey: Option<railway::Survey>,
@@ -330,12 +428,14 @@ pub struct CdlodRenderer {
     /// Packs of wolves about the villages, with or without People. Not used in the app yet.
     wolves_on: bool,
     packs: Vec<citizens_wolves::Pack>,
-    /// Ox-drawn wagons on the roads, seen with People on.
-    pub wagons_on: bool,
+    /// Ox-drawn wagons on the roads, seen with People on, but not in the game (`roads_on`).
+    wagons_on: bool,
     rounds: Vec<citizens_wagons::Round>,
     /// Whether the ground is drawn with the places they turn at.
     turnings_shown: bool,
     ships: ships::Ships,
+    /// Fishing boats off the villages of the game (`set_boats`).
+    boats: boats::Boats,
     /// Birds are shown, and what else is in the air (leaves, butterflies).
     pub birds_on: bool,
     birds: birds::Birds,
@@ -346,6 +446,9 @@ pub struct CdlodRenderer {
     stations: Vec<settlement::House>,
     /// The shadow map holds trains, so it is made up again next frame.
     movers_shadowed: bool,
+    /// Where people's shadows lay in the last frame, and whether anything bigger moved.
+    people_shadows: Vec<[f32; 3]>,
+    others_moved: bool,
     /// Goes up whenever a settlement changes: the ground drawn under it is kept till then.
     settlements_rev: u32,
     /// Which settlements are still being eased.
@@ -355,7 +458,7 @@ pub struct CdlodRenderer {
     clock: web_time::Instant,
     time_override_s: Option<f32>,
     pub weather: weather::Weather,
-    light_pipeline: wgpu::RenderPipeline,
+    compose: Compose,
     shadow_tex: wgpu::Texture,
     shadow_view: wgpu::TextureView,
     /// The shadow map without what moves by itself: it is kept while the view stands, and
@@ -366,9 +469,15 @@ pub struct CdlodRenderer {
     frame_buf: wgpu::Buffer,
     synth_buf: wgpu::Buffer,
     cached_tile_rect: [f32; 4],
-    cached_shadow_key: [f32; 6],
+    cached_shadow_key: [f32; 7],
+    kept_shadow: Option<KeptShadow>,
     /// What the last frame was drawn from, its clock aside.
     last_inputs: Option<(FrameUniform, Deco, Vec<HouseInst>)>,
+    /// What the things of the last frame were, where the picture lay, and whether trees may be
+    /// missing (forest.rs `Ready::trees_cut`).
+    last_things: Option<(ThingsKey, things::Place, bool)>,
+    /// The railways' standing solids as the last frame drew them.
+    last_tracks: Vec<u8>,
     /// The last frame's `look_key` (`GroundView::same_look`).
     last_look: Option<[f32; 17]>,
     macro_view: Option<wgpu::TextureView>,
@@ -498,7 +607,6 @@ impl CdlodRenderer {
         let ground = ground::Ground::new(device, &scene_bgl, &terrain_shader);
         let river_ground = river_level::RiverGround::new(device, &scene_bgl, &terrain_shader);
 
-        let forest = forest::Forest::new(device, &scene_bgl);
 
         let deco_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod settlement deco"),
@@ -529,32 +637,30 @@ impl CdlodRenderer {
             label: Some("cdlod light"),
             source: wgpu::ShaderSource::Wgsl(shaders::source(1)),
         });
-        let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cdlod light layout"),
-            bind_group_layouts: &[Some(&light_bgl)],
-            immediate_size: 0,
+        let things = things::Things::new(device);
+        let mover_light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cdlod mover light"),
+            source: wgpu::ShaderSource::Wgsl(shaders::light_after_forest().into()),
         });
-        let light_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cdlod light pipeline"),
-            layout: Some(&light_layout),
-            vertex: wgpu::VertexState {
-                module: &light_shader,
-                entry_point: Some("vs_light"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &light_shader,
-                entry_point: Some("fs_light"),
-                targets: &[gbuf_target()],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let forest = forest::Forest::new(
+            device,
+            &scene_bgl,
+            forest::MoverLight { shader: &mover_light_shader, groups: [&light_bgl, things.lit_layout()] },
+        );
+        let things_light_pipeline = light_pipeline(
+            device,
+            &light_shader,
+            [&light_bgl, things.layout()],
+            "cdlod things light pipeline",
+            "fs_things_light",
+            &[],
+        );
+        let compose = Compose {
+            lean: Compose::pipeline(device, &light_shader, [&light_bgl, things.lit_layout()], false, false),
+            fire: Compose::pipeline(device, &light_shader, [&light_bgl, things.lit_layout()], true, false),
+            all: None,
+            shader: light_shader,
+        };
 
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cdlod frame uniform"),
@@ -581,12 +687,17 @@ impl CdlodRenderer {
             heights_pending: None,
             river_segs: Vec::new(),
             forest,
+            things,
+            things_light_pipeline,
             prof: None,
             elev_cells: Vec::new(),
             deco_buf,
             settlements: Vec::new(),
             railways_on: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
+            rail_built: false,
+            rail_finish: None,
             citizens_on: std::env::var("CITIZENS").is_ok_and(|v| v != "0"),
+            people_s: None,
             life: Vec::new(),
             life_rev: None,
             roads: Vec::new(),
@@ -605,12 +716,15 @@ impl CdlodRenderer {
             rounds: Vec::new(),
             turnings_shown: false,
             ships: ships::Ships::default(),
+            boats: boats::Boats::default(),
             birds_on: std::env::var("BIRDS").is_ok_and(|v| v != "0"),
             birds: birds::Birds::default(),
             rail_pending: None,
             rail_ground_buf,
             stations: Vec::new(),
             movers_shadowed: false,
+            people_shadows: Vec::new(),
+            others_moved: false,
             village_density: std::env::var("VILLAGE_DENSITY")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -618,7 +732,7 @@ impl CdlodRenderer {
             clock: web_time::Instant::now(),
             time_override_s: None,
             weather: weather::Weather::from_env(),
-            light_pipeline,
+            compose,
             shadow_tex,
             shadow_view,
             still_shadow_tex,
@@ -627,9 +741,12 @@ impl CdlodRenderer {
             frame_buf,
             synth_buf,
             cached_tile_rect: [f32::NAN; 4],
-            cached_shadow_key: [f32::NAN; 6],
+            cached_shadow_key: [f32::NAN; 7],
+            kept_shadow: None,
             last_inputs: None,
+            last_tracks: Vec::new(),
             last_look: None,
+            last_things: None,
             settlements_rev: 0,
             at_work: Vec::new(),
             eased_to_s: 0.0,
@@ -647,6 +764,16 @@ impl CdlodRenderer {
             wrap_x: false,
             sea_level_m: 0.0,
             starts_world: Vec::new(),
+            goods: Vec::new(),
+            merchants: Vec::new(),
+            traders: citizens_traders::Traders::new(&[], &[], &[]),
+            trade_ways: Vec::new(),
+            played_roads: Vec::new(),
+            offers: Vec::new(),
+            trial: None,
+            free_parcels: Vec::new(),
+            look: None,
+            offer_rivers: Vec::new(),
             g_size: [0, 0],
             out_size: [0, 0],
             g_albedo_view: None,
@@ -663,14 +790,26 @@ impl CdlodRenderer {
         self.macro_view.is_some()
     }
 
+    /// The ground is read back and the streams lie at their levels: the picture is the lasting one.
+    #[cfg(target_arch = "wasm32")]
+    pub fn is_settled(&self) -> bool {
+        self.is_loaded() && self.river_pending.is_none() && self.heights_pending.is_none()
+    }
+
     pub fn reset(&mut self) {
         self.macro_view = None;
         self.river_buf = None;
         self.river_bins_buf = None;
         self.starts_world.clear();
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
+    }
+
+    /// The settlements the railways and people use.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn settlements(&self) -> &[settlement::Settlement] {
+        &self.settlements
     }
 
     pub fn world_size_m(&self) -> (f64, f64) {
@@ -695,13 +834,217 @@ impl CdlodRenderer {
         }
     }
 
-    /// Sets one parcel of a settlement. The game's way in; for now only the tools call it.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// Gets the first settlement ready to be built up by the demo (`Settlement::clear_for_game`).
+    /// `load_world` puts back what was there.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn first_village(&mut self, world: &World) -> Option<PlayedVillage> {
+        // Only the demo's own roads lead out of it.
+        self.settlements.first_mut()?.close_streets();
+        self.play(world, 0)
+    }
+
+    /// Clears a settlement for the game.
+    fn play(&mut self, world: &World, settlement: usize) -> Option<PlayedVillage> {
+        self.settlements_rev += 1;
+        let st = self.settlements.get_mut(settlement)?;
+        let mut sites = st.clear_for_game();
+        sites.extend(st.lay_small_plots(world, self.scale.cell_m));
+        for s in &mut sites {
+            s.by_water = !s.is_field && st.by_water(world, self.scale.cell_m, s.parcel);
+            if s.by_water {
+                st.find_dock(world, self.scale.cell_m, s.parcel);
+            }
+        }
+        st.settle();
+        Some(PlayedVillage {
+            settlement,
+            hearth: st.hearth,
+            parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
+            sites,
+        })
+    }
+
+    /// The parcels next to a village's where another could be founded, to be given one by one to
+    /// `village_place`. Forgets the places found before.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn parcels_next_door(
+        &mut self,
+        world: &World,
+        settlement: usize,
+    ) -> Vec<(u32, glam::DVec2)> {
+        self.offers.clear();
+        self.look = None;
+        self.trial = None;
+        let cell_m = self.scale.cell_m;
+        let parcels = neighbour::next_door(world, cell_m, &self.settlements, settlement);
+        self.free_parcels = parcels.iter().map(|p| p.0).collect();
+        let all = &self.river_segs[..self.river_count as usize];
+        let home = self.settlements.get(settlement).map_or(glam::DVec2::ZERO, |s| s.hearth);
+        self.offer_rivers = neighbour::rivers_near(all, cell_m, home, &parcels);
+        parcels
+    }
+
+    /// Goes on looking for places in one of those parcels where a village could be founded from
+    /// the one in `settlement`: a little at a time, to be asked again next frame till it is done.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn village_place(&mut self, world: &World, settlement: usize, parcel: (u32, glam::DVec2)) -> Looked {
+        let kept: Vec<&roads::Road> = self.played_roads.iter().filter_map(|k| self.roads.get(*k)).collect();
+        let found: Vec<glam::DVec2> = self.offers.iter().map(|o| o.settlement.hearth).collect();
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &kept, found: &found };
+        let mut look = self.look.take().filter(|l| l.parcel() == parcel.0).unwrap_or_else(|| neighbour::Look::new(parcel));
+        match look.step(&on, &mut self.settlements, settlement) {
+            neighbour::Step::More => {
+                self.look = Some(look);
+                Looked::More
+            }
+            neighbour::Step::Done => Looked::Done,
+            neighbour::Step::Found(o) => {
+                let place = VillagePlace { road_m: Some(o.road.length()), ..self.place_of(world, &o.settlement) };
+                self.offers.push(*o);
+                self.look = Some(look);
+                Looked::Found(place)
+            }
+        }
+    }
+
+    fn place_of(&self, world: &World, st: &settlement::Settlement) -> VillagePlace {
+        let plan = st.plan(world, self.scale.cell_m);
+        VillagePlace {
+            hearth: st.hearth,
+            parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
+            road_m: None,
+            by_stream: neighbour::by_stream(&self.offer_rivers, st.hearth),
+            by_water: plan.plots.iter().filter(|p| p.1).count(),
+            plan,
+        }
+    }
+
+    /// How a village would lie at each cell of the parcels that `parcels_next_door` gave.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn ratings(&self, world: &World, parcels: &[(u32, glam::DVec2)]) -> Vec<(glam::DVec2, neighbour::Lies)> {
+        neighbour::ratings(world, self.scale.cell_m, &self.settlements, parcels)
+    }
+
+    /// The village there would be at a place in one of those parcels, as far as there would be one,
+    /// and why it cannot be founded, if it cannot. Its road takes longer (`try_road`).
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn try_village(&mut self, world: &World, at: glam::DVec2) -> (Option<VillagePlace>, Option<neighbour::NoRoom>) {
+        let kept: Vec<&roads::Road> = self.played_roads.iter().filter_map(|k| self.roads.get(*k)).collect();
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &kept, found: &[] };
+        let (st, why) = neighbour::lay_at(&on, &self.settlements, &self.free_parcels, at);
+        let place = st.as_ref().map(|st| self.place_of(world, st));
+        self.trial = st.filter(|_| why.is_none()).map(Trial::Laid);
+        (place, why)
+    }
+
+    /// Finds the road from a village to the one just tried: how long it is (m), if there can be one.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn try_road(&mut self, world: &World, settlement: usize) -> Option<f64> {
+        let Some(Trial::Laid(st)) = self.trial.take() else { return None };
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &[], found: &[] };
+        let offer = neighbour::with_road(&on, &mut self.settlements, settlement, *st).ok()?;
+        let length = offer.road.length();
+        self.trial = Some(Trial::Ready(Box::new(offer)));
+        Some(length)
+    }
+
+    /// Founds the village just tried, as `found_village` does.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn found_tried(&mut self, world: &World) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        let Some(Trial::Ready(offer)) = self.trial.take() else { return None };
+        self.found_offer(world, *offer)
+    }
+
+    /// Lays out a village next door to the first one, the nearest with `plots` plots by its
+    /// streets, or else the one with the most, and the road there, as `found_village` does. It
+    /// takes up to a second or two, so it is for when the game starts.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn neighbour_village(&mut self, world: &World, plots: usize) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        let home = self.settlements.first()?.hearth;
+        let cell_m = self.scale.cell_m;
+        let away = |p: &(u32, glam::DVec2)| (p.1 * cell_m).distance(home);
+        let mut parcels = self.parcels_next_door(world, 0);
+        parcels.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        let room = |o: &neighbour::Offer| o.settlement.room().0;
+        'look: for parcel in parcels {
+            loop {
+                match self.village_place(world, 0, parcel) {
+                    Looked::More => {}
+                    Looked::Found(_) if self.offers.last().is_some_and(|o| room(o) >= plots) => break 'look,
+                    Looked::Found(_) => {}
+                    Looked::Done => break,
+                }
+            }
+        }
+        self.look = None;
+        let best = (0..self.offers.len()).max_by_key(|k| (room(&self.offers[*k]).min(plots), std::cmp::Reverse(*k)))?;
+        self.found_village(world, best)
+    }
+
+    /// Lays out the village at the `place`th of the places found, ready to be built up,
+    /// and the road to it, whose points are returned from the old village to the new.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn found_village(&mut self, world: &World, place: usize) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        if place >= self.offers.len() {
+            return None;
+        }
+        let offer = self.offers.swap_remove(place);
+        self.found_offer(world, offer)
+    }
+
+    fn found_offer(&mut self, world: &World, offer: neighbour::Offer) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        let neighbour::Offer {
+            settlement,
+            road,
+            streets,
+        } = offer;
+        self.offers.clear();
+        self.trial = None;
+        self.starts_world
+            .push(DVec3::new(settlement.hearth.x, 0.0, settlement.hearth.y));
+        self.settlements.push(settlement);
+        for (town, street) in road.towns.into_iter().zip(streets) {
+            self.settlements[town].open_street(street);
+        }
+        let points = road.points.clone();
+        // Who lives there may now go out by the new road.
+        self.life.clear();
+        self.played_roads.push(self.roads.len());
+        self.roads.push(road);
+        let village = self.play(world, self.settlements.len() - 1)?;
+        Some((village, points))
+    }
+
+    /// Sets one parcel of a settlement: the game's way in (town.rs), and the tools'.
+    #[cfg_attr(all(target_arch = "wasm32", not(feature = "ui")), allow(dead_code))]
     pub fn set_parcel(&mut self, settlement: usize, parcel: usize, state: settlement::ParcelState) {
         if let Some(s) = self.settlements.get_mut(settlement) {
             s.set_parcel(parcel, state);
             self.settlements_rev += 1;
         }
+    }
+
+    /// How many fishing boats are out off each settlement; the rest have none.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_boats(&mut self, world: &World, out: &[(usize, usize)]) {
+        let hearth = |k: usize| self.settlements.get(k).map(|s| s.hearth);
+        self.boats.set(world, self.scale.cell_m, self.scale.relief_scale as f64, out, hearth);
+    }
+
+    /// Says who lives in a settlement (`Folk`), in place of the few to every home there are otherwise.
+    /// The travellers between the villages are then left out, and all roads but the demo's own.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_folk(&mut self, settlement: usize, folk: Vec<Folk>) {
+        if let Some(s) = self.settlements.get_mut(settlement) {
+            s.folk = Some(folk);
+            self.life_rev = None;
+        }
+    }
+
+    /// Whether all the roads and who travels them are shown: with people, but not in the game,
+    /// which has only its own road.
+    fn roads_on(&self) -> bool {
+        self.citizens_on && self.settlements.iter().all(|s| s.folk.is_none())
     }
 
     /// Upload immutable macro world fields (including Beven & Kirkby Topographic Wetness Index
@@ -842,6 +1185,13 @@ impl CdlodRenderer {
                 )
             })
             .collect();
+        self.goods.clear();
+        self.merchants.clear();
+        self.boats = boats::Boats::default();
+        self.trade_ways.clear();
+        self.played_roads.clear();
+        self.offers.clear();
+        self.trial = None;
         self.roads = roads::plan(world, self.scale.cell_m, &segs, &mut self.settlements);
         log::info!("cdlod roads: {}", roads::summary(&self.roads));
         for st in &mut self.settlements {
@@ -849,13 +1199,12 @@ impl CdlodRenderer {
             st.lay_to_grass(&self.stock);
         }
         self.packs = if self.wolves_on { citizens_wolves::packs(world, self.scale.cell_m, &segs, &self.settlements) } else { Vec::new() };
-        self.rounds = citizens_wagons::rounds(world, self.scale.cell_m, &segs, &self.roads, &self.settlements);
-        log::info!("cdlod wagons: rounds on {} of {} roads", self.rounds.len(), self.roads.len());
+        self.rounds = if self.wagons_on { self.plan_rounds(world, &segs) } else { Vec::new() };
         self.grow_villages(self.village_density);
         self.settle_villages();
         self.upload_rivers(device, segs);
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
         self.borders
             .load_world(device, queue, world, self.scale.cell_m as f32);
@@ -888,20 +1237,120 @@ impl CdlodRenderer {
         self.dump.frames = 0;
     }
 
+    /// Shows or takes away the wagons (`world`: the one loaded).
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_wagons(&mut self, world: &World, on: bool) {
+        if on && !self.wagons_on {
+            self.rounds = self.plan_rounds(world, &self.river_segs[..self.river_count as usize]);
+        }
+        self.wagons_on = on;
+    }
+
+    fn plan_rounds(&self, world: &World, rivers: &[RiverSegment]) -> Vec<citizens_wagons::Round> {
+        let t0 = web_time::Instant::now();
+        let rounds = citizens_wagons::rounds(world, self.scale.cell_m, rivers, &self.roads, &self.settlements);
+        log::info!("cdlod wagons: rounds on {} of {} roads in {:.0?}", rounds.len(), self.roads.len(), t0.elapsed());
+        rounds
+    }
+
     /// Shows or takes up the railways (`world`: the one loaded).
     pub fn set_railways(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World, on: bool) {
+        if self.rail_built {
+            return;
+        }
         if self.railways_on != on {
             self.railways_on = on;
             self.lay_railways(device, queue, world);
         }
     }
 
+    /// Draws the player's lines. Auto planning stays off until `clear_built_railways`.
+    /// Stations (`pads`) go on at once; track still waits for the ground read.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_built_railways(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _world: &World,
+        paths: Vec<Vec<glam::DVec2>>,
+        stations: Vec<Vec<railway::StationOnLine>>,
+        overrides: Vec<Vec<railway::StretchOverride>>,
+        pads: Vec<railway::StationPad>,
+    ) {
+        self.rail_built = true;
+        self.railways_on = false;
+        self.rail_pending = None;
+        self.rail_survey = None;
+        let preview = self.railways.preview;
+        let ghost = self.railways.ghost.clone();
+        if paths.iter().all(|p| p.len() < 2) {
+            self.rail_finish = None;
+            self.adopt_railways(device, railway::Railways { lines: Vec::new(), pads, preview, ghost });
+            return;
+        }
+        self.railways.pads = pads;
+        self.railways.snap_pad_heights();
+        self.rail_ground_buf = rail_ground_buffer(device, &self.railways.ground_words(self.world_size_m()));
+        self.stations = self.railways.stations();
+        self.cached_tile_rect = [f32::NAN; 4];
+        self.cached_shadow_key = [f32::NAN; 7];
+        self.forest.invalidate();
+        self.ground.forget();
+        self.rail_finish = Some((stations, overrides));
+        self.rail_survey = Some(railway::Survey::from_centrelines(paths));
+        self.step_railways(device, queue, cfg!(not(target_arch = "wasm32")));
+    }
+
+    /// Ghost station and track under the pointer. Track ghosts also mark the ground.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_rail_preview(
+        &mut self,
+        device: &wgpu::Device,
+        preview: Option<railway::StationPad>,
+        ghost: Option<railway::GhostTrack>,
+    ) {
+        let same_ghost = match (&self.railways.ghost, &ghost) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.illegal == b.illegal && a.line.points == b.line.points && a.line.level == b.line.level && a.line.way == b.line.way
+            }
+            _ => false,
+        };
+        if self.railways.preview == preview && same_ghost {
+            return;
+        }
+        let earth = !same_ghost;
+        self.railways.preview = preview;
+        self.railways.ghost = ghost;
+        self.stations = self.railways.stations();
+        self.cached_shadow_key = [f32::NAN; 7];
+        if earth {
+            self.rail_ground_buf = rail_ground_buffer(device, &self.railways.ground_words(self.world_size_m()));
+            self.cached_tile_rect = [f32::NAN; 4];
+            self.forest.invalidate();
+            self.ground.forget();
+        }
+    }
+
+    /// The builder is closed: auto railways may plan again on the next load.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn leave_builder(&mut self) {
+        self.rail_built = false;
+        self.rail_finish = None;
+        self.rail_survey = None;
+        self.rail_pending = None;
+        self.railways.preview = None;
+        self.railways.ghost = None;
+        self.railways.pads.clear();
+    }
+
     /// Plans the lines and asks for the ground along them; none if railways are off.
     fn lay_railways(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
         self.rail_pending = None;
         self.rail_survey = None;
+        self.rail_finish = None;
         self.adopt_railways(device, railway::Railways::default());
-        if !self.railways_on {
+        if self.rail_built || !self.railways_on {
             return;
         }
         self.rail_survey = Some(railway::Survey::new(world, self.scale.cell_m, &self.settlements));
@@ -938,7 +1387,14 @@ impl CdlodRenderer {
         let Some((survey, _)) = self.rail_pending.take() else { return };
         match res {
             Ok(ground) => {
-                let railways = survey.level(bytemuck::cast_slice(&ground));
+                let mut railways = survey.level(bytemuck::cast_slice(&ground));
+                if let Some((stations, overrides)) = self.rail_finish.take() {
+                    railways = railway::finish_built(railways, &stations, &overrides);
+                    railways.pads = self.railways.pads.clone();
+                    railways.preview = self.railways.preview;
+                    railways.ghost = self.railways.ghost.clone();
+                    railways.snap_pad_heights();
+                }
                 log::info!("cdlod railways: {}", railways.summary());
                 self.adopt_railways(device, railways);
             }
@@ -948,14 +1404,22 @@ impl CdlodRenderer {
 
     /// Everything synthesised before is dropped: the earthworks change the ground.
     fn adopt_railways(&mut self, device: &wgpu::Device, railways: railway::Railways) {
-        if railways.lines.is_empty() && self.railways.lines.is_empty() {
+        if railways.lines.is_empty()
+            && self.railways.lines.is_empty()
+            && railways.pads.is_empty()
+            && self.railways.pads.is_empty()
+            && railways.preview.is_none()
+            && self.railways.preview.is_none()
+            && railways.ghost.is_none()
+            && self.railways.ghost.is_none()
+        {
             return;
         }
         self.rail_ground_buf = rail_ground_buffer(device, &railways.ground_words(self.world_size_m()));
         self.stations = railways.stations();
         self.railways = railways;
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
         self.ground.forget();
     }
@@ -1119,7 +1583,7 @@ impl CdlodRenderer {
         }
         self.river_pending = None;
         self.cached_tile_rect = [f32::NAN; 4];
-        self.cached_shadow_key = [f32::NAN; 6];
+        self.cached_shadow_key = [f32::NAN; 7];
         self.forest.invalidate();
         self.ground.forget();
     }
@@ -1214,6 +1678,8 @@ impl CdlodRenderer {
         // The streams' levels, once their ground read is back (browser: a frame or two in).
         if self.river_pending.is_some() {
             self.settle_river_levels(device, false);
+        }
+        if self.rail_survey.is_some() || self.rail_pending.is_some() {
             self.step_railways(device, queue, false);
         }
         self.take_heights(device, false);
@@ -1239,7 +1705,7 @@ impl CdlodRenderer {
             };
             self.g_albedo_view = Some(mk_tex("cdlod g_albedo", wgpu::TextureFormat::Rgba8Unorm));
             self.g_norm_view = Some(mk_tex("cdlod g_normal", wgpu::TextureFormat::Rgba8Unorm));
-            self.g_dab_view = Some(mk_tex("cdlod g_dab", wgpu::TextureFormat::Rgba32Float));
+            self.g_dab_view = Some(mk_tex("cdlod g_dab", wgpu::TextureFormat::Rgba16Float));
             self.g_depth_view = Some(mk_tex("cdlod g_depth", wgpu::TextureFormat::Depth32Float));
             self.g_size = [g_w, g_h];
         }
@@ -1273,8 +1739,7 @@ impl CdlodRenderer {
             .world_size_m(self.world_w_cells, self.world_h_cells);
         // Snap the camera to whole screen pixels, so the world never slides under the pixel
         // grid while panning. Dabs keep their own place in the world at pixel precision.
-        let target_world =
-            snap_to_pixels(target_world, yaw_deg, pitch_deg, half_width_m, out_w, out_h);
+        let (target_world, place) = snap_to_pixels(target_world, yaw_deg, pitch_deg, half_width_m, out_w, out_h);
         let origin = FloatingOrigin::snapped(target_world, 16.0);
         let aspect = out_w as f32 / out_h.max(1) as f32;
         let (view_proj, eye_dir, cam_right, cam_up) =
@@ -1289,9 +1754,19 @@ impl CdlodRenderer {
         // The shadow map moves only in whole shadow texels, in the sun's frame, so its texels
         // stay pinned to the world while panning (stable shadow maps): a window centred
         // exactly on the focus slid its texels under the ground and every shadow edge crawled.
-        let shadow_core_half_m = half_width_m * 1.45;
+        let shadow_wants_m = half_width_m * shadow_reach(sun, cam_right, eye_dir, aspect);
+        // A zoom in play keeps the map for a few frames, in the window it was drawn in.
+        let zooming = self.ground.spread.look > 1
+            && self.last_look.is_some_and(|l| l[0] == yaw_deg && l[2] != half_width_m);
+        let kept = self.kept_shadow.filter(|k| {
+            zooming
+                && !self.cached_shadow_key[0].is_nan()
+                && k.serves(target_world, half_width_m, shadow_wants_m, yaw_deg, self.settlements_rev)
+        });
+        let shadow_core_half_m = kept.map_or(shadow_wants_m * if zooming { ZOOM_SHADOW_ROOM } else { 1.0 }, |k| k.core_half_m);
         let shadow_half_m = shadow_core_half_m * SHADOW_RES as f32 / SHADOW_CORE_RES as f32;
-        let (shadow_world, shadow_cell) = snap_to_shadow_texels(target_world, sun, shadow_core_half_m);
+        let shadow_target = kept.map_or(target_world, |k| k.target);
+        let (shadow_world, shadow_cell) = snap_to_shadow_texels(shadow_target, sun, shadow_core_half_m);
         let shadow_focus = origin.to_local(shadow_world);
         let sun_vp = build_sun_vp(shadow_focus, sun, shadow_half_m);
 
@@ -1325,6 +1800,7 @@ impl CdlodRenderer {
         });
 
         let tile_rebuilt = self.cached_tile_rect != tile_rect;
+        let ground_anew = self.cached_tile_rect[0].is_nan();
         if tile_rebuilt {
             if self.macro_view.is_some() {
                 self.write_synth_params(queue, tile_rect);
@@ -1354,15 +1830,16 @@ impl CdlodRenderer {
         let dt = (time_s - self.eased_to_s).clamp(0.0, 0.25);
         self.eased_to_s = time_s;
         self.at_work.clear();
+        let roads_on = self.roads_on();
         for st in &mut self.settlements {
-            st.show_ways_out(self.citizens_on);
+            st.show_ways_out(roads_on || (st.played));
             let moved = st.ease(dt);
             self.at_work.push(moved);
             self.settlements_rev += u32::from(moved);
         }
 
         // Trees make way for the places wagons turn at.
-        let turnings = self.citizens_on && self.wagons_on;
+        let turnings = roads_on && self.wagons_on;
         self.settlements_rev += u32::from(turnings != self.turnings_shown);
         self.turnings_shown = turnings;
 
@@ -1393,7 +1870,8 @@ impl CdlodRenderer {
             deco.close_town(group0, deco.groups.len());
         }
         // The roads are there for the people on them.
-        for road in self.roads.iter().filter(|_| self.citizens_on) {
+        let shown = |k: usize| roads_on || self.played_roads.contains(&k);
+        for (_, road) in self.roads.iter().enumerate().filter(|(k, _)| shown(*k)) {
             let group0 = deco.groups.len();
             let loc = |p: glam::DVec2| {
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
@@ -1522,23 +2000,24 @@ impl CdlodRenderer {
         };
         let rail_buf = vertex_buf("cdlod rail solids", bytemuck::cast_slice(&rail.solids));
         let (rail_still, rail_all) = (rail.still as u32, rail.solids.len() as u32);
-        let (ships, steam) = if self.warships_on {
+        let (mut ships, steam) = if self.warships_on {
             self.ships.draw(target_world, view_r, art_px_m, time_s as f64, &origin)
         } else {
             Default::default()
         };
         rail.puffs.extend(steam);
+        self.boats.draw(target_world, view_r, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
         let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
         let ship_buf = vertex_buf("cdlod ships", bytemuck::cast_slice(&ships));
         let ship_count = ships.len() as u32;
 
         // People in view. Each place moves its own; all are drawn alike.
-        let mut crowd = citizens::Crowd::new(target_world, half_width_m, art_px_m, time_s as f64, origin);
+        let mut crowd = citizens::Crowd::new(target_world, half_width_m, art_px_m, self.people_s.unwrap_or(f64::from(time_s)), origin);
         if self.citizens_on && crowd.is_seen() {
+            let mut changed = false;
             if self.life_rev != Some(self.settlements_rev) {
                 self.life_rev = Some(self.settlements_rev);
                 self.life.truncate(self.settlements.len());
-                let mut changed = false;
                 for (k, st) in self.settlements.iter().enumerate() {
                     // While work goes on people keep to the ways they know a little longer.
                     let known = self.life.get(k);
@@ -1564,12 +2043,23 @@ impl CdlodRenderer {
                     log::info!("cdlod roads: {} people on the way", self.traffic.count());
                 }
             }
+            let mut ways: Vec<Vec<usize>> = self.goods.iter().map(|g| &g.towns).chain(self.merchants.iter().map(|m| &m.towns)).cloned().collect();
+            ways.sort_unstable();
+            ways.dedup();
+            if changed || ways != self.trade_ways {
+                self.traders = citizens_traders::Traders::new(&self.roads, &self.life, &ways);
+                self.trade_ways = ways;
+            }
             for life in &self.life {
                 life.people(&mut crowd);
             }
-            self.traffic.people(&mut crowd);
+            self.traders.people(&self.goods, &mut crowd);
+            self.traders.merchants(&self.merchants, &mut crowd);
+            if roads_on {
+                self.traffic.people(&mut crowd);
+                self.rounds.iter().filter(|_| self.wagons_on).for_each(|r| r.wagons(&mut crowd));
+            }
             citizens_railway::people(&self.railways, &mut crowd);
-            self.rounds.iter().filter(|_| self.wagons_on).for_each(|r| r.wagons(&mut crowd));
         }
         // What is in the air over the view.
         let mut air = birds::Air::new(target_world, eye_dir, half_width_m, out_w as f32 / out_h.max(1) as f32, art_px_m, time_s as f64, origin);
@@ -1587,7 +2077,7 @@ impl CdlodRenderer {
         if self.citizens_on && hearth[3] > 0.5 {
             let at = glam::DVec2::new(origin.origin_m.x + f64::from(hearth[0]), origin.origin_m.z + f64::from(hearth[2]));
             if let Some(life) = self.life.iter().find(|l| l.middle.distance(at) < 1.0) {
-                fire_heat = life.fire_heat(time_s as f64) as f32;
+                fire_heat = life.fire_heat(crowd.time_s) as f32;
             }
         }
         let citizen_count = crowd.people.len() as u32;
@@ -1629,6 +2119,7 @@ impl CdlodRenderer {
                 w[1][3] = fire_heat * (1.0 - 0.45 * self.weather.rain);
                 w
             },
+            screen: [out_w as f32, out_h as f32, 0.0, 0.0],
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
@@ -1638,12 +2129,15 @@ impl CdlodRenderer {
         let mut timeless = frame;
         timeless.focus[3] = 0.0;
         timeless.weather[1][3] = 0.0; // the fire flares without the ground being lit again
-        let still = !tile_rebuilt
+        let dry = |f: &FrameUniform| FrameUniform { weather: [[0.0; 4]; 2], ..*f };
+        // As still, whatever the weather does: it changes nothing of what stands on the ground.
+        let still_things = !tile_rebuilt
             && self.last_inputs.as_ref().is_some_and(|(f, d, h)| {
-                bytemuck::bytes_of(f) == bytemuck::bytes_of(&timeless)
+                bytemuck::bytes_of(&dry(f)) == bytemuck::bytes_of(&dry(&timeless))
                     && *d == deco
                     && bytemuck::cast_slice::<_, u8>(h) == bytemuck::cast_slice::<_, u8>(&houses)
             });
+        let still = still_things && self.last_inputs.as_ref().is_some_and(|(f, ..)| f.weather == timeless.weather);
         let deco_counts = deco.counts();
         if !still {
             self.last_inputs = Some((timeless, deco, houses));
@@ -1651,7 +2145,19 @@ impl CdlodRenderer {
 
         // Whatever moves by itself and throws a shadow.
         let shadowed_people = if crowd.throws_shadows() { citizen_count } else { 0 };
-        let movers = rail_all > rail_still || shadowed_people > 0 || ship_count > 0 || shadowed_birds > 0;
+        let others_move = rail_all > rail_still || ship_count > 0 || shadowed_birds > 0;
+        let movers = others_move || shadowed_people > 0;
+
+        let moving = Movers {
+            houses: (&house_buf, house_count),
+            trains: (&rail_buf, rail_still..rail_all),
+            puffs: (&puff_buf, rail.puffs.len() as u32),
+            ships: (&ship_buf, ship_count),
+            citizens: (&citizen_buf, citizen_count),
+            birds: (&bird_buf, bird_count),
+            shadowed: [shadowed_people, shadowed_birds],
+        };
+        self.forest.make_ready(device, &moving, rail_still > 0);
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -1700,7 +2206,7 @@ impl CdlodRenderer {
 
         // Trees, houses and props: tree parts round the view and prop sites (forest.rs).
         let forest_top_m = self.max_ground_in(tile_rect) + FOREST_TOP_M + 40.0;
-        let (forest_bg, trees_changed) = self.forest.update(
+        let forest::Ready { bg: forest_bg, trees_changed, parts_changed, places_rev, trees_cut } = self.forest.update(
             device,
             queue,
             &mut encoder,
@@ -1721,6 +2227,8 @@ impl CdlodRenderer {
                 house_count,
                 citizen_count,
                 out: [out_w, out_h],
+                dab_px: dab_px(half_width_m, out_w),
+                reach,
                 hearth,
                 marks: [deco_counts[0], deco_counts[1], self.settlements_rev],
                 has_cover: self.cover_view.is_some(),
@@ -1747,13 +2255,25 @@ impl CdlodRenderer {
             yaw_deg,
             art_px_m,
             shadow_cell[2],
+            shadow_core_half_m,
         ];
-        let shadow_redrawn = trees_changed || self.cached_shadow_key != shadow_key || self.ground.settles();
+        let shadow_redrawn = kept.is_none()
+            && (trees_changed || self.cached_shadow_key != shadow_key || self.ground.settles());
         debug_assert!(!(still && shadow_redrawn && !self.ground.settles()), "the kept light was made with another shadow map");
-        // A moving shadow leaves the ground lit where it lay in the last frame.
-        if !shadow_redrawn && was && !movers && !self.movers_shadowed {
-            self.ground.keep_light(queue);
+        // The ground is lit anew where people's shadows lie or lay in the last frame, and all of
+        // it where anything bigger moves. A zoom's blocks are lit as their looks are renewed.
+        let mut people_shadows = Vec::new();
+        if shadowed_people > 0 {
+            people_shadows = crowd.shadow_circles(sun, 2.0 * shadow_core_half_m / SHADOW_CORE_RES as f32);
         }
+        let shadows_now = people_shadows.len();
+        people_shadows.append(&mut self.people_shadows);
+        if !shadow_redrawn && (was || kept.is_some()) && !others_move && !self.others_moved {
+            self.ground.keep_light(queue, &people_shadows);
+        }
+        people_shadows.truncate(shadows_now);
+        self.people_shadows = people_shadows;
+        self.others_moved = others_move;
         if shadow_redrawn {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod shadow pass"),
@@ -1772,9 +2292,16 @@ impl CdlodRenderer {
             });
             spass.set_bind_group(0, &scene_bg, &[]);
             self.ground.draw_shadow(&mut spass, &gf);
-            self.forest.draw(&mut spass, &forest_bg, &house_buf, house_count, half_width_m, true);
-            self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, true);
+            self.forest.draw(&mut spass, &forest_bg, &house_buf, house_count, half_width_m, Onto::Shadow);
+            self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, 0..rail_still, Onto::Shadow);
             self.cached_shadow_key = shadow_key;
+            self.kept_shadow = Some(KeptShadow {
+                target: target_world,
+                half_width_m,
+                core_half_m: shadow_core_half_m,
+                yaw_deg,
+                settlements_rev: self.settlements_rev,
+            });
         }
         // What moves is drawn over a copy of the kept map.
         if shadow_redrawn || movers || self.movers_shadowed {
@@ -1798,15 +2325,64 @@ impl CdlodRenderer {
                 multiview_mask: None,
             });
             spass.set_bind_group(0, &scene_bg, &[]);
-            self.forest.draw_rail(&mut spass, &forest_bg, &rail_buf, rail_still..rail_all, true);
-            self.forest.draw_citizens(&mut spass, &forest_bg, &citizen_buf, shadowed_people, true);
-            self.forest.draw_ships(&mut spass, &forest_bg, &ship_buf, ship_count, true);
-            self.forest.draw_birds(&mut spass, &forest_bg, &bird_buf, shadowed_birds, true);
+            self.forest.draw_movers(&mut spass, &forest_bg, &moving, half_width_m, Stage::Shadow);
         }
         self.movers_shadowed = movers;
 
         // Ground stage 3: light each dab (after the shadow map).
         self.ground.light(&mut encoder, &scene_bg, &gf, self.prof_c(6));
+
+        // What stands on the ground, traced once per dab (things.rs), and kept while nothing it is
+        // drawn from changes. A pan keeps it too, but for what comes into view.
+        let tracks: &[u8] = bytemuck::cast_slice(&rail.solids[..rail.still]);
+        let same_tracks = self.last_tracks == tracks;
+        if !same_tracks {
+            self.last_tracks = tracks.to_vec();
+        }
+        let things_key = ThingsKey {
+            view: [yaw_deg, pitch_deg, half_width_m, season() as f32],
+            settlements_rev: self.settlements_rev,
+            places_rev,
+            roads: (roads_on, self.played_roads.len()),
+        };
+        // Trees that were missing when their strip was drawn show once the window has moved on.
+        let cut = trees_cut || self.last_things.as_ref().is_some_and(|(.., cut)| *cut);
+        let panned = !ground_anew
+            && !(cut && trees_changed)
+            && self.last_things.as_ref().is_some_and(|(k, p, _)| *k == things_key && p.px != place.px);
+        let since = if still_things && same_tracks && !parts_changed {
+            things::Since::Same
+        } else if panned {
+            things::Since::Panned
+        } else {
+            things::Since::Changed
+        };
+        self.last_things = Some((things_key, place, if since == things::Since::Changed { trees_cut } else { cut }));
+        let sheets = self.things.follow(device, queue, [out_w, out_h], dab_px(half_width_m, out_w), place, since);
+        if sheets.is_none() {
+            self.forest.draws_direct(device);
+        }
+        let draw_things = |pass: &mut wgpu::RenderPass<'_>, bg: &wgpu::BindGroup, onto: Onto| {
+            pass.set_bind_group(0, &scene_bg, &[]);
+            self.forest.draw(pass, bg, &house_buf, house_count, half_width_m, onto);
+            self.forest.draw_rail(pass, bg, &rail_buf, 0..rail_still, onto);
+        };
+        let traced = sheets.as_deref().unwrap_or_default();
+        for (k, sheet) in traced.iter().enumerate() {
+            let bg = self.forest.sheet(device, queue, k, sheet);
+            // The timer spans all of them.
+            let times = render_times(&self.prof, 9).map(|mut t| {
+                t.beginning_of_pass_write_index = t.beginning_of_pass_write_index.filter(|_| k == 0);
+                t.end_of_pass_write_index = t.end_of_pass_write_index.filter(|_| k + 1 == traced.len());
+                t
+            });
+            let times = times.filter(|_| k == 0 || k + 1 == traced.len());
+            if let Some(mut pass) = self.things.begin(&mut encoder, sheet, times) {
+                draw_things(&mut pass, &bg, Onto::Atlas);
+            }
+            self.things.paste(&mut encoder, sheet);
+        }
+        self.things.mark(&mut encoder, traced, self.prof_r(11));
 
         // Pass 2: G-buffer of dabs: material, tone, normal, depth, and each pixel's dab centre.
         let g_albedo_view = self.g_albedo_view.as_ref().unwrap();
@@ -1865,14 +2441,17 @@ impl CdlodRenderer {
                 multiview_mask: None,
             });
             rpass.set_bind_group(0, &scene_bg, &[]);
+            // Things first: the ground they hide is then never shaded.
+            if sheets.is_some() {
+                self.things.draw(&mut rpass);
+                rpass.set_bind_group(0, &scene_bg, &[]);
+            }
             self.ground.draw(&mut rpass, &gf);
-            self.ground.draw_plants(&mut rpass, &gf, half_width_m, art_px_m);
-            self.forest.draw(&mut rpass, &forest_bg, &house_buf, house_count, half_width_m, false);
-            self.forest.draw_rail(&mut rpass, &forest_bg, &rail_buf, 0..rail_all, false);
-            self.forest.draw_citizens(&mut rpass, &forest_bg, &citizen_buf, citizen_count, false);
-            self.forest.draw_ships(&mut rpass, &forest_bg, &ship_buf, ship_count, false);
-            self.forest.draw_birds(&mut rpass, &forest_bg, &bird_buf, bird_count, false);
-            self.forest.draw_puffs(&mut rpass, &forest_bg, &puff_buf, rail.puffs.len() as u32);
+            self.ground.draw_plants(&mut rpass, &gf);
+            if sheets.is_none() {
+                draw_things(&mut rpass, &forest_bg, Onto::Picture);
+            }
+            self.forest.draw_movers(&mut rpass, &forest_bg, &moving, half_width_m, Stage::Picture);
         }
 
         // Pass 3: compose the picture from the G-buffer.
@@ -1895,7 +2474,13 @@ impl CdlodRenderer {
                 wgpu::BindGroupEntry { binding: 9, resource: self.borders.buf.as_entire_binding() },
             ],
         });
+        self.things.light(&mut encoder, &self.things_light_pipeline, &light_bg, self.prof_r(10));
         {
+            let all = self.weather.in_view(half_width_m) || !self.things.lights();
+            if all && self.compose.all.is_none() {
+                let groups = [&self.light_bgl, self.things.lit_layout()];
+                self.compose.all = Some(Compose::pipeline(device, &self.compose.shader, groups, true, true));
+            }
             let mut lpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod light pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1912,12 +2497,24 @@ impl CdlodRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            lpass.set_pipeline(&self.light_pipeline);
+            lpass.set_pipeline(if let Some(all) = self.compose.all.as_ref().filter(|_| all) {
+                all
+            } else if hearth[3] >= 0.5 && art_px_m <= 1.0 {
+                &self.compose.fire
+            } else {
+                &self.compose.lean
+            });
             lpass.set_bind_group(0, &light_bg, &[]);
+            lpass.set_bind_group(1, self.things.lit(), &[]);
             lpass.draw(0..3, 0..1);
+            if !all {
+                lpass.set_bind_group(0, &scene_bg, &[]);
+                lpass.set_bind_group(2, &light_bg, &[]);
+                lpass.set_bind_group(3, self.things.lit(), &[]);
+                self.forest.draw_movers(&mut lpass, &forest_bg, &moving, half_width_m, Stage::Light);
+            }
         }
 
-        self.resolve_gpu_times(&mut encoder);
         queue.submit([encoder.finish()]);
         view_dump::record_frame(
             self,
@@ -2119,9 +2716,12 @@ fn rail_ground_buffer(device: &wgpu::Device, words: &[u32]) -> wgpu::Buffer {
 /// The tree sites round the view: the first lattice cell and the side in cells. A square
 /// that holds the view's ground footprint at any turn, plus room for trees standing just
 /// outside it whose crowns or shadows reach in; it moves in whole steps.
-fn tree_window(target_world: DVec3, half_width_m: f32, aspect: f32, pitch_deg: f32) -> ([i64; 2], u32) {
-    let hw = half_width_m as f64;
-    let hd = hw / aspect.max(0.1) as f64 / (pitch_deg as f64).to_radians().sin().max(0.2);
+fn tree_window(target_world: DVec3, half_width_m: f32, [out_w, out_h]: [u32; 2], pitch_deg: f32) -> ([i64; 2], u32) {
+    // Things are also drawn a little beyond the picture (things.rs).
+    let beyond = things::beyond_px([out_w, out_h], dab_px(half_width_m, out_w)) as f64;
+    let m = half_width_m as f64 * 2.0 / out_w.max(1) as f64;
+    let hw = half_width_m as f64 + beyond * m;
+    let hd = (out_h as f64 * 0.5 + beyond) * m / (pitch_deg as f64).to_radians().sin().max(0.2);
     let r = (hw * hw + hd * hd).sqrt() + 150.0;
     let step = TREE_WINDOW_STEP as f64 * FOREST_SPACING_M;
     let side_cells = ((2.0 * r + step) / FOREST_SPACING_M).ceil() as i64;
@@ -2132,6 +2732,17 @@ fn tree_window(target_world: DVec3, half_width_m: f32, aspect: f32, pitch_deg: f
         c.div_euclid(TREE_WINDOW_STEP) * TREE_WINDOW_STEP - side / 2
     };
     ([snap(target_world.x), snap(target_world.z)], side as u32)
+}
+
+/// Whether every tree that shows over the ground at `corners` (world m) stands in the window.
+fn window_holds(cell0: [i64; 2], side: u32, corners: &[[f32; 2]; 4]) -> bool {
+    const ROOM_M: f64 = 60.0; // a tree shows a way off its foot
+    corners.iter().all(|c| {
+        (0..2).all(|a| {
+            let (at, lo) = (f64::from(c[a]), cell0[a] as f64 * FOREST_SPACING_M);
+            at - ROOM_M >= lo && at + ROOM_M <= lo + f64::from(side) * FOREST_SPACING_M
+        })
+    })
 }
 
 /// Share of the forest drawn as single trees rather than as a canopy height field, by the
@@ -2236,10 +2847,13 @@ impl CdlodRenderer {
         for sy in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
             for sx in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
                 let p0 = at + cam_right * (sx * half_width_m) + cam_up * (sy * hh);
-                let mut t = max_t;
+                // Measured from where the line of sight meets level ground, which from the edges
+                // of a wide view is a long way off.
+                let mid_t = (at.y - p0.y) / eye_dir.y.max(0.2);
+                let mut t = mid_t + max_t;
                 let mut above = (p0 + eye_dir * t).y;
                 let mut met = false;
-                while t >= -max_t {
+                while t >= mid_t - max_t {
                     let p = p0 + eye_dir * t;
                     let (low, high) = band(p.x, p.z);
                     if met && p.y < low {
@@ -2260,7 +2874,104 @@ impl CdlodRenderer {
         if reach.along[0] > reach.along[1] {
             reach.along = [-level, level];
         }
-        reach
+        reach.within([self.world_w_cells as f32 * cell, self.world_h_cells as f32 * cell])
+    }
+}
+
+/// How much wider than the view asks for a shadow map drawn while zooming is, so that it covers
+/// the next few frames too.
+const ZOOM_SHADOW_ROOM: f32 = 1.18;
+
+/// Half the side of the shadow map's window, in half widths of the view: all the ground on
+/// screen lies in it, corners too, whatever the window's shape and the turn.
+fn shadow_reach(sun: Vec3, cam_right: Vec3, eye_dir: Vec3, aspect: f32) -> f32 {
+    let right = (-sun).cross(Vec3::Y).normalize_or(Vec3::X);
+    let up = right.cross(-sun).normalize_or(Vec3::Y);
+    // Half the view's height, laid along the ground.
+    let deep = Vec3::new(eye_dir.x, 0.0, eye_dir.z).normalize_or(Vec3::Z) / (aspect * eye_dir.y.max(0.2));
+    let reach = |axis: Vec3| axis.dot(cam_right).abs() + axis.dot(deep).abs();
+    (reach(right).max(reach(up)) * 1.01).max(1.45)
+}
+
+/// A pipeline of cdlod_light.wgsl that covers the picture.
+fn light_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    [light_bgl, group]: [&wgpu::BindGroupLayout; 2],
+    label: &str,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(light_bgl), Some(group)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_light"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            targets: &[gbuf_target()],
+            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+impl Compose {
+    fn pipeline(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        groups: [&wgpu::BindGroupLayout; 2],
+        fire: bool,
+        all: bool,
+    ) -> wgpu::RenderPipeline {
+        let on = |b| f64::from(u8::from(b));
+        let label = if all { "cdlod light pipeline" } else if fire { "cdlod light pipeline, fire" } else { "cdlod light pipeline, lean" };
+        light_pipeline(device, shader, groups, label, "fs_light", &[("AIR", on(all)), ("FIRE", on(fire)), ("DIRECT", on(all))])
+    }
+}
+
+/// The compose pass (cdlod_light.wgsl `fs_light`), built for what a frame can hold.
+struct Compose {
+    /// Clear air, no fire near, things lit in their atlas: most frames.
+    lean: wgpu::RenderPipeline,
+    fire: wgpu::RenderPipeline,
+    /// Weather, and the closest views: made when first wanted, to keep the start short.
+    all: Option<wgpu::RenderPipeline>,
+    shader: wgpu::ShaderModule,
+}
+
+/// The view that the shadow map was last drawn for.
+#[derive(Clone, Copy)]
+struct KeptShadow {
+    target: DVec3,
+    half_width_m: f32,
+    core_half_m: f32,
+    yaw_deg: f32,
+    settlements_rev: u32,
+}
+
+impl KeptShadow {
+    /// Whether the map still does for a view zoomed a little since: it is covered, and the
+    /// map's texels are not much coarser than its own would be.
+    fn serves(&self, target: DVec3, half_width_m: f32, wants_m: f32, yaw_deg: f32, settlements_rev: u32) -> bool {
+        half_width_m >= 0.78 * self.half_width_m
+            && f64::from(wants_m) + self.target.distance(target) <= f64::from(self.core_half_m)
+            && self.yaw_deg == yaw_deg
+            && self.settlements_rev == settlements_rev
     }
 }
 
@@ -2395,10 +3106,12 @@ fn snap_dry_hearth_site(
     sy: i64,
 ) -> DVec3 {
     let pull = settlement::water_pull(world.manifest.chosen_seed, sx, sy);
-    hearth_site(world, scale, rivers, sx, sy, pull)
+    hearth_site(world, scale, rivers, sx, sy, pull, 0.0, |_, _| true)
 }
 
-/// `snap_dry_hearth_site` for a people with a given pull to water, 0 to 1.
+/// `snap_dry_hearth_site` for a people with a given pull to water, 0 to 1, and to woods (away
+/// from them if it is below 0), who look only at
+/// cells that are `allowed` (the hearth may lie a little outside, by a stream).
 fn hearth_site(
     world: &World,
     scale: &ScaleConfig,
@@ -2406,6 +3119,8 @@ fn hearth_site(
     sx: i64,
     sy: i64,
     pull: f64,
+    woods: f32,
+    allowed: impl Fn(i64, i64) -> bool,
 ) -> DVec3 {
     const REACH: i64 = 9;
     const ROOM: i64 = 3;
@@ -2418,11 +3133,12 @@ fn hearth_site(
             && t.elevation_m[i] - t.sea_level_m > settlement::BUILD_M as f32
     };
     let interest = |x: i64, y: i64, i: usize| {
-        let (mut room, mut n, mut water) = (0.0_f32, 0.0_f32, f32::MAX);
+        let (mut room, mut n, mut water, mut trees) = (0.0_f32, 0.0_f32, f32::MAX, 0.0_f32);
         for dy in -ROOM..=ROOM {
             for dx in -ROOM..=ROOM {
                 n += 1.0;
                 let Some(j) = t.index(x + dx, y + dy) else { continue };
+                trees += f32::from(t.canopy[j]) / 255.0;
                 if dry(x + dx, y + dy, j) {
                     let climb = (t.elevation_m[j] - t.elevation_m[i]).abs();
                     let grade = climb / (scale.cell_m as f32 * ((dx * dx + dy * dy) as f32).sqrt().max(1.0));
@@ -2434,10 +3150,11 @@ fn hearth_site(
         }
         let far = (((x - sx).pow(2) + (y - sy).pow(2)) as f32).sqrt();
         let over_sea = ((t.elevation_m[i] - t.sea_level_m) / 10.0).clamp(0.0, 1.0);
-        3.0 * room / n + 2.2 * pull as f32 / water.max(1.0) + t.moisture[i] + 0.5 * over_sea - 0.15 * far
+        3.0 * room / n + 2.2 * pull as f32 / water.max(1.0) + t.moisture[i] + 0.5 * over_sea - 0.15 * far + woods * trees / n
     };
     let best = (-REACH..=REACH)
         .flat_map(|dy| (-REACH..=REACH).map(move |dx| (sx + dx, sy + dy)))
+        .filter(|(x, y)| allowed(*x, *y))
         .filter_map(|(x, y)| t.index(x, y).filter(|i| dry(x, y, *i)).map(|i| (x, y, interest(x, y, i))))
         .max_by(|a, b| a.2.total_cmp(&b.2))
         .map_or((sx, sy), |b| (b.0, b.1));
@@ -2446,9 +3163,10 @@ fn hearth_site(
     DVec3::new(site.x, 0.0, site.y)
 }
 
-/// Moves `target` (ground plane, canonical metres) to the nearest position whose view puts
-/// every world point at the same place within its screen pixel. Orthographic, so a
-/// whole-pixel camera move is a whole-pixel image move: panning never resamples the world.
+/// Moves `target` (canonical metres) to the nearest position whose view puts every world point at
+/// the same place within its screen pixel, and tells where the picture then lies. Orthographic, so
+/// a whole-pixel camera move is a whole-pixel image move: panning never resamples the world, nor
+/// does the height, which follows the ground (view.rs `settle`).
 fn snap_to_pixels(
     target: DVec3,
     yaw_deg: f32,
@@ -2456,22 +3174,49 @@ fn snap_to_pixels(
     half_width_m: f32,
     out_w: u32,
     out_h: u32,
-) -> DVec3 {
+) -> (DVec3, things::Place) {
     let (sy, cy) = (yaw_deg as f64).to_radians().sin_cos();
-    let sp = (pitch_deg as f64).to_radians().sin();
+    let (sp, cp) = (pitch_deg as f64).to_radians().sin_cos();
     let half_h = half_width_m as f64 * out_h as f64 / out_w.max(1) as f64;
     let ax = 2.0 * half_width_m as f64 / out_w.max(1) as f64; // metres per pixel across
     let ay = 2.0 * half_h / out_h.max(1) as f64 / sp.max(0.05); // ground metres per pixel up
+    let az = ax / cp.max(0.05); // metres of height per pixel up
     let right = DVec3::new(cy, 0.0, -sy);
     let fwd = DVec3::new(-sy, 0.0, -cy);
     let (r, f) = (target.dot(right), target.dot(fwd));
-    let (rs, fs) = ((r / ax).round() * ax, (f / ay).round() * ay);
-    target + right * (rs - r) + fwd * (fs - f)
+    let (nr, nf, ny) = ((r / ax).round(), (f / ay).round(), (target.y / az).round());
+    let at = target + right * (nr * ax - r) + fwd * (nf * ay - f) + DVec3::Y * (ny * az - target.y);
+    let (_, near, far) = config::ortho_depth(half_width_m);
+    let into = fwd * cp - DVec3::Y * sp;
+    let place = things::Place { px: [nr as i64, -(nf + ny) as i64], depth: at.dot(into) / f64::from(far - near) };
+    (at, place)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The corners of the view have shadows too, in a window of any shape and at any turn.
+    #[test]
+    fn the_shadow_map_covers_the_views_corners() {
+        let (b, h) = sun_angles_deg();
+        let (b, h) = (b.to_radians(), h.to_radians());
+        let sun = Vec3::new(h.cos() * b.sin(), h.sin(), -h.cos() * b.cos()).normalize();
+        let half = 300.0;
+        let origin = FloatingOrigin::snapped(DVec3::ZERO, 16.0);
+        for aspect in [2.4, 1.78, 1.6, 1.33, 1.0, 0.56] {
+            for yaw in (0..360).step_by(15) {
+                let (view_proj, eye, right, _) = origin.ortho_view_proj(DVec3::ZERO, yaw as f32, 36.0, half, aspect);
+                let sun_vp = build_sun_vp(Vec3::ZERO, sun, half * shadow_reach(sun, right, eye, aspect));
+                for corner in [[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]] {
+                    let near = view_proj.inverse().project_point3(Vec3::new(corner[0], corner[1], 0.5));
+                    let ground = near - eye * (near.y / eye.y);
+                    let s = sun_vp.project_point3(ground);
+                    assert!(s.x.abs() <= 1.0 && s.y.abs() <= 1.0, "aspect {aspect}, yaw {yaw}: {s}");
+                }
+            }
+        }
+    }
 
     /// After snapping, a world point lands at the same place within its pixel whatever the
     /// target.
@@ -2482,7 +3227,7 @@ mod tests {
         let half_w = 1_700.0_f32;
         let p = DVec3::new(20_123.4, 0.0, 15_876.5);
         let frac = |target: DVec3| {
-            let t = snap_to_pixels(target, 45.0, 36.0, half_w, w, h);
+            let (t, _) = snap_to_pixels(target, 45.0, 36.0, half_w, w, h);
             let o = FloatingOrigin::snapped(t, 16.0);
             let (vp, ..) = o.ortho_view_proj(t, 45.0, 36.0, half_w, w as f32 / h as f32);
             let c = vp * o.to_local(p).extend(1.0);
@@ -2493,7 +3238,7 @@ mod tests {
         for k in 1..20 {
             let b = frac(DVec3::new(
                 20_000.0 + k as f64 * 3.37,
-                0.0,
+                k as f64 * 0.71,
                 16_000.0 - k as f64 * 2.11,
             ));
             let d = (
@@ -2507,17 +3252,40 @@ mod tests {
         }
     }
 
+    /// The picture moves by as many pixels, and as deep, as `Place` says.
+    #[test]
+    fn the_picture_lies_where_its_place_says() {
+        let (w, h, half_w) = (1280_u32, 720_u32, 900.0_f32);
+        let p = DVec3::new(20_123.4, 31.0, 15_876.5);
+        for yaw in [0.0_f32, 45.0, 210.0] {
+            let seen = |target: DVec3| {
+                let (t, place) = snap_to_pixels(target, yaw, 36.0, half_w, w, h);
+                let o = FloatingOrigin::snapped(t, 16.0);
+                let (vp, ..) = o.ortho_view_proj(t, yaw, 36.0, half_w, w as f32 / h as f32);
+                let c = (vp * o.to_local(p).extend(1.0)).as_dvec4();
+                ([(c.x + 1.0) * 0.5 * f64::from(w), (1.0 - c.y) * 0.5 * f64::from(h), c.z], place)
+            };
+            let (a, at_a) = seen(DVec3::new(20_000.0, 12.0, 16_000.0));
+            let (b, at_b) = seen(DVec3::new(20_140.0, 95.0, 15_910.0));
+            for k in 0..2 {
+                let moved = (at_b.px[k] - at_a.px[k]) as f64;
+                assert!(moved != 0.0 && (a[k] - b[k] - moved).abs() < 0.02, "yaw {yaw}: {a:?} {b:?}");
+            }
+            assert!((a[2] - b[2] - (at_b.depth - at_a.depth)).abs() < 1e-6, "yaw {yaw}: {a:?} {b:?}");
+        }
+    }
+
     /// The tree window holds the view's footprint at every turn and keeps its cells while
     /// the camera moves within a step.
     #[test]
     fn tree_window_covers_the_view_and_stays_put() {
         for hw in [150.0f32, 1_500.0, 2_800.0] {
-            let (_, side) = tree_window(DVec3::ZERO, hw, 16.0 / 9.0, 36.0);
+            let (_, side) = tree_window(DVec3::ZERO, hw, [1920, 1080], 36.0);
             let hd = hw as f64 / (16.0 / 9.0) / 36f64.to_radians().sin();
             let reach = (hw as f64).hypot(hd);
             for k in 0..400 {
                 let t = DVec3::new(30_000.0 + k as f64 * 37.3, 0.0, 51_000.0 - k as f64 * 21.7);
-                let (c, s) = tree_window(t, hw, 16.0 / 9.0, 36.0);
+                let (c, s) = tree_window(t, hw, [1920, 1080], 36.0);
                 assert_eq!(s, side);
                 let span = s as f64 * FOREST_SPACING_M;
                 for (v, c0) in [(t.x, c[0]), (t.z, c[1])] {
@@ -2526,8 +3294,8 @@ mod tests {
                 }
             }
         }
-        let a = tree_window(DVec3::new(30_000.0, 0.0, 30_000.0), 1_500.0, 1.5, 36.0);
-        let b = tree_window(DVec3::new(30_010.0, 0.0, 29_990.0), 1_500.0, 1.5, 36.0);
+        let a = tree_window(DVec3::new(30_000.0, 0.0, 30_000.0), 1_500.0, [1500, 1000], 36.0);
+        let b = tree_window(DVec3::new(30_010.0, 0.0, 29_990.0), 1_500.0, [1500, 1000], 36.0);
         assert_eq!(a, b);
         assert_eq!(tree_share(5.0), 1.0);
         assert_eq!(tree_share(40.0), 0.0);

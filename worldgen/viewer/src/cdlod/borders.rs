@@ -62,7 +62,7 @@ impl Borders {
             Some(queue),
             t.width as u32,
             t.height as u32,
-            &t.parcel_id,
+            &with_clear(&t.parcel_id, t.width),
         );
         let mut words = vec![0u32; HEADER + REGION_SLOTS + world.manifest.parcels.len()];
         words[2] = FLAG_ON;
@@ -133,6 +133,33 @@ impl Borders {
             self.words = next;
         }
     }
+}
+
+/// How far a cell's own parcel can be told to reach: what the bits over its id hold.
+const CLEAR_MOST: u32 = 15;
+/// Parcel ids stay under this (cdlod_light.wgsl `PARCEL_ID`).
+const CLEAR_SHIFT: u32 = 28;
+
+/// The parcel map with, over each id, how many cells round it are the same parcel's in every
+/// direction, so that the shader need not look at them. Off the map, its edge goes on.
+fn with_clear(ids: &[u32], width: usize) -> Vec<u32> {
+    let height = ids.len() / width.max(1);
+    let round = |i: usize| {
+        let (x, z) = (i % width, i / width);
+        (z.saturating_sub(1)..(z + 2).min(height))
+            .flat_map(move |z| (x.saturating_sub(1)..(x + 2).min(width)).map(move |x| z * width + x))
+    };
+    let mut clear: Vec<u32> =
+        (0..ids.len()).map(|i| if round(i).all(|k| ids[k] == ids[i]) { CLEAR_MOST } else { 0 }).collect();
+    let spread = |clear: &mut Vec<u32>, i: usize| {
+        if clear[i] > 0 {
+            clear[i] = round(i).map(|k| clear[k] + 1).min().unwrap_or(0).min(clear[i]);
+        }
+    };
+    (0..ids.len()).for_each(|i| spread(&mut clear, i));
+    (0..ids.len()).rev().for_each(|i| spread(&mut clear, i));
+    debug_assert!(ids.iter().all(|id| id >> CLEAR_SHIFT == 0));
+    ids.iter().zip(clear).map(|(id, c)| id | c << CLEAR_SHIFT).collect()
 }
 
 const FLAG_ON: u32 = 1 << 1;
@@ -224,4 +251,34 @@ pub fn smooth_parcel(world: &World, cell_m: f32, x_m: f32, z_m: f32) -> Option<P
         }
     }
     Some(ParcelId(best))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each cell knows the largest square round it that is all one parcel's.
+    #[test]
+    fn a_cell_knows_how_far_its_parcel_reaches() {
+        let (w, h) = (37usize, 29usize);
+        let ids: Vec<u32> = (0..w * h)
+            .map(|i| {
+                let (x, z) = (i % w, i / w);
+                if x * x + z * z < 200 { 1 } else if x > 30 && z > 11 { 2 } else { 0 }
+            })
+            .collect();
+        for (i, got) in with_clear(&ids, w).into_iter().enumerate() {
+            let (x, z) = ((i % w) as i64, (i / w) as i64);
+            let same = |r: i64| {
+                (z - r..=z + r).all(|z| {
+                    (x - r..=x + r).all(|x| {
+                        let (x, z) = (x.clamp(0, w as i64 - 1) as usize, z.clamp(0, h as i64 - 1) as usize);
+                        ids[z * w + x] == ids[i]
+                    })
+                })
+            };
+            let want = (1..=i64::from(CLEAR_MOST)).take_while(|&r| same(r)).count() as u32;
+            assert_eq!((got & !(!0 << CLEAR_SHIFT), got >> CLEAR_SHIFT), (ids[i], want), "cell {x},{z}");
+        }
+    }
 }

@@ -26,19 +26,13 @@ fn citizen_vertex(vi: u32, ii: u32, c: CitizenF, vp: mat4x4<f32>, size: vec2<f32
     let feet = vec3<f32>(c.pos_yaw.x, prop_sites[ii * 2u].x + lift, c.pos_yaw.z);
     let h = c.gait.z;
     let what = c.who.y;
-    var bones = citizen_figure(c.who.x, what & 15u, (what >> 4u) & 15u, what >> 8u, c.gait.x, c.gait.y, u.focus.w, h / fu.view.y);
-    var b = bones[vi / 6u];
+    var bones = citizen_figure(c.who.x, what & 15u, (what >> 4u) & 15u, what >> 8u, c.gait.x, c.gait.y, bitcast<f32>(c.who.z), h / fu.view.y);
+    let b = bone_on_slope(bones[vi / 6u], ii, what >> 8u);
     if b.r <= 0.0 {
         o.clip = NO_CLIP;
         return o;
     }
-    if (what >> 8u) == DRESS_WAGON {
-        // It lies along the ground; people and beasts stand upright on it.
-        let up = normalize(vec2<f32>(1.0, prop_sites[ii * 2u].y));
-        b.c = vec3<f32>(b.c.x * up.x - b.c.y * up.y, b.c.x * up.y + b.c.y * up.x, b.c.z);
-        b.axis = vec3<f32>(b.axis.x * up.x - b.axis.y * up.y, b.axis.x * up.y + b.axis.y * up.x, b.axis.z);
-    }
-    let least = 0.42 * fu.view.y / h; // no part thinner than a dab
+    let least = bone_least(h);
     let r = max(b.r, least);
     let ry = max(b.ry, select(0.0, least, b.kind == PART_SPHEROID));
     o.pos_yaw = vec4<f32>(feet, c.pos_yaw.w);
@@ -49,13 +43,62 @@ fn citizen_vertex(vi: u32, ii: u32, c: CitizenF, vp: mat4x4<f32>, size: vec2<f32
     o.who = vec4<u32>(c.who.x, what >> 8u, b.mat, b.kind | (b.what << 4u));
     let ahead = vec2<f32>(cos(c.pos_yaw.w), sin(c.pos_yaw.w));
     let m = feet + citizen_turned(b.c, ahead) * h;
-    var e = abs(citizen_turned(b.axis, ahead)) * ry + max(r, r2);
+    let e = bone_extent(b, h, ahead);
+    o.clip = screen_box(vp, m - e, m + e, vi % 6u, size);
+    return o;
+}
+
+// A wagon lies along the ground; people and beasts stand upright on it.
+fn bone_on_slope(bone: Bone, ii: u32, dress: u32) -> Bone {
+    var b = bone;
+    if dress == DRESS_WAGON {
+        let up = normalize(vec2<f32>(1.0, prop_sites[ii * 2u].y));
+        b.c = vec3<f32>(b.c.x * up.x - b.c.y * up.y, b.c.x * up.y + b.c.y * up.x, b.c.z);
+        b.axis = vec3<f32>(b.axis.x * up.x - b.axis.y * up.y, b.axis.x * up.y + b.axis.y * up.x, b.axis.z);
+    }
+    return b;
+}
+
+// No part is thinner than a dab (in heights).
+fn bone_least(h: f32) -> f32 {
+    return 0.42 * fu.view.y / h;
+}
+
+// How far a part reaches from its middle (m).
+fn bone_extent(b: Bone, h: f32, ahead: vec2<f32>) -> vec3<f32> {
+    let least = bone_least(h);
+    let r = max(b.r, least);
+    let ry = max(b.ry, select(0.0, least, b.kind == PART_SPHEROID));
+    var e = abs(citizen_turned(b.axis, ahead)) * ry + max(r, max(b.r2, least));
     if b.kind == PART_SPHEROID {
         e = vec3<f32>(r, ry, r);
     }
-    e = e * h + 0.5 * fu.view.y;
-    o.clip = screen_box(vp, m - e, m + e, vi % 6u, size);
-    return o;
+    return e * h + 0.5 * fu.view.y;
+}
+
+// One box round all the parts, to light them in: theirs overlap.
+@vertex
+fn vs_citizen_whole(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, c: CitizenF) -> @builtin(position) vec4<f32> {
+    let h = c.gait.z;
+    let what = c.who.y;
+    var bones = citizen_figure(c.who.x, what & 15u, (what >> 4u) & 15u, what >> 8u, c.gait.x, c.gait.y, bitcast<f32>(c.who.z), h / fu.view.y);
+    let ahead = vec2<f32>(cos(c.pos_yaw.w), sin(c.pos_yaw.w));
+    var lo = vec3<f32>(1e9);
+    var hi = vec3<f32>(-1e9);
+    for (var k = 0u; k < CITIZEN_BONES; k++) {
+        let b = bone_on_slope(bones[k], ii, what >> 8u);
+        if b.r > 0.0 {
+            let m = citizen_turned(b.c, ahead) * h;
+            let e = bone_extent(b, h, ahead);
+            lo = min(lo, m - e);
+            hi = max(hi, m + e);
+        }
+    }
+    if lo.x > hi.x {
+        return NO_CLIP;
+    }
+    let feet = vec3<f32>(c.pos_yaw.x, prop_sites[ii * 2u].x, c.pos_yaw.z);
+    return screen_box(u.view_proj, feet + lo, feet + hi, vi, fu.size.xy);
 }
 
 // From the figure's frame (x ahead, z to its left) to the world's.
@@ -65,7 +108,9 @@ fn citizen_turned(v: vec3<f32>, ahead: vec2<f32>) -> vec3<f32> {
 
 @vertex
 fn vs_citizen(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, c: CitizenF) -> CitizenV {
-    return citizen_vertex(vi, ii, c, u.view_proj, fu.size.xy, 0.0);
+    var o = citizen_vertex(vi, ii, c, u.view_proj, fu.size.xy, 0.0);
+    o.clip = to_atlas(o.clip, o.pos_yaw.xyz);
+    return o;
 }
 
 @vertex
@@ -234,7 +279,7 @@ fn fs_citizen(i: CitizenV) -> GOut {
     // The ground is drawn in dabs a pixel or so proud of its true height.
     let clip = u.view_proj * vec4<f32>(p + u.eye.xyz * 1.2 * fu.view.y, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 

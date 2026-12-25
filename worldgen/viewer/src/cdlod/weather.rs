@@ -40,10 +40,24 @@ impl Weather {
         std::env::var("VIEWER_WEATHER").ok().and_then(|n| Self::preset(&n)).unwrap_or(Self::CLEAR)
     }
 
+    /// Whether anything of it hangs in the air of a view this wide (half width, m).
+    pub(super) fn in_view(&self, half_width_m: f32) -> bool {
+        half_width_m > SKY_GONE_M && [self.cloud, self.rain, self.snow, self.lightning].iter().any(|&x| x > 0.0)
+    }
+
     /// `Frame.weather` and `Frame.weather_ground` (frame.wgsl).
     pub(super) fn uniform(&self) -> [[f32; 4]; 2] {
         [[self.cloud, self.rain, self.snow, self.lightning], [self.wet, self.snow_cover, self.wind, 0.0]]
     }
+}
+
+/// Keep in step with `SKY_GONE_M` in art/weather.wgsl.
+const SKY_GONE_M: f32 = 480.0;
+
+#[cfg(test)]
+#[test]
+fn the_sky_parts_where_the_shader_has_it() {
+    assert!(super::shaders::LIGHT.contains(&format!("const SKY_GONE_M: f32 = {SKY_GONE_M:.1};")));
 }
 
 impl Default for Weather {

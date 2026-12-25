@@ -5,11 +5,13 @@
 //! Two builds, or one build with two shader folders (`VIEWER_SHADER_DIR`), draw the same
 //! pictures exactly when their hashes agree: `tools/perf.py` runs and compares them.
 //!
-//! Options: `--sites start,wood,peak,mouth`, `--zooms 70,300,...` (half widths, m),
-//! `--moves still,pan,zoom,turn`, `--frames 12`, `--size 1920x1080`, `--seed 42`,
+//! Options: `--sites start,wood,peak,mouth` (or `ship`, `flock0`, `pack0`, `rail-train`, `bird-kite`...,
+//! with what they need switched on), `--zooms 70,300,...` (half widths, m),
+//! `--moves still,pan,zoom,turn` (or another of `camera`'s), `--frames 12`, `--size 1920x1080`, `--seed 42`,
 //! `--preset continents`, `--repeat 1`, `--no-hash`, `--dump dir` (raw RGBA frames),
 //! `--fps 60` (the clock's and the moves' step), `--fresh` (forget all that is kept between
-//! frames before each one: what a frame shows must not depend on the frames before it), `--spread 1,1,1` (ground.rs `GroundSpread`).
+//! frames before each one: what a frame shows must not depend on the frames before it), `--spread 1,1,1` (ground.rs `GroundSpread`),
+//! `--regions` (a player's region with its borders, as the app draws it).
 
 use std::fmt::Write as _;
 
@@ -63,8 +65,16 @@ fn camera(kind: &str, f: usize, step: f64, at: DVec3, half: f32) -> (DVec3, f32,
         "whip" => (flung, zoomed(3.0 * s), keyed),
         // Across the view and a little down it: a screen's width in about three seconds.
         "pan" => (at + DVec3::new(0.62, 0.0, 0.16) * half as f64 * t, half, 45.0),
+        // Once round in two seconds, so that the view comes in from every side.
+        "circle" => {
+            let (sin, cos) = (t * std::f64::consts::PI).sin_cos();
+            (at + DVec3::new(sin, 0.0, 1.0 - cos) * 0.5 * half as f64, half, 45.0)
+        }
+        // As "pan", up a slope: the height looked at follows the ground (view.rs `settle`).
+        "climb" => (at + DVec3::new(0.62, 0.11, 0.16) * half as f64 * t, half, 45.0),
         // Twice as close, or as far, in a second.
         "zoom" => (at, (half * 2f32.powf(t as f32)).clamp(MIN_HALF_W_M, MAX_HALF_W_M), 45.0),
+        "zoom-in" => (at, zoomed(-t), 45.0),
         // A zoom and a turn at once, over in a fifth of a second: what is late must catch up.
         "stop" => (at, (half * 2f32.powf(t.min(0.2) as f32)).clamp(MIN_HALF_W_M, MAX_HALF_W_M), 45.0 + 120.0 * t.min(0.2) as f32),
         "turn" => (at, half, 45.0 + 120.0 * t as f32),
@@ -103,7 +113,7 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
     let world_ms = t0.elapsed().as_millis();
     let scale = ScaleConfig::default();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends: wgpu::Backends::PRIMARY,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -138,9 +148,15 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
     };
     let mut json = String::from("{\"frames\":[\n");
     let mut first = true;
+    if args.iter().any(|a| a == "--regions") {
+        let (game, sel) = crate::regions::dummy_game(&world);
+        r.set_borders(&queue, Some(&game), sel, None, false);
+    }
+    // Movers are looked up where the frames' clock has them.
+    r.time_override_s = Some(100.0);
     for _ in 0..repeat {
         for site in &sites {
-            let focus = pick_focus_site(&world, &scale, site);
+            let focus = r.railway_site(site).unwrap_or_else(|| pick_focus_site(&world, &scale, site));
             for &half in &zooms {
                 for kind in &moves {
                     // Two frames where the move starts, so it finds what a player's camera
@@ -148,7 +164,7 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
                     for f in 0..frames + 2 {
                         let k = f.saturating_sub(1);
                         let (mut at, hw, yaw) = camera(kind, k, step, focus, half);
-                        at.y = ground(focus, half);
+                        at.y += ground(focus, half) - focus.y;
                         if fresh {
                             r.ground.forget();
                             r.forest.invalidate();
@@ -158,7 +174,8 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
                         let tc = std::time::Instant::now();
                         r.render_live(&device, &queue, at, hw, yaw, PITCH_DEG, w, h);
                         let cpu = tc.elapsed().as_secs_f64() * 1000.0;
-                        let times = r.gpu_times(&device).ok_or("no gpu times")?;
+                        let times = r.gpu_times(&device, &queue).ok_or("no gpu times")?;
+                        let wall = tc.elapsed().as_secs_f64() * 1000.0;
                         if f < 2 {
                             continue;
                         }
@@ -173,7 +190,7 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
                         }
                         let _ = write!(
                             json,
-                            "{}{{\"site\":\"{site}\",\"half\":{half},\"move\":\"{kind}\",\"f\":{},\"cpu\":{cpu:.3},\"hash\":\"{sum}\",\"gpu\":{{",
+                            "{}{{\"site\":\"{site}\",\"half\":{half},\"move\":\"{kind}\",\"f\":{},\"cpu\":{cpu:.3},\"wall\":{wall:.3},\"hash\":\"{sum}\",\"gpu\":{{",
                             if first { "" } else { ",\n" },
                             f - 2
                         );

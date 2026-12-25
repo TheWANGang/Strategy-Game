@@ -16,9 +16,10 @@ use crate::world::World;
 use super::river_sdf::RiverSegment;
 use super::settlement::{self, House, Land, Plot, Settlement};
 
-/// Fine grid (m), and how far either side of the coarse way it looks.
+/// Fine grid (m), and how far either side of the coarse way it looks: further where the first
+/// leaves no way through, as between two villages with their fields all round them.
 const FINE_M: f64 = 14.0;
-const CORRIDOR_M: f64 = 190.0;
+const CORRIDORS_M: [f64; 2] = [190.0, 550.0];
 /// The slope at which a metre of road costs twice what it does on the level.
 const EASY_GRADE: f64 = 0.09;
 /// Steps to one stretch: what is looked at, and drawn, together.
@@ -102,7 +103,7 @@ pub fn plan(world: &World, cell_m: f64, rivers: &[RiverSegment], towns: &mut [Se
 }
 
 /// The map's cells, by what they cost to cross.
-struct Map<'a> {
+pub(super) struct Map<'a> {
     world: &'a World,
     cell_m: f64,
     size: DVec2,
@@ -112,7 +113,7 @@ struct Map<'a> {
 }
 
 impl<'a> Map<'a> {
-    fn new(world: &'a World, cell_m: f64, rivers: &[RiverSegment]) -> Self {
+    pub(super) fn new(world: &'a World, cell_m: f64, rivers: &[RiverSegment]) -> Self {
         let t = &world.terrain;
         let height = (0..t.width * t.height)
             .map(|i| if settlement::open_water(t, i) { f32::NAN } else { t.elevation_m[i] })
@@ -121,7 +122,8 @@ impl<'a> Map<'a> {
         Self { world, cell_m, size, height, streams: settlement::channel_cells(rivers, cell_m) }
     }
 
-    fn road(&self, rivers: &[RiverSegment], towns: &[Settlement], pair: [usize; 2]) -> Option<(Road, [usize; 2])> {
+    /// The road between two villages, and the street of each that it leaves by.
+    pub(super) fn road(&self, rivers: &[RiverSegment], towns: &[Settlement], pair: [usize; 2]) -> Option<(Road, [usize; 2])> {
         let [from, to] = pair.map(|k| towns[k].road_ends());
         let grid = Grid { corner: DVec2::ZERO, step: self.cell_m, w: self.size.x as i64, h: self.size.y as i64 };
         let cells = |ends: &[(usize, DVec2)]| ends.iter().filter_map(|e| grid.cell(e.1)).collect::<Vec<_>>();
@@ -131,7 +133,7 @@ impl<'a> Map<'a> {
             let wet = if self.streams.contains(&(x, y)) { 220.0 } else { 0.0 };
             (!b.is_nan()).then(|| m * slope(if a.is_nan() { 0.0 } else { (b - a).abs() / m }) + wet)
         })?;
-        self.refine(rivers, towns, pair, &way, &from, &to)
+        CORRIDORS_M.into_iter().find_map(|m| self.refine(rivers, towns, pair, &way, [&from, &to], m))
     }
 
     /// The road along the coarse `way`, on the ground as it is drawn.
@@ -141,27 +143,27 @@ impl<'a> Map<'a> {
         towns: &[Settlement],
         pair: [usize; 2],
         way: &[DVec2],
-        from: &[(usize, DVec2)],
-        to: &[(usize, DVec2)],
+        [from, to]: [&[(usize, DVec2)]; 2],
+        corridor_m: f64,
     ) -> Option<(Road, [usize; 2])> {
         const FREE: u8 = 1;
         const STREAM: u8 = 2;
         const BLOCKED: u8 = 4;
         let ends = || from.iter().chain(to).map(|e| e.1);
         let all = || way.iter().copied().chain(ends());
-        let lo = all().fold(DVec2::INFINITY, DVec2::min) - CORRIDOR_M - FINE_M;
-        let hi = all().fold(DVec2::NEG_INFINITY, DVec2::max) + CORRIDOR_M + FINE_M;
+        let lo = all().fold(DVec2::INFINITY, DVec2::min) - corridor_m - FINE_M;
+        let hi = all().fold(DVec2::NEG_INFINITY, DVec2::max) + corridor_m + FINE_M;
         let size = ((hi - lo) / FINE_M).ceil();
         let grid = Grid { corner: lo, step: FINE_M, w: size.x as i64, h: size.y as i64 };
         let mut state = vec![0_u8; (grid.w * grid.h) as usize];
         for w in way.windows(2) {
             let n = (w[0].distance(w[1]) / 60.0).ceil() as u32;
             for k in 0..=n {
-                grid.disc(w[0].lerp(w[1], f64::from(k) / f64::from(n)), CORRIDOR_M, |i| state[i] |= FREE);
+                grid.disc(w[0].lerp(w[1], f64::from(k) / f64::from(n)), corridor_m, |i| state[i] |= FREE);
             }
         }
         for e in ends() {
-            grid.disc(e, CORRIDOR_M, |i| state[i] |= FREE);
+            grid.disc(e, corridor_m, |i| state[i] |= FREE);
         }
         let land = Land::within(self.world, self.cell_m, rivers, lo, hi);
         for c in &land.streams {

@@ -16,6 +16,10 @@
 //! - **Streets** go over the bridge, along both banks and inland, by the easiest ground
 //!   (least-cost roads, after Emilien et al. 2012, *Procedural generation of villages on
 //!   arbitrary terrains*). One that meets a stream bridges it square on.
+//!   Up a hillside, where those would climb too much, they are planned with the whole slope in view,
+//!   along the contours and round hairpins, and none goes on where it is too steep (`lie.rs`).
+//! - **The shore** of a lake or the sea near by has a street along it, as far back as leaves room
+//!   for a row of plots at the water.
 //! - **Promenades** pave the bank in the middle of a town, behind a low stone edge.
 //! - **The square** lies at the middle, with plots fronting it on every side; the hall stands
 //!   on one of them and the market on another.
@@ -41,6 +45,8 @@
 
 use glam::DVec2;
 
+use super::citizens_village::Folk;
+use super::lie::{Lie, WATERFRONT_M};
 use super::river_sdf::{RiverSegment, drawn_at, gnoise};
 use crate::world::{Terrain, World, flags};
 
@@ -270,7 +276,8 @@ impl House {
         let built = up.min(down).min(on.built).clamp(0.0, 1.0);
         // Neighbours of one age still do not fall in step.
         let pace = 0.75 + 0.6 * hash01(self.seed, self.kind as u32, 41) as f32;
-        let ruin = (1.0 - on.condition).clamp(0.0, 1.0).powf(pace);
+        // (What is laid out as a heap is one from the start: `spoil`.)
+        let ruin = (1.0 - on.condition).clamp(0.0, 1.0).powf(pace).max(self.ruin);
         let mut out = House { built, ruin, ..*self };
         match self.kind {
             Kind::Hedge => {
@@ -279,8 +286,8 @@ impl House {
                 out.width *= (0.45 + 0.55 * built) * (1.0 + 0.6 * ruin) * slips;
                 out.wall_m *= (0.35 + 0.65 * built) * (1.0 + 0.7 * ruin) * slips;
             }
-            // Laid course on course from below the ground.
-            Kind::Quay => out.wall_m = out.wall_m * built - 0.6 * (1.0 - built),
+            // Laid course on course from below the ground; given up, it slumps.
+            Kind::Quay => out.wall_m = out.wall_m * built * (1.0 - 0.5 * ruin) - 0.6 * (1.0 - built),
             _ => {}
         }
         out
@@ -413,6 +420,61 @@ pub enum Purpose {
     Square,
     /// Worked in one of many ways (`Farm`), in time with ricks and a barn.
     Farmland,
+    /// Fenced grass with a barn, and in time a flock on it.
+    Pasture,
+    /// Fruit trees in rows, with a barn.
+    Orchard,
+    /// A stone church with a tower, in its own hedged yard.
+    Church,
+    /// A woodcutter's hut, with an open shed and stacked timber.
+    Woodcutter,
+    /// A huntsman's lodge, with a smokehouse and a fenced run for the dogs.
+    Huntsman,
+    /// The same lodge, and a landing stage at the water where there is some near.
+    Fishery,
+    /// A household's plot whose cottage makes way for a house of two storeys.
+    Townhouse,
+    /// A stone brewhouse, a malt kiln with a tall pointed roof, and a row or two of hops.
+    Brewery,
+    /// A long inn of two storeys, set back behind a paved court with awnings.
+    Alehouse,
+    /// A pit cut in steps into the ground, with stacks of dressed stone. On a field or a plot.
+    Quarry,
+    /// An open shop front under an upper storey, and stacks of what is worked behind it.
+    Workshop,
+    /// A shaft under its windlass, a tall headhouse, and heaps of spoil. On a field or a plot.
+    Mine,
+    /// A low slated forge with a tall smoking stack, and an open shed.
+    Blacksmith,
+    /// A timbered hall under slate with a little bell tower at its end, behind a paved yard.
+    Schoolhouse,
+    /// A thatched barn, an open shed for the press, casks, and a few apple trees behind.
+    CiderPress,
+    /// A field given up for a paved lane and the small plots along it (`lay_small_plots`).
+    Urban,
+}
+
+impl Purpose {
+    /// A family lives there.
+    pub(super) fn is_home(self) -> bool {
+        matches!(self, Purpose::Residential | Purpose::Townhouse)
+    }
+}
+
+/// A parcel the game can build on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Site {
+    /// Its number, for `Settlement::set_parcel`.
+    pub parcel: usize,
+    /// Open land, not a plot along a street.
+    pub is_field: bool,
+    /// For one of a field's small plots: that field.
+    pub within: Option<usize>,
+    pub middle: DVec2,
+    /// A stream, a lake or the sea is near (`by_water`).
+    pub by_water: bool,
+    /// The corners of its land, in turn.
+    pub outline: Vec<DVec2>,
 }
 
 /// What the game holds for a parcel: all that ever needs saving or sending.
@@ -430,7 +492,17 @@ impl ParcelState {
     pub fn sound(purpose: Purpose, level: u8) -> Self {
         Self { purpose, level, condition: 100 }
     }
+
+    /// The level it is drawn at, 0 to 1. A townhouse starts from a finished cottage.
+    fn drawn_level(&self) -> f32 {
+        let level = f32::from(self.level) / 100.0;
+        if self.purpose == Purpose::Townhouse && self.level > 0 { COTTAGE_AT + (1.0 - COTTAGE_AT) * level } else { level }
+    }
 }
+
+/// The level at which a cottage and what goes with it are finished, and nothing has begun to
+/// take its place (`build_home`).
+const COTTAGE_AT: f32 = 0.45;
 
 /// Things that stand on the ground and marks upon it, drawn together.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -480,6 +552,10 @@ pub struct Parcel {
     hall: Option<Rect>,
     /// For a field: the street it is reached from over dry ground, and the point of it.
     pub(super) way_in: Option<(usize, usize)>,
+    /// For a field: the lane through it if it is urbanised, and the stretch of that with plots.
+    lane: Option<(usize, [DVec2; 2])>,
+    /// Where a fishery's landing stage would lie, and along which way.
+    pub(super) dock: Option<(DVec2, f64)>,
     /// A field left to grass, for these (citizens_flock.rs).
     grass: Option<Stock>,
     pub(super) seed: u32,
@@ -510,7 +586,7 @@ impl Parcel {
         let (street, hall, pieces) = (None, None, Pieces::default());
         // What is ploughed up among the houses is small.
         let farm = [Farm::Garden, Farm::Orchard, Farm::Strips, Farm::Pasture][(hash01(seed, 0, 95) * 4.0) as usize];
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, grass: None, seed, village: 0, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, lane: None, dock: None, grass: None, seed, village: 0, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
     }
 
     /// The sides of its land in its own frame: outward, distance from the middle.
@@ -580,9 +656,28 @@ impl Parcel {
         self.state.level > 0
     }
 
-    /// What grazes it, if it is pasture and not ploughed.
+    /// What grazes it, if it is pasture and not ploughed. The game's animal farms keep sheep.
     pub(super) fn stock(&self) -> Option<Stock> {
-        self.grass.filter(|_| self.shown.purpose == Purpose::Farmland)
+        match self.shown.purpose {
+            Purpose::Pasture => Some(self.grass.unwrap_or(Stock::Sheep)),
+            Purpose::Farmland => self.grass,
+            _ => None,
+        }
+    }
+
+    /// There is a flock on it: not before the game's animal farms are finished.
+    pub(super) fn has_flock(&self) -> bool {
+        self.stock().is_some() && self.is_shown() && (self.shown.purpose != Purpose::Pasture || self.is_whole())
+    }
+
+    /// Built up all the way, as drawn.
+    pub(super) fn is_whole(&self) -> bool {
+        self.shown.level >= 1.0
+    }
+
+    /// What it is drawn as.
+    pub(super) fn drawn_as(&self) -> Purpose {
+        self.shown.purpose
     }
 
     /// In use, as drawn.
@@ -593,9 +688,16 @@ impl Parcel {
     /// Moves what is drawn on towards its state, `dt` seconds' worth. True if it changed. For
     /// a new purpose the old pieces are cleared away first.
     fn ease(&mut self, dt: f32) -> bool {
+        let homes = self.shown.purpose.is_home() && self.state.purpose.is_home();
+        let swapped = homes && self.shown.purpose != self.state.purpose && self.shown.level <= COTTAGE_AT + 0.01;
+        if swapped {
+            // The cottage is the same in both, and stays while the house is built.
+            self.shown.purpose = self.state.purpose;
+            self.build();
+        }
         let same = self.shown.purpose == self.state.purpose;
-        let goal = if same { f32::from(self.state.level) / 100.0 } else { 0.0 };
-        let mut moved = glide(&mut self.shown.level, goal, 0.06, dt);
+        let goal = if same { self.state.drawn_level() } else { 0.0 };
+        let mut moved = glide(&mut self.shown.level, goal, 0.06, dt) || swapped;
         let condition = f32::from(self.state.condition) / 100.0;
         if self.shown.level > 0.0 {
             if same {
@@ -615,10 +717,36 @@ impl Parcel {
     fn build(&mut self) {
         let mut out = Pieces::default();
         match self.shown.purpose {
-            Purpose::Residential => build_home(&mut out, self),
+            Purpose::Residential | Purpose::Townhouse => build_home(&mut out, self),
             Purpose::Market => build_market(&mut out, self),
             Purpose::Square => build_square(&mut out, self),
             Purpose::Farmland => build_farmland(&mut out, self),
+            Purpose::Pasture => {
+                let land = self.land.iter().map(|(at, _)| (*at, true)).collect();
+                build_farmland(&mut out, &Self { grass: self.stock(), farm: Farm::Pasture, land, ..self.clone() });
+            }
+            Purpose::Orchard => build_farmland(&mut out, &Self { grass: None, farm: Farm::Orchard, ..self.clone() }),
+            Purpose::Church => build_nave(&mut out, &self.rect, self.seed, 0.05),
+            Purpose::Woodcutter => build_woodcutter(&mut out, self),
+            Purpose::Huntsman => build_huntsman(&mut out, self),
+            Purpose::Fishery => {
+                build_huntsman(&mut out, self);
+                out.houses.extend(self.dock.map(|(at, yaw)| landing_stage(at, yaw, self.seed)));
+            }
+            Purpose::Brewery => build_brewery(&mut out, self),
+            Purpose::Alehouse => build_alehouse(&mut out, self),
+            Purpose::Quarry => build_quarry(&mut out, self),
+            Purpose::Workshop => build_workshop(&mut out, self),
+            Purpose::Mine => build_mine(&mut out, self),
+            Purpose::Blacksmith => build_blacksmith(&mut out, self),
+            Purpose::Schoolhouse => build_schoolhouse(&mut out, self),
+            Purpose::CiderPress => build_cider_press(&mut out, self),
+            Purpose::Urban => {
+                if let Some((_, [a, b])) = self.lane {
+                    let lane = Rect { c: a.lerp(b, 0.5), yaw: angle(b - a), half: DVec2::new(a.distance(b) * 0.5, STREET_HALF_M) };
+                    push_ground(&mut out, &lane, PlotKind::Paved, DVec2::ZERO, lane.half, 0.3);
+                }
+            }
         }
         self.pieces = out;
     }
@@ -633,6 +761,8 @@ pub(super) struct Street {
     least: usize,
     /// A road leaves by it.
     way_out: bool,
+    /// It goes into a field, for when that is urbanised. No road leaves by it.
+    in_field: bool,
     /// The street it leaves, and the point it leaves it at.
     pub(super) leaves: Option<(usize, usize)>,
     /// The trodden bank beside it, with the point each stretch leads to.
@@ -662,6 +792,16 @@ struct Crossing {
 /// How far a settlement that grows by itself has grown when its last plot is taken.
 const FULL_AT: f32 = 0.85;
 
+/// A settlement in outline.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub struct Plan {
+    pub green: Vec<DVec2>,
+    pub streets: Vec<Vec<DVec2>>,
+    /// The plots along the streets, and whether each is by water.
+    pub plots: Vec<(Vec<DVec2>, bool)>,
+    pub fields: Vec<Vec<DVec2>>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settlement {
     pub hearth: DVec2,
@@ -669,9 +809,11 @@ pub struct Settlement {
     crossings: Vec<Crossing>,
     /// One per riverside street.
     promenades: Vec<Pieces>,
-    /// The square, then the plots in their rows (`rows` of them), then the fields.
+    /// The square, then the plots in their rows (`rows` of them), then the fields (`tilled`), then
+    /// the small plots in those, if the game plays it.
     parcels: Vec<Parcel>,
     rows: usize,
+    tilled: usize,
     /// How much of a town it is, 0 to 1: the share of its plots in use.
     size: f32,
     /// `size` as drawn.
@@ -682,6 +824,10 @@ pub struct Settlement {
     pub landmark_tree: Option<DVec2>,
     /// Points along the streams among it, with their half-widths.
     streams: Vec<(DVec2, f64)>,
+    /// The game builds it up (`clear_for_game`): a path is worn to every field in use.
+    pub(super) played: bool,
+    /// Who lives here, if the game says. If not, a few to every home.
+    pub(super) folk: Option<Vec<Folk>>,
 }
 
 impl Settlement {
@@ -690,6 +836,88 @@ impl Settlement {
         let Some(p) = self.parcels.get_mut(parcel) else { return };
         p.state = ParcelState { level: state.level.min(100), condition: state.condition.min(100), ..state };
         self.join_up();
+    }
+
+    /// Empties it for the game to build up: a market about the well at the middle, plots along the streets
+    /// and cornfields round them, all unused. Returns what can be built on, the nearest first.
+    pub fn clear_for_game(&mut self) -> Vec<Site> {
+        let rows = self.rows;
+        self.played = true;
+        for (i, p) in self.parcels.iter_mut().enumerate() {
+            p.state = match i {
+                0 => ParcelState::sound(Purpose::Square, 14),
+                i if i <= rows => ParcelState::sound(Purpose::Residential, 0),
+                _ => ParcelState::sound(Purpose::Farmland, 0),
+            };
+            if i == 0 {
+                p.hall = None; // nobody has built one
+                p.build();
+            } else if i > rows {
+                p.grass = None;
+                p.farm = [Farm::Strips, Farm::Closes, Farm::Grain][(hash01(p.seed, 0, 96) * 3.0) as usize];
+                p.build();
+            }
+        }
+        self.landmark_tree = None; // it hides the market
+        self.hold_market();
+        self.join_up();
+        self.settle();
+        let mut order: Vec<usize> = (1..self.parcels.len()).collect();
+        order.sort_by(|a, b| self.parcels[*a].taken.total_cmp(&self.parcels[*b].taken));
+        let site = |parcel: usize| {
+            let p = &self.parcels[parcel];
+            let outline = if p.land.is_empty() {
+                p.rect.corners().to_vec()
+            } else {
+                p.land.iter().map(|(q, _)| p.rect.at(q.x, q.y)).collect()
+            };
+            Site { parcel, is_field: parcel > rows, within: None, middle: p.rect.c, by_water: false, outline }
+        };
+        order.into_iter().map(site).collect()
+    }
+
+    /// Paves the green and sets up stalls along its sides, that sell towards the middle. They keep
+    /// clear of every street, drawn or not, since the roads to other villages come in by those.
+    fn hold_market(&mut self) {
+        let s = HOUSE_SCALE;
+        let (length, width) = (3.3 * s, 2.5 * s);
+        let green = &self.parcels[0];
+        let (on, seed) = (green.rect, green.seed);
+        let half = on.half.max(DVec2::new(12.0, 6.5) * s);
+        let row = half.y - width * 0.5 - 0.8 * s;
+        let end = half.x - width * 0.5 - 0.8 * s;
+        // Where each stands, how it is turned and the side it sells from.
+        let along = (-3..=3).map(|k| f64::from(k) * 4.4 * s).filter(|x| x.abs() + length < end);
+        let mut places: Vec<(DVec2, f64, f32)> = along.flat_map(|x| [(DVec2::new(x, -row), 0.0, 1.0), (DVec2::new(x, row), 0.0, -1.0)]).collect();
+        for y in [-2.3 * s, 2.3 * s] {
+            let turn = std::f64::consts::FRAC_PI_2;
+            places.extend([(DVec2::new(-end, y), turn, -1.0), (DVec2::new(end, y), turn, 1.0)]);
+        }
+        let well: Vec<DVec2> = green.pieces.houses.iter().map(|h| h.pos).collect();
+        let is_free = |at: DVec2| {
+            let far = |p: &DVec2, m: f64| p.distance(at) > m;
+            self.streets.iter().flat_map(|t| &t.points).all(|p| far(p, 3.6 * s))
+                && self.streams.iter().all(|(p, hw)| far(p, hw + 4.0 * s))
+                && self.parcels[1..].iter().all(|p| p.distance(at) > 2.0 * s)
+                && well.iter().chain(&self.landmark_tree).all(|p| far(p, 4.2 * s))
+                && far(&self.hearth, 5.5 * s)
+        };
+        let mut stalls = Pieces::default();
+        for (k, (at, turn, door_side)) in (0u32..).zip(places) {
+            let r = |salt: u32| hash01(seed, k, 110 + salt) - 0.5;
+            let at = at + DVec2::new(r(0), r(1)) * 0.7 * s;
+            if !is_free(on.at(at.x, at.y)) {
+                continue;
+            }
+            let v = Volume { x: at.x, y: at.y, turn: turn + r(2) * 0.16, length, width, wall: (2.05 + 0.3 * r(3)) * s, pitch: 0.3 };
+            push_volume(&mut stalls, &on, &v, House { kind: Kind::Stall, door_side, seed: seed ^ (k + 1).wrapping_mul(0x85EB_CA77), ..PLAIN });
+        }
+        let green = &mut self.parcels[0].pieces;
+        for p in green.plots.iter_mut().filter(|p| p.kind == PlotKind::Paved) {
+            p.span = Span::from(0.0);
+        }
+        green.plots.extend(stalls.plots);
+        green.houses.extend(stalls.houses);
     }
 
     /// Moves what is drawn on towards the state of the parcels, `dt` seconds' worth, so that a
@@ -734,9 +962,10 @@ impl Settlement {
 
     /// Works out what the parcels share: the size of the town, and how far each street goes.
     fn join_up(&mut self) {
-        let town = |p: &&Parcel| p.in_use() && p.state.purpose != Purpose::Farmland;
-        let used = self.parcels[1..=self.rows].iter().filter(town).count();
-        self.size = FULL_AT * used as f32 / self.rows.max(1) as f32;
+        let town = |p: &&Parcel| p.in_use() && !matches!(p.state.purpose, Purpose::Farmland | Purpose::Pasture | Purpose::Orchard | Purpose::Quarry | Purpose::Mine);
+        let small = &self.parcels[self.rows + self.tilled + 1..];
+        let used = self.parcels[1..=self.rows].iter().chain(small).filter(town).count();
+        self.size = FULL_AT * used.min(self.rows) as f32 / self.rows.max(1) as f32;
         let lived_in = self.parcels.iter().any(Parcel::in_use);
         for s in &mut self.streets {
             let least = if self.ways_out && s.way_out { s.points.len() - 1 } else { s.least };
@@ -744,6 +973,14 @@ impl Settlement {
         }
         for (k, at) in self.parcels.iter().filter(|p| p.in_use()).filter_map(|p| p.street) {
             self.streets[k].reach = self.streets[k].reach.max(at);
+        }
+        let fields = self.parcels.iter().filter(|p| self.played && p.in_use());
+        for (k, at) in fields.filter_map(|p| p.way_in) {
+            self.streets[k].reach = self.streets[k].reach.max(at);
+        }
+        let urban = self.parcels.iter().filter(|p| p.in_use() && p.state.purpose == Purpose::Urban);
+        for (k, _) in urban.filter_map(|p| p.lane) {
+            self.streets[k].reach = self.streets[k].points.len() - 1;
         }
         // A side street is no use without the way to it; it always comes after its parent.
         for k in (0..self.streets.len()).rev() {
@@ -797,13 +1034,13 @@ impl Settlement {
 
     /// Where a farm of the kind numbered `kind` lies, the first by age.
     pub(super) fn farm_site(&self, kind: u32) -> Option<DVec2> {
-        let farms = self.parcels[self.rows + 1..].iter();
+        let farms = self.fields().iter();
         farms.filter(|p| p.state.purpose == Purpose::Farmland).find(|p| p.farm as u32 == kind).map(|p| p.rect.c)
     }
 
     /// The far ends of the streets, for roads to leave by.
     pub(super) fn road_ends(&self) -> Vec<(usize, DVec2)> {
-        let ends = self.streets.iter().enumerate().filter(|(_, s)| s.points.len() > 3);
+        let ends = self.streets.iter().enumerate().filter(|(_, s)| s.points.len() > 3 && !s.in_field);
         ends.map(|(k, s)| (k, s.points[s.points.len() - 1])).collect()
     }
 
@@ -813,10 +1050,169 @@ impl Settlement {
         self.join_up();
     }
 
+    /// Makes no street a way out any more.
+    pub(super) fn close_streets(&mut self) {
+        self.streets.iter_mut().for_each(|s| s.way_out = false);
+        self.join_up();
+    }
+
+    /// Whether any of its parcels covers a place.
+    pub(super) fn covers(&self, at: DVec2) -> bool {
+        self.parcels.iter().any(|p| p.distance(at) <= 2.0)
+    }
+
+    /// Whether any land of another settlement runs into its own, as told by corners and middles.
+    pub(super) fn meets(&self, other: &Self) -> bool {
+        let near = |a: &Self, b: &Self| {
+            let mut places = b.parcels.iter().flat_map(|p| p.rect.corners().into_iter().chain([p.rect.c]));
+            places.any(|q| a.parcels.iter().any(|p| p.distance(q) <= 0.0))
+        };
+        near(self, other) || near(other, self)
+    }
+
+    /// What it would look like from above, for the player to choose where it goes.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub(super) fn plan(&self, world: &World, cell_m: f64) -> Plan {
+        let plot = |k: usize| (self.parcels[k].rect.corners().to_vec(), self.by_water(world, cell_m, k));
+        let field = |p: &Parcel| p.land.iter().map(|(q, _)| p.rect.at(q.x, q.y)).collect();
+        Plan {
+            green: self.parcels[0].rect.corners().to_vec(),
+            streets: self.streets.iter().map(|s| s.points.clone()).collect(),
+            plots: (1..=self.rows).map(plot).collect(),
+            fields: self.fields().iter().map(field).collect(),
+        }
+    }
+
+    /// How many plots along the streets there are, and how many fields.
+    pub(super) fn room(&self) -> (usize, usize) {
+        (self.rows, self.tilled)
+    }
+
+    fn fields(&self) -> &[Parcel] {
+        &self.parcels[self.rows + 1..=self.rows + self.tilled]
+    }
+
+    /// Finds a lane for every field that has room for one with small plots along it, for when it is
+    /// urbanised, and returns those plots. Fields without a way in (`tracks`) are left alone.
+    pub(super) fn lay_small_plots(&mut self, world: &World, cell_m: f64) -> Vec<Site> {
+        /// The fewest plots that are worth a lane.
+        const LEAST: usize = 3;
+        const WIDTH: f64 = 15.0 * HOUSE_SCALE;
+        const BACK: f64 = STREET_HALF_M + VERGE_M;
+        /// How far plots keep inside the edge of the field (m).
+        const EDGE: f64 = 1.0;
+        let land = Land { world, cell_m, streams: Vec::new() };
+        let on_street: Vec<(usize, usize, DVec2)> =
+            self.streets.iter().enumerate().flat_map(|(k, s)| s.points.iter().enumerate().map(move |(j, p)| (k, j, *p))).collect();
+        let homes: Vec<Rect> = self.parcels[..=self.rows].iter().map(|p| p.rect).collect();
+        let steps = |a: DVec2, b: DVec2, step: f64| {
+            let n = (a.distance(b) / step).ceil().max(1.0);
+            (0..=n as u32).map(move |k| a.lerp(b, f64::from(k) / n))
+        };
+        let fields: Vec<Parcel> = self.fields().to_vec();
+        let ways: Vec<Option<Track>> = tracks(&land, &on_street, &self.streams, &homes, &fields);
+        let on_track: Vec<(usize, DVec2)> =
+            ways.iter().enumerate().flat_map(|(n, w)| w.iter().flat_map(move |w| w.points.windows(2).map(move |l| (n, l[0], l[1])))).flat_map(|(n, a, b)| steps(a, b, 3.0).map(move |p| (n, p))).collect();
+        let mut sites = Vec::new();
+        for (n, field) in fields.iter().enumerate() {
+            let of = self.rows + 1 + n;
+            let Some(track) = &ways[n] else { continue };
+            let gate = track.points[track.points.len() - 1];
+            let (on, seed) = (field.rect, field.seed);
+            let within = |p: DVec2| {
+                let (a, d) = (unit(on.yaw), p - on.c);
+                field.inside(DVec2::new(d.dot(a), d.dot(a.perp())))
+            };
+            let reach = on.half.length();
+            let homes: Vec<Rect> = homes.iter().filter(|h| h.distance(on.c) < reach).copied().collect();
+            let on_street: Vec<DVec2> = on_street.iter().map(|q| q.2).filter(|q| q.distance(on.c) < reach + 8.0).collect();
+            // Of every line across it, the one with the most plots, then the shortest way to it.
+            let mut best: Option<(usize, f64, [DVec2; 2], Vec<Rect>)> = None;
+            let others: Vec<DVec2> = on_track.iter().filter(|(_, p)| on.distance(*p) < 8.0).map(|(_, p)| *p).collect();
+            for turn in 0..8 {
+                let dir = unit(on.yaw + f64::from(turn) * std::f64::consts::PI / 8.0);
+                for off in [0.0, -14.0, 14.0, -28.0, 28.0] {
+                    let line = |x: i32| on.c + dir.perp() * off + dir * f64::from(x) * 3.0;
+                    let inside: Vec<i32> = (-50..=50).filter(|x| within(line(*x)) > 2.0).collect();
+                    let [first, .., last] = inside[..] else { continue };
+                    for (a, b) in [(line(first), line(last)), (line(last), line(first))] {
+                        let long = a.distance(b);
+                        let most = 2 * (long / WIDTH) as usize;
+                        if most < LEAST.max(best.as_ref().map_or(0, |b| b.0)) {
+                            continue;
+                        }
+                        let mut plots: Vec<Rect> = Vec::new();
+                        for side in [-1.0, 1.0] {
+                            let h = angle(b - a);
+                            let out = unit(h + side * std::f64::consts::FRAC_PI_2);
+                            let yaw = if side > 0.0 { h } else { h + std::f64::consts::PI };
+                            let mut at = 0.0;
+                            while at + WIDTH <= long {
+                                let front = a.lerp(b, (at + WIDTH * 0.5) / long);
+                                let fit = [30.0, 25.0, 20.0, 16.5].into_iter().find_map(|deep| {
+                                    let half = DVec2::new(WIDTH, deep * HOUSE_SCALE) * 0.5;
+                                    let r = Rect { c: front + out * (BACK + half.y), yaw, half };
+                                    let clear = r.corners().into_iter().all(|q| within(q) > EDGE)
+                                        && homes.iter().chain(&plots).all(|t| !t.overlaps(&r, 0.5))
+                                        && on_street.iter().all(|q| r.distance(*q) > STREET_HALF_M)
+                                        && others.iter().all(|q| r.distance(*q) > STREET_HALF_M)
+                                        && steps(gate, a, 3.0).all(|q| r.distance(q) > STREET_HALF_M);
+                                    let steep = land.gradient(r.c).length() > 0.32 || land.rise(&r) > PLOT_RISE_M;
+                                    (clear && !steep && land.dry(&r)).then_some(r)
+                                });
+                                at += if fit.is_some() { WIDTH } else { 4.0 };
+                                plots.extend(fit);
+                            }
+                        }
+                        let far = gate.distance(a);
+                        let better = best.as_ref().is_none_or(|b| (plots.len(), -far) > (b.0, -b.1));
+                        if plots.len() >= LEAST && better {
+                            best = Some((plots.len(), far, [a, b], plots));
+                        }
+                    }
+                }
+            }
+            let Some((_, _, [a, b], plots)) = best else { continue };
+            // It goes on as far as the last plot does.
+            let along = (b - a).normalize();
+            let end = plots.iter().flat_map(|r| r.corners()).map(|q| (q - a).dot(along)).fold(0.0, f64::max);
+            let b = a + along * end.min(a.distance(b));
+            let line: Vec<DVec2> = track.points.iter().copied().chain([a, b]).collect();
+            let mut points: Vec<DVec2> = line.windows(2).flat_map(|w| steps(w[0], w[1], STREET_STEP_M)).collect();
+            points.dedup_by(|a, b| a.distance(*b) < 0.5);
+            let lane = self.streets.len();
+            self.streets.push(Street {
+                over: vec![false; points.len()],
+                points,
+                least: 0,
+                way_out: false,
+                in_field: true,
+                leaves: Some(track.leaves),
+                banks: Vec::new(),
+                reach: 0,
+                drawn: 0.0,
+            });
+            self.parcels[of].lane = Some((lane, [a, b]));
+            let cluster = self.parcels.last().map_or(0, |p| p.cluster) + 1;
+            for (k, rect) in (1u32..).zip(plots) {
+                let mut p = Parcel::new(rect, Purpose::Residential, 1.0, cluster, seed ^ k.wrapping_mul(0x9E37_79B9));
+                p.first = true;
+                p.village = field.village;
+                let points = &self.streets[lane].points;
+                p.street = points.iter().rposition(|q| rect.distance(*q) < 8.0 * HOUSE_SCALE).map(|j| (lane, j));
+                p.build();
+                let outline = rect.corners().to_vec();
+                sites.push(Site { parcel: self.parcels.len(), is_field: false, within: Some(of), middle: rect.c, by_water: false, outline });
+                self.parcels.push(p);
+            }
+        }
+        sites
+    }
+
     /// Leaves the second field, and every fourth from there, to grass, for each kind of `stock`
     /// in turn.
     pub(super) fn lay_to_grass(&mut self, stock: &[Stock]) {
-        let fields = self.parcels[self.rows + 1..].iter_mut().skip(1).step_by(4);
+        let fields = self.parcels[self.rows + 1..=self.rows + self.tilled].iter_mut().skip(1).step_by(4);
         for (p, kind) in fields.zip(stock.iter().cycle()) {
             p.grass = Some(*kind);
             p.farm = Farm::Pasture;
@@ -840,11 +1236,77 @@ impl Settlement {
         let mut key = DefaultHasher::new();
         (self.hearth.x.to_bits(), self.hearth.y.to_bits()).hash(&mut key);
         self.streets.iter().for_each(|s| s.walked().hash(&mut key));
-        self.parcels.iter().for_each(|p| p.is_shown().hash(&mut key));
+        self.parcels.iter().for_each(|p| (p.is_shown(), p.has_flock()).hash(&mut key));
+        self.folk.hash(&mut key);
         for h in self.houses() {
             (h.pos.x.to_bits(), h.pos.y.to_bits(), h.kind as u32, h.is_up(), h.is_sound()).hash(&mut key);
         }
         key.finish()
+    }
+
+    /// Whether a parcel is by water.
+    pub fn by_water(&self, world: &World, cell_m: f64, parcel: usize) -> bool {
+        self.to_water_m(world, cell_m, parcel, BY_WATER_M).is_some()
+    }
+
+    /// Finds the place for a landing stage by a parcel: along the nearest bank or shore, most of it
+    /// over the water. Its height is the ground's at its ends, so it cannot run out from the land.
+    pub fn find_dock(&mut self, world: &World, cell_m: f64, parcel: usize) {
+        let Some(r) = self.parcels.get(parcel).map(|p| p.rect) else { return };
+        let land = Land { world, cell_m, streams: Vec::new() };
+        // Along the stream, by the next point of it.
+        let stream = self.streams.windows(2).filter(|w| w[0].0.distance(w[1].0) < 6.0).map(|w| {
+            let (p, hw) = w[0];
+            let across = (w[1].0 - p).normalize_or(DVec2::X).perp();
+            let out = if across.dot(p - r.nearest(p)) < 0.0 { -across } else { across };
+            (r.distance(p) - hw, p - out * hw, out)
+        });
+        let open = (0..24).filter_map(|k| {
+            let way = unit(f64::from(k) * std::f64::consts::TAU / 24.0);
+            let reach = r.half.length() + BY_WATER_M;
+            let line = (1..=reach as u32).map(|i| r.c + way * f64::from(i));
+            let at = line.into_iter().find(|p| land.freeboard(*p) < DOCK_OVER_M)?;
+            // Down the slope of the shore.
+            let rise = |d: DVec2| land.freeboard(at + d * 6.0) - land.freeboard(at - d * 6.0);
+            let out = -DVec2::new(rise(DVec2::X), rise(DVec2::Y)).normalize_or(-way);
+            (land.freeboard(at + out * 6.0) < 0.0).then(|| (r.distance(at), at, out))
+        });
+        let mut near: Vec<_> = stream.chain(open).filter(|s| s.0 < BY_WATER_M).collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // The nearest that is on nobody's land and clear of the bridges, and best of other stages.
+        let line = |at: DVec2, yaw: f64, long: f64| (-5..=5).map(move |k| at + unit(yaw) * long * f64::from(k) * 0.1);
+        let bridges = self.houses().filter(|h| h.kind == Kind::Bridge);
+        let bridges: Vec<DVec2> = bridges.flat_map(|h| line(h.pos, f64::from(h.yaw), f64::from(h.length))).collect();
+        let others = self.parcels.iter().enumerate().filter(|(k, _)| *k != parcel).filter_map(|(_, p)| p.dock);
+        let others: Vec<DVec2> = others.flat_map(|(at, yaw)| line(at, yaw, DOCK_LONG_M)).collect();
+        let clear = |(at, yaw): &(DVec2, f64), of: &[DVec2]| line(*at, *yaw, DOCK_LONG_M).all(|p| of.iter().all(|o| o.distance(p) > DOCK_CLEAR_M));
+        let free = |d: &(DVec2, f64)| line(d.0, d.1, DOCK_LONG_M).all(|p| self.parcels.iter().all(|o| o.distance(p) > 1.0));
+        let docks = near.into_iter().map(|(_, edge, out)| (edge + out * 1.5, angle(out.perp())));
+        let docks: Vec<_> = docks.filter(|d| clear(d, &bridges) && free(d)).collect();
+        let dock = docks.iter().find(|d| clear(d, &others)).or(docks.first()).copied();
+        self.parcels[parcel].dock = dock;
+    }
+
+    /// How many plots along the streets are.
+    #[cfg(test)]
+    pub fn plots_by_water(&self, world: &World, cell_m: f64) -> usize {
+        (1..=self.rows).filter(|p| self.by_water(world, cell_m, *p)).count()
+    }
+
+    /// How far a parcel is from the nearest stream, lake or sea (m), if it is nearer than
+    /// `within`.
+    fn to_water_m(&self, world: &World, cell_m: f64, parcel: usize, within: f64) -> Option<f64> {
+        let r = &self.parcels.get(parcel)?.rect;
+        let streams = self.streams.iter().map(|(p, hw)| r.distance(*p) - hw);
+        let land = Land { world, cell_m, streams: Vec::new() };
+        let reach = r.half.length() + within;
+        // The first open water each way.
+        let open = (0..24).filter_map(|k| {
+            let way = unit(f64::from(k) * std::f64::consts::TAU / 24.0);
+            let out = (1..=(reach / 8.0) as u32).map(|i| r.c + way * f64::from(i) * 8.0);
+            out.into_iter().find(|p| land.freeboard(*p) < 0.0).map(|p| r.distance(p))
+        });
+        streams.chain(open).min_by(f64::total_cmp).filter(|d| *d < within)
     }
 
     pub(super) fn streams(&self) -> &[(DVec2, f64)] {
@@ -884,11 +1346,11 @@ fn hash01(a: u32, b: u32, salt: u32) -> f64 {
     f64::from(h >> 8) / 16_777_216.0
 }
 
-fn unit(a: f64) -> DVec2 {
+pub(super) fn unit(a: f64) -> DVec2 {
     DVec2::new(a.cos(), a.sin())
 }
 
-fn angle(v: DVec2) -> f64 {
+pub(super) fn angle(v: DVec2) -> f64 {
     v.y.atan2(v.x)
 }
 
@@ -932,6 +1394,14 @@ impl Rect {
         })
     }
 
+    /// The point of it nearest to a place.
+    fn nearest(&self, p: DVec2) -> DVec2 {
+        let a = unit(self.yaw);
+        let d = p - self.c;
+        let q = DVec2::new(d.dot(a), d.dot(a.perp())).clamp(-self.half, self.half);
+        self.at(q.x, q.y)
+    }
+
     fn corners(&self) -> [DVec2; 4] {
         let h = self.half;
         [self.at(-h.x, -h.y), self.at(h.x, -h.y), self.at(h.x, h.y), self.at(-h.x, h.y)]
@@ -971,6 +1441,15 @@ pub(super) const BANK_M: f64 = 9.0;
 /// From the channel's edge to the middle of a riverside street, and to the hearth (m).
 const RIVERSIDE_M: f64 = 15.0;
 const HEARTH_BACK_M: f64 = 38.0;
+/// And from a shore to a hearth, with a street along the shore between them (m).
+const HEARTH_FROM_SHORE_M: f64 = WATERFRONT_M + 65.0;
+/// A plot no further than this (m) from a bank or a shore is by water.
+const BY_WATER_M: f64 = 40.0;
+/// A fishery's landing stage: its length, and how far a shore stands over the water there (m).
+const DOCK_LONG_M: f64 = 25.0;
+const DOCK_OVER_M: f64 = 0.5;
+/// Kept between it and a bridge or another one, from middle to middle (m).
+const DOCK_CLEAR_M: f64 = 8.0;
 /// The same for a settlement that only touches the water at one edge.
 const SET_BACK_M: f64 = 210.0;
 
@@ -1030,6 +1509,25 @@ fn channel_points(rivers: &[RiverSegment]) -> impl Iterator<Item = Channel> + '_
         let dir = (b - a).normalize_or(DVec2::X);
         (0..=n).map(move |i| Channel { p: a.lerp(b, f64::from(i) / f64::from(n)), hw, dir })
     })
+}
+
+/// How far it is to the middle of the nearest stream (m).
+pub fn nearest_stream_m(rivers: &[RiverSegment], at: DVec2) -> f64 {
+    channel_points(rivers).map(|c| c.p.distance(at)).fold(f64::INFINITY, f64::min)
+}
+
+/// Where a hearth goes that is to be at `at`: there, unless that is too near a stream for a square,
+/// or too near a shore for a street and plots by the water. None in the water.
+pub fn stand_back(world: &World, cell_m: f64, rivers: &[RiverSegment], at: DVec2) -> Option<DVec2> {
+    let at = river_site(world, cell_m, rivers, at, 0.0);
+    let land = Land { world, cell_m, streams: channel_points(rivers).filter(|c| c.p.distance(at) < 900.0).collect() };
+    if !land.walkable(at) {
+        return None;
+    }
+    let shore = if land.open_water_near(at, 2) { Lie::new(&land, at).shore(at) } else { None };
+    let Some(shore) = shore.filter(|s| s.distance(at) < HEARTH_FROM_SHORE_M) else { return Some(at) };
+    let back = shore + (at - shore).normalize_or_zero() * HEARTH_FROM_SHORE_M;
+    Some(if land.walkable(back) { back } else { at })
 }
 
 /// The grid cells a drawn channel runs through.
@@ -1171,7 +1669,7 @@ impl<'a> Land<'a> {
     }
 
     /// Dry land a street can run over; it takes a bridge to go on past a stream.
-    fn walkable(&self, p: DVec2) -> bool {
+    pub(super) fn walkable(&self, p: DVec2) -> bool {
         self.freeboard(p) > SHORE_M && self.free_of(p, 0) && self.streams.iter().all(|c| c.edge(p) > BANK_M)
     }
 
@@ -1181,7 +1679,7 @@ impl<'a> Land<'a> {
         let (nx, ny) = (steps.x as i32, steps.y as i32);
         let grid = (-nx..=nx).flat_map(|i| (-ny..=ny).map(move |j| (i, j)));
         grid.map(|(i, j)| r.at(r.half.x * f64::from(i) / steps.x, r.half.y * f64::from(j) / steps.y))
-            .all(|p| self.free_of(p, flags::IS_COAST) && self.freeboard(p) > BUILD_M)
+            .all(|p| self.free_of(p, 0) && self.freeboard(p) > BUILD_M)
             && self.streams.iter().all(|c| r.distance(c.p) > c.hw + BANK_M)
     }
 
@@ -1239,6 +1737,20 @@ impl<'a> Land<'a> {
         };
         (at(0, 0) * (1.0 - fx) + at(1, 0) * fx) * (1.0 - fy)
             + (at(0, 1) * (1.0 - fx) + at(1, 1) * fx) * fy
+    }
+
+    /// How far it is from the lowest corner of a rectangle up to the highest (m).
+    fn rise(&self, r: &Rect) -> f64 {
+        let h = r.corners().map(|c| self.height(c));
+        h.into_iter().fold(f64::MIN, f64::max) - h.into_iter().fold(f64::MAX, f64::min)
+    }
+
+    /// Whether there is a lake or the sea within so many cells.
+    fn open_water_near(&self, p: DVec2, cells: i64) -> bool {
+        let t = &self.world.terrain;
+        let c = (p / self.cell_m).floor();
+        let mut near = (-cells..=cells).flat_map(|y| (-cells..=cells).map(move |x| (x, y)));
+        near.any(|(x, y)| t.index(c.x as i64 + x, c.y as i64 + y).is_some_and(|i| open_water(t, i)))
     }
 
     /// The channel nearest `p`, of those at least `min_hw` half-wide.
@@ -1313,25 +1825,64 @@ struct Bridge {
 
 /// What draws a street on.
 #[derive(Clone, Copy)]
-enum Way {
+pub(super) enum Way {
     /// The easiest ground.
     Open,
     /// The easiest ground towards a place.
     To(DVec2),
     /// Along the bank of a stream at least this half-wide.
     Bank(f64),
+    /// Along the shore of a lake or the sea.
+    Shore,
 }
 
 /// A street as walked: `over[j]` is set where the step to point `j` is a bridge.
-struct Path {
-    points: Vec<DVec2>,
+pub(super) struct Path {
+    pub(super) points: Vec<DVec2>,
     over: Vec<bool>,
     way: Way,
     /// How much later its plots are taken than their distance says (m).
     late: f64,
     /// The street it leaves, and the point it leaves it at.
-    leaves: Option<(usize, usize)>,
+    pub(super) leaves: Option<(usize, usize)>,
 }
+
+impl Path {
+    pub(super) fn new(from: DVec2, way: Way) -> Self {
+        Self { points: vec![from], over: vec![false], way, late: 0.0, leaves: None }
+    }
+
+    pub(super) fn push(&mut self, p: DVec2, over: bool) {
+        self.points.push(p);
+        self.over.push(over);
+    }
+
+    /// The first point it climbs to too steeply, taking three steps together: the land is
+    /// smoother than any two of its heights say. Bridges are level.
+    fn steep_at(&self, land: &Land, most: f64) -> Option<usize> {
+        let h: Vec<f64> = self.points.iter().map(|p| land.height(*p)).collect();
+        (3..h.len()).find(|j| {
+            let level = !self.over[j - 2..=*j].contains(&true);
+            level && (h[*j] - h[j - 3]).abs() > most * length(&self.points[j - 3..=*j])
+        })
+    }
+
+    /// Ends it at its `n`th point.
+    fn cut(&mut self, n: usize) {
+        self.points.truncate(n);
+        self.over.truncate(n);
+    }
+}
+
+/// The length of a street's steps (m).
+pub(super) const STREET_STEP_M: f64 = 6.0 * HOUSE_SCALE;
+/// Where a street that takes the easiest ground just before it is steeper than this, it is
+/// planned with the whole hillside in view (`Lie::street`). None goes on where it is steeper than
+/// the second.
+const HILLY: f64 = 0.09;
+const TOO_STEEP: f64 = 0.17;
+/// The most a plot rises from its lowest corner to its highest (m).
+const PLOT_RISE_M: f64 = 7.0;
 
 /// Walks a street from `p`. Along a bank it keeps to the channel's bends; elsewhere at every
 /// step it bends towards the easiest of a few headings (least climb, least turning). Where a
@@ -1345,12 +1896,18 @@ fn walk(
     seed: u32,
     bridges: &mut Vec<Bridge>,
 ) -> Path {
-    let step = 6.0 * HOUSE_SCALE;
-    let mut path = Path { points: vec![p], over: vec![false], way, late: 0.0, leaves: None };
+    let step = STREET_STEP_M;
+    let mut path = Path::new(p, way);
     let (mut p, mut heading, mut way) = (p, heading, way);
     for j in 0..(len / step) as u32 {
         let bank = match way {
-            Way::Bank(hw) => land.channel(p, hw),
+            Way::Bank(hw) => {
+                let c = land.channel(p, hw);
+                if c.is_none_or(|c| c.edge(p) > RIVERSIDE_M * 3.0) {
+                    break; // the stream has come to its end
+                }
+                c
+            }
             _ => None,
         };
         if let Some(c) = bank {
@@ -1402,7 +1959,7 @@ fn walk(
 }
 
 /// Point and heading `at` metres along a path.
-fn along(path: &[DVec2], mut at: f64) -> Option<(DVec2, f64)> {
+pub(super) fn along(path: &[DVec2], mut at: f64) -> Option<(DVec2, f64)> {
     for w in path.windows(2) {
         let d = w[1] - w[0];
         let l = d.length();
@@ -1414,7 +1971,7 @@ fn along(path: &[DVec2], mut at: f64) -> Option<(DVec2, f64)> {
     None
 }
 
-fn length(path: &[DVec2]) -> f64 {
+pub(super) fn length(path: &[DVec2]) -> f64 {
     path.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
@@ -1480,11 +2037,59 @@ pub fn layout(
             streets.push(walk(&land, from_green(heading), heading, len(k), Way::Open, salt(k), &mut bridges));
         }
     }
+    // The land round about, looked at only where it is not simple.
+    let lie = std::cell::OnceCell::new();
+    let lie = || lie.get_or_init(|| Lie::new(&land, hearth));
+    // Up a hillside a street needs planning. The one to a crossing near by is short, and so are
+    // those along banks.
+    let hilly = |p: &Path| matches!(p.way, Way::Open | Way::To(_)) && p.steep_at(&land, HILLY).is_some();
+    let crosses = bridges.first().is_some_and(|b| at_crossing(&b));
+    if streets.iter().skip(usize::from(crosses)).any(hilly) {
+        let ways = lie().ways();
+        let all = std::mem::take(&mut streets);
+        for (k, path) in all.into_iter().enumerate() {
+            if !hilly(&path) || (k == 0 && crosses) {
+                streets.push(path);
+                continue;
+            }
+            let heading = angle(path.points[1] - path.points[0]);
+            if let Some(better) = lie().street(&ways, &streets, heading, len(k as u32)) {
+                streets.push(better);
+            }
+        }
+    }
+    // Along the shore, both ways from where the hearth is nearest to it.
+    let by_sea = land.open_water_near(hearth, 5);
+    if let Some(at) = by_sea.then(|| lie().to_shore()).flatten().filter(|p| p.distance(hearth) < 330.0) {
+        shore_streets(&land, lie(), at, &mut streets, &mut bridges, |k| (len(k) * 1.2, salt(k)));
+    }
+    for k in 0..streets.len() {
+        // Nobody gets to one that leaves where another no longer goes.
+        let lost = streets[k].leaves.is_some_and(|(from, at)| at >= streets[from].points.len());
+        if let Some(n) = if lost { Some(0) } else { streets[k].steep_at(&land, TOO_STEEP).map(|j| j - 1) } {
+            streets[k].cut(n);
+        }
+    }
+    // Those that led nowhere, but for any that others leave.
+    let kept: Vec<bool> = (0..streets.len()).map(|k| streets[k].points.len() >= 3).collect();
+    for k in 0..streets.len() {
+        while let Some((from, at)) = streets[k].leaves {
+            if kept[from] {
+                streets[k].leaves = Some((from, at.min(streets[from].points.len() - 1)));
+                break;
+            }
+            streets[k].leaves = streets[from].leaves;
+        }
+    }
+    let number: Vec<usize> = kept.iter().scan(0, |n, k| { let was = *n; *n += usize::from(*k); Some(was) }).collect();
+    for path in &mut streets {
+        path.leaves = path.leaves.map(|(from, at)| (number[from], at));
+    }
     streets.retain(|p| p.points.len() >= 3);
     // A lane off each street that is not itself on a bank.
     for k in 0..streets.len() {
         let kh = k as u32;
-        if matches!(streets[k].way, Way::Bank(_)) {
+        if matches!(streets[k].way, Way::Bank(_) | Way::Shore) {
             continue;
         }
         let at = length(&streets[k].points) * (0.45 + 0.2 * hash01(seed, kh, 20));
@@ -1499,8 +2104,8 @@ pub fn layout(
                 || streets.iter().flat_map(|o| &o.points).any(|r| r.distance(path.points[i]) < 26.0 * s)
         });
         let n = clear.unwrap_or(path.points.len());
-        path.points.truncate(n);
-        path.over.truncate(n);
+        let n = path.steep_at(&land, TOO_STEEP).map_or(n, |j| n.min(j - 1));
+        path.cut(n);
         path.late = 40.0 * s;
         let near = |i: &usize| streets[k].points[*i].distance(p);
         let nearest = (0..streets[k].points.len()).min_by(|a, b| near(a).total_cmp(&near(b)));
@@ -1526,7 +2131,11 @@ pub fn layout(
         let points = vec![a - on, b + on];
         fronts.push(Frontage { points, sides: &[-1.0], start: 0.0, back: STREET_HALF_M, street: None });
     }
-    for (k, path) in streets.iter().enumerate() {
+    // Those along the shore first: plots by the water are few.
+    let shore = |k: &usize| matches!(streets[*k].way, Way::Shore);
+    let (first, rest): (Vec<usize>, Vec<usize>) = (0..streets.len()).partition(shore);
+    for k in first.into_iter().chain(rest) {
+        let path = &streets[k];
         fronts.push(Frontage {
             points: path.points.clone(),
             sides: &[-1.0, 1.0],
@@ -1558,7 +2167,7 @@ pub fn layout(
                 let fit = [1.0, 0.75, 0.55].into_iter().find_map(|f| {
                     let half = DVec2::new(width, full * f) * 0.5;
                     let r = Rect { c: p + out * (front.back + half.y), yaw, half };
-                    let steep = land.gradient(r.c).length() > 0.32;
+                    let steep = land.gradient(r.c).length() > 0.32 || land.rise(&r) > PLOT_RISE_M;
                     let clear = !parcels.iter().any(|t| t.rect.overlaps(&r, 2.0))
                         && !street_points.iter().any(|q| r.distance(*q) < STREET_HALF_M)
                         && !square.overlaps(&r, 0.0);
@@ -1639,6 +2248,7 @@ pub fn layout(
         p.build();
     }
 
+    let tilled = parcels.len() - 1 - rows;
     let mut out = Settlement {
         hearth,
         streets: Vec::new(),
@@ -1646,11 +2256,14 @@ pub fn layout(
         promenades: promenades(&land, &streets, &bridges, seed),
         parcels,
         rows,
+        tilled,
         size: 0.0,
         shown_size: 0.0,
         ways_out: false,
         landmark_tree: None,
         streams: Vec::new(),
+        played: false,
+        folk: None,
     };
     let r = out.radius();
     out.streams = land.streams.iter().filter(|c| c.p.distance(hearth) < r).map(|c| (c.p, c.hw)).collect();
@@ -1665,6 +2278,7 @@ pub fn layout(
             over: path.over.clone(),
             least: if k == 0 { path.over.iter().position(|o| *o).unwrap_or(last) } else { 0 },
             way_out: false,
+            in_field: false,
             leaves: path.leaves,
             banks: banks(&land, path),
             reach: 0,
@@ -1682,6 +2296,37 @@ pub fn layout(
     out.grow(DEFAULT_DENSITY);
     out.settle();
     out
+}
+
+/// Streets along the shore, both ways from `at`, and one from the hearth to there if none comes by.
+/// `of` is the length of the `k`th street, and its seed.
+fn shore_streets(land: &Land, lie: &Lie, at: DVec2, streets: &mut Vec<Path>, bridges: &mut Vec<Bridge>, of: impl Fn(u32) -> (f64, u32)) {
+    const NEAR_M: f64 = 14.0;
+    let near = |streets: &[Path]| {
+        let on_line = |p: DVec2| lie.shore(p).is_some_and(|s| (s.distance(p) - WATERFRONT_M).abs() < NEAR_M);
+        let points = streets.iter().enumerate().flat_map(|(k, s)| s.points.iter().enumerate().map(move |(j, p)| (k, j, *p)));
+        // Not one that runs along the water itself.
+        let points = points.filter(|(k, j, p)| *j > 0 && !matches!(streets[*k].way, Way::Bank(_)) && on_line(*p));
+        points.min_by(|a, b| a.2.distance(at).total_cmp(&b.2.distance(at)))
+    };
+    let mut from = near(streets);
+    if from.is_none() {
+        let hearth = lie.hearth();
+        let way = at - hearth;
+        let start = hearth + way.normalize_or_zero() * 7.0 * HOUSE_SCALE;
+        let mut path = walk(land, start, angle(way), way.length() + 60.0, Way::To(at), of(20).1, bridges);
+        // It has got there once it goes away again.
+        let nearest = (0..path.points.len()).min_by(|a, b| path.points[*a].distance(at).total_cmp(&path.points[*b].distance(at)));
+        path.cut(nearest.map_or(1, |n| n + 1));
+        streets.push(path);
+        from = near(streets);
+    }
+    let Some((k, j, p)) = from else { return };
+    for (n, left) in [true, false].into_iter().enumerate() {
+        let mut path = lie.along_shore(land, p, left, of(21 + n as u32).0);
+        path.leaves = Some((k, j));
+        streets.push(path);
+    }
 }
 
 /// The bridge from `a` to `b`, by the size of the town: timber, then stone.
@@ -1713,6 +2358,13 @@ fn bridge(a: DVec2, b: DVec2, seed: u32) -> Pieces {
         sides: Vec::new(),
     };
     Pieces { houses: vec![timber, stone], plots: vec![shade] }
+}
+
+/// A fishery's landing stage along the water. PLACEHOLDER: a timber footbridge that crosses nothing.
+fn landing_stage(at: DVec2, yaw: f64, seed: u32) -> House {
+    let along = unit(yaw) * DOCK_LONG_M * 0.5;
+    let p = bridge(at - along, at + along, seed);
+    House { wall_m: 1.3, width: 6.0, span: Span::from(0.6), ..p.houses[0].clone() }
 }
 
 /// A bridge that carries a road from `a` to `b` out in the country, and the shade under it:
@@ -2009,6 +2661,7 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
 
     let first = (out.houses.len(), out.plots.len());
 
+    let town = t.shown.purpose == Purpose::Townhouse;
     let look = House {
         door_side: if plan.gable_on { flip as f32 } else { -1.0 },
         age,
@@ -2037,18 +2690,38 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
         (0.0, flip * (h.x - length * 0.5 - 1.0 * s) * off, -h.y + setback + width * 0.5)
     };
     let back = y + if plan.gable_on { length } else { width } * 0.5;
-    // In time a taller house stands in its place.
-    let rebuilt = if r(6) < 0.4 { 0.6 + 0.1 * r(7) as f32 } else { 2.0 };
+    // In time a taller house stands in its place, and a townhouse always has it, under a plain
+    // roof of red tiles.
+    let rebuilt = if town { 0.65 } else if r(6) < 0.4 { 0.6 + 0.1 * r(7) as f32 } else { 2.0 };
     let cottage = Volume { x, y, turn, length, width, wall, pitch: plan.pitch };
     push_volume(out, on, &cottage, House { span: Span { from: 0.0, until: rebuilt }, ..look });
+    const RED: u8 = 0;
+    let new = House { age: age * 0.5, span: Span::from(rebuilt), door_side: look.door_side, chimney: true, door: true, seed, ..plan.tall };
+    let new = if town { House { roof: Roof::Tile, hip: 0.0, trim: Trim { shade: RED, ..new.trim }, ..new } } else { new };
+    let plain = |trim: Trim| Trim { dormers: 0, stack: 0, porch: false, jetty: false, outshot: false, ..trim };
     if rebuilt < 1.0 {
         let broad = width * (1.0 + 0.12 * r(30));
-        let tall = Volume { wall: (3.7 + 0.8 * r(31)) * s, pitch: 0.5 + 0.14 * r(32), width: broad, ..cottage };
-        let look = House { age: age * 0.5, span: Span::from(rebuilt), door_side: look.door_side, chimney: true, door: true, seed, ..plan.tall };
-        push_volume(out, on, &tall, look);
+        let tall = Volume { wall: (3.7 + 0.8 * r(31)) * s, pitch: if town { 0.55 } else { 0.5 + 0.14 * r(32) }, width: broad, ..cottage };
+        push_volume(out, on, &tall, new);
     }
-    let plain = Trim { dormers: 0, stack: 0, porch: false, jetty: false, outshot: false, ..look.trim };
-    let part = House { chimney: false, door: false, trim: plain, ..look };
+    if town {
+        // Its timber is brought first.
+        for k in 0..2u32 {
+            let stack = Volume { x: -flip * h.x * 0.4, y: back + (1.6 + 2.0 * f64::from(k)) * s, turn: 0.0, length: 4.6 * s, width: 1.3 * s, wall: s, pitch: 0.3 };
+            let span = Span { from: 0.47 + 0.05 * k as f32, until: 0.9 };
+            push_volume(out, on, &stack, House { wall: Wall::Boards, age: 0.1, seed: seed ^ (k + 2), span, ..PLAIN });
+        }
+    }
+    let part = House { chimney: false, door: false, trim: plain(look.trim), ..look };
+    // What is built on to it. A townhouse gets tiles on that too, last of all.
+    let push_part = |out: &mut Pieces, v: &Volume, from: f32, look: House| {
+        const TILED_AT: f32 = 0.78;
+        let until = if town { TILED_AT } else { 2.0 };
+        push_volume(out, on, v, House { span: Span { from, until }, ..look });
+        if town {
+            push_volume(out, on, v, House { roof: Roof::Tile, hip: 0.0, trim: Trim { shade: RED, ..look.trim }, span: Span::from(until), ..look });
+        }
+    };
 
     match plan.form {
         // A wing across one end, its gable to the street and a little forward of the rest.
@@ -2066,10 +2739,9 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
             push_volume(out, on, &wing, House { hip: 0.0, span: Span { from: 0.16, until: rebuilt }, ..part });
             if rebuilt < 1.0 {
                 // Rebuilt with the rest, in the same stuff.
-                let new = Volume { wall: 3.4 * s, length: wing.length + 0.12 * width, ..wing };
-                let trim = Trim { dormers: 0, stack: 0, porch: false, jetty: false, outshot: false, ..plan.tall.trim };
-                let look = House { roof: plan.tall.roof, wall: plan.tall.wall, age: age * 0.5, hip: 0.0, trim, ..part };
-                push_volume(out, on, &new, House { span: Span::from(rebuilt + 0.02), ..look });
+                let wing = Volume { wall: 3.4 * s, length: wing.length + 0.12 * width, ..wing };
+                let look = House { roof: new.roof, wall: new.wall, age: age * 0.5, hip: 0.0, trim: plain(new.trim), ..part };
+                push_volume(out, on, &wing, House { span: Span::from(rebuilt + 0.02), ..look });
             }
         }
         // The cattle live under the same roof line, in a lower, rougher end.
@@ -2086,7 +2758,7 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
                     ..cottage
                 };
                 let wall = if look.wall == Wall::Stone { Wall::Stone } else { Wall::Boards };
-                push_volume(out, on, &byre, House { wall, span: Span::from(0.1), ..part });
+                push_part(out, &byre, 0.1, House { wall, ..part });
             }
         }
         _ => {}
@@ -2106,7 +2778,7 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
             wall: wall * 0.92,
             pitch: cottage.pitch,
         };
-        push_volume(out, on, &wing, House { span: Span::from(0.22), ..part });
+        push_part(out, &wing, 0.22, part);
     }
     // No two houses quite in line.
     settle_in(out, on, first, plan.askew);
@@ -2125,7 +2797,7 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
         hip: if r(36) < 0.3 { 0.6 } else { 0.0 },
         seed: seed ^ 0x51,
         span: Span::from(0.08 + 0.12 * r(15) as f32),
-        trim: Trim { shade: (r(37) * 4.0) as u8 & 3, outshot: r(38) < 0.3, ..plain },
+        trim: Trim { shade: (r(37) * 4.0) as u8 & 3, outshot: r(38) < 0.3, ..plain(look.trim) },
         ..part
     };
     if room > 14.0 * s && plan.barn != Barn::None {
@@ -2153,7 +2825,7 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
         let x = flip * (h.x - length * 0.5 - (1.2 + 2.0 * r(42)) * s);
         let sty = Volume { x, y: back + 2.3 * s, turn: 0.0, length, width, wall: 1.3 * s, pitch: 0.5 };
         let first = (out.houses.len(), out.plots.len());
-        push_volume(out, on, &sty, House { hip: 0.0, seed: seed ^ 0x52, span: Span::from(0.14), trim: plain, ..shed });
+        push_volume(out, on, &sty, House { hip: 0.0, seed: seed ^ 0x52, span: Span::from(0.14), trim: plain(look.trim), ..shed });
         settle_in(out, on, first, (r(43) - 0.5) * 0.8);
     }
 
@@ -2188,11 +2860,25 @@ fn build_square(out: &mut Pieces, t: &Parcel) {
 
 /// The hall: stone, slated, with a tower, on a walled green of its own.
 fn build_hall(out: &mut Pieces, on: &Rect, seed: u32) {
-    let s = HOUSE_SCALE;
     let h = on.half;
     push_ground(out, on, PlotKind::Toft, DVec2::ZERO, h, 0.0);
     hedge(out, on, true, 0.1, seed);
-    let at = 0.45;
+    push_nave(out, on, seed, 0.45);
+}
+
+/// A church: the same, on a house plot, its nave begun when the place is `at` built up.
+fn build_nave(out: &mut Pieces, on: &Rect, seed: u32, at: f32) {
+    push_ground(out, on, PlotKind::Toft, DVec2::ZERO, on.half, 0.0);
+    hedge(out, on, true, 0.02, seed);
+    let s = HOUSE_SCALE;
+    push_ground(out, on, PlotKind::Yard, DVec2::new(0.0, -on.half.y + 3.0 * s), DVec2::new(2.5 * s, 3.0 * s), 0.0);
+    push_nave(out, on, seed, at);
+}
+
+/// A long stone building with a tower at the end by the street, begun at level `at`.
+fn push_nave(out: &mut Pieces, on: &Rect, seed: u32, at: f32) {
+    let s = HOUSE_SCALE;
+    let h = on.half;
     let look = House {
         roof: Roof::Slate,
         wall: Wall::Stone,
@@ -2211,6 +2897,456 @@ fn build_hall(out: &mut Pieces, on: &Rect, seed: u32) {
     let y = y - length * 0.5 - tw * 0.4;
     let look = House { hip: 1.0, span: Span::from(at + 0.15), ..look };
     push_volume(out, on, &Volume { x: 0.0, y, turn, length: tw, width: tw * 0.98, wall: 15.0 * s, pitch: 1.5 }, look);
+}
+
+/// A woodcutter's: a low boarded hut by the street, and behind it an open shed and stacks of
+/// timber, one after another.
+fn build_woodcutter(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let r = |k: u32| hash01(seed, k, 51);
+    let flip = if r(0) < 0.5 { -1.0 } else { 1.0 };
+    push_ground(out, on, PlotKind::Toft, DVec2::ZERO, h, 0.0);
+    hedge(out, on, t.first, 0.02, seed);
+    push_ground(out, on, PlotKind::Yard, DVec2::new(0.0, -h.y * 0.15), DVec2::new(h.x * 0.85, h.y * 0.8), 0.0);
+
+    let (length, width) = (7.5 * s, 4.8 * s);
+    let hut = Volume {
+        x: flip * (h.x - length * 0.5 - 1.2 * s),
+        y: -h.y + width * 0.5 + 2.0 * s,
+        turn: 0.0,
+        length,
+        width,
+        wall: 2.5 * s,
+        pitch: 0.6,
+    };
+    let look = House { wall: Wall::Boards, age: 0.5, chimney: true, door: true, seed, ..PLAIN };
+    push_volume(out, on, &hut, look);
+    let back = hut.y + width * 0.5;
+    let shed = Volume {
+        x: -flip * (h.x - 2.6 * s),
+        y: back + 5.5 * s,
+        turn: std::f64::consts::FRAC_PI_2,
+        length: 7.5 * s,
+        width: 4.0 * s,
+        wall: 2.6 * s,
+        pitch: 0.4,
+    };
+    let look = House { kind: Kind::Arcade, wall: Wall::Boards, seed: seed ^ 0x51, span: Span::from(0.3), ..PLAIN };
+    push_volume(out, on, &shed, look);
+    for k in 0..4u32 {
+        let stack = Volume {
+            x: flip * h.x * 0.38 + (r(k + 2) - 0.5) * s,
+            y: back + (2.6 + 2.5 * f64::from(k)) * s,
+            turn: (r(k + 6) - 0.5) * 0.14,
+            length: 4.6 * s,
+            width: 1.3 * s,
+            wall: 1.0 * s,
+            pitch: 0.3,
+        };
+        if stack.y + s < h.y {
+            let look = House { wall: Wall::Boards, age: 0.1, seed: seed ^ (k + 2), span: Span::from(0.5 + 0.1 * k as f32), ..PLAIN };
+            push_volume(out, on, &stack, look);
+        }
+    }
+}
+
+/// A huntsman's: a hipped stone lodge, a tall narrow smokehouse and a fenced run.
+fn build_huntsman(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let r = |k: u32| hash01(seed, k, 52);
+    let flip = if r(0) < 0.5 { -1.0 } else { 1.0 };
+    push_ground(out, on, PlotKind::Toft, DVec2::ZERO, h, 0.0);
+    hedge(out, on, t.first, 0.02, seed);
+    push_ground(out, on, PlotKind::Yard, DVec2::new(0.0, -h.y * 0.35), DVec2::new(h.x * 0.8, h.y * 0.6), 0.0);
+
+    let (length, width) = (9.0 * s, 5.4 * s);
+    let lodge = Volume {
+        x: flip * (h.x - length * 0.5 - 1.2 * s),
+        y: -h.y + width * 0.5 + 2.0 * s,
+        turn: 0.0,
+        length,
+        width,
+        wall: 2.8 * s,
+        pitch: 0.7,
+    };
+    let look = House { wall: Wall::Stone, hip: 0.6, age: 0.6, chimney: true, door: true, seed, ..PLAIN };
+    push_volume(out, on, &lodge, look);
+    let back = lodge.y + width * 0.5;
+    let smokehouse = Volume {
+        x: -flip * (h.x - 2.6 * s),
+        y: back + 3.5 * s,
+        turn: 0.0,
+        length: 3.0 * s,
+        width: 2.8 * s,
+        wall: 4.2 * s,
+        pitch: 0.9,
+    };
+    let look = House { wall: Wall::Boards, chimney: true, age: 0.8, seed: seed ^ 0x51, span: Span::from(0.4), ..PLAIN };
+    push_volume(out, on, &smokehouse, look);
+    // The run: posts and rails round a square of the plot's back.
+    let half = (h.x * 0.45).min((h.y - back) * 0.4);
+    let c = DVec2::new(flip * h.x * 0.38, (h.y - half - 1.5 * s).max(back + half + s));
+    for k in 0..4 {
+        let out_to = unit(f64::from(k) * std::f64::consts::FRAC_PI_2) * half;
+        let at = c + out_to;
+        out.houses.push(House {
+            kind: Kind::Grown,
+            grown: Grown::Fence,
+            pos: on.at(at.x, at.y),
+            yaw: (on.yaw + angle(out_to) + std::f64::consts::FRAC_PI_2) as f32,
+            length: (half * 2.0) as f32,
+            width: 0.5,
+            wall_m: 2.2,
+            seed: seed ^ (k as u32 + 3),
+            span: Span::from(0.6),
+            ..PLAIN
+        });
+    }
+}
+
+/// A plot with its hedge, and a yard worn over most of it.
+fn push_croft(out: &mut Pieces, t: &Parcel) {
+    let h = t.rect.half;
+    push_ground(out, &t.rect, PlotKind::Toft, DVec2::ZERO, h, 0.0);
+    hedge(out, &t.rect, t.first, 0.02, t.seed);
+    push_ground(out, &t.rect, PlotKind::Yard, DVec2::new(0.0, -h.y * 0.15), DVec2::new(h.x * 0.9, h.y * 0.8), 0.0);
+}
+
+/// Whether there is room for a volume among what is on a plot already. Heaps run together.
+fn has_room(out: &Pieces, on: &Rect, v: &Volume) -> bool {
+    let r = Rect { c: on.at(v.x, v.y), yaw: on.yaw + v.turn, half: DVec2::new(v.length, v.width) * 0.5 };
+    let others = out.houses.iter().filter(|h| h.ruin == 0.0 && !matches!(h.kind, Kind::Hedge | Kind::Grown));
+    others.into_iter().all(|h| !r.overlaps(&Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 }, 0.0))
+}
+
+/// Stacked timber, or with `Kind::Quay` dressed stone: about `long` by `wide`.
+fn push_stack(out: &mut Pieces, on: &Rect, kind: Kind, at: DVec2, size: DVec2, seed: u32, from: f32) {
+    let s = HOUSE_SCALE;
+    let high = if kind == Kind::Quay { 0.8 + 0.5 * hash01(seed, 1, 58) } else { 1.0 };
+    let v = Volume { x: at.x, y: at.y, turn: (hash01(seed, 0, 58) - 0.5) * 0.14, length: size.x, width: size.y, wall: high * s, pitch: 0.3 };
+    if !has_room(out, on, &v) {
+        return;
+    }
+    let wall = if kind == Kind::Quay { Wall::Stone } else { Wall::Boards };
+    push_volume(out, on, &v, House { kind, wall, age: 0.1, seed, span: Span::from(from), ..PLAIN });
+}
+
+/// A seed near `seed` whose chimney smokes: `house_rnd(h, 8u)` of art/houses.wgsl, where
+/// `vs_smoke` lights only some hearths.
+fn lit(seed: u32) -> u32 {
+    (0..64).map(|k| seed ^ k << 4).find(|n| hash01(n & 0xffff, 8, 201) >= 0.4).unwrap_or(seed)
+}
+
+/// The same, for a stack of masonry two storeys high: one that also gets no window from
+/// `wall_paint` there, in any of its four faces.
+fn blind(seed: u32) -> u32 {
+    let is_blind = |n: u32| {
+        let salt = 239 + (n & 0xffff);
+        let faces = [(0, 0.35), (1, 0.35), (2, 0.62), (3, 0.62)];
+        faces.iter().all(|(face, share)| [0, 16].iter().all(|storey| hash01(*storey, *face, salt) >= *share))
+    };
+    (0..4096).map(|k| seed ^ k << 4).find(|n| lit(*n) == *n && is_blind(*n)).unwrap_or(seed)
+}
+
+/// A brewery: a long brewhouse of two storeys, a square malt kiln whose tiled roof runs up to a
+/// point, a malt store, and hops on their poles at the back.
+/// PLACEHOLDER in part: there are no barrels to stand in the yard.
+fn build_brewery(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let flip = if hash01(seed, 0, 53) < 0.5 { -1.0 } else { 1.0 };
+    push_croft(out, t);
+
+    let (length, width) = (9.5 * s, 5.4 * s);
+    let house = Volume { x: flip * (h.x - length * 0.5 - 1.2 * s), y: -h.y + width * 0.5 + 1.8 * s, turn: 0.0, length, width, wall: 3.9 * s, pitch: 0.6 };
+    let look = House { wall: Wall::Stone, roof: Roof::Tile, age: 0.4, door: true, seed, ..PLAIN };
+    push_volume(out, on, &house, look);
+    let back = house.y + width * 0.5;
+    let side = 4.0 * s;
+    let kiln = Volume { x: -flip * (h.x - side * 0.5 - 1.4 * s), y: back + side * 0.5 + 0.3 * s, turn: 0.0, length: side, width: side, wall: 4.6 * s, pitch: 1.35 };
+    push_volume(out, on, &kiln, House { hip: 1.0, chimney: true, door: false, seed: lit(seed ^ 0x51), span: Span::from(0.3), ..look });
+    let store = Volume { x: flip * (h.x - 3.4 * s), y: back + 4.3 * s, turn: std::f64::consts::FRAC_PI_2, length: 5.6 * s, width: 3.8 * s, wall: 2.4 * s, pitch: 0.6 };
+    push_volume(out, on, &store, House { wall: Wall::Boards, roof: Roof::Thatch, door: false, seed: seed ^ 0x52, span: Span::from(0.55), ..look });
+    // Poles as near together as a garden's, along the back on the kiln's side.
+    let first = kiln.y + side * 0.5 + 2.0 * s;
+    let rows = ((h.y - 1.8 * s - first) / 3.8).floor().clamp(0.0, 4.0) as u32;
+    for (j, i) in (0..=rows).flat_map(|j| (0..5u32).map(move |i| (j, i))) {
+        let q = on.croft(DVec2::new(-flip * (h.x - 2.9 * s - f64::from(i) * 3.2), first + f64::from(j) * 3.8));
+        let at = on.at(q.x, q.y);
+        if !has_room(out, on, &Volume { x: q.x, y: q.y, turn: 0.0, length: 3.0, width: 3.0, wall: 0.0, pitch: 0.0 }) {
+            continue;
+        }
+        let own = seed ^ (j * 8 + i + 1).wrapping_mul(0x85EB_CA77);
+        let high = 7.0 + 1.5 * hash01(own, 0, 53) as f32;
+        let hop = House { kind: Kind::Grown, grown: Grown::Hop, pos: at, yaw: on.yaw as f32, length: 2.3, width: 2.3, roof_m: high, seed: own, ..PLAIN };
+        out.houses.push(House { span: Span::from(0.62 + 0.04 * j as f32), ..hop });
+    }
+}
+
+/// An alehouse: a long timbered inn of two storeys across the plot, back from the street behind a
+/// paved court, where ale is sold under awnings; stables behind.
+/// PLACEHOLDER in part: the awnings are market stalls, for want of benches and a sign.
+fn build_alehouse(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let r = |k: u32| hash01(seed, k, 54);
+    let flip = if r(0) < 0.5 { -1.0 } else { 1.0 };
+    push_croft(out, t);
+
+    let court = 5.4 * s;
+    push_ground(out, on, PlotKind::Paved, DVec2::new(0.0, -h.y + court * 0.5), DVec2::new(h.x - 0.8 * s, court * 0.5), 0.4);
+    let (length, width) = ((h.x * 2.0 - 3.0 * s).min(14.0 * s), 6.0 * s);
+    let inn = Volume { x: 0.0, y: -h.y + court + width * 0.5, turn: 0.0, length, width, wall: 4.8 * s, pitch: 0.6 };
+    let look = House { roof: Roof::Tile, hip: 0.4, age: 0.35, chimney: true, door: true, seed: lit(seed), ..PLAIN };
+    push_volume(out, on, &inn, look);
+    let back = inn.y + width * 0.5;
+    let stable = Volume { x: flip * (h.x - 3.2 * s), y: back + 3.2 * s, turn: std::f64::consts::FRAC_PI_2, length: 5.0 * s, width: 3.8 * s, wall: 2.6 * s, pitch: 0.5 };
+    push_volume(out, on, &stable, House { kind: Kind::Arcade, wall: Wall::Boards, seed: seed ^ 0x51, span: Span::from(0.4), ..PLAIN });
+    // Either side of the door, facing whoever comes.
+    for (k, side) in [(0u32, -1.0), (1, 1.0)] {
+        let x = side * (h.x * 0.5 + 0.4 * s);
+        let v = Volume { x, y: -h.y + 2.5 * s, turn: (r(k + 1) - 0.5) * 0.16, length: 4.0 * s, width: 2.5 * s, wall: 2.0 * s, pitch: 0.3 };
+        let own = seed ^ (k + 1).wrapping_mul(0x85EB_CA77);
+        push_volume(out, on, &v, House { kind: Kind::Stall, door_side: -1.0, seed: own, span: Span::from(0.65 + 0.15 * k as f32), ..PLAIN });
+    }
+}
+
+/// A workshop: the crafters' open shop along the street with their rooms above it, a boarded
+/// workroom behind, and stacks of the timber and stone they work.
+fn build_workshop(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let flip = if hash01(seed, 0, 55) < 0.5 { -1.0 } else { 1.0 };
+    push_croft(out, t);
+
+    let (length, width) = ((h.x * 2.0 - 3.0 * s).min(11.5 * s), 5.6 * s);
+    let shop = Volume { x: 0.0, y: -h.y + width * 0.5 + 1.6 * s, turn: 0.0, length, width, wall: 4.9 * s, pitch: 0.55 };
+    push_volume(out, on, &shop, House { kind: Kind::Arcade, roof: Roof::Slate, age: 0.3, seed, ..PLAIN });
+    let back = shop.y + width * 0.5;
+    let long = (7.0 * s).min(h.y - back - 1.6 * s);
+    let room = Volume { x: flip * (h.x - 3.5 * s), y: back + 0.4 * s + long * 0.5, turn: std::f64::consts::FRAC_PI_2, length: long, width: 4.4 * s, wall: 2.8 * s, pitch: 0.6 };
+    let look = House { wall: Wall::Boards, roof: Roof::Slate, age: 0.4, chimney: true, door: true, door_side: flip as f32, seed: seed ^ 0x51, span: Span::from(0.35), ..PLAIN };
+    push_volume(out, on, &room, look);
+    for k in 0..4u32 {
+        let at = DVec2::new(-flip * h.x * 0.45, back + (1.7 + 2.2 * f64::from(k)) * s);
+        if at.y + 1.6 * s < h.y {
+            let kind = if k % 2 == 0 { Kind::Building } else { Kind::Quay };
+            push_stack(out, on, kind, at, DVec2::new(4.2, 1.3) * s, seed ^ (k + 2), 0.55 + 0.1 * k as f32);
+        }
+    }
+}
+
+/// A cider press. PLACEHOLDER: made of parts there are already, and the press itself is not there.
+fn build_cider_press(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let flip = if hash01(seed, 0, 59) < 0.5 { -1.0 } else { 1.0 };
+    push_croft(out, t);
+
+    let (length, width) = (8.4 * s, 5.0 * s);
+    let barn = Volume { x: flip * (h.x - length * 0.5 - 1.2 * s), y: -h.y + width * 0.5 + 1.8 * s, turn: 0.0, length, width, wall: 3.0 * s, pitch: 0.8 };
+    let look = House { wall: Wall::Boards, roof: Roof::Thatch, age: 0.5, door: true, seed, ..PLAIN };
+    push_volume(out, on, &barn, look);
+    let back = barn.y + width * 0.5;
+    let shed = Volume { x: -flip * (h.x - 3.2 * s), y: back + 2.4 * s, turn: std::f64::consts::FRAC_PI_2, length: 5.4 * s, width: 4.2 * s, wall: 2.6 * s, pitch: 0.5 };
+    push_volume(out, on, &shed, House { kind: Kind::Arcade, door: false, seed: seed ^ 0x71, span: Span::from(0.35), ..look });
+    push_stack(out, on, Kind::Building, DVec2::new(flip * h.x * 0.3, back + 1.5 * s), DVec2::new(3.2, 1.2) * s, seed ^ 7, 0.6);
+    // Apple trees along the back.
+    for (j, i) in (0..2u32).flat_map(|j| (0..4u32).map(move |i| (j, i))) {
+        let own = seed ^ (j * 8 + i + 1).wrapping_mul(0x85EB_CA77);
+        let w = 5.0 + hash01(own, 0, 59);
+        let y = h.y - 4.2 - f64::from(j) * 7.0;
+        let q = on.croft(DVec2::new((f64::from(i) - 1.5) * 7.0, y));
+        let room = Volume { x: q.x, y: q.y, turn: 0.0, length: w, width: w, wall: 0.0, pitch: 0.0 };
+        let its = Rect { c: on.at(q.x, q.y), yaw: on.yaw, half: DVec2::splat(w * 0.5) };
+        let within = its.corners().into_iter().all(|c| t.distance(c) < 0.5);
+        let crowded = out.houses.iter().any(|o| o.kind == Kind::Grown && o.pos.distance(its.c) < w * 1.5);
+        if y < back + 1.0 || !within || crowded || !has_room(out, on, &room) {
+            continue;
+        }
+        let tree = House { kind: Kind::Grown, grown: Grown::Fruit, pos: on.at(q.x, q.y), yaw: on.yaw as f32, length: w as f32, width: w as f32, wall_m: 2.4, roof_m: w as f32 * 0.86, seed: own, ..PLAIN };
+        out.houses.push(House { span: Span::from(0.05 + 0.03 * i as f32), ..tree });
+    }
+}
+
+/// A schoolhouse. PLACEHOLDER: made of parts there are already.
+fn build_schoolhouse(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let flip = if hash01(seed, 0, 57) < 0.5 { -1.0 } else { 1.0 };
+    push_croft(out, t);
+
+    let yard = 4.6 * s;
+    push_ground(out, on, PlotKind::Paved, DVec2::new(0.0, -h.y + yard * 0.5), DVec2::new(h.x - 1.2 * s, yard * 0.5), 0.3);
+    let wide = 2.6 * s;
+    let (length, width) = ((h.x * 2.0 - 3.0 * s - wide).min(11.0 * s), 5.6 * s);
+    let hall = Volume { x: -flip * wide * 0.5, y: -h.y + yard + width * 0.5, turn: 0.0, length, width, wall: 3.4 * s, pitch: 0.85 };
+    let look = House { roof: Roof::Slate, age: 0.3, chimney: true, door: true, seed: lit(seed), ..PLAIN };
+    push_volume(out, on, &hall, look);
+    let tower = Volume { x: hall.x + flip * (length + wide) * 0.5, y: hall.y, turn: 0.0, length: wide, width: wide, wall: 6.6 * s, pitch: 1.3 };
+    push_volume(out, on, &tower, House { hip: 1.0, wall: Wall::Stone, chimney: false, door: false, seed: seed ^ 0x61, span: Span::from(0.45), ..look });
+    let shed = Volume { x: -flip * (h.x - 3.0 * s), y: hall.y + width * 0.5 + 3.4 * s, turn: 0.0, length: 4.0 * s, width: 3.0 * s, wall: 2.0 * s, pitch: 0.5 };
+    push_volume(out, on, &shed, House { wall: Wall::Boards, door: false, chimney: false, age: 0.8, seed: seed ^ 0x62, span: Span::from(0.65), ..look });
+}
+
+/// A blacksmith's: a low slated forge of stone with a stack that stands well over it and always
+/// smokes, an open shed for shoeing, and a charcoal store.
+/// PLACEHOLDER in part: there is no anvil, nor any glow from the fire.
+fn build_blacksmith(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let flip = if hash01(seed, 0, 56) < 0.5 { -1.0 } else { 1.0 };
+    push_croft(out, t);
+
+    let (length, width) = (7.6 * s, 5.4 * s);
+    let forge = Volume { x: flip * (h.x - length * 0.5 - 1.2 * s), y: -h.y + width * 0.5 + 1.8 * s, turn: 0.0, length, width, wall: 2.7 * s, pitch: 0.62 };
+    let look = House { wall: Wall::Stone, roof: Roof::Slate, age: 0.7, door: true, seed, ..PLAIN };
+    push_volume(out, on, &forge, look);
+    let wide = 2.1 * s;
+    let stack = Volume { x: forge.x - flip * (length + wide) * 0.5, y: forge.y, turn: 0.0, length: wide, width: wide, wall: 8.8 * s, pitch: 0.25 };
+    push_volume(out, on, &stack, House { hip: 1.0, chimney: true, door: false, seed: blind(seed ^ 0x51), span: Span::from(0.2), ..look });
+    let back = forge.y + width * 0.5;
+    let shed = Volume { x: -flip * (h.x - 3.0 * s), y: back + 2.6 * s, turn: std::f64::consts::FRAC_PI_2, length: 6.0 * s, width: 4.2 * s, wall: 2.8 * s, pitch: 0.45 };
+    push_volume(out, on, &shed, House { kind: Kind::Arcade, wall: Wall::Boards, roof: Roof::Slate, seed: seed ^ 0x52, span: Span::from(0.45), ..PLAIN });
+    let store = Volume { x: flip * (h.x - 3.0 * s), y: back + 3.6 * s, turn: 0.0, length: 3.8 * s, width: 3.0 * s, wall: 2.0 * s, pitch: 0.5 };
+    push_volume(out, on, &store, House { wall: Wall::Boards, door: false, age: 1.0, seed: seed ^ 0x53, span: Span::from(0.6), ..look });
+    push_stack(out, on, Kind::Building, DVec2::new(flip * h.x * 0.1, back + 1.6 * s), DVec2::new(3.4, 1.2) * s, seed ^ 5, 0.75);
+}
+
+/// Room for works on a parcel, whose front (-y) is where one comes in: the plot within its
+/// hedges, or the most that fits in a field's fence.
+fn works_room(t: &Parcel) -> Rect {
+    if t.land.is_empty() {
+        return Rect { half: t.rect.half - 1.6 * HOUSE_SCALE, ..t.rect };
+    }
+    // (Of the ground alone: what stood on it before is on its way out.)
+    let bare = Parcel { pieces: Pieces::default(), ..t.clone() }.grazing();
+    let g = t.gate();
+    let turns = (0..4).map(|k| f64::from(k) * std::f64::consts::FRAC_PI_2);
+    let turn = turns.max_by(|a, b| unit(*a).perp().dot(-g).total_cmp(&unit(*b).perp().dot(-g))).unwrap_or(0.0);
+    let half = if unit(turn).x.abs() > 0.5 { bare.half } else { DVec2::new(bare.half.y, bare.half.x) };
+    Rect { yaw: bare.yaw + turn, half, ..bare }
+}
+
+/// The ground of works: fenced grass on open land, a plot like any other among the houses.
+fn push_works_ground(out: &mut Pieces, t: &Parcel, on: &Rect) {
+    if t.land.is_empty() {
+        return push_croft(out, t);
+    }
+    let land = t.land.iter().map(|(at, _)| (*at, true)).collect();
+    build_farmland(out, &Parcel { grass: Some(Stock::Sheep), farm: Farm::Pasture, land, ..t.clone() });
+    push_ground(out, on, PlotKind::Yard, DVec2::ZERO, on.half * 1.15, 0.0);
+}
+
+/// Heaps of broken stone run together, about `wide` across. PLACEHOLDER: each is the rubble of a
+/// building that never stood.
+fn spoil(out: &mut Pieces, on: &Rect, at: DVec2, wide: f64, seed: u32, from: f32) {
+    for k in 0..5u32 {
+        let r = |n: u32| hash01(seed, k * 4 + n, 59);
+        let off = unit(f64::from(k) * 2.5 + r(0)) * wide * if k == 0 { 0.0 } else { 0.27 };
+        let size = wide * (0.42 + 0.16 * r(1));
+        let v = Volume { x: at.x + off.x, y: at.y + off.y, turn: r(2) * 3.0, length: size * 1.15, width: size, wall: 0.4, pitch: 0.03 };
+        if has_room(out, on, &v) {
+            let look = House { wall: Wall::Stone, roof: Roof::Slate, ruin: 0.6, seed: seed ^ (k + 1).wrapping_mul(0x85EB_CA77), ..PLAIN };
+            push_volume(out, on, &v, House { span: Span::from(from + 0.04 * k as f32), ..look });
+        }
+    }
+}
+
+/// A quarry: steps of rock round the back of a trodden floor, higher and higher, a hut and an open
+/// shed at the front, and dressed stone in stacks.
+/// PLACEHOLDER: the rock is the masonry of a quay, and stands on the ground: nothing can be dug
+/// out of it yet.
+fn build_quarry(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let seed = t.seed;
+    let r = |k: u32| hash01(seed, k, 57);
+    let on = &works_room(t);
+    let h = on.half;
+    let flip = if r(0) < 0.5 { -1.0 } else { 1.0 };
+    push_works_ground(out, t, on);
+
+    // Each step a ring of blocks round the back, from the inmost and lowest.
+    const DEEP: f64 = 4.6;
+    let steps = (((h.min_element() - 8.0) / DEEP) as u32).clamp(1, 3);
+    for k in 0..steps {
+        let radii = h - DEEP * (f64::from(steps - k) - 0.5);
+        let ring = |a: f64| DVec2::new(a.cos(), a.sin()) * radii;
+        let n = (radii.element_sum() * 1.7 / 6.0).round().max(4.0) as u32;
+        // The higher, the less far round.
+        let less = 0.03 + 0.05 * f64::from(k);
+        let a = |i: u32| std::f64::consts::PI * (less * (0.4 + r(k + 1)) + (1.0 - less * 1.6) * f64::from(i) / f64::from(n));
+        for i in 0..n {
+            let own = seed ^ (k * 32 + i + 1).wrapping_mul(0x85EB_CA77);
+            let (p, q) = (ring(a(i)), ring(a(i + 1)));
+            let c = p.lerp(q, 0.5);
+            // Lower towards its ends, where one walks out, and no two blocks split alike.
+            let middle = ((a(i) + a(i + 1)) * 0.5).sin();
+            let high = (1.8 + 2.7 * f64::from(k)) * (0.5 + 0.5 * middle) * (0.65 + 0.75 * hash01(own, 1, 57));
+            let c = c * (1.0 - 1.8 * hash01(own, 3, 57) / radii.max_element());
+            let turn = angle(q - p) + (hash01(own, 4, 57) - 0.5) * 0.5;
+            let v = Volume { x: c.x, y: c.y, turn, length: p.distance(q) + 0.8, width: DEEP + 0.4, wall: high, pitch: 0.0 };
+            let from = 0.08 + 0.22 * k as f32 + 0.2 * hash01(own, 2, 57) as f32;
+            push_volume(out, on, &v, House { kind: Kind::Quay, wall: Wall::Stone, seed: own, span: Span::from(from), ..PLAIN });
+        }
+    }
+
+    let front = -h.y + 2.4 * s;
+    let hut = Volume { x: flip * (h.x - 3.2 * s), y: front, turn: 0.0, length: 6.0 * s, width: 4.2 * s, wall: 2.4 * s, pitch: 0.6 };
+    push_volume(out, on, &hut, House { wall: Wall::Boards, chimney: true, door: true, seed, ..PLAIN });
+    if h.x > 7.0 * s {
+        let shed = Volume { x: -flip * (h.x - 2.8 * s), y: front, turn: 0.0, length: 5.0 * s, width: 3.6 * s, wall: 2.6 * s, pitch: 0.4 };
+        push_volume(out, on, &shed, House { kind: Kind::Arcade, wall: Wall::Boards, seed: seed ^ 0x51, span: Span::from(0.35), ..PLAIN });
+    }
+    let inner = h - DEEP * f64::from(steps) - 1.5 * s;
+    if inner.min_element() > 4.0 * s {
+        spoil(out, on, DVec2::new(-flip * inner.x * 0.35, inner.y * 0.4), (inner.min_element() * 0.8).min(6.0 * s), seed ^ 9, 0.4);
+    }
+    // Stacks on the floor, clear of the way in.
+    for k in 0..4u32 {
+        let x = (f64::from(k % 2) - 0.5) * 4.4 * s;
+        let y = front + (3.6 + 2.4 * f64::from(k / 2)) * s;
+        if x.abs() + 1.6 * s < inner.x && y < inner.y * 0.6 {
+            push_stack(out, on, Kind::Quay, DVec2::new(x, y), DVec2::new(2.8, 1.5) * s, seed ^ (k + 2), 0.5 + 0.1 * k as f32);
+        }
+    }
+}
+
+/// A mine: the shaft under its windlass, a tall boarded headhouse over it, a slated store for the
+/// ore, pit props in stacks and spoil in heaps.
+/// PLACEHOLDER: the shaft is a well writ large, and no tunnel leads into a hill.
+fn build_mine(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let seed = t.seed;
+    let flip = if hash01(seed, 0, 60) < 0.5 { -1.0 } else { 1.0 };
+    let on = &works_room(t);
+    let h = on.half;
+    push_works_ground(out, t, on);
+
+    let store = Volume { x: flip * (h.x - 3.9 * s), y: -h.y + 2.6 * s, turn: 0.0, length: 7.4 * s, width: 4.6 * s, wall: 2.6 * s, pitch: 0.55 };
+    let look = House { wall: Wall::Stone, roof: Roof::Slate, age: 0.6, chimney: true, door: true, seed, ..PLAIN };
+    push_volume(out, on, &store, look);
+    let wide = 4.6 * s;
+    let shaft = Volume { x: -flip * (h.x * 0.45).min(6.0 * s), y: 0.0, turn: 0.0, length: wide, width: wide, wall: 2.9 * s, pitch: 0.4 };
+    push_volume(out, on, &shaft, House { kind: Kind::Well, seed: seed ^ 0x51, span: Span::from(0.1), ..PLAIN });
+    let head = Volume { x: shaft.x + flip * 4.6 * s, y: 0.6 * s, turn: 0.0, length: 3.8 * s, width: 3.6 * s, wall: 7.0 * s, pitch: 0.9 };
+    push_volume(out, on, &head, House { wall: Wall::Boards, hip: 0.6, chimney: false, door: false, seed: seed ^ 0x52, span: Span::from(0.3), ..look });
+    for k in 0..3u32 {
+        let at = DVec2::new(-flip * (h.x - 2.8 * s), -h.y + (1.2 + 2.0 * f64::from(k)) * s);
+        if at.y + s < shaft.y - wide * 0.5 {
+            push_stack(out, on, Kind::Building, at, DVec2::new(4.6, 1.3) * s, seed ^ (k + 2), 0.45 + 0.1 * k as f32);
+        }
+    }
+    let back = wide * 0.5 + 1.2 * s;
+    for k in 0..3u32 {
+        let across = (f64::from(k) - 1.0) * h.x * 0.52;
+        let size = (h.y - back).min(h.x * 0.6).min(8.0 * s) * (0.8 + 0.2 * hash01(seed, k, 60));
+        if size > 2.0 * s {
+            spoil(out, on, DVec2::new(across, h.y - size * 0.7), size, seed ^ (k + 11), 0.35 + 0.1 * k as f32);
+        }
+    }
 }
 
 /// A market: stalls down both sides of an open way, then paving, then a covered hall at the
@@ -2298,18 +3434,41 @@ impl Parcel {
         q + DVec2::new(w.dot(a), w.dot(a.perp()))
     }
 
-    /// The largest rect about its middle, of the shape of its own, that lies within its fence.
+    /// Just inside its gate, and just outside.
+    pub(super) fn through_gate(&self) -> [DVec2; 2] {
+        let gate = self.gate();
+        let out = gate.normalize_or(DVec2::NEG_Y) * 5.0;
+        [gate - out, gate + out].map(|q| {
+            let q = self.unbent(q);
+            self.rect.at(q.x, q.y)
+        })
+    }
+
+    /// The largest rect of the shape of its own that lies within its fence, about its middle or,
+    /// where there is a barn, to one side of that.
     pub(super) fn grazing(&self) -> Rect {
-        let sized = |k: u32| self.rect.half * (f64::from(k) / 20.0);
-        let within = |half: &DVec2| {
+        let barns = self.pieces.houses.iter().filter(|h| h.kind == Kind::Building);
+        let barns: Vec<Rect> = barns
+            .map(|h| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 })
+            .collect();
+        let sized = |k: u32, (x, y): (i32, i32)| {
+            let off = self.rect.half * DVec2::new(f64::from(x), f64::from(y)) * 0.1;
+            Rect { c: self.rect.at(off.x, off.y), half: self.rect.half * (f64::from(k) / 20.0), yaw: self.rect.yaw }
+        };
+        let within = |r: &Rect| {
+            let off = DVec2::from_angle(-self.rect.yaw).rotate(r.c - self.rect.c);
             (0..32).all(|i| {
                 let d = DVec2::from_angle(f64::from(i) * std::f64::consts::TAU / 32.0);
-                let q = d * (half.x / d.x.abs().max(1e-9)).min(half.y / d.y.abs().max(1e-9));
+                let q = off + d * (r.half.x / d.x.abs().max(1e-9)).min(r.half.y / d.y.abs().max(1e-9));
                 self.inside(self.bent(q)) > 0.0 && self.is_free(q, 1.0)
-            })
+            }) && !barns.iter().any(|b| b.overlaps(r, -2.0))
         };
-        let half = (4..=20).rev().map(sized).find(within).unwrap_or_else(|| sized(4));
-        Rect { half, ..self.rect }
+        let mut about = vec![(0, 0)];
+        if !barns.is_empty() {
+            about.extend((-5..=5).flat_map(|x| (-5..=5).map(move |y| (x, y))));
+        }
+        let all = (4..=20).rev().flat_map(|k| about.iter().map(move |o| sized(k, *o)));
+        all.into_iter().find(within).unwrap_or_else(|| sized(4, (0, 0)))
     }
 
     /// The place that `bent` takes to `q`.
@@ -2371,8 +3530,8 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         let (x, y) = place(0.0, (f64::from(k) - 1.0) * 4.6 * s);
         (ricks.0 + x, ricks.1 + y + (r(k + 5) - 0.5) * s)
     };
-    // A flock has its pasture to itself.
-    let has_barn = t.grass.is_none() && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
+    // A flock has its pasture to itself, but for the barn of the game's animal farms.
+    let has_barn = (t.grass.is_none() || t.shown.purpose == Purpose::Pasture) && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
     let has_ricks = t.grass.is_none()
         && matches!(t.farm, Farm::Strips | Farm::Closes | Farm::Pasture)
         && DVec2::from(ricks).distance(barn_at.into()) > 13.0 * s;
@@ -2664,6 +3823,108 @@ fn way_in(land: &Land, field: &Rect, streets: &[Path]) -> Option<(usize, usize)>
     by.into_iter().take(12).find(|(_, _, _, p)| dry(*p)).map(|(_, k, j, _)| (k, j))
 }
 
+/// The way from a street to the edge of a field.
+struct Track {
+    /// The street, and the point of it.
+    leaves: (usize, usize),
+    /// From there on, only where it bends.
+    points: Vec<DVec2>,
+}
+
+/// The way to each field from the streets, whose points are `from`, if there is one that is not too
+/// long: over dry ground, round the house plots, and sooner along the edge of a farm than through it.
+fn tracks(land: &Land, from: &[(usize, usize, DVec2)], streams: &[(DVec2, f64)], homes: &[Rect], fields: &[Parcel]) -> Vec<Option<Track>> {
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, HashMap, HashSet};
+    type Cell = (i32, i32);
+    const CELL: f64 = 4.0;
+    /// The longest, and how much further a step in the midst of a farm counts for.
+    const MOST_M: f64 = 330.0;
+    const THROUGH: f64 = 4.0;
+    /// How much of a farm is its edge (m), and the room a track has beside house plots.
+    const EDGE_M: f64 = 7.0;
+    const CLEAR_M: f64 = 2.6;
+    let Some(origin) = from.first().map(|f| f.2) else { return Vec::new() };
+    let cell = |p: DVec2| ((p - origin) / CELL).round().as_ivec2().into();
+    let middle = |c: Cell| origin + DVec2::new(f64::from(c.0), f64::from(c.1)) * CELL;
+    let mut wet: HashSet<Cell> = HashSet::new();
+    for (p, hw) in streams {
+        let n = ((hw + 3.0) / CELL).ceil() as i32;
+        let (x, y) = cell(*p);
+        let round = (-n..=n).flat_map(|i| (-n..=n).map(move |j| (x + i, y + j)));
+        wet.extend(round.filter(|c| middle(*c).distance(*p) < hw + 3.0));
+    }
+    // How far inside a field a place is.
+    let depth = |f: &Parcel, p: DVec2| {
+        let (a, d) = (unit(f.rect.yaw), p - f.rect.c);
+        f.inside(DVec2::new(d.dot(a), d.dot(a.perp())))
+    };
+    // What a metre there counts for, if one can go there.
+    let cost = |c: Cell| {
+        let p = middle(c);
+        let open = !wet.contains(&c) && land.walkable(p) && land.gradient(p).length() < 0.32 && homes.iter().all(|h| h.distance(p) > CLEAR_M);
+        open.then(|| if fields.iter().any(|f| f.rect.distance(p) == 0.0 && depth(f, p) > EDGE_M) { THROUGH } else { 1.0 })
+    };
+    let mut costs: HashMap<Cell, Option<f64>> = HashMap::new();
+    // How far it is to a cell, and the one before it.
+    let mut best: HashMap<Cell, (f64, Cell)> = HashMap::new();
+    let mut starts: HashMap<Cell, usize> = HashMap::new();
+    let mut open = BinaryHeap::new();
+    for (k, (_, j, p)) in from.iter().enumerate() {
+        let c = cell(*p);
+        if *j > 0 && !starts.contains_key(&c) {
+            starts.insert(c, k);
+            best.insert(c, (0.0, c));
+            open.push((Reverse(0u64), c));
+        }
+    }
+    while let Some((Reverse(d), c)) = open.pop() {
+        let far = best[&c].0;
+        if d > (far * 1e3) as u64 {
+            continue;
+        }
+        for (x, y) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1)] {
+            let to = (c.0 + x, c.1 + y);
+            let Some(each) = *costs.entry(to).or_insert_with(|| cost(to)) else { continue };
+            let far = far + each * CELL * f64::from(x * x + y * y).sqrt();
+            if far < MOST_M && best.get(&to).is_none_or(|b| far < b.0) {
+                best.insert(to, (far, c));
+                open.push((Reverse((far * 1e3) as u64), to));
+            }
+        }
+    }
+    let track = |f: &Parcel| {
+        // The nearest place just inside it.
+        let reach = (f.rect.half.length() / CELL).ceil() as i32;
+        let (x, y) = cell(f.rect.c);
+        let round = (-reach..=reach).flat_map(|i| (-reach..=reach).map(move |j| (x + i, y + j)));
+        let edge = round.filter_map(|c| Some((c, best.get(&c)?.0))).filter(|(c, _)| (0.5..EDGE_M).contains(&depth(f, middle(*c))));
+        let (gate, _) = edge.min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))?;
+        let mut cells = vec![gate];
+        while let Some((_, before)) = best.get(&cells[cells.len() - 1]).filter(|b| b.1 != cells[cells.len() - 1]) {
+            cells.push(*before);
+        }
+        cells.reverse();
+        let (street, at, start) = from[starts[&cells[0]]];
+        // As straight as it can be without going where it would not.
+        let easy = |a: usize, b: usize| {
+            let (p, q) = (middle(cells[a]), middle(cells[b]));
+            let n = (p.distance(q) / 2.0).ceil();
+            let each = |k: u32| costs.get(&cell(p.lerp(q, f64::from(k) / n))).copied().flatten();
+            let most = (a + 1..=b).filter_map(|k| costs[&cells[k]]).fold(1.0, f64::max);
+            (1..=n as u32).all(|k| each(k).is_some_and(|c| c <= most))
+        };
+        let mut points = vec![start];
+        let mut now = 0;
+        while now + 1 < cells.len() {
+            now = (now + 1..cells.len()).rev().find(|k| easy(now, *k)).unwrap_or(now + 1);
+            points.push(middle(cells[now]));
+        }
+        Some(Track { leaves: (street, at), points })
+    };
+    fields.iter().map(track).collect()
+}
+
 /// How well each way of working it suits the ground at `c`, whose slope is `tan`: corn on the
 /// level, vines on warm slopes, hay by the water, gardens and fruit by the houses. Every village
 /// has its own leaning, so one is known for its orchards and the next for its lavender.
@@ -2757,7 +4018,7 @@ fn fields(
         }
     }
     taken_up.extend(land.streams.iter().map(|c| (c.p, c.hw + BANK_M + STRAY * 0.5)));
-    let tillable = |p: DVec2| land.free_of(p, flags::IS_COAST) && land.freeboard(p) > BUILD_M && land.gradient(p).length() < 0.32;
+    let tillable = |p: DVec2| land.free_of(p, 0) && land.freeboard(p) > BUILD_M && land.gradient(p).length() < 0.32;
 
     // Middles, spread outwards from the green in sunflower order, near enough to each other that
     // their land meets.
@@ -2905,14 +4166,8 @@ pub(super) mod tests {
         let scale = super::super::ScaleConfig::default();
         let rivers = super::super::extract_river_network(&w, &scale, super::super::MAX_RIVER_SEGMENTS).0;
         // Drawn to water, whatever this start's own pull is: the most to get wrong.
-        let snapped = super::super::hearth_site(
-            &w,
-            &scale,
-            &rivers,
-            s.x as i64,
-            s.y as i64,
-            1.0,
-        );
+        let (x, y) = (s.x as i64, s.y as i64);
+        let snapped = super::super::hearth_site(&w, &scale, &rivers, x, y, 1.0, 0.0, |_, _| true);
         let hearth = DVec2::new(snapped.x, snapped.z);
         let a = layout(&w, scale.cell_m, &rivers, hearth, 7);
         assert_eq!(a, layout(&w, scale.cell_m, &rivers, hearth, 7), "same seed, same plan");
@@ -2996,6 +4251,178 @@ pub(super) mod tests {
             .collect();
         assert!(counts.windows(2).all(|w| w[0] <= w[1]), "{counts:?}");
         assert!(counts[50] > counts[10]);
+    }
+
+    /// For the game a village starts bare, and any plot can take any of its buildings.
+    #[test]
+    fn the_game_builds_on_a_bare_village() {
+        let mut a = sample();
+        let sites = a.clear_for_game();
+        assert_eq!(sites.len(), a.parcels.len() - 1, "all but the green");
+        assert_eq!(a.landmark_tree, None);
+        assert!(sites.iter().filter(|s| s.is_field).count() >= 8);
+        assert!(a.houses().all(|h| matches!(h.kind, Kind::Well | Kind::Bridge | Kind::Quay | Kind::Stall)));
+        let stalls: Vec<House> = a.houses().filter(|h| h.kind == Kind::Stall).collect();
+        assert!(stalls.len() >= 3, "{} stalls in the middle", stalls.len());
+        for h in &stalls {
+            assert!(h.is_up());
+            assert!(a.streets.iter().flat_map(|s| &s.points).all(|p| p.distance(h.pos) > 6.0), "a stall in the way");
+            assert!(a.parcels[1..].iter().all(|p| p.distance(h.pos) > 3.0), "a stall on a plot");
+        }
+        for s in &sites {
+            assert!(s.outline.len() >= 3);
+            assert!(a.parcels[s.parcel].distance(s.middle) == 0.0);
+        }
+        for s in sites.iter().filter(|s| !s.is_field) {
+            for purpose in [Purpose::Church, Purpose::Woodcutter, Purpose::Huntsman] {
+                a.set_parcel(s.parcel, ParcelState::sound(purpose, 100));
+                a.settle();
+                let p = &a.parcels[s.parcel];
+                for h in p.pieces.houses.iter().filter(|h| h.kind != Kind::Hedge) {
+                    assert!(p.rect.distance(h.pos) == 0.0, "{purpose:?}: {:?} off its plot", h.kind);
+                }
+                let up = |h: &&House| h.kind == Kind::Building && h.at(&Standing { pieces: &p.pieces, level: 1.0, condition: 1.0, built: 1.0 }).is_up();
+                assert!(p.pieces.houses.iter().filter(up).count() >= 2, "{purpose:?} is finished");
+            }
+        }
+    }
+
+    /// What a parcel has on it at a level and condition, but for hedges and fences.
+    fn stands(a: &mut Settlement, parcel: usize, state: ParcelState) -> Vec<House> {
+        a.set_parcel(parcel, state);
+        a.settle();
+        let p = &a.parcels[parcel];
+        let on = Standing { pieces: &p.pieces, level: p.shown.level, condition: p.shown.condition, built: 1.0 };
+        let there = p.pieces.houses.iter().filter(|h| p.shown.level > 0.0 && h.span.holds(on.level)).map(|h| h.at(&on));
+        there.filter(|h| h.kind != Kind::Hedge && !(h.kind == Kind::Grown && h.grown == Grown::Fence)).collect()
+    }
+
+    /// The townsfolk's buildings, wherever the game may put them: each keeps to its parcel, is built
+    /// up piece by piece, and falls to ruin.
+    #[test]
+    fn townsfolk_buildings_stand_on_their_parcels_and_fall_to_ruin() {
+        let mut a = sample();
+        let sites = a.clear_for_game();
+        let on_plots = [Purpose::Townhouse, Purpose::Brewery, Purpose::Alehouse, Purpose::Workshop, Purpose::Blacksmith, Purpose::Schoolhouse, Purpose::CiderPress, Purpose::Quarry, Purpose::Mine];
+        let ground = |h: &House| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
+        let mut wrong = Vec::new();
+        for s in &sites {
+            let all = if s.is_field { &on_plots[7..] } else { &on_plots[..] };
+            for &purpose in all {
+                let mut check = |ok: bool, what: &str| {
+                    if !ok {
+                        wrong.push(format!("{purpose:?} on {} (field {}): {what}", s.parcel, s.is_field));
+                    }
+                };
+                let grown = [0, 1, 30, 60, 100].map(|l| stands(&mut a, s.parcel, ParcelState::sound(purpose, l)).len());
+                check(grown[0] == 0 && grown[1] > 0, "not pegged out");
+                // (A townhouse takes the place of a cottage.)
+                let adds = grown.windows(2).all(|w| w[0] <= w[1]) && grown[4] >= 3;
+                check(purpose == Purpose::Townhouse || adds, &format!("grows {grown:?}"));
+                let done = stands(&mut a, s.parcel, ParcelState::sound(purpose, 100));
+                check(done.iter().all(House::is_up), "not finished");
+                let p = &a.parcels[s.parcel];
+                for (k, h) in done.iter().enumerate() {
+                    let off = ground(h).corners().into_iter().map(|c| p.distance(c)).fold(0.0, f64::max);
+                    // (Homes stand a little askew, some over their hedge, and their barns more so.)
+                    let barn = purpose == Purpose::Townhouse && h.door && !h.chimney;
+                    check(barn || off < if purpose == Purpose::Townhouse { 4.0 } else { 1.0 }, &format!("{:?} is {off:.1} m off it", h.kind));
+                    // The rock of a quarry is all of a piece, and a house has its wings.
+                    let hit = done[k + 1..].iter().find(|o| (h.kind != Kind::Quay || o.kind != Kind::Quay) && (h.ruin == 0.0 || o.ruin == 0.0) && ground(h).overlaps(&ground(o), 1.0));
+                    if let Some(o) = hit.filter(|_| purpose != Purpose::Townhouse) {
+                        check(false, &format!("{:?} {:.0}x{:.0} runs into {:?} {:.0}x{:.0}", h.kind, h.length, h.width, o.kind, o.length, o.width));
+                    }
+                }
+                let ruin = stands(&mut a, s.parcel, ParcelState { purpose, level: 100, condition: 25 });
+                check(ruin.len() == done.len(), "a ruin is all still there");
+                check(ruin.iter().all(|h| h.ruin > 0.45 && !h.is_sound()), "sound as a ruin");
+                stands(&mut a, s.parcel, ParcelState::sound(purpose, 0));
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// The seeds that light a hearth or leave out windows go by the shader's own numbers.
+    #[test]
+    fn chosen_seeds_match_the_shader() {
+        for seed in (0..2000u32).map(|k| k.wrapping_mul(0x9E37_79B9)) {
+            assert!(hash01(lit(seed) & 0xffff, 8, 201) >= 0.4);
+            assert_eq!(blind(seed) >> 16, seed >> 16);
+        }
+        let houses = include_str!("../../art/houses.wgsl");
+        assert!(houses.contains("return hash2(vec2<i32>(i32(h.seed.x & 0xffffu), i32(k)), 201u);"));
+        assert!(houses.contains("let salt = 230u + (h.seed.x & 0xffffu);\n    let long_wall"));
+        assert!(houses.contains("vec2<i32>(i32(bay + level * 16.0), i32(face)), salt + 9u) < select(0.35, 0.62, long_wall)"));
+        assert!(include_str!("prop_fields.wgsl").contains("house_rnd(h, 8u) < 0.4"));
+    }
+
+    /// A cottage stays until the townhouse is begun, and then makes way for two storeys.
+    #[test]
+    fn a_townhouse_takes_the_place_of_a_cottage() {
+        let mut a = sample();
+        let sites = a.clear_for_game();
+        for s in sites.iter().filter(|s| !s.is_field) {
+            let cottage = stands(&mut a, s.parcel, ParcelState::sound(Purpose::Residential, 45));
+            a.set_parcel(s.parcel, ParcelState::sound(Purpose::Townhouse, 1));
+            for _ in 0..600 {
+                a.ease(1.0 / 60.0);
+                assert!(a.parcels[s.parcel].shown.level >= 0.44, "the cottage is cleared away");
+            }
+            let as_it_is = |all: Vec<House>| all.iter().map(|h| (h.pos, h.wall_m, h.length, h.built)).collect::<Vec<_>>();
+            assert_eq!(as_it_is(stands(&mut a, s.parcel, ParcelState::sound(Purpose::Townhouse, 1))), as_it_is(cottage));
+            let house = stands(&mut a, s.parcel, ParcelState::sound(Purpose::Townhouse, 100));
+            let home: Vec<&House> = house.iter().filter(|h| h.door && h.chimney).collect();
+            assert_eq!(home.len(), 1);
+            // From 7 m art/houses.wgsl gives a wall two rows of windows.
+            assert!(home[0].wall_m > 7.0 && home[0].roof == Roof::Tile);
+            assert_eq!(home[0].seed, a.parcels[s.parcel].seed, "people find their homes by it");
+            stands(&mut a, s.parcel, ParcelState::sound(Purpose::Townhouse, 0));
+        }
+    }
+
+    /// An animal farm has a barn, a fence, and a flock clear of both once it is finished.
+    #[test]
+    fn an_animal_farm_gets_its_flock_when_it_is_finished() {
+        let mut a = sample();
+        let fields: Vec<Site> = a.clear_for_game().into_iter().filter(|s| s.is_field).collect();
+        for s in &fields {
+            a.set_parcel(s.parcel, ParcelState::sound(Purpose::Pasture, 90));
+            a.settle();
+            assert!(!a.parcels[s.parcel].has_flock());
+            a.set_parcel(s.parcel, ParcelState::sound(Purpose::Pasture, 100));
+            a.settle();
+            let p = &a.parcels[s.parcel];
+            assert!(p.has_flock());
+            let barns: Vec<&House> = p.pieces.houses.iter().filter(|h| h.kind == Kind::Building).collect();
+            assert!(!barns.is_empty(), "no barn");
+            let g = p.grazing();
+            assert!(g.half.min_element() > 8.0, "{:?} to graze", g.half);
+            assert!(g.corners().iter().all(|c| p.distance(*c) < 6.0));
+            assert!(barns.iter().all(|b| g.distance(b.pos) > 2.0), "sheep in the barn");
+        }
+        // Ploughed up again it is a field like any other.
+        let k = fields[0].parcel;
+        a.set_parcel(k, ParcelState::sound(Purpose::Farmland, 100));
+        a.settle();
+        assert!(a.parcels[k].stock().is_none());
+    }
+
+    /// An orchard has its trees whatever was grown on the field before, and none once it is a field.
+    #[test]
+    fn an_orchard_is_planted_with_fruit_trees() {
+        let mut a = sample();
+        let fields: Vec<Site> = a.clear_for_game().into_iter().filter(|s| s.is_field).collect();
+        for s in &fields {
+            let trees = |a: &Settlement| a.parcels[s.parcel].pieces.houses.iter().filter(|h| h.kind == Kind::Grown && h.grown == Grown::Fruit).count();
+            assert_eq!(trees(&a), 0);
+            a.set_parcel(s.parcel, ParcelState::sound(Purpose::Orchard, 100));
+            a.settle();
+            assert!(trees(&a) >= if s.outline.len() > 4 { 20 } else { 3 }, "{} trees", trees(&a));
+            assert!(!a.parcels[s.parcel].has_flock());
+        }
+        a.set_parcel(fields[0].parcel, ParcelState::sound(Purpose::Farmland, 100));
+        a.settle();
+        assert!(a.parcels[fields[0].parcel].pieces.houses.iter().all(|h| h.kind != Kind::Grown || h.grown != Grown::Fruit));
     }
 
     /// The ground draws from afar what is traced close to: both must plant alike.
@@ -3159,6 +4586,63 @@ pub(super) mod tests {
         run(&mut a);
     }
 
+    /// Villages laid out where the ground asks something of them, a few cells apart over a world.
+    /// `of` says which cells to take, by how steep they are and how many cells it is to open water.
+    fn laid_out(world: &World, rivers: &[RiverSegment], most: usize, of: impl Fn(f64, i64) -> bool) -> Vec<Settlement> {
+        let t = &world.terrain;
+        let cell_m = super::super::ScaleConfig::default().cell_m;
+        let land = Land { world, cell_m, streams: Vec::new() };
+        let at = |i: usize| DVec2::new((i % t.width) as f64 + 0.5, (i / t.width) as f64 + 0.5) * cell_m;
+        let to_water = |i: usize| (0..6).find(|r| land.open_water_near(at(i), *r)).unwrap_or(6);
+        let fits = |i: &usize| t.is_land(*i) && land.freeboard(at(*i)) > 2.0 && of(land.gradient(at(*i)).length(), to_water(*i));
+        let cells: Vec<usize> = (0..t.elevation_m.len()).filter(fits).collect();
+        let every = (cells.len() / most).max(1);
+        cells.iter().step_by(every).take(most).map(|i| layout(world, cell_m, rivers, at(*i), hash_at(at(*i)))).collect()
+    }
+
+    #[test]
+    fn streets_and_plots_keep_to_easy_slopes() {
+        let world = crate::world::generate("continents", 7, 6, 1, &crate::world::Shape::default()).unwrap();
+        let scale = super::super::ScaleConfig::default();
+        let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
+        let land = Land { world: &world, cell_m: scale.cell_m, streams: Vec::new() };
+        let towns = laid_out(&world, &rivers, 20, |steep, water| (0.1..0.3).contains(&steep) && water > 5);
+        assert_eq!(towns.len(), 20);
+        let (mut steep, mut steps) = (0, 0);
+        for st in &towns {
+            for (k, s) in st.streets.iter().enumerate() {
+                match s.leaves {
+                    Some((from, at)) => assert!(from < k && at < st.streets[from].points.len()),
+                    None => assert!(s.points[0].distance(st.hearth) < 60.0, "a street from nowhere"),
+                }
+                for (w, _) in s.points.windows(2).zip(&s.over[1..]).filter(|w| !w.1) {
+                    steps += 1;
+                    steep += usize::from((land.height(w[1]) - land.height(w[0])).abs() > 0.15 * w[0].distance(w[1]));
+                }
+            }
+            assert!(st.parcels[1..=st.rows].iter().all(|p| land.rise(&p.rect) <= PLOT_RISE_M));
+        }
+        assert!(steep * 20 < steps, "{steep} of {steps} steps are steep");
+        let playable = towns.iter().filter(|t| t.rows >= 14).count();
+        assert!(playable >= 10, "{playable} of 20 have room");
+    }
+
+    #[test]
+    fn towns_by_the_sea_have_plots_at_the_water() {
+        let world = crate::world::generate("continents", 1, 6, 1, &crate::world::Shape::default()).unwrap();
+        let scale = super::super::ScaleConfig::default();
+        let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
+        let land = Land { world: &world, cell_m: scale.cell_m, streams: Vec::new() };
+        let towns = laid_out(&world, &rivers, 14, |steep, water| steep < 0.08 && water == 2);
+        for st in &towns {
+            let dry = |p: DVec2| land.freeboard(p) > SHORE_M;
+            assert!(st.parcels[1..].iter().all(|p| dry(p.rect.c)), "a plot in the sea");
+            assert!(st.streets.iter().flat_map(|s| &s.points).all(|p| dry(*p)), "a street in the sea");
+        }
+        let by_water: Vec<usize> = towns.iter().map(|t| t.plots_by_water(&world, scale.cell_m)).collect();
+        assert!(by_water.iter().filter(|n| **n >= 4).count() * 3 >= towns.len() * 2, "{by_water:?}");
+    }
+
     /// World 1 starts beside a lake one cell wide: nothing is planned in it, nor in any other.
     #[test]
     fn nothing_is_planned_in_a_lake() {
@@ -3177,5 +4661,46 @@ pub(super) mod tests {
             }
         }
         assert!(lakes > 0 && wet * 10 > lakes * 6, "{wet} of {lakes} lake cells are wet");
+    }
+
+    /// An urbanised field is a lane from a street, with small plots along it that are clear of all else.
+    #[test]
+    fn fields_have_room_for_small_plots() {
+        let world = crate::world::generate("continents", 42, 6, 1, &crate::world::Shape::default()).unwrap();
+        let scale = super::super::ScaleConfig::default();
+        let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
+        let mut towns = laid_out(&world, &rivers, 12, |steep, _| steep < 0.2);
+        let (mut fields, mut fit, mut small) = (0, 0, 0);
+        for st in &mut towns {
+            let ends = st.road_ends().len();
+            let sites = st.clear_for_game().len();
+            let more = st.lay_small_plots(&world, scale.cell_m);
+            assert_eq!(st.road_ends().len(), ends, "a road leaves by a field");
+            assert!(more.iter().enumerate().all(|(k, s)| s.parcel == sites + 1 + k));
+            fields += st.tilled;
+            small += more.len();
+            let mut of: Vec<usize> = more.iter().filter_map(|s| s.within).collect();
+            of.dedup();
+            fit += of.len();
+            for (k, s) in more.iter().enumerate() {
+                let field = &st.parcels[s.within.unwrap()];
+                let r = st.parcels[s.parcel].rect;
+                assert!(r.corners().iter().all(|c| field.distance(*c) == 0.0), "a plot outside its field");
+                assert!(st.parcels[..=st.rows].iter().all(|p| !p.rect.overlaps(&r, 1.0)), "a plot on another");
+                assert!(more[..k].iter().all(|o| !st.parcels[o.parcel].rect.overlaps(&r, 1.0)), "small plots overlap");
+                assert!(st.streets.iter().flat_map(|s| &s.points).all(|q| r.distance(*q) > 1.0), "a plot on a street");
+            }
+            // The lane is there as long as the field is urbanised.
+            let Some(of) = of.first() else { continue };
+            let (lane, _) = st.parcels[*of].lane.unwrap();
+            assert_eq!(st.streets[lane].walked(), 0);
+            st.set_parcel(*of, ParcelState::sound(Purpose::Urban, 100));
+            st.settle();
+            assert_eq!(st.streets[lane].walked(), st.streets[lane].points.len() - 1);
+            st.set_parcel(*of, ParcelState::sound(Purpose::Farmland, 0));
+            st.settle();
+            assert_eq!(st.streets[lane].walked(), 0);
+        }
+        assert!(fit * 2 > fields && small > fit * 3, "{fit} of {fields} fields have {small} plots");
     }
 }

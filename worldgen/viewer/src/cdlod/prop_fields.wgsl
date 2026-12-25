@@ -330,7 +330,9 @@ fn prop_vertex(vi: u32, ii: u32, vp: mat4x4<f32>, size: vec2<f32>) -> PropV {
 
 @vertex
 fn vs_prop(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> PropV {
-    return prop_vertex(vi, ii, u.view_proj, fu.size.xy);
+    var o = prop_vertex(vi, ii, u.view_proj, fu.size.xy);
+    o.clip = to_atlas(o.clip, site_of(o).base);
+    return o;
 }
 
 @vertex
@@ -427,6 +429,15 @@ fn see_fire(s: Site, ro: vec3<f32>, rd: vec3<f32>, most: f32) -> FireSeen {
 
 @fragment
 fn fs_prop(i: PropV) -> GOut {
+    return prop_dab(i);
+}
+
+@fragment
+fn fs_prop_atlas(i: PropV) -> AtlasOut {
+    return atlas_out(prop_dab(i));
+}
+
+fn prop_dab(i: PropV) -> GOut {
     let s = site_of(i);
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, s.base), fu.size.xy);
     let h = hit_prop(s, ray[0], ray[1], false);
@@ -444,7 +455,7 @@ fn fs_prop(i: PropV) -> GOut {
             f.normal = vec4<f32>(0.5, 1.0, 0.5, 0.50);
             let clip = u.view_proj * vec4<f32>(fire.p, 1.0);
             f.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-            f.dab = vec4<f32>(fire.p, 1.0);
+            f.dab = thing_dab(fire.p, i.clip.xy, f.depth);
             return f;
         }
     }
@@ -473,7 +484,7 @@ fn fs_prop(i: PropV) -> GOut {
     }
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 
@@ -531,7 +542,7 @@ fn vs_smoke(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, h:
         o.clip = NO_CLIP;
         return o;
     }
-    o.clip = screen_box(u.view_proj, c - vec3<f32>(r), c + vec3<f32>(r), vi % 6u, fu.size.xy);
+    o.clip = to_atlas(screen_box(u.view_proj, c - vec3<f32>(r), c + vec3<f32>(r), vi % 6u, fu.size.xy), c);
     return o;
 }
 
@@ -561,6 +572,6 @@ fn fs_smoke(i: SmokeV) -> GOut {
     o.normal = vec4<f32>(n * 0.5 + 0.5, 0.50);
     let clip = u.view_proj * vec4<f32>(p, 1.0);
     o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
