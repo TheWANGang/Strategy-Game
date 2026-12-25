@@ -27,6 +27,10 @@ const UNEVEN: f64 = 0.05;
 /// Their side of the road (m), and the same on a bridge.
 const LANE_M: f64 = 2.3;
 const BRIDGE_LANE_M: f64 = 1.4;
+/// They come to a bridge, and leave it, as straight as it lies for this far (m), and turn in to that over
+/// so many more.
+const STRAIGHT_M: f64 = 2.0;
+const TURN_IN_M: f64 = 6.0;
 /// From the cart's middle (m): its axles (`WAGON_AXLE` in art/wagons.wgsl), the oxen, their
 /// yoke (`POLE` there), who leads, and its back end.
 const AXLE_M: f64 = 0.3 * WAGON_M;
@@ -65,13 +69,19 @@ impl Line {
     }
 
     fn along(road: &Route, decks: Vec<Deck>, seed: u32) -> Self {
-        let n = (road.length() / 8.0).ceil().max(1.0) as u32;
+        let n = (road.length() / 4.0).ceil().max(1.0) as u32;
         let steps = (0..=n).map(|k| {
             let (p, ahead) = road.walk(road.length() * f64::from(k) / f64::from(n), 0.0);
-            // Over to the middle for a bridge, in good time.
-            let off = decks.iter().map(|d| p.distance(d.pos) - d.length * 0.5).fold(f64::INFINITY, f64::min);
+            // Over to the middle for a bridge, in good time, and straight across it.
+            let to = |d: &Deck| p.distance(d.pos) - d.length * 0.5;
+            let near = decks.iter().min_by(|a, b| to(a).total_cmp(&to(b)));
+            let off = near.map_or(f64::INFINITY, to);
             let t = ((off - 20.0) / 25.0).clamp(0.0, 1.0);
-            p + ahead.perp() * (BRIDGE_LANE_M + (LANE_M - BRIDGE_LANE_M) * t * t * (3.0 - 2.0 * t))
+            let on = p + ahead.perp() * (BRIDGE_LANE_M + (LANE_M - BRIDGE_LANE_M) * t * t * (3.0 - 2.0 * t));
+            let Some(d) = near.filter(|_| off < STRAIGHT_M + TURN_IN_M) else { return on };
+            let along = DVec2::from_angle(d.yaw) * DVec2::from_angle(d.yaw).dot(ahead).signum();
+            let over = d.pos + along * along.dot(p - d.pos) + along.perp() * BRIDGE_LANE_M;
+            over.lerp(on, ((off - STRAIGHT_M) / TURN_IN_M).clamp(0.0, 1.0))
         });
         let route = Route::new((0..3).fold(steps.collect(), |l: Vec<DVec2>, _| rounded(&l)));
         Self { seed, stretches: stretches(&route), route, decks }
@@ -246,18 +256,19 @@ mod tests {
                 r.points.windows(2).map(to).fold(f64::INFINITY, f64::min)
             };
             let l = Line::new(r, back);
-            for [cart, a, b, leader] in drive(&l, 7.0) {
+            for [cart, a, b, leader] in drive(&l, 1.0) {
                 // (The ends of a bridge lie on the bank, where there is ground beside them.)
                 let wheel = |x: f64, z: f64| cart.pos + cart.ahead * x * AXLE_M + cart.ahead.perp() * z * 0.217 * WAGON_M;
                 let hoof = |c: &Citizen, z: f64| c.pos + c.ahead.perp() * z * 0.4;
                 let feet = [wheel(1.0, 1.0), wheel(1.0, -1.0), wheel(-1.0, 1.0), wheel(-1.0, -1.0), hoof(&a, -1.0), hoof(&b, 1.0), leader.pos];
                 for p in feet {
-                    let bridge = l.decks.iter().find(|d| (p - d.pos).dot(DVec2::from_angle(d.yaw)).abs() < d.length * 0.5 - 1.0 && p.distance(d.pos) < d.length);
+                    let bridge = l.decks.iter().find(|d| (p - d.pos).dot(DVec2::from_angle(d.yaw)).abs() < d.length * 0.5 - 1.5 && p.distance(d.pos) < d.length);
                     let across = |d: &Deck| ((p - d.pos).dot(DVec2::from_angle(d.yaw).perp()).abs(), d.width * 0.5);
                     let (out, most) = bridge.map_or_else(|| (off(p), CART_ROAD_HALF_M), across);
                     assert!(out < most, "{out} m from the middle of a road, or bridge, {most} m wide each way, at {p}");
                 }
-                assert!(cart.pace.abs() < 0.75, "too tight a bend at {}: {}", cart.pos, cart.pace);
+                // (Some roads turn sharply at the end of a bridge.)
+                assert!(cart.pace.abs() < 1.1, "too tight a bend at {}: {}", cart.pos, cart.pace);
             }
         }
     }
