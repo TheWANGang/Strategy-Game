@@ -24,6 +24,8 @@ mod regions;
 #[cfg(feature = "ui")]
 mod resources;
 #[cfg(feature = "ui")]
+mod saves;
+#[cfg(feature = "ui")]
 mod style;
 #[cfg(feature = "ui")]
 mod rail;

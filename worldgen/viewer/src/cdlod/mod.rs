@@ -32,6 +32,7 @@ mod lie;
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
 pub use neighbour::{LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom};
 mod roads;
+pub use roads::RoadPlan;
 pub mod settlement;
 pub mod shaders;
 mod boats;
@@ -430,6 +431,8 @@ pub struct CdlodRenderer {
     cart_roads: usize,
     /// Which of the roads join the villages of the demo, while it is played.
     played_roads: Vec<usize>,
+    /// The streets that each of those joins.
+    played_streets: Vec<[usize; 2]>,
     /// Villages that the demo could found now (`village_place`).
     offers: Vec<neighbour::Offer>,
     /// The one the player is trying out: laid out, and then with its road (`try_village`).
@@ -793,6 +796,7 @@ impl CdlodRenderer {
             trade_ways: Vec::new(),
             cart_roads: 0,
             played_roads: Vec::new(),
+            played_streets: Vec::new(),
             offers: Vec::new(),
             trial: None,
             free_parcels: Vec::new(),
@@ -920,6 +924,7 @@ impl CdlodRenderer {
         self.starts_world.clear();
         self.roads.clear();
         self.played_roads.clear();
+        self.played_streets.clear();
         self.life.clear();
         self.packs.clear();
         self.traffic = citizens_roads::Traffic::new(&[], &[]);
@@ -1125,9 +1130,57 @@ impl CdlodRenderer {
         // Who lives there may now go out by the new road.
         self.life.clear();
         self.played_roads.push(self.roads.len());
+        self.played_streets.push(streets);
         self.roads.push(road);
         let village = self.play(world, self.settlements.len() - 1)?;
         Some((village, points))
+    }
+
+    /// How the road to a settlement of the game was laid, for `village_again`.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn road_plan(&self, settlement: usize) -> Option<RoadPlan> {
+        let mut played = self.played_roads.iter().zip(&self.played_streets).filter_map(|(k, s)| Some((self.roads.get(*k)?, *s)));
+        played.find(|(r, _)| r.towns[1] == settlement).map(|(r, streets)| r.plan(streets))
+    }
+
+    /// Lays out a village of a saved game again, and the road to it from a settlement. The first of
+    /// all is where the world has one, unless the land was cleared (`clear_land`). None if nobody
+    /// can live there: worlds change with the rules they are made by.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn village_again(&mut self, world: &World, hearth: glam::DVec2, from: Option<(usize, &RoadPlan)>) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        let Some((from, plan)) = from else {
+            if self.settlements.first().is_some_and(|s| s.hearth.distance(hearth) < 1.0) {
+                return Some((self.first_village(world)?, Vec::new()));
+            }
+            let st = self.lay_again(world, hearth)?;
+            if self.settlements.is_empty() {
+                self.starts_world.push(DVec3::new(hearth.x, 0.0, hearth.y));
+                self.settlements.push(st);
+            } else {
+                self.settlements[0] = st;
+            }
+            self.life.clear();
+            return Some((self.play(world, 0)?, Vec::new()));
+        };
+        let st = self.lay_again(world, hearth)?;
+        let to = self.settlements.len();
+        let offer = if plan.joins([self.settlements.get(from)?, &st]) {
+            neighbour::Offer { settlement: st, road: roads::Road::again(plan, [from, to]), streets: plan.streets() }
+        } else {
+            let rivers = &self.river_segs[..self.river_count as usize];
+            let on = neighbour::Ground { world, scale: &self.scale, rivers, kept: &[], found: &[] };
+            neighbour::with_road(&on, &mut self.settlements, from, st).ok()?
+        };
+        self.found_offer(world, offer)
+    }
+
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    fn lay_again(&mut self, world: &World, hearth: glam::DVec2) -> Option<settlement::Settlement> {
+        let cell = (hearth / self.scale.cell_m).floor();
+        world.terrain.index(cell.x as i64, cell.y as i64).filter(|i| !settlement::open_water(&world.terrain, *i))?;
+        let rivers = &self.river_segs[..self.river_count as usize];
+        let st = settlement::layout(world, self.scale.cell_m, rivers, hearth, settlement::hash_at(hearth));
+        (st.room().0 > 0).then_some(st)
     }
 
     /// Sets one parcel of a settlement: the game's way in (town.rs), and the tools'.
@@ -1349,6 +1402,7 @@ impl CdlodRenderer {
         self.ferries = cargo_boats::CargoBoats::default();
         self.trade_ways.clear();
         self.played_roads.clear();
+        self.played_streets.clear();
         self.offers.clear();
         self.trial = None;
         self.roads = roads::plan(world, self.scale.cell_m, &segs, &mut self.settlements);

@@ -1,21 +1,22 @@
 //! The crown, its council and its borders in the interface (`sim::town::crown` and
-//! `sim::town::council`): a card when a crown could be raised and one for each matter that waits, a
+//! `sim::town::council`): what it takes to raise one, a card for each matter that waits, a
 //! part of the page of the halls, and the land of each town for the renderer's borders.
 
-use eframe::egui::{Button, Color32, Sense, Stroke, StrokeKind, Ui, vec2};
+use eframe::egui::{Button, Color32, Ui, vec2};
 use sim::town::council::{Answer, Brought, HELD_DAYS, Heard as News, Matter};
-use sim::town::crown::{Border, LONGEST_NAME, TOLL};
+use sim::town::crown::{Border, TOLL};
 use sim::town::loyalty::Change;
+use sim::town::region::HOME_DUES;
 use sim::{Colour, GameState, ParcelId, Parcels, PlayerId, RegionId};
 
 use super::desk::is_phone;
 use super::hall::title_name;
 use super::ledger::{Note, beside, card, heading, many, plaque};
-use super::towns::small_plaque;
+use super::realm::Moment;
 use super::*;
 use crate::cdlod::borders::smooth_parcel;
 use crate::regions::parcels;
-use crate::style::{GOLD_LINE, Icon, Part};
+use crate::style::{Icon, Part};
 use crate::world::World;
 
 const WIDE: f32 = 380.0;
@@ -36,18 +37,35 @@ pub(super) const COLOURS: [(&str, Color32); 8] = [
 #[derive(Default)]
 pub(super) struct Court {
     /// The matters whose card was put away.
-    away: Vec<Matter>,
-    /// The same of the crown that could be raised.
-    not_now: bool,
-    name: Option<String>,
-    colours: usize,
+    pub(super) away: Vec<Matter>,
+    /// The screen of the realm that is open, and since when it has been.
+    pub(super) moment: Option<Moment>,
+    pub(super) since: Option<f64>,
+    /// The player knows that they could raise a crown.
+    pub(super) crown_told: bool,
+    /// What is being typed, until it is taken.
+    pub(super) name: Option<String>,
+    colours: Option<usize>,
     capital: Option<usize>,
+    /// The player knows that there can be regions, and is looking at this one, by its capital.
+    pub(super) regions_told: bool,
+    pub(super) region: Option<usize>,
+    /// The region that rose last, and its towns.
+    pub(super) risen: Option<(String, Vec<usize>)>,
     /// Whose land each parcel is, as last given to the renderer.
     land: Option<(Vec<Holding>, GameState)>,
 }
 
 /// Parcels within one border, and its colour.
 type Holding = (Vec<ParcelId>, [u8; 3]);
+
+pub(super) fn border_choices() -> [(Border, Icon, &'static str, String); 3] {
+    let icons = [Icon::Connection, Icon::Coin, Icon::Sign];
+    std::array::from_fn(|n| {
+        let (name, hint) = border_looks(Border::ALL[n]);
+        (Border::ALL[n], icons[n], name, hint)
+    })
+}
 
 fn border_looks(b: Border) -> (&'static str, String) {
     match b {
@@ -58,18 +76,35 @@ fn border_looks(b: Border) -> (&'static str, String) {
 }
 
 impl TownPlay {
-    fn plain_name(&self, town: usize) -> &str {
+    pub(super) fn plain_name(&self, town: usize) -> &str {
         self.villages[town].name.trim_end_matches(NEIGHBOUR)
     }
 
     /// What the player's towns together are called.
     pub(super) fn realm_name(&self) -> String {
-        self.county.crown().map_or_else(|| format!("Your {}", rank_name(self.county.rank())), |c| c.name.clone())
+        let rank = self.county.rank();
+        let name = &self.county.charter().name;
+        if rank == Rank::Town || name.is_empty() { format!("Your {}", rank_name(rank)) } else { name.clone() }
     }
 
-    /// The colour of the kingdom, if there is one.
+    /// The colour that the player has chosen for all their towns, if they have.
     pub(super) fn realm_colour(&self) -> Option<Color32> {
-        self.county.crown().map(|c| COLOURS[usize::from(c.colours) % COLOURS.len()].1)
+        let chosen = self.county.charter().colours.filter(|_| self.county.rank() > Rank::Town);
+        chosen.map(|c| COLOURS[usize::from(c) % COLOURS.len()].1)
+    }
+
+    /// The same, of a kingdom only: in a confederation each town has its own on the map.
+    fn crowns_colour(&self) -> Option<Color32> {
+        self.realm_colour().filter(|_| self.county.crown().is_some())
+    }
+
+    /// The parts of a kingdom, each with its colour: what the crown rules itself, and each region by
+    /// its capital.
+    fn lands(&self) -> Vec<(Option<usize>, Color32)> {
+        let own = self.county.charter().colours.map_or(0, usize::from);
+        let of = |n: usize| COLOURS[(own + n) % COLOURS.len()].1;
+        let regions = self.county.regions().iter().zip(1..).map(|(r, n)| (Some(r.seat), of(n)));
+        std::iter::once((None, of(0))).chain(regions).collect()
     }
 
     /// What it is about, in a few words and in a sentence.
@@ -84,6 +119,10 @@ impl TownPlay {
             Matter::Fair(town) => (format!("A fair in {}", name(town)), "People are happy there and would hold a fair in your name, if you pay for it.".into()),
             Matter::Border { town, to: Border::Toll } => (format!("{} wants a toll", name(town)), "They make crafts and tools, and would have outside merchants pay at the border.".into()),
             Matter::Border { town, .. } => (format!("{} wants an open border", name(town)), "They live by trade, and would have outside merchants come freely.".into()),
+            Matter::HomeRule(seat) => {
+                let unrest = self.county.region(seat).map_or(0, |r| r.unrest.get() / 10);
+                (format!("{} would rule itself", self.region_name(seat)), format!("Its unrest is at {unrest}%. At 100% it rises, and every town there that is not loyal leaves you at once."))
+            }
             Matter::Leave(town) => (format!("{} asks to leave", name(town)), "Their warning is over. In a kingdom nobody goes before the council has heard them.".into()),
         }
     }
@@ -98,6 +137,8 @@ impl TownPlay {
             (Matter::Fair(_), Answer::Yes) => ("Pay for the fair".into(), Icon::Beer),
             (Matter::Border { to: Border::Toll, .. }, Answer::Yes) => ("Set a toll".into(), Icon::Coin),
             (Matter::Border { .. }, Answer::Yes) => ("Open the border".into(), Icon::Connection),
+            (Matter::HomeRule(_), Answer::Yes) => ("Let them rule themselves".into(), Icon::Loyalty),
+            (Matter::HomeRule(_), Answer::Pay) => ("Give them coins".into(), Icon::Coin),
             (Matter::Leave(_), Answer::Yes) => ("Let them go".into(), Icon::Sign),
             (Matter::Leave(_), _) => ("Hold them back".into(), Icon::Loyalty),
             _ => ("Refuse".into(), Icon::Hall),
@@ -113,7 +154,12 @@ impl TownPlay {
             all.push(format!("{} coins", out.coins.div_ceil(COIN)));
         }
         let signed = |by: i32| format!("{}{}%", if by < 0 { "−" } else { "+" }, by.abs() / 10);
+        if out.unrest != 0 {
+            all.push(format!("unrest {}", signed(out.unrest)));
+        }
         match (m, a) {
+            (Matter::HomeRule(_), Answer::Yes) => all.push(format!("it pays {HOME_DUES}% of its dues")),
+            (Matter::HomeRule(_), _) => {}
             (Matter::Leave(_), Answer::Yes) => all.push("a village of its own again".into()),
             (Matter::Leave(_), _) => {
                 all.push(format!("{HELD_DAYS} days"));
@@ -147,6 +193,10 @@ impl TownPlay {
     pub(super) fn council_heard(&mut self, news: News) {
         let (m, how, tone) = match news {
             News::Brought(m) => (m, "", Tone::Good),
+            News::Settled(m, a) => {
+                let said = format!("The council settled it: {}. {}", self.matter_says(m).0, self.answer_says(m, a).0);
+                return self.tell(self.today(), said, Tone::Good);
+            }
             News::Lapsed(m) => (m, ". Nobody answered them, and they hold it against you", Tone::Poor),
         };
         self.court.away.retain(|a| *a != m);
@@ -192,11 +242,11 @@ impl TownPlay {
         self.county.matters().iter().find(|b| !self.court.away.contains(&b.matter)).copied()
     }
 
-    /// Whether the card of the council or the crown is in the corner, before those of single towns.
+    /// Whether the card of the council is in the corner, before those of single towns.
     pub(super) fn shows_court(&self, ctx: &egui::Context) -> bool {
         let hidden = self.tool.is_some() || self.picked.is_some() || self.cards_wait() || self.settings || self.shows_ambitions();
         let covered = if is_phone(ctx) { self.open || self.shows_report() } else { self.over_land().is_some() || self.reads_council() };
-        !hidden && !covered && (self.on_council_card().is_some() || self.offers_crown())
+        !hidden && !covered && self.on_council_card().is_some()
     }
 
     /// Whether a window has open what the card would say.
@@ -204,11 +254,11 @@ impl TownPlay {
         self.desk.away && self.county.crown().is_some() && self.desk.far.contains(&Page::Hall)
     }
 
-    fn offers_crown(&self) -> bool {
-        !self.court.not_now && self.county.can_be_crowned() && !self.capitals().is_empty()
+    pub(super) fn offers_crown(&self) -> bool {
+        self.county.can_be_crowned() && !self.capitals().is_empty()
     }
 
-    fn capitals(&self) -> Vec<usize> {
+    pub(super) fn capitals(&self) -> Vec<usize> {
         self.our_numbers().into_iter().filter(|k| self.county.can_be_capital(*k)).collect()
     }
 
@@ -219,7 +269,7 @@ impl TownPlay {
         let room = ctx.content_rect().size();
         let mut pen = pen;
         pen.k = pen.k.max(((room.x - 20.0) / WIDE).min(room.y / 620.0).min(0.8));
-        let Some(b) = self.on_council_card() else { return self.crown_card(ctx, pen) };
+        let Some(b) = self.on_council_card() else { return };
         let (title, text) = self.matter_says(b.matter);
         let (mut chosen, mut away) = (None, false);
         let (corner, gap) = beside(ctx, 26.0);
@@ -242,88 +292,82 @@ impl TownPlay {
         }
     }
 
-    /// Where a crown is raised: what the kingdom is to be called, its colours and its capital.
-    fn crown_card(&mut self, ctx: &egui::Context, pen: Pen) {
-        let p = pen.p;
-        let capitals = self.capitals();
-        let seat = self.county.seat();
-        let mut capital = self.court.capital.filter(|k| capitals.contains(k)).unwrap_or(if capitals.contains(&seat) { seat } else { capitals[0] });
-        let mut name = self.court.name.clone().unwrap_or_else(|| self.plain_name(capital).to_string());
-        let mut colours = self.court.colours;
-        let (mut raise, mut away) = (false, false);
-        let (corner, gap) = beside(ctx, 26.0);
-        card(ctx, pen, "crown", corner, gap, WIDE, |ui| {
-            heading(ui, pen, &format!("{} towns follow you", self.ours().count()), "Raise a crown", p.ink);
-            pen.space(ui, 6.0);
-            pen.words(ui, "Your confederation can become a kingdom. One border goes round all of it, for you to open, toll or close, and governors bring matters before a council.", Face::Text, 18.0, p.ink);
-            pen.space(ui, 6.0);
-            let mut row = pen.bare_row(ui, 42.0);
-            let end = row.width();
-            row.left(0.0, "Name", Face::Text, 18.0, p.ink);
-            let field = egui::TextEdit::singleline(&mut name).char_limit(LONGEST_NAME).font(pen.font(Face::Bold, 18.0));
-            if row.put(84.0, vec2(end - 84.0, 32.0), field).changed() {
-                self.court.name = Some(name.clone());
-            }
-            let mut row = pen.bare_row(ui, 42.0);
-            row.left(0.0, "Capital", Face::Text, 18.0, p.ink).on_hover_text("Its hall is the council house, and it never leaves you. Loyalty wears off with the way there");
-            row.put(84.0, vec2(end - 84.0, 32.0), |ui: &mut Ui| {
-                let choice = egui::ComboBox::from_id_salt("capital").width(ui.available_width()).selected_text(pen.rich(self.plain_name(capital), Face::Bold, 18.0));
-                let choice = choice.show_ui(ui, |ui| {
-                    for k in &capitals {
-                        ui.selectable_value(&mut capital, *k, self.plain_name(*k));
-                    }
-                });
-                choice.response
-            });
-            let mut row = pen.bare_row(ui, 42.0);
-            row.left(0.0, "Colours", Face::Text, 18.0, p.ink);
-            let step = (end - 84.0) / COLOURS.len() as f32;
-            for (n, (called, colour)) in COLOURS.into_iter().enumerate() {
-                let swatch = |ui: &mut Ui| {
-                    let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
-                    let edge = if n == colours { Stroke::new(3.0 * pen.k, GOLD_LINE) } else { Stroke::new(1.0, p.line) };
-                    ui.painter().rect(rect, 0.0, colour, edge, StrokeKind::Inside);
-                    response
-                };
-                if row.put(84.0 + n as f32 * step, vec2(step - 5.0, 30.0), swatch).on_hover_text(called).clicked() {
-                    colours = n;
-                }
-            }
-            if capital != seat {
-                pen.words(ui, format!("{} could leave you from then on, as any other town.", self.plain_name(seat)), Face::Italic, 17.0, p.dim);
-            }
-            pen.space(ui, 6.0);
-            let mut row = pen.bare_row(ui, 40.0);
-            let half = (end - 10.0) / 2.0;
-            let button = |text: &str, face: Face| Button::new(pen.rich(text, face, 18.0));
-            raise = row.put_if(!name.trim().is_empty(), 0.0, vec2(half, 34.0), button("Raise the crown", Face::Bold)).clicked();
-            away = row.put(half + 10.0, vec2(half, 34.0), button("Not now", Face::Text)).on_hover_text("The page of the halls, for all towns, has it too").clicked();
-            pen.space(ui, 12.0);
-        });
-        (self.court.capital, self.court.colours) = (Some(capital), colours);
-        if raise && self.county.raise_crown(&name, colours as u8, capital).is_ok() {
-            self.note_rank();
-        }
-        self.court.not_now |= away;
+    /// What the kingdom is to be called: like its capital, unless the player says otherwise.
+    pub(super) fn crown_name(&self) -> String {
+        let given = Some(&self.county.charter().name).filter(|n| !n.is_empty());
+        self.court.name.clone().or(given.cloned()).unwrap_or_else(|| self.capital().map_or(String::new(), |k| self.plain_name(k).to_string()))
     }
 
-    /// On the page of the halls of all towns. There is nothing of it before a crown could be raised.
+    /// The capital there would be: the seat, unless the player has picked another.
+    fn capital(&self) -> Option<usize> {
+        let all = self.capitals();
+        let seat = Some(self.county.seat());
+        [self.court.capital, seat, all.first().copied()].into_iter().flatten().find(|k| all.contains(k))
+    }
+
+    /// What there is to choose before a crown is raised: a name, colours and a capital.
+    pub(super) fn crown_page(&mut self, ui: &mut Ui, pen: Pen) {
+        let p = pen.p;
+        let (seat, capitals) = (self.county.seat(), self.capitals());
+        let Some(mut capital) = self.capital() else { return };
+        pen.words(ui, "Your confederation can become a kingdom. One border goes round all of it, for you to open, toll or close, and governors bring matters before a council.", Face::Text, 18.0, p.ink);
+        pen.space(ui, 6.0);
+        let mut name = self.crown_name();
+        if super::realm::name_field(ui, pen, &mut name) {
+            self.court.name = Some(name);
+        }
+        let mut row = pen.bare_row(ui, 42.0);
+        let wide = row.width() - 84.0;
+        row.left(0.0, "Capital", Face::Text, 18.0, p.ink).on_hover_text("Its hall is the council house, and it never leaves you. Loyalty wears off with the way there");
+        row.put(84.0, vec2(wide, 32.0), |ui: &mut Ui| {
+            let choice = egui::ComboBox::from_id_salt("capital").width(ui.available_width()).selected_text(pen.rich(self.plain_name(capital), Face::Bold, 18.0));
+            let choice = choice.show_ui(ui, |ui| {
+                for k in &capitals {
+                    ui.selectable_value(&mut capital, *k, self.plain_name(*k));
+                }
+            });
+            choice.response
+        });
+        self.court.capital = Some(capital);
+        if let Some(n) = super::realm::swatches(ui, pen, Some(self.crown_colours())) {
+            self.court.colours = Some(n);
+        }
+        if capital != seat {
+            pen.words(ui, format!("{} could leave you from then on, as any other town.", self.plain_name(seat)), Face::Italic, 17.0, p.dim);
+        }
+    }
+
+    fn crown_colours(&self) -> usize {
+        self.court.colours.or(self.county.charter().colours.map(usize::from)).unwrap_or(0)
+    }
+
+    pub(super) fn wear_crown(&mut self) {
+        let Some(capital) = self.capital() else { return };
+        let (name, colours) = (self.crown_name(), self.crown_colours());
+        if self.county.raise_crown(&name, colours as u8, capital).is_ok() {
+            self.note_rank();
+        }
+    }
+
+    /// On the page of the halls of all towns.
     pub(super) fn realm(&mut self, ui: &mut Ui, pen: Pen) {
         let p = pen.p;
-        if self.county.can_be_crowned() && !self.capitals().is_empty() {
-            pen.band(ui, "A crown", Part::Hall);
-            pen.words(ui, "You have towns enough for a kingdom.", Face::Text, 18.0, p.ink);
+        pen.band(ui, "Of your realm", Part::Hall);
+        if let Some(next) = self.next_rank_says() {
+            pen.words(ui, format!("{next}."), Face::Text, 18.0, p.ink);
+        }
+        if self.offers_crown() {
             let mut row = pen.bare_row(ui, 42.0);
             let button = Button::new(pen.rich("Raise a crown", Face::Bold, 18.0));
             if row.put(0.0, vec2(170.0, 34.0), button).clicked() {
-                self.court.not_now = false;
-                self.put_tool_away();
-                // On a phone the page would lie over the card.
-                self.open &= !is_phone(ui.ctx());
+                self.show_moment(Moment::Crown);
             }
-            pen.space(ui, 6.0);
         }
-        let Some(border) = self.county.crown().map(|c| c.border) else { return };
+        self.realm_button(ui, pen);
+        pen.space(ui, 6.0);
+        if self.county.crown().is_none() {
+            return;
+        }
         pen.band(ui, "Before the council", Part::Hall);
         let mut decided = None;
         for b in self.county.matters().to_vec() {
@@ -342,21 +386,6 @@ impl TownPlay {
             pen.words(ui, format!("Nothing waits. The council sits in {}, once a turn.", self.plain_name(self.county.seat())), Face::Italic, 17.0, p.dim);
         }
         pen.space(ui, 6.0);
-        pen.band(ui, "The border of the kingdom", Part::Hall);
-        let mut row = pen.bare_row(ui, 46.0);
-        let each = (row.width() - 16.0) / 3.0;
-        let mut to = border;
-        for (n, b) in Border::ALL.into_iter().enumerate() {
-            let (name, hint) = border_looks(b);
-            let icon = [Icon::Connection, Icon::Coin, Icon::Sign][n];
-            let button = |ui: &mut Ui| small_plaque(ui, pen, icon, name, b == border);
-            if row.put(n as f32 * (each + 8.0), vec2(each, 38.0), button).on_hover_text(hint).clicked() {
-                to = b;
-            }
-        }
-        pen.words(ui, format!("{}.", border_looks(border).1), Face::Italic, 17.0, p.dim);
-        pen.space(ui, 6.0);
-        self.county.set_border(to);
         if let Some((m, a)) = decided {
             self.decide(m, a);
         }
@@ -383,8 +412,12 @@ impl TownPlay {
     fn land_of(&mut self, towns: &[(usize, ParcelId)], parcels: impl FnOnce() -> Parcels) -> Option<&GameState> {
         let colour = |c: Color32| [c.r(), c.g(), c.b()];
         let ours = towns.iter().filter(|(k, _)| self.county.is_players(*k));
-        let want: Vec<Holding> = match self.realm_colour() {
-            Some(c) => vec![(ours.map(|t| t.1).collect(), colour(c))],
+        let want: Vec<Holding> = match self.crowns_colour() {
+            // What the crown rules itself comes first, as its border is drawn heavier.
+            Some(_) => {
+                let within = |seat: Option<usize>| ours.clone().filter(|(k, _)| self.county.region_of(*k).map(|r| r.seat) == seat).map(|t| t.1).collect();
+                self.lands().into_iter().map(|(seat, c)| (within(seat), colour(c))).collect()
+            }
             None => ours.map(|(k, at)| (vec![*at], colour(COLOURS[k % COLOURS.len()].1))).collect(),
         };
         if self.court.land.as_ref().is_none_or(|(was, _)| *was != want) {
@@ -405,8 +438,11 @@ impl TownPlay {
 
     /// Whose borders the colours of the map stand for.
     pub(super) fn borders_told(&self) -> Vec<(Color32, String)> {
-        match self.realm_colour() {
-            Some(c) => vec![(c, self.realm_name())],
+        match self.crowns_colour() {
+            Some(_) => {
+                let name = |seat: Option<usize>| seat.map_or_else(|| self.realm_name(), |k| self.region_name(k));
+                self.lands().into_iter().map(|(seat, c)| (c, name(seat))).collect()
+            }
             None => self.our_numbers().into_iter().map(|k| (COLOURS[k % COLOURS.len()].1, self.plain_name(k).to_string())).collect(),
         }
     }
@@ -416,12 +452,14 @@ impl TownPlay {
 /// not one of the `others`.
 fn draw_up(parcels: Parcels, all: &[Holding], others: &[ParcelId], between: bool) -> GameState {
     let mut game = GameState::new(parcels);
-    for (own, colour) in all {
+    for (n, (own, colour)) in all.iter().enumerate() {
         let mut own = own.clone();
+        // What lies between two parts of a kingdom goes to the first.
+        let taken = |p: &ParcelId| others.contains(p) || game.owner(*p).is_some() || all.iter().enumerate().any(|(k, (o, _))| k != n && o.contains(p));
         if between {
             let beside = |p: ParcelId| own.iter().filter(|o| game.parcels().neighbours(**o).contains(&p)).count();
             let near = own.iter().flat_map(|o| game.parcels().neighbours(*o)).copied();
-            let mut more: Vec<ParcelId> = near.filter(|p| beside(*p) > 1 && !own.contains(p) && !others.contains(p)).collect();
+            let mut more: Vec<ParcelId> = near.filter(|p| beside(*p) > 1 && !own.contains(p) && !taken(p)).collect();
             more.sort_unstable();
             more.dedup();
             own.extend(more);

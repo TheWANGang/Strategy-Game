@@ -19,7 +19,7 @@ fn ports() -> County {
     c
 }
 
-fn with_boats(n: u32) -> County {
+pub(in crate::town) fn with_boats(n: u32) -> County {
     let mut c = ports();
     for _ in 0..n {
         c.build_boat(0, 1).expect("wood enough");

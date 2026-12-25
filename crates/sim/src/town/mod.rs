@@ -15,8 +15,11 @@
 //! Kept simple on purpose, to find out what is fun first: the village shares one stock,
 //! nothing is carried about inside it, woods never run out, and there are no seasons. All the numbers are first guesses.
 
+use serde::{Deserialize, Serialize};
+
 pub mod balance;
 pub mod band;
+pub mod charter;
 pub mod components;
 pub mod council;
 pub mod county;
@@ -30,9 +33,12 @@ pub mod lanes;
 pub mod loyalty;
 pub mod market;
 pub mod merchants;
+pub mod palace;
+pub mod region;
 pub mod requests;
 pub mod roads;
 pub mod routes;
+mod saved;
 pub mod settled;
 pub mod settlers;
 pub mod systems;
@@ -47,6 +53,8 @@ use crate::ecs::{Entity, Permille};
 
 crate::define_world! {
     /// The village demo's state.
+    #[derive(Serialize, Deserialize)]
+    #[serde(default = "Town::empty")]
     pub struct Town {
         village: Village,
         plots: Plot,
@@ -215,11 +223,20 @@ pub enum Event {
     BecameGovernor,
     /// The hall has grown a wing, for the other towns.
     HallGrewWing,
+    /// The capital's hall is more than a town hall now.
+    HallRaised {
+        grade: palace::Grade,
+    },
     /// Whoever led the settlers here has a hall, and looks after everything in it.
     LeaderKeepsHall,
 }
 
 impl Town {
+    /// Where a save takes what it does not have from.
+    fn empty() -> Self {
+        Self::new(0)
+    }
+
     /// A village on its first day: `plots` to build on, the best placed first, of which the first
     /// `FIRST_PEOPLE / BEDS` with village ground already have a house.
     #[must_use]
@@ -984,6 +1001,15 @@ impl Town {
         self.average(|_| true, Group::happiness)
     }
 
+    /// How many days there are between newcomers while there is a bed to spare, or `None` if nobody
+    /// would live here ([`NEWCOMER_EVERY`]).
+    #[must_use]
+    pub fn newcomer_every(&self) -> Option<u32> {
+        let happy = self.happiness();
+        let mut all = NEWCOMER_EVERY.into_iter();
+        all.find(|(least, _)| happy >= *least).map(|(_, days)| days)
+    }
+
     /// The average happiness of a class.
     #[must_use]
     pub fn happiness_of(&self, class: Class) -> Permille {
@@ -1362,5 +1388,7 @@ fn count<T>(all: impl Iterator<Item = T>) -> u32 {
     u32::try_from(all.count()).unwrap_or(u32::MAX)
 }
 
+#[cfg(test)]
+mod pace_tests;
 #[cfg(test)]
 mod tests;

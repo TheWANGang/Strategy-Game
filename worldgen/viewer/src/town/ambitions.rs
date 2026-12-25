@@ -30,22 +30,27 @@ pub(super) const UNFULFILLED: &str = "Not fulfilled";
 
 /// The cards of one game, and what of them is on the screen.
 pub(super) struct Table {
-    game: Ambitions,
+    pub(super) game: Ambitions,
     /// What each seat holds.
-    realms: Vec<Realm>,
+    pub(super) realms: Vec<Realm>,
     /// Those the player is about to keep, the first picked first.
-    picked: Vec<Ambition>,
+    pub(super) picked: Vec<Ambition>,
     /// The player looks at their own two, or at the four to choose from.
     up: bool,
     /// The bell rang so often, and since when that has been on the screen.
     bell: Option<(usize, Option<f64>)>,
     /// The player has seen the end, and goes on in the same world.
-    goes_on: bool,
+    pub(super) goes_on: bool,
     /// The cards the player holds up.
     hand: Hand,
 }
 
 impl Table {
+    /// The cards as they lay.
+    pub(super) fn again(game: Ambitions, realms: Vec<Realm>, picked: Vec<Ambition>, goes_on: bool) -> Self {
+        Self { game, realms, picked, up: DEALT_AT_START, bell: None, goes_on, hand: Hand::default() }
+    }
+
     /// The cards lie over everything, and the game waits.
     fn waits(&self) -> bool {
         self.game.dealt(YOU).is_some() && self.up || self.game.ending().is_some() && !self.goes_on
@@ -63,11 +68,15 @@ impl TownPlay {
         for seat in 1..realms.len() {
             game.keep_any(seat, &mut rng);
         }
-        self.table = Some(Table { game, realms, picked: Vec::new(), up: DEALT_AT_START, bell: None, goes_on: false, hand: Hand::default() });
+        self.table = Some(Table::again(game, realms, Vec::new(), false));
     }
 
-    /// Whether the player is choosing cards or the game has just ended. No time passes then.
+    /// Whether something lies over everything that has to be dealt with first. No time passes then.
     pub(super) fn cards_wait(&self) -> bool {
+        self.ambitions_wait() || self.has_moment()
+    }
+
+    pub(super) fn ambitions_wait(&self) -> bool {
         self.table.as_ref().is_some_and(Table::waits)
     }
 

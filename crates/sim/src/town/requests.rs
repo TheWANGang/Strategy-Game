@@ -7,13 +7,15 @@
 //! arrives. A keeper asks too, for what their town cannot make or is short of, as long as it is
 //! needed ([`super::keeper`]).
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::requests::*;
 use super::county::County;
 use super::hall::{Duty, Hall, Matter};
 use super::{BuildingKind, Good, Stage, Town};
 
 /// What a village asks for. There is at most one for each good in each village.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub village: usize,
     pub good: Good,

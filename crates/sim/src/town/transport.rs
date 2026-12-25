@@ -5,6 +5,8 @@
 //!
 //! Merchants carry their own goods, and never so many that a road could not take them.
 
+use serde::{Deserialize, Serialize};
+
 use super::Good;
 use super::county::{County, Shipment};
 use super::lanes::Aboard;
@@ -15,7 +17,7 @@ use crate::ecs::Fnv;
 const LOOKS_AHEAD: u32 = 400;
 
 /// Goods that wait for room on the road.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Load {
     /// The numbers of the villages, as for a [`Shipment`]. They are still in the first.
     pub from: usize,

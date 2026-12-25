@@ -453,6 +453,13 @@ mod tests {
                 assert_eq!(o.road.towns, [from, n]);
             }
             let o = all.swap_remove(0);
+            // A saved game has only the hearth and this, and knows nothing of which rivers are near.
+            let again = settlement::layout(&world, scale.cell_m, &rivers, hearth, settlement::hash_at(hearth));
+            assert!(again == o.settlement, "{seed}: laid out differently a second time");
+            let plan = serde_json::to_string(&o.road.plan(o.streets)).unwrap();
+            let plan: roads::RoadPlan = serde_json::from_str(&plan).unwrap();
+            assert!(plan.joins([&towns[from], &again]) && !plan.joins([&again, &towns[from]]));
+            assert!(Road::again(&plan, [from, n]) == o.road, "{seed}: another road");
             let ends = [o.road.points[0], o.road.points[o.road.points.len() - 1]];
             towns.push(o.settlement);
             for (k, street) in [from, n].into_iter().zip(o.streets) {

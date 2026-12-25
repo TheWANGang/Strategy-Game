@@ -62,7 +62,7 @@ pub(super) const fn building(kind: BuildingKind) -> Numbers {
         B::Blacksmith =>      n( 40,  60, 60,  2, 10),
         B::Schoolhouse =>     n( 40,  60, 20,  2,  0),
         B::Urban =>           n( 40,   0, 40,  0,  0),
-        B::GuildHall =>       n( 90,  60,  0,  0,  0),
+        B::GuildHall =>       n( 60,  60,  0,  0,  0),
     };
     numbers
 }
@@ -106,8 +106,13 @@ pub mod town {
     /// Life is too hard when fewer than this share of a group have had something they cannot live
     /// without of late: food, warmth or a home.
     pub const SCARCE: Permille = Permille::new(350);
-    /// Days between newcomers while the village is welcoming.
-    pub const NEWCOMER_EVERY: u32 = 4;
+    /// Days between newcomers while there is a bed to spare, for people who are at least so happy, the
+    /// happiest first. Below the last nobody comes: they lack what they cannot live without.
+    pub const NEWCOMER_EVERY: [(Permille, u32); 3] = [
+        (Permille::new(750), 2),
+        (Permille::new(500), 3),
+        (super::people::FROM_NEEDS, 6),
+    ];
     /// Who is there on the first day.
     pub const FIRST_PEOPLE: u32 = 8;
     /// How many builders are paid for from the first day.
@@ -298,7 +303,7 @@ pub mod hall {
     /// The same in a town that drags its feet, room or not.
     pub const DRAGS_DAYS: u64 = 12;
     /// Days a page has to be kept for the hall to have grown a room for it.
-    pub const ROOM_DAYS: u32 = 90;
+    pub const ROOM_DAYS: u32 = 48;
     /// For how long a keeper leaves alone what the player has struck out or set by hand.
     pub const LET_BE_DAYS: u64 = 60;
     /// Of so many candidates in a thousand the first trait is that of their job.
@@ -367,7 +372,7 @@ pub mod decrees {
 pub mod governor {
 
     /// Days of looking after other towns for the hall to have grown a wing for it.
-    pub const WING_DAYS: u32 = 90;
+    pub const WING_DAYS: u32 = 48;
 }
 
 /// What towns think of the player. Loyalty and all that counts for or against it is in thousandths.
@@ -463,13 +468,15 @@ pub mod settlers {
     /// Days between saying that settlers will go and their going.
     pub const SETTLERS_NOTICE_DAYS: u64 = 10;
     /// For how long a mayor does not ask again when the player has refused.
-    pub const REFUSED_DAYS: u64 = 120;
+    pub const REFUSED_DAYS: u64 = 72;
     /// The same when there was no place to go, which may change as others are founded.
-    pub const NO_PLACE_DAYS: u64 = 200;
+    pub const NO_PLACE_DAYS: u64 = 96;
     /// The same after some have gone, so that a full town does not send one party after another.
-    pub const SENT_DAYS: u64 = 90;
+    pub const SENT_DAYS: u64 = 60;
     /// No town smaller than this sends anybody away.
     pub const LEAST_PEOPLE: u32 = 4 * FIRST_PEOPLE;
+    /// From so many people on a mayor thinks of settlers although there are plots left.
+    pub const CROWDED: u32 = 48;
     /// What the settlers' guild hall takes, besides what a new village gets.
     pub(in crate::town) const FOR_THE_HALL: u32 = BuildingKind::GuildHall.wood();
 }
@@ -531,6 +538,94 @@ pub mod crown {
     pub const TOLL: Permille = Permille::new(200);
 }
 
+/// What a confederation can agree on. Loyalty is in thousandths here, as in [`loyalty`].
+pub mod charter {
+
+    /// Percent of the usual tax that light and heavy dues bring.
+    pub const LIGHT_DUES: u32 = 75;
+    pub const HEAVY_DUES: u32 = 130;
+    pub(in crate::town) const FOR_LIGHT_DUES: i32 = 40;
+    pub(in crate::town) const FOR_HEAVY_DUES: i32 = 80;
+    /// How much common stores count, for a town that could need them and against one with plenty.
+    pub(in crate::town) const FOR_STORES: i32 = 30;
+}
+
+/// The hall of a capital.
+pub mod palace {
+    use super::*;
+
+    pub const ROYAL_DAYS: u32 = 48;
+    pub const ROYAL_GOODS: [(Good, u32); 2] = [(Good::Wood, 120), (Good::Stone, 60)];
+    pub const ROYAL_COINS: u32 = 300 * COIN;
+    pub const PALACE_DAYS: u32 = 84;
+    pub const PALACE_GOODS: [(Good, u32); 2] = [(Good::Wood, 200), (Good::Stone, 150)];
+    pub const PALACE_COINS: u32 = 900 * COIN;
+    /// How much each counts for the player in every town of theirs, in thousandths.
+    pub(in crate::town) const FOR_ROYAL: i32 = 20;
+    pub(in crate::town) const FOR_PALACE: i32 = 40;
+}
+
+/// Regions and their unrest, which is in thousandths, as loyalty is.
+pub mod region {
+    use super::*;
+
+    /// In how many towns people have to live for a kingdom to have regions, and to keep them.
+    pub const REGIONS: usize = 10;
+    pub const KEEPS_REGIONS: usize = 6;
+    /// About how many towns there are to a region when they are drawn up for the player.
+    pub(in crate::town) const TOWNS_EACH: usize = 4;
+
+    /// From where on a region stirs, below which it is calm again, and from where on it demands to
+    /// rule itself. It rises at a thousand, and not before a town's warning would be over.
+    pub const STIRS: Permille = Permille::new(400);
+    pub const CALMS: Permille = Permille::new(300);
+    pub const DEMANDS: Permille = Permille::new(500);
+    /// The most that it grows in a day.
+    pub(in crate::town) const MOST_A_DAY: i32 = 8;
+
+    /// How loyal its towns have to be for that to calm it, how much more or less counts one a day,
+    /// and the most.
+    pub(in crate::town) const CONTENT_WITH: i32 = 550;
+    pub(in crate::town) const PER_LOYALTY: i32 = 40;
+    pub(in crate::town) const MOST_LOYALTY: i32 = 6;
+    /// The share of the kingdom's people that is not too many, how much more counts one, and the
+    /// most.
+    pub(in crate::town) const FAIR_SHARE: i32 = 250;
+    pub(in crate::town) const PER_SHARE: i32 = 75;
+    pub(in crate::town) const MOST_SIZE: i32 = 4;
+    /// How many metres further than near from the capital count one, and the most.
+    pub(in crate::town) const PER_METRES: u32 = 1_500;
+    pub(in crate::town) const MOST_FAR: i32 = 3;
+    pub(in crate::town) const CLOSE_CALMS: i32 = 3;
+    pub(in crate::town) const HOME_STIRS: i32 = 1;
+    pub(in crate::town) const ROYAL_CALMS: i32 = 1;
+    pub(in crate::town) const PALACE_CALMS: i32 = 2;
+    pub(in crate::town) const FORGETS: i32 = 1;
+    /// After a rising, in every other region, and for how many days.
+    pub(in crate::town) const RIPPLES: i32 = 2;
+    pub(in crate::town) const RIPPLES_DAYS: u64 = 120;
+
+    /// Percent of the dues that a region pays which rules itself.
+    pub const HOME_DUES: u32 = 50;
+    /// How much each counts in its towns.
+    pub(in crate::town) const FOR_CLOSE: i32 = 50;
+    pub(in crate::town) const FOR_HOME: i32 = 60;
+    /// A town at least this loyal stays when its region rises, unless that ruled itself.
+    pub const STAYS: Permille = Permille::new(600);
+    /// The most that one that has risen still thinks of the player.
+    pub(in crate::town) const ONCE_RISEN: i32 = 400;
+
+    /// A visit: what it costs for each person, how much it calms, and what towns think of it.
+    pub(in crate::town) const VISIT_EACH: u32 = 2 * COIN;
+    pub const VISIT_CALMS: i32 = 200;
+    pub(in crate::town) const VISITED: i32 = 40;
+    /// The same of moving a region's capital, and what the old one thinks of that.
+    pub const MOVE_CALMS: i32 = 300;
+    pub(in crate::town) const DEPOSED: i32 = 100;
+    /// Neither does any good again for so long.
+    pub const REGION_AGAIN_DAYS: u64 = 120;
+}
+
 /// Loyalty is in thousandths here, as in [`loyalty`].
 pub mod council {
     use super::*;
@@ -573,4 +668,12 @@ pub mod council {
     pub(in crate::town) const HUNGRY_DAYS: u32 = 8;
     pub(in crate::town) const PLENTY_DAYS: u32 = 40;
     pub(in crate::town) const ASKS_DAYS: u32 = 15;
+    /// A region that demands to rule itself: how much it calms or stirs it to be granted that, to be
+    /// given coins instead, so many for each person, and to be refused.
+    pub(in crate::town) const GRANTED: i32 = 400;
+    pub(in crate::town) const BRIBED: i32 = 250;
+    pub(in crate::town) const BRIBE_EACH: u32 = 4 * COIN;
+    pub(in crate::town) const DENIED: i32 = 80;
+    /// A council that settles small matters spends one part in so many of the treasury on one.
+    pub(in crate::town) const SPENDS: u32 = 10;
 }

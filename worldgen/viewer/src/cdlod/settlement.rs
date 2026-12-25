@@ -538,8 +538,8 @@ impl Behind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParcelState {
     pub purpose: Purpose,
-    /// How far it is built up, in percent: 0 is unused ground. Only a governor's hall is more than
-    /// finished ([`GOVERNORS_LEVEL`]).
+    /// How far it is built up, in percent: 0 is unused ground. Only halls are more than finished
+    /// ([`GOVERNORS_LEVEL`], [`PALACE_LEVEL`]).
     pub level: u8,
     /// How well it is kept, in percent: 100 is sound, 0 has gone to ruin.
     pub condition: u8,
@@ -1017,7 +1017,7 @@ impl Settlement {
     /// Changes one parcel; unknown ones are ignored. The picture follows as it is eased.
     pub fn set_parcel(&mut self, parcel: usize, state: ParcelState) {
         let Some(p) = self.parcels.get_mut(parcel) else { return };
-        p.state = ParcelState { level: state.level.min(GOVERNORS_LEVEL), condition: state.condition.min(100), ..state };
+        p.state = ParcelState { level: state.level.min(PALACE_LEVEL), condition: state.condition.min(100), ..state };
         p.lay_yard();
         self.join_up();
     }
@@ -3368,10 +3368,15 @@ fn build_schoolhouse(out: &mut Pieces, t: &Parcel) {
 pub const HALL_LEVEL: u8 = 56;
 /// The same for a governor's hall, which a town hall grows into.
 pub const GOVERNORS_LEVEL: u8 = 120;
+/// The same for the hall of a kingdom's capital, which is a royal hall first and then a palace.
+pub const ROYAL_LEVEL: u8 = 150;
+pub const PALACE_LEVEL: u8 = 180;
 
 /// A tall tiled hall behind a paved court. As a town hall it has two wings behind it, an arcade on
 /// either side of the door and a bell tower over it: one more at each quarter of the way there.
 /// A governor's has a range across the back as well, which closes the yard between the wings.
+/// A royal hall has a taller tower and a turret at either end of its front, and in a palace the
+/// hall between them is of stone under slate, with turrets at the back too.
 fn build_guild_hall(out: &mut Pieces, t: &Parcel) {
     let s = HOUSE_SCALE;
     let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
@@ -3383,7 +3388,9 @@ fn build_guild_hall(out: &mut Pieces, t: &Parcel) {
     let hall = Volume { x: 0.0, y: -h.y + court + width * 0.5, turn: 0.0, length, width, wall: 4.8 * s, pitch: 0.75 };
     let trim = Trim { frame: Frame::Close, dormers: 2, stack: 2, ..Trim::NONE };
     let look = House { roof: Roof::Tile, trim, age: 0.2, chimney: true, door: true, seed: lit(seed), ..PLAIN };
-    push_volume(out, on, &hall, look);
+    push_volume(out, on, &hall, House { span: Span { from: 0.0, until: 1.6 }, ..look });
+    let stone = House { wall: Wall::Stone, roof: Roof::Slate, trim: Trim { dormers: 3, stack: 2, ..Trim::NONE }, ..look };
+    push_volume(out, on, &Volume { wall: 5.6 * s, pitch: 0.9, ..hall }, House { span: Span::from(1.55), ..stone });
 
     let (front, back) = (hall.y - width * 0.5, hall.y + width * 0.5);
     let long = (4.8 * s).min(h.y - back - 1.0 * s);
@@ -3399,7 +3406,17 @@ fn build_guild_hall(out: &mut Pieces, t: &Parcel) {
     }
     let wide = 2.6 * s;
     let tower = Volume { x: 0.0, y: front - wide * 0.5, turn: 0.0, length: wide, width: wide, wall: 9.4 * s, pitch: 1.5 };
-    push_volume(out, on, &tower, House { hip: 1.0, roof: Roof::Slate, chimney: false, seed: seed ^ 0x72, span: Span::from(0.88), trim: Trim::NONE, ..look });
+    let spire = House { hip: 1.0, roof: Roof::Slate, chimney: false, seed: seed ^ 0x72, span: Span { from: 0.88, until: 1.3 }, trim: Trim::NONE, ..look };
+    push_volume(out, on, &tower, spire);
+    let spire = House { wall: Wall::Stone, ..spire };
+    push_volume(out, on, &Volume { wall: 12.0 * s, pitch: 2.2, ..tower }, House { span: Span::from(1.25), ..spire });
+    let wide = 1.35 * s;
+    for (k, side) in [(0u32, -1.0), (1, 1.0)] {
+        let turret = Volume { x: side * (length + wide) * 0.5, y: front + wide * 0.5, turn: 0.0, length: wide, width: wide, wall: 7.4 * s, pitch: 1.9 };
+        let look = House { door: false, seed: seed ^ (0x74 + k), span: Span::from(1.28), ..spire };
+        push_volume(out, on, &turret, look);
+        push_volume(out, on, &Volume { y: back + long - wide * 0.5, wall: 6.2 * s, ..turret }, House { seed: seed ^ (0x76 + k), span: Span::from(1.57), ..look });
+    }
     let deep = 3.4 * s;
     let range = Volume { x: 0.0, y: back + long - deep * 0.5, turn: 0.0, length: between, width: deep, wall: 3.0 * s, pitch: 0.75 };
     push_volume(out, on, &range, House { chimney: false, door: false, seed: seed ^ 0x73, span: Span::from(1.05), trim: Trim::NONE, ..look });
@@ -4591,9 +4608,13 @@ pub(super) mod tests {
                 // (A townhouse takes the place of a cottage.)
                 let adds = grown.windows(2).all(|w| w[0] <= w[1]) && grown[4] >= 3;
                 check(purpose == Purpose::Townhouse || adds, &format!("grows {grown:?}"));
-                let most = if purpose == Purpose::Hall { GOVERNORS_LEVEL } else { 100 };
+                if purpose == Purpose::Hall {
+                    let more = [GOVERNORS_LEVEL, ROYAL_LEVEL, PALACE_LEVEL].map(|l| stands(&mut a, s.parcel, ParcelState::sound(purpose, l)));
+                    check(more.each_ref().map(Vec::len) == [1, 3, 5].map(|n| grown[4] + n), "a hall that lacks a range or turrets");
+                    check(more.iter().flatten().all(House::is_up), "a hall not finished");
+                }
+                let most = if purpose == Purpose::Hall { PALACE_LEVEL } else { 100 };
                 let done = stands(&mut a, s.parcel, ParcelState::sound(purpose, most));
-                check(purpose != Purpose::Hall || done.len() == grown[4] + 1, "a governor's hall has no range");
                 check(done.iter().all(House::is_up), "not finished");
                 let p = &a.parcels[s.parcel];
                 for (k, h) in done.iter().enumerate() {

@@ -8,6 +8,8 @@
 //! in can be tolled, or outside merchants kept out, and no town leaves before the council has heard
 //! it.
 
+use serde::{Deserialize, Serialize};
+
 use super::Good;
 pub use super::balance::crown::*;
 use super::county::County;
@@ -15,7 +17,7 @@ use super::loyalty::Rank;
 use crate::ecs::{Fnv, StateHash};
 
 /// How the border of a kingdom stands to merchants from outside.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Border {
     #[default]
     Open,
@@ -29,11 +31,8 @@ impl Border {
     pub const ALL: [Self; 3] = [Self::Open, Self::Toll, Self::Closed];
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Crown {
-    pub name: String,
-    /// A number that the presentation has colours for.
-    pub colours: u8,
     pub border: Border,
     /// The tick it was raised on.
     pub since: u64,
@@ -112,11 +111,11 @@ impl County {
             self.binds(old, OLD_SEATS_LOYALTY);
         }
         self.crown = Some(Crown {
-            name: name.into(),
-            colours,
             border: Border::Open,
             since: self.today(),
         });
+        self.charter.name = name.into();
+        self.charter.colours = Some(colours);
         Ok(())
     }
 
@@ -141,7 +140,8 @@ impl County {
     }
 
     /// How many of the player's towns people live in.
-    pub(super) fn lived_in(&self) -> usize {
+    #[must_use]
+    pub fn lived_in(&self) -> usize {
         let own = self.share_with(self.seat).into_iter();
         own.filter(|k| self.towns[*k].population() > 0).count()
     }
@@ -182,8 +182,6 @@ impl County {
 
 impl StateHash for Crown {
     fn hash_into(&self, h: &mut Fnv) {
-        self.name.hash_into(h);
-        h.write_u8(self.colours);
         h.write_u8(self.border as u8);
         h.write_u64(self.since);
     }

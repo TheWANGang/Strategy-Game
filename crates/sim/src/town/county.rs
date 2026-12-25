@@ -12,13 +12,17 @@
 //! found another, joined to it by a road ([`County::found`]). A merchant comes along, who then
 //! trades between all of them ([`super::merchants`]). A road can be made better ([`super::roads`]).
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::county::*;
+use super::charter::Charter;
 use super::council::{Council, Heard};
 use super::crown::Crown;
 use super::decrees::{Decree, Standing};
 use super::lanes::Aboard;
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
+use super::region::{Regions, Stir};
 use super::requests::Request;
 use super::roads::{Road, RoadKind};
 use super::routes::Route;
@@ -27,7 +31,7 @@ use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
 use crate::ecs::{Fnv, StateHash};
 
 /// Goods on their way.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shipment {
     /// The numbers of the villages in [`County::towns`].
     pub from: usize,
@@ -40,8 +44,10 @@ pub struct Shipment {
     /// What a neighbour has put by for all of it, which the player gets when it arrives.
     pub pays: u32,
     /// The roads and lanes it takes, by their numbers in [`County::roads`].
+    #[serde(default)]
     pub way: Vec<usize>,
     /// The boats that take it over those lanes.
+    #[serde(default)]
     pub(super) aboard: Vec<Aboard>,
 }
 
@@ -99,16 +105,20 @@ pub struct News {
     pub heard: Vec<Heard>,
     /// The ends of the roads that carts can use from now on, and of the lanes with a new boat.
     pub roads: Vec<(RoadKind, [usize; 2])>,
+    /// In the regions of a kingdom.
+    pub stirs: Vec<Stir>,
 }
 
 /// The villages and what is on the roads between them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct County {
     pub towns: Vec<Town>,
     /// The longest sent first.
     pub(super) shipments: Vec<Shipment>,
     /// What waits for room on the road, the longest first.
+    #[serde(default)]
     pub(super) waiting: Vec<Load>,
+    #[serde(default)]
     pub(super) routes: Vec<Route>,
     /// One to each village but the first, so there is just one way from any to any other.
     pub(super) roads: Vec<Road>,
@@ -125,6 +135,8 @@ pub struct County {
     pub(super) seat: usize,
     pub(super) crown: Option<Crown>,
     pub(super) council: Council,
+    pub(super) charter: Charter,
+    pub(super) regions: Regions,
 }
 
 impl County {
@@ -147,6 +159,8 @@ impl County {
             seat: 0,
             crown: None,
             council: Council::default(),
+            charter: Charter::default(),
+            regions: Regions::default(),
         }
     }
 
@@ -405,6 +419,15 @@ impl County {
         let done = self.count_houses(&events);
         let (mut changed, would_leave) = self.think();
         self.loses_crown();
+        events.extend(self.build_court());
+        let stirs = self.seethe();
+        for s in &stirs {
+            if let Stir::Rose { towns: gone, .. } = s {
+                changed.extend(gone.iter().map(|k| (*k, Change::Left)));
+            }
+        }
+        self.loses_crown();
+        self.share_stores();
         let (heard, left) = self.sit(&would_leave);
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
         let roads = self.work_on_roads();
@@ -417,6 +440,7 @@ impl County {
             changed,
             heard,
             roads,
+            stirs,
         }
     }
 
@@ -478,6 +502,8 @@ impl County {
         h.write_u64(self.seat as u64);
         self.crown.hash_into(&mut h);
         self.council.hash_into(&mut h);
+        self.charter.hash_into(&mut h);
+        self.regions.hash_into(&mut h);
         h.finish()
     }
 }

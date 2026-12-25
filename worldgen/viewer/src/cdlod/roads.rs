@@ -28,6 +28,7 @@ pub const CART_ROAD_HALF_M: f64 = 4.6;
 /// Steps to one stretch: what is looked at, and drawn, together.
 const STRETCH: usize = 16;
 
+#[cfg_attr(test, derive(PartialEq))]
 pub struct Road {
     /// The settlements it joins, in the order of its points.
     pub towns: [usize; 2],
@@ -40,7 +41,57 @@ pub struct Road {
     shades: Vec<Plot>,
 }
 
+/// All it takes to lay a road again.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RoadPlan {
+    points: Vec<[f64; 2]>,
+    /// The points that a bridge comes to.
+    bridges: Vec<usize>,
+    /// The streets it joins, in the first settlement and the second.
+    streets: [usize; 2],
+}
+
+impl RoadPlan {
+    /// A road of which only this is known. It joins no streets, so another is looked for.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn along(points: &[DVec2]) -> Self {
+        Self { points: points.iter().map(|p| p.to_array()).collect(), bridges: Vec::new(), streets: [usize::MAX; 2] }
+    }
+
+    /// Whether it still goes from the end of its street in one settlement to that in the other.
+    pub(super) fn joins(&self, towns: [&Settlement; 2]) -> bool {
+        let ends = [self.points.first(), self.points.last()];
+        (0..2).all(|k| {
+            let meets = |(street, at): (usize, DVec2)| street == self.streets[k] && ends[k].is_some_and(|p| DVec2::from_array(*p).distance(at) < 1.0);
+            towns[k].road_ends().into_iter().any(meets)
+        })
+    }
+
+    pub(super) fn streets(&self) -> [usize; 2] {
+        self.streets
+    }
+}
+
 impl Road {
+    pub(super) fn plan(&self, streets: [usize; 2]) -> RoadPlan {
+        let bridges = (0..self.over.len()).filter(|k| self.over[*k]).collect();
+        RoadPlan { points: self.points.iter().map(|p| p.to_array()).collect(), bridges, streets }
+    }
+
+    /// The road that was laid so between `towns`.
+    pub(super) fn again(plan: &RoadPlan, towns: [usize; 2]) -> Self {
+        let points: Vec<DVec2> = plan.points.iter().copied().map(DVec2::from_array).collect();
+        let mut road = Self { towns, over: vec![false; points.len()], points, bridges: Vec::new(), shades: Vec::new(), made: 0 };
+        for k in plan.bridges.iter().copied().filter(|k| (1..road.points.len()).contains(k)) {
+            let (a, b) = (road.points[k - 1], road.points[k]);
+            let (house, shade) = settlement::road_bridge(a, b, settlement::hash_at(a));
+            road.over[k] = true;
+            road.bridges.push(house);
+            road.shades.push(shade);
+        }
+        road
+    }
+
     pub fn length(&self) -> f64 {
         self.points.windows(2).map(|w| w[0].distance(w[1])).sum()
     }

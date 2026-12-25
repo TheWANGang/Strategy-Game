@@ -59,7 +59,7 @@ fn a_crown_takes_towns_enough_and_a_hall_for_its_council() {
     assert_eq!(c.raise_crown(" Westmark ", 0, 0), Ok(()));
     assert_ne!(c.state_hash(), before);
     assert_eq!(c.rank(), Rank::Kingdom);
-    assert_eq!(c.crown().map(|k| k.name.as_str()), Some("Westmark"));
+    assert_eq!(c.charter().name, "Westmark");
     assert_eq!(c.raise_crown("Eastmark", 0, 0), Err(CrownError::HasCrown));
 }
 

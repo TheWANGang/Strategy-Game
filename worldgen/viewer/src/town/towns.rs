@@ -256,6 +256,10 @@ impl TownPlay {
         let towns = self.our_numbers();
         let end = ui.available_width() / pen.k - crate::style::LEFT - crate::style::RIGHT;
         let mut to = None;
+        // The desktop has a button for it beside the clock.
+        if is_phone(ui.ctx()) && page != Page::Hall {
+            self.realm_button(ui, pen);
+        }
         match page {
             Page::People => {
                 pen.band(ui, "Of the people", Part::People);
@@ -431,7 +435,7 @@ fn lasts<'a>(t: &Town, goods: &[Good], hint: &'a str) -> (String, Tone, &'a str)
     (text, tone, hint)
 }
 
-fn upper_first(text: &str) -> String {
+pub(super) fn upper_first(text: &str) -> String {
     let mut all = text.chars();
     all.next().map_or(String::new(), |c| c.to_uppercase().chain(all).collect())
 }

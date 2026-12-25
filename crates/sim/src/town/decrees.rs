@@ -6,15 +6,19 @@
 //! town ([`super::hall::Aim`]), then a decree, and only then what a keeper would do by habit. A
 //! page that the player has kept is not touched by a decree.
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::decrees::*;
+use super::charter::Dues;
 use super::county::County;
 use super::hall::{Duty, Pace, Person, Trait};
 use super::loyalty::Faith;
+use super::region::HOME_DUES;
 use super::{BuildingKind, Class, Event, Good, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
 /// What the player wants of all towns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Decree {
     /// So much food in store as people eat in [`FOOD_DAYS`].
     Food,
@@ -92,7 +96,7 @@ pub enum DecreeError {
 }
 
 /// A decree that stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Standing {
     pub decree: Decree,
     /// The tick it was made on.
@@ -102,7 +106,8 @@ pub struct Standing {
 }
 
 /// What a town has been told, on the entity of the village. The county says it anew every day.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Word {
     decrees: Vec<Decree>,
     /// What whoever governs it is like, and whether their hall has a wing.
@@ -111,6 +116,10 @@ pub struct Word {
     may_house: bool,
     /// Whether the town drags its feet ([`super::loyalty`]).
     drags: bool,
+    /// What it pays into the treasury of all.
+    dues: Dues,
+    /// Whether its region rules itself.
+    home_rule: bool,
 }
 
 impl Town {
@@ -136,6 +145,14 @@ impl Town {
         let governor = self.word().and_then(|w| w.governor);
         let traits = governor.map_or(own.traits, |g| g.0);
         Some(Person { traits, ..own })
+    }
+
+    /// Percent of its tax that it hands over.
+    pub(super) fn hands_over(&self) -> u32 {
+        self.word().map_or(100, |w| {
+            let own = if w.home_rule { HOME_DUES } else { 100 };
+            w.dues.percent() * own / 100
+        })
     }
 
     pub(super) fn drags(&self) -> bool {
@@ -302,6 +319,7 @@ impl County {
                 (house[*k], left) = (true, left - 1);
             }
         }
+        let dues = self.dues();
         for k in own {
             let seat = self.governed_from(k);
             let governor = seat.and_then(|seat| {
@@ -309,11 +327,14 @@ impl County {
                 Some((h.keeper()?.traits, h.wing() == Permille::ONE))
             });
             let drags = self.faith(k) != Faith::Steady;
+            let home_rule = self.has_home_rule(k);
             self.towns[k].hears(Word {
+                home_rule,
                 decrees: if drags { Vec::new() } else { decrees.clone() },
                 drags,
                 governor,
                 may_house: house[k],
+                dues,
             });
         }
     }
@@ -380,6 +401,8 @@ impl StateHash for Word {
         self.is_from_wing().hash_into(h);
         self.may_house.hash_into(h);
         self.drags.hash_into(h);
+        h.write_u8(self.dues as u8);
+        self.home_rule.hash_into(h);
     }
 }
 

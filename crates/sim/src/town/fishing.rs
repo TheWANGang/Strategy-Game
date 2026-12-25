@@ -3,17 +3,19 @@
 //!
 //! Which waters there are, and how far off, comes from outside ([`Town::set_waters`]), as plots do.
 
+use serde::{Deserialize, Serialize};
+
 use super::{BuildingKind, CommandError, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
 pub use super::balance::fishing::*;
 
 /// A water's number in whatever laid out the world. The sim never looks behind it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct WaterId(pub u32);
 
 /// Water with fish in it that boats from here can get to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Water {
     pub id: WaterId,
     /// How far boats go to it.

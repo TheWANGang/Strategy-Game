@@ -7,6 +7,8 @@
 //! ([`super::keeper`]). What the player decreed to be in store is what the keepers' routes keep
 //! there ([`super::decrees`]).
 
+use serde::{Deserialize, Serialize};
+
 use super::balance::decrees::TO_SPARE_DAYS;
 pub use super::balance::routes::*;
 use super::county::County;
@@ -17,7 +19,7 @@ use super::{BEDS, Good, Town};
 use crate::ecs::{Fnv, StateHash};
 
 /// How a route is getting on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Going {
     /// There is enough, with what is on its way.
     Stocked,
@@ -37,7 +39,7 @@ pub enum Going {
 }
 
 /// Keeps a town stocked from another.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route {
     /// The numbers of the villages in the [`County`].
     pub from: usize,

@@ -145,7 +145,13 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - The people to be seen are the village's own (`TownPlay::new_folk`, `CdlodRenderer::set_folk`): one
   for each, at their job, by a clock that stops with the game. The world's other roads and all
   travellers are left out.
-- Not shared in multiplayer, and not saved.
+- Not shared in multiplayer.
+- It saves itself every few seconds and when the page is left or covered, in the browser's storage for this page (natively
+  in the app's folder), and opens again paused where it was. Settings has a new game, which keeps the last one, and the way
+  back to it. A save holds the state and not the orders (`src/town/save.rs`, `src/saves.rs`), so later rules go on with
+  it: what is new starts as in a new game, and buildings move if their village is laid out differently. Something new in
+  the state needs `#[serde(default)]`, and something renamed `#[serde(alias = "...")]`; the tests open saves of older
+  builds. The band before it settles is not saved, and a game stays in the browser it was played in.
 
 ## Run locally
 

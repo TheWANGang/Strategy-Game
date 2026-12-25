@@ -10,6 +10,8 @@
 //!
 //! All sums are in hundredths of a coin ([`COIN`]).
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::market::*;
 use super::loyalty::KEEPS_BACK;
 use super::{
@@ -54,7 +56,8 @@ fn blend<const N: usize>(n: u32, there: [u32; N], prices: [u32; N]) -> u32 {
 }
 
 /// What the treasury took and gave yesterday.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Books {
     /// What people spent at the market.
     pub sales: u32,
@@ -749,9 +752,12 @@ pub fn pay(w: &mut Town, events: &mut Vec<Event>) {
     let was_broke = w.is_broke();
     let mut tax = 0;
     let kept_back = if w.drags() { KEEPS_BACK } else { 1 };
+    let dues = w.hands_over();
     let taxes = Class::ALL.map(|c| w.tax(c));
     for (_, g) in w.groups.iter_mut() {
         let due = taxes[g.kind.class as usize].of(g.purse) / kept_back;
+        let due = u64::from(due) * u64::from(dues) / 100;
+        let due = u32::try_from(due).unwrap_or(u32::MAX).min(g.purse);
         g.purse -= due;
         tax += due;
     }
