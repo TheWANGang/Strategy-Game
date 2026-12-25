@@ -182,7 +182,7 @@ pub fn foresee(band: &Band, journey: &Journey, turn_days: Option<u32>) -> Forese
     while band.is_walking() && parts < FORESEEN_DAYS * PARTS {
         out.hungry |= band.step().contains(&BandEvent::Hungry);
         parts += 1;
-        if turn_days.is_some_and(|n| band.parts().is_multiple_of(u64::from(n * PARTS))) && band.is_walking() {
+        if turn_days.is_some_and(|n| band.parts() % u64::from(n * PARTS) == 0) && band.is_walking() {
             let wading = band.way().next().is_some_and(|l| fords.contains(&l.to));
             out.turns.push(TurnEnd { at: point(band.at()), part: band.parts(), wading });
         }
