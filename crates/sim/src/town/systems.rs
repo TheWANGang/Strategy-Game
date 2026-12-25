@@ -119,10 +119,16 @@ pub fn raise(w: &mut Town, _: &mut Vec<Event>) {
     }
 }
 
-/// Cider, beer, crafts and tools are made out of other goods, as far as there are any to spare. Grain
-/// goes to the animals before it goes to the brewers.
+/// Cider, bread, beer, crafts and tools are made out of other goods, as far as there are any to
+/// spare. Grain goes to the animals first, then to the bakers and last to the brewers.
 pub fn craft(w: &mut Town, _: &mut Vec<Event>) {
-    for job in [Job::CiderMaker, Job::Brewer, Job::Crafter, Job::Smith] {
+    for job in [
+        Job::CiderMaker,
+        Job::Baker,
+        Job::Brewer,
+        Job::Crafter,
+        Job::Smith,
+    ] {
         w.turn(job);
     }
 }

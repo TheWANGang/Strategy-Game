@@ -17,7 +17,7 @@ use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::requests::{MOST_ASKED, Request};
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
 use sim::town::{
-    ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
+    ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, BREAD_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
     LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEASON_DAYS, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
 };
 
@@ -590,7 +590,7 @@ impl TownPlay {
                     Good::Meat => Freight::Meat,
                     Good::Fruit => Freight::Fruit,
                     // PLACEHOLDER: in the same baskets and sacks.
-                    Good::Beer | Good::Cider | Good::Tools | Good::Crafts => Freight::Fruit,
+                    Good::Bread | Good::Beer | Good::Cider | Good::Tools | Good::Crafts => Freight::Fruit,
                     Good::Stone | Good::Iron => Freight::Grain,
                 },
             }
@@ -1256,6 +1256,7 @@ fn look(b: &Building, ruin: bool, (grown, wing): (Permille, Permille)) -> Parcel
         // At its lowest it is the cottage that it is made out of.
         BuildingKind::Townhouse => (Purpose::Townhouse, 100),
         BuildingKind::Quarry => (Purpose::Quarry, 100),
+        BuildingKind::Bakery => (Purpose::Bakery, 100),
         BuildingKind::Brewery => (Purpose::Brewery, 100),
         BuildingKind::Alehouse => (Purpose::Alehouse, 100),
         BuildingKind::Workshop => (Purpose::Workshop, 100),
@@ -1321,6 +1322,7 @@ fn building_name(k: BuildingKind) -> &'static str {
         BuildingKind::TradingPost => "Trading post",
         BuildingKind::Townhouse => "Townhouse",
         BuildingKind::Quarry => "Quarry",
+        BuildingKind::Bakery => "Bakery",
         BuildingKind::Brewery => "Brewery",
         BuildingKind::Alehouse => "Alehouse",
         BuildingKind::Workshop => "Workshop",
@@ -1357,6 +1359,7 @@ fn building_hint(k: BuildingKind) -> String {
                 BuildingKind::Quarry => ". Twice that with tools, of which it wears out one a day. Only in parcels with hills".to_string(),
                 BuildingKind::IronMine => ". Only in some parcels in the mountains".to_string(),
                 BuildingKind::CiderPress => format!(". {CIDER_PER_FRUIT} take a fruit"),
+                BuildingKind::Bakery => format!(". {BREAD_PER_GRAIN} take a grain. One more kind of food, that soon goes stale"),
                 BuildingKind::Brewery => format!(", townsfolk only. {BEER_PER_GRAIN} take a grain"),
                 BuildingKind::Workshop => format!(", townsfolk only. {CRAFTS_PER_LOT} take a stone and a wood"),
                 BuildingKind::Blacksmith => ", townsfolk only. Each takes an iron. Farms and quarries make twice as much with tools".to_string(),
@@ -1385,6 +1388,7 @@ fn trade(j: Option<Job>) -> Trade {
         Some(Job::Builder) => Trade::Builder,
         Some(Job::Digger) => Trade::Digger,
         Some(Job::Miner) => Trade::Miner,
+        Some(Job::Baker) => Trade::Baker,
         Some(Job::Brewer) => Trade::Brewer,
         Some(Job::Bartender) => Trade::Bartender,
         Some(Job::Crafter) => Trade::Crafter,
@@ -1406,6 +1410,7 @@ fn job_name(j: Job) -> &'static str {
         Job::Builder => "Builders",
         Job::Digger => "Diggers",
         Job::Miner => "Miners",
+        Job::Baker => "Bakers",
         Job::Brewer => "Brewers",
         Job::Bartender => "Bartenders",
         Job::Crafter => "Crafters",
@@ -1454,6 +1459,7 @@ fn good_name(g: Good) -> &'static str {
         Good::Wood => "Wood",
         Good::Meat => "Meat",
         Good::Fruit => "Fruit",
+        Good::Bread => "Bread",
         Good::Beer => "Beer",
         Good::Cider => "Cider",
         Good::Stone => "Stone",
