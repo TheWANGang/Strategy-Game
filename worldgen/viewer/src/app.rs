@@ -5,11 +5,18 @@ use eframe::egui_wgpu::wgpu;
 
 use crate::cdlod::borders::{self, HoverKind};
 use crate::cdlod::config::ScaleConfig;
-use crate::cdlod::{self, CdlodRenderer};
 use crate::cdlod::weather::Weather;
+use crate::cdlod::{self, CdlodRenderer, Looked};
 use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
+use crate::pacing::{self, Pacing};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::profile;
+use crate::rail::RailPlay;
 use crate::regions;
+use crate::resources;
+use crate::style::{Look, Style};
+use crate::town::{Chosen, Spot, TownPlay};
 use crate::view::{self, Camera};
 use crate::world::{self, World};
 
@@ -51,6 +58,21 @@ pub struct ViewerApp {
     /// Game state, and the region the player is editing.
     game: Option<sim::GameState>,
     selected: Option<sim::RegionId>,
+    /// How the interface looks, and what the player chose of it.
+    style: Style,
+    look: Look,
+    /// The village demo, while it is being played (town.rs).
+    town: Option<TownPlay>,
+    /// Which of its villages was turned to in the last frame.
+    town_place: Option<usize>,
+    /// Whether people were shown before the demo, which shows them.
+    people_before: bool,
+    /// Start the village demo once the world is drawn.
+    start_town: bool,
+    /// The railway builder, while it is open (rail.rs).
+    rail: Option<RailPlay>,
+    /// Start the railway builder once the world is drawn.
+    start_rail: bool,
     /// What the current world was generated from (shared with other players).
     spec: Option<WorldSpec>,
     /// The shared table, and the mesh under it while connected.
@@ -65,8 +87,19 @@ pub struct ViewerApp {
     grow_key: bool,
     /// Smoothed seconds per frame, for the FPS counter.
     frame_time: f32,
+    /// Screen pixels per drawn pixel of the world, each way (`?pixels=`).
+    pixel_size: u32,
+    /// The frame rate cap (`?fps=`, or View > Frame cap), and what keeps to it.
+    fps: f32,
+    pacing: Pacing,
+    /// `VIEWER_PROFILE=1`: prints where frames' time goes.
+    #[cfg(not(target_arch = "wasm32"))]
+    profile: Option<profile::Profile>,
     /// F9 or View > Dump view: write the next frame's view dump (cdlod/view_dump.rs).
     dump_view: bool,
+    /// The page's loading notice is still up.
+    #[cfg(target_arch = "wasm32")]
+    page_waits: bool,
 }
 
 /// Signaling server used unless the page URL gives `?signal=`.
@@ -129,9 +162,26 @@ impl ViewerApp {
             request.seed = seed;
             request.size = size.min(world::ROOMS.len() - 1);
         }
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        let look = Look::load(cc.storage);
+        let style = Style::new(&cc.egui_ctx, look);
         let mut cdlod = CdlodRenderer::new(&rs.device, ScaleConfig::default());
         cdlod.spread_ground_work();
+        #[cfg(target_arch = "wasm32")]
+        rs.device.set_device_lost_callback(|reason, message| {
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                crate::page::failed(&format!("The graphics device was lost. {message}"));
+            }
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let profile = profile::wanted().then(|| {
+            if !cdlod.enable_gpu_times(&rs.device, &rs.queue) {
+                log::warn!("VIEWER_PROFILE: this GPU has no timestamps");
+            }
+            profile::Profile::default()
+        });
+        let fps = query_param("fps")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(pacing::FPS);
         Self {
             world: None,
             pending: Some((request.clone(), 2)),
@@ -156,6 +206,14 @@ impl ViewerApp {
                 .unwrap_or_default(),
             game: None,
             selected: None,
+            style,
+            look,
+            town: None,
+            town_place: None,
+            people_before: false,
+            start_town: query_param("town").is_some_and(|v| v != "0"),
+            rail: None,
+            start_rail: query_param("rail").is_some_and(|v| v != "0"),
             spec: None,
             client: Client::new(driver::random_peer_id()),
             net: None,
@@ -165,7 +223,17 @@ impl ViewerApp {
             auto_connect: query_param("room").is_some(),
             grow_key: false,
             frame_time: 0.0,
+            pixel_size: query_param("pixels")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1u32)
+                .clamp(1, 3),
+            fps,
+            pacing: Pacing::new(fps),
             dump_view: false,
+            #[cfg(target_arch = "wasm32")]
+            page_waits: true,
+            #[cfg(not(target_arch = "wasm32"))]
+            profile,
         }
     }
 
@@ -174,6 +242,8 @@ impl ViewerApp {
         let Some(w) = &self.world else { return };
         self.cdlod.reset();
         self.cdlod_loaded = false;
+        self.town = None;
+        self.rail = None;
         // A new world opens on its own home, unless the old view is wanted.
         if !keep_camera || self.cam.is_none() {
             self.cam = Some(home_camera(w));
@@ -187,6 +257,124 @@ impl ViewerApp {
             self.request.players = spec.players;
             self.request.shape = spec.shape.clone();
         }
+    }
+
+    /// Starts the village demo on the first settlement, once the renderer has laid it out.
+    fn found_town(&mut self) {
+        self.start_town = false;
+        let Some(world) = &self.world else { return };
+        let Some(first) = self
+            .cdlod
+            .first_village(world)
+            .filter(|v| !v.sites.is_empty())
+        else {
+            self.status = "This world has no settlement to play".into();
+            return;
+        };
+        let cell_m = ScaleConfig::default().cell_m;
+        let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
+        let has = first
+            .parcel
+            .map_or_else(Default::default, |p| resources::of_parcel(world, p));
+        let mut town = TownPlay::new(self.request.seed, first, has, trees);
+        if let Some((village, road)) = self
+            .cdlod
+            .neighbour_village(world, sim::town::settled::ROOM as usize)
+        {
+            let has = village
+                .parcel
+                .map_or_else(Default::default, |p| resources::of_parcel(world, p));
+            town.add_neighbour(self.request.seed, village, road, has, trees);
+        }
+        self.town = Some(town);
+        self.people_before = std::mem::replace(&mut self.citizens, true);
+        self.show_panel = false;
+        self.go_home();
+    }
+
+    /// Opens the railway builder: no auto lines, empty network.
+    fn found_rail(&mut self) {
+        self.start_rail = false;
+        if self.town.is_some() {
+            return;
+        }
+        let preset = world::PRESETS[self.request.preset].to_string();
+        self.rail = Some(RailPlay::new(preset, self.request.seed, self.request.size));
+        self.show_panel = true;
+    }
+
+    fn end_rail(&mut self) {
+        self.rail = None;
+        self.cdlod.leave_builder();
+        self.cdlod_loaded = false;
+        self.cdlod.reset();
+    }
+
+    /// Looks for places where the demo could found a village, a little each frame, and founds
+    /// one where the player says.
+    fn found_more(&mut self) {
+        let (Some(town), Some(world)) = (&mut self.town, &self.world) else {
+            return;
+        };
+        let founded = match town.chosen_place() {
+            Some(Chosen::Found(place)) => self.cdlod.found_village(world, place),
+            Some(Chosen::Tried) => self.cdlod.found_tried(world),
+            None => None,
+        };
+        if let Some((village, road)) = founded {
+            let cell_m = ScaleConfig::default().cell_m;
+            let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
+            let has = village
+                .parcel
+                .map_or_else(Default::default, |p| resources::of_parcel(world, p));
+            town.founded(self.request.seed, village, road, has, trees);
+            if let Some(cam) = &mut self.cam {
+                cam.half_m = view::HOME_HALF_W_M;
+            }
+        }
+        if let Some(settlement) = town.wants_parcels() {
+            let parcels = self.cdlod.parcels_next_door(world, settlement);
+            let ratings = self.cdlod.ratings(world, &parcels);
+            town.look_in(parcels, ratings);
+            // The parcels next door reach further than a village is usually seen from.
+            if let Some(cam) = &mut self.cam {
+                cam.half_m = cam.half_m.max(LOOK_HALF_W_M);
+            }
+            return;
+        }
+        // What the player points at comes before looking for more.
+        let spot = |place: cdlod::VillagePlace| {
+            let wooded = crate::town::trees_round(
+                &world.terrain,
+                ScaleConfig::default().cell_m,
+                place.hearth,
+            );
+            let has = place
+                .parcel
+                .map_or_else(Default::default, |p| resources::of_parcel(world, p));
+            Spot { place, has, wooded }
+        };
+        if let Some(at) = town.wants_trial() {
+            let (place, why) = self.cdlod.try_village(world, at);
+            town.tried(at, place.map(spot), why);
+        } else if let Some(settlement) = town.wants_road() {
+            town.road_tried(self.cdlod.try_road(world, settlement));
+        } else if let Some((settlement, parcel)) = town.next_parcel() {
+            match self.cdlod.village_place(world, settlement, parcel) {
+                Looked::More => {}
+                Looked::Found(place) => town.add_spot(spot(place)),
+                Looked::Done => town.parcel_done(),
+            }
+        }
+    }
+
+    /// Ends the demo: the world's own villages come back.
+    fn end_town(&mut self) {
+        self.town = None;
+        self.citizens = self.people_before;
+        self.cdlod.reset();
+        self.cdlod_loaded = false;
+        self.show_panel = true;
     }
 
     fn connect(&mut self) {
@@ -352,6 +540,8 @@ impl ViewerApp {
             return;
         };
         if frames > 0 {
+            #[cfg(target_arch = "wasm32")]
+            crate::page::stage("Generating the world…");
             // Let a frame with the "generating" notice reach the screen first.
             self.pending = Some((req, frames - 1));
             return;
@@ -383,7 +573,14 @@ impl ViewerApp {
                 self.world = Some(w);
                 self.world_replaced(keep_camera);
             }
-            Err(e) => self.status = format!("Error: {e}"),
+            Err(e) => {
+                self.status = format!("Error: {e}");
+                // Let the player see it, and try another world.
+                #[cfg(target_arch = "wasm32")]
+                if std::mem::take(&mut self.page_waits) {
+                    crate::page::ready();
+                }
+            }
         }
     }
 
@@ -443,7 +640,27 @@ impl ViewerApp {
                 });
             });
 
-        self.multiplayer(ui);
+        let playing = self.town.is_some();
+        let building = self.rail.is_some();
+        // The demo is not shared with other players yet.
+        let can_play = !playing && !building && self.net.is_none() && self.pending.is_none();
+        let play = ui.add_enabled(can_play, egui::Button::new("Play the village demo"));
+        if play
+            .on_hover_text("Give people jobs and build up the first village (ADR 0032)")
+            .clicked()
+        {
+            self.start_town = true;
+        }
+        let can_build = !playing && !building && self.net.is_none() && self.pending.is_none();
+        let build = ui.add_enabled(can_build, egui::Button::new("Build railways"));
+        if build
+            .on_hover_text("Place stations and lay track. Auto railways stay off in this mode.")
+            .clicked()
+        {
+            self.start_rail = true;
+        }
+
+        ui.add_enabled_ui(!playing, |ui| self.multiplayer(ui));
 
         if let Some(game) = &self.game {
             egui::CollapsingHeader::new("Regions").default_open(true).show(ui, |ui| {
@@ -473,8 +690,14 @@ impl ViewerApp {
         egui::CollapsingHeader::new("View")
             .default_open(false)
             .show(ui, |ui| {
-                ui.checkbox(&mut self.railways, "Railways")
-                    .on_hover_text("Lines between the villages, with trains: a stand-in for the industrial age");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.look.dark, "Dark mode");
+                    ui.checkbox(&mut self.look.high_contrast, "High contrast");
+                });
+                ui.add_enabled_ui(self.rail.is_none(), |ui| {
+                    ui.checkbox(&mut self.railways, "Railways")
+                        .on_hover_text("Lines between the villages, with trains: a stand-in for the industrial age");
+                });
                 ui.checkbox(&mut self.citizens, "People")
                     .on_hover_text("Roads between the villages, and people on them, in the villages and on the platforms");
                 ui.add_enabled(self.citizens, egui::Checkbox::new(&mut self.wagons, "Wagons"))
@@ -493,6 +716,18 @@ impl ViewerApp {
                         });
                     });
                 });
+                ui.add(egui::Slider::new(&mut self.pixel_size, 1..=3).text("Pixel size"))
+                    .on_hover_text("Screen pixels per drawn pixel: 2 draws a quarter as many, which is much faster on a dense (Retina, 4K) screen");
+                ui.horizontal(|ui| {
+                    ui.label("Frame cap");
+                    for fps in pacing::CAPS {
+                        if ui.selectable_value(&mut self.fps, fps, format!("{fps:.0} fps")).changed() {
+                            self.pacing = Pacing::new(fps);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("The most frames drawn a second: 60 spares the battery on a faster screen");
                 self.cdlod.weather = if self.weather_on { self.weather } else { Weather::CLEAR };
                 if ui
                     .button("Home")
@@ -586,7 +821,12 @@ impl ViewerApp {
                     view_dump::write_png(&dir.join(&png), size, &rgba)?;
                     let d = self
                         .cdlod
-                        .view_dump("app", self.game.as_ref(), Some(app), Some((&rgba, size, Some(png.clone()))))
+                        .view_dump(
+                            "app",
+                            self.game.as_ref(),
+                            Some(app),
+                            Some((&rgba, size, Some(png.clone()))),
+                        )
                         .ok_or("no frame drawn yet")?;
                     let path = dir.join(format!("view-{stamp}.view.json"));
                     view_dump::write_dump(&path, &d)?;
@@ -595,7 +835,8 @@ impl ViewerApp {
             match res {
                 Ok(path) => {
                     log::info!("view dump: {}", path.display());
-                    self.notes.push(format!("View dumped to {}", path.display()));
+                    self.notes
+                        .push(format!("View dumped to {}", path.display()));
                 }
                 Err(e) => self.notes.push(format!("View dump failed: {e}")),
             }
@@ -611,7 +852,8 @@ impl ViewerApp {
                 Some(json) => {
                     log::info!("view dump:\n{json}");
                     ctx.copy_text(json);
-                    self.notes.push("View dump copied to the clipboard (and the console)".into());
+                    self.notes
+                        .push("View dump copied to the clipboard (and the console)".into());
                 }
                 None => self.notes.push("View dump: no frame drawn yet".into()),
             }
@@ -695,7 +937,12 @@ impl ViewerApp {
     }
 
     /// The world view: camera input, picking, clicks on parcels, and the picture.
-    fn view(&mut self, ui: &mut egui::Ui, rs: &eframe::egui_wgpu::RenderState) {
+    fn view(
+        &mut self,
+        ui: &mut egui::Ui,
+        rs: &eframe::egui_wgpu::RenderState,
+        began: web_time::Instant,
+    ) {
         let avail = ui.available_rect_before_wrap();
         if !self.cdlod_loaded {
             if let Some(w) = &self.world {
@@ -712,6 +959,34 @@ impl ViewerApp {
                 self.cdlod_loaded = true;
             }
         }
+        if self.start_town && self.cdlod_loaded && self.net.is_none() {
+            self.found_town();
+        }
+        if self.start_rail && self.cdlod_loaded && self.net.is_none() && self.town.is_none() {
+            self.found_rail();
+        }
+        // Before the day goes on: what was there when the player chose is then still there.
+        self.found_more();
+        if let Some(town) = &mut self.town {
+            town.advance(ui.input(|i| i.unstable_dt));
+            for (settlement, parcel, state) in town.changes() {
+                self.cdlod.set_parcel(settlement, parcel, state);
+            }
+            for (settlement, folk) in town.new_folk() {
+                self.cdlod.set_folk(settlement, folk);
+            }
+        }
+        self.cdlod.people_s = self.town.as_ref().map(TownPlay::people_s);
+        if let Some(world) = &self.world {
+            let out = self.town.as_ref().map(TownPlay::boats).unwrap_or_default();
+            self.cdlod.set_boats(world, &out);
+        }
+        self.cdlod.goods = self.town.as_ref().map(TownPlay::goods).unwrap_or_default();
+        self.cdlod.merchants = self
+            .town
+            .as_ref()
+            .map(TownPlay::merchants)
+            .unwrap_or_default();
         let (Some(world), Some(cam)) = (&self.world, &mut self.cam) else {
             ui.painter().text(
                 avail.center(),
@@ -722,21 +997,25 @@ impl ViewerApp {
             );
             return;
         };
-        let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
-        let ppp = ui.ctx().pixels_per_point();
+        // (`stable_dt` is a fixed guess after any frame that was waited for.)
+        let dt = ui.input(|i| i.unstable_dt).clamp(0.0, 0.1);
+        // World pixels per point: each is a square of `pixel_size` screen pixels.
+        let ppp = ui.ctx().pixels_per_point() / self.pixel_size as f32;
         let response = ui.interact(
             avail,
             ui.scope_id().with("view"),
             egui::Sense::click_and_drag(),
         );
         let screen = [
-            (avail.width() * ppp).max(1.0) as u32,
-            (avail.height() * ppp).max(1.0) as u32,
+            (avail.width() * ppp - 0.01).ceil().max(1.0) as u32,
+            (avail.height() * ppp - 0.01).ceil().max(1.0) as u32,
         ];
         // Metres per screen pixel: `half_m` is half the picture's width, so a drag keeps the
         // ground under the pointer.
         let m_px = 2.0 * cam.half_m / screen[0] as f32;
-        if response.dragged_by(egui::PointerButton::Primary) {
+        if response.dragged_by(egui::PointerButton::Primary)
+            && !self.rail.as_ref().is_some_and(RailPlay::dragging)
+        {
             let d = response.drag_delta() * ppp;
             cam.pan_pixels(d.x, d.y, m_px);
         }
@@ -797,15 +1076,44 @@ impl ViewerApp {
                 if i.key_pressed(egui::Key::Tab) {
                     self.show_panel = !self.show_panel;
                 }
+                if let Some(town) = &mut self.town {
+                    town.keys(i);
+                }
+                if let Some(rail) = &mut self.rail {
+                    let towns = self.cdlod.settlements().to_vec();
+                    rail.keys(i, world, ScaleConfig::default().cell_m, &towns);
+                }
             });
         }
-        if home {
-            *cam = home_camera(world);
+        // Turning to a village goes there, and so does asking for home.
+        let place = self.town.as_ref().map(TownPlay::place);
+        let turned = place.is_some_and(|p| self.town_place != Some(p.0));
+        self.town_place = place.map(|p| p.0);
+        if home || turned {
+            *cam = match place {
+                Some((_, at)) => Camera {
+                    half_m: cam.half_m,
+                    ..Camera::looking_at(glam::DVec3::new(at.x, 0.0, at.y))
+                },
+                None => home_camera(world),
+            };
+            // In the middle of what the ledger leaves to be seen.
+            if let Some(town) = &self.town {
+                cam.pan_pixels(
+                    town.covers(ui.ctx()) * 0.5 * ppp,
+                    0.0,
+                    2.0 * cam.half_m / screen[0] as f32,
+                );
+            }
         }
         // The cell under the pointer.
         let cell_m = ScaleConfig::default().cell_m;
-        cam.settle(dt, self.cdlod.world_size_m(), |x, z| view::ground_m(world, cell_m, x, z));
-        let hit = response.hover_pos().map(|p| {
+        cam.settle(dt, self.cdlod.world_size_m(), |x, z| {
+            view::ground_m(world, cell_m, x, z)
+        });
+        // A finger is gone from the screen by the time that its tap counts as a click.
+        let tapped = response.interact_pointer_pos().filter(|_| response.clicked());
+        let hit = tapped.or(response.hover_pos()).map(|p| {
             let at = (p - avail.min) * ppp;
             cam.pick(screen, [at.x, at.y], |x, z| {
                 view::ground_m(world, cell_m, x, z)
@@ -820,7 +1128,61 @@ impl ViewerApp {
         self.hover_parcel = hit.and_then(|hit| {
             borders::smooth_parcel(world, cell_m as f32, hit.x as f32, hit.z as f32)
         });
-        self.act_on_parcels(&response);
+        if let Some(town) = &mut self.town {
+            // The village is played on its own plots; regions wait.
+            self.hover_parcel = None;
+            self.grow_key = false;
+            town.point_at(hit.map(|h| glam::DVec2::new(h.x, h.z)));
+            if response.clicked() {
+                town.click();
+            } else if response.secondary_clicked() {
+                town.put_tool_away();
+            }
+        } else if self.rail.is_some() {
+            self.hover_parcel = None;
+            self.grow_key = false;
+            if let Some(rail) = &mut self.rail {
+                rail.point_at(hit.map(|h| glam::DVec2::new(h.x, h.z)));
+                if response.drag_started_by(egui::PointerButton::Primary) {
+                    rail.drag_start();
+                }
+                if response.drag_stopped_by(egui::PointerButton::Primary) {
+                    rail.drag_stop();
+                }
+                if response.clicked() {
+                    let towns = self.cdlod.settlements().to_vec();
+                    rail.click(world, cell_m, &towns);
+                } else if response.secondary_clicked() {
+                    if !rail.undo_draft() {
+                        rail.put_tool_away();
+                    }
+                }
+            }
+            if self.rail.as_ref().is_some_and(|r| r.dirty) {
+                let towns = self.cdlod.settlements().to_vec();
+                let bake = self.rail.as_ref().unwrap().bake(world, cell_m, &towns);
+                self.rail.as_mut().unwrap().dirty = false;
+                self.cdlod.set_built_railways(
+                    &rs.device,
+                    &rs.queue,
+                    world,
+                    bake.paths,
+                    bake.stations,
+                    bake.overrides,
+                    bake.pads,
+                );
+            }
+            if let Some(rail) = &self.rail {
+                let towns = self.cdlod.settlements().to_vec();
+                self.cdlod.set_rail_preview(
+                    &rs.device,
+                    rail.preview(world, cell_m),
+                    rail.track_preview(world, cell_m, &towns),
+                );
+            }
+        } else {
+            self.act_on_parcels(&response);
+        }
         let hover = self.hover_parcel.map(|p| {
             let kind = match &self.game {
                 Some(game) => {
@@ -839,7 +1201,9 @@ impl ViewerApp {
         });
         self.cdlod.set_borders(
             &rs.queue,
-            self.game.as_ref(),
+            self.game
+                .as_ref()
+                .filter(|_| self.town.is_none() && self.rail.is_none()),
             self.selected,
             hover,
             self.show_parcels,
@@ -849,10 +1213,15 @@ impl ViewerApp {
         if self.cdlod.is_loaded() {
             self.cdlod.citizens_on = self.citizens;
             self.cdlod.birds_on = self.birds;
-            self.cdlod.wagons_on = self.wagons;
             if let Some(w) = &self.world {
-                self.cdlod.set_railways(&rs.device, &rs.queue, w, self.railways);
+                self.cdlod.set_wagons(w, self.wagons);
+                if self.rail.is_none() {
+                    self.cdlod
+                        .set_railways(&rs.device, &rs.queue, w, self.railways);
+                }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            let drawing = web_time::Instant::now();
             let (view, _size, recreated) = self.cdlod.render_live(
                 &rs.device,
                 &rs.queue,
@@ -884,19 +1253,68 @@ impl ViewerApp {
                 }
             }
             drop(egui_renderer);
+            #[cfg(target_arch = "wasm32")]
+            if self.page_waits {
+                crate::page::stage("Preparing the graphics…");
+                if self.cdlod.is_settled() {
+                    self.page_waits = false;
+                    rs.queue.on_submitted_work_done(crate::page::ready);
+                }
+            }
             if std::mem::take(&mut self.dump_view) {
                 self.write_view_dump(ui.ctx(), rs, cam, ppp);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(p) = &mut self.profile {
+                let encode_ms = drawing.elapsed().as_secs_f64() * 1000.0;
+                let gpu = self.cdlod.gpu_times(&rs.device, &rs.queue);
+                p.drawn(
+                    screen,
+                    cam.half_m as f32,
+                    encode_ms,
+                    drawing.elapsed().as_secs_f64() * 1000.0 - encode_ms,
+                    gpu,
+                );
             }
             if let Some(id) = self.cdlod_texture {
                 ui.painter_at(avail).image(
                     id,
-                    avail,
+                    // (Its last row and column may be cut off, so that every pixel stays square.)
+                    egui::Rect::from_min_size(
+                        avail.min,
+                        egui::vec2(screen[0] as f32, screen[1] as f32) / ppp,
+                    ),
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     egui::Color32::WHITE,
                 );
             }
         }
-        if self.hover.is_some() {
+        if let (Some(town), Some(w)) = (&self.town, &self.world) {
+            let to_screen = |p: glam::DVec2| {
+                let y = view::ground_m(w, cell_m, p.x, p.y);
+                let [x, y] = cam.project(screen, glam::DVec3::new(p.x, y, p.y));
+                avail.min + egui::vec2(x, y) / ppp
+            };
+            let far = cam.half_m > NAMES_HALF_W_M;
+            let pen = self.style.pen(self.look, 1.0);
+            town.far_overlay(&ui.painter_at(avail), pen, far, to_screen);
+            town.overlay(&ui.painter_at(avail), pen, far, to_screen);
+        }
+        if let (Some(rail), Some(w), Some(cam)) = (&self.rail, &self.world, self.cam) {
+            let to_screen = |p: glam::DVec2| {
+                let y = view::ground_m(w, cell_m, p.x, p.y);
+                let [x, y] = cam.project(screen, glam::DVec3::new(p.x, y, p.y));
+                avail.min + egui::vec2(x, y) / ppp
+            };
+            rail.overlay(
+                &ui.painter_at(avail),
+                to_screen,
+                w,
+                cell_m,
+                self.cdlod.settlements(),
+            );
+        }
+        if self.hover.is_some() && self.town.is_none() {
             egui::Area::new(ui.scope_id().with("hover"))
                 .fixed_pos(avail.right_top() + egui::vec2(-12.0, 12.0))
                 .pivot(egui::Align2::RIGHT_TOP)
@@ -908,7 +1326,9 @@ impl ViewerApp {
                     });
                 });
         }
-        ui.ctx().request_repaint();
+        let refresh_hz = ui.input(|i| i.viewport().monitor_refresh_rate);
+        ui.ctx()
+            .request_repaint_after(self.pacing.wait(began, refresh_hz));
     }
 
     /// Clicks on the hovered parcel (and G) become sim actions; the sim decides whether
@@ -952,10 +1372,16 @@ impl ViewerApp {
 }
 
 impl eframe::App for ViewerApp {
+    /// Only the look is kept from one visit to the next, not where windows were.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let Some(rs) = frame.wgpu_render_state().cloned() else {
             return;
         };
+        let began = web_time::Instant::now();
         // Time between frames, smoothed; only meaningful while frames run back to back.
         let dt = ui.input(|i| i.unstable_dt);
         if dt > 0.0 && dt < 1.0 {
@@ -972,23 +1398,32 @@ impl eframe::App for ViewerApp {
         }
 
         let ctx = ui.ctx().clone();
+        let look = self.look;
         if self.show_panel {
+            // Clear of the ledger while the demo is played, where it can be dragged by itself.
+            let (id, left) = match &self.town {
+                Some(town) => ("World beside the village", town.covers(&ctx) + 200.0),
+                None => ("World", 12.0),
+            };
             egui::Window::new("World")
-                .default_pos([12.0, 12.0])
+                .id(egui::Id::unique(id))
+                .default_pos([left, 12.0])
                 .default_width(260.0)
                 .resizable(false)
                 .collapsible(true)
                 .title_bar(false)
-                .frame(
-                    egui::Frame::window(&ctx.global_style())
-                        .fill(egui::Color32::from_black_alpha(205)),
-                )
                 .show(&ctx, |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(ctx.content_rect().height() - 80.0)
-                        .show(ui, |ui| self.controls(ui));
+                        .show(ui, |ui| {
+                            self.controls(ui);
+                            if let Some(rail) = &mut self.rail {
+                                ui.separator();
+                                rail.show(ui);
+                            }
+                        });
                 });
-        } else {
+        } else if self.town.is_none() {
             egui::Area::new(ui.scope_id().with("menu button"))
                 .fixed_pos([12.0, 12.0])
                 .show(&ctx, |ui| {
@@ -997,8 +1432,29 @@ impl eframe::App for ViewerApp {
                     }
                 });
         }
+        let asks = self
+            .town
+            .as_mut()
+            .map(|t| t.show(&ctx, &self.style, &mut self.look))
+            .unwrap_or_default();
+        if self.look != look {
+            self.style.wear(&ctx, self.look);
+            if let Some(storage) = frame.storage_mut() {
+                self.look.save(storage);
+            }
+        }
+        if asks.tools {
+            self.show_panel = !self.show_panel;
+        }
+        if asks.end {
+            self.end_town();
+        }
+        if self.rail.as_mut().is_some_and(RailPlay::wants_leave) {
+            self.end_rail();
+        }
+        let covered = self.town.as_ref().map_or(0.0, |t| t.covers(&ctx));
         egui::Area::new(ui.scope_id().with("status"))
-            .anchor(egui::Align2::LEFT_BOTTOM, [12.0, -10.0])
+            .anchor(egui::Align2::LEFT_BOTTOM, [covered + 12.0, -10.0])
             .interactable(false)
             .show(&ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -1017,9 +1473,19 @@ impl eframe::App for ViewerApp {
                     }
                 });
             });
-        egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, &rs));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, &rs, began));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(p) = &mut self.profile {
+            p.frame(began.elapsed().as_secs_f64() * 1000.0);
+        }
     }
 }
+
+/// Half the width of the view (m) to look for a place for a new village in.
+const LOOK_HALF_W_M: f32 = 2_200.0;
+
+/// From half this width of the view (m) up, the demo shows its villages by name only.
+const NAMES_HALF_W_M: f32 = 600.0;
 
 /// The camera a world opens on: its first settlement, close up.
 fn home_camera(w: &World) -> Camera {

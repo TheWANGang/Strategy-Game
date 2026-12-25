@@ -4,6 +4,8 @@ Interactive 2.5D isometric viewer for evaluating generated worlds, per
 [ADR 0024](../../docs/adr/presentation/0024-rendering-generated-worlds.md). It generates
 worlds in the browser (WebAssembly) and renders them with `wgpu` on **WebGPU**.
 
+**Changing what is drawn? Read [RENDERING.md](RENDERING.md) first**: how to keep it fast.
+
 Its own Cargo workspace, like `worldgen`, so the root workspace and CI are untouched.
 
 ## Try it
@@ -13,7 +15,10 @@ Published to GitHub Pages from the `explore/worldgen` branch by
 recent Chrome or Edge, Firefox 141+ on Windows, or Safari 26.
 
 Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 = 768×768,
-2 = 1024×1024).
+2 = 1024×1024). `&pixels=2` draws one pixel for every 2×2 on the screen (1 to 3, also View > Pixel size):
+much faster on a dense (Retina, 4K) screen, and chunkier. The world is drawn about 120 times a
+second at most; View > Frame cap has 60 too, which spares the battery on a faster screen.
+`&fps=30` sets another cap and `&fps=0` none (natively `VIEWER_FPS=30`). Input still draws at once.
 
 ## Controls
 
@@ -26,6 +31,17 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
 - View > Railways (or `RAILWAYS=1`): lines between the settlements with trains running on
   them, off by default
   ([ADR 0035](../../docs/adr/presentation/0035-railways-as-a-drawn-layer.md)).
+- "Build railways" in the World panel (or `VIEWER_RAIL=1` natively, `?rail=1` in the
+  browser): a builder of its own. No lines are generated. Place a station (small, medium
+  passenger, medium cargo, medium hybrid, large passenger, large cargo). The ghost shows
+  the heading; [ and ] or the Rotate buttons turn it, before placement and on a selected
+  station. Stations draw as soon as they are placed. Each station has a connection at
+  both ends of its track. While laying track, a ghost shows the
+  line, viaducts, embankments and cuttings; the ghost turns red if the curve is too tight
+  or the climb is too steep for the distance. Lay track by clicking two station ends
+  (the surveyor routes and levels it) or by adding spline handles, then drag handles, and
+  set a stretch to earth, bridge or tunnel. Right-click undoes the last track point.
+  Copy or save the network as JSON.
 - View > People (or `CITIZENS=1`; off by default): roads between the villages, travellers on
   them, villagers about their errands, and passengers where
   railways run ([ADR 0037](../../docs/adr/presentation/0037-people-one-look-many-movers.md)).
@@ -40,9 +56,78 @@ Link to a world with `?preset=frontier&seed=7&size=0` (`size`: 0 = 512×512, 1 =
   kite, eagle, goose, swallow, dove, starling, stork or swan.
 - View > Wagons (or `WAGONS=1`; off by default), with People on: ox-drawn wagons that ply the roads between the villages
   (`src/cdlod/citizens_wagons.rs`, `art/wagons.wgsl`). `--cdlod-anim` and sweep shots take `wagon0`, `wagon1`, ... as a site;
-  with `RUST_LOG=info` they print when it next rests or crosses a bridge.
+  with `RUST_LOG=info` they print when it next rests or crosses a bridge. The village demo, which has only its own roads, leaves them out.
 - `WOLVES=1` (not used in the app yet; no menu entry): packs of wolves that raid towards the villages (`src/cdlod/citizens_wolves.rs`, `art/wolves.wgsl`).
   `--cdlod-anim` and sweep shots take `pack0`, `pack1`, ... as a site; with `RUST_LOG=info` they print when the pack does what.
+
+## The village demo
+
+"Play the village demo" in the World panel (or `VIEWER_TOWN=1` natively, `?town=1` in the
+browser) empties the first village for you to build up, and lets you found more: the first step of
+[ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Open posts for jobs (farmer,
+tree keeper, herder, woodcutter, hunter, fisher, priest, builder) and put up houses, farms, orchards, animal farms, woodcutter's huts, huntsman's
+cabins, fisheries, churches and a trading post, so that everybody has food of two kinds,
+warmth, a home, a church and a trading post. Content villages with a free bed grow.
+
+Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
+
+- Money (`sim::town::market`): the player's treasury pays everybody who works, and gets what people spend at the market
+  and a tax on savings. Each village has its own prices, which follow supply and demand. Salaries follow them once a week, unless
+  the player sets one. People take the best paid job open to them. All villages share the treasury. Food goes bad.
+- Each village has its own people and stock. For 320 grain, 240 wood and 8 idle people it can found
+  another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
+  with a trading post can send goods to others by road, 200 m a day (`sim::town::county`), and
+  traders are drawn on the way (`cdlod/citizens_traders.rs`). A merchant comes with every village founded, and trades between all of them (`sim::town::merchants`). A neighbour that runs itself lives next door from the start (`sim::town::settled`, laid out by `CdlodRenderer::neighbour_village`). V goes to the next village.
+- A parcel has resources, each with its own rule for where it is found (`src/resources.rs`).
+  Fisheries need fish (parcels by the sea) and a plot within 40 m of any water; they have a landing
+  stage there and boats at sea (`cdlod/boats.rs`). Orchards need fruit (parcels with warm summers). Cabins need hunt (parcels with a large forest). Hunt is used
+  up and grows back, but once it is all gone it never does, and the cabins are ruins
+  (`Town::is_ruin`; drawn by `ParcelState::condition`).
+- Made in a day, fully staffed: farm (4) 18 grain, orchard (4) 12 fruit and 4 wood, hut (2) 10 wood, fishery (2) 10
+  meat, cabin (3) 20 meat. Each person eats one food a day and one more of another kind if there is
+  any; each home of four burns one wood. A hut makes less where there
+  are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.
+- Happy peasants who can read become townsfolk once a house is made into a townhouse for them. That opens
+  the brewery, alehouse, workshop, iron mine, blacksmith and schoolhouse.
+  Quarries need stone (parcels with hills), mines iron (some with mountains). Tools double farms and
+  quarries.
+- A cider press (2 cider makers) makes 40 cider a day out of 10 fruit, and a brewery as much beer out of 10 grain.
+- An animal farm (2 herders) makes 10 meat a day out of 3 grain for each. Animals get only what is
+  left when 5 days' grain is put by for people.
+- Farms, orchards, animal farms, churches and trading posts cost wood. Asking for more farmers, keepers or herders than
+  there are places starts a farm by itself, which they build; there is a switch for it.
+- A church needs priests who can read. If nobody can, one at a time teaches themself; after that
+  the church teaches one in ten of those it serves. Each level of education makes people work
+  10% faster in any job (only teachers go beyond the first); they are given work first.
+- People are groups, not individuals: everybody with the same class, education and job is one
+  entry with an amount ("Who does what" in the ledger). A need's bar settles at the share of people who
+  have it met.
+- Food, warmth and a home are needs; a second kind of food, a church, drinks and a trading post wants. Needs make 35% of
+  happiness and wants the rest. Below 50% people work 10% slower, below 25% 20%; from 50%
+  newcomers come, and from 75% people learn at church.
+- People without work gather their own food and wood, and those who go hungry or cold in a job quit to do the same. Only
+  those who go without a need for some two weeks leave; the ledger says who and when.
+- Building graphics are placeholders: whatever the renderer already had.
+- The interface (`src/style.rs`) has a light and a dark look, each with a high contrast version, under Settings
+  (the cog by the clock). The choice is kept between visits. A test checks the contrast of all its text: 4.5 to 1,
+  and 7 to 1 for high contrast. `cargo test --profile fast draws_the_ledger -- --ignored` draws every page
+  in every look to `target/ledger`, without a GPU.
+- With no tool in hand, a click or a tap on a building opens a card on how it is doing (`src/town/workplace.rs`): who works there, what
+  they make, use and are paid, what is in store, and what holds it back. The rules count people by job and goods by village, so where
+  there are several of a kind the card gives figures for all of them together, and says so. A click on open ground or Esc closes it.
+- It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
+  right-click, Esc or a tap on the seal puts the tool away. A building that cannot go up anywhere yet
+  says why on its button, and in full with what would help when it is picked (`src/town/reasons.rs`).
+- The signpost by the clock, or N, hides the names over the world: buildings, villages, merchants and goods on the
+  road. A building under the pointer still says what it is, and a tool in hand still shows what it needs.
+- The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the
+  clock and the clicks, `src/town/ledger.rs` the ledger. Buildings go on the plots the settlement was planned with
+  (`Settlement::clear_for_game`, `CdlodRenderer::set_parcel`). How wooded a plot is comes from
+  worldgen's canopy (`trees_round`).
+- The people to be seen are the village's own (`TownPlay::new_folk`, `CdlodRenderer::set_folk`): one
+  for each, at their job, by a clock that stops with the game. The world's other roads and all
+  travellers are left out.
+- Not shared in multiplayer, and not saved.
 
 ## Run locally
 
@@ -57,6 +142,8 @@ Natively (same code, Vulkan/Metal/DirectX):
 ```bash
 cargo run --release --manifest-path worldgen/viewer/Cargo.toml -- continents 42
 ```
+
+`VIEWER_PROFILE=1` prints where the window's frames spend their time, every two seconds.
 
 Tests (shader validation, and reading a generated world through the format):
 

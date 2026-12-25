@@ -98,7 +98,9 @@ fn ship_vertex(vi: u32, s: ShipF, vp: mat4x4<f32>, size: vec2<f32>, shadow: bool
 
 @vertex
 fn vs_ship(@builtin(vertex_index) vi: u32, s: ShipF) -> ShipV {
-    return ship_vertex(vi, s, u.view_proj, fu.size.xy, false);
+    var o = ship_vertex(vi, s, u.view_proj, fu.size.xy, false);
+    o.clip = to_atlas(o.clip, s.anchor.xyz);
+    return o;
 }
 
 @vertex
@@ -141,7 +143,7 @@ fn ship_depth(p: vec3<f32>) -> f32 {
 // The wake: a patch of the sea's surface, let through wherever the water is undisturbed. It is
 // drawn unlit, so the ship's shadow on it is worked out here, as the sea about it has it from the
 // shadow map (ground_light.wgsl).
-fn wake_hit(ray: array<vec3<f32>, 2>, s: ShipF) -> GOut {
+fn wake_hit(ray: array<vec3<f32>, 2>, s: ShipF, at: vec2<f32>) -> GOut {
     var o: GOut;
     let p = ray[0] + ray[1] * ((s.pos_yaw.y - ray[0].y) / ray[1].y);
     let size = s.sway.z;
@@ -171,7 +173,7 @@ fn wake_hit(ray: array<vec3<f32>, 2>, s: ShipF) -> GOut {
     o.albedo.b = 1.0; // the band is the shade, as on the rest of the sea
     o.normal = vec4<f32>(0.5, 1.0, 0.5, 0.20);
     o.depth = ship_depth(p);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, at, o.depth);
     return o;
 }
 
@@ -180,7 +182,7 @@ fn fs_ship(i: ShipV) -> GOut {
     let s = ship_of(i);
     let ray = ray_from(u.inv_view_proj, dab_centre(i.clip.xy, s.anchor.xyz), fu.size.xy);
     if s.look.x == SHIP_WAKE {
-        return wake_hit(ray, s);
+        return wake_hit(ray, s, i.clip.xy);
     }
     let t = trace_ship(ray[0], ray[1], s);
     if t < 0.0 {
@@ -205,7 +207,7 @@ fn fs_ship(i: ShipV) -> GOut {
     o.albedo = gbuf(look.mat, look.tone, look.ao);
     o.normal = vec4<f32>(nw * 0.5 + 0.5, 0.92);
     o.depth = ship_depth(p);
-    o.dab = vec4<f32>(p, 1.0);
+    o.dab = thing_dab(p, i.clip.xy, o.depth);
     return o;
 }
 

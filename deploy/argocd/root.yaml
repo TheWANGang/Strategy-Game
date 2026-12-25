@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: strategy-game
+  namespace: argocd
+spec:
+  project: strategy-game
+  source:
+    repoURL: https://github.com/TheWANGang/Strategy-Game.git
+    targetRevision: main
+    path: deploy/argocd/strategy-game
+    directory:
+      recurse: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

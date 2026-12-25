@@ -10,7 +10,7 @@ pub(super) fn gbuf_targets() -> [Option<wgpu::ColorTargetState>; 3] {
         gbuf_target(),
         gbuf_target(),
         Some(wgpu::ColorTargetState {
-            format: wgpu::TextureFormat::Rgba32Float,
+            format: wgpu::TextureFormat::Rgba16Float,
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         }),
@@ -105,8 +105,9 @@ pub(super) fn sampler_entry(
 }
 
 /// The passes `GpuTimes` measures, in query order (begin, end per pass).
-pub(super) const PROF_PASSES: [&str; 9] =
-    ["ground look", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light"];
+pub(super) const PROF_PASSES: [&str; 12] = [
+    "ground look", "forest map", "tree parts", "shadow", "lattice expand", "gbuf", "ground light", "prop sites", "light", "things", "things light", "things blocks",
+];
 
 /// Timestamp queries round each pass, read back by the snapshot tool.
 pub(super) struct GpuTimes {
@@ -146,30 +147,26 @@ impl CdlodRenderer {
         true
     }
 
-    /// Copies this frame's pass times out for `gpu_times` to read.
-    pub(super) fn resolve_gpu_times(&self, encoder: &mut wgpu::CommandEncoder) {
-        if let Some(p) = &self.prof {
-            encoder.resolve_query_set(&p.set, 0..2 * PROF_PASSES.len() as u32, &p.resolve, 0);
-            encoder.copy_buffer_to_buffer(&p.resolve, 0, &p.read, 0, p.resolve.size());
-        }
-    }
-
     pub(super) fn prof_c(&self, i: usize) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
         compute_times(&self.prof, i)
     }
 
     pub(super) fn prof_r(&self, i: usize) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        self.prof.as_ref().map(|p| wgpu::RenderPassTimestampWrites {
-            query_set: &p.set,
-            beginning_of_pass_write_index: Some(2 * i as u32),
-            end_of_pass_write_index: Some(2 * i as u32 + 1),
-        })
+        render_times(&self.prof, i)
     }
 
     /// GPU ms per pass of the last frame (passes that didn't run read as 0), and of the frame as
-    /// a whole, first pass begun to last pass ended ("frame").
-    pub fn gpu_times(&self, device: &wgpu::Device) -> Option<Vec<(&'static str, f64)>> {
+    /// a whole, first pass begun to last pass ended ("frame"). A pass counts from when those
+    /// that ended before it were done: a tile GPU begins the next one's vertices early.
+    pub fn gpu_times(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<(&'static str, f64)>> {
         let p = self.prof.as_ref()?;
+        // Metal can resolve the stamps before the last pass has written its own, so they are
+        // fetched only once the frame is over.
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.resolve_query_set(&p.set, 0..2 * PROF_PASSES.len() as u32, &p.resolve, 0);
+        encoder.copy_buffer_to_buffer(&p.resolve, 0, &p.read, 0, p.resolve.size());
+        queue.submit([encoder.finish()]);
         let slice = p.read.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
@@ -179,21 +176,31 @@ impl CdlodRenderer {
             let mut seen = p.seen.borrow_mut();
             let ms = |a: u64, b: u64| b.saturating_sub(a) as f64 * p.period_ns as f64 / 1e6;
             let ran = |i: usize| t[2 * i + 1] > t[2 * i] && seen.get(2 * i) != Some(&t[2 * i]);
-            let mut out: Vec<_> = PROF_PASSES
-                .iter()
-                .enumerate()
-                .map(|(i, n)| (*n, if ran(i) { ms(t[2 * i], t[2 * i + 1]) } else { 0.0 }))
-                .collect();
-            let ran_all = || (0..PROF_PASSES.len()).filter(|&i| ran(i));
-            let begun = ran_all().map(|i| t[2 * i]).min().unwrap_or(0);
-            let ended = ran_all().map(|i| t[2 * i + 1]).max().unwrap_or(0);
-            out.push(("frame", ms(begun, ended)));
+            let mut out: Vec<_> = PROF_PASSES.iter().map(|n| (*n, 0.0)).collect();
+            let mut order: Vec<usize> = (0..PROF_PASSES.len()).filter(|&i| ran(i)).collect();
+            order.sort_by_key(|&i| t[2 * i + 1]);
+            let begun = order.iter().map(|&i| t[2 * i]).min().unwrap_or(0);
+            let mut done = begun;
+            for i in order {
+                out[i].1 = ms(t[2 * i].max(done), t[2 * i + 1]);
+                done = t[2 * i + 1];
+            }
+            out.push(("frame", ms(begun, done)));
             *seen = t.to_vec();
             out
         };
         p.read.unmap();
         Some(out)
     }
+}
+
+/// Timestamp writes for render pass `i` of `PROF_PASSES`, when timing is on.
+pub(super) fn render_times(prof: &Option<GpuTimes>, i: usize) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    prof.as_ref().map(|p| wgpu::RenderPassTimestampWrites {
+        query_set: &p.set,
+        beginning_of_pass_write_index: Some(2 * i as u32),
+        end_of_pass_write_index: Some(2 * i as u32 + 1),
+    })
 }
 
 /// Timestamp writes for compute pass `i` of `PROF_PASSES`, when timing is on.

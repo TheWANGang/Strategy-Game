@@ -562,13 +562,23 @@ fn wagon_paint(q: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px: f32) -> Pain
 }
 
 fn rail_paint(q_in: vec3<f32>, n: vec3<f32>, part: u32, r: RailF, px_in: f32) -> Paint {
+    var look: Paint;
     switch r.look.x {
-        case RAIL_TRACK: { return track_paint(q_in, r, px_in); }
-        case RAIL_VIADUCT: { return viaduct_paint(q_in, n, r, px_in); }
-        case RAIL_PORTAL: { return portal_paint(q_in, n, part, px_in); }
-        case RAIL_PLATFORM: { return platform_paint(q_in, n, part, r, px_in); }
-        case RAIL_POLE: { return Paint(MAT_BARK, 0.3, 0.0); }
-        default: {}
+        case RAIL_TRACK: { look = track_paint(q_in, r, px_in); }
+        case RAIL_VIADUCT: { look = viaduct_paint(q_in, n, r, px_in); }
+        case RAIL_PORTAL: { look = portal_paint(q_in, n, part, px_in); }
+        case RAIL_PLATFORM: { look = platform_paint(q_in, n, part, r, px_in); }
+        case RAIL_POLE: { look = Paint(MAT_BARK, 0.3, 0.0); }
+        default: { look = Paint(MAT_IRON, 0.0, 0.0); }
+    }
+    if (r.look.z & 0x10000u) != 0u {
+        if (r.look.z & 2u) != 0u {
+            return Paint(MAT_CRIMSON, 0.35, look.ao);
+        }
+        return Paint(MAT_WOAD, 0.55, look.ao);
+    }
+    if r.look.x <= RAIL_POLE {
+        return look;
     }
     let fat = max(px_in * 0.62 / CAR_HALF_M, 1.0);
     let q = vec3<f32>(q_in.x, q_in.y / fat, q_in.z / fat);

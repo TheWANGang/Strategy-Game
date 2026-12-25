@@ -1,0 +1,227 @@
+//! The card of the building that was clicked on: how it is doing.
+//!
+//! The rules count people by job and goods by village, not by building. What is known only of all
+//! buildings of a kind together is said to be so, and not shared out between them.
+
+use super::ledger::{building_icon, card, good_icon, heading, many};
+use super::*;
+use crate::style::Icon;
+use eframe::egui::{Align2, Button, Rect, vec2};
+
+const WIDE: f32 = 360.0;
+
+enum Sign {
+    Icon(Icon),
+    Shield(Job),
+}
+
+struct Fact {
+    sign: Sign,
+    name: String,
+    value: String,
+    tone: Tone,
+}
+
+impl Fact {
+    fn new(icon: Icon, name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self { sign: Sign::Icon(icon), name: name.into(), value: value.into(), tone: Tone::Plain }
+    }
+
+    fn poor_if(self, poor: bool) -> Self {
+        Self { tone: if poor { Tone::Poor } else { self.tone }, ..self }
+    }
+}
+
+#[derive(Default)]
+struct Account {
+    /// Of this building alone.
+    here: Vec<Fact>,
+    /// Of all of its kind.
+    shared: Vec<Fact>,
+    /// How many of its kind there are, finished.
+    of_kind: u32,
+    /// What holds it back.
+    amiss: Vec<String>,
+}
+
+impl TownPlay {
+    /// The building whose card is open, if it still stands.
+    fn picked_building(&self) -> Option<Building> {
+        self.picked.filter(|_| self.tool.is_none()).and_then(|at| Some(self.town().building_on(at)?.1))
+    }
+
+    /// Opens the card of what is under the pointer, or closes it over open ground.
+    pub(super) fn pick(&mut self) {
+        let under = self.hover.map(|k| self.plots()[k].id());
+        self.picked = under.filter(|at| self.town().building_on(*at).is_some());
+    }
+
+    pub(super) fn building_card(&mut self, ctx: &egui::Context, pen: Pen) {
+        let (Some(b), Some(at)) = (self.picked_building(), self.picked) else { return };
+        // On a phone it is larger than the rest of the ledger, to be read with ease.
+        let room = ctx.content_rect().size();
+        let mut pen = pen;
+        pen.k = pen.k.max(((room.x - 20.0) / WIDE).min(room.y / 620.0).min(0.8));
+        let p = pen.p;
+        let about = self.account(&b, at);
+        let what = building_hint(b.kind);
+        let what = what.split('\n').next().unwrap_or_default();
+        let over = format!("In {}", self.villages[self.here].name.trim_end_matches(NEIGHBOUR));
+        let mut close = false;
+        card(ctx, pen, "building", Align2::RIGHT_BOTTOM, vec2(-26.0, -26.0), WIDE, |ui| {
+            let corner = ui.max_rect().right_top();
+            heading(ui, pen, &over, building_name(b.kind), p.ink);
+            pen.space(ui, 6.0);
+            pen.words(ui, format!("{what}."), Face::Text, 18.0, p.ink);
+            pen.space(ui, 6.0);
+            facts(ui, pen, &about.here);
+            if about.of_kind > 1 && !about.shared.is_empty() {
+                pen.space(ui, 6.0);
+                pen.words(ui, format!("All {} of this kind together", about.of_kind), Face::Italic, 17.0, p.dim);
+            }
+            facts(ui, pen, &about.shared);
+            if !about.amiss.is_empty() {
+                pen.space(ui, 8.0);
+            }
+            for text in &about.amiss {
+                pen.words(ui, text, Face::Text, 18.0, p.tone(Tone::Poor));
+            }
+            pen.space(ui, 14.0);
+            // Last, as it takes the pen away from the page.
+            let side = (34.0 * pen.k).max(26.0);
+            let place = Rect::from_min_size(corner + vec2(-side - 5.0 * pen.k, 5.0 * pen.k), vec2(side, side));
+            close = ui.put(place, Button::new(pen.rich("×", Face::Text, 24.0))).on_hover_text("Close (Esc)").clicked();
+        });
+        if close {
+            self.picked = None;
+        }
+    }
+
+    fn account(&self, b: &Building, at: PlotId) -> Account {
+        let t = self.town();
+        let mut a = Account::default();
+        if t.is_ruin(b) {
+            a.amiss.push("A ruin: what it lived off is gone from this parcel. It can only be taken down".into());
+            return a;
+        }
+        if b.beds() > 0 {
+            a.here.push(Fact::new(Icon::Shelter, "Beds in the village", t.beds().to_string()));
+            a.here.push(Fact::new(Icon::Community, "People to house", t.population().to_string()).poor_if(t.population() > t.beds()));
+        }
+        if !b.is_finished() {
+            let left = b.kind.labour() - b.work;
+            a.here.push(Fact::new(Icon::Hammer, "Built so far", format!("{}%", b.progress().get() / 10)));
+            a.here.push(Fact::new(Icon::Hammer, "Work left for one", many(left, "day", "days")));
+            a.here.push(Fact { sign: Sign::Shield(Job::Builder), ..Fact::new(Icon::Hammer, "Builders in the village", t.workers(Job::Builder).to_string()) });
+            return a;
+        }
+        let Some((job, _)) = b.kind.places() else { return a };
+        a.of_kind = t.finished(b.kind).count() as u32;
+        if matches!(b.kind, BuildingKind::WoodcuttersHut | BuildingKind::HuntsmansCabin) {
+            let good = t.suits(at, b.kind).get() / 10;
+            a.here.push(Fact::new(building_icon(b.kind), "How good the place is", format!("{good}%")));
+        }
+        self.staff(&mut a, job);
+        self.output(&mut a, b.kind, job);
+        let served = |able: u32, each_serves: u32| format!("{able} of {}", a.of_kind * each_serves);
+        let service = match b.kind {
+            BuildingKind::Church => Some(("Can serve", served(t.seats(), SEATS))),
+            BuildingKind::Schoolhouse => Some(("Can serve", served(t.pupils(), PUPILS))),
+            BuildingKind::Alehouse => Some(("Guests a day", format!("{} of {}", t.alehouse_guests(), t.alehouse_seats()))),
+            _ => None,
+        };
+        if let Some((name, value)) = service {
+            a.shared.push(Fact::new(building_icon(b.kind), name, value));
+        }
+        let workers = t.workers(job);
+        if job == Job::Priest && workers > 0 && t.seats() == 0 {
+            a.amiss.push("The priest is still learning to read".into());
+        }
+        if job == Job::Teacher && workers > 0 && t.teachers() == 0 {
+            a.amiss.push("The teacher is still getting a high education".into());
+        }
+        if job == Job::Bartender && t.alehouse_seats() > 0 && t.alehouse_guests() == 0 {
+            a.amiss.push("There is nothing to pour: it needs beer or cider in store".into());
+        }
+        a
+    }
+
+    /// Who works there, and for how much. A neighbour's pay is its own affair.
+    fn staff(&self, a: &mut Account, job: Job) {
+        let t = self.town();
+        let (workers, posts, places) = (t.workers(job), t.posts(job), t.places(job).unwrap_or(0));
+        let at_work = Fact::new(Icon::Community, job_name(job), format!("{workers} of {places}"));
+        a.shared.push(Fact { sign: Sign::Shield(job), ..at_work }.poor_if(workers == 0));
+        if self.is_ours() {
+            a.shared.push(Fact::new(Icon::Coin, "Pay for each", format!("{} a day", coins(t.salary(job)))));
+            if posts < places {
+                a.amiss.push(format!("You pay for {} and there is room for {places}", many(posts, "post", "posts")));
+            }
+            if workers < posts {
+                a.amiss.push(format!("Nobody has taken {} of the {}", posts - workers, many(posts, "post", "posts")));
+            }
+        }
+        let doing = || t.groups.iter().map(|(_, g)| g).filter(|g| g.kind.job == Some(job));
+        let speed: u32 = doing().map(|g| g.amount * g.speed()).sum();
+        if let Some(speed) = speed.checked_div(workers) {
+            a.shared.push(Fact::new(Icon::Hammer, "Speed of work", format!("{}%", speed / 10)).poor_if(speed < 1000));
+            if speed < 1000 {
+                a.amiss.push("Unhappy, so they work slower".into());
+            }
+        }
+    }
+
+    /// What it makes and takes in a day as things are, and what there is of that.
+    fn output(&self, a: &mut Account, kind: BuildingKind, job: Job) {
+        let t = self.town();
+        let Some(good) = kind.makes() else { return };
+        let lower = |g: Good| good_name(g).to_lowercase();
+        let (made, most) = (t.turns_out(job), t.makes(job));
+        let a_day = if made < most { format!("{made} of {most} a day") } else { format!("{made} a day") };
+        a.shared.push(Fact::new(good_icon(good), format!("{} made", good_name(good)), a_day).poor_if(made < most));
+        if let Some((too, n)) = kind.makes_too() {
+            a.shared.push(Fact::new(good_icon(too), format!("{} made", good_name(too)), format!("{} a day", made * n / kind.output())));
+        }
+        for (g, n) in kind.uses() {
+            a.shared.push(Fact::new(good_icon(*g), format!("{} used", good_name(*g)), format!("{} a day", (made * n).div_ceil(kind.lot()))));
+        }
+        if kind.takes_tools() {
+            let (worn, wanted) = t.wears_out(job);
+            if worn > 0 {
+                a.shared.push(Fact::new(Icon::Tools, "Tools worn out", format!("{worn} of {wanted} a day")));
+            }
+        }
+        if made < most {
+            let takes: Vec<String> = kind.uses().iter().map(|(g, _)| lower(*g)).collect();
+            a.amiss.push(format!("Too little {} to spare: {KEPT_DAYS} days' worth is put by for people", takes.join(" or ")));
+        }
+        for g in [good].into_iter().chain(kind.uses().iter().map(|u| u.0)) {
+            a.shared.push(Fact::new(good_icon(g), format!("{} in the village", good_name(g)), t.stock().get(g).to_string()));
+        }
+        if job == Job::Hunter {
+            a.shared.push(Fact::new(Icon::Hunt, "Game in the woods", t.hunt().to_string()));
+            if let Some(days) = t.hunt_lasts() {
+                a.amiss.push(format!("Overhunting: the game is gone in {}", many(days, "day", "days")));
+            }
+        }
+    }
+}
+
+fn facts(ui: &mut egui::Ui, pen: Pen, all: &[Fact]) {
+    let p = pen.p;
+    for f in all {
+        let mut row = pen.row(ui, 38.0);
+        let end = row.width();
+        match f.sign {
+            Sign::Icon(icon) => row.icon(0.0, icon),
+            Sign::Shield(job) => {
+                let mut small = pen;
+                small.k *= 0.8;
+                small.shield(row.ui.painter(), egui::pos2(row.rect.left(), row.rect.center().y - 16.5 * pen.k), job);
+            }
+        }
+        row.left(41.0, &f.name, Face::Text, 19.0, p.ink);
+        let face = if f.tone == Tone::Plain { Face::Text } else { Face::Bold };
+        row.right(end, &f.value, face, 19.0, p.tone(f.tone));
+    }
+}

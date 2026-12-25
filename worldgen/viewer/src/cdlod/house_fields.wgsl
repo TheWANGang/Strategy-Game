@@ -98,7 +98,9 @@ fn house_vertex(vi: u32, ii: u32, h: HouseF, vp: mat4x4<f32>, size: vec2<f32>) -
 
 @vertex
 fn vs_house(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, h: HouseF) -> HouseV {
-    return house_vertex(vi, ii, h, u.view_proj, fu.size.xy);
+    var o = house_vertex(vi, ii, h, u.view_proj, fu.size.xy);
+    o.clip = to_atlas(o.clip, vec3<f32>(h.pos_yaw.x, o.floor_y, h.pos_yaw.y));
+    return o;
 }
 
 @vertex
@@ -134,6 +136,15 @@ fn trace_house(ro: vec3<f32>, rd: vec3<f32>, h: HouseF, ground: vec2<f32>) -> f3
 
 @fragment
 fn fs_house(i: HouseV) -> GOut {
+    return house_dab(i);
+}
+
+@fragment
+fn fs_house_atlas(i: HouseV) -> AtlasOut {
+    return atlas_out(house_dab(i));
+}
+
+fn house_dab(i: HouseV) -> GOut {
     let h = house_of(i);
     // One dab grid per house, anchored at its middle.
     let f = house_frame(h, ground_of(i));
@@ -143,7 +154,7 @@ fn fs_house(i: HouseV) -> GOut {
     if t < 0.0 {
         discard;
     }
-    return shade_house(ray[0] + ray[1] * t, h, ground_of(i));
+    return shade_house(ray[0] + ray[1] * t, h, ground_of(i), i.clip.xy);
 }
 
 @fragment

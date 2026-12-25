@@ -1,0 +1,365 @@
+//! Several villages, each a [`Town`] of its own in its own parcel. The player's share no people and
+//! no stock, only the player's treasury. A neighbour ([`County::add_neighbour`]) runs itself, with
+//! a treasury of its own. What they can do for each other is send
+//! goods along the road.
+//!
+//! A village with a finished trading post can send what it has to any other. The goods leave its
+//! stock at once and reach the other's when they have come the whole way; until then nobody has
+//! them. It takes no people and costs nothing, for now.
+//!
+//! The player starts with one village. Any village with enough grain, wood and idle people can
+//! found another, joined to it by a road ([`County::found`]). A merchant comes along, who then
+//! trades between all of them ([`super::merchants`]).
+
+use super::merchants::{Deal, Merchant};
+use super::{BuildingKind, FIRST_PEOPLE, FIRST_STOCK, Good, Plot, Resources, Stock, Town};
+use crate::ecs::Fnv;
+
+/// How far goods get along a road in a day, in metres.
+pub const METRES_A_DAY: u32 = 200;
+
+/// Goods on their way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shipment {
+    /// The numbers of the villages in [`County::towns`].
+    pub from: usize,
+    pub to: usize,
+    pub good: Good,
+    pub amount: u32,
+    /// Days the whole way takes, and days still to go.
+    pub days: u32,
+    pub left: u32,
+}
+
+/// Why goods were not sent. Nothing has changed then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendError {
+    /// There is no such village, or it is the same one, or either is a neighbour's.
+    NowhereToSend,
+    /// Only a village with a finished trading post trades.
+    NoTradingPost,
+    /// There is less than that, or it was nothing at all.
+    NotEnough { has: u32 },
+}
+
+/// What it takes to found a village: what a village starts with that nobody can live without.
+/// All of it goes along to the new one.
+pub const FOUNDING_GOODS: [(Good, u32); 2] = [
+    (Good::Grain, FIRST_STOCK.get(Good::Grain)),
+    (Good::Wood, FIRST_STOCK.get(Good::Wood)),
+];
+
+/// Why no village can be founded from another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoundError {
+    UnknownVillage,
+    /// It is a neighbour's.
+    NotYours,
+    /// It takes this many people without a job.
+    TooFewIdle {
+        needs: u32,
+    },
+    /// Nobody would be left behind.
+    NobodyLeft,
+    NotEnough {
+        good: Good,
+        needs: u32,
+    },
+}
+
+/// A road, from the village that founded another to that one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Road {
+    ends: [usize; 2],
+    metres: u32,
+}
+
+/// What happened in a day.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct News {
+    /// In each village, by its number.
+    pub events: Vec<(usize, super::Event)>,
+    pub delivered: Vec<Shipment>,
+    pub deals: Vec<Deal>,
+}
+
+/// The villages and what is on the roads between them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct County {
+    pub towns: Vec<Town>,
+    /// The longest sent first.
+    shipments: Vec<Shipment>,
+    /// One to each village but the first, so there is just one way from any to any other.
+    roads: Vec<Road>,
+    pub(super) merchants: Vec<Merchant>,
+    /// The numbers of the villages that are not the player's.
+    neighbours: Vec<usize>,
+}
+
+impl County {
+    /// A county with one village.
+    #[must_use]
+    pub fn new(first: Town) -> Self {
+        Self {
+            towns: vec![first],
+            shipments: Vec::new(),
+            roads: Vec::new(),
+            merchants: Vec::new(),
+            neighbours: Vec::new(),
+        }
+    }
+
+    /// Adds a village that is not the player's, at the end of a road of `road_m` metres from the
+    /// first. Its merchant is in the first village already. Returns its number.
+    pub fn add_neighbour(&mut self, town: Town, road_m: u32) -> usize {
+        self.towns.push(town);
+        let new = self.towns.len() - 1;
+        self.neighbours.push(new);
+        self.join(0, new, road_m);
+        let days = self.days(new, 0).unwrap_or(1);
+        self.merchants.push(Merchant::new(new, 0, days));
+        new
+    }
+
+    fn join(&mut self, from: usize, to: usize, metres: u32) {
+        let ends = [from, to];
+        self.roads.push(Road { ends, metres });
+    }
+
+    /// Whether a village is one of the player's.
+    #[must_use]
+    pub fn is_players(&self, town: usize) -> bool {
+        town < self.towns.len() && !self.neighbours.contains(&town)
+    }
+
+    /// The villages that share a treasury with this one, itself included.
+    pub(super) fn share_with(&self, town: usize) -> Vec<usize> {
+        let all = 0..self.towns.len();
+        all.filter(|k| *k == town || self.is_players(town) && self.is_players(*k))
+            .collect()
+    }
+
+    /// Whether a new village can be founded from `from` now.
+    ///
+    /// # Errors
+    /// Returns what is missing.
+    pub fn can_found(&self, from: usize) -> Result<(), FoundError> {
+        let t = self.towns.get(from).ok_or(FoundError::UnknownVillage)?;
+        if !self.is_players(from) {
+            return Err(FoundError::NotYours);
+        }
+        let needs = FIRST_PEOPLE;
+        if t.idle() < needs {
+            return Err(FoundError::TooFewIdle { needs });
+        }
+        if t.population() == needs {
+            return Err(FoundError::NobodyLeft);
+        }
+        for (good, needs) in FOUNDING_GOODS {
+            if t.stock().get(good) < needs {
+                return Err(FoundError::NotEnough { good, needs });
+            }
+        }
+        Ok(())
+    }
+
+    /// Founds a village on `plots` (as for [`Town::found`]) in a parcel with `resources`, at the
+    /// end of a new road of `road_m` metres from `from`, or from the village `past` it, if that is
+    /// on the way: people may go on through a neighbour's. [`FIRST_PEOPLE`] of the idle there move to it, the least
+    /// educated first, with [`FOUNDING_GOODS`]. It has houses for them, and nothing that people
+    /// only want. Returns its number.
+    ///
+    /// # Errors
+    /// As [`County::can_found`]; the state is then unchanged.
+    pub fn found(
+        &mut self,
+        from: usize,
+        past: Option<usize>,
+        seed: u64,
+        plots: impl IntoIterator<Item = Plot>,
+        resources: Resources,
+        road_m: u32,
+    ) -> Result<usize, FoundError> {
+        self.can_found(from)?;
+        let past = past.unwrap_or(from);
+        self.way(from, past).ok_or(FoundError::UnknownVillage)?;
+        let old = &mut self.towns[from];
+        let mut stock = Stock::default();
+        for (good, n) in FOUNDING_GOODS {
+            old.take_stock(good, n);
+            stock.add(good, n);
+        }
+        let mut new = Town::with(seed, plots, 0, stock).with_resources(resources);
+        new.tick = old.tick;
+        new.same_terms(old);
+        new.reach(old.stage());
+        old.move_idle(&mut new, FIRST_PEOPLE);
+        self.towns.push(new);
+        let to = self.towns.len() - 1;
+        self.join(past, to, road_m);
+        let days = self.days(from, to).unwrap_or(1);
+        self.merchants.push(Merchant::new(from, to, days));
+        Ok(to)
+    }
+
+    /// The villages on the way from one to another, both included, and how long it is in metres.
+    #[must_use]
+    pub fn way(&self, from: usize, to: usize) -> Option<(Vec<usize>, u32)> {
+        let mut open = vec![(vec![from], 0u32)];
+        while let Some((way, metres)) = open.pop() {
+            let at = *way.last()?;
+            if at == to {
+                return Some((way, metres));
+            }
+            for r in &self.roads {
+                let next = match r.ends {
+                    [a, b] if a == at => b,
+                    [a, b] if b == at => a,
+                    _ => continue,
+                };
+                if !way.contains(&next) {
+                    let mut on = way.clone();
+                    on.push(next);
+                    open.push((on, metres.saturating_add(r.metres)));
+                }
+            }
+        }
+        None
+    }
+
+    /// Days that goods are on their way from one village to another.
+    #[must_use]
+    pub fn days(&self, from: usize, to: usize) -> Option<u32> {
+        let (_, metres) = self.way(from, to)?;
+        Some(metres.div_ceil(METRES_A_DAY).max(1))
+    }
+
+    #[must_use]
+    pub fn shipments(&self) -> &[Shipment] {
+        &self.shipments
+    }
+
+    /// One for each village founded.
+    #[must_use]
+    pub fn merchants(&self) -> &[Merchant] {
+        &self.merchants
+    }
+
+    /// Whether a village can send goods: it has a finished trading post.
+    #[must_use]
+    pub fn trades(&self, town: usize) -> bool {
+        let t = self.towns.get(town);
+        t.is_some_and(|t| t.finished(BuildingKind::TradingPost).next().is_some())
+    }
+
+    /// Sends `amount` of a good on its way. No time passes.
+    ///
+    /// # Errors
+    /// Returns why it could not be sent; the state is then unchanged.
+    pub fn send(
+        &mut self,
+        from: usize,
+        to: usize,
+        good: Good,
+        amount: u32,
+    ) -> Result<(), SendError> {
+        let own = from != to && self.is_players(from) && self.is_players(to);
+        let days = self.days(from, to).filter(|_| own);
+        let days = days.ok_or(SendError::NowhereToSend)?;
+        if !self.trades(from) {
+            return Err(SendError::NoTradingPost);
+        }
+        let town = &mut self.towns[from];
+        let has = town.stock().get(good);
+        if amount == 0 || !town.take_stock(good, amount) {
+            return Err(SendError::NotEnough { has });
+        }
+        self.shipments.push(Shipment {
+            from,
+            to,
+            good,
+            amount,
+            days,
+            left: days,
+        });
+        Ok(())
+    }
+
+    /// One day in every village, and on the road: what gets there in the evening can be used
+    /// from the next day on. Merchants come and go last.
+    pub fn step(&mut self) -> News {
+        let mut events = Vec::new();
+        // The player has one treasury: it goes round the villages, and all know what is in it.
+        let mut treasury = self.towns.first().map_or(0, Town::treasury);
+        for k in 0..self.towns.len() {
+            let is_players = self.is_players(k);
+            let t = &mut self.towns[k];
+            if is_players {
+                t.set_treasury(treasury);
+            }
+            events.extend(t.step(&[]).into_iter().map(|e| (k, e)));
+            if is_players {
+                treasury = t.treasury();
+            } else {
+                t.gets_by();
+            }
+        }
+        let own = self.share_with(0);
+        // What can be built is the same everywhere.
+        let stage = own.iter().map(|k| self.towns[*k].stage()).max();
+        for k in own {
+            self.towns[k].set_treasury(treasury);
+            self.towns[k].reach(stage.unwrap_or_default());
+        }
+        for s in &mut self.shipments {
+            s.left = s.left.saturating_sub(1);
+        }
+        let there = |s: &Shipment| s.left == 0;
+        let delivered: Vec<Shipment> = self.shipments.iter().copied().filter(there).collect();
+        self.shipments.retain(|s| !there(s));
+        for s in &delivered {
+            self.towns[s.to].add_stock(s.good, s.amount);
+        }
+        News {
+            events,
+            delivered,
+            deals: self.trade(),
+        }
+    }
+
+    /// A hash of the whole state, for checking that two copies agree.
+    #[must_use]
+    pub fn state_hash(&self) -> u64 {
+        let mut h = Fnv::new();
+        for t in &self.towns {
+            h.write_u64(t.state_hash());
+        }
+        for r in &self.roads {
+            h.write_u64(r.ends[0] as u64);
+            h.write_u64(r.ends[1] as u64);
+            h.write_u32(r.metres);
+        }
+        for s in &self.shipments {
+            h.write_u64(s.from as u64);
+            h.write_u64(s.to as u64);
+            h.write_u8(s.good as u8);
+            for n in [s.amount, s.days, s.left] {
+                h.write_u32(n);
+            }
+        }
+        for k in &self.neighbours {
+            h.write_u64(*k as u64);
+        }
+        for m in &self.merchants {
+            h.write_u64(m.from as u64);
+            h.write_u64(m.to as u64);
+            for n in [m.days, m.left, m.stays, m.purse] {
+                h.write_u32(n);
+            }
+            for g in Good::ALL {
+                h.write_u32(m.cargo.get(g));
+            }
+        }
+        h.finish()
+    }
+}

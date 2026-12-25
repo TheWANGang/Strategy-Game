@@ -2,7 +2,7 @@
 // Outputs a DEMODULATED G-buffer of ground dabs (see `dab_at`):
 //   g_albedo: r = material id, g = tone offset, b = emissive, a = micro-pocket self-shade (see `gbuf`)
 //   g_normal: xyz = encoded world + micro-relief normal, w = surface class (0.20 water, 0.50 land, 0.76 cliff/crag)
-//   g_dab: xyz = the dab's centre (local m), w = 1
+//   g_dab: the dab's centre (frame.wgsl `dab_pack`)
 //
 // Close views march a 6-step orthographic view ray through an analytical world-anchored 2.5D
 // micro-volume field (overlapping rounded grass clumps, sedge tussocks, crag bedrock ribs, and
@@ -64,7 +64,7 @@ fn band_noise(xz: vec2<f32>, px: f32, salt: u32) -> f32 {
 struct GOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
-    @location(2) dab: vec4<f32>, // the dab's centre (local m), w = 1
+    @location(2) dab: vec4<f32>, // the dab's centre (frame.wgsl `dab_pack`)
 }
 
 

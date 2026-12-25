@@ -6,7 +6,21 @@ mod app;
 mod cdlod;
 #[cfg(feature = "ui")]
 mod net;
+#[cfg(all(feature = "ui", target_arch = "wasm32"))]
+mod page;
+#[cfg(feature = "ui")]
+mod pacing;
+#[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+mod profile;
 mod regions;
+#[cfg(feature = "ui")]
+mod resources;
+#[cfg(feature = "ui")]
+mod style;
+#[cfg(feature = "ui")]
+mod rail;
+#[cfg(feature = "ui")]
+mod town;
 mod view;
 #[allow(dead_code)] // Mirrors the format; not every field is shown yet.
 mod world;
@@ -30,6 +44,12 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
         let supported = adapter.limits();
         wgpu::DeviceDescriptor {
             label: Some("world viewer device"),
+            #[cfg(not(target_arch = "wasm32"))]
+            required_features: if profile::wanted() {
+                adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+            } else {
+                wgpu::Features::empty()
+            },
             required_limits: wgpu::Limits {
                 max_texture_dimension_2d: 8192.min(supported.max_texture_dimension_2d),
                 // Large worlds need large per-cell storage buffers.
@@ -145,6 +165,7 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 860.0])
             .with_title("World viewer"),
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native(
@@ -157,7 +178,10 @@ fn main() -> eframe::Result {
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use wasm_bindgen::JsCast;
-    console_error_panic_hook::set_once();
+    std::panic::set_hook(Box::new(|info| {
+        console_error_panic_hook::hook(info);
+        page::failed(&info.to_string());
+    }));
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
 
     // Optional `?preset=continents&seed=42&size=0` in the page URL (size indexes world::ROOMS).
@@ -199,17 +223,9 @@ fn main() {
                 Box::new(move |cc| Ok(Box::new(app::ViewerApp::new(cc, initial)))),
             )
             .await;
-        if let Some(el) = document.get_element_by_id("loading") {
-            match result {
-                Ok(()) => el.remove(),
-                Err(e) => {
-                    log::error!("failed to start: {e:?}");
-                    el.set_inner_html(
-                        "<p>Couldn't start the viewer. It needs a browser with <b>WebGPU</b> \
-                         (recent Chrome or Edge; Firefox 141+ on Windows; Safari 26).</p>",
-                    );
-                }
-            }
+        if let Err(e) = result {
+            log::error!("failed to start: {e:?}");
+            page::failed(&e.as_string().unwrap_or_else(|| format!("{e:?}")));
         }
     });
 }
