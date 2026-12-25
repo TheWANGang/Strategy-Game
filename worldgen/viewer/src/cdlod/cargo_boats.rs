@@ -4,6 +4,7 @@
 //! the days do. It has the hull and sail of the fishing boats (boats.rs), but larger.
 
 use std::f64::consts::PI;
+use std::rc::Rc;
 
 use glam::{DVec2, DVec3};
 
@@ -54,6 +55,8 @@ const ASIDE_AFTER_M: f64 = 90.0;
 /// It does so only where there is as much water again beyond (m), looked at every so often (m).
 const ASIDE_ROOM_M: f64 = 20.0;
 const ASIDE_EACH_M: f64 = 10.0;
+/// From one point of a course to the next, as it is drawn (m).
+const POINTS_M: f64 = 5.0;
 
 /// A boat as the rules have it.
 #[derive(Debug, Clone, PartialEq)]
@@ -166,6 +169,8 @@ pub struct Way {
     aside: Vec<f64>,
     /// Which way the boats beside it lie at either end.
     off: [DVec2; 2],
+    /// To be drawn: a point every `POINTS_M`.
+    points: Rc<[DVec2]>,
 }
 
 /// The ways there and back between two berths, by a lane from the first to the second. Each is as
@@ -198,7 +203,7 @@ impl Way {
             at.push(at[at.len() - 1] + w[0].distance(w[1]));
         }
         let bends = [out.bend, at[at.len() - 1] - back.bend];
-        let mut way = Self { line, at, bends, aside: Vec::new(), off: [from.off, to.off] };
+        let mut way = Self { line, at, bends, aside: Vec::new(), off: [from.off, to.off], points: Rc::default() };
         let n = (way.long() / ASIDE_EACH_M) as usize + 2;
         let clear: Vec<bool> = (0..n).map(|k| {
             let (p, ahead) = way.sail(k as f64 * ASIDE_EACH_M);
@@ -207,6 +212,7 @@ impl Way {
         // It goes over to that side and back little by little.
         let near = |k: usize| clear.iter().enumerate().filter(|c| !c.1).map(|c| c.0.abs_diff(k)).min().unwrap_or(n);
         way.aside = (0..n).map(|k| ASIDE_M * smooth((near(k) as f64 * ASIDE_EACH_M - 20.0) / ASIDE_AFTER_M)).collect();
+        way.points = (0..=(way.long() / POINTS_M) as u32).map(|n| way.sail(f64::from(n) * POINTS_M).0).collect();
         way
     }
 
@@ -308,16 +314,14 @@ impl CargoBoats {
 
     /// The course each boat is on that sails or is about to, to be drawn: a point every so many metres, and how many of them
     /// it has passed.
-    pub fn courses(&self) -> Vec<(Vec<DVec2>, usize)> {
-        const STEP_M: f64 = 5.0;
+    pub fn courses(&self) -> Vec<(Rc<[DVec2]>, usize)> {
         let of = |(c, k): (&Course, usize)| {
             let v = &c.ferry.boats[k];
             if v.gone.is_none() && v.aboard.is_none() {
                 return None;
             }
             let (now, way) = (c.now(k)?, &c.ways.as_ref()?[v.from]);
-            let points = (0..=(way.long() / STEP_M) as u32).map(|n| way.sail(f64::from(n) * STEP_M).0).collect();
-            Some((points, (now.run / STEP_M) as usize))
+            Some((way.points.clone(), (now.run / POINTS_M) as usize))
         };
         self.boats().filter_map(of).collect()
     }
