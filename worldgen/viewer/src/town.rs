@@ -805,6 +805,9 @@ impl TownPlay {
 
     pub fn keys(&mut self, i: &egui::InputState) {
         if self.cards_wait() {
+            if i.key_pressed(egui::Key::C) || i.key_pressed(egui::Key::Escape) {
+                self.put_ambitions_down();
+            }
             return;
         }
         if i.key_pressed(egui::Key::C) {
@@ -2047,11 +2050,12 @@ mod tests {
         assert_eq!(p.tool, None);
     }
 
-    /// A neighbour next door, and everybody dealt their ambitions.
+    /// A neighbour next door, everybody dealt their ambitions, and the player looks at theirs.
     fn play_dealt(seed: u64) -> TownPlay {
         let mut p = play();
         p.add_neighbour(1, villages().1, vec![DVec2::ZERO, DVec2::new(1_000.0, 0.0)], Resources::default(), |_| 1.0);
         p.deal_ambitions(seed);
+        p.turn_up_ambitions();
         p
     }
 
@@ -2083,6 +2087,32 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(at)]);
         frame(vec![button(true)]);
         frame(vec![button(false)]);
+    }
+
+    #[test]
+    fn the_ambitions_wait_until_they_are_asked_for() {
+        for (width, height) in [(1_600.0, 900.0), (390.0, 844.0), (844.0, 390.0)] {
+            let mut p = play_dealt(4);
+            p.put_ambitions_down();
+            let mut desk = Desk::new(width, height);
+            desk.settle(&mut p);
+            assert!(!says(&desk.frame(&mut p, Vec::new()), "Keep two"), "{width}");
+            p.paused = false;
+            p.advance(5.0);
+            let day = p.town().tick;
+            assert!(day > 0, "nothing holds the game up");
+
+            p.turn_up_ambitions();
+            desk.settle(&mut p);
+            p.advance(5.0);
+            assert_eq!(p.town().tick, day, "it waits while they choose");
+            desk.click(&mut p, "×", 0.0);
+            desk.settle(&mut p);
+            assert!(!says(&desk.frame(&mut p, Vec::new()), "Keep two") && !p.cards_wait(), "{width}");
+
+            p.turn_up_ambitions();
+            keep_two(&mut desk, &mut p);
+        }
     }
 
     #[test]
@@ -2255,8 +2285,11 @@ mod tests {
         let mut desk = Desk::new(1_600.0, 900.0);
         p.look_at(over(500.0, 250.0, 2_000.0));
         desk.frame(&mut p, Vec::new());
-        let all = desk.frame(&mut p, Vec::new());
         let has = |all: &[(String, egui::Pos2)], what: &str| all.iter().any(|t| t.0 == what);
+        assert!(!has(&desk.frame(&mut p, Vec::new()), "All together"), "closed until it is asked for");
+        desk.click(&mut p, "Balance sheet", 0.0);
+        desk.frame(&mut p, Vec::new());
+        let all = desk.frame(&mut p, Vec::new());
         let line = |name: &str| -> Vec<String> {
             let is_name = |t: &&(String, egui::Pos2)| t.0 == name && t.1.y > 110.0;
             let y = all.iter().find(is_name).unwrap_or_else(|| panic!("{name} in {all:?}")).1.y;
@@ -2275,7 +2308,7 @@ mod tests {
         assert_eq!((line("All together")[1].clone(), line("All together").pop()), ((p.county.towns[0].population() + 4).to_string(), Some(signed(net))));
         assert!(!has(&all, "Millbrook") && !has(&all, "Stores"), "{all:?}");
 
-        // It stays closed once it has been, and a name goes there.
+        // It can be closed again, and a name goes there.
         desk.click(&mut p, "×", 0.0);
         desk.frame(&mut p, Vec::new());
         assert!(!has(&desk.frame(&mut p, Vec::new()), "All together"));
@@ -2546,6 +2579,7 @@ mod tests {
                 p.look_at(over(500.0, 250.0, 2_000.0));
                 p.county.step();
                 p.county.step();
+                p.open_page(Page::Realm);
                 shoot(&mut p, "pc-realm", usual, PC);
                 p.look_at(over(30_000.0, 0.0, 300.0));
                 p.set_land(Some(Land { parcel: 7, has: Resources::default().and(Resource::Stone).and(Resource::Fish), climate: Climate::Boreal, town: None, beside: vec![0, 1] }));

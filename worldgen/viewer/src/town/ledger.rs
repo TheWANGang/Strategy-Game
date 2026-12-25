@@ -224,7 +224,7 @@ impl TownPlay {
             if button(NAMES, self.labels, hint) {
                 self.labels = !self.labels;
             }
-            if button(AMBITIONS, self.shows_ambitions(), "Your two ambitions, which only you know (C)") {
+            if button(AMBITIONS, self.shows_ambitions(), "Your secret ambitions (C)") {
                 self.turn_up_ambitions();
             }
             if button(SETTINGS, self.settings, "Settings") {

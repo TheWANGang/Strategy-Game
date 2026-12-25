@@ -12,6 +12,9 @@ use crate::style::{Face, Icon, LEFT, RIGHT};
 
 /// The player's seat. The neighbours have the next ones.
 const YOU: usize = 0;
+/// Whether the game opens with the deal. Until most ambitions can be fulfilled, the cards lie
+/// ready until the player asks for them, and no bell rings before two are kept.
+const DEALT_AT_START: bool = false;
 /// How long a bell is to be seen (s).
 const RINGS_S: f64 = 10.0;
 /// Below this width of the window two cards fill a row.
@@ -30,7 +33,7 @@ pub(super) struct Table {
     realms: Vec<Realm>,
     /// Those the player is about to keep, the first picked first.
     picked: Vec<Ambition>,
-    /// The player looks at their own two.
+    /// The player looks at their own two, or at the four to choose from.
     up: bool,
     /// The bell rang so often, and since when that has been on the screen.
     bell: Option<(usize, Option<f64>)>,
@@ -43,7 +46,7 @@ pub(super) struct Table {
 impl Table {
     /// The cards lie over everything, and the game waits.
     fn waits(&self) -> bool {
-        self.game.dealt(YOU).is_some() || self.game.ending().is_some() && !self.goes_on
+        self.game.dealt(YOU).is_some() && self.up || self.game.ending().is_some() && !self.goes_on
     }
 }
 
@@ -58,10 +61,10 @@ impl TownPlay {
         for seat in 1..realms.len() {
             game.keep_any(seat, &mut rng);
         }
-        self.table = Some(Table { game, realms, picked: Vec::new(), up: false, bell: None, goes_on: false, hand: Hand::default() });
+        self.table = Some(Table { game, realms, picked: Vec::new(), up: DEALT_AT_START, bell: None, goes_on: false, hand: Hand::default() });
     }
 
-    /// Whether the player has cards to choose or the game has just ended. No time passes then.
+    /// Whether the player is choosing cards or the game has just ended. No time passes then.
     pub(super) fn cards_wait(&self) -> bool {
         self.table.as_ref().is_some_and(Table::waits)
     }
@@ -70,7 +73,7 @@ impl TownPlay {
         self.table.as_ref().is_some_and(|t| t.up)
     }
 
-    /// Shows the player their two cards, or puts them down again.
+    /// Shows the player their cards, or puts them down again.
     pub(super) fn turn_up_ambitions(&mut self) {
         if let Some(t) = &mut self.table {
             t.up = !t.up;
@@ -151,11 +154,13 @@ impl TownPlay {
         let Some(t) = &mut self.table else { return };
         t.hand.tick(ctx);
         t.hand.fly(ctx, pen);
-        if t.game.dealt(YOU).is_none() && (!t.up || t.waits()) {
+        if !t.up || t.game.dealt(YOU).is_none() && t.waits() {
             t.hand.lower();
         }
         if t.game.dealt(YOU).is_some() {
-            self.choose(ctx, pen);
+            if t.up {
+                self.choose(ctx, pen);
+            }
         } else if t.waits() {
             self.the_end(ctx, pen);
         } else {
@@ -168,7 +173,7 @@ impl TownPlay {
         let Some(t) = &mut self.table else { return };
         let Some(dealt) = t.game.dealt(YOU).copied() else { return };
         let ready = t.picked.len() == KEPT;
-        let (mut tapped, mut keeps) = (None, false);
+        let (mut tapped, mut keeps, mut later) = (None, false, false);
         let plan = Plan::new(ctx.content_rect(), pen, dealt.len());
         let id = egui::Id::unique("ambitions dealt");
         let area = egui::Modal::default_area(id).anchor(Align2::LEFT_TOP, egui::Vec2::ZERO);
@@ -183,6 +188,7 @@ impl TownPlay {
             tapped = tapped.or(t.hand.show(ui, pen, &plan, &faces));
             let words = "The first to fulfil both ends the game. Nobody else sees what you keep.";
             plan.plate(ui, pen, "Keep two of four", words);
+            later = plan.close(ui, pen);
             let text = match t.picked.as_slice() {
                 [] => "Keep two of these four.",
                 [_] => "Keep one more.",
@@ -190,6 +196,10 @@ impl TownPlay {
             };
             plan.bar(ui, pen, |ui, pen| keeps |= foot(ui, pen, text, "Keep these two", ready));
         });
+        if later {
+            t.up = false;
+            return;
+        }
         if let Some(a) = tapped {
             if t.picked.contains(&a) {
                 t.picked.retain(|b| *b != a);

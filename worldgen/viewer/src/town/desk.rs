@@ -76,8 +76,8 @@ pub(super) struct Desktop {
     pub(super) away: bool,
     /// The open windows, the first one opened first.
     pub(super) windows: Vec<Page>,
-    /// The balance sheet has been closed. It is open at first.
-    pub(super) shut_books: bool,
+    /// The balance sheet is open.
+    pub(super) books: bool,
     /// Only the heading of the drawer is to be seen.
     folded: bool,
     /// Something has happened since the chronicle was last open.
@@ -188,7 +188,7 @@ impl TownPlay {
 
     pub(super) fn open_page(&mut self, page: Page) {
         if page == Page::Realm {
-            self.desk.shut_books = false;
+            self.desk.books = true;
             return;
         }
         (self.page, self.open) = (page, true);
@@ -498,7 +498,7 @@ impl TownPlay {
             if pressed(self.labels, Icon::Sign, "The names over the world (N). Without them, point at a building to see its name") {
                 self.labels = !self.labels;
             }
-            if has_cards && pressed(self.shows_ambitions(), Icon::Cards, "Your two ambitions, which only you know (C)") {
+            if has_cards && pressed(self.shows_ambitions(), Icon::Cards, "Your secret ambitions (C)") {
                 self.turn_up_ambitions();
             }
             if pressed(self.settings, Icon::Cog, "Settings") {
@@ -560,11 +560,11 @@ impl TownPlay {
     }
 
     fn is_open(&self, page: Page) -> bool {
-        if page == Page::Realm { !self.desk.shut_books } else { self.desk.windows.contains(&page) }
+        if page == Page::Realm { self.desk.books } else { self.desk.windows.contains(&page) }
     }
 
     fn close_page(&mut self, page: Page) {
-        self.desk.shut_books |= page == Page::Realm;
+        self.desk.books &= page != Page::Realm;
         self.desk.windows.retain(|p| *p != page);
     }
 
