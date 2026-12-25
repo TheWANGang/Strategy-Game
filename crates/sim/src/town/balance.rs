@@ -62,7 +62,7 @@ pub(super) const fn building(kind: BuildingKind) -> Numbers {
         B::Blacksmith =>      n( 40,  60, 60,  2, 10),
         B::Schoolhouse =>     n( 40,  60, 20,  2,  0),
         B::Urban =>           n( 40,   0, 40,  0,  0),
-        B::GuildHall =>       n( 90,  60,  0,  0,  0),
+        B::GuildHall =>       n( 60,  60,  0,  0,  0),
     };
     numbers
 }
@@ -106,8 +106,13 @@ pub mod town {
     /// Life is too hard when fewer than this share of a group have had something they cannot live
     /// without of late: food, warmth or a home.
     pub const SCARCE: Permille = Permille::new(350);
-    /// Days between newcomers while the village is welcoming.
-    pub const NEWCOMER_EVERY: u32 = 4;
+    /// Days between newcomers while there is a bed to spare, for people who are at least so happy, the
+    /// happiest first. Below the last nobody comes: they lack what they cannot live without.
+    pub const NEWCOMER_EVERY: [(Permille, u32); 3] = [
+        (Permille::new(750), 2),
+        (Permille::new(500), 3),
+        (super::people::FROM_NEEDS, 6),
+    ];
     /// Who is there on the first day.
     pub const FIRST_PEOPLE: u32 = 8;
     /// How many builders are paid for from the first day.
@@ -270,7 +275,7 @@ pub mod hall {
     /// The same in a town that drags its feet, room or not.
     pub const DRAGS_DAYS: u64 = 12;
     /// Days a page has to be kept for the hall to have grown a room for it.
-    pub const ROOM_DAYS: u32 = 90;
+    pub const ROOM_DAYS: u32 = 48;
     /// For how long a keeper leaves alone what the player has struck out or set by hand.
     pub const LET_BE_DAYS: u64 = 60;
     /// Of so many candidates in a thousand the first trait is that of their job.
@@ -339,7 +344,7 @@ pub mod decrees {
 pub mod governor {
 
     /// Days of looking after other towns for the hall to have grown a wing for it.
-    pub const WING_DAYS: u32 = 90;
+    pub const WING_DAYS: u32 = 48;
 }
 
 /// What towns think of the player. Loyalty and all that counts for or against it is in thousandths.
@@ -424,13 +429,15 @@ pub mod settlers {
     /// Days between saying that settlers will go and their going.
     pub const SETTLERS_NOTICE_DAYS: u64 = 10;
     /// For how long a mayor does not ask again when the player has refused.
-    pub const REFUSED_DAYS: u64 = 120;
+    pub const REFUSED_DAYS: u64 = 72;
     /// The same when there was no place to go, which may change as others are founded.
-    pub const NO_PLACE_DAYS: u64 = 200;
+    pub const NO_PLACE_DAYS: u64 = 96;
     /// The same after some have gone, so that a full town does not send one party after another.
-    pub const SENT_DAYS: u64 = 90;
+    pub const SENT_DAYS: u64 = 60;
     /// No town smaller than this sends anybody away.
     pub const LEAST_PEOPLE: u32 = 4 * FIRST_PEOPLE;
+    /// From so many people on a mayor thinks of settlers although there are plots left.
+    pub const CROWDED: u32 = 48;
     /// What the settlers' guild hall takes, besides what a new village gets.
     pub(in crate::town) const FOR_THE_HALL: u32 = BuildingKind::GuildHall.wood();
 }
@@ -497,10 +504,10 @@ pub mod charter {
 pub mod palace {
     use super::*;
 
-    pub const ROYAL_DAYS: u32 = 90;
+    pub const ROYAL_DAYS: u32 = 48;
     pub const ROYAL_GOODS: [(Good, u32); 2] = [(Good::Wood, 120), (Good::Stone, 60)];
     pub const ROYAL_COINS: u32 = 300 * COIN;
-    pub const PALACE_DAYS: u32 = 150;
+    pub const PALACE_DAYS: u32 = 84;
     pub const PALACE_GOODS: [(Good, u32); 2] = [(Good::Wood, 200), (Good::Stone, 150)];
     pub const PALACE_COINS: u32 = 900 * COIN;
     /// How much each counts for the player in every town of theirs, in thousandths.
