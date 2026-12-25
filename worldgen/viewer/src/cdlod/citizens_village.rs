@@ -320,6 +320,7 @@ pub fn deck(h: &House) -> Deck {
         length: f64::from(h.length),
         width: f64::from(h.width),
         hump: f64::from(h.wall_m),
+        jetty: h.wall == super::settlement::Wall::Timber,
     }
 }
 
@@ -499,7 +500,8 @@ impl<'a> Town<'a> {
         const ROUGH: f64 = 1.2;
         const ROOM_M: f64 = 1.5;
         let streets = self.nodes.len();
-        for p in st.parcels().iter().filter(|p| p.is_shown()) {
+        // (A dock is all planks, which its path leads to.)
+        for p in st.parcels().iter().filter(|p| p.is_shown() && p.dock.is_none()) {
             let half = (p.rect.half - 2.0).max(DVec2::ONE);
             let n = (half * 2.0 / APART_M).ceil();
             for i in 0..=n.x as u32 {
@@ -713,7 +715,7 @@ impl<'a> Town<'a> {
             let at = step + out * 2.6 + out.perp() * 1.2;
             found.push((SpotKind::Neighbour, at, Task::At(Act::Talk, step)));
         }
-        for p in st.parcels().iter().filter(|p| p.is_shown()) {
+        for p in st.parcels().iter().filter(|p| p.is_shown() && p.dock.is_none()) {
             // Somewhere on it that is open.
             let on = |k: u32| p.spot(share(p.seed, 80 + k) * 1.6 - 0.8, share(p.seed, 90 + k) * 1.6 - 0.8);
             if let Some(at) = (0..6).map(on).find(|at| self.clear_by(*at, *at, ELBOW_M)) {
@@ -728,7 +730,6 @@ impl<'a> Town<'a> {
             let (kind, act) = match p.drawn_as() {
                 Purpose::Woodcutter => (SpotKind::Timber, Act::Build),
                 Purpose::Huntsman => (SpotKind::Lodge, Act::Stand),
-                Purpose::Fishery => (SpotKind::Dock, Act::Stand),
                 Purpose::Church => (SpotKind::Church, Act::Talk),
                 Purpose::Pasture => (SpotKind::Flock, Act::Stand),
                 Purpose::Orchard => (SpotKind::Orchard, Act::Stand),
@@ -1045,7 +1046,7 @@ mod tests {
         let mut st = sample();
         let sites = st.clear_for_game();
         let mut homes = Vec::new();
-        let mut plots = sites.iter().filter(|s| !s.is_field);
+        let mut plots = sites.iter().filter(|s| !s.is_field());
         for purpose in [Purpose::Residential, Purpose::Residential, Purpose::Woodcutter, Purpose::Huntsman, Purpose::Fishery, Purpose::Church] {
             let s = plots.next().expect("a plot");
             if purpose == Purpose::Residential {
@@ -1057,7 +1058,7 @@ mod tests {
         for purpose in [Purpose::Brewery, Purpose::Alehouse, Purpose::Workshop, Purpose::Blacksmith, Purpose::Schoolhouse, Purpose::CiderPress, Purpose::Bakery] {
             st.set_parcel(plots.next().expect("a plot").parcel, ParcelState::sound(purpose, 100));
         }
-        for (s, purpose) in sites.iter().filter(|s| s.is_field && st.parcels()[s.parcel].way_in.is_some()).map(|s| s.parcel).collect::<Vec<_>>().into_iter().zip([Purpose::Farmland, Purpose::Pasture, Purpose::Orchard, Purpose::Quarry, Purpose::Mine]) {
+        for (s, purpose) in sites.iter().filter(|s| s.is_field() && st.parcels()[s.parcel].way_in.is_some()).map(|s| s.parcel).collect::<Vec<_>>().into_iter().zip([Purpose::Farmland, Purpose::Pasture, Purpose::Orchard, Purpose::Quarry, Purpose::Mine]) {
             st.set_parcel(s, ParcelState::sound(purpose, 100));
         }
         st.settle();
@@ -1110,7 +1111,7 @@ mod tests {
         let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
         let mut st = towns_of(&world, &scale, &rivers).remove(0);
         let sites = st.clear_for_game();
-        let home = sites.iter().find(|s| !s.is_field).expect("a plot").parcel;
+        let home = sites.iter().find(|s| !s.is_field()).expect("a plot").parcel;
         st.set_parcel(home, ParcelState::sound(Purpose::Residential, 45));
         let (mut found, mut all) = ([0, 0], [0, 0]);
         let uses = [
@@ -1119,7 +1120,6 @@ mod tests {
             (true, Purpose::Orchard, Trade::TreeKeeper, Act::Stand),
             (false, Purpose::Woodcutter, Trade::Woodcutter, Act::Build),
             (false, Purpose::Church, Trade::Priest, Act::Talk),
-            (false, Purpose::Fishery, Trade::Fisher, Act::Stand),
             (true, Purpose::Quarry, Trade::Digger, Act::Build),
             (true, Purpose::Mine, Trade::Miner, Act::Build),
             (false, Purpose::Bakery, Trade::Baker, Act::Stand),
@@ -1130,52 +1130,79 @@ mod tests {
             (false, Purpose::Schoolhouse, Trade::Teacher, Act::Talk),
             (false, Purpose::CiderPress, Trade::CiderMaker, Act::Build),
         ];
-        // By the water a fishery has a landing stage at its edge, on nobody's land.
-        let land = super::super::settlement::Land::within(&world, scale.cell_m, &[], DVec2::ZERO, DVec2::ZERO);
-        let mut docks = 0;
-        for s in sites.iter().filter(|s| !s.is_field) {
-            if !st.by_water(&world, scale.cell_m, s.parcel) {
-                continue;
-            }
-            st.find_dock(&world, scale.cell_m, s.parcel);
-            let Some((at, yaw)) = st.parcels()[s.parcel].dock else { continue };
-            let bank = st.streams().iter().map(|(p, hw)| (p.distance(at) - hw).abs()).fold(f64::INFINITY, f64::min);
-            let out = DVec2::from_angle(yaw).perp() * 5.0;
-            let open = [out, -out].iter().any(|o| land.freeboard(at + *o) < 0.0);
-            assert!(bank < 4.0 || open, "{bank:.1} m from the bank");
-            assert!(st.parcels().iter().all(|p| p.distance(at) > 1.0));
-            // Not across the bridge.
-            for d in st.houses().filter(|h| h.kind == Kind::Bridge).map(|h| deck(&h)) {
-                for k in -5..=5 {
-                    let q = at + DVec2::from_angle(yaw) * 2.5 * f64::from(k) - d.pos;
-                    let (x, z) = (q.dot(DVec2::from_angle(d.yaw)), q.dot(DVec2::from_angle(d.yaw).perp()));
-                    assert!(x.abs() > d.length * 0.5 || z.abs() > d.width * 0.5, "a landing stage across the bridge");
-                }
-            }
-            docks += 1;
-        }
-        assert!(docks > 0, "a village by a stream");
         for s in sites.iter().filter(|s| s.parcel != home).step_by(3) {
-            for (_, purpose, trade, act) in uses.iter().filter(|u| u.0 == s.is_field) {
+            for (_, purpose, trade, act) in uses.iter().filter(|u| u.0 == s.is_field()) {
                 let before = st.parcels()[s.parcel].state;
                 st.set_parcel(s.parcel, ParcelState::sound(*purpose, 100));
                 st.settle();
                 st.folk = Some(vec![Folk { id: 7, trade: *trade, home: Some(home) }]);
                 let life = Life::new(&st, &[]);
-                // On the plot, or on its landing stage.
                 let p = &st.parcels()[s.parcel];
-                let dock = p.dock.filter(|_| *purpose == Purpose::Fishery);
-                let is_there = |at: DVec2| p.distance(at) < 3.0 || dock.is_some_and(|(d, _)| d.distance(at) < 13.0);
+                let is_there = |at: DVec2| p.distance(at) < 3.0;
                 let there = |r: &Resident| r.errands.iter().any(|e| matches!(e.task, Task::At(a, _) if a == *act) && is_there(e.way.point(1e9)));
                 let ok = life.residents.iter().filter(|r| !r.dress.is_cat()).any(there);
-                all[usize::from(s.is_field)] += 1;
-                found[usize::from(s.is_field)] += usize::from(ok);
+                all[usize::from(s.is_field())] += 1;
+                found[usize::from(s.is_field())] += usize::from(ok);
                 st.set_parcel(s.parcel, before);
                 st.settle();
             }
         }
         println!("found the way to {found:?} of {all:?} (plots, fields)");
         assert!(found[0] * 10 >= all[0] * 9 && found[1] * 10 >= all[1] * 7, "{found:?} of {all:?}");
+    }
+
+    /// Docks lie by water that carries boats, on nobody's land, and whoever works there gets out
+    /// on the landing stage.
+    #[test]
+    fn fishers_get_to_every_dock() {
+        let docks_of = |preset: &str| {
+            let scale = super::super::config::ScaleConfig::default();
+            let world = crate::world::generate(preset, 42, 6, 1, &crate::world::Shape::default()).unwrap();
+            let rivers = super::super::extract_river_network(&world, &scale, super::super::MAX_RIVER_SEGMENTS).0;
+            let ways = crate::waterways::of_world(&world, scale.cell_m, &rivers);
+            let mut told = Vec::new();
+            for (k, mut st) in towns_of(&world, &scale, &rivers).into_iter().enumerate() {
+                st.clear_for_game();
+                st.lay_small_plots(&world, scale.cell_m);
+                let began = std::time::Instant::now();
+                let docks = st.lay_docks(&world, scale.cell_m, &ways.waters);
+                let took = began.elapsed().as_millis();
+                let mut reached = 0;
+                for d in &docks {
+                    let (at, yaw) = st.parcels()[d.parcel].dock.expect("a landing stage");
+                    assert!(ways.waters.haven(at, 170.0, 0.0).is_some(), "{preset} {k}: no water for boats");
+                    let stage: Vec<DVec2> = (-5..=5).map(|j| at + DVec2::from_angle(yaw) * 2.5 * f64::from(j)).collect();
+                    assert!(st.parcels().iter().enumerate().all(|(n, p)| n == d.parcel || stage.iter().all(|q| p.distance(*q) > 0.5)), "{preset} {k}: on somebody's land");
+                    for b in st.houses().filter(|h| h.kind == Kind::Bridge).map(|h| deck(&h)) {
+                        for q in &stage {
+                            let q = *q - b.pos;
+                            let (x, z) = (q.dot(DVec2::from_angle(b.yaw)), q.dot(DVec2::from_angle(b.yaw).perp()));
+                            assert!(x.abs() > b.length * 0.5 || z.abs() > b.width * 0.5, "{preset} {k}: across a bridge");
+                        }
+                    }
+                    st.set_parcel(d.parcel, ParcelState::sound(Purpose::Fishery, 100));
+                    st.settle();
+                    st.folk = Some(vec![Folk { id: 7, trade: Trade::Fisher, home: None }]);
+                    let life = Life::new(&st, &[]);
+                    let on_it = |r: &Resident| r.errands.iter().any(|e| e.way.point(1e9).distance(at) < 13.0);
+                    reached += usize::from(life.residents.iter().filter(|r| !r.dress.is_cat()).any(on_it));
+                    st.set_parcel(d.parcel, ParcelState::sound(Purpose::Residential, 0));
+                    st.settle();
+                }
+                let stages: Vec<DVec2> = docks.iter().filter_map(|d| Some(st.parcels()[d.parcel].dock?.0)).collect();
+                let grounds = super::super::grounds::within_reach(&world, &ways.waters, scale.cell_m, &stages);
+                println!("{preset} village {k}: {} docks, {reached} reached, {} fishing grounds, {took} ms", docks.len(), grounds.len());
+                told.push((docks.len(), reached, grounds.len()));
+            }
+            told
+        };
+        let all: Vec<_> = std::thread::scope(|s| {
+            let runs = ["continents", "archipelago", "inland-sea", "frontier"].map(|p| s.spawn(move || docks_of(p)));
+            runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
+        });
+        let (docks, reached) = all.iter().fold((0, 0), |a, t| (a.0 + t.0, a.1 + t.1));
+        assert_eq!(reached, docks, "a dock that nobody gets to");
+        assert!(all.iter().filter(|t| t.0 > 0).count() * 2 >= all.len(), "{all:?}");
     }
 
     #[test]

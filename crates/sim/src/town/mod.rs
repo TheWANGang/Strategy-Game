@@ -25,19 +25,24 @@ pub mod council;
 pub mod county;
 pub mod crown;
 pub mod decrees;
+pub mod fishing;
 pub mod governor;
 pub mod hall;
 mod keeper;
+pub mod lanes;
 pub mod loyalty;
 pub mod market;
 pub mod merchants;
 pub mod palace;
 pub mod region;
 pub mod requests;
+pub mod roads;
+pub mod routes;
 mod saved;
 pub mod settled;
 pub mod settlers;
 pub mod systems;
+pub mod transport;
 pub mod yard;
 
 pub use balance::town::*;
@@ -59,6 +64,7 @@ crate::define_world! {
         yards: yard::Yard,
         settlers: settlers::Settlers,
         words: decrees::Word,
+        waters: fishing::Water,
     }
 }
 
@@ -104,6 +110,8 @@ pub enum Command {
     Guide { aim: Option<hall::Aim> },
     /// Let the settlers whom the mayor means to send go now, or have them stay ([`settlers`]).
     SendSettlers { go: bool },
+    /// Send the boats of the docks to fish this water, or call them back ([`fishing`]).
+    Fish { water: Option<fishing::WaterId> },
 }
 
 /// Why a command was refused. A refused command changes nothing.
@@ -116,8 +124,10 @@ pub enum CommandError {
     WrongGround(Ground),
     /// The village's parcel does not have what the building needs.
     NoResource(Resource),
-    /// The building needs a plot by water.
-    NotByWater,
+    /// There is no finished dock for boats to go out from.
+    NoDock,
+    /// No boat from here gets to that water, or not in time to fish.
+    OutOfReach(fishing::WaterId),
     NothingThere(PlotId),
     /// The plot is part of a field that is not urbanised.
     NotUrban(PlotId),
@@ -471,6 +481,7 @@ impl Town {
             Command::Strike { duty } => self.strike(duty)?,
             Command::Guide { aim } => self.guide(aim)?,
             Command::SendSettlers { go } => self.send_settlers(go)?,
+            Command::Fish { water } => self.send_to_fish(water)?,
         }
         Ok(())
     }
@@ -597,9 +608,6 @@ impl Town {
         }
         if let Some(r) = kind.needs().filter(|r| !self.has(*r)) {
             return Err(CommandError::NoResource(r));
-        }
-        if kind.by_water() && !p.by_water {
-            return Err(CommandError::NotByWater);
         }
         let needs = kind.wood();
         if self.stock().get(Good::Wood) < needs {
@@ -856,6 +864,7 @@ impl Town {
                 });
                 near.fold(Permille::ONE, |left, _| left.saturating_sub(GAME_LOST))
             }
+            BuildingKind::Dock => self.fishes().map_or(Permille::ZERO, fishing::Water::catch),
             _ => Permille::ONE,
         }
     }

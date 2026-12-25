@@ -168,6 +168,65 @@ fn bridge_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> f32 {
     return min(min(deck, max(post, abs(q.x) - water)), bars) * 0.8;
 }
 
+// A fishery's landing stage is a bridge with `WALL_TIMBER`: from the land at -x out over the water.
+fn is_jetty(st: HouseStyle) -> bool {
+    return st.kind == KIND_BRIDGE && st.wall == WALL_TIMBER;
+}
+
+// How far its deck stands over the ground and the water: a gangway up, then level.
+fn jetty_top(x: f32, long: f32, high: f32) -> f32 {
+    return 0.15 + high * smoothstep(0.0, 0.22, x / long + 0.5);
+}
+
+const JETTY_NET_M: vec2<f32> = vec2<f32>(-5.0, 0.5); // where along it nets hang to dry
+
+fn jetty_sdf(q: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) -> vec2<f32> {
+    let hl = h.pos_yaw.w * 0.5;
+    let hw = h.dims.x * 0.5;
+    let up = 1.0 - st.undone;
+    let top = jetty_top(q.x, hl * 2.0, h.dims.y);
+    let ends = abs(q.x) - hl;
+    // Planks across two beams; given up, some of them fall in.
+    let laid = q.x + hl - 2.0 * hl * turn(up, 0.3, 0.85);
+    let c = i32(floor(q.x / 0.7));
+    let lost = st.ruin > 0.0 && hash2(vec2<i32>(c, 7), 811u) < st.ruin * 0.8;
+    var deck = max(max(abs(q.z) - hw, abs(q.y - top + 0.12) - max(0.12, px * 0.4)), ends);
+    if lost {
+        deck = max(deck, 0.35 - abs(fract(q.x / 0.7) - 0.5) * 0.7);
+    }
+    deck = max(deck, select(-1.0, laid, st.undone > 0.0));
+    let beam = max(max(abs(abs(q.z) - hw + 0.5) - 0.18, abs(q.y - top + 0.42) - 0.2), max(ends, select(-1.0, laid, st.undone > 0.0)));
+    var o = vec2<f32>(min(deck, beam), f32(PART_WALL));
+    // Piles in pairs; every other one stands up past the deck to moor to.
+    let gap = 2.0 * hl / 6.0;
+    let k = clamp(round(q.x / gap), -2.0, 3.0);
+    let x = q.x - min(k * gap, hl - 0.35);
+    let tall = select(0.05, 1.25, (i32(k) & 1) == 1) + 0.12 * house_rnd(h, 20u + u32(k + 3.0));
+    let head = mix(-BRIDGE_DEEP_M, jetty_top(k * gap, hl * 2.0, h.dims.y) + tall, turn(up, 0.0, 0.3));
+    let pile = max(length(vec2<f32>(x, abs(q.z) - hw - 0.05)) - max(0.24, px * 0.45), max(q.y - head, -BRIDGE_DEEP_M - q.y));
+    o = nearer(o, pile, PART_FRAME);
+    if up < 1.0 || st.ruin > 0.3 {
+        return vec2<f32>(o.x * 0.8, o.y);
+    }
+    // Nets over a rail on one side, sagging between its posts.
+    let mid = (JETTY_NET_M.x + JETTY_NET_M.y) * 0.5;
+    let half = (JETTY_NET_M.y - JETTY_NET_M.x) * 0.5;
+    let r = vec3<f32>(q.x - mid, q.y - top, q.z - hw + 0.35);
+    let post = max(length(vec2<f32>(abs(r.x) - half, r.z)) - max(0.1, px * 0.42), max(r.y - 2.3, -r.y));
+    let rail = max(length(vec2<f32>(r.y - 2.15, r.z)) - max(0.08, px * 0.42), abs(r.x) - half - 0.25);
+    o = nearer(o, min(post, rail), PART_FRAME);
+    let hem = 0.55 + 0.3 * sin(r.x * 2.1 + house_rnd(h, 31u) * 6.0);
+    let net = max(max(abs(r.z + 0.06 * sin(r.x * 5.0)) - max(0.05, px * 0.42), abs(r.x) - half + 0.15), max(r.y - 2.15, hem - r.y));
+    o = nearer(o, net * 0.7, PART_ROOF);
+    // Baskets of the catch and a barrel, by the far end.
+    let b = vec3<f32>(q.x - hl + 2.6, q.y - top, q.z + hw - 0.9);
+    let bx = b.x - clamp(round(b.x / 1.05), -1.0, 1.0) * 1.05;
+    o = nearer(o, max(length(vec2<f32>(bx, b.z)) - 0.4 - 0.12 * b.y, abs(b.y - 0.32) - 0.32), PART_COUNTER);
+    let cask = vec3<f32>(b.x + 2.7, b.y - 0.55, b.z);
+    o = nearer(o, max(length(cask.xz) - 0.46 + 0.25 * cask.y * cask.y, abs(cask.y) - 0.55), PART_CHIMNEY);
+    return vec2<f32>(o.x * 0.8, o.y);
+}
+
 // A thin roof on posts: two slopes from a ridge along x, `half` its plan.
 fn awning_sdf(q: vec3<f32>, half: vec2<f32>, eaves: f32, rise: f32, px: f32) -> f32 {
     let y = eaves + rise * (1.0 - abs(q.z) / half.y);
@@ -507,6 +566,9 @@ fn house_sdf(q: vec3<f32>, h: HouseF, px: f32) -> vec2<f32> {
         let d = sd_box(q - vec3<f32>(0.0, wall * 0.1, 0.0), b) - half_w * 0.28 - bulge - leaf;
         return vec2<f32>(d * 0.7, 0.0);
     }
+    if is_jetty(st) {
+        return jetty_sdf(q, h, st, px);
+    }
     if st.kind == KIND_BRIDGE {
         return vec2<f32>(bridge_sdf(q, h, st, px), 0.0);
     }
@@ -815,6 +877,38 @@ fn bridge_paint(q: vec3<f32>, n: vec3<f32>, h: HouseF, st: HouseStyle, px: f32) 
     return o;
 }
 
+fn jetty_paint(q: vec3<f32>, n: vec3<f32>, part: u32, px: f32) -> Paint {
+    switch part {
+        case PART_FRAME: {
+            // Bleached above, dark with weed where the water comes.
+            return Paint(MAT_BARK, select(0.9, -0.9, q.y < 0.5), 0.0);
+        }
+        case PART_ROOF: {
+            // Meshes, with corks along the hem.
+            let c = fract(vec2<f32>(q.x + q.y, q.x - q.y) / 0.5);
+            let mesh = px < 0.16 && min(c.x, c.y) > 0.3;
+            return Paint(MAT_RUSSET, select(0.7, -0.7, mesh), 0.0);
+        }
+        case PART_COUNTER: {
+            if n.y > 0.6 {
+                let c = vec2<i32>(floor(q.xz / max(0.18, px)));
+                return Paint(MAT_STEEL, select(0.5, 1.7, hash2(c, 812u) > 0.45), 0.0);
+            }
+            return Paint(MAT_THATCH, select(-0.6, 0.2, px > 0.12 || fract(q.y / 0.2) < 0.5), 0.0);
+        }
+        case PART_CHIMNEY: { return Paint(MAT_BARK, select(0.6, 0.0, n.y < 0.6), 0.0); }
+        default: {}
+    }
+    if n.y > 0.6 {
+        // Planks across, silvered by the weather, no two alike.
+        let wide = max(0.7, px * 1.5);
+        let plank = hash2(vec2<i32>(i32(floor(q.x / wide)), 5), 813u);
+        let gap = px < 0.14 && fract(q.x / wide) < 0.14;
+        return Paint(MAT_BARK, select(0.7 + (plank - 0.5) * 2.2, -0.9, gap), 0.0);
+    }
+    return Paint(MAT_BARK, 0.1, 0.1);
+}
+
 // Awnings striped in the dyes a village has, and goods heaped on the counter.
 fn stall_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, px: f32) -> Paint {
     if part == PART_ROOF {
@@ -943,6 +1037,9 @@ fn house_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, px: f32) -> Pai
     let st = house_style(h);
     if st.kind == KIND_HEDGE {
         return hedge_paint(q, h, px);
+    }
+    if is_jetty(st) {
+        return jetty_paint(q, n, part, px);
     }
     if st.kind == KIND_BRIDGE {
         return bridge_paint(q, n, h, st, px);

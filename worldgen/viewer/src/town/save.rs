@@ -179,14 +179,21 @@ impl TownPlay {
     pub fn go_on_with(save: Save, laid: Vec<(PlayedVillage, Vec<DVec2>, Climate)>, trees: impl Fn(DVec2) -> f64) -> Self {
         let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, table, seen } = save.game;
         let mut moved = Vec::new();
-        let mut out = Vec::new();
-        for (k, ((laid, road, climate), was)) in laid.into_iter().zip(villages).enumerate() {
+        let mut out: Vec<Village> = Vec::new();
+        for (k, ((mut laid, road, climate), was)) in laid.into_iter().zip(villages).enumerate() {
             let plots = plots_of(&laid, &trees);
             if !lies_the_same(&county.towns[k], &plots) {
                 moved.push((k, county.towns[k].move_onto(plots)));
             }
+            county.towns[k].set_waters(waters_of(&laid));
+            // Those by water as the land lies now; those that the rules know already stay.
+            let by_number = |(settlement, line): (usize, Vec<DVec2>)| Some((out.iter().position(|o: &Village| o.settlement == settlement)?, line));
+            let lanes: Vec<_> = std::mem::take(&mut laid.lanes).into_iter().filter_map(by_number).collect();
+            for (to, line) in &lanes {
+                county.add_lane(*to, k, length_m(line));
+            }
             let from = was.from.map(|(from, _)| (from, road));
-            out.push(Village { name: was.name, climate, dress: climate.into(), ..Village::new(k, laid, from) });
+            out.push(Village { lanes, name: was.name, climate, dress: climate.into(), ..Village::new(k, laid, from) });
         }
         let first = out.remove(0);
         let mut play = Self::on(county, first);
@@ -244,7 +251,7 @@ pub(crate) mod tests {
 
     /// Opens a save on villages with those plots.
     fn open(save: Save, sites: impl Fn(usize) -> Vec<Site>) -> TownPlay {
-        let laid = |(k, v): (usize, Laid)| (PlayedVillage { settlement: 20 + k, hearth: v.hearth, parcel: None, sites: sites(k) }, vec![DVec2::ZERO, v.hearth], Climate::default());
+        let laid = |(k, v): (usize, Laid)| (PlayedVillage { settlement: 20 + k, hearth: v.hearth, parcel: None, sites: sites(k), grounds: Vec::new(), lanes: if k == 1 { vec![(20, vec![DVec2::ZERO, DVec2::X * 900.0])] } else { Vec::new() } }, vec![DVec2::ZERO, v.hearth], Climate::default());
         let laid = save.villages().into_iter().enumerate().map(laid).collect();
         TownPlay::go_on_with(save, laid, |_| 1.0)
     }
@@ -256,7 +263,12 @@ pub(crate) mod tests {
         p.labels = false;
         let text = saved(&p).text();
         let mut again = open(Save::read(&text).unwrap(), |_| villages().0.sites);
-        assert!(again.paused && again.county == p.county);
+        // A way by water is found on land that is laid out by a newer version.
+        assert_eq!(again.villages[1].lanes.len(), 1);
+        assert_eq!(again.county.lane(0, 1).map(|l| l.metres), Some(900));
+        assert!(again.paused && again.county.towns == p.county.towns);
+        p.county.add_lane(0, 1, 900);
+        assert_eq!(again.county, p.county);
         assert_eq!(again.log.len(), p.log.len(), "nothing had to be moved");
         assert_eq!(again.villages.iter().map(|v| &v.name).collect::<Vec<_>>(), p.villages.iter().map(|v| &v.name).collect::<Vec<_>>());
         assert!(!again.changes().is_empty() && !again.new_folk().is_empty(), "the renderer is told of all there is");
@@ -298,7 +310,7 @@ pub(crate) mod tests {
         assert!(p.villages.len() > 5 && !p.log.is_empty() && p.table.is_some());
         p.court.moment = None;
         p.go_on(0);
-        (0..20).for_each(|_| p.advance(DAY_S));
+        (0..20).for_each(|_| p.advance(REAL_DAY_S));
         assert!(Save::read(&saved(&p).text()).is_ok());
     }
 
@@ -331,7 +343,7 @@ pub(crate) mod tests {
         assert!(again.log.last().unwrap().text.contains("laid out anew"));
         assert!(!again.changes().is_empty());
         (again.court.moment, again.paused) = (None, false);
-        (0..10).for_each(|_| again.advance(DAY_S));
+        (0..10).for_each(|_| again.advance(REAL_DAY_S));
     }
 
     #[test]

@@ -21,7 +21,7 @@ use super::county::County;
 use super::crown::Border;
 use super::decrees::{Decree, Word};
 use super::hall::{Duty, Hall};
-use super::{Class, Need, Town};
+use super::{Class, Good, Need, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
 /// What the player's towns are together.
@@ -343,7 +343,8 @@ impl County {
     }
 
     fn for_distance(&self, town: usize) -> i32 {
-        let from = |seat: usize| self.way(seat, town).map_or(0, |w| w.1);
+        // What no road goes to is as far as can be.
+        let from = |seat: usize| self.away(seat, town).unwrap_or(u32::MAX);
         let cost = |metres: u32| {
             let far = metres.saturating_sub(NEAR_M).saturating_mul(PER_KM) / 1000;
             i32::try_from(far).unwrap_or(MOST_FOR_DISTANCE)
@@ -379,7 +380,15 @@ impl County {
         self.decrees().iter().map(|s| of(s.decree)).sum()
     }
 
-    /// Goods from one of the player's towns have come.
+    /// How much of a good a town has use for and does not have, or asks for.
+    pub(super) fn lacks(&self, town: usize, good: Good) -> u32 {
+        let t = &self.towns[town];
+        let short = t.uses(good).saturating_sub(t.stock().get(good));
+        let asked = self.request(town, good).map_or(0, |r| r.amount);
+        short.max(asked)
+    }
+
+    /// Goods from one of the player's towns have come that it was short of.
     pub(super) fn is_thanked(&mut self, town: usize, amount: u32) {
         if let Some(t) = self.tie_mut(town) {
             let more = amount.saturating_mul(PER_GOOD).min(1000);

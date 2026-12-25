@@ -32,7 +32,7 @@ const FLIGHT_S: f64 = 14.0;
 
 /// What an instance is. Keep in step with `SHIP_*` in art/ships.wgsl.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+enum Kind {
     Hull = 0,
     Island = 1,
     Jet = 2,
@@ -43,8 +43,6 @@ pub(super) enum Kind {
     Tractor = 7,
     Crew = 8,
     Blast = 9,
-    /// A fishing boat (boats.rs).
-    Boat = 10,
 }
 
 /// One part of a ship. Keep in step with `ShipF` in ship_fields.wgsl.

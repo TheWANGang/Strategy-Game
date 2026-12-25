@@ -19,12 +19,14 @@ mod citizens;
 mod citizens_flock;
 mod citizens_railway;
 mod citizens_roads;
+mod citizens_carts;
 mod citizens_traders;
 mod citizens_village;
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
 pub use citizens_village::{Folk, Trade};
 mod citizens_wolves;
 pub mod river_sdf;
+pub mod grounds;
 mod neighbour;
 mod lie;
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
@@ -34,6 +36,7 @@ pub use roads::RoadPlan;
 pub mod settlement;
 pub mod shaders;
 mod boats;
+pub mod cargo_boats;
 mod ships;
 mod things;
 pub mod weather;
@@ -78,6 +81,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::{self, util::DeviceExt};
 use glam::{DVec3, Mat4, Vec3, Vec3Swizzles, Vec4};
 
+use crate::waterways::{self, Waterways};
 use crate::world::{World, flags};
 
 use config::{FloatingOrigin, ScaleConfig};
@@ -237,6 +241,13 @@ impl Deco {
         }
     }
 
+    /// Says that the paths of the town filed last are a cart road.
+    fn made_for_carts(&mut self) {
+        if let Some([_, row]) = self.towns.last_mut() {
+            row[3] = 1.0;
+        }
+    }
+
     /// Puts the groups from `group0` on under one box; roofs start at `group1`.
     fn close_town(&mut self, group0: usize, group1: usize) {
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
@@ -335,8 +346,6 @@ pub struct VillagePlace {
     pub road_m: Option<f64>,
     /// It lies by a stream.
     pub by_stream: bool,
-    /// How many of its plots are by water of any kind.
-    pub by_water: usize,
 }
 
 /// A village that the player is trying out.
@@ -345,6 +354,9 @@ enum Trial {
     Laid(Box<settlement::Settlement>),
     Ready(Box<neighbour::Offer>),
 }
+
+/// How far from a landing stage the water is that boats go out by (m).
+const DOCK_WATER_M: f64 = 200.0;
 
 /// A village of the demo, ready to be built up.
 #[cfg_attr(not(feature = "ui"), allow(dead_code))]
@@ -356,6 +368,10 @@ pub struct PlayedVillage {
     pub parcel: Option<u32>,
     /// What can be built on, the nearest first.
     pub sites: Vec<settlement::Site>,
+    /// Where boats from its docks could fish, the nearest first.
+    pub grounds: Vec<grounds::Fishing>,
+    /// The ways by water from its nearest dock to those of the settlements there were before.
+    pub lanes: Vec<(usize, Vec<glam::DVec2>)>,
 }
 
 pub struct CdlodRenderer {
@@ -411,6 +427,8 @@ pub struct CdlodRenderer {
     traders: citizens_traders::Traders,
     /// The ways that `traders` knows.
     trade_ways: Vec<Vec<usize>>,
+    /// How many of the roads are cart roads, as the traders know them.
+    cart_roads: usize,
     /// Which of the roads join the villages of the demo, while it is played.
     played_roads: Vec<usize>,
     /// The streets that each of those joins.
@@ -434,9 +452,15 @@ pub struct CdlodRenderer {
     /// Packs of wolves about the villages, with or without People. Not used in the app yet.
     wolves_on: bool,
     packs: Vec<citizens_wolves::Pack>,
+    /// For the headless tools: all roads are cart roads, and carts with goods of every kind are on them.
+    carts_on: bool,
     ships: ships::Ships,
+    /// For the rivers there are now (`waters`).
+    waters: std::cell::OnceCell<std::rc::Rc<Waterways>>,
     /// Fishing boats off the villages of the game (`set_boats`).
     boats: boats::Boats,
+    /// And those that carry goods (`set_ferries`).
+    ferries: cargo_boats::CargoBoats,
     /// Birds are shown, and what else is in the air (leaves, butterflies).
     pub birds_on: bool,
     birds: birds::Birds,
@@ -713,8 +737,11 @@ impl CdlodRenderer {
                 .collect(),
             wolves_on: std::env::var("WOLVES").is_ok_and(|v| v != "0"),
             packs: Vec::new(),
+            carts_on: std::env::var("CARTS").is_ok_and(|v| v != "0"),
             ships: ships::Ships::default(),
+            waters: std::cell::OnceCell::new(),
             boats: boats::Boats::default(),
+            ferries: cargo_boats::CargoBoats::default(),
             birds_on: std::env::var("BIRDS").is_ok_and(|v| v != "0"),
             birds: birds::Birds::default(),
             rail_pending: None,
@@ -767,6 +794,7 @@ impl CdlodRenderer {
             walkers: Vec::new(),
             traders: citizens_traders::Traders::new(&[], &[], &[]),
             trade_ways: Vec::new(),
+            cart_roads: 0,
             played_roads: Vec::new(),
             played_streets: Vec::new(),
             offers: Vec::new(),
@@ -853,6 +881,41 @@ impl CdlodRenderer {
         neighbour::settlements_by(world, self.scale.cell_m, &self.settlements, parcel)
     }
 
+    /// Gives every village all the docks it can have, once, and their boats: for the headless tools.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn build_fisheries(&mut self, world: &World) {
+        let mut out = Vec::new();
+        for k in 0..self.settlements.len() {
+            if self.settlements[k].parcels().iter().any(|p| p.drawn_as() == settlement::Purpose::Fishery) {
+                continue;
+            }
+            let Some(v) = self.play(world, k) else { continue };
+            let plots: Vec<usize> = v.sites.iter().filter(|s| s.kind == settlement::SiteKind::Shore).map(|s| s.parcel).collect();
+            out.extend(v.grounds.first().map(|g| (k, plots.len() * 2, g.at)));
+            let folk = (0..plots.len() as u32 * 2).map(|id| citizens_village::Folk { id: id + 7, trade: citizens_village::Trade::Fisher, home: None });
+            self.set_folk(k, folk.collect());
+            for p in plots {
+                self.set_parcel(k, p, settlement::ParcelState::sound(settlement::Purpose::Fishery, 100));
+            }
+        }
+        self.settle_villages();
+        if out.is_empty() {
+            return; // they are all there
+        }
+        self.set_boats(world, &out);
+        println!("boats, by village: {out:?}");
+        let docks = self.settlements.iter().enumerate().flat_map(|(k, s)| s.parcels().iter().filter(|p| p.drawn_as() == settlement::Purpose::Fishery).filter_map(move |p| Some((k, s, p.dock?.0))));
+        for (n, (village, s, at)) in docks.enumerate() {
+            let bank = s.streams().iter().map(|(p, hw)| p.distance(at) - hw).fold(f64::INFINITY, f64::min);
+            println!("dock{n}: village {village}, {}", if bank < 4.0 { "by a stream" } else { "on open water" });
+        }
+    }
+
+    /// All water that carries boats, found out when it is first asked for.
+    fn waters(&self, world: &World) -> std::rc::Rc<Waterways> {
+        self.waters.get_or_init(|| std::rc::Rc::new(waterways::of_world(world, self.scale.cell_m, self.drawn_rivers()))).clone()
+    }
+
     /// Takes every village and road off the land, for a game that starts before there are any.
     /// `load_world` puts them back.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
@@ -896,20 +959,28 @@ impl CdlodRenderer {
     /// Clears a settlement for the game.
     fn play(&mut self, world: &World, settlement: usize) -> Option<PlayedVillage> {
         self.settlements_rev += 1;
+        let ways = self.waters(world);
         let st = self.settlements.get_mut(settlement)?;
         let mut sites = st.clear_for_game();
         sites.extend(st.lay_small_plots(world, self.scale.cell_m));
-        for s in &mut sites {
-            s.by_water = !s.is_field && st.by_water(world, self.scale.cell_m, s.parcel);
-            if s.by_water {
-                st.find_dock(world, self.scale.cell_m, s.parcel);
-            }
-        }
+        let docks = st.lay_docks(world, self.scale.cell_m, &ways.waters);
+        let stages: Vec<glam::DVec2> = docks.iter().filter_map(|s| Some(st.parcels()[s.parcel].dock?.0)).collect();
+        sites.extend(docks);
         st.settle();
+        let hearth = st.hearth;
+        let others = self.settlements.iter().enumerate().filter(|(k, _)| *k != settlement);
+        let lanes = others.filter_map(|(k, o)| {
+            let there = o.parcels().iter().find_map(|p| p.dock)?.0;
+            let lane = ways.waters.lane([*stages.first()?, there], DOCK_WATER_M, 0.0)?;
+            Some((k, crate::waters::Waters::course(&lane.line, 0.0, 0, |p, room_m| ways.waters.floats(p, room_m))))
+        });
+        let lanes = lanes.collect();
         Some(PlayedVillage {
             settlement,
-            hearth: st.hearth,
-            parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
+            hearth,
+            lanes,
+            parcel: neighbour::parcel_at(world, self.scale.cell_m, hearth),
+            grounds: grounds::within_reach(world, &ways.waters, self.scale.cell_m, &stages),
             sites,
         })
     }
@@ -958,13 +1029,12 @@ impl CdlodRenderer {
     }
 
     fn place_of(&self, world: &World, st: &settlement::Settlement) -> VillagePlace {
-        let plan = st.plan(world, self.scale.cell_m);
+        let plan = st.plan(world, self.scale.cell_m, &self.waters(world).waters);
         VillagePlace {
             hearth: st.hearth,
             parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
             road_m: None,
             by_stream: neighbour::by_stream(&self.offer_rivers, st.hearth),
-            by_water: plan.plots.iter().filter(|p| p.1).count(),
             plan,
         }
     }
@@ -1122,11 +1192,53 @@ impl CdlodRenderer {
         }
     }
 
+    /// Where boats have goods aboard now, and what.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn goods_at_sea(&self) -> Vec<(glam::DVec2, String)> {
+        self.ferries.goods()
+    }
+
+    /// The courses that boats with goods are on (`CargoBoats::courses`).
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn boat_courses(&self) -> Vec<(Vec<glam::DVec2>, usize)> {
+        self.ferries.courses()
+    }
+
+    /// Says what boats carry goods, and between which docks.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_ferries(&mut self, world: &World, all: &[cargo_boats::Ferry]) {
+        // The shore as it is drawn decides where a boat can go, so the ground has to have been read.
+        if self.heights.band(0.0, 0.0).is_none() {
+            return;
+        }
+        let ways = (!all.is_empty()).then(|| self.waters(world));
+        let settlements = &self.settlements;
+        let (t, heights) = (&world.terrain, &self.heights);
+        let (cell_m, relief) = (self.scale.cell_m, self.scale.relief_scale as f64);
+        // Over water the heights are those of its surface. Grassy spits lie a hand above it.
+        let floats = |p: glam::DVec2, room_m: f64| {
+            let c = (p / cell_m).floor();
+            let round = (-1..=1).flat_map(|y| (-1..=1).map(move |x| (c.x as i64 + x, c.y as i64 + y)));
+            let is_level = |y: f64| round.filter_map(|(x, y)| t.index(x, y)).any(|i| !t.is_land(i) && (y - f64::from(t.water_level_m[i]) * relief).abs() < 0.05);
+            heights.at(p).is_some_and(is_level) || ways.as_ref().is_some_and(|w| w.waters.in_river(p, room_m))
+        };
+        let floats = &floats;
+        self.ferries.set(all, |docks| {
+            let stage = |(s, p): (usize, usize)| settlements.get(s)?.parcels().get(p)?.dock;
+            let [a, b] = docks.map(stage);
+            let (a, b) = (a?, b?);
+            let lane = crate::waters::Waters::round_land(&ways.as_ref()?.waters.lane([a.0, b.0], DOCK_WATER_M, 0.0)?.line, floats);
+            let back: Vec<glam::DVec2> = lane.iter().rev().copied().collect();
+            let long = settlement::DOCK_LONG_M;
+            let berths = [cargo_boats::Berth::by((a.0, a.1, long), &lane, floats)?, cargo_boats::Berth::by((b.0, b.1, long), &back, floats)?];
+            Some(cargo_boats::ways(berths, &lane, floats))
+        });
+    }
+
     /// How many fishing boats are out off each settlement; the rest have none.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn set_boats(&mut self, world: &World, out: &[(usize, usize)]) {
-        let hearth = |k: usize| self.settlements.get(k).map(|s| s.hearth);
-        self.boats.set(world, self.scale.cell_m, self.scale.relief_scale as f64, out, hearth);
+    pub fn set_boats(&mut self, world: &World, out: &[(usize, usize, glam::DVec2)]) {
+        self.boats.set(world, self.scale.cell_m, self.scale.relief_scale as f64, &self.heights, out);
     }
 
     /// Says who lives in a settlement (`Folk`), in place of the few to every home there are otherwise.
@@ -1287,6 +1399,7 @@ impl CdlodRenderer {
         self.merchants.clear();
         self.walkers.clear();
         self.boats = boats::Boats::default();
+        self.ferries = cargo_boats::CargoBoats::default();
         self.trade_ways.clear();
         self.played_roads.clear();
         self.played_streets.clear();
@@ -1299,6 +1412,11 @@ impl CdlodRenderer {
             st.lay_to_grass(&self.stock);
         }
         self.packs = if self.wolves_on { citizens_wolves::packs(world, self.scale.cell_m, &segs, &self.settlements) } else { Vec::new() };
+        if self.carts_on {
+            self.roads.iter_mut().for_each(|r| r.make_cart_road(1.0));
+            let both = self.roads.iter().flat_map(|r| [r.towns, [r.towns[1], r.towns[0]]]);
+            self.goods = both.flat_map(|t| Freight::ALL.map(|freight| Consignment { towns: t.to_vec(), share: 1.0, freight })).collect();
+        }
         self.grow_villages(self.village_density);
         self.settle_villages();
         self.upload_rivers(device, segs);
@@ -1334,6 +1452,18 @@ impl CdlodRenderer {
         log::info!("cdlod birds: {}", self.birds.summary());
         self.dump.last = None;
         self.dump.frames = 0;
+    }
+
+    /// How far the work on the roads has come that are made into cart roads: the settlements each
+    /// joins, and what share of it is done.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_cart_roads(&mut self, made: &[([usize; 2], f64)]) {
+        for (towns, share) in made {
+            let joins = |r: &&mut roads::Road| r.towns == *towns || r.towns == [towns[1], towns[0]];
+            if let Some(r) = self.roads.iter_mut().find(joins) {
+                r.make_cart_road(*share);
+            }
+        }
     }
 
     /// Shows or takes up the railways (`world`: the one loaded).
@@ -1508,7 +1638,7 @@ impl CdlodRenderer {
     }
 
     /// Where a view of a railway (railway.rs `site`), of the `ship`, of birds (`bird-kite`), of the n-th flock or herd
-    /// (`flock3`) or of a pack of wolves (`pack0`) should look, for the headless tools.
+    /// (`flock3`) of a pack of wolves (`pack0`), or of a cart (`cart0`, with `CARTS=1`), of a boat (`boat0`) or landing stage (`dock0`) of the game should look, for the headless tools.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
         let time_s = self.time_override_s.unwrap_or(0.0) as f64;
@@ -1523,6 +1653,22 @@ impl CdlodRenderer {
                 let y = self.heights.band(at.x as f32, at.z as f32).map_or(0.0, |(lo, hi)| f64::from(lo + hi) * 0.5 + 6.0);
                 DVec3::new(at.x, y, at.z)
             });
+        }
+        if let Some(n) = tag.strip_prefix("ferry") {
+            let at = self.ferries.site(n.parse().unwrap_or(0))?;
+            return Some(DVec3::new(at.x, self.heights.at(at).unwrap_or(0.0), at.y));
+        }
+        if let Some(n) = tag.strip_prefix("boat") {
+            return self.boats.site(n.parse().unwrap_or(0), self.people_s.unwrap_or(time_s));
+        }
+        if let Some(n) = tag.strip_prefix("dock") {
+            let mut all = self.settlements.iter().flat_map(|s| s.parcels()).filter(|p| p.drawn_as() == settlement::Purpose::Fishery).filter_map(|p| p.dock);
+            return all.nth(n.parse().unwrap_or(0)).map(|(p, _)| DVec3::new(p.x, self.heights.at(p).unwrap_or(0.0), p.y));
+        }
+        if let Some(n) = tag.strip_prefix("cart") {
+            let at = citizens_carts::site(&self.roads, n.parse().unwrap_or(0), time_s)?;
+            let y = self.heights.band(at.x as f32, at.y as f32).map_or(0.0, |(lo, hi)| f64::from(lo + hi) * 0.5 + 2.0);
+            return Some(DVec3::new(at.x, y, at.y));
         }
         if let Some(kind) = tag.strip_prefix("bird-") {
             let home = self.starts_world.first().copied().unwrap_or_default();
@@ -1553,6 +1699,7 @@ impl CdlodRenderer {
 
     /// Uploads the river segments and bins them on a coarse grid (synth.wgsl `river_bin`).
     fn upload_rivers(&mut self, device: &wgpu::Device, mut segs: Vec<RiverSegment>) {
+        self.waters.take();
         self.river_count = segs.len() as u32;
         let (w, h) = (self.world_w_cells, self.world_h_cells);
         if segs.is_empty() {
@@ -1936,18 +2083,25 @@ impl CdlodRenderer {
         // The roads are there for the people on them.
         let shown = |k: usize| roads_on || self.played_roads.contains(&k);
         for (_, road) in self.roads.iter().enumerate().filter(|(k, _)| shown(*k)) {
-            let group0 = deco.groups.len();
             let loc = |p: glam::DVec2| {
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
                 [l.x, l.z]
             };
-            // Longer pieces as the view widens: a bend shorter than a few art pixels is not seen.
-            for stretch in road.worn(here, view_r, (deco_px_m / 3.0) as usize) {
-                let mut group = DecoGroup::new(&deco);
-                for (a, b) in stretch {
-                    group.seg(&mut deco, loc(a), loc(b));
+            let mut group0 = deco.groups.len();
+            for made in [true, false] {
+                // Longer pieces as the view widens: a bend shorter than a few art pixels is not seen.
+                for stretch in road.worn(here, view_r, (deco_px_m / 3.0) as usize, made) {
+                    let mut group = DecoGroup::new(&deco);
+                    for (a, b) in stretch {
+                        group.seg(&mut deco, loc(a), loc(b));
+                    }
+                    group.close(&mut deco, deco_margin);
                 }
-                group.close(&mut deco, deco_margin);
+                if made && group0 < deco.groups.len() {
+                    deco.close_town(group0, deco.groups.len());
+                    deco.made_for_carts();
+                    group0 = deco.groups.len();
+                }
             }
             let k = SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
             for (h, pl) in road.bridges.iter().zip(road.shades()).filter(|(h, _)| h.pos.distance(here) < view_r) {
@@ -2070,7 +2224,8 @@ impl CdlodRenderer {
             Default::default()
         };
         rail.puffs.extend(steam);
-        self.boats.draw(target_world, view_r, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
+        self.boats.draw(target_world, view_r, art_px_m, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
+        self.ferries.draw(&self.heights, target_world, view_r, art_px_m, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
         let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
         let ship_buf = vertex_buf("cdlod ships", bytemuck::cast_slice(&ships));
         let ship_count = ships.len() as u32;
@@ -2110,9 +2265,11 @@ impl CdlodRenderer {
             let mut ways: Vec<Vec<usize>> = self.goods.iter().map(|g| &g.towns).chain(self.merchants.iter().map(|m| &m.towns)).cloned().collect();
             ways.sort_unstable();
             ways.dedup();
-            if changed || ways != self.trade_ways {
+            let cart_roads = self.roads.iter().filter(|r| r.is_cart_road()).count();
+            if changed || ways != self.trade_ways || cart_roads != self.cart_roads {
                 self.traders = citizens_traders::Traders::new(&self.roads, &self.life, &ways);
                 self.trade_ways = ways;
+                self.cart_roads = cart_roads;
             }
             for life in &self.life {
                 life.people(&mut crowd);
@@ -2120,7 +2277,7 @@ impl CdlodRenderer {
             self.traders.people(&self.goods, &mut crowd);
             self.traders.merchants(&self.merchants, &mut crowd);
             self.walkers.iter().for_each(|c| crowd.add(c));
-            if roads_on {
+            if roads_on && !self.carts_on {
                 self.traffic.people(&mut crowd);
             }
             citizens_railway::people(&self.railways, &mut crowd);
@@ -2135,6 +2292,8 @@ impl CdlodRenderer {
         let shadowed_birds = if air.throws_shadows() { bird_count } else { 0 };
         if crowd.is_seen() {
             self.packs.iter().for_each(|p| p.wolves(&mut crowd));
+            self.boats.people(&mut crowd);
+            self.ferries.people(&self.heights, &mut crowd);
         }
         // Who has fed the fire in view, and when, sets how it burns.
         let mut fire_heat = 1.0;

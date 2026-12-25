@@ -15,7 +15,7 @@ use serde::de::value::Error as NameError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::hall::Duty;
-use super::{BuildingKind, Class, Command, Good, Job, Need, Plot, Resource, Town};
+use super::{BuildingKind, Class, Command, Good, Ground, Job, Need, Plot, Resource, Town};
 use crate::ecs::Entity;
 
 /// What a table can go by. `ALL` is in the order of the table.
@@ -126,10 +126,14 @@ impl Town {
                 let to = moves.iter().find(|(_, was, _)| was.id == f);
                 to.map(|(_, _, n)| plots[*n].id)
             });
+            // Docks once stood on village plots.
+            let ground = match kind {
+                BuildingKind::Dock => Ground::Shore,
+                _ => old.ground,
+            };
             let fits = |(n, p): &(usize, &Plot)| {
-                p.ground == old.ground
+                p.ground == ground
                     && field.map_or(p.within.is_none(), |f| f.is_some() && p.within == f)
-                    && (p.by_water || !kind.by_water())
                     && moves.iter().all(|(_, _, taken)| taken != n)
             };
             let far = |p: &Plot| {

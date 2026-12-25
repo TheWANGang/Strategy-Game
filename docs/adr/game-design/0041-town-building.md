@@ -134,7 +134,7 @@ the resources available: farm output, for example, will take fertility into acco
 | **Orchard** | Fruit, and a little wood | 4 tree keepers | Needs fruit. The wood doesn't depend on forest. Built automatically |
 | **Animal farm** | Meat, from grain at 3 to 1 | 2 herders | Built automatically |
 | **Huntsman's cabin** | Meat | 3 hunters | Needs hunt, and uses it up. Less with buildings near by |
-| **Fishery** | Meat | 2 fishers | Needs fish, and a plot by water |
+| **Dock** | Meat, once its boats are sent somewhere to fish | 2 fishers | Needs a shore with water that carries boats. Less from further off |
 | **Church** | Community, and basic education | 2 priests who can read | Serves 50 |
 | **Trading post** | Connection, and sending goods to other villages | – | Was the marketplace |
 | **Quarry** | Stone | 10 diggers | Needs stone. Takes a field |
@@ -172,7 +172,7 @@ The clerics' buildings will be described later.
 
 - There is **one village to a parcel**, with its own people, stock and resources.
 - **Resources decide what a village can do.** Each has a rule of its own for where it is found, apart from the
-  deposits of world generation: **fish** by the sea, **hunt** in large forests, **fruit** where summers are warm,
+  deposits of world generation: **fish** in the sea, **hunt** in large forests, **fruit** where summers are warm,
   **stone** in hills, **iron** in some mountains.
 - **Hunt runs out.** It grows back by itself, but once the last game is killed it is gone for good. The others last.
 - **A building that its parcel no longer supports turns to ruins,** and takes up its plot until it is taken down. This
@@ -187,11 +187,22 @@ The clerics' buildings will be described later.
 - **The player picks the spot within the parcel.** The parcel shows how good the ground is, and the streets, plots and
   fields there would be, before anything is paid.
 - **Villages are laid out to fit the land.** Streets follow the contours of hills and stop where it is too steep. By
-  a lake or the sea a street runs along the shore, with plots at the water for fisheries.
+  a lake or the sea a street runs along the shore, with plots at the water. Docks lie where the water carries boats, with a path to them.
 
 ### 11. Goods travel by road
 
 - A village with a trading post can send goods to another by road, which takes days.
+- **A road carries only so much a day:** a track 30 goods, a cart road 120. The rest waits in the village that sends it
+  and goes on the next days, the first sent first. Goods take the quickest way. A cart road also makes a town
+  less far away, which counts for its loyalty.
+- **A standing route keeps a town stocked** with so many days of a good from another. What is lacking there leaves
+  every morning, as far as the sender can spare it and the road has room. The player says what should be so, and nobody
+  has to send loads one by one. Keepers with the page of the merchants set routes up too, and end them when a town can
+  do without. A decree about what is in store raises what theirs keep.
+- **Boats carry goods between docks** on the same water. Such a lane is a way like a road, open while there is a dock at
+  both ends and a boat on it. A boat takes 60 wood and 6 days, carries 400 goods a trip at 600 m a day after a day of loading, and has to come
+  back for more; up to 4 sail a lane. Goods take the quickest way, and what is too much for it takes the next, if that
+  is no more than twice as long.
 - **Independent merchants** trade by themselves: they buy where a good is cheap and sell where it is dear, and leave
   each village what it needs to live and build. Each village founded brings one.
 - **Villages can ask for goods,** also those they have none of, and pay a little over the price for them. Merchants load what is
@@ -315,7 +326,7 @@ These need an answer before this record is accepted. None is decided here.
 8. How high is the education cap of **universities**?
 9. Can pops lose literacy?
 10. Which buildings besides farms, orchards and animal farms are built automatically?
-11. Does sending goods take people or carts, and are there **standing trade routes**?
+11. Does sending goods take people, and are there **standing trade routes**?
 12. Can people **move between villages**?
 13. How does a village that is **stuck** without food or firewood recover?
 14. What are the final numbers: wood costs, how quickly needs wear off, and how long people

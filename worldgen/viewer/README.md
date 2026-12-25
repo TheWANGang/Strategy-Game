@@ -54,6 +54,9 @@ second at most; View > Frame cap has 60 too, which spares the battery on a faste
   the ground butterflies, thistledown, spring petals and autumn leaves (`src/cdlod/birds.rs`,
   `art/birds.wgsl`). The headless tools take `bird-kite`, `bird-kite2`, ... as a site: rook, gull,
   kite, eagle, goose, swallow, dove, starling, stork or swan.
+- Ox carts carry goods on cart roads, in the village demo (`src/cdlod/citizens_carts.rs`, `art/wagons.wgsl`).
+  In the headless tools `CARTS=1`, with `CITIZENS=1`, makes every road a cart road with all goods on it;
+  `--cdlod-anim` and sweep shots then take `cart0`, `cart1`, ... as a site.
 - `WOLVES=1` (not used in the app yet; no menu entry): packs of wolves that raid towards the villages (`src/cdlod/citizens_wolves.rs`, `art/wolves.wgsl`).
   `--cdlod-anim` and sweep shots take `pack0`, `pack1`, ... as a site; with `RUST_LOG=info` they print when the pack does what.
 
@@ -63,7 +66,7 @@ second at most; View > Frame cap has 60 too, which spares the battery on a faste
 browser) empties the first village for you to build up, and lets you found more: the first step of
 [ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Open posts for jobs (farmer,
 tree keeper, herder, woodcutter, hunter, fisher, priest, builder) and put up houses, farms, orchards, animal farms, woodcutter's huts, huntsman's
-cabins, fisheries, churches and a trading post, so that everybody has food of two kinds,
+cabins, docks, churches and a trading post, so that everybody has food of two kinds,
 warmth, a home, a church and a trading post. Content villages with a free bed grow.
 
 Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iulia-demo/README.md).
@@ -73,14 +76,14 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   the player sets one. People take the best paid job open to them. All villages share the treasury. Food goes bad.
 - Each village has its own people and stock. For 320 grain, 240 wood and 8 idle people it can found
   another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
-  with a trading post can send goods to others by road, 200 m a day (`sim::town::county`), and
+  with a trading post can send goods to others by road, 200 m a day and as many as the road carries (`sim::town::transport`), and
   traders are drawn on the way (`cdlod/citizens_traders.rs`). A merchant comes with every village founded, and trades between all of them (`sim::town::merchants`). A neighbour that runs itself lives next door from the start (`sim::town::settled`, laid out by `CdlodRenderer::neighbour_village`). V goes to the next village.
 - A parcel has resources, each with its own rule for where it is found (`src/resources.rs`).
-  Fisheries need fish (parcels by the sea) and a plot within 40 m of any water; they have a landing
-  stage there and boats at sea (`cdlod/boats.rs`). Orchards need fruit (parcels with warm summers). Cabins need hunt (parcels with a large forest). Hunt is used
+  Docks go on shores by water that carries boats, some way off if need be (`cdlod/settlement/docks.rs`), and fish
+  the stretch of sea they are sent to (`cdlod/grounds.rs`, `sim::town::fishing`), where their boats are seen (`cdlod/boats.rs`). Boats with goods sail between docks (`cdlod/cargo_boats.rs`, `sim::town::lanes`). Orchards need fruit (parcels with warm summers). Cabins need hunt (parcels with a large forest). Hunt is used
   up and grows back, but once it is all gone it never does, and the cabins are ruins
   (`Town::is_ruin`; drawn by `ParcelState::condition`).
-- Made in a day, fully staffed: farm (4) 18 grain, orchard (4) 12 fruit and 4 wood, hut (2) 10 wood, fishery (2) 10
+- Made in a day, fully staffed: farm (4) 18 grain, orchard (4) 12 fruit and 4 wood, hut (2) 10 wood, dock (2) up to 10
   meat, cabin (3) 20 meat. Each person eats one food a day and one more of another kind if there is
   any; each home of four burns one wood. A hut makes less where there
   are fewer trees, a cabin a tenth less for each building within 150 m; hover a plot to see.

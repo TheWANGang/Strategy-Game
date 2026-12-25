@@ -39,6 +39,12 @@ const ALPHA_M: f64 = 4.1;
 const WOLF_STRIDE: f64 = 0.95;
 /// A double step at the run covers this many at the trot.
 const RUN_STRIDES: f64 = 2.1;
+/// A wagon's (m), about the length of its bed: twice life, as people are. What it covers in one
+/// turn of its back wheels, in the same (`WHEEL_BACK` in art/wagons.wgsl).
+pub const WAGON_M: f64 = 6.4;
+const WAGON_STRIDE: f64 = 0.195 * std::f64::consts::TAU;
+/// How high a wagon is, and how far it reaches from its middle, to the tip of its yoke (in the same).
+const WAGON_REACH: (f32, f32) = (0.75, 1.1);
 /// Heights in dabs between which people come into view, each at their own.
 const SEEN_FROM: f64 = 2.0;
 const ALL_SEEN: f64 = 3.6;
@@ -116,6 +122,8 @@ pub enum Dress {
     /// Wolves (art/wolves.wgsl), and the leader of a pack.
     Wolf = 17,
     Alpha = 18,
+    /// A travelling wagon (art/wagons.wgsl). Its `pace` is how far its pole is turned (radians).
+    Wagon = 19,
 }
 
 impl Dress {
@@ -124,13 +132,14 @@ impl Dress {
     }
 
     /// The unit of height they are drawn by (m), and the ground a double step covers in it.
-    fn size(self) -> (f64, f64) {
+    pub(super) fn size(self) -> (f64, f64) {
         match self {
             Self::Cat | Self::ParsonPuss => (CAT_M, CAT_STRIDE),
             Self::Sheep | Self::Ram | Self::Lamb => (SHEEP_M, SHEEP_STRIDE),
             Self::Cow | Self::Bull | Self::Calf => (COW_M, COW_STRIDE),
             Self::Wolf => (WOLF_M, WOLF_STRIDE),
             Self::Alpha => (ALPHA_M, WOLF_STRIDE),
+            Self::Wagon => (WAGON_M, WAGON_STRIDE),
             _ => (TALL_M, STRIDE),
         }
     }
@@ -144,6 +153,8 @@ pub struct Deck {
     pub length: f64,
     pub width: f64,
     pub hump: f64,
+    /// A landing stage: level once up from the land, and over the water.
+    pub jetty: bool,
 }
 
 impl Deck {
@@ -231,8 +242,9 @@ impl Crowd {
             .flat_map(|p| {
                 let w = self.origin.origin_m + DVec3::new(p.pos_yaw[0].into(), 0.0, p.pos_yaw[2].into());
                 // (Half as long again, for ground that falls away.)
-                let part = away * (p.gait[2] * 1.2 + raised) * 1.5 / 8.0;
-                let r = part.length() + p.gait[2] * 0.5 + raised + 2.0 * texel_m;
+                let (high, wide) = if p.who[1] >> 8 == Dress::Wagon as u32 { WAGON_REACH } else { (1.2, 0.5) };
+                let part = away * (p.gait[2] * high + raised) * 1.5 / 8.0;
+                let r = part.length() + p.gait[2] * wide + raised + 2.0 * texel_m;
                 [1.0, 3.0, 5.0, 7.0].map(|k| [w.x as f32 + part.x * k, w.z as f32 + part.y * k, r])
             })
             .collect()
@@ -246,7 +258,9 @@ impl Crowd {
     pub fn add(&mut self, c: &Citizen) {
         let (tall, stride) = c.dress.size();
         let stride = if c.act == Act::Run { stride * RUN_STRIDES } else { stride };
-        let tall = tall * (0.94 + 0.14 * share(c.id, 1)) * if c.child { 0.62 } else { 1.0 };
+        // (Wagons are all of a size, or their poles would miss the oxen.)
+        let own = if c.dress == Dress::Wagon { 1.0 } else { 0.94 + 0.14 * share(c.id, 1) };
+        let tall = tall * own * if c.child { 0.62 } else { 1.0 };
         // Each comes into view at a zoom of their own.
         let from = SEEN_FROM + (ALL_SEEN - SEEN_FROM) * share(c.id, 2);
         if self.people.len() >= MAX_CITIZENS || tall < self.px_m * from || !self.sees(c.pos, 0.0) {
@@ -261,7 +275,7 @@ impl Crowd {
         let p = local(c.pos, height);
         let (deck, deck_size) = deck.map_or(([0.0; 4], [0.0; 4]), |d| {
             let m = local(d.pos, 0.0);
-            ([m.x, m.z, d.yaw as f32, d.length as f32], [d.width as f32, d.hump as f32, 0.0, 0.0])
+            ([m.x, m.z, d.yaw as f32, d.length as f32], [d.width as f32, d.hump as f32, f32::from(u8::from(d.jetty)), 0.0])
         });
         self.people.push(CitizenInst {
             pos_yaw: [p.x, p.y, p.z, c.ahead.to_angle() as f32],

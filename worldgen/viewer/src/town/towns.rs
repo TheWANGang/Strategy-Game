@@ -102,7 +102,7 @@ impl TownPlay {
         let Some(s) = self.scout.as_ref().filter(|s| s.best.is_none() && s.left.as_ref().is_some_and(Vec::is_empty)) else { return };
         let town = s.town;
         let worth = |s: &Spot| {
-            let has = if s.place.by_water > 0 { s.has } else { s.has.without(Resource::Fish) };
+            let has = if s.has_shore() { s.has } else { s.has.without(Resource::Fish) };
             let road = s.place.road_m.unwrap_or(f64::MAX).min(1e6) as u32;
             self.county.likes(has, s.place.plan.plots.len() as u32, road)
         };

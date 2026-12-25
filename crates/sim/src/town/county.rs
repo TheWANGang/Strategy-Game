@@ -10,7 +10,7 @@
 //!
 //! The player starts with one village. Any village with enough grain, wood and idle people can
 //! found another, joined to it by a road ([`County::found`]). A merchant comes along, who then
-//! trades between all of them ([`super::merchants`]).
+//! trades between all of them ([`super::merchants`]). A road can be made better ([`super::roads`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -19,15 +19,19 @@ use super::charter::Charter;
 use super::council::{Council, Heard};
 use super::crown::Crown;
 use super::decrees::{Decree, Standing};
+use super::lanes::Aboard;
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
 use super::region::{Regions, Stir};
 use super::requests::Request;
+use super::roads::{Road, RoadKind};
+use super::routes::Route;
+use super::transport::Load;
 use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
 use crate::ecs::{Fnv, StateHash};
 
 /// Goods on their way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shipment {
     /// The numbers of the villages in [`County::towns`].
     pub from: usize,
@@ -39,6 +43,12 @@ pub struct Shipment {
     pub left: u32,
     /// What a neighbour has put by for all of it, which the player gets when it arrives.
     pub pays: u32,
+    /// The roads and lanes it takes, by their numbers in [`County::roads`].
+    #[serde(default)]
+    pub way: Vec<usize>,
+    /// The boats that take it over those lanes.
+    #[serde(default)]
+    pub(super) aboard: Vec<Aboard>,
 }
 
 /// Why goods were not sent. Nothing has changed then.
@@ -78,13 +88,6 @@ pub enum FoundError {
     },
 }
 
-/// A road, from the village that founded another to that one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Road {
-    ends: [usize; 2],
-    metres: u32,
-}
-
 /// What happened in a day.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct News {
@@ -100,6 +103,8 @@ pub struct News {
     pub changed: Vec<(usize, Change)>,
     /// In the council.
     pub heard: Vec<Heard>,
+    /// The ends of the roads that carts can use from now on, and of the lanes with a new boat.
+    pub roads: Vec<(RoadKind, [usize; 2])>,
     /// In the regions of a kingdom.
     pub stirs: Vec<Stir>,
 }
@@ -109,9 +114,14 @@ pub struct News {
 pub struct County {
     pub towns: Vec<Town>,
     /// The longest sent first.
-    shipments: Vec<Shipment>,
+    pub(super) shipments: Vec<Shipment>,
+    /// What waits for room on the road, the longest first.
+    #[serde(default)]
+    pub(super) waiting: Vec<Load>,
+    #[serde(default)]
+    pub(super) routes: Vec<Route>,
     /// One to each village but the first, so there is just one way from any to any other.
-    roads: Vec<Road>,
+    pub(super) roads: Vec<Road>,
     pub(super) merchants: Vec<Merchant>,
     /// The longest ago first.
     pub(super) requests: Vec<Request>,
@@ -136,6 +146,8 @@ impl County {
         Self {
             towns: vec![first],
             shipments: Vec::new(),
+            waiting: Vec::new(),
+            routes: Vec::new(),
             roads: Vec::new(),
             merchants: Vec::new(),
             requests: Vec::new(),
@@ -165,15 +177,17 @@ impl County {
     }
 
     pub(super) fn set_neighbour(&mut self, town: usize, on: bool) {
+        self.call_all_off(town);
         self.neighbours.retain(|k| *k != town);
         if on {
+            self.stop_routes(town);
             self.neighbours.push(town);
         }
     }
 
     pub(super) fn join(&mut self, from: usize, to: usize, metres: u32) {
         let ends = [from, to];
-        self.roads.push(Road { ends, metres });
+        self.roads.push(Road::new(ends, metres));
     }
 
     /// Whether a village is one of the player's.
@@ -267,38 +281,6 @@ impl County {
         Ok(to)
     }
 
-    /// The villages on the way from one to another, both included, and how long it is in metres.
-    #[must_use]
-    pub fn way(&self, from: usize, to: usize) -> Option<(Vec<usize>, u32)> {
-        let mut open = vec![(vec![from], 0u32)];
-        while let Some((way, metres)) = open.pop() {
-            let at = *way.last()?;
-            if at == to {
-                return Some((way, metres));
-            }
-            for r in &self.roads {
-                let next = match r.ends {
-                    [a, b] if a == at => b,
-                    [a, b] if b == at => a,
-                    _ => continue,
-                };
-                if !way.contains(&next) {
-                    let mut on = way.clone();
-                    on.push(next);
-                    open.push((on, metres.saturating_add(r.metres)));
-                }
-            }
-        }
-        None
-    }
-
-    /// Days that goods are on their way from one village to another.
-    #[must_use]
-    pub fn days(&self, from: usize, to: usize) -> Option<u32> {
-        let (_, metres) = self.way(from, to)?;
-        Some(metres.div_ceil(METRES_A_DAY).max(1))
-    }
-
     #[must_use]
     pub fn shipments(&self) -> &[Shipment] {
         &self.shipments
@@ -330,8 +312,9 @@ impl County {
         amount: u32,
     ) -> Result<(), SendError> {
         let own = from != to && self.is_players(from);
-        let days = self.days(from, to).filter(|_| own);
-        let days = days.ok_or(SendError::NowhereToSend)?;
+        if !own || self.away(from, to).is_none() {
+            return Err(SendError::NowhereToSend);
+        }
         if !self.trades(from) {
             return Err(SendError::NoTradingPost);
         }
@@ -358,13 +341,11 @@ impl County {
             return Err(SendError::NotEnough { has });
         }
         self.towns[to].trades_with_merchant(0, pays);
-        self.shipments.push(Shipment {
+        self.dispatch(Load {
             from,
             to,
             good,
             amount,
-            days,
-            left: days,
             pays,
         });
         Ok(())
@@ -373,17 +354,13 @@ impl County {
     /// Carts take goods from one village to another because the crown says so, for nothing.
     pub(super) fn haul(&mut self, from: usize, to: usize, good: Good, amount: u32) {
         let amount = amount.min(self.towns[from].stock().get(good));
-        let Some(days) = self.days(from, to).filter(|_| amount > 0) else {
-            return;
-        };
-        if self.towns[from].take_stock(good, amount) {
-            self.shipments.push(Shipment {
+        let goes = amount > 0 && self.away(from, to).is_some();
+        if goes && self.towns[from].take_stock(good, amount) {
+            self.dispatch(Load {
                 from,
                 to,
                 good,
                 amount,
-                days,
-                left: days,
                 pays: 0,
             });
         }
@@ -420,18 +397,22 @@ impl County {
             s.left = s.left.saturating_sub(1);
         }
         let there = |s: &Shipment| s.left == 0;
-        let delivered: Vec<Shipment> = self.shipments.iter().copied().filter(there).collect();
-        self.shipments.retain(|s| !there(s));
+        let delivered: Vec<Shipment> = self.shipments.extract_if(.., |s| there(s)).collect();
         for s in &delivered {
+            // Before it is there.
+            let wanted = self.lacks(s.to, s.good);
             self.towns[s.to].add_stock(s.good, s.amount);
             self.has_come(s.to, s.good, s.amount);
-            self.is_thanked(s.to, s.amount);
+            self.is_thanked(s.to, s.amount.min(wanted));
             if s.pays > 0 {
                 self.towns[s.from].trades_with_merchant(s.pays, 0);
                 self.share_treasury(s.from);
             }
         }
+        self.see_to_docks();
+        self.new_day_on_roads();
         events.extend(self.keepers_send());
+        self.run_routes();
         let asked = self.review_requests();
         self.think_of_settlers();
         events.extend(self.govern());
@@ -449,6 +430,7 @@ impl County {
         self.share_stores();
         let (heard, left) = self.sit(&would_leave);
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
+        let roads = self.work_on_roads();
         News {
             events,
             delivered,
@@ -457,6 +439,7 @@ impl County {
             done,
             changed,
             heard,
+            roads,
             stirs,
         }
     }
@@ -469,16 +452,24 @@ impl County {
             h.write_u64(t.state_hash());
         }
         for r in &self.roads {
-            h.write_u64(r.ends[0] as u64);
-            h.write_u64(r.ends[1] as u64);
-            h.write_u32(r.metres);
+            r.hash_into(&mut h);
         }
+        for l in &self.waiting {
+            l.hash_into(&mut h);
+        }
+        self.routes.hash_into(&mut h);
         for s in &self.shipments {
             h.write_u64(s.from as u64);
             h.write_u64(s.to as u64);
             h.write_u8(s.good as u8);
             for n in [s.amount, s.days, s.left, s.pays] {
                 h.write_u32(n);
+            }
+            for k in &s.way {
+                h.write_u64(*k as u64);
+            }
+            for a in &s.aboard {
+                a.hash_into(&mut h);
             }
         }
         for r in &self.requests {

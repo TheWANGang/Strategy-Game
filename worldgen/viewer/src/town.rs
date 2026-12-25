@@ -11,12 +11,16 @@ use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
 use sim::town::band::Band;
+use sim::town::fishing::{Water, WaterId};
 use sim::town::hall::Hall;
 use sim::town::loyalty::Rank;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::palace::Grade;
 use sim::town::requests::{MOST_ASKED, Request};
+use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, BOAT_CARRIES, BOAT_DAYS, BOAT_LOADS_DAYS, BOAT_WOOD, ImproveError, MOST_BOATS, RoadKind, TRACK_CARRIES};
+use sim::town::lanes::BoatError;
+use sim::town::routes::{Going, LEAST_DAYS, MOST_DAYS as MOST_KEPT, Route, RouteError, USUAL_DAYS};
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, BREAD_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
@@ -40,7 +44,9 @@ mod turns;
 mod views;
 mod workplace;
 
-use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, PALACE_LEVEL, ParcelState, Purpose, ROYAL_LEVEL, Site};
+use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, PALACE_LEVEL, ParcelState, Purpose, ROYAL_LEVEL, Site, SiteKind};
+use crate::cdlod::grounds::Fishing;
+use crate::cdlod::cargo_boats::{Ferry, Voyage};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
 use crate::climate::Climate;
 use crate::saves::Kept;
@@ -55,8 +61,10 @@ pub use turns::{RUSHES, TURN_PACES, TURN_SPEEDS, Tempo};
 use turns::Turns;
 pub use views::Survey;
 
-/// How long a day lasts at normal speed.
+/// How long a day lasts at normal speed while a turn is played, and in real time: long enough
+/// there to follow a boat or a cart with the eye.
 pub const DAY_S: f32 = 2.0;
+pub const REAL_DAY_S: f32 = 10.0;
 pub const SPEEDS: [f32; 3] = [1.0, 3.0, 10.0];
 /// How much faster people on screen go at each: at ten times they would be a blur.
 pub const PACES: [f32; 3] = [1.0, 2.0, 4.0];
@@ -102,6 +110,8 @@ enum Tool {
     Demolish,
     /// Found a new village.
     Found,
+    /// Send the boats of the docks to a stretch of sea.
+    Fish,
 }
 
 /// A place for a new village, and what it is like there.
@@ -114,6 +124,10 @@ pub struct Spot {
 }
 
 impl Spot {
+    fn has_shore(&self) -> bool {
+        !self.place.plan.docks.is_empty()
+    }
+
     /// In a word or two.
     fn name(&self) -> String {
         let lies = match self.wooded {
@@ -122,8 +136,8 @@ impl Spot {
             0.5.. => "Thin woods",
             _ => "Open land",
         };
-        // Fish are no use without a place for a fishery.
-        let has = if self.place.by_water > 0 { self.has } else { self.has.without(Resource::Fish) };
+        // Fish are no use without a place for a dock.
+        let has = if self.has_shore() { self.has } else { self.has.without(Resource::Fish) };
         let has = resource_names(has);
         if has.is_empty() { lies.to_string() } else { format!("{lies} · {has}") }
     }
@@ -136,13 +150,16 @@ impl Spot {
     /// What there is, whatever the way there.
     pub fn land(&self) -> String {
         let (p, trees) = (&self.place, (self.wooded * 100.0).round());
-        let by_water = if p.by_water > 0 { format!(", {} by water", p.by_water) } else { String::new() };
-        format!("{}\n{} plots{by_water} · {} fields\n{trees}% wooded", self.name(), p.plan.plots.len(), p.plan.fields.len())
+        let docks = if self.has_shore() { format!(" · room for {}", ledger::many(p.plan.docks.len() as u32, "dock", "docks")) } else { String::new() };
+        format!("{}\n{} plots · {} fields{docks}\n{trees}% wooded", self.name(), p.plan.plots.len(), p.plan.fields.len())
     }
 }
 
-/// Boats at sea for each fishery.
+/// Boats at sea for each dock.
 const BOATS: usize = 2;
+
+/// How far round a fishing ground its mark is drawn, and may be clicked (m).
+const GROUND_M: f64 = 160.0;
 
 /// How well kept a ruin is, in percent: some of its walls still stand.
 const RUIN: u8 = 25;
@@ -233,12 +250,24 @@ struct Village {
     climate: Climate,
     /// How its people like things to look.
     dress: Dress,
+    /// Where its boats could fish.
+    grounds: Vec<Fishing>,
+    /// The ways by water from here to the villages there were before, by their numbers.
+    lanes: Vec<(usize, Vec<DVec2>)>,
+}
+
+/// A part of a way from one village to another: over one road, or one lane.
+struct Leg {
+    ends: [usize; 2],
+    by_water: bool,
+    /// By what it takes, as metres of track.
+    long: f64,
 }
 
 impl Village {
     fn new(number: usize, v: PlayedVillage, from: Option<(usize, Vec<DVec2>)>) -> Self {
         let bare = |site: Site| {
-            let purpose = if site.is_field { Purpose::Farmland } else { Purpose::Residential };
+            let purpose = if site.is_field() { Purpose::Farmland } else { Purpose::Residential };
             Plot { shown: ParcelState::sound(purpose, 0), site }
         };
         let name = NAMES[number % NAMES.len()];
@@ -252,6 +281,8 @@ impl Village {
             names: 0,
             climate: Climate::default(),
             dress: Climate::default().into(),
+            grounds: v.grounds,
+            lanes: Vec::new(),
         }
     }
     /// Who is to be seen here, if that has changed. The rules know only groups; here
@@ -330,9 +361,15 @@ pub struct TownPlay {
     owed: f32,
     /// The clock that people on screen go by (s).
     people_s: f64,
+    /// Where boats have goods aboard, and what, for the labels.
+    pub at_sea: Vec<(DVec2, String)>,
+    /// The course of each boat, and how many of its points it has passed.
+    pub courses: Vec<(Vec<DVec2>, usize)>,
     /// The plot of the building whose card is open.
     picked: Option<PlotId>,
     tool: Option<Tool>,
+    /// The water under the pointer, while one to fish is being chosen (`Village::grounds`).
+    ground: Option<usize>,
     /// The plot under the pointer.
     hover: Option<usize>,
     /// The names over the world are shown: of buildings, villages, and what is on the road. Without
@@ -387,7 +424,8 @@ impl TownPlay {
         Self::with(town, first)
     }
 
-    fn with(town: Town, first: PlayedVillage) -> Self {
+    fn with(mut town: Town, first: PlayedVillage) -> Self {
+        town.set_waters(waters_of(&first));
         Self::on(County::new(town), Village::new(0, first, None))
     }
 
@@ -402,8 +440,11 @@ impl TownPlay {
             speed: 0,
             owed: 0.0,
             people_s: 0.0,
+            at_sea: Vec::new(),
+            courses: Vec::new(),
             tool: None,
             hover: None,
+            ground: None,
             picked: None,
             labels: true,
             refusal: None,
@@ -550,10 +591,11 @@ impl TownPlay {
         let number = self.villages.len();
         let metres = length_m(&road);
         let seed = seed.wrapping_add(number as u64);
-        let plots = plots_of(&v, trees);
+        let (plots, waters) = (plots_of(&v, trees), waters_of(&v));
         if let Some((from, past)) = self.left.take() {
             if self.county.settle(from, past, seed, plots, has, metres).is_ok() {
-                self.villages.push(Village::new(number, v, Some((past.unwrap_or(from), road))));
+                self.county.towns[number].set_waters(waters);
+                self.add_village(v, Some((past.unwrap_or(from), road)));
                 self.set_climate(climate);
                 let text = format!("Founded by settlers from {}. {} leads them", self.villages[from].name, self.keepers_name(number));
                 self.write(number, text, Tone::Good);
@@ -565,21 +607,34 @@ impl TownPlay {
             self.refusal = Some(cannot_found(why));
             return false;
         }
-        self.villages.push(Village::new(number, v, Some((past.unwrap_or(from), road))));
+        self.county.towns[number].set_waters(waters);
+        self.add_village(v, Some((past.unwrap_or(from), road)));
         self.set_climate(climate);
         self.write(number, format!("Founded from {}", self.villages[from].name), Tone::Good);
         self.go_to(number);
         true
     }
 
+    /// The county has a village more: this is it, with the ways that boats could take from it.
+    fn add_village(&mut self, mut v: PlayedVillage, from: Option<(usize, Vec<DVec2>)>) {
+        let number = self.villages.len();
+        let lanes = std::mem::take(&mut v.lanes);
+        let of = |settlement: usize| self.villages.iter().position(|o| o.settlement == settlement);
+        let lanes: Vec<_> = lanes.into_iter().filter_map(|(s, line)| Some((of(s)?, line))).collect();
+        for (to, line) in &lanes {
+            self.county.add_lane(*to, number, length_m(line));
+        }
+        self.villages.push(Village { lanes, ..Village::new(number, v, from) });
+    }
+
     /// There is a village at the end of `road` from the first that is not the player's.
     pub fn add_neighbour(&mut self, seed: u64, v: PlayedVillage, road: Vec<DVec2>, has: Resources, trees: impl Fn(DVec2) -> f64) {
         let number = self.villages.len();
-        let town = Town::settled(seed.wrapping_add(number as u64), plots_of(&v, trees), has);
+        let mut town = Town::settled(seed.wrapping_add(number as u64), plots_of(&v, trees), has);
+        town.set_waters(waters_of(&v));
         self.county.add_neighbour(town, length_m(&road));
-        let mut village = Village::new(number, v, Some((0, road)));
-        village.name += NEIGHBOUR;
-        self.villages.push(village);
+        self.add_village(v, Some((0, road)));
+        self.villages[number].name += NEIGHBOUR;
         self.write(0, format!("{} is your neighbour, and a merchant from there is here", self.villages[number].name), Tone::Good);
     }
 
@@ -593,18 +648,99 @@ impl TownPlay {
         self.county.towns.iter().enumerate().filter(|(k, _)| self.county.is_players(*k)).map(|(_, t)| t)
     }
 
-    /// The way that goods go from one village to another, along the roads.
-    fn way(&self, from: usize, to: usize) -> Vec<DVec2> {
-        let through = self.county.way(from, to).map_or(Vec::new(), |w| w.0);
-        let mut out = Vec::new();
-        for leg in through.windows(2) {
-            match (&self.villages[leg[0]].from, &self.villages[leg[1]].from) {
-                (_, Some((a, road))) if *a == leg[0] => out.extend(road),
-                (Some((b, road)), _) if *b == leg[1] => out.extend(road.iter().rev()),
-                _ => {}
-            }
+    /// A way over these roads and lanes, one after the other.
+    fn legs(&self, from: usize, by: &[usize]) -> Vec<Leg> {
+        let mut at = from;
+        let leg = |k: &usize| {
+            let r = self.county.roads().get(*k)?;
+            let ends = [at, r.other_end(at)?];
+            at = ends[1];
+            Some(Leg { ends, by_water: r.kind == RoadKind::Lane, long: f64::from(r.as_track()) })
+        };
+        by.iter().filter_map(leg).collect()
+    }
+
+    /// The way that goods or merchants would take now.
+    fn legs_now(&self, from: usize, to: usize) -> Vec<Leg> {
+        self.legs(from, &self.county.way_by(from, to).unwrap_or_default())
+    }
+
+    /// The line that a leg follows on the map.
+    fn line(&self, leg: &Leg) -> Vec<DVec2> {
+        let [a, b] = leg.ends;
+        let back = |line: &[DVec2]| line.iter().rev().copied().collect();
+        let (here, there) = (&self.villages[a], &self.villages[b]);
+        if leg.by_water {
+            let of = |v: &Village, to: usize| v.lanes.iter().find(|(k, _)| *k == to).map(|(_, line)| line.clone());
+            return of(here, b).or_else(|| of(there, a).map(|l| back(&l))).unwrap_or_default();
         }
-        out
+        match (&here.from, &there.from) {
+            (_, Some((k, road))) if *k == a => road.clone(),
+            (Some((k, road)), _) if *k == b => back(road),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Where on the map somebody is who has come that share of a way.
+    fn place(&self, legs: &[Leg], share: f64) -> DVec2 {
+        let mut left = legs.iter().map(|l| l.long).sum::<f64>() * share.clamp(0.0, 1.0);
+        for (k, leg) in legs.iter().enumerate() {
+            if left <= leg.long || k + 1 == legs.len() {
+                return along(&self.line(leg), left / leg.long.max(1.0));
+            }
+            left -= leg.long;
+        }
+        DVec2::ZERO
+    }
+
+    /// The stretch by road that somebody is on who has come that share of a way: the settlements
+    /// on it, and what share of it they have come. None on the water.
+    fn on_foot(&self, legs: &[Leg], share: f64) -> Option<(Vec<usize>, f64)> {
+        let mut left = legs.iter().map(|l| l.long).sum::<f64>() * share.clamp(0.0, 1.0);
+        for run in legs.chunk_by(|a, b| a.by_water == b.by_water) {
+            let long: f64 = run.iter().map(|l| l.long).sum();
+            if left <= long {
+                let towns = run.first().map(|l| l.ends[0]).into_iter().chain(run.iter().map(|l| l.ends[1]));
+                return (!run[0].by_water).then(|| (towns.map(|k| self.villages[k].settlement).collect(), left / long.max(1.0)));
+            }
+            left -= long;
+        }
+        None
+    }
+
+    /// The boats on the lanes: where each is and what it has aboard.
+    pub fn ferries(&self) -> Vec<Ferry> {
+        let dock = |k: usize| Some((self.villages[k].settlement, self.county.towns[k].harbour()?.0 as usize));
+        let open = self.county.roads().iter().enumerate().filter(|(_, r)| r.kind == RoadKind::Lane && r.is_open());
+        let now = f64::from(self.owed.clamp(0.0, 1.0));
+        let of = |(lane, r): (usize, &sim::town::roads::Road)| {
+            let boats = r.fleet().iter().enumerate().map(|(k, b)| {
+                let gone = (b.left > 0).then(|| ((f64::from(b.of - b.left) + now) / f64::from(b.of), b.of));
+                // Goods that are still on the road to its dock are not aboard yet.
+                let loaded = b.left > 0 || b.waits <= BOAT_LOADS_DAYS;
+                let aboard = self.county.aboard(lane, k);
+                let of = |g: &Good| Some((aboard.iter().filter(|s| s.0.good == *g).map(|s| s.1).sum::<u32>(), *g)).filter(|s| s.0 > 0);
+                let all: Vec<String> = Good::ALL.iter().filter_map(of).map(|(n, g)| format!("{n} {}", good_name(g).to_lowercase())).collect();
+                let days = if b.left > 0 { b.left } else { b.waits + r.at_sea() };
+                let to = self.villages[r.ends[1 - b.from]].name.trim_end_matches(NEIGHBOUR);
+                let aboard = (loaded && !all.is_empty()).then(|| format!("{} to {to}, {}", all.join(", "), ledger::many(days, "day", "days")));
+                Voyage { from: b.from, gone, aboard }
+            });
+            Some(Ferry { docks: [dock(r.ends[0])?, dock(r.ends[1])?], boats: boats.collect() })
+        };
+        open.filter_map(of).collect()
+    }
+
+    /// The roads that are cart roads or are being made into one: the settlements each joins, and
+    /// what share of it is done.
+    pub fn cart_roads(&self) -> Vec<([usize; 2], f64)> {
+        let made = |r: &sim::town::roads::Road| match r.kind {
+            RoadKind::CartRoad => Some(1.0),
+            RoadKind::Track if r.left > 0 => Some(1.0 - f64::from(r.left) / f64::from(r.metres.max(1))),
+            RoadKind::Track | RoadKind::Lane => None,
+        };
+        let of = |r| made(r).map(|share| (r.ends.map(|k| self.villages.get(k).map(|v| v.settlement)), share));
+        self.county.roads().iter().filter_map(of).filter_map(|([a, b], share)| Some(([a?, b?], share))).collect()
     }
 
     /// How much of its way a load has come, from 0 to 1.
@@ -616,10 +752,10 @@ impl TownPlay {
     /// The goods on the road, for the people who carry them.
     pub fn goods(&self) -> Vec<Consignment> {
         let goods = self.county.shipments().iter().map(|s| {
-            let through = self.county.way(s.from, s.to).map_or(Vec::new(), |w| w.0);
-            Consignment {
-                towns: through.into_iter().map(|k| self.villages[k].settlement).collect(),
-                share: self.come(s),
+            let (towns, share) = self.on_foot(&self.legs(s.from, &s.way), self.come(s))?;
+            Some(Consignment {
+                towns,
+                share,
                 freight: match s.good {
                     Good::Grain => Freight::Grain,
                     Good::Wood => Freight::Wood,
@@ -629,9 +765,9 @@ impl TownPlay {
                     Good::Bread | Good::Beer | Good::Cider | Good::Tools | Good::Crafts => Freight::Fruit,
                     Good::Stone | Good::Iron => Freight::Grain,
                 },
-            }
+            })
         });
-        goods.collect()
+        goods.flatten().collect()
     }
 
     /// How much of their way a merchant has come. Those in a village are at its end.
@@ -646,12 +782,9 @@ impl TownPlay {
     /// The merchants, for the map.
     pub fn merchants(&self) -> Vec<Caravan> {
         let all = self.county.merchants().iter().zip(0..);
-        let caravan = |(m, id): (&Merchant, u32)| Caravan {
-            id,
-            towns: self.county.way(m.from, m.to).map_or(Vec::new(), |w| w.0).into_iter().map(|k| self.villages[k].settlement).collect(),
-            share: self.merchant_come(m),
-            market: m.is_in().map(|k| self.villages[k].hearth),
-            laden: m.load() > 0,
+        let caravan = |(m, id): (&Merchant, u32)| {
+            let (towns, share) = self.on_foot(&self.legs_now(m.from, m.to), self.merchant_come(m)).unwrap_or_default();
+            Caravan { id, towns, share, market: m.is_in().map(|k| self.villages[k].hearth), laden: m.load() > 0 }
         };
         all.map(caravan).collect()
     }
@@ -733,6 +866,11 @@ impl TownPlay {
                 let day = self.county.towns[0].tick;
                 self.tell(day, format!("It is done, as you decreed: {}", hall::lower_first(&decrees::decree_name(d))), Tone::Good);
             }
+            for (kind, [a, b]) in news.roads {
+                let name = |k: usize| self.villages[k].name.trim_end_matches(NEIGHBOUR);
+                let text = if kind == RoadKind::Lane { format!("A new boat sails between {} and {}", name(a), name(b)) } else { format!("The road from {} to {} is a cart road now. Goods go {CARTS_GO_FURTHER} times as fast", name(a), name(b)) };
+                self.write(if self.county.is_players(a) { a } else { b }, text, Tone::Good);
+            }
             for d in news.delivered {
                 if !self.county.is_players(d.to) {
                     let text = format!("{} got {} {}, and paid {}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase(), coins(d.pays));
@@ -784,10 +922,44 @@ impl TownPlay {
         out
     }
 
-    /// How many fishing boats are out off each settlement: some for each fishery.
-    pub fn boats(&self) -> Vec<(usize, usize)> {
-        let of = |t: &Town| t.finished(BuildingKind::Fishery).count() * BOATS;
-        self.villages.iter().zip(&self.county.towns).map(|(v, t)| (v.settlement, of(t))).collect()
+    /// How many fishing boats each settlement has out, and round where: some for each dock with
+    /// anybody to sail them, wherever they are sent.
+    pub fn boats(&self) -> Vec<(usize, usize, DVec2)> {
+        let of = |v: &Village, t: &Town| {
+            let ground = t.fishes().and_then(|w| v.grounds.iter().find(|g| g.parcel == w.id.0))?;
+            let docks = t.finished(BuildingKind::Dock).count() * BOATS;
+            Some((v.settlement, docks.min(t.workers(Job::Fisher) as usize), ground.at))
+        };
+        self.villages.iter().zip(&self.county.towns).filter_map(|(v, t)| of(v, t)).collect()
+    }
+
+    /// The water under the pointer, of those that boats from here can fish.
+    fn ground_near(&self, at: DVec2) -> Option<usize> {
+        let away = |g: &Fishing| g.at.distance(at);
+        let all = self.villages[self.here].grounds.iter().enumerate();
+        all.filter(|(_, g)| away(g) < GROUND_M).min_by(|a, b| away(a.1).total_cmp(&away(b.1))).map(|(k, _)| k)
+    }
+
+    /// Marks the waters there are to fish, while one is being chosen or a dock's card is open.
+    fn mark_grounds(&self, painter: &egui::Painter, pen: Pen, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+        let picks = self.tool == Some(Tool::Fish);
+        let at_dock = self.picked.and_then(|p| self.town().building_on(p)).is_some_and(|(_, b)| b.kind == BuildingKind::Dock);
+        if !(picks || at_dock && self.tool.is_none()) {
+            return;
+        }
+        let now = self.town().fishes().map(|w| w.id);
+        for (k, (g, w)) in self.villages[self.here].grounds.iter().zip(waters_of_all(&self.villages[self.here].grounds)).enumerate() {
+            let chosen = now == Some(w.id);
+            if !picks && !chosen {
+                continue;
+            }
+            let hot = self.ground == Some(k);
+            let ring: Vec<_> = (0..48).map(|i| to_screen(g.at + DVec2::from_angle(f64::from(i) * std::f64::consts::TAU / 48.0) * GROUND_M)).collect();
+            let colour = if chosen { GOOD } else { FREE };
+            painter.add(egui::Shape::convex_polygon(ring, colour.gamma_multiply(if hot { 0.35 } else { 0.15 }), egui::Stroke::new(if hot { 3.0 } else { 1.5 }, colour)));
+            let text = format!("{} meat a day for each dock, {:.1} km{}", w.catch().of(BuildingKind::Dock.output()), g.metres / 1000.0, if chosen { ". Boats fish here" } else { "" });
+            label(painter, pen, to_screen(g.at), text, if chosen { Tone::Good } else { Tone::Trade });
+        }
     }
 
     pub fn people_s(&self) -> f64 {
@@ -802,6 +974,7 @@ impl TownPlay {
 
     fn note(&mut self, village: usize, e: Event) {
         let (text, tone) = match e {
+            Event::Finished { kind: BuildingKind::Dock, .. } if self.county.towns[village].boats_lie_idle() && !self.county.towns[village].fishing_waters().is_empty() => ("Dock finished. Click it to send its boats out to fish".to_string(), Tone::Good),
             Event::Finished { kind, .. } => (format!("{} finished", building_name(kind)), Tone::Good),
             Event::WorkshopReady { kind } => (format!("{} behind a townhouse is ready", workplace::yard_name(kind)), Tone::Good),
             Event::RanOut { good } => (format!("The village ran out of {}", good_name(good).to_lowercase()), Tone::Poor),
@@ -875,8 +1048,9 @@ impl TownPlay {
             }
         }
         self.point_at_towns(at);
+        self.ground = at.filter(|_| self.tool == Some(Tool::Fish)).and_then(|at| self.ground_near(at));
         // A new village is no matter of plots.
-        let Some(p) = at.filter(|_| self.tool != Some(Tool::Found) && !self.desk.away) else {
+        let Some(p) = at.filter(|_| !matches!(self.tool, Some(Tool::Found | Tool::Fish)) && !self.desk.away) else {
             self.hover = None;
             return;
         };
@@ -887,7 +1061,7 @@ impl TownPlay {
         self.hover = under.max_by_key(|k| {
             let plot = &self.plots()[*k];
             let built = self.town().building_on(plot.id()).is_some();
-            (self.is_usable(plot), built, !plot.site.is_field, std::cmp::Reverse(*k))
+            (self.is_usable(plot), built, !plot.site.is_field(), std::cmp::Reverse(*k))
         });
     }
 
@@ -896,7 +1070,7 @@ impl TownPlay {
         match self.tool {
             Some(Tool::Build(kind)) => self.town().can_build(p.id(), kind).is_ok(),
             Some(Tool::Demolish) => self.town().can_demolish(p.id()).is_ok(),
-            Some(Tool::Found) | None => false,
+            Some(Tool::Found | Tool::Fish) | None => false,
         }
     }
 
@@ -919,16 +1093,28 @@ impl TownPlay {
             }
         }
         let Some(tool) = self.tool else { return self.pick() };
+        if tool == Tool::Fish {
+            if let Some(g) = self.ground.and_then(|k| self.villages[self.here].grounds.get(k)) {
+                let water = Some(WaterId(g.parcel));
+                self.order(Command::Fish { water });
+                self.tool = None;
+                // Back to the dock it was chosen from.
+                let dock = self.picked.and_then(|p| self.plots().iter().find(|o| o.id() == p)).map(|p| p.site.middle);
+                self.go_to_place(dock.unwrap_or(self.home()));
+            }
+            return;
+        }
         let Some(at) = self.hover else { return };
         let plot = self.plots()[at].id();
         self.order(match tool {
             Tool::Build(kind) => Command::Build { plot, kind },
             Tool::Demolish => Command::Demolish { plot },
-            Tool::Found => return,
+            Tool::Found | Tool::Fish => return,
         });
     }
 
     pub fn put_tool_away(&mut self) {
+        self.ground = None;
         self.tool = None;
         self.picked = None;
         self.refusal = None;
@@ -994,6 +1180,7 @@ impl TownPlay {
         if self.desk.away {
             return;
         }
+        self.mark_grounds(painter, pen, &to_screen);
         let outline = |p: &Plot| p.site.outline.iter().map(|c| to_screen(*c)).collect::<Vec<_>>();
         for (k, plot) in self.plots().iter().enumerate() {
             let on = self.town().building_on(plot.id()).map(|(_, b)| b);
@@ -1047,6 +1234,7 @@ impl TownPlay {
     /// `far` off every village has its name with how many live there and how happy they are, and
     /// goods are left out. Names and goods are only there while `labels` is on.
     pub fn far_overlay(&self, painter: &egui::Painter, pen: Pen, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+        self.courses_mark(painter, &to_screen);
         // The parcels next door.
         rated_ground(painter, &self.search.ratings, &to_screen);
         for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate().filter(|_| self.labels) {
@@ -1094,15 +1282,33 @@ impl TownPlay {
             return;
         }
         for (k, s) in self.county.shipments().iter().enumerate() {
-            let at = along(&self.way(s.from, s.to), self.come(s));
+            let legs = self.legs(s.from, &s.way);
+            // Those on the water are read where the boat is.
+            if self.on_foot(&legs, self.come(s)).is_none() {
+                continue;
+            }
+            let at = self.place(&legs, self.come(s));
             // Loads sent together would lie on each other.
             let same = |o: &&Shipment| (o.from, o.to, o.left) == (s.from, s.to, s.left);
             let row = self.county.shipments()[..k].iter().filter(same).count();
             let text = format!("{} {} to {}", s.amount, good_name(s.good).to_lowercase(), self.villages[s.to].name);
             label(painter, pen, to_screen(at) + egui::vec2(0.0, row as f32 * 20.0), text, Tone::Trade);
         }
+        for (at, text) in &self.at_sea {
+            label(painter, pen, to_screen(*at) + egui::vec2(0.0, 34.0), text.clone(), Tone::Trade);
+        }
+        for (k, l) in self.county.waiting().iter().enumerate() {
+            let row = self.county.waiting()[..k].iter().filter(|o| o.from == l.from).count();
+            let text = format!("{} {} wait for the road to {}", l.amount, good_name(l.good).to_lowercase(), self.villages[l.to].name);
+            // Under the village, clear of its name and the merchants over it.
+            label(painter, pen, to_screen(self.villages[l.from].hearth) + egui::vec2(0.0, 45.0 + row as f32 * 20.0), text, Tone::Trade);
+        }
         for (k, m) in self.county.merchants().iter().enumerate() {
-            let on_road = || along(&self.way(m.from, m.to), self.merchant_come(m));
+            // Nobody is seen aboard a boat.
+            if m.left > 0 && self.on_foot(&self.legs_now(m.from, m.to), self.merchant_come(m)).is_none() {
+                continue;
+            }
+            let on_road = || self.place(&self.legs_now(m.from, m.to), self.merchant_come(m));
             let at = m.is_in().map_or_else(on_road, |k| self.villages[k].hearth);
             // Several may be in a village: over its name, and clear of the people at the fire.
             let same = |o: &&Merchant| m.left == 0 && (o.to, o.left) == (m.to, 0);
@@ -1113,12 +1319,35 @@ impl TownPlay {
         }
     }
 
+    /// The courses of the boats, dotted faintly over the water: clearer ahead of them than behind.
+    fn courses_mark(&self, painter: &egui::Painter, to_screen: &impl Fn(DVec2) -> egui::Pos2) {
+        const APART: f32 = 17.0;
+        // The points are 5 m apart.
+        const BOAT: usize = 5;
+        for (points, passed) in &self.courses {
+            let mut last = None::<egui::Pos2>;
+            for (k, p) in points.iter().enumerate() {
+                let at = to_screen(*p);
+                // As far apart whatever the scale, and none under the boat.
+                if last.is_some_and(|l| l.distance(at) < APART) || k.abs_diff(*passed) < BOAT {
+                    continue;
+                }
+                last = Some(at);
+                if painter.clip_rect().contains(at) {
+                    let strength = if k > *passed { 0.7 } else { 0.28 };
+                    painter.circle_filled(at, 2.2, egui::Color32::WHITE.gamma_multiply(strength));
+                }
+            }
+        }
+    }
+
     /// Whether a kind of building is any good to this village: the player has come to it, the parcel
     /// has what it needs, and for a cider press there is fruit, from here or elsewhere.
     fn has_use_for(&self, k: BuildingKind) -> bool {
         let t = self.town();
         let fruit = || t.has(Resource::Fruit) || t.stock().get(Good::Fruit) > 0 || t.places(Job::CiderMaker) > Some(0);
-        k.stage() <= t.stage() && k.needs().is_none_or(|r| t.has(r)) && (k != BuildingKind::CiderPress || fruit())
+        let shore = k != BuildingKind::Dock || self.plots().iter().any(|p| p.site.kind == SiteKind::Shore);
+        shore && k.stage() <= t.stage() && k.needs().is_none_or(|r| t.has(r)) && (k != BuildingKind::CiderPress || fruit())
     }
 }
 
@@ -1129,15 +1358,27 @@ fn plots_of(v: &PlayedVillage, trees: impl Fn(DVec2) -> f64) -> Vec<sim::town::P
         let at = (s.middle - v.hearth).round();
         sim::town::Plot {
             id: PlotId(s.parcel as u32),
-            ground: if s.is_field { Ground::Field } else { Ground::Village },
+            ground: match s.kind {
+                SiteKind::Plot => Ground::Village,
+                SiteKind::Field => Ground::Field,
+                SiteKind::Shore => Ground::Shore,
+            },
             at: (at.x as i32, at.y as i32),
             trees: Permille::new((trees(s.middle).clamp(0.0, 1.0) * 1000.0).round() as u16),
-            by_water: s.by_water,
             within: s.within.map(|f| PlotId(f as u32)),
             spare_m2: s.spare_m2.round() as u32,
         }
     };
     v.sites.iter().map(plot).collect()
+}
+
+/// The waters that boats from a village can fish, as the rules know them.
+fn waters_of(v: &PlayedVillage) -> Vec<Water> {
+    waters_of_all(&v.grounds)
+}
+
+fn waters_of_all(grounds: &[Fishing]) -> Vec<Water> {
+    grounds.iter().map(|g| Water { id: WaterId(g.parcel), metres: g.metres.round() as u32 }).collect()
 }
 
 /// What it takes to found a village, in words.
@@ -1192,8 +1433,12 @@ pub fn plan(painter: &egui::Painter, s: &Spot, can_be: bool, to_screen: impl Fn(
     for s in &p.streets {
         painter.add(egui::Shape::line(on_screen(s), egui::Stroke::new(3.0, egui::Color32::from_rgb(235, 220, 190))));
     }
-    for (plot, by_water) in &p.plots {
-        let colour = of(if *by_water { WATER } else { FREE });
+    for (hut, path) in &p.docks {
+        painter.add(egui::Shape::line(on_screen(path), egui::Stroke::new(2.0, of(WATER))));
+        painter.add(egui::Shape::convex_polygon(on_screen(hut), of(WATER).gamma_multiply(0.45), egui::Stroke::new(1.0, of(WATER))));
+    }
+    for plot in &p.plots {
+        let colour = of(FREE);
         painter.add(egui::Shape::convex_polygon(on_screen(plot), colour.gamma_multiply(0.45), egui::Stroke::new(1.0, colour)));
     }
     painter.add(egui::Shape::convex_polygon(on_screen(&p.green), of(FAIR).gamma_multiply(0.7), egui::Stroke::new(1.5, of(FAIR))));
@@ -1207,6 +1452,26 @@ pub fn no_room(why: NoRoom) -> String {
         NoRoom::Cramped(plots, fields) => format!("Too cramped: {plots} of the {LEAST_PLOTS} plots and {fields} of the {LEAST_FIELDS} fields it takes"),
         NoRoom::Road => "There is a road in the way".into(),
         NoRoom::Unreached => "No road can get here".into(),
+    }
+}
+
+fn not_improved(why: ImproveError) -> String {
+    match why {
+        ImproveError::NotYours => "It is not your village".into(),
+        ImproveError::NoRoad => "No road goes straight there".into(),
+        ImproveError::Done => "It is one already, or soon will be".into(),
+        ImproveError::NotEnough { good, needs } => format!("It takes {needs} {}", good_name(good).to_lowercase()),
+    }
+}
+
+fn no_boat(why: BoatError) -> String {
+    match why {
+        BoatError::NotYours => "It is not your village".into(),
+        BoatError::NoLane => "No water that carries boats goes there".into(),
+        BoatError::NoDock => "That takes a finished dock at both ends".into(),
+        BoatError::Busy => "One is being built".into(),
+        BoatError::Enough => format!("{MOST_BOATS} are as many as the docks can take"),
+        BoatError::NotEnough { good, needs } => format!("It takes {needs} {}", good_name(good).to_lowercase()),
     }
 }
 
@@ -1301,7 +1566,7 @@ fn look(b: &Building, ruin: bool, hall: Option<&Hall>) -> ParcelState {
         BuildingKind::AnimalFarm => (Purpose::Pasture, 100),
         BuildingKind::WoodcuttersHut => (Purpose::Woodcutter, 100),
         BuildingKind::HuntsmansCabin => (Purpose::Huntsman, 100),
-        BuildingKind::Fishery => (Purpose::Fishery, 100),
+        BuildingKind::Dock => (Purpose::Fishery, 100),
         BuildingKind::Church => (Purpose::Church, 100),
         BuildingKind::TradingPost => (Purpose::Market, 100),
         // At its lowest it is the cottage that it is made out of.
@@ -1379,7 +1644,7 @@ fn building_name(k: BuildingKind) -> &'static str {
         BuildingKind::AnimalFarm => "Animal farm",
         BuildingKind::WoodcuttersHut => "Woodcutter's hut",
         BuildingKind::HuntsmansCabin => "Huntsman's cabin",
-        BuildingKind::Fishery => "Fishery",
+        BuildingKind::Dock => "Dock",
         BuildingKind::Church => "Church",
         BuildingKind::TradingPost => "Trading post",
         BuildingKind::Townhouse => "Townhouse",
@@ -1412,7 +1677,7 @@ fn building_hint(k: BuildingKind) -> String {
             let most = match k {
                 BuildingKind::WoodcuttersHut => ", less where there are fewer trees".to_string(),
                 BuildingKind::HuntsmansCabin => ", a tenth less for each building near it. Hunted too hard, the game is gone for good".to_string(),
-                BuildingKind::Fishery => ". Only in parcels by the sea, on a plot by a river or the shore".to_string(),
+                BuildingKind::Dock => " once you have sent its boats somewhere to fish, less from further off. Only where the water carries boats: the sea, a lake, or a river 20 m wide".to_string(),
                 BuildingKind::Orchard => {
                     let too = k.makes_too().map_or(String::new(), |(g, n)| format!(", and {n} {}", good_name(g).to_lowercase()));
                     format!("{too}. Only in parcels with warm summers")
@@ -1586,6 +1851,7 @@ fn refusal(why: CommandError, t: &Town) -> String {
         CommandError::PlotTaken(_) => "Something already stands there".into(),
         CommandError::WrongGround(Ground::Field) => "That needs a field outside the village".into(),
         CommandError::WrongGround(Ground::Village) => "That needs a plot by a street".into(),
+        CommandError::WrongGround(Ground::Shore) => "That needs a shore with water that carries boats".into(),
         CommandError::NoResource(Resource::Fish) => "That needs fish: only parcels by the sea have it".into(),
         CommandError::NoResource(Resource::Hunt) => "There is nothing to hunt here: only parcels with a large forest have game, until it is hunted out".into(),
         CommandError::NoResource(Resource::Fruit) => "Fruit trees do not do well here: only parcels with warm summers have them".into(),
@@ -1598,7 +1864,8 @@ fn refusal(why: CommandError, t: &Town) -> String {
         CommandError::NoSpareLand(_) => format!("There is too little land behind this house: a yard takes {LEAST_LAND} m²"),
         CommandError::NoTownhouse(_) => "Only a finished townhouse has a workshop behind it".into(),
         CommandError::NobodyRises => "No peasant here is happy and can read, to live in it. Churches and schoolhouses teach".into(),
-        CommandError::NotByWater => "That needs a plot by water: a river, a lake or the sea".into(),
+        CommandError::NoDock => "That takes a finished dock for the boats".into(),
+        CommandError::OutOfReach(_) => "No boat from here gets there in time to fish".into(),
         CommandError::NotUrban(_) => "That takes an urbanised field".into(),
         CommandError::NoSmallPlots(_) => "There is no room for a lane with plots in that field".into(),
         CommandError::SmallPlotsTaken(_) => "Take down everything on its small plots first".into(),
@@ -1627,12 +1894,12 @@ pub(crate) mod tests {
     /// Six plots in a row, then three fields behind them.
     pub(super) fn villages() -> (PlayedVillage, PlayedVillage) {
         let site = |parcel: usize| {
-            let is_field = parcel > 6;
-            let c = DVec2::new(parcel as f64 * 20.0, if is_field { 100.0 } else { 0.0 });
+            let kind = if parcel > 6 { SiteKind::Field } else { SiteKind::Plot };
+            let c = DVec2::new(parcel as f64 * 20.0, if kind == SiteKind::Field { 100.0 } else { 0.0 });
             let corners = [(-8.0, -8.0), (8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)];
-            Site { parcel, is_field, within: None, middle: c, by_water: false, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec(), spare_m2: if parcel == 1 { 300.0 } else { 60.0 } }
+            Site { parcel, kind, within: None, middle: c, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec(), spare_m2: if parcel == 1 { 300.0 } else { 60.0 } }
         };
-        let village = |settlement| PlayedVillage { settlement, hearth: DVec2::ZERO, parcel: None, sites: (1..10).map(site).collect() };
+        let village = |settlement| PlayedVillage { settlement, hearth: DVec2::ZERO, parcel: None, grounds: Vec::new(), lanes: Vec::new(), sites: (1..10).map(site).collect() };
         (village(0), village(4))
     }
 
@@ -1669,11 +1936,11 @@ pub(crate) mod tests {
         p.advance(100.0);
         assert_eq!(p.town().tick, 0, "it starts paused");
         p.paused = false;
-        (0..100).for_each(|_| p.advance(0.1));
-        assert!((4..=5).contains(&p.town().tick), "{} days in 10 s", p.town().tick);
+        (0..500).for_each(|_| p.advance(0.1));
+        assert!((4..=5).contains(&p.town().tick), "{} days in 50 s", p.town().tick);
         let was = p.town().tick;
         p.speed = 1;
-        (0..100).for_each(|_| p.advance(0.1));
+        (0..500).for_each(|_| p.advance(0.1));
         assert!((14..=15).contains(&(p.town().tick - was)));
         let was = p.town().tick;
         p.advance(1000.0);
@@ -1790,7 +2057,7 @@ pub(crate) mod tests {
         desk.frame(&mut p, Vec::new());
         assert!(p.paused);
         p.go_on(2);
-        wait(&mut p, 10);
+        wait(&mut p, 50);
         assert!(p.today() > 140, "{}", p.today());
     }
 
@@ -2064,9 +2331,82 @@ pub(crate) mod tests {
         let mut desk = Desk::new(890.0, 1_800.0);
         desk.click(&mut p, "50", 0.0);
         let sent: Vec<_> = p.county.shipments().iter().map(|s| (s.from, s.to, s.good, s.amount)).collect();
-        assert_eq!(sent, [(0, 1, Good::Grain, 50)]);
+        assert_eq!(sent, [(0, 1, Good::Grain, 30)], "what a track carries in a day");
         let text = read_ledger(&mut p);
-        assert!(text.contains("On the road") && text.contains("50 grain to Millbrook"), "{text}");
+        assert!(text.contains("On the road") && text.contains("30 grain to Millbrook"), "{text}");
+        assert!(text.contains("Waiting for the road") && text.contains("20 grain to Millbrook"), "{text}");
+        assert!(text.contains("30 a day, full today"), "{text}");
+        let had = p.county.towns[0].stock().get(Good::Grain);
+        desk.click(&mut p, "Call off", 0.0);
+        assert_eq!((p.county.waiting().len(), p.county.towns[0].stock().get(Good::Grain)), (0, had + 20));
+    }
+
+    #[test]
+    fn a_track_is_made_a_cart_road_from_the_page_of_the_merchants() {
+        let mut p = play_trading();
+        assert!(read_ledger(&mut p).contains("Track, "));
+        assert_eq!(p.cart_roads(), []);
+        let mut stock = Stock::new(640, 480, 160);
+        stock.add(Good::Stone, 100);
+        p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 16, stock);
+        let mut desk = Desk::new(890.0, 1_800.0);
+        desk.click(&mut p, "Make a cart road", 0.0);
+        let road = *p.county.road(0, 1).expect("a road");
+        assert_eq!((road.kind, road.left), (RoadKind::Track, road.metres));
+        assert!(read_ledger(&mut p).contains("ready in "));
+        assert_eq!(p.cart_roads().len(), 1);
+        p.go_on(0);
+        pass(&mut p, road.days_to_make());
+        assert_eq!(p.cart_roads()[0].1, 1.0);
+        let text = read_ledger(&mut p);
+        assert!(text.contains("Cart road, "), "{text}");
+        assert!(p.log.iter().any(|t| t.text.contains("is a cart road now")));
+    }
+
+    #[test]
+    fn a_boat_is_built_from_the_page_of_the_merchants_and_carries_goods() {
+        let mut p = play_trading();
+        assert!(!read_ledger(&mut p).contains("By water"));
+        // Round by the sea it is 3 km.
+        let sea = vec![DVec2::ZERO, DVec2::new(1_500.0, 900.0), DVec2::new(3_000.0, 0.0)];
+        p.county.add_lane(0, 1, length_m(&sea));
+        p.villages[1].lanes.push((0, sea));
+        let text = read_ledger(&mut p);
+        assert!(text.contains("By water to") && text.contains("Needs a dock at both ends"), "{text}");
+        assert_eq!(p.ferries(), []);
+        let mut stock = Stock::new(640, 480, 160);
+        stock.add(Good::Wood, 200);
+        for k in 0..2 {
+            let mut plots = plots_of(&villages().0, |_| 1.0);
+            let shore = sim::town::Plot { id: PlotId(77), ground: Ground::Shore, at: (90, 0), ..plots[0] };
+            plots.push(shore);
+            let mut t = Town::with(1, plots, 16, stock);
+            for (kind, plot) in [(BuildingKind::Dock, PlotId(77)), (BuildingKind::TradingPost, PlotId(5))] {
+                t.apply(&Command::Build { plot, kind }).expect("room");
+            }
+            t.buildings.iter_mut().for_each(|(_, b)| b.work = b.kind.labour());
+            p.county.towns[k] = t;
+        }
+        p.go_on(0);
+        pass(&mut p, 1);
+        let mut desk = Desk::new(890.0, 1_800.0);
+        let text = read_ledger(&mut p);
+        assert!(text.contains("No boat yet"), "{text}");
+        desk.click(&mut p, "Build a boat", 0.0);
+        assert!(read_ledger(&mut p).contains("boat in "));
+        p.go_on(0);
+        pass(&mut p, BOAT_DAYS);
+        assert!(p.log.iter().any(|t| t.text.contains("A new boat sails between")));
+        let [f] = &p.ferries()[..] else { panic!("one lane") };
+        assert_eq!((&f.boats[..], f.docks[0].1), (&[Voyage { from: 0, gone: None, aboard: None }][..], 77));
+        p.county.send(0, 1, Good::Grain, 20).expect("by boat");
+        let boat = |p: &TownPlay| p.ferries()[0].boats[0].clone();
+        assert_eq!((boat(&p).gone, boat(&p).aboard), (None, Some("20 grain to Millbrook, 7 days".into())));
+        pass(&mut p, 3);
+        p.advance(REAL_DAY_S / 2.0);
+        assert_eq!((boat(&p).gone, boat(&p).aboard), (Some((2.5 / 6.0, 6)), Some("20 grain to Millbrook, 4 days".into())));
+        assert!(read_ledger(&mut p).contains("1 at sea"));
+        assert_eq!(p.goods(), [], "nobody carries it on the water");
     }
 
     #[test]
@@ -2104,6 +2444,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_town_is_kept_stocked_from_the_page_of_the_merchants() {
+        let mut p = play_trading();
+        let mut desk = Desk::new(890.0, 1_800.0);
+        desk.click(&mut p, "Keep", 0.0);
+        let r = p.county.routes()[0];
+        assert_eq!((r.from, r.to, r.good, r.days, r.by_keeper), (0, 1, Good::Grain, USUAL_DAYS, false));
+        let text = read_ledger(&mut p);
+        assert!(text.contains("Of standing routes") && text.contains("Millbrook: 30 days of grain") && text.contains("from "), "{text}");
+        desk.click(&mut p, "+", 0.0);
+        assert_eq!((p.refusal.clone(), p.county.routes()[0].days), (None, 40));
+        p.county.end_route(0);
+        assert!(!read_ledger(&mut p).contains("Of standing routes"));
+    }
+
+    #[test]
     fn what_a_neighbour_asks_for_can_be_sent() {
         let mut p = play_asked();
         let r = p.county.requests()[0];
@@ -2117,7 +2472,9 @@ pub(crate) mod tests {
         }
         desk.click(&mut p, &button, 0.0);
         let sent: Vec<_> = p.county.shipments().iter().map(|s| (s.to, s.good, s.amount, s.pays)).collect();
-        assert_eq!(sent, [(1, r.good, r.amount, r.amount * r.pays)]);
+        assert_eq!(sent, [(1, r.good, 30, 30 * r.pays)], "what a track carries in a day");
+        let waits: u32 = p.county.waiting().iter().map(|l| l.amount).sum();
+        assert_eq!(waits, r.amount - 30);
         assert!(read_ledger(&mut p).contains("all of it is on the way"));
         pass(&mut p, 9);
         assert!(p.log.iter().any(|l| l.text.contains("and paid")), "{:?}", p.log);
@@ -2190,13 +2547,13 @@ pub(crate) mod tests {
         for (_, b) in p.county.towns[0].buildings.iter_mut() {
             b.work = b.kind.labour();
         }
-        p.advance(DAY_S);
+        p.advance(REAL_DAY_S);
         p
     }
 
     fn pass(p: &mut TownPlay, days: u32) {
         for _ in 0..days {
-            p.advance(DAY_S);
+            p.advance(REAL_DAY_S);
             p.end_moment();
         }
     }
@@ -2257,8 +2614,8 @@ pub(crate) mod tests {
     }
 
     fn a_spot(at: DVec2, has: Resources) -> Spot {
-        let plan = Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), fields: Vec::new() };
-        let place = VillagePlace { hearth: at, parcel: Some(5), plan, road_m: Some(1_200.0), by_stream: false, by_water: 0 };
+        let plan = Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), docks: Vec::new(), fields: Vec::new() };
+        let place = VillagePlace { hearth: at, parcel: Some(5), plan, road_m: Some(1_200.0), by_stream: false };
         Spot { place, has, wooded: 0.0 }
     }
 
@@ -2654,13 +3011,13 @@ pub(crate) mod tests {
             desk.settle(&mut p);
             assert!(!says(&desk.frame(&mut p, Vec::new()), "Keep two"), "{width}");
             p.paused = false;
-            p.advance(5.0);
+            p.advance(2.5 * REAL_DAY_S);
             let day = p.town().tick;
             assert!(day > 0, "nothing holds the game up");
 
             p.turn_up_ambitions();
             desk.settle(&mut p);
-            p.advance(5.0);
+            p.advance(2.5 * REAL_DAY_S);
             assert_eq!(p.town().tick, day, "it waits while they choose");
             desk.click(&mut p, "×", 0.0);
             desk.settle(&mut p);
@@ -2687,7 +3044,7 @@ pub(crate) mod tests {
             assert!(says(&now, "Your ambitions"), "{now:?}");
             desk.click(&mut p, "Put them down", 0.0);
             assert!(!says(&desk.frame(&mut p, Vec::new()), "Your ambitions"), "{width}");
-            p.advance(5.0);
+            p.advance(2.5 * REAL_DAY_S);
             assert_eq!(p.town().tick, 2);
         }
     }
@@ -2718,7 +3075,7 @@ pub(crate) mod tests {
         desk.click(&mut p, "Carry on in it", 0.0);
         assert!(!p.cards_wait());
         p.paused = false;
-        p.advance(5.0);
+        p.advance(2.5 * REAL_DAY_S);
         assert!(p.town().tick > 0, "the world goes on");
     }
 
@@ -3216,7 +3573,7 @@ pub(crate) mod tests {
         let mut p = play_five();
         p.paused = false;
         p.court.crown_told = false;
-        p.advance(DAY_S);
+        p.advance(REAL_DAY_S);
         p
     }
 
@@ -3234,9 +3591,9 @@ pub(crate) mod tests {
             let mut p = play_towns();
             // As it is by default: on a phone the ledger lies over most cards.
             (p.open, p.paused, p.rank) = (true, false, Rank::Town);
-            p.advance(DAY_S);
+            p.advance(REAL_DAY_S);
             let day = p.today();
-            p.advance(DAY_S);
+            p.advance(REAL_DAY_S);
             assert_eq!(p.today(), day, "no day passes behind it");
             let mut desk = Desk::new(width, height);
             let screen = told(&mut desk, &mut p);
@@ -3250,7 +3607,7 @@ pub(crate) mod tests {
             assert_eq!((agreed.dues, agreed.stores), (sim::town::charter::Dues::Heavy, sim::town::charter::Stores::Shared));
             desk.click(&mut p, "Carry on", 0.0);
             assert!(!told(&mut desk, &mut p).contains("You lead a confederation"));
-            p.advance(DAY_S);
+            p.advance(REAL_DAY_S);
             assert!(p.today() > day && !p.has_moment(), "it is shown once");
         }
     }
@@ -3260,7 +3617,7 @@ pub(crate) mod tests {
         for (width, height) in WINDOWS {
             let mut p = play_five();
             (p.open, p.paused, p.court.crown_told) = (true, false, false);
-            p.advance(DAY_S);
+            p.advance(REAL_DAY_S);
             let mut desk = Desk::new(width, height);
             assert!(told(&mut desk, &mut p).contains("Will you wear a crown?"));
             desk.click(&mut p, "Raise the crown", 0.0);
@@ -3309,7 +3666,7 @@ pub(crate) mod tests {
         let mut later = play_offered();
         desk.click(&mut later, "Not now", 0.0);
         assert!(!told(&mut desk, &mut later).contains("Raise the crown"));
-        later.advance(DAY_S);
+        later.advance(REAL_DAY_S);
         assert!(!later.has_moment(), "it is offered once");
 
         desk.click(&mut p, "Raise the crown", 0.0);
@@ -3362,10 +3719,10 @@ pub(crate) mod tests {
         }
         p.county.raise_crown("Westmark", 1, 0).expect("towns enough");
         p.paused = false;
-        p.advance(DAY_S);
+        p.advance(REAL_DAY_S);
         // The kingdom has its own screen first.
         p.end_moment();
-        p.advance(DAY_S);
+        p.advance(REAL_DAY_S);
         p
     }
 
@@ -3803,7 +4160,7 @@ pub(crate) mod tests {
             p.order(Command::SetPosts { job, count });
         }
         p.paused = false;
-        (0..20).for_each(|_| p.advance(DAY_S));
+        (0..20).for_each(|_| p.advance(REAL_DAY_S));
         p
     }
 
@@ -3855,11 +4212,11 @@ pub(crate) mod tests {
     fn goods_go_along_the_road_either_way() {
         let p = play_two();
         assert_eq!(p.county.days(0, 1), Some(8), "1500 m at 200 a day");
-        let way = p.way(0, 1);
+        let way = p.line(&p.legs_now(0, 1)[0]);
         assert_eq!(along(&way, 0.0), DVec2::ZERO);
         assert_eq!(along(&way, 0.5), DVec2::new(750.0, 0.0));
         assert_eq!(along(&way, 1.0), DVec2::new(1_000.0, 500.0));
-        assert_eq!(along(&p.way(1, 0), 0.0), DVec2::new(1_000.0, 500.0));
+        assert_eq!(p.place(&p.legs_now(1, 0), 0.0), DVec2::new(1_000.0, 500.0));
     }
 
     #[test]
@@ -3871,7 +4228,7 @@ pub(crate) mod tests {
         assert_eq!(m[0].towns.len(), 2);
         p.paused = false;
         let mut shares = Vec::new();
-        for _ in 0..200 {
+        for _ in 0..1_000 {
             p.advance(0.1);
             p.end_moment();
             shares.push(p.merchants()[0].share);
@@ -3880,6 +4237,30 @@ pub(crate) mod tests {
         // Never back along a way, but for the start of the next.
         assert!(shares.windows(2).all(|s| s[1] >= s[0] || s[0] == 1.0), "{shares:?}");
         assert_eq!(list(&Stock::new(3, 40, 0)), "40 wood, 3 grain");
+    }
+
+    #[test]
+    fn water_to_fish_is_chosen_from_far_off() {
+        let mut v = villages().0;
+        v.sites[5].kind = SiteKind::Shore;
+        v.grounds = vec![Fishing { parcel: 3, at: DVec2::new(0.0, 700.0), metres: 700.0 }, Fishing { parcel: 4, at: DVec2::new(-2_000.0, 0.0), metres: 2_100.0 }];
+        let dock = v.sites[5].middle;
+        let mut p = TownPlay::new(1, v, Resources::default(), |_| 1.0);
+        p.set_tempo(Tempo::RealTime);
+        p.order(Command::Build { plot: PlotId(6), kind: BuildingKind::Dock });
+        assert_eq!(p.refusal, None);
+        p.county.towns[0].buildings.iter_mut().for_each(|(_, b)| b.work = b.kind.labour());
+        p.picked = Some(PlotId(6));
+        p.choose_water();
+        let (middle, half_m) = p.take_wide_view().expect("a view of them all");
+        assert!(p.take_wide_view().is_none(), "once is enough");
+        assert!(half_m > FAR_M && p.villages[0].grounds.iter().all(|g| (g.at - middle).abs().max_element() < half_m), "{middle} {half_m}");
+        p.look_at(View { middle, half_m, corners: [middle; 4] });
+        assert_eq!(p.tool, Some(Tool::Fish), "it is still in hand");
+        p.point_at(Some(DVec2::new(-1_900.0, 0.0)));
+        p.click();
+        assert_eq!(p.town().fishes().map(|w| w.id), Some(WaterId(4)));
+        assert_eq!((p.tool, p.take_view()), (None, Some(dock)), "and back at the dock");
     }
 
     #[test]
@@ -3897,12 +4278,13 @@ pub(crate) mod tests {
         let place = VillagePlace {
             hearth: DVec2::new(1_000.0, 0.0),
             parcel: Some(6),
-            plan: Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), fields: Vec::new() },
+            plan: Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), docks: Vec::new(), fields: Vec::new() },
             road_m: Some(900.0),
             by_stream: false,
-            by_water: 1,
         };
-        let spot = Spot { place, has: Resources::default().and(Resource::Fish), wooded: 0.9 };
+        let mut spot = Spot { place, has: Resources::default().and(Resource::Fish), wooded: 0.9 };
+        assert_eq!(spot.name(), "In the woods", "with nowhere for a dock, the fish are out of reach");
+        spot.place.plan.docks.push((Vec::new(), Vec::new()));
         assert_eq!(spot.name(), "In the woods · fish");
         p.add_spot(spot);
         assert_eq!(p.next_parcel().map(|n| n.1.0), Some(6), "there may be more in it");
@@ -3939,8 +4321,8 @@ pub(crate) mod tests {
         }
         assert_eq!(p.wants_trial(), Some(at));
         let spot = |road_m| {
-            let plan = Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), fields: Vec::new() };
-            let place = VillagePlace { hearth: at, parcel: Some(5), plan, road_m, by_stream: false, by_water: 0 };
+            let plan = Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), docks: Vec::new(), fields: Vec::new() };
+            let place = VillagePlace { hearth: at, parcel: Some(5), plan, road_m, by_stream: false };
             Some(Spot { place, has: Resources::default(), wooded: 0.0 })
         };
         p.tried(at, spot(None), Some(NoRoom::Cramped(3, 9)));
@@ -4013,7 +4395,7 @@ pub(crate) mod tests {
         p.founded(1, PlayedVillage { settlement: 7, ..villages().1 }, road, Resources::default(), Climate::default(), |_| 1.0);
         assert_eq!((p.here, p.villages.len(), p.refusal.as_deref()), (2, 3, None));
         assert_eq!(p.county.way(0, 2), Some((vec![0, 1, 2], 1_900)));
-        assert_eq!(p.way(0, 2).len(), 5);
+        assert_eq!(p.legs_now(0, 2).iter().map(|l| p.line(l).len()).sum::<usize>(), 5);
         assert_eq!(p.town().population(), FIRST_PEOPLE);
     }
 }
