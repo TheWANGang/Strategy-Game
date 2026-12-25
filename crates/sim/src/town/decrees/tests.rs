@@ -56,7 +56,7 @@ fn a_decree_is_carried_out_in_every_town_the_same_way_each_time() {
         c.decree(Decree::Each(BuildingKind::Church)).expect("made");
         c.decree(Decree::Firewood).expect("made");
         c.decree(Decree::Tax(Permille::new(150))).expect("made");
-        let events = live(&mut c, 400);
+        let events = live(&mut c, 540);
         (c, events)
     };
     let (c, events) = run();

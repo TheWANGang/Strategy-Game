@@ -146,3 +146,22 @@ fn a_keeper_whose_route_is_ended_lets_it_be() {
     assert!(c.end_route(k));
     assert!(!set_up(&mut c, 50), "for a while");
 }
+
+#[test]
+fn days_are_counted_by_what_is_used_up() {
+    let mut t = Town::settled(1, plots(), super::super::hall::tests::land());
+    (0..20).for_each(|_| _ = t.step(&[]));
+    t.add_stock(Good::Grain, 2_000);
+    let before = t.stock().get(Good::Grain);
+    let mut made = 0;
+    for _ in 0..FAIR_DAYS {
+        made += t.flow(Good::Grain).0;
+        t.step(&[]);
+    }
+    let used = before + made - t.stock().get(Good::Grain);
+    let says = t.uses(Good::Grain);
+    assert!(
+        says * 2 > used && says < used * 2,
+        "{says} said, {used} used"
+    );
+}

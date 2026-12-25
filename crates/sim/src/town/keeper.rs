@@ -9,7 +9,7 @@ use super::balance::keeper::*;
 use super::county::County;
 use super::decrees::Decree;
 use super::hall::{Aim, Duty, Hall, Order, Person, Trait, Why};
-use super::market::{FIRST_PRICE, FIRST_TAX};
+use super::market::{FAIR_DAYS, FIRST_PRICE, FIRST_TAX};
 use super::routes::{Going, USUAL_DAYS};
 use super::yard::WORKSHOP_PLACES;
 use super::{
@@ -422,7 +422,14 @@ impl County {
         let loads = loads.filter_map(|(to, good)| {
             let there = &self.towns[to];
             let at_least = if good == Good::Wood { WOOD_TO_BUILD } else { 0 };
-            let short = there.population() > 0 && there.is_short(&[good], days, at_least);
+            // Whoever has none of a good uses none, and lacks it all the same.
+            let to_live = good == Good::Wood || Good::FOOD.contains(&good);
+            let nearly_out = || {
+                let (uses, has) = (there.uses(good), there.stock().get(good));
+                has * 2 < uses && there.flow(good).0 * FAIR_DAYS < uses
+            };
+            let short = there.is_short(&[good], days, at_least) || to_live && nearly_out();
+            let short = short && there.population() > 0;
             // One route is enough, unless whoever sends has nothing left.
             let mut routes = self.routes().iter();
             let is_kept = routes.any(|r| {

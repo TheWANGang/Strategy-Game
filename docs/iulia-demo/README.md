@@ -564,7 +564,7 @@ Merchants carry their own goods, which do not count. Labels show how far goods h
 traders are only for show: goods travel much faster than anybody walks.
 
 A **standing route** keeps a village stocked with 10 to 120 days of a good, 30 to begin with. It counts what is there and
-on its way, and allows for the days the way takes. It never sends what the sender's own people use in 30 days, what
+on its way, and allows for the days the way takes. It never sends what the sender's own people use in 30 days, what is decreed to be in store, what
 its settlers will take, or what another route is to keep there. Nothing waits for the road: what cannot go today stays
 in stock. When a village leaves, its routes stop until you start them again. The rules are in
 [`routes.rs`](../../crates/sim/src/town/routes.rs).

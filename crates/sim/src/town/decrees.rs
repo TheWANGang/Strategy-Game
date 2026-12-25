@@ -62,7 +62,7 @@ impl Decree {
     }
 
     /// How many days' worth it asks people to have in store.
-    const fn days(self) -> u32 {
+    pub(super) const fn days(self) -> u32 {
         match self {
             Self::Food => FOOD_DAYS,
             Self::Firewood => FIREWOOD_DAYS,

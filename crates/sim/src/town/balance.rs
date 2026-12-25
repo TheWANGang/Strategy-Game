@@ -363,6 +363,8 @@ pub mod routes {
     pub const LEAST_DAYS: u32 = 10;
     pub const USUAL_DAYS: u32 = 30;
     pub const MOST_DAYS: u32 = 120;
+    /// With so much of a good for each of them people have as much of it as they want.
+    pub(in crate::town) const PLENTY_EACH: u32 = 10;
     /// Less than this is not worth a load, unless little is needed at all.
     pub(in crate::town) const LEAST_SENT: u32 = 10;
 }
