@@ -942,6 +942,9 @@ impl TownPlay {
                 let water = Some(WaterId(g.parcel));
                 self.order(Command::Fish { water });
                 self.tool = None;
+                // Back to the dock it was chosen from.
+                let dock = self.picked.and_then(|p| self.plots().iter().find(|o| o.id() == p)).map(|p| p.site.middle);
+                self.go_to_place(dock.unwrap_or(self.home()));
             }
             return;
         }
@@ -3657,6 +3660,30 @@ pub(crate) mod tests {
         // Never back along a way, but for the start of the next.
         assert!(shares.windows(2).all(|s| s[1] >= s[0] || s[0] == 1.0), "{shares:?}");
         assert_eq!(list(&Stock::new(3, 40, 0)), "40 wood, 3 grain");
+    }
+
+    #[test]
+    fn water_to_fish_is_chosen_from_far_off() {
+        let mut v = villages().0;
+        v.sites[5].kind = SiteKind::Shore;
+        v.grounds = vec![Fishing { parcel: 3, at: DVec2::new(0.0, 700.0), metres: 700.0 }, Fishing { parcel: 4, at: DVec2::new(-2_000.0, 0.0), metres: 2_100.0 }];
+        let dock = v.sites[5].middle;
+        let mut p = TownPlay::new(1, v, Resources::default(), |_| 1.0);
+        p.set_tempo(Tempo::RealTime);
+        p.order(Command::Build { plot: PlotId(6), kind: BuildingKind::Dock });
+        assert_eq!(p.refusal, None);
+        p.county.towns[0].buildings.iter_mut().for_each(|(_, b)| b.work = b.kind.labour());
+        p.picked = Some(PlotId(6));
+        p.choose_water();
+        let (middle, half_m) = p.take_wide_view().expect("a view of them all");
+        assert!(p.take_wide_view().is_none(), "once is enough");
+        assert!(half_m > FAR_M && p.villages[0].grounds.iter().all(|g| (g.at - middle).abs().max_element() < half_m), "{middle} {half_m}");
+        p.look_at(View { middle, half_m, corners: [middle; 4] });
+        assert_eq!(p.tool, Some(Tool::Fish), "it is still in hand");
+        p.point_at(Some(DVec2::new(-1_900.0, 0.0)));
+        p.click();
+        assert_eq!(p.town().fishes().map(|w| w.id), Some(WaterId(4)));
+        assert_eq!((p.tool, p.take_view()), (None, Some(dock)), "and back at the dock");
     }
 
     #[test]
