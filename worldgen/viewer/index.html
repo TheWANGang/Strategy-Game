@@ -5,21 +5,94 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>World viewer</title>
   <link rel="icon" href="data:,">
-  <link data-trunk rel="rust" data-wasm-opt="z" data-bin="worldgen-viewer">
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #090a12; color: #ccd; font-family: system-ui, sans-serif; }
     #viewer { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
-    #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 2em; }
+    #loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 2em; box-sizing: border-box; background: #090a12; }
+    #loading[hidden] { display: none; }
+    #loading p { margin: .5em; max-width: 34em; overflow-wrap: anywhere; }
+    #loading small { color: #889; }
+    #loading button { font: inherit; padding: .5em 1.2em; margin-top: 1em; }
+    .spin { width: 28px; height: 28px; border: 3px solid #334; border-top-color: #ccd; border-radius: 50%; animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(1turn); } }
   </style>
+  <script>
+    // The notice over the viewer until the world shows, and what went wrong if it never does.
+    // Runs before the viewer's own script, so that it also catches that one failing.
+    window.viewerPage = (() => {
+      const get = (id) => document.getElementById(id);
+      let started = false, shown = false, dead = false, waiting = 'Loading the world viewer…', slow = 0;
+      const say = () => { if (get('stage') && !dead) get('stage').textContent = waiting; };
+      const page = {
+        stage(what) {
+          started = true;
+          if (what === waiting) return;
+          waiting = what;
+          say();
+          clearTimeout(slow);
+          slow = setTimeout(() => { if (!dead) get('detail').textContent = 'Still working. A first visit can take a minute.'; }, 15000);
+        },
+        ready() {
+          if (dead) return;
+          shown = true;
+          clearTimeout(slow);
+          get('loading').hidden = true;
+        },
+        failed(why) {
+          if (dead) return;
+          dead = true;
+          const show = () => {
+            get('loading').hidden = false;
+            get('spin').hidden = true;
+            get('stage').textContent = navigator.gpu
+              ? (shown ? 'The viewer has stopped.' : 'The viewer could not start.')
+              : 'This viewer needs a browser with WebGPU: recent Chrome or Edge, Firefox 141+ on Windows, or Safari 26.';
+            get('detail').textContent = String(why).slice(0, 400);
+            get('again').hidden = false;
+          };
+          get('loading') ? show() : addEventListener('DOMContentLoaded', show);
+        },
+        // Fetches the page anew, past whatever copy the browser holds.
+        async reload() {
+          try { await fetch(location.href, { cache: 'reload' }); } catch {}
+          location.reload();
+        },
+      };
+      // An out-of-date copy of this page asks for files that a newer build has replaced.
+      const missing = (why) => {
+        if (started || dead) return;
+        let last = 0;
+        try {
+          last = Number(sessionStorage.getItem('viewer-reloaded'));
+          sessionStorage.setItem('viewer-reloaded', Date.now());
+        } catch { last = Date.now(); }
+        if (Date.now() - last > 60000) { dead = true; page.reload(); } else page.failed(why);
+      };
+      const trouble = (e, why) => {
+        if (e instanceof WebAssembly.RuntimeError) page.failed(why);
+        else if (!started) missing(why);
+      };
+      addEventListener('error', (e) => {
+        if (e.target instanceof HTMLScriptElement || e.target instanceof HTMLLinkElement) missing('A file of the viewer could not be loaded.');
+        else if (e.target === window) trouble(e.error, e.message);
+      }, true);
+      addEventListener('unhandledrejection', (e) => trouble(e.reason, String(e.reason)));
+      addEventListener('DOMContentLoaded', () => {
+        say();
+        get('again').onclick = page.reload;
+      });
+      return page;
+    })();
+  </script>
+  <link data-trunk rel="rust" data-cargo-profile="web" data-wasm-opt="z" data-bin="worldgen-viewer">
 </head>
 <body>
   <canvas id="viewer"></canvas>
-  <div id="loading"><p>Loading the world viewer…</p></div>
-  <script>
-    if (!navigator.gpu) {
-      document.getElementById('loading').innerHTML =
-        '<p>This viewer needs a browser with <b>WebGPU</b>: recent Chrome or Edge, Firefox 141+ on Windows, or Safari 26.</p>';
-    }
-  </script>
+  <div id="loading">
+    <div id="spin" class="spin"></div>
+    <p id="stage">Loading the world viewer…</p>
+    <p><small id="detail"></small></p>
+    <button id="again" hidden>Reload</button>
+  </div>
 </body>
 </html>

@@ -637,43 +637,19 @@ impl CdlodRenderer {
             &scene_bgl,
             forest::MoverLight { shader: &mover_light_shader, groups: [&light_bgl, things.lit_layout()] },
         );
-        let light_pipeline = |label, entry, group: &wgpu::BindGroupLayout, constants: &[(&str, f64)]| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(&light_bgl), Some(group)],
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &light_shader,
-                    entry_point: Some("vs_light"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &light_shader,
-                    entry_point: Some(entry),
-                    targets: &[gbuf_target()],
-                    compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let things_light_pipeline = light_pipeline("cdlod things light pipeline", "fs_things_light", things.layout(), &[]);
-        let compose = |label, fire: bool, all: bool| {
-            let on = |b| f64::from(u8::from(b));
-            light_pipeline(label, "fs_light", things.lit_layout(), &[("AIR", on(all)), ("FIRE", on(fire)), ("DIRECT", on(all))])
-        };
+        let things_light_pipeline = light_pipeline(
+            device,
+            &light_shader,
+            [&light_bgl, things.layout()],
+            "cdlod things light pipeline",
+            "fs_things_light",
+            &[],
+        );
         let compose = Compose {
-            lean: compose("cdlod light pipeline, lean", false, false),
-            fire: compose("cdlod light pipeline, fire", true, false),
-            all: compose("cdlod light pipeline", true, true),
+            lean: Compose::pipeline(device, &light_shader, [&light_bgl, things.lit_layout()], false, false),
+            fire: Compose::pipeline(device, &light_shader, [&light_bgl, things.lit_layout()], true, false),
+            all: None,
+            shader: light_shader,
         };
 
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -797,6 +773,12 @@ impl CdlodRenderer {
 
     pub fn is_loaded(&self) -> bool {
         self.macro_view.is_some()
+    }
+
+    /// The ground is read back and the streams lie at their levels: the picture is the lasting one.
+    #[cfg(target_arch = "wasm32")]
+    pub fn is_settled(&self) -> bool {
+        self.is_loaded() && self.river_pending.is_none() && self.heights_pending.is_none()
     }
 
     pub fn reset(&mut self) {
@@ -2008,6 +1990,7 @@ impl CdlodRenderer {
             birds: (&bird_buf, bird_count),
             shadowed: [shadowed_people, shadowed_birds],
         };
+        self.forest.make_ready(device, &moving, rail_still > 0);
 
         // What the look and light of the ground depend on besides the place and the shadow map
         // (a new world, or new river levels, make the ground's store anew).
@@ -2326,6 +2309,11 @@ impl CdlodRenderer {
         });
         self.things.light(&mut encoder, &self.things_light_pipeline, &light_bg, self.prof_r(10));
         {
+            let all = self.weather.in_view(half_width_m) || !self.things.lights();
+            if all && self.compose.all.is_none() {
+                let groups = [&self.light_bgl, self.things.lit_layout()];
+                self.compose.all = Some(Compose::pipeline(device, &self.compose.shader, groups, true, true));
+            }
             let mut lpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cdlod light pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2342,9 +2330,8 @@ impl CdlodRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let all = self.weather.in_view(half_width_m) || !self.things.lights();
-            lpass.set_pipeline(if all {
-                &self.compose.all
+            lpass.set_pipeline(if let Some(all) = self.compose.all.as_ref().filter(|_| all) {
+                all
             } else if hearth[3] >= 0.5 && art_px_m <= 1.0 {
                 &self.compose.fire
             } else {
@@ -2739,12 +2726,65 @@ fn shadow_reach(sun: Vec3, cam_right: Vec3, eye_dir: Vec3, aspect: f32) -> f32 {
     (reach(right).max(reach(up)) * 1.01).max(1.45)
 }
 
+/// A pipeline of cdlod_light.wgsl that covers the picture.
+fn light_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    [light_bgl, group]: [&wgpu::BindGroupLayout; 2],
+    label: &str,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(light_bgl), Some(group)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_light"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            targets: &[gbuf_target()],
+            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+impl Compose {
+    fn pipeline(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        groups: [&wgpu::BindGroupLayout; 2],
+        fire: bool,
+        all: bool,
+    ) -> wgpu::RenderPipeline {
+        let on = |b| f64::from(u8::from(b));
+        let label = if all { "cdlod light pipeline" } else if fire { "cdlod light pipeline, fire" } else { "cdlod light pipeline, lean" };
+        light_pipeline(device, shader, groups, label, "fs_light", &[("AIR", on(all)), ("FIRE", on(fire)), ("DIRECT", on(all))])
+    }
+}
+
 /// The compose pass (cdlod_light.wgsl `fs_light`), built for what a frame can hold.
 struct Compose {
     /// Clear air, no fire near, things lit in their atlas: most frames.
     lean: wgpu::RenderPipeline,
     fire: wgpu::RenderPipeline,
-    all: wgpu::RenderPipeline,
+    /// Weather, and the closest views: made when first wanted, to keep the start short.
+    all: Option<wgpu::RenderPipeline>,
+    shader: wgpu::ShaderModule,
 }
 
 /// The view that the shadow map was last drawn for.

@@ -84,6 +84,11 @@ test that says everything in view is there, for every screen size and zoom.
 `override` constant and choose it on the CPU, as `Compose` in `src/cdlod/mod.rs` does. A branch
 that is never taken still costs registers.
 
+**Make rare pipelines when they are first needed.** Every pipeline made at start-up holds up the
+first picture, most of all in the browser. What is off by default (trains, ships, people, birds,
+weather) gets its pipelines in `Forest::make_ready` or beside its first use. What ordinary play
+always needs stays at start-up, so that nobody meets a pause.
+
 **Remember that Apple GPUs draw in tiles.** `discard` and writing depth in a fragment shader stop
 them from skipping hidden pixels, so draw such things last and small. Draw what hides the most
 first. Each extra full-screen pass loads and stores the whole picture again. Heavy vertex work
