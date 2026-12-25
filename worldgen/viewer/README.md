@@ -54,9 +54,9 @@ second at most; View > Frame cap has 60 too, which spares the battery on a faste
   the ground butterflies, thistledown, spring petals and autumn leaves (`src/cdlod/birds.rs`,
   `art/birds.wgsl`). The headless tools take `bird-kite`, `bird-kite2`, ... as a site: rook, gull,
   kite, eagle, goose, swallow, dove, starling, stork or swan.
-- View > Wagons (or `WAGONS=1`; off by default), with People on: ox-drawn wagons that ply the roads between the villages
-  (`src/cdlod/citizens_wagons.rs`, `art/wagons.wgsl`). `--cdlod-anim` and sweep shots take `wagon0`, `wagon1`, ... as a site;
-  with `RUST_LOG=info` they print when it next rests or crosses a bridge. The village demo, which has only its own roads, leaves them out.
+- Ox carts carry goods on cart roads, in the village demo (`src/cdlod/citizens_carts.rs`, `art/wagons.wgsl`).
+  In the headless tools `CARTS=1`, with `CITIZENS=1`, makes every road a cart road with all goods on it;
+  `--cdlod-anim` and sweep shots then take `cart0`, `cart1`, ... as a site.
 - `WOLVES=1` (not used in the app yet; no menu entry): packs of wolves that raid towards the villages (`src/cdlod/citizens_wolves.rs`, `art/wolves.wgsl`).
   `--cdlod-anim` and sweep shots take `pack0`, `pack1`, ... as a site; with `RUST_LOG=info` they print when the pack does what.
 
