@@ -7,6 +7,7 @@
 //! ([`super::keeper`]). What the player decreed to be in store is what the keepers' routes keep
 //! there ([`super::decrees`]).
 
+use super::balance::decrees::TO_SPARE_DAYS;
 pub use super::balance::routes::*;
 use super::county::County;
 use super::market::FAIR_DAYS;
@@ -132,7 +133,8 @@ impl County {
         let brought = here.map(|r| self.should_have(r)).max().unwrap_or(0);
         let uses = t.uses(good);
         let decreed = t.decrees().iter().filter(|d| d.stores().contains(&good));
-        let decreed = decreed.map(|d| d.days()).max().unwrap_or(0);
+        // With some to spare, as keepers see to it, or a bad day here breaks the decree.
+        let decreed = decreed.map(|d| d.days() + TO_SPARE_DAYS).max().unwrap_or(0);
         let own = uses.max(uses.saturating_mul(decreed) / FAIR_DAYS);
         let keeps = (own + t.kept_for_settlers(good)).max(building).max(brought);
         t.stock().get(good).saturating_sub(keeps)
