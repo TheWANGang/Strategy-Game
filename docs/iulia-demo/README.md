@@ -558,7 +558,7 @@ to stay behind. A road is laid between the two.
 Goods cover 200 m of road a day, by the quickest way, through other villages if need be. Sending them takes no people and
 costs nothing. A track carries 30 goods a day, both ways together. What is more than that waits in the village that
 sends it, and goes on the next days, the first sent first. The Merchants page lists what waits and lets you keep it.
-Merchants carry their own goods, which do not count. Labels show how far they have come, and traders walk the road behind them. The
+Merchants carry their own goods, which do not count. Labels show how far goods have come, and traders walk the road behind them. The
 traders are only for show: goods travel much faster than anybody walks.
 
 A new road is a **track**. The Merchants page can make it a **cart road**, for 2 wood and 3 stone per
