@@ -960,6 +960,8 @@ pub struct Village {
     pub spare_goods: [u32; Good::ALL.len()],
     /// The player's money. All villages share it ([`County`](super::county::County)).
     pub treasury: u32,
+    /// The last tick on which the player had something put up here.
+    pub placed: Option<u64>,
     /// Yesterday's.
     pub books: Books,
     /// What each job pays a day.
@@ -1030,6 +1032,7 @@ impl StateHash for Village {
         }
         h.write_u8(self.stage as u8);
         self.builds_farms.hash_into(h);
+        h.write_u64(self.placed.map_or(0, |day| day + 1));
         for days in self
             .learning
             .into_iter()

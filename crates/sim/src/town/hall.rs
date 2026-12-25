@@ -114,6 +114,9 @@ impl Aim {
 /// Of so many candidates in a thousand the first trait is that of their job.
 const TAKES_AFTER_JOB: Permille = Permille::new(700);
 
+/// Whoever has looked after a page for so many days leaves a pupil behind: three years.
+pub const TAUGHT_DAYS: u64 = 3 * super::YEAR_DAYS;
+
 /// Somebody with a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Person {
@@ -290,6 +293,12 @@ pub struct Hall {
     was_mayor: bool,
     /// The player's, so it stays when the keeper goes.
     aim: Option<Aim>,
+    /// Days the keeper has looked after some page, up to [`TAUGHT_DAYS`].
+    taught: u64,
+    /// The one of the candidates whom the last keeper taught.
+    pupil: Option<u32>,
+    /// How many have kept the hall in a row, each taught by the one before.
+    line: u32,
     /// Days that other towns have been looked after from here, up to [`super::governor::WING_DAYS`].
     pub(super) governed: u32,
     pub(super) was_governor: bool,
@@ -308,6 +317,9 @@ impl Hall {
             let_be: Vec::new(),
             was_mayor: false,
             aim: None,
+            taught: 0,
+            pupil: None,
+            line: 0,
             governed: 0,
             was_governor: false,
         }
@@ -328,6 +340,24 @@ impl Hall {
     #[must_use]
     pub fn candidates(&self) -> &[Person] {
         &self.candidates
+    }
+
+    /// The name of the candidate whom the last keeper taught.
+    #[must_use]
+    pub const fn pupil(&self) -> Option<u32> {
+        self.pupil
+    }
+
+    /// Whether the keeper has been there for long enough to have a pupil.
+    #[must_use]
+    pub const fn has_taught(&self) -> bool {
+        self.taught >= TAUGHT_DAYS
+    }
+
+    /// How many have kept the hall in a row, each taught by the one before. Zero if nobody does.
+    #[must_use]
+    pub const fn line(&self) -> u32 {
+        if self.keeper.is_some() { self.line } else { 0 }
     }
 
     /// Whether the keeper has a page, and not the player.
@@ -418,12 +448,14 @@ impl Hall {
     fn take(&mut self, who: Person, aim: Option<Aim>) {
         self.keeper = Some(who);
         self.candidates.clear();
+        (self.line, self.pupil) = (1, None);
         self.kept = [true; Duty::ALL.len()];
         self.aim = aim;
     }
 
     fn vacate(&mut self) {
         self.keeper = None;
+        (self.taught, self.pupil) = (0, None);
         self.was_mayor = false;
         self.kept = [false; Duty::ALL.len()];
         self.plans = [None; Duty::ALL.len()];
@@ -454,16 +486,26 @@ impl Town {
         let chosen = all.iter().find(|p| p.name == name).copied();
         h.keeper = Some(chosen.ok_or(CommandError::NotStanding)?);
         h.candidates.clear();
+        let is_pupil = h.pupil.take() == Some(name);
+        h.line = if is_pupil { h.line + 1 } else { 1 };
         Ok(())
     }
 
-    /// Puts the keeper out of the hall. Every page is the player's again, and others come forward.
+    /// Puts the keeper out of the hall. Every page is the player's again, and others come forward,
+    /// one of them their pupil if they were there for long enough.
     pub(super) fn dismiss(&mut self) -> Result<(), CommandError> {
         let was = *self.keeper().ok_or(CommandError::NoKeeper)?;
-        let all = self.come_forward(&[was.name]);
+        let mut all = self.come_forward(&[was.name]);
         let tick = self.tick;
         if let Some(h) = self.hall_mut() {
+            let pupil = all.last_mut().filter(|_| h.has_taught());
             h.vacate();
+            if let Some(p) = pupil {
+                if !p.is(was.traits[0]) {
+                    p.traits[1] = was.traits[0];
+                }
+                h.pupil = Some(p.name);
+            }
             (h.candidates, h.since) = (all, tick);
         }
         Ok(())
@@ -596,7 +638,7 @@ pub fn keep(w: &mut Town, events: &mut Vec<Event>) {
     if w.halls.get(e).is_none_or(waited) {
         let all = w.come_forward(&[]);
         if let Some(h) = w.halls.get_mut(e) {
-            (h.candidates, h.since) = (all, now);
+            (h.candidates, h.since, h.pupil) = (all, now, None);
         } else {
             w.halls.insert(e, Hall::new(all, now));
             if w.leader().is_none() {
@@ -619,6 +661,9 @@ pub fn keep(w: &mut Town, events: &mut Vec<Event>) {
         return;
     }
     h.let_be.retain(|(_, until)| *until > now);
+    if h.kept.contains(&true) && !h.has_taught() {
+        h.taught += 1;
+    }
     for duty in Duty::ALL {
         let days = &mut h.rooms[duty as usize];
         if h.kept[duty as usize] && *days < ROOM_DAYS {
@@ -750,6 +795,9 @@ impl StateHash for Hall {
         }
         self.was_mayor.hash_into(h);
         h.write_u8(self.aim.map_or(0, |a| a as u8 + 1));
+        h.write_u64(self.taught);
+        self.pupil.hash_into(h);
+        h.write_u32(self.line);
         h.write_u32(self.governed);
         self.was_governor.hash_into(h);
     }
