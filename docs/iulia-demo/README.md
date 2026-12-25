@@ -155,7 +155,7 @@ on one page, once you have two.
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
 | Merchants who trade between villages | Done |
-| Villages asking for goods | Done, for your villages by hand and for the neighbour by itself. Keepers do not ask yet |
+| Villages asking for goods | Done, for your villages by hand or by their keepers, and for the neighbour by itself |
 | A neighbour that runs itself | Done, one, next to the first village |
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
@@ -520,6 +520,11 @@ villages can ask.
 - Merchants load what is asked for before anything else, but still go where they earn the most. They take none of it out of a
   village that asks for it itself, and leave every village what it needs as always.
 - A request stays until all of it has arrived, from merchants or from another village of yours, or until you take it back.
+- **Keepers** who look after the page Merchants ask by themselves, once a good is below half of what there should be and somebody has
+  some to spare: enough for 30 days, and stone and wood to build with. Those who like trade ask as soon as there is less than that. What
+  nobody in the village can make comes first, but while there is too little to eat they ask for food and firewood only. They ask for up to
+  120 each of three goods, say so four days before, and drop it when it is no longer needed. The page tells their requests from yours. If
+  you ask for something yourself, or take their request back, they leave that good alone for 60 days.
 - **The neighbour** thinks about it every 30 days, from day 10 on. It asks for up to 60 each of the two goods it is shortest
   of, if it has less than a third of what it should, and only for what you could make by then. It pays as above, but offers no more than an
   eighth of its treasury for each.

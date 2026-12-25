@@ -23,7 +23,7 @@ town grows, while the player can still see to things themselves.
   the people who live there then come forward, each with a name and two traits, and the player
   chooses one to keep it. They stay a member of their group, with their job and their purse.
 - **The player hands over the ledger one page at a time,** in any order, and can take any page back
-  at once: taxes and teaching, posts, what is built, and what is sent to other villages. Nothing is
+  at once: taxes and teaching, posts, what is built, and what is sent to other villages and asked of them. Nothing is
   handed over by itself, and nothing the player could do before is taken away.
 - **Traits are policies.** A keeper goes by what people lack, what is in store and what the land
   offers, as a careful player would. Their traits tip the scale: somebody devout builds a church
@@ -38,6 +38,8 @@ town grows, while the player can still see to things themselves.
   the village is run already, not a step that has to be unlocked. The rooms stay if a page is taken
   back, and a keeper gets more done on a page that has one.
 - **Keepers follow the same rules as players.** They pay for what they build and can be refused.
+- **Keepers ask for what their town cannot make or is short of,** as the player can, and merchants bring it. A town without a quarry
+  comes to have stone houses this way with nobody at the ledger. What the player asks for is never changed.
 - **A town with a mayor founds the next one.** When it has no plots left, the mayor finds the best place next door, as somebody who knows
   the land would: many plots, something to eat and to quarry, a short road. They say so ten days before. The player can send the settlers
   at once or have them stay, and then the mayor leaves it for 120 days. It costs what founding a village by hand does.
@@ -71,6 +73,8 @@ same way on every machine.
   gave more of what it is for than none did: 37% more people, 61% more goods, 31% more money, and happiness of 84% and not 82%.
 - **Pace:** a town left to its mayor fills its first parcel in 500 to 700 days, about 20 minutes at normal speed, and sends settlers at most
   every 90 days. In our tests one town grew into four with nobody at the ledger.
+- **Towns that ask build better, not bigger:** over 1,600 days with four pairs of traits on two starts, on land where each town lacks something, there were
+  37 townhouses and not 19, with as many people as before and as happy. Merchants are few, so what is asked for can take long to come.
 - **Decrees do what they say:** over 500 days with three towns and three pairs of traits nobody left because of one. 50 houses took 150 days
   under a restless governor and 260 under a thrifty one. A full granary is the hardest, as growing towns eat what they store.
 - **The titles and numbers are first guesses,** to be settled by playing.
