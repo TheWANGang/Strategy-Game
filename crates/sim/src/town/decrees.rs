@@ -6,6 +6,8 @@
 //! town ([`super::hall::Aim`]), then a decree, and only then what a keeper would do by habit. A
 //! page that the player has kept is not touched by a decree.
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::decrees::*;
 use super::charter::Dues;
 use super::county::County;
@@ -16,7 +18,7 @@ use super::{BuildingKind, Class, Event, Good, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
 /// What the player wants of all towns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Decree {
     /// So much food in store as people eat in [`FOOD_DAYS`].
     Food,
@@ -94,7 +96,7 @@ pub enum DecreeError {
 }
 
 /// A decree that stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Standing {
     pub decree: Decree,
     /// The tick it was made on.
@@ -104,7 +106,8 @@ pub struct Standing {
 }
 
 /// What a town has been told, on the entity of the village. The county says it anew every day.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Word {
     decrees: Vec<Decree>,
     /// What whoever governs it is like, and whether their hall has a wing.

@@ -4,6 +4,8 @@
 //! any time. A kingdom can also have its council settle small matters by itself
 //! ([`super::council`]). None of it holds while there is only one town.
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::charter::*;
 use super::county::County;
 use super::crown::LONGEST_NAME;
@@ -11,7 +13,7 @@ use super::loyalty::Rank;
 use crate::ecs::{Fnv, StateHash};
 
 /// How much of its tax each town hands over.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Dues {
     /// Less comes in, and towns like it.
     Light,
@@ -36,7 +38,7 @@ impl Dues {
 }
 
 /// Whose food it is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stores {
     /// Each town's own.
     #[default]
@@ -49,7 +51,8 @@ impl Stores {
     pub const ALL: [Self; 2] = [Self::Apart, Self::Shared];
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Charter {
     /// Empty until the player has given one.
     pub name: String,

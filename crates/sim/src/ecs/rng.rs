@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use super::{Fnv, Permille, StateHash};
 
 /// The sim's seeded random generator (`SplitMix64`). It lives in the game state, so saving,
@@ -5,7 +7,7 @@ use super::{Fnv, Permille, StateHash};
 ///
 /// Provisional: which generator to use is still an open question in the sim decisions. Swap
 /// it here; nothing else depends on the algorithm.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rng {
     state: u64,
 }

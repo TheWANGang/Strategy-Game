@@ -9,6 +9,8 @@
 //! Game types live elsewhere (see [`crate::realm`]); this module knows nothing about them.
 //! [`define_world!`](crate::define_world) builds a concrete world from a list of components.
 
+use serde::{Deserialize, Serialize};
+
 mod fixed;
 mod hash;
 mod rng;
@@ -23,7 +25,7 @@ pub use store::Store;
 
 /// Identity of a thing in the world. Ids are handed out in order and never reused, so an id
 /// held by a component can go stale but never point at something else.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Entity(pub u32);
 
 impl StateHash for Entity {

@@ -13,6 +13,8 @@
 //! capital to another mayor. Whatever else puts down or stirs up a region, such as a battle, does so
 //! through [`County::stir_region`].
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::region::*;
 use super::county::County;
 use super::crown::LONGEST_NAME;
@@ -21,7 +23,7 @@ use super::palace::Grade;
 use crate::ecs::{Fnv, Permille, StateHash};
 
 /// How closely the crown rules a region.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Rule {
     /// The crown's men see to everything. The towns mind, and find it hard to rise.
     Close,
@@ -88,7 +90,7 @@ pub enum RegionError {
 }
 
 /// What there is to know of a region, besides its towns.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Region {
     /// The regional capital.
     pub seat: usize,
@@ -111,7 +113,8 @@ impl Region {
 }
 
 /// The regions, and whether there are any.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Regions {
     on: bool,
     all: Vec<Region>,
