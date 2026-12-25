@@ -21,6 +21,7 @@ use sim::town::{
 };
 
 mod ambitions;
+mod decrees;
 mod desk;
 mod hall;
 mod hand;
@@ -29,7 +30,7 @@ mod reasons;
 mod towns;
 mod workplace;
 
-use crate::cdlod::settlement::{Behind, HALL_LEVEL, ParcelState, Purpose, Site};
+use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, ParcelState, Purpose, Site};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
 use crate::climate::Climate;
 use crate::style::{Dress, Face, NARROW, Pen, Tone};
@@ -676,6 +677,10 @@ impl TownPlay {
                 let text = format!("They ask for {} {}, and pay {} for each", r.amount, good_name(r.good).to_lowercase(), coins(r.pays));
                 self.write(r.village, text, Tone::Trade);
             }
+            for d in news.done {
+                let day = self.county.towns[0].tick;
+                self.tell(day, format!("It is done, as you decreed: {}", hall::lower_first(&decrees::decree_name(d))), Tone::Good);
+            }
             for d in news.delivered {
                 if !self.county.is_players(d.to) {
                     let text = format!("{} got {} {}, and paid {}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase(), coins(d.pays));
@@ -704,7 +709,7 @@ impl TownPlay {
                 let now = match town.building_on(p.id()) {
                     Some((_, b)) => {
                         let yard = town.yard_on(p.id()).and_then(yard_look);
-                        ParcelState { yard, ..look(&b, town.is_ruin(&b), town.hall().map_or(Permille::ZERO, Hall::grown)) }
+                        ParcelState { yard, ..look(&b, town.is_ruin(&b), town.hall().map_or((Permille::ZERO, Permille::ZERO), |h| (h.grown(), h.wing()))) }
                     }
                     None => ParcelState { level: 0, yard: None, ..p.shown },
                 };
@@ -751,6 +756,8 @@ impl TownPlay {
             Event::HallGrew { duty } => (format!("The hall has a new room, for {}", duty_name(duty)), Tone::Good),
             Event::LeaderKeepsHall => (format!("The guild hall stands, and {} looks after everything here", self.keepers_name(village)), Tone::Good),
             Event::BecameMayor => (format!("{} is mayor, and the guild hall a town hall", self.keepers_name(village)), Tone::Good),
+            Event::BecameGovernor => (format!("{} is governor, and has a say in other towns", self.keepers_name(village)), Tone::Good),
+            Event::HallGrewWing => ("The hall has a new range, for the towns that are governed from here".to_string(), Tone::Good),
         };
         self.write(village, text, tone);
     }
@@ -1203,8 +1210,8 @@ fn yard_look(y: Yard) -> Option<(Behind, u8)> {
 
 /// How a building looks: what stands on its parcel, and how far it is built up.
 /// PLACEHOLDER: all of these are what the renderer happens to have; the art comes later.
-/// `grown` is how far the village's hall has come on the way to a town hall.
-fn look(b: &Building, ruin: bool, grown: Permille) -> ParcelState {
+/// `grown` is how far the village's hall has come on the way to a town hall, and then to a governor's.
+fn look(b: &Building, ruin: bool, (grown, wing): (Permille, Permille)) -> ParcelState {
     let (purpose, full) = match b.kind {
         // Further on a cottage makes way for a tall tiled house, which is no peasant's.
         BuildingKind::House => (Purpose::Residential, 45),
@@ -1230,7 +1237,7 @@ fn look(b: &Building, ruin: bool, grown: Permille) -> ParcelState {
         BuildingKind::GuildHall => (Purpose::Hall, u32::from(HALL_LEVEL)),
     };
     // A plot is pegged out as soon as it is taken.
-    let more = if b.kind == BuildingKind::GuildHall && b.is_finished() { grown.of(100 - full) } else { 0 };
+    let more = if b.kind == BuildingKind::GuildHall && b.is_finished() { grown.of(100 - full) + wing.of(u32::from(GOVERNORS_LEVEL) - 100) } else { 0 };
     let level = 1 + b.progress().of(full - 1) + more;
     ParcelState { condition: if ruin { RUIN } else { 100 }, ..ParcelState::sound(purpose, level as u8) }
 }
@@ -2205,6 +2212,62 @@ mod tests {
     }
 
     #[test]
+    fn a_mayor_is_given_towns_and_decrees_hold_in_all_of_them() {
+        use sim::town::decrees::Decree;
+        let mut p = play_towns();
+        let mut desk = Desk::new(390.0, 3_000.0);
+        p.page = Page::Hall;
+        let text = read_ledger(&mut p);
+        assert!(text.contains("Up to 3 hold in all your towns") && text.contains("Mayor"), "{text}");
+        // The others have no hall yet, so nobody could look after them.
+        assert!(!text.contains("Governor"), "{text}");
+
+        for (name, d) in [("10 more houses", Decree::Houses(10)), ("Heavy taxes", Decree::Tax(Permille::new(150))), ("Keep the fields", Decree::KeepFields)] {
+            desk.click(&mut p, name, 0.0);
+            assert_eq!(p.county.decrees().last().map(|s| s.decree), Some(d));
+        }
+        desk.click(&mut p, "Full granaries", 0.0);
+        assert_eq!(p.county.decrees().len(), 3, "no more than three");
+        // One about the same thing takes the place of the other.
+        desk.click(&mut p, "Light taxes", 0.0);
+        assert_eq!(p.county.decrees()[1].decree, Decree::Tax(Permille::new(20)));
+        assert!(read_ledger(&mut p).contains("0 of 10 built"));
+        desk.click(&mut p, "Keep the fields", 0.0);
+        assert_eq!(p.county.decrees().len(), 2);
+
+        let seat = p.keepers_name(0);
+        put_up_halls(&mut p);
+        assert!(read_ledger(&mut p).contains("Governor\nNobody"), "{}", read_ledger(&mut p));
+        p.county.give(2, 0).expect("given");
+        pass(&mut p, 1);
+        let text = read_ledger(&mut p);
+        assert!(text.contains(&format!("Governor {seat}")) && text.contains(&format!("{seat} of {}", p.villages[0].name)), "{text}");
+        assert!(p.log.iter().any(|l| l.text.contains("is governor")), "{:?}", p.log.last());
+        p.go_to(2);
+        p.page = Page::Hall;
+        assert!(read_ledger(&mut p).contains("is governor here, and it is run their way"));
+        p.go_to(0);
+        assert!(read_ledger(&mut p).contains(&format!("They govern {} too.", p.villages[2].name)));
+        pass(&mut p, sim::town::governor::WING_DAYS);
+        let level = here(p.changes()).into_iter().find(|c| c.1.purpose == Purpose::Hall).map(|c| c.1.level);
+        assert_eq!(level, Some(GOVERNORS_LEVEL));
+    }
+
+    /// A hall in every town that has none.
+    fn put_up_halls(p: &mut TownPlay) {
+        for k in p.our_numbers() {
+            let t = &mut p.county.towns[k];
+            if t.hall().is_none() {
+                let kind = BuildingKind::GuildHall;
+                let free = t.plots.iter().find(|(_, p)| p.ground == Ground::Village && t.building_on(p.id).is_none()).map(|(e, _)| e);
+                let b = t.spawn();
+                t.buildings.insert(b, Building { kind, plot: free.expect("room"), work: kind.labour() });
+            }
+        }
+        pass(p, 1);
+    }
+
+    #[test]
     fn a_peasant_village_is_shown_as_it_was() {
         let mut p = play();
         let text = read_ledger(&mut p);
@@ -2861,6 +2924,20 @@ mod tests {
                     p.open_page(page);
                     shoot(&mut p, &format!("pc-towns-{page:?}"), usual, PC);
                 }
+                let mut governed = play_towns();
+                put_up_halls(&mut governed);
+                for k in governed.our_numbers().into_iter().skip(1) {
+                    governed.county.give(k, 0).expect("given");
+                }
+                for d in [sim::town::decrees::Decree::Food, sim::town::decrees::Decree::Houses(10)] {
+                    governed.county.decree(d).expect("made");
+                }
+                governed.page = Page::Hall;
+                governed.open_page(Page::Hall);
+                shoot(&mut governed, "phone-governor", usual, PHONE);
+                governed.look_at(over(500.0, 250.0, 2_000.0));
+                governed.open_page(Page::Hall);
+                shoot(&mut governed, "pc-governor", usual, PC);
                 p.look_at(over(30_000.0, 0.0, 300.0));
                 p.set_land(Some(Land { parcel: 7, has: Resources::default().and(Resource::Stone).and(Resource::Fish), climate: Climate::Boreal, town: None, beside: vec![0, 1] }));
                 shoot(&mut p, "pc-land", usual, PC);
