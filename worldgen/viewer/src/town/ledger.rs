@@ -960,11 +960,12 @@ impl TownPlay {
         if others.contains(&self.send_to) {
             self.sending(ui, pen, &others);
         }
-        if self.is_ours() && self.villages.len() > 1 && !self.is_at_all() {
-            self.asking(ui, pen);
-        }
+        self.waiting(ui, pen);
         if self.is_ours() && !self.is_at_all() {
             self.of_roads(ui, pen);
+        }
+        if self.is_ours() && self.villages.len() > 1 && !self.is_at_all() {
+            self.asking(ui, pen);
         }
         let days = |n: u32| many(n, "day", "days");
         let loads = self.county.shipments();
@@ -979,7 +980,6 @@ impl TownPlay {
             }
             pen.space(ui, 12.0);
         }
-        self.waiting(ui, pen);
         pen.band(ui, "Of merchants", Part::Merchants);
         let hint = format!("One comes with every village you found, and one is from your neighbour. They buy what a village can do without where it is cheap, up to {CARRIES} goods at a time, and sell it to you where it is dear. They keep {} coins to trade with and spend the rest.", MERCHANTS_PURSE / COIN);
         for m in self.county.merchants() {
