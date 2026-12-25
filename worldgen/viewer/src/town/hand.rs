@@ -171,6 +171,14 @@ impl Plan {
         }
     }
 
+    /// A button in the corner of the plate, to choose later.
+    pub fn close(&self, ui: &mut Ui, pen: Pen) -> bool {
+        let (at, wide) = self.title;
+        let k = if self.one_at_a_time { 0.85 } else { self.k };
+        let corner = Rect::from_min_size(at + vec2(wide / 2.0 - 42.0 * k, 8.0 * k), Vec2::splat(34.0 * k));
+        ui.put(corner, egui::Button::new(pen.at(k).rich("×", Face::Bold, 20.0))).on_hover_text("Choose later (Esc)").clicked()
+    }
+
     pub fn bar(&self, ui: &mut Ui, pen: Pen, inside: impl FnOnce(&mut Ui, Pen)) {
         let (at, wide) = self.bar;
         let pen = pen.at(if self.one_at_a_time { (wide / 400.0).clamp(0.85, 1.0) } else { self.k });

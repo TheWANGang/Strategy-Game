@@ -36,8 +36,8 @@ To build the browser version yourself, see the
 
 ## How to play
 
-First you are dealt four secret ambitions and keep two. The first to fulfil both ends the game, and a bell rings
-whenever anybody fulfils one. Most cannot be fulfilled yet, and say so.
+You can play for secret ambitions: press the cards by the clock, and keep two of four. The first to fulfil both ends the game, and
+a bell rings whenever anybody fulfils one. Most cannot be fulfilled yet, and say so, so the game does not ask you to.
 
 The game starts paused, with one village: 8 peasants, 2 houses and some supplies. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
@@ -52,7 +52,7 @@ its merchant is already in your village.
 | V, or one of your towns' banners at the top | Go to the next town, or to that one |
 | Click a town from far off, or the map | Go there |
 | R | Back to the middle of this one |
-| C, or the cards by the clock | Look at your two ambitions |
+| C, or the cards by the clock | Choose your two ambitions, or look at them |
 | Click a building in the drawer, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
 | The cog by the clock | Settings: the interface's size, its style, ending the demo |
@@ -60,8 +60,8 @@ its merchant is already in your village.
 
 The tabs on the left are People, Work, Stores, Merchants and Chronicle. A guild hall adds one. The buildings are in the drawer
 below them. The panel over them is about the town in the middle of the view, and everything takes that town's style, which for
-now goes by its climate. Zoom out and it sums up all your towns, with
-a balance sheet of what each earns, who lives there, how many can read and how happy they are; click a town's name in it to go there. Go close to land where nobody lives, and a card says what is
+now goes by its climate. Zoom out and it sums up all your towns, and the tab
+Balance sheet shows what each earns, who lives there, how many can read and how happy they are; click a town's name in it to go there. Go close to land where nobody lives, and a card says what is
 there and which towns a new one would be joined to.
 
 On a narrow window, as on a phone, all this is in a ledger on the right instead, which L folds away.
