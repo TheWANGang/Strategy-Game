@@ -75,7 +75,7 @@ impl Trait {
             Some(Job::Priest | Job::Teacher) => Self::Devout,
             Some(Job::Fisher | Job::Crafter) => Self::Trader,
             Some(Job::Hunter | Job::Woodcutter | Job::TreeKeeper) => Self::Woods,
-            Some(Job::Brewer | Job::Bartender | Job::CiderMaker) => Self::OpenHanded,
+            Some(Job::Baker | Job::Brewer | Job::Bartender | Job::CiderMaker) => Self::OpenHanded,
             None => Self::Restless,
         }
     }
