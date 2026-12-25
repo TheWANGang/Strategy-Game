@@ -170,7 +170,7 @@ pub fn run_visual_eval(args: &[String]) -> Result<(), String> {
     renderer.set_recipe(super::tools::recipe(&preset, seed));
 
     let zooms: [(&str, f32, f32); 5] = [
-        ("superclose", 70.0, 36.0), // exact MIN_HALF_W_M max viewer zoom
+        ("superclose", 70.0, 36.0),
         ("vclose", 180.0, 36.0),
         ("close", 400.0, 36.0),
         ("mid", 1400.0, 36.0),

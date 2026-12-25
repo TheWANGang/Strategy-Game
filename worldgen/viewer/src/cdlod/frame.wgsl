@@ -33,7 +33,7 @@ fn ground_band() -> f32 {
 
 // The ground's dabs are never finer than this (m), the smallest dab of everything (DAB_MIN_M
 // in mod.rs).
-const GROUND_PX_MIN_M: f32 = 0.0833; // GROUND_PX_MIN_M in ground.rs
+const GROUND_PX_MIN_M: f32 = 0.0365; // GROUND_PX_MIN_M in ground.rs
 
 // The side of a dab in screen pixels: ART_SCALE, and more once the view is so close that a dab
 // that size would be smaller than DAB_MIN_M (mod.rs). Everything drawn in dabs uses this one
