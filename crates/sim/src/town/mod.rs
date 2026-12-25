@@ -121,6 +121,8 @@ pub enum Command {
     HandOver { duty: hall::Duty, on: bool },
     /// Tell the keeper not to do what they mean to do next on a page.
     Strike { duty: hall::Duty },
+    /// What the keeper should work towards on every page they have, or nothing in particular.
+    Guide { aim: Option<hall::Aim> },
 }
 
 /// Why a command was refused. A refused command changes nothing.
@@ -444,6 +446,7 @@ impl Town {
             Command::Dismiss => self.dismiss()?,
             Command::HandOver { duty, on } => self.hand_over(duty, on)?,
             Command::Strike { duty } => self.strike(duty)?,
+            Command::Guide { aim } => self.guide(aim)?,
         }
         Ok(())
     }
