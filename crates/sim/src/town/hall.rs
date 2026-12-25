@@ -256,6 +256,14 @@ impl Matter {
     }
 }
 
+/// How soon a keeper turns to the next thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pace {
+    Slow,
+    Usual,
+    Quick,
+}
+
 /// The hall of a village, on the entity of its building: it is gone when that is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hall {
@@ -410,11 +418,11 @@ impl Hall {
     }
 
     /// The plan for a page is done with, whether it came to anything or not.
-    pub(super) fn is_done(&mut self, duty: Duty, now: u64, well_governed: bool) {
-        let rests = if well_governed || self.room(duty) == Permille::ONE {
-            RESTS_DAYS_IN_ROOM
-        } else {
-            RESTS_DAYS
+    pub(super) fn is_done(&mut self, duty: Duty, now: u64, pace: Pace) {
+        let rests = match pace {
+            Pace::Slow => DRAGS_DAYS,
+            Pace::Usual if self.room(duty) < Permille::ONE => RESTS_DAYS,
+            Pace::Usual | Pace::Quick => RESTS_DAYS_IN_ROOM,
         };
         self.plans[duty as usize] = None;
         self.rests[duty as usize] = now + rests;
@@ -674,9 +682,9 @@ impl Town {
                 return;
             }
             let done = order.command().is_some_and(|c| self.carry_out(c).is_ok());
-            let governed = self.is_well_governed();
+            let pace = self.pace();
             if let Some(h) = self.hall_mut() {
-                h.is_done(duty, now, governed);
+                h.is_done(duty, now, pace);
             }
             if done {
                 events.push(Event::Kept { order, why });

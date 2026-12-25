@@ -398,9 +398,9 @@ impl County {
                     }
                     _ => false,
                 };
-                let governed = self.towns[from].is_well_governed();
+                let pace = self.towns[from].pace();
                 if let Some(h) = self.towns[from].hall_mut() {
-                    h.is_done(Duty::Merchants, now, governed);
+                    h.is_done(Duty::Merchants, now, pace);
                 }
                 if sent {
                     let (order, why) = (plan.order, plan.why);
@@ -420,7 +420,7 @@ impl County {
         let here = &self.towns[from];
         let who = here.runs_it()?;
         let days = Town::puts_by(who);
-        if !self.trades(from) {
+        if !self.trades(from) || !self.is_players(from) {
             return None;
         }
         let others = (0..self.towns.len()).filter(|k| *k != from && self.is_players(*k));
