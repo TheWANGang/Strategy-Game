@@ -104,6 +104,7 @@ impl TownPlay {
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
         self.building_card(ctx, pen);
+        self.settlers_card(ctx, pen);
         self.ambitions(ctx, pen);
         asks
     }
@@ -111,6 +112,7 @@ impl TownPlay {
     pub(super) fn page_is_here(&self, page: Page) -> bool {
         match page {
             Page::Building => self.is_ours(),
+            Page::Hall if self.is_at_all() => self.ours().any(|t| t.hall().is_some()),
             Page::Hall => self.is_ours() && self.town().hall().is_some(),
             _ => true,
         }
@@ -264,7 +266,7 @@ impl TownPlay {
         }
         self.title(ui, pen);
         self.choose_village(ui, pen);
-        if self.is_ours() {
+        if self.is_ours() || self.is_at_all() {
             self.money(ui, pen);
         } else {
             pen.space(ui, 6.0);
@@ -277,7 +279,12 @@ impl TownPlay {
         let mut rest = ui.available_rect_before_wrap();
         rest.max.y = foot;
         let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt(("page", self.page as usize)));
-        egui::ScrollArea::vertical().id_salt((self.page as usize, self.here)).auto_shrink(false).show(&mut body, |ui| {
+        egui::ScrollArea::vertical().id_salt((self.page as usize, self.here, self.is_at_all())).auto_shrink(false).show(&mut body, |ui| {
+            if self.is_at_all() && self.page != Page::Chronicle {
+                self.page_of_all(ui, pen);
+                pen.space(ui, 16.0);
+                return;
+            }
             self.keepers_strip(ui, pen);
             match self.page {
                 Page::People => self.people(ui, pen),
@@ -306,19 +313,20 @@ impl TownPlay {
             let inside = Rect::from_min_max(rect.min + vec2(7.0, 7.0) * k, rect.max - vec2(7.0, 7.0) * k - vec2(p.width, p.width));
             painter.rect_stroke(inside, 0.0, Stroke::new(3.0 * k, trim), egui::StrokeKind::Inside);
         }
-        let name = self.villages[self.here].name.trim_end_matches(NEIGHBOUR);
+        let all = self.is_at_all();
+        let name = if all { "Your towns" } else { self.villages[self.here].name.trim_end_matches(NEIGHBOUR) };
         let (first, rest) = name.split_at(name.chars().next().map_or(0, char::len_utf8));
         let left = rect.left() + LEFT * k;
         let initial = pen.text(painter, pos2(left, rect.top() + 49.0 * k), Align2::LEFT_CENTER, first, Face::Initial, 78.0, p.initial);
         let x = initial.right() + 3.0 * k;
-        let title = format!("{rest}, its account");
+        let title = format!("{rest}, {} account", if all { "their" } else { "its" });
         let room = rect.right() - 24.0 * k - x;
         let lay = |size: f32| painter.layout_no_wrap(title.clone(), pen.font(Face::Title, size), p.banner.text);
         let title = lay(40.0);
         let title = if title.size().x > room { lay(40.0 * room / title.size().x - 0.5) } else { title };
         painter.galley(pos2(x, rect.top() + 38.0 * k - title.size().y / 2.0), title, p.banner.text);
-        let t = self.town();
-        let under = format!("{}, {}, {} who can read", many(t.population(), "soul", "souls"), many(t.beds(), "bed", "beds"), t.educated());
+        let sum = |of: fn(&Town) -> u32| if all { self.ours().map(of).sum() } else { of(self.town()) };
+        let under = format!("{}, {}, {} who can read", many(sum(Town::population), "soul", "souls"), many(sum(Town::beds), "bed", "beds"), sum(Town::educated));
         let under = pen.text(painter, pos2(x + 2.0 * k, rect.top() + 71.0 * k), Align2::LEFT_CENTER, under, Face::Italic, 18.0, p.banner.text);
         ui.interact(under, ui.scope_id().with("souls"), Sense::hover())
             .on_hover_text("Those who can read work 10% faster. Priests need it, and teach themselves if they must. A church teaches one in ten of the happy, a schoolhouse half");
@@ -330,14 +338,25 @@ impl TownPlay {
             return;
         }
         let (k, p) = (pen.k, pen.p);
-        let mut to = self.here;
+        let (mut to, mut all) = (None, false);
+        let at_all = self.is_at_all();
         let margin = egui::Margin { left: ((LEFT - 10.0) * k) as i8, right: (RIGHT * k) as i8, top: (5.0 * k) as i8, bottom: (5.0 * k) as i8 };
         let shown = egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(4.0, 2.0) * k;
             ui.horizontal_wrapped(|ui| {
+                if self.ours().count() > 1 {
+                    let colour = p.ink;
+                    let galley = ui.painter().layout_no_wrap("All".into(), pen.font(if at_all { Face::Bold } else { Face::Text }, 18.0), colour);
+                    let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(20.0, 8.0) * k, Sense::click());
+                    if at_all || response.hovered() {
+                        ui.painter().hline(rect.shrink2(vec2(10.0 * k, 0.0)).x_range(), rect.bottom() - 1.0, Stroke::new(if at_all { p.width } else { 1.0 }, colour));
+                    }
+                    ui.painter().galley(rect.min + vec2(10.0, 3.0) * k, galley, colour);
+                    all = response.on_hover_text("All your towns, one to a row (T)").clicked();
+                }
                 for (n, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate() {
-                    let (on, hard) = (n == self.here, is_hard(t));
+                    let (on, hard) = (n == self.here && !at_all, is_hard(t));
                     let colour = if hard { p.tone(Tone::Poor) } else { p.ink };
                     let text = format!("{} · {}", v.name, t.population());
                     let galley = ui.painter().layout_no_wrap(text, pen.font(if on { Face::Bold } else { Face::Text }, 18.0), colour);
@@ -350,14 +369,18 @@ impl TownPlay {
                     let hint = if hard { "Life is too hard there. V: the next village" } else { "V: the next village" };
                     let whose = if self.county.is_players(n) { "" } else { "Your neighbour. " };
                     if response.on_hover_text(format!("{whose}{hint}")).clicked() {
-                        to = n;
+                        to = Some(n);
                     }
                 }
             });
         });
         let rect = shown.response.rect;
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.rule));
-        self.go_to(to);
+        if all {
+            self.turn_to_all();
+        } else if let Some(to) = to {
+            self.go_to(to);
+        }
     }
 
     /// The player's treasury, and what came in and went out yesterday in all their villages.
@@ -434,6 +457,24 @@ impl TownPlay {
     fn notes(&self) -> Vec<Note> {
         let mut out = Vec::new();
         let mut note = |tone, icon, text: String, hint: &str| out.push(Note { tone, icon, text, hint: hint.into() });
+        if self.is_at_all() {
+            for k in self.our_numbers() {
+                let (t, name) = (&self.county.towns[k], &self.villages[k].name);
+                if t.population() == 0 {
+                    note(Tone::Poor, Icon::Shelter, format!("Everybody has left {name}"), "");
+                } else if is_hard(t) {
+                    note(Tone::Poor, Icon::Shelter, format!("Life is too hard in {name}"), "Turn to it to see who goes short of what");
+                }
+                if t.hall().is_some_and(|h| h.keeper().is_none() && !h.candidates().is_empty()) {
+                    note(Tone::Good, Icon::Hall, format!("Nobody keeps the guild hall in {name}"), "Turn to it to choose somebody");
+                }
+            }
+            if self.town().is_broke() {
+                note(Tone::Poor, Icon::Coin, "The treasury cannot pay everybody".into(), "It pays for all your towns. Close posts, or raise taxes");
+            }
+            out.sort_by_key(|n| n.tone != Tone::Poor);
+            return out;
+        }
         let t = self.town();
         if self.ours().all(|t| t.population() == 0) {
             note(Tone::Poor, Icon::Shelter, "Everybody has left. End the demo, under Settings, to start again.".into(), "");
@@ -847,17 +888,19 @@ impl TownPlay {
     }
 
     /// What neighbours ask for, goods asked for and sent, those on the road, and the merchants.
-    fn trade(&mut self, ui: &mut Ui, pen: Pen) {
+    pub(super) fn trade(&mut self, ui: &mut Ui, pen: Pen) {
         let p = pen.p;
-        let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here && self.is_ours() && self.county.is_players(*k)).collect();
+        let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here && self.is_ours() && !self.is_at_all() && self.county.is_players(*k)).collect();
         if !others.contains(&self.send_to) {
             self.send_to = others.first().copied().unwrap_or(1);
         }
-        self.neighbours_ask(ui, pen);
+        if !self.is_at_all() {
+            self.neighbours_ask(ui, pen);
+        }
         if others.contains(&self.send_to) {
             self.sending(ui, pen, &others);
         }
-        if self.is_ours() && self.villages.len() > 1 {
+        if self.is_ours() && self.villages.len() > 1 && !self.is_at_all() {
             self.asking(ui, pen);
         }
         let days = |n: u32| many(n, "day", "days");
@@ -1043,10 +1086,15 @@ impl TownPlay {
         }
         pen.space(ui, 12.0);
         pen.band(ui, "What has happened", Part::Chronicle);
-        if self.log.is_empty() {
+        // With all towns open, what keepers and merchants do from day to day is left out, and with
+        // one of them, what happens elsewhere.
+        let all = self.is_at_all();
+        let told = |l: &&Told| if all { l.tone != Tone::Trade || l.village.is_none() } else { l.village.is_none_or(|k| k == self.here) };
+        let told: Vec<&Told> = self.log.iter().rev().filter(told).take(LOG_LINES).collect();
+        if told.is_empty() {
             pen.words(ui, "Nothing yet.", Face::Text, 18.0, p.ink);
         }
-        for (day, text, tone) in self.log.iter().rev() {
+        for Told { day, text, tone, .. } in told {
             pen.words(ui, format!("Day {}: {text}", day + 1), Face::Text, 18.0, p.tone(*tone));
         }
     }
@@ -1256,7 +1304,7 @@ fn two_lines(row: &mut Row, pen: Pen, what: String, under: String) {
     pen.text(&painter, top + vec2(0.0, 19.0 * pen.k), Align2::LEFT_CENTER, under, Face::Italic, 16.0, p.dim);
 }
 
-fn is_hard(t: &Town) -> bool {
+pub(super) fn is_hard(t: &Town) -> bool {
     t.population() == 0 || t.groups.iter().any(|(_, g)| g.lacks(SCARCE))
 }
 

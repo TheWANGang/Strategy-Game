@@ -333,8 +333,8 @@ impl ViewerApp {
             let has = village
                 .parcel
                 .map_or_else(Default::default, |p| resources::of_parcel(world, p));
-            town.founded(self.request.seed, village, road, has, trees);
-            if let Some(cam) = &mut self.cam {
+            let goes_there = town.founded(self.request.seed, village, road, has, trees);
+            if let Some(cam) = self.cam.as_mut().filter(|_| goes_there) {
                 cam.half_m = view::HOME_HALF_W_M;
             }
         }
@@ -346,6 +346,10 @@ impl ViewerApp {
             if let Some(cam) = &mut self.cam {
                 cam.half_m = cam.half_m.max(LOOK_HALF_W_M);
             }
+            return;
+        }
+        if let Some(settlement) = town.scout_wants_parcels() {
+            town.scout_in(self.cdlod.parcels_next_door(world, settlement));
             return;
         }
         // What the player points at comes before looking for more.
