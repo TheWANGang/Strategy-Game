@@ -261,6 +261,9 @@ pub mod roads {
     pub(in crate::town) const NO_LONGER_THAN: u32 = 2;
     /// How many times as far goods get on a cart road in a day as on a track.
     pub const CARTS_GO_FURTHER: u32 = 2;
+    /// The same of a great road.
+    pub const GREAT_ROADS_GO_FURTHER: u32 = 4;
+    pub const GREAT_ROAD_CARRIES: u32 = 300;
     /// What each 100 m of track takes to be made into a cart road.
     pub const CART_ROAD_100_M: [(Good, u32); 2] = [(Good::Wood, 2), (Good::Stone, 3)];
     /// How many metres of one are made in a day.
@@ -563,6 +566,54 @@ pub mod palace {
     /// How much each counts for the player in every town of theirs, in thousandths.
     pub(in crate::town) const FOR_ROYAL: i32 = 20;
     pub(in crate::town) const FOR_PALACE: i32 = 40;
+}
+
+/// The great works of a kingdom. Loyalty is in thousandths, as in [`loyalty`].
+pub mod works {
+    use super::*;
+
+    /// What a great road takes for each 100 m that is not one yet: goods, days of work and coins.
+    pub const ROAD_100_M: [(Good, u32); 2] = [(Good::Wood, 6), (Good::Stone, 10)];
+    pub const ROAD_LABOUR_100_M: u32 = 36;
+    pub const ROAD_COINS_100_M: u32 = 20 * COIN;
+    pub const GRANARY_GOODS: [(Good, u32); 2] = [(Good::Wood, 400), (Good::Stone, 160)];
+    pub const GRANARY_LABOUR: u32 = 500;
+    pub const GRANARY_COINS: u32 = 200 * COIN;
+    pub const CATHEDRAL_GOODS: [(Good, u32); 2] = [(Good::Wood, 900), (Good::Stone, 600)];
+    pub const CATHEDRAL_LABOUR: u32 = 1200;
+    pub const CATHEDRAL_COINS: u32 = 500 * COIN;
+
+    /// The people of a town who are away for a fair share, and for a heavy one.
+    pub const FAIR_HANDS: Permille = Permille::new(50);
+    pub const HEAVY_HANDS: Permille = Permille::new(150);
+    /// The most goods it then sends at a time, and what it keeps of each beyond its daily needs.
+    pub(in crate::town) const FAIR_GOODS: (u32, u32) = (12, 60);
+    pub(in crate::town) const HEAVY_GOODS: (u32, u32) = (40, 10);
+    /// Days between one load and the next.
+    pub(in crate::town) const SENDS_EVERY: u64 = 4;
+    /// One part in so many of the work can be done before any goods have come.
+    pub(in crate::town) const BREAKS_GROUND: u32 = 10;
+
+    /// How much grain a granary holds, and how much it takes in a day of what its town has beyond
+    /// so many days' worth.
+    pub const GRANARY_HOLDS: u32 = 2_000;
+    pub(in crate::town) const GRANARY_TAKES: u32 = 20;
+    pub(in crate::town) const GRANARY_LEAVES_DAYS: u32 = 20;
+    /// How many days' worth it sends to a town that is short of food.
+    pub(in crate::town) const GRANARY_SENDS_DAYS: u32 = 15;
+    /// How many more people find a place in a cathedral than in its church.
+    pub const CATHEDRAL_SEATS: u32 = 200;
+
+    /// How much a load counts against the crown in a town while there is work, and for it that the
+    /// work is theirs.
+    pub(in crate::town) const FOR_FAIR: i32 = 10;
+    pub(in crate::town) const FOR_HEAVY: i32 = 60;
+    pub(in crate::town) const FOR_THEIRS: i32 = 40;
+    /// How much a finished work counts in every town, however many there are, and how much more in
+    /// its own.
+    pub(in crate::town) const FOR_GRANARY: i32 = 20;
+    pub(in crate::town) const FOR_CATHEDRAL: i32 = 30;
+    pub(in crate::town) const FOR_OWN: i32 = 30;
 }
 
 /// Regions and their unrest, which is in thousandths, as loyalty is.

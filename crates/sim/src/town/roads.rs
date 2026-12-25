@@ -18,6 +18,8 @@ pub enum RoadKind {
     #[default]
     Track,
     CartRoad,
+    /// Paved from the capital, as a great work ([`super::works`]).
+    GreatRoad,
     /// Over water, from dock to dock ([`super::lanes`]).
     Lane,
 }
@@ -93,6 +95,7 @@ impl Road {
         match self.kind {
             RoadKind::Track => self.metres,
             RoadKind::CartRoad => self.metres.div_ceil(CARTS_GO_FURTHER),
+            RoadKind::GreatRoad => self.metres.div_ceil(GREAT_ROADS_GO_FURTHER),
             RoadKind::Lane => (BOAT_LOADS_DAYS + self.at_sea()) * METRES_A_DAY,
         }
     }
@@ -103,6 +106,7 @@ impl Road {
         match self.kind {
             RoadKind::Track => TRACK_CARRIES,
             RoadKind::CartRoad => CART_ROAD_CARRIES,
+            RoadKind::GreatRoad => GREAT_ROAD_CARRIES,
             RoadKind::Lane => self.boats_carry(),
         }
     }
@@ -182,7 +186,7 @@ impl County {
             return Err(ImproveError::NotYours);
         }
         let road = self.road(from, to).ok_or(ImproveError::NoRoad)?;
-        if road.kind == RoadKind::CartRoad || road.left > 0 {
+        if road.kind != RoadKind::Track || road.left > 0 {
             return Err(ImproveError::Done);
         }
         for (good, needs) in road.costs() {

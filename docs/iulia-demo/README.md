@@ -139,6 +139,7 @@ on one page, once you have two.
 - **Every town but your first has a view of you.** The page of the people says how loyal it is and why. One that is let down for long drags
   its feet, then says some turns ahead that it will leave. It then looks after itself, and still trades. Send it goods and keep your
   own people happy, and it may ask to come back.
+- **A kingdom builds great works,** which all its towns carry together. Begin one on the page of the halls, for all towns.
 - **From ten towns your kingdom has regions,** each ruled by a governor from its own capital. See to them under the choices for
   your kingdom: a restless one warns you, then rises, and all its disloyal towns leave together.
 - **To choose where to settle,** open the resources on the map. Every parcel shows what it has, and what none of your towns has
@@ -175,6 +176,7 @@ on one page, once you have two.
 | Loyalty: towns that leave and come back | Done. Rival realms and battles are not started |
 | The crown, its council and its borders | Done, from five towns |
 | Regions, risings, the royal hall and the palace | Done, regions from ten towns |
+| Great works: roads, a granary, a cathedral | Done, one at a time in a kingdom |
 | Towns whose mayors found more, and a ledger of all of them | Done |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
@@ -543,10 +545,27 @@ same not again for 120 days. There are two turns, and no fewer than 24 days, to 
 | The border | Makers of crafts and tools want a toll, towns that only trade an open border | 8%. Refused: 5% against |
 | Leaving | A warning is over | Let go, or held back: 4% against in every other town |
 | Home rule | A region's unrest is at 50% | Granted, paid off with coins, or refused, which makes it angrier |
+| A lighter load | A town has a heavy share of a great work | It has a fair one from then on, or thinks less of you |
 
 **The capital's town hall** can be made into a royal hall in 48 days, for 120 wood, 60 stone and 300 coins: its tower is built higher, of stone, with a turret at
 either side. With regions it can become a palace in 84 days, for 200 wood, 150 stone and 900 coins: the hall is built anew in stone and slate, with two more turrets.
 They count 2% and 4% for the player in every town, and calm every region. The numbers are in `palace` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
+
+### Great works
+
+A kingdom can have one great work under way at a time. It pays the coins at once, and its towns do the rest: they send wood and stone they can spare over the
+roads, and some of their people, who do that much less at home. The player says how much of it each town carries: nothing, a fair share (5% of its people) or a
+heavy one (15%, and more goods), which counts 6% against the player there. A work goes only as far as the goods that have come.
+
+| Work | Takes | Gives |
+| --- | --- | --- |
+| A great road from the capital to a town | For each 100 m: 6 wood, 10 stone, 36 days of work, 20 coins | Goods go four times as fast as on a track, 300 a day, and towns along it are nearer |
+| A royal granary | 400 wood, 160 stone, 500 days of work, 200 coins | Up to 2,000 grain that does not go bad, sent to any town with food for less than 8 days. It counts 2% in every town |
+| A cathedral, out of a finished church | 900 wood, 600 stone, 1,200 days of work, 500 coins | Room for 200 more. It counts 3% in every town |
+
+A granary or a cathedral counts 3% more in its own town. With a fair share from everybody a granary took a scripted player six turns, right after the crown, and
+a cathedral about as long some twenty turns later. The granary and the cathedral are not to be seen in the world yet. The numbers are in `works` in
+[`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 ### Regions
 
@@ -761,7 +780,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
 - **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
-  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, [`region.rs`](../../crates/sim/src/town/region.rs) its regions, [`palace.rs`](../../crates/sim/src/town/palace.rs) the hall of its capital, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
+  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, [`works.rs`](../../crates/sim/src/town/works.rs) its great works, [`region.rs`](../../crates/sim/src/town/region.rs) its regions, [`palace.rs`](../../crates/sim/src/town/palace.rs) the hall of its capital, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
   new ones and lays them out where the player points, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
   the traders.
 - **Streets and plots:** [`settlement.rs`](../../worldgen/viewer/src/cdlod/settlement.rs) lays them out. On slopes and
