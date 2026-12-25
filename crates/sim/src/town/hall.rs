@@ -390,6 +390,14 @@ impl Hall {
         self.keeper.is_some() && self.kept[k] && self.plans[k].is_none() && self.rests[k] <= now
     }
 
+    /// Somebody has it who looks after every page from the start.
+    fn take(&mut self, who: Person, aim: Option<Aim>) {
+        self.keeper = Some(who);
+        self.candidates.clear();
+        self.kept = [true; Duty::ALL.len()];
+        self.aim = aim;
+    }
+
     fn vacate(&mut self) {
         self.keeper = None;
         self.was_mayor = false;
@@ -428,7 +436,7 @@ impl Town {
     /// Puts the keeper out of the hall. Every page is the player's again, and others come forward.
     pub(super) fn dismiss(&mut self) -> Result<(), CommandError> {
         let was = *self.keeper().ok_or(CommandError::NoKeeper)?;
-        let all = self.come_forward(Some(was.name));
+        let all = self.come_forward(&[was.name]);
         let tick = self.tick;
         if let Some(h) = self.hall_mut() {
             h.vacate();
@@ -497,8 +505,9 @@ impl Town {
         }
     }
 
-    /// Some of the people who live here, each with a name and a character, but not `but`.
-    fn come_forward(&mut self, but: Option<u32>) -> Vec<Person> {
+    /// Some of the people who live here, each with a name and a character, but none of
+    /// the names in `but`.
+    pub(super) fn come_forward(&mut self, but: &[u32]) -> Vec<Person> {
         let mut left: Vec<_> = self
             .groups
             .iter()
@@ -530,7 +539,7 @@ impl Town {
             };
             let others: Vec<Trait> = Trait::ALL.into_iter().filter(|t| *t != first).collect();
             let second = self.one_of(&others);
-            let taken = |n: &u32| but == Some(*n) || out.iter().any(|p| p.name == *n);
+            let taken = |n: &u32| but.contains(n) || out.iter().any(|p| p.name == *n);
             let names: Vec<u32> = (0..NAMES).filter(|n| !taken(n)).collect();
             out.push(Person {
                 name: self.one_of(&names),
@@ -556,15 +565,23 @@ pub fn keep(w: &mut Town, events: &mut Vec<Event>) {
     let now = w.tick;
     let waited = |h: &Hall| h.keeper.is_none() && now >= h.since + WAITS_DAYS;
     if w.halls.get(e).is_none_or(waited) {
-        let all = w.come_forward(None);
+        let all = w.come_forward(&[]);
         if let Some(h) = w.halls.get_mut(e) {
             (h.candidates, h.since) = (all, now);
         } else {
             w.halls.insert(e, Hall::new(all, now));
-            events.push(Event::CameForward);
+            if w.leader().is_none() {
+                events.push(Event::CameForward);
+            }
         }
     }
     let nobody = w.population() == 0;
+    if let Some((leader, aim)) = w.leader_takes_over()
+        && let Some(h) = w.hall_mut()
+    {
+        h.take(leader, aim);
+        events.push(Event::LeaderKeepsHall);
+    }
     let Some(h) = w.hall_mut().filter(|h| h.keeper.is_some()) else {
         return;
     };
@@ -700,4 +717,4 @@ impl StateHash for Hall {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::town) mod tests;
