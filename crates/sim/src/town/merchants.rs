@@ -144,7 +144,9 @@ impl County {
         let mut left = town.treasury().saturating_sub(owed * KEPT_FOR_PAY);
         for g in Good::ALL {
             let asked = self.request(m.to, g).map_or((0, 1), |r| (r.amount, r.pays));
-            for (most, price) in [asked, (u32::MAX, self.towns[m.to].price(g))] {
+            let usual = self.pays_after_toll(m.from, m.to, g);
+            let usual = usual.map_or((0, 1), |price| (u32::MAX, price));
+            for (most, price) in [asked, usual] {
                 let n = m.cargo.get(g).min(most).min(left / price);
                 if n > 0 && m.cargo.take(g, n) {
                     self.towns[m.to].add_stock(g, n);
@@ -205,15 +207,17 @@ impl County {
             return Some(trip);
         }
         // Nothing here: to where there is something, counting the whole way.
-        let elsewhere = all.clone().filter(|k| *k != at).filter_map(|k| {
+        let open = |k: &usize| *k != at && self.lets_through(at, *k);
+        let elsewhere = all.clone().filter(open).filter_map(|k| {
             let (days, mut next) = (self.days(at, k)?, best(k)?);
             next.days += days + STAYS;
             Some((next.worth(), std::cmp::Reverse(k), days)).filter(|n| n.0 > 0)
         });
-        let next = (at + 1) % self.towns.len();
+        let n = self.towns.len();
+        let next = (1..n).map(|k| (at + k) % n).find(open);
         let (to, days) = match elsewhere.max() {
             Some((_, k, days)) => (k.0, days),
-            None => (next, self.days(at, next).filter(|_| next != at)?),
+            None => (next?, self.days(at, next?)?),
         };
         Some(Trip {
             to,
@@ -232,16 +236,17 @@ impl County {
         spare: &[u32; Good::ALL.len()],
         room: &[u32; Good::ALL.len()],
     ) -> Option<Trip> {
-        let (here, there) = (&self.towns[from], &self.towns[to]);
+        let here = &self.towns[from];
         // Each good with how much of it, what each earns, and whether it was asked for.
         let mut lots = Vec::new();
         for g in Good::ALL {
             let (spare, price) = (spare[g as usize], here.price(g));
+            let there = self.pays_after_toll(from, to, g)?;
             let asked = self.still_asked(to, g).min(spare);
             let pays = self.request(to, g).map_or(0, |r| r.pays);
             lots.push((g, asked, pays.saturating_sub(price), true));
             let more = room[g as usize].min(spare).saturating_sub(asked);
-            lots.push((g, more, there.price(g).saturating_sub(price), false));
+            lots.push((g, more, there.saturating_sub(price), false));
         }
         lots.retain(|(_, n, gain, _)| *n > 0 && *gain >= WORTH_TAKING);
         lots.sort_by_key(|(_, _, gain, asked)| std::cmp::Reverse((*asked, *gain)));

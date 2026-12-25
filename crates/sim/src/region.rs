@@ -202,6 +202,27 @@ impl GameState {
         Ok(id)
     }
 
+    /// Create a region that holds all of `parcels` that are unowned land, for a presentation that
+    /// knows whose they are from elsewhere. `None` if there are none.
+    pub fn hold(
+        &mut self,
+        label: impl Into<String>,
+        colour: Colour,
+        parcels: &[ParcelId],
+        player: PlayerId,
+    ) -> Option<RegionId> {
+        let free: Vec<usize> = parcels
+            .iter()
+            .filter_map(|p| self.claimable(*p).ok())
+            .collect();
+        let first = ParcelId(u32::try_from(*free.first()?).ok()?);
+        let id = self.add_region(label, colour, first, player).ok()?;
+        for i in free {
+            self.owners[i] = Some(id);
+        }
+        Some(id)
+    }
+
     /// Regions in id order.
     pub fn regions(&self) -> impl Iterator<Item = (RegionId, &Region)> {
         self.regions.iter().map(|(id, r)| (*id, r))
