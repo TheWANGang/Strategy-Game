@@ -13,13 +13,14 @@ const WIDE: f32 = 548.0;
 /// How far down the tabs start.
 const TABS: f32 = 122.0;
 /// Below this width of the window the tabs have only their icons.
-const NARROW: f32 = 900.0;
-/// The clock's cells: pause, the speeds, then these two.
+pub(super) const NARROW: f32 = 900.0;
+/// The clock's cells: pause, the speeds, then these three.
 const NAMES: usize = SPEEDS.len() + 1;
-const SETTINGS: usize = NAMES + 1;
+const AMBITIONS: usize = NAMES + 1;
+const SETTINGS: usize = AMBITIONS + 1;
 const CELLS: usize = SETTINGS + 1;
 /// How wide the card for the tool in hand is.
-const CARD: f32 = 360.0;
+pub(super) const CARD: f32 = 360.0;
 /// More at work or wanted than this is told in numbers and not scored.
 const MOST_SCORED: u32 = 10;
 /// How many notes the foot of a page has room for.
@@ -31,18 +32,20 @@ pub(super) enum Page {
     Work,
     Building,
     Merchants,
+    Hall,
     Chronicle,
 }
 
 impl Page {
-    pub(super) const ALL: [Self; 5] = [Self::People, Self::Work, Self::Building, Self::Merchants, Self::Chronicle];
+    pub(super) const ALL: [Self; 6] = [Self::People, Self::Work, Self::Building, Self::Merchants, Self::Hall, Self::Chronicle];
 
-    fn looks(self) -> (&'static str, Icon, Part) {
+    pub(super) fn looks(self) -> (&'static str, Icon, Part) {
         match self {
             Self::People => ("People", Icon::Community, Part::People),
             Self::Work => ("Goods & Work", Icon::Grain, Part::Goods),
             Self::Building => ("Building", Icon::Hammer, Part::Building),
             Self::Merchants => ("Merchants", Icon::Connection, Part::Merchants),
+            Self::Hall => ("The Hall", Icon::Hall, Part::People),
             Self::Chronicle => ("Chronicle", Icon::Read, Part::Chronicle),
         }
     }
@@ -101,11 +104,16 @@ impl TownPlay {
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
         self.building_card(ctx, pen);
+        self.ambitions(ctx, pen);
         asks
     }
 
-    fn page_is_here(&self, page: Page) -> bool {
-        self.is_ours() || page != Page::Building
+    pub(super) fn page_is_here(&self, page: Page) -> bool {
+        match page {
+            Page::Building => self.is_ours(),
+            Page::Hall => self.is_ours() && self.town().hall().is_some(),
+            _ => true,
+        }
     }
 
     fn tabs(&mut self, ctx: &egui::Context, pen: Pen, urgent: bool) {
@@ -185,8 +193,12 @@ impl TownPlay {
                             ui.painter().rect_filled(bar, 0.0, cloth.text);
                         }
                     }
-                    NAMES | SETTINGS => {
-                        let icon = if n == NAMES { Icon::Sign } else { Icon::Cog };
+                    NAMES | AMBITIONS | SETTINGS => {
+                        let icon = match n {
+                            NAMES => Icon::Sign,
+                            AMBITIONS => Icon::Cards,
+                            _ => Icon::Cog,
+                        };
                         pen.icon(ui.painter(), Rect::from_center_size(middle, vec2(32.0, 32.0) * k), icon);
                     }
                     _ => _ = pen.text(ui.painter(), middle, Align2::CENTER_CENTER, format!("{:.0}×", SPEEDS[n - 1]), Face::Text, 20.0, cloth.text),
@@ -205,8 +217,12 @@ impl TownPlay {
             if button(NAMES, self.labels, hint) {
                 self.labels = !self.labels;
             }
+            if button(AMBITIONS, self.shows_ambitions(), "Your two ambitions, which only you know (C)") {
+                self.turn_up_ambitions();
+            }
             if button(SETTINGS, self.settings, "Settings") {
                 self.settings = !self.settings;
+                self.put_ambitions_down();
             }
             ui.painter().rect_stroke(rect, 0.0, Stroke::new(p.width, p.line), egui::StrokeKind::Inside);
         });
@@ -262,6 +278,7 @@ impl TownPlay {
         rest.max.y = foot;
         let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt(("page", self.page as usize)));
         egui::ScrollArea::vertical().id_salt((self.page as usize, self.here)).auto_shrink(false).show(&mut body, |ui| {
+            self.keepers_strip(ui, pen);
             match self.page {
                 Page::People => self.people(ui, pen),
                 Page::Work => {
@@ -272,6 +289,7 @@ impl TownPlay {
                 }
                 Page::Building => self.buildings(ui, pen),
                 Page::Merchants => self.trade(ui, pen),
+                Page::Hall => self.hall_page(ui, pen),
                 Page::Chronicle => self.chronicle(ui, pen, notes),
             }
             pen.space(ui, 16.0);
@@ -510,6 +528,9 @@ impl TownPlay {
             let who = if t.rising() == 1 { "1 peasant is".to_string() } else { format!("{} peasants are", t.rising()) };
             let hint = "They can read and are happy. Turn a house into a townhouse for them. That takes stone, from a quarry";
             note(Tone::Good, Icon::Read, format!("{who} ready to become townsfolk"), hint);
+        }
+        if t.hall().is_some_and(|h| h.keeper().is_none() && !h.candidates().is_empty()) {
+            note(Tone::Good, Icon::Hall, "The guild hall has nobody to keep it: choose somebody on its page".into(), "They can look after pages of this ledger for you");
         }
         if let Some(why) = &self.refusal {
             out.insert(0, Note { tone: Tone::Fair, icon: Icon::Hammer, text: why.clone(), hint: String::new() });
@@ -1216,5 +1237,6 @@ pub(super) fn building_icon(k: BuildingKind) -> Icon {
         BuildingKind::Blacksmith => Icon::Tools,
         BuildingKind::Schoolhouse => Icon::Read,
         BuildingKind::CiderPress => Icon::Cider,
+        BuildingKind::GuildHall => Icon::Hall,
     }
 }

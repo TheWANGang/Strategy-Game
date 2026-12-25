@@ -1,0 +1,65 @@
+# ADR 0043: The guild hall and its keeper
+
+Status: **Proposed**
+
+Drafted by Claude for Stefan, 2026-12-25, along with a playable version of it in the
+[village demo](../../iulia-demo/README.md).
+
+Builds on [ADR 0041](0041-town-building.md) (town building) and
+[ADR 0027](0027-tiers-of-play-and-timescales.md) (tiers of play).
+
+## Context
+
+A player who runs one village by hand cannot run five that way in a game of a few hours. ADR 0041
+wants most decisions made through decrees, and foresees **notable characters** who belong to a
+group. ADR 0027 has play move up from settlements to realms. Neither says how a player gets from
+one to the other. Stefan asked that the stages feel smooth, not gated: a guild hall is built, one of
+the villagers is given it, becomes mayor and later governor, and their character shapes how the
+town grows, while the player can still see to things themselves.
+
+## Decision
+
+- **A village can build one guild hall.** It asks for no class or size, only wood and work. Three of
+  the people who live there then come forward, each with a name and two traits, and the player
+  chooses one to keep it. They stay a member of their group, with their job and their purse.
+- **The player hands over the ledger one page at a time,** in any order, and can take any page back
+  at once: taxes and teaching, posts, what is built, and what is sent to other villages. Nothing is
+  handed over by itself, and nothing the player could do before is taken away.
+- **Traits are policies.** A keeper goes by what people lack, what is in store and what the land
+  offers, as a careful player would. Their traits tip the scale: somebody devout builds a church
+  sooner, somebody thrifty taxes more and puts more by. No trait is simply bad.
+- **They say what they mean to do, and why, four days before.** The player can strike it out.
+- **The player's hand wins.** What the player strikes out or sets by hand is left alone for 60 days.
+- **The hall grows with use.** Each page that has been kept for 90 days gives it a room. With all
+  four it is a **town hall**, and whoever keeps every page in it is **mayor**. That is a name for how
+  the village is run already, not a step that has to be unlocked. The rooms stay if a page is taken
+  back, and a keeper gets more done on a page that has one.
+- **Keepers follow the same rules as players.** They pay for what they build and can be refused.
+
+All of it is part of the deterministic simulation: the same village with the same orders is kept in the
+same way on every machine.
+
+## Consequences
+
+- **sim:** a keeper costs little, as they look at the village only when they have nothing planned.
+  Each thing they do is an ordinary command.
+- **presentation:** names and the wording of reasons live there; the rules know people by number.
+- **Growth:** a village left to any pair of traits grows from 8 people to between 68 and 118 in 500
+  days in our tests, on good land and on poor. Restless keepers grow the most.
+- **The titles and numbers are first guesses,** to be settled by playing.
+
+## Alternatives considered
+
+- **Opening each stage at a number of people:** rejected. It is a gate, and it is what we were asked to avoid.
+- **Handing over the whole village at once:** rejected. It is a jump from doing everything to doing nothing.
+- **Traits as bonuses, such as 10% more grain:** rejected. They would not change how a town looks or grows.
+- **A keeper who acts without a word:** rejected. Players could not tell their own doing from the keeper's.
+
+## Open questions
+
+1. When does a mayor become **governor** of several towns, and which decrees do they carry out?
+2. Do keepers have **loyalty**, and can they come to differ with the player? ADR 0041 leaves
+   disobedience open.
+3. Do they gain another trait with time, grow old, or leave?
+4. May they found villages by themselves?
+5. Should other players see who keeps a town, and what they are like?
