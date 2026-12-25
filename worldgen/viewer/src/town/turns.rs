@@ -26,10 +26,10 @@ pub const GAME_SPEEDS: [Speed; 5] = [
 ];
 const STANDARD: usize = 2;
 /// How fast the days of a turn can go by, and how much faster people on screen go at each.
-const TURN_SPEEDS: [f32; 4] = [1.0, 2.0, 3.0, 5.0];
-const TURN_PACES: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
+pub const TURN_SPEEDS: [f32; 4] = [1.0, 2.0, 3.0, 5.0];
+pub const TURN_PACES: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
 /// Days a second for what is left of a turn that the player has ended.
-const RUSHES: f32 = 12.0;
+pub const RUSHES: f32 = 12.0;
 /// No more of what happened, and of what needs the player, than this is in the report.
 const MOST_TOLD: usize = 7;
 const MOST_NEEDS: usize = 6;
@@ -246,6 +246,7 @@ impl TownPlay {
         }
         (self.here, self.all) = (here, all);
         out.extend(self.would_return().into_iter().filter_map(|k| Some((k, self.loyalty_note(k, false)?))));
+        out.extend(self.council_notes());
         out.sort_by_key(|(_, n)| match n.tone {
             Tone::Poor => 0,
             Tone::Good => 1,

@@ -62,7 +62,11 @@ town grows, while the player can still see to things themselves.
 - **Towns have loyalty, and can leave.** Every town but the player's first has a view of them, from how its people live, what is taken and
   sent, how far away it is and who governs it. One that is let down drags its feet, then warns some turns ahead, then goes its own way as a
   village of nobody's. It never becomes a rival, and can be won back.
-- **The realm is called what it is:** a town, from two towns on a confederation, and later, with a crown, a kingdom.
+- **The realm is called what it is:** a town, from two towns on a confederation, and with a crown a kingdom.
+- **A crown can be raised from five towns on.** The player chooses a name, colours and a capital, whose hall is the council house. Nothing of it is shown before.
+- **Borders change with the crown.** In a confederation each town has its own: merchants pass freely, and a town that leaves takes its land. A kingdom has one,
+  which the crown can open, toll or close to outside merchants, and no town goes before the council has heard it.
+- **Governors bring matters to the council.** Each comes out of how things are, says beforehand what an answer does, and changes the loyalty of the towns concerned.
 - **Battles are not part of this.** Whatever takes a town, frees it or changes its mind does so through `County::take`, `let_go` and `stir`.
 
 All of it is part of the deterministic simulation: the same village with the same orders is kept in the

@@ -20,7 +20,7 @@ use super::{
 use crate::ecs::{Fnv, StateHash};
 
 /// Who goes when too few are idle: those whose work can best be done without first.
-const GO_FIRST: [Job; 16] = [
+const GO_FIRST: [Job; 17] = [
     Job::Crafter,
     Job::Bartender,
     Job::Brewer,
@@ -30,6 +30,7 @@ const GO_FIRST: [Job; 16] = [
     Job::Digger,
     Job::Builder,
     Job::Hunter,
+    Job::Baker,
     Job::Herder,
     Job::TreeKeeper,
     Job::Fisher,
@@ -179,7 +180,7 @@ impl Town {
 impl County {
     /// Mayors of full towns think of sending settlers, and those who are mayor no longer do not.
     pub(super) fn think_of_settlers(&mut self) {
-        for k in self.share_with(0) {
+        for k in self.share_with(self.seat()) {
             let t = &self.towns[k];
             let is_mayor = t.hall().and_then(super::hall::Hall::title) == Some(Title::Mayor);
             let goes = is_mayor && !t.is_decreed(Decree::StayHome);
@@ -246,7 +247,7 @@ impl County {
     /// does counts for most, then room, then a short road.
     #[must_use]
     pub fn likes(&self, has: Resources, plots: u32, road_m: u32) -> u32 {
-        let own = self.share_with(0);
+        let own = self.share_with(self.seat());
         let new = Resource::ALL.into_iter().filter(|r| {
             let known = own.iter().any(|k| self.towns[*k].has(*r));
             has.has(*r) && !known

@@ -116,6 +116,7 @@ impl TownPlay {
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
         self.building_card(ctx, pen);
+        self.court_card(ctx, pen);
         self.loyalty_card(ctx, pen);
         self.settlers_card(ctx, pen);
         self.report_card(ctx, pen);
@@ -375,7 +376,7 @@ impl TownPlay {
         let top = rect.top() + CLOCK * k;
         let left = rect.left() + LEFT * k;
         let all = self.is_at_all();
-        let ours = format!("Your {}", rank_name(self.county.rank()));
+        let ours = self.realm_name();
         let name = if all { &ours } else { self.villages[self.here].name.trim_end_matches(NEIGHBOUR) };
         pen.text(painter, pos2(left, top + 30.0 * k), Align2::LEFT_CENTER, name, Face::Title, 38.0, p.banner.text);
         let sum = |of: fn(&Town) -> u32| if all { self.ours().map(of).sum() } else { of(self.town()) };
@@ -598,7 +599,7 @@ impl TownPlay {
             let hint = format!("Animals get only the grain that is left when {KEPT_DAYS} days' worth is put by for people");
             note(Tone::Fair, Icon::Meat, format!("Too little grain to spare for the animals: {raised} meat a day, not {most}"), &hint);
         }
-        for job in [Job::CiderMaker, Job::Brewer, Job::Crafter, Job::Smith] {
+        for job in [Job::CiderMaker, Job::Baker, Job::Brewer, Job::Crafter, Job::Smith] {
             let (made, most) = (t.turns_out(job), t.makes(job));
             let Some(kind) = job.workplace().filter(|_| made < most) else { continue };
             let takes: Vec<String> = kind.uses().iter().map(|(g, _)| good_name(*g).to_lowercase()).collect();
@@ -1425,6 +1426,7 @@ pub(super) fn good_icon(g: Good) -> Icon {
         Good::Wood => Icon::Wood,
         Good::Meat => Icon::Meat,
         Good::Fruit => Icon::Fruit,
+        Good::Bread => Icon::Bread,
         Good::Beer => Icon::Beer,
         Good::Cider => Icon::Cider,
         Good::Stone => Icon::Stone,
@@ -1459,6 +1461,7 @@ pub(super) fn building_icon(k: BuildingKind) -> Icon {
         BuildingKind::Church => Icon::Community,
         BuildingKind::TradingPost => Icon::Connection,
         BuildingKind::Quarry => Icon::Stone,
+        BuildingKind::Bakery => Icon::Bread,
         BuildingKind::Brewery | BuildingKind::Alehouse => Icon::Beer,
         BuildingKind::Workshop => Icon::Crafts,
         BuildingKind::IronMine => Icon::Pick,

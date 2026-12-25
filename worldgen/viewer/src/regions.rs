@@ -6,15 +6,20 @@ use sim::{Action, Colour, GameState, ParcelId, Parcels, PlayerId, RegionId};
 
 use crate::world::World;
 
-/// A game over the world's parcels, with no regions yet.
-pub fn base_game(w: &World) -> GameState {
+/// Which of the world's parcels are land, and which touch.
+pub fn parcels(w: &World) -> Parcels {
     let m = &w.manifest;
     let land = m.parcels.iter().map(|p| !p.water).collect();
     let edges = m
         .parcel_edges
         .iter()
         .map(|e| (ParcelId(e.a), ParcelId(e.b)));
-    GameState::new(Parcels::new(land, edges))
+    Parcels::new(land, edges)
+}
+
+/// A game over the world's parcels, with no regions yet.
+pub fn base_game(w: &World) -> GameState {
+    GameState::new(parcels(w))
 }
 
 /// A game with a single placeholder region around the first start site, for player 0.

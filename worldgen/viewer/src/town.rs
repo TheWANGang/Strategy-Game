@@ -10,6 +10,7 @@ use eframe::egui;
 use glam::DVec2;
 use sim::ecs::Permille;
 use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment};
+use sim::town::band::Band;
 use sim::town::hall::Hall;
 use sim::town::loyalty::Rank;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
@@ -17,11 +18,12 @@ use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::requests::{MOST_ASKED, Request};
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
 use sim::town::{
-    ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
+    ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, BREAD_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
     LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEASON_DAYS, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
 };
 
 mod ambitions;
+mod crown;
 mod decrees;
 mod desk;
 mod hall;
@@ -44,15 +46,15 @@ use hall::duty_name;
 use ledger::Page;
 use loyalty::rank_name;
 use towns::Scout;
-pub use turns::Tempo;
+pub use turns::{RUSHES, TURN_PACES, TURN_SPEEDS, Tempo};
 use turns::Turns;
 pub use views::Survey;
 
 /// How long a day lasts at normal speed.
-const DAY_S: f32 = 2.0;
-const SPEEDS: [f32; 3] = [1.0, 3.0, 10.0];
+pub const DAY_S: f32 = 2.0;
+pub const SPEEDS: [f32; 3] = [1.0, 3.0, 10.0];
 /// How much faster people on screen go at each: at ten times they would be a blur.
-const PACES: [f32; 3] = [1.0, 2.0, 4.0];
+pub const PACES: [f32; 3] = [1.0, 2.0, 4.0];
 /// No more days than this in one frame, however long it took.
 const MOST_DAYS: u32 = 5;
 const LOG_LINES: usize = 60;
@@ -122,10 +124,15 @@ impl Spot {
     }
 
     fn details(&self) -> String {
+        let road = self.place.road_m.map_or_else(|| "Looking for a road…".into(), |m| format!("{:.1} km by road", m / 1000.0));
+        format!("{} · {road}", self.land())
+    }
+
+    /// What there is, whatever the way there.
+    pub fn land(&self) -> String {
         let (p, trees) = (&self.place, (self.wooded * 100.0).round());
         let by_water = if p.by_water > 0 { format!(", {} by water", p.by_water) } else { String::new() };
-        let road = p.road_m.map_or_else(|| "Looking for a road…".into(), |m| format!("{:.1} km by road", m / 1000.0));
-        format!("{}\n{} plots{by_water} · {} fields\n{trees}% wooded · {road}", self.name(), p.plan.plots.len(), p.plan.fields.len())
+        format!("{}\n{} plots{by_water} · {} fields\n{trees}% wooded", self.name(), p.plan.plots.len(), p.plan.fields.len())
     }
 }
 
@@ -349,6 +356,7 @@ pub struct TownPlay {
     table: Option<ambitions::Table>,
     turns: Turns,
     heard: loyalty::Heard,
+    court: crown::Court,
     /// What the player's towns are together, as last told.
     rank: Rank,
 }
@@ -358,8 +366,19 @@ impl TownPlay {
     /// It starts paused, so there is time to look round. `trees` says how much of the land round
     /// a place is wooded, from 0 to 1 (`trees_round`).
     pub fn new(seed: u64, first: PlayedVillage, has: Resources, trees: impl Fn(DVec2) -> f64) -> Self {
+        let town = Town::found(seed, plots_of(&first, trees)).with_resources(has);
+        Self::with(town, first)
+    }
+
+    /// The same for a village that a band founds with what it has left (band.rs).
+    pub fn settled_by(band: &Band, seed: u64, first: PlayedVillage, has: Resources, trees: impl Fn(DVec2) -> f64) -> Self {
+        let town = band.settle(seed, plots_of(&first, trees), has);
+        Self::with(town, first)
+    }
+
+    fn with(town: Town, first: PlayedVillage) -> Self {
         Self {
-            county: County::new(Town::found(seed, plots_of(&first, trees)).with_resources(has)),
+            county: County::new(town),
             villages: vec![Village::new(0, first, None)],
             here: 0,
             send_to: 1,
@@ -386,6 +405,7 @@ impl TownPlay {
             table: None,
             turns: Turns::default(),
             heard: loyalty::Heard::default(),
+            court: crown::Court::default(),
             rank: Rank::default(),
         }
     }
@@ -587,7 +607,7 @@ impl TownPlay {
                     Good::Meat => Freight::Meat,
                     Good::Fruit => Freight::Fruit,
                     // PLACEHOLDER: in the same baskets and sacks.
-                    Good::Beer | Good::Cider | Good::Tools | Good::Crafts => Freight::Fruit,
+                    Good::Bread | Good::Beer | Good::Cider | Good::Tools | Good::Crafts => Freight::Fruit,
                     Good::Stone | Good::Iron => Freight::Grain,
                 },
             }
@@ -705,6 +725,9 @@ impl TownPlay {
             }
             for (village, change) in news.changed {
                 self.heard(village, change);
+            }
+            for heard in news.heard {
+                self.council_heard(heard);
             }
             self.note_rank();
             self.judge_ambitions();
@@ -995,22 +1018,8 @@ impl TownPlay {
     /// `far` off every village has its name with how many live there and how happy they are, and
     /// goods are left out. Names and goods are only there while `labels` is on.
     pub fn far_overlay(&self, painter: &egui::Painter, pen: Pen, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
-        // The parcels next door, by how a village would lie there.
-        let mut ground = egui::Mesh::default();
-        for (at, lies) in &self.search.ratings {
-            let colour = match lies {
-                Lies::Well => GOOD,
-                Lies::Tightly => FAIR,
-                Lies::Badly => POOR,
-            };
-            let first = ground.vertices.len() as u32;
-            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                ground.colored_vertex(to_screen(*at + DVec2::new(x, y) * CELL_HALF_M), colour.gamma_multiply(0.32));
-            }
-            ground.add_triangle(first, first + 1, first + 2);
-            ground.add_triangle(first, first + 2, first + 3);
-        }
-        painter.add(ground);
+        // The parcels next door.
+        rated_ground(painter, &self.search.ratings, &to_screen);
         for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate().filter(|_| self.labels) {
             let ours = self.county.is_players(k);
             if far {
@@ -1109,7 +1118,7 @@ fn founding_cost() -> String {
 }
 
 /// The names of resources, or nothing if there are none.
-fn resource_names(has: Resources) -> String {
+pub fn resource_names(has: Resources) -> String {
     let names = Resource::ALL.into_iter().filter(|r| has.has(*r)).map(resource_name);
     names.collect::<Vec<_>>().join(", ")
 }
@@ -1124,8 +1133,27 @@ fn resource_name(r: Resource) -> &'static str {
     }
 }
 
+/// Land by how a village would lie there.
+pub fn rated_ground(painter: &egui::Painter, ratings: &[(DVec2, Lies)], to_screen: impl Fn(DVec2) -> egui::Pos2) {
+    let mut ground = egui::Mesh::default();
+    for (at, lies) in ratings {
+        let colour = match lies {
+            Lies::Well => GOOD,
+            Lies::Tightly => FAIR,
+            Lies::Badly => POOR,
+        };
+        let first = ground.vertices.len() as u32;
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            ground.colored_vertex(to_screen(*at + DVec2::new(x, y) * CELL_HALF_M), colour.gamma_multiply(0.32));
+        }
+        ground.add_triangle(first, first + 1, first + 2);
+        ground.add_triangle(first, first + 2, first + 3);
+    }
+    painter.add(ground);
+}
+
 /// Draws a village that could be founded, or could not.
-fn plan(painter: &egui::Painter, s: &Spot, can_be: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+pub fn plan(painter: &egui::Painter, s: &Spot, can_be: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
     let p = &s.place.plan;
     let on_screen = |line: &[DVec2]| line.iter().map(|q| to_screen(*q)).collect::<Vec<_>>();
     let of = |colour| if can_be { colour } else { POOR };
@@ -1142,7 +1170,7 @@ fn plan(painter: &egui::Painter, s: &Spot, can_be: bool, to_screen: impl Fn(DVec
     painter.add(egui::Shape::convex_polygon(on_screen(&p.green), of(FAIR).gamma_multiply(0.7), egui::Stroke::new(1.5, of(FAIR))));
 }
 
-fn no_room(why: NoRoom) -> String {
+pub fn no_room(why: NoRoom) -> String {
     match why {
         NoRoom::Elsewhere => "Not in a parcel next door".into(),
         NoRoom::Water => "Too wet here".into(),
@@ -1184,7 +1212,7 @@ pub fn trees_round(t: &Terrain, cell_m: f64, at: DVec2) -> f64 {
 }
 
 /// A few words on the ground, on a slip of the ledger's paper so that they can be read on anything.
-fn label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, text: String, tone: Tone) {
+pub fn label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, text: String, tone: Tone) {
     let colour = pen.p.tone(tone);
     let galley = painter.layout_no_wrap(text, pen.font(Face::Text, 16.0), colour);
     let at = egui::Align2::CENTER_CENTER.anchor_size(at, galley.size());
@@ -1250,6 +1278,7 @@ fn look(b: &Building, ruin: bool, (grown, wing): (Permille, Permille)) -> Parcel
         // At its lowest it is the cottage that it is made out of.
         BuildingKind::Townhouse => (Purpose::Townhouse, 100),
         BuildingKind::Quarry => (Purpose::Quarry, 100),
+        BuildingKind::Bakery => (Purpose::Bakery, 100),
         BuildingKind::Brewery => (Purpose::Brewery, 100),
         BuildingKind::Alehouse => (Purpose::Alehouse, 100),
         BuildingKind::Workshop => (Purpose::Workshop, 100),
@@ -1315,6 +1344,7 @@ fn building_name(k: BuildingKind) -> &'static str {
         BuildingKind::TradingPost => "Trading post",
         BuildingKind::Townhouse => "Townhouse",
         BuildingKind::Quarry => "Quarry",
+        BuildingKind::Bakery => "Bakery",
         BuildingKind::Brewery => "Brewery",
         BuildingKind::Alehouse => "Alehouse",
         BuildingKind::Workshop => "Workshop",
@@ -1351,6 +1381,7 @@ fn building_hint(k: BuildingKind) -> String {
                 BuildingKind::Quarry => ". Twice that with tools, of which it wears out one a day. Only in parcels with hills".to_string(),
                 BuildingKind::IronMine => ". Only in some parcels in the mountains".to_string(),
                 BuildingKind::CiderPress => format!(". {CIDER_PER_FRUIT} take a fruit"),
+                BuildingKind::Bakery => format!(". {BREAD_PER_GRAIN} take a grain. One more kind of food, that soon goes stale"),
                 BuildingKind::Brewery => format!(", townsfolk only. {BEER_PER_GRAIN} take a grain"),
                 BuildingKind::Workshop => format!(", townsfolk only. {CRAFTS_PER_LOT} take a stone and a wood"),
                 BuildingKind::Blacksmith => ", townsfolk only. Each takes an iron. Farms and quarries make twice as much with tools".to_string(),
@@ -1379,6 +1410,7 @@ fn trade(j: Option<Job>) -> Trade {
         Some(Job::Builder) => Trade::Builder,
         Some(Job::Digger) => Trade::Digger,
         Some(Job::Miner) => Trade::Miner,
+        Some(Job::Baker) => Trade::Baker,
         Some(Job::Brewer) => Trade::Brewer,
         Some(Job::Bartender) => Trade::Bartender,
         Some(Job::Crafter) => Trade::Crafter,
@@ -1400,6 +1432,7 @@ fn job_name(j: Job) -> &'static str {
         Job::Builder => "Builders",
         Job::Digger => "Diggers",
         Job::Miner => "Miners",
+        Job::Baker => "Bakers",
         Job::Brewer => "Brewers",
         Job::Bartender => "Bartenders",
         Job::Crafter => "Crafters",
@@ -1448,6 +1481,7 @@ fn good_name(g: Good) -> &'static str {
         Good::Wood => "Wood",
         Good::Meat => "Meat",
         Good::Fruit => "Fruit",
+        Good::Bread => "Bread",
         Good::Beer => "Beer",
         Good::Cider => "Cider",
         Good::Stone => "Stone",
@@ -1544,7 +1578,7 @@ fn refusal(why: CommandError, t: &Town) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     use crate::cdlod::settlement::Plan;
     use super::*;
@@ -3082,6 +3116,88 @@ mod tests {
         assert!(p.log.iter().any(|l| l.text == "You are left with one town"));
     }
 
+    /// Five towns, each with a hall, and mayors who speak for them in a council.
+    pub(super) fn play_five() -> TownPlay {
+        let mut p = play_towns();
+        for n in p.villages.len()..6 {
+            p.county.towns.push(Town::with(n as u64, plots_of(&villages().0, |_| 1.0), 12, Stock::new(900, 900, 0)));
+            let new = PlayedVillage { settlement: 7 + n, ..villages().0 };
+            p.villages.push(Village::new(n, new, None));
+        }
+        let tick = p.today();
+        for t in &mut p.county.towns {
+            t.tick = tick;
+        }
+        put_up_halls(&mut p);
+        p.scout = None;
+        for k in p.our_numbers().into_iter().skip(1) {
+            p.county.give(k, 0).expect("a mayor");
+        }
+        p.go_to(0);
+        p.open = false;
+        p
+    }
+
+    fn told(desk: &mut Desk, p: &mut TownPlay) -> String {
+        desk.frame(p, Vec::new());
+        desk.frame(p, Vec::new()).into_iter().map(|t| t.0 + "\n").collect()
+    }
+
+    #[test]
+    fn five_towns_can_raise_a_crown_and_fewer_hear_nothing_of_it() {
+        let mut desk = Desk::new(1_600.0, 900.0);
+        let mut few = play_loyalty(false);
+        few.look_at(over(500.0, 250.0, 2_000.0));
+        few.open_page(Page::Hall);
+        let page = told(&mut desk, &mut few);
+        assert!(page.contains("What you decree") && !page.contains("crown") && !page.contains("council"), "{page}");
+
+        let mut desk = Desk::new(1_600.0, 900.0);
+        let mut p = play_five();
+        assert!(told(&mut desk, &mut p).contains("Raise a crown"));
+        let mut later = play_five();
+        desk.click(&mut later, "Not now", 0.0);
+        assert!(!told(&mut desk, &mut later).contains("Raise a crown"));
+
+        desk.click(&mut p, "Raise the crown", 0.0);
+        assert_eq!(p.county.rank(), Rank::Kingdom);
+        assert_eq!(p.realm_name(), p.villages[0].name);
+        assert!(p.log.iter().any(|l| l.text.starts_with("Your confederation is a kingdom now")));
+        p.look_at(over(500.0, 250.0, 2_000.0));
+        p.open_page(Page::Hall);
+        assert!(told(&mut desk, &mut p).contains("The border of the kingdom"));
+        desk.click(&mut p, "Tolled", 0.0);
+        assert_eq!(p.county.border(), sim::town::crown::Border::Toll);
+    }
+
+    /// The same five as a kingdom, with something before its council.
+    fn play_kingdom() -> TownPlay {
+        let mut p = play_five();
+        p.county.raise_crown("Westmark", 1, 0).expect("towns enough");
+        for _ in 0..60 {
+            if !p.county.matters().is_empty() {
+                break;
+            }
+            pass(&mut p, 1);
+        }
+        assert!(!p.county.matters().is_empty());
+        p
+    }
+
+    #[test]
+    fn the_council_waits_for_an_answer() {
+        let mut desk = Desk::new(1_600.0, 900.0);
+        let mut p = play_kingdom();
+        let waits = p.county.matters().len();
+        assert!(p.needs().iter().any(|(_, n)| n.text.contains("The council waits for you")));
+        let card = told(&mut desk, &mut p);
+        assert!(card.contains("before the council"), "{card}");
+        let refuses = ["Refuse", "The crown mends it"].into_iter().find(|t| card.contains(t)).expect("an answer");
+        desk.click(&mut p, refuses, 0.0);
+        assert_eq!(p.county.matters().len(), waits - 1);
+        assert!(p.log.iter().any(|l| l.text.contains("You chose")));
+    }
+
     /// Pictures of the interface, for judging it without a GPU:
     /// `cargo test --profile fast draws_the_interface -- --ignored`, then see `target/ledger`.
     /// `LEDGER_BACK` names a png to lay behind it.
@@ -3092,6 +3208,7 @@ mod tests {
         std::fs::create_dir_all(dir).expect("a place for them");
         const PC: [usize; 2] = [1600, 900];
         const PHONE: [usize; 2] = [390, 844];
+        const MOST_VIEWS: usize = 5;
         let shoot = |p: &mut TownPlay, name: &str, look: Look, size: [usize; 2]| {
             let mut look = look;
             crate::style::shot::shoot(&dir.join(format!("{name}.png")), size, look, |ctx, style| {
@@ -3233,6 +3350,24 @@ mod tests {
                     p.heard.away_with(3);
                     shoot(&mut p, &format!("pc-{name}-page"), usual, PC);
                 }
+                let mut p = play_five();
+                shoot(&mut p, "pc-crown", usual, PC);
+                shoot(&mut p, "phone-crown", usual, PHONE);
+                let mut p = play_kingdom();
+                shoot(&mut p, "pc-council", usual, PC);
+                shoot(&mut p, "phone-council", usual, PHONE);
+                p.turn_to_all();
+                (p.page, p.open) = (Page::Hall, true);
+                shoot(&mut p, "phone-kingdom", usual, PHONE);
+                p.look_at(over(500.0, 250.0, 2_000.0));
+                p.open_page(Page::Hall);
+                shoot(&mut p, "pc-kingdom", usual, PC);
+                for _ in 0..MOST_VIEWS {
+                    p.next_view();
+                }
+                shoot(&mut p, "pc-borders", usual, PC);
+                (p.open, p.desk.far) = (false, Vec::new());
+                shoot(&mut p, "phone-borders", usual, PHONE);
                 let mut governed = play_towns();
                 put_up_halls(&mut governed);
                 for k in governed.our_numbers().into_iter().skip(1) {

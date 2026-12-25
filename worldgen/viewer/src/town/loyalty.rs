@@ -30,6 +30,7 @@ pub(super) const fn rank_name(r: Rank) -> &'static str {
     match r {
         Rank::Town => "town",
         Rank::Confederation => "confederation",
+        Rank::Kingdom => "kingdom",
     }
 }
 
@@ -43,11 +44,14 @@ fn reason_says(r: Reason, by: i32) -> (&'static str, &'static str) {
         Reason::Happiness => ("People are unhappy", "They are content from 50% on. See below what they lack"),
         Reason::Tax if good => ("Taxes are light", "Nobody minds 5% of what they save"),
         Reason::Tax => ("Taxes are heavy", "Nobody minds 5% of what they save, but every percent more counts"),
-        Reason::Distance => ("They are far from you", "By road, from your first town. A governor near them makes it half as far"),
+        Reason::Distance => ("They are far from you", "By road, from your first town or your capital. A governor near them makes it half as far"),
         Reason::Governor => ("A governor looks after them", "It counts for more with an open-handed one, and once their hall has its range"),
         Reason::Decrees if good => ("Your decrees did them good", "Each that saw to something they now have"),
         Reason::Decrees => ("They may send no settlers", "They have no plots left, and you decreed that there be no more villages"),
         Reason::Goods => ("You sent them goods", "It is forgotten little by little"),
+        Reason::Council if good => ("You decided for them", "What you said in the council. It is forgotten little by little"),
+        Reason::Council => ("You decided against them", "What you said in the council, or did not answer. It is forgotten little by little"),
+        Reason::Border => ("Your border keeps their merchants out", "They pay a toll at it, or cannot trade over it at all"),
         Reason::OthersLives if good => ("Your people live better", "The happiness in your towns, next to their own"),
         Reason::OthersLives => ("Your people live worse", "The happiness in your towns, next to their own"),
     }
@@ -92,11 +96,14 @@ impl TownPlay {
             return;
         }
         let text = match now {
-            Rank::Confederation => "Your towns are a confederation now",
-            Rank::Town => "You are left with one town",
+            Rank::Kingdom => format!("Your confederation is a kingdom now: {}", self.realm_name()),
+            Rank::Confederation if self.rank == Rank::Kingdom => "Too few towns are left for a crown, and they are a confederation again".into(),
+            Rank::Confederation => "Your towns are a confederation now".into(),
+            Rank::Town => "You are left with one town".into(),
         };
+        let tone = if now > self.rank { Tone::Good } else { Tone::Poor };
         self.rank = now;
-        self.tell(self.today(), text.into(), if now > Rank::Town { Tone::Good } else { Tone::Poor });
+        self.tell(self.today(), text, tone);
     }
 
     fn welcome_back(&mut self, town: usize) {
@@ -114,6 +121,11 @@ impl TownPlay {
         let (tone, text, hint) = match self.county.faith(town) {
             _ if self.county.towns[town].population() == 0 => return None,
             _ if self.county.would_return(town) => (Tone::Good, format!("{name} would come back to you"), "Welcome them on their page of the people"),
+            Faith::Leaving if self.hears_leaving(town) => (Tone::Poor, format!("{name} asks the council to let it go"), "If nobody answers, they leave"),
+            Faith::Leaving if self.county.is_held(town) => {
+                let days = many(self.county.leaves_in(town)?, "day", "days");
+                (Tone::Poor, format!("{name} is held back for {days}"), "Then they leave, unless their loyalty has grown. The page of the people says why")
+            }
             Faith::Leaving => {
                 let days = many(self.county.leaves_in(town)?, "day", "days");
                 (Tone::Poor, format!("{name} means to leave you in {days}"), "No day counts on which their loyalty grows. The page of the people says why")
@@ -133,7 +145,7 @@ impl TownPlay {
     pub(super) fn loyalty_said(&self, town: usize) -> (String, Tone, &'static str) {
         match self.county.loyalty(town) {
             Some(l) => (format!("{}%", l.get() / 10), faith_name(self.county.faith(town), l).1, "How loyal they are"),
-            None => ("–".into(), Tone::Plain, "Your first town never leaves you"),
+            None => ("–".into(), Tone::Plain, "Your first town never leaves you, nor does a capital"),
         }
     }
 
@@ -179,6 +191,7 @@ impl TownPlay {
 
     fn what_it_means(&self, town: usize) -> &'static str {
         match self.county.faith(town) {
+            Faith::Leaving if self.county.crown().is_some() => "The council hears them before they go",
             Faith::Leaving => "No day counts on which their loyalty grows",
             Faith::Wavering => "They heed no decrees, keep half their tax, and whoever keeps the hall takes their time",
             Faith::Steady => "All they have would be yours again",
@@ -206,7 +219,7 @@ impl TownPlay {
     /// The town whose card is to be seen: one that means to leave, the soonest first, or one that
     /// would come back.
     fn on_card(&self) -> Option<usize> {
-        let seen = |k: &usize| self.heard.away.contains(k);
+        let seen = |k: &usize| self.heard.away.contains(k) || self.hears_leaving(*k) || self.county.is_held(*k);
         let leaving = self.our_numbers().into_iter().filter(|k| !seen(k) && self.county.towns[*k].population() > 0);
         let leaving = leaving.filter_map(|k| Some((self.county.leaves_in(k)?, k))).min();
         leaving.map(|(_, k)| k).or_else(|| self.would_return().into_iter().find(|k| !seen(k)))
@@ -214,7 +227,7 @@ impl TownPlay {
 
     /// Whether that card is in the corner, which it shares with those of tools and settlers.
     pub(super) fn shows_loyalty(&self, ctx: &egui::Context) -> bool {
-        let hidden = self.tool.is_some() || self.picked.is_some() || self.cards_wait() || self.settings || self.shows_ambitions();
+        let hidden = self.tool.is_some() || self.picked.is_some() || self.cards_wait() || self.settings || self.shows_ambitions() || self.shows_court(ctx);
         let covered = if is_phone(ctx) { self.open || self.shows_report() } else { self.over_land().is_some() };
         !hidden && !covered && self.on_card().is_some()
     }
