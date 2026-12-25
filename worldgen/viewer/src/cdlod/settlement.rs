@@ -490,12 +490,21 @@ pub enum Behind {
     /// A few sheep in a fence.
     Pen,
     FruitTrees,
+    Brewhouse,
+    Smithy,
+    CraftShop,
 }
 
 impl Behind {
-    /// The farm that it is a small one of.
-    fn as_farm(self) -> (Purpose, Farm) {
+    #[cfg(test)]
+    const ALL: [Self; 6] = [Self::Garden, Self::Pen, Self::FruitTrees, Self::Brewhouse, Self::Smithy, Self::CraftShop];
+
+    /// What it is a small one of, and if that is a farm, which.
+    fn as_parcel(self) -> (Purpose, Farm) {
         match self {
+            Behind::Brewhouse => (Purpose::Brewery, Farm::Garden),
+            Behind::Smithy => (Purpose::Blacksmith, Farm::Garden),
+            Behind::CraftShop => (Purpose::Workshop, Farm::Garden),
             Behind::Garden => (Purpose::Farmland, Farm::Garden),
             Behind::Pen => (Purpose::Pasture, Farm::Pasture),
             Behind::FruitTrees => (Purpose::Orchard, Farm::Orchard),
@@ -613,7 +622,7 @@ pub struct Parcel {
     shown: Shown,
     /// All that the purpose shown ever puts on it, at every level.
     pieces: Pieces,
-    /// What is behind the house, or was and is not all cleared away: a small farm.
+    /// What is behind the house, or was and is not all cleared away: a small farm or workshop.
     yard: Option<Box<Parcel>>,
     /// It is such a yard itself.
     is_yard: bool,
@@ -834,16 +843,16 @@ impl Parcel {
             let h = rect.half;
             // Its gate is towards the house.
             let corners = [DVec2::new(-h.x, -h.y), DVec2::new(h.x, -h.y), h, DVec2::new(-h.x, h.y)];
-            let mut y = Self::new(rect, what.as_farm().0, 0.0, self.cluster, self.seed ^ 0x9A5D);
+            let mut y = Self::new(rect, what.as_parcel().0, 0.0, self.cluster, self.seed ^ 0x9A5D);
             y.is_yard = true;
             y.walls = walls;
             y.land = corners.map(|q| (q, true)).to_vec();
-            y.farm = what.as_farm().1;
+            y.farm = what.as_parcel().1;
             y.build();
             self.yard = Some(Box::new(y));
         }
         if let Some(y) = &mut self.yard {
-            let (purpose, farm) = what.as_farm();
+            let (purpose, farm) = what.as_parcel();
             y.farm = farm;
             y.state = ParcelState::sound(purpose, level.clamp(1, 100));
         }
@@ -852,6 +861,7 @@ impl Parcel {
     fn build(&mut self) {
         let mut out = Pieces::default();
         match self.shown.purpose {
+            Purpose::Brewery | Purpose::Blacksmith | Purpose::Workshop if self.is_yard => build_small_works(&mut out, self),
             Purpose::Residential | Purpose::Townhouse => build_home(&mut out, self),
             Purpose::Market => build_market(&mut out, self),
             Purpose::Square => build_square(&mut out, self),
@@ -3392,6 +3402,48 @@ fn build_blacksmith(out: &mut Pieces, t: &Parcel) {
     push_stack(out, on, Kind::Building, DVec2::new(flip * h.x * 0.1, back + 1.6 * s), DVec2::new(3.4, 1.2) * s, seed ^ 5, 0.75);
 }
 
+/// A workshop behind a townhouse: one low building along the back, with what its trade needs at one
+/// end, and stacks before it. A brewhouse has its kiln there, a smithy its smoking stack, and a craft
+/// shop is open to the yard.
+fn build_small_works(out: &mut Pieces, t: &Parcel) {
+    let s = HOUSE_SCALE;
+    let (on, h, seed) = (&t.rect, t.rect.half, t.seed);
+    let flip = if hash01(seed, 0, 60) < 0.5 { -1.0 } else { 1.0 };
+    push_ground(out, on, PlotKind::Yard, DVec2::ZERO, h * 0.95, 0.0);
+
+    let edge = 0.7 * s;
+    let (wide, high, pitch) = match t.shown.purpose {
+        Purpose::Brewery => (3.0 * s, 3.4 * s, 1.3),
+        Purpose::Blacksmith => (1.6 * s, 6.4 * s, 0.25),
+        _ => (0.0, 0.0, 0.0),
+    };
+    let (length, width) = ((h.x * 2.0 - 2.0 * edge - wide).min(6.6 * s), 4.0 * s);
+    let y = h.y - edge - width * 0.5;
+    let shop = Volume { x: flip * (h.x - edge - length * 0.5), y, turn: 0.0, length, width, wall: 2.5 * s, pitch: 0.6 };
+    let end = Volume { x: shop.x - flip * (length + wide) * 0.5, y, turn: 0.0, length: wide, width: wide, wall: high, pitch };
+    let look = House { wall: Wall::Stone, roof: Roof::Slate, age: 0.5, door: true, door_side: -1.0, seed, ..PLAIN };
+    let at_end = House { hip: 1.0, chimney: true, door: false, span: Span::from(0.4), ..look };
+    match t.shown.purpose {
+        Purpose::Brewery => {
+            push_volume(out, on, &shop, House { roof: Roof::Tile, ..look });
+            push_volume(out, on, &end, House { roof: Roof::Tile, seed: lit(seed ^ 0x51), ..at_end });
+        }
+        Purpose::Blacksmith => {
+            push_volume(out, on, &shop, look);
+            push_volume(out, on, &end, House { seed: blind(seed ^ 0x51), ..at_end });
+        }
+        _ => push_volume(out, on, &shop, House { kind: Kind::Arcade, wall: Wall::Boards, roof: Roof::Slate, age: 0.3, door_side: -1.0, seed, ..PLAIN }),
+    }
+    let stone = t.shown.purpose == Purpose::Workshop;
+    for k in 0..3u32 {
+        let at = DVec2::new(-flip * (h.x - edge - 1.6 * s - 3.6 * s * f64::from(k)), y - width * 0.5 - 1.4 * s);
+        if at.x.abs() + 1.5 * s < h.x && at.y - s > -h.y {
+            let kind = if stone && k == 1 { Kind::Quay } else { Kind::Building };
+            push_stack(out, on, kind, at, DVec2::new(2.8, 1.1) * s, seed ^ (k + 2), 0.6 + 0.1 * k as f32);
+        }
+    }
+}
+
 /// Room for works on a parcel, whose front (-y) is where one comes in: the plot within its
 /// hedges, or the most that fits in a field's fence.
 fn works_room(t: &Parcel) -> Rect {
@@ -4564,7 +4616,7 @@ pub(super) mod tests {
         assert!(sites.iter().filter(|s| s.is_field).all(|s| s.spare_m2 == 0.0));
         for s in sites.iter().filter(|s| s.spare_m2 >= least) {
             for (what, level) in [(Purpose::Residential, 45), (Purpose::Townhouse, 100)] {
-                for behind in [Behind::Garden, Behind::Pen, Behind::FruitTrees] {
+                for behind in Behind::ALL {
                     let state = ParcelState { yard: Some((behind, 100)), ..ParcelState::sound(what, level) };
                     a.set_parcel(s.parcel, state);
                     a.settle();
@@ -4573,6 +4625,13 @@ pub(super) mod tests {
                     let things: Vec<&House> = y.pieces.houses.iter().filter(|h| h.grown != Grown::Fence).collect();
                     assert!(behind != Behind::FruitTrees || things.len() >= 2, "{} trees on {:.0} m²", things.len(), s.spare_m2);
                     assert_eq!(y.has_flock(), behind == Behind::Pen);
+                    let walls = y.pieces.houses.iter().filter(|h| matches!(h.kind, Kind::Building | Kind::Arcade)).count();
+                    let least = match behind {
+                        Behind::Brewhouse | Behind::Smithy => 3,
+                        Behind::CraftShop => 2,
+                        _ => 0,
+                    };
+                    assert!(walls >= least && (least > 0 || walls == 0), "{behind:?} is {walls} buildings on {}", s.parcel);
                     for h in &y.pieces.houses {
                         assert!(p.rect.holds(h.pos, 1.0), "{:?} {:?} off its plot", h.kind, h.grown);
                         assert!(p.pieces.houses.iter().filter(|o| o.kind == Kind::Building).all(|o| !ground(o).overlaps(&ground(h), 0.3)), "{:?} in a house on {}", h.grown, s.parcel);
