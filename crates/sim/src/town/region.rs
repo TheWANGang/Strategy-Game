@@ -22,7 +22,9 @@ pub use super::balance::region::*;
 use super::county::County;
 use super::crown::LONGEST_NAME;
 use super::governor::GovernError;
+use super::hall::Person;
 use super::palace::Grade;
+use super::wishes::LED;
 use super::{Good, Job};
 use crate::ecs::{Fnv, Permille, StateHash};
 
@@ -103,6 +105,8 @@ pub enum Cause {
     Rule,
     /// It knows how much the others need it.
     Calling,
+    /// Its governor was refused what they wanted ([`super::wishes`]).
+    Governor,
     /// The crown's own hall.
     Court,
     /// Another has risen lately.
@@ -123,6 +127,8 @@ pub enum Stir {
         name: String,
         towns: Vec<usize>,
         calling: Option<Calling>,
+        /// The governor, if they led it.
+        led: Option<Person>,
     },
 }
 
@@ -492,6 +498,7 @@ impl County {
                     0
                 },
             ),
+            (Cause::Governor, self.grudge_stirs(seat)),
             (
                 Cause::Court,
                 match self.court() {
@@ -532,8 +539,9 @@ impl County {
         let Some(r) = self.region(seat) else {
             return Vec::new();
         };
+        let stays = if self.would_lead(seat) { LED } else { STAYS };
         let goes = |k: &usize| {
-            *k == seat || r.rule == Rule::Home || self.loyalty(*k).is_some_and(|l| l < STAYS)
+            *k == seat || r.rule == Rule::Home || self.loyalty(*k).is_some_and(|l| l < stays)
         };
         let all = self.region_towns(seat).into_iter();
         all.filter(goes).collect()
@@ -620,11 +628,14 @@ impl County {
             let ripe = r.unrest == Permille::ONE && r.stirs.is_some_and(|d| d >= warning);
             if ripe {
                 let (name, calling) = (r.name.clone(), r.calling());
+                let led = self.towns[seat].keeper().copied();
+                let led = led.filter(|_| self.would_lead(seat));
                 let towns = self.rise(seat);
                 out.push(Stir::Rose {
                     name,
                     towns,
                     calling,
+                    led,
                 });
             }
         }

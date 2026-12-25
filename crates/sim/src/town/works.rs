@@ -227,6 +227,14 @@ impl County {
         self.works.built.iter().any(|b| b.project == project)
     }
 
+    /// Whether there is nothing left to do of a work.
+    pub(super) fn is_done(&self, p: Project) -> bool {
+        match p.work {
+            Work::GreatRoad => self.to_be_made(p.town).is_some_and(|left| left.is_empty()),
+            _ => self.has_work(p.work, p.town),
+        }
+    }
+
     /// How much of the work under way, or of the next, a town carries.
     #[must_use]
     pub fn share(&self, town: usize) -> Share {
@@ -291,14 +299,10 @@ impl County {
         if !lived_in || p.work == Work::GreatRoad && p.town == self.seat() {
             return Err(WorksError::NoTown);
         }
-        let is_done = match p.work {
-            Work::GreatRoad => {
-                let left = self.to_be_made(p.town).ok_or(WorksError::NoRoad)?;
-                left.is_empty()
-            }
-            _ => self.has_work(p.work, p.town),
-        };
-        if is_done {
+        if p.work == Work::GreatRoad && self.to_be_made(p.town).is_none() {
+            return Err(WorksError::NoRoad);
+        }
+        if self.is_done(p) {
             return Err(WorksError::Done);
         }
         if p.work == Work::Cathedral && !self.towns[p.town].has_church() {
@@ -342,6 +346,10 @@ impl County {
         };
         for (good, _, has) in site.goods {
             self.towns[site.project.town].add_stock(good, has);
+        }
+        // Whoever keeps that town had been promised it. A granary is for everybody.
+        if site.project.work != Work::Granary {
+            self.slight(site.project.town, 1);
         }
         self.call_up();
         true

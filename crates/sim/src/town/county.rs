@@ -27,6 +27,7 @@ use super::requests::Request;
 use super::roads::{Road, RoadKind};
 use super::routes::Route;
 use super::transport::Load;
+use super::wishes::Courtier;
 use super::works::{Works, Wrought};
 use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
 use crate::ecs::{Fnv, StateHash};
@@ -145,6 +146,8 @@ pub struct County {
     pub(super) regions: Regions,
     #[serde(default)]
     pub(super) works: Works,
+    #[serde(default)]
+    pub(super) courtiers: Vec<Courtier>,
 }
 
 impl County {
@@ -170,6 +173,7 @@ impl County {
             charter: Charter::default(),
             regions: Regions::default(),
             works: Works::default(),
+            courtiers: Vec::new(),
         }
     }
 
@@ -524,6 +528,9 @@ impl County {
         self.charter.hash_into(&mut h);
         self.regions.hash_into(&mut h);
         self.works.hash_into(&mut h);
+        for c in &self.courtiers {
+            c.hash_into(&mut h);
+        }
         h.finish()
     }
 }
