@@ -163,7 +163,7 @@ impl TownPlay {
             }
         }
         if self.is_ours() && fits(&YardKind::Brewhouse) {
-            pen.words(ui, format!("A workshop takes {WORKSHOP_COST} wood, {WORKSHOP_COST} stone and a worker."), Face::Italic, 17.0, p.dim);
+            pen.words(ui, format!("Workshops: {WORKSHOP_COST} wood, {WORKSHOP_COST} stone, one worker"), Face::Italic, 17.0, p.dim);
         }
         let works = yard.filter(|y| y.is_grown()).and_then(|y| y.kind);
         if let Some((job, of)) = works.and_then(|k| k.job().zip(k.works_as())) {

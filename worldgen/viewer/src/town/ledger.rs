@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Button, Pos2, Rect, Response, Sense, Stroke, Ui
 
 use super::reasons::Reason;
 use super::*;
-use crate::style::{Face, Icon, LEFT, Look, Part, Pen, RIGHT, Style, Tone};
+use crate::style::{Face, Icon, LEFT, Look, Part, Pen, RIGHT, Row, Style, Tone};
 
 /// The size the ledger is drawn for (`Pen::k`).
 const HIGH: f32 = 900.0;
@@ -846,15 +846,19 @@ impl TownPlay {
         }
     }
 
-    /// Goods sent to the player's other villages, those on the road, and the merchants.
+    /// What neighbours ask for, goods asked for and sent, those on the road, and the merchants.
     fn trade(&mut self, ui: &mut Ui, pen: Pen) {
         let p = pen.p;
         let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here && self.is_ours() && self.county.is_players(*k)).collect();
         if !others.contains(&self.send_to) {
             self.send_to = others.first().copied().unwrap_or(1);
         }
+        self.neighbours_ask(ui, pen);
         if others.contains(&self.send_to) {
             self.sending(ui, pen, &others);
+        }
+        if self.is_ours() && self.villages.len() > 1 {
+            self.asking(ui, pen);
         }
         let days = |n: u32| many(n, "day", "days");
         let loads = self.county.shipments();
@@ -877,10 +881,7 @@ impl TownPlay {
             let end = row.width();
             row.icon(0.0, Icon::Connection);
             let has = if m.load() > 0 { list(&m.cargo) } else { "nothing".into() };
-            let top = pos2(row.at(46.0).x, row.rect.top() + 16.0 * pen.k);
-            let painter = row.ui.painter().clone();
-            pen.text(&painter, top, Align2::LEFT_CENTER, if m.is_in().is_some() { format!("In {to}") } else { format!("On the way to {to}") }, Face::Text, 19.0, p.ink);
-            pen.text(&painter, top + vec2(0.0, 19.0 * pen.k), Align2::LEFT_CENTER, format!("with {has}"), Face::Italic, 16.0, p.dim);
+            two_lines(&mut row, pen, if m.is_in().is_some() { format!("In {to}") } else { format!("On the way to {to}") }, format!("with {has}"));
             if m.is_in().is_none() {
                 row.right(end, days(m.left), Face::Text, 19.0, p.dim);
             }
@@ -937,11 +938,94 @@ impl TownPlay {
         self.send_to = chosen;
         if let Some((good, amount)) = send {
             let sent = self.county.send(self.here, to, good, amount);
-            self.refusal = sent.err().map(|e| match e {
-                SendError::NoTradingPost => "That needs a finished trading post".into(),
-                SendError::NotEnough { has } => format!("There is only {has}"),
-                SendError::NowhereToSend => "There is nowhere to send it".into(),
-            });
+            self.refusal = sent.err().map(not_sent);
+        }
+    }
+
+    /// What neighbours ask for: all of them, or the one whose ledger it is. Those of the player's
+    /// villages that have it can send it.
+    fn neighbours_ask(&mut self, ui: &mut Ui, pen: Pen) {
+        let theirs = |r: &&Request| if self.is_ours() { !self.county.is_players(r.village) } else { r.village == self.here };
+        let all: Vec<Request> = self.county.requests().iter().filter(theirs).copied().collect();
+        if all.is_empty() {
+            return;
+        }
+        let over = if self.is_ours() { "Of what neighbours ask for" } else { "Of what they ask for" };
+        pen.band(ui, over, Part::Merchants).on_hover_text("They pay a little more than it costs. Send it from a trading post, and the money comes when the goods arrive. Merchants may bring it too");
+        let mut send = None;
+        for r in all {
+            let good = good_name(r.good).to_lowercase();
+            let left = self.county.still_asked(r.village, r.good);
+            let mut row = pen.row(ui, 50.0);
+            let end = row.width();
+            row.icon(0.0, good_icon(r.good));
+            let what = if self.is_ours() { format!("{} {good} for {}", r.amount, self.villages[r.village].name.trim_end_matches(NEIGHBOUR)) } else { format!("{} {good}", r.amount) };
+            let under = match r.amount - left.min(r.amount) {
+                0 => format!("they pay {} for each", coins(r.pays)),
+                _ if left == 0 => "all of it is on the way".into(),
+                n => format!("{n} on the way, {} for each", coins(r.pays)),
+            };
+            two_lines(&mut row, pen, what, under);
+            if !self.is_ours() || left == 0 {
+                continue;
+            }
+            let has = self.town().stock().get(r.good);
+            let n = left.min(has);
+            let why_not = if has == 0 { "There is none of it here" } else { "That needs a finished trading post" };
+            let button = Button::new(pen.rich(format!("Send {}", if n > 0 { n } else { left }), Face::Text, 18.0));
+            let b = row.put_if(n > 0 && self.county.trades(self.here), end - 92.0, vec2(92.0, 32.0), button);
+            let days = many(self.county.days(self.here, r.village).unwrap_or(0), "day", "days");
+            if b.on_hover_text(format!("{} coins for {n}, in {days}", coins(n * r.pays))).on_disabled_hover_text(why_not).clicked() {
+                send = Some((r.village, r.good, n));
+            }
+        }
+        pen.space(ui, 12.0);
+        if let Some((to, good, n)) = send {
+            self.refusal = self.county.send(self.here, to, good, n).err().map(not_sent);
+        }
+    }
+
+    /// Goods this village asks for, which merchants bring.
+    fn asking(&mut self, ui: &mut Ui, pen: Pen) {
+        pen.band(ui, "Of goods you ask for", Part::Merchants).on_hover_text("Merchants load what you ask for before anything else. The treasury pays them a little more than the goods cost, as far as it can and still pay everybody for a few days");
+        let elsewhere: Vec<_> = (0..self.villages.len()).filter(|k| *k != self.here).map(|k| (k, self.county.to_spare(k))).collect();
+        let known = self.known_goods();
+        let mut ask = None;
+        for g in Good::ALL {
+            let most = elsewhere.iter().map(|(k, spare)| (spare[g as usize], *k)).max_by_key(|(n, k)| (*n, std::cmp::Reverse(*k)));
+            let most = most.filter(|(n, _)| *n > 0);
+            let asked = self.county.request(self.here, g).map_or(0, |r| r.amount);
+            if most.is_none() && asked == 0 && !known.contains(&g) {
+                continue;
+            }
+            let mut row = pen.row(ui, 50.0);
+            let end = row.width();
+            row.icon(0.0, good_icon(g));
+            let what = if asked > 0 { format!("{}, {asked} asked for", good_name(g)) } else { good_name(g).into() };
+            let coming = self.county.on_its_way(self.here, g);
+            let under = match most {
+                _ if coming > 0 => format!("{coming} on the way"),
+                Some((n, k)) => format!("{n} to spare in {}", self.villages[k].name.trim_end_matches(NEIGHBOUR)),
+                None => "nobody has any to spare".into(),
+            };
+            two_lines(&mut row, pen, what, under);
+            let pays = |ui: &mut Ui| {
+                ui.label(format!("{} coins for each, as of today", coins(self.county.would_pay(self.here, g))));
+            };
+            for (at, n) in LOADS.into_iter().enumerate() {
+                let button = Button::new(pen.rich(format!("+{n}"), Face::Text, 18.0));
+                let b = row.put_if(asked < MOST_ASKED, end - 150.0 + at as f32 * 56.0, vec2(52.0, 30.0), button);
+                if b.on_hover_ui(pays).on_disabled_hover_text("They bring no more than that at a time").clicked() {
+                    ask = Some((g, asked + n));
+                }
+            }
+            if asked > 0 && row.put(end - 38.0, vec2(38.0, 30.0), Button::new(pen.rich("×", Face::Text, 18.0))).on_hover_text("Ask for none").clicked() {
+                ask = Some((g, 0));
+            }
+        }
+        pen.space(ui, 12.0);
+        if let Some((good, amount)) = ask {
+            self.county.ask(self.here, good, amount);
         }
     }
 
@@ -1151,6 +1235,25 @@ fn sized<'a>(pen: Pen, drag: egui::DragValue<'a>) -> impl egui::Widget + 'a {
 fn price(k: BuildingKind) -> String {
     let goods = [(k.wood(), "wood"), (k.stone(), "stone")].into_iter().filter(|g| g.0 > 0).map(|(n, what)| format!("{n} {what}"));
     goods.chain([format!("{} days’ work", k.labour())]).collect::<Vec<_>>().join(", ")
+}
+
+fn not_sent(why: SendError) -> String {
+    match why {
+        SendError::NoTradingPost => "That needs a finished trading post".into(),
+        SendError::NotEnough { has } => format!("There is only {has}"),
+        SendError::NowhereToSend => "There is nowhere to send it".into(),
+        SendError::NotAskedFor { left } => format!("They ask for only {left} more"),
+        SendError::CannotPay => "They cannot pay for that now".into(),
+    }
+}
+
+/// What a row is about, after its icon, and a word on it below.
+fn two_lines(row: &mut Row, pen: Pen, what: String, under: String) {
+    let p = pen.p;
+    let top = pos2(row.at(46.0).x, row.rect.top() + 16.0 * pen.k);
+    let painter = row.ui.painter().clone();
+    pen.text(&painter, top, Align2::LEFT_CENTER, what, Face::Text, 19.0, p.ink);
+    pen.text(&painter, top + vec2(0.0, 19.0 * pen.k), Align2::LEFT_CENTER, under, Face::Italic, 16.0, p.dim);
 }
 
 fn is_hard(t: &Town) -> bool {
