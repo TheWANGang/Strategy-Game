@@ -47,16 +47,23 @@ its merchant is already in your village.
 |---------|------|
 | Space | Pause and go on |
 | 1 / 2 / 3 | Speed: 1×, 3×, 10× |
-| L, or the tab of the open page | Fold the ledger away, and open it again |
-| V, or a village's name in the ledger | Go to the next village, or to that one |
+| A tab on the left | Open its window, or close it. Drag a window to move it |
+| B, or the arrow on the drawer | Fold the buildings away, or out |
+| V, or a town's banner at the top | Go to the next town, or to that one |
+| Click a town from far off, or the map | Go there |
 | R | Back to the middle of this one |
 | C, or the cards by the clock | Look at your two ambitions |
-| Click a building on the page Building, then a marked plot | Build |
+| Click a building in the drawer, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
-| The cog by the clock | Settings: dark mode, high contrast, names on the buildings, ending the demo |
+| The cog by the clock | Settings: the interface's size, its style, ending the demo |
 | Drag, right-drag, scroll | Pan, rotate, zoom |
 
-The ledger on the right has five pages: People, Goods & Work, Building, Merchants and Chronicle. A guild hall adds a sixth.
+The tabs on the left are People, Work, Stores, Merchants and Chronicle. A guild hall adds one. The buildings are in the drawer
+below them. The panel over them is about the town in the middle of the view, and everything takes that town's style, which for
+now goes by its climate. Zoom out and it sums up all your towns. Go close to land where nobody lives, and a card says what is
+there and which towns a new one would be joined to.
+
+On a narrow window, as on a phone, all this is in a ledger on the right instead, which L folds away.
 
 - **Put up buildings, and people staff them.** Each opens posts; + and − open more or fewer. People pick jobs
   themselves: the best paid of what is open to them. Those without one gather their own food and wood.
@@ -73,34 +80,33 @@ The ledger on the right has five pages: People, Goods & Work, Building, Merchant
   trading post.
 - **To make people happy,** provide three wants: a trading post, a church with priests, and a second
   kind of food. Or cider: a press makes it from fruit.
-- **Watch the bottom of the ledger.** It says who goes short of what, and when they will leave. The
-  worst comes first, on bright yellow, and the Chronicle has them all. If
+- **Watch the slips under the clock.** They say who goes short of what, and when they will leave. The
+  Chronicle has them all. If
   in doubt, close some posts: those without one feed themselves.
 - **For a second kind of food,** plant an orchard where there is fruit, or get meat.
 - **For meat,** hunt where there is hunt, fish by the sea (on a plot by water), or keep animals. Hunting brings in the
-  most, but the game can run out for good: take hunters off when the ledger warns of overhunting.
+  most, but the game can run out for good: take hunters off when the Chronicle warns of overhunting.
 - **An animal farm** turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
-- **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the ledger
+- **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the Chronicle
   says so. A quarry gives stone, in any parcel that has it. With 4 stone and 4 wood, pick
   "Townhouse" and click a house. The happy who can read become townsfolk in it.
 - **Out of plots?** Townsfolk can urbanise a field: press "Urbanise" and click one that is marked.
 - **For the townsfolk's own buildings,** you need one townsperson, in any of your villages. Brewers,
   crafters and smiths have to be townsfolk. A parcel without stone or iron can be sent some from another.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
-  new village". The parcels next door are coloured: green has room for a village, yellow is a tight
+  town". The parcels next door are coloured: green has room for a village, yellow is a tight
   fit, and red has hardly any. Point anywhere in them to see the streets, plots and fields there would be, with
   plots by water in blue, and click to found it there. The rings mark good places.
 - **Merchants trade for you.** One comes from your neighbour, and one with every village you found. They buy what one village can do without and
   sell it where it is dear, so let each village make what its land is good for.
 - **To send goods** yourself to another village, build a trading post, then use the buttons on the
   page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post.
-- **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page of the
-  ledger. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
+- **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
 - Zoom out to see each village's name, with how many live there and how happy they are.
-- A village's name in the ledger turns red when life there is too hard.
-- Hover over things in the ledger for their numbers.
-- To hide the names on buildings, untick "Names on the buildings" under Settings. Pointing at a
+- A town's banner has a red mark when life there is too hard.
+- Hover over things for their numbers.
+- To hide the names on buildings, press the signpost by the clock, or N. Pointing at a
   building still shows its name.
 
 ## Where it stands
@@ -526,8 +532,9 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   `find_dock` in `settlement.rs`.
 - **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
   clicks, and which placeholder graphic each building uses.
-  [`town/ledger.rs`](../../worldgen/viewer/src/town/ledger.rs) is the ledger with its pages, and
-  [`style.rs`](../../worldgen/viewer/src/style.rs) its colours, typefaces and icons
+  [`town/desk.rs`](../../worldgen/viewer/src/town/desk.rs) is the layout on a computer,
+  [`town/ledger.rs`](../../worldgen/viewer/src/town/ledger.rs) the pages and the ledger on a phone, and
+  [`style.rs`](../../worldgen/viewer/src/style.rs) the towns' styles, typefaces and icons
   ([where they come from](../../worldgen/viewer/art/ui/README.md)).
 - **Tests:**
 

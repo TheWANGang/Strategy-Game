@@ -253,7 +253,7 @@ impl TownPlay {
         let Some(cards) = t.game.hand(YOU) else { return };
         let room = ctx.content_rect().size();
         let narrow = room.x < NARROW;
-        let top = 90.0 * pen.k;
+        let top = if narrow { 90.0 } else { super::desk::under_clock(ctx, pen.k) } * pen.k;
         let mut pen = pen;
         if narrow {
             pen.k = ((room.x - 20.0) / CARD).min(1.0).max(pen.k);
@@ -262,7 +262,8 @@ impl TownPlay {
         let left = if narrow { 10.0 / pen.k } else { 26.0 };
         let over = if t.game.ending().is_some() { "The game has ended" } else { "Nobody else knows them" };
         let mut down = false;
-        card(ctx, pen, "ambitions", Align2::LEFT_TOP, vec2(left, top / pen.k), wide, |ui| {
+        let (corner, left) = if narrow { (Align2::LEFT_TOP, left) } else { (Align2::RIGHT_TOP, -16.0) };
+        card(ctx, pen, "ambitions", corner, vec2(left, top / pen.k), wide, |ui| {
             heading(ui, pen, over, "Your ambitions", pen.p.ink);
             pen.space(ui, 10.0);
             let most = (room.y - top - 180.0 * pen.k).max(120.0);
@@ -291,7 +292,7 @@ impl TownPlay {
         let room = ctx.content_rect().size();
         let mut pen = pen;
         let free = if room.x - covered < CARD { room.x } else { room.x - covered };
-        pen.k = pen.k.max(((free - 20.0) / 470.0).min(0.9) * crate::style::size(ctx));
+        pen.k = pen.k.max(((free - 20.0) / 470.0).min(0.9));
         let k = pen.k;
         let mut gone = now - since > RINGS_S;
         // Clear of the clock above and the tabs beside it.
@@ -351,7 +352,7 @@ fn spread(ctx: &egui::Context, pen: Pen, id: &str, over: &str, title: &str, mut 
     let room = ctx.content_rect().size();
     let mut pen = pen;
     let wide = if room.x < ONE_COLUMN { CARD } else { FOUR_WIDE };
-    pen.k = if room.x < ONE_COLUMN { ((room.x - 20.0) / wide).min(1.0) } else { ((room.x - 40.0) / wide).min(pen.k.max(0.8 * crate::style::size(ctx))) };
+    pen.k = if room.x < ONE_COLUMN { ((room.x - 20.0) / wide).min(1.0) } else { ((room.x - 40.0) / wide).min(pen.k.max(0.8)) };
     let (p, k) = (pen.p, pen.k);
     let frame = egui::Frame::NONE.fill(p.page).stroke(Stroke::new(p.width, p.line));
     egui::Modal::new(egui::Id::unique(id)).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {

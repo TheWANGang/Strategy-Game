@@ -834,6 +834,16 @@ impl CdlodRenderer {
         self.play(world, 0)
     }
 
+    /// The map parcel at a place.
+    pub fn parcel_at(&self, world: &World, at: glam::DVec2) -> Option<u32> {
+        neighbour::parcel_at(world, self.scale.cell_m, at)
+    }
+
+    /// The settlement that lies in a parcel, and those in the parcels that border on it.
+    pub fn settlements_by(&self, world: &World, parcel: u32) -> (Option<usize>, Vec<usize>) {
+        neighbour::settlements_by(world, self.scale.cell_m, &self.settlements, parcel)
+    }
+
     /// Clears a settlement for the game.
     fn play(&mut self, world: &World, settlement: usize) -> Option<PlayedVillage> {
         self.settlements_rev += 1;

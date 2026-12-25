@@ -1,7 +1,7 @@
 """Makes art/ui/fonts/ledger-*.ttf (see art/ui/README.md).
 
-    npm pack @expo-google-fonts/{alegreya,im-fell-english,im-fell-english-sc,unifrakturcook}
-    (unpack each, and put the .ttf files used below into one folder)
+    (download Laila Regular, Medium and Bold and Rakkas Regular from Google Fonts'
+    repository into one folder, each with its family in front as below)
     pip install fonttools
     python3 tools/subset_fonts.py <that folder>
 """
@@ -57,9 +57,7 @@ def make(source, target, name, figures=False):
     font.save(os.path.join(TO, target))
 
 
-make("Alegreya_400Regular.ttf", "ledger-text.ttf", "Ledger Text", figures=True)
-make("Alegreya_700Bold.ttf", "ledger-text-bold.ttf", "Ledger Text Bold", figures=True)
-make("Alegreya_400Regular_Italic.ttf", "ledger-text-italic.ttf", "Ledger Text Italic", figures=True)
-make("IMFellEnglish_400Regular.ttf", "ledger-title.ttf", "Ledger Title")
-make("IMFellEnglishSC_400Regular.ttf", "ledger-caps.ttf", "Ledger Caps")
-make("UnifrakturCook_700Bold.ttf", "ledger-initial.ttf", "Ledger Initial")
+make("laila-Laila-Medium.ttf", "ledger-text.ttf", "Ledger Text", figures=True)
+make("laila-Laila-Bold.ttf", "ledger-text-bold.ttf", "Ledger Text Bold", figures=True)
+make("laila-Laila-Regular.ttf", "ledger-text-light.ttf", "Ledger Text Light", figures=True)
+make("rakkas-Rakkas-Regular.ttf", "ledger-title.ttf", "Ledger Title")

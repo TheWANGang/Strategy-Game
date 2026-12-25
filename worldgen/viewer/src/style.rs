@@ -1,28 +1,146 @@
-//! How the game's interface looks: a guild's ledger, in four palettes (light or dark, each with a
-//! high contrast version), with its typefaces and its icons. `Pen` draws with them.
+//! How the game's interface looks: `Dress` is the style of a town's people, each with its colours,
+//! papers and trims, and `Look` is what the player chose. With the typefaces and the icons. `Pen`
+//! draws with them.
 
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use sim::ambition::Suit;
 use sim::town::Job;
 
-/// What the player chose under Settings.
+use crate::climate::Climate;
+
+/// The style that a people gives to everything about their town. To add one: put it in `ALL`, and
+/// say its colours in `palette`, its paper in `grain` and its trim in `trim`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dress {
+    /// Of no town.
+    #[default]
+    Plain,
+    Oceanic,
+    Fjord,
+    Continental,
+    Boreal,
+    Mediterranean,
+    SemiArid,
+    Subtropical,
+    Subarctic,
+}
+
+/// PLACEHOLDER: a town has no culture yet, so its people dress for the climate.
+impl From<Climate> for Dress {
+    fn from(c: Climate) -> Self {
+        match c {
+            Climate::Oceanic => Self::Oceanic,
+            Climate::Fjord => Self::Fjord,
+            Climate::Continental => Self::Continental,
+            Climate::Boreal => Self::Boreal,
+            Climate::Mediterranean => Self::Mediterranean,
+            Climate::SemiArid => Self::SemiArid,
+            Climate::Subtropical => Self::Subtropical,
+            Climate::Subarctic => Self::Subarctic,
+        }
+    }
+}
+
+impl Dress {
+    pub const ALL: [Self; 9] = [
+        Self::Plain,
+        Self::Oceanic,
+        Self::Fjord,
+        Self::Continental,
+        Self::Boreal,
+        Self::Mediterranean,
+        Self::SemiArid,
+        Self::Subtropical,
+        Self::Subarctic,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "Plain",
+            Self::Oceanic => "Oceanic",
+            Self::Fjord => "Fjord",
+            Self::Continental => "Continental",
+            Self::Boreal => "Boreal",
+            Self::Mediterranean => "Mediterranean",
+            Self::SemiArid => "Semi-arid",
+            Self::Subtropical => "Subtropical",
+            Self::Subarctic => "Subarctic",
+        }
+    }
+
+    pub fn palette(self) -> &'static Palette {
+        const PLAIN: Palette = Palette::of([0x57525c, 0x3b3740], [0xebe5d8, 0xddd5c4, 0xc2b8a3], 0x4a4540, [0x5a554f, 0x6b665f, 0x7d776f]);
+        const OCEANIC: Palette = Palette::of([0x4b7338, 0x375429], [0xdfe2c6, 0xced3b4, 0xb2b996], 0x5f6b47, [0x565c4c, 0x666e5b, 0x77806a]);
+        const FJORD: Palette = Palette::of([0x2b6b70, 0x1f4e52], [0xdbd0bb, 0xcec2ad, 0xb7aa94], 0x5f5344, [0x605444, 0x726452, 0x85745f]);
+        const CONTINENTAL: Palette = Palette::of([0x9a5228, 0x703c1d], [0xefca92, 0xe4bc83, 0xd0a368], 0x6e4022, [0x6c452a, 0x815332, 0x96603a]);
+        const BOREAL: Palette = Palette::of([0x735a6c, 0x54424f], [0xece8e8, 0xdedadb, 0xc7c2c6], 0x55433a, [0x58463b, 0x695347, 0x7a6152]);
+        // The mockup's olive (#7d8236) is too light to read small letters on.
+        const MEDITERRANEAN: Palette = Palette::of([0x6b702c, 0x4d5120], [0xf3eee0, 0xe6e0d0, 0xd0c8b4], 0x8b8168, [0x756f5f, 0x8c8472, 0xa39a84]);
+        const SEMI_ARID: Palette = Palette::of([0xa44c35, 0x7d3024], [0xf2e0b9, 0xecd7ab, 0xd8bd8c], 0x7a4833, [0xb07c4e, 0xc99a66, 0xdcb380]);
+        const SUBTROPICAL: Palette = Palette::of([0x27704f, 0x1c523a], [0xe6e09c, 0xd7d38d, 0xbebc72], 0x5d6a30, [0x5b6032, 0x6d733c, 0x7f8646]);
+        const SUBARCTIC: Palette = Palette::of([0x3d6691, 0x2d4a6a], [0xdcdfde, 0xccd0d1, 0xb1b7ba], 0x59616b, [0x53595f, 0x636a72, 0x737b84]);
+        match self {
+            Self::Plain => &PLAIN,
+            Self::Oceanic => &OCEANIC,
+            Self::Fjord => &FJORD,
+            Self::Continental => &CONTINENTAL,
+            Self::Boreal => &BOREAL,
+            Self::Mediterranean => &MEDITERRANEAN,
+            Self::SemiArid => &SEMI_ARID,
+            Self::Subtropical => &SUBTROPICAL,
+            Self::Subarctic => &SUBARCTIC,
+        }
+    }
+
+    /// What the paper is like: how far its marks run across and down (pixels), and how much of it
+    /// they cover.
+    const fn grain(self) -> (usize, usize, f32) {
+        match self {
+            // Limewash and felt.
+            Self::Plain | Self::Oceanic | Self::Mediterranean | Self::Subarctic => (8, 4, 0.36),
+            // Boards.
+            Self::Fjord | Self::Continental | Self::Boreal => (32, 2, 0.46),
+            // Sand.
+            Self::SemiArid => (2, 1, 0.3),
+            // Bamboo.
+            Self::Subtropical => (2, 32, 0.42),
+        }
+    }
+
+    /// The pattern of the edging, which goes on for ever: `#` is light.
+    const fn trim(self) -> [&'static str; HEM] {
+        match self {
+            Self::Plain => ["........", "..##....", ".####...", "..##....", "........"],
+            Self::Oceanic => ["........", "####....", "####....", "....####", "....####"],
+            Self::Fjord => ["..............", "############..", "############..", "############..", "############.."],
+            Self::Continental => ["..............", "....######....", "..####..####..", "###......###..", "##........##.."],
+            Self::Boreal => ["........", "..##....", "######..", ".##..##.", "...####."],
+            Self::Mediterranean => ["..............", "......######..", "......##..##..", "......##......", "########......"],
+            Self::SemiArid => ["........", "...##...", "..####..", ".######.", "########"],
+            Self::Subtropical => ["..............", "......###.....", "....######....", ".#########....", "##############"],
+            Self::Subarctic => ["..............", "......##......", "....######....", "..##########..", "##############"],
+        }
+    }
+}
+
+/// What the player chose under Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
-    pub dark: bool,
-    pub high_contrast: bool,
+    /// How large the interface is, in percent of what suits the window.
+    pub size: u32,
+    /// This instead of the town's own, to try it out. It is not kept.
+    pub dress: Option<Dress>,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { size: 100, dress: None }
+    }
 }
 
 impl Look {
     const KEY: &str = "look";
-
-    pub fn palette(self) -> &'static Palette {
-        match (self.high_contrast, self.dark) {
-            (false, false) => &LIGHT,
-            (false, true) => &DARK,
-            (true, false) => &LIGHT_CONTRAST,
-            (true, true) => &DARK_CONTRAST,
-        }
-    }
+    pub const SIZES: std::ops::RangeInclusive<u32> = 50..=200;
 
     pub fn load(from: Option<&dyn eframe::Storage>) -> Self {
         from.and_then(|s| s.get_string(Self::KEY)).map_or_else(Self::default, |s| Self::parse(&s))
@@ -34,12 +152,12 @@ impl Look {
     }
 
     fn text(self) -> String {
-        format!("{} {}", if self.dark { "dark" } else { "light" }, if self.high_contrast { "contrast" } else { "standard" })
+        format!("size {}", self.size)
     }
 
     fn parse(s: &str) -> Self {
-        let has = |word| s.split(' ').any(|w| w == word);
-        Self { dark: has("dark"), high_contrast: has("contrast") }
+        let size = s.strip_prefix("size ").and_then(|n| n.parse().ok()).filter(|n| Self::SIZES.contains(n));
+        size.map_or_else(Self::default, |size| Self { size, dress: None })
     }
 }
 
@@ -61,6 +179,7 @@ pub enum Part {
     Work,
     Building,
     Merchants,
+    Hall,
     Chronicle,
 }
 
@@ -81,8 +200,9 @@ pub struct Dye {
 
 #[derive(Debug)]
 pub struct Palette {
-    dark: bool,
     pub page: Color32,
+    /// The marks on the page.
+    shade: Color32,
     pub ink: Color32,
     pub dim: Color32,
     /// Between the rows of a table.
@@ -90,20 +210,17 @@ pub struct Palette {
     /// Round pages and tabs, and how wide it is.
     pub line: Color32,
     pub width: f32,
+    /// The wood of a frame, between its two lines.
+    pub frame: Color32,
     good: Color32,
     fair: Color32,
     poor: Color32,
     trade: Color32,
     pub banner: Cloth,
-    pub initial: Color32,
-    /// The frame within a banner, if it has one.
-    pub trim: Option<Color32>,
-    people: Dye,
-    goods: Dye,
-    work: Dye,
-    building: Dye,
-    merchants: Dye,
-    chronicle: Dye,
+    /// The hem of a banner, and what is pressed in.
+    pub hem: Cloth,
+    /// The back of a shelf, where light falls on it, and its board.
+    shelf: [Color32; 3],
     pub button: Color32,
     pub button_edge: Color32,
     /// What is switched on.
@@ -133,140 +250,44 @@ pub const fn suit(s: Suit) -> Cloth {
     }
 }
 
-/// A pale tint under lettering of the same dye.
-const fn tinted(tab: u32, band: u32, dye: u32) -> Dye {
-    Dye { tab: cloth(tab, dye), band: cloth(band, dye), edge: rgb(dye) }
-}
-
-const fn solid(fill: u32, text: u32, edge: u32) -> Dye {
-    Dye { tab: cloth(fill, text), band: cloth(fill, text), edge: rgb(edge) }
-}
-
-const LIGHT: Palette = Palette {
-    dark: false,
-    page: rgb(0xf6eedb),
-    ink: rgb(0x3a2f35),
-    dim: rgb(0x655546),
-    rule: rgb(0xdccfb2),
-    line: rgb(0x3a2f35),
-    width: 2.0,
-    good: rgb(0x47643f),
-    fair: rgb(0x7a5310),
-    poor: rgb(0x98403a),
-    trade: rgb(0x3b5d79),
-    banner: cloth(0x98403a, 0xffffff),
-    initial: rgb(0xf0d596),
-    trim: None,
-    people: tinted(0xe2d6da, 0xe6dccf, 0x684e69),
-    goods: tinted(0xf6eedb, 0xe0ddd0, 0x3b5d79),
-    work: tinted(0xf6eedb, 0xe2dfca, 0x47643f),
-    building: tinted(0xecd2c6, 0xebdac8, 0x8c3832),
-    merchants: tinted(0xd3dde0, 0xe0ddd0, 0x36566f),
-    chronicle: tinted(0xeedfb4, 0xeedfb4, 0x6b5120),
-    button: rgb(0xfffaf0),
-    button_edge: rgb(0x655546),
-    chosen: cloth(0x3f627f, 0xffffff),
-    note: cloth(0xf0dfae, 0x3a2f35),
-    urgent: cloth(0xd9b25c, 0x2c2228),
-    plot: Color32::from_rgba_premultiplied(69, 67, 61, 71),
-    plot_hot: Color32::from_rgba_premultiplied(152, 147, 136, 158),
-    plot_line: rgb(0xf6eedb),
-};
-
-const DARK: Palette = Palette {
-    dark: true,
-    page: rgb(0x2f272e),
-    ink: rgb(0xece1c8),
-    dim: rgb(0xb9aa90),
-    rule: rgb(0x4d4249),
-    line: rgb(0x151016),
-    width: 2.0,
-    good: rgb(0xaecb8e),
-    fair: rgb(0xe3c06f),
-    poor: rgb(0xf0988a),
-    trade: rgb(0xa3c4da),
-    banner: cloth(0x7c332f, 0xfff4e2),
-    initial: rgb(0xf0d596),
-    trim: None,
-    people: tinted(0x44374a, 0x473c46, 0xd9bcd9),
-    goods: tinted(0x2f272e, 0x3f3d46, 0xa3c4da),
-    work: tinted(0x2f272e, 0x413e3c, 0xaecb8e),
-    building: tinted(0x502f2e, 0x4a373b, 0xf0988a),
-    merchants: tinted(0x2b3e4d, 0x3f3d46, 0xa3c4da),
-    chronicle: tinted(0x4d3f22, 0x483d37, 0xe3c06f),
-    button: rgb(0x3d333c),
-    button_edge: rgb(0xb9aa90),
-    chosen: cloth(0x3f627f, 0xffffff),
-    note: cloth(0x4d3f22, 0xece1c8),
-    urgent: cloth(0xd9b25c, 0x2c2228),
-    plot: Color32::from_rgba_premultiplied(10, 7, 9, 82),
-    plot_hot: Color32::from_rgba_premultiplied(120, 106, 77, 128),
-    plot_line: rgb(0xf0d49a),
-};
-
-const LIGHT_CONTRAST: Palette = Palette {
-    dark: false,
-    page: rgb(0xf8efd9),
-    ink: rgb(0x271f2b),
-    dim: rgb(0x52443a),
-    rule: rgb(0xb9a67c),
-    line: rgb(0x271f2b),
-    width: 4.0,
-    good: rgb(0x2c5522),
-    fair: rgb(0x633d00),
-    poor: rgb(0x8c1f1a),
-    trade: rgb(0x1b4870),
-    banner: cloth(0x9c2a25, 0xffffff),
-    initial: rgb(0xffd668),
-    trim: Some(rgb(0xe6b23c)),
-    people: solid(0x6b4468, 0xffffff, 0x271f2b),
-    goods: solid(0x235480, 0xffffff, 0x271f2b),
-    work: solid(0x365f2b, 0xffffff, 0x271f2b),
-    building: solid(0x9c2a25, 0xffffff, 0x271f2b),
-    merchants: solid(0x235480, 0xffffff, 0x271f2b),
-    chronicle: solid(0xe6b23c, 0x271f2b, 0x271f2b),
-    button: rgb(0xfffaf0),
-    button_edge: rgb(0x271f2b),
-    chosen: cloth(0x235480, 0xffffff),
-    note: cloth(0xf5dfa0, 0x271f2b),
-    urgent: cloth(0xe6b23c, 0x271f2b),
-    plot: Color32::from_rgba_premultiplied(74, 72, 65, 77),
-    plot_hot: Color32::from_rgba_premultiplied(98, 29, 26, 140),
-    plot_line: rgb(0xf8efd9),
-};
-
-const DARK_CONTRAST: Palette = Palette {
-    dark: true,
-    page: rgb(0x110c12),
-    ink: rgb(0xfff6e0),
-    dim: rgb(0xd9cbb0),
-    rule: rgb(0x6b5e6e),
-    line: rgb(0xf8efd9),
-    width: 4.0,
-    good: rgb(0xa5e07e),
-    fair: rgb(0xffd668),
-    poor: rgb(0xffa294),
-    trade: rgb(0x9fd0f5),
-    banner: cloth(0x9c2a25, 0xffffff),
-    initial: rgb(0xffd668),
-    trim: Some(rgb(0xe6b23c)),
-    people: solid(0x6b4468, 0xffffff, 0xf8efd9),
-    goods: solid(0x235480, 0xffffff, 0xf8efd9),
-    work: solid(0x365f2b, 0xffffff, 0xf8efd9),
-    building: solid(0x9c2a25, 0xffffff, 0xf8efd9),
-    merchants: solid(0x235480, 0xffffff, 0xf8efd9),
-    chronicle: solid(0xe6b23c, 0x1b141d, 0xf8efd9),
-    button: rgb(0x2a222b),
-    button_edge: rgb(0xfff6e0),
-    chosen: cloth(0xffd668, 0x1b141d),
-    note: cloth(0x40330d, 0xffefc0),
-    urgent: cloth(0xffd668, 0x1b141d),
-    plot: Color32::from_rgba_premultiplied(0, 0, 0, 115),
-    plot_hot: Color32::from_rgba_premultiplied(153, 128, 62, 153),
-    plot_line: rgb(0xffd668),
-};
+/// Lettering on coloured cloth, and the stitches in it.
+pub const THREAD: Color32 = rgb(0xfff3e0);
+/// Along a hem, and round what is chosen.
+pub const GOLD_LINE: Color32 = rgb(0xdba643);
+/// Under a frame's shadow.
+const DARKEST: Color32 = rgb(0x1c0f0a);
 
 impl Palette {
+    /// `head` is the cloth and its darker hem; `page` the paper, its marks and its rules; `shelf`
+    /// its back, where light falls on it, and its board.
+    const fn of(head: [u32; 2], page: [u32; 3], frame: u32, shelf: [u32; 3]) -> Self {
+        Self {
+            page: rgb(page[0]),
+            shade: rgb(page[1]),
+            ink: rgb(0x33201b),
+            dim: rgb(0x574634),
+            rule: rgb(page[2]),
+            line: rgb(0x33201b),
+            width: 2.0,
+            frame: rgb(frame),
+            good: rgb(0x24512c),
+            fair: rgb(0x6b3f00),
+            poor: rgb(0x8a1c12),
+            trade: rgb(0x1f4a70),
+            banner: Cloth { fill: rgb(head[0]), text: THREAD },
+            hem: Cloth { fill: rgb(head[1]), text: THREAD },
+            shelf: [rgb(shelf[0]), rgb(shelf[1]), rgb(shelf[2])],
+            button: rgb(0xfaf6ea),
+            button_edge: rgb(frame),
+            chosen: Cloth { fill: rgb(head[1]), text: THREAD },
+            note: cloth(0xf8dc94, 0x33201b),
+            urgent: cloth(0xb3261b, 0xffffff),
+            plot: Color32::from_rgba_premultiplied(69, 67, 61, 71),
+            plot_hot: Color32::from_rgba_premultiplied(152, 147, 136, 158),
+            plot_line: THREAD,
+        }
+    }
+
     pub fn tone(&self, t: Tone) -> Color32 {
         match t {
             Tone::Plain => self.ink,
@@ -277,21 +298,25 @@ impl Palette {
         }
     }
 
-    pub fn dye(&self, p: Part) -> &Dye {
-        match p {
-            Part::People => &self.people,
-            Part::Goods => &self.goods,
-            Part::Work => &self.work,
-            Part::Building => &self.building,
-            Part::Merchants => &self.merchants,
-            Part::Chronicle => &self.chronicle,
-        }
+    /// A tab is of the same cloth in every town; the bands on the pages go with the paper.
+    pub fn dye(&self, p: Part) -> Dye {
+        let tab = match p {
+            Part::People => 0xaa5039,
+            Part::Goods => 0x3d7558,
+            Part::Work => 0x7d6218,
+            Part::Building => 0x4c6b34,
+            Part::Merchants => 0x34699a,
+            Part::Hall => 0x74503c,
+            Part::Chronicle => 0x7c5390,
+        };
+        let tab = Cloth { fill: rgb(tab), text: THREAD };
+        Dye { tab, band: Cloth { fill: self.shade, text: self.ink }, edge: tab.fill }
     }
 
     /// egui's own widgets, windows and hints, in these colours.
     fn visuals(&self) -> egui::Visuals {
-        let mut v = if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-        let thin = if self.width > 2.0 { 2.0 } else { 1.0 };
+        let mut v = egui::Visuals::light();
+        let thin = 1.0;
         for (w, fill, edge) in [
             (&mut v.widgets.noninteractive, self.page, self.rule),
             (&mut v.widgets.inactive, self.button, self.button_edge),
@@ -331,11 +356,10 @@ impl Palette {
 pub enum Face {
     Text,
     Bold,
+    /// For what is said in passing.
     Italic,
     Title,
     Caps,
-    /// Blackletter, for the first letter of a title.
-    Initial,
 }
 
 impl Face {
@@ -344,10 +368,16 @@ impl Face {
         match self {
             Self::Text => FontFamily::Proportional,
             Self::Bold => named("bold"),
-            Self::Italic => named("italic"),
-            Self::Title => named("title"),
-            Self::Caps => named("caps"),
-            Self::Initial => named("initial"),
+            Self::Italic => named("light"),
+            Self::Title | Self::Caps => named("title"),
+        }
+    }
+
+    /// Faces of one size are not equally large: this makes them so.
+    fn fits(self) -> f32 {
+        match self {
+            Self::Text | Self::Bold | Self::Italic => 0.86,
+            Self::Title | Self::Caps => 0.95,
         }
     }
 }
@@ -355,13 +385,11 @@ impl Face {
 fn fonts() -> egui::FontDefinitions {
     let mut all = egui::FontDefinitions::default();
     let fallback = all.families[&FontFamily::Proportional].clone();
-    let faces: [(Face, &str, &'static [u8]); 6] = [
+    let faces: [(Face, &str, &'static [u8]); 4] = [
         (Face::Text, "ledger-text", include_bytes!("../art/ui/fonts/ledger-text.ttf")),
         (Face::Bold, "ledger-text-bold", include_bytes!("../art/ui/fonts/ledger-text-bold.ttf")),
-        (Face::Italic, "ledger-text-italic", include_bytes!("../art/ui/fonts/ledger-text-italic.ttf")),
+        (Face::Italic, "ledger-text-light", include_bytes!("../art/ui/fonts/ledger-text-light.ttf")),
         (Face::Title, "ledger-title", include_bytes!("../art/ui/fonts/ledger-title.ttf")),
-        (Face::Caps, "ledger-caps", include_bytes!("../art/ui/fonts/ledger-caps.ttf")),
-        (Face::Initial, "ledger-initial", include_bytes!("../art/ui/fonts/ledger-initial.ttf")),
     ];
     for (face, name, data) in faces {
         all.font_data.insert(name.into(), egui::FontData::from_static(data).into());
@@ -438,43 +466,123 @@ fn icon_sheet() -> (Vec<&'static str>, egui::ColorImage) {
     (icons.into_iter().map(|i| i.0).collect(), image)
 }
 
-/// Below this width of the window it is taken for a phone: the tabs have only their icons, and
-/// everything is large enough for a finger.
-pub const NARROW: f32 = 900.0;
-/// How large the interface is on a computer, against a phone.
-pub const ON_A_DESK: f32 = 0.5;
+/// How many pixels high a trim is.
+const HEM: usize = 5;
+/// The part of the sheet that each dress has: its paper, beside it the back of a shelf, and under
+/// them the trim. The papers and trims go on without a seam.
+const PAPER: [usize; 2] = [128, 64];
+const SHELF: [usize; 2] = [64, 64];
+/// As long as a whole number of all patterns.
+const TRIM: [usize; 2] = [112, HEM];
+/// With a row of pixels between one dress and the next.
+const DRESS: usize = PAPER[1] + HEM + 2;
 
-/// How large to draw everything on this window.
-pub fn size(ctx: &egui::Context) -> f32 {
-    if ctx.content_rect().width() < NARROW { 1.0 } else { ON_A_DESK }
+/// How many points a pixel of the papers, trims and frames is wide, at `k` of 1.
+const PIXEL: f32 = 2.0;
+/// How high the edging under a heading is: the pattern between two golden lines.
+pub const EDGING: f32 = PIXEL * (HEM + 2) as f32;
+/// How thick a frame is.
+pub const FRAME: f32 = 3.0 * PIXEL;
+
+/// The papers, shelves and trims of every dress.
+fn dress_sheet() -> egui::ColorImage {
+    let mut image = egui::ColorImage::filled([PAPER[0] + SHELF[0], DRESS * Dress::ALL.len()], Color32::TRANSPARENT);
+    for (n, dress) in Dress::ALL.into_iter().enumerate() {
+        let (p, top) = (dress.palette(), n * DRESS);
+        let (across, down, much) = dress.grain();
+        for y in 0..PAPER[1] {
+            for x in 0..PAPER[0] {
+                let marked = clouds([x, y], [across, down], PAPER, n as u32) < much;
+                image[(x, top + y)] = if marked { p.shade } else { p.page };
+            }
+            for x in 0..SHELF[0] {
+                let lit = clouds([x, y], [16, 16], SHELF, 90) * 0.75 + clouds([x, y], [2, 2], SHELF, 91) * 0.25 < 0.5;
+                image[(PAPER[0] + x, top + y)] = p.shelf[usize::from(lit)];
+            }
+        }
+        for (y, row) in dress.trim().into_iter().enumerate() {
+            for (x, pixel) in row.bytes().cycle().take(TRIM[0]).enumerate() {
+                image[(x, top + PAPER[1] + 1 + y)] = if pixel == b'#' { p.hem.text } else { p.hem.fill };
+            }
+        }
+    }
+    image
+}
+
+/// Evenly spread from 0 to 1, in lumps of the size `lump`, and without a seam where one `tile`
+/// ends and the next begins.
+fn clouds(at: [usize; 2], lump: [usize; 2], tile: [usize; 2], seed: u32) -> f32 {
+    let corner = |x: usize, y: usize| {
+        let (x, y) = (x % (tile[0] / lump[0]), y % (tile[1] / lump[1]));
+        let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ seed.wrapping_mul(0xC2B2_AE3D);
+        h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+        h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
+        ((h ^ (h >> 15)) >> 8) as f32 / (1 << 24) as f32
+    };
+    let (x, y) = (at[0] / lump[0], at[1] / lump[1]);
+    let part = |n: usize| (at[n] % lump[n]) as f32 / lump[n] as f32;
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let (u, v) = (part(0), part(1));
+    mix(mix(corner(x, y), corner(x + 1, y), u), mix(corner(x, y + 1), corner(x + 1, y + 1), u), v)
+}
+
+/// Below this width of the window it is taken for a phone, which has the ledger.
+pub const NARROW: f32 = 900.0;
+
+/// How wide the town's panel and the clock are together.
+const TOP_PANELS: f32 = 1060.0;
+
+/// How large to draw things that were laid out for a window of 1600 by 900 points.
+pub fn scale(ctx: &egui::Context, look: Look) -> f32 {
+    let room = ctx.content_rect().size();
+    // In steps, so that dragging the window's edge does not draw every glyph anew each time.
+    let fits = |k: f32| ((k * look.size as f32 / 100.0 * 20.0).round() / 20.0).max(0.3);
+    let k = fits((room.x / 1600.0).min(room.y / 900.0).clamp(0.75, 1.6));
+    // No larger than that the panels at the top fit beside each other.
+    k.min((room.x / TOP_PANELS * 20.0).floor() / 20.0)
+}
+
+/// How large egui's own buttons and lettering are: those for a finger are the largest.
+fn own_size(ctx: &egui::Context, look: Look) -> f32 {
+    if ctx.content_rect().width() < NARROW { look.size as f32 / 100.0 } else { scale(ctx, look) * 0.9 }
 }
 
 /// The interface's style, made ready for one egui context.
 pub struct Style {
     icons: egui::TextureHandle,
     count: usize,
-    /// The `size` that it was last put on for.
-    worn: std::cell::Cell<f32>,
+    dresses: egui::TextureHandle,
+    /// What it was last put on with: the dress, the size, and how many pixels a point has.
+    worn: std::cell::Cell<(Dress, f32, f32)>,
 }
 
 impl Style {
     pub fn new(ctx: &egui::Context, look: Look) -> Self {
         ctx.set_fonts(fonts());
+        // Whatever the system's theme is.
+        ctx.set_theme(egui::Theme::Light);
         let (names, sheet) = icon_sheet();
-        let style = Self { icons: ctx.load_texture("icons", sheet, egui::TextureOptions::NEAREST), count: names.len(), worn: std::cell::Cell::new(0.0) };
-        style.wear(ctx, look);
+        let style = Self {
+            icons: ctx.load_texture("icons", sheet, egui::TextureOptions::NEAREST),
+            count: names.len(),
+            dresses: ctx.load_texture("dresses", dress_sheet(), egui::TextureOptions::NEAREST),
+            worn: std::cell::Cell::new((Dress::Plain, 0.0, 1.0)),
+        };
+        style.put_on(ctx, look, Dress::Plain);
         style
     }
 
-    /// Puts another look on everything egui draws by itself.
-    pub fn wear(&self, ctx: &egui::Context, look: Look) {
-        // Whatever the system's theme is: it is for the player to choose.
-        ctx.set_theme(if look.dark { egui::Theme::Dark } else { egui::Theme::Light });
-        let k = size(ctx);
-        self.worn.set(k);
+    /// Puts a town's dress on everything, unless the player wants to see another.
+    pub fn put_on(&self, ctx: &egui::Context, look: Look, dress: Dress) {
+        let dress = look.dress.unwrap_or(dress);
+        let k = own_size(ctx, look);
+        let now = (dress, k, ctx.pixels_per_point());
+        if self.worn.replace(now) == now {
+            return;
+        }
         ctx.global_style_mut(|s| {
-            s.visuals = look.palette().visuals();
-            for (kind, size) in [(egui::TextStyle::Small, 13.0), (egui::TextStyle::Body, 16.0), (egui::TextStyle::Button, 16.0)] {
+            s.visuals = dress.palette().visuals();
+            for (kind, size) in [(egui::TextStyle::Small, 12.0), (egui::TextStyle::Body, 15.0), (egui::TextStyle::Button, 15.0)] {
                 s.text_styles.insert(kind, FontId::new(size * k, Face::Text.family()));
             }
             let usual = egui::Spacing::default();
@@ -483,21 +591,17 @@ impl Style {
             s.spacing.icon_width = usual.icon_width * k;
             s.spacing.icon_width_inner = usual.icon_width_inner * k;
             s.spacing.icon_spacing = usual.icon_spacing * k;
-            s.text_styles.insert(egui::TextStyle::Heading, FontId::new(24.0 * k, Face::Title.family()));
+            s.text_styles.insert(egui::TextStyle::Heading, FontId::new(23.0 * k, Face::Title.family()));
         });
     }
 
-    /// Whether the window became a phone's or a computer's since.
-    pub fn is_outgrown(&self, ctx: &egui::Context) -> bool {
-        self.worn.get() != size(ctx)
-    }
-
-    pub fn pen(&self, look: Look, scale: f32) -> Pen {
-        Pen { p: look.palette(), k: scale, icons: self.icons.id(), count: self.count }
+    pub fn pen(&self, scale: f32) -> Pen {
+        let (dress, _, dense) = self.worn.get();
+        Pen { p: dress.palette(), k: scale, icons: self.icons.id(), count: self.count, dresses: self.dresses.id(), dress, dense }
     }
 }
 
-/// Draws the ledger's parts. Lengths given to it are for a window 900 points high, and `k` is
+/// Draws the interface's parts. Lengths given to it are for a window 900 points high, and `k` is
 /// how much of that there is.
 #[derive(Clone, Copy)]
 pub struct Pen {
@@ -505,6 +609,17 @@ pub struct Pen {
     pub k: f32,
     icons: egui::TextureId,
     count: usize,
+    dresses: egui::TextureId,
+    dress: Dress,
+    /// Screen pixels in a point.
+    dense: f32,
+}
+
+/// What a surface is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stuff {
+    Paper,
+    Shelf,
 }
 
 /// The room beside what is on a page.
@@ -512,9 +627,131 @@ pub const LEFT: f32 = 34.0;
 pub const RIGHT: f32 = 30.0;
 
 impl Pen {
+    /// The same pen at another scale.
+    pub fn at(self, k: f32) -> Self {
+        Self { k, ..self }
+    }
+
+    /// The same pen for another dress.
+    pub fn dressed(self, dress: Dress) -> Self {
+        Self { p: dress.palette(), dress, ..self }
+    }
+
     pub fn font(&self, face: Face, size: f32) -> FontId {
         // Halves, so that there are not too many sizes to keep glyphs for.
-        FontId::new((size * self.k * 2.0).round() / 2.0, face.family())
+        FontId::new((size * face.fits() * self.k * 2.0).round() / 2.0, face.family())
+    }
+
+    /// The nearest place that a pixel of the screen begins at.
+    fn snap(&self, at: Pos2) -> Pos2 {
+        (at.to_vec2() * self.dense).round().to_pos2() / self.dense
+    }
+
+    /// One pixel of the papers and frames, in whole pixels of the screen.
+    pub fn pixel(&self) -> f32 {
+        (PIXEL * self.k * self.dense).round().max(1.0) / self.dense
+    }
+
+    /// Lays tiles of the sheet over a surface, from its top left.
+    fn tiles(&self, painter: &egui::Painter, on: Rect, from: [usize; 2], tile: [usize; 2]) {
+        let on = Rect::from_min_max(self.snap(on.min), self.snap(on.max));
+        let whole = vec2((PAPER[0] + SHELF[0]) as f32, (DRESS * Dress::ALL.len()) as f32);
+        let from = vec2(from[0] as f32, from[1] as f32 + (self.dress as usize * DRESS) as f32);
+        let (size, pixel) = (vec2(tile[0] as f32, tile[1] as f32), self.pixel());
+        let mut mesh = egui::Mesh::with_texture(self.dresses);
+        let mut y = on.top();
+        while y < on.bottom() {
+            let mut x = on.left();
+            while x < on.right() {
+                let at = Rect::from_min_size(pos2(x, y), size * pixel).intersect(on);
+                let part = at.size() / pixel;
+                // A little inside, or the next tile would show at the edge.
+                let uv = Rect::from_min_size(from.to_pos2(), part).shrink(0.02);
+                mesh.add_rect_with_uv(at, Rect::from_min_max((uv.min.to_vec2() / whole).to_pos2(), (uv.max.to_vec2() / whole).to_pos2()), Color32::WHITE);
+                x += size.x * pixel;
+            }
+            y += size.y * pixel;
+        }
+        painter.add(mesh);
+    }
+
+    pub fn surface(&self, painter: &egui::Painter, on: Rect, stuff: Stuff) {
+        match stuff {
+            Stuff::Paper => self.tiles(painter, on, [0, 0], PAPER),
+            Stuff::Shelf => self.tiles(painter, on, [PAPER[0], 0], SHELF),
+        }
+    }
+
+    /// The edging along the bottom of a heading, `EDGING` high, from `top` down.
+    pub fn edging(&self, painter: &egui::Painter, across: egui::Rangef, top: f32) {
+        let px = self.pixel();
+        let top = self.snap(pos2(across.min, top)).y;
+        let line = |y: f32| painter.rect_filled(Rect::from_min_max(pos2(across.min, y), pos2(across.max, y + px)), 0.0, GOLD_LINE);
+        line(top);
+        let trim = Rect::from_min_max(pos2(across.min, top + px), pos2(across.max, top + px * (HEM + 1) as f32));
+        self.tiles(painter, trim, [0, PAPER[1] + 1], TRIM);
+        line(trim.bottom());
+    }
+
+    /// A wooden frame with its shadow, and what is left within it.
+    pub fn frame(&self, painter: &egui::Painter, rect: Rect) -> Rect {
+        let px = self.pixel();
+        let rect = Rect::from_min_max(self.snap(rect.min), self.snap(rect.max));
+        self.shadow(painter, rect);
+        painter.rect_filled(rect, 0.0, DARKEST);
+        painter.rect_filled(rect.shrink(px), 0.0, self.p.frame);
+        painter.rect_filled(rect.shrink(2.0 * px), 0.0, self.p.line);
+        rect.shrink(3.0 * px)
+    }
+
+    pub fn shadow(&self, painter: &egui::Painter, rect: Rect) {
+        let k = self.k;
+        let shadow = egui::Shadow { offset: [(3.0 * k) as i8, (5.0 * k) as i8], blur: (10.0 * k) as u8, spread: 0, color: Color32::from_black_alpha(90) };
+        painter.add(shadow.as_shape(rect, 0.0));
+    }
+
+    /// Cloth with an edging, `high` with it.
+    pub fn heading(&self, painter: &egui::Painter, rect: Rect) {
+        let edging = self.pixel() * (HEM + 2) as f32;
+        let cloth = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - edging));
+        painter.rect_filled(cloth, 0.0, self.p.banner.fill);
+        painter.rect_filled(Rect::from_min_size(cloth.min, vec2(cloth.width(), self.pixel())), 0.0, THREAD.gamma_multiply(0.2));
+        self.edging(painter, rect.x_range(), cloth.bottom());
+    }
+
+    /// An icon as large as whole pixels of the screen allow, in the middle of `at`.
+    pub fn sharp_icon(&self, painter: &egui::Painter, at: Rect, icon: Icon, tint: Color32) {
+        let side = SIDE as f32 * (at.width() * self.dense / SIDE as f32).round().max(1.0) / self.dense;
+        let corner = self.snap(at.center() - Vec2::splat(side / 2.0));
+        let (n, of) = (icon as usize as f32, self.count as f32);
+        let uv = Rect::from_min_max(pos2(n / of, 0.0), pos2((n + 1.0) / of, 1.0));
+        painter.image(self.icons, Rect::from_min_size(corner, Vec2::splat(side)), uv, tint);
+    }
+
+    /// How a number changed, up to `at` on its right: an arrow and by how much.
+    pub fn change(&self, painter: &egui::Painter, at: Pos2, by: i64, text: &str, size: f32) -> Rect {
+        let colour = match by {
+            0 => self.p.dim,
+            1.. => self.p.good,
+            _ => self.p.poor,
+        };
+        let said = self.text(painter, at, Align2::RIGHT_CENTER, text, Face::Bold, size, colour);
+        if by == 0 {
+            return said;
+        }
+        let r = 4.5 * self.k;
+        let middle = pos2(said.left() - 5.0 * self.k - r, at.y);
+        let way = if by > 0 { 1.0 } else { -1.0 };
+        let corners = [vec2(-r, r * 0.8 * way), vec2(0.0, -r * 0.8 * way), vec2(r, r * 0.8 * way)];
+        painter.add(egui::Shape::convex_polygon(corners.map(|c| middle + c).to_vec(), colour, Stroke::NONE));
+        said.union(Rect::from_center_size(middle, Vec2::splat(2.0 * r)))
+    }
+
+    /// A mark that something is amiss.
+    pub fn alarm(&self, painter: &egui::Painter, middle: Pos2) {
+        let k = self.k;
+        painter.circle(middle, 9.0 * k, self.p.urgent.fill, Stroke::new(2.0 * k, THREAD));
+        self.text(painter, middle, Align2::CENTER_CENTER, "!", Face::Bold, 16.0, self.p.urgent.text);
     }
 
     pub fn rich(&self, text: impl Into<String>, face: Face, size: f32) -> egui::RichText {
@@ -527,9 +764,7 @@ impl Pen {
     }
 
     pub fn icon(&self, painter: &egui::Painter, at: Rect, icon: Icon) {
-        let (n, of) = (icon as usize as f32, self.count as f32);
-        let uv = Rect::from_min_max(pos2(n / of, 0.0), pos2((n + 1.0) / of, 1.0));
-        painter.image(self.icons, at, uv, Color32::WHITE);
+        self.sharp_icon(painter, at, icon, Color32::WHITE);
     }
 
     /// A row of a page, `height` high, with a rule under it.
@@ -549,14 +784,14 @@ impl Pen {
     /// The heading of a part of a page, over all its width.
     pub fn band(&self, ui: &mut Ui, title: &str, part: Part) -> Response {
         let dye = self.p.dye(part);
-        let edge = if self.p.width > 2.0 { 3.0 } else { 1.0 };
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 41.0 * self.k), Sense::hover());
+        let edge = 1.0;
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0 * self.k), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, dye.band.fill);
         for y in [rect.top() + edge / 2.0, rect.bottom() - edge / 2.0] {
             ui.painter().hline(rect.x_range(), y, Stroke::new(edge, dye.edge));
         }
         let at = pos2(rect.left() + LEFT * self.k, rect.center().y);
-        self.text(ui.painter(), at, Align2::LEFT_CENTER, title, Face::Caps, 26.0, dye.band.text);
+        self.text(ui.painter(), at, Align2::LEFT_CENTER, title, Face::Bold, 19.0, dye.band.text);
         ui.add_space(4.0 * self.k);
         response
     }
@@ -626,8 +861,7 @@ impl Pen {
                 }
             }
         }
-        let edge = if self.p.width > 2.0 { 2.5 } else { 2.0 };
-        painter.add(egui::Shape::closed_line(shape, Stroke::new(edge * k.max(0.8), self.p.line)));
+        painter.add(egui::Shape::closed_line(shape, Stroke::new(2.0 * k.max(0.8), self.p.line)));
         self.icon(painter, Rect::from_min_size(at + vec2(6.0, 6.0) * k, Vec2::splat(24.0 * k)), icon);
     }
 
@@ -649,7 +883,7 @@ impl Pen {
         painter.rect_filled(rect, 0.0, self.p.button);
         let full = Rect::from_min_size(rect.min, vec2(rect.width() * share.clamp(0.0, 1.0), rect.height()));
         painter.rect_filled(full, 0.0, self.p.tone(tone));
-        let edge = Stroke::new(if self.p.width > 2.0 { 2.0 } else { 1.0 }, self.p.button_edge);
+        let edge = Stroke::new(1.0, self.p.button_edge);
         painter.rect_stroke(rect, 0.0, edge, egui::StrokeKind::Inside);
     }
 }
@@ -910,13 +1144,6 @@ pub mod shot {
 mod tests {
     use super::*;
 
-    const ALL: [Look; 4] = [
-        Look { dark: false, high_contrast: false },
-        Look { dark: true, high_contrast: false },
-        Look { dark: false, high_contrast: true },
-        Look { dark: true, high_contrast: true },
-    ];
-
     /// The contrast between two colours, as WCAG 2 has it.
     fn contrast(a: Color32, b: Color32) -> f32 {
         let light = |c: Color32| {
@@ -931,40 +1158,53 @@ mod tests {
     }
 
     #[test]
-    fn all_text_can_be_read_in_every_look() {
-        for look in ALL {
-            let p = look.palette();
-            // WCAG's AA for normal text, and AAA for high contrast.
-            let least = if look.high_contrast { 7.0 } else { 4.5 };
-            let mut pairs: Vec<(String, Cloth)> = [Tone::Plain, Tone::Good, Tone::Fair, Tone::Poor, Tone::Trade]
-                .into_iter()
-                .map(|t| (format!("{t:?}"), Cloth { fill: p.page, text: p.tone(t) }))
-                .collect();
-            pairs.push(("dim".into(), Cloth { fill: p.page, text: p.dim }));
-            pairs.push(("button".into(), Cloth { fill: p.button, text: p.ink }));
-            pairs.push(("dim on a button".into(), Cloth { fill: p.button, text: p.dim }));
-            pairs.push(("poor on a button".into(), Cloth { fill: p.button, text: p.tone(Tone::Poor) }));
-            for (name, c) in [("banner", p.banner), ("chosen", p.chosen), ("note", p.note), ("urgent", p.urgent)] {
+    fn all_text_can_be_read_in_every_dress() {
+        // WCAG's AA for normal text.
+        const LEAST: f32 = 4.5;
+        for dress in Dress::ALL {
+            let p = dress.palette();
+            let mut pairs: Vec<(String, Cloth)> = Vec::new();
+            // The paper has marks on it.
+            for (on, fill) in [("page", p.page), ("marks", p.shade), ("button", p.button)] {
+                let tones = [Tone::Plain, Tone::Good, Tone::Fair, Tone::Poor, Tone::Trade];
+                pairs.extend(tones.map(|t| (format!("{t:?} on {on}"), Cloth { fill, text: p.tone(t) })));
+                pairs.push((format!("dim on {on}"), Cloth { fill, text: p.dim }));
+            }
+            for (name, c) in [("banner", p.banner), ("hem", p.hem), ("chosen", p.chosen), ("note", p.note), ("urgent", p.urgent)] {
                 pairs.push((name.into(), c));
             }
             pairs.extend(Suit::ALL.map(|s| (format!("{s:?}"), suit(s))));
-            for part in [Part::People, Part::Goods, Part::Work, Part::Building, Part::Merchants, Part::Chronicle] {
+            for part in [Part::People, Part::Goods, Part::Work, Part::Building, Part::Merchants, Part::Hall, Part::Chronicle] {
                 pairs.push((format!("{part:?} tab"), p.dye(part).tab));
                 pairs.push((format!("{part:?} band"), p.dye(part).band));
             }
             for (name, c) in pairs {
                 let has = contrast(c.fill, c.text);
-                assert!(has >= least, "{name} in {look:?} has {has:.2}, not {least}");
+                assert!(has >= LEAST, "{name} in {dress:?} has {has:.2}, not {LEAST}");
             }
         }
     }
 
     #[test]
-    fn a_look_is_kept_as_it_was() {
-        for look in ALL {
-            assert_eq!(Look::parse(&look.text()), look);
+    fn every_dress_has_its_place_on_the_sheet_and_a_trim_without_a_seam() {
+        let sheet = dress_sheet();
+        for (n, dress) in Dress::ALL.into_iter().enumerate() {
+            assert_eq!(dress as usize, n, "the sheet is in this order");
+            let trim = dress.trim();
+            assert!(trim.iter().all(|r| r.len() == trim[0].len() && TRIM[0] % r.len() == 0), "{dress:?}");
+            let marked = (0..PAPER[1]).flat_map(|y| (0..PAPER[0]).map(move |x| (x, y))).filter(|(x, y)| sheet[(*x, n * DRESS + *y)] == dress.palette().shade).count();
+            let share = marked as f32 / (PAPER[0] * PAPER[1]) as f32;
+            assert!((0.05..0.6).contains(&share), "{dress:?} is {share} marks");
         }
-        assert_eq!(Look::parse("nonsense"), Look::default());
+    }
+
+    #[test]
+    fn the_size_is_kept_and_a_dress_that_is_tried_is_not() {
+        let look = Look { size: 130, dress: Some(Dress::Fjord) };
+        assert_eq!(Look::parse(&look.text()), Look { size: 130, dress: None });
+        for old in ["dark contrast", "size 9000", "nonsense"] {
+            assert_eq!(Look::parse(old), Look::default());
+        }
     }
 
     #[test]

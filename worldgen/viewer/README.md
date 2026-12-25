@@ -105,11 +105,18 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - People without work gather their own food and wood, and those who go hungry or cold in a job quit to do the same. Only
   those who go without a need for some two weeks leave; the ledger says who and when.
 - Building graphics are placeholders: whatever the renderer already had.
-- The interface (`src/style.rs`) has a light and a dark look, each with a high contrast version, under Settings
-  (the cog by the clock). The choice is kept between visits. A test checks the contrast of all its text: 4.5 to 1,
-  and 7 to 1 for high contrast. `cargo test --profile fast draws_the_ledger -- --ignored` draws every page
-  in every look to `target/ledger`, without a GPU. On a window 900 points wide or more everything is
-  drawn half as large as on a phone (`ON_A_DESK` in `src/style.rs`).
+- On a window 900 points wide or more the interface (`src/town/desk.rs`) has the town's panel, tabs that open
+  windows, a drawer with the buildings, banners of the towns, the clock and a map. Below that it is the ledger
+  (`src/town/ledger.rs`), whose pages the windows show too.
+- The camera decides which town is turned to (`TownPlay::look_at`): the one in the middle of the view, and none from
+  600 m of half width up or where nobody lives. Then a summary of all towns takes the panel's place, and close to the
+  ground a card tells what a new town there would have and be joined to.
+- Everything wears the dress of the town turned to (`Dress` in `src/style.rs`): colours, paper and trim. Until towns
+  have a culture it goes by the climate of their parcel (`src/climate.rs`). The settings (the cog by the clock) have the
+  interface's size, which is kept between visits, and a choice of dress for trying them out, which is not. A test checks
+  that all text has a contrast of 4.5 to 1 in every dress. `cargo test --profile fast draws_the_interface -- --ignored`
+  draws the pages and dresses to `target/ledger`, without a GPU.
+- The clock tells the time of year, with 12 days to a season. The rules know only days.
 - With no tool in hand, a click or a tap on a building opens a card on how it is doing (`src/town/workplace.rs`): who works there, what
   they make, use and are paid, what is in store, and what holds it back. The rules count people by job and goods by village, so where
   there are several of a kind the card gives figures for all of them together, and says so. A click on open ground or Esc closes it.
@@ -125,7 +132,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - The signpost by the clock, or N, hides the names over the world: buildings, villages, merchants and goods on the
   road. A building under the pointer still says what it is, and a tool in hand still shows what it needs.
 - The rules are `sim::town` (`crates/sim/src/town`), one tick a day; `src/town.rs` is the
-  clock and the clicks, `src/town/ledger.rs` the ledger, `src/town/hall.rs` its page of the guild hall. Buildings go on the plots the settlement was planned with
+  clock and the clicks, `src/town/desk.rs` and `src/town/ledger.rs` the interface, `src/town/hall.rs` its page of the guild hall. Buildings go on the plots the settlement was planned with
   (`Settlement::clear_for_game`, `CdlodRenderer::set_parcel`). How wooded a plot is comes from
   worldgen's canopy (`trees_round`).
 - The people to be seen are the village's own (`TownPlay::new_folk`, `CdlodRenderer::set_folk`): one

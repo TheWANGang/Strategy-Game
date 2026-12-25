@@ -1,17 +1,21 @@
-//! The village's ledger: a page for each part of the demo, the clock, the settings, and a card for
-//! the tool in hand. It shows what `TownPlay` knows and turns clicks into orders.
+//! The village's ledger: a page for each part of the demo, the settings, and a card for the tool in
+//! hand. It shows what `TownPlay` knows and turns clicks into orders. On a phone it lies open
+//! beside the world with a clock over it; on a computer its pages are in windows (`desk.rs`).
 
 use eframe::egui::{self, Align2, Button, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use super::reasons::Reason;
 use super::*;
-use crate::style::{self, Face, Icon, LEFT, Look, NARROW, Part, Pen, RIGHT, Style, Tone};
+use super::desk::{is_phone, under_clock};
+use crate::style::{self, Dress, Face, Icon, LEFT, Look, NARROW, Part, Pen, RIGHT, Stuff, Style, Tone};
 
 /// The size the ledger is drawn for (`Pen::k`).
 const HIGH: f32 = 900.0;
-const WIDE: f32 = 548.0;
+pub(super) const WIDE: f32 = 548.0;
 /// How far down the tabs start.
-const TABS: f32 = 122.0;
+pub(super) const TABS: f32 = 122.0;
+/// How far down the clock reaches, which lies over the ledger's edge.
+const CLOCK: f32 = 72.0;
 /// The clock's cells: pause, the speeds, then these three.
 const NAMES: usize = SPEEDS.len() + 1;
 const AMBITIONS: usize = NAMES + 1;
@@ -28,6 +32,7 @@ const FOOT_NOTES: usize = 2;
 pub(super) enum Page {
     People,
     Work,
+    Stores,
     Building,
     Merchants,
     Hall,
@@ -35,26 +40,30 @@ pub(super) enum Page {
 }
 
 impl Page {
+    /// In the ledger, where the stores are on the page of the work.
     pub(super) const ALL: [Self; 6] = [Self::People, Self::Work, Self::Building, Self::Merchants, Self::Hall, Self::Chronicle];
+    /// On a computer, where the buildings have a drawer of their own.
+    pub(super) const TABS: [Self; 6] = [Self::People, Self::Work, Self::Stores, Self::Merchants, Self::Hall, Self::Chronicle];
 
     pub(super) fn looks(self) -> (&'static str, Icon, Part) {
         match self {
             Self::People => ("People", Icon::Community, Part::People),
-            Self::Work => ("Goods & Work", Icon::Grain, Part::Goods),
+            Self::Work => ("Work", Icon::Tools, Part::Work),
+            Self::Stores => ("Stores", Icon::Grain, Part::Goods),
             Self::Building => ("Building", Icon::Hammer, Part::Building),
             Self::Merchants => ("Merchants", Icon::Connection, Part::Merchants),
-            Self::Hall => ("The Hall", Icon::Hall, Part::People),
+            Self::Hall => ("The Hall", Icon::Hall, Part::Hall),
             Self::Chronicle => ("Chronicle", Icon::Read, Part::Chronicle),
         }
     }
 }
 
 /// Something the player should know now.
-struct Note {
-    tone: Tone,
-    icon: Icon,
-    text: String,
-    hint: String,
+pub(super) struct Note {
+    pub(super) tone: Tone,
+    pub(super) icon: Icon,
+    pub(super) text: String,
+    pub(super) hint: String,
 }
 
 /// What the player asked for that is not the village's to do.
@@ -64,36 +73,34 @@ pub struct Asks {
     pub tools: bool,
 }
 
-fn scale(ctx: &egui::Context) -> f32 {
+fn scale(ctx: &egui::Context, look: Look) -> f32 {
     let room = ctx.content_rect().size();
-    let k = (room.y / HIGH).min((room.x - 60.0) / WIDE).clamp(0.6, 1.3);
+    let k = (room.y / HIGH).min((room.x - 60.0) / WIDE).clamp(0.6, 1.3) * look.size as f32 / 100.0;
     // In steps, so that dragging the window's edge does not draw every glyph anew each time.
-    let k = (k * 20.0).floor() / 20.0;
-    // Half as large on a computer, but then no smaller, or it could not be read.
-    if room.x < NARROW { k } else { k.max(1.0) * style::ON_A_DESK }
-}
-
-/// How much of the right of the window the ledger lies over.
-fn width(ctx: &egui::Context) -> f32 {
-    WIDE * scale(ctx)
+    (k * 20.0).floor() / 20.0
 }
 
 impl TownPlay {
     /// How much of the right of the window is covered now.
     pub fn covers(&self, ctx: &egui::Context) -> f32 {
-        if self.open { width(ctx) } else { 0.0 }
+        if self.open && is_phone(ctx) { self.wide } else { 0.0 }
     }
 
     /// Everything of the demo that is not in the world.
     pub fn show(&mut self, ctx: &egui::Context, style: &Style, look: &mut Look) -> Asks {
-        let pen = style.pen(*look, scale(ctx));
+        style.put_on(ctx, *look, self.dress(ctx));
+        if !is_phone(ctx) {
+            return self.show_desk(ctx, style.pen(style::scale(ctx, *look)), look);
+        }
+        let pen = style.pen(scale(ctx, *look));
+        self.wide = WIDE * pen.k;
         let notes = self.notes();
         let screen = ctx.content_rect();
         if self.open {
-            let size = vec2(width(ctx), screen.height());
+            let size = vec2(self.wide, screen.height());
             egui::Area::new(egui::Id::unique("ledger")).fixed_pos(pos2(screen.right() - size.x, screen.top())).movable(false).constrain(false).show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::click());
-                ui.painter().rect_filled(rect, 0.0, pen.p.page);
+                pen.surface(ui.painter(), rect, Stuff::Paper);
                 self.ledger(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), pen, &notes);
                 let edge = rect.left() + pen.p.width / 2.0;
                 ui.painter().vline(edge, rect.y_range(), Stroke::new(pen.p.width, pen.p.line));
@@ -119,24 +126,19 @@ impl TownPlay {
     fn tabs(&mut self, ctx: &egui::Context, pen: Pen, urgent: bool) {
         let (k, p) = (pen.k, pen.p);
         let screen = ctx.content_rect();
-        let names = screen.width() >= NARROW;
         // They stand out from the ledger's left edge, or from the window's right one.
         let right = screen.right() - self.covers(ctx) + if self.open { p.width } else { 0.0 };
-        let wide = |word: f32| 66.0 * k + if names { word + 9.0 * k } else { 0.0 };
-        let word = |ui: &Ui, name: &str, face| ui.painter().layout_no_wrap(name.into(), pen.font(face, 20.0), p.ink).size().x;
         let here: Vec<Page> = Page::ALL.into_iter().filter(|p| self.page_is_here(*p)).collect();
         let area = egui::Area::new(egui::Id::unique("ledger tabs")).pivot(Align2::RIGHT_TOP).fixed_pos(pos2(right, screen.top() + TABS * k));
         area.movable(false).constrain(false).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0 * k;
-            let widest = here.iter().map(|p| wide(word(ui, p.looks().0, Face::Bold))).fold(0.0, f32::max);
             for page in here {
                 let (name, icon, part) = page.looks();
+                // The stores are on it as well.
+                let (name, icon) = if page == Page::Work { ("Goods & Work", Icon::Grain) } else { (name, icon) };
                 let on = self.open && self.page == page;
                 let cloth = if on { crate::style::Cloth { fill: p.page, text: p.ink } } else { p.dye(part).tab };
-                let face = if on { Face::Bold } else { Face::Text };
-                let galley = ui.painter().layout_no_wrap(name.into(), pen.font(face, 20.0), cloth.text);
-                let (_, mut rect) = ui.allocate_space(vec2(widest, 58.0 * k));
-                rect.min.x = rect.max.x - wide(galley.size().x);
+                let (_, rect) = ui.allocate_space(vec2(66.0, 58.0) * k);
                 let response = ui.interact(rect, ui.scope_id().with(name), Sense::click());
                 ui.painter().rect(rect, 0.0, cloth.fill, Stroke::new(p.width, p.line), egui::StrokeKind::Inside);
                 if self.open {
@@ -150,9 +152,6 @@ impl TownPlay {
                     ui.painter().hline(rect.shrink(p.width + 3.0 * k).x_range(), y, Stroke::new(2.0, cloth.text));
                 }
                 pen.icon(ui.painter(), Rect::from_min_size(pos2(rect.left() + 16.0 * k, rect.center().y - 16.0 * k), vec2(32.0, 32.0) * k), icon);
-                if names {
-                    ui.painter().galley(pos2(rect.left() + 57.0 * k, rect.center().y - galley.size().y / 2.0), galley, cloth.text);
-                }
                 if page == Page::Chronicle && urgent && !self.open {
                     ui.painter().circle(rect.left_top(), 7.0 * k, p.urgent.fill, Stroke::new(2.0, p.line));
                 }
@@ -168,9 +167,10 @@ impl TownPlay {
     fn clock(&mut self, ctx: &egui::Context, pen: Pen) {
         let (k, p) = (pen.k, pen.p);
         let gap = vec2(26.0, 22.0) * k;
-        egui::Area::new(egui::Id::unique("clock")).anchor(Align2::LEFT_TOP, gap).movable(false).show(ctx, |ui| {
+        // Above the ledger also after a click on that.
+        egui::Area::new(egui::Id::unique("clock")).order(egui::Order::Foreground).anchor(Align2::LEFT_TOP, gap).movable(false).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let day = format!("The {} day", nth(self.town().tick + 1));
+            let day = time_of_year(self.today());
             let day = ui.painter().layout_no_wrap(day, pen.font(Face::Title, 27.0), p.ink);
             let (cell, high) = (48.0 * k, 56.0 * k);
             let (rect, _) = ui.allocate_exact_size(vec2(day.size().x + 36.0 * k + cell * CELLS as f32, high), Sense::click());
@@ -188,7 +188,7 @@ impl TownPlay {
                     crate::style::Cloth { fill: p.page, text: p.ink }
                 };
                 ui.painter().rect_filled(rect, 0.0, cloth.fill);
-                ui.painter().vline(rect.left(), rect.y_range(), Stroke::new((p.width - 1.0).min(3.0), p.line));
+                ui.painter().vline(rect.left(), rect.y_range(), Stroke::new(1.0, p.line));
                 let middle = rect.center();
                 match n {
                     0 => {
@@ -232,22 +232,42 @@ impl TownPlay {
         });
     }
 
-    fn settings_card(&mut self, ctx: &egui::Context, pen: Pen, look: &mut Look) -> Asks {
+    pub(super) fn settings_card(&mut self, ctx: &egui::Context, pen: Pen, look: &mut Look) -> Asks {
         let mut asks = Asks::default();
         let k = pen.k;
-        card(ctx, pen, "settings", Align2::LEFT_TOP, vec2(26.0, 90.0), 330.0, |ui| {
-            pen.space(ui, 12.0);
+        let (corner, gap) = if is_phone(ctx) { (Align2::LEFT_TOP, vec2(26.0, 90.0)) } else { (Align2::RIGHT_TOP, vec2(-16.0, under_clock(ctx, pen.k))) };
+        card(ctx, pen, "settings", corner, gap, 360.0, |ui| {
             heading(ui, pen, "", "Settings", pen.p.ink);
-            let tick = |ui: &mut Ui, on: &mut bool, name: &str, hint: &str| {
-                let mut row = pen.row(ui, 42.0);
-                let size = vec2(row.width(), 32.0);
-                row.put(0.0, size, |ui: &mut Ui| {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.checkbox(on, pen.rich(name, Face::Text, 19.0))).inner
-                })
-                .on_hover_text(hint);
-            };
-            tick(ui, &mut look.dark, "Dark mode", "Light lettering on dark pages");
-            tick(ui, &mut look.high_contrast, "High contrast", "Stronger colours and heavier lines, light or dark");
+            pen.space(ui, 8.0);
+            let mut row = pen.row(ui, 44.0);
+            let end = row.width();
+            row.left(0.0, "Size", Face::Text, 19.0, pen.p.ink);
+            // The size is changed once the slider is let go, or it would run away from the pointer.
+            let mut size = self.desk.size.unwrap_or(look.size);
+            let slider = row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
+                ui.spacing_mut().slider_width = ui.available_width() - 66.0 * k;
+                ui.add(egui::Slider::new(&mut size, Look::SIZES).step_by(5.0).suffix("%"))
+            });
+            if slider.dragged() {
+                self.desk.size = Some(size);
+            } else if self.desk.size.take().is_some() || slider.changed() {
+                look.size = size;
+            }
+            let mut row = pen.row(ui, 44.0);
+            row.left(0.0, "Style", Face::Text, 19.0, pen.p.ink).on_hover_text("For trying them out: each town has its own");
+            row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
+                let own = "The town's own";
+                let now = look.dress.map_or(own, Dress::name);
+                let choice = egui::ComboBox::from_id_salt("dress").width(ui.available_width()).selected_text(pen.rich(now, Face::Text, 18.0));
+                choice
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut look.dress, None, own);
+                        for d in Dress::ALL {
+                            ui.selectable_value(&mut look.dress, Some(d), d.name());
+                        }
+                    })
+                    .response
+            });
             pen.space(ui, 12.0);
             let mut row = pen.bare_row(ui, 38.0);
             let half = (row.width() - 10.0) / 2.0;
@@ -282,49 +302,42 @@ impl TownPlay {
         rest.max.y = foot;
         let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt(("page", self.page as usize)));
         egui::ScrollArea::vertical().id_salt((self.page as usize, self.here)).auto_shrink(false).show(&mut body, |ui| {
-            self.keepers_strip(ui, pen);
-            match self.page {
-                Page::People => self.people(ui, pen),
-                Page::Work => {
-                    self.goods_page(ui, pen);
-                    if self.is_ours() {
-                        self.work(ui, pen);
-                    }
-                }
-                Page::Building => self.buildings(ui, pen),
-                Page::Merchants => self.trade(ui, pen),
-                Page::Hall => self.hall_page(ui, pen),
-                Page::Chronicle => self.chronicle(ui, pen, notes),
-            }
+            let page = self.page;
+            self.page_of(ui, pen, page, notes);
             pen.space(ui, 16.0);
         });
     }
 
+    /// All that is on a page, but for its title.
+    pub(super) fn page_of(&mut self, ui: &mut Ui, pen: Pen, page: Page, notes: &[Note]) {
+        self.keepers_strip(ui, pen, page);
+        match page {
+            Page::People => self.people(ui, pen),
+            Page::Work | Page::Stores => {
+                self.goods_page(ui, pen);
+                if self.is_ours() {
+                    self.work(ui, pen, true);
+                }
+            }
+            Page::Building => self.buildings(ui, pen),
+            Page::Merchants => self.trade(ui, pen),
+            Page::Hall => self.hall_page(ui, pen),
+            Page::Chronicle => self.chronicle(ui, pen, notes),
+        }
+    }
+
     fn title(&self, ui: &mut Ui, pen: Pen) {
         let (k, p) = (pen.k, pen.p);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 99.0 * k), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (CLOCK + 99.0) * k), Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(rect, 0.0, p.banner.fill);
-        painter.hline(rect.x_range(), rect.bottom() - p.width / 2.0, Stroke::new(p.width, p.line));
-        if let Some(trim) = p.trim {
-            let gap = vec2(7.0, 7.0) * k;
-            let inside = Rect::from_min_max(rect.min + gap + vec2(p.width, 0.0), rect.max - gap - vec2(0.0, p.width));
-            painter.rect_stroke(inside, 0.0, Stroke::new(3.0 * k, trim), egui::StrokeKind::Inside);
-        }
-        let name = self.villages[self.here].name.trim_end_matches(NEIGHBOUR);
-        let (first, rest) = name.split_at(name.chars().next().map_or(0, char::len_utf8));
+        pen.heading(painter, rect);
+        let top = rect.top() + CLOCK * k;
         let left = rect.left() + LEFT * k;
-        let initial = pen.text(painter, pos2(left, rect.top() + 49.0 * k), Align2::LEFT_CENTER, first, Face::Initial, 78.0, p.initial);
-        let x = initial.right() + 3.0 * k;
-        let title = format!("{rest}, its account");
-        let room = rect.right() - 24.0 * k - x;
-        let lay = |size: f32| painter.layout_no_wrap(title.clone(), pen.font(Face::Title, size), p.banner.text);
-        let title = lay(40.0);
-        let title = if title.size().x > room { lay(40.0 * room / title.size().x - 0.5) } else { title };
-        painter.galley(pos2(x, rect.top() + 38.0 * k - title.size().y / 2.0), title, p.banner.text);
+        let name = self.villages[self.here].name.trim_end_matches(NEIGHBOUR);
+        pen.text(painter, pos2(left, top + 30.0 * k), Align2::LEFT_CENTER, name, Face::Title, 38.0, p.banner.text);
         let t = self.town();
         let under = format!("{}, {}, {} who can read", many(t.population(), "soul", "souls"), many(t.beds(), "bed", "beds"), t.educated());
-        let under = pen.text(painter, pos2(x + 2.0 * k, rect.top() + 71.0 * k), Align2::LEFT_CENTER, under, Face::Italic, 18.0, p.banner.text);
+        let under = pen.text(painter, pos2(left, top + 64.0 * k), Align2::LEFT_CENTER, under, Face::Text, 18.0, p.banner.text);
         ui.interact(under, ui.scope_id().with("souls"), Sense::hover())
             .on_hover_text("Those who can read work 10% faster. Priests need it, and teach themselves if they must. A church teaches one in ten of the happy, a schoolhouse half");
     }
@@ -362,7 +375,9 @@ impl TownPlay {
         });
         let rect = shown.response.rect;
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.rule));
-        self.go_to(to);
+        if to != self.here {
+            self.go_to(to);
+        }
     }
 
     /// The player's treasury, and what came in and went out yesterday in all their villages.
@@ -436,7 +451,7 @@ impl TownPlay {
     }
 
     /// All that is amiss, the worst first.
-    fn notes(&self) -> Vec<Note> {
+    pub(super) fn notes(&self) -> Vec<Note> {
         let mut out = Vec::new();
         let mut note = |tone, icon, text: String, hint: &str| out.push(Note { tone, icon, text, hint: hint.into() });
         let t = self.town();
@@ -648,21 +663,6 @@ impl TownPlay {
             row.right(x, head, Face::Italic, 16.0, p.dim);
         }
         let t = self.town();
-        // How long what there is lasts, and in what colour to say so.
-        let lasts = |has: u32, net: i64| match net {
-            0 if has == 0 => ("none".to_string(), Tone::Plain),
-            0 => ("steady".to_string(), Tone::Plain),
-            1.. => ("growing".to_string(), Tone::Plain),
-            _ => {
-                let days = (i64::from(has) / -net) as u32;
-                let tone = match days {
-                    0..=14 => Tone::Poor,
-                    15..=60 => Tone::Fair,
-                    _ => Tone::Plain,
-                };
-                (many(days, "day", "days"), tone)
-            }
-        };
         let mut line = |icon: Icon, name: &str, has: u32, net: i64, price: Option<u32>, lasts: (String, Tone), hints: [String; 2]| {
             let mut row = pen.row(ui, 37.0);
             row.icon(0.0, icon);
@@ -705,7 +705,7 @@ impl TownPlay {
     }
 
     /// The goods that are made here, or could be, or that there are some of.
-    fn known_goods(&self) -> Vec<Good> {
+    pub(super) fn known_goods(&self) -> Vec<Good> {
         let known = |g: &Good| {
             let made = BuildingKind::ALL.into_iter().any(|k| k.makes() == Some(*g) && self.has_use_for(k));
             made || self.town().stock().get(*g) > 0
@@ -719,13 +719,19 @@ impl TownPlay {
         job.workplace().is_none_or(|k| self.has_use_for(k))
     }
 
-    fn work(&mut self, ui: &mut Ui, pen: Pen) {
+    pub(super) fn work(&mut self, ui: &mut Ui, pen: Pen, titled: bool) {
         let p = pen.p;
-        pen.band(ui, "Of work, and what it is paid", Part::Work)
-            .on_hover_text("You pay everybody who works. People take the best paid job that is open to them. You say how many posts there are. Salaries follow the prices of what people make, unless you set them. The idle gather food and wood, just enough for themselves. So does anybody who goes hungry or cold in a job");
-        let mut row = pen.bare_row(ui, 20.0);
+        if titled {
+            pen.band(ui, "Of work, and what it is paid", Part::Work);
+        }
+        let about = "You pay everybody who works. People take the best paid job that is open to them. You say how many posts there are. Salaries follow the prices of what people make, unless you set them. The idle gather food and wood, just enough for themselves. So does anybody who goes hungry or cold in a job";
+        let mut row = pen.bare_row(ui, 22.0);
         let end = row.width();
-        let (tally, posts, pay, auto, fill) = (156.0, end - 214.0, end - 134.0, end - 68.0, end - 26.0);
+        // With room for them, a pay has buttons as well.
+        let wide = end > 540.0;
+        let (posts, pay) = if wide { (end - 282.0, end - 168.0) } else { (end - 214.0, end - 134.0) };
+        let (tally, auto, fill) = (156.0, end - 68.0, end - 26.0);
+        row.left(0.0, "job", Face::Italic, 16.0, p.dim).on_hover_text(about);
         row.left(tally, "at work", Face::Italic, 16.0, p.dim).on_hover_text("How many do it. A ring is a post that nobody has taken");
         row.middle(posts, "posts", Face::Italic, 16.0, p.dim).on_hover_text("How many you pay for");
         row.middle(pay + 26.0, "pay", Face::Italic, 16.0, p.dim).on_hover_text("Coins a day for each, out of the treasury");
@@ -765,6 +771,12 @@ impl TownPlay {
             let drag = egui::DragValue::new(&mut coins).range(0.0..=f64::from(MOST_PAY / COIN)).speed(0.02).fixed_decimals(2);
             if row.put(pay, vec2(52.0, 30.0), sized(pen, drag)).on_hover_text(salary_hint(job, living)).changed() {
                 order = Some(Command::SetSalary { job, pay: (coins * f64::from(COIN)).round() as u32 });
+            }
+            for (sign, x, step) in [("−", pay - 34.0, -5), ("+", pay + 56.0, 5)].into_iter().filter(|_| wide) {
+                let next = t.salary(job).saturating_add_signed(step).min(MOST_PAY);
+                if row.put(x, vec2(30.0, 30.0), button(sign)).on_hover_text("0.05 a day. Then it stays so, in all towns").clicked() {
+                    order = Some(Command::SetSalary { job, pay: next });
+                }
             }
             let mut by_itself = t.is_auto_pay(job);
             let hint = "On: more when what they make is dear and less when it is cheap, but always enough to live on. Off: it stays as it is until you change it";
@@ -845,10 +857,15 @@ impl TownPlay {
         }
         pen.words(ui, "Building graphics are placeholders", Face::Italic, 16.0, p.dim);
         if let Some(tool) = pick {
-            let was = self.tool;
-            self.put_tool_away();
-            self.tool = (was != Some(tool)).then_some(tool);
+            self.pick_up(tool);
         }
+    }
+
+    /// Takes a tool in hand, or puts it away if it was already.
+    pub(super) fn pick_up(&mut self, tool: Tool) {
+        let was = self.tool;
+        self.put_tool_away();
+        self.tool = (was != Some(tool)).then_some(tool);
     }
 
     /// Goods sent to the player's other villages, those on the road, and the merchants.
@@ -968,12 +985,12 @@ impl TownPlay {
             pen.words(ui, "Nothing yet.", Face::Text, 18.0, p.ink);
         }
         for (day, text, tone) in self.log.iter().rev() {
-            pen.words(ui, format!("Day {}: {text}", day + 1), Face::Text, 18.0, p.tone(*tone));
+            pen.words(ui, format!("{}: {text}", date(*day)), Face::Text, 18.0, p.tone(*tone));
         }
     }
 
     /// What the tool in hand is for, and what it takes.
-    fn order_card(&mut self, ctx: &egui::Context, pen: Pen) {
+    pub(super) fn order_card(&mut self, ctx: &egui::Context, pen: Pen) {
         let Some(tool) = self.tool else { return };
         let room = ctx.content_rect().size();
         let narrow = room.x < NARROW;
@@ -1031,11 +1048,12 @@ impl TownPlay {
         let refusal = self.refusal.clone().filter(|_| blocked.is_empty());
         let away = if narrow { "Tap here to put the order away" } else { "Click here or press Esc to put the order away" };
         let mut put_away = false;
-        card(ctx, pen, "order", Align2::LEFT_BOTTOM, vec2(gap, -gap), CARD, |ui| {
+        let (corner, gap) = beside(ctx, gap);
+        card(ctx, pen, "order", corner, gap, CARD, |ui| {
             heading(ui, pen, &over, &title, p.tone(Tone::Poor));
             pen.space(ui, 6.0);
             // The rest of the card is about this high, and has to fit as well.
-            let most = (room.y - 350.0 * pen.k).max(80.0);
+            let most = (room.y - if narrow { 350.0 } else { 620.0 } * pen.k).max(80.0);
             egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
                 for r in &blocked {
                     pen.words(ui, format!("{}.", r.full), Face::Bold, 18.0, p.tone(Tone::Poor));
@@ -1081,42 +1099,51 @@ impl TownPlay {
     }
 }
 
+/// The corner for a card about something in the world, `gap` from the edges: on a computer it is
+/// over the map.
+pub(super) fn beside(ctx: &egui::Context, gap: f32) -> (Align2, egui::Vec2) {
+    if is_phone(ctx) { (Align2::LEFT_BOTTOM, vec2(gap, -gap)) } else { (Align2::RIGHT_BOTTOM, vec2(-16.0, -196.0)) }
+}
+
 /// A page by itself, `wide` across, in a corner of the window.
 pub(super) fn card(ctx: &egui::Context, pen: Pen, id: &str, corner: Align2, gap: egui::Vec2, wide: f32, inside: impl FnOnce(&mut Ui)) {
     let p = pen.p;
     egui::Area::new(egui::Id::unique(id)).anchor(corner, gap * pen.k).movable(false).show(ctx, |ui| {
-        egui::Frame::NONE.fill(p.page).stroke(Stroke::new(p.width, p.line)).show(ui, |ui| {
+        // As high as it was last time.
+        let key = ui.scope_id().with("high");
+        let high = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+        let rect = Rect::from_min_size(ui.max_rect().min, vec2(wide * pen.k, high));
+        pen.shadow(ui.painter(), rect);
+        pen.surface(ui.painter(), rect, Stuff::Paper);
+        let shown = ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             ui.set_width(wide * pen.k);
             inside(ui);
         });
+        let now = shown.response.rect;
+        ui.painter().rect_stroke(now, 0.0, Stroke::new(p.width, p.line), egui::StrokeKind::Outside);
+        if (now.height() - high).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(key, now.height()));
+            ui.ctx().request_repaint();
+        }
     });
 }
 
 /// The title of a card, with a smaller line `over` it.
-pub(super) fn heading(ui: &mut Ui, pen: Pen, over: &str, title: &str, colour: egui::Color32) {
-    let (k, p) = (pen.k, pen.p);
-    let filled = p.trim.is_some() && !over.is_empty();
-    let colour = if filled { p.banner.text } else { colour };
-    let top = if over.is_empty() { 6.0 } else { 14.0 };
+pub(super) fn heading(ui: &mut Ui, pen: Pen, over: &str, title: &str, _: egui::Color32) {
+    let k = pen.k;
+    let colour = pen.p.banner.text;
     let wide = ui.available_width();
-    let title = ui.painter().layout(title.into(), pen.font(Face::Caps, if over.is_empty() { 28.0 } else { 38.0 }), colour, wide - (LEFT + RIGHT) * k);
-    let line = if over.is_empty() { 0.0 } else { 22.0 * k };
-    let (rect, _) = ui.allocate_exact_size(vec2(wide, top * k + line + title.size().y + 10.0 * k), Sense::hover());
+    let title = ui.painter().layout(title.into(), pen.font(Face::Title, 27.0), colour, wide - (LEFT + RIGHT) * k);
+    let line = if over.is_empty() { 0.0 } else { 20.0 * k };
+    let (rect, _) = ui.allocate_exact_size(vec2(wide, line + title.size().y + (14.0 + style::EDGING) * k), Sense::hover());
     let painter = ui.painter();
-    if filled {
-        painter.rect_filled(rect, 0.0, p.banner.fill);
-        if let Some(trim) = p.trim {
-            painter.rect_stroke(rect.shrink(6.0 * k), 0.0, Stroke::new(2.0, trim), egui::StrokeKind::Inside);
-        }
-    }
-    let at = rect.min + vec2(LEFT, top) * k;
+    pen.heading(painter, rect);
+    let at = rect.min + vec2(LEFT, 7.0) * k;
     if !over.is_empty() {
-        pen.text(painter, at, Align2::LEFT_TOP, over, Face::Italic, 18.0, colour);
+        pen.text(painter, at, Align2::LEFT_TOP, over, Face::Text, 16.0, colour);
     }
     painter.galley(at + vec2(0.0, line), title, colour);
-    let ends = if filled { rect.x_range() } else { egui::Rangef::new(rect.left() + LEFT * k, rect.right() - RIGHT * k) };
-    painter.hline(ends, rect.bottom() - 0.5, Stroke::new(if filled { p.width } else { 1.0 }, if filled { p.line } else { colour }));
 }
 
 /// Something to pick, with a line under its name: `under`, or what is in the way of it.
@@ -1131,7 +1158,7 @@ fn plaque(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, under: &str, why_not: O
         (p.button, if why_not.is_some() { p.dim } else { p.ink }, if why_not.is_some() { p.tone(Tone::Poor) } else { p.dim })
     };
     let under = why_not.map_or(under, |r| r.short.as_str());
-    let edge = if p.width > 2.0 { 2.0 } else { 1.0 };
+    let edge = 1.0;
     let painter = ui.painter();
     painter.rect(rect, 0.0, fill, Stroke::new(edge, p.button_edge), egui::StrokeKind::Inside);
     let left: Pos2 = pos2(rect.left() + 9.0 * k, rect.center().y);
@@ -1152,13 +1179,31 @@ fn sized<'a>(pen: Pen, drag: egui::DragValue<'a>) -> impl egui::Widget + 'a {
     }
 }
 
+/// How long what there is lasts, and in what colour to say so.
+pub(super) fn lasts(has: u32, net: i64) -> (String, Tone) {
+    match net {
+        0 if has == 0 => ("none".to_string(), Tone::Plain),
+        0 => ("steady".to_string(), Tone::Plain),
+        1.. => ("growing".to_string(), Tone::Plain),
+        _ => {
+            let days = (i64::from(has) / -net) as u32;
+            let tone = match days {
+                0..=14 => Tone::Poor,
+                15..=60 => Tone::Fair,
+                _ => Tone::Plain,
+            };
+            (many(days, "day", "days"), tone)
+        }
+    }
+}
+
 /// What a building costs, in a few words.
-fn price(k: BuildingKind) -> String {
+pub(super) fn price(k: BuildingKind) -> String {
     let goods = [(k.wood(), "wood"), (k.stone(), "stone")].into_iter().filter(|g| g.0 > 0).map(|(n, what)| format!("{n} {what}"));
     goods.chain([format!("{} days’ work", k.labour())]).collect::<Vec<_>>().join(", ")
 }
 
-fn is_hard(t: &Town) -> bool {
+pub(super) fn is_hard(t: &Town) -> bool {
     t.population() == 0 || t.groups.iter().any(|(_, g)| g.lacks(SCARCE))
 }
 
@@ -1177,18 +1222,6 @@ fn in_a_row(all: &[String]) -> String {
             format!("{} and {}", std::iter::once(first[0].clone()).chain(rest).collect::<Vec<_>>().join(", "), tail(last))
         }
     }
-}
-
-/// 1st, 2nd, 3rd and so on.
-fn nth(n: u64) -> String {
-    let end = match (n % 100, n % 10) {
-        (11..=13, _) => "th",
-        (_, 1) => "st",
-        (_, 2) => "nd",
-        (_, 3) => "rd",
-        _ => "th",
-    };
-    format!("{n}{end}")
 }
 
 fn with_article(name: &str) -> String {

@@ -144,8 +144,8 @@ impl TownPlay {
     }
 
     /// Over a page that can be handed over: who looks after it, and what they mean to do.
-    pub(super) fn keepers_strip(&mut self, ui: &mut Ui, pen: Pen) {
-        let Some(duty) = Duty::ALL.into_iter().find(|d| page_of(*d) == self.page).filter(|_| self.is_ours()) else { return };
+    pub(super) fn keepers_strip(&mut self, ui: &mut Ui, pen: Pen, page: Page) {
+        let Some(duty) = Duty::ALL.into_iter().find(|d| page_of(*d) == page).filter(|_| self.is_ours()) else { return };
         let Some((h, who, title)) = self.town().hall().and_then(|h| Some((h, h.keeper()?, h.title()?))) else { return };
         let p = pen.p;
         let on = h.keeps(duty);
@@ -199,7 +199,7 @@ impl TownPlay {
         };
         match did {
             Some(Did::Order(c)) => self.order(c),
-            Some(Did::Open(page)) => self.page = page,
+            Some(Did::Open(page)) => self.open_page(page),
             None => {}
         }
     }
@@ -207,7 +207,7 @@ impl TownPlay {
     fn candidates(&self, ui: &mut Ui, pen: Pen, h: &Hall) -> Option<Did> {
         let p = pen.p;
         let mut did = None;
-        pen.band(ui, "Who shall keep the hall?", Part::People);
+        pen.band(ui, "Who shall keep the hall?", Part::Hall);
         pen.words(ui, "They look after the pages you hand them, each in their own way. You can take any back whenever you like.", Face::Text, 18.0, p.ink);
         pen.space(ui, 6.0);
         for who in h.candidates() {
@@ -227,11 +227,11 @@ impl TownPlay {
         let p = pen.p;
         let mut did = None;
         let title = h.title().map_or("", title_name);
-        pen.band(ui, "Who keeps the hall", Part::People);
+        pen.band(ui, "Who keeps the hall", Part::Hall);
         if person(ui, pen, who, &format!("{title} {}", called(who)), "Let them go") {
             did = Some(Did::Order(Command::Dismiss));
         }
-        pen.band(ui, "What they look after", Part::People)
+        pen.band(ui, "What they look after", Part::Hall)
             .on_hover_text(format!("What you change yourself on a page they look after is left alone for {LET_BE_DAYS} days"));
         for duty in Duty::ALL {
             let on = h.keeps(duty);

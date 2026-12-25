@@ -5,6 +5,10 @@
 mod app;
 mod cdlod;
 #[cfg(feature = "ui")]
+mod climate;
+#[cfg(feature = "ui")]
+mod map;
+#[cfg(feature = "ui")]
 mod net;
 #[cfg(all(feature = "ui", target_arch = "wasm32"))]
 mod page;

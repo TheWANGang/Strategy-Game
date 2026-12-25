@@ -3,10 +3,10 @@
 //! The rules count people by job and goods by village, not by building. What is known only of all
 //! buildings of a kind together is said to be so, and not shared out between them.
 
-use super::ledger::{building_icon, card, good_icon, heading, many};
+use super::ledger::{beside, building_icon, card, good_icon, heading, many};
 use super::*;
 use crate::style::{Icon, NARROW};
-use eframe::egui::{Align2, Button, Rect, vec2};
+use eframe::egui::{Button, Rect, vec2};
 
 const WIDE: f32 = 360.0;
 
@@ -70,7 +70,8 @@ impl TownPlay {
         let what = what.split('\n').next().unwrap_or_default();
         let over = format!("In {}", self.villages[self.here].name.trim_end_matches(NEIGHBOUR));
         let mut close = false;
-        card(ctx, pen, "building", Align2::LEFT_BOTTOM, vec2(26.0, -26.0), WIDE, |ui| {
+        let (corner, gap) = beside(ctx, 26.0);
+        card(ctx, pen, "building", corner, gap, WIDE, |ui| {
             let corner = ui.max_rect().right_top();
             heading(ui, pen, &over, self.standing_name(b.kind), p.ink);
             pen.space(ui, 6.0);
