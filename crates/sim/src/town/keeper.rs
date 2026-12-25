@@ -4,39 +4,18 @@
 //! Each of these looks at the village and returns at most one order, which can be carried out as
 //! things are, with the reason for it.
 
+#[allow(clippy::wildcard_imports)]
+use super::balance::keeper::*;
 use super::county::County;
-use super::hall::{Duty, Order, Person, Trait, Why};
+use super::decrees::Decree;
+use super::hall::{Aim, Duty, Hall, Order, Person, Trait, Why};
 use super::market::{FIRST_PRICE, FIRST_TAX};
+use super::yard::WORKSHOP_PLACES;
 use super::{
     BEDS, BuildingKind, Class, Event, Good, Ground, HUNT_FULL, Job, KEPT_DAYS, Mood, Need, PlotId,
     SEATS, Stage, Town,
 };
 use crate::ecs::Permille;
-
-/// Days' worth of food and firewood that most keepers want in store.
-const PUTS_BY_DAYS: u32 = 30;
-/// Days' worth of food that is enough to ask more people in.
-const FED_DAYS: u32 = 15;
-/// What is missing from the store should be there in so many days.
-const FILLS_IN_DAYS: u32 = 30;
-/// Hunters are taken off when the game would be gone within so many days.
-const GAME_DAYS: u32 = 120;
-/// A need that is met for fewer than this is worth building for.
-const LACKING: Permille = Permille::new(700);
-/// What is not wanted more than this is not built.
-const LEAST_WANTED: u32 = 20;
-/// How many people there should be for each animal farm.
-const PEOPLE_PER_HERD: u32 = 12;
-/// With more posts than this that nobody takes, no more workplaces are built.
-const UNFILLED: u32 = 3;
-/// A treasury with less than so many days of salaries is running low.
-const LOW_DAYS: u32 = 5;
-/// The stone a keeper wants in store, and how much is far too much.
-const STONE: (u32, u32) = (80, 400);
-/// The wood a village needs for more than its fires.
-const WOOD_TO_BUILD: u32 = 80;
-/// The least and the most a keeper sends at a time.
-const LOAD: (u32, u32) = (10, 50);
 
 /// Work that people can do without for a while, the least needed first.
 const CAN_WAIT: [Job; 8] = [
@@ -50,6 +29,42 @@ const CAN_WAIT: [Job; 8] = [
     Job::Herder,
 ];
 
+impl Aim {
+    fn is_for(self, kind: BuildingKind) -> bool {
+        use BuildingKind as B;
+        match self {
+            Self::People => matches!(kind, B::House | B::Townhouse),
+            // More hands, tools and schooling for them, and what is made out of other goods.
+            Self::Goods => {
+                let better = [
+                    B::House,
+                    B::Townhouse,
+                    B::Quarry,
+                    B::IronMine,
+                    B::Schoolhouse,
+                ];
+                better.contains(&kind) || !kind.uses().is_empty() && kind != B::AnimalFarm
+            }
+            // Everybody who moves in brings a purse, which ends up in the treasury.
+            Self::Money => matches!(kind, B::House | B::Townhouse),
+            Self::Happiness => {
+                let wanted = [
+                    B::Church,
+                    B::TradingPost,
+                    B::Orchard,
+                    B::AnimalFarm,
+                    B::Fishery,
+                    B::CiderPress,
+                    B::Alehouse,
+                    B::Brewery,
+                    B::Workshop,
+                ];
+                wanted.contains(&kind)
+            }
+        }
+    }
+}
+
 type Next = Option<(Order, Why)>;
 
 /// Something that could go up: how much it is wanted, and why.
@@ -58,13 +73,17 @@ struct Wish(BuildingKind, u32, Why);
 impl Town {
     /// What the keeper would do next on a page, but for what the player wants left alone.
     pub(super) fn next_for(&self, duty: Duty) -> Next {
-        let who = *self.keeper()?;
+        let who = self.runs_it()?;
         match duty {
             Duty::People => self.next_for_people(who),
             Duty::Work => self.next_post(who),
             Duty::Building => self.next_building(who),
             Duty::Merchants => None,
         }
+    }
+
+    fn aims_at(&self, aim: Aim) -> bool {
+        self.hall().is_some_and(|h| h.aim() == Some(aim))
     }
 
     /// Whether the player leaves it to the keeper, and the rules allow it now.
@@ -117,7 +136,16 @@ impl Town {
         if who.is(Trait::OpenHanded) {
             (rate, why) = (rate - 40, Why::Habit(Trait::OpenHanded));
         }
-        if low {
+        if let Some((decreed, d)) = self.decreed_tax(who) {
+            (rate, why) = (u32::from(decreed), Why::Decreed(d));
+        }
+        if self.aims_at(Aim::Money) {
+            (rate, why) = (rate + 300, Why::Asked(Aim::Money));
+        }
+        if self.aims_at(Aim::Happiness) {
+            (rate, why) = (10, Why::Asked(Aim::Happiness));
+        }
+        if low && !matches!(why, Why::Decreed(_)) {
             (rate, why) = (rate + 100, Why::Money);
         }
         let rate = Permille::new(u16::try_from(rate).unwrap_or(1000));
@@ -154,6 +182,19 @@ impl Town {
         days
     }
 
+    /// Whether some goods run short, by what is decreed or else by what a keeper puts by, and why
+    /// there should be more.
+    fn runs_short(&self, goods: &[Good], who: Person, least: u32) -> Option<Why> {
+        if self.is_short(goods, Self::puts_by(who), least) {
+            return Some(Why::Short(goods[0]));
+        }
+        let days = self.decreed_days(goods, who)?;
+        let is_it = |d: &&Decree| d.stores().contains(&goods[0]);
+        let decree = *self.decrees().iter().find(is_it)?;
+        let short = self.is_short(goods, days, least);
+        short.then_some(Why::Decreed(decree))
+    }
+
     /// How many posts there are for a job.
     fn next_post(&self, who: Person) -> Next {
         let idle = i32::try_from(self.idle()).unwrap_or(i32::MAX);
@@ -176,14 +217,15 @@ impl Town {
             all.push((posts(Job::Hunter, -1), Why::Overhunted));
         }
         // Without firewood nobody takes any other job, so that comes first.
-        if self.is_short(&[Good::Wood], days, WOOD_TO_BUILD) {
+        let wood = WOOD_TO_BUILD + self.kept_for_settlers(Good::Wood);
+        if let Some(why) = self.runs_short(&[Good::Wood], who, wood) {
             let full = self.posts(Job::Woodcutter) <= self.workers(Job::Woodcutter);
             let cut = posts(Job::Woodcutter, 1).filter(|_| full);
-            all.push((cut, Why::Short(Good::Wood)));
+            all.push((cut, why));
         }
-        if self.is_short(&Good::FOOD, days, 0) {
+        if let Some(why) = self.runs_short(&Good::FOOD, who, 0) {
             for by in [2, 1] {
-                all.push((more(Job::Farmer, by), Why::Short(Good::Grain)));
+                all.push((more(Job::Farmer, by), why));
             }
         }
         // Hands are taken off other work if nobody is left to keep people warm and fed.
@@ -199,15 +241,23 @@ impl Town {
             all.extend(less);
         }
         let sites = self.buildings.iter().any(|(_, b)| self.is_going_up(b));
-        let builders = 2 + self.population() / 25 + u32::from(who.is(Trait::Restless));
+        let builders = 2 + self.population() / 25 + u32::from(self.is_eager(who));
         if sites && self.posts(Job::Builder) < builders {
             all.push((posts(Job::Builder, 1), Why::Sites));
+        }
+        // Nor do builders stand about while there is too little to eat.
+        let hungry = idle == 0 && self.is_short(&Good::FOOD, FED_DAYS, 0);
+        if hungry && !sites && self.posts(Job::Builder) > 1 {
+            all.push((posts(Job::Builder, -1), Why::Short(Good::Grain)));
         }
         if self.is_low() {
             all.extend(CAN_WAIT.map(|j| (posts(j, -1), Why::Money)));
             if !sites {
                 all.push((posts(Job::Builder, -1), Why::Money));
             }
+        }
+        if self.aims_at(Aim::Money) && !sites && self.posts(Job::Builder) > 1 {
+            all.push((posts(Job::Builder, -1), Why::Asked(Aim::Money)));
         }
         if self.places(Job::Digger) > Some(0) {
             let stone = self.stock().get(Good::Stone);
@@ -226,6 +276,7 @@ impl Town {
             };
             let (at_all, price) = (self.posts(job), self.price(good));
             let basic = [Job::Farmer, Job::Woodcutter, Job::Hunter, Job::Digger];
+            let days = self.decreed_days(&[good], who).unwrap_or(0).max(days);
             let glut = self.stock().get(good) > self.flow(good).1.max(1) * days * 4;
             if glut && price < FIRST_PRICE / 4 && at_all > 1 {
                 all.push((posts(job, -1), Why::Plenty(good)));
@@ -240,9 +291,14 @@ impl Town {
         self.first_open(all.into_iter().filter_map(|(o, why)| Some((o?, why))))
     }
 
+    /// Whether they build more at once.
+    fn is_eager(&self, who: Person) -> bool {
+        who.is(Trait::Restless) || self.aims_at(Aim::People) || self.aims_at(Aim::Goods)
+    }
+
     /// What goes up next, and where: what is wanted most of all that can be paid for.
     fn next_building(&self, who: Person) -> Next {
-        let at_once = 2 + usize::from(who.is(Trait::Restless));
+        let at_once = 2 + usize::from(self.is_eager(who));
         let sites = self.buildings.iter().filter(|(_, b)| self.is_going_up(b));
         if sites.count() >= at_once {
             return None;
@@ -257,6 +313,12 @@ impl Town {
         if self.makes(Job::Woodcutter) == 0 {
             put_by += WOOD_TO_BUILD;
         }
+        // What is decreed to be in store is not all kept from the builders, or nothing would go up
+        // for a long time.
+        if let Some(days) = self.decreed_days(&[Good::Wood], who) {
+            put_by = put_by.max(self.flow(Good::Wood).1 * days / 3);
+        }
+        put_by += self.kept_for_settlers(Good::Wood);
         let has = self.stock().get(Good::Wood);
         let can_pay = |k: BuildingKind| k.wood() == 0 || has >= k.wood() + put_by;
         let best = wishes
@@ -270,7 +332,7 @@ impl Town {
 
     /// The best plot for a building, and of those that are as good the nearest to the middle that
     /// is not by water, as fisheries can stand nowhere else.
-    fn best_plot(&self, kind: BuildingKind) -> Option<PlotId> {
+    pub(super) fn best_plot(&self, kind: BuildingKind) -> Option<PlotId> {
         let can = self.plots.iter().map(|(_, p)| p);
         let can = can.filter(|p| self.can_build(p.id, kind).is_ok());
         let best = can.max_by_key(|p| {
@@ -286,8 +348,7 @@ impl Town {
             t: self,
             who,
             people: self.population(),
-            days: Self::puts_by(who),
-            hungry: self.is_short(&Good::FOOD, Self::puts_by(who), 0),
+            hungry: self.runs_short(&Good::FOOD, who, 0),
             no_hands: self.unfilled() > UNFILLED,
             out: Vec::new(),
         };
@@ -298,6 +359,7 @@ impl Town {
         if self.stage() > Stage::Peasants {
             all.for_townsfolk();
         }
+        all.decreed();
         all.out
     }
 
@@ -309,6 +371,7 @@ impl Town {
         } else {
             20
         });
+        let kept = kept + self.kept_for_settlers(good);
         self.stock().get(good).saturating_sub(kept)
     }
 }
@@ -329,17 +392,22 @@ impl County {
                 }
                 let sent = match plan.order {
                     Order::Send { to, good, amount } => self.send(from, to, good, amount).is_ok(),
+                    Order::Ask { good, amount } => {
+                        self.set_request(from, good, amount, true);
+                        true
+                    }
                     _ => false,
                 };
+                let governed = self.towns[from].is_well_governed();
                 if let Some(h) = self.towns[from].hall_mut() {
-                    h.is_done(Duty::Merchants, now);
+                    h.is_done(Duty::Merchants, now, governed);
                 }
                 if sent {
                     let (order, why) = (plan.order, plan.why);
                     events.push((from, Event::Kept { order, why }));
                 }
             } else if h.is_ready(Duty::Merchants, now)
-                && let Some((order, why)) = self.next_load(from)
+                && let Some((order, why)) = self.next_load(from).or_else(|| self.next_asked(from))
                 && let Some(h) = self.towns[from].hall_mut()
             {
                 h.mean_to(Duty::Merchants, order, why, now);
@@ -350,7 +418,8 @@ impl County {
 
     fn next_load(&self, from: usize) -> Next {
         let here = &self.towns[from];
-        let days = Town::puts_by(*here.keeper()?);
+        let who = here.runs_it()?;
+        let days = Town::puts_by(who);
         if !self.trades(from) {
             return None;
         }
@@ -364,11 +433,91 @@ impl County {
             if !short || self.shipments().iter().any(on_its_way) {
                 return None;
             }
-            let amount = here.spares(good, days).min(LOAD.1);
+            let kept = here
+                .decreed_days(&[good], who)
+                .map_or(days, |d| days.max(d / 2));
+            let amount = here.spares(good, kept).min(LOAD.1);
             let order = Order::Send { to, good, amount };
             (amount >= LOAD.0).then_some((order, Why::ShortThere(good)))
         });
         here.first_open(loads)
+    }
+
+    /// What a keeper would ask for: what there is less of than half of what there should be, if
+    /// somebody has it to spare. What nobody here can make comes first.
+    fn next_asked(&self, town: usize) -> Next {
+        let here = &self.towns[town];
+        let who = here.runs_it()?;
+        let own = self.requests().iter();
+        let own = own.filter(|r| r.village == town && r.by_keeper);
+        if self.towns.len() < 2 || own.count() >= ASKED_AT_ONCE {
+            return None;
+        }
+        // Food before anything else.
+        let hungry = here.is_short(&Good::FOOD, FED_DAYS, 0);
+        let vital_only = here.is_low() || hungry;
+        let others = (0..self.towns.len()).filter(|k| *k != town);
+        let spare: Vec<_> = others.map(|k| self.to_spare(k)).collect();
+        let mut all: Vec<(bool, u32, Order)> = Vec::new();
+        for good in Good::ALL {
+            let vital = good == Good::Wood || Good::FOOD.contains(&good);
+            let luxury = good == Good::Crafts || Good::DRINKS.contains(&good);
+            // Those who like trade do not wait until it is nearly gone, nor does anybody with food.
+            let at_once = who.is(Trait::Trader) || hungry && Good::FOOD.contains(&good);
+            let part = if at_once { 1 } else { 2 };
+            let there = here.stock().get(good) + self.on_its_way(town, good);
+            let should = here.should_have(good);
+            let sold: u32 = spare.iter().map(|s| s[good as usize]).sum();
+            let n = should.saturating_sub(there).min(sold).min(ASKS_FOR.1);
+            let n = n / ASKS_FOR.0 * ASKS_FOR.0;
+            if n == 0
+                || there * part >= should
+                || vital_only && !vital
+                || luxury && who.is(Trait::Thrifty)
+                || self.request(town, good).is_some()
+            {
+                continue;
+            }
+            let made = here.can_make(good);
+            let left = there * 1000 / should;
+            all.push((made, left, Order::Ask { good, amount: n }));
+        }
+        all.sort_by_key(|(made, left, _)| (*made, *left));
+        here.first_open(all.into_iter().map(|(made, _, order)| {
+            let Order::Ask { good, .. } = order else {
+                return (order, Why::Usual);
+            };
+            let why = if made {
+                Why::Short(good)
+            } else {
+                Why::NotMadeHere(good)
+            };
+            (order, why)
+        }))
+    }
+}
+
+impl Town {
+    /// How much of a good there should be: enough for what is used and worked up for a while, and
+    /// to build with.
+    pub(super) fn should_have(&self, good: Good) -> u32 {
+        let least = match good {
+            // Animals eat it too, and nobody moves in where there is too little.
+            Good::Grain => self.flow(good).1 * FED_DAYS,
+            Good::Wood => WOOD_TO_BUILD,
+            Good::Stone if self.stage() > Stage::Peasants || self.rising() > 0 => STONE.0,
+            _ => 0,
+        };
+        self.fair_stock()[good as usize].max(least)
+    }
+
+    /// Whether anything stands here in which a good is made.
+    fn can_make(&self, good: Good) -> bool {
+        let mut all = Job::ALL.into_iter();
+        all.any(|j| {
+            let makes = j.workplace().and_then(BuildingKind::makes) == Some(good);
+            makes && self.places(j) > Some(0)
+        })
     }
 }
 
@@ -377,9 +526,8 @@ struct Wishes<'a> {
     t: &'a Town,
     who: Person,
     people: u32,
-    /// Days' worth of food and firewood they want in store.
-    days: u32,
-    hungry: bool,
+    /// Why there should be more food, if there should.
+    hungry: Option<Why>,
     /// There are posts enough that nobody takes.
     no_hands: bool,
     out: Vec<Wish>,
@@ -401,6 +549,10 @@ impl Wishes<'_> {
                 because = Why::Habit(*t);
             }
         }
+        let asked = self.t.hall().and_then(Hall::aim);
+        if let Some(aim) = asked.filter(|a| a.is_for(kind)) {
+            (much, because) = (much + ASKED, Why::Asked(aim));
+        }
         self.out.push(Wish(kind, much, because));
     }
 
@@ -414,11 +566,22 @@ impl Wishes<'_> {
         u32::try_from(self.all(kind).count()).unwrap_or(u32::MAX)
     }
 
+    /// How many people work in all there are of a kind, or could, behind houses too.
+    fn room_to_work(&self, kind: BuildingKind) -> u32 {
+        let each = kind.places().map_or(0, |(_, n)| n);
+        self.number(kind) * each + self.t.workshops(kind) * WORKSHOP_PLACES
+    }
+
     /// In percent, how far people are from having a need met, if many are.
     fn lack(&self, n: Need) -> u32 {
         let met = self.t.need(n);
         let asked = self.t.groups.iter().any(|(_, g)| g.asks(n));
-        if asked && met < LACKING {
+        let enough = if self.t.aims_at(Aim::Happiness) {
+            CONTENT_WITH
+        } else {
+            LACKING
+        };
+        if asked && met < enough {
             u32::from(1000 - met.get()) / 10
         } else {
             0
@@ -430,8 +593,12 @@ impl Wishes<'_> {
         let coming = coming.filter(|b| self.t.is_going_up(b));
         let beds = self.t.beds() + coming.map(|_| BEDS).sum::<u32>();
         let content = Mood::at(self.t.happiness()) >= Mood::Content;
-        let eager = self.who.is(Trait::Restless);
-        let spare = if eager { 8 } else { 3 };
+        let eager = self.t.is_eager(self.who);
+        let spare = match self.t.hall().and_then(Hall::aim) {
+            _ if eager => 8,
+            Some(Aim::Money) => 6,
+            _ => 3,
+        };
         // Newcomers are more hands too, so what is in store need not be all they would like.
         let fed = !self.t.is_short(&Good::FOOD, FED_DAYS, 0);
         if beds < self.people {
@@ -449,20 +616,22 @@ impl Wishes<'_> {
     fn supplies(&mut self) {
         use BuildingKind as B;
         let posted = |j: Job| self.t.posts(j) >= self.t.places(j).unwrap_or(0);
-        let cold = self.t.is_short(&[Good::Wood], self.days, WOOD_TO_BUILD);
-        let (cold, no_farm) = (cold && posted(Job::Woodcutter), posted(Job::Farmer));
+        let cold = self.t.runs_short(&[Good::Wood], self.who, WOOD_TO_BUILD);
+        let cold = cold.filter(|_| posted(Job::Woodcutter));
+        let no_farm = posted(Job::Farmer);
         if self.number(B::WoodcuttersHut) == 0 {
             // Whether anybody is there to work in it or not: nothing goes on without.
             let (much, why) = (110, Why::Short(Good::Wood));
             self.out.push(Wish(B::WoodcuttersHut, much, why));
-        } else if cold {
+        } else if let Some(why) = cold {
             let habits = [(Trait::Woods, -80)];
-            self.wish(B::WoodcuttersHut, 85, Why::Short(Good::Wood), &habits);
+            self.wish(B::WoodcuttersHut, 85, why, &habits);
         }
         // Whoever has the work starts farms by asking for farmers.
         let has_work = self.t.hall().is_some_and(|h| h.keeps(Duty::Work));
-        if self.hungry && no_farm && !(self.t.builds_farms() && has_work) {
-            self.wish(B::Farm, 80, Why::Short(Good::Grain), &[]);
+        let by_hand = no_farm && !(self.t.builds_farms() && has_work);
+        if let Some(why) = self.hungry.filter(|_| by_hand) {
+            self.wish(B::Farm, 80, why, &[]);
         }
         let more = self.lack(Need::Variety) * 6 / 10;
         if more == 0 {
@@ -476,7 +645,7 @@ impl Wishes<'_> {
         }
         // Animals eat grain and take hands, so there are only so many for so many people.
         let few = self.number(B::AnimalFarm) * PEOPLE_PER_HERD + PEOPLE_PER_HERD <= self.people;
-        if !self.hungry && self.number(B::Farm) > 0 && few {
+        if self.hungry.is_none() && self.number(B::Farm) > 0 && few {
             self.wish(B::AnimalFarm, more, why, &[]);
         }
     }
@@ -515,9 +684,40 @@ impl Wishes<'_> {
         let free = plots.any(|p| {
             p.ground == Ground::Village && self.t.is_open(p) && self.t.building_on(p.id).is_none()
         });
-        if grown && !free {
+        if grown && !free && !self.t.is_decreed(Decree::KeepFields) {
             let habits = [(Trait::Restless, 20), (Trait::Woods, -45)];
             self.wish(B::Urban, 45, Why::NoPlots, &habits);
+        }
+    }
+
+    /// What the player wants of every town. How soon it is seen to depends on who does.
+    fn decreed(&mut self) {
+        for d in self.t.decrees() {
+            let habits: &[(Trait, i32)] = match d {
+                Decree::Each(BuildingKind::Church | BuildingKind::Schoolhouse) => {
+                    &[(Trait::Devout, 30), (Trait::Thrifty, -10)]
+                }
+                Decree::Each(_) => &[(Trait::Trader, 30), (Trait::Thrifty, -10)],
+                Decree::Houses(_) => &[
+                    (Trait::Restless, 30),
+                    (Trait::Mason, -10),
+                    (Trait::Thrifty, -10),
+                ],
+                _ => continue,
+            };
+            let kind = match *d {
+                Decree::Each(kind) if self.number(kind) == 0 => kind,
+                Decree::Houses(_) if self.t.may_house() => BuildingKind::House,
+                _ => continue,
+            };
+            let habit = habits.iter().filter(|(t, _)| self.who.is(*t));
+            let much = DECREED.saturating_add_signed(habit.map(|(_, by)| by).sum());
+            // What people lack badly is no less urgent for being decreed.
+            match self.out.iter_mut().find(|w| w.0 == kind) {
+                Some(w) if w.1 >= much => {}
+                Some(w) => (w.1, w.2) = (much, Why::Decreed(*d)),
+                None => self.out.push(Wish(kind, much, Why::Decreed(*d))),
+            }
         }
     }
 
@@ -535,11 +735,12 @@ impl Wishes<'_> {
             return;
         }
         let drinks = self.lack(Need::Drinks) / 2;
-        if drinks > 0 && !self.hungry && self.number(B::Brewery) * 60 < self.people {
+        if drinks > 0 && self.hungry.is_none() && self.room_to_work(B::Brewery) * 30 < self.people {
             let habits = [(Trait::OpenHanded, 15)];
             self.wish(B::Brewery, drinks, Why::Lack(Need::Drinks), &habits);
         }
-        if self.number(B::Workshop) == 0 {
+        let enough = |kind: B| kind.places().map_or(1, |(_, n)| n);
+        if self.room_to_work(B::Workshop) < enough(B::Workshop) {
             let much = self.lack(Need::Crafts) / 2;
             let habits = [(Trait::Trader, 35), (Trait::Thrifty, -15)];
             self.wish(B::Workshop, much, Why::Lack(Need::Crafts), &habits);
@@ -552,8 +753,11 @@ impl Wishes<'_> {
             let habits = [(Trait::Mason, 15)];
             self.wish(B::IronMine, 20, Why::Short(Good::Tools), &habits);
         }
-        if self.number(B::Blacksmith) == 0 && stock.get(Good::Iron) > 0 {
+        if self.room_to_work(B::Blacksmith) < enough(B::Blacksmith) && stock.get(Good::Iron) > 0 {
             self.wish(B::Blacksmith, 40, Why::Short(Good::Tools), &[]);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

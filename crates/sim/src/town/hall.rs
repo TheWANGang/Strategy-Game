@@ -12,24 +12,13 @@
 //! People are still counted in groups. A keeper is one of them who also has a name: they keep
 //! their job, their purse and their place in their group.
 
+pub use super::balance::hall::*;
+use super::decrees::Decree;
 use super::{Building, BuildingKind, Class, Command, CommandError, Event, Good, Job, PlotId, Town};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
-/// How many come forward at a time.
-pub const CANDIDATES: usize = 3;
 /// How many names there are. The presentation has the names themselves.
 pub const NAMES: u32 = 32;
-/// Others come forward after so many days in which nobody was chosen.
-pub const WAITS_DAYS: u64 = 30;
-/// Days between saying what is to be done and doing it.
-pub const NOTICE_DAYS: u64 = 4;
-/// Days a keeper rests from a page after doing something on it, and once it has a room.
-pub const RESTS_DAYS: u64 = 5;
-pub const RESTS_DAYS_IN_ROOM: u64 = 2;
-/// Days a page has to be kept for the hall to have grown a room for it.
-pub const ROOM_DAYS: u32 = 90;
-/// For how long a keeper leaves alone what the player has struck out or set by hand.
-pub const LET_BE_DAYS: u64 = 60;
 
 /// A page of the ledger that can be handed over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -40,7 +29,7 @@ pub enum Duty {
     Work,
     /// What goes up next, and where.
     Building,
-    /// What is sent to the player's other villages.
+    /// What is sent to the player's other villages, and what is asked for.
     Merchants,
 }
 
@@ -92,8 +81,23 @@ impl Trait {
     }
 }
 
-/// Of so many candidates in a thousand the first trait is that of their job.
-const TAKES_AFTER_JOB: Permille = Permille::new(700);
+/// What the player would have a keeper work towards. It tips the scale as a trait does, and for
+/// more: whoever keeps the hall, people still have to be fed and warm first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Aim {
+    /// Houses before anything else, and more going up at once.
+    People,
+    /// The same, and tools, schooling and what is made out of other goods.
+    Goods,
+    /// A high tax, and houses for people who bring a purse. No builder is kept with nothing to build.
+    Money,
+    /// What people want before what they need less, and hardly any tax.
+    Happiness,
+}
+
+impl Aim {
+    pub const ALL: [Self; 4] = [Self::People, Self::Goods, Self::Money, Self::Happiness];
+}
 
 /// Somebody with a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +125,8 @@ pub enum Title {
     Steward,
     /// Keeps every page, in a town hall.
     Mayor,
+    /// A mayor who was given other towns as well ([`super::governor`]).
+    Governor,
 }
 
 /// What a keeper can do.
@@ -147,6 +153,11 @@ pub enum Order {
         good: Good,
         amount: u32,
     },
+    /// From whoever has some to spare ([`super::requests`]).
+    Ask {
+        good: Good,
+        amount: u32,
+    },
 }
 
 impl Order {
@@ -158,7 +169,7 @@ impl Order {
             Self::Posts { job, count } => Command::SetPosts { job, count },
             Self::Tax { class, rate } => Command::SetTax { class, rate },
             Self::Subsidise { job } => Command::SetSubsidy { job, on: true },
-            Self::Send { .. } => return None,
+            Self::Send { .. } | Self::Ask { .. } => return None,
         })
     }
 
@@ -169,6 +180,7 @@ impl Order {
             Self::Tax { class, .. } => Matter::Tax(class),
             Self::Subsidise { job } => Matter::Pay(job),
             Self::Send { good, .. } => Matter::Sending(good),
+            Self::Ask { good, .. } => Matter::Asking(good),
         }
     }
 }
@@ -184,6 +196,10 @@ pub enum Why {
     Plenty(Good),
     /// It is how they are.
     Habit(Trait),
+    /// The player asked for it.
+    Asked(Aim),
+    /// The player wants it of all towns.
+    Decreed(Decree),
     /// Newcomers would have nowhere to live.
     Room,
     /// There are peasants ready to become townsfolk.
@@ -205,6 +221,8 @@ pub enum Why {
     Usual,
     /// The other village has too little.
     ShortThere(Good),
+    /// There is none, or little, and nobody here could make it.
+    NotMadeHere(Good),
 }
 
 /// Something a keeper means to do.
@@ -224,6 +242,7 @@ pub(super) enum Matter {
     Pay(Job),
     Tax(Class),
     Sending(Good),
+    Asking(Good),
 }
 
 impl Matter {
@@ -232,7 +251,7 @@ impl Matter {
             Self::Kind(_) => Duty::Building,
             Self::Posts(Job::Priest | Job::Teacher) | Self::Pay(_) | Self::Tax(_) => Duty::People,
             Self::Posts(_) => Duty::Work,
-            Self::Sending(_) => Duty::Merchants,
+            Self::Sending(_) | Self::Asking(_) => Duty::Merchants,
         }
     }
 }
@@ -254,6 +273,17 @@ pub struct Hall {
     let_be: Vec<(Matter, u64)>,
     /// Whether the keeper was mayor yesterday.
     was_mayor: bool,
+    /// The player's, so it stays when the keeper goes.
+    aim: Option<Aim>,
+    /// Days the keeper has looked after some page, up to [`TAUGHT_DAYS`].
+    taught: u64,
+    /// The one of the candidates whom the last keeper taught.
+    pupil: Option<u32>,
+    /// How many have kept the hall in a row, each taught by the one before.
+    line: u32,
+    /// Days that other towns have been looked after from here, up to [`super::governor::WING_DAYS`].
+    pub(super) governed: u32,
+    pub(super) was_governor: bool,
 }
 
 impl Hall {
@@ -268,7 +298,19 @@ impl Hall {
             rests: [0; Duty::ALL.len()],
             let_be: Vec::new(),
             was_mayor: false,
+            aim: None,
+            taught: 0,
+            pupil: None,
+            line: 0,
+            governed: 0,
+            was_governor: false,
         }
+    }
+
+    /// What the player would have whoever keeps the hall work towards.
+    #[must_use]
+    pub const fn aim(&self) -> Option<Aim> {
+        self.aim
     }
 
     #[must_use]
@@ -280,6 +322,24 @@ impl Hall {
     #[must_use]
     pub fn candidates(&self) -> &[Person] {
         &self.candidates
+    }
+
+    /// The name of the candidate whom the last keeper taught.
+    #[must_use]
+    pub const fn pupil(&self) -> Option<u32> {
+        self.pupil
+    }
+
+    /// Whether the keeper has been there for long enough to have a pupil.
+    #[must_use]
+    pub const fn has_taught(&self) -> bool {
+        self.taught >= TAUGHT_DAYS
+    }
+
+    /// How many have kept the hall in a row, each taught by the one before. Zero if nobody does.
+    #[must_use]
+    pub const fn line(&self) -> u32 {
+        if self.keeper.is_some() { self.line } else { 0 }
     }
 
     /// Whether the keeper has a page, and not the player.
@@ -326,6 +386,11 @@ impl Hall {
         })
     }
 
+    pub(super) fn means_to_build(&self, what: BuildingKind) -> bool {
+        let plan = self.plan(Duty::Building).map(|p| p.order);
+        matches!(plan, Some(Order::Build { kind, .. }) if kind == what)
+    }
+
     pub(super) fn may(&self, about: Matter) -> bool {
         self.let_be.iter().all(|(m, _)| *m != about)
     }
@@ -345,8 +410,8 @@ impl Hall {
     }
 
     /// The plan for a page is done with, whether it came to anything or not.
-    pub(super) fn is_done(&mut self, duty: Duty, now: u64) {
-        let rests = if self.room(duty) == Permille::ONE {
+    pub(super) fn is_done(&mut self, duty: Duty, now: u64, well_governed: bool) {
+        let rests = if well_governed || self.room(duty) == Permille::ONE {
             RESTS_DAYS_IN_ROOM
         } else {
             RESTS_DAYS
@@ -361,8 +426,18 @@ impl Hall {
         self.keeper.is_some() && self.kept[k] && self.plans[k].is_none() && self.rests[k] <= now
     }
 
+    /// Somebody has it who looks after every page from the start.
+    fn take(&mut self, who: Person, aim: Option<Aim>) {
+        self.keeper = Some(who);
+        self.candidates.clear();
+        (self.line, self.pupil) = (1, None);
+        self.kept = [true; Duty::ALL.len()];
+        self.aim = aim;
+    }
+
     fn vacate(&mut self) {
         self.keeper = None;
+        (self.taught, self.pupil) = (0, None);
         self.was_mayor = false;
         self.kept = [false; Duty::ALL.len()];
         self.plans = [None; Duty::ALL.len()];
@@ -393,16 +468,26 @@ impl Town {
         let chosen = all.iter().find(|p| p.name == name).copied();
         h.keeper = Some(chosen.ok_or(CommandError::NotStanding)?);
         h.candidates.clear();
+        let is_pupil = h.pupil.take() == Some(name);
+        h.line = if is_pupil { h.line + 1 } else { 1 };
         Ok(())
     }
 
-    /// Puts the keeper out of the hall. Every page is the player's again, and others come forward.
+    /// Puts the keeper out of the hall. Every page is the player's again, and others come forward,
+    /// one of them their pupil if they were there for long enough.
     pub(super) fn dismiss(&mut self) -> Result<(), CommandError> {
         let was = *self.keeper().ok_or(CommandError::NoKeeper)?;
-        let all = self.come_forward(Some(was.name));
+        let mut all = self.come_forward(&[was.name]);
         let tick = self.tick;
         if let Some(h) = self.hall_mut() {
+            let pupil = all.last_mut().filter(|_| h.has_taught());
             h.vacate();
+            if let Some(p) = pupil {
+                if !p.is(was.traits[0]) {
+                    p.traits[1] = was.traits[0];
+                }
+                h.pupil = Some(p.name);
+            }
             (h.candidates, h.since) = (all, tick);
         }
         Ok(())
@@ -433,6 +518,21 @@ impl Town {
         Ok(())
     }
 
+    /// The keeper thinks again about every page they have.
+    pub(super) fn guide(&mut self, aim: Option<Aim>) -> Result<(), CommandError> {
+        let tick = self.tick;
+        let h = self.hall_mut().ok_or(CommandError::NoHall)?;
+        if h.keeper.is_none() {
+            return Err(CommandError::NoKeeper);
+        }
+        if h.aim != aim {
+            h.aim = aim;
+            h.plans = [None; Duty::ALL.len()];
+            h.rests = [tick; Duty::ALL.len()];
+        }
+        Ok(())
+    }
+
     /// After the player has given an order: a keeper does not undo it.
     pub(super) fn note_players_hand(&mut self, c: Command, taken_down: Option<Building>) {
         let about = match c {
@@ -447,14 +547,20 @@ impl Town {
             },
             _ => return,
         };
+        self.keeper_lets_be(about);
+    }
+
+    /// The keeper leaves something alone for a while, if it is theirs to see to.
+    pub(super) fn keeper_lets_be(&mut self, about: Matter) {
         let until = self.tick + LET_BE_DAYS;
         if let Some(h) = self.hall_mut().filter(|h| h.keeps(about.duty())) {
             h.leave_alone(about, until);
         }
     }
 
-    /// Some of the people who live here, each with a name and a character, but not `but`.
-    fn come_forward(&mut self, but: Option<u32>) -> Vec<Person> {
+    /// Some of the people who live here, each with a name and a character, but none of
+    /// the names in `but`.
+    pub(super) fn come_forward(&mut self, but: &[u32]) -> Vec<Person> {
         let mut left: Vec<_> = self
             .groups
             .iter()
@@ -486,7 +592,7 @@ impl Town {
             };
             let others: Vec<Trait> = Trait::ALL.into_iter().filter(|t| *t != first).collect();
             let second = self.one_of(&others);
-            let taken = |n: &u32| but == Some(*n) || out.iter().any(|p| p.name == *n);
+            let taken = |n: &u32| but.contains(n) || out.iter().any(|p| p.name == *n);
             let names: Vec<u32> = (0..NAMES).filter(|n| !taken(n)).collect();
             out.push(Person {
                 name: self.one_of(&names),
@@ -512,15 +618,23 @@ pub fn keep(w: &mut Town, events: &mut Vec<Event>) {
     let now = w.tick;
     let waited = |h: &Hall| h.keeper.is_none() && now >= h.since + WAITS_DAYS;
     if w.halls.get(e).is_none_or(waited) {
-        let all = w.come_forward(None);
+        let all = w.come_forward(&[]);
         if let Some(h) = w.halls.get_mut(e) {
-            (h.candidates, h.since) = (all, now);
+            (h.candidates, h.since, h.pupil) = (all, now, None);
         } else {
             w.halls.insert(e, Hall::new(all, now));
-            events.push(Event::CameForward);
+            if w.leader().is_none() {
+                events.push(Event::CameForward);
+            }
         }
     }
     let nobody = w.population() == 0;
+    if let Some((leader, aim)) = w.leader_takes_over()
+        && let Some(h) = w.hall_mut()
+    {
+        h.take(leader, aim);
+        events.push(Event::LeaderKeepsHall);
+    }
     let Some(h) = w.hall_mut().filter(|h| h.keeper.is_some()) else {
         return;
     };
@@ -529,6 +643,9 @@ pub fn keep(w: &mut Town, events: &mut Vec<Event>) {
         return;
     }
     h.let_be.retain(|(_, until)| *until > now);
+    if h.kept.contains(&true) && !h.has_taught() {
+        h.taught += 1;
+    }
     for duty in Duty::ALL {
         let days = &mut h.rooms[duty as usize];
         if h.kept[duty as usize] && *days < ROOM_DAYS {
@@ -557,8 +674,9 @@ impl Town {
                 return;
             }
             let done = order.command().is_some_and(|c| self.carry_out(c).is_ok());
+            let governed = self.is_well_governed();
             if let Some(h) = self.hall_mut() {
-                h.is_done(duty, now);
+                h.is_done(duty, now, governed);
             }
             if done {
                 events.push(Event::Kept { order, why });
@@ -591,6 +709,7 @@ impl StateHash for Order {
             Self::Tax { class, rate } => (2, class as u8, u32::from(rate.get()), 0),
             Self::Subsidise { job } => (3, job as u8, 0, 0),
             Self::Send { to, good, amount } => (4, good as u8, amount, to as u64),
+            Self::Ask { good, amount } => (5, good as u8, amount, 0),
         };
         h.write_u8(tag);
         h.write_u8(what);
@@ -603,6 +722,9 @@ impl StateHash for Plan {
     fn hash_into(&self, h: &mut Fnv) {
         self.order.hash_into(h);
         h.write_u64(self.due);
+        if let Why::Decreed(d) = self.why {
+            d.hash_into(h);
+        }
         let (tag, what) = match self.why {
             Why::Lack(n) => (0, n as u8),
             Why::Short(g) => (1, g as u8),
@@ -619,6 +741,9 @@ impl StateHash for Plan {
             Why::Usual => (12, 0),
             Why::ShortThere(g) => (13, g as u8),
             Why::NoSchool => (14, 0),
+            Why::Asked(a) => (15, a as u8),
+            Why::Decreed(_) => (16, 0),
+            Why::NotMadeHere(g) => (17, g as u8),
         };
         h.write_u8(tag);
         h.write_u8(what);
@@ -644,14 +769,21 @@ impl StateHash for Hall {
                 Matter::Pay(j) => (2, j as u8),
                 Matter::Tax(c) => (3, c as u8),
                 Matter::Sending(g) => (4, g as u8),
+                Matter::Asking(g) => (5, g as u8),
             };
             h.write_u8(tag);
             h.write_u8(what);
             h.write_u64(*until);
         }
         self.was_mayor.hash_into(h);
+        h.write_u8(self.aim.map_or(0, |a| a as u8 + 1));
+        h.write_u64(self.taught);
+        self.pupil.hash_into(h);
+        h.write_u32(self.line);
+        h.write_u32(self.governed);
+        self.was_governor.hash_into(h);
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::town) mod tests;

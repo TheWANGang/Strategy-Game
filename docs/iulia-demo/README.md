@@ -36,27 +36,45 @@ To build the browser version yourself, see the
 
 ## How to play
 
-First you are dealt four secret ambitions and keep two. The first to fulfil both ends the game, and a bell rings
-whenever anybody fulfils one. Most cannot be fulfilled yet, and say so.
+You can play for secret ambitions: press the cards by the clock, and keep two of four. The first to fulfil both ends the game, and
+a bell rings whenever anybody fulfils one. Seven of the twelve cannot be fulfilled yet,
+and say so, so the game does not ask you to. The old village, The lettered town, The long line, The full market and The quiet hand can.
 
-The game starts paused, with one village: 8 peasants, 2 houses and some supplies. Later you can found
+The game is played in turns of a season. Nothing moves until you press **Next turn**; then the days go by at the
+speed you choose while you go on giving orders, until they are over or you press **End turn**, which lets the rest go by in a
+moment. A short report says what changed and what needs you. Under Settings a turn can be anything from 4 days (Marathon) to a
+year (Fastest), or you can play in real time.
+
+It starts with one village: 8 peasants, 2 houses and some supplies. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
 its merchant is already in your village.
 
 | Control | Does |
 |---------|------|
+| Enter | Start the next turn, or end this one |
 | Space | Pause and go on |
-| 1 / 2 / 3 | Speed: 1×, 3×, 10× |
-| L, or the tab of the open page | Fold the ledger away, and open it again |
-| V, or a village's name in the ledger | Go to the next village, or to that one |
+| 1 / 2 / 3 / 4 | Speed: 1×, 2×, 3×, 5× (in real time 1×, 3×, 10×) |
+| A tab on the left | Open its window, or close it. Drag a window to move it |
+| B, or the arrow on the drawer | Fold the buildings away, or out |
+| V, or one of your towns' banners at the top | Go to the next town, or to that one |
+| Click a town from far off, or the map | Go there |
 | R | Back to the middle of this one |
-| C, or the cards by the clock | Look at your two ambitions |
-| Click a building on the page Building, then a marked plot | Build |
+| M, or the buttons by the map | A view of the map: resources, people, wants or waterways |
+| C, or the cards by the clock | Choose your two ambitions, or look at them |
+| Click a building in the drawer, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
-| The cog by the clock | Settings: dark mode, high contrast, names on the buildings, ending the demo |
+| The cog by the clock | Settings: the interface's size, its style, ending the demo |
 | Drag, right-drag, scroll | Pan, rotate, zoom |
 
-The ledger on the left has five pages: People, Goods & Work, Building, Merchants and Chronicle. A guild hall adds a sixth.
+The tabs on the left are People, Work, Stores, Merchants and Chronicle. A guild hall adds one. The buildings are in the drawer
+below them. The panel over them is about the town in the middle of the view, and everything takes that town's style, which for
+now goes by its climate. Zoom out and it sums up all your towns, and the tab
+Balance sheet shows what each earns, who lives there, how many can read and how happy they are. The other tabs have a row for each
+town there. Click a town's name in any of them to go there. Go close to land where nobody lives, and a card says what is
+there and which towns a new one would be joined to.
+
+On a narrow window, as on a phone, all this is in a ledger on the right instead, which L folds away. T, or "All" in it, has all your towns
+on one page, once you have two.
 
 - **Put up buildings, and people staff them.** Each opens posts; + and − open more or fewer. People pick jobs
   themselves: the best paid of what is open to them. Those without one gather their own food and wood.
@@ -73,34 +91,55 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
   trading post.
 - **To make people happy,** provide three wants: a trading post, a church with priests, and a second
   kind of food. Or cider: a press makes it from fruit.
-- **Watch the bottom of the ledger.** It says who goes short of what, and when they will leave. The
-  worst comes first, on bright yellow, and the Chronicle has them all. If
+- **Watch the slips under the clock.** They say who goes short of what, and when they will leave. The
+  Chronicle has them all. If
   in doubt, close some posts: those without one feed themselves.
 - **For a second kind of food,** plant an orchard where there is fruit, or get meat.
 - **For meat,** hunt where there is hunt, fish by the sea (on a plot by water), or keep animals. Hunting brings in the
-  most, but the game can run out for good: take hunters off when the ledger warns of overhunting.
+  most, but the game can run out for good: take hunters off when the Chronicle warns of overhunting.
+- **Build houses on large plots.** With "House" in hand, pointing at a plot says how much land is left for a yard.
+  A household grows vegetables, keeps a few animals or plants fruit trees there, by what the village lacks. Click the house to
+  choose for it.
+- **Put a workshop behind a townhouse.** Click the townhouse and choose a brewhouse, a smithy or a craft shop. It takes less wood
+  and stone than a building of its own, and no plot, but has room for only one worker.
 - **An animal farm** turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
-- **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the ledger
+- **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the Chronicle
   says so. A quarry gives stone, in any parcel that has it. With 4 stone and 4 wood, pick
   "Townhouse" and click a house. The happy who can read become townsfolk in it.
 - **Out of plots?** Townsfolk can urbanise a field: press "Urbanise" and click one that is marked.
 - **For the townsfolk's own buildings,** you need one townsperson, in any of your villages. Brewers,
   crafters and smiths have to be townsfolk. A parcel without stone or iron can be sent some from another.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
-  new village". The parcels next door are coloured: green has room for a village, yellow is a tight
+  town". The parcels next door are coloured: green has room for a village, yellow is a tight
   fit, and red has hardly any. Point anywhere in them to see the streets, plots and fields there would be, with
   plots by water in blue, and click to found it there. The rings mark good places.
 - **Merchants trade for you.** One comes from your neighbour, and one with every village you found. They buy what one village can do without and
   sell it where it is dear, so let each village make what its land is good for.
 - **To send goods** yourself to another village, build a trading post, then use the buttons on the
   page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post.
-- **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page of the
-  ledger. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
+- **To have goods brought,** ask for them on the page Merchants, whether your village has any or not. The next merchant who can
+  loads them first, and you pay a little more than they cost.
+- **Your neighbour asks for goods too.** Send them from a trading post, and you are paid when they arrive.
+- **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
+  Tell them what to work towards, if you like: more people, goods or money, or happier people.
+- **A mayor founds the next village.** Whoever keeps every page of a town hall is its mayor. When the town has no plots left, they pick a
+  place next door and send 8 settlers ten days later. A card asks whether they should go now or stay here. One of the
+  settlers leads the new village: they build a guild hall and keep it, until you take a page back.
+- **To look after several towns,** zoom out. Work tells how long food and wood last in each, and on The Hall you say what each
+  should work towards.
+- **A mayor can govern other towns.** Zoom out, open The Hall and choose a governor under a town that has a guild hall. It is
+  then run their way, and so is every village founded from it. In time their hall grows another range.
+- **To want something of all towns at once,** decree it there: food in store, more houses, a church for each, lower taxes and
+  more. Up to three hold at a time. What you set by hand, or ask of one town, counts for more.
+- **To choose where to settle,** open the resources on the map. Every parcel shows what it has, and what none of your towns has
+  yet is ringed in gold. Click a resource on the card to see only where there is some. The other views show how many people live
+  where, what each town asks for or runs out of, and which rivers and lakes a small barge could use. Nothing sails on them yet:
+  the limits, in [`waterways.rs`](../../worldgen/viewer/src/waterways.rs), are first guesses. On a phone the buttons are under the clock, while the ledger is folded away.
 - Zoom out to see each village's name, with how many live there and how happy they are.
-- A village's name in the ledger turns red when life there is too hard.
-- Hover over things in the ledger for their numbers.
-- To hide the names on buildings, untick "Names on the buildings" under Settings. Pointing at a
+- A town's banner has a red mark when life there is too hard.
+- Hover over things for their numbers.
+- To hide the names on buildings, press the signpost by the clock, or N. Pointing at a
   building still shows its name.
 
 ## Where it stands
@@ -112,20 +151,23 @@ The ledger on the left has five pages: People, Goods & Work, Building, Merchants
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
+| Yards behind houses with land to spare | Done: food, and workshops behind townhouses |
 | Money: a market, savings tax by class, salaries by job, by hand or automatic | Done |
 | Prices that follow supply and demand | Done |
 | Food that goes bad | Done, but not on the road |
 | People choosing their jobs | Done |
-| Decrees and laws | Not started: posts are opened by number, and most buildings placed by hand |
+| Decrees and laws | Ten decrees for all towns, three at a time, where somebody looks after the page. Laws are not started |
 | Refugees | Not started: people who leave just disappear |
 | Townsfolk tier: townhouses and all its buildings, jobs and demands | Done, except wine and mead |
 | Schoolhouses | Done |
 | Urbanised fields | Done |
 | Clerics, universities | Not started: only teachers get a high education, by themselves |
-| Guild hall, its keeper and the town hall | Done, up to mayor. Governors are not started |
+| Guild hall, its keeper and the town hall | Done, up to governor. Loyalty is not started |
+| Towns whose mayors found more, and a ledger of all of them | Done |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
 | Merchants who trade between villages | Done |
+| Villages asking for goods | Done, for your villages by hand or by their keepers, and for the neighbour by itself |
 | A neighbour that runs itself | Done, one, next to the first village |
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
@@ -252,7 +294,8 @@ brewing grain saves what there is too much of. All other goods keep too, as does
 
 A pop's literacy rises if it attends an **education centre** and is happy enough. Each kind of
 centre has a cap on how many people it can educate in its local community. For churches it is
-10%: at most 10% of a congregation becomes literate. For schoolhouses it is 50%.
+10%: at most 10% of a congregation becomes literate. For schoolhouses it is 50%, and those beyond
+what it takes to serve everybody teach the other half. So with twice the schools the whole village can read.
 
 | Level | Means | Gained through |
 |-------|-------|----------------|
@@ -310,6 +353,16 @@ its share.
 
 - **Woodcutter's hut:** trees aren't depleted in the simulation, but showing them being cut and
   replanted would be nice.
+- **House:** on a plot with 150 m² or more to spare behind it, the household has a **yard**: vegetables (counted as
+  grain), animals (meat, for 3 grain each) or fruit trees (where there is fruit). For each 100 m² it gives 0.5 grain, 0.2 meat or
+  0.4 fruit a day, up to 400 m², into the village's store. It takes 30 days to grow and nobody's job, but gives less
+  where there are fewer people than beds. Households choose by themselves, one every 5 days: vegetables while there is less than
+  10 days' grain, and otherwise whichever of fruit and meat there is least of. What the player chooses stays. So does the yard
+  when the house becomes a townhouse.
+- **Townhouse:** on such a plot it can have a **workshop** instead of the yard, if the player chooses one: a brewhouse (20 beer a
+  day), a smithy (5 tools) or a craft shop (15 crafts). It costs 20 wood and 20 stone, is ready in 30 days without builders, and
+  has a place for one worker, who takes what a worker in the full building does. The size of the yard makes no difference.
+  Households never start one by themselves. What was paid is not given back when it goes.
 - **Farm, orchard, animal farm:** placed automatically if more people are needed there.
 - **Church:** if a priest is requested and no pop with basic education is available, pops
   educate themselves to fill the role, one at a time.
@@ -333,7 +386,7 @@ sooner: as soon as a peasant there is happy and can read.
 | **Workshop** | Crafts | 4 crafters, townsfolk who can read | 60 crafts, for 1 stone and 1 wood per 10 | 60 stone, 60 wood |
 | **Iron mine** | Iron | 10 miners | 20 iron. Needs iron, and takes a field | 60 wood |
 | **Blacksmith** | Tools | 2 smiths, townsfolk who can read | 10 tools, for 1 iron each | 60 stone, 60 wood |
-| **Schoolhouse** | Basic education | 2 teachers, townsfolk with a high education | Serves 50 pops; educates 50% of them | 20 stone, 60 wood |
+| **Schoolhouse** | Basic education | 2 teachers, townsfolk with a high education | Serves 50 pops; educates 50% of them, or all with twice the schoolhouses | 20 stone, 60 wood |
 | **Urbanise** | 5 to 6 small plots in a field, as a rule | – | Turns a field into a paved lane with small plots along it, for any building that stands by a street | 40 stone |
 
 - **Townhouse:** made out of a house, which is lived in all the while. Happy peasants who can read rise
@@ -365,6 +418,15 @@ What is decided, and why, is proposed in [ADR 0043](../adr/game-design/0043-the-
 - A room takes 90 days of looking after a page. With all four the hall is a town hall, and its keeper is mayor while they have every page.
 - What the player strikes out, sets or takes down on a page they look after is left alone for 60 days.
 - Letting the keeper go gives every page back, and others come forward.
+
+The player can give the keeper an aim, on top of what they are like:
+
+| Aim | What they do |
+|-----|--------------|
+| More people | Houses first, more beds kept free, three buildings at once, not two |
+| More goods | The same, and a quarry, a schoolhouse, and what makes drinks, crafts and tools |
+| More money | 30% more savings tax, houses, and one builder while nothing is going up |
+| Happier people | Company, varied food, drinks and crafts first, and 1% savings tax |
 
 | Trait | What they do |
 |-------|--------------|
@@ -432,7 +494,7 @@ traders are only for show: goods travel much faster than anybody walks. There ar
 #### The neighbour
 
 A village of 48 people that the player does not control, in a parcel next to the first one. It is there to trade with
-from day one. It has (NPC) after its name, and is grey on the map from far off. You can look at its people, stock and prices, but not give it orders, or send it goods yourself.
+from day one. It has (NPC) after its name, and is grey on the map from far off. You can look at its people, stock and prices, but not give it orders, and send it only [what it asks for](#asking-for-goods).
 
 - It follows the same rules as your villages, with its own treasury (1,500 coins at the start), its own salaries and
   its own prices. It never builds and has a bed for everybody and none to spare, so it stays as large as it is.
@@ -458,7 +520,29 @@ Merchants belong to no village. One comes with each village that is founded. The
   the money for the next 5 days of salaries; they then keep what they have and try elsewhere.
 - They come with 100 coins and keep no more than that. The rest they spend where they sell, which goes to the
   treasury. So trade takes no money from the player in the long run.
-- They do not bring building materials to a village that only wants to build with them. That takes a trading post.
+- They do not bring building materials to a village that only wants to build with them, unless it asks for them.
+
+#### Asking for goods
+
+A good that a village has none of is not missed there, so its price does not rise and merchants see no reason to bring any. So
+villages can ask.
+
+- Ask for up to 500 of each good on the page Merchants. It needs no trading post. The page tells who has some to spare.
+- What is asked for costs 0.50 coins more than the good costs in the village, or where it comes from if it is dearer there.
+  It is paid for on arrival, and the price can change until then.
+- Merchants load what is asked for before anything else, but still go where they earn the most. They take none of it out of a
+  village that asks for it itself, and leave every village what it needs as always.
+- A request stays until all of it has arrived, from merchants or from another village of yours, or until you take it back.
+- **Keepers** who look after the page Merchants ask by themselves, once a good is below half of what there should be and somebody has
+  some to spare: enough for 30 days, and stone and wood to build with. Those who like trade ask as soon as there is less than that. What
+  nobody in the village can make comes first, but while there is too little to eat they ask for food and firewood only. They ask for up to
+  120 each of three goods, say so four days before, and drop it when it is no longer needed. The page tells their requests from yours. If
+  you ask for something yourself, or take their request back, they leave that good alone for 60 days.
+- **The neighbour** thinks about it every 30 days, from day 10 on. It asks for up to 60 each of the two goods it is shortest
+  of, if it has less than a third of what it should, and only for what you could make by then. It pays as above, but offers no more than an
+  eighth of its treasury for each.
+- Merchants can bring that as well, or you can send it from a village with a trading post. The neighbour puts the money by when the
+  goods leave, and you get it when they arrive.
 
 ### Population
 
@@ -493,7 +577,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 1. What are shenanigans, and how likely are they?
 2. Which decrees and laws are there?
 3. Where do refugees go?
-4. What else does a house do, besides housing a family?
+4. What else does a house do, besides housing a family? Food from its yard, or a workshop behind a townhouse, is a first answer.
 5. Is water a need of its own? Pops can't live without it, but no class lists it.
 6. Which animals are kept, do they give more than meat, and are sausages made from it? Is 3 grain
    for 1 meat too dear, now that fruit does as well?
@@ -510,6 +594,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 
 ## For developers
 
+- **Balance:** the numbers of the rules are in [`balance.rs`](../../crates/sim/src/town/balance.rs), those of turns at the top of [`turns.rs`](../../worldgen/viewer/src/town/turns.rs).
 - **Rules:** [`crates/sim/src/town`](../../crates/sim/src/town/mod.rs), pure and deterministic, one
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
@@ -526,8 +611,9 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   `find_dock` in `settlement.rs`.
 - **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
   clicks, and which placeholder graphic each building uses.
-  [`town/ledger.rs`](../../worldgen/viewer/src/town/ledger.rs) is the ledger with its pages, and
-  [`style.rs`](../../worldgen/viewer/src/style.rs) its colours, typefaces and icons
+  [`town/desk.rs`](../../worldgen/viewer/src/town/desk.rs) is the layout on a computer,
+  [`town/ledger.rs`](../../worldgen/viewer/src/town/ledger.rs) the pages and the ledger on a phone, and
+  [`style.rs`](../../worldgen/viewer/src/style.rs) the towns' styles, typefaces and icons
   ([where they come from](../../worldgen/viewer/art/ui/README.md)).
 - **Tests:**
 

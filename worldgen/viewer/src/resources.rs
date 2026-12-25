@@ -4,8 +4,6 @@
 //!
 //! To add one: put it in `sim::town::Resource`, and its rule in `is_found`.
 
-use std::collections::BTreeMap;
-
 use sim::town::{Resource, Resources};
 
 use crate::cdlod::config::ScaleConfig;
@@ -24,84 +22,89 @@ const MOUNTAINS_M: f32 = 400.0;
 /// What a parcel has when the world is made. What is used up since then is the village's own
 /// (`sim::town::Town::hunt`).
 pub fn of_parcel(world: &World, parcel: u32) -> Resources {
-    let all = Resource::ALL.into_iter().filter(|r| is_found(*r, world, parcel));
-    all.fold(Resources::default(), Resources::and)
+    of_all(world).get(parcel as usize).copied().unwrap_or_default()
 }
 
-/// The rule for where a resource is found.
-fn is_found(r: Resource, world: &World, parcel: u32) -> bool {
-    match r {
-        Resource::Fish => is_by_sea(world, parcel),
-        Resource::Hunt => forest_ha(world, parcel) >= HUNT_FOREST_HA,
-        Resource::Fruit => summer_c(world, parcel) >= FRUIT_SUMMER_C,
-        Resource::Stone => reliefs(world).get(&parcel).is_some_and(|m| *m >= HILLS_M),
-        Resource::Iron => has_iron(world, parcel),
-    }
+/// What each parcel has, in the order of their numbers.
+pub fn of_all(world: &World) -> Vec<Resources> {
+    let parcels: Vec<Parcel> = measured(world);
+    let iron = with_iron(world, &parcels);
+    let is_found = |r: Resource, n: usize| {
+        let p = &parcels[n];
+        match r {
+            Resource::Fish => p.by_sea,
+            Resource::Hunt => p.forest_ha >= HUNT_FOREST_HA,
+            Resource::Fruit => p.summer_c >= FRUIT_SUMMER_C,
+            Resource::Stone => p.relief_m >= HILLS_M,
+            Resource::Iron => iron[n],
+        }
+    };
+    let of = |n: usize| Resource::ALL.into_iter().filter(|r| is_found(*r, n)).fold(Resources::default(), Resources::and);
+    (0..parcels.len()).map(of).collect()
 }
 
-/// How far the highest land of each parcel lies above its lowest (m).
-fn reliefs(world: &World) -> BTreeMap<u32, f32> {
+/// What the rules go by.
+#[derive(Clone, Copy)]
+struct Parcel {
+    /// How far its highest land lies above its lowest (m).
+    relief_m: f32,
+    /// How warm the warmest month is, on average over its land (°C).
+    summer_c: f64,
+    /// How much of it is forest for the rules (ha).
+    forest_ha: f64,
+    /// Whether any of its land touches the sea. Lakes do not count.
+    by_sea: bool,
+}
+
+fn measured(world: &World) -> Vec<Parcel> {
     let t = &world.terrain;
-    let mut ends: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
-    for i in (0..t.parcel_id.len()).filter(|i| t.is_land(*i)) {
-        let h = t.elevation_m[i];
-        let (lo, hi) = ends.entry(t.parcel_id[i]).or_insert((h, h));
-        (*lo, *hi) = (lo.min(h), hi.max(h));
+    let count = t.parcel_id.iter().max().map_or(0, |p| *p as usize + 1);
+    let cell_m = ScaleConfig::default().cell_m;
+    let mut all = vec![Parcel { relief_m: 0.0, summer_c: 0.0, forest_ha: 0.0, by_sea: false }; count];
+    let mut land = vec![(0.0_f64, f32::INFINITY, f32::NEG_INFINITY); count];
+    for i in 0..t.parcel_id.len() {
+        let n = t.parcel_id[i] as usize;
+        let p = &mut all[n];
+        if t.canopy[i] >= 128 {
+            p.forest_ha += cell_m * cell_m / 10_000.0;
+        }
+        if !t.is_land(i) {
+            continue;
+        }
+        let (cells, lo, hi) = &mut land[n];
+        (*cells, *lo, *hi) = (*cells + 1.0, lo.min(t.elevation_m[i]), hi.max(t.elevation_m[i]));
+        p.summer_c += f64::from(t.warm_month_c[i]);
+        let (x, y) = ((i % t.width) as i64, (i / t.width) as i64);
+        let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        p.by_sea |= beside.iter().filter_map(|(dx, dy)| t.index(x + dx, y + dy)).any(|j| !t.is_land(j));
     }
-    ends.into_iter().map(|(p, (lo, hi))| (p, hi - lo)).collect()
+    for (p, (cells, lo, hi)) in all.iter_mut().zip(land).filter(|(_, l)| l.0 > 0.0) {
+        p.summer_c /= cells;
+        p.relief_m = hi - lo;
+    }
+    all
 }
 
 /// Every other parcel in the mountains has iron, and so does the one nearest to each place where
 /// a player may start.
-fn has_iron(world: &World, parcel: u32) -> bool {
-    let mut mountains = reliefs(world);
-    mountains.retain(|_, m| *m >= MOUNTAINS_M);
-    if !mountains.contains_key(&parcel) {
-        return false;
-    }
+fn with_iron(world: &World, parcels: &[Parcel]) -> Vec<bool> {
+    let is_mountain = |n: usize| parcels[n].relief_m >= MOUNTAINS_M;
     // Neighbours have numbers close to each other: this mixes them.
-    if parcel.wrapping_mul(0x9E37_79B1) >> 31 == 0 {
-        return true;
-    }
+    let mut has: Vec<bool> = (0..parcels.len()).map(|n| is_mountain(n) && (n as u32).wrapping_mul(0x9E37_79B1) >> 31 == 0).collect();
     let t = &world.terrain;
-    world.manifest.starts.iter().any(|s| {
+    for s in &world.manifest.starts {
         let away = |i: usize| {
             let x = (i % t.width).abs_diff(usize::from(s.x));
             let x = if t.wrap_x { x.min(t.width - x) } else { x };
             let y = (i / t.width).abs_diff(usize::from(s.y));
             x * x + y * y
         };
-        let cells = (0..t.parcel_id.len()).filter(|i| t.is_land(*i) && mountains.contains_key(&t.parcel_id[*i]));
-        let nearest = cells.min_by_key(|i| (away(*i), t.parcel_id[*i]));
-        nearest.is_some_and(|i| t.parcel_id[i] == parcel)
-    })
-}
-
-/// How warm the warmest month is, on average over a parcel's land (°C).
-fn summer_c(world: &World, parcel: u32) -> f64 {
-    let t = &world.terrain;
-    let own = (0..t.parcel_id.len()).filter(|i| t.parcel_id[*i] == parcel && t.is_land(*i));
-    let (sum, n) = own.fold((0.0, 0.0), |(sum, n), i| (sum + f64::from(t.warm_month_c[i]), n + 1.0));
-    sum / f64::max(n, 1.0)
-}
-
-/// How much of a parcel is forest for the rules (ha).
-fn forest_ha(world: &World, parcel: u32) -> f64 {
-    let t = &world.terrain;
-    let cells = (0..t.parcel_id.len()).filter(|i| t.parcel_id[*i] == parcel && t.canopy[*i] >= 128);
-    let cell_m = ScaleConfig::default().cell_m;
-    cells.count() as f64 * cell_m * cell_m / 10_000.0
-}
-
-/// Whether any land of a parcel touches the sea. Lakes do not count.
-fn is_by_sea(world: &World, parcel: u32) -> bool {
-    let t = &world.terrain;
-    let own = (0..t.parcel_id.len()).filter(|i| t.parcel_id[*i] == parcel && t.is_land(*i));
-    own.into_iter().any(|i| {
-        let (x, y) = ((i % t.width) as i64, (i / t.width) as i64);
-        let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-        beside.iter().filter_map(|(dx, dy)| t.index(x + dx, y + dy)).any(|j| !t.is_land(j))
-    })
+        let cells = (0..t.parcel_id.len()).filter(|i| t.is_land(*i) && is_mountain(t.parcel_id[*i] as usize));
+        if let Some(i) = cells.min_by_key(|i| (away(*i), t.parcel_id[*i])) {
+            has[t.parcel_id[i] as usize] = true;
+        }
+    }
+    has
 }
 
 #[cfg(test)]
@@ -138,15 +141,15 @@ mod tests {
             let (stone, iron) = (with(Resource::Stone), with(Resource::Iron));
             assert!((land.len() / 2..land.len() * 4 / 5).contains(&stone), "{seed}: {stone} of {}", land.len());
             assert!(iron > 0 && iron < land.len() / 5, "{seed}: {iron} of {}", land.len());
-            let relief = reliefs(&world);
+            let relief = measured(&world);
             for (p, has) in &has {
-                assert!(!has.has(Resource::Iron) || relief[p] >= MOUNTAINS_M && has.has(Resource::Stone), "{p}");
+                assert!(!has.has(Resource::Iron) || relief[*p as usize].relief_m >= MOUNTAINS_M && has.has(Resource::Stone), "{p}");
             }
             // The nearest cell of any mountain to a start is in a parcel with iron.
             let t = &world.terrain;
             for s in &world.manifest.starts {
                 let away = |i: &usize| (i % t.width).abs_diff(usize::from(s.x)).pow(2) + (i / t.width).abs_diff(usize::from(s.y)).pow(2);
-                let high = (0..t.parcel_id.len()).filter(|i| t.is_land(*i) && relief[&t.parcel_id[*i]] >= MOUNTAINS_M);
+                let high = (0..t.parcel_id.len()).filter(|i| t.is_land(*i) && relief[t.parcel_id[*i] as usize].relief_m >= MOUNTAINS_M);
                 let least = high.clone().map(|i| away(&i)).min().expect("mountains");
                 let mut nearest = high.filter(|i| away(i) == least).map(|i| t.parcel_id[i]);
                 assert!(t.wrap_x || nearest.any(|p| has.iter().any(|h| h.0 == p && h.1.has(Resource::Iron))));

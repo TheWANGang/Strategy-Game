@@ -143,6 +143,15 @@ pub fn next_door(world: &World, cell_m: f64, towns: &[Settlement], from: usize) 
     middles(world, &free)
 }
 
+/// The settlement that lies in a parcel, and those in the parcels that border on it.
+pub fn settlements_by(world: &World, cell_m: f64, towns: &[Settlement], parcel: u32) -> (Option<usize>, Vec<usize>) {
+    let about = round_about(world, parcel);
+    let lies = |t: &Settlement| parcel_at(world, cell_m, t.hearth);
+    let own = towns.iter().position(|t| lies(t) == Some(parcel));
+    let beside = towns.iter().enumerate().filter(|(_, t)| lies(t).is_some_and(|p| about.contains(&p)));
+    (own, beside.map(|b| b.0).collect())
+}
+
 /// How well a village would lie at a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lies {

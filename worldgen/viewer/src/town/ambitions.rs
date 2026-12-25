@@ -2,25 +2,31 @@
 //! bell, and the end, when everybody's are turned over.
 
 use eframe::egui::{self, Align2, Button, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use sim::ambition::{Ambition, Ambitions, Ending, KEPT, OLD_VILLAGE_TOWNS, Realm, Suit};
+use sim::ambition::{Ambition, Ambitions, Ending, KEPT, LETTERED_PEOPLE, OLD_VILLAGE_TOWNS, Realm, Suit};
 use sim::ecs::Rng;
+use sim::town::hall::TAUGHT_DAYS;
+use sim::town::YEAR_DAYS;
 
-use super::ledger::{CARD, NARROW, card, heading};
+use super::hand::{Hand, Plan, Shown, WIDE, draw_card, upright};
+use super::ledger::{CARD, heading};
 use super::*;
-use crate::style::{Face, Icon, LEFT, RIGHT, suit};
+use crate::style::{Face, Icon, LEFT, RIGHT};
 
 /// The player's seat. The neighbours have the next ones.
 const YOU: usize = 0;
+/// Whether the game opens with the deal. Until most ambitions can be fulfilled, the cards lie
+/// ready until the player asks for them, and no bell rings before two are kept.
+const DEALT_AT_START: bool = false;
 /// How long a bell is to be seen (s).
 const RINGS_S: f64 = 10.0;
-/// Below this width of the window the cards lie under each other.
+/// Below this width of the window two cards fill a row.
 const ONE_COLUMN: f32 = 600.0;
-/// How wide a card is, and the page they lie on, when they lie beside each other.
-const CARD_WIDE: f32 = 236.0;
 const GAP: f32 = 16.0;
-const FOUR_WIDE: f32 = 4.0 * CARD_WIDE + 3.0 * GAP + LEFT + RIGHT;
+/// How wide the page is on which four cards lie beside each other.
+const FOUR_WIDE: f32 = 4.0 * WIDE + 3.0 * GAP + LEFT + RIGHT;
 
-const FULFILLED: &str = "Fulfilled";
+pub(super) const FULFILLED: &str = "Fulfilled";
+pub(super) const UNFULFILLED: &str = "Not fulfilled";
 
 /// The cards of one game, and what of them is on the screen.
 pub(super) struct Table {
@@ -29,30 +35,21 @@ pub(super) struct Table {
     realms: Vec<Realm>,
     /// Those the player is about to keep, the first picked first.
     picked: Vec<Ambition>,
-    /// The player looks at their own two.
+    /// The player looks at their own two, or at the four to choose from.
     up: bool,
     /// The bell rang so often, and since when that has been on the screen.
     bell: Option<(usize, Option<f64>)>,
     /// The player has seen the end, and goes on in the same world.
     goes_on: bool,
+    /// The cards the player holds up.
+    hand: Hand,
 }
 
 impl Table {
     /// The cards lie over everything, and the game waits.
     fn waits(&self) -> bool {
-        self.game.dealt(YOU).is_some() || self.game.ending().is_some() && !self.goes_on
+        self.game.dealt(YOU).is_some() && self.up || self.game.ending().is_some() && !self.goes_on
     }
-}
-
-/// A card as it lies on the table.
-struct Shown<'a> {
-    ambition: Ambition,
-    /// A word or two at its head.
-    mark: &'a str,
-    /// It stands out from the others.
-    on: bool,
-    /// Says what might give the player away.
-    tells: bool,
 }
 
 impl TownPlay {
@@ -66,10 +63,10 @@ impl TownPlay {
         for seat in 1..realms.len() {
             game.keep_any(seat, &mut rng);
         }
-        self.table = Some(Table { game, realms, picked: Vec::new(), up: false, bell: None, goes_on: false });
+        self.table = Some(Table { game, realms, picked: Vec::new(), up: DEALT_AT_START, bell: None, goes_on: false, hand: Hand::default() });
     }
 
-    /// Whether the player has cards to choose or the game has just ended. No time passes then.
+    /// Whether the player is choosing cards or the game has just ended. No time passes then.
     pub(super) fn cards_wait(&self) -> bool {
         self.table.as_ref().is_some_and(Table::waits)
     }
@@ -78,7 +75,7 @@ impl TownPlay {
         self.table.as_ref().is_some_and(|t| t.up)
     }
 
-    /// Shows the player their two cards, or puts them down again.
+    /// Shows the player their cards, or puts them down again.
     pub(super) fn turn_up_ambitions(&mut self) {
         if let Some(t) = &mut self.table {
             t.up = !t.up;
@@ -99,7 +96,7 @@ impl TownPlay {
         let Some(t) = &mut self.table else { return };
         t.realms[YOU].towns = ours;
         let before = t.game.clone();
-        let rings = t.game.judge(county, &t.realms);
+        let rings = t.game.judge(county, &mut t.realms);
         self.ring(&before, rings);
     }
 
@@ -156,9 +153,16 @@ impl TownPlay {
 
     /// Everything of the cards that is on the screen.
     pub(super) fn ambitions(&mut self, ctx: &egui::Context, pen: Pen) {
-        let Some(t) = &self.table else { return };
+        let Some(t) = &mut self.table else { return };
+        t.hand.tick(ctx);
+        t.hand.fly(ctx, pen);
+        if !t.up || t.game.dealt(YOU).is_none() && t.waits() {
+            t.hand.lower();
+        }
         if t.game.dealt(YOU).is_some() {
-            self.choose(ctx, pen);
+            if t.up {
+                self.choose(ctx, pen);
+            }
         } else if t.waits() {
             self.the_end(ctx, pen);
         } else {
@@ -171,28 +175,33 @@ impl TownPlay {
         let Some(t) = &mut self.table else { return };
         let Some(dealt) = t.game.dealt(YOU).copied() else { return };
         let ready = t.picked.len() == KEPT;
-        let (mut tapped, mut keeps) = (None, false);
-        let over = "Before the first house goes up";
-        spread(ctx, pen, "ambitions dealt", over, "Keep two of four", |ui, pen, part| match part {
-            Part::Body(wide) => {
-                pen.words(ui, "The first to fulfil both ends the game. Nobody else sees what you keep.", Face::Text, 19.0, pen.p.ink);
-                pen.space(ui, 8.0);
-                let faces = dealt.map(|ambition| {
-                    let on = t.picked.contains(&ambition);
-                    let mark = if on { "Kept" } else if ready { "Goes back" } else { "Keep this" };
-                    Shown { ambition, mark, on, tells: false }
-                });
-                tapped = tapped.or(lay(ui, pen, &faces, wide, true));
-            }
-            Part::Foot => {
-                let text = match t.picked.as_slice() {
-                    [] => "Keep two of these four.",
-                    [_] => "Keep one more.",
-                    _ => "The other two go back unseen.",
-                };
-                keeps |= foot(ui, pen, text, "Keep these two", ready);
-            }
+        let (mut tapped, mut keeps, mut later) = (None, false, false);
+        let plan = Plan::new(ctx.content_rect(), pen, dealt.len());
+        let id = egui::Id::unique("ambitions dealt");
+        let area = egui::Modal::default_area(id).anchor(Align2::LEFT_TOP, egui::Vec2::ZERO);
+        let modal = egui::Modal::new(id).area(area).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(165));
+        modal.show(ctx, |ui| {
+            ui.allocate_exact_size(plan.room.size(), Sense::hover());
+            let faces = dealt.map(|ambition| {
+                let on = t.picked.contains(&ambition);
+                let mark = if on { "Kept" } else if ready { "Keep instead" } else { "Keep this" };
+                Shown { ambition, mark, on, tells: false, small: false }
+            });
+            tapped = tapped.or(t.hand.show(ui, pen, &plan, &faces));
+            let words = "The first to fulfil both ends the game. Nobody else sees what you keep.";
+            plan.plate(ui, pen, "Keep two of four", words);
+            later = plan.close(ui, pen);
+            let text = match t.picked.as_slice() {
+                [] => "Keep two of these four.",
+                [_] => "Keep one more.",
+                _ => "The other two get thrown away.",
+            };
+            plan.bar(ui, pen, |ui, pen| keeps |= foot(ui, pen, text, "Keep these two", ready));
         });
+        if later {
+            t.up = false;
+            return;
+        }
         if let Some(a) = tapped {
             if t.picked.contains(&a) {
                 t.picked.retain(|b| *b != a);
@@ -201,12 +210,16 @@ impl TownPlay {
                 // A third takes the place of the first.
                 let more = t.picked.len().saturating_sub(KEPT);
                 t.picked.drain(..more);
+                if plan.one_at_a_time && t.picked.len() < KEPT {
+                    t.hand.look_at(dealt.into_iter().find(|d| !t.picked.contains(d)));
+                }
             }
         }
         if let (true, [a, b]) = (keeps, t.picked.as_slice()) {
             let kept = t.game.keep(YOU, [*a, *b]);
             debug_assert_eq!(kept, Ok(()));
-            // So that it is seen where they went.
+            t.hand.throw_all_but(&[*a, *b], plan.room);
+            // So that it is seen which stay.
             t.up = true;
         }
     }
@@ -232,12 +245,12 @@ impl TownPlay {
                     let row = pen.bare_row(ui, 30.0);
                     for (n, seat) in some.iter().enumerate() {
                         let whose = if *seat == YOU { "What you were after".to_string() } else { format!("What {} was after", self.seat_name(*seat)) };
-                        let at = row.at(n as f32 * 2.0 * (CARD_WIDE + GAP));
+                        let at = row.at(n as f32 * 2.0 * (WIDE + GAP));
                         pen.text(row.ui.painter(), at, Align2::LEFT_CENTER, whose, Face::Bold, 20.0, pen.p.ink);
                     }
                     let cards = some.iter().filter_map(|s| t.game.shown(*s)).flatten();
-                    let faces = cards.map(|c| Shown { ambition: c.ambition, mark: if c.fulfilled { FULFILLED } else { "Not fulfilled" }, on: c.fulfilled, tells: false });
-                    lay(ui, pen, &faces.collect::<Vec<_>>(), wide, false);
+                    let faces = cards.map(|c| Shown { ambition: c.ambition, mark: if c.fulfilled { FULFILLED } else { UNFULFILLED }, on: c.fulfilled, tells: false, small: wide < FOUR_WIDE });
+                    lay(ui, pen, &faces.collect::<Vec<_>>(), wide);
                 }
             }
             Part::Foot => on |= foot(ui, pen, "The world stays as it is.", "Carry on in it", true),
@@ -248,32 +261,20 @@ impl TownPlay {
     }
 
     fn own_cards(&mut self, ctx: &egui::Context, pen: Pen) {
-        let Some(t) = self.table.as_ref().filter(|t| t.up) else { return };
-        let Some(cards) = t.game.hand(YOU) else { return };
-        let room = ctx.content_rect().size();
-        let narrow = room.x < NARROW;
-        let top = 90.0 * pen.k;
-        let mut pen = pen;
-        if narrow {
-            pen.k = ((room.x - 20.0) / CARD).min(1.0).max(pen.k);
-        }
-        let wide = if narrow { CARD } else { 440.0 };
-        let right = if narrow { 10.0 / pen.k } else { 26.0 };
-        let over = if t.game.ending().is_some() { "The game has ended" } else { "Nobody else knows them" };
+        let Some(t) = self.table.as_mut().filter(|t| t.up) else { return };
+        let Some(cards) = t.game.hand(YOU).copied() else { return };
+        let plan = Plan::new(ctx.content_rect(), pen, cards.len());
         let mut down = false;
-        card(ctx, pen, "ambitions", Align2::RIGHT_TOP, vec2(-right, top / pen.k), wide, |ui| {
-            heading(ui, pen, over, "Your ambitions", pen.p.ink);
-            pen.space(ui, 10.0);
-            let most = (room.y - top - 180.0 * pen.k).max(120.0);
-            egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most).auto_shrink([false, true]).show(ui, |ui| {
-                let faces = cards.map(|c| Shown { ambition: c.ambition, mark: if c.fulfilled { FULFILLED } else { "" }, on: c.fulfilled, tells: true });
-                lay(ui, pen, &faces, wide, false);
+        egui::Area::new(egui::Id::unique("ambitions")).fade_in(false).order(egui::Order::Foreground).movable(false).fixed_pos(plan.all.min).show(ctx, |ui| {
+            ui.allocate_exact_size(plan.all.size(), Sense::hover());
+            let faces = cards.map(|c| Shown { ambition: c.ambition, mark: if c.fulfilled { FULFILLED } else { "" }, on: c.fulfilled, tells: true, small: false });
+            t.hand.show(ui, pen, &plan, &faces);
+            plan.plate(ui, pen, "Your ambitions", "Nobody else knows them.");
+            plan.bar(ui, pen, |ui, pen| {
+                let mut row = pen.bare_row(ui, 46.0);
+                let button = Button::new(pen.rich("Put them down", Face::Bold, 18.0));
+                down |= row.put(0.0, vec2(row.width(), 40.0), button).clicked();
             });
-            pen.space(ui, 10.0);
-            let mut row = pen.bare_row(ui, 38.0);
-            let button = Button::new(pen.rich("Put them down", Face::Text, 18.0));
-            down = row.put(0.0, vec2(row.width(), 36.0), button).clicked();
-            pen.space(ui, 14.0);
         });
         if down {
             self.put_ambitions_down();
@@ -292,11 +293,10 @@ impl TownPlay {
         let free = if room.x - covered < CARD { room.x } else { room.x - covered };
         pen.k = pen.k.max(((free - 20.0) / 470.0).min(0.9));
         let k = pen.k;
-        let left = room.x - free;
         let mut gone = now - since > RINGS_S;
         // Clear of the clock above and the tabs beside it.
         let area = egui::Area::new(egui::Id::unique("bell")).order(egui::Order::Foreground).pivot(Align2::CENTER_BOTTOM);
-        area.fixed_pos(pos2(left + free / 2.0, room.y - 40.0)).show(ctx, |ui| {
+        area.fixed_pos(pos2(free / 2.0, room.y - 40.0)).show(ctx, |ui| {
             let galley = ui.painter().layout(text, pen.font(Face::Text, 20.0), pen.p.note.text, (free - 40.0 - 90.0 * k).min(390.0 * k));
             let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 90.0 * k, galley.size().y.max(48.0 * k) + 20.0 * k), Sense::click());
             ui.painter().rect(rect, 0.0, pen.p.note.fill, Stroke::new(pen.p.width, pen.p.line), StrokeKind::Inside);
@@ -382,76 +382,17 @@ fn foot(ui: &mut Ui, pen: Pen, text: &str, does: &str, can: bool) -> bool {
     row.put_if(can, end - wide, vec2(wide, 44.0), button).clicked()
 }
 
-/// Lays cards beside each other on a page `wide` across, or under each other if that is narrow.
-/// Says which was clicked, if they `can` be.
-fn lay(ui: &mut Ui, pen: Pen, faces: &[Shown], wide: f32, can: bool) -> Option<Ambition> {
-    let k = pen.k;
-    let beside = wide >= FOUR_WIDE;
-    let across = if beside { CARD_WIDE } else { wide - LEFT - RIGHT } * k;
-    let inside = across - 32.0 * k;
-    let texts: Vec<_> = faces
-        .iter()
-        .map(|f| {
-            let lay = |text: String, face, size, colour| ui.painter().layout(text, pen.font(face, size), colour, inside);
-            let mut all = vec![
-                lay(name(f.ambition).into(), Face::Title, 27.0, pen.p.ink),
-                lay(goal(f.ambition), Face::Text, 18.0, pen.p.ink),
-            ];
-            if f.tells {
-                all.push(lay(format!("What gives you away: {}", tell(f.ambition)), Face::Italic, 17.0, pen.p.dim));
-            }
-            if let Some(what) = f.ambition.waits_for().filter(|_| f.mark != FULFILLED) {
-                all.push(lay(format!("Not in the game yet: it needs {what}."), Face::Italic, 16.0, pen.p.tone(Tone::Poor)));
-            }
-            all
-        })
-        .collect();
-    let head = 36.0 * k;
-    let space = 7.0 * k;
-    let high = |t: &Vec<std::sync::Arc<egui::Galley>>| head + 14.0 * k + t.iter().map(|g| g.size().y + space).sum::<f32>() + 6.0 * k;
-    let picture = if beside { 58.0 * k } else { 0.0 };
-    let most = texts.iter().map(high).fold(0.0, f32::max) + picture;
-    let mut clicked = None;
-    let mut draw = |ui: &mut Ui, f: &Shown, texts: Vec<std::sync::Arc<egui::Galley>>, rect: Rect| {
-        let p = pen.p;
-        let response = ui.interact(rect, ui.scope_id().with(f.ambition as usize), if can { Sense::click() } else { Sense::hover() });
-        let hot = can && response.hovered();
-        let cloth = suit(f.ambition.suit());
-        let painter = ui.painter();
-        painter.rect_filled(rect, 0.0, p.button);
-        let top = Rect::from_min_size(rect.min, vec2(rect.width(), head));
-        painter.rect_filled(top, 0.0, cloth.fill);
-        pen.text(painter, pos2(top.left() + 16.0 * k, top.center().y), Align2::LEFT_CENTER, suit_name(f.ambition.suit()), Face::Caps, 22.0, cloth.text);
-        pen.text(painter, pos2(top.right() - 14.0 * k, top.center().y), Align2::RIGHT_CENTER, f.mark, Face::Bold, 17.0, cloth.text);
-        let mut at = pos2(rect.left() + 16.0 * k, top.bottom() + 12.0 * k);
-        if beside {
-            pen.icon(painter, Rect::from_min_size(at, vec2(48.0, 48.0) * k), suit_icon(f.ambition.suit()));
-            at.y += picture;
-        }
-        for galley in texts {
-            let y = galley.size().y + space;
-            painter.galley(at, galley, p.ink);
-            at.y += y;
-        }
-        let (width, colour) = if f.on { (p.width + 2.0, p.ink) } else if hot { (p.width, p.ink) } else { (1.0, p.button_edge) };
-        painter.rect_stroke(rect, 0.0, Stroke::new(width, colour), StrokeKind::Inside);
-        if response.clicked() {
-            clicked = Some(f.ambition);
-        }
-    };
-    if beside {
-        let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), most), Sense::hover());
-        for (n, (f, texts)) in faces.iter().zip(texts).enumerate() {
-            let left = whole.left() + (LEFT + n as f32 * (CARD_WIDE + GAP)) * k;
-            draw(ui, f, texts, Rect::from_min_size(pos2(left, whole.top()), vec2(across, most)));
-        }
-    } else {
-        for (f, texts) in faces.iter().zip(texts) {
-            let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), high(&texts) + 8.0 * k), Sense::hover());
-            draw(ui, f, texts, Rect::from_min_max(pos2(whole.left() + LEFT * k, whole.top()), pos2(whole.left() + LEFT * k + across, whole.bottom() - 8.0 * k)));
-        }
+/// Lays cards beside each other on a page `wide` across.
+fn lay(ui: &mut Ui, pen: Pen, faces: &[Shown], wide: f32) {
+    let small = faces.iter().any(|f| f.small);
+    let (left, gap) = if small { (12.0, 8.0) } else { (LEFT, GAP) };
+    let size = if small { (wide - 2.0 * left - gap) / 2.0 / WIDE } else { 1.0 };
+    let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), (upright(size, 1.0).y + 14.0) * pen.k), Sense::hover());
+    for (n, f) in faces.iter().enumerate() {
+        let card = upright(size, 1.0);
+        let middle = vec2(left + card.x / 2.0 + n as f32 * (card.x + gap), card.y / 2.0 + 4.0);
+        draw_card(ui.painter(), pen, f, whole.min + middle * pen.k, size);
     }
-    clicked
 }
 
 fn rung(times: usize) -> String {
@@ -461,7 +402,7 @@ fn rung(times: usize) -> String {
     }
 }
 
-fn suit_name(s: Suit) -> &'static str {
+pub(super) fn suit_name(s: Suit) -> &'static str {
     match s {
         Suit::Hearth => "Hearth",
         Suit::Town => "Town",
@@ -469,7 +410,7 @@ fn suit_name(s: Suit) -> &'static str {
     }
 }
 
-fn suit_icon(s: Suit) -> Icon {
+pub(super) fn suit_icon(s: Suit) -> Icon {
     match s {
         Suit::Hearth => Icon::Warmth,
         Suit::Town => Icon::Shelter,
@@ -477,7 +418,7 @@ fn suit_icon(s: Suit) -> Icon {
     }
 }
 
-fn name(a: Ambition) -> &'static str {
+pub(super) fn name(a: Ambition) -> &'static str {
     match a {
         Ambition::FullLarder => "The full larder",
         Ambition::OldVillage => "The old village",
@@ -494,16 +435,16 @@ fn name(a: Ambition) -> &'static str {
     }
 }
 
-fn goal(a: Ambition) -> String {
+pub(super) fn goal(a: Ambition) -> String {
     match a {
         Ambition::FullLarder => "Every town you hold eats well through three winters running.",
         Ambition::OldVillage => return format!("Your first houses still stand, as houses, on the day you hold {OLD_VILLAGE_TOWNS} towns."),
-        Ambition::LetteredTown => "Nine in ten grown people in one town can read.",
+        Ambition::LetteredTown => return format!("Nine in ten can read in one town of yours, of {LETTERED_PEOPLE} people or more."),
         Ambition::OldWood => "A great forest still stands with three of your towns around it.",
         Ambition::GreatWork => "Finish one building that takes the stone of three towns.",
-        Ambition::LongLine => "Three keepers in one hall, each taught by the one before.",
+        Ambition::LongLine => return format!("Three keepers in one hall, each taught by the one before for {} years.", TAUGHT_DAYS / YEAR_DAYS),
         Ambition::FullMarket => return format!("One town of yours has a trading post and some of all {} goods in store.", Good::ALL.len()),
-        Ambition::QuietHand => "Your towns grow for a full year and you place nothing yourself.",
+        Ambition::QuietHand => "Two of your towns grow by over a tenth in a year, and you place nothing yourself.",
         Ambition::OpenRoad => "Half the towns on the map live on goods you carry.",
         Ambition::SwornRealm => "Two villages in three follow you for a full year.",
         Ambition::FiveLands => "One unbroken road of yours joins coast, forest, valley, hills and mountains.",
@@ -513,7 +454,7 @@ fn goal(a: Ambition) -> String {
 }
 
 /// What a sharp neighbour might notice.
-fn tell(a: Ambition) -> &'static str {
+pub(super) fn tell(a: Ambition) -> &'static str {
     match a {
         Ambition::FullLarder => "you buy grain in summer, when nobody needs it.",
         Ambition::OldVillage => "you will not build over that shabby corner.",

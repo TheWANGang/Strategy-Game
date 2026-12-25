@@ -10,6 +10,7 @@
 //!
 //! All sums are in hundredths of a coin ([`COIN`]).
 
+pub use super::balance::market::*;
 use super::{
     BuildingKind, Class, Education, Event, Good, Group, Job, Kind, Need, Stock, Town, met,
     share_by_price,
@@ -18,39 +19,6 @@ use crate::ecs::Permille;
 
 /// One coin. Every sum of money is held in hundredths.
 pub const COIN: u32 = 100;
-/// What any good costs at first: a meal of one kind, a drink, a craft, and wood for one home for
-/// a day.
-pub const FIRST_PRICE: u32 = COIN;
-/// The least and the most a good can cost.
-pub const PRICES: (u32, u32) = (COIN / 10, 3 * COIN);
-/// A good costs [`FIRST_PRICE`] when there is enough of it for so many days: more if there is
-/// less, and less if there is more.
-pub const FAIR_DAYS: u32 = 30;
-/// A price moves by one part in so many a day at most.
-const PRICE_MOVES: u32 = 50;
-/// What the treasury holds on the first day.
-pub const FIRST_TREASURY: u32 = 500 * COIN;
-/// What everybody has on them when they first come.
-pub const POCKET: u32 = 20 * COIN;
-/// How many posts a new quarry or mine opens. The player can open the rest.
-const FIRST_DIGGERS: u32 = 3;
-/// The most a job can pay.
-pub const MOST_PAY: u32 = 50 * COIN;
-/// Workers who have less than this of the food or warmth they need quit, and gather their own.
-const HARDSHIP: Permille = Permille::new(500);
-/// Of those who would rather not do a job for what it pays, one in so many quits in a day.
-const QUIT_ONE_IN: u32 = 10;
-/// A job has to bring in this much more than the one they have for people to leave that.
-const WORTH_MOVING: u32 = COIN / 10;
-
-/// While the treasury holds less than so many days of salaries, those that are automatic come
-/// down towards the least people will work for.
-const RESERVE_DAYS: u32 = 20;
-/// Automatic salaries change once in so many days.
-pub const PAY_DAYS: u64 = 7;
-/// One in so many parts more than living costs now is what automatic salaries are at least, as it
-/// may be dearer before they change again.
-const SLACK: u32 = 5;
 
 /// What an automatic salary is for those who make nothing that has a price.
 const fn service_salary(job: Job) -> u32 {
@@ -59,13 +27,6 @@ const fn service_salary(job: Job) -> u32 {
         _ => 4 * COIN,
     }
 }
-
-/// People spend one part in so many of what they have left on what they enjoy but do not ask for.
-const TREAT_ONE_IN: u32 = 10;
-
-/// What share of the money that people have left in the evening is taken until the player says
-/// otherwise.
-pub const FIRST_TAX: Permille = Permille::new(50);
 
 /// The least that people of a kind will do a job for, where living costs their class `living` a
 /// day: that, or what it costs at first prices if that is more. The educated ask for more.
@@ -652,11 +613,22 @@ impl Town {
                 Job::Digger | Job::Miner => n.min(FIRST_DIGGERS),
                 _ => n,
             };
-            // Those who built their own farm have theirs already.
-            let most = self.places(job).unwrap_or(0);
-            let to = (self.posts(job) + n).min(most).max(self.posts(job));
-            self.set_posts(job, to);
+            self.open_posts_for(job, n);
         }
+    }
+
+    pub(super) fn open_posts_for(&mut self, job: Job, n: u32) {
+        // Those who built their own farm have theirs already.
+        let most = self.places(job).unwrap_or(0);
+        let to = (self.posts(job) + n).min(most).max(self.posts(job));
+        self.set_posts(job, to);
+    }
+
+    /// Closes the posts there is no longer a place for. Whoever had one is idle again.
+    pub(super) fn close_posts(&mut self, job: Job) {
+        let left = self.most(job).unwrap_or(u32::MAX);
+        self.lay_off(job, self.workers(job).saturating_sub(left));
+        self.set_posts(job, self.posts(job).min(left));
     }
 
     /// What the treasury owes a group in the evening.
